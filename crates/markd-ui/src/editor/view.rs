@@ -2,13 +2,13 @@
 
 use super::*;
 
-/// 行号栏（gutter）的固定宽度：1.5 cm，三种模式（源码 / 混合 / 专注）共用。
-/// 仓库口径 1 cm ≈ 37.8 pt（与标题栏、滚动条同一换算），故 1.5 cm ≈ 56.7 pt。
+/// 行号栏（gutter）的固定宽度：2 cm，所有模式（源码 / 即时渲染 / 专注 / 打字机）共用。
+/// 仓库口径 1 cm ≈ 37.8 pt（与标题栏、滚动条同一换算），故 2 cm ≈ 75.6 pt。
 ///
 /// 设计要点：宽度是常量，不随窗口大小、字体字号、行数位数或模式变化，
 /// 也不参与版心居中 —— 行号栏始终锚定在编辑区最左侧，正文紧接其后。
 /// 超过 4 位的超大文档行号会挤占行号栏左侧留白，但不会改变栏宽。
-pub(super) const GUTTER_WIDTH: f32 = 1.5 * 37.8;
+pub(super) const GUTTER_WIDTH: f32 = 2.0 * 37.8;
 
 pub(super) fn gutter_width(show: bool) -> f32 {
     if show { GUTTER_WIDTH } else { 0.0 }
@@ -46,8 +46,8 @@ pub(super) fn paint_gutter(
     );
 }
 
-/// 行号数字右缘相对 gutter 右缘的缩进（行号与正文之间的间距），三种模式共用。
-/// 1.5 cm（≈56.7pt）栏宽下留 12pt，数字区约 44.7pt，常规 4 位行号可完整显示。
+/// 行号数字右缘相对 gutter 右缘的缩进（行号与正文之间的间距），所有模式共用。
+/// 2 cm（≈75.6pt）栏宽下留 12pt，数字区约 63.6pt，常规 4 位行号可完整显示。
 pub(super) const GUTTER_PAD: f32 = 12.0;
 
 /// 编辑区竖向滚动条宽度：0.5 cm（仓库口径 1 cm ≈ 37.8 pt，与 `app` 里标题栏尺寸的注释同一换算）。
@@ -205,7 +205,10 @@ pub fn show_editor(
 ) -> EditorEvent {
     // ---------------- 源码模式：整篇文档一个多行编辑器 ----------------
     if source_mode {
-        return show_source_mode(ui, doc, state, theme, ctx, show_line_numbers, tab_key);
+        // 源码视图始终显示行号栏：行号是源码编辑的固有属性，不受全局「显示行号栏」
+        // 开关控制——否则开关默认关闭（含已保存为 false 的老配置）时，切到源码模式
+        // 一行号都看不到。该开关只决定即时渲染/专注/打字机模式下是否逐块显示行号。
+        return show_source_mode(ui, doc, state, theme, ctx, true, tab_key);
     }
 
     // 编辑区空白处也要能落光标。先登记一个底层热区作为兜底；真正判定用
@@ -364,8 +367,9 @@ pub fn show_editor(
             state.layout.sync(n);
             // 正文宽度随窗口浮动，固定占可用宽度的约 90%；不设死宽度，
             // 所有块都按这个宽度换行，窄窗口下也不会把长段落横向裁掉。
-            // 行号栏固定锚定在编辑区最左侧（70px，与源码模式共用），不参与版心
-            // 居中，因此全窗口 / 部分窗口、源码 / 混合 / 专注模式下栏宽都恒定。
+            // 行号栏固定锚定在编辑区最左侧（宽度取 GUTTER_WIDTH，与源码模式共用），
+            // 不参与版心居中，因此全窗口 / 部分窗口、源码 / 即时渲染 / 专注 /
+            // 打字机模式下栏宽都恒定。
             let outer_w = ui.available_width();
             let page_w = (outer_w * 0.9).max(200.0);
             let gutter_w = gutter_width(show_line_numbers);

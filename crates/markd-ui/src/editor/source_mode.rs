@@ -134,7 +134,8 @@ pub(super) fn show_source_mode(
     // 表现就是源码模式下鼠标滚不动；必须像下方混合模式一样包一层 ScrollArea。
     let mut changed = false;
     let mut editor_rect = egui::Rect::NOTHING;
-    // 行号栏宽度固定（三种模式共用），不随行数位数、窗口、模式变化。
+    // 行号栏宽度固定（所有模式共用），不随行数位数、窗口、模式变化。
+    // 源码模式始终传 true（见 view.rs::show_editor），此开关只影响其余模式。
     let gutter_w = gutter_width(show_line_numbers);
     // 当前光标所在的源码行（1 起）：在行首表里二分，O(log 行数)。
     let cur_line = {
@@ -255,10 +256,21 @@ pub(super) fn show_source_mode(
             }
             let out = ui.horizontal(|ui| {
                 if show_line_numbers {
-                    // 固定 70px 行号栏：扣掉水平 item_spacing，正文左缘正好落在
+                    // 固定宽度行号栏：扣掉水平 item_spacing，正文左缘正好落在
                     // 行号栏右缘；数字本身在下面按视口固定 x 补画。
                     let spacing = ui.spacing().item_spacing.x;
                     ui.add_space((gutter_w - spacing).max(0.0));
+                    // 横向滚动时整段正文会随 `ScrollArea::both` 一起左移，而
+                    // `paint_gutter` 是滚动前画好、固定在屏幕左缘的；若不裁剪，
+                    // 正文会直接压在行号栏上（用户反馈"左右滑动能划过行号栏"）。
+                    // 把绘制与交互都裁到行号栏右缘以右：正文滑到栏边就"钻到
+                    // 行号栏后面"消失，与 VS Code 行号区固定、代码在其右侧
+                    // 横向滚动的观感一致。
+                    let clip = ui.clip_rect();
+                    ui.shrink_clip_rect(egui::Rect::from_min_max(
+                        egui::pos2(vpl + gutter_w, clip.top()),
+                        clip.max,
+                    ));
                 }
                 let te = TextEdit::multiline(&mut chunk)
                     .id(Id::new(("source_editor", tab_key)))

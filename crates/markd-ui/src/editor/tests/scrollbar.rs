@@ -767,10 +767,9 @@ fn divider_is_flush_with_the_strip() {
     ] {
         b.idle(20);
         let t = track(&b.shapes).expect("长文档应画出轨道");
-        let d = segments(&b.shapes)
-            .into_iter()
-            .find(|s| (s.width - SCROLLBAR_DIVIDER).abs() < 0.01)
-            .expect("应有 1 pt 分隔线");
+        // 源码模式始终带行号栏，它的右缘也是一条 1pt 竖线（x≈75.6）；
+        // divider() 按「贴住轨道左缘」精确定位，不会误抓成行号栏的线。
+        let d = divider(&b.shapes, t).expect("应有 1 pt 分隔线");
         assert!(
             (d.a.x - t.left()).abs() < 0.01 && (d.b.x - t.left()).abs() < 0.01,
             "分隔线 x={}..{} 与轨道左缘 {} 不齐",

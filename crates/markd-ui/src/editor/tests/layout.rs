@@ -66,11 +66,11 @@ fn long_paragraph_wraps_in_editor_column() {
     assert!(quote_size.x <= 700.0, "引用块超出窗口：size={quote_size:?}");
 }
 
-/// 行号栏宽度固定为 1.5 cm（≈56.7pt，仓库口径 1cm≈37.8pt）：
+/// 行号栏宽度固定为 2 cm（≈75.6pt，仓库口径 1cm≈37.8pt）：
 /// 不随字体、行数位数、窗口或模式变化；关闭行号时为 0。
 #[test]
 fn gutter_width_is_fixed_across_line_counts() {
-    assert!((gutter_width(true) - 56.7).abs() < 0.01);
+    assert!((gutter_width(true) - 75.6).abs() < 0.01);
     assert_eq!(gutter_width(true), GUTTER_WIDTH);
     assert_eq!(gutter_width(false), 0.0);
     // 固定间距常量也不变
@@ -79,7 +79,7 @@ fn gutter_width_is_fixed_across_line_counts() {
 
 /// 行号栏锚定在编辑区最左侧：代码窗口从 700px 拉到 1500px（全窗口 /
 /// 部分窗口）时，源码模式与混合模式的行号 x 坐标都必须不变，
-/// 且数字右缘始终位于固定 1.5cm（≈56.7pt）行号栏内（距左缘 56.7-12≈44.7pt）。
+/// 且数字右缘始终位于固定 2cm（≈75.6pt）行号栏内（距左缘 75.6-12≈63.6pt）。
 #[test]
 fn gutter_stays_fixed_across_window_widths_and_modes() {
     let theme = Theme::get(crate::theme::ThemeKind::Light);
@@ -733,12 +733,20 @@ fn code_block_edit_toolbar_stays_inside_box() {
 }
 
 /// 行号栏要有可见的底色与右缘分隔线（不是一行悬空的裸数字）。
-/// 两种模式都画，竖向覆盖视口、横向恰好 1.5 cm（≈56.7pt）。
+/// 源码 / 即时渲染 / 专注 / 打字机四种模式都画，竖向覆盖视口、
+/// 横向恰好 2 cm（≈75.6pt）—— 宽度与模式无关。
 #[test]
-fn gutter_has_background_and_separator_in_both_modes() {
+fn gutter_has_background_and_separator_in_all_modes() {
     let theme = Theme::get(crate::theme::ThemeKind::Light);
     let gutter_bg = theme.bg.gamma_multiply(0.94);
-    for source_mode in [true, false] {
+    // (模式名, source_mode, focus_mode, typewriter)
+    let modes = [
+        ("源码", true, false, false),
+        ("即时渲染", false, false, false),
+        ("专注", false, true, false),
+        ("打字机", false, false, true),
+    ];
+    for (label, source_mode, focus_mode, typewriter) in modes {
         let mut images = ImageCache::new();
         let mut actions: Vec<crate::render::Action> = Vec::new();
         let mut doc = Document::new("alpha\nbeta\ngamma", None);
@@ -764,8 +772,8 @@ fn gutter_has_background_and_separator_in_both_modes() {
                     None,
                     &[],
                     source_mode,
-                    false,
-                    false,
+                    focus_mode,
+                    typewriter,
                     true, // 显示行号
                     1,
                     &mut actions,
@@ -777,11 +785,11 @@ fn gutter_has_background_and_separator_in_both_modes() {
             _ => None,
         });
         let bg = bg_rect.unwrap_or_else(|| {
-            panic!("source_mode={source_mode} 应画行号栏底色")
+            panic!("{label}模式应画行号栏底色")
         });
         assert!(
             (bg.width() - GUTTER_WIDTH).abs() < 0.5,
-            "source_mode={source_mode} 行号栏底色宽 {:.1}，应为 {GUTTER_WIDTH}",
+            "{label}模式行号栏底色宽 {:.1}，应为 {GUTTER_WIDTH}",
             bg.width()
         );
         // 分隔线：与底色右缘同 x 的竖线（theme.border 色）。
@@ -795,7 +803,185 @@ fn gutter_has_background_and_separator_in_both_modes() {
             }
             _ => false,
         });
-        assert!(has_sep, "source_mode={source_mode} 行号栏右缘应有分隔线");
+        assert!(has_sep, "{label}模式行号栏右缘应有分隔线");
         out.textures_delta.clear();
+    }
+}
+
+/// 源码模式始终显示行号栏，与全局「显示行号栏」开关无关。
+/// 回归用户反馈：开关默认关闭（含已保存为 false 的老配置）时切到源码模式
+/// 一行号都看不到。即使 `show_line_numbers=false`，源码模式也必须画出
+/// 宽 2 cm 的行号栏底色、右缘分隔线与行号数字。
+#[test]
+fn source_mode_always_shows_gutter_even_when_line_numbers_disabled() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let gutter_bg = theme.bg.gamma_multiply(0.94);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new("alpha\nbeta\ngamma", None);
+    let mut state = EditorState::default();
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1000.0, 800.0),
+        )),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |root| {
+        egui::CentralPanel::default().show(root, |ui| {
+            let c = ui.ctx().clone();
+            let _ = show_editor(
+                ui,
+                &mut doc,
+                &mut state,
+                &theme,
+                &c,
+                &mut images,
+                None,
+                &[],
+                true,  // source_mode
+                false, // focus_mode
+                false, // typewriter
+                false, // show_line_numbers —— 关键：开关关闭
+                1,
+                &mut actions,
+            );
+        });
+    });
+    let bg_rect = out.shapes.iter().find_map(|cs| match &cs.shape {
+        egui::Shape::Rect(r) if r.fill == gutter_bg => Some(r.rect),
+        _ => None,
+    });
+    let bg = bg_rect.unwrap_or_else(|| panic!("源码模式应始终画行号栏底色（开关已关闭）"));
+    assert!(
+        (bg.width() - GUTTER_WIDTH).abs() < 0.5,
+        "源码模式行号栏底色宽 {:.1}，应为 {GUTTER_WIDTH}",
+        bg.width()
+    );
+    let has_sep = out.shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::LineSegment { points, stroke } => {
+            stroke.color == theme.border
+                && points.len() == 2
+                && (points[0].x - bg.right()).abs() < 0.5
+                && (points[1].x - bg.right()).abs() < 0.5
+                && (points[1].y - points[0].y).abs() > 100.0
+        }
+        _ => false,
+    });
+    assert!(has_sep, "源码模式行号栏右缘应有分隔线");
+    // 行号数字确实画出来了（不是只有底色/分隔线的空栏）。
+    let has_digits = out
+        .shapes
+        .iter()
+        .any(|cs| matches!(&cs.shape, egui::Shape::Text(_)));
+    assert!(has_digits, "源码模式应画出行号数字");
+    out.textures_delta.clear();
+}
+
+/// 回归用户反馈：源码模式左右滑动时正文会"划过"行号栏。
+/// 机制：`ScrollArea::both` 横向滚动让 `horizontal` 里的行号占位与正文一起左移，
+/// 而 `paint_gutter` 是滚动前画好、固定在屏幕左缘的；后画的正文就盖到了行号栏上。
+/// 修复把正文的绘制裁剪到行号栏右缘以右。判据：横向滚动后，正文文字形状的
+/// `clip_rect.left()` 不得小于行号栏右缘 —— 否则文字会画进行号栏区域。
+#[test]
+fn source_mode_horizontal_scroll_does_not_cover_the_gutter() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let gutter_bg = theme.bg.gamma_multiply(0.94);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    // 一行超长 ASCII：窗口 800 宽放不下，必然出现横向滚动。
+    let long = "x".repeat(300);
+    let mut doc = Document::new(&long, None);
+    let mut state = EditorState::default();
+    let ctx = egui::Context::default();
+
+    let run = |events: Vec<egui::Event>,
+               time: f64,
+               doc: &mut Document,
+               state: &mut EditorState,
+               images: &mut ImageCache,
+               actions: &mut Vec<crate::render::Action>|
+     -> (Option<f32>, Vec<(f32, f32)>) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 900.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                let c = ui.ctx().clone();
+                let _ = show_editor(
+                    ui, doc, state, &theme, &c, images, None, &[], true, false, false, true, 1,
+                    actions,
+                );
+            });
+        });
+        // 行号栏底色矩形的右缘（正文必须止步于此）。
+        let gutter_right = out.shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) if r.fill == gutter_bg => Some(r.rect.right()),
+            _ => None,
+        });
+        // 正文文字形状的 (绘制起点 x, 裁剪左缘)。行号数字也是 Text，但它画在外层
+        // painter（不收缩裁剪）、本就待在行号栏内，必须排除——只统计正文。
+        let texts: Vec<(f32, f32)> = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) => {
+                    let s = t.galley.text();
+                    let is_line_number =
+                        !s.trim().is_empty() && s.chars().all(|ch| ch.is_ascii_digit());
+                    if s.trim().is_empty() || is_line_number {
+                        None
+                    } else {
+                        Some((t.pos.x, cs.clip_rect.left()))
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        out.textures_delta.clear();
+        (gutter_right, texts)
+    };
+
+    // 先静置几帧让布局稳定，再给一个横向滚轮（shift 修饰 = 横向滚动）。
+    let mut time = 0.0;
+    let mut last = run(vec![], time, &mut doc, &mut state, &mut images, &mut actions);
+    for _ in 0..30 {
+        time += 1.0 / 60.0;
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(-200.0, 0.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        last = run(
+            vec![egui::Event::PointerMoved(egui::pos2(400.0, 300.0)), wheel],
+            time,
+            &mut doc,
+            &mut state,
+            &mut images,
+            &mut actions,
+        );
+    }
+    let (gutter_right, texts) = last;
+    let gutter_right = gutter_right.expect("源码模式应画出行号栏底色");
+
+    assert!(!texts.is_empty(), "源码模式应画出行号文字");
+    // 关键断言：没有任何文字被允许画进行号栏（裁剪左缘不得早于行号栏右缘）。
+    // 未做裁剪时，横向滚动的正文 clip 左缘会退到视口左缘（< gutter_right），
+    // 表现为文字盖住行号栏。
+    for (pos_x, clip_left) in &texts {
+        assert!(
+            *clip_left >= gutter_right - 0.5,
+            "正文文字绘制起点 x={pos_x:.1} 的裁剪左缘 {clip_left:.1} 小于行号栏右缘 \
+             {gutter_right:.1}：横向滑动时正文会盖住行号栏",
+        );
     }
 }
