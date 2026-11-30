@@ -52,7 +52,7 @@ fn main() -> eframe::Result<()> {
     let initial = std::env::args().nth(1).map(PathBuf::from);
     #[allow(unused_mut)]
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1000.0, 600.0])
+        .with_inner_size([1300.0, 700.0])
         .with_min_inner_size([720.0, 480.0])
         .with_icon(app_icon())
         .with_title("Markd");

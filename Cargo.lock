@@ -2056,6 +2056,7 @@ dependencies = [
 name = "markd-platform"
 version = "2026.11.30"
 dependencies = [
+ "core-graphics",
  "egui",
  "markd-core",
  "muda",

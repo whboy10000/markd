@@ -66,11 +66,11 @@ fn long_paragraph_wraps_in_editor_column() {
     assert!(quote_size.x <= 700.0, "引用块超出窗口：size={quote_size:?}");
 }
 
-/// 行号栏宽度必须固定为 70px 常量：不随字体、行数位数、窗口或模式变化；
-/// 关闭行号时为 0。
+/// 行号栏宽度固定为 1.5 cm（≈56.7pt，仓库口径 1cm≈37.8pt）：
+/// 不随字体、行数位数、窗口或模式变化；关闭行号时为 0。
 #[test]
 fn gutter_width_is_fixed_across_line_counts() {
-    assert_eq!(gutter_width(true), 70.0);
+    assert!((gutter_width(true) - 56.7).abs() < 0.01);
     assert_eq!(gutter_width(true), GUTTER_WIDTH);
     assert_eq!(gutter_width(false), 0.0);
     // 固定间距常量也不变
@@ -79,7 +79,7 @@ fn gutter_width_is_fixed_across_line_counts() {
 
 /// 行号栏锚定在编辑区最左侧：代码窗口从 700px 拉到 1500px（全窗口 /
 /// 部分窗口）时，源码模式与混合模式的行号 x 坐标都必须不变，
-/// 且数字右缘始终位于固定 70px 行号栏内（距左缘 70-12=58px）。
+/// 且数字右缘始终位于固定 1.5cm（≈56.7pt）行号栏内（距左缘 56.7-12≈44.7pt）。
 #[test]
 fn gutter_stays_fixed_across_window_widths_and_modes() {
     let theme = Theme::get(crate::theme::ThemeKind::Light);
@@ -730,4 +730,72 @@ fn code_block_edit_toolbar_stays_inside_box() {
         b2.width(),
         b2.height()
     );
+}
+
+/// 行号栏要有可见的底色与右缘分隔线（不是一行悬空的裸数字）。
+/// 两种模式都画，竖向覆盖视口、横向恰好 1.5 cm（≈56.7pt）。
+#[test]
+fn gutter_has_background_and_separator_in_both_modes() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let gutter_bg = theme.bg.gamma_multiply(0.94);
+    for source_mode in [true, false] {
+        let mut images = ImageCache::new();
+        let mut actions: Vec<crate::render::Action> = Vec::new();
+        let mut doc = Document::new("alpha\nbeta\ngamma", None);
+        let mut state = EditorState::default();
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                let c = ui.ctx().clone();
+                let _ = show_editor(
+                    ui,
+                    &mut doc,
+                    &mut state,
+                    &theme,
+                    &c,
+                    &mut images,
+                    None,
+                    &[],
+                    source_mode,
+                    false,
+                    false,
+                    true, // 显示行号
+                    1,
+                    &mut actions,
+                );
+            });
+        });
+        let bg_rect = out.shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) if r.fill == gutter_bg => Some(r.rect),
+            _ => None,
+        });
+        let bg = bg_rect.unwrap_or_else(|| {
+            panic!("source_mode={source_mode} 应画行号栏底色")
+        });
+        assert!(
+            (bg.width() - GUTTER_WIDTH).abs() < 0.5,
+            "source_mode={source_mode} 行号栏底色宽 {:.1}，应为 {GUTTER_WIDTH}",
+            bg.width()
+        );
+        // 分隔线：与底色右缘同 x 的竖线（theme.border 色）。
+        let has_sep = out.shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::LineSegment { points, stroke } => {
+                stroke.color == theme.border
+                    && points.len() == 2
+                    && (points[0].x - bg.right()).abs() < 0.5
+                    && (points[1].x - bg.right()).abs() < 0.5
+                    && (points[1].y - points[0].y).abs() > 100.0
+            }
+            _ => false,
+        });
+        assert!(has_sep, "source_mode={source_mode} 行号栏右缘应有分隔线");
+        out.textures_delta.clear();
+    }
 }

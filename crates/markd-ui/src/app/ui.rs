@@ -49,16 +49,26 @@ impl MarkdApp {
                 ui.separator();
             }
             // 标题栏只留一个入口：点它回到主界面（欢迎页 + 最近打开）。
-            let home_txt = if self.home {
-                RichText::new("主界面").strong().color(self.theme.accent)
+            // 字号显式写 14：默认正文字号在这条 24pt 高的按钮里显得偏小。
+            // 选中态底色用 theme.bg 与下方主界面页面同色，和活动标签的
+            // 「一体化」画法保持同一视觉语言。
+            let home_btn = if self.home {
+                egui::Button::selectable(
+                    true,
+                    RichText::new("主界面")
+                        .strong()
+                        .size(14.0)
+                        .color(self.theme.accent),
+                )
+                .fill(self.theme.bg)
             } else {
-                RichText::new("主界面").color(self.theme.dim)
+                egui::Button::selectable(
+                    false,
+                    RichText::new("主界面").size(14.0).color(self.theme.dim),
+                )
             };
             if ui
-                .add_sized(
-                    egui::vec2(HOME_BUTTON_WIDTH, 24.0),
-                    egui::Button::selectable(self.home, home_txt),
-                )
+                .add_sized(egui::vec2(HOME_BUTTON_WIDTH, 24.0), home_btn)
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text("欢迎页与最近打开")
                 .clicked()
@@ -75,99 +85,129 @@ impl MarkdApp {
                 // 给右侧的「+ 新建」和终端图标留够位置，放不下的标签用省略号收口。
                 let budget = (ui.available_width() - NEW_TAB_BUTTON_WIDTH - 60.0).max(0.0);
                 let mut used = 0.0;
-                for i in 0..self.tabs.len() {
-                    let active = !self.home && i == self.active;
-                    let label = self.tab_display_label(i);
-                    let w = TAB_CHIP_WIDTH;
-                    if used + w > budget {
-                        let (r, _) =
-                            ui.allocate_exact_size(egui::vec2(28.0, 24.0), egui::Sense::hover());
-                        ui.painter().text(
-                            r.center(),
-                            Align2::CENTER_CENTER,
-                            "…",
-                            FontId::proportional(14.0),
-                            self.theme.dim,
-                        );
-                        break;
-                    }
-                    used += w + 6.0;
-                    let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::click());
-                    ui.painter().rect_filled(
-                        rect,
-                        egui::CornerRadius::same(6),
+                // 标签之间用更紧的间隔（浏览器标签条观感），仅在这一段生效：
+                // egui 的 item_spacing 是「加在 widget 之后」的，必须在添加标签
+                // 之前改。用 scope 隔离，菜单栏其它按钮仍用全局默认 8pt。
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.x = TAB_CHIP_GAP;
+                    for i in 0..self.tabs.len() {
+                        let active = !self.home && i == self.active;
+                        let label = self.tab_display_label(i);
+                        let w = TAB_CHIP_WIDTH;
+                        if used + w > budget {
+                            let (r, _) = ui
+                                .allocate_exact_size(egui::vec2(28.0, 24.0), egui::Sense::hover());
+                            ui.painter().text(
+                                r.center(),
+                                Align2::CENTER_CENTER,
+                                "…",
+                                FontId::proportional(14.0),
+                                self.theme.dim,
+                            );
+                            break;
+                        }
+                        used += w + TAB_CHIP_GAP;
+                        let (rect, resp) =
+                            ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::click());
                         if active {
-                            self.theme.border.gamma_multiply(0.55)
-                        } else {
-                            self.theme.border.gamma_multiply(0.25)
-                        },
-                    );
-                    ui.painter().circle_filled(
-                        egui::pos2(rect.left() + 10.0, rect.center().y),
-                        3.0,
-                        if active {
-                            self.theme.accent
-                        } else {
-                            self.theme.dim
-                        },
-                    );
-                    let text_color = if active {
-                        self.theme.text
-                    } else {
-                        self.theme.dim
-                    };
-                    let text_w = w - if active { 38.0 } else { 22.0 };
-                    let mut shown: String = label.chars().take((text_w / 7.0) as usize).collect();
-                    if shown.chars().count() < label.chars().count() {
-                        shown.pop();
-                        shown.push('…');
-                    }
-                    ui.painter().text(
-                        egui::pos2(rect.left() + 18.0, rect.center().y),
-                        Align2::LEFT_CENTER,
-                        shown,
-                        FontId::proportional(12.0),
-                        text_color,
-                    );
-                    if active {
-                        let xr = egui::Rect::from_min_size(
-                            egui::pos2(rect.right() - 18.0, rect.center().y - 7.0),
-                            egui::vec2(14.0, 14.0),
-                        );
-                        let id = ui.scope_id().with(("tab_close", self.tabs[i].uid));
-                        let xresp = ui.interact(xr, id, egui::Sense::click());
-                        if xresp.hovered() {
+                            // 浏览器式一体化（Chrome 新标签页那种「连成一块」）：
+                            // 活动标签不用悬空灰药丸，而是直接用下方内容区的底色
+                            // （theme.bg）填充，并向下延伸到标题栏底缘——页签看上去
+                            // 是从页面里「长出来」的，而不是贴在标题栏上的一块贴纸。
+                            // 四个角都留圆角：顶角圆，底角略大一点（sw/se），让页签
+                            // 两侧柔和地收进页面。底边恰好止于 TITLEBAR_HEIGHT
+                            // （不能再探入页面）：圆角挖出的部分必须露出标题栏底色
+                            // theme.panel 才看得见；若探进页面，四周同为 theme.bg，
+                            // 圆角就完全隐形了。底边与页面顶边同色，依然无缝。
+                            let strip = egui::Rect::from_min_max(
+                                egui::pos2(rect.left(), rect.top() - 2.0),
+                                egui::pos2(rect.right(), TITLEBAR_HEIGHT),
+                            );
                             ui.painter().rect_filled(
-                                xr,
-                                egui::CornerRadius::same(4),
-                                self.theme.border.gamma_multiply(0.5),
+                                strip,
+                                egui::CornerRadius {
+                                    nw: 7,
+                                    ne: 7,
+                                    sw: 8,
+                                    se: 8,
+                                },
+                                self.theme.bg,
+                            );
+                        } else {
+                            ui.painter().rect_filled(
+                                rect,
+                                egui::CornerRadius::same(6),
+                                self.theme.border.gamma_multiply(0.25),
                             );
                         }
-                        ui.painter().text(
-                            xr.center(),
-                            Align2::CENTER_CENTER,
-                            "×",
-                            FontId::proportional(13.0),
-                            if xresp.hovered() {
-                                self.theme.text
+                        ui.painter().circle_filled(
+                            egui::pos2(rect.left() + 10.0, rect.center().y),
+                            3.0,
+                            if active {
+                                self.theme.accent
                             } else {
                                 self.theme.dim
                             },
                         );
-                        if xresp.clicked() {
-                            to_close = Some(i);
+                        let text_color = if active {
+                            self.theme.text
+                        } else {
+                            self.theme.dim
+                        };
+                        let text_w = w - if active { 42.0 } else { 26.0 };
+                        // 14pt 中文字符宽约 8.2pt（粗略估计，用于截断计数）。
+                        let mut shown: String =
+                            label.chars().take((text_w / 8.2) as usize).collect();
+                        if shown.chars().count() < label.chars().count() {
+                            shown.pop();
+                            shown.push('…');
+                        }
+                        ui.painter().text(
+                            egui::pos2(rect.left() + 18.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            shown,
+                            FontId::proportional(14.0),
+                            text_color,
+                        );
+                        if active {
+                            let xr = egui::Rect::from_min_size(
+                                egui::pos2(rect.right() - 18.0, rect.center().y - 7.0),
+                                egui::vec2(14.0, 14.0),
+                            );
+                            let id = ui.scope_id().with(("tab_close", self.tabs[i].uid));
+                            let xresp = ui.interact(xr, id, egui::Sense::click());
+                            if xresp.hovered() {
+                                ui.painter().rect_filled(
+                                    xr,
+                                    egui::CornerRadius::same(4),
+                                    self.theme.border.gamma_multiply(0.5),
+                                );
+                            }
+                            ui.painter().text(
+                                xr.center(),
+                                Align2::CENTER_CENTER,
+                                "×",
+                                FontId::proportional(14.0),
+                                if xresp.hovered() {
+                                    self.theme.text
+                                } else {
+                                    self.theme.dim
+                                },
+                            );
+                            if xresp.clicked() {
+                                to_close = Some(i);
+                                clicked = true;
+                            }
+                        }
+                        if resp.clicked() && to_close.is_none() {
+                            to_switch = Some(i);
                             clicked = true;
                         }
+                        let hover = self.tab_label(i);
+                        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(hover);
                     }
-                    if resp.clicked() && to_close.is_none() {
-                        to_switch = Some(i);
-                        clicked = true;
-                    }
-                    let hover = self.tab_label(i);
-                    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(hover);
-                }
+                }); // scope 结束：item_spacing 自动恢复，不影响菜单栏其它按钮
                 if let Some(i) = to_close {
                     self.close_tab(i);
                 } else if let Some(i) = to_switch {

@@ -124,6 +124,7 @@ impl MarkdApp {
             workspace_input,
             home_search: String::new(),
             home_sort: 0,
+            home_nav: 0,
             palette: Palette::default(),
             search: SearchPanel::default(),
             find: FindPanel::default(),

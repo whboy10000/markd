@@ -346,6 +346,7 @@ fn test_app() -> MarkdApp {
         workspace_input: String::new(),
         home_search: String::new(),
         home_sort: 0,
+        home_nav: 0,
         palette: Palette::default(),
         search: SearchPanel::default(),
         find: FindPanel::default(),
@@ -4318,7 +4319,7 @@ fn titlebar_main_view_width_and_plus_button() {
     );
 }
 
-/// 恢复的标签条：+ 新建 → 出现「新标签页」标签；点标签切换、点 × 关闭。
+/// 恢复的标签条：+ 新建 → 出现「新建标签页一/二」标签；点标签切换、点 × 关闭。
 #[test]
 fn titlebar_tab_strip_creates_switches_and_closes() {
     fn center(shapes: &[egui::epaint::ClippedShape], text: &str, nth: usize) -> egui::Pos2 {
@@ -4355,14 +4356,15 @@ fn titlebar_tab_strip_creates_switches_and_closes() {
     click_at(&ctx, &mut app, &mut frame, plus);
     assert!(!app.home && app.tabs.len() == 1, "+ 应新建标签并离开首页");
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let _ = center(&shapes, "新标签页", 0);
+    let _ = center(&shapes, "新建标签页一", 0);
     let _ = center(&shapes, "×", 0);
 
-    // 再建一个，点回第一个标签切换。
+    // 再建一个，默认名应递增为「新建标签页二」，点回第一个标签切换。
     app.new_document();
     assert_eq!(app.active, 1);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let first = center(&shapes, "新标签页", 0);
+    let _ = center(&shapes, "新建标签页二", 0);
+    let first = center(&shapes, "新建标签页一", 0);
     click_at(&ctx, &mut app, &mut frame, first);
     assert_eq!(app.active, 0, "点第一个标签应切回第一个文档");
 
@@ -4372,6 +4374,108 @@ fn titlebar_tab_strip_creates_switches_and_closes() {
     click_at(&ctx, &mut app, &mut frame, close);
     assert_eq!(app.tabs.len(), 1, "× 应只关闭激活标签");
     assert_eq!(app.active, 0);
+}
+
+/// 标签之间的间隔要紧凑（浏览器式），不是 egui 默认的 8pt：
+/// 两个同宽标签的文字中心间距应恰为 TAB_CHIP_WIDTH + TAB_CHIP_GAP。
+#[test]
+fn titlebar_tabs_use_a_tight_gap() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.new_document();
+    app.new_document(); // 「新建标签页一」「新建标签页二」两个标签。
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    let centers: Vec<f32> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t)
+                if t.galley.text().starts_with("新建标签页") && t.pos.y < TITLEBAR_HEIGHT =>
+            {
+                Some((t.pos + t.galley.rect.center().to_vec2()).x)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(centers.len(), 2, "应有两个标签文字");
+    let measured = (centers[1] - centers[0]).abs();
+    let expected = TAB_CHIP_WIDTH + TAB_CHIP_GAP;
+    assert!(
+        (measured - expected).abs() < 1.5,
+        "标签中心间距 {measured} 应约等于 标签宽 {TAB_CHIP_WIDTH} + 间隔 {TAB_CHIP_GAP} = {expected}"
+    );
+}
+
+/// 连续新建的未命名标签，默认名按「新建标签页一/二/三」递增，
+/// 关掉旧的再建也不复用序号（避免两个标签同名）。
+#[test]
+fn untitled_tabs_get_increasing_default_names() {
+    let mut app = test_app();
+    assert!(app.tabs.is_empty());
+    app.new_document();
+    assert_eq!(app.tab_display_label(0), "新建标签页一");
+    app.new_document();
+    assert_eq!(app.tab_display_label(0), "新建标签页一");
+    assert_eq!(app.tab_display_label(1), "新建标签页二");
+    app.close_tab(1);
+    app.new_document();
+    assert_eq!(
+        app.tab_display_label(1),
+        "新建标签页三",
+        "序号不应复用已关闭的标签"
+    );
+}
+
+/// 拖入的 .md 文件应用即时渲染模式（Hybrid View）打开，而不是继承全局的源码模式。
+#[test]
+fn dropping_md_file_switches_off_source_mode() {
+    use eframe::App as _;
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct TestDroppedFile(std::path::PathBuf);
+    impl egui::DroppedFile for TestDroppedFile {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            std::fs::read(&self.0).map_err(|e| e.to_string())
+        }
+    }
+
+    // 准备一个真实的 .md 文件。
+    let path = std::env::temp_dir().join(format!("markd-drop-{}.md", std::process::id()));
+    std::fs::write(&path, "# 拖入的文档\n\n正文").expect("临时文件应可写");
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.config.source_mode = true; // 用户此前正处在源码模式。
+    let tabs_before = app.tabs.len();
+
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 800.0),
+        )),
+        dropped_files: vec![Arc::new(TestDroppedFile(path.clone())) as _],
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |root| {
+        let mut root = egui::Ui::new(
+            root.ctx().clone(),
+            egui::Id::unique("markd_test_root"),
+            egui::UiBuilder::new(),
+        );
+        app.ui(&mut root, &mut frame);
+    });
+    out.textures_delta.clear();
+
+    assert!(!app.config.source_mode, "拖入 md 后应回到即时渲染模式");
+    assert_eq!(app.tabs.len(), tabs_before + 1, "拖入的 md 应作为新标签打开");
+    assert!(!app.home, "拖入文件后应离开主界面");
+    let _ = std::fs::remove_file(&path);
 }
 
 /// 格式工具条总高 3.2 cm，上 0.7 cm 留白、下 2.5 cm 放按钮，中间一条横线。
@@ -5336,21 +5440,115 @@ fn home_view_only_has_actions_search_and_recent_table() {
         "文件大小",
         "本地文件",
         "Cargo.toml",
+        // 侧栏占位导航（照参考图加回）：工作台/云文件/团队空间/回收站 + 底部两项。
+        "工作台",
+        "云文件",
+        "团队空间",
+        "回收站",
+        "个人中心",
+        "选项",
     ] {
         assert!(has(text), "主界面应渲染「{text}」");
     }
-    for text in [
-        "开始",
-        "工作台",
-        "云文件",
-        "选项",
-        "个人中心",
-        "推荐",
-        "空白文档",
-        "插入",
-    ] {
+    for text in ["开始", "推荐", "空白文档", "插入"] {
         assert!(!has(text), "主界面不应渲染「{text}」");
     }
+}
+
+/// 侧栏占位导航：点「云文件」只把高亮挪过去，不离开主界面、不打开任何文档。
+/// 后续接上真实业务时，这条测试应改成断言对应页面/动作。
+#[test]
+fn home_nav_click_only_moves_highlight() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.home_nav, 0, "默认应高亮第一项「工作台」");
+
+    let target = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "云文件" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("应渲染「云文件」导航行");
+
+    // egui 的 clicked 在松开帧触发：先按下、再松开。
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: target,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        }],
+    );
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: target,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
+    );
+    assert_eq!(app.home_nav, 1, "点击「云文件」后高亮应挪过去");
+    assert!(app.home, "点占位导航不应离开主界面");
+}
+
+/// 活动标签要和下方页面「一体化」（Chrome 式新标签页）：胶囊用内容区底色
+/// （theme.bg）填充并向下延伸到标题栏底缘，而不是一块悬空的灰色药丸。
+#[test]
+fn active_tab_chip_merges_with_content_below() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.new_document(); // 开一个「新建标签页一」，标签条随即出现。
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    let label = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "新建标签页一" => Some(t.pos.x),
+            _ => None,
+        })
+        .expect("标题栏应有「新建标签页一」标签");
+
+    // 同一列上必须有一块 theme.bg 矩形填充，且底缘一直铺到标题栏底部。
+    let has_bg_strip = shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::Rect(r) => {
+            r.fill == app.theme.bg
+                && r.rect.min.x <= label
+                && r.rect.max.x >= label
+                && r.rect.min.y < 20.0
+                && r.rect.max.y >= TITLEBAR_HEIGHT - 0.5
+        }
+        _ => false,
+    });
+    assert!(
+        has_bg_strip,
+        "活动标签应有延伸到标题栏底缘的 theme.bg 填充（一体化画法）"
+    );
+
+    // 底缘圆角：页签四个角都圆，尤其底部两角要把 fill 柔和地收进页面，
+    // 不能再退回上一版的「顶圆底直角」硬切。
+    let has_rounded_bottom = shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::Rect(r) => {
+            r.fill == app.theme.bg
+                && r.rect.min.x <= label
+                && r.rect.max.x >= label
+                && r.corner_radius.sw > 0
+                && r.corner_radius.se > 0
+        }
+        _ => false,
+    });
+    assert!(has_rounded_bottom, "活动标签底缘两角应有圆角，柔和收进页面");
 }
 
 /// 插入选项卡的「视频」盒子：点开弹窗，粘贴 B 站链接后插入 ```video 围栏；

@@ -476,6 +476,15 @@ impl MarkdApp {
                 .map(|e| e.eq_ignore_ascii_case("md"))
                 .unwrap_or(false)
             {
+                // 拖进来的文档一律用即时渲染（Hybrid View）展示：源码模式是
+                // 全局持久配置，若用户正开着它，新拖入的文件会继承源码视图，
+                // 看起来像"拖进来只看到原始 Markdown"。这里先关掉它并保存，
+                // 下次启动也不会莫名回到源码模式。源码/专注/打字机互斥，
+                // 源码开着时后两者本就为 false，无需一起处理。
+                if self.config.source_mode {
+                    self.config.source_mode = false;
+                    self.config.save();
+                }
                 self.open_file(path);
             } else if workspace::is_image(&path.to_string_lossy()) {
                 let base = self.doc.path.as_ref().and_then(|p| p.parent());

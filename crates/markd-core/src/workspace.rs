@@ -38,7 +38,8 @@ impl Language {
 }
 
 fn default_sidebar_width() -> f32 {
-    240.0
+    // 5 厘米：egui 的 pt 按 96 pt/英寸 约定换算，5 / 2.54 * 96 ≈ 189。
+    189.0
 }
 
 fn default_show_line_numbers() -> bool {
@@ -290,7 +291,7 @@ impl Default for Config {
             line_height: 1.4,
             workspace: None,
             show_sidebar_header: true,
-            sidebar_width: 240.0,
+            sidebar_width: 189.0,
             show_workspace_bar: false,
             show_toolbar: false,
             show_line_numbers: false,
@@ -580,7 +581,7 @@ mod tests {
         assert_eq!(c.line_height, 1.4, "老配置的源码行距应落 1.4");
         assert!(!c.theme_follow_system, "老配置不该凭空开启跟随系统");
         assert!(c.show_sidebar_header);
-        assert_eq!(c.sidebar_width, 240.0);
+        assert_eq!(c.sidebar_width, 189.0);
         assert!(!c.show_workspace_bar);
         // 旧配置缺字段时保留工具条，避免老用户升级后功能栏突然消失。
         assert!(c.show_toolbar);

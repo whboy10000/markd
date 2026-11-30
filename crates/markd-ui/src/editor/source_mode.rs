@@ -165,6 +165,11 @@ pub(super) fn show_source_mode(
         .id_salt("source_scroll")
         .auto_shrink([false, false])
         .show_viewport(ui, |ui, view| {
+            // 行号栏底色 + 右缘分隔线：画在视口裁剪区、滚动之前，固定在屏幕上
+            // 不随内容滚动（与下面按 clip_rect 定位的行号数字对齐）。
+            if show_line_numbers {
+                paint_gutter(ui, theme, gutter_w);
+            }
             // 只把视口附近的行交给 TextEdit：整篇 1000 万字一次性排版要 6 秒，
             // 而一屏只有几十行。上下用 add_space 撑出等价的内容高度，
             // 滚动条与可滚范围跟整篇显示时一致。

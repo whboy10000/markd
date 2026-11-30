@@ -2,19 +2,52 @@
 
 use super::*;
 
-/// 行号栏（gutter）的固定宽度：70px，三种模式（源码 / 混合 / 专注）共用。
+/// 行号栏（gutter）的固定宽度：1.5 cm，三种模式（源码 / 混合 / 专注）共用。
+/// 仓库口径 1 cm ≈ 37.8 pt（与标题栏、滚动条同一换算），故 1.5 cm ≈ 56.7 pt。
 ///
 /// 设计要点：宽度是常量，不随窗口大小、字体字号、行数位数或模式变化，
 /// 也不参与版心居中 —— 行号栏始终锚定在编辑区最左侧，正文紧接其后。
 /// 超过 4 位的超大文档行号会挤占行号栏左侧留白，但不会改变栏宽。
-pub(super) const GUTTER_WIDTH: f32 = 70.0;
+pub(super) const GUTTER_WIDTH: f32 = 1.5 * 37.8;
 
 pub(super) fn gutter_width(show: bool) -> f32 {
     if show { GUTTER_WIDTH } else { 0.0 }
 }
 
+/// 画行号栏的底色与右缘分隔线，让这一栏"看得见"而不只是浮着几个数字。
+///
+/// 用视口裁剪区的 top/bottom 作竖向范围、left 作横向起点：这一块固定在屏幕
+/// 上不随滚动移动，与行号数字（同样按 clip_rect 定位）对齐。`top..bottom`
+/// 之外的上下占位区不涂色，免得滚到中部时栏背景在视口外白画。
+pub(super) fn paint_gutter(
+    ui: &egui::Ui,
+    theme: &crate::theme::Theme,
+    gutter_w: f32,
+) {
+    if gutter_w <= 0.0 {
+        return;
+    }
+    let clip = ui.clip_rect();
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(clip.left(), clip.top()),
+        egui::pos2(clip.left() + gutter_w, clip.bottom()),
+    );
+    // 比编辑区底色略深一档：浅色主题看着是淡灰栏，深色主题是略暗栏，
+    // gamma_multiply 对两套主题都保持可读，不抢正文。
+    ui.painter()
+        .rect_filled(rect, 0.0, theme.bg.gamma_multiply(0.94));
+    // 右缘一条线把行号栏和正文分开（1 物理像素，深浅主题都用 border 色）。
+    ui.painter().line_segment(
+        [
+            egui::pos2(rect.right(), clip.top()),
+            egui::pos2(rect.right(), clip.bottom()),
+        ],
+        egui::Stroke::new(1.0, theme.border),
+    );
+}
+
 /// 行号数字右缘相对 gutter 右缘的缩进（行号与正文之间的间距），三种模式共用。
-/// 固定 70px 栏宽下留 12px，保证最大字号（26pt）的 4 位行号仍能完整显示。
+/// 1.5 cm（≈56.7pt）栏宽下留 12pt，数字区约 44.7pt，常规 4 位行号可完整显示。
 pub(super) const GUTTER_PAD: f32 = 12.0;
 
 /// 编辑区竖向滚动条宽度：0.5 cm（仓库口径 1 cm ≈ 37.8 pt，与 `app` 里标题栏尺寸的注释同一换算）。
@@ -383,6 +416,11 @@ pub fn show_editor(
                 doc.ensure_inline(idx);
             }
             let blocks = &doc.blocks;
+            // 行号栏底色 + 右缘分隔线：画在滚动视口的裁剪区里，固定在屏幕上，
+            // 不随正文滚动移动，和逐块绘制的行号数字（按 viewport_left 定位）对齐。
+            if show_line_numbers {
+                paint_gutter(ui, theme, gutter_w);
+            }
             ui.horizontal_top(|ui| {
                 // 显示行号时行号栏从最左侧开始，正文紧随其后；关闭行号时保持版心居中。
                 let pad = if show_line_numbers {

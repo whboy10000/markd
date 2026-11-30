@@ -17,6 +17,39 @@ pub(super) const HTML_PRESETS: [(&str, &str); 4] = [
     ("换行", "<br>"),
 ];
 
+/// 把正整数转成中文数字，用于未命名标签的默认名（新建标签页一 / 二 / …）。
+/// 常用范围按中文习惯拼：11=十一、20=二十、21=二十一、101=一百零一。
+/// 超出 999 直接退回阿拉伯数字，免得默认名长得离谱。
+fn chinese_number(n: usize) -> String {
+    const D: [&str; 10] = [
+        "零", "一", "二", "三", "四", "五", "六", "七", "八", "九",
+    ];
+    if n == 0 {
+        return "零".to_string();
+    }
+    if n > 999 {
+        return n.to_string();
+    }
+    if n < 10 {
+        return D[n].to_string();
+    }
+    if n < 20 {
+        return format!("十{}", if n == 10 { "" } else { D[n - 10] });
+    }
+    if n < 100 {
+        let (tens, ones) = (n / 10, n % 10);
+        return format!("{}{}{}", D[tens], "十", if ones == 0 { "" } else { D[ones] });
+    }
+    let (hundreds, rest) = (n / 100, n % 100);
+    let head = format!("{}百", D[hundreds]);
+    if rest == 0 {
+        return head;
+    }
+    if rest < 10 {
+        return format!("{head}零{}", D[rest]);
+    }
+    format!("{head}{}", chinese_number(rest))
+}
 
 impl MarkdApp {
     /// 大纲显隐开关：正在显示时切回文件树（隐藏），否则显示大纲面板。
@@ -102,7 +135,9 @@ impl MarkdApp {
         }
     }
 
-    /// 标题栏标签的显示名：未命名文档统一叫「新标签页」，已保存的沿用文件名。
+    /// 标题栏标签的显示名：未命名文档按新建顺序叫「新建标签页一 / 二 / …」，
+    /// 已保存的沿用文件名。序号来自 Tab.seq（新建时递增），关掉旧标签后新建
+    /// 不会重用同名，避免两个标签都叫「新建标签页一」。
     pub(super) fn tab_display_label(&self, i: usize) -> String {
         let Some(t) = self.tabs.get(i) else {
             return String::new();
@@ -111,7 +146,7 @@ impl MarkdApp {
         if named {
             self.tab_label(i)
         } else {
-            "新标签页".to_string()
+            format!("新建标签页{}", chinese_number(t.seq.max(1)))
         }
     }
 
@@ -694,4 +729,28 @@ pub(crate) fn open_with_default_app(path: &std::path::Path) -> std::io::Result<(
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     return Err(std::io::Error::other("当前平台不支持打开外部文件"));
     cmd.spawn().map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 未命名标签的默认名序号用中文数字，覆盖常用范围。
+    #[test]
+    fn chinese_number_covers_common_counts() {
+        assert_eq!(chinese_number(1), "一");
+        assert_eq!(chinese_number(2), "二");
+        assert_eq!(chinese_number(9), "九");
+        assert_eq!(chinese_number(10), "十");
+        assert_eq!(chinese_number(11), "十一");
+        assert_eq!(chinese_number(20), "二十");
+        assert_eq!(chinese_number(21), "二十一");
+        assert_eq!(chinese_number(99), "九十九");
+        assert_eq!(chinese_number(100), "一百");
+        assert_eq!(chinese_number(101), "一百零一");
+        assert_eq!(chinese_number(999), "九百九十九");
+        // 超出常用范围退回阿拉伯数字，避免默认名长得离谱。
+        assert_eq!(chinese_number(1000), "1000");
+    }
+
 }

@@ -31,8 +31,8 @@ mod graph;
 mod home;
 mod lifecycle;
 pub(crate) mod menu;
-mod pandoc_export;
 mod paint;
+mod pandoc_export;
 mod pdf_export;
 mod tabs;
 #[cfg(test)]
@@ -115,8 +115,11 @@ const TITLEBAR_HEIGHT: f32 = 38.0;
 const HOME_BUTTON_WIDTH: f32 = 113.4;
 /// 标题栏「+ 新建」按钮宽度：标签条末尾的小方块，约 40 pt。
 const NEW_TAB_BUTTON_WIDTH: f32 = 40.0;
-/// 标题栏标签宽度：所有标签同宽的圆角胶囊。
-const TAB_CHIP_WIDTH: f32 = 136.0;
+/// 标题栏标签宽度：所有标签同宽的圆角胶囊。148 pt 放得下 14pt 字号的长文档名。
+const TAB_CHIP_WIDTH: f32 = 148.0;
+/// 标签之间的间隔。egui 默认 item_spacing.x 是 8pt，浏览器式标签条里显得太松；
+/// 标签循环内单独把它压到 3pt（用 ui.scope 隔离，不影响菜单栏其它按钮间距）。
+const TAB_CHIP_GAP: f32 = 3.0;
 
 /// 格式工具条总高度 3.2 cm ≈ 121 pt；上 0.7 cm（≈26.5 pt）留白备用，
 /// 下 2.5 cm（≈94.5 pt）放现有按钮，中间一条横线分隔。
@@ -263,6 +266,8 @@ pub struct MarkdApp {
     home_search: String,
     /// 首页「最近文档」排序：0 按打开时间、1 按名称、2 按大小。
     home_sort: u8,
+    /// 首页侧栏选中的导航项下标（HOME_NAV 顺序）。目前只是高亮占位，业务后续再接。
+    home_nav: usize,
     palette: Palette,
     search: SearchPanel,
     /// 文档内查找/替换弹窗（Cmd/Ctrl+F、Ctrl+H）。
