@@ -118,24 +118,28 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
     match icon {
         "undo" => painter_undo_redo(painter, rect, Color32::TRANSPARENT, fg, false),
         "redo" => painter_undo_redo(painter, rect, Color32::TRANSPARENT, fg, true),
+        // 折叠按钮的两态必须都是对称的 V / ∧：之前 down 态第二条线
+        // 收在 (6, 3)，画成「斜线 + 水平尾巴」，看起来像折坏的箭头。
         "chevron_up" => {
+            let apex = c + egui::vec2(0.0, -3.0);
             painter.line_segment(
-                [c + egui::vec2(-6.0, 3.0), c + egui::vec2(0.0, -3.0)],
-                egui::Stroke::new(1.8, fg),
+                [c + egui::vec2(-5.5, 2.5), apex],
+                egui::Stroke::new(1.6, fg),
             );
             painter.line_segment(
-                [c + egui::vec2(0.0, -3.0), c + egui::vec2(6.0, 3.0)],
-                egui::Stroke::new(1.8, fg),
+                [apex, c + egui::vec2(5.5, 2.5)],
+                egui::Stroke::new(1.6, fg),
             );
         }
         "chevron_down" => {
+            let apex = c + egui::vec2(0.0, 3.0);
             painter.line_segment(
-                [c + egui::vec2(-6.0, -3.0), c + egui::vec2(0.0, 3.0)],
-                egui::Stroke::new(1.8, fg),
+                [c + egui::vec2(-5.5, -2.5), apex],
+                egui::Stroke::new(1.6, fg),
             );
             painter.line_segment(
-                [c + egui::vec2(0.0, 3.0), c + egui::vec2(6.0, 3.0)],
-                egui::Stroke::new(1.8, fg),
+                [apex, c + egui::vec2(5.5, -2.5)],
+                egui::Stroke::new(1.6, fg),
             );
         }
         "search" => painter_search_icon(painter, rect, Color32::TRANSPARENT, fg),
@@ -415,6 +419,22 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
             painter.line_segment([bottom, c + egui::vec2(-4.0, 6.0)], stroke);
             painter.line_segment([bottom, c + egui::vec2(4.0, 6.0)], stroke);
         }
+        // 两个占位比对按钮的图标：只做视觉区分，不绑定任何业务。
+        "doc_diff" => {
+            for dx in [-5.0, 5.0] {
+                painter.rect_stroke(
+                    egui::Rect::from_center_size(c + egui::vec2(dx, 0.0), egui::vec2(10.0, 14.0)),
+                    egui::CornerRadius::same(1),
+                    stroke,
+                    egui::StrokeKind::Outside,
+                );
+            }
+            painter.line_segment(
+                [c + egui::vec2(0.0, -7.0), c + egui::vec2(0.0, 7.0)],
+                stroke,
+            );
+        }
+        "en_diff" => text("Aa", 15.0, c),
         "snapshot" => {
             painter.circle_stroke(c, 11.0, stroke);
             painter.line_segment([c, c + egui::vec2(0.0, -7.0)], stroke);

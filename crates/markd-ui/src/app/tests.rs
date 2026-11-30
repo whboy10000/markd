@@ -3910,34 +3910,21 @@ fn backspace_at_first_char_of_code_block_keeps_it_code() {
     assert_eq!(app.editor.last_cursor, 0, "光标应原地不动");
 }
 
-/// 工具条上「行内公式 / 公式块 / 代码块公式」三个平铺按钮收成一个「公式」下拉：
-/// 未展开时工具条上没有那三个标签，展开后底下正好三项，点哪一项就执行哪个插入。
-/// 仅在「插入」选项卡可见（开始页已移除）。
+/// 原「插入」页的「公式」下拉已拆成三个独立盒子，只放在「代码和公式」选项卡。
 #[test]
-fn toolbar_formula_dropdown_holds_three_items() {
+fn toolbar_formula_boxes_are_flat_in_code_formula_tab() {
     let labels = ["行内公式", "公式块", "代码块公式"];
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
     app.doc = Document::new("正文一段", None);
     app.home = false;
-    app.toolbar_tab = ToolbarTab::Insert; // 仅插入页可见
     for _ in 0..3 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
 
-    // 文字形状 → 它的屏幕中心；`top` 只认工具条那一条（标题栏之下、工具条底之上）。
-    let find = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
-        shapes.iter().find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == name => {
-                Some(t.pos + t.galley.rect.center().to_vec2())
-            }
-            _ => None,
-        })
-    };
+    // 只认工具条下半区的文字，避开上方同名的功能区选项卡。
     let top = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
-        // 不能先 find 再过滤：上方功能区选项卡也叫「插入」，会先命中但被过滤掉，
-        // 后面的工具盒子就没机会被看到了。这里对每个同文字形状逐个判断 y。
         shapes.iter().find_map(|cs| match &cs.shape {
             egui::Shape::Text(t) if t.galley.text() == name => {
                 let p = t.pos + t.galley.rect.center().to_vec2();
@@ -3960,49 +3947,35 @@ fn toolbar_formula_dropdown_holds_three_items() {
             }
         };
 
+    // 插入页不再有汇总「公式」下拉，也不平铺这三项。
+    app.toolbar_tab = ToolbarTab::Insert;
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    for label in labels.iter().chain(std::iter::once(&"公式")) {
+        assert!(
+            top(&shapes, label).is_none(),
+            "插入页不该再有「{label}」入口"
+        );
+    }
+
+    // 代码和公式页：三个盒子平铺，点哪个就插哪个。
+    app.toolbar_tab = ToolbarTab::CodeAndFormula;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     for label in labels {
         assert!(
-            top(&shapes, label).is_none(),
-            "工具条不该再平铺「{label}」，它要收进「公式」下拉"
+            top(&shapes, label).is_some(),
+            "代码和公式页应有独立的「{label}」盒子"
         );
     }
-    let btn = top(&shapes, "公式").expect("工具条上要有「公式」下拉");
-
-    // 展开：三项都必须在弹出的菜单里。
-    click(&mut app, &ctx, &mut frame, btn);
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let items: Vec<egui::Pos2> = labels
-        .iter()
-        .filter_map(|l| find(&shapes, l))
-        .filter(|p| p.y > btn.y)
-        .collect();
-    assert_eq!(
-        items.len(),
-        labels.len(),
-        "「公式」下拉展开后应有三项，实际找到 {} 项",
-        items.len()
-    );
-
-    // 点第三项「代码块公式」：真的插入 ```math 块，菜单随后收起。
-    let math_code = find(&shapes, "代码块公式").expect("代码块公式项");
+    let math_code = top(&shapes, "代码块公式").expect("代码块公式盒子");
     click(&mut app, &ctx, &mut frame, math_code);
     assert!(
         app.doc.source().contains("```math"),
         "点「代码块公式」应插入公式代码块，实际 {:?}",
         app.doc.source()
     );
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert!(
-        find(&shapes, "代码块公式").is_none(),
-        "选完一项后下拉要收起，不该还挂着菜单项"
-    );
 
-    // 再展开点第一项「行内公式」：插入 $...$。
-    let btn = top(&shapes, "公式").expect("工具条上要有「公式」下拉");
-    click(&mut app, &ctx, &mut frame, btn);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let inline = find(&shapes, "行内公式").expect("行内公式项");
+    let inline = top(&shapes, "行内公式").expect("行内公式盒子");
     click(&mut app, &ctx, &mut frame, inline);
     assert!(
         app.doc.source().contains("$E = mc^2$"),
@@ -4083,32 +4056,19 @@ fn quote_bar_geometry_is_identical_in_both_states() {
     );
 }
 
-/// 工具条「代码」下拉：行内代码 / 代码块 / 代码组 三项收在一起，
-/// 工具条下半区不平铺这三项；原「插入」下拉已展开成独立盒子。
-/// 仅在「插入」选项卡可见（开始页已移除）。
+/// 原「插入」页的「代码」下拉已拆成三个独立盒子，只放在「代码和公式」选项卡。
 #[test]
-fn toolbar_code_dropdown_holds_three_items() {
+fn toolbar_code_boxes_are_flat_in_code_formula_tab() {
     let labels = ["行内代码", "代码块", "代码组"];
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
     app.doc = Document::new("正文一段", None);
     app.home = false;
-    app.toolbar_tab = ToolbarTab::Insert; // 仅插入页可见
     for _ in 0..3 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
-    let find = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
-        shapes.iter().find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == name => {
-                Some(t.pos + t.galley.rect.center().to_vec2())
-            }
-            _ => None,
-        })
-    };
     let top = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
-        // 不能先 find 再过滤：上方功能区选项卡也叫「插入」，会先命中但被过滤掉，
-        // 后面的工具盒子就没机会被看到了。这里对每个同文字形状逐个判断 y。
         shapes.iter().find_map(|cs| match &cs.shape {
             egui::Shape::Text(t) if t.galley.text() == name => {
                 let p = t.pos + t.galley.rect.center().to_vec2();
@@ -4131,31 +4091,26 @@ fn toolbar_code_dropdown_holds_three_items() {
             }
         };
 
-    // 工具条上只该有「代码」这一个入口。
+    // 插入页不再有汇总「代码」下拉，也不平铺这三项。
+    app.toolbar_tab = ToolbarTab::Insert;
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    for label in labels.iter().chain(std::iter::once(&"代码")) {
+        assert!(
+            top(&shapes, label).is_none(),
+            "插入页不该再有「{label}」入口"
+        );
+    }
+
+    // 代码和公式页：三个盒子平铺，点「代码组」真的插入代码组围栏。
+    app.toolbar_tab = ToolbarTab::CodeAndFormula;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     for label in labels {
         assert!(
-            top(&shapes, label).is_none(),
-            "工具条不该再平铺「{label}」，它要收进「代码」下拉"
+            top(&shapes, label).is_some(),
+            "代码和公式页应有独立的「{label}」盒子"
         );
     }
-    let btn = top(&shapes, "代码").expect("工具条上要有「代码」下拉");
-
-    // 展开：三项齐全。
-    click(&mut app, &ctx, &mut frame, btn);
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let missing: Vec<&str> = labels
-        .iter()
-        .copied()
-        .filter(|l| find(&shapes, l).is_none())
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "「代码」下拉展开后三项都要在，缺失 {missing:?}"
-    );
-
-    // 点「代码组」：真的插入代码组围栏。
-    let group = find(&shapes, "代码组").expect("代码组项");
+    let group = top(&shapes, "代码组").expect("代码组盒子");
     click(&mut app, &ctx, &mut frame, group);
     assert!(
         app.doc.source().contains("````code-group"),
@@ -4163,19 +4118,12 @@ fn toolbar_code_dropdown_holds_three_items() {
         app.doc.source()
     );
 
-    // 原「插入」下拉已展开成独立盒子，下半区不再有汇总的「插入」入口；
-    // 代码三项也仍只收在「代码」下拉里，不平铺到工具条。
+    // 下半区不该再有「插入」汇总入口。
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(
         top(&shapes, "插入").is_none(),
         "下半区不该再有「插入」下拉按钮"
     );
-    for label in labels {
-        assert!(
-            top(&shapes, label).is_none(),
-            "「{label}」仍应收在「代码」下拉里，不该平铺到工具条"
-        );
-    }
 }
 
 /// 跑一帧并指定系统深浅档（测「跟随系统」用；普通帧脚手架不带这个字段）。
@@ -4471,7 +4419,7 @@ fn toolbar_is_split_by_a_divider_after_reserved_space() {
             _ => None,
         })
         .collect();
-    for label in ["开始", "插入", "页面样式", "高级", "视图", "工具", "AI"] {
+    for label in ["开始", "插入", "代码和公式", "高级", "视图", "工具", "AI"] {
         assert!(
             upper_labels.contains(&label),
             "上半区应有「{label}」选项卡，实际 {upper_labels:?}"
@@ -4480,7 +4428,7 @@ fn toolbar_is_split_by_a_divider_after_reserved_space() {
     assert!(
         upper_labels
             .iter()
-            .all(|l| ["开始", "插入", "页面样式", "高级", "视图", "工具", "AI"].contains(l)),
+            .all(|l| ["开始", "插入", "代码和公式", "高级", "视图", "工具", "AI"].contains(l)),
         "上半区只该有七个选项卡文字，实际 {upper_labels:?}"
     );
 }
@@ -4777,6 +4725,22 @@ fn toolbar_insert_items_are_separate_boxes() {
             "插入页应有独立的「{label}」盒子"
         );
     }
+    // 公式 / 代码两组下拉连同展开项都已迁到「代码和公式」页。
+    for label in [
+        "公式",
+        "代码",
+        "行内公式",
+        "公式块",
+        "代码块公式",
+        "行内代码",
+        "代码块",
+        "代码组",
+    ] {
+        assert!(
+            label_pos(&shapes, label).is_none(),
+            "「{label}」已迁到代码和公式页，不该留在插入页"
+        );
+    }
 
     // 逐个真实点击可安全验证的命令（上传图片会弹系统文件框，只验按钮存在）。
     for (label, expect) in [
@@ -4863,10 +4827,33 @@ fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
     assert_eq!(app.toolbar_tab, ToolbarTab::Start);
     assert!(text_center(&shapes, "加粗", TOOLBOX_AREA_TOP, TOP_BARS_HEIGHT).x > 0.0);
 
-    let tab = text_center(&shapes, "页面样式", tab_range.0, tab_range.1);
+    let tab = text_center(&shapes, "代码和公式", tab_range.0, tab_range.1);
     click(&ctx, &mut app, &mut frame, tab);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert_eq!(app.toolbar_tab, ToolbarTab::PageStyle);
+    assert_eq!(app.toolbar_tab, ToolbarTab::CodeAndFormula);
+    for label in [
+        "行内公式",
+        "公式块",
+        "代码块公式",
+        "行内代码",
+        "代码块",
+        "代码组",
+    ] {
+        assert!(
+            toolbox_text(&shapes, label),
+            "代码和公式页应有「{label}」盒子"
+        );
+    }
+    assert!(
+        !toolbox_text(&shapes, "公式") && !toolbox_text(&shapes, "代码"),
+        "两组下拉已拆开，不该再有汇总的「公式」/「代码」盒子"
+    );
+
+    // 「视图」仍是留白占位，点它不该画出工具盒子。
+    let tab = text_center(&shapes, "视图", tab_range.0, tab_range.1);
+    click(&ctx, &mut app, &mut frame, tab);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.toolbar_tab, ToolbarTab::View);
     assert!(
         !shapes
             .iter()
@@ -4990,7 +4977,31 @@ fn toolbar_collapse_button_folds_tool_area() {
         let right = pts.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
         let top = pts.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
         let bottom = pts.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
-        egui::pos2((left + right) * 0.5, (top + bottom) * 0.5)
+        let center_x = (left + right) * 0.5;
+        // V / ∧ 的两个端点必须同高且分居中线两侧。旧的 down 态把一端画成
+        // (6, 3) 水平尾巴，端点落在中线和右边——这里直接钉住对称性。
+        let at_extreme = |y: f32| {
+            // 两条线段共用顶点，顶点会被收集两次；按 x 去重再看端点。
+            let mut xs: Vec<f32> = pts
+                .iter()
+                .filter(|p| (p.y - y).abs() < 0.5)
+                .map(|p| p.x)
+                .collect();
+            xs.sort_by(|a, b| a.total_cmp(b));
+            xs.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+            xs
+        };
+        let ends = if at_extreme(top).len() == 2 {
+            at_extreme(top)
+        } else {
+            assert_eq!(at_extreme(bottom).len(), 2, "chevron 应有两条对称斜线");
+            at_extreme(bottom)
+        };
+        assert!(
+            ends.iter().any(|x| *x < center_x) && ends.iter().any(|x| *x > center_x),
+            "chevron 两端应分居中线两侧，实际 {ends:?} / center {center_x}"
+        );
+        egui::pos2(center_x, (top + bottom) * 0.5)
     }
 
     fn click_chevron(
@@ -5156,20 +5167,36 @@ fn toolbar_button_boxes_are_centered() {
         "宽窗口里开始页盒子组应居中，实际中心 {start_center}"
     );
 
-    // 插入页展开后有 15 个盒子（含「文件」附件与「HTML 内嵌」），1280 宽下仍应居中。
+    // 插入页拆走公式 / 代码两组后剩 13 个盒子，1280 宽下仍应居中。
     app.toolbar_tab = ToolbarTab::Insert;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let insert_rects = box_rects(&shapes);
     assert_eq!(
         insert_rects.len(),
-        15,
-        "插入页应有 15 个盒子，实际 {}",
+        13,
+        "插入页应有 13 个盒子，实际 {}",
         insert_rects.len()
     );
     let insert_center = center(&insert_rects);
     assert!(
         (insert_center - 640.0).abs() < 3.0,
         "插入页盒子组也应居中，实际中心 {insert_center}"
+    );
+
+    // 代码和公式页六个平铺盒子，同样整组居中。
+    app.toolbar_tab = ToolbarTab::CodeAndFormula;
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let cf_rects = box_rects(&shapes);
+    assert_eq!(
+        cf_rects.len(),
+        6,
+        "代码和公式页应有 6 个盒子，实际 {}",
+        cf_rects.len()
+    );
+    let cf_center = center(&cf_rects);
+    assert!(
+        (cf_center - 640.0).abs() < 3.0,
+        "代码和公式页盒子组也应居中，实际中心 {cf_center}"
     );
 
     // 高级页只有快照 / 关系图 / 统计三个盒子，1280 宽下放得下且应居中。
@@ -5186,6 +5213,22 @@ fn toolbar_button_boxes_are_centered() {
     assert!(
         (advanced_center - 640.0).abs() < 3.0,
         "高级页盒子组也应居中，实际中心 {advanced_center}"
+    );
+
+    // 工具页：两个导出 + 两个比对占位，共 4 个盒子。
+    app.toolbar_tab = ToolbarTab::Tools;
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let tools_rects = box_rects(&shapes);
+    assert_eq!(
+        tools_rects.len(),
+        4,
+        "工具页应有 4 个盒子，实际 {}",
+        tools_rects.len()
+    );
+    let tools_center = center(&tools_rects);
+    assert!(
+        (tools_center - 640.0).abs() < 3.0,
+        "工具页盒子组也应居中，实际中心 {tools_center}"
     );
 }
 
@@ -6565,4 +6608,187 @@ fn toolbar_pos_for_test(shapes: &[egui::epaint::ClippedShape], label: &str) -> e
             _ => None,
         })
         .unwrap_or_else(|| panic!("工具条上找不到「{label}」"))
+}
+
+/// 用户报：文章滚到中段后点一下标题栏，视图会跳回开头。
+/// 标题栏的空白拖动区只是窗口操作，不该改变文档的滚动位置或编辑区焦点。
+#[test]
+#[allow(deprecated)] // Id::new 与编辑器实际用的 Id 口径一致
+fn titlebar_click_keeps_scroll_and_focus() {
+    const WIDTH: f32 = 1280.0;
+    let source = (0..30)
+        .map(|i| format!("PARA_{i:02} 内容内容"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    /// 当前真正画出来的正文块编号范围（只看可见 y），用来抓「视口跳回开头」。
+    fn visible_range(shapes: &[egui::epaint::ClippedShape]) -> (String, String) {
+        let mut v: Vec<String> = shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) => {
+                    let s = t.galley.text().to_string();
+                    if s.starts_with("PARA_") {
+                        let p = t.pos + t.galley.rect.center().to_vec2();
+                        if p.y > TOOLBOX_AREA_TOP && p.y < 800.0 {
+                            Some(s)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        v.sort();
+        v.dedup();
+        (
+            v.first().cloned().unwrap_or_default(),
+            v.last().cloned().unwrap_or_default(),
+        )
+    }
+
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new(&source, None);
+    // 打开文档后活动块停在 0（还没点进正文），随后只用滚轮浏览到中段。
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    app.editor.last_cursor = 2;
+    for _ in 0..5 {
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], WIDTH);
+    }
+    // 滚到文档尾部，让首页不可见。
+    for _ in 0..8 {
+        run_real_frame_stable_ext_with_width(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(WIDTH * 0.5, 400.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -300.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Default::default(),
+                },
+            ],
+            WIDTH,
+        );
+    }
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], WIDTH);
+    let before = visible_range(&shapes);
+    assert!(
+        before.0.starts_with("PARA_1"),
+        "夹具应先滚到文档尾部，实际 {before:?}"
+    );
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::new(("block_edit", 0u64, 0usize))),
+        "点击前应让块 0 持有焦点"
+    );
+
+    // 标题栏右侧空白 = 拖动区（终端图标在更右的位置），只点一下不拖动。
+    let pos = egui::pos2(WIDTH - 60.0, TITLEBAR_HEIGHT * 0.5);
+    for ev in [
+        vec![egui::Event::PointerMoved(pos)],
+        vec![pointer_button(pos, true)],
+        vec![pointer_button(pos, false)],
+    ] {
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, ev, WIDTH);
+    }
+    for _ in 0..4 {
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], WIDTH);
+    }
+    let (after_shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], WIDTH);
+    assert_eq!(
+        visible_range(&after_shapes).1,
+        before.1,
+        "点标题栏后视口不应跳回文档开头（点击前 {before:?}）"
+    );
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::new(("block_edit", 0u64, 0usize))),
+        "点标题栏后光标所在块应继续持有焦点"
+    );
+}
+
+/// 「工具」页的文档比对 / 英文比对是纯占位按钮：只占位置、不挂命令，
+/// 点击后不改文档、不开弹窗，但仍按工具条规则把焦点还给编辑区。
+#[test]
+#[allow(deprecated)] // Id::new 与编辑器实际用的 Id 口径一致
+fn toolbar_tools_compare_buttons_are_placeholders() {
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut app = test_app();
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Tools;
+    app.doc = Document::new("甲乙丙", None);
+    let source_before = app.doc.source().to_string();
+    // 只抽查会明显跳出界面的面板；占位按钮一个都不该打开。
+    let dialogs = |a: &MarkdApp| {
+        (
+            a.find.open,
+            a.palette.open,
+            a.terminal.open,
+            a.settings.open,
+            a.table_dialog,
+            a.link_dialog.open,
+            a.pandoc_dialog.open,
+            a.about,
+            a.ctx_menu.is_some(),
+        )
+    };
+    let dialogs_before = dialogs(&app);
+
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for label in ["文档比对", "英文比对"] {
+        let p = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    let p = t.pos + t.galley.rect.center().to_vec2();
+                    (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("工具页应有「{label}」盒子"));
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+        }
+        for _ in 0..3 {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+    }
+
+    assert_eq!(
+        app.doc.source(),
+        source_before,
+        "占位按钮不该改动文档，实际 {:?}",
+        app.doc.source()
+    );
+    assert_eq!(
+        dialogs(&app),
+        dialogs_before,
+        "占位按钮不该打开任何弹窗或面板"
+    );
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::new(("block_edit", 0u64, 0usize))),
+        "点占位按钮后编辑区仍应持有焦点"
+    );
 }

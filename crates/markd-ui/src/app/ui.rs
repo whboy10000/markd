@@ -9,6 +9,12 @@ impl MarkdApp {
         use egui::{Align2, FontId};
         ui.style_mut().interaction.selectable_labels = false;
         let chosen: Option<Command> = None;
+        // 标题栏上的点击默认不该抢走编辑区焦点：和工具条一样记下本次点击与
+        // 点击前的弹窗快照，帧末再决定要不要把焦点还给活动块。否则点一下
+        // 空白处/标签，TextEdit 失焦，后续重新聚焦可能把视口拉回文档开头。
+        let mut clicked = false;
+        let surfaces_before = self.focus_surfaces();
+        let active_before = self.active;
         // 标题栏比默认高（约 1 cm）：用 horizontal_centered 让文档名、图标和拖动区
         // 在整行里垂直居中，跟 macOS 红绿灯的中心对齐；普通 horizontal 只按内容高度排，
         // 会把它们全部顶到上边缘。
@@ -37,6 +43,7 @@ impl MarkdApp {
                         let active = self.menu == Some(kind);
                         self.menu = if active { None } else { Some(kind) };
                         self.menu_guard = self.menu.is_some();
+                        clicked = true;
                     }
                 }
                 ui.separator();
@@ -57,6 +64,7 @@ impl MarkdApp {
                 .clicked()
             {
                 self.home = true;
+                clicked = true;
             }
             ui.add_space(4.0);
             // 已打开的文档排成一行圆角标签：小圆点 + 名字，激活标签右侧带 ×。
@@ -149,10 +157,12 @@ impl MarkdApp {
                         );
                         if xresp.clicked() {
                             to_close = Some(i);
+                            clicked = true;
                         }
                     }
                     if resp.clicked() && to_close.is_none() {
                         to_switch = Some(i);
+                        clicked = true;
                     }
                     let hover = self.tab_label(i);
                     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -195,6 +205,7 @@ impl MarkdApp {
                 .clicked()
             {
                 self.new_document();
+                clicked = true;
             }
 
             // 右侧：终端图标
@@ -220,6 +231,7 @@ impl MarkdApp {
                     .paint_ui(ui, icon_rect, icon_key, 16.0, icon_tint);
                 if icon_resp.on_hover_text("终端 (Cmd/Ctrl+J)").clicked() {
                     self.terminal.toggle();
+                    clicked = true;
                 }
                 // 剩余空白 = 拖动区（双击 = 最大化）
                 let r = ui.available_rect_before_wrap();
@@ -233,10 +245,17 @@ impl MarkdApp {
                 } else if drag.dragged() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
+                clicked |= drag.clicked();
             });
         });
         if let Some(c) = chosen {
             self.execute(c, ctx);
+        }
+        // 回主界面 / 切到别的标签 / 关掉当前页签由它们自己决定焦点归属，
+        // 其余标题栏点击（尤其是空白拖动区）都把焦点还给编辑区，避免
+        // TextEdit 失焦后重新聚焦时把视口拉回文档开头。
+        if !self.home && self.active == active_before {
+            self.restore_editor_focus(clicked, surfaces_before);
         }
     }
 
@@ -288,6 +307,9 @@ impl MarkdApp {
         ui.style_mut().interaction.selectable_labels = false;
         let mut chosen: Option<Command> = None;
         let mut chosen_tpl: Option<&'static str> = None;
+        // 没有业务的占位按钮（当前只有「工具」页两个比对入口）也要算一次
+        // 工具条点击，好在帧末把编辑区焦点还回去。
+        let mut placeholder_clicked = false;
         // 上半区（选项卡 / 撤销重做 / 折叠）不走 Command，单独记一次点击；
         // 下半区所有盒子都会写 chosen 或 chosen_tpl，帧末统一判断。
         let mut upper_clicked = false;
@@ -338,7 +360,7 @@ impl MarkdApp {
                 for (label, tab) in [
                     ("开始", ToolbarTab::Start),
                     ("插入", ToolbarTab::Insert),
-                    ("页面样式", ToolbarTab::PageStyle),
+                    ("代码和公式", ToolbarTab::CodeAndFormula),
                     ("高级", ToolbarTab::Advanced),
                     ("视图", ToolbarTab::View),
                     ("工具", ToolbarTab::Tools),
@@ -385,17 +407,26 @@ impl MarkdApp {
                     ui.add_space(rest - 34.0);
                     let (rect, resp) =
                         ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
-                    if resp.hovered() {
-                        ui.painter().rect_filled(
-                            rect,
-                            egui::CornerRadius::same(5),
-                            self.theme.border.gamma_multiply(0.35),
-                        );
-                    }
+                    // 常驻一个浅色圆角底，让它是「按钮」而不是飘在选项卡行里的裸线；
+                    // 悬停再加深底色并把图标提亮，和标题栏其它小图标同一套反馈。
+                    let bg = if resp.hovered() {
+                        self.theme.dim.gamma_multiply(0.6)
+                    } else {
+                        self.theme.dim.gamma_multiply(0.35)
+                    };
+                    ui.painter().rect_filled(
+                        rect.shrink(3.0),
+                        egui::CornerRadius::same(5),
+                        bg,
+                    );
                     toolbar_icon(
                         ui.painter(),
                         rect,
-                        self.theme.text,
+                        if resp.hovered() {
+                            self.theme.text
+                        } else {
+                            self.theme.dim
+                        },
                         if self.toolbar_collapsed {
                             "chevron_down"
                         } else {
@@ -432,7 +463,8 @@ impl MarkdApp {
         // 折叠时只剩选项卡行与这条底部分隔线；撤销/重做在折叠态仍要点得动，
         // 所以先执行上半区收集到的命令再返回，不画下半按钮区。
         if self.toolbar_collapsed {
-            let clicked = upper_clicked || chosen.is_some() || chosen_tpl.is_some();
+            let clicked =
+            upper_clicked || chosen.is_some() || chosen_tpl.is_some() || placeholder_clicked;
             if let Some(c) = chosen {
                 self.execute(c, ctx);
             }
@@ -459,6 +491,7 @@ impl MarkdApp {
                             |ui| {
                                 let start = self.toolbar_tab == ToolbarTab::Start;
                                 let insert = self.toolbar_tab == ToolbarTab::Insert;
+                                let code_formula = self.toolbar_tab == ToolbarTab::CodeAndFormula;
                                 let advanced = self.toolbar_tab == ToolbarTab::Advanced;
                                 let tools = self.toolbar_tab == ToolbarTab::Tools;
                                 // 盒子作为一组居中：横向布局不会替我们做主轴整体居中，
@@ -466,11 +499,13 @@ impl MarkdApp {
                                 let count = if start {
                                     17
                                 } else if insert {
-                                    15
+                                    13
+                                } else if code_formula {
+                                    6
                                 } else if advanced {
                                     3
                                 } else if tools {
-                                    2
+                                    4
                                 } else {
                                     0
                                 };
@@ -608,44 +643,6 @@ impl MarkdApp {
 
                                     let r = toolbar_box(
                                         ui,
-                                        "formula",
-                                        "公式",
-                                        "行内 / 公式块 / 代码块公式",
-                                    );
-                                    egui::Popup::menu(&r).show(|ui| {
-                                        for (label, cmd) in [
-                                            ("行内公式", Command::InlineMath),
-                                            ("公式块", Command::Math),
-                                            ("代码块公式", Command::MathCode),
-                                        ] {
-                                            if ui.button(label).clicked() {
-                                                chosen = Some(cmd);
-                                                ui.close();
-                                            }
-                                        }
-                                    });
-
-                                    let r = toolbar_box(
-                                        ui,
-                                        "code",
-                                        "代码",
-                                        "行内代码 / 代码块 / 代码组",
-                                    );
-                                    egui::Popup::menu(&r).show(|ui| {
-                                        for (label, cmd) in [
-                                            ("行内代码", Command::Code),
-                                            ("代码块", Command::CodeBlock),
-                                            ("代码组", Command::CodeGroup),
-                                        ] {
-                                            if ui.button(label).clicked() {
-                                                chosen = Some(cmd);
-                                                ui.close();
-                                            }
-                                        }
-                                    });
-
-                                    let r = toolbar_box(
-                                        ui,
                                         "mermaid",
                                         "Mermaid",
                                         "插入 Mermaid 图表模板",
@@ -704,7 +701,45 @@ impl MarkdApp {
                                     }
                                 }
 
-                                // 「工具」页：PDF 导出（浏览器无头打印）与 Pandoc 格式选择弹窗。
+                                // 「代码和公式」页：原「插入」页的公式 / 代码两个下拉
+                                // 拆成六个独立盒子，点谁就直接执行对应的插入命令。
+                                if code_formula {
+                                    for (icon, label, hover, cmd) in [
+                                        (
+                                            "formula",
+                                            "行内公式",
+                                            "插入行内公式 $...$",
+                                            Command::InlineMath,
+                                        ),
+                                        ("formula", "公式块", "插入公式块 $$...$$", Command::Math),
+                                        (
+                                            "formula",
+                                            "代码块公式",
+                                            "插入 ```math 公式代码块",
+                                            Command::MathCode,
+                                        ),
+                                        (
+                                            "code",
+                                            "行内代码",
+                                            "插入行内代码 `...`",
+                                            Command::Code,
+                                        ),
+                                        ("code", "代码块", "插入代码块 ```", Command::CodeBlock),
+                                        (
+                                            "code",
+                                            "代码组",
+                                            "插入多语言代码组",
+                                            Command::CodeGroup,
+                                        ),
+                                    ] {
+                                        let r = toolbar_box(ui, icon, label, hover);
+                                        if r.clicked() {
+                                            chosen = Some(cmd);
+                                        }
+                                    }
+                                }
+
+                                // 「工具」页：PDF 导出、Pandoc 导出，以及两个比对占位入口。
                                 if tools {
                                     let r = toolbar_box(
                                         ui,
@@ -720,6 +755,28 @@ impl MarkdApp {
                                     let r = toolbar_box(ui, "pandoc", "Pandoc 导出", hover);
                                     if r.clicked() {
                                         chosen = Some(Command::ExportWithPandoc);
+                                    }
+
+                                    // 比对业务还没接进来：只保留按钮外观，点击不执行任何命令。
+                                    if toolbar_box(
+                                        ui,
+                                        "doc_diff",
+                                        "文档比对",
+                                        "文档比对（功能待接入）",
+                                    )
+                                    .clicked()
+                                    {
+                                        placeholder_clicked = true;
+                                    }
+                                    if toolbar_box(
+                                        ui,
+                                        "en_diff",
+                                        "英文比对",
+                                        "英文比对（功能待接入）",
+                                    )
+                                    .clicked()
+                                    {
+                                        placeholder_clicked = true;
                                     }
                                 }
 
@@ -749,7 +806,8 @@ impl MarkdApp {
                     });
             },
         );
-        let clicked = upper_clicked || chosen.is_some() || chosen_tpl.is_some();
+        let clicked =
+            upper_clicked || chosen.is_some() || chosen_tpl.is_some() || placeholder_clicked;
         if let Some(c) = chosen {
             self.execute(c, ctx);
         }
