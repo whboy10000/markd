@@ -865,7 +865,9 @@ pub(super) fn code_job_impl(
                 let mut f = theme.mono_fmt();
                 f.color = color;
                 if bold {
-                    f.coords = egui::epaint::text::VariationCoords::new([(b"wght", 700.0)]);
+                    // JetBrains Mono 是静态字重，wght 轴对它无效；切到随包内置
+                    // 的 JetBrains Mono Bold 字族，关键字才真的会变粗。
+                    f.font_id.family = egui::FontFamily::Name("markd-code-bold".into());
                 }
                 job.append(&tok, 0.0, f);
                 i = j;

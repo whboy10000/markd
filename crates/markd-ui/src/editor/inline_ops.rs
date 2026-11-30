@@ -2,8 +2,14 @@
 
 use super::*;
 
-/// 换行按钮写进文档的硬换行标记（解析见 `ast::BREAK_TAGS`）。
+/// 换行按钮在非段落块里写进文档的硬换行标记（解析见 `ast::BREAK_TAGS`）。
+/// 标题 / 引用 / 列表的块级前缀只在首行，裸换行会把续行甩出块外；表格单元格是
+/// 单行语法，同样放不下裸换行——这些块只能写标签。
 pub(super) const LINE_BREAK_TAG: &str = "<br>";
+
+/// 普通段落里的裸换行就是 Markdown 硬换行：编辑态立刻断成两行，光标落在下一行
+/// 行首可直接接着写；AST 仍把它解析成 `Inline::Break`，导出 HTML 是 `<br/>`。
+const LINE_BREAK_NEWLINE: &str = "\n";
 
 /// 用标记包裹内容（加粗 / 斜体 / 删除线 / 行内代码 / 链接共用）：
 /// - 有选区（含工具条点击时记住的选区）→ 包裹选中的文字；
@@ -282,9 +288,61 @@ fn accepts_inline_tag(b: &Block) -> bool {
     )
 }
 
-/// 换行按钮：在光标处插入硬换行标记 `<br>`。
+/// 换行按钮：普通段落插入真实换行（所见即所得），其余块插 `<br>` 标签。
+///
+/// 段落的源码就是正文，裸换行属于块内硬换行，编辑态和渲染态都是断行；标题 /
+/// 引用 / 列表 / 表格的源码带块级语法，裸换行会破坏结构，只能退回标签写法
+/// （失焦后渲染态同样断行，手动输入的 `</br>` 等写法也照旧支持）。
 pub fn insert_line_break(doc: &mut Document, state: &mut EditorState) -> bool {
-    insert_inline_tag(doc, state, LINE_BREAK_TAG)
+    // 表格单元格草稿存的是真实 `\n`（编辑态所见即所得），写回源码时由
+    // table_source 转成 `<br>`；这里不能插标签字面量，否则格子里会显示 "<br>"。
+    if state.table_draft.is_some() {
+        return insert_inline_tag(doc, state, LINE_BREAK_NEWLINE);
+    }
+    // 用户还没点进编辑区、文档又有多块时，active 只是默认的块 0，光标位置无意义。
+    // 此时插入会改开头那段、排版一变就把视口拉回首页——宁可拒绝并给提示，也不瞎改。
+    // 单块文档放行（光标只能在唯一那块）；表格草稿存在说明点进过单元格，同样有效。
+    if !state.editor_clicked && state.table_draft.is_none() && doc.blocks.len() > 1 {
+        return false;
+    }
+    let is_paragraph = matches!(doc.blocks.get(state.active), Some(Block::Paragraph { .. }));
+    if is_paragraph {
+        let idx = state.active;
+        let text = block_buffer(&doc.blocks[idx]);
+        let len = text.chars().count();
+        let p = state
+            .sel
+            .map(|(a, _)| a)
+            .or_else(|| {
+                state
+                    .last_sel
+                    .filter(|(b, _, _)| *b == idx)
+                    .map(|(_, a, _)| a)
+            })
+            .unwrap_or(state.last_cursor)
+            .min(len);
+        // 段尾换行也留在当前块：`edit_block` 会把尾部 `\n` 解析成多余空块，
+        // 光标请求落在旧块末尾、新块是空的，看起来就像按钮没反应。
+        // 用 keep_source 原样写回，编辑缓冲里立刻多出第二行，光标落在行首。
+        if p == len {
+            let mut out = text;
+            out.push('\n');
+            doc.record();
+            doc.edit_block_keep_source(idx, &out);
+            state.sel = None;
+            state.last_sel = None;
+            state.last_cursor = len + 1;
+            state.caret_req = Some((idx, len + 1));
+            state.focus_req = Some(idx);
+            return true;
+        }
+    }
+    let tag = if is_paragraph {
+        LINE_BREAK_NEWLINE
+    } else {
+        LINE_BREAK_TAG
+    };
+    insert_inline_tag(doc, state, tag)
 }
 
 /// 往光标处插入一段 HTML 标签原文（`<br>`、`<span …>…</span>` 等）。

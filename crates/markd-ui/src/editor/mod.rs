@@ -61,6 +61,10 @@ pub struct EditorState {
     pub read_only: bool,
     /// 本帧是否点击了某个块（app 用它把焦点从终端交还给编辑区）。
     pub clicked: bool,
+    /// 用户是否点进过编辑区里的某个块。加粗/换行这类工具条按钮靠它区分
+    /// 「刚点进段落、active 有效」和「打开文档后一直没点、active 停在默认块 0」——
+    /// 后者直接插会在开头改文档、把视口拉回首页，看起来像按钮乱跳。
+    pub editor_clicked: bool,
     /// 正在原地编辑的表格草稿：(块下标, 单元格文本, 对齐)。
     pub table_draft: Option<(usize, Vec<Vec<String>>, Vec<crate::ast::Align>)>,
     /// 光标所在单元格：(块下标, 行, 列, 格内光标)。每帧由单元格的文本框刷新，

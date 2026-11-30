@@ -522,6 +522,41 @@ impl Document {
         self.push_srcs_op(old_all, new_all);
     }
 
+    /// 替换单个块的源码，但不重新解析。
+    ///
+    /// 用于段落尾部的裸换行：`ast::parse("正文\n")` 会拆出多余空块，块下标与
+    /// 光标请求全部错位；这里保留块形态，编辑缓冲里就有真实的第二行可落光标。
+    /// 下次用户继续打字时，正常的 `edit_block` 会按新内容重解析。
+    pub fn edit_block_keep_source(&mut self, idx: usize, new_src: &str) {
+        let Some(b) = self.blocks.get_mut(idx) else { return };
+        let old = b.source().to_string();
+        if old == new_src {
+            return;
+        }
+        b.set_source(new_src.to_string());
+        // set_source 让源码变成 Owned，needs_inline() 随之失效；不重建行内树
+        // 的话失焦后渲染态用的还是旧 content（换行消失），排版高度也算错。
+        match b {
+            Block::Heading { content, .. }
+            | Block::Paragraph { content, .. }
+            | Block::Div { content, .. }
+            | Block::Quote { content, .. }
+            | Block::Footnote { content, .. } => *content = ast::parse_inline(new_src),
+            Block::ListItem { item, .. } => item.content = ast::parse_inline(new_src),
+            _ => {}
+        }
+        self.touch(Change::Splice {
+            at: idx,
+            old_len: 1,
+            new_len: 1,
+        });
+        self.push_op(EditOp::Splice {
+            at: idx,
+            old: vec![old],
+            new: vec![new_src.to_string()],
+        });
+    }
+
     /// 在 `idx` 之后插入新块；只解析这段新源码，不重解析全文。
     pub fn insert_block_after(&mut self, idx: usize, source: &str) {
         let at = if idx < self.blocks.len() {

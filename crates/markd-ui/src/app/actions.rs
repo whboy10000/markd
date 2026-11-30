@@ -119,8 +119,8 @@ impl MarkdApp {
             }
             Command::Highlight => editor::wrap(&mut self.doc, &mut self.editor, "==", "==", true),
             Command::Code => editor::wrap(&mut self.doc, &mut self.editor, "`", "`", true),
-            // 换行按钮：往光标处插 `<br>`。表格走单元格草稿，普通块直接改块源码，
-            // 两态都成立（渲染态断行、编辑态露出标签）。
+            // 换行按钮：段落插真实换行（编辑态立刻断行），其余块插 `<br>` 标签。
+            // 表格走单元格草稿，普通块直接改块源码；两种写法导出 HTML 都是 `<br/>`。
             Command::LineBreak => {
                 if editor::insert_line_break(&mut self.doc, &mut self.editor) {
                     self.on_changed();

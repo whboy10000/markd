@@ -1,17 +1,20 @@
 use super::*;
 
-/// 「换行」按钮：在光标处插入 `<br>`，段落、标题、引用、列表项都要把块级标记留在原处
-/// （和加粗一样走 block_buffer + rebuild_source，否则 `#` / `- ` 会被一起写进正文）。
+/// 「换行」按钮：普通段落插裸换行（编辑态立刻断行），带块级前缀的块插 `<br>`，
+/// 块级标记都要留在原处（和加粗一样走 block_buffer + rebuild_source，否则 `#` / `- `
+/// 会被一起写进正文）。
 #[test]
 fn line_break_inserts_tag_at_caret() {
     let cases = [
-        ("第一段第二段", 3, "第一段<br>第二段"),
-        ("# 标题文字", 2, "# 标题<br>文字"),
-        ("> 引用正文", 0, "> <br>引用正文"),
-        ("- 列表项", 2, "- 列表<br>项"),
-        ("1. 有序项", 0, "1. <br>有序项"),
+        // 段落：裸换行，所见即所得
+        ("第一段第二段", 3, "第一段\n第二段", "\n"),
+        // 标题 / 引用 / 列表：块级前缀只在首行，只能用标签
+        ("# 标题文字", 2, "# 标题<br>文字", LINE_BREAK_TAG),
+        ("> 引用正文", 0, "> <br>引用正文", LINE_BREAK_TAG),
+        ("- 列表项", 2, "- 列表<br>项", LINE_BREAK_TAG),
+        ("1. 有序项", 0, "1. <br>有序项", LINE_BREAK_TAG),
     ];
-    for (src, caret, want) in cases {
+    for (src, caret, want, inserted) in cases {
         let mut doc = Document::new(src, None);
         let mut st = EditorState {
             last_cursor: caret,
@@ -19,13 +22,53 @@ fn line_break_inserts_tag_at_caret() {
         };
         assert!(insert_line_break(&mut doc, &mut st), "{src}");
         assert_eq!(doc.source(), want, "{src} 光标 {caret}");
-        // 光标要落到标签之后，接着打字不会打进 <br> 中间
+        // 光标要落到插入内容之后，接着打字不会打进标签中间 / 停在上一行末尾
         assert_eq!(
             st.caret_req,
-            Some((0, caret + LINE_BREAK_TAG.chars().count())),
-            "{src} 应要求把光标收敛到标签之后"
+            Some((0, caret + inserted.chars().count())),
+            "{src} 应要求把光标收敛到插入内容之后"
         );
     }
+}
+
+/// 段落里的裸换行要仍然是一个块（块内硬换行），AST 认成 Break，导出 HTML 是 `<br/>`。
+#[test]
+fn paragraph_newline_is_a_real_hard_break() {
+    let mut doc = Document::new("甲乙", None);
+    let mut st = EditorState {
+        last_cursor: 1,
+        ..Default::default()
+    };
+    assert!(insert_line_break(&mut doc, &mut st));
+    assert_eq!(doc.source(), "甲\n乙");
+    assert_eq!(doc.blocks.len(), 1, "块内换行不能把段落拆成两块");
+    let Block::Paragraph { content, .. } = &doc.blocks[0] else {
+        panic!("换行后仍应是段落：{:?}", doc.blocks[0]);
+    };
+    assert!(
+        content.iter().any(|i| matches!(i, crate::ast::Inline::Break)),
+        "裸换行应解析成硬换行: {content:?}"
+    );
+    let html = crate::export::to_html("T", &doc.source(), false);
+    assert!(html.contains("甲<br/>乙"), "导出应仍是 <br/>：{html}");
+}
+
+/// 在段尾点按钮：尾部换行要留在当前段里，编辑缓冲多出第二行、光标落在行首；
+/// 不能靠 `edit_block` 解析（会把尾部 `\n` 拆出多余空块）或新建空块（画面上没反应）。
+#[test]
+fn line_break_at_paragraph_end_keeps_second_line() {
+    let mut doc = Document::new("正文", None);
+    let mut st = EditorState {
+        last_cursor: 2,
+        ..Default::default()
+    };
+    assert!(insert_line_break(&mut doc, &mut st));
+    assert_eq!(doc.source(), "正文\n");
+    assert_eq!(doc.blocks.len(), 1, "段尾换行不能把段落拆成两块");
+    let buf = block_buffer(&doc.blocks[0]);
+    assert_eq!(buf, "正文\n", "编辑缓冲应含尾部换行，光标才有第 2 行可落");
+    assert_eq!(st.caret_req, Some((0, 3)), "光标应落到第 2 行行首");
+    assert_eq!(st.focus_req, Some(0), "焦点仍在当前段落");
 }
 
 /// 点工具条按钮时编辑框已失焦：有选区要插在选区起点，并且用完即清，
@@ -38,7 +81,7 @@ fn line_break_uses_selection_and_clears_it() {
         ..Default::default()
     };
     assert!(insert_line_break(&mut doc, &mut st));
-    assert_eq!(doc.source(), "选中<br>这段文字");
+    assert_eq!(doc.source(), "选中\n这段文字");
     assert_eq!(st.sel, None);
     assert_eq!(st.last_sel, None);
 
@@ -49,10 +92,10 @@ fn line_break_uses_selection_and_clears_it() {
         ..Default::default()
     };
     assert!(insert_line_break(&mut doc2, &mut st2));
-    assert_eq!(doc2.source(), "选中这段<br>文字");
+    assert_eq!(doc2.source(), "选中这段\n文字");
 }
 
-/// 连点两次换行 = 两个标签，不会互相嵌套或吃掉前一个。
+/// 连点两次换行 = 两个硬换行，不会互相吃掉；段落里是两行空行，标签块里是两个标签。
 #[test]
 fn line_break_twice_appends() {
     let mut doc = Document::new("甲乙", None);
@@ -62,7 +105,16 @@ fn line_break_twice_appends() {
     };
     assert!(insert_line_break(&mut doc, &mut st));
     assert!(insert_line_break(&mut doc, &mut st));
-    assert_eq!(doc.source(), "甲<br><br>乙");
+    assert_eq!(doc.source(), "甲\n\n乙");
+
+    let mut doc2 = Document::new("# 甲乙", None);
+    let mut st2 = EditorState {
+        last_cursor: 1,
+        ..Default::default()
+    };
+    assert!(insert_line_break(&mut doc2, &mut st2));
+    assert!(insert_line_break(&mut doc2, &mut st2));
+    assert_eq!(doc2.source(), "# 甲<br><br>乙");
 }
 
 /// 插不进换行的块：代码 / 图表 / 公式 / 分隔线 / 目录 / Front Matter ——
@@ -91,15 +143,27 @@ fn line_break_refuses_non_text_blocks() {
 /// 换行要进撤销栈：插完撤销应回到原样。
 #[test]
 fn line_break_is_undoable() {
+    // 段中：块内裸换行
     let mut doc = Document::new("正文", None);
     let mut st = EditorState {
-        last_cursor: 2,
+        last_cursor: 1,
         ..Default::default()
     };
     assert!(insert_line_break(&mut doc, &mut st));
-    assert_eq!(doc.source(), "正文<br>");
+    assert_eq!(doc.source(), "正\n文");
     assert!(doc.undo());
     assert_eq!(doc.source(), "正文");
+
+    // 段尾：换行留在当前块
+    let mut end = Document::new("正文", None);
+    let mut end_st = EditorState {
+        last_cursor: 2,
+        ..Default::default()
+    };
+    assert!(insert_line_break(&mut end, &mut end_st));
+    assert_eq!(end.source(), "正文\n");
+    assert!(end.undo());
+    assert_eq!(end.source(), "正文");
 }
 
 /// 用真实帧跑编辑器：返回绘制出的所有文字（galley 文本）。
@@ -230,7 +294,7 @@ fn edit_state_reveals_the_tag() {
     );
 }
 
-/// 表格：渲染态单元格内断行 + 编辑态草稿保留标签。
+/// 表格：渲染态单元格内断行 + 编辑态草稿用真实换行（所见即所得）。
 #[test]
 fn table_cell_keeps_break_in_both_states() {
     let theme = Theme::get(crate::theme::ThemeKind::Light);
@@ -250,7 +314,7 @@ fn table_cell_keeps_break_in_both_states() {
         "渲染态单元格应断行且不露标签，实际 {cell:?}"
     );
 
-    // 2) 编辑态：草稿要留着 <br>，不能被 inline_plain 摊成空格
+    // 2) 编辑态：草稿要存真实 \n，TextEdit 才会断行；写回时由 table_source 转回 <br>
     let mut doc2 = Document::new("| A | B |\n| --- | --- |\n| 第一行<br>第二行 | x |", None);
     let mut state2 = EditorState::default(); // active=0 → 表格编辑态
     painted_texts(&ctx, &mut doc2, &mut state2, &theme);
@@ -262,17 +326,17 @@ fn table_cell_keeps_break_in_both_states() {
         .1
         .clone();
     assert_eq!(
-        grid[1][0], "第一行<br>第二行",
-        "单元格草稿应保留硬换行标签"
+        grid[1][0], "第一行\n第二行",
+        "单元格草稿应存真实换行，编辑态才能断行"
     );
 
-    // 3) 表头那一格同样走 inline_cell_source：漏掉表头，点进含换行的表头再写回就丢标签
+    // 3) 表头那一格同样走转换：漏掉表头，点进含换行的表头再写回就丢标签
     let mut doc3 = Document::new("| 头<br>补充 | B |\n| --- | --- |\n| x | y |", None);
     let mut state3 = EditorState::default();
     painted_texts(&ctx, &mut doc3, &mut state3, &theme);
     painted_texts(&ctx, &mut doc3, &mut state3, &theme);
     let grid3 = state3.table_draft.as_ref().expect("表格应建立草稿").1.clone();
-    assert_eq!(grid3[0][0], "头<br>补充", "表头草稿也应保留硬换行标签");
+    assert_eq!(grid3[0][0], "头\n补充", "表头草稿也应存真实换行");
 }
 
 /// 换行请求（`table_inline_req`）要在同一帧改草稿并写回源码：
@@ -297,8 +361,8 @@ fn table_break_request_writes_back_to_source() {
     );
     assert_eq!(
         state.table_inline_req,
-        Some(((0, 1, 0, 1), "<br>".to_string())),
-        "应先挂上一次性请求（含标签原文），交给视图帧内消费"
+        Some(((0, 1, 0, 1), "\n".to_string())),
+        "应先挂上一次性请求（含真实换行），交给视图帧内消费"
     );
     painted_texts(&ctx, &mut doc, &mut state, &theme);
     assert_eq!(
@@ -312,11 +376,11 @@ fn table_break_request_writes_back_to_source() {
         "标签应写回表格源码"
     );
     let grid = state.table_draft.as_ref().expect("草稿还在").1.clone();
-    assert_eq!(grid[1][0], "甲<br>乙", "草稿与源码要同步");
+    assert_eq!(grid[1][0], "甲\n乙", "草稿应是真实换行");
     assert_eq!(
         state.table_cell,
-        Some((0, 1, 0, 5)),
-        "格内光标要落到标签之后"
+        Some((0, 1, 0, 2)),
+        "格内光标要落到换行之后"
     );
 }
 
@@ -345,8 +409,8 @@ fn line_break_follows_active_block_not_any_draft() {
     );
     assert_eq!(state.table_inline_req, None, "不该把请求挂给别的块");
     assert!(
-        doc.blocks[0].source().contains("<br>"),
-        "标签要写进活动段落：{:?}",
+        doc.blocks[0].source().contains('\n'),
+        "换行要写进活动段落：{:?}",
         doc.blocks[0].source()
     );
 }

@@ -285,7 +285,9 @@ pub fn show_editor(
     let mut changed = false;
     let mut new_active: Option<usize> = None;
     let mut active_rect: Option<egui::Rect> = None;
-    let mut cursor_idx = active_buf.chars().count();
+    // 兜底用已保存的光标位置，不能用行尾：点工具条/选项卡会让 TextEdit 失焦，
+    // 那一帧拿不到 cursor_range，若按行尾兜底就会把真实光标改写到段尾。
+    let mut cursor_idx = state.last_cursor.min(active_buf.chars().count());
     let mut selection: Option<(usize, usize)> = None;
     let mut pair_insert: Option<(usize, String)> = None;
     let mut table_edit_src: Option<String> = None;
@@ -483,18 +485,27 @@ pub fn show_editor(
                                     !matches!(&state.table_draft, Some((i, _, _)) if *i == idx);
                                 if need {
                                     let mut grid: Vec<Vec<String>> = Vec::new();
-                                    // 单元格草稿用 inline_cell_source：换行标签要留着，
-                                    // 否则点进含 <br> 的格子再写回就把换行摊成空格丢了。
+                                    // 单元格草稿用真实换行：inline_cell_source 先按渲染口径
+                                    // 取出 `<br>`，再转成 `\n` 让编辑态的 TextEdit 真的断行；
+                                    // 写回时由 table_source 转回 `<br>`，源码口径不变。
                                     grid.push(
                                         head
                                             .iter()
-                                            .map(|c| crate::ast::inline_cell_source(c))
+                                            .map(|c| {
+                                                cell_source_to_draft(
+                                                    &crate::ast::inline_cell_source(c),
+                                                )
+                                            })
                                             .collect(),
                                     );
                                     for r in rows.iter() {
                                         grid.push(
                                             r.iter()
-                                                .map(|c| crate::ast::inline_cell_source(c))
+                                                .map(|c| {
+                                                    cell_source_to_draft(
+                                                        &crate::ast::inline_cell_source(c),
+                                                    )
+                                                })
                                                 .collect(),
                                         );
                                     }
@@ -662,7 +673,8 @@ pub fn show_editor(
                                                         (theme.bg, theme.text)
                                                     };
                                                     let r = ui.add(
-                                                        egui::TextEdit::singleline(cell)
+                                                        egui::TextEdit::multiline(cell)
+                                                            .desired_rows(1)
                                                             .desired_width(col_w)
                                                             // 按表格对齐方式排版单元格文字：之前编辑态的
                                                             // 单元格永远左对齐，点「居中/右对齐」看不到
@@ -2019,6 +2031,7 @@ pub fn show_editor(
                         if resp.clicked() {
                             new_active = Some(idx);
                             state.clicked = true;
+                            state.editor_clicked = true;
                             // 点击进入编辑：清除跨块选区（拖选才产生它）
                             if state.cross_sel.is_some() {
                                 state.cross_sel = None;
@@ -2474,6 +2487,7 @@ pub fn show_editor(
     // 这一步要放在 `focus_req = None` 之后，否则请求会被同一帧清掉，
     // 下一帧 TextEdit 拿不到焦点，光标依旧不闪。
     if blank_clicked {
+        state.editor_clicked = true;
         // 空白点击统一落到「可以继续输入的最后一行」：最后一块的末尾。
         // 新建空文档只有一块，末尾就是第一行行首——所以无论点多少次、点哪里，
         // 光标都在第一行闪烁。

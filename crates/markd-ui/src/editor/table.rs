@@ -111,6 +111,18 @@ pub fn apply_table_op(doc: &mut Document, idx: usize, op: TableOp) {
     doc.edit_block(idx, &table_source(&grid, &align));
 }
 
+/// 编辑态的单元格草稿里，硬换行存成真实 `\n`（所见即所得，TextEdit 才会断行）；
+/// 写回 Markdown 时必须转回 `<br>`，否则裸换行会把表格行拆开。
+pub(crate) fn cell_draft_to_source(cell: &str) -> String {
+    cell.replace('\n', "<br>")
+}
+
+/// 从 Markdown 源码重建单元格草稿：`<br>` 等标签转成真实 `\n` 供编辑态显示。
+pub(crate) fn cell_source_to_draft(cell: &str) -> String {
+    // 渲染口径已由 inline_cell_source 统一成规范 `<br>`，这里只需反转
+    cell.replace("<br>", "\n")
+}
+
 pub(crate) fn table_source(grid: &[Vec<String>], align: &[crate::ast::Align]) -> String {
     use crate::ast::Align;
     let cols = grid.iter().map(|r| r.len()).max().unwrap_or(0);
@@ -119,7 +131,12 @@ pub(crate) fn table_source(grid: &[Vec<String>], align: &[crate::ast::Align]) ->
         let mut line = String::from("|");
         for c in 0..cols {
             line.push(' ');
-            line.push_str(cells.get(c).map(|x| x.as_str()).unwrap_or(""));
+            line.push_str(
+                &cells
+                    .get(c)
+                    .map(|x| cell_draft_to_source(x))
+                    .unwrap_or_default(),
+            );
             line.push_str(" |");
         }
         line

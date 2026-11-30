@@ -1,15 +1,22 @@
 //! Author: aurelianus <aurelianus@126.com>
 
 //! 字体加载：
-//! - 正文：阿里巴巴普惠体 → 苹方 → 思源黑体 → 微软雅黑 → 系统中文字体；
-//! - 代码（代码块 / 代码组 / 行内代码）：JetBrains Mono → Fira Code →
-//!   Consolas → Menlo → 内置等宽字体。
+//! - 正文：阿里巴巴普惠体 3.0 → 苹方 → 思源黑体 → 微软雅黑 → 系统中文字体；
+//! - 代码（代码块 / 代码组 / 行内代码）：内置 JetBrains Mono（英文/拉丁）→
+//!   普惠体 3.0（中文）→ Fira Code → Consolas → Menlo → 等宽兜底。
 //!
 //! 查找顺序：`~/.markd/fonts/` → 用户字体目录 → 系统字体目录；
 //! 没在系统里安装的字体也可以把 ttf/otf 丢进 `~/.markd/fonts/` 生效。
+//! JetBrains Mono 例外：它随包内置（OFL 许可见 assets/fonts/OFL.txt），
+//! 不依赖用户是否安装，保证三处代码场景的英文字体一致。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// 随包内置的 JetBrains Mono：代码块 / 代码组 / 行内代码的英文字体。
+/// 静态字重，Regular 与 Bold 分别加载；wght 轴对它们无效。
+const JETBRAINS_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
+const JETBRAINS_MONO_BOLD: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf");
 
 fn dirs() -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -111,27 +118,24 @@ fn find_font(files: &[(usize, PathBuf)], keys: &[&str]) -> Option<Vec<u8>> {
     hits.into_iter().find_map(|(_, p)| std::fs::read(p).ok())
 }
 
-/// 找指定字重的普惠体：`want` 里的关键字命中即算（如 "85-bold"）。
+/// 找指定字重的阿里巴巴普惠体 3.0：`want` 里的关键字命中即算（如 "85-bold"）。
+/// 文件名形如 `AlibabaPuHuiTi-3-55-Regular.ttf`，归一化后含 `alibabapuhuiti3`；
+/// 只认 3.x，避免用户同时装了 2.0 时误选旧版。
 fn find_puhuiti_weight(files: &[(usize, PathBuf)], want: &[&str]) -> Option<Vec<u8>> {
+    let wanted: Vec<String> = want
+        .iter()
+        .map(|w| w.chars().filter(|c| !matches!(c, '-' | '_')).collect())
+        .collect();
     let mut hits: Vec<&(usize, PathBuf)> = files
         .iter()
         .filter(|(_, p)| {
             let n = norm_name(p);
-            n.contains("alibabapuhuiti") || n.contains("puhuiti")
+            (n.contains("alibabapuhuiti3") || n.contains("puhuiti3"))
+                && wanted.iter().any(|w| n.contains(w))
         })
         .collect();
     hits.sort_by_key(|(d, p)| (*d, weight_score(&norm_name(p)), norm_name(p)));
-    for (_, p) in hits {
-        let n = norm_name(p);
-        let matched = want.iter().any(|w| {
-            let w: String = w.chars().filter(|c| !matches!(c, '-' | '_')).collect();
-            n.contains(&w)
-        });
-        if matched && let Ok(bytes) = std::fs::read(p) {
-            return Some(bytes);
-        }
-    }
-    None
+    hits.into_iter().find_map(|(_, p)| std::fs::read(p).ok())
 }
 
 fn register(fonts: &mut egui::FontDefinitions, key: &str, bytes: Vec<u8>) {
@@ -140,13 +144,15 @@ fn register(fonts: &mut egui::FontDefinitions, key: &str, bytes: Vec<u8>) {
         .insert(key.to_string(), Arc::new(egui::FontData::from_owned(bytes)));
 }
 
-pub fn install(ctx: &egui::Context) {
+/// 构造完整字体定义。抽成纯函数便于测试字体族顺序，不依赖 egui Context。
+fn definitions() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     let proportional = egui::FontFamily::Proportional;
     let monospace = egui::FontFamily::Monospace;
     let bold_family = egui::FontFamily::Name("markd-bold".into());
+    let code_bold_family = egui::FontFamily::Name("markd-code-bold".into());
 
-    // ---------------- 正文字体：普惠体 → 苹方 → 思源黑体 → 微软雅黑 ----------------
+    // ---------------- 正文字体：普惠体 3.0 → 苹方 → 思源黑体 → 微软雅黑 ----------------
     let files = all_font_files();
     let mut body_keys: Vec<String> = Vec::new();
     if let Some(bytes) = find_puhuiti_weight(&files, &["55-regular", "regular"]) {
@@ -167,10 +173,15 @@ pub fn install(ctx: &egui::Context) {
         }
     }
 
-    // ---------------- 代码字体：JetBrains Mono → Fira Code → Consolas → Menlo ----------------
-    let mut mono_keys: Vec<String> = Vec::new();
+    // ---------------- 代码字体：内置 JetBrains Mono → Fira Code → Consolas → Menlo ----------------
+    // 内置而非依赖系统安装：保证任何平台上代码块/代码组/行内代码的英文都是同一套字体。
+    register(
+        &mut fonts,
+        "markd_jetbrains_mono",
+        JETBRAINS_MONO_REGULAR.to_vec(),
+    );
+    let mut mono_keys: Vec<String> = vec!["markd_jetbrains_mono".to_string()];
     for (key, keys) in [
-        ("markd_jetbrains_mono", &["jetbrainsmono", "jetbrains"][..]),
         ("markd_fira_code", &["firacode"][..]),
         ("markd_consolas", &["consola"][..]),
         ("markd_menlo", &["menlo"][..]),
@@ -181,7 +192,24 @@ pub fn install(ctx: &egui::Context) {
         }
     }
 
-    // 按优先级插到字族最前面（倒序插入，保证 body_keys[0] 最优）。
+    // 代码字体族顺序：JetBrains Mono 在最前（英文/拉丁），普惠体 3.0 紧跟其后
+    // 承接中文（注释、代码组标签、中文标识符），其余等宽与正文字体依次兜底。
+    let mut code_keys = mono_keys.clone();
+    if let Some(cjk) = body_keys.first() {
+        let after_jetbrains = code_keys
+            .iter()
+            .position(|k| k == "markd_jetbrains_mono")
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        code_keys.insert(after_jetbrains, cjk.clone());
+    }
+    for key in body_keys.iter().skip(1) {
+        if !code_keys.contains(key) {
+            code_keys.push(key.clone());
+        }
+    }
+
+    // 倒序插到族首，保证 code_keys[0] / body_keys[0] 最优。
     for key in body_keys.iter().rev() {
         fonts
             .families
@@ -189,7 +217,7 @@ pub fn install(ctx: &egui::Context) {
             .or_default()
             .insert(0, key.clone());
     }
-    for key in mono_keys.iter().rev() {
+    for key in code_keys.iter().rev() {
         fonts
             .families
             .entry(monospace.clone())
@@ -197,8 +225,7 @@ pub fn install(ctx: &egui::Context) {
             .insert(0, key.clone());
     }
 
-    // 粗体：注册具名字族 markd-bold，供内联加粗使用（普惠体是静态字重，
-    // 变量字体的 wght 轴对它无效，所以必须单独加载 Bold 文件）。
+    // 正文粗体：普惠体是静态字重，wght 轴无效，单独加载 Bold 文件并注册具名字族。
     let mut bold_list: Vec<String> = Vec::new();
     if let Some(bytes) = find_puhuiti_weight(&files, &["85-bold", "75-semibold", "bold"]) {
         register(&mut fonts, "markd_puhuiti_bold", bytes);
@@ -212,6 +239,27 @@ pub fn install(ctx: &egui::Context) {
             .unwrap_or_default(),
     );
     fonts.families.insert(bold_family.clone(), bold_list);
+
+    // 代码粗体：语法高亮的关键字用 JetBrains Mono Bold；中文关键字回退到普惠体 Bold。
+    // 同样不能用 wght 轴——JetBrains Mono 与普惠体都是静态字重。
+    register(
+        &mut fonts,
+        "markd_jetbrains_mono_bold",
+        JETBRAINS_MONO_BOLD.to_vec(),
+    );
+    let mut code_bold_list = vec!["markd_jetbrains_mono_bold".to_string()];
+    if fonts.font_data.contains_key("markd_puhuiti_bold") {
+        code_bold_list.push("markd_puhuiti_bold".to_string());
+    }
+    code_bold_list.extend(
+        code_keys
+            .iter()
+            .filter(|k| k.as_str() != "markd_jetbrains_mono")
+            .cloned(),
+    );
+    fonts
+        .families
+        .insert(code_bold_family.clone(), code_bold_list);
 
     // ---------------- 缺字兜底：系统中文字体 ----------------
     // 只有前面列出的中文字体都没找到时才加载，省一份几十 MB 的字体内存。
@@ -231,19 +279,16 @@ pub fn install(ctx: &egui::Context) {
         ],
     ) {
         register(&mut fonts, "cjk_fallback", bytes);
-        for family in [proportional.clone(), monospace.clone(), bold_family.clone()] {
+        for family in [
+            proportional.clone(),
+            monospace.clone(),
+            bold_family.clone(),
+            code_bold_family.clone(),
+        ] {
             let list = fonts.families.entry(family).or_default();
             if !list.iter().any(|f| f == "cjk_fallback") {
                 list.push("cjk_fallback".to_string());
             }
-        }
-    }
-
-    // 中文正文也必须能落到等宽字体族里（代码块里的中文注释、代码组标签）。
-    for key in body_keys.iter() {
-        let list = fonts.families.entry(monospace.clone()).or_default();
-        if !list.iter().any(|f| f == key) {
-            list.push(key.clone());
         }
     }
 
@@ -252,10 +297,82 @@ pub fn install(ctx: &egui::Context) {
         && let Ok(bytes) = std::fs::read("C:\\Windows\\Fonts\\msyhbd.ttc")
     {
         register(&mut fonts, "cjk_fallback_bold", bytes);
-        if let Some(list) = fonts.families.get_mut(&bold_family) {
-            list.insert(0, "cjk_fallback_bold".to_string());
+        for family in [&bold_family, &code_bold_family] {
+            if let Some(list) = fonts.families.get_mut(family) {
+                list.insert(0, "cjk_fallback_bold".to_string());
+            }
         }
     }
 
-    ctx.set_fonts(fonts);
+    fonts
+}
+
+pub fn install(ctx: &egui::Context) {
+    ctx.set_fonts(definitions());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 内置字体必须是真 TTF（文件头 0x00010000），不能是 LFS 指针或空文件。
+    #[test]
+    fn bundled_jetbrains_mono_is_a_real_ttf() {
+        for bytes in [JETBRAINS_MONO_REGULAR, JETBRAINS_MONO_BOLD] {
+            assert!(bytes.len() > 100_000, "内置字体文件太小，疑似占位文件");
+            assert_eq!(&bytes[..4], b"\x00\x01\x00\x00", "内置字体不是 TTF 文件头");
+        }
+    }
+
+    /// 代码字体族：英文 JetBrains Mono 在最前，中文普惠体 3.0 紧跟其后。
+    /// 行内代码、代码块、代码组都走 FontFamily::Monospace，一处覆盖三处。
+    #[test]
+    fn code_font_family_puts_jetbrains_mono_first() {
+        let defs = definitions();
+        let mono = defs.families.get(&egui::FontFamily::Monospace).unwrap();
+        assert_eq!(
+            mono.first().map(String::as_str),
+            Some("markd_jetbrains_mono")
+        );
+        assert!(defs.font_data.contains_key("markd_jetbrains_mono"));
+
+        // 系统里装了普惠体 3.0 时，它必须紧随 JetBrains Mono，
+        // 这样代码块里的中文注释才会落到普惠体而不是更后面的等宽字体。
+        if defs.font_data.contains_key("markd_puhuiti") {
+            assert_eq!(mono.get(1).map(String::as_str), Some("markd_puhuiti"));
+        }
+    }
+
+    /// 代码粗体用独立的 JetBrains Mono Bold 字族（静态字重，wght 轴无效）。
+    #[test]
+    fn code_bold_family_uses_bundled_jetbrains_mono_bold() {
+        let defs = definitions();
+        let bold = defs
+            .families
+            .get(&egui::FontFamily::Name("markd-code-bold".into()))
+            .unwrap();
+        assert_eq!(
+            bold.first().map(String::as_str),
+            Some("markd_jetbrains_mono_bold")
+        );
+        assert!(defs.font_data.contains_key("markd_jetbrains_mono_bold"));
+    }
+
+    /// 普惠体查找必须锁定 3.0：同时装了 2.0 时不能按字母序误选旧版。
+    #[test]
+    fn puhuiti_lookup_only_accepts_version_3() {
+        let dir = std::env::temp_dir().join(format!("markd_font_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let v2 = dir.join("AlibabaPuHuiTi-2-55-Regular.ttf");
+        let v3 = dir.join("AlibabaPuHuiTi-3-55-Regular.ttf");
+        std::fs::write(&v2, b"v2-font").unwrap();
+        std::fs::write(&v3, b"v3-font").unwrap();
+
+        let files = vec![(0usize, v2), (0usize, v3)];
+        let got = find_puhuiti_weight(&files, &["55-regular", "regular"]).unwrap();
+        assert_eq!(got, b"v3-font", "应选中普惠体 3.0 而不是 2.0");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

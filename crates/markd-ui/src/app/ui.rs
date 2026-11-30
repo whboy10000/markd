@@ -240,11 +240,58 @@ impl MarkdApp {
         }
     }
 
+    /// 当前会主动抢走键盘焦点的弹窗 / 面板快照。
+    ///
+    /// 工具条点击后用前后对比判断：这次点击如果打开了这类界面，就让它们保留
+    /// 焦点；否则把焦点还给编辑区，光标才能继续闪烁。
+    fn focus_surfaces(&self) -> [bool; 22] {
+        [
+            self.find.open,
+            self.palette.open,
+            self.table_dialog,
+            self.link_dialog.open,
+            self.video_dialog.open,
+            self.attachment_dialog.open,
+            self.html_dialog.open,
+            self.pandoc_dialog.open,
+            self.about,
+            self.snapshots.open,
+            self.graph.open,
+            self.stats.open,
+            self.terminal.open,
+            self.settings.open,
+            self.workspace_dialog,
+            self.exit_dialog,
+            self.code_delete_confirm.is_some(),
+            self.table_delete_confirm.is_some(),
+            self.ctx_menu.is_some(),
+            self.rename_dialog.is_some(),
+            self.delete_confirm.is_some(),
+            self.new_dialog.is_some(),
+        ]
+    }
+
+    /// 工具条点击落地后恢复编辑区焦点。
+    ///
+    /// egui 会把点击非编辑控件解释成「键盘焦点离开 TextEdit」：光标停止闪烁，
+    /// 而且 `view.rs` 在拿不到 `cursor_range` 时会把行尾误当成新光标写回。
+    /// 只要这次点击没有打开会抢焦点的弹窗、也没有命令自己指定新焦点，
+    /// 就通过 `focus_req` 让下一帧的活动块 TextEdit 重新拿到焦点。
+    fn restore_editor_focus(&mut self, clicked: bool, surfaces_before: [bool; 22]) {
+        if clicked && self.focus_surfaces() == surfaces_before && self.editor.focus_req.is_none() {
+            self.editor.focus_req = Some(self.editor.active);
+        }
+    }
+
     /// 菜单栏下方的格式工具条。
     pub(super) fn toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.style_mut().interaction.selectable_labels = false;
         let mut chosen: Option<Command> = None;
         let mut chosen_tpl: Option<&'static str> = None;
+        // 上半区（选项卡 / 撤销重做 / 折叠）不走 Command，单独记一次点击；
+        // 下半区所有盒子都会写 chosen 或 chosen_tpl，帧末统一判断。
+        let mut upper_clicked = false;
+        let surfaces_before = self.focus_surfaces();
         let width = ui.available_width();
         let top_y = ui.cursor().min.y;
 
@@ -280,6 +327,7 @@ impl MarkdApp {
                         .clicked()
                     {
                         chosen = Some(cmd);
+                        upper_clicked = true;
                     }
                 }
                 ui.add_space(6.0);
@@ -327,6 +375,7 @@ impl MarkdApp {
                         .clicked()
                     {
                         self.toolbar_tab = tab;
+                        upper_clicked = true;
                     }
                 }
 
@@ -363,6 +412,7 @@ impl MarkdApp {
                         .clicked()
                     {
                         self.toolbar_collapsed = !self.toolbar_collapsed;
+                        upper_clicked = true;
                     }
                 }
             },
@@ -382,9 +432,14 @@ impl MarkdApp {
         // 折叠时只剩选项卡行与这条底部分隔线；撤销/重做在折叠态仍要点得动，
         // 所以先执行上半区收集到的命令再返回，不画下半按钮区。
         if self.toolbar_collapsed {
+            let clicked = upper_clicked || chosen.is_some() || chosen_tpl.is_some();
             if let Some(c) = chosen {
                 self.execute(c, ctx);
             }
+            if let Some(tpl) = chosen_tpl {
+                editor::insert_template(&mut self.doc, &mut self.editor, tpl);
+            }
+            self.restore_editor_focus(clicked, surfaces_before);
             return;
         }
 
@@ -465,7 +520,7 @@ impl MarkdApp {
                                         (
                                             "line_break",
                                             "换行",
-                                            "换行：在光标处插入 <br>，段落、列表、表格单元格都生效",
+                                            "换行：段落和表格单元格直接断行，标题/引用/列表插入 <br>",
                                             Command::LineBreak,
                                         ),
                                     ] {
@@ -694,12 +749,14 @@ impl MarkdApp {
                     });
             },
         );
+        let clicked = upper_clicked || chosen.is_some() || chosen_tpl.is_some();
         if let Some(c) = chosen {
             self.execute(c, ctx);
         }
         if let Some(tpl) = chosen_tpl {
             editor::insert_template(&mut self.doc, &mut self.editor, tpl);
         }
+        self.restore_editor_focus(clicked, surfaces_before);
     }
 
     pub(super) fn sidebar(&mut self, ui: &mut egui::Ui) {

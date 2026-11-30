@@ -5552,7 +5552,7 @@ fn body_text_center(shapes: &[egui::epaint::ClippedShape], want: &str) -> Option
     })
 }
 
-/// 开始选项卡的「换行」盒子：真实点击在段落光标处插 `<br>`，撤销可回退；
+/// 开始选项卡的「换行」盒子：真实点击在段落光标处插裸换行（编辑态即断行），撤销可回退；
 /// 表格里点进单元格后再按，标签要写进那一格的源码。
 /// 命令面板与标签口径（label / all）也在这里一起验，防止只加了按钮没登记命令。
 #[test]
@@ -5585,7 +5585,7 @@ fn toolbar_line_break_box_inserts_tag() {
         Command::all().contains(&Command::LineBreak),
         "命令面板应含「换行」"
     );
-    assert_eq!(Command::LineBreak.label(), "换行（插入 <br>）");
+    assert_eq!(Command::LineBreak.label(), "换行");
 
     // 段落：先点进文字左缘把光标落到段首，再按「换行」
     let ctx = egui::Context::default();
@@ -5628,11 +5628,11 @@ fn toolbar_line_break_box_inserts_tag() {
     let expect: String = {
         let chars: Vec<char> = "第一段文字".chars().collect();
         let mut out: Vec<char> = chars[..caret].to_vec();
-        out.extend("<br>".chars());
+        out.push('\n');
         out.extend(&chars[caret..]);
         out.into_iter().collect()
     };
-    assert_eq!(app.doc.source(), expect, "点「换行」应在光标处插标签");
+    assert_eq!(app.doc.source(), expect, "点「换行」应在光标处断行");
     app.execute(Command::Undo, &ctx);
     assert_eq!(app.doc.source(), "第一段文字", "换行应可撤销");
 
@@ -5658,6 +5658,230 @@ fn toolbar_line_break_box_inserts_tag() {
         app2.doc.source().contains("甲<br>") || app2.doc.source().contains("<br>甲"),
         "标签应写进光标所在的单元格：{:?}",
         app2.doc.source()
+    );
+}
+
+/// 表格单元格里点「换行」：编辑态也要真的断成两行，不能只把 <br> 当字面文本画出来。
+#[test]
+fn table_cell_line_break_shows_two_visual_lines() {
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+    }
+    let click = |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            run_real_frame_stable_ext(ctx, app, frame, ev);
+        }
+        for _ in 0..2 {
+            run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        }
+    };
+
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut app = test_app();
+    app.doc = Document::new("| A | B |\n| --- | --- |\n| 甲乙 | 丙 |", None);
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Start;
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let cell = body_text_center(&shapes, "甲乙").expect("应画出单元格文字");
+    click(&ctx, &mut app, &mut frame, cell);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = label_pos(&shapes, "换行").expect("应有换行盒子");
+    click(&ctx, &mut app, &mut frame, p);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|t| t.contains('\n')),
+        "表格点换行后编辑态应真的断行，实际 {texts:?}"
+    );
+}
+
+/// 段落里点「换行」：绘制出的 galley 必须真的断成两行（用户报「标题能换、段落不能」）。
+#[test]
+fn paragraph_line_break_shows_two_visual_lines() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("第一段文字", None);
+    app.home = false;
+    app.editor.active = 0;
+    app.editor.last_cursor = 2;
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    app.execute(Command::LineBreak, &ctx);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|t| t.contains("\n")),
+        "段落换行后编辑缓冲应真的断成两行，实际 {texts:?}"
+    );
+    assert!(
+        app.doc.blocks.len() == 1,
+        "段内换行不该新建空块：{:?}",
+        app.doc.source()
+    );
+}
+
+/// 真实鼠标复现：多块文档里点中段某段再点「换行」盒子，换行必须落在被点的那段，
+/// 活动块不能被按钮点击甩回开头/末尾（“有时跳首页、有时不动”）。
+#[test]
+fn real_click_line_break_stays_on_clicked_paragraph() {
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+    }
+    let click = |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            run_real_frame_stable_ext(ctx, app, frame, ev);
+        }
+        for _ in 0..2 {
+            run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        }
+    };
+
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut app = test_app();
+    let src = (0..12)
+        .map(|i| format!("第{i}段独立正文文字"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    app.doc = Document::new(&src, None);
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Start;
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let target = body_text_center(&shapes, "第2段独立正文文字")
+        .expect("第 2 段一定在视口内");
+    click(&ctx, &mut app, &mut frame, target);
+    let clicked_active = app.editor.active;
+    // 文档用 \n\n 连接会插入 Blank 块：第 2 段对应块下标 4
+    assert_eq!(clicked_active, 4, "点第 2 段应让它成为活动块，实际 {clicked_active}");
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = label_pos(&shapes, "换行").expect("开始页应有「换行」盒子");
+    click(&ctx, &mut app, &mut frame, p);
+
+    assert_eq!(
+        app.editor.active, clicked_active,
+        "点换行后活动块应保持 4，实际 {}（doc={:?}）",
+        app.editor.active, app.doc.source()
+    );
+    assert!(
+        app.doc.blocks[clicked_active].source().contains('\n'),
+        "换行应写进被点的第 2 段，实际各块：{:?}",
+        app.doc.blocks.iter().map(|b| b.source()).collect::<Vec<_>>()
+    );
+}
+
+/// 没点进任何段落、活动块停在默认块 0 时点「换行」：不该凭空在开头改文档。
+/// （用户报“点换行有时跳回首页”对应这种入口态）
+#[test]
+fn line_break_without_clicked_paragraph_is_refused() {
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut app = test_app();
+    let src = (0..6)
+        .map(|i| format!("第{i}段独立正文文字"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    app.doc = Document::new(&src, None);
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Start;
+    let before = app.doc.source();
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = label_pos_for_test(&shapes, "换行");
+    for ev in [
+        vec![egui::Event::PointerMoved(p)],
+        vec![pointer_button(p, true)],
+        vec![pointer_button(p, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        app.doc.source(), before,
+        "没点进段落时点换行不该改动开头那段：{:?}",
+        app.doc.source()
+    );
+}
+
+fn label_pos_for_test(shapes: &[egui::epaint::ClippedShape], label: &str) -> egui::Pos2 {
+    shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+        .expect("应找到工具条盒子")
+}
+
+/// 多块文档里点段落再点换行：活动块不能被按钮点击甩走、滚动位置不能被拉回顶部。
+#[test]
+fn paragraph_line_break_keeps_active_block_and_scroll() {
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut app = test_app();
+    let src = (0..12)
+        .map(|i| format!("第 {i} 段文字，用来把文档撑长以便滚动到中段。"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    app.doc = Document::new(&src, None);
+    app.home = false;
+    app.editor.active = 6;
+
+    // 先跑一帧让排版稳定，记录基线
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let before_active = app.editor.active;
+    app.execute(Command::LineBreak, &ctx);
+    assert_eq!(
+        app.editor.scroll_req, None,
+        "换行不能挂滚动请求（会把视口拉到活动块/顶部）"
+    );
+    assert!(!app.editor.scroll_top, "换行不能要求滚到顶部");
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        app.editor.active, before_active,
+        "点换行后活动块应保持，实际从 {before_active} 变成 {}",
+        app.editor.active
     );
 }
 
@@ -6143,4 +6367,202 @@ fn toolbar_tools_tab_pdf_button_dispatches_export() {
         "点 PDF 导出应派发后台任务，实际状态：{}",
         app.status
     );
+}
+
+/// 点击工具条的选项卡 / 折叠 / 撤销 / 格式按钮，正文焦点与光标都不能被带走。
+/// 用户报的症状：点完按钮正文视图跳回文档开头，光标不再闪烁。
+#[test]
+#[allow(deprecated)] // Id::new 与编辑器实际用的 Id 口径一致
+fn toolbar_clicks_keep_editor_focus_and_caret() {
+    const WIDTH: f32 = 1280.0;
+    let source = (0..30)
+        .map(|i| format!("PARA_{i:02} 内容内容"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    /// 当前真正画出来的正文块编号范围（只看可见 y），用来抓「视口跳回开头」。
+    fn visible_range(shapes: &[egui::epaint::ClippedShape]) -> (String, String) {
+        let mut v: Vec<String> = shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) => {
+                    let s = t.galley.text().to_string();
+                    if s.starts_with("PARA_") {
+                        let p = t.pos + t.galley.rect.center().to_vec2();
+                        if p.y > TOOLBOX_AREA_TOP && p.y < 800.0 {
+                            Some(s)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        v.sort();
+        v.dedup();
+        (
+            v.first().cloned().unwrap_or_default(),
+            v.last().cloned().unwrap_or_default(),
+        )
+    }
+
+    /// 按文字找工具条上的点：tab=true 取选项卡行，否则取下半盒子里。
+    fn toolbar_pos(shapes: &[egui::epaint::ClippedShape], label: &str, tab: bool) -> egui::Pos2 {
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    let p = t.pos + t.galley.rect.center().to_vec2();
+                    let in_range = if tab {
+                        p.y > TITLEBAR_HEIGHT && p.y < TITLEBAR_HEIGHT + TOOLBAR_RESERVED_HEIGHT
+                    } else {
+                        p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT
+                    };
+                    in_range.then_some(p)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("工具条上找不到「{label}」"))
+    }
+
+    // 每种点击都用全新的 app，避免上一种的状态干扰。
+    // 前三组不编辑文档，光标必须原地不动；加粗会按命令语义移动光标，只验焦点与视口。
+    let cases: [(&str, bool, fn(&[egui::epaint::ClippedShape]) -> egui::Pos2); 4] = [
+        ("选项卡", true, |shapes| {
+            toolbar_pos(shapes, "插入", true)
+        }),
+        ("折叠", true, |_| {
+            egui::pos2(
+                WIDTH - 30.0,
+                TITLEBAR_HEIGHT + TOOLBAR_RESERVED_HEIGHT * 0.5,
+            )
+        }),
+        ("撤销", true, |_| {
+            egui::pos2(22.0, TITLEBAR_HEIGHT + TOOLBAR_RESERVED_HEIGHT * 0.5)
+        }),
+        ("加粗", false, |shapes| toolbar_pos(shapes, "加粗", false)),
+    ];
+    for (name, passive, locate) in cases {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.home = false;
+        app.doc = Document::new(&source, None);
+        app.editor.active = 20;
+        app.editor.focus_req = Some(20);
+        app.editor.last_cursor = 2;
+        let mut frame = eframe::Frame::_new_kittest();
+        for _ in 0..5 {
+            run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], WIDTH);
+        }
+        // 滚到文档尾部，让光标所在块（20）仍可见但首页不可见。
+        for _ in 0..8 {
+            run_real_frame_stable_ext_with_width(
+                &ctx,
+                &mut app,
+                &mut frame,
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(WIDTH * 0.5, 400.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -300.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: Default::default(),
+                    },
+                ],
+                WIDTH,
+            );
+        }
+        let (shapes, _) =
+            run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], WIDTH);
+        // 以真实 TextEdit 里落定的光标作基准（程序设的 last_cursor 会被首帧
+        // TextEdit 自带的光标范围覆盖，这属正常初始化）。
+        let caret_before = app.editor.last_cursor;
+        let before = visible_range(&shapes);
+        assert!(
+            before.0.starts_with("PARA_1"),
+            "{name}: 夹具应先滚到文档尾部，实际 {before:?}"
+        );
+        let pos = locate(&shapes);
+        for ev in [
+            vec![egui::Event::PointerMoved(pos)],
+            vec![pointer_button(pos, true)],
+            vec![pointer_button(pos, false)],
+        ] {
+            run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, ev, WIDTH);
+        }
+        for _ in 0..4 {
+            run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], WIDTH);
+        }
+        let (after_shapes, _) =
+            run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], WIDTH);
+        // 折叠工具条会让中央面板变高、顶部多露出几块，这是正常的；
+        // 真正要钉住的是视口底部不能回到文档开头。
+        assert_eq!(
+            visible_range(&after_shapes).1,
+            before.1,
+            "{name}: 点完工具条视口不应跳回文档开头"
+        );
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(egui::Id::new(("block_edit", 0u64, 20usize))),
+            "{name}: 光标所在块应继续持有焦点（光标闪烁）"
+        );
+        if passive {
+            assert_eq!(
+                app.editor.last_cursor, caret_before,
+                "{name}: 点工具条不应把光标改写成行尾"
+            );
+        }
+    }
+}
+
+/// 反向用例：打开查找面板的按钮必须让面板拿焦点，不能被上面的焦点回抢覆盖。
+#[test]
+#[allow(deprecated)] // Id::new 与编辑器实际用的 Id 口径一致
+fn toolbar_button_opening_dialog_keeps_its_focus() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("第一段\n\n第二段", None);
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let pos = toolbar_pos_for_test(&shapes, "查找和替换");
+    for ev in [
+        vec![egui::Event::PointerMoved(pos)],
+        vec![pointer_button(pos, true)],
+        vec![pointer_button(pos, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(app.find.open, "点「查找和替换」应打开查找面板");
+    assert_ne!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::new(("block_edit", 0u64, 0usize))),
+        "打开面板后焦点应留在面板，不能被编辑区抢回"
+    );
+}
+
+fn toolbar_pos_for_test(shapes: &[egui::epaint::ClippedShape], label: &str) -> egui::Pos2 {
+    shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("工具条上找不到「{label}」"))
 }

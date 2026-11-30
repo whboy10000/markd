@@ -188,11 +188,19 @@ pub(super) fn quote_editable_text(src: &str) -> String {
 }
 
 /// 块的可编辑文本：引用只隐藏 `>`、标题/列表等只保留文字，其余块就是 Markdown 源码。
+///
+/// 标题和列表走 `inline_cell_source` 而不是 `plain()`：后者把 `Inline::Break` 摊成
+/// 空格，换行按钮插进标题/列表的 `<br>` 会在下一帧编辑缓冲里悄悄变成空格，
+/// 再点一次按钮就丢在错误的位置。保留标签与段落的「编辑态露出标签」口径一致。
 pub(super) fn block_editable_text(b: &Block) -> String {
-    match EditKind::of(b) {
-        EditKind::Source => b.source().to_string(),
-        EditKind::Quote { .. } => quote_editable_text(b.source()),
-        _ => b.plain(),
+    match b {
+        Block::Heading { content, .. } => crate::ast::inline_cell_source(content),
+        Block::ListItem { item, .. } => crate::ast::inline_cell_source(&item.content),
+        _ => match EditKind::of(b) {
+            EditKind::Source => b.source().to_string(),
+            EditKind::Quote { .. } => quote_editable_text(b.source()),
+            _ => b.plain(),
+        },
     }
 }
 
