@@ -812,16 +812,16 @@ fn gutter_has_background_and_separator_in_all_modes() {
     }
 }
 
-/// 源码模式的行号栏跟随全局「显示行号栏」开关（默认关闭）。
+/// 源码模式：行号栏底色带恒定显示，「显示行号」开关只控制栏里的数字。
 ///
-/// 回归用户反馈：源码模式默认不要显示行号。关闭时不应画行号栏底色、也不画
-/// 行号数字，正文占满编辑区；开关打开时仍要画出宽 1.7 cm 的行号栏与数字。
+/// 回归用户反馈：要隐藏的是栏上的数字，不是整条行号栏。默认（开关关闭）时
+/// 栏底色还在（宽 1.7 cm）、只是没有数字；开关打开时数字才出现。
 #[test]
-fn source_mode_gutter_follows_line_number_switch() {
+fn source_mode_gutter_always_shown_but_digits_follow_switch() {
     let theme = Theme::get(crate::theme::ThemeKind::Light);
     let gutter_bg = theme.bg.gamma_multiply(0.94);
 
-    let run = |show_line_numbers: bool| -> (bool, bool, Vec<f32>) {
+    let run = |show_line_numbers: bool| -> (Vec<f32>, bool) {
         let mut images = ImageCache::new();
         let mut actions: Vec<crate::render::Action> = Vec::new();
         let mut doc = Document::new("alpha\nbeta\ngamma", None);
@@ -845,11 +845,10 @@ fn source_mode_gutter_follows_line_number_switch() {
                 });
             },
         );
-        let has_bg = out.shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Rect(r) if r.fill == gutter_bg));
-        let bg_w = out.shapes.iter().find_map(|cs| match &cs.shape {
+        let widths: Vec<f32> = out.shapes.iter().filter_map(|cs| match &cs.shape {
             egui::Shape::Rect(r) if r.fill == gutter_bg => Some(r.rect.width()),
             _ => None,
-        });
+        }).collect();
         // 行号数字：只认纯数字 galley（正文含字母，不会误判）。
         let has_digits = out.shapes.iter().any(|cs| match &cs.shape {
             egui::Shape::Text(t) => {
@@ -859,24 +858,23 @@ fn source_mode_gutter_follows_line_number_switch() {
             _ => false,
         });
         out.textures_delta.clear();
-        (has_bg, has_digits, bg_w.into_iter().collect())
+        (widths, has_digits)
     };
 
-    // 默认（开关关闭）：源码模式不画行号栏、不画行号。
-    let (has_bg, has_digits, _) = run(false);
-    assert!(!has_bg, "开关关闭时源码模式不应画行号栏底色");
-    assert!(!has_digits, "开关关闭时源码模式不应画行号数字");
-
-    // 开关打开：仍要画出行号栏（宽 1.7 cm）与行号数字。
-    let (has_bg, has_digits, widths) = run(true);
-    assert!(has_bg, "开关打开时源码模式应画行号栏底色");
-    assert!(has_digits, "开关打开时源码模式应画行号数字");
-    assert_eq!(widths.len(), 1, "行号栏底色应恰好一条");
+    // 默认（开关关闭）：栏底色仍在，只是不写数字。
+    let (widths, has_digits) = run(false);
+    assert!(!has_digits, "开关关闭时不应画行号数字");
+    assert_eq!(widths.len(), 1, "行号栏底色应恒定存在，恰好一条");
     assert!(
         (widths[0] - GUTTER_WIDTH).abs() < 0.5,
         "行号栏底色宽 {:.1}，应为 {GUTTER_WIDTH}",
         widths[0]
     );
+
+    // 开关打开：栏底色不变，数字出现。
+    let (widths_open, has_digits_open) = run(true);
+    assert!(has_digits_open, "开关打开时应画行号数字");
+    assert_eq!(widths_open, widths, "开关只影响数字，不应改变行号栏底色");
 }
 
 /// 回归用户反馈：源码模式左右滑动时正文会"划过"行号栏。
@@ -1070,4 +1068,5 @@ fn source_mode_text_starts_at_gutter_edge_without_being_clipped() {
         out.textures_delta.clear();
     }
 }
+
 

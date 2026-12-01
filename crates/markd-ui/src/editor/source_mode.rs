@@ -134,10 +134,9 @@ pub(super) fn show_source_mode(
     // 表现就是源码模式下鼠标滚不动；必须像下方混合模式一样包一层 ScrollArea。
     let mut changed = false;
     let mut editor_rect = egui::Rect::NOTHING;
-    // 行号栏宽度固定（所有模式共用），不随行数位数、窗口、模式变化。
-    // 源码模式与其它模式同受「显示行号栏」开关控制；关闭时 gutter_w = 0，
-    // 正文占满编辑区、不画行号与栏底色。
-    let gutter_w = gutter_width(show_line_numbers);
+    // 行号栏（那条底色带）在源码模式恒定显示，与「显示行号数字」开关无关；
+    // 开关只决定栏里要不要写数字（默认不写）。栏宽固定，不随行数位数或窗口变化。
+    let gutter_w = gutter_width(true);
     // 当前光标所在的源码行（1 起）：在行首表里二分，O(log 行数)。
     let cur_line = {
         let cur = state.last_cursor.min(state.source.chars);
@@ -167,12 +166,9 @@ pub(super) fn show_source_mode(
         .id_salt("source_scroll")
         .auto_shrink([false, false])
         .show_viewport(ui, |ui, view| {
-            // 行号栏底色：画在视口裁剪区、滚动之前，固定在屏幕上不随内容滚动
-            // （与下面按 clip_rect 定位的行号数字对齐）。不画右缘分隔线——
-            // 底色已把两区分开，再压一条竖线显得突兀（用户反馈）。
-            if show_line_numbers {
-                paint_gutter(ui, theme, gutter_w, false);
-            }
+            // 行号栏底色：恒定画在视口裁剪区、滚动之前，固定在屏幕上不随内容滚动。
+            // 不画右缘分隔线——底色已把两区分开，再压一条竖线显得突兀（用户反馈）。
+            paint_gutter(ui, theme, gutter_w, false);
             // 只把视口附近的行交给 TextEdit：整篇 1000 万字一次性排版要 6 秒，
             // 而一屏只有几十行。上下用 add_space 撑出等价的内容高度，
             // 滚动条与可滚范围跟整篇显示时一致。
@@ -235,21 +231,16 @@ pub(super) fn show_source_mode(
             let edit_w = (ui.available_width() - gutter_w).max(content_w);
 
             // 当前光标行的整行淡色底：必须在 TextEdit 之前画才能垫在文字下层。
-            // 从行号栏右侧延伸到编辑区右缘；未显示行号时从正文左缘开始。
+            // 从行号栏右侧延伸到编辑区右缘（栏恒定存在，与是否显示数字无关）。
             // 行几何取上一帧的实测值——请求的行高是 `mono * 1.4`（18.9），
             // 排版出来是 19.0，按「行号 × 行高」算到 30 万行会漂出上万像素。
             if let Some((line, y, h)) = band
                 && line > first
                 && line <= last
             {
-                let left = if show_line_numbers {
-                    vpl + gutter_w
-                } else {
-                    vpl
-                };
                 ui.painter().rect_filled(
                     egui::Rect::from_min_max(
-                        egui::Pos2::new(left, ui.cursor().top() + y),
+                        egui::Pos2::new(vpl + gutter_w, ui.cursor().top() + y),
                         egui::Pos2::new(vpr, ui.cursor().top() + y + h),
                     ),
                     0.0,
@@ -257,27 +248,25 @@ pub(super) fn show_source_mode(
                 );
             }
             let out = ui.horizontal(|ui| {
-                if show_line_numbers {
-                    // 固定宽度行号栏：正文左缘必须正好落在行号栏右缘，与下方
-                    // `shrink_clip_rect` 的裁剪左缘严格对齐。注意这里**不能**像
-                    // 混合模式那样扣掉 `item_spacing`：egui 0.37 的 `add_space`
-                    // 走 `advance_cursor`，下一个 widget 不会再补一个 spacing，
-                    // 扣了反而让正文起点左移 spacing（实测 8pt），正文左侧被
-                    // 裁剪掉一截、右侧又离视口右缘差同样多——就是用户反馈的
-                    // "行号栏把编辑区域压住了 / 显示不齐全"。
-                    ui.add_space(gutter_w);
-                    // 横向滚动时整段正文会随 `ScrollArea::both` 一起左移，而
-                    // `paint_gutter` 是滚动前画好、固定在屏幕左缘的；若不裁剪，
-                    // 正文会直接压在行号栏上（用户反馈"左右滑动能划过行号栏"）。
-                    // 把绘制与交互都裁到行号栏右缘以右：正文滑到栏边就"钻到
-                    // 行号栏后面"消失，与 VS Code 行号区固定、代码在其右侧
-                    // 横向滚动的观感一致。
-                    let clip = ui.clip_rect();
-                    ui.shrink_clip_rect(egui::Rect::from_min_max(
-                        egui::pos2(vpl + gutter_w, clip.top()),
-                        clip.max,
-                    ));
-                }
+                // 固定宽度行号栏：正文左缘必须正好落在行号栏右缘，与下方
+                // `shrink_clip_rect` 的裁剪左缘严格对齐。注意这里**不能**像
+                // 混合模式那样扣掉 `item_spacing`：egui 0.37 的 `add_space`
+                // 走 `advance_cursor`，下一个 widget 不会再补一个 spacing，
+                // 扣了反而让正文起点左移 spacing（实测 8pt），正文左侧被
+                // 裁剪掉一截、右侧又离视口右缘差同样多——就是用户反馈的
+                // "行号栏把编辑区域压住了 / 显示不齐全"。
+                ui.add_space(gutter_w);
+                // 横向滚动时整段正文会随 `ScrollArea::both` 一起左移，而
+                // `paint_gutter` 是滚动前画好、固定在屏幕左缘的；若不裁剪，
+                // 正文会直接压在行号栏上（用户反馈"左右滑动能划过行号栏"）。
+                // 把绘制与交互都裁到行号栏右缘以右：正文滑到栏边就"钻到
+                // 行号栏后面"消失，与 VS Code 行号区固定、代码在其右侧
+                // 横向滚动的观感一致。
+                let clip = ui.clip_rect();
+                ui.shrink_clip_rect(egui::Rect::from_min_max(
+                    egui::pos2(vpl + gutter_w, clip.top()),
+                    clip.max,
+                ));
                 let te = TextEdit::multiline(&mut chunk)
                     .id(Id::new(("source_editor", tab_key)))
                     .font(egui::TextStyle::Monospace)
@@ -313,8 +302,9 @@ pub(super) fn show_source_mode(
                 ts.store(ui.ctx(), te_id);
             }
 
-            // 行号：只画视口内那几十行，固定画在视口左缘（不随横向滚动移动）；
-            // 光标所在行的行号用主题色高亮。片段首行对应全文第 first+1 行。
+            // 行号数字：只画视口内那几十行，固定画在栏里（不随横向滚动移动）；
+            // 光标所在行的数字用主题色高亮。片段首行对应全文第 first+1 行。
+            // 这里才是「显示行号」开关的作用点——关掉只是不写数字，栏底色仍在。
             if show_line_numbers {
                 let (vfirst, vlast) =
                     visible_rows(&out.galley.rows, ui.clip_rect(), out.galley_pos);
