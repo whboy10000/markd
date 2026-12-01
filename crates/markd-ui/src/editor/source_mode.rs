@@ -135,7 +135,8 @@ pub(super) fn show_source_mode(
     let mut changed = false;
     let mut editor_rect = egui::Rect::NOTHING;
     // 行号栏宽度固定（所有模式共用），不随行数位数、窗口、模式变化。
-    // 源码模式始终传 true（见 view.rs::show_editor），此开关只影响其余模式。
+    // 源码模式与其它模式同受「显示行号栏」开关控制；关闭时 gutter_w = 0，
+    // 正文占满编辑区、不画行号与栏底色。
     let gutter_w = gutter_width(show_line_numbers);
     // 当前光标所在的源码行（1 起）：在行首表里二分，O(log 行数)。
     let cur_line = {

@@ -812,75 +812,71 @@ fn gutter_has_background_and_separator_in_all_modes() {
     }
 }
 
-/// 源码模式始终显示行号栏，与全局「显示行号栏」开关无关。
-/// 回归用户反馈：开关默认关闭（含已保存为 false 的老配置）时切到源码模式
-/// 一行号都看不到。即使 `show_line_numbers=false`，源码模式也必须画出
-/// 宽 1.7 cm 的行号栏底色与行号数字（右缘分隔线按用户反馈已去掉）。
+/// 源码模式的行号栏跟随全局「显示行号栏」开关（默认关闭）。
+///
+/// 回归用户反馈：源码模式默认不要显示行号。关闭时不应画行号栏底色、也不画
+/// 行号数字，正文占满编辑区；开关打开时仍要画出宽 1.7 cm 的行号栏与数字。
 #[test]
-fn source_mode_always_shows_gutter_even_when_line_numbers_disabled() {
+fn source_mode_gutter_follows_line_number_switch() {
     let theme = Theme::get(crate::theme::ThemeKind::Light);
     let gutter_bg = theme.bg.gamma_multiply(0.94);
-    let mut images = ImageCache::new();
-    let mut actions: Vec<crate::render::Action> = Vec::new();
-    let mut doc = Document::new("alpha\nbeta\ngamma", None);
-    let mut state = EditorState::default();
-    let ctx = egui::Context::default();
-    let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1000.0, 800.0),
-        )),
-        ..Default::default()
-    };
-    let mut out = ctx.run_ui(input, |root| {
-        egui::CentralPanel::default().show(root, |ui| {
-            let c = ui.ctx().clone();
-            let _ = show_editor(
-                ui,
-                &mut doc,
-                &mut state,
-                &theme,
-                &c,
-                &mut images,
-                None,
-                &[],
-                true,  // source_mode
-                false, // focus_mode
-                false, // typewriter
-                false, // show_line_numbers —— 关键：开关关闭
-                1,
-                &mut actions,
-            );
+
+    let run = |show_line_numbers: bool| -> (bool, bool, Vec<f32>) {
+        let mut images = ImageCache::new();
+        let mut actions: Vec<crate::render::Action> = Vec::new();
+        let mut doc = Document::new("alpha\nbeta\ngamma", None);
+        let mut state = EditorState::default();
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let c = ui.ctx().clone();
+                    let _ = show_editor(
+                        ui, &mut doc, &mut state, &theme, &c, &mut images, None, &[],
+                        true, false, false, show_line_numbers, 1, &mut actions,
+                    );
+                });
+            },
+        );
+        let has_bg = out.shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Rect(r) if r.fill == gutter_bg));
+        let bg_w = out.shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) if r.fill == gutter_bg => Some(r.rect.width()),
+            _ => None,
         });
-    });
-    let bg_rect = out.shapes.iter().find_map(|cs| match &cs.shape {
-        egui::Shape::Rect(r) if r.fill == gutter_bg => Some(r.rect),
-        _ => None,
-    });
-    let bg = bg_rect.unwrap_or_else(|| panic!("源码模式应始终画行号栏底色（开关已关闭）"));
+        // 行号数字：只认纯数字 galley（正文含字母，不会误判）。
+        let has_digits = out.shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) => {
+                let s = t.galley.text();
+                !s.is_empty() && s.chars().all(|ch| ch.is_ascii_digit())
+            }
+            _ => false,
+        });
+        out.textures_delta.clear();
+        (has_bg, has_digits, bg_w.into_iter().collect())
+    };
+
+    // 默认（开关关闭）：源码模式不画行号栏、不画行号。
+    let (has_bg, has_digits, _) = run(false);
+    assert!(!has_bg, "开关关闭时源码模式不应画行号栏底色");
+    assert!(!has_digits, "开关关闭时源码模式不应画行号数字");
+
+    // 开关打开：仍要画出行号栏（宽 1.7 cm）与行号数字。
+    let (has_bg, has_digits, widths) = run(true);
+    assert!(has_bg, "开关打开时源码模式应画行号栏底色");
+    assert!(has_digits, "开关打开时源码模式应画行号数字");
+    assert_eq!(widths.len(), 1, "行号栏底色应恰好一条");
     assert!(
-        (bg.width() - GUTTER_WIDTH).abs() < 0.5,
-        "源码模式行号栏底色宽 {:.1}，应为 {GUTTER_WIDTH}",
-        bg.width()
+        (widths[0] - GUTTER_WIDTH).abs() < 0.5,
+        "行号栏底色宽 {:.1}，应为 {GUTTER_WIDTH}",
+        widths[0]
     );
-    let has_sep = out.shapes.iter().any(|cs| match &cs.shape {
-        egui::Shape::LineSegment { points, stroke } => {
-            stroke.color == theme.border
-                && points.len() == 2
-                && (points[0].x - bg.right()).abs() < 0.5
-                && (points[1].x - bg.right()).abs() < 0.5
-                && (points[1].y - points[0].y).abs() > 100.0
-        }
-        _ => false,
-    });
-    assert!(!has_sep, "源码模式行号栏右缘不应有分隔线（用户反馈太突兀）");
-    // 行号数字确实画出来了（不是只有底色的空栏）。
-    let has_digits = out
-        .shapes
-        .iter()
-        .any(|cs| matches!(&cs.shape, egui::Shape::Text(_)));
-    assert!(has_digits, "源码模式应画出行号数字");
-    out.textures_delta.clear();
 }
 
 /// 回归用户反馈：源码模式左右滑动时正文会"划过"行号栏。

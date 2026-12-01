@@ -5004,14 +5004,11 @@ fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
     assert!(!toolbox_text(&shapes, "加粗"), "高级页不该出现开始页的加粗");
 }
 
-/// 撤销/重做移出盒子后，选项卡行最左边的两个纯图标仍要能真正撤销与重做。
-#[test]
-
 /// 选项卡行最右侧的折叠按钮：点一下收起下半工具区（工具条只剩 0.7 cm），再点展开。
 #[test]
 fn toolbar_collapse_button_folds_tool_area() {
     fn chevron_center(shapes: &[egui::epaint::ClippedShape]) -> egui::Pos2 {
-        // chevron 是选项卡行 y 范围内最右侧的短线段（撤销/重做在左，选项卡下划线居中）。
+        // chevron 是选项卡行 y 范围内最右侧的短线段（选项卡下划线居中）。
         let pts: Vec<egui::Pos2> = shapes
             .iter()
             .filter_map(|cs| match &cs.shape {

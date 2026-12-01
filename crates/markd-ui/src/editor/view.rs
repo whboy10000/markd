@@ -263,10 +263,9 @@ pub fn show_editor(
 ) -> EditorEvent {
     // ---------------- 源码模式：整篇文档一个多行编辑器 ----------------
     if source_mode {
-        // 源码视图始终显示行号栏：行号是源码编辑的固有属性，不受全局「显示行号栏」
-        // 开关控制——否则开关默认关闭（含已保存为 false 的老配置）时，切到源码模式
-        // 一行号都看不到。该开关只决定即时渲染/专注/打字机模式下是否逐块显示行号。
-        return show_source_mode(ui, doc, state, theme, ctx, true, tab_key);
+        // 行号栏跟随全局「显示行号栏」开关（默认关闭）：四种模式同一套行为，
+        // 关闭时源码模式正文占满编辑区。想在源码模式看行号，设置里打开即可。
+        return show_source_mode(ui, doc, state, theme, ctx, show_line_numbers, tab_key);
     }
 
     // 编辑区空白处也要能落光标。先登记一个底层热区作为兜底；真正判定用
