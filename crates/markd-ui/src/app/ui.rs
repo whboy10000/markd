@@ -362,41 +362,12 @@ impl MarkdApp {
             egui::vec2(width, TOOLBAR_RESERVED_HEIGHT),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                ui.add_space(10.0);
-                // 撤销 / 重做只留符号，固定在选项卡行最左边（不再占下方盒子）。
-                let icons_start = 10.0;
-                let icon_size = 24.0;
-                let icon_gap = 4.0;
-                for (icon, hover, cmd) in [
-                    ("undo", "撤销 (Cmd/Ctrl+Z)", Command::Undo),
-                    ("redo", "重做 (Cmd/Ctrl+Shift+Z)", Command::Redo),
-                ] {
-                    let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(icon_size, icon_size),
-                        egui::Sense::click(),
-                    );
-                    if resp.hovered() {
-                        ui.painter().rect_filled(
-                            rect,
-                            egui::CornerRadius::same(5),
-                            self.theme.border.gamma_multiply(0.35),
-                        );
-                    }
-                    toolbar_icon(ui.painter(), rect, self.theme.text, icon);
-                    if resp
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(hover)
-                        .clicked()
-                    {
-                        chosen = Some(cmd);
-                        upper_clicked = true;
-                    }
-                }
-                ui.add_space(6.0);
-                // 选项卡作为一组在剩余宽度里居中；左边留给撤销/重做。
-                let icons_width = icons_start + icon_size * 2.0 + icon_gap + 6.0;
+                // 选项卡行只留选项卡本身：之前的撤销/重做 + 文件/输出/导航快捷图标
+                // 已按用户要求从工具栏移除（功能仍走快捷键与菜单），这里恢复整行居中。
+                // 关掉 item_spacing 让居中公式与实际占用一致。
+                ui.spacing_mut().item_spacing.x = 0.0;
                 let tabs_total = 7.0 * 52.0;
-                ui.add_space(((width - icons_width - tabs_total) * 0.5).max(0.0));
+                ui.add_space(((width - tabs_total) * 0.5).max(0.0));
                 for (label, tab) in [
                     ("开始", ToolbarTab::Start),
                     ("插入", ToolbarTab::Insert),

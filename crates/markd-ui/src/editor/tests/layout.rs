@@ -66,11 +66,11 @@ fn long_paragraph_wraps_in_editor_column() {
     assert!(quote_size.x <= 700.0, "引用块超出窗口：size={quote_size:?}");
 }
 
-/// 行号栏宽度固定为 2 cm（≈75.6pt，仓库口径 1cm≈37.8pt）：
+/// 行号栏宽度固定为 1.7 cm（≈64.26pt，仓库口径 1cm≈37.8pt）：
 /// 不随字体、行数位数、窗口或模式变化；关闭行号时为 0。
 #[test]
 fn gutter_width_is_fixed_across_line_counts() {
-    assert!((gutter_width(true) - 75.6).abs() < 0.01);
+    assert!((gutter_width(true) - 64.26).abs() < 0.01);
     assert_eq!(gutter_width(true), GUTTER_WIDTH);
     assert_eq!(gutter_width(false), 0.0);
     // 固定间距常量也不变
@@ -79,7 +79,7 @@ fn gutter_width_is_fixed_across_line_counts() {
 
 /// 行号栏锚定在编辑区最左侧：代码窗口从 700px 拉到 1500px（全窗口 /
 /// 部分窗口）时，源码模式与混合模式的行号 x 坐标都必须不变，
-/// 且数字右缘始终位于固定 2cm（≈75.6pt）行号栏内（距左缘 75.6-12≈63.6pt）。
+/// 且数字右缘始终位于固定 1.7cm（≈64.26pt）行号栏内（距左缘 64.26-12≈52.26pt）。
 #[test]
 fn gutter_stays_fixed_across_window_widths_and_modes() {
     let theme = Theme::get(crate::theme::ThemeKind::Light);
@@ -732,21 +732,22 @@ fn code_block_edit_toolbar_stays_inside_box() {
     );
 }
 
-/// 行号栏要有可见的底色与右缘分隔线（不是一行悬空的裸数字）。
-/// 源码 / 即时渲染 / 专注 / 打字机四种模式都画，竖向覆盖视口、
-/// 横向恰好 2 cm（≈75.6pt）—— 宽度与模式无关。
+/// 行号栏要有可见的底色（不是一行悬空的裸数字），竖向覆盖视口、
+/// 横向恰好 1.7 cm（≈64.26pt）—— 宽度与模式无关。
+/// 右缘分隔线只有即时渲染 / 专注 / 打字机三种模式画；源码模式不画——
+/// 底色已把两区分开，再压一条竖线显得突兀（用户反馈）。
 #[test]
 fn gutter_has_background_and_separator_in_all_modes() {
     let theme = Theme::get(crate::theme::ThemeKind::Light);
     let gutter_bg = theme.bg.gamma_multiply(0.94);
-    // (模式名, source_mode, focus_mode, typewriter)
+    // (模式名, source_mode, focus_mode, typewriter, 应有分隔线)
     let modes = [
-        ("源码", true, false, false),
-        ("即时渲染", false, false, false),
-        ("专注", false, true, false),
-        ("打字机", false, false, true),
+        ("源码", true, false, false, false),
+        ("即时渲染", false, false, false, true),
+        ("专注", false, true, false, true),
+        ("打字机", false, false, true, true),
     ];
-    for (label, source_mode, focus_mode, typewriter) in modes {
+    for (label, source_mode, focus_mode, typewriter, want_sep) in modes {
         let mut images = ImageCache::new();
         let mut actions: Vec<crate::render::Action> = Vec::new();
         let mut doc = Document::new("alpha\nbeta\ngamma", None);
@@ -803,7 +804,10 @@ fn gutter_has_background_and_separator_in_all_modes() {
             }
             _ => false,
         });
-        assert!(has_sep, "{label}模式行号栏右缘应有分隔线");
+        assert_eq!(
+            has_sep, want_sep,
+            "{label}模式行号栏右缘分隔线：期望 {want_sep}，实测 {has_sep}"
+        );
         out.textures_delta.clear();
     }
 }
@@ -811,7 +815,7 @@ fn gutter_has_background_and_separator_in_all_modes() {
 /// 源码模式始终显示行号栏，与全局「显示行号栏」开关无关。
 /// 回归用户反馈：开关默认关闭（含已保存为 false 的老配置）时切到源码模式
 /// 一行号都看不到。即使 `show_line_numbers=false`，源码模式也必须画出
-/// 宽 2 cm 的行号栏底色、右缘分隔线与行号数字。
+/// 宽 1.7 cm 的行号栏底色与行号数字（右缘分隔线按用户反馈已去掉）。
 #[test]
 fn source_mode_always_shows_gutter_even_when_line_numbers_disabled() {
     let theme = Theme::get(crate::theme::ThemeKind::Light);
@@ -869,8 +873,8 @@ fn source_mode_always_shows_gutter_even_when_line_numbers_disabled() {
         }
         _ => false,
     });
-    assert!(has_sep, "源码模式行号栏右缘应有分隔线");
-    // 行号数字确实画出来了（不是只有底色/分隔线的空栏）。
+    assert!(!has_sep, "源码模式行号栏右缘不应有分隔线（用户反馈太突兀）");
+    // 行号数字确实画出来了（不是只有底色的空栏）。
     let has_digits = out
         .shapes
         .iter()
@@ -985,3 +989,89 @@ fn source_mode_horizontal_scroll_does_not_cover_the_gutter() {
         );
     }
 }
+
+/// 回归用户反馈：源码模式「编辑区域显示不齐全、左侧行号栏把编辑区域压住了」。
+///
+/// 根因：`add_space(gutter_w - spacing)` 扣掉了一个不存在的 item_spacing。
+/// egui 0.37 的 `add_space` 走 `advance_cursor`，下一个 widget 不会再补 spacing，
+/// 扣掉 8pt 后正文起点比行号栏右缘（也是裁剪左缘）靠左一截，正文每行开头
+/// 被 `shrink_clip_rect` 裁掉；同时正文右缘少占同样宽，视口右侧留白。
+///
+/// 判据：正文文字的绘制起点 x 必须落在行号栏右缘上（误差 <= 0.5pt），
+/// 且裁剪左缘不得大于绘制起点（否则开头被裁）。短行与超长行都要成立。
+#[test]
+fn source_mode_text_starts_at_gutter_edge_without_being_clipped() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let gutter_bg = theme.bg.gamma_multiply(0.94);
+
+    for (label, src) in [
+        ("短行", "alpha\nbeta\ngamma"),
+        ("超长行", "x".repeat(300).as_str()),
+    ] {
+        let mut images = ImageCache::new();
+        let mut actions: Vec<crate::render::Action> = Vec::new();
+        let mut doc = Document::new(src, None);
+        let mut state = EditorState::default();
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let c = ui.ctx().clone();
+                    let _ = show_editor(
+                        ui, &mut doc, &mut state, &theme, &c, &mut images, None, &[], true, false,
+                        false, true, 1, &mut actions,
+                    );
+                });
+            },
+        );
+
+        // 行号栏底色右缘 = 正文应当开始的 x。
+        let gutter_right = out.shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) if r.fill == gutter_bg => Some(r.rect.right()),
+            _ => None,
+        });
+        let gutter_right = gutter_right.unwrap_or_else(|| panic!("{label}：应画出行号栏底色"));
+
+        // 正文 galley 的绘制起点与它自己的裁剪左缘（排除行号数字）。
+        let bodies: Vec<(f32, f32)> = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) => {
+                    let s = t.galley.text();
+                    let is_line_number =
+                        !s.trim().is_empty() && s.chars().all(|ch| ch.is_ascii_digit());
+                    if s.trim().is_empty() || is_line_number {
+                        None
+                    } else {
+                        Some((t.pos.x, cs.clip_rect.left()))
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!bodies.is_empty(), "{label}：应画出正文文字");
+
+        for (pos_x, clip_left) in bodies {
+            assert!(
+                (pos_x - gutter_right).abs() <= 0.5,
+                "{label}：正文起点 {pos_x:.1} 应紧贴行号栏右缘 {gutter_right:.1}，\
+                 偏左说明被行号栏压住、偏右说明正文右侧留白"
+            );
+            assert!(
+                clip_left <= pos_x + 0.5,
+                "{label}：裁剪左缘 {clip_left:.1} 大于正文起点 {pos_x:.1}，\
+                 正文开头被裁掉一截"
+            );
+        }
+        out.textures_delta.clear();
+    }
+}
+

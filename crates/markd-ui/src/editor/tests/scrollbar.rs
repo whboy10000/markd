@@ -767,8 +767,8 @@ fn divider_is_flush_with_the_strip() {
     ] {
         b.idle(20);
         let t = track(&b.shapes).expect("长文档应画出轨道");
-        // 源码模式始终带行号栏，它的右缘也是一条 1pt 竖线（x≈75.6）；
-        // divider() 按「贴住轨道左缘」精确定位，不会误抓成行号栏的线。
+        // divider() 按「贴住轨道左缘」精确定位，取到的就是滚动条那条分隔线，
+        // 不会误抓成别的竖线（行号栏右缘那条已按用户反馈去掉）。
         let d = divider(&b.shapes, t).expect("应有 1 pt 分隔线");
         assert!(
             (d.a.x - t.left()).abs() < 0.01 && (d.b.x - t.left()).abs() < 0.01,
@@ -786,4 +786,152 @@ fn divider_is_flush_with_the_strip() {
             t.bottom()
         );
     }
+}
+
+
+
+
+/// 横向滚动条那条窄带：贴视口底边、高约 18.9pt（被窗口底部裁到实际高度）、
+/// x 覆盖内容宽度。从本帧形状里还原：轨道（满宽）、egui 默认滑块、主题色滑块。
+#[derive(Debug)]
+struct HStrip {
+    track: egui::Rect,
+    /// egui 自己画的那张滑块（默认色）
+    under: egui::Rect,
+    /// 产品代码盖上去的那张（主题色）
+    thumb: egui::Rect,
+    thumb_fill: egui::Color32,
+    /// 主题色滑块的圆角：必须与 egui 那张一致，否则四角露出默认灰。
+    thumb_radius: egui::CornerRadius,
+    under_radius: egui::CornerRadius,
+}
+
+fn hstrip(shapes: &[egui::epaint::ClippedShape], theme: &Theme) -> Option<HStrip> {
+    // 横向带在视口底边：y 起点大、宽度大、高度小。
+    let layers: Vec<(egui::Rect, egui::Color32, egui::CornerRadius)> = shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Rect(r)
+                if r.stroke.width == 0.0
+                    && r.rect.top() > 700.0
+                    && r.rect.width() > 100.0
+                    && r.rect.height() < 30.0 =>
+            {
+                Some((r.rect, r.fill, r.corner_radius))
+            }
+            _ => None,
+        })
+        .collect();
+    if layers.len() < 3 {
+        return None;
+    }
+    // 满宽的是轨道；两条短的是滑块——主题色那条按 theme.dim/text 认。
+    let track = layers
+        .iter()
+        .max_by(|a, b| a.0.width().partial_cmp(&b.0.width()).unwrap())
+        .unwrap()
+        .0;
+    let themed = layers
+        .iter()
+        .find(|l| l.1 == theme.dim || l.1 == theme.text)?;
+    let egui_thumb = layers
+        .iter()
+        .find(|l| same_rect(l.0, themed.0) && l.1 != theme.dim && l.1 != theme.text)?;
+    Some(HStrip {
+        track,
+        under: egui_thumb.0,
+        thumb: themed.0,
+        thumb_fill: themed.1,
+        thumb_radius: themed.2,
+        under_radius: egui_thumb.2,
+    })
+}
+
+/// 回归用户反馈：源码模式横向滚动条滑块是 egui 默认灰，与主题不平衡。
+///
+/// 竖向滑块由 `paint_scrollbar_marks` 自绘覆盖成主题色，横向此前没人管，
+/// 露出 egui 的 `widgets.*.bg_fill`（浅色 #D7D7D7）。修复后横向滑块也要：
+/// 1) 颜色 = theme.dim（与竖向一致）；2) 几何、圆角与 egui 那张逐像素重合，
+/// 否则边上露出一圈默认灰；3) 短文档（无横向滚动）不画多余的覆盖块。
+#[test]
+fn horizontal_scrollbar_thumb_uses_theme_color_and_matches_egui_geometry() {
+    let long = format!("{} tail", "x".repeat(300));
+    for kind in [crate::theme::ThemeKind::Light, crate::theme::ThemeKind::Dark] {
+        let mut b = Bar::themed(&long, 0, true, kind);
+        b.idle(3);
+        let h = hstrip(&b.shapes, &b.theme).unwrap_or_else(|| {
+            panic!("{kind:?}：应画出横向条三层（轨道 / egui 滑块 / 主题色滑块）")
+        });
+        assert_eq!(
+            h.thumb_fill, b.theme.dim,
+            "{kind:?}：横向滑块应是主题色 {:?}，实测 {:?}",
+            b.theme.dim, h.thumb_fill
+        );
+        assert!(
+            same_rect(h.thumb, h.under),
+            "{kind:?}：主题色滑块 {:?} 与 egui 滑块 {:?} 没重合，边上会露默认灰",
+            h.thumb,
+            h.under
+        );
+        assert_eq!(
+            h.thumb_radius, h.under_radius,
+            "{kind:?}：主题色滑块圆角 {:?} 与 egui {:?} 不同，四角会露底",
+            h.thumb_radius, h.under_radius
+        );
+        assert!(
+            h.thumb.top() >= h.track.top() - 0.5,
+            "{kind:?}：滑块应落在横向条内"
+        );
+
+        // 横向滚动后几何仍要严丝合缝：offset 变了，两条式子的输入同时变。
+        // 用 shift+滚轮触发横向滚动（源码模式的 ScrollArea::both 认 shift）。
+        let before = h.thumb.left();
+        for _ in 0..8 {
+            b.frame(vec![
+                egui::Event::PointerMoved(egui::pos2(400.0, 400.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(-60.0, 0.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::SHIFT,
+                },
+            ]);
+        }
+        let moved = hstrip(&b.shapes, &b.theme)
+            .unwrap_or_else(|| panic!("{kind:?}：滚动后仍应有横向条三层"));
+        assert!(
+            moved.thumb.left() > before + 1.0,
+            "{kind:?}：横向滚动后滑块应右移，实测 {before:.1} → {:.1}",
+            moved.thumb.left()
+        );
+        assert!(
+            same_rect(moved.thumb, moved.under),
+            "{kind:?}：滚动后主题色滑块 {:?} 与 egui {:?} 错位",
+            moved.thumb,
+            moved.under
+        );
+        assert_eq!(moved.thumb_fill, b.theme.dim);
+    }
+}
+
+/// 短文档没有横向滚动，不该凭空画一条主题色横块。
+#[test]
+fn short_document_has_no_horizontal_thumb_overlay() {
+    let mut b = Bar::source("short line", 0);
+    b.idle(3);
+    let overlays = b
+        .shapes
+        .iter()
+        .filter(|c| match &c.shape {
+            egui::Shape::Rect(r) => {
+                r.stroke.width == 0.0
+                    && r.rect.top() > 700.0
+                    && r.rect.height() < 30.0
+                    && (r.fill == b.theme.dim || r.fill == b.theme.text)
+            }
+            _ => false,
+        })
+        .count();
+    assert_eq!(overlays, 0, "短文档不应画横向滑块覆盖层");
 }

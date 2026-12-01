@@ -5006,56 +5006,6 @@ fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
 
 /// 撤销/重做移出盒子后，选项卡行最左边的两个纯图标仍要能真正撤销与重做。
 #[test]
-fn toolbar_undo_redo_icons_in_tab_row_work() {
-    let ctx = egui::Context::default();
-    let mut app = test_app();
-    let mut frame = eframe::Frame::_new_kittest();
-    // new_document() 会同时把光标焦点放到第一块，文字事件才能进入编辑器。
-    app.new_document();
-    for _ in 0..3 {
-        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
-    }
-    run_real_frame(
-        &ctx,
-        &mut app,
-        &mut frame,
-        vec![egui::Event::Text("甲".into())],
-    );
-    for _ in 0..3 {
-        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
-    }
-    assert!(app.doc.source().contains('甲'), "前置输入应进入文档");
-
-    let y = TITLEBAR_HEIGHT + TOOLBAR_RESERVED_HEIGHT * 0.5;
-    fn click_icon(
-        ctx: &egui::Context,
-        app: &mut MarkdApp,
-        frame: &mut eframe::Frame,
-        p: egui::Pos2,
-    ) {
-        for ev in [
-            vec![egui::Event::PointerMoved(p)],
-            vec![pointer_button(p, true)],
-            vec![pointer_button(p, false)],
-        ] {
-            run_real_frame(ctx, app, frame, ev);
-        }
-        for _ in 0..2 {
-            run_real_frame(ctx, app, frame, vec![]);
-        }
-    }
-    // 选项卡行最左边：10pt 留白 + 24pt 图标，两个图标相隔 4pt。
-    click_icon(&ctx, &mut app, &mut frame, egui::pos2(22.0, y));
-    assert!(
-        !app.doc.source().contains('甲'),
-        "点最左侧撤销图标应回退输入"
-    );
-    click_icon(&ctx, &mut app, &mut frame, egui::pos2(50.0, y));
-    assert!(
-        app.doc.source().contains('甲'),
-        "点第二个重做图标应恢复输入"
-    );
-}
 
 /// 选项卡行最右侧的折叠按钮：点一下收起下半工具区（工具条只剩 0.7 cm），再点展开。
 #[test]
@@ -6670,8 +6620,9 @@ fn toolbar_clicks_keep_editor_focus_and_caret() {
     }
 
     // 每种点击都用全新的 app，避免上一种的状态干扰。
-    // 前三组不编辑文档，光标必须原地不动；加粗会按命令语义移动光标，只验焦点与视口。
-    let cases: [(&str, bool, fn(&[egui::epaint::ClippedShape]) -> egui::Pos2); 4] = [
+    // 前两组不编辑文档，光标必须原地不动；加粗会按命令语义移动光标，只验焦点与视口。
+    // 原「撤销」图标已按用户要求从工具栏移除，撤销仍走 Cmd+Z 快捷键。
+    let cases: [(&str, bool, fn(&[egui::epaint::ClippedShape]) -> egui::Pos2); 3] = [
         ("选项卡", true, |shapes| {
             toolbar_pos(shapes, "插入", true)
         }),
@@ -6680,9 +6631,6 @@ fn toolbar_clicks_keep_editor_focus_and_caret() {
                 WIDTH - 30.0,
                 TITLEBAR_HEIGHT + TOOLBAR_RESERVED_HEIGHT * 0.5,
             )
-        }),
-        ("撤销", true, |_| {
-            egui::pos2(22.0, TITLEBAR_HEIGHT + TOOLBAR_RESERVED_HEIGHT * 0.5)
         }),
         ("加粗", false, |shapes| toolbar_pos(shapes, "加粗", false)),
     ];
@@ -6990,3 +6938,4 @@ fn toolbar_tools_compare_buttons_are_placeholders() {
         "点占位按钮后编辑区仍应持有焦点"
     );
 }
+

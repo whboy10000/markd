@@ -166,10 +166,11 @@ pub(super) fn show_source_mode(
         .id_salt("source_scroll")
         .auto_shrink([false, false])
         .show_viewport(ui, |ui, view| {
-            // 行号栏底色 + 右缘分隔线：画在视口裁剪区、滚动之前，固定在屏幕上
-            // 不随内容滚动（与下面按 clip_rect 定位的行号数字对齐）。
+            // 行号栏底色：画在视口裁剪区、滚动之前，固定在屏幕上不随内容滚动
+            // （与下面按 clip_rect 定位的行号数字对齐）。不画右缘分隔线——
+            // 底色已把两区分开，再压一条竖线显得突兀（用户反馈）。
             if show_line_numbers {
-                paint_gutter(ui, theme, gutter_w);
+                paint_gutter(ui, theme, gutter_w, false);
             }
             // 只把视口附近的行交给 TextEdit：整篇 1000 万字一次性排版要 6 秒，
             // 而一屏只有几十行。上下用 add_space 撑出等价的内容高度，
@@ -256,10 +257,14 @@ pub(super) fn show_source_mode(
             }
             let out = ui.horizontal(|ui| {
                 if show_line_numbers {
-                    // 固定宽度行号栏：扣掉水平 item_spacing，正文左缘正好落在
-                    // 行号栏右缘；数字本身在下面按视口固定 x 补画。
-                    let spacing = ui.spacing().item_spacing.x;
-                    ui.add_space((gutter_w - spacing).max(0.0));
+                    // 固定宽度行号栏：正文左缘必须正好落在行号栏右缘，与下方
+                    // `shrink_clip_rect` 的裁剪左缘严格对齐。注意这里**不能**像
+                    // 混合模式那样扣掉 `item_spacing`：egui 0.37 的 `add_space`
+                    // 走 `advance_cursor`，下一个 widget 不会再补一个 spacing，
+                    // 扣了反而让正文起点左移 spacing（实测 8pt），正文左侧被
+                    // 裁剪掉一截、右侧又离视口右缘差同样多——就是用户反馈的
+                    // "行号栏把编辑区域压住了 / 显示不齐全"。
+                    ui.add_space(gutter_w);
                     // 横向滚动时整段正文会随 `ScrollArea::both` 一起左移，而
                     // `paint_gutter` 是滚动前画好、固定在屏幕左缘的；若不裁剪，
                     // 正文会直接压在行号栏上（用户反馈"左右滑动能划过行号栏"）。
@@ -350,6 +355,18 @@ pub(super) fn show_source_mode(
             scroll.content_size.y,
             scroll.state.offset().y,
             (cur_line as f32 - 0.5) * row_h,
+        );
+    }
+    // 横向条的滑块盖成主题色，与竖向共用一套配色（见 paint_hscrollbar_thumb）。
+    // 只在真的出现横向滚动时才盖：否则短文档底部凭空多一条主题色横块。
+    let hbar = scroll.content_size.x > scroll.inner_rect.width();
+    if hbar {
+        paint_hscrollbar_thumb(
+            ui,
+            theme,
+            scroll.inner_rect,
+            scroll.content_size.x,
+            scroll.state.offset().x,
         );
     }
     state.source.band = band_next;

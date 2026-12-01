@@ -2,27 +2,31 @@
 
 use super::*;
 
-/// 行号栏（gutter）的固定宽度：2 cm，所有模式（源码 / 即时渲染 / 专注 / 打字机）共用。
-/// 仓库口径 1 cm ≈ 37.8 pt（与标题栏、滚动条同一换算），故 2 cm ≈ 75.6 pt。
+/// 行号栏（gutter）的固定宽度：1.7 cm，所有模式（源码 / 即时渲染 / 专注 / 打字机）共用。
+/// 仓库口径 1 cm ≈ 37.8 pt（与标题栏、滚动条同一换算），故 1.7 cm ≈ 64.26 pt。
 ///
 /// 设计要点：宽度是常量，不随窗口大小、字体字号、行数位数或模式变化，
 /// 也不参与版心居中 —— 行号栏始终锚定在编辑区最左侧，正文紧接其后。
 /// 超过 4 位的超大文档行号会挤占行号栏左侧留白，但不会改变栏宽。
-pub(super) const GUTTER_WIDTH: f32 = 2.0 * 37.8;
+pub(super) const GUTTER_WIDTH: f32 = 1.7 * 37.8;
 
 pub(super) fn gutter_width(show: bool) -> f32 {
     if show { GUTTER_WIDTH } else { 0.0 }
 }
 
-/// 画行号栏的底色与右缘分隔线，让这一栏"看得见"而不只是浮着几个数字。
+/// 画行号栏的底色，按需再画右缘分隔线，让这一栏"看得见"而不只是浮着几个数字。
 ///
 /// 用视口裁剪区的 top/bottom 作竖向范围、left 作横向起点：这一块固定在屏幕
 /// 上不随滚动移动，与行号数字（同样按 clip_rect 定位）对齐。`top..bottom`
 /// 之外的上下占位区不涂色，免得滚到中部时栏背景在视口外白画。
+///
+/// `separator` 控制右缘那条线：混合模式保留（区分栏与正文），源码模式关掉——
+/// 底色本身已经把两区分开，再压一条 1px 竖线显得突兀（用户反馈）。
 pub(super) fn paint_gutter(
     ui: &egui::Ui,
     theme: &crate::theme::Theme,
     gutter_w: f32,
+    separator: bool,
 ) {
     if gutter_w <= 0.0 {
         return;
@@ -37,17 +41,19 @@ pub(super) fn paint_gutter(
     ui.painter()
         .rect_filled(rect, 0.0, theme.bg.gamma_multiply(0.94));
     // 右缘一条线把行号栏和正文分开（1 物理像素，深浅主题都用 border 色）。
-    ui.painter().line_segment(
-        [
-            egui::pos2(rect.right(), clip.top()),
-            egui::pos2(rect.right(), clip.bottom()),
-        ],
-        egui::Stroke::new(1.0, theme.border),
-    );
+    if separator {
+        ui.painter().line_segment(
+            [
+                egui::pos2(rect.right(), clip.top()),
+                egui::pos2(rect.right(), clip.bottom()),
+            ],
+            egui::Stroke::new(1.0, theme.border),
+        );
+    }
 }
 
 /// 行号数字右缘相对 gutter 右缘的缩进（行号与正文之间的间距），所有模式共用。
-/// 2 cm（≈75.6pt）栏宽下留 12pt，数字区约 63.6pt，常规 4 位行号可完整显示。
+/// 1.7 cm（≈64.26pt）栏宽下留 12pt，数字区约 52.26pt，常规 4 位行号可完整显示。
 pub(super) const GUTTER_PAD: f32 = 12.0;
 
 /// 编辑区竖向滚动条宽度：0.5 cm（仓库口径 1 cm ≈ 37.8 pt，与 `app` 里标题栏尺寸的注释同一换算）。
@@ -153,6 +159,58 @@ pub(super) fn paint_scrollbar_marks(
         .line_segment(seg, egui::Stroke::new(SCROLLBAR_MARKER_HALO, theme.bg));
     ui.painter()
         .line_segment(seg, egui::Stroke::new(SCROLLBAR_MARKER, theme.text));
+}
+
+/// 盖住源码模式横向滚动条的滑块，让它和竖向滑块用同一套主题配色。
+///
+/// 竖向滑块的 egui 默认色（`widgets.*.bg_fill`）不能改——任务列表复选框共用一个
+/// 字段——所以由 [`paint_scrollbar_marks`] 自绘覆盖。横向条走的是同一个字段，
+/// 却没人覆盖，于是露出 egui 的默认灰（深色主题下尤其跳），与主题不平衡。
+/// 这里按 egui `scroll_area` 的 `calculate_handle_rect(d=0)` 同一条式子算出滑块
+/// 矩形，再盖一层主题色：静止 `theme.dim`、悬停 `theme.text`，与竖向完全一致。
+///
+/// `inner` 是 ScrollArea 的内容矩形（= 视口裁剪区），横向条紧贴它的底边、高
+/// `bar_width`；超出屏幕的部分由 painter 的裁剪自动切掉，与 egui 自己画的一致。
+/// `content_w` / `offset_x` 是内容坐标（0 = 文档最左），由调用方传来。
+pub(super) fn paint_hscrollbar_thumb(
+    ui: &egui::Ui,
+    theme: &Theme,
+    inner: egui::Rect,
+    content_w: f32,
+    offset_x: f32,
+) {
+    // 横向条：x 覆盖内容宽度，y 从视口底边往下一条带高。条底边按 egui 的
+    // `max_cross = outer_rect.bottom() = ui.max_rect().bottom()` 夹住（窗口底部
+    // 空间不足时 egui 自己就是这么裁的）：注意用 `max_rect` 而非 `clip_rect`，
+    // 后者到屏幕边缘（800），前者才是 ScrollArea 所在的面板边界（792），
+    // 用 clip 会让覆盖滑块比 egui 那张多出一截、逐帧比对时对不齐。
+    let bar_bottom = (inner.bottom() + ui.spacing().scroll.bar_width).min(ui.max_rect().bottom());
+    let strip = egui::Rect::from_min_max(
+        egui::pos2(inner.left(), inner.bottom()),
+        egui::pos2(inner.right(), bar_bottom),
+    );
+    // 滑块长度：一屏宽 / 内容宽 × 轨道长，egui 会夹到最小长度。
+    let from_content = |c: f32| {
+        egui::remap_clamp(c, 0.0..=content_w, strip.left()..=strip.right())
+    };
+    let len = (from_content(offset_x + inner.width()) - from_content(offset_x))
+        .max(ui.spacing().scroll.handle_min_length);
+    let max_off = (content_w - inner.width()).max(0.0);
+    let start = egui::remap_clamp(
+        offset_x,
+        0.0..=max_off,
+        strip.left()..=(strip.right() - len),
+    );
+    let thumb = egui::Rect::from_min_max(
+        egui::pos2(start, strip.top()),
+        egui::pos2(start + len, strip.bottom()),
+    );
+    // 圆角与悬停态跟 egui 一致，否则四角露出默认灰、或悬停时盖色不跟着变。
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let pressed = ui.input(|i| i.pointer.any_down());
+    let hover = ui.rect_contains_pointer(thumb) || (pressed && ui.rect_contains_pointer(strip));
+    ui.painter()
+        .rect_filled(thumb, radius, if hover { theme.text } else { theme.dim });
 }
 
 /// 滚动条所在的那条窄带：点这里应该交给滚动条，不能当成空白点击。
@@ -423,7 +481,7 @@ pub fn show_editor(
             // 行号栏底色 + 右缘分隔线：画在滚动视口的裁剪区里，固定在屏幕上，
             // 不随正文滚动移动，和逐块绘制的行号数字（按 viewport_left 定位）对齐。
             if show_line_numbers {
-                paint_gutter(ui, theme, gutter_w);
+                paint_gutter(ui, theme, gutter_w, true);
             }
             ui.horizontal_top(|ui| {
                 // 显示行号时行号栏从最左侧开始，正文紧随其后；关闭行号时保持版心居中。
