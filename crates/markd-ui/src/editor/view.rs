@@ -2,16 +2,20 @@
 
 use super::*;
 
-/// 行号栏（gutter）的固定宽度：1.7 cm，所有模式（源码 / 即时渲染 / 专注 / 打字机）共用。
-/// 仓库口径 1 cm ≈ 37.8 pt（与标题栏、滚动条同一换算），故 1.7 cm ≈ 64.26 pt。
+/// 行号栏（gutter）的宽度：**物理 1.7 厘米**，所有模式（源码 / 即时渲染 /
+/// 专注 / 打字机）共用。
 ///
-/// 设计要点：宽度是常量，不随窗口大小、字体字号、行数位数或模式变化，
-/// 也不参与版心居中 —— 行号栏始终锚定在编辑区最左侧，正文紧接其后。
-/// 超过 4 位的超大文档行号会挤占行号栏左侧留白，但不会改变栏宽。
-pub(super) const GUTTER_WIDTH: f32 = 1.7 * 37.8;
-
-pub(super) fn gutter_width(show: bool) -> f32 {
-    if show { GUTTER_WIDTH } else { 0.0 }
+/// 用 [`markd_platform::display::cm_to_pt`] 按主显示器真实毫米数折算成逻辑 pt
+/// （与首页导航栏的 5 cm 同一口径），这样 Retina / 不同缩放档位下拿尺子量
+/// 都是 1.7 cm；不能用 `1.7 * 37.8` 的近似常量，那个只在 96 pt/英寸的
+/// 屏幕上才成立。宽度不随窗口大小、字体字号、行数位数或模式变化，也不参与
+/// 版心居中 —— 行号栏始终锚定在编辑区最左侧，正文紧接其后。
+pub(super) fn gutter_width(ctx: &egui::Context, show: bool) -> f32 {
+    if show {
+        markd_platform::display::cm_to_pt(ctx, 1.7)
+    } else {
+        0.0
+    }
 }
 
 /// 画行号栏的底色，按需再画右缘分隔线，让这一栏"看得见"而不只是浮着几个数字。
@@ -53,7 +57,8 @@ pub(super) fn paint_gutter(
 }
 
 /// 行号数字右缘相对 gutter 右缘的缩进（行号与正文之间的间距），所有模式共用。
-/// 1.7 cm（≈64.26pt）栏宽下留 12pt，数字区约 52.26pt，常规 4 位行号可完整显示。
+/// 栏宽按物理 1.7 cm 折算（见 [`gutter_width`]，逻辑 pt 随显示器变化），这里留
+/// 固定 12pt，数字区 = 栏宽 - 12pt，常规 4 位行号可完整显示。
 pub(super) const GUTTER_PAD: f32 = 12.0;
 
 /// 编辑区竖向滚动条宽度：0.5 cm（仓库口径 1 cm ≈ 37.8 pt，与 `app` 里标题栏尺寸的注释同一换算）。
@@ -424,12 +429,12 @@ pub fn show_editor(
             state.layout.sync(n);
             // 正文宽度随窗口浮动，固定占可用宽度的约 90%；不设死宽度，
             // 所有块都按这个宽度换行，窄窗口下也不会把长段落横向裁掉。
-            // 行号栏固定锚定在编辑区最左侧（宽度取 GUTTER_WIDTH，与源码模式共用），
+            // 行号栏固定锚定在编辑区最左侧（宽度按物理 1.7 cm 折算，与源码模式共用），
             // 不参与版心居中，因此全窗口 / 部分窗口、源码 / 即时渲染 / 专注 /
             // 打字机模式下栏宽都恒定。
             let outer_w = ui.available_width();
             let page_w = (outer_w * 0.9).max(200.0);
-            let gutter_w = gutter_width(show_line_numbers);
+            let gutter_w = gutter_width(ctx, show_line_numbers);
             let viewport_left = ui.clip_rect().left();
             // 版心宽度、正文字号、专注模式、行号栏都会改变块高：任一变了就整篇重测。
             state.layout.rebase([

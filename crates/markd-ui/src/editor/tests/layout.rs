@@ -1,5 +1,11 @@
 use super::*;
 
+/// 测试环境里行号栏的期望宽度：按物理 1.7 cm 折算（无头环境走 cm_to_pt 的
+/// 96 pt/英寸兜底，约 64.25 pt），与产品代码同一口径，不写死 pt 数。
+fn expected_gutter_width() -> f32 {
+    markd_platform::display::cm_to_pt(&egui::Context::default(), 1.7)
+}
+
 /// 回归：编辑区正文（段落 / 活动块 / 引用）都必须按窗口宽度软换行。
 #[test]
 fn long_paragraph_wraps_in_editor_column() {
@@ -66,13 +72,14 @@ fn long_paragraph_wraps_in_editor_column() {
     assert!(quote_size.x <= 700.0, "引用块超出窗口：size={quote_size:?}");
 }
 
-/// 行号栏宽度固定为 1.7 cm（≈64.26pt，仓库口径 1cm≈37.8pt）：
+/// 行号栏宽度固定为**物理 1.7 cm**（按 cm_to_pt 折算，不写死 pt 数）：
 /// 不随字体、行数位数、窗口或模式变化；关闭行号时为 0。
 #[test]
 fn gutter_width_is_fixed_across_line_counts() {
-    assert!((gutter_width(true) - 64.26).abs() < 0.01);
-    assert_eq!(gutter_width(true), GUTTER_WIDTH);
-    assert_eq!(gutter_width(false), 0.0);
+    let ctx = egui::Context::default();
+    assert!((gutter_width(&ctx, true) - expected_gutter_width()).abs() < 0.01);
+    assert_eq!(gutter_width(&ctx, true), markd_platform::display::cm_to_pt(&ctx, 1.7));
+    assert_eq!(gutter_width(&ctx, false), 0.0);
     // 固定间距常量也不变
     assert_eq!(GUTTER_PAD, 12.0);
 }
@@ -155,10 +162,10 @@ fn gutter_stays_fixed_across_window_widths_and_modes() {
             );
             let gutter_right = x + narrow[i].2 - clip_left;
             assert!(
-                (gutter_right - (GUTTER_WIDTH - GUTTER_PAD)).abs() < 0.5,
+                (gutter_right - (expected_gutter_width() - GUTTER_PAD)).abs() < 0.5,
                 "source_mode={source_mode} 行号 {text} 右缘距编辑区左缘 {gutter_right:.1}px，\
                      应在固定 {:.0}px 行号栏内",
-                GUTTER_WIDTH - GUTTER_PAD
+                expected_gutter_width() - GUTTER_PAD
             );
         }
     }
@@ -789,9 +796,9 @@ fn gutter_has_background_and_separator_in_all_modes() {
             panic!("{label}模式应画行号栏底色")
         });
         assert!(
-            (bg.width() - GUTTER_WIDTH).abs() < 0.5,
-            "{label}模式行号栏底色宽 {:.1}，应为 {GUTTER_WIDTH}",
-            bg.width()
+            (bg.width() - expected_gutter_width()).abs() < 0.5,
+            "{label}模式行号栏底色宽 {:.1}，应为 {}",
+            bg.width(), expected_gutter_width()
         );
         // 分隔线：与底色右缘同 x 的竖线（theme.border 色）。
         let has_sep = out.shapes.iter().any(|cs| match &cs.shape {
@@ -866,9 +873,9 @@ fn source_mode_gutter_always_shown_but_digits_follow_switch() {
     assert!(!has_digits, "开关关闭时不应画行号数字");
     assert_eq!(widths.len(), 1, "行号栏底色应恒定存在，恰好一条");
     assert!(
-        (widths[0] - GUTTER_WIDTH).abs() < 0.5,
-        "行号栏底色宽 {:.1}，应为 {GUTTER_WIDTH}",
-        widths[0]
+        (widths[0] - expected_gutter_width()).abs() < 0.5,
+        "行号栏底色宽 {:.1}，应为 {}",
+        widths[0], expected_gutter_width()
     );
 
     // 开关打开：栏底色不变，数字出现。
@@ -1068,5 +1075,6 @@ fn source_mode_text_starts_at_gutter_edge_without_being_clipped() {
         out.textures_delta.clear();
     }
 }
+
 
 

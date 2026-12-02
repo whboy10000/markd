@@ -136,7 +136,7 @@ pub(super) fn show_source_mode(
     let mut editor_rect = egui::Rect::NOTHING;
     // 行号栏（那条底色带）在源码模式恒定显示，与「显示行号数字」开关无关；
     // 开关只决定栏里要不要写数字（默认不写）。栏宽固定，不随行数位数或窗口变化。
-    let gutter_w = gutter_width(true);
+    let gutter_w = gutter_width(ctx, true);
     // 当前光标所在的源码行（1 起）：在行首表里二分，O(log 行数)。
     let cur_line = {
         let cur = state.last_cursor.min(state.source.chars);
