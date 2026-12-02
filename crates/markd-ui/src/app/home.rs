@@ -7,7 +7,7 @@ use super::*;
 /// 物理宽度不同，所以按主显示器的真实毫米数运行时折算（见
 /// `markd_platform::display`），并夹在合理区间防特殊显示器给出离谱值。
 fn rail_width(ctx: &egui::Context) -> f32 {
-    markd_platform::display::cm_to_pt(ctx, 5.0).clamp(120.0, 400.0)
+    markd_platform::display::cm_to_pt_for_window(ctx, 5.0).clamp(120.0, 400.0)
 }
 /// 参考图里的主按钮绿色。
 const PRIMARY_GREEN: egui::Color32 = egui::Color32::from_rgb(16, 174, 96);

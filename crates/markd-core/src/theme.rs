@@ -496,7 +496,8 @@ impl Theme {
             table_head,
             selection,
             body: 16.0,
-            mono: 13.5,
+            // 代码字体与正文同字号（运行时还会按 config.font_size 覆盖两者）。
+            mono: 16.0,
             line_height: 1.4,
             table_line: if kind == ThemeKind::Light {
                 // 表格线统一用 #F3F3F3（与侧栏同色），比通用 border 更浅

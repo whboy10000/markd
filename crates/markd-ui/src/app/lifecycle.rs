@@ -20,7 +20,8 @@ impl MarkdApp {
             &config.color_overrides,
         );
         theme.body = config.font_size;
-        theme.mono = (config.font_size * 0.84).max(11.0);
+        // 代码字体与正文同字号：此前乘 0.84 让源码模式明显比正文小，用户反馈后统一。
+        theme.mono = config.font_size;
         theme.line_height = config.line_height.clamp(1.0, 2.4);
         theme.apply(&cc.egui_ctx);
         // 放宽「点击」判定：鼠标/触控板轻微抖动（默认 6px）、按得稍久（默认 0.8s）
@@ -199,7 +200,8 @@ impl MarkdApp {
             &self.config.color_overrides,
         );
         self.theme.body = self.config.font_size;
-        self.theme.mono = (self.config.font_size * 0.84).max(11.0);
+        // 与初始化路径一致：代码字体与正文同字号（见文件开头的说明）。
+        self.theme.mono = self.config.font_size;
         self.theme.line_height = self.config.line_height.clamp(1.0, 2.4);
         self.theme_dirty = true;
     }

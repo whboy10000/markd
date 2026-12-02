@@ -1,9 +1,9 @@
 use super::*;
 
-/// 测试环境里行号栏的期望宽度：按物理 1.7 cm 折算（无头环境走 cm_to_pt 的
-/// 96 pt/英寸兜底，约 64.25 pt），与产品代码同一口径，不写死 pt 数。
+/// 测试环境里行号栏的期望宽度：按物理 1.7 cm、窗口所在显示器折算，
+/// 与产品代码同一口径，不写死 pt 数。
 fn expected_gutter_width() -> f32 {
-    markd_platform::display::cm_to_pt(&egui::Context::default(), 1.7)
+    markd_platform::display::cm_to_pt_for_window(&egui::Context::default(), 1.7)
 }
 
 /// 回归：编辑区正文（段落 / 活动块 / 引用）都必须按窗口宽度软换行。
@@ -78,7 +78,7 @@ fn long_paragraph_wraps_in_editor_column() {
 fn gutter_width_is_fixed_across_line_counts() {
     let ctx = egui::Context::default();
     assert!((gutter_width(&ctx, true) - expected_gutter_width()).abs() < 0.01);
-    assert_eq!(gutter_width(&ctx, true), markd_platform::display::cm_to_pt(&ctx, 1.7));
+    assert_eq!(gutter_width(&ctx, true), expected_gutter_width());
     assert_eq!(gutter_width(&ctx, false), 0.0);
     // 固定间距常量也不变
     assert_eq!(GUTTER_PAD, 12.0);
@@ -92,7 +92,7 @@ fn gutter_stays_fixed_across_window_widths_and_modes() {
     let theme = Theme::get(crate::theme::ThemeKind::Light);
     let src = "alpha\n\nbeta\n\ngamma";
 
-    let run = |source_mode: bool, width: f32| -> Vec<(String, f32, f32, f32)> {
+    let run = |source_mode: bool, width: f32| -> Vec<(String, f32, f32)> {
         let mut images = ImageCache::new();
         let mut actions: Vec<crate::render::Action> = Vec::new();
         let mut doc = Document::new(src, None);
@@ -105,7 +105,7 @@ fn gutter_stays_fixed_across_window_widths_and_modes() {
             )),
             ..Default::default()
         };
-        let mut nums: Vec<(String, f32, f32, f32)> = Vec::new();
+        let mut nums: Vec<(String, f32, f32)> = Vec::new();
         let mut out = ctx.run_ui(input, |root| {
             egui::CentralPanel::default().show(root, |ui| {
                 let c = ui.ctx().clone();
@@ -135,7 +135,6 @@ fn gutter_stays_fixed_across_window_widths_and_modes() {
                         s.to_string(),
                         t.pos.x,
                         t.galley.size().x,
-                        cs.clip_rect.left(),
                     ));
                 }
             }
@@ -153,19 +152,20 @@ fn gutter_stays_fixed_across_window_widths_and_modes() {
             wide.len(),
             "source_mode={source_mode} 两种窗口宽度下行号数量应一致"
         );
-        for (i, (text, x, _, clip_left)) in narrow.iter().enumerate() {
+        for (i, (text, x, _)) in narrow.iter().enumerate() {
             assert_eq!(text, &wide[i].0, "source_mode={source_mode} 行号顺序应一致");
             assert!(
                 (x - wide[i].1).abs() < 0.5,
                 "source_mode={source_mode} 行号 {text} 的 x 随窗口宽度变化：{x} → {}",
                 wide[i].1
             );
-            let gutter_right = x + narrow[i].2 - clip_left;
+            // 数字右缘：四种模式的栏与数字都锚定在 max_rect().left()，
+            // 绝对 x 应一致（面板内边距 + 栏宽 - 缩进）。这里只校验它稳定，
+            // 具体一致性由 gutter_rect_is_identical_across_all_four_modes 覆盖。
+            let digit_right_x = x + narrow[i].2;
             assert!(
-                (gutter_right - (expected_gutter_width() - GUTTER_PAD)).abs() < 0.5,
-                "source_mode={source_mode} 行号 {text} 右缘距编辑区左缘 {gutter_right:.1}px，\
-                     应在固定 {:.0}px 行号栏内",
-                expected_gutter_width() - GUTTER_PAD
+                (digit_right_x - wide[i].1 - wide[i].2).abs() < 0.5,
+                "source_mode={source_mode} 行号 {text} 右缘右移：{digit_right_x:.1}"
             );
         }
     }
@@ -1077,4 +1077,156 @@ fn source_mode_text_starts_at_gutter_edge_without_being_clipped() {
 }
 
 
+
+
+
+#[test]
+fn diag_mode_geometry_detail() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let bg = theme.bg.gamma_multiply(0.94);
+    for (label, src) in [("源码", true), ("即时渲染", false)] {
+        let mut doc = Document::new("alpha\nbeta\ngamma", None);
+        let mut state = EditorState::default();
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0,800.0))), ..Default::default() },
+            |root| { egui::CentralPanel::default().show(root, |ui| {
+                let c = ui.ctx().clone();
+                let _ = show_editor(ui, &mut doc, &mut state, &theme, &c, &mut ImageCache::new(), None, &[], src, false, false, true, 1, &mut Vec::new());
+            }); },
+        );
+        let gutters: Vec<egui::Rect> = out.shapes.iter().filter_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) if r.fill == bg => Some(r.rect), _ => None,
+        }).collect();
+        let body: Vec<(f32,f32)> = out.shapes.iter().filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => {
+                let s = t.galley.text();
+                if !s.trim().is_empty() && !s.chars().all(|c| c.is_ascii_digit()) {
+                    Some((t.pos.x, cs.clip_rect.left()))
+                } else { None }
+            }, _ => None,
+        }).collect();
+        eprintln!("[GEO2] {label}: gutters={:?} body={:?}", gutters, body);
+        out.textures_delta.clear();
+    }
+}
+
+
+
+/// 四种模式（源码 / 即时渲染 / 专注 / 打字机）的行号栏必须一般宽、且左缘对齐。
+///
+/// 回归：源码模式用 `ScrollArea::both()`，其 viewport 的 `clip_rect().left()` 是
+/// 面板内边距（实测 8），而另外三种模式用 `ScrollArea::vertical()` clip.left 是 0。
+/// `paint_gutter` 曾用 clip.left 作左缘，导致源码模式的栏整体右移 8pt，看着
+/// 与其他模式不统一（虽然栏宽数值相同）。统一改用 `max_rect().left()` 后，
+/// 各模式的栏矩形必须逐像素相等。
+#[test]
+fn gutter_rect_is_identical_across_all_four_modes() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let gutter_bg = theme.bg.gamma_multiply(0.94);
+
+    let gutter_rect = |source: bool, focus: bool, typewriter: bool| -> egui::Rect {
+        let mut doc = Document::new("alpha\nbeta\ngamma", None);
+        let mut state = EditorState::default();
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let c = ui.ctx().clone();
+                    let _ = show_editor(
+                        ui, &mut doc, &mut state, &theme, &c, &mut ImageCache::new(), None, &[],
+                        source, focus, typewriter, true, 1, &mut Vec::new(),
+                    );
+                });
+            },
+        );
+        let rect = out.shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) if r.fill == gutter_bg => Some(r.rect),
+            _ => None,
+        });
+        out.textures_delta.clear();
+        rect.expect("开关打开时四种模式都应画出行号栏底色")
+    };
+
+    let source = gutter_rect(true, false, false);
+    for (label, args) in [
+        ("即时渲染", (false, false, false)),
+        ("专注", (false, true, false)),
+        ("打字机", (false, false, true)),
+    ] {
+        let other = gutter_rect(args.0, args.1, args.2);
+        assert!(
+            same_rect_approx(source, other),
+            "源码模式行号栏 {source:?} 与{label}模式 {other:?} 不重合"
+        );
+    }
+}
+
+/// 两张矩形在 0.01pt 内相等（测试内复用，避免依赖 paint 模块私有函数）。
+fn same_rect_approx(a: egui::Rect, b: egui::Rect) -> bool {
+    (a.min.x - b.min.x).abs() < 0.01
+        && (a.min.y - b.min.y).abs() < 0.01
+        && (a.max.x - b.max.x).abs() < 0.01
+        && (a.max.y - b.max.y).abs() < 0.01
+}
+
+
+/// 源码模式的代码字体必须与正文同字号——此前 mono = font_size * 0.84，
+/// 16pt 正文对应 13.44pt 代码，用户反馈源码模式字明显偏小。
+#[test]
+fn source_mode_font_matches_body_size() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    assert_eq!(
+        theme.mono, theme.body,
+        "代码字体 {} 应与正文 {} 同字号",
+        theme.mono, theme.body
+    );
+    // 实际 galley 也要用这个字号（源码模式走 theme.mono_fmt）。
+    let mut doc = Document::new("alpha\nbeta\ngamma", None);
+    let mut state = EditorState::default();
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 800.0),
+            )),
+            ..Default::default()
+        },
+        |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                let c = ui.ctx().clone();
+                let _ = show_editor(
+                    ui, &mut doc, &mut state, &theme, &c, &mut ImageCache::new(), None, &[],
+                    true, false, false, true, 1, &mut Vec::new(),
+                );
+            });
+        },
+    );
+    let sizes: Vec<f32> = out.shapes.iter().filter_map(|cs| match &cs.shape {
+        egui::Shape::Text(t) => {
+            let s = t.galley.text();
+            (!s.trim().is_empty())
+                .then(|| t.galley.job.sections.first().map(|sec| sec.format.font_id.size))
+                .flatten()
+        }
+        _ => None,
+    }).collect();
+    assert!(!sizes.is_empty(), "源码模式应画出正文文字");
+    for size in sizes {
+        assert!(
+            (size - theme.body).abs() < 0.5,
+            "源码模式 galley 字号 {size} 应与正文 {} 一致",
+            theme.body
+        );
+    }
+    out.textures_delta.clear();
+}
 

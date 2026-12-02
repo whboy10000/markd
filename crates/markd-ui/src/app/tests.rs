@@ -323,7 +323,7 @@ fn test_app() -> MarkdApp {
     config.show_toolbar = true;
     let mut theme = Theme::get(config.theme);
     theme.body = config.font_size;
-    theme.mono = (config.font_size * 0.84).max(11.0);
+    theme.mono = config.font_size;
     let doc = Document::new("", None);
     let stats_cache = doc.stats();
     MarkdApp {
@@ -3959,7 +3959,7 @@ fn toolbar_formula_boxes_are_flat_in_code_formula_tab() {
     }
 
     // 代码和公式页：三个盒子平铺，点哪个就插哪个。
-    app.toolbar_tab = ToolbarTab::CodeAndFormula;
+    app.toolbar_tab = ToolbarTab::Advanced;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     for label in labels {
         assert!(
@@ -4103,7 +4103,7 @@ fn toolbar_code_boxes_are_flat_in_code_formula_tab() {
     }
 
     // 代码和公式页：三个盒子平铺，点「代码组」真的插入代码组围栏。
-    app.toolbar_tab = ToolbarTab::CodeAndFormula;
+    app.toolbar_tab = ToolbarTab::Advanced;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     for label in labels {
         assert!(
@@ -4523,7 +4523,7 @@ fn toolbar_is_split_by_a_divider_after_reserved_space() {
             _ => None,
         })
         .collect();
-    for label in ["开始", "插入", "代码和公式", "高级", "视图", "工具", "AI"] {
+    for label in ["开始", "插入", "高级", "视图", "工具", "AI"] {
         assert!(
             upper_labels.contains(&label),
             "上半区应有「{label}」选项卡，实际 {upper_labels:?}"
@@ -4532,7 +4532,7 @@ fn toolbar_is_split_by_a_divider_after_reserved_space() {
     assert!(
         upper_labels
             .iter()
-            .all(|l| ["开始", "插入", "代码和公式", "高级", "视图", "工具", "AI"].contains(l)),
+            .all(|l| ["开始", "插入", "高级", "视图", "工具", "AI"].contains(l)),
         "上半区只该有七个选项卡文字，实际 {upper_labels:?}"
     );
 }
@@ -4931,10 +4931,11 @@ fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
     assert_eq!(app.toolbar_tab, ToolbarTab::Start);
     assert!(text_center(&shapes, "加粗", TOOLBOX_AREA_TOP, TOP_BARS_HEIGHT).x > 0.0);
 
-    let tab = text_center(&shapes, "代码和公式", tab_range.0, tab_range.1);
+    // 原「代码和公式」选项卡已隐藏，6 个按钮并入「高级」页。
+    let tab = text_center(&shapes, "高级", tab_range.0, tab_range.1);
     click(&ctx, &mut app, &mut frame, tab);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert_eq!(app.toolbar_tab, ToolbarTab::CodeAndFormula);
+    assert_eq!(app.toolbar_tab, ToolbarTab::Advanced);
     for label in [
         "行内公式",
         "公式块",
@@ -4942,10 +4943,13 @@ fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
         "行内代码",
         "代码块",
         "代码组",
+        "快照",
+        "关系图",
+        "统计",
     ] {
         assert!(
             toolbox_text(&shapes, label),
-            "代码和公式页应有「{label}」盒子"
+            "高级页应有「{label}」盒子"
         );
     }
     assert!(
@@ -5234,30 +5238,15 @@ fn toolbar_button_boxes_are_centered() {
         "插入页盒子组也应居中，实际中心 {insert_center}"
     );
 
-    // 代码和公式页六个平铺盒子，同样整组居中。
-    app.toolbar_tab = ToolbarTab::CodeAndFormula;
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let cf_rects = box_rects(&shapes);
-    assert_eq!(
-        cf_rects.len(),
-        6,
-        "代码和公式页应有 6 个盒子，实际 {}",
-        cf_rects.len()
-    );
-    let cf_center = center(&cf_rects);
-    assert!(
-        (cf_center - 640.0).abs() < 3.0,
-        "代码和公式页盒子组也应居中，实际中心 {cf_center}"
-    );
-
-    // 高级页只有快照 / 关系图 / 统计三个盒子，1280 宽下放得下且应居中。
+    // 「代码和公式」选项卡已隐藏，6 个按钮并入高级页；高级页共 9 个盒子，
+    // 1280 宽下应整组居中。
     app.toolbar_tab = ToolbarTab::Advanced;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let advanced_rects = box_rects(&shapes);
     assert_eq!(
         advanced_rects.len(),
-        3,
-        "高级页应有 3 个盒子，实际 {}",
+        9,
+        "高级页应有 9 个盒子（原 3 + 并入的 6），实际 {}",
         advanced_rects.len()
     );
     let advanced_center = center(&advanced_rects);
@@ -6934,5 +6923,40 @@ fn toolbar_tools_compare_buttons_are_placeholders() {
         Some(egui::Id::new(("block_edit", 0u64, 0usize))),
         "点占位按钮后编辑区仍应持有焦点"
     );
+}
+
+
+/// 回归：终端聚焦时 Cmd+Q / 菜单「退出」不应关闭整个应用。
+/// 用户在终端里跑 opencode 这类 TUI，想退出的只是 TUI（/quit 或 Ctrl+X Q），
+/// 按 Cmd+Q 误触应用退出会丢掉工作。终端聚焦时 Quit 必须被拦截，
+/// 真正退出应用走窗口红绿灯 / 标题栏关闭按钮（close_requested 路径）。
+#[test]
+fn quit_command_is_blocked_while_terminal_has_focus() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    let mut frame = eframe::Frame::_new_kittest();
+
+    // 打开终端并跑几帧（focus_req 会把焦点交给终端主体）。
+    app.terminal.toggle();
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(app.terminal.has_focus(), "打开终端后应自动聚焦终端");
+
+    // 终端聚焦时执行 Quit：不应关闭应用（status 给出提示）。
+    app.execute(Command::Quit, &ctx);
+    assert!(
+        app.status.contains("终端有焦点"),
+        "终端聚焦时 Quit 应被拦截并给出提示，实际 status={:?}",
+        app.status
+    );
+
+    // 让终端失焦后，Quit 恢复正常（走 close_requested 的确认框链路）。
+    app.terminal.toggle(); // 收起终端
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(!app.terminal.has_focus(), "收起终端后不应再持有焦点");
 }
 

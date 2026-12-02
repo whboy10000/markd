@@ -28,6 +28,9 @@ pub(super) fn key_bytes(key: egui::Key, m: egui::Modifiers, app_cursor: bool) ->
             Key::T => 0x14,
             Key::U => 0x15,
             Key::W => 0x17,
+            // Ctrl+X：opencode 等 TUI 用它作 leader 键（Ctrl+X 然后 Q 退出）。
+            // 之前漏了这一项，按 Ctrl+X 不会写进 PTY，TUI 的快捷键序列收不到。
+            Key::X => 0x18,
             Key::Y => 0x19,
             Key::Z => 0x1a,
             Key::OpenBracket => 0x1b,

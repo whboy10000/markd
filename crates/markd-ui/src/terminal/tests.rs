@@ -143,6 +143,8 @@ fn maps_special_keys_to_pty_bytes() {
     };
     assert_eq!(key_bytes(egui::Key::C, ctrl, false).unwrap(), vec![0x03]);
     assert_eq!(key_bytes(egui::Key::D, ctrl, false).unwrap(), vec![0x04]);
+    // Ctrl+X 是 opencode 等 TUI 的 leader 键（Ctrl+X Q 退出），不能漏映射。
+    assert_eq!(key_bytes(egui::Key::X, ctrl, false).unwrap(), vec![0x18]);
     // Ctrl+V 留给粘贴事件，不能被当成控制字符写进 PTY。
     assert!(key_bytes(egui::Key::V, ctrl, false).is_none());
     assert!(key_bytes(egui::Key::Space, none, false).is_none());
@@ -218,6 +220,9 @@ fn clicking_body_takes_focus() {
 fn pty_shell_executes_command() {
     let ctx = egui::Context::default();
     let mut term = Terminal::new(std::env::temp_dir());
+    // 用不加载用户 rc 的干净 shell：真实 $SHELL（zsh）的 .zshrc 可能要十几秒
+    // 才启动完，固定 sleep 300ms 后写的命令会被吞，导致测试随机/稳定失败。
+    term.sessions[0].set_shell_override("/bin/sh");
     term.sessions[0].start(&ctx);
     assert!(
         term.sessions[0].master.is_some(),
@@ -245,6 +250,8 @@ fn pty_shell_executes_command() {
 fn pty_echoes_chinese() {
     let ctx = egui::Context::default();
     let mut term = Terminal::new(std::env::temp_dir());
+    // 同上：跳过用户 rc，避免 shell 慢启动吞掉测试命令。
+    term.sessions[0].set_shell_override("/bin/sh");
     term.sessions[0].start(&ctx);
     assert!(
         term.sessions[0].master.is_some(),
@@ -269,3 +276,5 @@ fn pty_echoes_chinese() {
     );
     assert!(!text.contains('\0'), "纯文本不应含宽字符占位符");
 }
+
+

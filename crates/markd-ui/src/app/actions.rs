@@ -216,6 +216,13 @@ impl MarkdApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
             }
             Command::Quit => {
+                // 终端聚焦时不退出应用：在终端里跑交互式程序（opencode / vim / top…）
+                // 时，Cmd+Q 或 TUI 自己的退出键本意是退出那个程序，不是关掉 Markd。
+                // 用户要真正退出应用，用窗口红绿灯 / 标题栏关闭按钮（走 close_requested）。
+                if self.terminal.has_focus() {
+                    self.status = "终端有焦点：Cmd+Q 不退出应用（用窗口红绿灯退出）".into();
+                    return;
+                }
                 // 不再静默保存：由 close_requested 的统一拦截决定要不要弹确认框。
                 self.config.save();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

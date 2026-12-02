@@ -67,6 +67,11 @@ pub(super) struct Session {
     pub(super) focus_req: bool,
     pub(super) focused: bool,
     body_id: egui::Id,
+    /// 测试用：覆盖启动的 shell。正常运行时为 None（用 $SHELL）。
+    /// 端到端测试用它传一个不加载用户 rc 的干净 shell（如 /bin/sh），
+    /// 否则用户 .zshrc 里的慢启动逻辑（实测 15 秒）会让"写命令后等 300ms"
+    /// 的断言随机失败。
+    shell_override: Option<String>,
 }
 
 impl Session {
@@ -102,6 +107,16 @@ impl Session {
             focus_req: false,
             focused: false,
             body_id: egui::Id::unique(("markd_terminal_body", id)),
+            shell_override: None,
+        }
+    }
+
+    /// 仅供测试：指定启动的 shell（见 shell_override 字段注释）。
+    #[cfg(test)]
+    pub(super) fn set_shell_override(&mut self, shell: &str) {
+        self.shell_override = Some(shell.to_string());
+        if let Some(name) = PathBuf::from(shell).file_name() {
+            self.title = name.to_string_lossy().to_string();
         }
     }
 
@@ -148,7 +163,11 @@ impl Session {
         let mut cmd = if cfg!(windows) {
             CommandBuilder::new_default_prog()
         } else {
-            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
+            let shell = self
+                .shell_override
+                .clone()
+                .or_else(|| std::env::var("SHELL").ok())
+                .unwrap_or_else(|| "/bin/bash".to_string());
             CommandBuilder::new(shell)
         };
         cmd.cwd(&self.cwd);

@@ -366,12 +366,11 @@ impl MarkdApp {
                 // 已按用户要求从工具栏移除（功能仍走快捷键与菜单），这里恢复整行居中。
                 // 关掉 item_spacing 让居中公式与实际占用一致。
                 ui.spacing_mut().item_spacing.x = 0.0;
-                let tabs_total = 7.0 * 52.0;
+                let tabs_total = 6.0 * 52.0;
                 ui.add_space(((width - tabs_total) * 0.5).max(0.0));
                 for (label, tab) in [
                     ("开始", ToolbarTab::Start),
                     ("插入", ToolbarTab::Insert),
-                    ("代码和公式", ToolbarTab::CodeAndFormula),
                     ("高级", ToolbarTab::Advanced),
                     ("视图", ToolbarTab::View),
                     ("工具", ToolbarTab::Tools),
@@ -502,7 +501,7 @@ impl MarkdApp {
                             |ui| {
                                 let start = self.toolbar_tab == ToolbarTab::Start;
                                 let insert = self.toolbar_tab == ToolbarTab::Insert;
-                                let code_formula = self.toolbar_tab == ToolbarTab::CodeAndFormula;
+                                // 原「代码和公式」页的 6 个按钮已并入「高级」页。
                                 let advanced = self.toolbar_tab == ToolbarTab::Advanced;
                                 let tools = self.toolbar_tab == ToolbarTab::Tools;
                                 // 盒子作为一组居中：横向布局不会替我们做主轴整体居中，
@@ -511,10 +510,8 @@ impl MarkdApp {
                                     17
                                 } else if insert {
                                     13
-                                } else if code_formula {
-                                    6
                                 } else if advanced {
-                                    3
+                                    9 // 原高级 3 个 + 并入的代码/公式 6 个
                                 } else if tools {
                                     4
                                 } else {
@@ -552,10 +549,15 @@ impl MarkdApp {
                                         (
                                             "bold",
                                             "加粗",
-                                            "加粗：作用于选中文字；无选区时作用于整行",
+                                            "加粗 (Cmd/Ctrl+B)：作用于选中文字；无选区时作用于整行",
                                             Command::Bold,
                                         ),
-                                        ("underline", "下划线", "下划线", Command::Underline),
+                                        (
+                                            "underline",
+                                            "下划线",
+                                            "下划线 (Cmd/Ctrl+U)",
+                                            Command::Underline,
+                                        ),
                                         ("italic", "斜体", "斜体 (Cmd/Ctrl+I)", Command::Italic),
                                         (
                                             "strike",
@@ -619,7 +621,7 @@ impl MarkdApp {
                                         ui,
                                         "image",
                                         "图片",
-                                        "插入图片（也可 Cmd/Ctrl+V 粘贴）",
+                                        "插入图片 (Cmd+Ctrl+I，macOS)；也可 Cmd/Ctrl+V 粘贴剪贴板图片",
                                     );
                                     if r.clicked() {
                                         chosen = Some(Command::Image);
@@ -676,8 +678,18 @@ impl MarkdApp {
                                 // 原「插入」下拉里的七项全部展开，只放在「插入」选项卡里。
                                 if insert {
                                     for (icon, label, hover, cmd) in [
-                                        ("table", "表格", "插入表格", Command::Table),
-                                        ("rule", "分隔线", "插入分隔线", Command::Rule),
+                                        (
+                                            "table",
+                                            "表格",
+                                            "插入表格 (Cmd/Ctrl+Option+T)",
+                                            Command::Table,
+                                        ),
+                                        (
+                                            "rule",
+                                            "分隔线",
+                                            "插入分隔线 (Cmd/Ctrl+Option+-)",
+                                            Command::Rule,
+                                        ),
                                         (
                                             "chart",
                                             "图表",
@@ -703,44 +715,6 @@ impl MarkdApp {
                                             "HTML 内嵌",
                                             "插入 HTML 内嵌：span 改颜色字号、div 做背景提示框、hr 分割线、br 换行",
                                             Command::HtmlEmbed,
-                                        ),
-                                    ] {
-                                        let r = toolbar_box(ui, icon, label, hover);
-                                        if r.clicked() {
-                                            chosen = Some(cmd);
-                                        }
-                                    }
-                                }
-
-                                // 「代码和公式」页：原「插入」页的公式 / 代码两个下拉
-                                // 拆成六个独立盒子，点谁就直接执行对应的插入命令。
-                                if code_formula {
-                                    for (icon, label, hover, cmd) in [
-                                        (
-                                            "formula",
-                                            "行内公式",
-                                            "插入行内公式 $...$",
-                                            Command::InlineMath,
-                                        ),
-                                        ("formula", "公式块", "插入公式块 $$...$$", Command::Math),
-                                        (
-                                            "formula",
-                                            "代码块公式",
-                                            "插入 ```math 公式代码块",
-                                            Command::MathCode,
-                                        ),
-                                        (
-                                            "code",
-                                            "行内代码",
-                                            "插入行内代码 `...`",
-                                            Command::Code,
-                                        ),
-                                        ("code", "代码块", "插入代码块 ```", Command::CodeBlock),
-                                        (
-                                            "code",
-                                            "代码组",
-                                            "插入多语言代码组",
-                                            Command::CodeGroup,
                                         ),
                                     ] {
                                         let r = toolbar_box(ui, icon, label, hover);
@@ -793,13 +767,20 @@ impl MarkdApp {
 
                                 // 「查找和替换」留在开始页；快照 / 关系图 / 统计迁到「高级」选项卡。
                                 if start {
-                                    let r = toolbar_box(ui, "search", "查找和替换", "查找和替换");
+                                    let r = toolbar_box(
+                                        ui,
+                                        "search",
+                                        "查找和替换",
+                                        "查找和替换 (Cmd/Ctrl+F；替换 Ctrl+H)",
+                                    );
                                     if r.clicked() {
                                         chosen = Some(Command::Find);
                                     }
                                 }
 
-                                // 原「开始」页里的快照 / 关系图 / 统计，只放在「高级」选项卡里。
+                                // 「高级」页：原快照 / 关系图 / 统计 3 个，加上从已隐藏的
+                                // 「代码和公式」页迁来的 6 个（行内/块公式、公式代码块、
+                                // 行内/块代码、代码组），共 9 个盒子。
                                 if advanced {
                                     for (icon, label, cmd) in [
                                         ("snapshot", "快照", Command::Snapshot),
@@ -807,6 +788,49 @@ impl MarkdApp {
                                         ("stats", "统计", Command::Stats),
                                     ] {
                                         let r = toolbar_box(ui, icon, label, label);
+                                        if r.clicked() {
+                                            chosen = Some(cmd);
+                                        }
+                                    }
+                                    for (icon, label, hover, cmd) in [
+                                        (
+                                            "formula",
+                                            "行内公式",
+                                            "插入行内公式 $...$",
+                                            Command::InlineMath,
+                                        ),
+                                        (
+                                            "formula",
+                                            "公式块",
+                                            "插入公式块 $$...$$ (Cmd/Ctrl+Option+B)",
+                                            Command::Math,
+                                        ),
+                                        (
+                                            "formula",
+                                            "代码块公式",
+                                            "插入 ```math 公式代码块",
+                                            Command::MathCode,
+                                        ),
+                                        (
+                                            "code",
+                                            "行内代码",
+                                            "插入行内代码 `...` (Cmd/Ctrl+Shift+`)",
+                                            Command::Code,
+                                        ),
+                                        (
+                                            "code",
+                                            "代码块",
+                                            "插入代码块 ``` (Cmd/Ctrl+Option+C)",
+                                            Command::CodeBlock,
+                                        ),
+                                        (
+                                            "code",
+                                            "代码组",
+                                            "插入多语言代码组",
+                                            Command::CodeGroup,
+                                        ),
+                                    ] {
+                                        let r = toolbar_box(ui, icon, label, hover);
                                         if r.clicked() {
                                             chosen = Some(cmd);
                                         }

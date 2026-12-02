@@ -214,7 +214,10 @@ pub(super) fn show_source_mode(
             ui.add_space(upper_h);
 
             // 行号列与光标行底色的 x 边界：必须用 ScrollArea 自己的裁剪区。
-            let vpl = ui.clip_rect().left();
+            // 与混合模式统一用 max_rect().left() 作左缘锚点：ScrollArea::both 的
+            // clip.left 是 8（面板内边距），vertical 的是 0，用 clip 会让本模式
+            // 的行号栏/数字/正文整体右移 8pt，与其余三种模式不对齐。
+            let vpl = ui.max_rect().left();
             let vpr = ui.clip_rect().right();
             // 不换行：一行源码 = 一个视觉行。换行会让一个源码行占多行，
             // 行号随之忽上忽下（用户反馈的"跳动"）。

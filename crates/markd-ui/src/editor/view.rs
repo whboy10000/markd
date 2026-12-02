@@ -5,14 +5,15 @@ use super::*;
 /// 行号栏（gutter）的宽度：**物理 1.7 厘米**，所有模式（源码 / 即时渲染 /
 /// 专注 / 打字机）共用。
 ///
-/// 用 [`markd_platform::display::cm_to_pt`] 按主显示器真实毫米数折算成逻辑 pt
-/// （与首页导航栏的 5 cm 同一口径），这样 Retina / 不同缩放档位下拿尺子量
-/// 都是 1.7 cm；不能用 `1.7 * 37.8` 的近似常量，那个只在 96 pt/英寸的
-/// 屏幕上才成立。宽度不随窗口大小、字体字号、行数位数或模式变化，也不参与
-/// 版心居中 —— 行号栏始终锚定在编辑区最左侧，正文紧接其后。
+/// 用 [`markd_platform::display::cm_to_pt_for_window`] 按**窗口所在显示器**的
+/// 真实毫米数折算成逻辑 pt——双屏密度不同时，固定查主屏会让窗口在副屏上
+/// 的栏宽差 30%（实测内建屏只有 12.1mm）。这样 Retina / 不同缩放档位 / 跨屏
+/// 拖动后拿尺子量都是 1.7 cm；不能用 `1.7 * 37.8` 的近似常量，那个只在
+/// 96 pt/英寸的屏幕上才成立。宽度不随窗口大小、字体字号、行数位数或模式变化，
+/// 也不参与版心居中 —— 行号栏始终锚定在编辑区最左侧，正文紧接其后。
 pub(super) fn gutter_width(ctx: &egui::Context, show: bool) -> f32 {
     if show {
-        markd_platform::display::cm_to_pt(ctx, 1.7)
+        markd_platform::display::cm_to_pt_for_window(ctx, 1.7)
     } else {
         0.0
     }
@@ -20,9 +21,10 @@ pub(super) fn gutter_width(ctx: &egui::Context, show: bool) -> f32 {
 
 /// 画行号栏的底色，按需再画右缘分隔线，让这一栏"看得见"而不只是浮着几个数字。
 ///
-/// 用视口裁剪区的 top/bottom 作竖向范围、left 作横向起点：这一块固定在屏幕
-/// 上不随滚动移动，与行号数字（同样按 clip_rect 定位）对齐。`top..bottom`
-/// 之外的上下占位区不涂色，免得滚到中部时栏背景在视口外白画。
+/// 竖向范围取视口裁剪区的 top/bottom，横向起点取 `max_rect().left()`（不是
+/// `clip_rect().left()`——两种 ScrollArea 的 clip 左缘不同，详见函数内注释）。
+/// 这一块固定在屏幕上不随滚动移动，与行号数字（同样按 max_rect 定位）对齐。
+/// `top..bottom` 之外的上下占位区不涂色，免得滚到中部时栏背景在视口外白画。
 ///
 /// `separator` 控制右缘那条线：混合模式保留（区分栏与正文），源码模式关掉——
 /// 底色本身已经把两区分开，再压一条 1px 竖线显得突兀（用户反馈）。
@@ -35,10 +37,15 @@ pub(super) fn paint_gutter(
     if gutter_w <= 0.0 {
         return;
     }
+    // 左缘用 `max_rect().left()` 而不是 `clip_rect().left()`：源码模式的
+    // ScrollArea::both() 把 clip 左缘设成面板内边距（实测 8），而混合模式的
+    // ScrollArea::vertical() clip 左缘是 0（`max_rect` 两边都是 8）。用 clip
+    // 会让源码模式的栏整体右移 8pt，与其余三种模式看着不一般宽/不对齐。
     let clip = ui.clip_rect();
+    let left = ui.max_rect().left();
     let rect = egui::Rect::from_min_max(
-        egui::pos2(clip.left(), clip.top()),
-        egui::pos2(clip.left() + gutter_w, clip.bottom()),
+        egui::pos2(left, clip.top()),
+        egui::pos2(left + gutter_w, clip.bottom()),
     );
     // 比编辑区底色略深一档：浅色主题看着是淡灰栏，深色主题是略暗栏，
     // gamma_multiply 对两套主题都保持可读，不抢正文。
@@ -435,7 +442,10 @@ pub fn show_editor(
             let outer_w = ui.available_width();
             let page_w = (outer_w * 0.9).max(200.0);
             let gutter_w = gutter_width(ctx, show_line_numbers);
-            let viewport_left = ui.clip_rect().left();
+            // 与 paint_gutter 同一锚点（max_rect.left）：ScrollArea::vertical 的
+            // clip.left 是 0，而 both 的是 8，统一用 max.left 才能让四种模式的
+            // 行号数字与栏右缘都对齐。
+            let viewport_left = ui.max_rect().left();
             // 版心宽度、正文字号、专注模式、行号栏都会改变块高：任一变了就整篇重测。
             state.layout.rebase([
                 page_w as i32,

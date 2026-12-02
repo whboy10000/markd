@@ -147,13 +147,13 @@ enum SideTab {
     Outline,
 }
 
-/// 格式工具条上方的功能区选项卡。「开始 / 插入 / 代码和公式 / 高级 / 工具」
-/// 会画出按钮，其余先留白备用，等后续功能填进来。
+/// 格式工具条上方的功能区选项卡。「开始 / 插入 / 高级 / 工具」会画出按钮，
+/// 其余先留白备用，等后续功能填进来。原「代码和公式」页的 6 个按钮已并入
+/// 「高级」页，选项卡本身不再显示。
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ToolbarTab {
     Start,
     Insert,
-    CodeAndFormula,
     Advanced,
     View,
     Tools,
