@@ -13,7 +13,7 @@ pub type CommandQueue = Arc<Mutex<VecDeque<Command>>>;
 
 #[cfg(target_os = "macos")]
 pub fn install(ctx: &egui::Context) -> CommandQueue {
-    use muda::{Menu, MenuEvent, MenuId, MenuItem, Submenu};
+    use muda::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
     use std::collections::HashMap;
 
     fn mk(map: &mut HashMap<String, Command>, id: &str, text: &str, cmd: Command) -> MenuItem {
@@ -133,31 +133,48 @@ pub fn install(ctx: &egui::Context) -> CommandQueue {
         "插入 YAML Front Matter",
         Command::FrontMatter,
     );
+    // 原生菜单不能靠缩进/子标题分组，只能用分隔线切段：段落 / 标题 / 引用 /
+    // 列表 / 插入盒子 / 代码公式 / 图表 / 其他。每条线单独创建，避免复用时
+    // muda 把同一个菜单项从上一处摘走。
+    let sep_after_para = PredefinedMenuItem::separator();
+    let sep_after_headings = PredefinedMenuItem::separator();
+    let sep_after_quote = PredefinedMenuItem::separator();
+    let sep_after_lists = PredefinedMenuItem::separator();
+    let sep_after_blocks = PredefinedMenuItem::separator();
+    let sep_after_code = PredefinedMenuItem::separator();
+    let sep_after_diagrams = PredefinedMenuItem::separator();
     let paragraph_menu = Submenu::with_items(
         "段落",
         true,
         &[
             &m_para,
+            &sep_after_para,
             &m_h1,
             &m_h2,
             &m_h3,
             &m_h4,
             &m_h5,
             &m_h6,
+            &sep_after_headings,
             &m_quote,
+            &sep_after_quote,
             &m_bullet,
             &m_ordered,
             &m_task,
+            &sep_after_lists,
             &m_table,
             &m_rule,
             &m_warning,
             &m_tip,
+            &sep_after_blocks,
             &m_codeblock,
             &m_codegroup,
             &m_math,
             &m_inline_math,
+            &sep_after_code,
             &m_mermaid,
             &m_flowchart,
+            &sep_after_diagrams,
             &m_toc,
             &m_footnote,
             &m_video,
