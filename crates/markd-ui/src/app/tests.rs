@@ -4767,7 +4767,7 @@ fn toolbar_heading_commands_are_seven_separate_boxes() {
     }
 }
 
-/// 原「插入」下拉里的七项已全部展开，且只出现在「插入」选项卡里。
+/// 原「插入」下拉里的各项已全部展开，且只出现在「插入」选项卡里。
 #[test]
 fn toolbar_insert_items_are_separate_boxes() {
     fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
@@ -4796,6 +4796,8 @@ fn toolbar_insert_items_are_separate_boxes() {
     let labels = [
         "表格",
         "分隔线",
+        "警告",
+        "提示",
         "图表",
         "流程图",
         "脚注",
@@ -4820,7 +4822,7 @@ fn toolbar_insert_items_are_separate_boxes() {
         "下半区不该再有「插入」下拉按钮"
     );
 
-    // 插入页：七个盒子都独立存在。
+    // 插入页：展开项都独立存在。
     app.toolbar_tab = ToolbarTab::Insert;
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     for label in labels {
@@ -4850,6 +4852,8 @@ fn toolbar_insert_items_are_separate_boxes() {
     for (label, expect) in [
         ("表格", None),
         ("分隔线", Some("---")),
+        ("警告", Some("> [!WARNING]")),
+        ("提示", Some("> [!TIP]")),
         ("图表", Some("```mermaid")),
         ("流程图", Some("```mermaid")),
         ("脚注", Some("[^1]:")),
@@ -5222,14 +5226,14 @@ fn toolbar_button_boxes_are_centered() {
         "宽窗口里开始页盒子组应居中，实际中心 {start_center}"
     );
 
-    // 插入页拆走公式 / 代码两组后剩 13 个盒子，1280 宽下仍应居中。
+    // 插入页拆走公式 / 代码两组后剩 13 个盒子，加「警告 / 提示」共 15 个，1280 宽下仍应居中。
     app.toolbar_tab = ToolbarTab::Insert;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let insert_rects = box_rects(&shapes);
     assert_eq!(
         insert_rects.len(),
-        13,
-        "插入页应有 13 个盒子，实际 {}",
+        15,
+        "插入页应有 15 个盒子，实际 {}",
         insert_rects.len()
     );
     let insert_center = center(&insert_rects);
@@ -6958,5 +6962,46 @@ fn quit_command_is_blocked_while_terminal_has_focus() {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
     assert!(!app.terminal.has_focus(), "收起终端后不应再持有焦点");
+}
+
+/// 「插入 → 警告」按钮的命令入口：写入单个警告框块，光标留在 `> ` 后可直接打字。
+#[test]
+fn warning_box_command_inserts_callout_block() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.new_document();
+    app.execute(Command::WarningBox, &ctx);
+    let src = app.doc.source();
+    assert!(src.contains("> [!WARNING]"), "应写入警告框标记: {src:?}");
+    assert!(src.ends_with("> "), "光标应落在正文行前缀之后: {src:?}");
+    assert_eq!(app.editor.active, 1, "新警告框应为活动块");
+    assert!(
+        app.doc.blocks.iter().any(|b| matches!(
+            b,
+            crate::ast::Block::Div { tag, .. } if crate::ast::is_warning_callout(tag)
+        )),
+        "应解析成警告框 Div，而不是普通引用: {:?}",
+        app.doc.blocks
+    );
+}
+
+/// 「插入 → 提示」写入 `> [!TIP]`，与警告框共用一套引用行解析。
+#[test]
+fn tip_box_command_inserts_tip_callout() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.new_document();
+    app.execute(Command::TipBox, &ctx);
+    let src = app.doc.source();
+    assert!(src.contains("> [!TIP]"), "应写入提示框标记: {src:?}");
+    assert!(
+        app.doc.blocks.iter().any(|b| matches!(
+            b,
+            crate::ast::Block::Div { tag, .. }
+                if crate::ast::callout_kind(tag) == Some(crate::ast::CalloutKind::Tip)
+        )),
+        "应解析成提示框 Div: {:?}",
+        app.doc.blocks
+    );
 }
 

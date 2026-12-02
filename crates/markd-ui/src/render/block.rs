@@ -305,6 +305,102 @@ fn code_panel(
     content.union(r.response)
 }
 
+/// 提示框图标：警告=信息圈、提示=灯泡。只用线条画，避免平台缺字变豆腐块。
+fn callout_icon(painter: &egui::Painter, rect: Rect, kind: CalloutKind, color: Color32) {
+    let c = rect.center();
+    let stroke = Stroke::new(1.5, color);
+    match kind {
+        CalloutKind::Warning => {
+            painter.circle_stroke(c, 6.2, stroke);
+            painter.circle_filled(Pos2::new(c.x, c.y - 3.0), 1.0, color);
+            painter.line_segment(
+                [Pos2::new(c.x, c.y - 1.0), Pos2::new(c.x, c.y + 3.6)],
+                stroke,
+            );
+        }
+        CalloutKind::Tip => {
+            // 灯泡：圆头 + 两条底座线 + 三根短光线。
+            let bulb = Pos2::new(c.x, c.y - 2.0);
+            painter.circle_stroke(bulb, 4.6, stroke);
+            painter.line_segment(
+                [Pos2::new(c.x - 2.4, c.y + 3.6), Pos2::new(c.x + 2.4, c.y + 3.6)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x - 1.6, c.y + 5.8), Pos2::new(c.x + 1.6, c.y + 5.8)],
+                stroke,
+            );
+            for (dx, dy) in [(-0.8, -0.8), (0.0, -1.0), (0.8, -0.8)] {
+                painter.line_segment(
+                    [
+                        bulb + egui::vec2(dx * 6.0, dy * 6.0),
+                        bulb + egui::vec2(dx * 7.2, dy * 7.2),
+                    ],
+                    stroke,
+                );
+            }
+        }
+    }
+}
+
+/// 提示框：`> [!WARNING]` / `> [!TIP]` 解析出的 Div。
+/// 外观与截图一致：左侧一条语义色竖条 + 图标 + 同色标题，正文按普通文字排版。
+fn callout_panel(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    env: &mut RenderEnv<'_>,
+    idx: usize,
+    kind: CalloutKind,
+    content: &[Inline],
+    color: Color32,
+) -> egui::Response {
+    // 语义色不进主题色表：它们是「警告/提示」的固定含义，跟用户可配的强调色无关。
+    let accent = match (kind, theme.kind.is_dark()) {
+        (CalloutKind::Warning, false) => Color32::from_rgb(47, 128, 237),
+        (CalloutKind::Warning, true) => Color32::from_rgb(110, 168, 254),
+        (CalloutKind::Tip, false) => Color32::from_rgb(46, 158, 91),
+        (CalloutKind::Tip, true) => Color32::from_rgb(86, 200, 128),
+    };
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        let inner = ui
+            .vertical(|ui| {
+                ui.add_space(2.0);
+                let title = ui
+                    .horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                        callout_icon(ui.painter(), rect, kind, accent);
+                        ui.label(
+                            egui::RichText::new(kind.title())
+                                .size(theme.body * 0.95)
+                                .strong()
+                                .color(accent),
+                        )
+                    })
+                    .inner;
+                ui.add_space(3.0);
+                let body = text_response(ui, content, theme, theme.body, color, false, env, idx);
+                ui.add_space(2.0);
+                title.union(body)
+            })
+            .inner;
+        let r = inner.rect;
+        // 左侧竖条画在内容外沿：高度跟着文字实际高度走，正文换行后也贯穿到底。
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                Pos2::new(r.left() - 14.0, r.top()),
+                Pos2::new(r.left() - 11.0, r.bottom()),
+            ),
+            1.5,
+            accent,
+        );
+        inner
+    })
+    .inner
+}
+
 pub fn render_block(
     ui: &mut egui::Ui,
     idx: usize,
@@ -397,6 +493,10 @@ pub fn render_block(
                 text_response(ui, content, theme, theme.body, color, false, env, idx)
             }
             Block::Div { tag, content, .. } => {
+                // 提示框是 `> [!WARNING]` / `> [!TIP]` 解析出来的特殊 Div，先按语义画。
+                if let Some(kind) = callout_kind(tag) {
+                    return callout_panel(ui, theme, env, idx, kind, content, color);
+                }
                 // 内嵌 HTML 的盒子：`<div style="background:#eee; padding:10px">提示框</div>`
                 // 画成灰底圆角框，没写 background 就只留内边距（不凭空给个框骗人）。
                 // 高度由 Frame 自己推进游标，编辑器按 `adv` 量回真实高度，不需要额外表。

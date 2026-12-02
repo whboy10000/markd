@@ -191,10 +191,7 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                 [c + egui::vec2(-5.5, 2.5), apex],
                 egui::Stroke::new(1.6, fg),
             );
-            painter.line_segment(
-                [apex, c + egui::vec2(5.5, 2.5)],
-                egui::Stroke::new(1.6, fg),
-            );
+            painter.line_segment([apex, c + egui::vec2(5.5, 2.5)], egui::Stroke::new(1.6, fg));
         }
         "chevron_down" => {
             let apex = c + egui::vec2(0.0, 3.0);
@@ -305,6 +302,37 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
             }
         }
         "quote" => text("\"", 30.0, c),
+        "warning" => {
+            // 蓝色信息圈：与正文里的警告框图标同一形状，不依赖符号字体。
+            painter.circle_stroke(c, 8.5, stroke);
+            painter.circle_filled(egui::pos2(c.x, c.y - 3.6), 1.2, fg);
+            painter.line_segment(
+                [egui::pos2(c.x, c.y - 1.2), egui::pos2(c.x, c.y + 4.2)],
+                stroke,
+            );
+        }
+        "tip" => {
+            // 绿色灯泡：圆头 + 两条底座线 + 三根短光线。
+            let bulb = egui::pos2(c.x, c.y - 2.5);
+            painter.circle_stroke(bulb, 6.0, stroke);
+            painter.line_segment(
+                [egui::pos2(c.x - 3.2, c.y + 4.0), egui::pos2(c.x + 3.2, c.y + 4.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [egui::pos2(c.x - 2.0, c.y + 6.6), egui::pos2(c.x + 2.0, c.y + 6.6)],
+                stroke,
+            );
+            for (dx, dy) in [(-1.0, -1.0), (0.0, -1.4), (1.0, -1.0)] {
+                painter.line_segment(
+                    [
+                        bulb + egui::vec2(dx * 9.0, dy * 9.0),
+                        bulb + egui::vec2(dx * 11.0, dy * 11.0),
+                    ],
+                    stroke,
+                );
+            }
+        }
         "image" => {
             let r = egui::Rect::from_center_size(c, egui::vec2(24.0, 18.0));
             painter.rect_stroke(
@@ -375,7 +403,10 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
             for dy in [1.0_f32, 5.5] {
                 let y = r.center().y + dy;
                 painter.line_segment(
-                    [egui::pos2(r.left() + 3.0, y), egui::pos2(r.right() - 3.0, y)],
+                    [
+                        egui::pos2(r.left() + 3.0, y),
+                        egui::pos2(r.right() - 3.0, y),
+                    ],
                     egui::Stroke::new(1.3, fg),
                 );
             }

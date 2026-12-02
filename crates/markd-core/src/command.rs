@@ -72,6 +72,10 @@ pub enum Command {
     Ordered,
     Task,
     Rule,
+    /// 警告框：`> [!WARNING]` 引用块，渲染成蓝色信息圈 + 左色条。
+    WarningBox,
+    /// 提示框：`> [!TIP]` 引用块，渲染成绿色灯泡 + 左色条。
+    TipBox,
     Table,
     Math,
     /// `math` 围栏代码块：内容交给 RaTeX 渲染成图片。
@@ -151,6 +155,8 @@ impl Command {
             Command::Ordered => "有序列表",
             Command::Task => "任务列表",
             Command::Rule => "分隔线",
+            Command::WarningBox => "插入警告框",
+            Command::TipBox => "插入提示框",
             Command::Table => "插入表格",
             Command::Math => "插入数学公式",
             Command::MathCode => "代码块公式",
@@ -232,6 +238,8 @@ impl Command {
             Command::Ordered,
             Command::Task,
             Command::Rule,
+            Command::WarningBox,
+            Command::TipBox,
             Command::Table,
             Command::Math,
             Command::MathCode,
