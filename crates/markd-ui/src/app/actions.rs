@@ -125,7 +125,8 @@ impl MarkdApp {
                 if editor::insert_line_break(&mut self.doc, &mut self.editor) {
                     self.on_changed();
                 } else {
-                    self.status = "换行要插在有文字的地方：先点进段落、列表或表格单元格".to_string();
+                    self.status =
+                        "换行要插在有文字的地方：先点进段落、列表或表格单元格".to_string();
                 }
             }
             // HTML 内嵌走弹窗：片段要用户自己写，预设只是起手。
@@ -168,6 +169,13 @@ impl MarkdApp {
             // 与标题/列表按钮一致走 apply_prefix；这样回车继承逻辑才能衔接。
             Command::Task => editor::apply_prefix(&mut self.doc, &mut self.editor, "- [ ] "),
             Command::Rule => editor::insert_template(&mut self.doc, &mut self.editor, "---"),
+            // 光标落在 `> ` 之后，直接打字就是框内正文；失焦后渲染成蓝色信息圈。
+            Command::WarningBox => {
+                editor::insert_template(&mut self.doc, &mut self.editor, "> [!WARNING]\n> ")
+            }
+            Command::TipBox => {
+                editor::insert_template(&mut self.doc, &mut self.editor, "> [!TIP]\n> ")
+            }
             // 和 Typora 一样：先问几行几列，再插入
             Command::Table => self.table_dialog = true,
             Command::Math => {

@@ -411,3 +411,50 @@ fn div_keeps_every_line_in_its_galley() {
         "两行的框要比单行高：单行={h_one} 两行={h_two}"
     );
 }
+
+/// 警告/提示框要画成截图那种左色条：图标 + 同色标题 + 正文，没有整圈外框。
+#[test]
+fn callouts_paint_left_bar_icon_and_title() {
+    let ctx = ctx_with_fonts();
+    for (src, title, color) in [
+        (
+            "> [!WARNING]\n> 小心地滑",
+            "警告",
+            egui::Color32::from_rgb(47, 128, 237),
+        ),
+        (
+            "> [!TIP]\n> 用快捷键",
+            "提示",
+            egui::Color32::from_rgb(46, 158, 91),
+        ),
+    ] {
+        let doc = Document::new(src, None);
+        let block = doc.blocks.first().expect("首块").clone();
+        assert!(
+            matches!(&block, Block::Div { tag, .. } if crate::ast::callout_kind(tag).is_some()),
+            "用例需要提示框 Div，实际 {block:?}"
+        );
+        let mut images = ImageCache::new();
+        let mut actions: Vec<Action> = Vec::new();
+        let (texts, rects) = frame(&ctx, &block, &mut images, &mut actions, None);
+
+        assert!(
+            texts.iter().any(|(t, _)| t == title),
+            "框上要写「{title}」标题: {texts:?}"
+        );
+        let body = texts
+            .iter()
+            .find(|(t, _)| !t.is_empty() && t.as_str() != title)
+            .map(|(_, r)| *r)
+            .expect("框内要有正文");
+        let bar = rects
+            .iter()
+            .find(|(f, r)| *f == color && r.height() >= body.height() * 0.5)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("正文左侧要有同色竖条: {rects:?}"));
+        assert!(
+            bar.right() <= body.left() && body.left() - bar.right() < 20.0,
+            "竖条应贴在正文左侧: bar={bar:?} body={body:?}"
+        );
+    }
+}

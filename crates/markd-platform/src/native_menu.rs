@@ -105,6 +105,8 @@ pub fn install(ctx: &egui::Context) -> CommandQueue {
     let m_task = mk(&mut map, "task", "任务列表", Command::Task);
     let m_table = mk(&mut map, "table", "插入表格", Command::Table);
     let m_rule = mk(&mut map, "rule", "插入分隔线", Command::Rule);
+    let m_warning = mk(&mut map, "warning", "插入警告框", Command::WarningBox);
+    let m_tip = mk(&mut map, "tip", "插入提示框", Command::TipBox);
     let m_codeblock = mk(&mut map, "codeblock", "插入代码块", Command::CodeBlock);
     let m_codegroup = mk(
         &mut map,
@@ -148,6 +150,8 @@ pub fn install(ctx: &egui::Context) -> CommandQueue {
             &m_task,
             &m_table,
             &m_rule,
+            &m_warning,
+            &m_tip,
             &m_codeblock,
             &m_codegroup,
             &m_math,

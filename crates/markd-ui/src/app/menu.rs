@@ -473,6 +473,8 @@ pub(super) fn menu_commands(k: MenuKind) -> Vec<Command> {
             Command::Task,
             Command::Table,
             Command::Rule,
+            Command::WarningBox,
+            Command::TipBox,
             Command::CodeBlock,
             Command::CodeGroup,
             Command::Math,

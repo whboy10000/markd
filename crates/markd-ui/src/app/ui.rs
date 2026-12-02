@@ -424,11 +424,8 @@ impl MarkdApp {
                     } else {
                         self.theme.dim.gamma_multiply(0.35)
                     };
-                    ui.painter().rect_filled(
-                        rect.shrink(3.0),
-                        egui::CornerRadius::same(5),
-                        bg,
-                    );
+                    ui.painter()
+                        .rect_filled(rect.shrink(3.0), egui::CornerRadius::same(5), bg);
                     toolbar_icon(
                         ui.painter(),
                         rect,
@@ -474,7 +471,7 @@ impl MarkdApp {
         // 所以先执行上半区收集到的命令再返回，不画下半按钮区。
         if self.toolbar_collapsed {
             let clicked =
-            upper_clicked || chosen.is_some() || chosen_tpl.is_some() || placeholder_clicked;
+                upper_clicked || chosen.is_some() || chosen_tpl.is_some() || placeholder_clicked;
             if let Some(c) = chosen {
                 self.execute(c, ctx);
             }
@@ -509,7 +506,7 @@ impl MarkdApp {
                                 let count = if start {
                                     17
                                 } else if insert {
-                                    13
+                                    15
                                 } else if advanced {
                                     9 // 原高级 3 个 + 并入的代码/公式 6 个
                                 } else if tools {
@@ -689,6 +686,18 @@ impl MarkdApp {
                                             "分隔线",
                                             "插入分隔线 (Cmd/Ctrl+Option+-)",
                                             Command::Rule,
+                                        ),
+                                        (
+                                            "warning",
+                                            "警告",
+                                            "插入警告框：`> [!WARNING]` 引用块，预览为蓝色信息圈 + 左色条",
+                                            Command::WarningBox,
+                                        ),
+                                        (
+                                            "tip",
+                                            "提示",
+                                            "插入提示框：`> [!TIP]` 引用块，预览为绿色灯泡 + 左色条",
+                                            Command::TipBox,
                                         ),
                                         (
                                             "chart",

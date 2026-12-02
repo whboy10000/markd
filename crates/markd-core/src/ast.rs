@@ -195,6 +195,51 @@ impl From<&str> for SourceText {
     }
 }
 
+/// 提示框的源码语法是 GitHub 风格引用提示：`> [!WARNING]` / `> [!TIP]` 起的
+/// 连续引用行。解析后复用 `Block::Div` 承载（多行块、编辑态露源码），用 tag
+/// 与用户自己写的 `<div>` 区分；渲染与导出都按 tag 认领，不另加 Block 变体。
+pub const WARNING_CALLOUT_TAG: &str = "div class=\"markd-callout markd-callout-warning\"";
+pub const TIP_CALLOUT_TAG: &str = "div class=\"markd-callout markd-callout-tip\"";
+
+/// 提示框的两种语义：警告（蓝色信息圈）与提示（绿色灯泡）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalloutKind {
+    Warning,
+    Tip,
+}
+
+impl CalloutKind {
+    pub fn tag(self) -> &'static str {
+        match self {
+            CalloutKind::Warning => WARNING_CALLOUT_TAG,
+            CalloutKind::Tip => TIP_CALLOUT_TAG,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            CalloutKind::Warning => "警告",
+            CalloutKind::Tip => "提示",
+        }
+    }
+}
+
+/// 这个 `<div>` 是哪一类提示框；普通 HTML 盒子返回 None。
+pub fn callout_kind(tag: &str) -> Option<CalloutKind> {
+    if tag == WARNING_CALLOUT_TAG {
+        Some(CalloutKind::Warning)
+    } else if tag == TIP_CALLOUT_TAG {
+        Some(CalloutKind::Tip)
+    } else {
+        None
+    }
+}
+
+/// 兼容旧调用：只关心「是不是警告框」。
+pub fn is_warning_callout(tag: &str) -> bool {
+    callout_kind(tag) == Some(CalloutKind::Warning)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
     Heading {
@@ -411,6 +456,21 @@ impl Block {
             }
             Block::Paragraph { .. } => plain_inline(src, out),
             // 内嵌 div：剥掉成对标签，正文按行内规则剥离标记，与走行内树的分支同口径。
+            // 提示框源码是 `> [!WARNING]` / `> [!TIP]` 引用行，没有 `</div>`，单独按引用剥前缀。
+            Block::Div { tag, .. } if callout_kind(tag).is_some() => {
+                for (n, line) in src.lines().enumerate() {
+                    let Some((_, body)) = quote_level(line) else {
+                        continue;
+                    };
+                    if n == 0 && let Some((_, marker)) = callout_marker(body) {
+                        // 标记行只吃掉 `[!WARNING]` / `[!TIP]`，后面若写了文字仍是正文。
+                        let rest = body.trim_start()[marker..].trim();
+                        plain_inline(rest, out);
+                    } else {
+                        plain_inline(body, out);
+                    }
+                }
+            }
             Block::Div { .. } => {
                 if let Some(body) = div_body(src.trim_start()) {
                     plain_inline(body, out);
@@ -1228,6 +1288,49 @@ fn quote_level(line: &str) -> Option<(usize, &str)> {
     Some((level, rest.trim_start_matches(' ')))
 }
 
+/// 引用行是否是提示框标记，返回语义与标记占用的字节数。
+/// 大小写不敏感，标记后可以有空格。
+fn callout_marker(body: &str) -> Option<(CalloutKind, usize)> {
+    let b = body.trim_start().as_bytes();
+    for (marker, kind) in [
+        (b"[!WARNING]".as_slice(), CalloutKind::Warning),
+        (b"[!TIP]".as_slice(), CalloutKind::Tip),
+    ] {
+        if b.len() >= marker.len() && b[..marker.len()].eq_ignore_ascii_case(marker) {
+            return Some((kind, marker.len()));
+        }
+    }
+    None
+}
+
+/// 从 `lines[i]` 起收一整段 `> [!WARNING]` / `> [!TIP]` 提示框：
+/// 返回 (tag, 正文, 结束行下标（不含）)。
+///
+/// 同一引用层级的连续行都算框内内容；`>` 空行也保留在源码里，只在构行内树时
+/// 把末尾空行裁掉。源码原样交回 `block_source`，所以 Hybrid View 无损往返。
+fn callout_block(lines: &[&str], i: usize) -> Option<(String, String, usize)> {
+    let (level, first) = quote_level(lines[i])?;
+    let (kind, marker) = callout_marker(first)?;
+    let rest = first.trim_start()[marker..].trim();
+    let mut body = if rest.is_empty() {
+        Vec::new()
+    } else {
+        vec![rest.to_string()]
+    };
+    let mut j = i + 1;
+    while let Some((lv, text)) = lines.get(j).and_then(|l| quote_level(l)) {
+        if lv != level {
+            break;
+        }
+        body.push(text.to_string());
+        j += 1;
+    }
+    while body.last().is_some_and(|s| s.trim().is_empty()) {
+        body.pop();
+    }
+    Some((kind.tag().to_string(), body.join("\n"), j))
+}
+
 /// 引用里的围栏代码块起始行：`> ```lang` / `>> ~~~`。
 fn quote_fence(line: &str) -> Option<(usize, &str)> {
     let (level, body) = quote_level(line)?;
@@ -1848,6 +1951,20 @@ fn parse_with_lines(
             } else {
                 0
             };
+            out.push(Block::Div {
+                tag,
+                content: Vec::new(),
+                source: block_source(lines, i, end, shared, || lines[i..end].join("\n")),
+            });
+            jobs.single(out.len() - 1, job);
+            i = end;
+            continue;
+        }
+
+        // 提示框：`> [!WARNING]` / `> [!TIP]` 起的连续引用行收成一个块。必须排在
+        // 普通引用之前，否则标记行和正文会被拆成两个 Quote，各自画成一条引用。
+        if let Some((tag, body, end)) = callout_block(lines, i) {
+            let job = if shared.is_none() { jobs.owned(body) } else { 0 };
             out.push(Block::Div {
                 tag,
                 content: Vec::new(),
@@ -2784,6 +2901,54 @@ mod tests {
                 "{src:?} 不该变成 Div: {b:?}"
             );
             assert!(b.iter().all(|x| !matches!(x, Block::Div { .. })), "{b:?}");
+        }
+    }
+
+    /// 警告框：`> [!WARNING]` 起的连续引用行是一个 Div，不是一堆 Quote；
+    /// 源码仍逐字保留，行内标记与换行照常进树。
+    #[test]
+    fn warning_callout_parses_and_roundtrips() {
+        let src = "> [!WARNING]\n> 磁盘 **快满** 了\n> 第二行";
+        let b = parse(src);
+        assert_eq!(b.len(), 1, "整个警告框应是一个块: {b:?}");
+        let Block::Div { tag, content, source } = &b[0] else {
+            panic!("警告框应用 Div 承载: {b:?}");
+        };
+        assert!(is_warning_callout(tag), "tag 应能被渲染/导出认领: {tag}");
+        assert_eq!(source.as_str(), src);
+        assert_eq!(
+            b.iter().map(|x| x.source()).collect::<Vec<_>>().join("\n"),
+            src,
+            "源码必须无损往返"
+        );
+        assert_eq!(b[0].plain(), "磁盘 快满 了 第二行");
+        assert!(
+            content.iter().any(|i| matches!(i, Inline::Break)),
+            "多行正文应含换行: {content:?}"
+        );
+    }
+
+    /// 标记大小写不敏感；普通引用不受影响，标记行后写的文字算正文。
+    #[test]
+    fn warning_marker_is_case_insensitive_and_scoped() {
+        let b = parse("> [!warning] 当心\n> 正文\n\n> 普通引用");
+        assert_eq!(b.len(), 3, "空行会把警告框与普通引用分开: {b:?}");
+        assert!(matches!(&b[0], Block::Div { tag, .. } if is_warning_callout(tag)));
+        assert_eq!(b[0].plain(), "当心 正文");
+        assert!(matches!(&b[2], Block::Quote { .. }));
+        // 提示框与警告框共用同一套引用行收集，只换 tag/图标语义。
+        let b = parse("> [!TIP]\n> 用 **Cmd+P** 打开命令面板");
+        assert!(
+            matches!(&b[0], Block::Div { tag, .. } if callout_kind(tag) == Some(CalloutKind::Tip))
+        );
+        assert_eq!(b[0].plain(), "用 Cmd+P 打开命令面板");
+        // 不在行首、或没有 `>` 前缀时不当警告框。
+        for src in ["文字 > [!WARNING]", "[!WARNING]", "> 引用 [!WARNING]"] {
+            let b = parse(src);
+            assert!(
+                b.iter().all(|x| !matches!(x, Block::Div { .. })),
+                "{src:?} 不该变成警告框: {b:?}"
+            );
         }
     }
 

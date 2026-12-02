@@ -49,6 +49,8 @@ markd-core → markd-platform → markd-ui → markd (bin)
 4. `markd-platform/src/native_menu.rs`：用 `mk(...)` 注册菜单项与 `Command` 映射（macOS 原生菜单）。
 5. 命令面板由 `features.rs` 的 re-export + `Command::all()` 自动获得，无需单独改。
 
+**提示框复用 `Block::Div`，不要新增 Block 变体**：`> [!WARNING]` / `> [!TIP]` 起的连续同层引用行在 `ast.rs::callout_block` 里收成一个块，tag 由 `ast::CalloutKind::tag()` 给出（警告蓝、提示绿）。渲染（`render/block.rs::callout_panel`）与导出（`export.rs::callout_html`）都用 `ast::callout_kind(tag)` 认领；新增 Block 变体会牵动 `source_ref` / `needs_inline` / `set_source` / `plain_from_source_into` 等十几处 match，没必要。两个按钮都在「插入」页，工具条盒子数 `count` 与实际按钮数必须同步（15 个），否则整组会偏右。
+
 **新增一种代码块语言的完整链路**（漏第 2~4 步只会少上色，不会崩）：
 1. `markd-ui/src/render/language.rs`：往 `LANGUAGE_OPTIONS` 加一项 `lang("规范名", &["别名…"])`。下拉按 `lang_rows()` 展平——规范名与每个别名**各占一行**，点谁就把谁原样写进围栏信息行（因此 id 与别名都写小写，别名不得与别的 id 重名）。
 2. `markd-core/src/theme.rs`：`lang_family()` 加进配色族；注释符与所属族默认值不同（`%` / `;` / `--` / `!` / `rem` / `%%` / `\*` / `dnl`）时，在 `line_comments_for()` 里列出，块注释特殊（`{- -}`、`(* *)`、`{ }` 等）在 `block_comment_for()` 里列出。

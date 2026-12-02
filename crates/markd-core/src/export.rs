@@ -2,7 +2,7 @@
 
 //! 导出：把 AST 渲染成自包含的 HTML（可用浏览器打印为 PDF）。
 
-use crate::ast::{self, Align, Block, DiagramKind, Inline};
+use crate::ast::{self, Align, Block, CalloutKind, DiagramKind, Inline};
 use std::path::{Path, PathBuf};
 
 fn esc(s: &str) -> String {
@@ -243,6 +243,37 @@ fn file_html(content: &[Inline]) -> Option<String> {
     ))
 }
 
+/// 提示框的 HTML 片段：与编辑器里的左色条 + 图标 + 标题 + 正文同构。
+/// 图标用内联 SVG，不依赖字体里有没有对应符号；`inner` 是已渲染的正文 HTML。
+fn callout_html(kind: CalloutKind, inner: &str) -> String {
+    let class = match kind {
+        CalloutKind::Warning => "markd-callout-warning",
+        CalloutKind::Tip => "markd-callout-tip",
+    };
+    let icon = match kind {
+        CalloutKind::Warning => {
+            "<svg viewBox=\"0 0 16 16\" width=\"15\" height=\"15\" fill=\"none\" \
+             stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\">\
+             <circle cx=\"8\" cy=\"8\" r=\"6.2\"/><path d=\"M8 7.2v3.6\"/>\
+             <circle cx=\"8\" cy=\"4.7\" r=\".8\" fill=\"currentColor\" stroke=\"none\"/>\
+             </svg>"
+        }
+        CalloutKind::Tip => {
+            "<svg viewBox=\"0 0 16 16\" width=\"15\" height=\"15\" fill=\"none\" \
+             stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\">\
+             <path d=\"M5.4 9.3a4.6 4.6 0 1 1 5.2 0c-.4.3-.7.8-.8 1.3H6.2\
+             c-.1-.5-.4-1-.8-1.3Z\"/><path d=\"M6.3 12.6h3.4M6.8 14.2h2.4\"/>\
+             <path d=\"M8 1.4V.3M4.1 3 3.3 2.2M11.9 3l.8-.8\"/></svg>"
+        }
+    };
+    format!(
+        "<div class=\"markd-callout {class}\">\
+         <div class=\"markd-callout-title\"><span class=\"markd-callout-icon\">{icon}</span>{title}</div>\
+         <div class=\"markd-callout-body\">{inner}</div></div>",
+        title = kind.title()
+    )
+}
+
 fn align_attr(a: Align) -> &'static str {
     match a {
         Align::Left => "left",
@@ -253,9 +284,9 @@ fn align_attr(a: Align) -> &'static str {
 
 fn style(dark: bool) -> &'static str {
     if dark {
-        "body{background:#202124;color:#dee0e3} a{color:#78b2fa} code,pre{background:#2a2c30} table th{background:#26282c} blockquote{border-color:#3e4046;color:#8c8e94} h1,h2{border-color:#3e4046}"
+        "body{background:#202124;color:#dee0e3} a{color:#78b2fa} code,pre{background:#2a2c30} table th{background:#26282c} blockquote{border-color:#3e4046;color:#8c8e94} h1,h2{border-color:#3e4046} .markd-callout-warning{border-color:#6ea8fe} .markd-callout-warning .markd-callout-title{color:#6ea8fe} .markd-callout-tip{border-color:#56c880} .markd-callout-tip .markd-callout-title{color:#56c880}"
     } else {
-        "body{background:#fff;color:#262628} a{color:#2e75b6} code,pre{background:#f5f5f7} table th{background:#f9f9fb} blockquote{border-color:#e0e0e4;color:#78787d} h1,h2{border-color:#eee}"
+        "body{background:#fff;color:#262628} a{color:#2e75b6} code,pre{background:#f5f5f7} table th{background:#f9f9fb} blockquote{border-color:#e0e0e4;color:#78787d} h1,h2{border-color:#eee} .markd-callout-warning{border-color:#2f80ed} .markd-callout-warning .markd-callout-title{color:#2f80ed} .markd-callout-tip{border-color:#2e9e5b} .markd-callout-tip .markd-callout-title{color:#2e9e5b}"
     }
 }
 
@@ -291,8 +322,13 @@ pub fn to_html(title: &str, source: &str, dark: bool) -> String {
                 }
             }
             Block::Div { tag, content, .. } => {
-                // 内嵌 HTML 块：开始标签原样写出，内部的 Markdown 照常渲染成 HTML。
-                out.push_str(&format!("{tag}{}\n</div>\n", inline_html(content)));
+                if let Some(kind) = ast::callout_kind(tag) {
+                    out.push_str(&callout_html(kind, &inline_html(content)));
+                    out.push('\n');
+                } else {
+                    // 内嵌 HTML 块：开始标签原样写出，内部的 Markdown 照常渲染成 HTML。
+                    out.push_str(&format!("{tag}{}\n</div>\n", inline_html(content)));
+                }
             }
             Block::Quote { content, .. } => {
                 out.push_str(&format!(
@@ -468,6 +504,10 @@ img{{max-width:100%}} .wiki{{color:#8957e5}}
 .front-matter{{font-size:.85em;opacity:.8}}
 .toc{{border:1px solid #ddd;border-radius:8px;padding:12px 20px;margin:1em 0}}
 .toc ul{{margin:.4em 0}} .footnote{{font-size:.9em;opacity:.85}}
+.markd-callout{{margin:1em 0;padding:.15em 0 .15em 14px;border-left:4px solid;border-radius:2px}}
+.markd-callout-title{{display:flex;align-items:center;gap:.45em;font-weight:600}}
+.markd-callout-icon{{display:inline-flex;flex:none}}
+.markd-callout-body{{margin-top:.3em}}
 .code-group{{margin:1em 0;border:1px solid #ddd;border-radius:8px;overflow:hidden}}
 .code-group-tabs{{display:flex;gap:2px;padding:4px;border-bottom:1px solid #ddd;flex-wrap:wrap}}
 .code-group-tabs button{{background:none;border:none;padding:6px 12px;cursor:pointer;font:inherit;font-size:.85em;opacity:.65;border-radius:4px}}
@@ -499,8 +539,12 @@ fn block_html(b: &Block, blocks: &[Block]) -> String {
             });
         }
         Block::Div { tag, content, .. } => {
-            // 内嵌 HTML 块：与整篇导出同一口径，标签原样、内部照常渲染。
-            out.push_str(&format!("{tag}{}\n</div>", inline_html(content)));
+            if let Some(kind) = ast::callout_kind(tag) {
+                out.push_str(&callout_html(kind, &inline_html(content)));
+            } else {
+                // 内嵌 HTML 块：与整篇导出同一口径，标签原样、内部照常渲染。
+                out.push_str(&format!("{tag}{}\n</div>", inline_html(content)));
+            }
         }
         Block::Quote { content, .. } => {
             out.push_str(&format!(
@@ -774,6 +818,22 @@ mod tests {
         assert!(h.contains("<table>"));
         assert!(h.contains("language-rust"));
         assert!(h.contains("<!doctype html>"));
+    }
+
+    /// 警告/提示导出成带左色条的盒子，而不是裸 `<blockquote>`：正文 Markdown 照常渲染。
+    #[test]
+    fn callouts_export_styled_boxes() {
+        let h = to_html("T", "> [!WARNING]\n> 小心 **地滑**", false);
+        assert!(h.contains("markd-callout-warning"), "{h}");
+        assert!(h.contains("markd-callout-title"), "{h}");
+        assert!(h.contains("警告"), "{h}");
+        assert!(h.contains("小心 <strong>地滑</strong>"), "{h}");
+        assert!(!h.contains("<blockquote>"), "{h}");
+
+        let tip = to_html("T", "> [!TIP]\n> 用 `Cmd+P` 打开命令面板", false);
+        assert!(tip.contains("markd-callout-tip"), "{tip}");
+        assert!(tip.contains("提示"), "{tip}");
+        assert!(tip.contains("<code>Cmd+P</code>"), "{tip}");
     }
 
     /// 内嵌 HTML 透传：`<span>` / `<div>` 的标签必须原样写进导出的 HTML（样式跟着走），
