@@ -12,7 +12,11 @@ use std::time::Instant;
 /// 整篇重解析（撤销、源码模式落盘、粘贴多块）用 `Rebuild` 表示「全作废」。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
-    Splice { at: usize, old_len: usize, new_len: usize },
+    Splice {
+        at: usize,
+        old_len: usize,
+        new_len: usize,
+    },
     Rebuild,
 }
 
@@ -328,7 +332,11 @@ impl Document {
         self.dirty = true;
         self.rev += 1;
         match c {
-            Change::Splice { at, old_len, new_len } => {
+            Change::Splice {
+                at,
+                old_len,
+                new_len,
+            } => {
                 let at = at.min(self.blocks.len());
                 let end = (at + new_len).min(self.blocks.len());
                 let stats: Vec<BlockStat> = self.blocks[at..end].iter().map(stat_of).collect();
@@ -528,7 +536,9 @@ impl Document {
     /// 光标请求全部错位；这里保留块形态，编辑缓冲里就有真实的第二行可落光标。
     /// 下次用户继续打字时，正常的 `edit_block` 会按新内容重解析。
     pub fn edit_block_keep_source(&mut self, idx: usize, new_src: &str) {
-        let Some(b) = self.blocks.get_mut(idx) else { return };
+        let Some(b) = self.blocks.get_mut(idx) else {
+            return;
+        };
         let old = b.source().to_string();
         if old == new_src {
             return;
@@ -656,7 +666,8 @@ impl Document {
     pub fn undo_bytes(&self) -> usize {
         let op = |o: &EditOp| match o {
             EditOp::Splice { old, new, .. } | EditOp::Full { old, new } => {
-                old.iter().map(|s| s.len()).sum::<usize>() + new.iter().map(|s| s.len()).sum::<usize>()
+                old.iter().map(|s| s.len()).sum::<usize>()
+                    + new.iter().map(|s| s.len()).sum::<usize>()
             }
         };
         let groups = |gs: &Vec<Vec<EditOp>>| gs.iter().flatten().map(op).sum::<usize>();
@@ -776,10 +787,10 @@ mod tests {
         assert_eq!(from_mmap.blocks.len(), from_text.blocks.len());
         assert_eq!(from_mmap.stats(), from_text.stats());
         assert_eq!(from_mmap.source(), src);
-        assert!(from_mmap
-            .blocks
-            .iter()
-            .any(|b| b.needs_inline()), "大文档应走共享源码路径");
+        assert!(
+            from_mmap.blocks.iter().any(|b| b.needs_inline()),
+            "大文档应走共享源码路径"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -869,7 +880,11 @@ mod tests {
             .position(|b| b.source().contains("中文正文"))
             .expect("样例里要有正文段落");
         let check = |d: &Document, step: &str| {
-            assert_eq!(d.stats(), stats_reference(d), "{step} 之后统计量与全量扫描不一致");
+            assert_eq!(
+                d.stats(),
+                stats_reference(d),
+                "{step} 之后统计量与全量扫描不一致"
+            );
         };
         check(&d, "打开");
         d.record();

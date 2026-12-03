@@ -46,7 +46,9 @@ fn paragraph_newline_is_a_real_hard_break() {
         panic!("换行后仍应是段落：{:?}", doc.blocks[0]);
     };
     assert!(
-        content.iter().any(|i| matches!(i, crate::ast::Inline::Break)),
+        content
+            .iter()
+            .any(|i| matches!(i, crate::ast::Inline::Break)),
         "裸换行应解析成硬换行: {content:?}"
     );
     let html = crate::export::to_html("T", &doc.source(), false);
@@ -335,7 +337,12 @@ fn table_cell_keeps_break_in_both_states() {
     let mut state3 = EditorState::default();
     painted_texts(&ctx, &mut doc3, &mut state3, &theme);
     painted_texts(&ctx, &mut doc3, &mut state3, &theme);
-    let grid3 = state3.table_draft.as_ref().expect("表格应建立草稿").1.clone();
+    let grid3 = state3
+        .table_draft
+        .as_ref()
+        .expect("表格应建立草稿")
+        .1
+        .clone();
     assert_eq!(grid3[0][0], "头\n补充", "表头草稿也应存真实换行");
 }
 
@@ -388,10 +395,7 @@ fn table_break_request_writes_back_to_source() {
 /// 否则「表格建过草稿」这件事会把段落的换行请求偷走，段落一个字都不变。
 #[test]
 fn line_break_follows_active_block_not_any_draft() {
-    let mut doc = Document::new(
-        "段落文字\n\n| A | B |\n| --- | --- |\n| 甲 | 乙 |",
-        None,
-    );
+    let mut doc = Document::new("段落文字\n\n| A | B |\n| --- | --- |\n| 甲 | 乙 |", None);
     let mut state = EditorState {
         active: 0,
         table_draft: Some((

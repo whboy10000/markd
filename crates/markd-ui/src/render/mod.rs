@@ -33,8 +33,8 @@ mod syntax;
 mod tests;
 mod video;
 
-pub use self::{block::*, inline::*, language::*, lists::*, math::*, media::*, syntax::*};
 pub(crate) use self::{attachment::*, diagram::*, frames::*, video::*};
+pub use self::{block::*, inline::*, language::*, lists::*, math::*, media::*, syntax::*};
 
 #[derive(Clone, Debug)]
 pub enum Action {

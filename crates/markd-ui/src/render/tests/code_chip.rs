@@ -13,7 +13,12 @@ use crate::document::Document;
 use crate::theme::Theme;
 
 /// 排版一段含行内代码的文字，返回 (galley, 芯片矩形列表)。
-fn chip_layout(ctx: &egui::Context, theme: &Theme, inlines: &[crate::ast::Inline], size: f32) -> (std::sync::Arc<egui::Galley>, Vec<egui::Rect>) {
+fn chip_layout(
+    ctx: &egui::Context,
+    theme: &Theme,
+    inlines: &[crate::ast::Inline],
+    size: f32,
+) -> (std::sync::Arc<egui::Galley>, Vec<egui::Rect>) {
     let job = crate::render::build_layout(inlines, theme, size, theme.text, false);
     let galley = ctx.fonts_mut(|f| f.layout_job(job));
     let shapes = crate::render::inline_code_bg_shapes(&galley, egui::Pos2::ZERO, theme);
@@ -37,7 +42,10 @@ fn inlines_of(src: &str) -> Vec<crate::ast::Inline> {
         Block::Paragraph { content, .. }
         | Block::Heading { content, .. }
         | Block::Quote { content, .. }
-        | Block::ListItem { item: crate::ast::ListItem { content, .. }, .. } => content.clone(),
+        | Block::ListItem {
+            item: crate::ast::ListItem { content, .. },
+            ..
+        } => content.clone(),
         other => panic!("用例需要文字块，实际 {other:?}"),
     }
 }
@@ -124,7 +132,9 @@ fn code_chip_does_not_overlap_neighbors_when_no_space() {
     assert_eq!(rects.len(), 1, "应只有一个代码片，实际 {rects:?}");
     let chip = rects[0];
     let plain = crate::ast::inline_plain(&inlines_of("紧凑前文`x`紧凑后文"));
-    let before = plain[..plain.find('x').expect("代码在所见文本里")].chars().count();
+    let before = plain[..plain.find('x').expect("代码在所见文本里")]
+        .chars()
+        .count();
     // 相邻汉字自己的单元边界（按字形推进宽度算，和产品内的口径一致；
     // pos_from_cursor 有 0.3px 取整差，不能混用）。
     let row = &galley.rows[0];

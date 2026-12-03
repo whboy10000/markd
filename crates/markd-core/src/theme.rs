@@ -446,15 +446,15 @@ impl Theme {
             selection,
         ) = match kind {
             // 对齐 VS Code 默认浅色（Light+）：editor #FFFFFF、侧栏 #F3F3F3、链接 #006AB1、选区 #ADD6FF
-            // 代码块显示区 #FAFAFB，功能栏 #F0F0F2（比显示区深一档）
+            // 代码/Front Matter 盒子共用：编辑区 #FBFBFC，功能区 #F2F2F4（比编辑区深一档）
             ThemeKind::Light => (
                 rgb(255, 255, 255),
                 rgb(243, 243, 243),
                 rgb(0, 0, 0),
                 rgb(139, 139, 139),
                 rgb(0, 106, 177),
-                rgb(250, 250, 251),
-                rgb(240, 240, 242),
+                rgb(251, 251, 252),
+                rgb(242, 242, 244),
                 rgb(229, 229, 229),
                 rgb(0, 0, 0),
                 rgb(0, 106, 177),

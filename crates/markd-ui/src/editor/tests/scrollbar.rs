@@ -182,12 +182,7 @@ impl Bar {
     }
 
     /// 指定主题：底色跟着主题走，所以浅色/深色两边的配色都要能量到。
-    fn themed(
-        text: &str,
-        active: usize,
-        source_mode: bool,
-        kind: crate::theme::ThemeKind,
-    ) -> Self {
+    fn themed(text: &str, active: usize, source_mode: bool, kind: crate::theme::ThemeKind) -> Self {
         let ctx = egui::Context::default();
         markd_platform::fonts::install(&ctx);
         Self {
@@ -426,11 +421,7 @@ fn source_mode_has_the_same_track_and_marker() {
         (b.theme.panel, b.theme.dim),
         "源码模式共用同一套主题配色"
     );
-    assert!(
-        m.a.y - t.top() < 12.0,
-        "光标在第一行，标记 y={}",
-        m.a.y
-    );
+    assert!(m.a.y - t.top() < 12.0, "光标在第一行，标记 y={}", m.a.y);
 }
 
 /// 这条带子是真控件：点它算滚动，不算「点空白把光标甩到文末」；
@@ -503,7 +494,10 @@ fn marker_is_outlined_so_it_contrasts_with_track_and_thumb() {
         })
         .expect("标记该有一圈 4 pt 的光晕，少画一遍就可能在深轨道上消失");
     assert_eq!(core.color, b.theme.text, "核心用正文色");
-    assert_eq!(halo.color, b.theme.bg, "光晕用纸色：深色轨道与浅色滑块都要有对比");
+    assert_eq!(
+        halo.color, b.theme.bg,
+        "光晕用纸色：深色轨道与浅色滑块都要有对比"
+    );
     assert_ne!(core.color, halo.color, "两遍同色等于只画一遍");
 }
 
@@ -514,16 +508,19 @@ fn dragging_the_strip_scrolls_the_document() {
     let mut b = Bar::new(&list_doc(400), 0);
     let t = track(&b.shapes).expect("轨道");
     let first_visible = |b: &Bar| -> Option<usize> {
-        b.shapes.iter().filter_map(|c| match &c.shape {
-            egui::Shape::Text(x) => x
-                .galley
-                .text()
-                .split("条目 ")
-                .nth(1)
-                .and_then(|n| n.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok()),
-            _ => None,
-        })
-        .min()
+        b.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(x) => x.galley.text().split("条目 ").nth(1).and_then(|n| {
+                    n.chars()
+                        .take_while(|c| c.is_ascii_digit())
+                        .collect::<String>()
+                        .parse()
+                        .ok()
+                }),
+                _ => None,
+            })
+            .min()
     };
     let from = t.center();
     assert_eq!(first_visible(&b), Some(0), "前提：开头在视口里");
@@ -550,11 +547,12 @@ fn dragging_the_strip_scrolls_the_document() {
     }]);
     b.idle(2);
     let after = first_visible(&b).expect("拖动后仍有可见条目");
-    assert!(after > 0, "沿轨道拖 300 pt 后视口还停在开头（首块 {after}）");
+    assert!(
+        after > 0,
+        "沿轨道拖 300 pt 后视口还停在开头（首块 {after}）"
+    );
     assert_eq!(b.state.active, 0, "拖滚动条不该改活动块");
 }
-
-
 
 /// 轨道与滑块的底色跟着主题走：浅色主题不能再是 egui 那套近黑轨道（用户报的「太突兀」），
 /// 深色主题是另一套。取的都是本帧真实画出来的填充色，不读 egui 内部状态。
@@ -585,7 +583,10 @@ fn strip_paint_follows_the_theme() {
     );
     let (_, ag, _, _) = track_l.to_tuple();
     let (_, dg, _, _) = track_d.to_tuple();
-    assert!(ag > 200 && dg < 60, "浅色轨道要亮、深色轨道要暗：{track_l:?} / {track_d:?}");
+    assert!(
+        ag > 200 && dg < 60,
+        "浅色轨道要亮、深色轨道要暗：{track_l:?} / {track_d:?}"
+    );
 }
 
 /// 滑块在悬停/按下时要换色：`widgets.hovered/active` 没设的话就停在灰底，看不出能拖。
@@ -598,8 +599,7 @@ fn thumb_recolors_when_hovered() {
     b.frame(vec![egui::Event::PointerMoved(pos)]);
     let now = strip(&b.shapes);
     assert_eq!(
-        now.thumb,
-        b.theme.text,
+        now.thumb, b.theme.text,
         "指针停在滑块上（{pos:?}）滑块应换成正文色"
     );
     assert_eq!(now.track, b.theme.panel, "悬停不该改轨道底色");
@@ -662,8 +662,7 @@ fn painted_thumb_matches_eguis_geometry() {
     assert_eq!(
         s.thumb_radius, under_radius,
         "圆角不同（{:?} vs {:?}）会在四角露出底色",
-        s.thumb_radius,
-        under_radius
+        s.thumb_radius, under_radius
     );
 
     // 滚一段再量：这时两条式子的输入都变了，几何仍然要严丝合缝。
@@ -715,7 +714,9 @@ fn checkbox_interior_keeps_eguis_own_color() {
         .shapes
         .iter()
         .filter_map(|c| match &c.shape {
-            egui::Shape::Rect(r) if (r.rect.width() - 19.0).abs() < 0.01 && r.stroke.width == 1.0 => {
+            egui::Shape::Rect(r)
+                if (r.rect.width() - 19.0).abs() < 0.01 && r.stroke.width == 1.0 =>
+            {
                 Some(r.fill)
             }
             _ => None,
@@ -788,9 +789,6 @@ fn divider_is_flush_with_the_strip() {
     }
 }
 
-
-
-
 /// 横向滚动条那条窄带：贴视口底边、高约 18.9pt（被窗口底部裁到实际高度）、
 /// x 覆盖内容宽度。从本帧形状里还原：轨道（满宽）、egui 默认滑块、主题色滑块。
 #[derive(Debug)]
@@ -856,7 +854,10 @@ fn hstrip(shapes: &[egui::epaint::ClippedShape], theme: &Theme) -> Option<HStrip
 #[test]
 fn horizontal_scrollbar_thumb_uses_theme_color_and_matches_egui_geometry() {
     let long = format!("{} tail", "x".repeat(300));
-    for kind in [crate::theme::ThemeKind::Light, crate::theme::ThemeKind::Dark] {
+    for kind in [
+        crate::theme::ThemeKind::Light,
+        crate::theme::ThemeKind::Dark,
+    ] {
         let mut b = Bar::themed(&long, 0, true, kind);
         b.idle(3);
         let h = hstrip(&b.shapes, &b.theme).unwrap_or_else(|| {

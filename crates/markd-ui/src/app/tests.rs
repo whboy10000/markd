@@ -4199,9 +4199,10 @@ fn source_row_height(ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe
     galley.rows.iter().map(|r| r.size.y).fold(0.0_f32, f32::max)
 }
 
-/// 「源码模式行距」这个设置项要真的改动渲染出来的行高，不是只存进配置。
+/// 源码模式行高固定物理 0.3 cm，不受「源码模式行距」设置影响（新需求：
+/// 行号间距 = 编辑区域段落间距，统一按物理尺寸算）。
 #[test]
-fn line_height_setting_changes_source_mode_row_height() {
+fn source_mode_row_height_is_fixed_0_3cm() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -4210,16 +4211,16 @@ fn line_height_setting_changes_source_mode_row_height() {
     app.execute(Command::ToggleSource, &ctx);
     assert!(app.config.source_mode, "夹具应已切到源码模式");
 
-    app.config.line_height = 1.0;
-    app.apply_config(&ctx);
-    let tight = source_row_height(&ctx, &mut app, &mut frame);
-    app.config.line_height = 2.0;
-    app.apply_config(&ctx);
-    let loose = source_row_height(&ctx, &mut app, &mut frame);
-    assert!(
-        loose > tight * 1.4,
-        "行距倍数从 1.0 调到 2.0，渲染行高没跟着变大：{tight} → {loose}"
-    );
+    for setting in [1.0, 2.0] {
+        app.config.line_height = setting;
+        app.apply_config(&ctx);
+        let got = source_row_height(&ctx, &mut app, &mut frame);
+        let want = markd_platform::display::cm_to_pt_for_window(&ctx, 0.3);
+        assert!(
+            (got - want).abs() < 1.5,
+            "行距设置 {setting} 下源码行高 {got:.2}pt 应固定为 0.3cm（{want:.2}pt）"
+        );
+    }
 }
 
 /// 标题栏锁定约 1 cm 高，且主界面按钮要在这一行里垂直居中——
@@ -4473,7 +4474,11 @@ fn dropping_md_file_switches_off_source_mode() {
     out.textures_delta.clear();
 
     assert!(!app.config.source_mode, "拖入 md 后应回到即时渲染模式");
-    assert_eq!(app.tabs.len(), tabs_before + 1, "拖入的 md 应作为新标签打开");
+    assert_eq!(
+        app.tabs.len(),
+        tabs_before + 1,
+        "拖入的 md 应作为新标签打开"
+    );
     assert!(!app.home, "拖入文件后应离开主界面");
     let _ = std::fs::remove_file(&path);
 }
@@ -4951,10 +4956,7 @@ fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
         "关系图",
         "统计",
     ] {
-        assert!(
-            toolbox_text(&shapes, label),
-            "高级页应有「{label}」盒子"
-        );
+        assert!(toolbox_text(&shapes, label), "高级页应有「{label}」盒子");
     }
     assert!(
         !toolbox_text(&shapes, "公式") && !toolbox_text(&shapes, "代码"),
@@ -5259,14 +5261,14 @@ fn toolbar_button_boxes_are_centered() {
         "高级页盒子组也应居中，实际中心 {advanced_center}"
     );
 
-    // 工具页：两个导出 + 两个比对占位，共 4 个盒子。
+    // 工具页：两个导出 + 两个比对占位 + YAML Front Matter，共 5 个盒子。
     app.toolbar_tab = ToolbarTab::Tools;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let tools_rects = box_rects(&shapes);
     assert_eq!(
         tools_rects.len(),
-        4,
-        "工具页应有 4 个盒子，实际 {}",
+        5,
+        "工具页应有 5 个盒子，实际 {}",
         tools_rects.len()
     );
     let tools_center = center(&tools_rects);
@@ -5636,10 +5638,7 @@ fn toolbar_file_box_opens_dialog_and_inserts_attachment_link() {
 
     // 真实点击：打开弹窗，文档一个字都不该动。
     click(&ctx, &mut app, &mut frame, p);
-    assert!(
-        app.attachment_dialog.open,
-        "点「文件」应打开插入文件弹窗"
-    );
+    assert!(app.attachment_dialog.open, "点「文件」应打开插入文件弹窗");
     let before = app.doc.source();
 
     // 空地址不动文档。
@@ -5653,7 +5652,10 @@ fn toolbar_file_box_opens_dialog_and_inserts_attachment_link() {
     app.confirm_attachment_dialog();
     assert_eq!(app.doc.source(), before, "认不出类型不该改文档");
     assert!(app.status.contains("认不出文件类型"), "{}", app.status);
-    assert!(app.attachment_dialog.open, "失败时弹窗保持打开，可改地址重试");
+    assert!(
+        app.attachment_dialog.open,
+        "失败时弹窗保持打开，可改地址重试"
+    );
 
     // 带空格与中文的本地路径：写进文档时百分号编码，显示名用用户填的名字。
     // 相对还是绝对取决于当前文档存不存在路径，这里只钉住「名字 + 转义」这两件与文档无关的事。
@@ -5667,10 +5669,7 @@ fn toolbar_file_box_opens_dialog_and_inserts_attachment_link() {
         src.contains("[季度报告](") && src.contains("%20报告%20%28最终%29.xlsx)"),
         "空格与括号应百分号编码后用「季度报告」作显示名：{src:?}"
     );
-    assert!(
-        !app.attachment_dialog.open,
-        "插入成功后弹窗应关闭"
-    );
+    assert!(!app.attachment_dialog.open, "插入成功后弹窗应关闭");
     assert!(
         app.status.contains("已插入") && app.status.contains("电子表格"),
         "状态栏应说明插入了什么：{}",
@@ -5692,10 +5691,7 @@ fn preview_missing_local_attachment_reports() {
         app.status
     );
     assert_eq!(app.doc.source(), before, "预览不该改文档");
-    assert!(
-        app.file_downloads.is_empty(),
-        "本地路径不该起下载线程"
-    );
+    assert!(app.file_downloads.is_empty(), "本地路径不该起下载线程");
     assert!(!app.images.is_downloading("files/根本不存在.pdf"));
 }
 
@@ -5708,11 +5704,7 @@ fn paragraph_menu_exposes_video_command() {
         .position(|c| *c == Command::Video)
         .expect("段落菜单应含插入视频");
     assert_eq!(items[at - 1], Command::Footnote, "视频应紧跟脚注");
-    assert_eq!(
-        items[at + 1],
-        Command::Attachment,
-        "插入文件应紧跟插入视频"
-    );
+    assert_eq!(items[at + 1], Command::Attachment, "插入文件应紧跟插入视频");
     assert_eq!(
         items[at + 2],
         Command::FrontMatter,
@@ -5854,18 +5846,19 @@ fn table_cell_line_break_shows_two_visual_lines() {
             _ => None,
         })
     }
-    let click = |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
-        for ev in [
-            vec![egui::Event::PointerMoved(p)],
-            vec![pointer_button(p, true)],
-            vec![pointer_button(p, false)],
-        ] {
-            run_real_frame_stable_ext(ctx, app, frame, ev);
-        }
-        for _ in 0..2 {
-            run_real_frame_stable_ext(ctx, app, frame, vec![]);
-        }
-    };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            for ev in [
+                vec![egui::Event::PointerMoved(p)],
+                vec![pointer_button(p, true)],
+                vec![pointer_button(p, false)],
+            ] {
+                run_real_frame_stable_ext(ctx, app, frame, ev);
+            }
+            for _ in 0..2 {
+                run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            }
+        };
 
     let ctx = egui::Context::default();
     let mut frame = eframe::Frame::_new_kittest();
@@ -5937,18 +5930,19 @@ fn real_click_line_break_stays_on_clicked_paragraph() {
             _ => None,
         })
     }
-    let click = |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
-        for ev in [
-            vec![egui::Event::PointerMoved(p)],
-            vec![pointer_button(p, true)],
-            vec![pointer_button(p, false)],
-        ] {
-            run_real_frame_stable_ext(ctx, app, frame, ev);
-        }
-        for _ in 0..2 {
-            run_real_frame_stable_ext(ctx, app, frame, vec![]);
-        }
-    };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            for ev in [
+                vec![egui::Event::PointerMoved(p)],
+                vec![pointer_button(p, true)],
+                vec![pointer_button(p, false)],
+            ] {
+                run_real_frame_stable_ext(ctx, app, frame, ev);
+            }
+            for _ in 0..2 {
+                run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            }
+        };
 
     let ctx = egui::Context::default();
     let mut frame = eframe::Frame::_new_kittest();
@@ -5962,26 +5956,34 @@ fn real_click_line_break_stays_on_clicked_paragraph() {
     app.toolbar_tab = ToolbarTab::Start;
 
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let target = body_text_center(&shapes, "第2段独立正文文字")
-        .expect("第 2 段一定在视口内");
+    let target = body_text_center(&shapes, "第2段独立正文文字").expect("第 2 段一定在视口内");
     click(&ctx, &mut app, &mut frame, target);
     let clicked_active = app.editor.active;
     // 文档用 \n\n 连接会插入 Blank 块：第 2 段对应块下标 4
-    assert_eq!(clicked_active, 4, "点第 2 段应让它成为活动块，实际 {clicked_active}");
+    assert_eq!(
+        clicked_active, 4,
+        "点第 2 段应让它成为活动块，实际 {clicked_active}"
+    );
 
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let p = label_pos(&shapes, "换行").expect("开始页应有「换行」盒子");
     click(&ctx, &mut app, &mut frame, p);
 
     assert_eq!(
-        app.editor.active, clicked_active,
+        app.editor.active,
+        clicked_active,
         "点换行后活动块应保持 4，实际 {}（doc={:?}）",
-        app.editor.active, app.doc.source()
+        app.editor.active,
+        app.doc.source()
     );
     assert!(
         app.doc.blocks[clicked_active].source().contains('\n'),
         "换行应写进被点的第 2 段，实际各块：{:?}",
-        app.doc.blocks.iter().map(|b| b.source()).collect::<Vec<_>>()
+        app.doc
+            .blocks
+            .iter()
+            .map(|b| b.source())
+            .collect::<Vec<_>>()
     );
 }
 
@@ -6014,7 +6016,8 @@ fn line_break_without_clicked_paragraph_is_refused() {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
     assert_eq!(
-        app.doc.source(), before,
+        app.doc.source(),
+        before,
         "没点进段落时点换行不该改动开头那段：{:?}",
         app.doc.source()
     );
@@ -6147,7 +6150,9 @@ fn toolbar_html_embed_box_inserts_tags() {
     let caret = app.editor.last_cursor;
     app.confirm_html_dialog();
     assert!(
-        app.doc.source().contains("<span style=\"color:red; font-size:18px;\">"),
+        app.doc
+            .source()
+            .contains("<span style=\"color:red; font-size:18px;\">"),
         "span 模板应写进正文：{:?}",
         app.doc.source()
     );
@@ -6167,7 +6172,9 @@ fn toolbar_html_embed_box_inserts_tags() {
     app.confirm_html_dialog();
     let blocks = crate::ast::parse(&app.doc.source());
     assert!(
-        blocks.iter().any(|b| matches!(b, crate::ast::Block::Rule { .. })),
+        blocks
+            .iter()
+            .any(|b| matches!(b, crate::ast::Block::Rule { .. })),
         "hr 预设应插成分隔线块：{:?}",
         app.doc.source()
     );
@@ -6290,7 +6297,11 @@ fn html_dialog_presets_insert_and_cancel() {
     );
 
     // 点预设只换框里的模板，文档要等「插入」才动
-    click(&ctx, &mut app, widget(&shapes, "分割线").expect("分割线预设"));
+    click(
+        &ctx,
+        &mut app,
+        widget(&shapes, "分割线").expect("分割线预设"),
+    );
     assert_eq!(app.html_dialog.text, "<hr>", "点「分割线」应填入 hr 模板");
     assert_eq!(app.doc.source(), "正文", "点预设不该改文档");
     let shapes = snapshot(&ctx, &mut app);
@@ -6314,7 +6325,10 @@ fn html_dialog_presets_insert_and_cancel() {
         "div 模板应整块落进文档：{:?}",
         app.doc.source()
     );
-    assert!(app.doc.source().contains("正文"), "整块插入不该吃掉原有正文");
+    assert!(
+        app.doc.source().contains("正文"),
+        "整块插入不该吃掉原有正文"
+    );
     assert!(!app.html_dialog.open, "插入后应关窗");
 
     // 校验不过：文档不动、窗留着
@@ -6929,6 +6943,80 @@ fn toolbar_tools_compare_buttons_are_placeholders() {
     );
 }
 
+/// 「工具」选项卡的「YAML Front Matter」盒子：点击真的插入 front matter 围栏，
+/// 且只出现在工具页（开始/插入页不该冒出同一个按钮）。
+#[test]
+fn toolbar_tools_tab_front_matter_box_inserts_block() {
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+    }
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            for ev in [
+                vec![egui::Event::PointerMoved(p)],
+                vec![pointer_button(p, true)],
+                vec![pointer_button(p, false)],
+            ] {
+                run_real_frame_stable_ext(ctx, app, frame, ev);
+            }
+            for _ in 0..2 {
+                run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            }
+        };
+
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("正文", None);
+    app.toolbar_tab = ToolbarTab::Tools;
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = label_pos(&shapes, "YFM").expect("工具页应有 YFM 盒子");
+    // 图标名写错会掉进兜底「?」图标，这里顺手验掉整排。
+    assert!(
+        !shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "?" => {
+                let c = t.pos + t.galley.rect.center().to_vec2();
+                c.y > TOOLBOX_AREA_TOP && c.y < TOP_BARS_HEIGHT
+            }
+            _ => false,
+        }),
+        "工具页有盒子落在兜底「?」图标上（图标名拼错）"
+    );
+    click(&ctx, &mut app, &mut frame, p);
+    assert!(
+        app.doc.source().contains("---\ntitle: 未命名\n---"),
+        "点按钮应插入 YAML Front Matter 模板，实际 {:?}",
+        app.doc.source()
+    );
+    assert!(
+        app.doc
+            .blocks
+            .iter()
+            .any(|b| matches!(b, crate::ast::Block::FrontMatter { .. })),
+        "插入后 AST 应解析出 FrontMatter 块：{:?}",
+        app.doc.blocks
+    );
+
+    // 其它页不该出现同名盒子，避免按钮重复。
+    for tab in [ToolbarTab::Start, ToolbarTab::Insert, ToolbarTab::Advanced] {
+        app.toolbar_tab = tab;
+        let shapes = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]).0;
+        assert!(
+            label_pos(&shapes, "YFM").is_none(),
+            "{tab:?} 页不该有 YFM 按钮"
+        );
+    }
+}
 
 /// 回归：终端聚焦时 Cmd+Q / 菜单「退出」不应关闭整个应用。
 /// 用户在终端里跑 opencode 这类 TUI，想退出的只是 TUI（/quit 或 Ctrl+X Q），
@@ -7004,4 +7092,3 @@ fn tip_box_command_inserts_tip_callout() {
         app.doc.blocks
     );
 }
-

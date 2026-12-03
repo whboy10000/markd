@@ -42,7 +42,9 @@ fn folded_code_block_renders_collapsed() {
     let block = Block::Code {
         lang: "rust".to_string(),
         code: "fn main() {}\nfn foo() {}\nfn bar() {}\nfn baz() {}".to_string(),
-        source: "```rust\nfn main() {}\nfn foo() {}\nfn bar() {}\nfn baz() {}\n```".to_string().into(),
+        source: "```rust\nfn main() {}\nfn foo() {}\nfn bar() {}\nfn baz() {}\n```"
+            .to_string()
+            .into(),
         quote: 0,
     };
     // 展开/折叠各用独立 ctx：折叠动画跨帧，共享 ctx 会让「折叠态」仍处于
@@ -237,7 +239,9 @@ fn diagram_fold_button_does_not_activate_block() {
     let block = Block::Diagram {
         kind: crate::ast::DiagramKind::Flow,
         code: "flowchart TD\n  A[开始] --> B[结束]".to_string(),
-        source: "```mermaid\nflowchart TD\n  A[开始] --> B[结束]\n```".to_string().into(),
+        source: "```mermaid\nflowchart TD\n  A[开始] --> B[结束]\n```"
+            .to_string()
+            .into(),
     };
     let outline: Vec<OutlineItem> = Vec::new();
     let folded: HashSet<usize> = HashSet::new();
@@ -373,7 +377,9 @@ fn diagram_delete_button_requests_confirm() {
     let block = Block::Diagram {
         kind: crate::ast::DiagramKind::Flow,
         code: "flowchart TD\n  A[开始] --> B[结束]".to_string(),
-        source: "```mermaid\nflowchart TD\n  A[开始] --> B[结束]\n```".to_string().into(),
+        source: "```mermaid\nflowchart TD\n  A[开始] --> B[结束]\n```"
+            .to_string()
+            .into(),
     };
     let outline: Vec<OutlineItem> = Vec::new();
     let folded: HashSet<usize> = HashSet::new();
@@ -530,15 +536,110 @@ fn names(items: &[(String, egui::Pos2, usize)]) -> Vec<&str> {
     items.iter().map(|(t, _, _)| t.as_str()).collect()
 }
 
+/// 渲染一帧，回传所有文字与所有有底色的矩形（含矩形填充色与屏幕矩形）。
+/// 用来验证 Front Matter 面板占满整行、内层输入槽确实画了出来。
+fn render_texts_and_rects(block: &Block) -> (Vec<String>, Vec<(egui::Color32, egui::Rect)>) {
+    let theme = Theme::get(ThemeKind::Light);
+    let ctx = egui::Context::default();
+    let mut images = ImageCache::new();
+    let mut actions: Vec<Action> = Vec::new();
+    let outline: Vec<OutlineItem> = Vec::new();
+    let folded: HashSet<usize> = HashSet::new();
+    let out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 700.0),
+            )),
+            ..Default::default()
+        },
+        |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                let mut env = RenderEnv {
+                    theme: &theme,
+                    ctx: &ctx,
+                    images: &mut images,
+                    base_dir: None,
+                    outline: &outline,
+                    actions: &mut actions,
+                    max_width: 700.0,
+                    cross_sel: None,
+                    folded: &folded,
+                    group_tab: 0,
+                };
+                let _ = render_block(ui, 0, block, &mut env, false);
+            });
+        },
+    );
+    let mut out = out;
+    out.textures_delta.clear();
+    let texts = out
+        .shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(ts) => Some(ts.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    let rects = out
+        .shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) if r.fill != egui::Color32::TRANSPARENT => Some((r.fill, r.rect)),
+            _ => None,
+        })
+        .collect();
+    (texts, rects)
+}
+
+/// 浅色主题的盒子背景：功能区 #F2F2F4（code_header）、编辑区 #FBFBFC（code_bg）。
+/// 代码块与 Front Matter 共用这两个字段，改色必须在这里同步断言，不能各写各的。
+#[test]
+fn light_code_box_colors_match_the_specified_hex() {
+    let theme = Theme::get(ThemeKind::Light);
+    assert_eq!(
+        theme.code_header,
+        egui::Color32::from_rgb(242, 242, 244),
+        "功能区应为 #F2F2F4"
+    );
+    assert_eq!(
+        theme.code_bg,
+        egui::Color32::from_rgb(251, 251, 252),
+        "编辑区应为 #FBFBFC"
+    );
+}
+
+/// YAML Front Matter 现在和普通代码块一样：功能栏（固定 yaml 标签 + 折叠 / 删除 /
+/// 复制）+ 分隔线 + 代码区。空 yaml 不再画输入框占位文字（与空代码块一致）。
+#[test]
+fn front_matter_renders_like_a_code_block() {
+    let fm = Block::FrontMatter {
+        yaml: String::new(),
+        source: "---\n---".to_string().into(),
+    };
+    let (texts, _) = render_texts_and_rects(&fm);
+    // 功能栏：固定 yaml 标签 + 三个按钮，静止态就在。
+    for want in ["yaml", "折叠", "删除", "复制"] {
+        assert!(
+            texts.iter().any(|t| t == want),
+            "Front Matter 应像代码块一样常驻功能栏，缺 `{want}`：{texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t == "input YAML Front Matter."),
+        "Front Matter 不该再有输入框占位文字：{texts:?}"
+    );
+}
+
 fn has(items: &[(String, egui::Pos2, usize)], text: &str) -> bool {
     items.iter().any(|(t, _, _)| t == text)
 }
 
-/// YAML Front Matter 的面板不画功能栏：静止态只有 yaml 代码区；指针进入面板时
-/// 折叠 / 删除 / 复制浮现在右上角，代码区位置不变（不然后果是一 hover 整篇往下跳）。
-/// 普通代码块作为对照，静止态仍要有完整功能栏。
+/// YAML Front Matter 的面板与普通代码块一样：静止态就有完整的 yaml 功能栏
+/// （标签 + 折叠 / 删除 / 复制），不再用 hover 悬浮条；点功能栏只触发对应 action，
+/// 不会顺手把光标/选区按字符锚进 yaml。
 #[test]
-fn front_matter_panel_hides_its_header_until_hovered() {
+fn front_matter_has_constant_header_like_code_block() {
     let ctx = egui::Context::default();
     let fm = Block::FrontMatter {
         yaml: "title: 标题\ntags: [a, b]".to_string(),
@@ -547,7 +648,7 @@ fn front_matter_panel_hides_its_header_until_hovered() {
     let mut images = ImageCache::new();
     let mut actions: Vec<Action> = Vec::new();
 
-    // 1) 静止态：功能栏与分隔线整条不画，yaml 仍按语法分段着色。
+    // 1) 静止态：yaml 功能栏与代码区都在，yaml 仍按语法分段着色。
     let rest = panel_frame(&ctx, &fm, &mut images, &mut actions, None, None);
     let code = rest
         .iter()
@@ -560,10 +661,10 @@ fn front_matter_panel_hides_its_header_until_hovered() {
         "yaml 代码区应按语法分多段着色，实际 section={}",
         code.2
     );
-    for gone in ["yaml", "折叠", "删除", "复制", "YAML Front Matter"] {
+    for want in ["yaml", "折叠", "删除", "复制"] {
         assert!(
-            !has(&rest, gone),
-            "Front Matter 静止态不该有功能栏，却出现了 `{gone}`：{:?}",
+            has(&rest, want),
+            "Front Matter 静止态就该有功能栏，缺 `{want}`：{:?}",
             names(&rest)
         );
     }
@@ -573,16 +674,8 @@ fn front_matter_panel_hides_its_header_until_hovered() {
     );
     let y_rest = code.1.y;
 
-    // 2) 指针进面板：三个按钮浮现，且代码区一个字都没挪。
+    // 2) 指针进面板：功能栏不增行、不挪动代码区（和代码块一样稳定）。
     let hover_point = code.1;
-    let _ = panel_frame(
-        &ctx,
-        &fm,
-        &mut images,
-        &mut actions,
-        Some(hover_point),
-        None,
-    );
     let hover = panel_frame(
         &ctx,
         &fm,
@@ -590,18 +683,6 @@ fn front_matter_panel_hides_its_header_until_hovered() {
         &mut actions,
         Some(hover_point),
         None,
-    );
-    for want in ["折叠", "删除", "复制"] {
-        assert!(
-            has(&hover, want),
-            "悬停面板应浮现 `{want}` 按钮：{:?}",
-            names(&hover)
-        );
-    }
-    assert!(
-        !has(&hover, "yaml"),
-        "浮现的应是按钮条，不是原来的功能栏：{:?}",
-        names(&hover)
     );
     let y_hover = hover
         .iter()
@@ -614,7 +695,7 @@ fn front_matter_panel_hides_its_header_until_hovered() {
         "hover 不许把代码区顶下去：静止 {y_rest}，悬停 {y_hover}"
     );
 
-    // 3) 真点悬浮条里的「删除」：只弹确认窗，不许顺手把选区/光标按字符锚进 yaml。
+    // 3) 真点功能栏「删除」：只弹确认窗，不许顺手把选区/光标按字符锚进 yaml。
     let del = hover
         .iter()
         .find(|(t, _, _)| t == "删除")
@@ -636,23 +717,23 @@ fn front_matter_panel_hides_its_header_until_hovered() {
         actions
             .iter()
             .any(|a| matches!(a, Action::AskDeleteBlock(0))),
-        "点悬浮条「删除」应产生 AskDeleteBlock 交给 app 层弹确认窗：{actions:?}"
+        "点功能栏「删除」应产生 AskDeleteBlock 交给 app 层弹确认窗：{actions:?}"
     );
     assert!(
         !actions.iter().any(|a| matches!(a, Action::CrossDrag(..))),
-        "点悬浮条按钮不该同时按字符锚出选区：{actions:?}"
+        "点功能栏按钮不该同时按字符锚出选区：{actions:?}"
     );
     assert!(
         !actions.iter().any(|a| matches!(a, Action::Caret(..))),
-        "点悬浮条按钮不该把光标塞进代码：{actions:?}"
+        "点功能栏按钮不该把光标塞进代码：{actions:?}"
     );
     assert!(
         items.iter().any(|(t, _, _)| t == "删除"),
-        "点击过程中悬浮条不该自己消失：{:?}",
+        "点击过程中功能栏不该自己消失：{:?}",
         names(&items)
     );
 
-    // 4) 反空转：普通代码块走同一套面板代码，静止态仍必须有功能栏。
+    // 4) 反空转：普通代码块走同一套面板代码，静止态也必须有完整功能栏。
     let code_block = Block::Code {
         lang: "rust".to_string(),
         code: "fn main() {}".to_string(),
@@ -664,7 +745,7 @@ fn front_matter_panel_hides_its_header_until_hovered() {
     for want in ["rust", "折叠", "删除", "复制"] {
         assert!(
             has(&rest_code, want),
-            "普通代码块的功能栏不许跟着消失，缺 `{want}`：{:?}",
+            "普通代码块的功能栏不许消失，缺 `{want}`：{:?}",
             names(&rest_code)
         );
     }

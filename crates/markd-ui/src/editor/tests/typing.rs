@@ -429,7 +429,11 @@ fn deleting_last_char_in_code_block_keeps_fence() {
     let mut keys = Keys::new(&mut doc, &mut state, idx, 1);
     keys.key(&mut doc, &mut state, egui::Key::Backspace);
     assert_eq!(doc.blocks.len(), 3, "只剩一个字符时删掉它不该并块");
-    assert!(is_code(&doc, idx), "删空代码块后要留空围栏，实际 {:?}", doc.source());
+    assert!(
+        is_code(&doc, idx),
+        "删空代码块后要留空围栏，实际 {:?}",
+        doc.source()
+    );
     assert_eq!(doc.source(), "para\n\n```rust\n\n```");
     assert_eq!(state.active, idx, "活动块该留在代码块里继续写");
     assert_eq!(state.last_cursor, 0, "光标应停在这块唯一的空行行首");
@@ -457,7 +461,11 @@ fn typing_space_in_empty_code_block_keeps_fence() {
     let idx = doc.blocks.len() - 1;
     let mut keys = Keys::new(&mut doc, &mut state, idx, 0);
     keys.type_str(&mut doc, &mut state, " ");
-    assert_eq!(doc.source(), "para\n\n```rust\n \n```", "空格要作为代码留着");
+    assert_eq!(
+        doc.source(),
+        "para\n\n```rust\n \n```",
+        "空格要作为代码留着"
+    );
     assert!(
         matches!(&doc.blocks[idx], Block::Code { code, .. } if code == " "),
         "实际 {:?}",

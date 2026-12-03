@@ -135,7 +135,11 @@ const SEARCH: &[(&str, &str, Page)] = &[
         "pandoc 外部 转换 导出 路径",
         Page::Export,
     ),
-    ("Pandoc 额外参数", "pandoc 参数 pdf-engine 命令行", Page::Export),
+    (
+        "Pandoc 额外参数",
+        "pandoc 参数 pdf-engine 命令行",
+        Page::Export,
+    ),
     (
         "PDF 打印浏览器路径",
         "pdf 浏览器 chrome edge chromium 打印",
@@ -1371,7 +1375,12 @@ impl Settings {
                     focus,
                     &mut cfg.export_open_after,
                 );
-                section(ui, theme, "Pandoc 导出", "后台转换，不阻塞编辑；点工具条按钮后在弹窗里选本次格式。");
+                section(
+                    ui,
+                    theme,
+                    "Pandoc 导出",
+                    "后台转换，不阻塞编辑；点工具条按钮后在弹窗里选本次格式。",
+                );
                 changed |= row(
                     ui,
                     theme,
@@ -1396,10 +1405,7 @@ impl Settings {
                                         ui.label(RichText::new(f.group.label()).small().strong());
                                         last_group = Some(f.group);
                                     }
-                                    if ui
-                                        .selectable_label(f.id == current.id, f.label)
-                                        .clicked()
-                                    {
+                                    if ui.selectable_label(f.id == current.id, f.label).clicked() {
                                         cfg.pandoc_format = f.id.to_string();
                                         picked = true;
                                     }
@@ -1629,7 +1635,11 @@ mod tests {
             let last = shots.last().expect("至少有一帧");
             let f = h.frame(s, cfg, scroll_down(at, STEP));
             // 滚动比鼠标慢一帧生效，所以「这一帧和上一帧一字不差」出现两次才算到底。
-            still = if texts(&f) == texts(last) { still + 1 } else { 0 };
+            still = if texts(&f) == texts(last) {
+                still + 1
+            } else {
+                0
+            };
             shots.push(f);
             if still >= 2 {
                 break;
@@ -1647,7 +1657,9 @@ mod tests {
         for cur in rest {
             acc += shift_between(prev, cur);
             for cs in cur {
-                let egui::Shape::Text(t) = &cs.shape else { continue };
+                let egui::Shape::Text(t) = &cs.shape else {
+                    continue;
+                };
                 let name = t.galley.text().to_string();
                 // 上一帧里同位置已有这条文字：那是导航栏/底部按钮，不跟着滚，已在 out 里。
                 let anchored = prev.iter().any(|p| match &p.shape {

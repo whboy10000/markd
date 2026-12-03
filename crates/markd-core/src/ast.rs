@@ -395,7 +395,9 @@ impl Block {
         match self {
             Block::Heading { level, content, .. } => {
                 let title = if self.needs_inline() {
-                    let body = heading(self.source().trim_end()).map(|(_, b)| b).unwrap_or("");
+                    let body = heading(self.source().trim_end())
+                        .map(|(_, b)| b)
+                        .unwrap_or("");
                     let mut out = String::new();
                     plain_inline(body, &mut out);
                     out
@@ -462,7 +464,9 @@ impl Block {
                     let Some((_, body)) = quote_level(line) else {
                         continue;
                     };
-                    if n == 0 && let Some((_, marker)) = callout_marker(body) {
+                    if n == 0
+                        && let Some((_, marker)) = callout_marker(body)
+                    {
                         // 标记行只吃掉 `[!WARNING]` / `[!TIP]`，后面若写了文字仍是正文。
                         let rest = body.trim_start()[marker..].trim();
                         plain_inline(rest, out);
@@ -567,7 +571,10 @@ fn utf8_end(b: &[u8], i: usize) -> usize {
 }
 
 fn find_byte(b: &[u8], from: usize, target: u8) -> Option<usize> {
-    b[from..].iter().position(|&c| c == target).map(|p| from + p)
+    b[from..]
+        .iter()
+        .position(|&c| c == target)
+        .map(|p| from + p)
 }
 
 fn find_bytes(b: &[u8], from: usize, pat: &[u8]) -> Option<usize> {
@@ -937,7 +944,11 @@ fn open_tag_at_chars(cs: &[char], i: usize, name: &str) -> Option<(String, usize
     }
     let start = i + 1;
     let end = start + name.len();
-    if !cs[start..end].iter().zip(name.chars()).all(|(c, n)| c.eq_ignore_ascii_case(&n)) {
+    if !cs[start..end]
+        .iter()
+        .zip(name.chars())
+        .all(|(c, n)| c.eq_ignore_ascii_case(&n))
+    {
         return None;
     }
     if !(cs[end].is_whitespace() || cs[end] == '>') {
@@ -1644,14 +1655,12 @@ impl<'a> InlineJobs<'a> {
             let rows: Vec<Vec<Vec<Inline>>> = shape
                 .rows
                 .iter()
-                .map(|r| {
-                    r.iter()
-                        .map(|n| std::mem::take(&mut results[*n]))
-                        .collect()
-                })
+                .map(|r| r.iter().map(|n| std::mem::take(&mut results[*n])).collect())
                 .collect();
             match &mut blocks[*b] {
-                Block::Table { head: h, rows: w, .. } => {
+                Block::Table {
+                    head: h, rows: w, ..
+                } => {
                     *h = head;
                     *w = rows;
                 }
@@ -1964,7 +1973,11 @@ fn parse_with_lines(
         // 提示框：`> [!WARNING]` / `> [!TIP]` 起的连续引用行收成一个块。必须排在
         // 普通引用之前，否则标记行和正文会被拆成两个 Quote，各自画成一条引用。
         if let Some((tag, body, end)) = callout_block(lines, i) {
-            let job = if shared.is_none() { jobs.owned(body) } else { 0 };
+            let job = if shared.is_none() {
+                jobs.owned(body)
+            } else {
+                0
+            };
             out.push(Block::Div {
                 tag,
                 content: Vec::new(),
@@ -2057,10 +2070,7 @@ fn parse_with_lines(
             } else {
                 SourceText::Owned(parts.join("\n"))
             };
-            out.push(Block::CodeGroup {
-                items,
-                source,
-            });
+            out.push(Block::CodeGroup { items, source });
             i = j;
             continue;
         }
@@ -2311,7 +2321,11 @@ mod tests {
         assert_eq!(shared.len(), owned.len());
         assert!(shared.iter().any(|b| b.needs_inline()));
         assert_eq!(
-            shared.iter().map(|b| b.source()).collect::<Vec<_>>().join("\n"),
+            shared
+                .iter()
+                .map(|b| b.source())
+                .collect::<Vec<_>>()
+                .join("\n"),
             src,
             "共享源码必须无损往返"
         );
@@ -2358,7 +2372,9 @@ mod tests {
         for i in 0..300 {
             src.push_str(&format!("## 第 {i} 章\n\n"));
             src.push_str("一段 **加粗** 与 `代码` 与 [链接](http://x)。\n\n");
-            src.push_str("```rust\nfn main() {\n    // 围栏里有空行\n\n    println!(\"hi\");\n}\n```\n\n");
+            src.push_str(
+                "```rust\nfn main() {\n    // 围栏里有空行\n\n    println!(\"hi\");\n}\n```\n\n",
+            );
             src.push_str("| a | b |\n|:--|--:|\n| 1 | 2 |\n\n");
             src.push_str("- [ ] 待办\n- [x] 完成\n\n");
             src.push_str("> 引用\n> 继续\n\n---\n\n");
@@ -2372,7 +2388,11 @@ mod tests {
         for (i, (a, b)) in serial.iter().zip(&parallel).enumerate() {
             assert_eq!(a, b, "第 {i} 块并行与串行不一致");
         }
-        let joined = parallel.iter().map(|b| b.source()).collect::<Vec<_>>().join("\n");
+        let joined = parallel
+            .iter()
+            .map(|b| b.source())
+            .collect::<Vec<_>>()
+            .join("\n");
         assert_eq!(joined, src, "并行解析后源码不能无损往返");
     }
 
@@ -2389,10 +2409,33 @@ mod tests {
                     || t.chars().all(|c| c == '_'))
         }
         let cases = [
-            "---", "***", "___", "- - -", "* * * ", "_ _ _",
-            "--", "- -", "----", "-*-", "-a-", "", "   ", "--- x",
-            "\u{3000}---\u{3000}", "\u{3000}-\u{3000}-\u{3000}", "— ——", "---\t",
-            "<hr>", "<HR>", "<hr/>", "<hr />", "  <hr>  ", "</hr>", "<hr", "<hrx>", "甲<hr>",
+            "---",
+            "***",
+            "___",
+            "- - -",
+            "* * * ",
+            "_ _ _",
+            "--",
+            "- -",
+            "----",
+            "-*-",
+            "-a-",
+            "",
+            "   ",
+            "--- x",
+            "\u{3000}---\u{3000}",
+            "\u{3000}-\u{3000}-\u{3000}",
+            "— ——",
+            "---\t",
+            "<hr>",
+            "<HR>",
+            "<hr/>",
+            "<hr />",
+            "  <hr>  ",
+            "</hr>",
+            "<hr",
+            "<hrx>",
+            "甲<hr>",
         ];
         for s in cases {
             assert_eq!(
@@ -2478,7 +2521,9 @@ mod tests {
             src.push_str(&format!("> 引用{k} *斜{k}*\n\n"));
             src.push_str(&format!("- 项{k} ==亮{k}==\n\n"));
             src.push_str(&format!("[^{k}]: 脚注{k} **黑{k}**\n\n"));
-            src.push_str(&format!("| 甲{k} | 乙{k} |\n|---|---|\n| 丙{k} | 丁{k} |\n\n"));
+            src.push_str(&format!(
+                "| 甲{k} | 乙{k} |\n|---|---|\n| 丙{k} | 丁{k} |\n\n"
+            ));
         }
         let blocks = parse(&src);
         let mut kinds: std::collections::HashMap<&'static str, usize> =
@@ -2532,10 +2577,14 @@ mod tests {
         let mut src = String::new();
         for k in 0..200usize {
             src.push_str(&format!("# 标题{k} **粗{k}** $x_{k}$\n\n"));
-            src.push_str(&format!("段落{k} 有 `代码{k}`、[[双链{k}]] 和 <u>下划线{k}</u>。\n\n"));
+            src.push_str(&format!(
+                "段落{k} 有 `代码{k}`、[[双链{k}]] 和 <u>下划线{k}</u>。\n\n"
+            ));
             src.push_str(&format!("> 引用{k} ~~删{k}~~ ==亮{k}== [^注{k}]\n\n"));
             src.push_str(&format!("- [ ] 任务{k} *斜{k}*[链接](u/{k})\n\n"));
-            src.push_str(&format!("| 甲{k} | 乙{k} |\n|:-:|---|\n| `c{k}` | **d{k}** |\n\n"));
+            src.push_str(&format!(
+                "| 甲{k} | 乙{k} |\n|:-:|---|\n| `c{k}` | **d{k}** |\n\n"
+            ));
             src.push_str("普通段落，没有任何标记，走行内快路径。\n\n");
         }
         let one = parse_with(&src, 1);
@@ -2554,10 +2603,7 @@ mod tests {
     /// 行内公式由 pulldown-cmark 的 math 扩展识别，并保留在 AST 中。
     #[test]
     fn inline_math_source() {
-        assert_eq!(
-            inline_math_tex("$x^2 + y^2$").as_deref(),
-            Some("x^2 + y^2")
-        );
+        assert_eq!(inline_math_tex("$x^2 + y^2$").as_deref(), Some("x^2 + y^2"));
         assert!(inline_math_tex("普通文本").is_none());
         let parsed = parse_inline("前 $x^2$ 后");
         assert!(
@@ -2797,7 +2843,11 @@ mod tests {
         assert_eq!(tag, r#"<span style="color:red; font-size:18px">"#);
         assert_eq!(content, &[Inline::Text("红色大号".to_string())]);
         assert_eq!(inline_plain(&v), "前红色大号后");
-        assert_eq!(inline_cell_source(&v), src, "草稿必须留住标签，否则写回就把样式摊平了");
+        assert_eq!(
+            inline_cell_source(&v),
+            src,
+            "草稿必须留住标签，否则写回就把样式摊平了"
+        );
         // 大小写、单引号都认；内部的行内语法继续解析成节点。
         let v = parse_inline("<SPAN style='color:red'>粗**体**</SPAN>");
         let Inline::Span { tag, content } = &v[0] else {
@@ -2815,16 +2865,29 @@ mod tests {
         assert_eq!(inline_plain(&parse_inline(near)), near);
         // 反引号里的字面标签不算语法
         let code = r#"`<span style="color:red">x</span>`"#;
-        assert_eq!(inline_plain(&parse_inline(code)), r#"<span style="color:red">x</span>"#);
+        assert_eq!(
+            inline_plain(&parse_inline(code)),
+            r#"<span style="color:red">x</span>"#
+        );
     }
 
     /// `<hr>` 等价于 `---`：整行就是一枚标签才算，嵌在句中的仍当文字。
     #[test]
     fn hr_tag_is_a_rule() {
-        for tag in ["<hr />", "<hr/>", "</hr>", "<hr>", "<HR>", "  <hr>  ", "<Hr />"] {
+        for tag in [
+            "<hr />", "<hr/>", "</hr>", "<hr>", "<HR>", "  <hr>  ", "<Hr />",
+        ] {
             assert!(is_rule(tag), "{tag} 应算分割线");
         }
-        for other in ["<hr", "文字<hr>", "<hr>文字", "<hrx>", "<hr></hr>", "", "--"] {
+        for other in [
+            "<hr",
+            "文字<hr>",
+            "<hr>文字",
+            "<hrx>",
+            "<hr></hr>",
+            "",
+            "--",
+        ] {
             assert!(!is_rule(other), "{other} 不该算分割线");
         }
         let b = parse("上\n\n<hr>\n\n下");
@@ -2860,7 +2923,12 @@ mod tests {
     fn div_block_parses() {
         let src = r#"<div style="background:#eee; padding:10px">灰色背景提示框</div>"#;
         let b = parse(src);
-        let Block::Div { tag, content, source } = &b[0] else {
+        let Block::Div {
+            tag,
+            content,
+            source,
+        } = &b[0]
+        else {
             panic!("首块应是 Div: {b:?}");
         };
         assert_eq!(tag, r#"<div style="background:#eee; padding:10px">"#);
@@ -2871,7 +2939,10 @@ mod tests {
         let src = "<div style=\"background:#eee\">\n提示 **粗**\n第二行\n</div>";
         let b = parse(&format!("{src}\n\n后文"));
         assert_eq!(b.len(), 3, "div 应吞掉整段连续非空行: {b:?}");
-        let Block::Div { content, source, .. } = &b[0] else {
+        let Block::Div {
+            content, source, ..
+        } = &b[0]
+        else {
             panic!("首块应是 Div: {b:?}");
         };
         assert_eq!(source.as_str(), src);
@@ -2911,7 +2982,12 @@ mod tests {
         let src = "> [!WARNING]\n> 磁盘 **快满** 了\n> 第二行";
         let b = parse(src);
         assert_eq!(b.len(), 1, "整个警告框应是一个块: {b:?}");
-        let Block::Div { tag, content, source } = &b[0] else {
+        let Block::Div {
+            tag,
+            content,
+            source,
+        } = &b[0]
+        else {
             panic!("警告框应用 Div 承载: {b:?}");
         };
         assert!(is_warning_callout(tag), "tag 应能被渲染/导出认领: {tag}");

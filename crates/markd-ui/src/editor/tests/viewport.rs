@@ -63,7 +63,10 @@ impl View {
     ) -> Vec<(String, egui::Rect)> {
         if scroll != 0.0 {
             // 滚轮只作用于「指针所在的滚动区」，所以先把指针放到编辑区中间。
-            events.insert(0, egui::Event::PointerMoved(egui::pos2(width * 0.5, height * 0.5)));
+            events.insert(
+                0,
+                egui::Event::PointerMoved(egui::pos2(width * 0.5, height * 0.5)),
+            );
             events.push(egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
                 delta: egui::vec2(0.0, scroll),
@@ -236,12 +239,17 @@ fn culled_blocks_are_never_measured() {
         blocks >= n && blocks <= n + 2,
         "每个列表项各占一块，末尾最多多一个空块：{blocks} vs {n}"
     );
-    let measured = (0..blocks).filter(|&i| v.state.layout.raw_height(i) > 0.0).count();
+    let measured = (0..blocks)
+        .filter(|&i| v.state.layout.raw_height(i) > 0.0)
+        .count();
     assert!(
         measured > 0 && measured < blocks / 4,
         "只该排版视口附近那几十块，实测 {measured}/{blocks}"
     );
-    assert!(v.state.layout.raw_height(blocks - 1) == 0.0, "末尾块不该被排版");
+    assert!(
+        v.state.layout.raw_height(blocks - 1) == 0.0,
+        "末尾块不该被排版"
+    );
 
     // 滚动范围必须按整篇给：一路向下滚要能真的摸到最后一项。
     v.scroll_to_end();
@@ -250,13 +258,18 @@ fn culled_blocks_are_never_measured() {
         rect_of(&texts, "条目 1199").is_some(),
         "滚到底应看到最后一块"
     );
-    assert!(rect_of(&texts, "条目 0").is_none(), "滚到底后首块应已离开视口");
+    assert!(
+        rect_of(&texts, "条目 0").is_none(),
+        "滚到底后首块应已离开视口"
+    );
     // 滚到底之后末尾块才被排版，且不需要动前面那些块的高。
     assert!(
         v.state.layout.raw_height(blocks - 1) > 0.0,
         "滚到底后末尾块应完成实测"
     );
-    let end_measured = (0..blocks).filter(|&i| v.state.layout.raw_height(i) > 0.0).count();
+    let end_measured = (0..blocks)
+        .filter(|&i| v.state.layout.raw_height(i) > 0.0)
+        .count();
     assert!(
         end_measured < blocks / 2,
         "滚到底也只该排版尾部附近，实测 {end_measured}/{blocks}"
@@ -266,7 +279,11 @@ fn culled_blocks_are_never_measured() {
     let first_h = v.state.layout.raw_height(0);
     v.scroll_to_top();
     v.frame(vec![], 0.0);
-    assert_eq!(v.state.layout.raw_height(0), first_h, "滚回开头不该重测首块");
+    assert_eq!(
+        v.state.layout.raw_height(0),
+        first_h,
+        "滚回开头不该重测首块"
+    );
     let texts = v.frame(vec![], 0.0);
     assert!(rect_of(&texts, "条目 0").is_some(), "滚回开头应看到首块");
 }
@@ -404,12 +421,9 @@ fn line_numbers_match_the_source_after_culling() {
             .sum::<usize>()
             + 1;
         assert!(
-            texts
-                .iter()
-                .any(|(t, _)| t.trim() == expect.to_string()),
+            texts.iter().any(|(t, _)| t.trim() == expect.to_string()),
             "块 {idx}（{needle}）的行号应是 {expect}，本帧行号：{:?}",
             line_labels(&texts)
         );
     }
 }
-

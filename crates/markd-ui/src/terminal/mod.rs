@@ -364,8 +364,11 @@ fn paint_layout(
                         egui::pos2(r.max.x - 16.0, r.min.y + 3.0),
                         egui::vec2(13.0, 13.0),
                     );
-                    let xresp =
-                        ui.interact(xr, ui.scope_id().with(("term_tab_close", id)), Sense::click());
+                    let xresp = ui.interact(
+                        xr,
+                        ui.scope_id().with(("term_tab_close", id)),
+                        Sense::click(),
+                    );
                     ui.painter().text(
                         egui::pos2(xr.min.x + 2.0, xr.min.y - 1.0),
                         egui::Align2::LEFT_TOP,

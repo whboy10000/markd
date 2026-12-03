@@ -8,6 +8,9 @@ use super::*;
 pub(super) enum EditKind {
     Source,
     Heading(u8),
+    /// YAML Front Matter：只编辑 `---` 之间的 yaml 正文（不含围栏），
+    /// 与代码块同构——正文可回车换行，写回时补回围栏。
+    FrontMatter,
     /// 代码块：`quote` 表示它写在引用内部（源码每行带 `>` 前缀），
     /// 写回时要逐行补回前缀，编辑时左侧照渲染态显示引用竖线。
     Code {
@@ -36,21 +39,25 @@ pub(super) enum EditKind {
 }
 
 impl EditKind {
-    /// 围栏本身就是块语义的编辑形态：代码块（含引用内）、图表块、代码组。
-    /// 它们的 ` ``` ` 一旦丢掉，正文就掉成普通段落，所以：
+    /// 围栏本身就是块语义的编辑形态：代码块（含引用内）、图表块、代码组、
+    /// YAML Front Matter。它们的 ` ``` ` / `---` 一旦丢掉，正文就掉成普通段落，所以：
     /// 1) 行首退格不把这类块并回上一块（见 `view` 的「行首退格」分支）；
     /// 2) 正文删空仍写回空围栏，不写空源码（见 `view` 的「普通输入写回」分支）。
     /// 退出办法：空块连按两次回车、块头「删除」按钮，或拖选后删除。
     pub(super) fn is_fenced(&self) -> bool {
         matches!(
             self,
-            EditKind::Code { .. } | EditKind::Diagram(_) | EditKind::CodeGroup { .. }
+            EditKind::Code { .. }
+                | EditKind::Diagram(_)
+                | EditKind::CodeGroup { .. }
+                | EditKind::FrontMatter
         )
     }
 
     pub(super) fn of(b: &Block) -> Self {
         match b {
             Block::Heading { level, .. } => EditKind::Heading(*level),
+            Block::FrontMatter { .. } => EditKind::FrontMatter,
             Block::Code { lang, quote, .. } => EditKind::Code {
                 lang: lang.clone(),
                 quote: *quote,
@@ -76,6 +83,18 @@ impl EditKind {
                     "#".repeat((*level).max(1) as usize),
                     text.trim_end()
                 )
+            }
+            // Front Matter 与代码块同构：缓冲只有 yaml 正文，补回 `---` 围栏。
+            // 同 Code 的口径——闭合围栏前总补一个换行：缓冲末尾的 \n 表示
+            // 「末尾有一个空行」，解析器把正文行 join 成 yaml（不带末尾换行），
+            // 不多补一个就会把回车产生的空行吃掉。
+            EditKind::FrontMatter => {
+                let mut s = String::with_capacity(text.len() + 8);
+                s.push_str("---\n");
+                s.push_str(text);
+                s.push('\n');
+                s.push_str("---");
+                s
             }
             // 图表块与代码块同构：都补回 ```lang 围栏，往返一致。
             EditKind::Diagram(lang) => {
@@ -196,6 +215,9 @@ pub(super) fn block_editable_text(b: &Block) -> String {
     match b {
         Block::Heading { content, .. } => crate::ast::inline_cell_source(content),
         Block::ListItem { item, .. } => crate::ast::inline_cell_source(&item.content),
+        // 与代码块只编辑代码正文一致：Front Matter 只编辑 `---` 之间的 yaml，
+        // 围栏不进缓冲，回车才能像代码块一样在正文里换行。
+        Block::FrontMatter { yaml, .. } => yaml.clone(),
         _ => match EditKind::of(b) {
             EditKind::Source => b.source().to_string(),
             EditKind::Quote { .. } => quote_editable_text(b.source()),

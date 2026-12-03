@@ -510,7 +510,7 @@ impl MarkdApp {
                                 } else if advanced {
                                     9 // 原高级 3 个 + 并入的代码/公式 6 个
                                 } else if tools {
-                                    4
+                                    5 // PDF / Pandoc / 文档比对 / 英文比对 / YAML Front Matter
                                 } else {
                                     0
                                 };
@@ -771,6 +771,16 @@ impl MarkdApp {
                                     .clicked()
                                     {
                                         placeholder_clicked = true;
+                                    }
+
+                                    let r = toolbar_box(
+                                        ui,
+                                        "code",
+                                        "YFM",
+                                        "YAML Front Matter：在文档开头插入 --- 围栏",
+                                    );
+                                    if r.clicked() {
+                                        chosen = Some(Command::FrontMatter);
                                     }
                                 }
 

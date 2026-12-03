@@ -49,6 +49,37 @@ fn edit_kind_rebuilds_markdown() {
     );
 }
 
+/// Front Matter 编辑缓冲只含 yaml 正文（不含 `---` 围栏），写回补回围栏，
+/// 与代码块同一套往返口径：包括末尾空行、空正文。
+#[test]
+fn front_matter_edit_kind_roundtrips_yaml_body() {
+    let doc = Document::new("---\ntitle: 标题\ntags: [a, b]\n---\n\n正文", None);
+    let b = &doc.blocks[0];
+    assert!(
+        matches!(EditKind::of(b), EditKind::FrontMatter),
+        "Front Matter 应有专用编辑形态"
+    );
+    assert_eq!(
+        block_buffer(b),
+        "title: 标题\ntags: [a, b]",
+        "编辑缓冲不应含 --- 围栏"
+    );
+    assert_eq!(rebuild_source(b, &block_buffer(b)), b.source());
+
+    // 回车在末尾产生的空行不能丢（与 Code 同一口径）。
+    let src = EditKind::FrontMatter.rebuild("title: 标题\n");
+    let blocks = crate::ast::parse(&src);
+    assert!(
+        matches!(&blocks[0], Block::FrontMatter { yaml, .. } if yaml == "title: 标题\n"),
+        "{src}"
+    );
+
+    // 正文删空：围栏块仍写回空围栏，不打回普通段落。
+    let src = EditKind::FrontMatter.rebuild("");
+    let blocks = crate::ast::parse(&src);
+    assert!(matches!(&blocks[0], Block::FrontMatter { yaml, .. } if yaml.is_empty()));
+}
+
 /// 引用块进入编辑态时隐藏 `>`，保留行内 Markdown；写回时补回相同层级。
 #[test]
 fn quote_edit_hides_marker_and_roundtrips() {
@@ -593,4 +624,144 @@ fn quote_command_on_empty_code_block_allows_typing() {
     ));
     type_after(&mut doc, &mut state, "x");
     assert_eq!(doc.source(), "文字\n> ```\n> x\n> ```");
+}
+
+/// 注入一次按键事件（按下 + 松开），复用同一个 ctx 让焦点/galley 保持热态。
+fn enter_after(doc: &mut Document, state: &mut EditorState) {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let ctx = egui::Context::default();
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    run_editor_frame(&ctx, doc, state, &theme, &mut images, &mut actions, vec![]);
+    for pressed in [true, false] {
+        run_editor_frame(
+            &ctx,
+            doc,
+            state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
+    }
+}
+
+/// Front Matter 编辑态要和代码块一样能回车换行：在 yaml 正文里加一行，
+/// 围栏 `---` 保持完整、AST 仍是一个 FrontMatter 块。
+#[test]
+fn front_matter_edit_allows_enter_within_yaml() {
+    let mut doc = Document::new("---\ntitle: 标题\n---\n\n正文", None);
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.focus_req = Some(0);
+    state.last_cursor = 6; // "title: " 之后、"标题" 之前
+    enter_after(&mut doc, &mut state);
+
+    // 回车应把光标后的「标题」挤到下一行，而不是被吞掉或拆出新的块。
+    assert!(
+        matches!(&doc.blocks[0], Block::FrontMatter { yaml, .. } if yaml.contains('\n')),
+        "Front Matter 的 yaml 应因回车多出一行，实际源码 {:?}",
+        doc.source()
+    );
+    assert_eq!(
+        doc.blocks.len(),
+        3,
+        "回车不该把 front matter 拆成多块，实际 {:?}",
+        doc.blocks.iter().map(|b| b.source()).collect::<Vec<_>>()
+    );
+    assert!(
+        doc.source().starts_with("---\n") && doc.source().contains("\n---\n"),
+        "围栏应保持完整，实际 {:?}",
+        doc.source()
+    );
+}
+
+/// Front Matter 编辑态：常驻功能栏（左侧主题强调色标签 + 复制/删除/折叠）、
+/// 分隔线、yaml 编辑区。渲染态保持悬浮按钮，不受此测试影响。
+#[test]
+fn front_matter_edit_shows_permanent_header() {
+    let ctx = egui::Context::default();
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut doc = Document::new("---\ntitle: 标题\n---\n\n正文", None);
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.focus_req = Some(0);
+    let mut images = ImageCache::new();
+    let outline = doc.outline();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 700.0),
+            )),
+            ..Default::default()
+        },
+        |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                let _ = show_editor(
+                    ui,
+                    &mut doc,
+                    &mut state,
+                    &theme,
+                    &ctx,
+                    &mut images,
+                    None,
+                    &outline,
+                    false,
+                    false,
+                    false,
+                    false,
+                    1,
+                    &mut actions,
+                );
+            });
+        },
+    );
+    let mut out = out;
+    out.textures_delta.clear();
+    let texts: Vec<String> = out
+        .shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    for label in ["YAML Front Matter", "复制", "删除", "折叠"] {
+        assert!(
+            texts.iter().any(|t| t == label),
+            "编辑态应有常驻「{label}」：{texts:?}"
+        );
+    }
+    // 标签用主题强调色，不是截图里的纯红。
+    assert!(
+        out.shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) =>
+                t.galley.text() == "YAML Front Matter"
+                    && t.galley
+                        .job
+                        .sections
+                        .iter()
+                        .any(|s| s.format.color == theme.accent),
+            _ => false,
+        }),
+        "标签颜色应跟随主题强调色 {:?}",
+        theme.accent
+    );
+    // 功能栏底色 F2F2F4、编辑区底色 FBFBFC 都要出现。
+    for (color, name) in [(theme.code_header, "功能栏"), (theme.code_bg, "编辑区")] {
+        assert!(
+            out.shapes
+                .iter()
+                .any(|cs| matches!(&cs.shape, egui::Shape::Rect(r) if r.fill == color)),
+            "编辑态应画出{name}底色 {color:?}"
+        );
+    }
 }

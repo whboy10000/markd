@@ -380,7 +380,12 @@ pub fn insert_inline_tag(doc: &mut Document, state: &mut EditorState, tag: &str)
     let sel_start = state
         .sel
         .map(|(a, _)| a)
-        .or_else(|| state.last_sel.filter(|(b, _, _)| *b == idx).map(|(_, a, _)| a))
+        .or_else(|| {
+            state
+                .last_sel
+                .filter(|(b, _, _)| *b == idx)
+                .map(|(_, a, _)| a)
+        })
         .unwrap_or(state.last_cursor);
     let p = sel_start.min(len);
 

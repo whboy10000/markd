@@ -30,7 +30,19 @@ fn one_frame(
             let c = ui.ctx().clone();
             let mut actions: Vec<crate::render::Action> = Vec::new();
             let _ = show_editor(
-                ui, doc, state, theme, &c, images, None, &[], false, false, false, false, 1,
+                ui,
+                doc,
+                state,
+                theme,
+                &c,
+                images,
+                None,
+                &[],
+                false,
+                false,
+                false,
+                false,
+                1,
                 &mut actions,
             );
         });
@@ -140,7 +152,19 @@ fn one_frame_rects_color(
             let c = ui.ctx().clone();
             let mut actions: Vec<crate::render::Action> = Vec::new();
             let _ = show_editor(
-                ui, doc, state, theme, &c, images, None, &[], false, false, false, false, 1,
+                ui,
+                doc,
+                state,
+                theme,
+                &c,
+                images,
+                None,
+                &[],
+                false,
+                false,
+                false,
+                false,
+                1,
                 &mut actions,
             );
         });
@@ -236,7 +260,11 @@ impl Rig {
             modifiers: Default::default(),
         };
         let first = way[0];
-        self.frame(doc, state, vec![egui::Event::PointerMoved(first), btn(first, true)]);
+        self.frame(
+            doc,
+            state,
+            vec![egui::Event::PointerMoved(first), btn(first, true)],
+        );
         let mut last = first;
         for seg in way.windows(2) {
             for p in path(seg[0], seg[1], 6.0) {
@@ -255,26 +283,12 @@ impl Rig {
         state: &mut EditorState,
         events: Vec<egui::Event>,
     ) -> Vec<crate::render::Action> {
-        one_frame_actions(
-            &self.ctx,
-            doc,
-            state,
-            &self.theme,
-            &mut self.images,
-            events,
-        )
+        one_frame_actions(&self.ctx, doc, state, &self.theme, &mut self.images, events)
     }
 
     /// 当前选区在屏幕上铺了哪些底色矩形。
     fn sel_rects(&mut self, doc: &mut Document, state: &mut EditorState) -> Vec<egui::Rect> {
-        one_frame_rects(
-            &self.ctx,
-            doc,
-            state,
-            &self.theme,
-            &mut self.images,
-            vec![],
-        )
+        one_frame_rects(&self.ctx, doc, state, &self.theme, &mut self.images, vec![])
     }
 
     /// 指定颜色的选区底色矩形（代码块/表格叠在内容之上的是半透明那种）。
@@ -305,7 +319,11 @@ impl Rig {
             pressed,
             modifiers: Default::default(),
         };
-        self.frame(doc, state, vec![egui::Event::PointerMoved(mid), btn(mid, true)]);
+        self.frame(
+            doc,
+            state,
+            vec![egui::Event::PointerMoved(mid), btn(mid, true)],
+        );
         self.frame(doc, state, vec![btn(mid, false)]);
         for _ in 0..3 {
             self.frame(doc, state, vec![]);
@@ -363,10 +381,7 @@ fn verify(
     if (n.0, n.2) != want_blocks {
         return Err(format!(
             "{tag}：覆盖块区间 {}..={}，应为 {}..={}（选区 {n:?}）",
-            n.0,
-            n.2,
-            want_blocks.0,
-            want_blocks.1
+            n.0, n.2, want_blocks.0, want_blocks.1
         ));
     }
     let got = crate::editor::selection::cross_sel_text(doc, Some(sel)).unwrap_or_default();
@@ -403,13 +418,15 @@ fn active_paragraph_with_inline_code_drag_endpoints_are_exact() {
         let a = rig.aim(&mut doc, st, 0, target).expect("目标可定位");
         let s0 = rig.aim(&mut doc, st, 0, 0).expect("段首可定位");
         let sel = rig.drag(&mut doc, st, &[s0.0, a.0]);
-        match verify(&doc, sel, (0, 0), &format!("活动块（focused）拖到 {frac:.2} 处，plain 终点 {}", a.1)) {
+        match verify(
+            &doc,
+            sel,
+            (0, 0),
+            &format!("活动块（focused）拖到 {frac:.2} 处，plain 终点 {}", a.1),
+        ) {
             Ok((_, ec)) => {
                 if ec != a.1 {
-                    fails.push(format!(
-                        "拖到 {frac:.2}：终点字符 {ec} ≠ 落点 {}",
-                        a.1
-                    ));
+                    fails.push(format!("拖到 {frac:.2}：终点字符 {ec} ≠ 落点 {}", a.1));
                 }
             }
             Err(e) => fails.push(e),
@@ -435,14 +452,15 @@ fn rendered_paragraph_with_inline_code_drag_endpoints_are_exact() {
     let mut fails: Vec<String> = Vec::new();
     for frac in [0.3f32, 0.6, 1.0] {
         let target = ((gchars as f32) * frac).round() as usize;
-        let a = rig.aim(&mut doc, &mut state, 2, target).expect("目标可定位");
+        let a = rig
+            .aim(&mut doc, &mut state, 2, target)
+            .expect("目标可定位");
         let s0 = rig.aim(&mut doc, &mut state, 0, 0).expect("起点可定位");
         let sel = rig.drag(&mut doc, &mut state, &[s0.0, a.0]);
         match verify(&doc, sel, (0, 2), &format!("渲染态块 2 拖到 {frac:.1} 处")) {
-            Ok((_, ec)) if ec != a.1 => fails.push(format!(
-                "拖到 {frac:.1}：终点字符 {ec} ≠ 落点 {}",
-                a.1
-            )),
+            Ok((_, ec)) if ec != a.1 => {
+                fails.push(format!("拖到 {frac:.1}：终点字符 {ec} ≠ 落点 {}", a.1))
+            }
             Ok(_) => {}
             Err(e) => fails.push(e),
         }
@@ -487,7 +505,10 @@ fn adjacent_block_pairs_drag_is_exact() {
     let mut doc = Document::new(src, None);
     let mut rig = Rig::new();
     let grabbable: Vec<usize> = (0..doc.blocks.len())
-        .filter(|i| rig.galley(&mut doc, &mut EditorState::default(), *i).is_some())
+        .filter(|i| {
+            rig.galley(&mut doc, &mut EditorState::default(), *i)
+                .is_some()
+        })
         .collect();
     let mut fails: Vec<String> = Vec::new();
     for w in grabbable.windows(2) {
@@ -501,15 +522,20 @@ fn adjacent_block_pairs_drag_is_exact() {
         let pb = rig.aim(&mut doc, &mut st, b, n).expect("终点");
         let sel = rig.drag(&mut doc, &mut st, &[pa.0, pb.0]);
         let want = (a.min(b), a.max(b));
-        if let Err(e) = verify(&doc, sel, want, &format!("块 {a}「{}」→ 块 {b}「{}」", needle(&doc, a).unwrap_or_default(), needle(&doc, b).unwrap_or_default())) {
+        if let Err(e) = verify(
+            &doc,
+            sel,
+            want,
+            &format!(
+                "块 {a}「{}」→ 块 {b}「{}」",
+                needle(&doc, a).unwrap_or_default(),
+                needle(&doc, b).unwrap_or_default()
+            ),
+        ) {
             fails.push(e);
         }
     }
-    assert!(
-        fails.is_empty(),
-        "相邻块拖选未通过：\n{}",
-        fails.join("\n")
-    );
+    assert!(fails.is_empty(), "相邻块拖选未通过：\n{}", fails.join("\n"));
 }
 
 /// 跨过代码块 / 表格 / 公式这类原子块：整块必须进入选区。
@@ -529,9 +555,7 @@ fn drag_across_atomic_blocks_includes_them_whole() {
         .expect("终点块");
     let b = rig.aim(&mut doc, &mut st, last, n).expect("终点");
     let sel = rig.drag(&mut doc, &mut st, &[a.0, b.0]);
-    let copied = squash(
-        &crate::editor::selection::cross_sel_text(&doc, sel).unwrap_or_default(),
-    );
+    let copied = squash(&crate::editor::selection::cross_sel_text(&doc, sel).unwrap_or_default());
     for key in [
         "上面一段文字",
         "print",
@@ -740,11 +764,11 @@ fn nested_list_drag_selects_every_item_completely() {
         .galley(&mut doc, &mut st, last)
         .map(|(_, g)| g.text().chars().count())
         .expect("末条目可定位");
-    let b = rig.aim(&mut doc, &mut st, last, n).expect("末条目末尾可定位");
+    let b = rig
+        .aim(&mut doc, &mut st, last, n)
+        .expect("末条目末尾可定位");
     let sel = rig.drag(&mut doc, &mut st, &[a.0, b.0]);
-    let copied = squash(
-        &crate::editor::selection::cross_sel_text(&doc, sel).unwrap_or_default(),
-    );
+    let copied = squash(&crate::editor::selection::cross_sel_text(&doc, sel).unwrap_or_default());
     let mut missing: Vec<String> = Vec::new();
     for (i, blk) in doc.blocks.iter().enumerate() {
         let want = squash(&blk.plain());
@@ -782,7 +806,9 @@ fn drag_started_in_bullet_and_indent_margin_anchors() {
             .galley(&mut doc, &mut st, 3)
             .map(|(_, g)| g.text().chars().count())
             .expect("条目 3 可定位");
-        let b = rig.aim(&mut doc, &mut st, 3, n3).expect("条目 3 末尾可定位");
+        let b = rig
+            .aim(&mut doc, &mut st, 3, n3)
+            .expect("条目 3 末尾可定位");
         let sel = rig.drag(&mut doc, &mut st, &[a, b.0]);
         match sel {
             None => fails.push(format!("左移 {back:.0}px 按下起拖：完全没有选区")),
@@ -795,8 +821,7 @@ fn drag_started_in_bullet_and_indent_margin_anchors() {
                     ));
                 }
                 let copied = squash(
-                    &crate::editor::selection::cross_sel_text(&doc, Some(s))
-                        .unwrap_or_default(),
+                    &crate::editor::selection::cross_sel_text(&doc, Some(s)).unwrap_or_default(),
                 );
                 for i in 0..=3 {
                     let want = squash(&doc.blocks[i].plain());
@@ -836,10 +861,12 @@ fn drag_into_bullet_margin_extends_to_line_start() {
         (0, 2),
         "端点应跟随指针进入条目 2，实际选区 {n:?}"
     );
-    assert_eq!(n.3, 0, "指针在条目 2 行首左侧，终点应落在该行第 0 个字符，实际 {}", n.3);
-    let copied = squash(
-        &crate::editor::selection::cross_sel_text(&doc, sel).unwrap_or_default(),
+    assert_eq!(
+        n.3, 0,
+        "指针在条目 2 行首左侧，终点应落在该行第 0 个字符，实际 {}",
+        n.3
     );
+    let copied = squash(&crate::editor::selection::cross_sel_text(&doc, sel).unwrap_or_default());
     for i in 0..=1 {
         let want = squash(&doc.blocks[i].plain());
         assert!(
@@ -870,7 +897,9 @@ fn selection_highlight_paints_bullet_indent_and_line_tail() {
     let a = egui::pos2(g0.0.x - 10.0, g0.0.y + g0.1.rect.height() * 0.5);
     let g3 = rig.galley(&mut doc, &mut st, 3).expect("条目 3 可定位");
     let n3 = g3.1.text().chars().count();
-    let b = rig.aim(&mut doc, &mut st, 3, n3).expect("条目 3 末尾可定位");
+    let b = rig
+        .aim(&mut doc, &mut st, 3, n3)
+        .expect("条目 3 末尾可定位");
     let sel = rig.drag(&mut doc, &mut st, &[a, b.0]);
     assert!(sel.is_some(), "行带内起拖应建立选区");
     let rects = rig.sel_rects(&mut doc, &mut st);
@@ -878,7 +907,10 @@ fn selection_highlight_paints_bullet_indent_and_line_tail() {
     for i in 0..=3 {
         let (o, g) = rig.galley(&mut doc, &mut st, i).expect("条目可定位");
         let mid_y = o.y + g.rect.height() * 0.5;
-        let Some(r) = rects.iter().find(|r| r.contains(egui::pos2(o.x + 2.0, mid_y))) else {
+        let Some(r) = rects
+            .iter()
+            .find(|r| r.contains(egui::pos2(o.x + 2.0, mid_y)))
+        else {
             fails.push(format!("条目 {i} 这一行没有任何选区底色矩形"));
             continue;
         };
@@ -932,7 +964,9 @@ fn click_task_checkbox_toggles_without_activating_edit() {
         vec![egui::Event::PointerMoved(p), btn(p, true)],
     );
     acts.extend(rig.actions(&mut doc, &mut st, vec![btn(p, false)]));
-    let toggled = acts.iter().any(|a| matches!(a, crate::render::Action::ToggleTask(0)));
+    let toggled = acts
+        .iter()
+        .any(|a| matches!(a, crate::render::Action::ToggleTask(0)));
     let activated = acts
         .iter()
         .any(|a| matches!(a, crate::render::Action::Caret(0, _)));
@@ -974,7 +1008,10 @@ fn rendered_task_checkbox_toggles_in_one_click() {
     let activated = acts
         .iter()
         .any(|a| matches!(a, crate::render::Action::Caret(0, _)));
-    assert!(toggled, "渲染态点复选框应一次产生 ToggleTask，实际动作 {acts:?}");
+    assert!(
+        toggled,
+        "渲染态点复选框应一次产生 ToggleTask，实际动作 {acts:?}"
+    );
     assert!(
         !activated,
         "点复选框不该把条目 0 切进编辑态（产生了 Caret 动作），实际动作 {acts:?}"
@@ -989,7 +1026,9 @@ fn press_in_gap_then_drag_anchors() {
     let mut rig = Rig::new();
     let mut st = EditorState::default();
     let h = rig.galley(&mut doc, &mut st, 0).expect("标题可定位");
-    let p = rig.aim(&mut doc, &mut st, 2, usize::MAX).expect("段落末可定位");
+    let p = rig
+        .aim(&mut doc, &mut st, 2, usize::MAX)
+        .expect("段落末可定位");
     let h_end = char_pos(h.0, &h.1, h.1.text().chars().count());
     let gap = egui::pos2(h.0.x + 10.0, (h_end.y + p.0.y) * 0.5);
     let sel = rig.drag(&mut doc, &mut st, &[gap, p.0]);

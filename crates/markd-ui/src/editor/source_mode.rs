@@ -126,17 +126,22 @@ pub(super) fn show_source_mode(
     show_line_numbers: bool,
     tab_key: u64,
 ) -> EditorEvent {
+    // 源码模式行高固定物理 0.3 cm，字号 ≈ 行高 × 0.85（避免重叠）。
+    let src_font = source_font_size(ctx);
+    let row_h = source_row_height(ctx);
     // 派生数据只在文档改过（或字号改过）之后重算：静置、滚动时一帧都不扫全文。
-    if state.source.rev != doc.rev || state.source.mono != theme.mono {
-        state.source.rebuild(doc.rev, theme.mono, doc.source());
+    if state.source.rev != doc.rev || state.source.mono != src_font {
+        state.source.rebuild(doc.rev, src_font, doc.source());
     }
     // TextEdit 会随内容自动撑高，直接放在父 Ui 上会被裁剪、滚轮无处生效，
     // 表现就是源码模式下鼠标滚不动；必须像下方混合模式一样包一层 ScrollArea。
     let mut changed = false;
     let mut editor_rect = egui::Rect::NOTHING;
     // 行号栏（那条底色带）在源码模式恒定显示，与「显示行号数字」开关无关；
-    // 开关只决定栏里要不要写数字（默认不写）。栏宽固定，不随行数位数或窗口变化。
-    let gutter_w = gutter_width(ctx, true);
+    // 开关只决定栏里要不要写数字。栏宽按全文行数分档（见 gutter_width）。
+    let gutter_w = gutter_width(ctx, true, state.source.starts.len());
+    // 数字右缘距栏右边框固定物理 0.7 cm，按显示器折算；行号右对齐到这条线。
+    let gutter_pad = gutter_pad(ctx);
     // 当前光标所在的源码行（1 起）：在行首表里二分，O(log 行数)。
     let cur_line = {
         let cur = state.last_cursor.min(state.source.chars);
@@ -150,9 +155,7 @@ pub(super) fn show_source_mode(
     // 把源码字符串从缓存里借出来给 TextEdit 改写，帧末放回（见函数尾）。
     let mut src = std::mem::take(&mut state.source.src);
     let mut band_next: Option<(usize, f32, f32)> = None;
-    // 行高：layouter 里设的 mono * line_height，实测排版结果只差零点几像素，
-    // 用它换算「视口 y → 行号」，滚动条长度靠上下占位精确撑出来。
-    let row_h = theme.mono * theme.line_height;
+    // 行高：物理 0.3 cm，空行与有字的行一致。
     let total_rows = state.source.starts.len();
     // 视口上下各多留一点余量，滚动时不会出现「刚好处在 chunk 边缘」的空白。
     const OVERSCAN: usize = 80;
@@ -166,9 +169,8 @@ pub(super) fn show_source_mode(
         .id_salt("source_scroll")
         .auto_shrink([false, false])
         .show_viewport(ui, |ui, view| {
-            // 行号栏底色：恒定画在视口裁剪区、滚动之前，固定在屏幕上不随内容滚动。
-            // 不画右缘分隔线——底色已把两区分开，再压一条竖线显得突兀（用户反馈）。
-            paint_gutter(ui, theme, gutter_w, false);
+            // 行号栏占位：与正文同色、无分隔线（VS Code 观感），固定在屏幕上不随内容滚动。
+            paint_gutter(ui, theme, gutter_w);
             // 只把视口附近的行交给 TextEdit：整篇 1000 万字一次性排版要 6 秒，
             // 而一屏只有几十行。上下用 add_space 撑出等价的内容高度，
             // 滚动条与可滚范围跟整篇显示时一致。
@@ -223,10 +225,10 @@ pub(super) fn show_source_mode(
             // 行号随之忽上忽下（用户反馈的"跳动"）。
             let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
                 let mut job = egui::text::LayoutJob::default();
-                // 行距 = 字号 × 配置的「源码模式行距」（默认 1.4）：行与行（含空行）
-                // 之间的间隔更舒展，行号数字不再显得挤在一起。
+                // 行高固定物理 0.3 cm，字号 ≈ 行高 × 0.85；不用主题字号/行距倍数。
                 let mut fmt = theme.mono_fmt();
-                fmt.line_height = Some(theme.mono * theme.line_height);
+                fmt.font_id.size = src_font;
+                fmt.line_height = Some(row_h);
                 job.append(buf.as_str(), 0.0, fmt);
                 job.wrap.max_width = f32::INFINITY;
                 ui.fonts_mut(|f| f.layout_job(job))
@@ -312,8 +314,8 @@ pub(super) fn show_source_mode(
                 let (vfirst, vlast) =
                     visible_rows(&out.galley.rows, ui.clip_rect(), out.galley_pos);
                 let p = ui.painter();
-                // 数字右对齐到 gutter 右缘内固定间距，与混合模式完全一致。
-                let num_right = vpl + gutter_w - GUTTER_PAD;
+                // 数字右对齐到 gutter 右缘内固定物理 0.7 cm，与混合模式完全一致。
+                let num_right = vpl + gutter_w - gutter_pad;
                 for (k, row) in out.galley.rows[vfirst..vlast].iter().enumerate() {
                     let line_no = first + vfirst + k + 1;
                     let color = if line_no == cur_line {
@@ -328,7 +330,7 @@ pub(super) fn show_source_mode(
                         ),
                         egui::Align2::RIGHT_CENTER,
                         line_no.to_string(),
-                        egui::FontId::monospace(theme.mono),
+                        egui::FontId::monospace(src_font),
                         color,
                     );
                 }
@@ -402,7 +404,8 @@ pub(super) fn show_source_mode(
         // 又点空白不可能发生，所以这点滞后不会落到用户身上。
         let end = egui::text::CCursor::new(state.source.chars);
         if let Some(mut ts) = egui::TextEdit::load_state(ui.ctx(), id) {
-            ts.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+            ts.cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(end)));
             ts.store(ui.ctx(), id);
         }
         ctx.memory_mut(|m| m.request_focus(id));
@@ -581,7 +584,11 @@ mod tests {
             );
             acc += row.char_count_including_newline().0;
         }
-        assert_eq!(acc, lines.join("\n").chars().count(), "各行字符数累加 = 全文");
+        assert_eq!(
+            acc,
+            lines.join("\n").chars().count(),
+            "各行字符数累加 = 全文"
+        );
     }
 
     /// 二分出可见区间（新实现）与逐行线性过滤（旧实现等价）必须给出同一批行：

@@ -124,8 +124,7 @@ fn single_attachment_link_renders_file_card() {
     );
     // 1536 字节 → 1.5 KB，且标明是从文档目录里找到的本机文件
     assert!(
-        t.iter()
-            .any(|s| s == "PDF 文档 · 1.5 KB · 本地文件"),
+        t.iter().any(|s| s == "PDF 文档 · 1.5 KB · 本地文件"),
         "状态行应给出类型·大小·来源：{t:?}"
     );
     assert!(
@@ -175,9 +174,7 @@ fn card_buttons_open_tab_edit_and_delete() {
         "本地附件的新标签页应是 file:// 绝对地址 {want}：{actions:?}"
     );
     assert!(
-        !actions
-            .iter()
-            .any(|a| matches!(a, Action::PreviewFile(_))),
+        !actions.iter().any(|a| matches!(a, Action::PreviewFile(_))),
         "点「新标签页」不该顺带触发下载：{actions:?}"
     );
 
@@ -191,7 +188,9 @@ fn card_buttons_open_tab_edit_and_delete() {
     let del = find_text(&shapes, "删除").expect("应有「删除」按钮");
     let (actions, _, _) = file_frame(&block, Some(del), &dir);
     assert!(
-        actions.iter().any(|a| matches!(a, Action::AskDeleteBlock(0))),
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::AskDeleteBlock(0))),
         "点「删除」应请求删除确认：{actions:?}"
     );
 }

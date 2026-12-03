@@ -474,7 +474,11 @@ fn stress_pipeline() {
     }
     let after = rss_mb();
     log(&ttag, "undo_record_9_mb", format!("{:.2}", after - before));
-    log(&ttag, "undo_stack_kb", format!("{:.1}", doc.undo_bytes() as f64 / 1024.0));
+    log(
+        &ttag,
+        "undo_stack_kb",
+        format!("{:.1}", doc.undo_bytes() as f64 / 1024.0),
+    );
     log(&ttag, "undo_depth", doc.undo_depth());
     log(
         &ttag,
@@ -734,7 +738,11 @@ fn stress_source_parts() {
     log(&ttag, "gutter_scan_ms", ms(t.elapsed()));
     // 行几何是否均匀：源码模式的行号/光标行底色能否用「行下标 × 行高」直接算。
     log(&ttag, "row0_y", format!("{:.3}", galley.rows[0].pos.y));
-    log(&ttag, "row_dy", format!("{:.3}", galley.rows[9].pos.y - galley.rows[8].pos.y));
+    log(
+        &ttag,
+        "row_dy",
+        format!("{:.3}", galley.rows[9].pos.y - galley.rows[8].pos.y),
+    );
     log(&ttag, "row_h", format!("{:.3}", galley.rows[8].row.size.y));
     log(&ttag, "want_dy", format!("{:.3}", theme.mono * 1.4));
 
@@ -1111,7 +1119,11 @@ fn stress_frames_of_file() {
         rig.doc.undo();
     }
     log(&tag, "undo10_ms", ms(t.elapsed()));
-    log(&tag, "undo_stack_kb", format!("{:.1}", rig.doc.undo_bytes() as f64 / 1024.0));
+    log(
+        &tag,
+        "undo_stack_kb",
+        format!("{:.1}", rig.doc.undo_bytes() as f64 / 1024.0),
+    );
 
     // 源码模式：整篇一个 TextEdit，冷首帧与暖帧分开看。
     let t = Instant::now();

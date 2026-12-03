@@ -316,11 +316,17 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
             let bulb = egui::pos2(c.x, c.y - 2.5);
             painter.circle_stroke(bulb, 6.0, stroke);
             painter.line_segment(
-                [egui::pos2(c.x - 3.2, c.y + 4.0), egui::pos2(c.x + 3.2, c.y + 4.0)],
+                [
+                    egui::pos2(c.x - 3.2, c.y + 4.0),
+                    egui::pos2(c.x + 3.2, c.y + 4.0),
+                ],
                 stroke,
             );
             painter.line_segment(
-                [egui::pos2(c.x - 2.0, c.y + 6.6), egui::pos2(c.x + 2.0, c.y + 6.6)],
+                [
+                    egui::pos2(c.x - 2.0, c.y + 6.6),
+                    egui::pos2(c.x + 2.0, c.y + 6.6),
+                ],
                 stroke,
             );
             for (dx, dy) in [(-1.0, -1.0), (0.0, -1.4), (1.0, -1.0)] {

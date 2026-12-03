@@ -47,12 +47,10 @@ fn pt_per_mm_for_window_impl(ppp: f32, monitor_w: impl FnOnce() -> Option<f32>) 
     let display = CGDisplay::active_displays()
         .ok()
         .and_then(|ids| {
-            ids.into_iter()
-                .map(CGDisplay::new)
-                .find(|d| {
-                    let px = d.pixels_wide() as f32;
-                    px > 0.0 && (px / ppp - monitor_w).abs() < 2.0
-                })
+            ids.into_iter().map(CGDisplay::new).find(|d| {
+                let px = d.pixels_wide() as f32;
+                px > 0.0 && (px / ppp - monitor_w).abs() < 2.0
+            })
         })
         .unwrap_or_else(CGDisplay::main);
     let width_mm = display.screen_size().width as f32;
@@ -117,7 +115,10 @@ mod window_tests {
         let ctx = egui::Context::default();
         let a = cm_to_pt(&ctx, 1.7);
         let b = cm_to_pt_for_window(&ctx, 1.7);
-        eprintln!("[WIN] main={a:.3} window={b:.3} monitor={:?}", ctx.input(|i| i.viewport().monitor_size));
+        eprintln!(
+            "[WIN] main={a:.3} window={b:.3} monitor={:?}",
+            ctx.input(|i| i.viewport().monitor_size)
+        );
         assert!((a - b).abs() < 0.01, "无 monitor_size 时应退回主屏口径");
     }
 }

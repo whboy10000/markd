@@ -1489,7 +1489,11 @@ fn hmac_sha1_hex(key: &[u8], data: &str) -> String {
     use sha1::Sha1;
     let mut mac = Hmac::<Sha1>::new_from_slice(key).expect("HMAC 接受任意长度密钥");
     mac.update(data.as_bytes());
-    mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// 派生签名密钥：`SK → 日期 → 地域 → "tos" → "request"`（四轮 HMAC-SHA256，无固定前缀）。
@@ -2139,9 +2143,7 @@ fn xml_tag(body: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let rest = body.split(&open).nth(1)?;
-    rest.split(&close)
-        .next()
-        .map(|v| xml_unescape(v.trim()))
+    rest.split(&close).next().map(|v| xml_unescape(v.trim()))
 }
 
 fn obs_error(status: u16, body: &str) -> String {
@@ -2368,7 +2370,12 @@ fn cos_signature(secret_key: &str, sign_time: &str, string_to_sign: &str) -> Str
 }
 
 /// `Authorization` 头：六个 `q-*` 字段用 `&` 连，`q-key-time` 与 `q-sign-time` 同值。
-fn cos_authorization(secret_id: &str, sign_time: &str, header_list: &str, signature: &str) -> String {
+fn cos_authorization(
+    secret_id: &str,
+    sign_time: &str,
+    header_list: &str,
+    signature: &str,
+) -> String {
     format!(
         "q-sign-algorithm=sha1&q-ak={secret_id}&q-sign-time={sign_time}&q-key-time={sign_time}&q-header-list={header_list}&q-url-param-list=&q-signature={signature}"
     )
@@ -2428,8 +2435,12 @@ fn cos_error(status: u16, body: &str) -> String {
         "AccessDenied" if message.contains("expired") => {
             "签名已过期：q-sign-time 只有 10000 秒，本机时钟不准就会一直这样"
         }
-        "AccessDenied" => "没有写入权限：给这把密钥挂 COS 的写权限（PutObject），或桶策略拒绝了公网写入",
-        "NoSuchBucket" => "桶不存在：桶名要写成「名称-APPID」，且地域要与桶配对（实测桶名对、地域错了也回这一条）",
+        "AccessDenied" => {
+            "没有写入权限：给这把密钥挂 COS 的写权限（PutObject），或桶策略拒绝了公网写入"
+        }
+        "NoSuchBucket" => {
+            "桶不存在：桶名要写成「名称-APPID」，且地域要与桶配对（实测桶名对、地域错了也回这一条）"
+        }
         "InvalidRequest" if message.contains("Appid") => {
             "桶名格式不对：腾讯云的桶名必须是「名称-APPID」，例如 markd-1253518225"
         }
@@ -3202,8 +3213,11 @@ mod tests {
         assert!(
             text.contains("Content-Disposition: form-data; name=\"key\"\r\n\r\nmarkd/a.png\r\n")
         );
-        assert!(text
-            .contains("Content-Disposition: form-data; name=\"token\"\r\n\r\nAK:SIG:POLICY\r\n"));
+        assert!(
+            text.contains(
+                "Content-Disposition: form-data; name=\"token\"\r\n\r\nAK:SIG:POLICY\r\n"
+            )
+        );
         assert!(text.contains("name=\"file\"; filename=\"a.png\""));
         assert!(text.contains("Content-Type: image/png\r\n\r\n"));
         // 收尾是 `--` + 分隔符 + `--`，即六条横线开头、两条结尾。
@@ -3536,11 +3550,13 @@ mod tests {
             volc_error(403, r#"{"Code":"AccessDenied","Message":"Access Denied"}"#)
                 .contains("写权限")
         );
-        assert!(volc_error(
-            404,
-            r#"{"Code":"NoSuchBucket","Message":"The specified bucket does not exist."}"#
-        )
-        .contains("存储桶"));
+        assert!(
+            volc_error(
+                404,
+                r#"{"Code":"NoSuchBucket","Message":"The specified bucket does not exist."}"#
+            )
+            .contains("存储桶")
+        );
         // 实测：给原生端点发 AWS SigV4 就是回这条。
         let wrong_scheme =
             r#"{"Code":"InvalidArgument","Message":"Unsupported Authorization Type"}"#;
@@ -3797,11 +3813,13 @@ mod tests {
             bos_error(403, r#"{"code":"AccessDenied","message":"Access Denied."}"#)
                 .contains("公共读")
         );
-        assert!(bos_error(
-            403,
-            r#"{"code":"SignatureDoesNotMatch","message":"bad signature"}"#
-        )
-        .contains("Secret Access Key"));
+        assert!(
+            bos_error(
+                403,
+                r#"{"code":"SignatureDoesNotMatch","message":"bad signature"}"#
+            )
+            .contains("Secret Access Key")
+        );
         assert!(bos_error(403, r#"{"code":"InvalidAccessKeyId"}"#).contains("AccessKey"));
         assert!(bos_error(404, r#"{"code":"NoSuchBucket"}"#).contains("存储桶"));
         assert!(bos_error(400, r#"{"code":"InvalidRequestRegion"}"#).contains("地域"));
@@ -3908,8 +3926,16 @@ mod tests {
     #[test]
     fn obs_signature_matches_the_official_sdk() {
         let cases = [
-            ("markd/probe/shot a#1.png", "PUT\n\nimage/png\nSat, 21 Nov 2026 09:00:00 GMT\n/markd-test/markd/probe/shot%20a%231.png", "OBS HWUAKSYNTHETICKEY00000:WVQ6sX3mYP4P58/M3VEGP58c+fo="),
-            ("markd/probe/测试 图.png", "PUT\n\nimage/png\nSat, 21 Nov 2026 09:00:00 GMT\n/markd-test/markd/probe/%E6%B5%8B%E8%AF%95%20%E5%9B%BE.png", "OBS HWUAKSYNTHETICKEY00000:sW2KGeaV0ct2sKZMB/DI2YvApdA="),
+            (
+                "markd/probe/shot a#1.png",
+                "PUT\n\nimage/png\nSat, 21 Nov 2026 09:00:00 GMT\n/markd-test/markd/probe/shot%20a%231.png",
+                "OBS HWUAKSYNTHETICKEY00000:WVQ6sX3mYP4P58/M3VEGP58c+fo=",
+            ),
+            (
+                "markd/probe/测试 图.png",
+                "PUT\n\nimage/png\nSat, 21 Nov 2026 09:00:00 GMT\n/markd-test/markd/probe/%E6%B5%8B%E8%AF%95%20%E5%9B%BE.png",
+                "OBS HWUAKSYNTHETICKEY00000:sW2KGeaV0ct2sKZMB/DI2YvApdA=",
+            ),
         ];
         for (key, want_sts, want_auth) in cases {
             let sts = obs_string_to_sign("image/png", OBS_DATE, "markd-test", key);
@@ -4167,7 +4193,8 @@ mod tests {
     /// 定值是拿 SDK 本身、用合成密钥与钉死时间离线跑出来的，不是我自己照文档重算的。
     #[test]
     fn cos_signature_matches_the_official_sdk() {
-        let canonical = "content-type=image%2Fpng&host=markd-1253518225.cos.ap-nanjing.myqcloud.com";
+        let canonical =
+            "content-type=image%2Fpng&host=markd-1253518225.cos.ap-nanjing.myqcloud.com";
         let cases = [
             (
                 "markd/probe/shot a#1.png",
@@ -4222,10 +4249,21 @@ mod tests {
         // 三个用例里恰好两个含需要编码的字符：少了就说明这批定值退化成比同一份数据。
         assert_eq!(encoding_matters, 2, "覆盖编码差异的用例数不对");
         // 三个对象名互不相同 ⇒ 三个签名互不相同（防整段断言退化成比同一份数据）。
-        assert_eq!(sigs.iter().collect::<std::collections::HashSet<_>>().len(), 3);
+        assert_eq!(
+            sigs.iter().collect::<std::collections::HashSet<_>>().len(),
+            3
+        );
         assert_ne!(
-            cos_signature("another-secret-key-0000000000000", COS_SIGN_TIME, &cos_string_to_sign(COS_SIGN_TIME, "put\n/a.png\n\nx\n")),
-            cos_signature(COS_SK, COS_SIGN_TIME, &cos_string_to_sign(COS_SIGN_TIME, "put\n/a.png\n\nx\n")),
+            cos_signature(
+                "another-secret-key-0000000000000",
+                COS_SIGN_TIME,
+                &cos_string_to_sign(COS_SIGN_TIME, "put\n/a.png\n\nx\n")
+            ),
+            cos_signature(
+                COS_SK,
+                COS_SIGN_TIME,
+                &cos_string_to_sign(COS_SIGN_TIME, "put\n/a.png\n\nx\n")
+            ),
             "换一把 SecretKey 就是另一个签名"
         );
     }
@@ -4247,7 +4285,13 @@ mod tests {
     /// 地域归一：编码、控制台全称、城市简称、endpoint 与桶域名都收；认不出的不猜。
     #[test]
     fn cos_region_normalization_covers_spellings_without_guessing() {
-        for input in ["ap-nanjing", "  AP-Nanjing ", "南京", "公有云园区-中国-南京", "中国-南京"] {
+        for input in [
+            "ap-nanjing",
+            "  AP-Nanjing ",
+            "南京",
+            "公有云园区-中国-南京",
+            "中国-南京",
+        ] {
             assert_eq!(normalize_cos_region(input), "ap-nanjing", "{input}");
         }
         for input in [
@@ -4286,7 +4330,10 @@ mod tests {
         let err = check_cos_region("火星").unwrap_err();
         assert!(err.contains("ap-nanjing"), "{err}");
         assert!(err.contains("南京（ap-nanjing）"), "要带中文对照：{err}");
-        assert!(err.contains("法兰克福（eu-frankfurt）"), "全表都要列出来：{err}");
+        assert!(
+            err.contains("法兰克福（eu-frankfurt）"),
+            "全表都要列出来：{err}"
+        );
         assert!(check_cos_region("").is_err());
         let acc = check_cos_region("accelerate").unwrap_err();
         assert!(acc.contains("全球加速"), "{acc}");
@@ -4305,14 +4352,14 @@ mod tests {
         );
         let mut cdn = cos_cfg();
         cdn.public_base = "cdn.example.com/".into();
-        assert_eq!(cos_public_url(&cdn, "a.png"), "https://cdn.example.com/a.png");
+        assert_eq!(
+            cos_public_url(&cdn, "a.png"),
+            "https://cdn.example.com/a.png"
+        );
         // 断言走 cos_format_str（真正签名的那条）：对象名原样、头值编码。
         let key = "markd/kat/测试 图#1.png";
         let (hdr, list) = cos_signed_headers(COS_HOST, "image/png");
-        assert_eq!(
-            cos_format_str(key, &hdr),
-            format!("put\n/{key}\n\n{hdr}\n")
-        );
+        assert_eq!(cos_format_str(key, &hdr), format!("put\n/{key}\n\n{hdr}\n"));
         assert_eq!(list, "content-type;host");
         assert!(hdr.contains("image%2Fpng"), "头值里的 / 要编码：{hdr}");
         assert!(!hdr.contains("测试"), "签名头里没有中文，对象名才有得对照");
@@ -4329,7 +4376,10 @@ mod tests {
         let msg = cos_error(403, sig);
         assert!(msg.contains("HTTP 403"), "{msg}");
         assert!(msg.contains("SecretKey 不对"), "{msg}");
-        assert!(msg.contains("The Signature you specified is invalid"), "腾讯云原话要带出来：{msg}");
+        assert!(
+            msg.contains("The Signature you specified is invalid"),
+            "腾讯云原话要带出来：{msg}"
+        );
         let ak = "<Error><Code>InvalidAccessKeyId</Code><Message>The Access Key Id you provided does not exist in our records</Message></Error>";
         assert!(cos_error(403, ak).contains("SecretId"), "{ak}");
         let exp = "<Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>";
@@ -4347,11 +4397,18 @@ mod tests {
         assert!(m2.contains("<bucketname>-<appid>"), "实体要还原：{m2}");
         assert!(!m2.contains("&lt;"), "不该把转义符丢给用户：{m2}");
         assert!(cos_error(503, "<Error><Code>SlowDown</Code></Error>").contains("稍后重试"));
-        let odd = cos_error(500, "<Error><Code>InternalError</Code><Message>boom</Message></Error>");
+        let odd = cos_error(
+            500,
+            "<Error><Code>InternalError</Code><Message>boom</Message></Error>",
+        );
         assert!(odd.contains("InternalError"), "{odd}");
         let html = cos_error(502, &format!("<html>{}</html>", "x".repeat(500)));
         assert!(html.contains("<html>"), "{html}");
-        assert!(html.chars().count() < 400, "正文没截断：{}", html.chars().count());
+        assert!(
+            html.chars().count() < 400,
+            "正文没截断：{}",
+            html.chars().count()
+        );
         // 二次转义 &amp;lt; 只能还原一层。
         assert_eq!(xml_unescape("&amp;lt;"), "&lt;");
     }

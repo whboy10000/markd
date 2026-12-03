@@ -109,7 +109,8 @@ pub(crate) fn file_panel(
 ) -> egui::Response {
     let remote = crate::image_host::is_remote(url);
     let located = locate(env.base_dir, url);
-    let downloading = remote && matches!(located, Located::Absent) && env.images.is_downloading(url);
+    let downloading =
+        remote && matches!(located, Located::Absent) && env.images.is_downloading(url);
     // 显示名：链接文字优先（那是作者自己写的名字），空了才用地址末段。
     let name = {
         let t = label.trim();
@@ -119,15 +120,29 @@ pub(crate) fn file_panel(
             t.to_string()
         }
     };
-    let name = if name.is_empty() { url.to_string() } else { name };
+    let name = if name.is_empty() {
+        url.to_string()
+    } else {
+        name
+    };
     let status = match &located {
         Located::Local(_, bytes) => {
-            format!("{} · {} · 本地文件", kind.describe(), attachment::size_text(*bytes))
+            format!(
+                "{} · {} · 本地文件",
+                kind.describe(),
+                attachment::size_text(*bytes)
+            )
         }
         Located::Cached(_, bytes) => {
-            format!("{} · {} · 已下载到本机", kind.describe(), attachment::size_text(*bytes))
+            format!(
+                "{} · {} · 已下载到本机",
+                kind.describe(),
+                attachment::size_text(*bytes)
+            )
         }
-        Located::Absent if remote => format!("{} · 远程文件，点「下载预览」取到本机", kind.describe()),
+        Located::Absent if remote => {
+            format!("{} · 远程文件，点「下载预览」取到本机", kind.describe())
+        }
         Located::Absent => {
             let shown = attachment::local_path(env.base_dir, url)
                 .map(|p| p.to_string_lossy().to_string())

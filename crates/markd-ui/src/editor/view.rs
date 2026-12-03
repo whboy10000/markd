@@ -2,38 +2,46 @@
 
 use super::*;
 
-/// 行号栏（gutter）的宽度：**物理 1.7 厘米**，所有模式（源码 / 即时渲染 /
-/// 专注 / 打字机）共用。
+/// 行号栏（gutter）的宽度：按**全文行数**分档取物理宽度，所有模式（源码 /
+/// 即时渲染 / 专注 / 打字机）共用同一档位表。
+///
+/// | 全文行数 | 栏宽（物理 cm） |
+/// | --- | --- |
+/// | 1–999 | 2.1 |
+/// | 1000–9999 | 2.3 |
+/// | 10000–99999 | 2.5 |
+/// | 100000–999999 | 2.7 |
+/// | ≥ 1000000 | 2.9（按同一规律外推） |
 ///
 /// 用 [`markd_platform::display::cm_to_pt_for_window`] 按**窗口所在显示器**的
-/// 真实毫米数折算成逻辑 pt——双屏密度不同时，固定查主屏会让窗口在副屏上
-/// 的栏宽差 30%（实测内建屏只有 12.1mm）。这样 Retina / 不同缩放档位 / 跨屏
-/// 拖动后拿尺子量都是 1.7 cm；不能用 `1.7 * 37.8` 的近似常量，那个只在
-/// 96 pt/英寸的屏幕上才成立。宽度不随窗口大小、字体字号、行数位数或模式变化，
-/// 也不参与版心居中 —— 行号栏始终锚定在编辑区最左侧，正文紧接其后。
-pub(super) fn gutter_width(ctx: &egui::Context, show: bool) -> f32 {
-    if show {
-        markd_platform::display::cm_to_pt_for_window(ctx, 1.7)
-    } else {
-        0.0
+/// 真实毫米数折算成逻辑 pt，双屏密度不同时也拿尺子量得准；不写死 pt 常量。
+/// 宽度不随窗口大小、字体或模式变化，只随总行数跨档；也不参与版心居中 ——
+/// 行号栏始终锚定在编辑区最左侧，正文紧接其后。
+pub(super) fn gutter_width(ctx: &egui::Context, show: bool, total_lines: usize) -> f32 {
+    if !show {
+        return 0.0;
     }
+    // 位数 → 档位：3 位以内 2.1，每多一位 +0.2，上限 2.9（≥7 位）。
+    let digits = total_lines.max(1).checked_ilog10().unwrap_or(0) + 1;
+    let cm = 2.1 + 0.2 * (digits.saturating_sub(3) as f32).min(4.0);
+    markd_platform::display::cm_to_pt_for_window(ctx, cm)
 }
 
-/// 画行号栏的底色，按需再画右缘分隔线，让这一栏"看得见"而不只是浮着几个数字。
+/// 重排指纹里的行号栏档位：档位变化会改变正文可用宽度，必须让块高整篇重测。
+pub(super) fn gutter_bucket(total_lines: usize) -> i32 {
+    let digits = total_lines.max(1).checked_ilog10().unwrap_or(0) + 1;
+    digits.saturating_sub(3) as i32
+}
+
+/// 画行号栏的占位：填充**与正文完全相同的底色**，不画分隔线，让行号直接浮在
+/// 正文背景上——VS Code 的行号栏就是这个观感（实测图里行号区与正文区背景同色、
+/// 没有任何竖线）。矩形仍画出来是为了给测试一个可定位的锚点，以及保证横向
+/// 滚动裁剪有明确的右缘；因为颜色与正文一致，用户看不到任何"栏"的痕迹。
 ///
 /// 竖向范围取视口裁剪区的 top/bottom，横向起点取 `max_rect().left()`（不是
 /// `clip_rect().left()`——两种 ScrollArea 的 clip 左缘不同，详见函数内注释）。
 /// 这一块固定在屏幕上不随滚动移动，与行号数字（同样按 max_rect 定位）对齐。
-/// `top..bottom` 之外的上下占位区不涂色，免得滚到中部时栏背景在视口外白画。
-///
-/// `separator` 控制右缘那条线：混合模式保留（区分栏与正文），源码模式关掉——
-/// 底色本身已经把两区分开，再压一条 1px 竖线显得突兀（用户反馈）。
-pub(super) fn paint_gutter(
-    ui: &egui::Ui,
-    theme: &crate::theme::Theme,
-    gutter_w: f32,
-    separator: bool,
-) {
+pub(super) fn paint_gutter(ui: &egui::Ui, theme: &crate::theme::Theme, gutter_w: f32) {
     if gutter_w <= 0.0 {
         return;
     }
@@ -47,26 +55,27 @@ pub(super) fn paint_gutter(
         egui::pos2(left, clip.top()),
         egui::pos2(left + gutter_w, clip.bottom()),
     );
-    // 比编辑区底色略深一档：浅色主题看着是淡灰栏，深色主题是略暗栏，
-    // gamma_multiply 对两套主题都保持可读，不抢正文。
-    ui.painter()
-        .rect_filled(rect, 0.0, theme.bg.gamma_multiply(0.94));
-    // 右缘一条线把行号栏和正文分开（1 物理像素，深浅主题都用 border 色）。
-    if separator {
-        ui.painter().line_segment(
-            [
-                egui::pos2(rect.right(), clip.top()),
-                egui::pos2(rect.right(), clip.bottom()),
-            ],
-            egui::Stroke::new(1.0, theme.border),
-        );
-    }
+    // VS Code 样式：行号区与正文区背景同色，不画底色带、不画右缘分隔线。
+    ui.painter().rect_filled(rect, 0.0, theme.bg);
 }
 
-/// 行号数字右缘相对 gutter 右缘的缩进（行号与正文之间的间距），所有模式共用。
-/// 栏宽按物理 1.7 cm 折算（见 [`gutter_width`]，逻辑 pt 随显示器变化），这里留
-/// 固定 12pt，数字区 = 栏宽 - 12pt，常规 4 位行号可完整显示。
-pub(super) const GUTTER_PAD: f32 = 12.0;
+/// 行号数字右缘相对 gutter 右缘的缩进：**物理 0.7 厘米**，所有模式共用。
+/// 行号始终右对齐到这条竖线（`Align2::RIGHT_CENTER`），保证 3→4 位数切换时
+/// 右缘不动、只有左缘随位数增长；按窗口所在显示器折算，物理间距跨屏一致。
+pub(super) fn gutter_pad(ctx: &egui::Context) -> f32 {
+    markd_platform::display::cm_to_pt_for_window(ctx, 0.7)
+}
+
+/// 源码模式行高：**物理 0.3 厘米**（空行与有字的行一致），按窗口所在显示器折算。
+/// 实测这台机器 0.3cm ≈ 11.1pt；字号取行高的 0.85 倍（≈9.4pt）避免行间重叠。
+pub(super) fn source_row_height(ctx: &egui::Context) -> f32 {
+    markd_platform::display::cm_to_pt_for_window(ctx, 0.3)
+}
+
+/// 源码模式字号：跟随 [`source_row_height`]，保证 0.3cm 行高下文字不重叠。
+pub(super) fn source_font_size(ctx: &egui::Context) -> f32 {
+    source_row_height(ctx) * 0.85
+}
 
 /// 编辑区竖向滚动条宽度：0.5 cm（仓库口径 1 cm ≈ 37.8 pt，与 `app` 里标题栏尺寸的注释同一换算）。
 ///
@@ -136,9 +145,7 @@ pub(super) fn paint_scrollbar_marks(
         egui::pos2(left, inner.top()),
         egui::pos2(right, inner.bottom()),
     );
-    let from_content = |c: f32| {
-        egui::remap_clamp(c, 0.0..=total_h, strip.top()..=strip.bottom())
-    };
+    let from_content = |c: f32| egui::remap_clamp(c, 0.0..=total_h, strip.top()..=strip.bottom());
     let max_off = (total_h - inner.height()).max(0.0);
     let len = (from_content(offset_y + inner.height()) - from_content(offset_y))
         .max(ui.spacing().scroll.handle_min_length);
@@ -202,9 +209,7 @@ pub(super) fn paint_hscrollbar_thumb(
         egui::pos2(inner.right(), bar_bottom),
     );
     // 滑块长度：一屏宽 / 内容宽 × 轨道长，egui 会夹到最小长度。
-    let from_content = |c: f32| {
-        egui::remap_clamp(c, 0.0..=content_w, strip.left()..=strip.right())
-    };
+    let from_content = |c: f32| egui::remap_clamp(c, 0.0..=content_w, strip.left()..=strip.right());
     let len = (from_content(offset_x + inner.width()) - from_content(offset_x))
         .max(ui.spacing().scroll.handle_min_length);
     let max_off = (content_w - inner.width()).max(0.0);
@@ -436,22 +441,34 @@ pub fn show_editor(
             state.layout.sync(n);
             // 正文宽度随窗口浮动，固定占可用宽度的约 90%；不设死宽度，
             // 所有块都按这个宽度换行，窄窗口下也不会把长段落横向裁掉。
-            // 行号栏固定锚定在编辑区最左侧（宽度按物理 1.7 cm 折算，与源码模式共用），
+            // 行号栏固定锚定在编辑区最左侧（宽度按全文行数分档折算，与源码模式共用），
             // 不参与版心居中，因此全窗口 / 部分窗口、源码 / 即时渲染 / 专注 /
-            // 打字机模式下栏宽都恒定。
+            // 打字机模式下栏宽都按同一张档位表取值。
             let outer_w = ui.available_width();
             let page_w = (outer_w * 0.9).max(200.0);
-            let gutter_w = gutter_width(ctx, show_line_numbers);
+            // 栏宽按**全文行数**分档（源码 / 即时渲染 / 专注 / 打字机共用同一张表），
+            // 数值由 stats() 沿块求和得到，O(块数) 且不复制全文。
+            let total_lines = doc.stats().lines;
+            let gutter_w = gutter_width(ctx, show_line_numbers, total_lines);
+            // 行号数字右缘距栏右边框固定物理 0.5 cm，右对齐到这条竖线。
+            let gutter_pad = gutter_pad(ctx);
             // 与 paint_gutter 同一锚点（max_rect.left）：ScrollArea::vertical 的
             // clip.left 是 0，而 both 的是 8，统一用 max.left 才能让四种模式的
             // 行号数字与栏右缘都对齐。
             let viewport_left = ui.max_rect().left();
-            // 版心宽度、正文字号、专注模式、行号栏都会改变块高：任一变了就整篇重测。
+            // 版心宽度、正文字号、专注模式、行号栏档位都会改变块高：任一变了就整篇重测。
+            // 第 4 项同时编码行号开关与宽度档位：关闭=0、开启=档位+1。开关切换
+            // 或行数跨 999/9999/… 都会改变正文可用宽度，必须用新指纹触发重排，
+            // 否则沿用旧块高会让行号与正文错位。
             state.layout.rebase([
                 page_w as i32,
                 theme.body as i32,
                 focus_mode as i32,
-                show_line_numbers as i32,
+                if show_line_numbers {
+                    gutter_bucket(total_lines) + 1
+                } else {
+                    0
+                },
             ]);
             if show_line_numbers && state.layout.lines_missing() > 0 {
                 // 行数只在「表里还缺」时扫源码：打开文档扫一次，之后只补新增/改动块。
@@ -495,7 +512,7 @@ pub fn show_editor(
             // 行号栏底色 + 右缘分隔线：画在滚动视口的裁剪区里，固定在屏幕上，
             // 不随正文滚动移动，和逐块绘制的行号数字（按 viewport_left 定位）对齐。
             if show_line_numbers {
-                paint_gutter(ui, theme, gutter_w, true);
+                paint_gutter(ui, theme, gutter_w);
             }
             ui.horizontal_top(|ui| {
                 // 显示行号时行号栏从最左侧开始，正文紧随其后；关闭行号时保持版心居中。
@@ -1062,7 +1079,10 @@ pub fn show_editor(
                             // 代码块的行数 + 1 对齐渲染态：渲染态的 code_job 会在末尾
                             // 补一个换行（多一行视觉空行），编辑态用 desired_rows 预留
                             // 同样高度，点击进入/退出编辑时内容不跳。
-                            let rows = if matches!(edit_kind, EditKind::Code { .. }) {
+                            let rows = if matches!(
+                                edit_kind,
+                                EditKind::Code { .. } | EditKind::FrontMatter
+                            ) {
                                 active_buf.lines().count().max(1) + 1
                             } else if block.is_multiline() {
                                 2
@@ -1134,6 +1154,8 @@ pub fn show_editor(
                                     .get(*tab)
                                     .map(|i| i.lang.as_str())
                                     .unwrap_or_default(),
+                                // Front Matter 正文恒按 yaml 高亮，与渲染态一致。
+                                EditKind::FrontMatter => "yaml",
                                 _ => "",
                             };
                             let mut code_layouter =
@@ -1168,6 +1190,20 @@ pub fn show_editor(
                                     .layouter(&mut code_layouter)
                                     .desired_width((page_w - 24.0).max(80.0))
                                     .frame(egui::Frame::NONE),
+                                // Front Matter：等宽 + yaml 高亮，盒子由下面单独的
+                                // 分支画成常驻功能栏 + 编辑区（同代码块）。
+                                // 关键：不要给这个分支设 return_key(None)——那正是
+                                // 以前走 Source 时回车被吞、无法换行的根因。
+                                EditKind::FrontMatter => te
+                                    .font(egui::FontId::new(
+                                        theme.mono,
+                                        egui::FontFamily::Monospace,
+                                    ))
+                                    .text_color(theme.text)
+                                    .layouter(&mut code_layouter)
+                                    .desired_width((page_w - 24.0).max(80.0))
+                                    .frame(egui::Frame::NONE)
+                                    .margin(egui::Margin::ZERO),
                                 // 代码组：与代码块同款等宽高亮，只是缓冲是当前标签的代码。
                                 EditKind::CodeGroup { .. } => te
                                     .font(egui::FontId::new(
@@ -1392,6 +1428,132 @@ pub fn show_editor(
                                     }
                                 }
                                 (fr.inner, code_row)
+                            } else if let EditKind::FrontMatter = &edit_kind {
+                                // Front Matter 编辑态：与代码块同款常驻功能栏
+                                //（左侧标签用主题强调色，右侧复制 / 删除 / 折叠）+ 分隔线
+                                // + yaml 编辑区，占满整行。渲染态的「悬浮按钮 + 占位输入框」
+                                // 保持不变，两者各自独立。
+                                let mut copied = false;
+                                let mut header_rect = egui::Rect::NOTHING;
+                                let mut header_clicked = false;
+                                let fr = ui.vertical(|ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    render::panel_frame(theme).show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        header_rect = render::code_header_frame(theme)
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("YAML Front Matter")
+                                                            .size(theme.body * 0.95)
+                                                            .strong()
+                                                            .color(theme.accent),
+                                                    );
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            if ui
+                                                                .button(
+                                                                    egui::RichText::new("折叠")
+                                                                        .size(theme.body * 0.85),
+                                                                )
+                                                                .on_hover_cursor(
+                                                                    egui::CursorIcon::Default,
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                header_clicked = true;
+                                                                actions
+                                                                    .push(Action::FoldToggle(idx));
+                                                                new_active = Some(
+                                                                    if idx + 1 < doc.blocks.len() {
+                                                                        idx + 1
+                                                                    } else {
+                                                                        idx.saturating_sub(1)
+                                                                    },
+                                                                );
+                                                            }
+                                                            if ui
+                                                                .button(
+                                                                    egui::RichText::new("删除")
+                                                                        .size(theme.body * 0.85),
+                                                                )
+                                                                .on_hover_cursor(
+                                                                    egui::CursorIcon::Default,
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                header_clicked = true;
+                                                                actions.push(
+                                                                    Action::AskDeleteBlock(idx),
+                                                                );
+                                                            }
+                                                            if ui
+                                                                .button(
+                                                                    egui::RichText::new("复制")
+                                                                        .size(theme.body * 0.85),
+                                                                )
+                                                                .on_hover_cursor(
+                                                                    egui::CursorIcon::Default,
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                copied = true;
+                                                                header_clicked = true;
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                            })
+                                            .response
+                                            .rect;
+                                        ui.add_space(6.0);
+                                        render::code_divider(ui, theme);
+                                        ui.add_space(6.0);
+                                        te.show(ui)
+                                    })
+                                });
+                                if copied {
+                                    let html = crate::export::source_html(&active_buf);
+                                    crate::clipboard::copy_rich(ctx, &active_buf, &html);
+                                    actions.push(Action::Notify("复制成功".to_string()));
+                                }
+                                // 与代码块同款：点功能栏空白/编辑区留白都把焦点还给编辑框，
+                                // 点三个按钮时不抢焦点（否则按钮点了等于白点）。
+                                let fm_row = fr.response.clone();
+                                let popup_open = egui::Popup::is_any_open(ui.ctx());
+                                let te_rect = fr.inner.inner.response.rect;
+                                if let Some(p) = ui.input(|i| i.pointer.interact_pos())
+                                    && ui.input(|i| i.pointer.primary_clicked())
+                                    && fm_row.rect.contains(p)
+                                    && !te_rect.contains(p)
+                                    && !(header_rect.contains(p) && (header_clicked || popup_open))
+                                {
+                                    let had_focus = fr.inner.inner.response.has_focus();
+                                    fr.inner.inner.response.request_focus();
+                                    if !had_focus && !header_rect.contains(p) {
+                                        let ci = fr
+                                            .inner
+                                            .inner
+                                            .galley
+                                            .cursor_from_pos(p - fr.inner.inner.galley_pos)
+                                            .index
+                                            .0;
+                                        let pos = ci.min(active_buf.chars().count());
+                                        let mut ts = fr.inner.inner.state.clone();
+                                        ts.cursor.set_char_range(Some(
+                                            egui::text::CCursorRange::one(
+                                                egui::text::CCursor::new(pos),
+                                            ),
+                                        ));
+                                        ts.store(ui.ctx(), id);
+                                        cursor_idx = pos;
+                                        selection = None;
+                                    }
+                                }
+                                (fr.inner.inner, fm_row)
                             } else if let EditKind::CodeGroup { items, tab } = &edit_kind {
                                 let tab = (*tab).min(items.len().saturating_sub(1));
                                 let mut header_rect = egui::Rect::NOTHING;
@@ -2112,7 +2274,7 @@ pub fn show_editor(
                         // 行号：画在编辑区最左侧固定 70px 行号栏内，右缘固定缩进，
                         // 不随窗口宽度（版心居中）或模式移动。
                         if show_line_numbers {
-                            let num_x = viewport_left + gutter_w - GUTTER_PAD;
+                            let num_x = viewport_left + gutter_w - gutter_pad;
                             if num_x - theme.body > ui.clip_rect().left() {
                                 ui.painter().text(
                                     egui::Pos2::new(num_x, resp.rect.top() + theme.body * 0.5),

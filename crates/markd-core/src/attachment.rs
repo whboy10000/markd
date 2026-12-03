@@ -74,12 +74,10 @@ fn kind_of_ext(ext: &str) -> Option<Kind> {
         "xls" | "xlsx" | "xlsm" | "xlsb" | "csv" | "tsv" | "et" => Kind::Sheet,
         "ppt" | "pptx" | "pptm" | "pps" | "ppsx" | "key" => Kind::Slide,
         "epub" | "mobi" | "azw" | "azw3" | "djvu" | "cbz" | "cbr" => Kind::Ebook,
-        "zip" | "rar" | "7z" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "iso" => {
-            Kind::Archive
-        }
+        "zip" | "rar" | "7z" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "iso" => Kind::Archive,
         "txt" | "log" | "nfo" | "srt" | "lrc" => Kind::Doc,
-        "json" | "jsonl" | "xml" | "yaml" | "yml" | "toml" | "ini" | "sql" | "parquet"
-        | "db" | "sqlite" => Kind::Data,
+        "json" | "jsonl" | "xml" | "yaml" | "yml" | "toml" | "ini" | "sql" | "parquet" | "db"
+        | "sqlite" => Kind::Data,
         "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" | "mid" | "midi" => Kind::Audio,
         "mp4" | "mov" | "avi" | "mkv" | "webm" | "flv" | "wmv" | "m4v" => Kind::Video,
         "ttf" | "otf" | "woff" | "woff2" | "eot" => Kind::Font,
@@ -316,7 +314,8 @@ pub fn download(url: &str, dest: &Path) -> std::io::Result<u64> {
         .unwrap_or_else(|| "file".to_string());
     let tmp = dir.join(format!("{name}.part"));
     let mut reader = resp.body_mut().as_reader();
-    let done = write_partial(&mut reader, &tmp).and_then(|n| std::fs::rename(&tmp, dest).map(|_| n));
+    let done =
+        write_partial(&mut reader, &tmp).and_then(|n| std::fs::rename(&tmp, dest).map(|_| n));
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -445,10 +444,16 @@ mod tests {
     /// 名字里的方括号会破坏链接语法，写回前必须去掉；空名退回「文件」。
     #[test]
     fn sanitizes_label() {
-        assert_eq!(attachment_link("a[b]c.pdf", "x/a.pdf"), "[abc.pdf](x/a.pdf)");
+        assert_eq!(
+            attachment_link("a[b]c.pdf", "x/a.pdf"),
+            "[abc.pdf](x/a.pdf)"
+        );
         assert_eq!(attachment_link("  ", "x/a.pdf"), "[文件](x/a.pdf)");
         // `#` 在地址里会被当成锚点，编码掉
-        assert_eq!(attachment_link("a.pdf", "x/a#1.pdf"), "[a.pdf](x/a%231.pdf)");
+        assert_eq!(
+            attachment_link("a.pdf", "x/a#1.pdf"),
+            "[a.pdf](x/a%231.pdf)"
+        );
     }
 
     /// 大小文案：边界与进位都得是定值。
@@ -515,7 +520,10 @@ mod tests {
             "同名不同源的附件必须落在不同子目录"
         );
         // 首尾空白不算地址的一部分
-        assert_eq!(cache_key(" https://x.com/a.pdf "), cache_key("https://x.com/a.pdf"));
+        assert_eq!(
+            cache_key(" https://x.com/a.pdf "),
+            cache_key("https://x.com/a.pdf")
+        );
     }
 
     /// 远程附件的默认落盘路径是纯函数（渲染层与下载层靠它对齐「是否已下载」）：
@@ -524,9 +532,7 @@ mod tests {
     fn cached_path_is_url_scoped() {
         assert_eq!(
             cached_path("https://x.com/a/b/%E5%B9%B4.pdf?e=1"),
-            download_dir()
-                .join("e1e05239f2b54267")
-                .join("年.pdf"),
+            download_dir().join("e1e05239f2b54267").join("年.pdf"),
         );
         // 同名不同源 → 不同目录，第二个不会冒认第一个已下载
         assert_ne!(
@@ -562,7 +568,10 @@ mod tests {
         let e = download("http://127.0.0.1:9/a.pdf", &dest).unwrap_err();
         assert!(!e.to_string().is_empty(), "错误信息不能是空串");
         assert!(!dest.exists(), "失败不能留下目标文件");
-        assert!(!dir.join("a.pdf.part").exists(), "失败不能留下 .part 半成品");
+        assert!(
+            !dir.join("a.pdf.part").exists(),
+            "失败不能留下 .part 半成品"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

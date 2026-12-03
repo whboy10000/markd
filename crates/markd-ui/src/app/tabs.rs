@@ -21,9 +21,7 @@ pub(super) const HTML_PRESETS: [(&str, &str); 4] = [
 /// 常用范围按中文习惯拼：11=十一、20=二十、21=二十一、101=一百零一。
 /// 超出 999 直接退回阿拉伯数字，免得默认名长得离谱。
 fn chinese_number(n: usize) -> String {
-    const D: [&str; 10] = [
-        "零", "一", "二", "三", "四", "五", "六", "七", "八", "九",
-    ];
+    const D: [&str; 10] = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
     if n == 0 {
         return "零".to_string();
     }
@@ -38,7 +36,12 @@ fn chinese_number(n: usize) -> String {
     }
     if n < 100 {
         let (tens, ones) = (n / 10, n % 10);
-        return format!("{}{}{}", D[tens], "十", if ones == 0 { "" } else { D[ones] });
+        return format!(
+            "{}{}{}",
+            D[tens],
+            "十",
+            if ones == 0 { "" } else { D[ones] }
+        );
     }
     let (hundreds, rest) = (n / 100, n % 100);
     let head = format!("{}百", D[hundreds]);
@@ -585,9 +588,8 @@ impl MarkdApp {
         let url = self.attachment_target(&raw);
         let Some(kind) = crate::attachment::kind_of(&url) else {
             // 认不出类型就不动文档：插一条不是附件的链接只会得到一段普通文字。
-            self.status = format!(
-                "认不出文件类型（需带扩展名，如 PDF/Word/Excel/PPT/压缩包）：{url}"
-            );
+            self.status =
+                format!("认不出文件类型（需带扩展名，如 PDF/Word/Excel/PPT/压缩包）：{url}");
             return;
         };
         let inferred = crate::attachment::name_of(&url);
@@ -622,8 +624,7 @@ impl MarkdApp {
             return;
         }
         let Some(drop) = crate::html_style::html_drop(&raw) else {
-            self.status =
-                "只支持 <span> <div> <br> <hr> 四种标签，且要成对写完整".to_string();
+            self.status = "只支持 <span> <div> <br> <hr> 四种标签，且要成对写完整".to_string();
             return;
         };
         // 行内片段走光标处，块级片段整块插入；状态栏说清落点，用户才知道为什么
@@ -631,9 +632,8 @@ impl MarkdApp {
         let describe = match drop {
             crate::html_style::HtmlDrop::Inline => {
                 if !editor::insert_inline_tag(&mut self.doc, &mut self.editor, &raw) {
-                    self.status =
-                        "行内片段要插在有文字的地方：先点进段落、标题、列表或表格单元格"
-                            .to_string();
+                    self.status = "行内片段要插在有文字的地方：先点进段落、标题、列表或表格单元格"
+                        .to_string();
                     return;
                 }
                 "插到光标处"
@@ -644,9 +644,8 @@ impl MarkdApp {
             }
         };
         self.on_changed();
-        self.status = format!(
-            "已{describe} HTML 片段：点这一块进编辑态可直接改标签，导出 HTML 原样保留"
-        );
+        self.status =
+            format!("已{describe} HTML 片段：点这一块进编辑态可直接改标签，导出 HTML 原样保留");
         self.html_dialog.open = false;
     }
 
@@ -661,9 +660,7 @@ impl MarkdApp {
             return raw.to_string();
         }
         match self.doc.path.as_ref().and_then(|d| d.parent()) {
-            Some(dir) if !dir.as_os_str().is_empty() => {
-                crate::image_insert::relative_to(dir, &p)
-            }
+            Some(dir) if !dir.as_os_str().is_empty() => crate::image_insert::relative_to(dir, &p),
             // 未保存的文档没有「相对」可言，只能写绝对路径。
             _ => p.to_string_lossy().to_string(),
         }
@@ -752,5 +749,4 @@ mod tests {
         // 超出常用范围退回阿拉伯数字，避免默认名长得离谱。
         assert_eq!(chinese_number(1000), "1000");
     }
-
 }

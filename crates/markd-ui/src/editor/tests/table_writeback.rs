@@ -13,9 +13,7 @@ fn typing_in_a_cell_writes_back_to_source() {
     let mut state = EditorState::default();
     let mut images = ImageCache::new();
     let mut actions: Vec<crate::render::Action> = Vec::new();
-    let mut run = |doc: &mut Document,
-                   state: &mut EditorState,
-                   events: Vec<egui::Event>| {
+    let mut run = |doc: &mut Document, state: &mut EditorState, events: Vec<egui::Event>| {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

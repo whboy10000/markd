@@ -972,7 +972,19 @@ fn drag_selection_in_active_heading_and_inline_code_sets_cross_sel() {
             egui::CentralPanel::default().show(root, |ui| {
                 let c = ui.ctx().clone();
                 let _ = show_editor(
-                    ui, doc, state, &theme, &c, images, None, &[], false, false, false, true, 1,
+                    ui,
+                    doc,
+                    state,
+                    &theme,
+                    &c,
+                    images,
+                    None,
+                    &[],
+                    false,
+                    false,
+                    false,
+                    true,
+                    1,
                     actions,
                 );
             });
@@ -1065,9 +1077,9 @@ fn drag_selection_in_active_heading_and_inline_code_sets_cross_sel() {
             }],
         );
 
-        let sel = state.cross_sel.unwrap_or_else(|| {
-            panic!("{name}：编辑态内拖动应建立跨块选区，实际 cross_sel=None")
-        });
+        let sel = state
+            .cross_sel
+            .unwrap_or_else(|| panic!("{name}：编辑态内拖动应建立跨块选区，实际 cross_sel=None"));
         assert_eq!(
             sel.0, target,
             "{name}：选区起点块应为 {target}，实际 {sel:?}"
@@ -1109,7 +1121,19 @@ fn drag_after_click_anchors_at_pressed_block_not_stale_cursor() {
             egui::CentralPanel::default().show(root, |ui| {
                 let c = ui.ctx().clone();
                 let _ = show_editor(
-                    ui, doc, state, &theme, &c, images, None, &[], false, false, false, true, 1,
+                    ui,
+                    doc,
+                    state,
+                    &theme,
+                    &c,
+                    images,
+                    None,
+                    &[],
+                    false,
+                    false,
+                    false,
+                    true,
+                    1,
                     actions,
                 );
             });
@@ -1139,18 +1163,46 @@ fn drag_after_click_anchors_at_pressed_block_not_stale_cursor() {
         .map(|(_, p, r)| egui::pos2(p.x + 5.0, p.y + r.center().y))
         .expect("引用块文本");
     run_editor_frame(
-        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions,
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
         vec![
             egui::Event::PointerMoved(quote_p),
-            egui::Event::PointerButton { pos: quote_p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
+            egui::Event::PointerButton {
+                pos: quote_p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
         ],
     );
     run_editor_frame(
-        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions,
-        vec![egui::Event::PointerButton { pos: quote_p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }],
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::PointerButton {
+            pos: quote_p,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
     );
     for _ in 0..2 {
-        run_editor_frame(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
     }
     assert_eq!(state.active, 2, "点击后应激活引用块（污染源就位）");
 
@@ -1171,10 +1223,20 @@ fn drag_after_click_anchors_at_pressed_block_not_stale_cursor() {
     let press = egui::pos2(code_x + 5.0, code_abs_top - 2.0);
     actions.clear();
     run_editor_frame(
-        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions,
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
         vec![
             egui::Event::PointerMoved(press),
-            egui::Event::PointerButton { pos: press, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
+            egui::Event::PointerButton {
+                pos: press,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
         ],
     );
     actions.clear();
@@ -1182,13 +1244,34 @@ fn drag_after_click_anchors_at_pressed_block_not_stale_cursor() {
     let steps = 10;
     for i in 1..=steps {
         let t = i as f32 / steps as f32;
-        let p = egui::pos2(press.x + (last_p.x - press.x) * t, press.y + (last_p.y - press.y) * t);
-        run_editor_frame(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![egui::Event::PointerMoved(p)]);
+        let p = egui::pos2(
+            press.x + (last_p.x - press.x) * t,
+            press.y + (last_p.y - press.y) * t,
+        );
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![egui::Event::PointerMoved(p)],
+        );
         actions.clear();
     }
     run_editor_frame(
-        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions,
-        vec![egui::Event::PointerButton { pos: last_p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }],
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::PointerButton {
+            pos: last_p,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
     );
 
     let sel = state.cross_sel.expect("拖动应建立选区");

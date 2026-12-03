@@ -6,12 +6,12 @@ use super::*;
 /// 亮色与暗色主题下都能保持足够对比度（不复用 diagram_palette 的淡色）。
 fn git_color(i: usize) -> Color32 {
     const COLORS: [Color32; 6] = [
-        Color32::from_rgb(37, 99, 235),   // main 蓝
-        Color32::from_rgb(214, 158, 0),   // develop 黄（略深，白字可读）
-        Color32::from_rgb(30, 170, 78),   // feature 绿
-        Color32::from_rgb(168, 85, 247),  // 紫
-        Color32::from_rgb(234, 100, 40),  // 橙
-        Color32::from_rgb(20, 160, 170),  // 青
+        Color32::from_rgb(37, 99, 235),  // main 蓝
+        Color32::from_rgb(214, 158, 0),  // develop 黄（略深，白字可读）
+        Color32::from_rgb(30, 170, 78),  // feature 绿
+        Color32::from_rgb(168, 85, 247), // 紫
+        Color32::from_rgb(234, 100, 40), // 橙
+        Color32::from_rgb(20, 160, 170), // 青
     ];
     COLORS[i % COLORS.len()]
 }
@@ -137,10 +137,7 @@ pub(crate) fn draw_git(ui: &mut egui::Ui, code: &str, theme: &Theme) -> egui::Re
         let mut x = rect.min.x + pad_l - 14.0;
         while x < x_end {
             let x2 = (x + 3.0).min(x_end);
-            p.line_segment(
-                [Pos2::new(x, y), Pos2::new(x2, y)],
-                Stroke::new(1.0, guide),
-            );
+            p.line_segment([Pos2::new(x, y), Pos2::new(x2, y)], Stroke::new(1.0, guide));
             x += 8.0;
         }
     }
@@ -240,7 +237,13 @@ pub(crate) fn draw_git(ui: &mut egui::Ui, code: &str, theme: &Theme) -> egui::Re
             Vec2::new(galley.rect.width() + 16.0, galley.rect.height() + 10.0),
         );
         p.rect_filled(badge, 5.0, git_color(i));
-        p.text(badge.center(), Align2::CENTER_CENTER, &lane.name, badge_font.clone(), Color32::WHITE);
+        p.text(
+            badge.center(),
+            Align2::CENTER_CENTER,
+            &lane.name,
+            badge_font.clone(),
+            Color32::WHITE,
+        );
     }
 
     resp

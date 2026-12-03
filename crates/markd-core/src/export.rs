@@ -851,7 +851,10 @@ mod tests {
             "div 要写成成对标签包住已渲染的正文: {h}"
         );
         assert!(h.contains("<hr/>"), "hr 标签应导出成分割线: {h}");
-        assert!(!h.contains("**粗**"), "span 内不能漏出 Markdown 字面量: {h}");
+        assert!(
+            !h.contains("**粗**"),
+            "span 内不能漏出 Markdown 字面量: {h}"
+        );
         assert!(h.contains("<p>结束</p>"), "hr 之后的段落照常: {h}");
     }
 
@@ -862,8 +865,7 @@ mod tests {
         let blocks = ast::parse(src);
         let h = block_html(&blocks[0], &blocks);
         assert_eq!(
-            h,
-            "<div style=\"background:#eee;\">提示<span style=\"color:red\">红</span>\n</div>",
+            h, "<div style=\"background:#eee;\">提示<span style=\"color:red\">红</span>\n</div>",
             "{h}"
         );
     }
@@ -877,13 +879,15 @@ mod tests {
         // 所见文本是「甲乙丙丁」，全选应拿到四个字的正文与 span 标签。
         let h = cross_sel_html(&blocks, (0, 0, 0, 4));
         assert_eq!(
-            h,
-            "<p>甲<span style=\"color:red\">乙丙</span>丁</p>",
+            h, "<p>甲<span style=\"color:red\">乙丙</span>丁</p>",
             "按所见字符下标切片: {h}"
         );
         // 只选「丙丁」：起点落在 span 内部第二个字，终点在 span 之后。
         let part = cross_sel_html(&blocks, (0, 2, 0, 4));
-        assert!(part.contains("丙"), "起要点在 span 内要拿到那半个 span: {part}");
+        assert!(
+            part.contains("丙"),
+            "起要点在 span 内要拿到那半个 span: {part}"
+        );
         assert!(part.contains('丁'), "span 之后的字要跟上: {part}");
     }
 
@@ -993,7 +997,10 @@ a = 1
         let h = to_html("T", src, false);
         assert!(h.contains("<div class=\"file-embed\">"), "{h}");
         assert!(h.contains("file-kind\">PDF<"), "{h}");
-        assert!(h.contains("<span class=\"file-name\">年报 2026.pdf</span>"), "{h}");
+        assert!(
+            h.contains("<span class=\"file-name\">年报 2026.pdf</span>"),
+            "{h}"
+        );
         assert!(h.contains("download=\"年报 2026.pdf\""), "{h}");
         assert!(h.contains("target=\"_blank\" rel=\"noopener\""), "{h}");
         // 查询串里的 & 在属性值里必须转义
@@ -1016,7 +1023,10 @@ a = 1
         );
         assert!(!leading.contains("class=\"file-embed\""), "{leading}");
         let page = to_html("T", "[官网](https://x.com/home)", false);
-        assert!(page.contains("<p><a href=\"https://x.com/home\">"), "{page}");
+        assert!(
+            page.contains("<p><a href=\"https://x.com/home\">"),
+            "{page}"
+        );
         assert!(!page.contains("class=\"file-embed\""), "{page}");
         let img = to_html("T", "![](https://x.com/a.png)", false);
         assert!(img.contains("<img"), "{img}");

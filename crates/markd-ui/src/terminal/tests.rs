@@ -276,5 +276,3 @@ fn pty_echoes_chinese() {
     );
     assert!(!text.contains('\0'), "纯文本不应含宽字符占位符");
 }
-
-

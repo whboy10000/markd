@@ -605,8 +605,14 @@ mod tests {
         c.color_overrides.set(ThemeColor::Bg, Some([250, 251, 252]));
         let json = serde_json::to_string(&c).unwrap();
         let back: Config = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.color_overrides.get(ThemeColor::Heading), Some([1, 2, 3]));
-        assert_eq!(back.color_overrides.get(ThemeColor::Bg), Some([250, 251, 252]));
+        assert_eq!(
+            back.color_overrides.get(ThemeColor::Heading),
+            Some([1, 2, 3])
+        );
+        assert_eq!(
+            back.color_overrides.get(ThemeColor::Bg),
+            Some([250, 251, 252])
+        );
         assert_eq!(back.color_overrides.get(ThemeColor::Link), None);
         // 空覆盖也能 round-trip。
         let empty = Config::default();

@@ -86,7 +86,11 @@ impl BlockLayout {
     pub fn top(&mut self, idx: usize) -> f32 {
         self.build();
         let i = idx.min(self.heights.len().saturating_sub(1));
-        if self.heights.is_empty() { 0.0 } else { self.tops[i] }
+        if self.heights.is_empty() {
+            0.0
+        } else {
+            self.tops[i]
+        }
     }
 
     /// 第 `idx` 块之前累计的源码行数（0 基）。行号栏显示时要 +1。
@@ -165,7 +169,11 @@ impl BlockLayout {
         if idx >= self.heights.len() {
             return;
         }
-        let height = if height.is_finite() { height.max(1.0) } else { 1.0 };
+        let height = if height.is_finite() {
+            height.max(1.0)
+        } else {
+            1.0
+        };
         let old = self.heights[idx];
         if old == 0.0 {
             self.sum_h += height as f64;
@@ -268,7 +276,11 @@ impl BlockLayout {
     }
 
     fn line(&self, i: usize) -> u32 {
-        if self.lines[i] > 0 { self.lines[i] } else { FALLBACK_LINES }
+        if self.lines[i] > 0 {
+            self.lines[i]
+        } else {
+            FALLBACK_LINES
+        }
     }
 
     fn set_lines(&mut self, idx: usize, lines: u32) {
@@ -308,7 +320,8 @@ impl BlockLayout {
                 self.lines_unknown = self.lines_unknown.saturating_sub(1);
             }
         }
-        self.heights.splice(at..end, std::iter::repeat_n(0.0, new_len));
+        self.heights
+            .splice(at..end, std::iter::repeat_n(0.0, new_len));
         self.lines.splice(at..end, std::iter::repeat_n(0, new_len));
         self.lines_unknown += new_len;
         self.refresh_fallback();
