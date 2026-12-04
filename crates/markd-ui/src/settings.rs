@@ -91,7 +91,8 @@ const SEARCH: &[(&str, &str, Page)] = &[
     ),
     ("自定义颜色", "配色 颜色 背景 文字 强调色", Page::Appearance),
     ("界面缩放", "放大 缩小 比例 字号整体", Page::Personalize),
-    ("侧栏宽度", "文件栏 宽度", Page::Personalize),
+    ("文件栏宽度", "侧栏宽度 文件树 宽度", Page::Personalize),
+    ("大纲宽度", "大纲 标题 宽度 侧栏", Page::Personalize),
     ("显示侧栏标签栏", "侧栏 标签", Page::Personalize),
     ("显示工作区栏", "工作区 顶栏", Page::Personalize),
     ("显示格式工具条", "工具条 按钮", Page::Personalize),
@@ -196,7 +197,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Cmd/Ctrl + Shift + `", "行内代码"),
     ("Ctrl + Shift + `", "删除线（macOS 额外识别该组合）"),
     ("Cmd/Ctrl + \\", "清除格式"),
-    ("Cmd + Option + C / B", "代码块 / 公式块"),
+    ("Cmd + Option + C / B", "代码块 / LaTeX公式块"),
     ("Cmd + Option + T / Q", "表格 / 引用"),
     ("Cmd + Option + O / U / X", "有序 / 无序 / 任务列表"),
     ("Cmd + Option + −", "分隔线"),
@@ -682,11 +683,22 @@ impl Settings {
                 changed |= row(
                     ui,
                     theme,
-                    "侧栏宽度",
-                    "文件栏与大纲栏的宽度。",
+                    "文件栏宽度",
+                    "左侧文件树的宽度。",
                     focus,
                     |ui| {
                         ui.add(egui::Slider::new(&mut cfg.sidebar_width, 160.0..=520.0).text("pt"))
+                            .changed()
+                    },
+                );
+                changed |= row(
+                    ui,
+                    theme,
+                    "大纲宽度",
+                    "大纲栏单独一档，默认更宽，长标题不会被截断。",
+                    focus,
+                    |ui| {
+                        ui.add(egui::Slider::new(&mut cfg.outline_width, 160.0..=520.0).text("pt"))
                             .changed()
                     },
                 );
@@ -1315,7 +1327,7 @@ impl Settings {
                     ui,
                     theme,
                     "数学公式 $…$ / $$…$$",
-                    "行内与独立公式块。",
+                    "行内与独立 LaTeX公式块。",
                     focus,
                     &mut cfg.math_enabled,
                 );

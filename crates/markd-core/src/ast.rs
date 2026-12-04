@@ -201,44 +201,82 @@ impl From<&str> for SourceText {
     }
 }
 
-/// 提示框的源码语法是 GitHub 风格引用提示：`> [!WARNING]` / `> [!TIP]` 起的
+/// 提示框的源码语法是 GitHub 风格引用提示：`> [!NOTE]` / `> [!TIP]` 等标记起的
 /// 连续引用行。解析后复用 `Block::Div` 承载（多行块、编辑态露源码），用 tag
 /// 与用户自己写的 `<div>` 区分；渲染与导出都按 tag 认领，不另加 Block 变体。
-pub const WARNING_CALLOUT_TAG: &str = "div class=\"markd-callout markd-callout-warning\"";
+pub const NOTE_CALLOUT_TAG: &str = "div class=\"markd-callout markd-callout-note\"";
 pub const TIP_CALLOUT_TAG: &str = "div class=\"markd-callout markd-callout-tip\"";
+pub const IMPORTANT_CALLOUT_TAG: &str = "div class=\"markd-callout markd-callout-important\"";
+pub const CAUTION_CALLOUT_TAG: &str = "div class=\"markd-callout markd-callout-caution\"";
+pub const WARNING_CALLOUT_TAG: &str = "div class=\"markd-callout markd-callout-warning\"";
 
-/// 提示框的两种语义：警告（蓝色信息圈）与提示（绿色灯泡）。
+/// 提示框的五种语义，与「插入」选项卡下拉里的五项一一对应。
+/// 旧文档里的 `[!WARNING]` / `[!TIP]` 原样兼容，只是标题换成更明确的说法。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CalloutKind {
-    Warning,
+    Note,
     Tip,
+    Important,
+    Caution,
+    Warning,
 }
 
 impl CalloutKind {
+    /// 下拉顺序：提醒 / 建议 / 重要 / 注意 / 警告。
+    pub const ALL: [CalloutKind; 5] = [
+        CalloutKind::Note,
+        CalloutKind::Tip,
+        CalloutKind::Important,
+        CalloutKind::Caution,
+        CalloutKind::Warning,
+    ];
+
+    /// 源码里的 GitHub 风格标记，如 `[!NOTE]`。
+    pub fn marker(self) -> &'static str {
+        match self {
+            CalloutKind::Note => "[!NOTE]",
+            CalloutKind::Tip => "[!TIP]",
+            CalloutKind::Important => "[!IMPORTANT]",
+            CalloutKind::Caution => "[!CAUTION]",
+            CalloutKind::Warning => "[!WARNING]",
+        }
+    }
+
     pub fn tag(self) -> &'static str {
         match self {
-            CalloutKind::Warning => WARNING_CALLOUT_TAG,
+            CalloutKind::Note => NOTE_CALLOUT_TAG,
             CalloutKind::Tip => TIP_CALLOUT_TAG,
+            CalloutKind::Important => IMPORTANT_CALLOUT_TAG,
+            CalloutKind::Caution => CAUTION_CALLOUT_TAG,
+            CalloutKind::Warning => WARNING_CALLOUT_TAG,
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
-            CalloutKind::Warning => "警告",
-            CalloutKind::Tip => "提示",
+            CalloutKind::Note => "提醒内容",
+            CalloutKind::Tip => "建议内容",
+            CalloutKind::Important => "重要内容",
+            CalloutKind::Caution => "注意内容",
+            CalloutKind::Warning => "警告内容",
+        }
+    }
+
+    /// HTML 导出的语义类名。
+    pub fn class(self) -> &'static str {
+        match self {
+            CalloutKind::Note => "markd-callout-note",
+            CalloutKind::Tip => "markd-callout-tip",
+            CalloutKind::Important => "markd-callout-important",
+            CalloutKind::Caution => "markd-callout-caution",
+            CalloutKind::Warning => "markd-callout-warning",
         }
     }
 }
 
 /// 这个 `<div>` 是哪一类提示框；普通 HTML 盒子返回 None。
 pub fn callout_kind(tag: &str) -> Option<CalloutKind> {
-    if tag == WARNING_CALLOUT_TAG {
-        Some(CalloutKind::Warning)
-    } else if tag == TIP_CALLOUT_TAG {
-        Some(CalloutKind::Tip)
-    } else {
-        None
-    }
+    CalloutKind::ALL.into_iter().find(|kind| kind.tag() == tag)
 }
 
 /// 兼容旧调用：只关心「是不是警告框」。
@@ -464,7 +502,7 @@ impl Block {
             }
             Block::Paragraph { .. } => plain_inline(src, out),
             // 内嵌 div：剥掉成对标签，正文按行内规则剥离标记，与走行内树的分支同口径。
-            // 提示框源码是 `> [!WARNING]` / `> [!TIP]` 引用行，没有 `</div>`，单独按引用剥前缀。
+            // 提示框源码是 `> [!NOTE]` 等引用行，没有 `</div>`，单独按引用剥前缀。
             Block::Div { tag, .. } if callout_kind(tag).is_some() => {
                 for (n, line) in src.lines().enumerate() {
                     let Some((_, body)) = quote_level(line) else {
@@ -473,7 +511,7 @@ impl Block {
                     if n == 0
                         && let Some((_, marker)) = callout_marker(body)
                     {
-                        // 标记行只吃掉 `[!WARNING]` / `[!TIP]`，后面若写了文字仍是正文。
+                        // 标记行只吃掉 `[!NOTE]` 等标记，后面若写了文字仍是正文。
                         let rest = body.trim_start()[marker..].trim();
                         plain_inline(rest, out);
                     } else {
@@ -972,25 +1010,73 @@ fn open_tag_at_chars(cs: &[char], i: usize, name: &str) -> Option<(String, usize
     Some((tag, gt + 1))
 }
 
-/// 字符版 [`find_ci`]：从 `from` 起找 `</name>`，返回闭合标签起点。
-fn find_ci_chars(cs: &[char], from: usize, name: &str) -> Option<usize> {
-    let pat: Vec<char> = format!("</{name}>").chars().collect();
-    if from + pat.len() > cs.len() {
-        return None;
+/// 找与 `from` 前那个 `<span>` 配对的 `</span>`：同深度嵌套要数配对，
+/// 不能取第一个闭合标签。字体颜色功能会给已着色的文字再套一层 span
+/// （例如在红字里把几个字改蓝），取第一个 `</span>` 会把内层标签露成正文
+/// ——所见文本和源码就对不上了。
+fn span_close_chars(cs: &[char], from: usize) -> Option<usize> {
+    let close: Vec<char> = "</span>".chars().collect();
+    let mut depth = 1usize;
+    let mut k = from;
+    while k < cs.len() {
+        if k + close.len() <= cs.len()
+            && cs[k..k + close.len()]
+                .iter()
+                .zip(&close)
+                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+        {
+            depth -= 1;
+            if depth == 0 {
+                return Some(k);
+            }
+            k += close.len();
+            continue;
+        }
+        if cs[k] == '<'
+            && let Some((_, after)) = open_tag_at_chars(cs, k, "span")
+        {
+            depth += 1;
+            k = after;
+            continue;
+        }
+        k += 1;
     }
-    (from..=cs.len() - pat.len()).find(|&k| {
-        cs[k..k + pat.len()]
-            .iter()
-            .zip(&pat)
-            .all(|(a, b)| a.eq_ignore_ascii_case(b))
-    })
+    None
+}
+
+/// 字节版 [`span_close_chars`]，只在 ASCII `<` 处调用 `open_tag_at`，
+/// 不会切进 UTF-8 多字节字符中间。
+fn span_close_bytes(text: &str, from: usize) -> Option<usize> {
+    let b = text.as_bytes();
+    let close = b"</span>";
+    let mut depth = 1usize;
+    let mut k = from;
+    while k < b.len() {
+        if k + close.len() <= b.len() && b[k..k + close.len()].eq_ignore_ascii_case(close) {
+            depth -= 1;
+            if depth == 0 {
+                return Some(k);
+            }
+            k += close.len();
+            continue;
+        }
+        if b[k] == b'<'
+            && let Some((_, after)) = open_tag_at(&text[k..], "span")
+        {
+            depth += 1;
+            k += after;
+            continue;
+        }
+        k += 1;
+    }
+    None
 }
 
 /// 从 `cs[i]` 起是不是 `<span …>…</span>`：返回 (标签原文, 内部文本, 之后的下标)。
 /// 必须成对，只写半边就当普通文字，与 `<u>` / `<em>` 的规则一致。
 fn span_tag_chars(cs: &[char], i: usize) -> Option<(String, String, usize)> {
     let (tag, after) = open_tag_at_chars(cs, i, "span")?;
-    let close = find_ci_chars(cs, after, "span")?;
+    let close = span_close_chars(cs, after)?;
     let inner: String = cs[after..close].iter().collect();
     Some((tag, inner, close + "</span>".chars().count()))
 }
@@ -999,7 +1085,7 @@ fn span_tag_chars(cs: &[char], i: usize) -> Option<(String, String, usize)> {
 fn span_tag_bytes(text: &str, i: usize) -> Option<(String, std::ops::Range<usize>, usize)> {
     let (tag, after) = open_tag_at(&text[i..], "span")?;
     let after = i + after;
-    let close = find_ci(text, after, "</span>")?;
+    let close = span_close_bytes(text, after)?;
     Some((tag.to_string(), after..close, close + "</span>".len()))
 }
 
@@ -1377,10 +1463,8 @@ fn quote_level(line: &str) -> Option<(usize, &str)> {
 /// 大小写不敏感，标记后可以有空格。
 fn callout_marker(body: &str) -> Option<(CalloutKind, usize)> {
     let b = body.trim_start().as_bytes();
-    for (marker, kind) in [
-        (b"[!WARNING]".as_slice(), CalloutKind::Warning),
-        (b"[!TIP]".as_slice(), CalloutKind::Tip),
-    ] {
+    for kind in CalloutKind::ALL {
+        let marker = kind.marker().as_bytes();
         if b.len() >= marker.len() && b[..marker.len()].eq_ignore_ascii_case(marker) {
             return Some((kind, marker.len()));
         }
@@ -1388,7 +1472,7 @@ fn callout_marker(body: &str) -> Option<(CalloutKind, usize)> {
     None
 }
 
-/// 从 `lines[i]` 起收一整段 `> [!WARNING]` / `> [!TIP]` 提示框：
+/// 从 `lines[i]` 起收一整段 `> [!NOTE]` / `> [!TIP]` 等提示框：
 /// 返回 (tag, 正文, 结束行下标（不含）)。
 ///
 /// 同一引用层级的连续行都算框内内容；`>` 空行也保留在源码里，只在构行内树时
@@ -2044,7 +2128,7 @@ fn parse_with_lines(
             continue;
         }
 
-        // 提示框：`> [!WARNING]` / `> [!TIP]` 起的连续引用行收成一个块。必须排在
+        // 提示框：`> [!NOTE]` / `> [!TIP]` 等标记起的连续引用行收成一个块。必须排在
         // 普通引用之前，否则标记行和正文会被拆成两个 Quote，各自画成一条引用。
         if let Some((tag, body, end)) = callout_block(lines, i) {
             let job = if shared.is_none() {
@@ -2972,6 +3056,30 @@ mod tests {
         );
     }
 
+    /// 嵌套 span 按最内层配对：字体颜色会在已着色的字上再套一层，
+    /// 若按第一个 `</span>` 收尾，内层标签就会露进所见文本。
+    #[test]
+    fn nested_spans_pair_innermost_close() {
+        let src = r#"<span style="color:red">甲<span style="color:blue">乙</span>丙</span>"#;
+        let v = parse_inline(src);
+        assert_eq!(inline_plain(&v), "甲乙丙");
+        assert_eq!(inline_cell_source(&v), src);
+        let Inline::Span { content, .. } = &v[0] else {
+            panic!("外层应是 Span: {v:?}");
+        };
+        assert_eq!(content.len(), 3, "内层 Span 应是一个节点: {content:?}");
+        assert!(matches!(content[1], Inline::Span { .. }));
+        // 大小写混写同样配对
+        let mixed = r#"<SPAN style=color:red>甲<span style=color:blue>乙</SPAN>丙</span>"#;
+        assert_eq!(inline_plain(&parse_inline(mixed)), "甲乙丙");
+        // 内层没闭合时不能把第一个 `</span>` 当外层配对（否则吞掉半截标签）
+        let loose = r#"<span style=color:red>甲<span style=color:blue>乙</span>"#;
+        assert!(
+            inline_plain(&parse_inline(loose)).starts_with("<span style=color:red>"),
+            "外层没配对就应原样留在正文里"
+        );
+    }
+
     /// `<hr>` 等价于 `---`：整行就是一枚标签才算，嵌在句中的仍当文字。
     #[test]
     fn hr_tag_is_a_rule() {
@@ -3103,6 +3211,26 @@ mod tests {
             content.iter().any(|i| matches!(i, Inline::Break)),
             "多行正文应含换行: {content:?}"
         );
+    }
+
+    /// 下拉里的五种语义各有 marker / tag / 标题，解析后源码无损往返。
+    #[test]
+    fn all_callout_kinds_parse_roundtrip_and_keep_titles() {
+        for kind in CalloutKind::ALL {
+            let src = format!("> {} 正文 **加粗**\n> 第二行", kind.marker());
+            let blocks = parse(&src);
+            assert_eq!(blocks.len(), 1, "{kind:?} 应是一个块: {blocks:?}");
+            let Block::Div { tag, .. } = &blocks[0] else {
+                panic!("{kind:?} 应用 Div 承载: {blocks:?}");
+            };
+            assert_eq!(callout_kind(tag), Some(kind), "{kind:?} 的 tag 不对: {tag}");
+            assert_eq!(blocks[0].source(), src);
+            assert_eq!(blocks[0].plain(), "正文 加粗 第二行");
+        }
+        let mut titles: Vec<_> = CalloutKind::ALL.iter().map(|k| k.title()).collect();
+        titles.sort_unstable();
+        titles.dedup();
+        assert_eq!(titles.len(), 5, "五项标题不能重名: {titles:?}");
     }
 
     /// 标记大小写不敏感；普通引用不受影响，标记行后写的文字算正文。

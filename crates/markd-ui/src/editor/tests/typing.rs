@@ -544,3 +544,123 @@ fn enter_twice_in_empty_code_block_exits_to_paragraph() {
         doc.source()
     );
 }
+
+/// 公式块（`$$...$$`）进入部分编码模式后回车要能在围栏内换行。
+/// 以前它走 `EditKind::Source`，被 `return_key(None)` 吞掉回车，按了没反应；
+/// 多行块也不该被帧末的 Enter 拆块逻辑拆成两段。
+#[test]
+fn enter_in_math_block_inserts_newline_inside_fence() {
+    let mut doc = Document::new("$$\nE = mc^2\n$$", None);
+    let mut state = EditorState::default();
+    assert!(
+        matches!(&doc.blocks[0], Block::Math { .. }),
+        "夹具应是公式块，实际 {:?}",
+        doc.blocks[0]
+    );
+    // 光标落在公式正文末尾（闭合围栏之前），在这里换行最自然。
+    let caret = "$$\nE = mc^2".chars().count();
+    let mut keys = Keys::new(&mut doc, &mut state, 0, caret);
+    keys.key(&mut doc, &mut state, egui::Key::Enter);
+
+    assert_eq!(doc.blocks.len(), 1, "块内换行不该把公式拆成两块");
+    assert!(
+        matches!(&doc.blocks[0], Block::Math { .. }),
+        "换行后仍应是公式块：{:?}",
+        doc.source()
+    );
+    assert_eq!(
+        doc.source(),
+        "$$\nE = mc^2\n\n$$",
+        "回车应真的在围栏内插入一个换行"
+    );
+    let Block::Math { tex, .. } = &doc.blocks[0] else {
+        unreachable!("上面已断言仍是公式块")
+    };
+    assert_eq!(
+        tex.trim(),
+        "E = mc^2",
+        "换行不该弄丢公式正文（渲染层用 tex 兜底）：{tex:?}"
+    );
+}
+
+/// 内容提示下拉插入的提示框（Div 多行块）在编辑态回车应能在框内换行。
+#[test]
+fn enter_in_callout_block_inserts_newline_inside_box() {
+    use crate::ast::{CalloutKind, callout_kind};
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    let enter = || {
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }]
+    };
+
+    for kind in CalloutKind::ALL {
+        let src = format!("> {}\n> 第一行", kind.marker());
+        let mut doc = Document::new(&src, None);
+        let mut state = EditorState::default();
+        state.active = 0;
+        state.focus_req = Some(0);
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+        assert!(
+            matches!(&doc.blocks[0], Block::Div { tag, .. } if callout_kind(tag) == Some(kind)),
+            "{kind:?} 夹具应是提示框: {:?}",
+            doc.blocks[0]
+        );
+        state.last_cursor = src.chars().count();
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            enter(),
+        );
+        assert_eq!(
+            doc.source(),
+            format!("{src}\n> "),
+            "{kind:?} 回车应在框内插入带引用前缀的新行"
+        );
+        // 紧接着打字必须落在新行前缀之后，再回车仍留在同一个框里。
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![egui::Event::Text("第二行".into())],
+        );
+        assert_eq!(
+            doc.source(),
+            format!("{src}\n> 第二行"),
+            "{kind:?} 回车后打字应落在 `> ` 之后"
+        );
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            enter(),
+        );
+        assert_eq!(doc.source(), format!("{src}\n> 第二行\n> "));
+        assert_eq!(doc.blocks.len(), 1, "{kind:?} 连续回车不该拆块");
+    }
+}

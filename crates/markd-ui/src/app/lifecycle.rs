@@ -142,6 +142,7 @@ impl MarkdApp {
             video_dialog: VideoDialog::default(),
             attachment_dialog: AttachmentDialog::default(),
             html_dialog: HtmlDialog::default(),
+            font_color_dialog: FontColorDialog::default(),
             pandoc_dialog: PandocExportDialog::default(),
             file_downloads: Vec::new(),
             pandoc: pandoc_export::PandocExport::new(),
@@ -166,6 +167,10 @@ impl MarkdApp {
             home: start_home,
             toolbar_tab: ToolbarTab::Start,
             toolbar_collapsed: false,
+            ai_panel_open: false,
+            ai_input: String::new(),
+            ai_last_sent: String::new(),
+            ai_focus: false,
             // 启动时带了文件就把该文件做成第一个标签，否则只显示首页、没有标签。
             tabs: start_file
                 .map(|p| Tab {

@@ -80,6 +80,40 @@ pub(crate) fn table_op_on_grid(
     }
 }
 
+/// 表格结构操作之后把光标交给新的目标格，四种增删都要处理。
+///
+/// 行/列下标按「含表头」计：
+/// - 加行：落到刚插入的那一行（原位置下方）；
+/// - 删行：落到顶上来的那一行（删最后一行时落到新的最后一行）；
+/// - 加列：落到刚插入的那一列；
+/// - 删列：落到顶上来的那一列。
+///
+/// 增删行保留列、增删列保留行；删除类操作尽量沿用格内光标位置（新格更短时
+/// 由视图层 clamp），插入类操作的格子是空的，光标落在开头。
+/// 不设聚焦请求的话，操作后没有任何单元格收到焦点，光标就凭空消失了。
+pub(crate) fn focus_after_table_op(
+    state: &mut EditorState,
+    idx: usize,
+    op: TableOp,
+    rows_after: usize,
+    cols_after: usize,
+) {
+    let rows_after = rows_after.max(1);
+    let cols_after = cols_after.max(1);
+    let Some((_, r, c, caret)) = state.table_cell.filter(|(b, _, _, _)| *b == idx) else {
+        return;
+    };
+    let (row, col, keep_caret) = match op {
+        TableOp::InsertRow(_) => ((r + 1).min(rows_after - 1), c, false),
+        TableOp::DeleteRow(_) => (r.min(rows_after - 1), c, true),
+        TableOp::InsertCol(_) => (r, (c + 1).min(cols_after - 1), false),
+        TableOp::DeleteCol(_) => (r, c.min(cols_after - 1), true),
+        _ => return,
+    };
+    state.table_focus = Some((row, col));
+    state.table_focus_caret = keep_caret.then_some(caret);
+}
+
 /// 对第 idx 块（表格）执行结构操作：解析块、改结构、重建源码写回。
 pub fn apply_table_op(doc: &mut Document, idx: usize, op: TableOp) {
     use crate::ast::Block;

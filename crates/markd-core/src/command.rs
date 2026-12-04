@@ -48,6 +48,8 @@ pub enum Command {
     Underline,
     /// 行内高亮（`==文字==`）。
     Highlight,
+    /// 字体颜色：弹出调色板，给选中的文字（或整行）写 `<span style="color:#RRGGBB">`。
+    FontColor,
     Code,
     /// 硬换行：普通段落插入真实换行（编辑态即可见），标题 / 引用 / 列表 / 表格
     /// 因块级语法限制插入 `<br>` 标签。两种写法导出 HTML 都是 `<br/>`。
@@ -75,10 +77,16 @@ pub enum Command {
     Ordered,
     Task,
     Rule,
-    /// 警告框：`> [!WARNING]` 引用块，渲染成蓝色信息圈 + 左色条。
-    WarningBox,
-    /// 提示框：`> [!TIP]` 引用块，渲染成绿色灯泡 + 左色条。
+    /// 提醒内容：`> [!NOTE]` 引用块，蓝色信息圈 + 左色条。
+    NoteBox,
+    /// 建议内容：`> [!TIP]` 引用块，绿色灯泡 + 左色条。
     TipBox,
+    /// 重要内容：`> [!IMPORTANT]` 引用块，紫色星标 + 左色条。
+    ImportantBox,
+    /// 注意内容：`> [!CAUTION]` 引用块，橙色三角 + 左色条。
+    CautionBox,
+    /// 警告内容：`> [!WARNING]` 引用块，红色警示牌 + 左色条。
+    WarningBox,
     Table,
     Math,
     /// `math` 围栏代码块：内容交给 RaTeX 渲染成图片。
@@ -142,6 +150,7 @@ impl Command {
             Command::Strike => "删除线",
             Command::Underline => "下划线",
             Command::Highlight => "高亮",
+            Command::FontColor => "字体颜色…",
             Command::Code => "行内代码",
             Command::LineBreak => "换行",
             Command::HtmlEmbed => "插入 HTML 内嵌（颜色/提示框/分割线）",
@@ -159,11 +168,14 @@ impl Command {
             Command::Ordered => "有序列表",
             Command::Task => "任务列表",
             Command::Rule => "分隔线",
-            Command::WarningBox => "插入警告框",
-            Command::TipBox => "插入提示框",
+            Command::NoteBox => "插入提醒内容",
+            Command::TipBox => "插入建议内容",
+            Command::ImportantBox => "插入重要内容",
+            Command::CautionBox => "插入注意内容",
+            Command::WarningBox => "插入警告内容",
             Command::Table => "插入表格",
-            Command::Math => "插入数学公式",
-            Command::MathCode => "代码块公式",
+            Command::Math => "插入LaTeX公式块",
+            Command::MathCode => "math代码块公式",
             Command::InlineMath => "行内公式",
             Command::Mermaid => "插入 Mermaid 图",
             Command::Flowchart => "插入流程图",
@@ -228,6 +240,7 @@ impl Command {
             Command::Strike,
             Command::Underline,
             Command::Highlight,
+            Command::FontColor,
             Command::ClearFormat,
             Command::Code,
             Command::LineBreak,
@@ -243,8 +256,11 @@ impl Command {
             Command::Ordered,
             Command::Task,
             Command::Rule,
-            Command::WarningBox,
+            Command::NoteBox,
             Command::TipBox,
+            Command::ImportantBox,
+            Command::CautionBox,
+            Command::WarningBox,
             Command::Table,
             Command::Math,
             Command::MathCode,

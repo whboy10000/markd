@@ -412,20 +412,35 @@ fn div_keeps_every_line_in_its_galley() {
     );
 }
 
-/// 警告/提示框要画成截图那种左色条：图标 + 同色标题 + 正文，没有整圈外框。
+/// 五种提示框都要画成左色条：图标 + 同色标题 + 正文，没有整圈外框。
 #[test]
 fn callouts_paint_left_bar_icon_and_title() {
     let ctx = ctx_with_fonts();
     for (src, title, color) in [
         (
-            "> [!WARNING]\n> 小心地滑",
-            "警告",
+            "> [!NOTE]\n> 记一笔",
+            "提醒内容",
             egui::Color32::from_rgb(47, 128, 237),
         ),
         (
             "> [!TIP]\n> 用快捷键",
-            "提示",
+            "建议内容",
             egui::Color32::from_rgb(46, 158, 91),
+        ),
+        (
+            "> [!IMPORTANT]\n> 别跳过",
+            "重要内容",
+            egui::Color32::from_rgb(130, 80, 223),
+        ),
+        (
+            "> [!CAUTION]\n> 小心地滑",
+            "注意内容",
+            egui::Color32::from_rgb(217, 119, 6),
+        ),
+        (
+            "> [!WARNING]\n> 危险",
+            "警告内容",
+            egui::Color32::from_rgb(220, 38, 38),
         ),
     ] {
         let doc = Document::new(src, None);

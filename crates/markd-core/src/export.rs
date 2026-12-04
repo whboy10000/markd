@@ -316,17 +316,13 @@ fn file_html(content: &[Inline]) -> Option<String> {
 /// 提示框的 HTML 片段：与编辑器里的左色条 + 图标 + 标题 + 正文同构。
 /// 图标用内联 SVG，不依赖字体里有没有对应符号；`inner` 是已渲染的正文 HTML。
 fn callout_html(kind: CalloutKind, inner: &str) -> String {
-    let class = match kind {
-        CalloutKind::Warning => "markd-callout-warning",
-        CalloutKind::Tip => "markd-callout-tip",
-    };
+    let class = kind.class();
     let icon = match kind {
-        CalloutKind::Warning => {
+        CalloutKind::Note => {
             "<svg viewBox=\"0 0 16 16\" width=\"15\" height=\"15\" fill=\"none\" \
              stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\">\
              <circle cx=\"8\" cy=\"8\" r=\"6.2\"/><path d=\"M8 7.2v3.6\"/>\
-             <circle cx=\"8\" cy=\"4.7\" r=\".8\" fill=\"currentColor\" stroke=\"none\"/>\
-             </svg>"
+             <circle cx=\"8\" cy=\"4.7\" r=\".8\" fill=\"currentColor\" stroke=\"none\"/></svg>"
         }
         CalloutKind::Tip => {
             "<svg viewBox=\"0 0 16 16\" width=\"15\" height=\"15\" fill=\"none\" \
@@ -334,6 +330,27 @@ fn callout_html(kind: CalloutKind, inner: &str) -> String {
              <path d=\"M5.4 9.3a4.6 4.6 0 1 1 5.2 0c-.4.3-.7.8-.8 1.3H6.2\
              c-.1-.5-.4-1-.8-1.3Z\"/><path d=\"M6.3 12.6h3.4M6.8 14.2h2.4\"/>\
              <path d=\"M8 1.4V.3M4.1 3 3.3 2.2M11.9 3l.8-.8\"/></svg>"
+        }
+        CalloutKind::Important => {
+            "<svg viewBox=\"0 0 16 16\" width=\"15\" height=\"15\" fill=\"none\" \
+             stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linejoin=\"round\">\
+             <path d=\"M8 1.6l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 1.8.7-4.3\
+             -3.1-3 4.3-.6L8 1.6Z\"/></svg>"
+        }
+        CalloutKind::Caution => {
+            "<svg viewBox=\"0 0 16 16\" width=\"15\" height=\"15\" fill=\"none\" \
+             stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" \
+             stroke-linejoin=\"round\"><path d=\"M8 1.8 15 13.8H1L8 1.8Z\"/>\
+             <path d=\"M8 6v3.4\"/><circle cx=\"8\" cy=\"11.5\" r=\".8\" \
+             fill=\"currentColor\" stroke=\"none\"/></svg>"
+        }
+        CalloutKind::Warning => {
+            "<svg viewBox=\"0 0 16 16\" width=\"15\" height=\"15\" fill=\"none\" \
+             stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" \
+             stroke-linejoin=\"round\"><path d=\"M5.2 1.7h5.6l4.2 4.2v4.2\
+             L10.8 14.4H5.2L1 10.1V5.9L5.2 1.7Z\"/>\
+             <path d=\"M8 4.8v4\"/><circle cx=\"8\" cy=\"11\" r=\".9\" \
+             fill=\"currentColor\" stroke=\"none\"/></svg>"
         }
     };
     format!(
@@ -354,9 +371,9 @@ fn align_attr(a: Align) -> &'static str {
 
 fn style(dark: bool) -> &'static str {
     if dark {
-        "body{background:#202124;color:#dee0e3} a{color:#78b2fa} code,pre{background:#2a2c30} table th{background:#26282c} blockquote{border-color:#3e4046;color:#8c8e94} h1,h2{border-color:#3e4046} .markd-callout-warning{border-color:#6ea8fe} .markd-callout-warning .markd-callout-title{color:#6ea8fe} .markd-callout-tip{border-color:#56c880} .markd-callout-tip .markd-callout-title{color:#56c880}"
+        "body{background:#202124;color:#dee0e3} a{color:#78b2fa} code,pre{background:#2a2c30} table th{background:#26282c} blockquote{border-color:#3e4046;color:#8c8e94} h1,h2{border-color:#3e4046} .markd-callout-note{border-color:#6ea8fe} .markd-callout-note .markd-callout-title{color:#6ea8fe} .markd-callout-tip{border-color:#56c880} .markd-callout-tip .markd-callout-title{color:#56c880} .markd-callout-important{border-color:#b39dff} .markd-callout-important .markd-callout-title{color:#b39dff} .markd-callout-caution{border-color:#f5b971} .markd-callout-caution .markd-callout-title{color:#f5b971} .markd-callout-warning{border-color:#f87171} .markd-callout-warning .markd-callout-title{color:#f87171}"
     } else {
-        "body{background:#fff;color:#262628} a{color:#2e75b6} code,pre{background:#f5f5f7} table th{background:#f9f9fb} blockquote{border-color:#e0e0e4;color:#78787d} h1,h2{border-color:#eee} .markd-callout-warning{border-color:#2f80ed} .markd-callout-warning .markd-callout-title{color:#2f80ed} .markd-callout-tip{border-color:#2e9e5b} .markd-callout-tip .markd-callout-title{color:#2e9e5b}"
+        "body{background:#fff;color:#262628} a{color:#2e75b6} code,pre{background:#f5f5f7} table th{background:#f9f9fb} blockquote{border-color:#e0e0e4;color:#78787d} h1,h2{border-color:#eee} .markd-callout-note{border-color:#2f80ed} .markd-callout-note .markd-callout-title{color:#2f80ed} .markd-callout-tip{border-color:#2e9e5b} .markd-callout-tip .markd-callout-title{color:#2e9e5b} .markd-callout-important{border-color:#8250df} .markd-callout-important .markd-callout-title{color:#8250df} .markd-callout-caution{border-color:#d97706} .markd-callout-caution .markd-callout-title{color:#d97706} .markd-callout-warning{border-color:#dc2626} .markd-callout-warning .markd-callout-title{color:#dc2626}"
     }
 }
 
@@ -1056,19 +1073,20 @@ mod tests {
         assert!(h.contains("<!doctype html>"));
     }
 
-    /// 警告/提示导出成带左色条的盒子，而不是裸 `<blockquote>`：正文 Markdown 照常渲染。
+    /// 五种提示框都导出成带左色条的盒子，而不是裸 `<blockquote>`：
+    /// 类名、标题、图标与解析出的语义一一对应，正文 Markdown 照常渲染。
     #[test]
     fn callouts_export_styled_boxes() {
-        let h = to_html("T", "> [!WARNING]\n> 小心 **地滑**", false);
-        assert!(h.contains("markd-callout-warning"), "{h}");
-        assert!(h.contains("markd-callout-title"), "{h}");
-        assert!(h.contains("警告"), "{h}");
-        assert!(h.contains("小心 <strong>地滑</strong>"), "{h}");
-        assert!(!h.contains("<blockquote>"), "{h}");
-
+        for kind in CalloutKind::ALL {
+            let h = to_html("T", &format!("> {} 小心 **地滑**", kind.marker()), false);
+            assert!(h.contains(kind.class()), "{kind:?}: {h}");
+            assert!(h.contains("markd-callout-title"), "{kind:?}: {h}");
+            assert!(h.contains(kind.title()), "{kind:?}: {h}");
+            assert!(h.contains("<svg"), "{kind:?} 应有内联图标: {h}");
+            assert!(h.contains("小心 <strong>地滑</strong>"), "{kind:?}: {h}");
+            assert!(!h.contains("<blockquote>"), "{kind:?}: {h}");
+        }
         let tip = to_html("T", "> [!TIP]\n> 用 `Cmd+P` 打开命令面板", false);
-        assert!(tip.contains("markd-callout-tip"), "{tip}");
-        assert!(tip.contains("提示"), "{tip}");
         assert!(tip.contains("<code>Cmd+P</code>"), "{tip}");
     }
 

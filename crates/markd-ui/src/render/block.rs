@@ -224,6 +224,9 @@ fn code_panel(
             if let Some(p) = env
                 .ctx
                 .input(|i| i.pointer.press_origin())
+                // 弹层盖在代码区上方时这次按下属于弹层（如语言搜索框），
+                // 不能在代码里凭空锚出选区，否则随后打字会被跨块选区吃掉。
+                .filter(|p| pointer_on_ui_layer(ui, *p))
                 .filter(|p| hit(*p))
             {
                 // 代码区同样按字符格报锚点：只报插入点的话，按在字符右半边会
@@ -237,6 +240,7 @@ fn code_panel(
             && let Some(q) = env
                 .ctx
                 .input(|i| i.pointer.interact_pos())
+                .filter(|q| pointer_on_ui_layer(ui, *q))
                 .filter(|q| hit(*q))
         {
             env.actions.push(Action::CrossDrag(idx, char_at(q), false));
@@ -257,18 +261,59 @@ fn code_panel(
     content.union(r.response)
 }
 
-/// 提示框图标：警告=信息圈、提示=灯泡。只用线条画，避免平台缺字变豆腐块。
+/// 提示框图标：提醒=信息圈、建议=灯泡、重要=星标、注意=三角、警告=八角警示牌。
+/// 只用线条画，避免平台缺字变豆腐块。
 fn callout_icon(painter: &egui::Painter, rect: Rect, kind: CalloutKind, color: Color32) {
     let c = rect.center();
     let stroke = Stroke::new(1.5, color);
     match kind {
-        CalloutKind::Warning => {
+        CalloutKind::Note => {
             painter.circle_stroke(c, 6.2, stroke);
             painter.circle_filled(Pos2::new(c.x, c.y - 3.0), 1.0, color);
             painter.line_segment(
                 [Pos2::new(c.x, c.y - 1.0), Pos2::new(c.x, c.y + 3.6)],
                 stroke,
             );
+        }
+        CalloutKind::Important => {
+            let mut pts = Vec::with_capacity(10);
+            for i in 0..10 {
+                let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+                let r = if i % 2 == 0 { 6.4 } else { 2.8 };
+                pts.push(c + egui::vec2(angle.cos() * r, angle.sin() * r));
+            }
+            painter.add(egui::Shape::line(pts, stroke));
+        }
+        CalloutKind::Caution => {
+            painter.add(egui::Shape::line(
+                [
+                    c + egui::vec2(0.0, -6.2),
+                    c + egui::vec2(6.2, 5.2),
+                    c + egui::vec2(-6.2, 5.2),
+                    c + egui::vec2(0.0, -6.2),
+                ]
+                .to_vec(),
+                stroke,
+            ));
+            painter.line_segment(
+                [c + egui::vec2(0.0, -2.4), c + egui::vec2(0.0, 1.0)],
+                stroke,
+            );
+            painter.circle_filled(c + egui::vec2(0.0, 3.6), 0.9, color);
+        }
+        CalloutKind::Warning => {
+            let pts: Vec<Pos2> = (0..8)
+                .map(|i| {
+                    let angle = std::f32::consts::PI / 8.0 + i as f32 * std::f32::consts::FRAC_PI_4;
+                    c + egui::vec2(angle.cos() * 6.6, angle.sin() * 6.6)
+                })
+                .collect();
+            painter.add(egui::Shape::line(pts, stroke));
+            painter.line_segment(
+                [c + egui::vec2(0.0, -3.2), c + egui::vec2(0.0, 0.4)],
+                stroke,
+            );
+            painter.circle_filled(c + egui::vec2(0.0, 3.2), 0.9, color);
         }
         CalloutKind::Tip => {
             // 灯泡：圆头 + 两条底座线 + 三根短光线。
@@ -301,7 +346,7 @@ fn callout_icon(painter: &egui::Painter, rect: Rect, kind: CalloutKind, color: C
     }
 }
 
-/// 提示框：`> [!WARNING]` / `> [!TIP]` 解析出的 Div。
+/// 提示框：`> [!NOTE]` / `> [!TIP]` 等标记解析出的 Div。
 /// 外观与截图一致：左侧一条语义色竖条 + 图标 + 同色标题，正文按普通文字排版。
 fn callout_panel(
     ui: &mut egui::Ui,
@@ -314,10 +359,16 @@ fn callout_panel(
 ) -> egui::Response {
     // 语义色不进主题色表：它们是「警告/提示」的固定含义，跟用户可配的强调色无关。
     let accent = match (kind, theme.kind.is_dark()) {
-        (CalloutKind::Warning, false) => Color32::from_rgb(47, 128, 237),
-        (CalloutKind::Warning, true) => Color32::from_rgb(110, 168, 254),
+        (CalloutKind::Note, false) => Color32::from_rgb(47, 128, 237),
+        (CalloutKind::Note, true) => Color32::from_rgb(110, 168, 254),
         (CalloutKind::Tip, false) => Color32::from_rgb(46, 158, 91),
         (CalloutKind::Tip, true) => Color32::from_rgb(86, 200, 128),
+        (CalloutKind::Important, false) => Color32::from_rgb(130, 80, 223),
+        (CalloutKind::Important, true) => Color32::from_rgb(179, 157, 255),
+        (CalloutKind::Caution, false) => Color32::from_rgb(217, 119, 6),
+        (CalloutKind::Caution, true) => Color32::from_rgb(245, 185, 113),
+        (CalloutKind::Warning, false) => Color32::from_rgb(220, 38, 38),
+        (CalloutKind::Warning, true) => Color32::from_rgb(248, 113, 113),
     };
     ui.horizontal(|ui| {
         ui.add_space(14.0);
@@ -1032,7 +1083,11 @@ pub fn render_block(
                 // ```math 代码块与 `$$...$$` 块级公式都交给 RaTeX 排成原生显示列表，
                 // 独占一行、居中显示。
                 let latex = crate::ast::math_fence_tex(source.as_str())
-                    .or_else(|| crate::ast::display_math_tex(source.as_str()));
+                    .or_else(|| crate::ast::display_math_tex(source.as_str()))
+                    // 公式块里换行会在闭合围栏前留下空行，pulldown-cmark 的
+                    // DisplayMath 遇到空行就不再产出事件；AST 的自研解析仍认得
+                    // 这个块，用 `tex` 兜底，保证多行源码照样渲染成公式而非裸文本。
+                    .or_else(|| (!tex.trim().is_empty()).then(|| tex.trim().to_string()));
                 if let Some(latex) = latex {
                     let font_size = 22.0f32;
                     let rendered = env

@@ -2,6 +2,32 @@
 
 use super::*;
 
+/// 字体颜色色板：按钮文字同时是 hover 提示与测试定位用的名字。
+const FONT_COLORS: [([u8; 3], &str); 12] = [
+    ([0xD9, 0x3A, 0x3A], "红"),
+    ([0xE2, 0x7A, 0x1E], "橙"),
+    ([0xD9, 0xB3, 0x23], "黄"),
+    ([0x3F, 0x9D, 0x5C], "绿"),
+    ([0x2E, 0x9E, 0xA8], "青"),
+    ([0x3A, 0x6E, 0xD0], "蓝"),
+    ([0x8A, 0x54, 0xC4], "紫"),
+    ([0xC9, 0x5C, 0x92], "粉"),
+    ([0x6B, 0x6B, 0x6B], "灰"),
+    ([0x1F, 0x1F, 0x1F], "黑"),
+    ([0xEE, 0xEE, 0xEE], "白"),
+    ([0x8B, 0x5E, 0x3A], "棕"),
+];
+
+/// 色板按钮上的文字按底色明暗取黑或白，浅黄/白底上不会糊成一片。
+fn font_color_text(rgb: [u8; 3]) -> Color32 {
+    let lum = (rgb[0] as f32 * 0.299 + rgb[1] as f32 * 0.587 + rgb[2] as f32 * 0.114) / 255.0;
+    if lum < 0.55 {
+        Color32::WHITE
+    } else {
+        Color32::from_gray(24)
+    }
+}
+
 impl MarkdApp {
     pub(super) fn windows(&mut self, ctx: &egui::Context) {
         // 只有快速打开面板真的打开时才扫盘。之前每帧都算一次，
@@ -910,6 +936,98 @@ impl MarkdApp {
             }
             if cancel || !open {
                 self.attachment_dialog.open = false;
+            }
+        }
+
+        // 字体颜色：色板 + 自定义颜色。点「应用」才写回文档，
+        // 这样先点工具条丢掉编辑框焦点也不会丢掉选区（editor::wrap 读 last_sel）。
+        if self.font_color_dialog.open {
+            let mut open = true;
+            let mut apply = false;
+            let mut cancel = false;
+            let chosen = self.font_color_dialog.rgb;
+            egui::Window::new("字体颜色")
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new("给选中文字上色；没有选区时给整行上色")
+                            .size(12.0)
+                            .color(self.theme.dim),
+                    );
+                    ui.add_space(4.0);
+                    for row in FONT_COLORS.chunks(6) {
+                        ui.horizontal(|ui| {
+                            for &(rgb, label) in row {
+                                let fill = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                                let resp = ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(label)
+                                                .color(font_color_text(rgb))
+                                                .strong(),
+                                        )
+                                        .fill(fill)
+                                        .min_size(egui::vec2(46.0, 22.0)),
+                                    )
+                                    .on_hover_text(format!(
+                                        "#{:02X}{:02X}{:02X}",
+                                        rgb[0], rgb[1], rgb[2]
+                                    ));
+                                if resp.clicked() {
+                                    self.font_color_dialog.rgb = rgb;
+                                }
+                                if rgb == chosen {
+                                    ui.painter().rect_stroke(
+                                        resp.rect.expand(1.0),
+                                        4,
+                                        egui::Stroke::new(2.0, self.theme.accent),
+                                        egui::StrokeKind::Outside,
+                                    );
+                                }
+                            }
+                        });
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label("自定义");
+                        ui.color_edit_button_srgb(&mut self.font_color_dialog.rgb);
+                        let [r, g, b] = self.font_color_dialog.rgb;
+                        ui.label(format!("#{r:02X}{g:02X}{b:02X}"));
+                    });
+                    ui.add_space(6.0);
+                    let [r, g, b] = self.font_color_dialog.rgb;
+                    ui.horizontal(|ui| {
+                        ui.label("预览");
+                        ui.label(
+                            RichText::new("Aa 文字颜色")
+                                .size(18.0)
+                                .strong()
+                                .color(Color32::from_rgb(r, g, b)),
+                        );
+                    });
+                    ui.add_space(8.0);
+                    let submit =
+                        ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+                    ui.horizontal(|ui| {
+                        if ui.button("应用").clicked() {
+                            apply = true;
+                        }
+                        if ui.button("取消").clicked() {
+                            cancel = true;
+                        }
+                    });
+                    if submit {
+                        apply = true;
+                    }
+                });
+            if apply {
+                self.confirm_font_color_dialog();
+            }
+            if cancel || !open {
+                self.font_color_dialog.open = false;
             }
         }
 

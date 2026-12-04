@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// 侧栏当前该用多宽：文件树和大纲分开记，互不影响。
+pub(super) fn sidebar_width_for(config: &Config, tab: SideTab) -> f32 {
+    let raw = if tab == SideTab::Outline {
+        config.outline_width
+    } else {
+        config.sidebar_width
+    };
+    raw.clamp(160.0, 900.0)
+}
+
 impl eframe::App for MarkdApp {
     /// 清屏色跟随主题：eframe 默认是近黑的 (12,12,12)，任何透传的区域都会显得发黑。
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -140,10 +150,11 @@ impl eframe::App for MarkdApp {
             }
         }
         if self.config.show_sidebar {
-            // 宽度完全由 `config.sidebar_width` 控制。0.37 的 `PanelState` 不会持久化尺寸，
-            // 每帧传 `default_size` 会把拖动结果弹回去，所以这里关掉内置 resizable，
-            // 改用 `exact_size` + 在右缘自绘一条可拖动的分隔条。
-            let width = self.config.sidebar_width.clamp(160.0, 900.0);
+            // 文件树与大纲分开记宽度：长标题需要更宽的一档，不该把文件栏一起撑大。
+            // 0.37 的 `PanelState` 不会持久化尺寸，每帧传 `default_size` 会把拖动结果
+            // 弹回去，所以这里关掉内置 resizable，改用 `exact_size` + 自绘分隔条。
+            let show_outline = self.side_tab == SideTab::Outline;
+            let width = sidebar_width_for(&self.config, self.side_tab);
             let panel = egui::Panel::left("sidebar")
                 .resizable(false)
                 .show_separator_line(true)
@@ -176,11 +187,35 @@ impl eframe::App for MarkdApp {
                 ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
             if drag.dragged() {
-                self.config.sidebar_width = (width + drag.drag_delta().x).clamp(160.0, 900.0);
+                let next = (width + drag.drag_delta().x).clamp(160.0, 900.0);
+                if show_outline {
+                    self.config.outline_width = next;
+                } else {
+                    self.config.sidebar_width = next;
+                }
             }
             if drag.drag_stopped() {
                 self.config.save();
             }
+        }
+
+        // 右侧 AI 预留面板：编辑区右上角把手开关，里面暂时只有一个输入框。
+        if self.ai_panel_open {
+            egui::Panel::right("ai_panel")
+                .resizable(false)
+                .show_separator_line(true)
+                .frame(
+                    egui::Frame::NONE
+                        .fill(self.theme.bg)
+                        .inner_margin(egui::Margin {
+                            left: 12,
+                            right: 12,
+                            top: 10,
+                            bottom: 10,
+                        }),
+                )
+                .exact_size(340.0)
+                .show(&mut *root_ui, |ui| self.ai_panel(ui));
         }
 
         // 标签栏已整体移除：首页与新建按钮收进标题栏，页签切换走命令面板，
@@ -224,6 +259,8 @@ impl eframe::App for MarkdApp {
                     tab_key,
                     &mut actions,
                 );
+                // 两枚把手画在编辑区内容之上：左开大纲，右开 AI 输入面板。
+                self.editor_edge_handles(ui, &ctx);
                 (ev, actions, None)
             })
             .inner;
@@ -280,7 +317,44 @@ impl eframe::App for MarkdApp {
                     });
                 }
                 Action::TableOp(i, op) => {
+                    // 渲染态的结构操作也要更新聚焦请求：否则下次进入编辑态时
+                    // table_focus 还指着已经不存在的行/列，光标无处可落。
+                    let (rows_before, cols_before) = match self.doc.blocks.get(i) {
+                        Some(crate::ast::Block::Table { head, rows, .. }) => (
+                            1 + rows.len(),
+                            head.len()
+                                .max(rows.iter().map(|r| r.len()).max().unwrap_or(0)),
+                        ),
+                        _ => (0, 0),
+                    };
+                    let changed = match op {
+                        editor::TableOp::InsertRow(_) | editor::TableOp::InsertCol(_) => {
+                            rows_before > 0
+                        }
+                        editor::TableOp::DeleteRow(r) => r >= 1 && rows_before > 1,
+                        editor::TableOp::DeleteCol(c) => cols_before > 1 && c < cols_before,
+                        _ => false,
+                    };
+                    let rows_after = if matches!(op, editor::TableOp::DeleteRow(_)) {
+                        rows_before.saturating_sub(1)
+                    } else {
+                        rows_before + usize::from(matches!(op, editor::TableOp::InsertRow(_)))
+                    };
+                    let cols_after = if matches!(op, editor::TableOp::DeleteCol(_)) {
+                        cols_before.saturating_sub(1)
+                    } else {
+                        cols_before + usize::from(matches!(op, editor::TableOp::InsertCol(_)))
+                    };
                     editor::apply_table_op(&mut self.doc, i, op);
+                    if changed {
+                        editor::focus_after_table_op(
+                            &mut self.editor,
+                            i,
+                            op,
+                            rows_after,
+                            cols_after,
+                        );
+                    }
                     self.on_changed();
                 }
                 Action::AskDeleteBlock(i) => {

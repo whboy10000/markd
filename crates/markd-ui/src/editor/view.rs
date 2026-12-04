@@ -421,7 +421,39 @@ pub fn show_editor(
     // 以排除同帧既打字又回车的误判。
     let pre_buf = active_buf.clone();
     let buf_ended_nl = pre_buf.ends_with('\n');
+
+    // 内容提示下拉插入的是引用式 Div，编辑缓冲是带 `> ` 前缀的完整源码。
+    // 若让 TextEdit 直接插裸 `\n`，新行就不属于引用块：下一帧解析会把提示框
+    // 截断、多出一个框外块，用户看到的就是「回车没换行 / 字写到框外」。
+    // 这里把回车换成 `\n> `，并消费原生按键，免得 TextEdit 再插一次换行。
     let mut changed = false;
+    if enter
+        && matches!(
+            doc.blocks.get(active),
+            Some(Block::Div { tag, .. }) if crate::ast::callout_kind(tag).is_some()
+        )
+    {
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+        let len = active_buf.chars().count();
+        let pos = state.last_cursor.min(len);
+        let (start, end) = state.sel.unwrap_or((pos, pos));
+        let (start, end) = (start.min(len), end.min(len).max(start.min(len)));
+        let chars: Vec<char> = active_buf.chars().collect();
+        let left: String = chars[..start].iter().collect();
+        let right: String = chars[end..].iter().collect();
+        active_buf = format!("{left}\n> {right}");
+        let caret = start + "\n> ".chars().count();
+        let id = Id::new(("block_edit", tab_key, active));
+        let mut ts = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+        ts.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+            egui::text::CCursor::new(caret),
+        )));
+        ts.store(ctx, id);
+        state.last_cursor = caret;
+        state.sel = None;
+        changed = true;
+    }
+
     let mut new_active: Option<usize> = None;
     let mut active_rect: Option<egui::Rect> = None;
     // 兜底用已保存的光标位置，不能用行尾：点工具条/选项卡会让 TextEdit 失焦，
@@ -693,14 +725,24 @@ pub fn show_editor(
                             // 光标所在单元格要在借用 draft 前读出（Copy 类型），
                             // 否则 state 同时被可变借用 + 读取会编译失败
                             let focus = state.table_focus;
+                            // 结构操作在草稿里改的是 grid，这里只记下操作；聚焦请求要等
+                            // draft 的可变借用结束后再写进 state，否则借用冲突。
+                            let mut op_done: Option<TableOp> = None;
                             let inner = frame.show(ui, |ui| {
                                 let mut deleted = false;
                                 if let Some((_, grid, aligns)) = state.table_draft.as_mut() {
                                     // ---------------- 功能区（常驻） ----------------
-                                    // 行/列操作基准 = 光标所在单元格（table_focus），
-                                    // 其次最近悬停记忆，最后默认尾部单元格。
+                                    // 行/列操作基准 = 光标所在单元格。点工具条时
+                                    // TextEdit 已失焦、table_focus 被消费掉，真正可靠的是
+                                    // 每帧由持有焦点的单元格刷新的 table_cell；只看
+                                    // table_focus/悬停记忆会退化成「默认操作最后一行」。
+                                    let cursor_cell = state
+                                        .table_cell
+                                        .filter(|(b, _, _, _)| *b == idx)
+                                        .map(|(_, r, c, _)| (r, c));
                                     let cell_key = Id::new(("table_cell_ref", idx));
                                     let (hr, hc) = focus
+                                        .or(cursor_cell)
                                         .or_else(|| {
                                             ui.ctx().memory(|m| {
                                                 m.data.get_temp::<(usize, usize)>(cell_key)
@@ -791,6 +833,7 @@ pub fn show_editor(
                                                 other => {
                                                     if table_op_on_grid(grid, aligns, other) {
                                                         edited = true;
+                                                        op_done = Some(other);
                                                     }
                                                 }
                                             }
@@ -878,11 +921,18 @@ pub fn show_editor(
                                                             r.id,
                                                         )
                                                         .unwrap_or_default();
-                                                        let pos = if state.table_caret_end {
-                                                            cell.chars().count()
-                                                        } else {
-                                                            0
-                                                        };
+                                                        // 删行搬过来的光标带精确格内位置；
+                                                        // 新格比旧格短时在这里 clamp。
+                                                        let len = cell.chars().count();
+                                                        let pos = state
+                                                            .table_focus_caret
+                                                            .take()
+                                                            .unwrap_or(if state.table_caret_end {
+                                                                len
+                                                            } else {
+                                                                0
+                                                            })
+                                                            .min(len);
                                                         ts.cursor.set_char_range(Some(
                                                             egui::text::CCursorRange::one(
                                                                 egui::text::CCursor::new(pos),
@@ -1093,6 +1143,13 @@ pub fn show_editor(
                                     changed = true;
                                 }
                             });
+                            if let Some(op) = op_done
+                                && let Some((_, grid, _)) = state.table_draft.as_ref()
+                            {
+                                let cols_after = grid.iter().map(|r| r.len()).max().unwrap_or(1);
+                                let rows_after = grid.len();
+                                focus_after_table_op(state, idx, op, rows_after, cols_after);
+                            }
                             if edited {
                                 if let Some((_, grid, aligns)) = state.table_draft.as_ref() {
                                     table_edit_src = Some(table_source(grid, aligns));
@@ -1262,7 +1319,13 @@ pub fn show_editor(
                                 EditKind::Source
                                 | EditKind::List { .. }
                                 | EditKind::Quote { .. } => {
-                                    if image_blocks.is_some() {
+                                    // `return_key(None)` 会吞掉 TextEdit 里的回车。
+                                    // 单行块需要它：帧末靠 Enter 把光标后的文字拆成新块。
+                                    // 多行块（公式 `$$...$$`、Div 等）本来就该在块内
+                                    // 换行——帧末的拆块分支已用 `active_multiline` 跳过，
+                                    // 这里再吞回车就只剩「按了没反应」。与代码块 /
+                                    // Front Matter 的口径统一：多行块让 TextEdit 自己换行。
+                                    let mut styled = if image_blocks.is_some() {
                                         // 图片源码原样显示 `![文件名](路径)`：
                                         // 隐藏标记的 inline_job 会把地址折掉，
                                         // 看不到完整路径，不符合图片源码模式的预期。
@@ -1273,7 +1336,6 @@ pub fn show_editor(
                                         .text_color(theme.dim)
                                         .frame(egui::Frame::NONE)
                                         .margin(egui::Margin::ZERO)
-                                        .return_key(Option::<egui::KeyboardShortcut>::None)
                                         .desired_width(page_w)
                                     } else {
                                         te.font(egui::FontId::new(
@@ -1282,9 +1344,13 @@ pub fn show_editor(
                                         ))
                                         .frame(egui::Frame::NONE)
                                         .margin(egui::Margin::ZERO)
-                                        .return_key(Option::<egui::KeyboardShortcut>::None)
                                         .layouter(&mut layouter)
+                                    };
+                                    if !active_multiline {
+                                        styled = styled
+                                            .return_key(Option::<egui::KeyboardShortcut>::None);
                                     }
+                                    styled
                                 }
                             };
                             // 代码块编辑态：按钮行（删除/复制/语言）与代码同在一个
@@ -1433,6 +1499,9 @@ pub fn show_editor(
                                     // TextEdit 自己的点击交给它处理；只接管它没覆盖到的留白。
                                     && !te_rect.contains(p)
                                     && !(header_rect.contains(p) && (header_clicked || popup_open))
+                                    // 弹层盖在代码块上方时，点击归弹层所有，
+                                    // 不能被这里当成代码区留白抢走焦点。
+                                    && render::pointer_on_ui_layer(ui, p)
                                 {
                                     let had_focus = fr.inner.response.response.has_focus();
                                     fr.inner.response.response.request_focus();
@@ -1569,6 +1638,7 @@ pub fn show_editor(
                                     && fm_row.rect.contains(p)
                                     && !te_rect.contains(p)
                                     && !(header_rect.contains(p) && (header_clicked || popup_open))
+                                    && render::pointer_on_ui_layer(ui, p)
                                 {
                                     let had_focus = fr.inner.inner.response.has_focus();
                                     fr.inner.inner.response.request_focus();
@@ -1746,6 +1816,7 @@ pub fn show_editor(
                                     && !te_rect.contains(p)
                                     && !(header_rect.contains(p)
                                         && (header_clicked || popup_open))
+                                    && render::pointer_on_ui_layer(ui, p)
                                 {
                                     let had_focus = fr.inner.response.response.has_focus();
                                     fr.inner.response.response.request_focus();

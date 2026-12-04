@@ -256,8 +256,8 @@ impl MarkdApp {
                                 menu_separator(ui, &theme);
                                 for (label, key, cmd) in [
                                     ("代码块", "⌥⌘C", Command::CodeBlock),
-                                    ("公式块", "⌥⌘B", Command::Math),
-                                    ("代码块公式", "", Command::MathCode),
+                                    ("LaTeX公式块", "⌥⌘B", Command::Math),
+                                    ("math代码块公式", "", Command::MathCode),
                                     ("表格", "⌥⌘T", Command::Table),
                                     ("B 站视频", "", Command::Video),
                                     ("文件", "", Command::Attachment),

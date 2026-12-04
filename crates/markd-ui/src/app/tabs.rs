@@ -766,6 +766,31 @@ impl MarkdApp {
         self.attachment_dialog.open = false;
     }
 
+    /// 打开「字体颜色」弹窗。刻意不重置 `rgb`：上次用过的颜色留作默认值，
+    /// 于是「应用同色」这条开关路径很好用——再点一次就能把那段颜色去掉。
+    pub(super) fn open_font_color_dialog(&mut self) {
+        self.font_color_dialog.open = true;
+    }
+
+    /// 弹窗点「应用」：给选中文字（无选区则整行）包一层 `<span style="color:#RRGGBB">`。
+    ///
+    /// 走的是加粗/高亮同一条 `editor::wrap`：选区、跨块拖选、无选区整块、标题/列表
+    /// 的块级前缀还原，以及「同一种标记再点一次取消」都自动沿用；写出的又是标准
+    /// HTML，渲染态和导出与手写的 `<span>` 完全一致。
+    pub(super) fn confirm_font_color_dialog(&mut self) {
+        let [r, g, b] = self.font_color_dialog.rgb;
+        let open = format!("<span style=\"color:#{r:02x}{g:02x}{b:02x}\">");
+        let before = self.doc.source();
+        editor::wrap(&mut self.doc, &mut self.editor, &open, "</span>", true);
+        self.font_color_dialog.open = false;
+        if self.doc.source() == before {
+            self.status = "先选中文字，或把光标放进段落/标题/列表再设颜色".to_string();
+        } else {
+            self.on_changed();
+            self.status = format!("已应用字体颜色 #{r:02X}{g:02X}{b:02X}");
+        }
+    }
+
     /// 打开「插入 HTML 内嵌」弹窗：预填最常用的文字样式模板，四个预设可随时替换。
     pub(super) fn open_html_dialog(&mut self) {
         self.html_dialog = HtmlDialog {

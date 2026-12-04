@@ -36,6 +36,20 @@ mod video;
 pub(crate) use self::{attachment::*, diagram::*, frames::*, video::*};
 pub use self::{block::*, inline::*, language::*, lists::*, math::*, media::*, syntax::*};
 
+/// 这次指针事件是否归属当前 UI 层。
+///
+/// `primary_clicked()` / `press_origin()` / `button_pressed()` 是全局的：
+/// 语言下拉这类弹层盖在正文上方时，点弹层里的搜索框也会置位，坐标还是弹层
+/// 的。块级「点留白聚焦 TextEdit」和渲染态「按下即锚定跨块选区」若不看层，
+/// 就会把弹层点击当成正文点击——焦点被抢回代码块，或凭空建出选区把随后
+/// 的输入吃掉（用户报的「搜 Python 时选不中搜索框，反而选了代码」）。
+/// 与帧末空白点击判定同源：只认事件归属本层的指针。
+pub(crate) fn pointer_on_ui_layer(ui: &egui::Ui, p: Pos2) -> bool {
+    ui.ctx()
+        .layer_id_at(p)
+        .is_none_or(|layer| layer == ui.layer_id())
+}
+
 #[derive(Clone, Debug)]
 pub enum Action {
     ToggleTask(usize),

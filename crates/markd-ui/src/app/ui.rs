@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// 编辑区左右上角把手的位置。右侧必须让开垂直滚动条的完整占用宽度
+/// （条宽 + 内外边距），否则折叠按钮会盖在滚动条上，两者都点不中。
+pub(super) fn edge_handle_pos(bounds: egui::Rect, scroll_width: f32) -> (egui::Pos2, egui::Pos2) {
+    const SIZE: egui::Vec2 = egui::vec2(25.0, 46.0);
+    let left = bounds.min;
+    let right = egui::pos2(bounds.max.x - SIZE.x - scroll_width.max(0.0), bounds.min.y);
+    (left, right)
+}
+
 impl MarkdApp {
     /// 固定在窗口最顶部的单行菜单栏（VS Code 风格）。
     /// macOS 下这一行同时充当标题栏：系统红绿灯浮在左端，快捷按钮紧跟其右侧。
@@ -52,23 +61,54 @@ impl MarkdApp {
             // 字号显式写 14：默认正文字号在这条 24pt 高的按钮里显得偏小。
             // 选中态底色用 theme.bg 与下方主界面页面同色，和活动标签的
             // 「一体化」画法保持同一视觉语言。
-            let home_btn = if self.home {
-                egui::Button::selectable(
-                    true,
-                    RichText::new("主界面")
-                        .strong()
-                        .size(14.0)
-                        .color(self.theme.accent),
-                )
-                .fill(self.theme.bg)
+            // 占位仍然只占 24pt（标题栏这一行的排布不变），但按钮实际画在
+            // 和活动标签完全相同的矩形里：顶部上移 2pt、底边贴到标题栏底缘。
+            // 之前 add_sized(24) 让这块盒子只有 24pt，旁边的活动标签是 33.5pt，
+            // 肉眼看就是两个盒子高度不一样。
+            let (home_slot, _) =
+                ui.allocate_exact_size(egui::vec2(HOME_BUTTON_WIDTH, 24.0), egui::Sense::hover());
+            let home_rect = egui::Rect::from_min_max(
+                egui::pos2(home_slot.left(), home_slot.top() - 2.0),
+                egui::pos2(home_slot.right(), TITLEBAR_HEIGHT),
+            );
+            // 自己画底色和文字，不再用 Button：Button 放进 33.5pt 的 put 里会
+            // 把整行交叉高度撑大，旁边的标签反而被挤下去，两块盒子又不对齐。
+            let home_fill = if self.home {
+                self.theme.bg
             } else {
-                egui::Button::selectable(
-                    false,
-                    RichText::new("主界面").size(14.0).color(self.theme.dim),
-                )
+                self.theme.border.gamma_multiply(0.25)
             };
-            if ui
-                .add_sized(egui::vec2(HOME_BUTTON_WIDTH, 24.0), home_btn)
+            ui.painter().rect_filled(
+                home_rect,
+                egui::CornerRadius {
+                    nw: 7,
+                    ne: 7,
+                    sw: 8,
+                    se: 8,
+                },
+                home_fill,
+            );
+            let home_color = if self.home {
+                self.theme.accent
+            } else {
+                self.theme.dim
+            };
+            let home_font = if self.home {
+                self.theme.bold_fmt(14.0, home_color).font_id
+            } else {
+                FontId::proportional(14.0)
+            };
+            // 文字沿 24pt 占位区居中，和活动标签的文字基线保持在同一行。
+            ui.painter().text(
+                egui::pos2(home_rect.center().x, home_slot.center().y),
+                Align2::CENTER_CENTER,
+                "主界面",
+                home_font,
+                home_color,
+            );
+            let home_id = ui.scope_id().with("home_tab");
+            let home_resp = ui.interact(home_rect, home_id, egui::Sense::click());
+            if home_resp
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text("欢迎页与最近打开")
                 .clicked()
@@ -76,10 +116,9 @@ impl MarkdApp {
                 self.home = true;
                 clicked = true;
             }
-            ui.add_space(4.0);
+            ui.add_space(TITLEBAR_HOME_GAP);
             // 已打开的文档排成一行圆角标签：名字，激活标签右侧带 ×。
             if !self.tabs.is_empty() {
-                ui.add_space(6.0);
                 let mut to_switch: Option<usize> = None;
                 let mut to_close: Option<usize> = None;
                 // 给右侧的「+ 新建」和终端图标留够位置，放不下的标签用省略号收口。
@@ -297,10 +336,12 @@ impl MarkdApp {
     ///
     /// 工具条点击后用前后对比判断：这次点击如果打开了这类界面，就让它们保留
     /// 焦点；否则把焦点还给编辑区，光标才能继续闪烁。
-    fn focus_surfaces(&self) -> [bool; 22] {
+    fn focus_surfaces(&self) -> [bool; 24] {
         [
             self.find.open,
             self.palette.open,
+            self.font_color_dialog.open,
+            self.ai_panel_open,
             self.table_dialog,
             self.link_dialog.open,
             self.video_dialog.open,
@@ -330,10 +371,178 @@ impl MarkdApp {
     /// 而且 `view.rs` 在拿不到 `cursor_range` 时会把行尾误当成新光标写回。
     /// 只要这次点击没有打开会抢焦点的弹窗、也没有命令自己指定新焦点，
     /// 就通过 `focus_req` 让下一帧的活动块 TextEdit 重新拿到焦点。
-    fn restore_editor_focus(&mut self, clicked: bool, surfaces_before: [bool; 22]) {
+    fn restore_editor_focus(&mut self, clicked: bool, surfaces_before: [bool; 24]) {
         if clicked && self.focus_surfaces() == surfaces_before && self.editor.focus_req.is_none() {
             self.editor.focus_req = Some(self.editor.active);
         }
+    }
+
+    /// 编辑区左右上角的折叠把手：左键切大纲，右键开 AI 输入面板。
+    ///
+    /// 用独立的 `Area`（Foreground 层）画，不占布局、也不会被 ScrollArea 盖住；
+    /// 自带的层隔离让编辑区的「点空白」判定不会把手上的点击算进去。
+    pub(super) fn editor_edge_handles(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        const SIZE: egui::Vec2 = egui::vec2(25.0, 46.0);
+        let bounds = ui.max_rect();
+        let scroll = &ui.spacing().scroll;
+        let scroll_width = scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin;
+        let (left_at, right_at) = edge_handle_pos(bounds, scroll_width);
+
+        let outline_open = self.config.show_sidebar && self.side_tab == SideTab::Outline;
+        let left_label = if outline_open { "<" } else { ">" };
+        let right_label = if self.ai_panel_open { ">" } else { "<" };
+
+        let draw = |ui: &mut egui::Ui, label: &str, hover: &str, active: bool| -> bool {
+            let (rect, resp) = ui.allocate_exact_size(SIZE, egui::Sense::click());
+            let bg = if resp.hovered() {
+                self.theme.border.gamma_multiply(0.55)
+            } else {
+                self.theme.border.gamma_multiply(0.28)
+            };
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::same(6), bg);
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                label,
+                egui::FontId::proportional(18.0),
+                if active {
+                    self.theme.accent
+                } else {
+                    self.theme.text
+                },
+            );
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(hover)
+                .clicked()
+        };
+
+        let mut left_click = false;
+        egui::Area::new(egui::Id::unique("editor_outline_handle"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(left_at)
+            .show(ctx, |ui| {
+                left_click = draw(
+                    ui,
+                    left_label,
+                    if outline_open {
+                        "收起大纲"
+                    } else {
+                        "显示大纲"
+                    },
+                    outline_open,
+                );
+            });
+        let mut right_click = false;
+        egui::Area::new(egui::Id::unique("editor_ai_handle"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(right_at)
+            .show(ctx, |ui| {
+                right_click = draw(
+                    ui,
+                    right_label,
+                    if self.ai_panel_open {
+                        "关闭 AI 输入面板"
+                    } else {
+                        "打开 AI 输入面板"
+                    },
+                    self.ai_panel_open,
+                );
+            });
+
+        if left_click {
+            let (show, tab, show_outline) =
+                sidebar_click(self.config.show_sidebar, self.side_tab, SideTab::Outline);
+            self.config.show_sidebar = show;
+            self.side_tab = tab;
+            self.config.show_outline = show_outline;
+            self.config.save();
+            self.editor.focus_req = Some(self.editor.active);
+        }
+        if right_click {
+            self.ai_panel_open = !self.ai_panel_open;
+            self.ai_focus = self.ai_panel_open;
+            if !self.ai_panel_open {
+                self.editor.focus_req = Some(self.editor.active);
+            }
+        }
+    }
+
+    /// 右侧 AI 预留面板：输入框 + 发送按钮，暂不接任何后端逻辑。
+    pub(super) fn ai_panel(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("AI 助手").strong().size(15.0));
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Enter 发送，Shift+Enter 换行。功能开发中，暂不调用 AI。")
+                .size(12.0)
+                .color(self.theme.dim),
+        );
+        ui.add_space(8.0);
+
+        // 在 TextEdit 之前拦下回车：否则多行输入框会先插一个换行，再由我们发送。
+        // 只认输入框自己持焦时的裸 Enter；Shift+Enter 留给换行。
+        let input_id = egui::Id::unique("ai_input");
+        // 看按键事件自带的 modifiers，不看 InputState::modifiers：后者来自 RawInput，
+        // 在某些平台/测试里会比按键事件晚一帧，Shift+Enter 会被误判成裸 Enter。
+        let enter_send = ui.memory(|m| m.has_focus(input_id))
+            && ui.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key {
+                            key: egui::Key::Enter,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if !modifiers.shift && !modifiers.ctrl && !modifiers.command
+                    )
+                })
+            });
+        if enter_send {
+            ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+            });
+        }
+
+        let width = ui.available_width().max(120.0);
+        let resp = ui.add(
+            egui::TextEdit::multiline(&mut self.ai_input)
+                .id(input_id)
+                .desired_rows(8)
+                .desired_width(width)
+                .hint_text("在这里输入…"),
+        );
+        if self.ai_focus {
+            resp.request_focus();
+            self.ai_focus = false;
+        }
+        ui.add_space(8.0);
+        let mut send_click = false;
+        ui.horizontal(|ui| {
+            send_click |= ui.button("发送").clicked();
+            if ui.button("清空").clicked() {
+                self.ai_input.clear();
+            }
+            if ui.button("关闭").clicked() {
+                self.ai_panel_open = false;
+                self.editor.focus_req = Some(self.editor.active);
+            }
+        });
+        if enter_send || send_click {
+            self.ai_send();
+        }
+    }
+
+    /// 「发送」的预留实现：暂存内容、清空输入框并给状态栏提示。
+    /// 后面接 AI 时只要在这里发请求，输入/按钮两条入口都不用再改。
+    fn ai_send(&mut self) {
+        let text = self.ai_input.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.ai_last_sent = text;
+        self.ai_input.clear();
+        self.status = "AI 尚未接入：内容已暂存，后续可从这里接后端".to_string();
     }
 
     /// 菜单栏下方的格式工具条。
@@ -411,15 +620,8 @@ impl MarkdApp {
                     ui.add_space(rest - 34.0);
                     let (rect, resp) =
                         ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
-                    // 常驻一个浅色圆角底，让它是「按钮」而不是飘在选项卡行里的裸线；
-                    // 悬停再加深底色并把图标提亮，和标题栏其它小图标同一套反馈。
-                    let bg = if resp.hovered() {
-                        self.theme.dim.gamma_multiply(0.6)
-                    } else {
-                        self.theme.dim.gamma_multiply(0.35)
-                    };
-                    ui.painter()
-                        .rect_filled(rect.shrink(3.0), egui::CornerRadius::same(5), bg);
+                    // 不画底色：图标直接落在选项卡行上，与旁边工具融为一体。
+                    // 反馈只靠图标提亮——悬停时 dim → text，不加圆角底板。
                     toolbar_icon(
                         ui.painter(),
                         rect,
@@ -498,11 +700,11 @@ impl MarkdApp {
                                 // 盒子作为一组居中：横向布局不会替我们做主轴整体居中，
                                 // 所以按当前页的盒子数量算好总宽，先在左侧补空；放不下时补空为 0。
                                 let count = if start {
-                                    17 // 7 标题 + 6 行内格式（含高亮）+ 3 列表 + 引用
+                                    16 // 7 标题 + 7 行内格式（含高亮/字体颜色）+ 1 列表下拉 + 引用
                                 } else if insert {
-                                    16
+                                    15 // 原 6 + 10，警告/提示合并为一个下拉后少一个
                                 } else if advanced {
-                                    9 // 原高级 3 个 + 并入的代码/公式 6 个
+                                    7 // 原高级 3 个 + 代码 3 个 + 1 个公式下拉
                                 } else if tools {
                                     6 // PDF / Pandoc / 文档比对 / 英文比对 / YAML Front Matter / 查找和替换
                                 } else {
@@ -564,6 +766,12 @@ impl MarkdApp {
                                             Command::Highlight,
                                         ),
                                         (
+                                            "font_color",
+                                            "字体颜色",
+                                            "字体颜色：给选中文字（无选区则整行）标上颜色；再选同一段文字并应用同色可取消",
+                                            Command::FontColor,
+                                        ),
+                                        (
                                             "line_break",
                                             "换行",
                                             "换行：段落和表格单元格直接断行，标题/引用/列表插入 <br>",
@@ -576,31 +784,33 @@ impl MarkdApp {
                                         }
                                     }
 
-                                    for (icon, label, hover, cmd) in [
-                                        (
-                                            "list",
-                                            "无序列表",
-                                            "无序列表 (Cmd/Ctrl+Option+U)",
-                                            Command::Bullet,
-                                        ),
-                                        (
-                                            "ordered_list",
-                                            "有序列表",
-                                            "有序列表 (Cmd/Ctrl+Option+O)",
-                                            Command::Ordered,
-                                        ),
-                                        (
-                                            "task_list",
-                                            "任务列表",
-                                            "任务列表 (Cmd/Ctrl+Option+X)",
-                                            Command::Task,
-                                        ),
-                                    ] {
-                                        let r = toolbar_box(ui, icon, label, hover);
-                                        if r.clicked() {
-                                            chosen = Some(cmd);
+                                    // 三种列表收进一个下拉盒，样式与插入页「内容提示」同源。
+                                    let r = toolbar_dropdown_box(
+                                        ui,
+                                        "list_compact",
+                                        "列表",
+                                        "列表：无序 / 有序 / 任务（Cmd/Ctrl+Option+U/O/X）",
+                                    );
+                                    egui::Popup::menu(&r).show(|ui| {
+                                        dropdown_menu_header(ui, &self.theme, "list_compact", "列表");
+                                        ui.separator();
+                                        for (label, icon, cmd) in [
+                                            ("无序列表", "list_compact", Command::Bullet),
+                                            ("有序列表", "ordered_compact", Command::Ordered),
+                                            ("任务列表", "task_compact", Command::Task),
+                                        ] {
+                                            let resp = dropdown_menu_row(
+                                                ui,
+                                                label,
+                                                icon,
+                                                self.theme.accent,
+                                            );
+                                            if resp.clicked() {
+                                                chosen = Some(cmd);
+                                                ui.close();
+                                            }
                                         }
-                                    }
+                                    });
 
                                     // 引用是开关：双击第二击会抵消，直接忽略。
                                     let r = toolbar_box(
@@ -661,18 +871,32 @@ impl MarkdApp {
                                         chosen = Some(Command::Attachment);
                                     }
 
-                                    let r = toolbar_box(
+                                    // 与「内容提示」同款下拉盒：上半 logo、下半文字 + 箭头。
+                                    let r = toolbar_dropdown_box(
                                         ui,
                                         "mermaid",
                                         "Mermaid",
                                         "插入 Mermaid 图表模板",
                                     );
                                     egui::Popup::menu(&r).show(|ui| {
+                                        dropdown_menu_header(
+                                            ui,
+                                            &self.theme,
+                                            "diagram",
+                                            "Mermaid 图表",
+                                        );
+                                        ui.separator();
                                         egui::ScrollArea::vertical().max_height(460.0).show(
                                             ui,
                                             |ui| {
                                                 for (label, template) in MERMAID_TEMPLATES {
-                                                    if ui.button(*label).clicked() {
+                                                    let resp = dropdown_menu_row(
+                                                        ui,
+                                                        label,
+                                                        "diagram",
+                                                        self.theme.accent,
+                                                    );
+                                                    if resp.clicked() {
                                                         chosen_tpl = Some(*template);
                                                         ui.close();
                                                     }
@@ -696,18 +920,6 @@ impl MarkdApp {
                                             "分隔线",
                                             "插入分隔线 (Cmd/Ctrl+Option+-)",
                                             Command::Rule,
-                                        ),
-                                        (
-                                            "warning",
-                                            "警告",
-                                            "插入警告框：`> [!WARNING]` 引用块，预览为蓝色信息圈 + 左色条",
-                                            Command::WarningBox,
-                                        ),
-                                        (
-                                            "tip",
-                                            "提示",
-                                            "插入提示框：`> [!TIP]` 引用块，预览为绿色灯泡 + 左色条",
-                                            Command::TipBox,
                                         ),
                                         (
                                             "chart",
@@ -741,6 +953,78 @@ impl MarkdApp {
                                             chosen = Some(cmd);
                                         }
                                     }
+
+                                    // 原「警告」「提示」两个盒子合并为一个下拉盒：
+                                    // 上半 logo 图标，下半文字 + 箭头；菜单顶部 logo，
+                                    // 下方五项左文字右图标。
+                                    let r = toolbar_dropdown_box(
+                                        ui,
+                                        "callout",
+                                        "内容提示",
+                                        "插入提示框：提醒 / 建议 / 重要 / 注意 / 警告",
+                                    );
+                                    egui::Popup::menu(&r).show(|ui| {
+                                        callout_menu_header(ui, &self.theme);
+                                        ui.separator();
+                                        let dark = self.theme.kind.is_dark();
+                                        for (kind, icon, light, deep) in [
+                                            (
+                                                crate::ast::CalloutKind::Note,
+                                                "note",
+                                                Color32::from_rgb(47, 128, 237),
+                                                Color32::from_rgb(110, 168, 254),
+                                            ),
+                                            (
+                                                crate::ast::CalloutKind::Tip,
+                                                "tip",
+                                                Color32::from_rgb(46, 158, 91),
+                                                Color32::from_rgb(86, 200, 128),
+                                            ),
+                                            (
+                                                crate::ast::CalloutKind::Important,
+                                                "important",
+                                                Color32::from_rgb(130, 80, 223),
+                                                Color32::from_rgb(179, 157, 255),
+                                            ),
+                                            (
+                                                crate::ast::CalloutKind::Caution,
+                                                "caution",
+                                                Color32::from_rgb(217, 119, 6),
+                                                Color32::from_rgb(245, 185, 113),
+                                            ),
+                                            (
+                                                crate::ast::CalloutKind::Warning,
+                                                "warning",
+                                                Color32::from_rgb(220, 38, 38),
+                                                Color32::from_rgb(248, 113, 113),
+                                            ),
+                                        ] {
+                                            let resp = dropdown_menu_row(
+                                                ui,
+                                                kind.title(),
+                                                icon,
+                                                if dark { deep } else { light },
+                                            );
+                                            if resp.clicked() {
+                                                chosen = Some(match kind {
+                                                    crate::ast::CalloutKind::Note => {
+                                                        Command::NoteBox
+                                                    }
+                                                    crate::ast::CalloutKind::Tip => Command::TipBox,
+                                                    crate::ast::CalloutKind::Important => {
+                                                        Command::ImportantBox
+                                                    }
+                                                    crate::ast::CalloutKind::Caution => {
+                                                        Command::CautionBox
+                                                    }
+                                                    crate::ast::CalloutKind::Warning => {
+                                                        Command::WarningBox
+                                                    }
+                                                });
+                                                ui.close();
+                                            }
+                                        }
+                                    });
                                 }
 
                                 // 「工具」页：PDF 导出、Pandoc 导出，以及两个比对占位入口。
@@ -806,9 +1090,8 @@ impl MarkdApp {
                                     }
                                 }
 
-                                // 「高级」页：原快照 / 关系图 / 统计 3 个，加上从已隐藏的
-                                // 「代码和公式」页迁来的 6 个（行内/块公式、公式代码块、
-                                // 行内/块代码、代码组），共 9 个盒子。
+                                // 「高级」页：原快照 / 关系图 / 统计 3 个，加上代码 3 个
+                                // （行内/块代码、代码组）与一个公式下拉盒，共 7 个盒子。
                                 if advanced {
                                     for (icon, label, cmd) in [
                                         ("snapshot", "快照", Command::Snapshot),
@@ -821,24 +1104,6 @@ impl MarkdApp {
                                         }
                                     }
                                     for (icon, label, hover, cmd) in [
-                                        (
-                                            "formula",
-                                            "行内公式",
-                                            "插入行内公式 $...$",
-                                            Command::InlineMath,
-                                        ),
-                                        (
-                                            "formula",
-                                            "公式块",
-                                            "插入公式块 $$...$$ (Cmd/Ctrl+Option+B)",
-                                            Command::Math,
-                                        ),
-                                        (
-                                            "formula",
-                                            "代码块公式",
-                                            "插入 ```math 公式代码块",
-                                            Command::MathCode,
-                                        ),
                                         (
                                             "code",
                                             "行内代码",
@@ -863,6 +1128,34 @@ impl MarkdApp {
                                             chosen = Some(cmd);
                                         }
                                     }
+
+                                    // 三种公式收进一个下拉盒，与内容提示/列表/Mermaid 同款。
+                                    let r = toolbar_dropdown_box(
+                                        ui,
+                                        "formula_compact",
+                                        "公式",
+                                        "公式：行内 / LaTeX块 / math代码块",
+                                    );
+                                    egui::Popup::menu(&r).show(|ui| {
+                                        dropdown_menu_header(ui, &self.theme, "formula_compact", "公式");
+                                        ui.separator();
+                                        for (label, cmd) in [
+                                            ("行内公式", Command::InlineMath),
+                                            ("LaTeX公式块", Command::Math),
+                                            ("math代码块公式", Command::MathCode),
+                                        ] {
+                                            let resp = dropdown_menu_row(
+                                                ui,
+                                                label,
+                                                "formula_compact",
+                                                self.theme.accent,
+                                            );
+                                            if resp.clicked() {
+                                                chosen = Some(cmd);
+                                                ui.close();
+                                            }
+                                        }
+                                    });
                                 }
                             },
                         );
@@ -884,32 +1177,32 @@ impl MarkdApp {
         ui.style_mut().interaction.selectable_labels = false;
         if self.config.show_sidebar_header {
             ui.horizontal(|ui| {
-                // 只显示当前页签名（文件 / 大纲），切换入口在底部状态栏。
-                let name = match self.side_tab {
-                    SideTab::Files => "文件",
-                    SideTab::Outline => "大纲",
-                };
-                ui.label(RichText::new(name).small().strong().color(self.theme.text));
-                // 大纲页签：一键展开 / 折叠全部
+                // 页头不再写「文件 / 大纲」：切换入口在底部状态栏，文字留白更干净。
+                // 大纲页签只放一枚「收起」图标，点一下在收起/取消收起之间切换。
                 if self.side_tab == SideTab::Outline {
-                    if ui.small_button("展开").clicked() {
-                        self.outline_folded.clear();
-                    }
-                    if ui
-                        .small_button("折叠")
-                        .on_hover_text("折叠所有含小节的标题")
-                        .clicked()
-                    {
-                        for (i, item) in self.outline.iter().enumerate() {
-                            if self
-                                .outline
-                                .get(i + 1)
-                                .is_some_and(|n| n.level > item.level)
-                            {
-                                self.outline_folded.insert(i);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let any_folded = !self.outline_folded.is_empty();
+                        let hover = if any_folded {
+                            "取消收起"
+                        } else {
+                            "收起全部小节"
+                        };
+                        if ui.small_button("«").on_hover_text(hover).clicked() {
+                            if any_folded {
+                                self.outline_folded.clear();
+                            } else {
+                                for (i, item) in self.outline.iter().enumerate() {
+                                    if self
+                                        .outline
+                                        .get(i + 1)
+                                        .is_some_and(|n| n.level > item.level)
+                                    {
+                                        self.outline_folded.insert(i);
+                                    }
+                                }
                             }
                         }
-                    }
+                    });
                 }
             });
             ui.separator();

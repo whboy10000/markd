@@ -351,7 +351,8 @@ pub(crate) fn text_response(
             && p.x >= band_left
             && p.x <= band_right
     });
-    if pressed_now && press_in_viewport && press_hit {
+    let press_on_ui_layer = press_origin.is_some_and(|p| pointer_on_ui_layer(ui, p));
+    if pressed_now && press_in_viewport && press_hit && press_on_ui_layer {
         if let Some(p) = press_origin {
             let local = p - text_origin;
             let (cell, caret) = press_cells(&galley, local);
@@ -365,13 +366,20 @@ pub(crate) fn text_response(
         && env.cross_sel.is_some()
         && pointer_down
         && over_this
+        && pointer.is_some_and(|p| pointer_on_ui_layer(ui, p))
     {
         if let Some(p) = pointer {
             let local = p - text_origin;
             let c = galley.cursor_from_pos(local).index.0;
             env.actions.push(Action::CrossDrag(idx, c, false));
         }
-    } else if !pressed_now && press_in_viewport && pointer_down && in_viewport && over_this {
+    } else if !pressed_now
+        && press_in_viewport
+        && pointer_down
+        && in_viewport
+        && over_this
+        && pointer.is_some_and(|p| pointer_on_ui_layer(ui, p))
+    {
         // 拖动起点不在渲染态块上（最常见：起点在活动块的 TextEdit 里，被它
         // 吃掉了按下事件），拖到本块时才建立跨块选区：以活动块的光标为锚点。
         // 没有这条，从编辑态段落往下拖就完全选不中（用户反馈的"断断续续"）。

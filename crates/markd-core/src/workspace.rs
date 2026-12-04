@@ -42,6 +42,12 @@ fn default_sidebar_width() -> f32 {
     189.0
 }
 
+fn default_outline_width() -> f32 {
+    // 8 厘米：长标题在 5cm 的侧栏里经常只显示一半，大纲单独给更宽的一档。
+    // 8 / 2.54 * 96 ≈ 302。
+    302.0
+}
+
 fn default_show_line_numbers() -> bool {
     false
 }
@@ -75,6 +81,9 @@ pub struct Config {
     pub show_sidebar_header: bool,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: f32,
+    /// 大纲侧栏宽度（与文件树分开）：标题可能很长，默认比文件栏宽。
+    #[serde(default = "default_outline_width")]
+    pub outline_width: f32,
     #[serde(default = "default_show_workspace_bar")]
     pub show_workspace_bar: bool,
     /// 编辑区上方的格式工具条；首次启动默认隐藏，可在偏好设置中打开。
@@ -292,6 +301,7 @@ impl Default for Config {
             workspace: None,
             show_sidebar_header: true,
             sidebar_width: 189.0,
+            outline_width: 302.0,
             show_workspace_bar: false,
             show_toolbar: false,
             show_line_numbers: false,
@@ -582,6 +592,7 @@ mod tests {
         assert!(!c.theme_follow_system, "老配置不该凭空开启跟随系统");
         assert!(c.show_sidebar_header);
         assert_eq!(c.sidebar_width, 189.0);
+        assert_eq!(c.outline_width, 302.0, "老配置缺大纲宽度时要落 8cm");
         assert!(!c.show_workspace_bar);
         // 旧配置缺字段时保留工具条，避免老用户升级后功能栏突然消失。
         assert!(c.show_toolbar);
@@ -633,6 +644,7 @@ mod tests {
         c.show_sidebar_header = false;
         c.show_outline = false;
         c.sidebar_width = 320.0;
+        c.outline_width = 380.0;
         c.show_workspace_bar = true;
         c.show_toolbar = false;
         let s = serde_json::to_string(&c).unwrap();
@@ -640,6 +652,7 @@ mod tests {
         assert!(!back.show_sidebar_header);
         assert!(!back.show_outline);
         assert_eq!(back.sidebar_width, 320.0);
+        assert_eq!(back.outline_width, 380.0);
         assert!(back.show_workspace_bar);
         assert!(!back.show_toolbar);
     }

@@ -3,6 +3,12 @@
 use super::*;
 
 impl MarkdApp {
+    /// 五种提示框共用同一插入口径：标记行 + 一条空正文行，光标停在 `> ` 后。
+    fn insert_callout(&mut self, kind: crate::ast::CalloutKind) {
+        let template = format!("> {}\n> ", kind.marker());
+        editor::insert_template(&mut self.doc, &mut self.editor, &template);
+    }
+
     pub(super) fn execute(&mut self, cmd: Command, ctx: &egui::Context) {
         match cmd {
             // 直接新建，不弹窗；命名留到保存时
@@ -118,6 +124,7 @@ impl MarkdApp {
                 editor::wrap(&mut self.doc, &mut self.editor, "<u>", "</u>", true)
             }
             Command::Highlight => editor::wrap(&mut self.doc, &mut self.editor, "==", "==", true),
+            Command::FontColor => self.open_font_color_dialog(),
             Command::Code => editor::wrap(&mut self.doc, &mut self.editor, "`", "`", true),
             // 换行按钮：段落插真实换行（编辑态立刻断行），其余块插 `<br>` 标签。
             // 表格走单元格草稿，普通块直接改块源码；两种写法导出 HTML 都是 `<br/>`。
@@ -170,13 +177,12 @@ impl MarkdApp {
             // 与标题/列表按钮一致走 apply_prefix；这样回车继承逻辑才能衔接。
             Command::Task => editor::apply_prefix(&mut self.doc, &mut self.editor, "- [ ] "),
             Command::Rule => editor::insert_template(&mut self.doc, &mut self.editor, "---"),
-            // 光标落在 `> ` 之后，直接打字就是框内正文；失焦后渲染成蓝色信息圈。
-            Command::WarningBox => {
-                editor::insert_template(&mut self.doc, &mut self.editor, "> [!WARNING]\n> ")
-            }
-            Command::TipBox => {
-                editor::insert_template(&mut self.doc, &mut self.editor, "> [!TIP]\n> ")
-            }
+            // 光标落在 `> ` 之后，直接打字就是框内正文；失焦后渲染成对应语义色。
+            Command::NoteBox => self.insert_callout(crate::ast::CalloutKind::Note),
+            Command::TipBox => self.insert_callout(crate::ast::CalloutKind::Tip),
+            Command::ImportantBox => self.insert_callout(crate::ast::CalloutKind::Important),
+            Command::CautionBox => self.insert_callout(crate::ast::CalloutKind::Caution),
+            Command::WarningBox => self.insert_callout(crate::ast::CalloutKind::Warning),
             // 和 Typora 一样：先问几行几列，再插入
             Command::Table => self.table_dialog = true,
             Command::Math => {

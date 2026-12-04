@@ -494,6 +494,7 @@ fn test_app() -> MarkdApp {
         video_dialog: Default::default(),
         attachment_dialog: Default::default(),
         html_dialog: Default::default(),
+        font_color_dialog: Default::default(),
         pandoc_dialog: Default::default(),
         file_downloads: Vec::new(),
         pandoc: pandoc_export::PandocExport::new(),
@@ -518,6 +519,10 @@ fn test_app() -> MarkdApp {
         home: true,
         toolbar_tab: ToolbarTab::Start,
         toolbar_collapsed: false,
+        ai_panel_open: false,
+        ai_input: String::new(),
+        ai_last_sent: String::new(),
+        ai_focus: false,
         tabs: Vec::new(),
         active: 0,
         untitled_seq: 0,
@@ -4045,10 +4050,10 @@ fn backspace_at_first_char_of_code_block_keeps_it_code() {
     assert_eq!(app.editor.last_cursor, 0, "光标应原地不动");
 }
 
-/// 原「插入」页的「公式」下拉已拆成三个独立盒子，只放在「代码和公式」选项卡。
+/// 三种公式收进一个下拉盒：外观与内容提示同源，点各行插入对应模板。
 #[test]
-fn toolbar_formula_boxes_are_flat_in_code_formula_tab() {
-    let labels = ["行内公式", "公式块", "代码块公式"];
+fn toolbar_formula_dropdown_applies_selected_template() {
+    let labels = ["行内公式", "LaTeX公式块", "math代码块公式"];
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -4068,6 +4073,14 @@ fn toolbar_formula_boxes_are_flat_in_code_formula_tab() {
             _ => None,
         })
     };
+    let any_text = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
     let click =
         |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame, p: egui::Pos2| {
             run_real_frame(
@@ -4082,7 +4095,7 @@ fn toolbar_formula_boxes_are_flat_in_code_formula_tab() {
             }
         };
 
-    // 插入页不再有汇总「公式」下拉，也不平铺这三项。
+    // 插入页没有公式入口。
     app.toolbar_tab = ToolbarTab::Insert;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     for label in labels.iter().chain(std::iter::once(&"公式")) {
@@ -4092,31 +4105,61 @@ fn toolbar_formula_boxes_are_flat_in_code_formula_tab() {
         );
     }
 
-    // 代码和公式页：三个盒子平铺，点哪个就插哪个。
+    // 高级页：三个独立盒子消失，换成一个同款下拉盒。
     app.toolbar_tab = ToolbarTab::Advanced;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     for label in labels {
         assert!(
-            top(&shapes, label).is_some(),
-            "代码和公式页应有独立的「{label}」盒子"
+            top(&shapes, label).is_none(),
+            "「{label}」已并入公式下拉，不该再单独占一个盒子"
         );
     }
-    let math_code = top(&shapes, "代码块公式").expect("代码块公式盒子");
-    click(&mut app, &ctx, &mut frame, math_code);
+    let btn = top(&shapes, "公式").expect("高级页应有「公式」下拉按钮");
+    let btn_rect = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if (r.rect.width() - TOOLBOX_WIDTH).abs() < 0.5
+                    && (r.rect.height() - TOOLBOX_HEIGHT).abs() < 0.5
+                    && r.rect.contains(btn) =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("公式下拉应与内容提示用同尺寸盒子");
     assert!(
-        app.doc.source().contains("```math"),
-        "点「代码块公式」应插入公式代码块，实际 {:?}",
-        app.doc.source()
+        btn.y > btn_rect.top() + TOOLBOX_HEIGHT * 0.5,
+        "下半区写文字，上半区留给 logo"
     );
 
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let inline = top(&shapes, "行内公式").expect("行内公式盒子");
-    click(&mut app, &ctx, &mut frame, inline);
-    assert!(
-        app.doc.source().contains("$E = mc^2$"),
-        "点「行内公式」应插入行内公式，实际 {:?}",
-        app.doc.source()
-    );
+    for (label, want) in [
+        ("行内公式", "$E = mc^2$"),
+        ("LaTeX公式块", "$$\nE = mc^2\n$$"),
+        ("math代码块公式", "```math"),
+    ] {
+        app.new_document();
+        for _ in 0..3 {
+            run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+        }
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        let btn = top(&shapes, "公式").expect("公式下拉按钮");
+        click(&mut app, &ctx, &mut frame, btn);
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        for item in labels {
+            assert!(
+                any_text(&shapes, item).is_some(),
+                "下拉菜单应显示「{item}」"
+            );
+        }
+        let row = any_text(&shapes, label).expect("菜单选项");
+        click(&mut app, &ctx, &mut frame, row);
+        assert!(
+            app.doc.source().contains(want),
+            "点「{label}」应插入 {want:?}，实际 {:?}",
+            app.doc.source()
+        );
+    }
 }
 
 /// 回归：点击引用进入编辑态，左侧竖线必须停在原地——横坐标、线宽、线高
@@ -4385,6 +4428,50 @@ fn titlebar_is_one_centimeter_tall_and_centered() {
     );
 }
 
+/// 标题栏「主界面」按钮和活动标签必须是同高、上下对齐的两块盒子。
+#[test]
+fn titlebar_home_button_matches_active_tab_height() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.new_document();
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let boxes: Vec<egui::Rect> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if r.rect.top() < TITLEBAR_HEIGHT
+                    && r.rect.height() > 30.0
+                    && r.rect.width() < 400.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    let home = boxes
+        .iter()
+        .find(|r| (r.width() - HOME_BUTTON_WIDTH).abs() < 0.5)
+        .expect("标题栏应有主界面按钮盒子");
+    let tab = boxes
+        .iter()
+        .find(|r| (r.width() - TAB_CHIP_WIDTH).abs() < 0.5)
+        .expect("标题栏应有活动标签盒子");
+    assert!(
+        (home.height() - tab.height()).abs() < 0.01,
+        "两个盒子高度应一致：主界面 {home:?}，标签 {tab:?}"
+    );
+    assert!(
+        (home.top() - tab.top()).abs() < 0.01 && (home.bottom() - tab.bottom()).abs() < 0.01,
+        "两个盒子上下缘应对齐：主界面 {home:?}，标签 {tab:?}"
+    );
+    let gap = tab.left() - home.right();
+    assert!(
+        (4.0..=14.0).contains(&gap),
+        "主界面与第一个标签之间应留一小段缝（原 26pt 太远）：{gap:.2}pt"
+    );
+}
+
 /// 标题栏只剩「主界面」入口：点它回首页，但不关闭已有文档。
 #[test]
 fn titlebar_main_view_button_returns_home() {
@@ -4446,7 +4533,8 @@ fn titlebar_main_view_width_and_plus_button() {
     let home = center("主界面").expect("标题栏应有「主界面」按钮");
     let plus = center("+").expect("标题栏应有「+ 新建」按钮");
     let spacing = ctx.style_of(egui::Theme::Dark).spacing.item_spacing.x;
-    let expected = HOME_BUTTON_WIDTH / 2.0 + 4.0 + spacing + NEW_TAB_BUTTON_WIDTH / 2.0;
+    let expected =
+        HOME_BUTTON_WIDTH / 2.0 + TITLEBAR_HOME_GAP + spacing + NEW_TAB_BUTTON_WIDTH / 2.0;
     assert!(
         (plus.x - home.x - expected).abs() < 2.0,
         "主界面/新建按钮宽度不符：文字中心间距 {}，按 3 cm / 40 pt 应为 {expected}",
@@ -4741,14 +4829,23 @@ fn toolbar_buttons_are_independent_icon_text_boxes() {
     );
 }
 
-/// 无序 / 有序 / 任务列表已拆成三个独立盒子，不再收在「列表」下拉里。
+/// 三种列表收进一个下拉盒：外观与内容提示同源，点各行仍套用对应前缀。
 #[test]
-fn toolbar_list_commands_are_three_separate_boxes() {
+fn toolbar_list_dropdown_applies_selected_prefix() {
     fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
         shapes.iter().find_map(|cs| match &cs.shape {
             egui::Shape::Text(t) if t.galley.text() == label => {
                 let p = t.pos + t.galley.rect.center().to_vec2();
                 (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+    }
+
+    fn any_text(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
             }
             _ => None,
         })
@@ -4772,16 +4869,29 @@ fn toolbar_list_commands_are_three_separate_boxes() {
     app.home = false; // 工具条只在编辑态显示
     let mut frame = eframe::Frame::_new_kittest();
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-
     for label in ["无序列表", "有序列表", "任务列表"] {
         assert!(
-            label_pos(&shapes, label).is_some(),
-            "开始页应有独立的「{label}」盒子"
+            label_pos(&shapes, label).is_none(),
+            "「{label}」已并入列表下拉，不该再单独占一个盒子"
         );
     }
+    let btn = label_pos(&shapes, "列表").expect("开始页应有「列表」下拉按钮");
+    let btn_rect = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if (r.rect.width() - TOOLBOX_WIDTH).abs() < 0.5
+                    && (r.rect.height() - TOOLBOX_HEIGHT).abs() < 0.5
+                    && r.rect.contains(btn) =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("列表下拉应与内容提示用同尺寸盒子");
     assert!(
-        label_pos(&shapes, "列表").is_none(),
-        "不应再有汇总的「列表」下拉"
+        btn.y > btn_rect.top() + TOOLBOX_HEIGHT * 0.5,
+        "下半区写文字，上半区留给 logo"
     );
 
     for (label, want) in [
@@ -4800,8 +4910,17 @@ fn toolbar_list_commands_are_three_separate_boxes() {
             vec![egui::Event::Text("甲".into())],
         );
         let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-        let p = label_pos(&shapes, label).unwrap_or_else(|| panic!("未找到「{label}」"));
-        click(&ctx, &mut app, &mut frame, p);
+        let btn = label_pos(&shapes, "列表").expect("列表下拉按钮");
+        click(&ctx, &mut app, &mut frame, btn);
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        for item in ["无序列表", "有序列表", "任务列表"] {
+            assert!(
+                any_text(&shapes, item).is_some(),
+                "下拉菜单应显示「{item}」"
+            );
+        }
+        let row = any_text(&shapes, label).expect("菜单选项");
+        click(&ctx, &mut app, &mut frame, row);
         assert!(
             app.doc.source().starts_with(want),
             "点「{label}」应把当前段转成 {want} 前缀，实际 {:?}",
@@ -4935,8 +5054,8 @@ fn toolbar_insert_items_are_separate_boxes() {
     let labels = [
         "表格",
         "分隔线",
-        "警告",
-        "提示",
+        "内容提示",
+        "Mermaid",
         "图表",
         "流程图",
         "脚注",
@@ -4970,13 +5089,19 @@ fn toolbar_insert_items_are_separate_boxes() {
             "插入页应有独立的「{label}」盒子"
         );
     }
+    for label in ["警告", "提示"] {
+        assert!(
+            label_pos(&shapes, label).is_none(),
+            "「{label}」已并入内容提示下拉，不该再单独占一个盒子"
+        );
+    }
     // 公式 / 代码两组下拉连同展开项都已迁到「代码和公式」页。
     for label in [
         "公式",
         "代码",
         "行内公式",
-        "公式块",
-        "代码块公式",
+        "LaTeX公式块",
+        "math代码块公式",
         "行内代码",
         "代码块",
         "代码组",
@@ -4991,8 +5116,6 @@ fn toolbar_insert_items_are_separate_boxes() {
     for (label, expect) in [
         ("表格", None),
         ("分隔线", Some("---")),
-        ("警告", Some("> [!WARNING]")),
-        ("提示", Some("> [!TIP]")),
         ("图表", Some("```mermaid")),
         ("流程图", Some("```mermaid")),
         ("脚注", Some("[^1]:")),
@@ -5018,6 +5141,220 @@ fn toolbar_insert_items_are_separate_boxes() {
             ),
         }
     }
+}
+
+/// 内容提示下拉：按钮上 logo 下文字+箭头，菜单顶部 logo 区、下方五项左文字右图标；
+/// 点其中一项应写入对应 marker，而不是仍走原来两个独立按钮。
+#[test]
+fn toolbar_callout_dropdown_inserts_selected_kind() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.new_document();
+    app.toolbar_tab = ToolbarTab::Insert;
+    app.home = false;
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            for ev in [
+                vec![egui::Event::PointerMoved(p)],
+                vec![pointer_button(p, true)],
+                vec![pointer_button(p, false)],
+            ] {
+                run_real_frame_stable_ext(ctx, app, frame, ev);
+            }
+            for _ in 0..2 {
+                run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            }
+        };
+    let any_text = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let btn = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t)
+                if t.galley.text() == "内容提示"
+                    && t.pos.y > TOOLBOX_AREA_TOP
+                    && t.pos.y < TOP_BARS_HEIGHT =>
+            {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("插入页应有内容提示下拉按钮");
+    let btn_rect = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if (r.rect.width() - TOOLBOX_WIDTH).abs() < 0.5
+                    && (r.rect.height() - TOOLBOX_HEIGHT).abs() < 0.5
+                    && r.rect.contains(btn) =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("内容提示应有与参考图同尺寸的圆角盒");
+    assert!(
+        btn.y > btn_rect.top() + TOOLBOX_HEIGHT * 0.5,
+        "文字应在盒子下半区，上半留给 logo 图标"
+    );
+
+    click(&ctx, &mut app, &mut frame, btn);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for label in [
+        "内容提示框",
+        "提醒内容",
+        "建议内容",
+        "重要内容",
+        "注意内容",
+        "警告内容",
+    ] {
+        assert!(
+            any_text(&shapes, label).is_some(),
+            "下拉菜单应显示「{label}」，实际文字: {:?}",
+            shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        );
+    }
+
+    let center_y = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<f32> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some((t.pos + t.galley.rect.center().to_vec2()).y)
+            }
+            _ => None,
+        })
+    };
+    let header_y = center_y(&shapes, "内容提示框").expect("菜单顶部 logo 标题");
+    for label in ["提醒内容", "建议内容", "重要内容", "注意内容", "警告内容"] {
+        assert!(
+            center_y(&shapes, label).expect("菜单选项") > header_y,
+            "「{label}」应排在 logo 标题下方"
+        );
+    }
+
+    let caution = any_text(&shapes, "注意内容").expect("注意内容选项");
+    click(&ctx, &mut app, &mut frame, caution);
+    assert!(
+        app.doc.source().contains("> [!CAUTION]"),
+        "点「注意内容」应插入对应标记，实际 {:?}",
+        app.doc.source()
+    );
+}
+
+/// Mermaid 下拉与内容提示同款：同样的按钮盒尺寸与文字位置，菜单同为 logo 头 +
+/// 下方左文字右图标；点模板仍能插入 mermaid 围栏。
+#[test]
+fn toolbar_mermaid_dropdown_matches_callout_style() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.new_document();
+    app.toolbar_tab = ToolbarTab::Insert;
+    app.home = false;
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            for ev in [
+                vec![egui::Event::PointerMoved(p)],
+                vec![pointer_button(p, true)],
+                vec![pointer_button(p, false)],
+            ] {
+                run_real_frame_stable_ext(ctx, app, frame, ev);
+            }
+            for _ in 0..2 {
+                run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            }
+        };
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let button = |shapes: &[egui::epaint::ClippedShape], label: &str| {
+        let p = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text() == label
+                        && t.pos.y > TOOLBOX_AREA_TOP
+                        && t.pos.y < TOP_BARS_HEIGHT =>
+                {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("插入页应有「{label}」下拉按钮"));
+        let rect = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r)
+                    if (r.rect.width() - TOOLBOX_WIDTH).abs() < 0.5
+                        && (r.rect.height() - TOOLBOX_HEIGHT).abs() < 0.5
+                        && r.rect.contains(p) =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("下拉按钮应与工具盒同尺寸");
+        (p, rect)
+    };
+    let (hint, hint_rect) = button(&shapes, "内容提示");
+    let (mermaid, mermaid_rect) = button(&shapes, "Mermaid");
+    assert!(
+        ((hint.y - hint_rect.top()) - (mermaid.y - mermaid_rect.top())).abs() < 0.5,
+        "两个下拉的文字都应在下半区同一高度：{hint:?} {mermaid:?}"
+    );
+    assert!(
+        hint.y > hint_rect.top() + TOOLBOX_HEIGHT * 0.5
+            && mermaid.y > mermaid_rect.top() + TOOLBOX_HEIGHT * 0.5,
+        "上半区留给 logo，文字在下半区"
+    );
+
+    click(&ctx, &mut app, &mut frame, mermaid);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let text_y = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<f32> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some((t.pos + t.galley.rect.center().to_vec2()).y)
+            }
+            _ => None,
+        })
+    };
+    let header_y = text_y(&shapes, "Mermaid 图表").expect("Mermaid 菜单顶部 logo 标题");
+    let row_y = text_y(&shapes, "饼图").expect("菜单应有模板行");
+    assert!(row_y > header_y, "模板行应排在 logo 标题下方");
+    let row = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "饼图" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("饼图选项");
+    click(&ctx, &mut app, &mut frame, row);
+    assert!(
+        app.doc.source().contains("```mermaid"),
+        "点模板应插入 mermaid 围栏，实际 {:?}",
+        app.doc.source()
+    );
 }
 
 /// 七个功能区选项卡：开始/插入/高级有按钮，其余先留白；点选项卡能来回切。
@@ -5079,23 +5416,14 @@ fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
     click(&ctx, &mut app, &mut frame, tab);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert_eq!(app.toolbar_tab, ToolbarTab::Advanced);
-    for label in [
-        "行内公式",
-        "公式块",
-        "代码块公式",
-        "行内代码",
-        "代码块",
-        "代码组",
-        "快照",
-        "关系图",
-        "统计",
-    ] {
+    for label in ["行内代码", "代码块", "代码组", "快照", "关系图", "统计"] {
         assert!(toolbox_text(&shapes, label), "高级页应有「{label}」盒子");
     }
     assert!(
-        !toolbox_text(&shapes, "公式") && !toolbox_text(&shapes, "代码"),
-        "两组下拉已拆开，不该再有汇总的「公式」/「代码」盒子"
+        toolbox_text(&shapes, "公式"),
+        "三种公式已收进「公式」下拉盒"
     );
+    assert!(!toolbox_text(&shapes, "代码"), "不该再有汇总的「代码」盒子");
 
     // 「视图」仍是留白占位，点它不该画出工具盒子。
     let tab = text_center(&shapes, "视图", tab_range.0, tab_range.1);
@@ -5280,6 +5608,69 @@ fn toolbar_collapse_button_folds_tool_area() {
     );
 }
 
+/// 工具区折叠按钮只画 chevron，不画圆角底色——图标要融进选项卡行。
+#[test]
+fn toolbar_collapse_chevron_has_no_background() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    let mut frame = eframe::Frame::_new_kittest();
+
+    fn chevron_center(shapes: &[egui::epaint::ClippedShape]) -> egui::Pos2 {
+        let pts: Vec<egui::Pos2> = shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::LineSegment { points, .. }
+                    if points[0].y > TITLEBAR_HEIGHT
+                        && points[1].y < TITLEBAR_HEIGHT + TOOLBAR_RESERVED_HEIGHT
+                        && points[0].x > 1150.0 =>
+                {
+                    Some(*points)
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(!pts.is_empty(), "选项卡行最右侧应有折叠 chevron");
+        let xs: Vec<f32> = pts.iter().map(|p| p.x).collect();
+        let ys: Vec<f32> = pts.iter().map(|p| p.y).collect();
+        egui::pos2(
+            (xs.iter().copied().fold(f32::INFINITY, f32::min)
+                + xs.iter().copied().fold(f32::NEG_INFINITY, f32::max))
+                * 0.5,
+            (ys.iter().copied().fold(f32::INFINITY, f32::min)
+                + ys.iter().copied().fold(f32::NEG_INFINITY, f32::max))
+                * 0.5,
+        )
+    }
+    fn assert_no_pad(shapes: &[egui::epaint::ClippedShape], p: egui::Pos2) {
+        let pads = shapes
+            .iter()
+            .filter(|cs| {
+                matches!(&cs.shape, egui::Shape::Rect(r)
+                    if r.fill != egui::Color32::TRANSPARENT
+                        && (16.0..20.0).contains(&r.rect.width())
+                        && (16.0..20.0).contains(&r.rect.height())
+                        && r.corner_radius.sw > 0
+                        && r.rect.contains(p))
+            })
+            .count();
+        assert_eq!(pads, 0, "折叠图标周围不该有圆角底色（{p:?}）");
+    }
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = chevron_center(&shapes);
+    assert_no_pad(&shapes, p);
+    // 悬停态也不许冒出底板（旧实现 hover 时底色反而更深）。
+    let (shapes, _) = run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p)],
+    );
+    assert_no_pad(&shapes, chevron_center(&shapes));
+}
+
 /// 工具盒子放得下时整组居中；21 个盒子在 1280 宽窗口放不下，改为单行横向滚动。
 #[test]
 fn toolbar_button_boxes_are_centered() {
@@ -5308,7 +5699,7 @@ fn toolbar_button_boxes_are_centered() {
         (left + right) * 0.5
     }
 
-    // 1280 宽：开始页 17 个盒子（含迁入的「高亮」）越来越多，可能超出宽度；
+    // 1280 宽：开始页 16 个盒子（含「高亮」「字体颜色」、列表下拉）可能超出宽度；
     // 无论如何都只占一行，放不下时从左侧铺到右侧（横向滚动），放得下时整组居中。
     let ctx = egui::Context::default();
     let mut app = test_app();
@@ -5317,8 +5708,8 @@ fn toolbar_button_boxes_are_centered() {
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let rects = box_rects(&shapes);
     assert!(
-        rects.len() <= 17,
-        "开始页最多 17 个盒子，实际 {}",
+        rects.len() <= 16,
+        "开始页最多 16 个盒子，实际 {}",
         rects.len()
     );
     let left = rects.iter().map(|r| r.left()).fold(f32::INFINITY, f32::min);
@@ -5352,8 +5743,8 @@ fn toolbar_button_boxes_are_centered() {
     let rects = box_rects(&shapes);
     assert_eq!(
         rects.len(),
-        17,
-        "宽窗口应画出开始页全部 17 个盒子，实际 {}",
+        16,
+        "宽窗口应画出开始页全部 16 个盒子，实际 {}",
         rects.len()
     );
     let start_center = center(&rects);
@@ -5362,15 +5753,15 @@ fn toolbar_button_boxes_are_centered() {
         "宽窗口里开始页盒子组应居中，实际中心 {start_center}"
     );
 
-    // 插入页拆走公式 / 代码两组后剩 13 个盒子，加「警告 / 提示」共 15 个，
-    // 再加「锚点」是 16 个——1280 宽下仍应居中。
+    // 插入页拆走公式 / 代码两组后剩 13 个盒子，加「锚点」14 个，
+    // 「警告 / 提示」合并成一个内容提示下拉盒后共 15 个——1280 宽下仍应居中。
     app.toolbar_tab = ToolbarTab::Insert;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let insert_rects = box_rects(&shapes);
     assert_eq!(
         insert_rects.len(),
-        16,
-        "插入页应有 16 个盒子，实际 {}",
+        15,
+        "插入页应有 15 个盒子，实际 {}",
         insert_rects.len()
     );
     let insert_center = center(&insert_rects);
@@ -5379,15 +5770,15 @@ fn toolbar_button_boxes_are_centered() {
         "插入页盒子组也应居中，实际中心 {insert_center}"
     );
 
-    // 「代码和公式」选项卡已隐藏，6 个按钮并入高级页；高级页共 9 个盒子，
-    // 1280 宽下应整组居中。
+    // 「代码和公式」选项卡已隐藏，代码 3 个并入高级页，三种公式收进一个下拉；
+    // 高级页共 7 个盒子，1280 宽下应整组居中。
     app.toolbar_tab = ToolbarTab::Advanced;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let advanced_rects = box_rects(&shapes);
     assert_eq!(
         advanced_rects.len(),
-        9,
-        "高级页应有 9 个盒子（原 3 + 并入的 6），实际 {}",
+        7,
+        "高级页应有 7 个盒子（原 3 + 代码 3 + 公式下拉），实际 {}",
         advanced_rects.len()
     );
     let advanced_center = center(&advanced_rects);
@@ -7198,7 +7589,7 @@ fn quit_command_is_blocked_while_terminal_has_focus() {
     assert!(!app.terminal.has_focus(), "收起终端后不应再持有焦点");
 }
 
-/// 「插入 → 警告」按钮的命令入口：写入单个警告框块，光标留在 `> ` 后可直接打字。
+/// 「插入 → 内容提示 → 警告内容」的命令入口：写入单个警告框块，光标留在 `> ` 后可直接打字。
 #[test]
 fn warning_box_command_inserts_callout_block() {
     let ctx = egui::Context::default();
@@ -7219,7 +7610,7 @@ fn warning_box_command_inserts_callout_block() {
     );
 }
 
-/// 「插入 → 提示」写入 `> [!TIP]`，与警告框共用一套引用行解析。
+/// 「插入 → 内容提示 → 建议内容」写入 `> [!TIP]`，与其他提示框共用一套引用行解析。
 #[test]
 fn tip_box_command_inserts_tip_callout() {
     let ctx = egui::Context::default();
@@ -7237,6 +7628,39 @@ fn tip_box_command_inserts_tip_callout() {
         "应解析成提示框 Div: {:?}",
         app.doc.blocks
     );
+}
+
+/// 五种提示框命令共用同一插入口径：标记、tag、标题一一对应。
+#[test]
+fn all_callout_commands_insert_matching_markers() {
+    use crate::ast::{CalloutKind, callout_kind};
+    for (cmd, kind) in [
+        (Command::NoteBox, CalloutKind::Note),
+        (Command::TipBox, CalloutKind::Tip),
+        (Command::ImportantBox, CalloutKind::Important),
+        (Command::CautionBox, CalloutKind::Caution),
+        (Command::WarningBox, CalloutKind::Warning),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.new_document();
+        app.execute(cmd, &ctx);
+        let src = app.doc.source();
+        assert!(
+            src.contains(&format!("> {}", kind.marker())),
+            "{kind:?} 应写入对应标记，实际 {src:?}"
+        );
+        assert!(src.ends_with("> "), "光标应落在正文前缀后: {src:?}");
+        assert_eq!(app.editor.active, 1, "{kind:?} 应为活动块");
+        assert!(
+            app.doc.blocks.iter().any(|b| matches!(
+                b,
+                crate::ast::Block::Div { tag, .. } if callout_kind(tag) == Some(kind)
+            )),
+            "{kind:?} 应解析成对应 Div: {:?}",
+            app.doc.blocks
+        );
+    }
 }
 
 /// 回归：拖选一段文字后点工具条的行内样式按钮，滚动条不能跳。
@@ -8676,4 +9100,749 @@ fn anchor_dialog_renders_in_a_real_frame() {
         "{}",
         app.doc.source()
     );
+}
+
+/// 回归：编辑态代码块的语言搜索，点搜索框 / 选语言行都不能被代码编辑框抢焦点。
+/// 旧实现里块内「点留白聚焦 TextEdit」的兜底只看全局 `primary_clicked` 和坐标，
+/// 弹层盖在代码块上方时把弹层点击当成正文点击：焦点抢回代码框，
+/// 输入的 "Python" 直接写进代码，搜索框永远搜不了（用户报的 bug）。
+#[test]
+fn code_lang_search_in_edit_mode_keeps_focus_in_popup() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("```rust\nfn main() {}\n```", None);
+    app.home = false;
+    app.editor.active = 0; // 代码块进入编辑态，语言下拉画在功能栏里
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    crate::render::COMBO_TRACE.lock().unwrap().clear();
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let me = std::thread::current().id();
+    let (rect, popup_id, ..) = *crate::render::COMBO_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.4 == me)
+        .expect("编辑态代码块应有语言下拉");
+    for ev in [
+        vec![egui::Event::PointerMoved(rect.center())],
+        vec![pointer_button(rect.center(), true)],
+        vec![pointer_button(rect.center(), false)],
+    ] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    assert!(egui::Popup::is_id_open(&ctx, popup_id), "语言下拉应打开");
+
+    // 点弹层顶部的搜索框（hint 文字的位置就在输入框内）。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let hint = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("搜索语言") => {
+                Some(t.pos + egui::vec2(3.0, 3.0))
+            }
+            _ => None,
+        })
+        .expect("弹层里应有搜索框");
+    for ev in [
+        vec![egui::Event::PointerMoved(hint)],
+        vec![pointer_button(hint, true)],
+        vec![pointer_button(hint, false)],
+    ] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    // 真实键入：旧实现这几个字会落进代码正文，搜索框仍空着。
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("Python".into())],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(
+        app.doc.source(),
+        "```rust\nfn main() {}\n```",
+        "在搜索框打字不能写进代码正文"
+    );
+    assert!(ctx.memory(|m| m.focused()).is_some(), "搜索框应持有焦点");
+
+    // 过滤后 A→Z 只留下命中项；取搜索框下方的 `python` 行点它。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let row = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "python" && t.pos.y > hint.y + 20.0 => {
+                Some(t.pos + egui::vec2(3.0, 3.0))
+            }
+            _ => None,
+        })
+        .next()
+        .expect("搜 Python 后列表里应有 python 行");
+    for ev in [
+        vec![egui::Event::PointerMoved(row)],
+        vec![pointer_button(row, true)],
+        vec![pointer_button(row, false)],
+    ] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        app.doc.source(),
+        "```python\nfn main() {}\n```",
+        "点 python 行应把围栏语言改掉，且不碰代码正文"
+    );
+    assert!(
+        !egui::Popup::is_id_open(&ctx, popup_id),
+        "选完语言应收起下拉"
+    );
+}
+
+/// 回归：渲染态代码块打开语言下拉时，点搜索框 / 打字不能误建选区或激活代码块。
+/// 渲染态的跨块拖选靠全局 `press_origin()` 锚定；弹层盖在代码上时那次按下
+/// 属于弹层，旧实现会在代码里锚出零长度选区，随后打字被「跨块选区输入」
+/// 分支吃掉，文字又进了代码正文。
+#[test]
+fn code_lang_search_in_rendered_mode_keeps_code_untouched() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("段落\n\n```rust\nfn main() {}\n```", None);
+    app.home = false;
+    app.editor.active = 0; // 代码组是渲染态
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    crate::render::COMBO_TRACE.lock().unwrap().clear();
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let me = std::thread::current().id();
+    let (rect, popup_id, ..) = *crate::render::COMBO_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.4 == me)
+        .expect("渲染态代码块应有语言下拉");
+    for ev in [
+        vec![egui::Event::PointerMoved(rect.center())],
+        vec![pointer_button(rect.center(), true)],
+        vec![pointer_button(rect.center(), false)],
+    ] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    assert!(egui::Popup::is_id_open(&ctx, popup_id), "语言下拉应打开");
+
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let hint = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("搜索语言") => {
+                Some(t.pos + egui::vec2(3.0, 3.0))
+            }
+            _ => None,
+        })
+        .expect("弹层里应有搜索框");
+    for ev in [
+        vec![egui::Event::PointerMoved(hint)],
+        vec![pointer_button(hint, true)],
+        vec![pointer_button(hint, false)],
+    ] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    assert!(
+        app.editor.cross_sel.is_none(),
+        "点弹层搜索框不能在代码里锚出选区"
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("Python".into())],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(
+        app.doc.source(),
+        "段落\n\n```rust\nfn main() {}\n```",
+        "在搜索框打字既不能进代码正文，也不能把代码块切进编辑态"
+    );
+    assert_eq!(app.editor.active, 0, "代码块不应被弹层点击激活");
+}
+
+/// 「开始 → 字体颜色」：命令登记、真实点盒子开弹窗、色板选色写回、
+/// 同一行两段不同颜色、同色再点取消与撤销。
+#[test]
+fn toolbar_font_color_marks_text_with_span() {
+    fn label_pos_after(
+        shapes: &[egui::epaint::ClippedShape],
+        label: &str,
+        min_y: f32,
+    ) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > min_y).then_some(p)
+            }
+            _ => None,
+        })
+    }
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            for ev in [
+                vec![egui::Event::PointerMoved(p)],
+                vec![pointer_button(p, true)],
+                vec![pointer_button(p, false)],
+            ] {
+                run_real_frame_stable_ext(ctx, app, frame, ev);
+            }
+            for _ in 0..2 {
+                run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            }
+        };
+
+    assert!(Command::all().contains(&Command::FontColor));
+    assert_eq!(Command::FontColor.label(), "字体颜色…");
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Start;
+    app.doc = Document::new("第一行文字", None);
+    app.editor.active = 0;
+    let mut frame = eframe::Frame::_new_kittest();
+
+    // 盒子在「开始」页；点它要打开调色板弹窗。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let box_pos =
+        label_pos_after(&shapes, "字体颜色", TOOLBOX_AREA_TOP).expect("开始页应有「字体颜色」盒子");
+    click(&ctx, &mut app, &mut frame, box_pos);
+    assert!(app.font_color_dialog.open, "点盒子应打开调色板");
+
+    // 选蓝色 → 应用：无选区时整行包一层 span。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let blue = label_pos_after(&shapes, "蓝", 150.0).expect("色板应有蓝色按钮");
+    click(&ctx, &mut app, &mut frame, blue);
+    assert_eq!(app.font_color_dialog.rgb, [0x3A, 0x6E, 0xD0]);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let apply = label_pos_after(&shapes, "应用", 150.0).expect("弹窗应有「应用」按钮");
+    click(&ctx, &mut app, &mut frame, apply);
+    assert_eq!(
+        app.doc.source(),
+        "<span style=\"color:#3a6ed0\">第一行文字</span>"
+    );
+    assert!(!app.font_color_dialog.open, "应用后应关闭弹窗");
+
+    // 弹窗记住上次颜色：再次应用同色是开关，整行颜色被去掉。
+    app.confirm_font_color_dialog();
+    assert_eq!(app.doc.source(), "第一行文字", "同色再点一次应取消");
+
+    // 同一行两段不同颜色：先在缓冲区给「甲乙」上红，再给后面的「丙丁」上蓝。
+    app.doc = Document::new("甲乙丙丁", None);
+    app.editor = EditorState::default();
+    app.editor.active = 0;
+    app.font_color_dialog.rgb = [0xD9, 0x3A, 0x3A];
+    app.confirm_font_color_dialog();
+    let red_open = "<span style=\"color:#d93a3a\">";
+    assert_eq!(app.doc.source(), format!("{red_open}甲乙丙丁</span>"));
+    let off = red_open.chars().count() + 2; // 跳过 span 开标签和「甲乙」
+    app.editor.sel = Some((off, off + 2));
+    app.font_color_dialog.rgb = [0x3A, 0x6E, 0xD0];
+    app.confirm_font_color_dialog();
+    assert_eq!(
+        app.doc.source(),
+        format!("{red_open}甲乙<span style=\"color:#3a6ed0\">丙丁</span></span>")
+    );
+    let blocks = crate::ast::parse(&app.doc.source());
+    assert_eq!(blocks.len(), 1, "两种颜色仍属于同一段");
+    assert_eq!(blocks[0].plain(), "甲乙丙丁", "颜色标记不能进所见文本");
+
+    app.execute(Command::Undo, &ctx);
+    assert_eq!(
+        app.doc.source(),
+        format!("{red_open}甲乙丙丁</span>"),
+        "上色应可撤销"
+    );
+}
+
+/// 回归：光标在表格某行时点「− 行」，删掉该行后光标不能消失，
+/// 要落到顶上来的那一行、同一列、同一格内位置继续闪烁。
+#[test]
+fn deleting_table_row_moves_caret_to_next_row() {
+    let src = "| H0 | H1 | H2 | H3 | H4 |\n| --- | --- | --- | --- | --- |\n\
+               | R1C0 | R1C1 | R1C2 | R1C3 | R1C4 |\n\
+               | R2C0 | R2C1 | R2C2 | R2C3 | R2C4 |\n\
+               | R3C0 | R3C1 | R3C2 | R3C3 | R3C4 |\n\
+               | R4C0 | R4C1 | R4C2 | R4C3 | R4C4 |";
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new(src, None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    let find = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos + egui::vec2(3.0, 3.0)),
+            _ => None,
+        })
+    };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            run_real_frame(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, true)]);
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
+            run_real_frame(ctx, app, frame, vec![]);
+        };
+
+    // 点第三行第三列（含表头行下标 2）的格子，让光标落在那里。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let cell = find(&shapes, "R2C2").expect("编辑态应渲染该单元格");
+    click(&ctx, &mut app, &mut frame, cell);
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        app.editor.table_cell.map(|(b, r, c, _)| (b, r, c)),
+        Some((0, 2, 2)),
+        "光标应先落在待删除的那一格"
+    );
+
+    // 点「− 行」：操作基准就是光标所在行。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let minus = find(&shapes, "− 行").expect("编辑态表格应有「− 行」按钮");
+    click(&ctx, &mut app, &mut frame, minus);
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    assert!(
+        !app.doc.source().contains("R2C2"),
+        "该行应已被删除：{:?}",
+        app.doc.source()
+    );
+    assert!(
+        app.doc.source().contains("R3C2"),
+        "下一行应前移：{:?}",
+        app.doc.source()
+    );
+    assert_eq!(
+        app.editor.table_cell.map(|(b, r, c, _)| (b, r, c)),
+        Some((0, 2, 2)),
+        "删除后光标应留在原来的行/列位置，由下一行顶上来的格子接住"
+    );
+    assert!(
+        ctx.memory(|m| m.focused().is_some()),
+        "删除行后必须有控件持有键盘焦点（光标在闪烁）"
+    );
+    assert_eq!(app.editor.table_focus_caret, None, "聚焦请求应已消费");
+}
+
+/// 回归：加行/减行/加列/减列之后光标都不能消失，要落到新格或顶上来的格。
+#[test]
+fn table_add_delete_ops_keep_caret_in_target_cell() {
+    let src = "| H0 | H1 | H2 | H3 | H4 |\n| --- | --- | --- | --- | --- |\n\
+               | R1C0 | R1C1 | R1C2 | R1C3 | R1C4 |\n\
+               | R2C0 | R2C1 | R2C2 | R2C3 | R2C4 |\n\
+               | R3C0 | R3C1 | R3C2 | R3C3 | R3C4 |\n\
+               | R4C0 | R4C1 | R4C2 | R4C3 | R4C4 |";
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new(src, None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    let find = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos + egui::vec2(3.0, 3.0)),
+            _ => None,
+        })
+    };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, true)]);
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
+            run_real_frame(ctx, app, frame, vec![]);
+        };
+    let click_named =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, name: &str| {
+            let (shapes, _) = run_real_frame_ext(ctx, app, frame, vec![]);
+            let p = find(&shapes, name).unwrap_or_else(|| panic!("未找到按钮/单元格：{name}"));
+            run_real_frame(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
+            click(ctx, app, frame, p);
+            for _ in 0..2 {
+                run_real_frame(ctx, app, frame, vec![]);
+            }
+        };
+    let caret_cell = |app: &MarkdApp| app.editor.table_cell.map(|(b, r, c, _)| (b, r, c));
+
+    // 起点：第三行第三列
+    click_named(&ctx, &mut app, &mut frame, "R2C2");
+    assert_eq!(caret_cell(&app), Some((0, 2, 2)));
+
+    // 加行：落到新插入的空行、同一列，光标在空开头。
+    click_named(&ctx, &mut app, &mut frame, "+ 行");
+    assert_eq!(caret_cell(&app), Some((0, 3, 2)), "加行后光标应落在新行");
+    assert_eq!(app.editor.table_cell.map(|(_, _, _, p)| p), Some(0));
+    assert!(ctx.memory(|m| m.focused().is_some()), "加行后光标应还在闪");
+
+    // 减行：把刚加的空行删掉，下一行顶上来，列不变。
+    click_named(&ctx, &mut app, &mut frame, "− 行");
+    assert_eq!(
+        caret_cell(&app),
+        Some((0, 3, 2)),
+        "减行后光标应被下一行接住"
+    );
+    assert!(
+        app.doc.source().contains("R3C2"),
+        "删掉的是光标所在的空行，下一行应仍在"
+    );
+    assert_eq!(app.doc.source().lines().count(), 6, "加的行应已被删掉");
+
+    // 加列：落到新插入的空列、同一行。
+    click_named(&ctx, &mut app, &mut frame, "+ 列");
+    assert_eq!(caret_cell(&app), Some((0, 3, 3)), "加列后光标应落在新列");
+    assert_eq!(app.editor.table_cell.map(|(_, _, _, p)| p), Some(0));
+
+    // 换个格子再减列：光标不在被删列时也不能丢。
+    click_named(&ctx, &mut app, &mut frame, "R3C2");
+    assert_eq!(caret_cell(&app), Some((0, 3, 2)));
+    click_named(&ctx, &mut app, &mut frame, "− 列");
+    assert_eq!(
+        caret_cell(&app),
+        Some((0, 3, 2)),
+        "减列后光标应被下一列接住"
+    );
+    assert!(ctx.memory(|m| m.focused().is_some()), "减列后光标应还在闪");
+    assert!(
+        app.doc.source().contains("R3C3"),
+        "删的是第 2 列，后面的列应左移"
+    );
+}
+
+/// 编辑区左右上角把手：右键开 AI 输入面板（预留），左键切大纲侧栏。
+#[test]
+fn editor_edge_handles_toggle_ai_input_and_outline() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("# 标题\n正文", None);
+    app.editor.active = 0;
+    app.outline = app.doc.outline();
+    app.config.show_sidebar = false;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    let handle = |shapes: &[egui::epaint::ClippedShape], right: bool| -> egui::Pos2 {
+        let mut xs: Vec<egui::Pos2> = shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == "<" || t.galley.text() == ">" => {
+                    let p = t.pos + t.galley.rect.center().to_vec2();
+                    (p.y < 300.0).then_some(p)
+                }
+                _ => None,
+            })
+            .collect();
+        xs.sort_by(|a, b| a.x.total_cmp(&b.x));
+        if right {
+            *xs.last().expect("应有右上角把手")
+        } else {
+            *xs.first().expect("应有左上角把手")
+        }
+    };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            run_real_frame(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, true)]);
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
+            run_real_frame(ctx, app, frame, vec![]);
+        };
+
+    // 右把手：打开预留输入框，打字只留在草稿里，不动正文。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = handle(&shapes, true);
+    click(&ctx, &mut app, &mut frame, p);
+    assert!(app.ai_panel_open, "点右把手应打开 AI 输入面板");
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("问题".into())],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.ai_input, "问题", "输入应写进面板草稿");
+    assert_eq!(app.doc.source(), "# 标题\n正文", "预留面板不能改文档");
+
+    // 再点一次右把手：关闭。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = handle(&shapes, true);
+    click(&ctx, &mut app, &mut frame, p);
+    assert!(!app.ai_panel_open, "再点右把手应收起面板");
+
+    // 左把手：默认展开大纲侧栏。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = handle(&shapes, false);
+    click(&ctx, &mut app, &mut frame, p);
+    assert!(
+        app.config.show_sidebar && app.side_tab == SideTab::Outline && app.config.show_outline,
+        "点左把手应显示大纲"
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+
+    // 再点左把手：收起大纲。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = handle(&shapes, false);
+    click(&ctx, &mut app, &mut frame, p);
+    assert!(!app.config.show_sidebar, "再点左把手应收起大纲");
+}
+
+/// AI 面板：回车与「发送」按钮都能提交；Shift+Enter 仍保留换行。
+#[test]
+fn ai_panel_sends_on_enter_and_button() {
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.ai_panel_open = true;
+    app.ai_focus = true;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    // 回车发送：输入被清空，内容暂存在 ai_last_sent，文档不受影响。
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("问题一".into())],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.ai_input, "问题一");
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![key(egui::Key::Enter, Default::default())],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.ai_input, "", "回车发送后输入框应清空（不能留尾随换行）");
+    assert_eq!(app.ai_last_sent, "问题一");
+
+    // 独立发送按钮走同一条提交路径。
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("问题二".into())],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let send = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "发送" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("AI 面板应有「发送」按钮");
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(send)],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(send, true)]);
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(send, false)],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.ai_input, "");
+    assert_eq!(app.ai_last_sent, "问题二");
+
+    // Shift+Enter 还是换行，不该触发发送。按钮点击会让输入框失焦，先要回焦点。
+    app.ai_focus = true;
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("第一行".into())],
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![key(
+            egui::Key::Enter,
+            egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        )],
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("第二行".into())],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.ai_input, "第一行\n第二行", "Shift+Enter 应插入换行");
+    assert_eq!(app.ai_last_sent, "问题二", "换行不能被当成发送");
+}
+
+/// 右上角把手必须完整让开垂直滚动条，不能压在滚动条上。
+#[test]
+fn right_edge_handle_clears_scrollbar() {
+    let bounds = egui::Rect::from_min_size(egui::pos2(100.0, 200.0), egui::vec2(800.0, 500.0));
+    let scroll_width = 14.0; // 条宽 + 内外边距的合成值
+    let (left, right) = super::ui::edge_handle_pos(bounds, scroll_width);
+    let size = egui::vec2(25.0, 46.0);
+    let right_rect = egui::Rect::from_min_size(right, size);
+
+    assert_eq!(left, bounds.min, "左把手仍贴左上角");
+    assert!(
+        right_rect.right() <= bounds.right() - scroll_width + 0.01,
+        "右把手右缘不得进入滚动条区域：{right_rect:?}"
+    );
+    // 与 editor::scroll_bar_zone 同口径：从 right-2 起向右占一整条。
+    let bar_zone = egui::Rect::from_min_max(
+        egui::pos2(bounds.right() - 2.0, bounds.top()),
+        egui::pos2(bounds.right() + scroll_width, bounds.bottom()),
+    );
+    assert!(!right_rect.intersects(bar_zone), "右把手不应与滚动条重叠");
+}
+
+/// 大纲默认比文件树宽，且两者宽度互不影响。
+#[test]
+fn outline_width_is_independent_and_wider_by_default() {
+    let config = Config::default();
+    assert!(
+        config.outline_width > config.sidebar_width,
+        "大纲标题较长，默认应比文件栏宽"
+    );
+    assert_eq!(
+        super::update::sidebar_width_for(&config, SideTab::Outline),
+        302.0
+    );
+    assert_eq!(
+        super::update::sidebar_width_for(&config, SideTab::Files),
+        189.0
+    );
+
+    let mut config = config;
+    config.outline_width = 420.0;
+    config.sidebar_width = 200.0;
+    assert_eq!(
+        super::update::sidebar_width_for(&config, SideTab::Outline),
+        420.0
+    );
+    assert_eq!(
+        super::update::sidebar_width_for(&config, SideTab::Files),
+        200.0
+    );
+}
+
+/// 大纲页头只留一枚「收起」图标（«），点一下收起全部小节，再点取消收起；
+/// 左侧不再显示「大纲」两个小字。
+#[test]
+fn outline_header_uses_single_fold_toggle_icon() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("# 甲\n## 甲一\n# 乙\n## 乙一", None);
+    app.outline = app.doc.outline();
+    app.config.show_sidebar = true;
+    app.side_tab = SideTab::Outline;
+    app.config.show_sidebar_header = true;
+    app.outline_folded.clear();
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    let glyph = |shapes: &[egui::epaint::ClippedShape], text: &str| -> Option<egui::Pos2> {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    let p = t.pos + t.galley.rect.center().to_vec2();
+                    (p.x < 400.0).then_some(p)
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+    };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            run_real_frame(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, true)]);
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
+            run_real_frame(ctx, app, frame, vec![]);
+        };
+    let has_text = |shapes: &[egui::epaint::ClippedShape], text: &str| {
+        shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) => t.galley.text() == text,
+            _ => false,
+        })
+    };
+
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        !has_text(&shapes, "展开") && !has_text(&shapes, "折叠"),
+        "页头不应再用「展开 / 折叠」文字"
+    );
+    let icon = glyph(&shapes, "«").expect("页头应显示 « 收起图标");
+    // 「大纲」两个字只能从页头消失；底部状态栏里的文件/大纲切换入口仍要保留，
+    // 所以按「与图标同一行」来限定检查范围，避免误伤底部切换入口。
+    assert!(
+        !shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "大纲" => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                p.x < 400.0 && (p.y - icon.y).abs() < 20.0
+            }
+            _ => false,
+        }),
+        "页头不应再显示「大纲」两个小字"
+    );
+    click(&ctx, &mut app, &mut frame, icon);
+    assert!(
+        app.outline_folded.contains(&0) && app.outline_folded.contains(&2),
+        "点图标应收起所有含小节的标题：{:?}",
+        app.outline_folded
+    );
+
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let icon_again = glyph(&shapes, "«").expect("取消收起态仍应显示同一枚 « 图标");
+    click(&ctx, &mut app, &mut frame, icon_again);
+    assert!(app.outline_folded.is_empty(), "再点同一图标应取消收起");
 }

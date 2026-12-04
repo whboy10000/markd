@@ -154,6 +154,136 @@ pub(super) fn toolbar_box(
         .on_hover_text(hover)
 }
 
+/// 下拉盒：上半 logo 图标，下半「文字 + 小箭头」（文字占大头，箭头在右）。
+/// 与参考图同一结构：同一尺寸的圆角盒，不额外占一行工具区高度。
+pub(super) fn toolbar_dropdown_box(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    hover: &str,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(TOOLBOX_WIDTH, TOOLBOX_HEIGHT),
+        egui::Sense::click(),
+    );
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact(&resp);
+        let bg = if resp.hovered() {
+            visuals.weak_bg_fill
+        } else {
+            ui.visuals().widgets.inactive.weak_bg_fill
+        };
+        let fg = ui.visuals().text_color();
+        let painter = ui.painter();
+        painter.rect_filled(rect, egui::CornerRadius::same(7), bg);
+        let icon_rect = egui::Rect::from_min_max(
+            rect.min,
+            egui::pos2(rect.max.x, rect.top() + TOOLBOX_HEIGHT * 0.56),
+        );
+        toolbar_icon(painter, icon_rect, fg, icon);
+
+        // 量出文字宽度，箭头紧贴文字右侧，整组在下半区居中。
+        let font_id = FontId::proportional(10.5);
+        let text_w = painter.fonts_mut(|f| {
+            f.layout_no_wrap(label.to_string(), font_id.clone(), fg)
+                .rect
+                .width()
+        });
+        let gap = 3.0;
+        let arrow_w = 7.0;
+        let start_x = rect.center().x - (text_w + gap + arrow_w) * 0.5;
+        let y = rect.top() + TOOLBOX_HEIGHT * 0.79;
+        painter.text(
+            egui::pos2(start_x, y),
+            Align2::LEFT_CENTER,
+            label,
+            font_id,
+            fg,
+        );
+        let a = egui::pos2(start_x + text_w + gap, y);
+        let stroke = egui::Stroke::new(1.4, fg);
+        painter.line_segment(
+            [a + egui::vec2(0.0, -1.6), a + egui::vec2(3.5, 1.2)],
+            stroke,
+        );
+        painter.line_segment(
+            [a + egui::vec2(3.5, 1.2), a + egui::vec2(7.0, -1.6)],
+            stroke,
+        );
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(hover)
+}
+
+/// 下拉菜单的一行：左侧宽文字，右侧语义图标，hover 有浅底反馈。
+/// 内容提示与 Mermaid 共用这一套行样式，保证两个下拉看起来是同一族。
+pub(super) fn dropdown_menu_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    icon: &str,
+    color: egui::Color32,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(190.0, 30.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        if resp.hovered() {
+            ui.painter().rect_filled(
+                rect,
+                egui::CornerRadius::same(4),
+                ui.visuals().widgets.hovered.weak_bg_fill,
+            );
+        }
+        ui.painter().text(
+            egui::pos2(rect.left() + 10.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(12.5),
+            ui.visuals().text_color(),
+        );
+        let icon_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.right() - 27.0, rect.center().y - 9.0),
+            egui::vec2(18.0, 18.0),
+        );
+        toolbar_icon(ui.painter(), icon_rect, color, icon);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// 菜单顶部 logo：圆角徽标 + 图标，配一行标题，和下面的选项区分开。
+/// `icon` 决定徽标里的符号，`title` 决定右侧文字；两个下拉共用同一套几何。
+pub(super) fn dropdown_menu_header(
+    ui: &mut egui::Ui,
+    theme: &crate::theme::Theme,
+    icon: &str,
+    title: &str,
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+        ui.painter().rect_filled(
+            rect,
+            egui::CornerRadius::same(5),
+            theme.accent.gamma_multiply(0.28),
+        );
+        toolbar_icon(
+            ui.painter(),
+            egui::Rect::from_center_size(rect.center(), egui::vec2(18.0, 18.0)),
+            theme.accent,
+            icon,
+        );
+        ui.label(
+            egui::RichText::new(title)
+                .size(12.5)
+                .strong()
+                .color(theme.text),
+        );
+    });
+}
+
+/// 内容提示菜单头：与 Mermaid 菜单头同形，只换 logo 与标题。
+pub(super) fn callout_menu_header(ui: &mut egui::Ui, theme: &crate::theme::Theme) {
+    dropdown_menu_header(ui, theme, "callout", "内容提示框");
+}
+
 /// 按功能名画一个简洁的线性图标。只用 ASCII 字形和 painter 图元，
 /// 不依赖 emoji / 扩展符号字体，避免不同平台上缺字变成豆腐块。
 pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color32, icon: &str) {
@@ -252,6 +382,26 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                 fg,
             );
         }
+        "font_color" => {
+            // 字母 A + 三色调色条：不用 emoji / 符号字体，深浅主题都能看清。
+            text("A", 21.0, c - egui::vec2(0.0, 3.0));
+            let y = c.y + 8.5;
+            for (i, col) in [
+                Color32::from_rgb(0xE0, 0x4A, 0x4A),
+                Color32::from_rgb(0x4C, 0xAF, 0x6C),
+                Color32::from_rgb(0x4A, 0x7E, 0xD8),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let x = c.x - 8.4 + i as f32 * 5.8;
+                painter.rect_filled(
+                    egui::Rect::from_min_max(egui::pos2(x, y), egui::pos2(x + 4.8, y + 3.0)),
+                    egui::CornerRadius::same(1),
+                    col,
+                );
+            }
+        }
         "line_break" => {
             // 回车箭头 ⏎：上一行文字 → 折到下一行，只用线段画，不依赖符号字体。
             painter.line_segment(
@@ -325,15 +475,124 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                 );
             }
         }
+        // 下面三个是下拉菜单行里用的小尺寸列表图标：大图标按 18pt 行高画会溢出，
+        // 这里统一压到 ±7pt，和 callout / diagram 的线性风格一致。
+        "list_compact" => {
+            for i in 0..3 {
+                let y = c.y - 5.0 + i as f32 * 5.0;
+                painter.circle_filled(egui::pos2(c.x - 6.5, y), 1.1, fg);
+                painter.line_segment([egui::pos2(c.x - 2.5, y), egui::pos2(c.x + 7.0, y)], stroke);
+            }
+        }
+        "ordered_compact" => {
+            for i in 0..3 {
+                let y = c.y - 5.0 + i as f32 * 5.0;
+                text(&format!("{}", i + 1), 7.5, egui::pos2(c.x - 6.0, y));
+                painter.line_segment([egui::pos2(c.x - 1.5, y), egui::pos2(c.x + 7.0, y)], stroke);
+            }
+        }
+        "task_compact" => {
+            for i in 0..3 {
+                let y = c.y - 5.0 + i as f32 * 5.0;
+                let b =
+                    egui::Rect::from_center_size(egui::pos2(c.x - 5.5, y), egui::vec2(5.0, 5.0));
+                painter.rect_stroke(
+                    b,
+                    egui::CornerRadius::same(1),
+                    stroke,
+                    egui::StrokeKind::Outside,
+                );
+                if i == 0 {
+                    painter.line_segment(
+                        [egui::pos2(c.x - 7.0, y), egui::pos2(c.x - 5.5, y + 1.5)],
+                        stroke,
+                    );
+                    painter.line_segment(
+                        [
+                            egui::pos2(c.x - 5.5, y + 1.5),
+                            egui::pos2(c.x - 3.0, y - 1.5),
+                        ],
+                        stroke,
+                    );
+                }
+                painter.line_segment([egui::pos2(c.x - 1.0, y), egui::pos2(c.x + 7.0, y)], stroke);
+            }
+        }
         "quote" => text("\"", 30.0, c),
-        "warning" => {
-            // 蓝色信息圈：与正文里的警告框图标同一形状，不依赖符号字体。
+        // 下拉按钮的 logo：圆角对话框 + 感叹号，对应「内容提示框」。
+        "callout" => {
+            let r = 10.0;
+            let b = egui::Rect::from_center_size(c, egui::vec2(r * 2.0, r * 1.6));
+            painter.rect_stroke(
+                b,
+                egui::CornerRadius::same(4),
+                stroke,
+                egui::StrokeKind::Outside,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - 3.0, b.bottom()),
+                    egui::pos2(c.x - 3.0, b.bottom() + 4.0),
+                ],
+                stroke,
+            );
+            painter.text(
+                c + egui::vec2(0.0, -1.0),
+                Align2::CENTER_CENTER,
+                "!",
+                FontId::proportional(14.0),
+                fg,
+            );
+        }
+        "note" => {
+            // 蓝色信息圈：与正文里的提醒框图标同一形状，不依赖符号字体。
             painter.circle_stroke(c, 8.5, stroke);
             painter.circle_filled(egui::pos2(c.x, c.y - 3.6), 1.2, fg);
             painter.line_segment(
                 [egui::pos2(c.x, c.y - 1.2), egui::pos2(c.x, c.y + 4.2)],
                 stroke,
             );
+        }
+        "important" => {
+            let mut pts = Vec::with_capacity(10);
+            for i in 0..10 {
+                let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+                let radius = if i % 2 == 0 { 10.0 } else { 4.4 };
+                pts.push(c + egui::vec2(angle.cos() * radius, angle.sin() * radius));
+            }
+            painter.add(egui::Shape::line(pts, stroke));
+        }
+        "caution" => {
+            painter.add(egui::Shape::line(
+                [
+                    c + egui::vec2(0.0, -9.0),
+                    c + egui::vec2(9.0, 7.0),
+                    c + egui::vec2(-9.0, 7.0),
+                    c + egui::vec2(0.0, -9.0),
+                ]
+                .to_vec(),
+                stroke,
+            ));
+            painter.line_segment(
+                [c + egui::vec2(0.0, -3.5), c + egui::vec2(0.0, 1.5)],
+                stroke,
+            );
+            painter.circle_filled(c + egui::vec2(0.0, 4.6), 1.2, fg);
+        }
+        "warning" => {
+            // 红色八角警示牌：与「注意」的三角形状区分开。
+            let pts: Vec<egui::Pos2> = (0..8)
+                .map(|i| {
+                    let angle = std::f32::consts::PI / 8.0 + i as f32 * std::f32::consts::FRAC_PI_4;
+                    c + egui::vec2(angle.cos() * 10.0, angle.sin() * 10.0)
+                })
+                .collect();
+            painter.add(egui::Shape::line(pts, stroke));
+            painter.line_segment(
+                [c + egui::vec2(0.0, -4.6), c + egui::vec2(0.0, 0.6)],
+                stroke,
+            );
+            painter.circle_filled(c + egui::vec2(0.0, 4.6), 1.2, fg);
         }
         "tip" => {
             // 绿色灯泡：圆头 + 两条底座线 + 三根短光线。
@@ -463,6 +722,8 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
             }
         }
         "formula" => text("f(x)", 15.0, c),
+        // 下拉菜单行里用的小号公式标记：18pt 行图标放不下 15pt 的 f(x)。
+        "formula_compact" => text("f(x)", 11.5, c),
         "code" => text("</>", 14.0, c),
         "table" => {
             let r = egui::Rect::from_center_size(c, egui::vec2(24.0, 16.0));
@@ -551,6 +812,36 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
             text("<>", 16.0, c);
         }
         "mermaid" => text("M", 21.0, c),
+        // 小尺寸图表标记：菜单徽标与右侧行图标共用，和 callout 的线性风格一致。
+        "diagram" => {
+            painter.line_segment(
+                [c + egui::vec2(-7.0, 5.5), c + egui::vec2(7.0, 5.5)],
+                stroke,
+            );
+            painter.line_segment(
+                [c + egui::vec2(-7.0, 5.5), c + egui::vec2(-7.0, -6.0)],
+                stroke,
+            );
+            for (i, h) in [3.5_f32, 6.5, 5.0].into_iter().enumerate() {
+                let x = c.x - 4.5 + i as f32 * 5.0;
+                painter.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(x - 1.4, c.y + 5.0 - h),
+                        egui::pos2(x + 1.4, c.y + 5.0),
+                    ),
+                    egui::CornerRadius::same(1),
+                    fg,
+                );
+            }
+            painter.add(egui::Shape::line(
+                vec![
+                    c + egui::vec2(-4.5, 0.0),
+                    c + egui::vec2(0.5, -2.5),
+                    c + egui::vec2(5.5, -5.0),
+                ],
+                stroke,
+            ));
+        }
         "pdf" => text("PDF", 12.0, c),
         "pandoc" => {
             // 一页纸 + 向下箭头：与 upload 的向上箭头对称，表示「导出成文件」。

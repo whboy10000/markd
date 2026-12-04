@@ -113,6 +113,9 @@ graph LR
 const TITLEBAR_HEIGHT: f32 = 38.0;
 /// 标题栏「首页」按钮宽度 3 cm ≈ 113 pt（同一换算口径：1 cm ≈ 37.8 pt）。
 const HOME_BUTTON_WIDTH: f32 = 113.4;
+/// 「主界面」与第一个文档标签之间的额外留白。egui 默认 item_spacing 已经
+/// 给了 8pt，这里只补 2pt；原先 4pt + 6pt 两段叠加让两块盒子隔了 26pt。
+const TITLEBAR_HOME_GAP: f32 = 2.0;
 /// 标题栏「+ 新建」按钮宽度：标签条末尾的小方块，约 40 pt。
 const NEW_TAB_BUTTON_WIDTH: f32 = 40.0;
 /// 标题栏标签宽度：所有标签同宽的圆角胶囊。148 pt 放得下 14pt 字号的长文档名。
@@ -242,6 +245,24 @@ struct HtmlDialog {
     focus_text: bool,
 }
 
+/// 字体颜色弹窗：色板 + 自定义颜色。确认时给选中文字（或整行）包一层
+/// `<span style="color:#RRGGBB">`，复用内嵌 HTML 的解析/渲染/导出链路。
+#[derive(Clone, Copy)]
+struct FontColorDialog {
+    open: bool,
+    /// 当前选中的颜色（sRGB 三通道）。
+    rgb: [u8; 3],
+}
+
+impl Default for FontColorDialog {
+    fn default() -> Self {
+        Self {
+            open: false,
+            rgb: [0xD9, 0x3A, 0x3A],
+        }
+    }
+}
+
 /// Pandoc 导出弹窗：左侧选输出格式，右侧定保存目录与文件名。
 /// 这里的格式选择是「本次导出」的独立设置，不改写偏好设置里的默认值。
 #[derive(Default)]
@@ -325,6 +346,8 @@ pub struct MarkdApp {
     attachment_dialog: AttachmentDialog,
     /// 插入 HTML 内嵌弹窗（span / div / hr / br）。
     html_dialog: HtmlDialog,
+    /// 字体颜色弹窗（色板 / 自定义色，写 `<span style="color:…">`）。
+    font_color_dialog: FontColorDialog,
     /// Pandoc 导出格式选择弹窗。
     pandoc_dialog: PandocExportDialog,
     /// 后台下载附件的结果通道：地址自己留着，通道断开（线程意外退出）时好把
@@ -367,6 +390,14 @@ pub struct MarkdApp {
     toolbar_tab: ToolbarTab,
     /// 工具区折叠：真时工具条只剩 0.7 cm 选项卡行，下半按钮区不画。
     toolbar_collapsed: bool,
+    /// 编辑区右上角把手打开的输入面板：预留给 AI，暂只收集输入不执行。
+    ai_panel_open: bool,
+    /// AI 面板里的输入草稿。
+    ai_input: String,
+    /// 最近一次「发送」的内容：AI 还没接，先留一个接入点。
+    ai_last_sent: String,
+    /// 打开面板后的第一帧把焦点交给输入框。
+    ai_focus: bool,
     /// 所有打开的标签页；为空时只显示首页。
     tabs: Vec<Tab>,
     /// 活动标签下标（tabs 非空时有效）。

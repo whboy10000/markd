@@ -105,8 +105,11 @@ pub fn install(ctx: &egui::Context) -> CommandQueue {
     let m_task = mk(&mut map, "task", "任务列表", Command::Task);
     let m_table = mk(&mut map, "table", "插入表格", Command::Table);
     let m_rule = mk(&mut map, "rule", "插入分隔线", Command::Rule);
-    let m_warning = mk(&mut map, "warning", "插入警告框", Command::WarningBox);
-    let m_tip = mk(&mut map, "tip", "插入提示框", Command::TipBox);
+    let m_note = mk(&mut map, "note", "插入提醒内容", Command::NoteBox);
+    let m_tip = mk(&mut map, "tip", "插入建议内容", Command::TipBox);
+    let m_important = mk(&mut map, "important", "插入重要内容", Command::ImportantBox);
+    let m_caution = mk(&mut map, "caution", "插入注意内容", Command::CautionBox);
+    let m_warning = mk(&mut map, "warning", "插入警告内容", Command::WarningBox);
     let m_codeblock = mk(&mut map, "codeblock", "插入代码块", Command::CodeBlock);
     let m_codegroup = mk(
         &mut map,
@@ -114,7 +117,7 @@ pub fn install(ctx: &egui::Context) -> CommandQueue {
         "插入代码组（多语言 Tab）",
         Command::CodeGroup,
     );
-    let m_math = mk(&mut map, "math", "插入公式块", Command::Math);
+    let m_math = mk(&mut map, "math", "插入LaTeX公式块", Command::Math);
     let m_inline_math = mk(&mut map, "inline_math", "插入行内公式", Command::InlineMath);
     let m_mermaid = mk(&mut map, "mermaid", "插入 Mermaid 图", Command::Mermaid);
     let m_flowchart = mk(&mut map, "flowchart", "插入流程图", Command::Flowchart);
@@ -164,8 +167,11 @@ pub fn install(ctx: &egui::Context) -> CommandQueue {
             &sep_after_lists,
             &m_table,
             &m_rule,
-            &m_warning,
+            &m_note,
             &m_tip,
+            &m_important,
+            &m_caution,
+            &m_warning,
             &sep_after_blocks,
             &m_codeblock,
             &m_codegroup,
@@ -190,6 +196,7 @@ pub fn install(ctx: &egui::Context) -> CommandQueue {
     let m_underline = mk(&mut map, "underline", "下划线", Command::Underline);
     let m_strike = mk(&mut map, "strike", "删除线", Command::Strike);
     let m_highlight = mk(&mut map, "highlight", "高亮", Command::Highlight);
+    let m_font_color = mk(&mut map, "font_color", "字体颜色…", Command::FontColor);
     let m_code = mk(&mut map, "code", "行内代码", Command::Code);
     let m_link = mk(&mut map, "link", "插入链接", Command::Link);
     let m_anchor = mk(&mut map, "anchor", "插入锚点", Command::Anchor);
@@ -204,6 +211,7 @@ pub fn install(ctx: &egui::Context) -> CommandQueue {
             &m_underline,
             &m_strike,
             &m_highlight,
+            &m_font_color,
             &m_code,
             &m_link,
             &m_anchor,

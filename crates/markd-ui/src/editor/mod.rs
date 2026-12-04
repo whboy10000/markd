@@ -88,6 +88,9 @@ pub struct EditorState {
     pub table_focus: Option<(usize, usize)>,
     /// 聚焦表格单元格时光标是否落到文字末尾（点击文字右半边进入编辑时为 true）。
     pub table_caret_end: bool,
+    /// 单元格聚焦请求的精确光标位置：删行后把原光标位置带到下移的那格。
+    /// 用一次就清；None 时沿用 `table_caret_end` 的开头/末尾口径。
+    pub table_focus_caret: Option<usize>,
     /// 最近一次有效选区：(块下标, 起, 止)。点工具条按钮时编辑框已经失焦、`sel` 被清空，
     /// 加粗/斜体/行内代码这些按钮靠它才能作用在刚选中的文字上。
     pub last_sel: Option<(usize, usize, usize)>,
