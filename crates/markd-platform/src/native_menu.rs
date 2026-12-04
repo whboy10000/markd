@@ -200,7 +200,7 @@ pub fn install(ctx: &egui::Context) -> CommandQueue {
     let m_code = mk(&mut map, "code", "行内代码", Command::Code);
     let m_link = mk(&mut map, "link", "插入链接", Command::Link);
     let m_anchor = mk(&mut map, "anchor", "插入锚点", Command::Anchor);
-    let m_image = mk(&mut map, "image", "插入图片", Command::Image);
+    let m_image = mk(&mut map, "image", "插入本地图片", Command::Image);
     let m_clear = mk(&mut map, "clear_format", "清除格式", Command::ClearFormat);
     let format_menu = Submenu::with_items(
         "格式",

@@ -9,6 +9,20 @@ impl MarkdApp {
         editor::insert_template(&mut self.doc, &mut self.editor, &template);
     }
 
+    /// 选一张本地图片，按指定模式落文档：本地图片写本地路径，云端图片上传后写公网 URL。
+    fn pick_image(&mut self, ctx: &egui::Context, mode: crate::workspace::ImageInsertMode) {
+        let base = crate::image_insert::doc_dir(self.doc.path.as_deref());
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("插入图片")
+            .add_filter("图片", &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"]);
+        if base.is_dir() {
+            dialog = dialog.set_directory(&base);
+        }
+        if let Some(p) = dialog.pick_file() {
+            self.insert_image_path_with_mode(&p, ctx, mode);
+        }
+    }
+
     pub(super) fn execute(&mut self, cmd: Command, ctx: &egui::Context) {
         match cmd {
             // 直接新建，不弹窗；命名留到保存时
@@ -140,20 +154,10 @@ impl MarkdApp {
             Command::HtmlEmbed => self.open_html_dialog(),
             Command::Link => self.open_link_dialog(),
             Command::Anchor => self.open_anchor_dialog(),
-            Command::Image => {
-                // 从磁盘选图片：按设置复制到文档旁的资源目录（默认 imgs/），
-                // 文档里写相对路径；未保存的文档回退到当前工作目录。
-                let base = crate::image_insert::doc_dir(self.doc.path.as_deref());
-                let mut dialog = rfd::FileDialog::new()
-                    .set_title("插入图片")
-                    .add_filter("图片", &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"]);
-                if base.is_dir() {
-                    dialog = dialog.set_directory(&base);
-                }
-                if let Some(p) = dialog.pick_file() {
-                    self.insert_image_path(&p, ctx);
-                }
-            }
+            // 工具条「图片 → 本地图片」：明确写本地路径，不上传。
+            Command::Image => self.pick_image(ctx, crate::workspace::ImageInsertMode::Local),
+            // 工具条「图片 → 云端图片」：选本地图片后上传到图床，文档写公网 URL。
+            Command::CloudImage => self.pick_image(ctx, crate::workspace::ImageInsertMode::Cloud),
             // 视频链接要先认得出是 B 站才插，所以走弹窗而不是直接插模板。
             Command::Video => self.open_video_dialog(),
             // 附件同理：要么选本地文件、要么粘远程链接，都要先确认才落文档。

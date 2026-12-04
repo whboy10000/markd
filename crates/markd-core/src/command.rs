@@ -63,7 +63,10 @@ pub enum Command {
     /// 插入锚点：跳到本文某个标题 / 其它文件的标题 / 自定义 `<a id>` 锚点。
     /// 生成的是各编辑器通用的 `[文字](#slug)`（跨文件带相对路径），不是私有语法。
     Anchor,
+    /// 从磁盘选图并写本地路径：工具条「图片 → 本地图片」走它。
     Image,
+    /// 从磁盘选图并上传到图床，文档里写公网 URL：工具条「图片 → 云端图片」走它。
+    CloudImage,
     /// 插入哔哩哔哩视频（```video 围栏）。
     Video,
     /// 插入文件附件（PDF / Word / Excel 等，本地文件或远程链接）。
@@ -158,10 +161,11 @@ impl Command {
             Command::CodeGroup => "代码组（多语言 Tab）",
             Command::Link => "插入链接",
             Command::Anchor => "插入锚点",
-            Command::Image => "插入图片",
+            Command::Image => "插入本地图片",
+            Command::CloudImage => "插入云端图片",
             Command::Video => "插入视频（哔哩哔哩）",
             Command::Attachment => "插入文件（PDF/Word/Excel…）",
-            Command::UploadImages => "上传本地图片到图床",
+            Command::UploadImages => "一键上传文档图片到云端",
             Command::ClearFormat => "清除格式",
             Command::Quote => "引用",
             Command::Bullet => "无序列表",
@@ -250,6 +254,7 @@ impl Command {
             Command::Link,
             Command::Anchor,
             Command::Image,
+            Command::CloudImage,
             Command::UploadImages,
             Command::Quote,
             Command::Bullet,

@@ -409,6 +409,8 @@ pub struct MarkdApp {
     frame_count: u64,
     /// 文件树右键菜单：显示位置 + 目标路径。
     ctx_menu: Option<(PathBuf, egui::Pos2)>,
+    /// 图片右键菜单：图片 URL + 显示位置；与通用编辑区菜单互斥。
+    image_ctx_menu: Option<(String, egui::Pos2)>,
     /// 文件剪贴板：(路径, 是否剪切)。剪切在粘贴成功后才会删除源文件。
     file_clipboard: Option<(PathBuf, bool)>,
     /// 重命名对话框：(原路径, 名称输入缓冲)。
@@ -426,7 +428,7 @@ enum HomeAction {
     Recent(PathBuf),
 }
 
-/// 后台上传图片的结果：完成时把文档里的旧链接替换成图床 URL。
+/// 后台上传图片的结果：是否替换链接在发起上传时按模式与设置固定下来。
 struct ImageUpload {
     /// 插入图片时所在标签页的 uid：切换标签后不要把别的文档改掉。
     tab_uid: u64,
@@ -434,5 +436,7 @@ struct ImageUpload {
     old_url: String,
     /// 图片名（用于提示）。
     name: String,
+    /// 上传成功后是否把本地链接换成图床 URL；false 时只提示云端地址。
+    replace: bool,
     result: Result<String, String>,
 }

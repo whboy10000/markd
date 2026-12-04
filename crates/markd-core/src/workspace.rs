@@ -37,6 +37,48 @@ impl Language {
     }
 }
 
+/// 新插入图片的模式。一篇文档可以同时含本地链接和云端链接：
+/// 工具条的「本地图片」始终写本地路径，「云端图片」始终上传后写公网 URL。
+///
+/// `Both`（两者共存，默认）：没有显式选择的路径（剪贴板粘贴等）先写本地链接、
+/// 后台上传成功后换成公网 URL，本地副本留在资源目录。
+/// `Cloud`（云端模式）：同上但强调云端为主；`Local`（本地模式）：一律不上传。
+/// `Auto` 只用于迁移老配置——按当时「图床平台是否启用」推断，升级不悄悄改行为。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageInsertMode {
+    #[default]
+    Auto,
+    /// 云端模式：兼容上一版写在配置里的 `host`。
+    #[serde(alias = "host")]
+    Cloud,
+    Local,
+    Both,
+}
+
+impl ImageInsertMode {
+    /// 设置页只暴露这三个明确档位，`Auto` 在界面上显示为推断出来的那一档。
+    pub const ALL: [ImageInsertMode; 3] = [
+        ImageInsertMode::Cloud,
+        ImageInsertMode::Local,
+        ImageInsertMode::Both,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ImageInsertMode::Auto => "跟随旧设置",
+            ImageInsertMode::Cloud => "云端模式",
+            ImageInsertMode::Local => "本地模式",
+            ImageInsertMode::Both => "两者共存",
+        }
+    }
+
+    /// 没有显式指定来源时，这个模式要不要上传图床。
+    pub fn uploads(self) -> bool {
+        matches!(self, ImageInsertMode::Cloud | ImageInsertMode::Both)
+    }
+}
+
 fn default_sidebar_width() -> f32 {
     // 5 厘米：egui 的 pt 按 96 pt/英寸 约定换算，5 / 2.54 * 96 ≈ 189。
     189.0
@@ -117,6 +159,13 @@ pub struct Config {
     pub image_assets_dir: String,
     #[serde(default = "default_true")]
     pub image_relative: bool,
+    /// 新插入图片的模式；新配置默认「两者共存」，老配置用 `Auto` 推断。
+    #[serde(default)]
+    pub image_insert_mode: ImageInsertMode,
+    /// 「两者共存」下上传成功后是否仍写本地链接。
+    /// 默认 false：上传成功后换成云端链接；本地副本始终保留在资源目录。
+    #[serde(default)]
+    pub image_both_keep_local: bool,
     #[serde(default = "default_true")]
     pub export_embed_images: bool,
     #[serde(default)]
@@ -316,6 +365,8 @@ impl Default for Config {
             insert_image_to_assets: true,
             image_assets_dir: "imgs".to_string(),
             image_relative: true,
+            image_insert_mode: ImageInsertMode::Both,
+            image_both_keep_local: false,
             export_embed_images: true,
             export_open_after: false,
             pandoc_path: default_pandoc_path(),
@@ -372,6 +423,21 @@ impl Config {
     pub fn set_theme(&mut self, kind: ThemeKind) {
         self.theme = kind;
         self.theme_follow_system = false;
+    }
+
+    /// 实际生效的图片模式。`Auto` 按老配置里的图床开关推断：
+    /// 已配好平台的老用户继续走云端，没配平台的继续写本地路径。
+    pub fn effective_image_mode(&self) -> ImageInsertMode {
+        match self.image_insert_mode {
+            ImageInsertMode::Auto => {
+                if self.image_host.is_enabled() {
+                    ImageInsertMode::Cloud
+                } else {
+                    ImageInsertMode::Local
+                }
+            }
+            mode => mode,
+        }
     }
 
     pub fn dir() -> PathBuf {
@@ -726,6 +792,84 @@ mod tests {
         assert!(c.image_host_obs_bucket.is_empty());
         assert!(c.image_host_obs_access_key.is_empty());
         assert!(c.image_host_obs_secret_key.is_empty());
+    }
+
+    /// 别人传来的 MD 里写的是相对路径：按文档所在目录解析，仍能找到本地图片。
+    #[test]
+    fn local_image_from_shared_doc_resolves_next_to_doc() {
+        let dir = std::env::temp_dir().join(format!(
+            "markd-shared-img-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let doc = dir.join("note.md");
+        let img = dir.join("imgs/a.png");
+        std::fs::create_dir_all(img.parent().unwrap()).unwrap();
+        std::fs::write(&doc, "![图](imgs/a.png)").unwrap();
+        std::fs::write(&img, b"png").unwrap();
+
+        let resolved = resolve(doc.parent(), "imgs/a.png").expect("相对路径应能解析");
+        assert_eq!(resolved, img);
+        assert!(is_image(resolved.to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 新装用户默认「两者共存」；老配置没这个键时按「平台是否启用」推断，
+    /// 升级前后行为一致，不会突然把原来写本地路径的文档改成上传。
+    #[test]
+    fn image_insert_mode_defaults_and_legacy_inference() {
+        assert_eq!(Config::default().image_insert_mode, ImageInsertMode::Both);
+        assert_eq!(
+            Config::default().effective_image_mode(),
+            ImageInsertMode::Both
+        );
+        assert!(ImageInsertMode::Both.uploads());
+        assert!(!ImageInsertMode::Local.uploads());
+
+        let old: Config = serde_json::from_str(
+            r#"{"theme":"Dark","insert_image_to_assets":true,"image_assets_dir":"imgs"}"#,
+        )
+        .unwrap();
+        assert_eq!(old.image_insert_mode, ImageInsertMode::Auto);
+        assert_eq!(old.effective_image_mode(), ImageInsertMode::Local);
+
+        let old_with_host: Config =
+            serde_json::from_str(r#"{"image_host":"gitee","image_insert_mode":"auto"}"#).unwrap();
+        assert_eq!(old_with_host.effective_image_mode(), ImageInsertMode::Cloud);
+
+        let local: Config =
+            serde_json::from_str(r#"{"image_insert_mode":"local","image_host":"gitee"}"#).unwrap();
+        assert_eq!(local.effective_image_mode(), ImageInsertMode::Local);
+
+        // 上一版写进配置文件的 `host` 要能读成新的 `cloud`。
+        let old_host: Config = serde_json::from_str(r#"{"image_insert_mode":"host"}"#).unwrap();
+        assert_eq!(old_host.image_insert_mode, ImageInsertMode::Cloud);
+    }
+
+    /// 三个明确档位都要能存能取。
+    #[test]
+    fn image_insert_mode_roundtrip() {
+        assert_eq!(ImageInsertMode::ALL.len(), 3);
+        for mode in ImageInsertMode::ALL {
+            let mut c = Config::default();
+            c.image_insert_mode = mode;
+            let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+            assert_eq!(back.image_insert_mode, mode);
+        }
+    }
+
+    /// 共存模式的链接保留开关默认关闭（上传后写云端链接），显式设置要能存能取。
+    #[test]
+    fn image_both_keep_local_roundtrip() {
+        assert!(!Config::default().image_both_keep_local);
+        let old: Config = serde_json::from_str(r#"{"theme":"Dark"}"#).unwrap();
+        assert!(!old.image_both_keep_local, "老配置缺字段时保持默认");
+        let mut c = Config::default();
+        c.image_both_keep_local = true;
+        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert!(back.image_both_keep_local);
     }
 
     /// 七牛字段要能存能取；「平台=七牛」在配置里写的是小写 `qiniu`。
