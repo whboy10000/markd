@@ -293,6 +293,8 @@ impl eframe::App for MarkdApp {
                 }
                 // 跨块拖选已在 show_editor 帧末聚合进 cross_sel，不会到达这里
                 Action::CrossDrag(..) => {}
+                // 按下点的字符格同样在帧末聚合进 press_hit，不会到达这里
+                Action::PressCell(..) => {}
                 // 表格单元格拖选同样在帧末聚合成 table_sel，不会到达这里
                 Action::TableDrag(..) => {}
                 // 代码组切换标签：只改视图状态，不动文档。

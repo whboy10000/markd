@@ -66,15 +66,17 @@ pub(super) fn gutter_pad(ctx: &egui::Context) -> f32 {
     markd_platform::display::cm_to_pt_for_window(ctx, 0.7)
 }
 
-/// 源码模式行高：**物理 0.3 厘米**（空行与有字的行一致），按窗口所在显示器折算。
-/// 实测这台机器 0.3cm ≈ 11.1pt；字号取行高的 0.85 倍（≈9.4pt）避免行间重叠。
-pub(super) fn source_row_height(ctx: &egui::Context) -> f32 {
-    markd_platform::display::cm_to_pt_for_window(ctx, 0.3)
+/// 源码模式行高：字号 × 配置的「源码模式行距」倍数（默认 16 × 1.4 = 22.4pt）。
+/// 与设置面板口径一致：字号变大时行高同步放大，行号间距也跟着对齐。
+pub(super) fn source_row_height(theme: &Theme) -> f32 {
+    theme.mono * theme.line_height
 }
 
-/// 源码模式字号：跟随 [`source_row_height`]，保证 0.3cm 行高下文字不重叠。
-pub(super) fn source_font_size(ctx: &egui::Context) -> f32 {
-    source_row_height(ctx) * 0.85
+/// 源码模式字号：与正文同字号，跟随设置里的「字体大小」（`theme.mono`）。
+/// 代码与正文字号在 `lifecycle` 里都从同一个 `config.font_size` 注入，
+/// 所以用户在设置里调字号时，源码模式也必须一起变——不能写死物理尺寸。
+pub(super) fn source_font_size(theme: &Theme) -> f32 {
+    theme.mono
 }
 
 /// 编辑区竖向滚动条宽度：0.5 cm（仓库口径 1 cm ≈ 37.8 pt，与 `app` 里标题栏尺寸的注释同一换算）。
@@ -259,6 +261,33 @@ fn table_cell_at(rows: &[Vec<egui::Rect>], p: egui::Pos2) -> Option<(usize, usiz
         .find_map(|(ri, row)| row.iter().position(|r| r.contains(p)).map(|ci| (ri, ci)))
 }
 
+/// 选区锚点补正：按下点所在的那个字必须留在选区里。
+///
+/// 按下那一帧只能记下「离按下点最近的插入点」（`PressHit::caret`），按在字符
+/// 右半边时它就落在该字之后；拖选一旦以它当锚点，按下那个字就漏在选区外。
+/// 选区还是零长度（刚锚定、还没真正延伸）时，按本次拖动方向把锚点挪到按下
+/// 那个字的格左界/格右界（见 `PressHit::anchor`）；有了长度就冻住——往回拖
+/// 时锚点不能跟着收，否则选中的文字会自己缩水。
+///
+/// 延伸选区有好几条路径（块内逐帧上报 `CrossDrag`、拖进邻块的 `ShiftClick`、
+/// 指针甩到块间空档时的帧末兜底）。按下后指针一跳就离开锚块时，只有兜底那一
+/// 条会跑到；补正放在这层公共函数里，几条路径才都算「把按下那个字算进来」。
+fn correct_anchor(
+    sel: (usize, usize, usize, usize),
+    state: &EditorState,
+    head: usize,
+    plain_len: impl Fn(usize) -> usize,
+) -> usize {
+    let (a, ac, b, bc) = sel;
+    if a != b || ac != bc {
+        return ac;
+    }
+    match state.press_hit {
+        Some(h) if h.block == a && h.caret == ac => h.anchor(head, plain_len(a)),
+        _ => ac,
+    }
+}
+
 #[allow(clippy::too_many_arguments, deprecated)]
 pub fn show_editor(
     ui: &mut egui::Ui,
@@ -322,7 +351,7 @@ pub fn show_editor(
     let (enter, backspace, up, down, tab, shift) = key_state;
     // 松开鼠标即清掉按下锚点：只在一次拖拽期间有效。
     if !ctx.input(|i| i.pointer.primary_down()) {
-        state.press_caret = None;
+        state.press_hit = None;
         state.table_drag_from = None;
     }
     // 跨块选区与表格单元格选区互斥：一旦有跨块选区（含从表格拖出去得到的整块选区），
@@ -1512,7 +1541,17 @@ pub fn show_editor(
                                         ui.add_space(6.0);
                                         render::code_divider(ui, theme);
                                         ui.add_space(6.0);
-                                        te.show(ui)
+                                        // 部分源码模式：点进编辑区就把 `---` 围栏露出来。
+                                        // 缓冲里只有 yaml 正文（围栏由 `EditKind::rebuild`
+                                        // 写回时补），这两行是**只读标记**，与行内 `**` /
+                                        // `==` 光标落入时露出同一个口径。
+                                        render::front_matter_fence(ui, theme);
+                                        let out = te.show(ui);
+                                        // 闭合围栏紧贴正文最后一行：它画在编辑框多留的那一行
+                                        // 空档上（`desired_rows` 比正文多一行，是为与渲染态
+                                        // 等高），因此不占布局、也不会把块再撑高一行。
+                                        render::front_matter_fence_below(ui, &out, theme);
+                                        out
                                     })
                                 });
                                 if copied {
@@ -1534,13 +1573,19 @@ pub fn show_editor(
                                     let had_focus = fr.inner.inner.response.has_focus();
                                     fr.inner.inner.response.request_focus();
                                     if !had_focus && !header_rect.contains(p) {
-                                        let ci = fr
-                                            .inner
-                                            .inner
-                                            .galley
-                                            .cursor_from_pos(p - fr.inner.inner.galley_pos)
-                                            .index
-                                            .0;
+                                        // 点在露出的 `---` 围栏上时按 y 落光标：光标在缓冲
+                                        // 里没有对应位置，靠 `cursor_from_pos` 会被钳到最近
+                                        // 一行——点顶部围栏落到正文第一行的第几列、点底部
+                                        // 围栏落到最后一行中间。上面那行 → 文首，下面那行 → 文末。
+                                        let g = &fr.inner.inner;
+                                        let dy = p.y - g.galley_pos.y;
+                                        let ci = if dy < 0.0 {
+                                            0
+                                        } else if dy > g.galley.size().y {
+                                            active_buf.chars().count()
+                                        } else {
+                                            g.galley.cursor_from_pos(p - g.galley_pos).index.0
+                                        };
                                         let pos = ci.min(active_buf.chars().count());
                                         let mut ts = fr.inner.inner.state.clone();
                                         ts.cursor.set_char_range(Some(
@@ -2046,7 +2091,8 @@ pub fn show_editor(
                             let len = active_buf.chars().count();
                             // 跨块选区的字符坐标以「所见文本」计，编辑态 galley 用的是
                             // 缓冲区原文（可能含 **、[](…) 等隐藏标记），需要换算。
-                            let plain_len = block.plain().chars().count();
+                            let plain_text = block.plain();
+                            let plain_len = plain_text.chars().count();
                             let selected_text_block = text_selection_block(block);
                             // 代码块同样能按字符定位（缓冲 == 所见文本 == 代码本身），
                             // 只是它不走 text_response，所以单独放行；它的下标换算必须
@@ -2059,7 +2105,7 @@ pub fn show_editor(
                                     if code_block {
                                         gi
                                     } else {
-                                        render::plain_char_index(&out.galley, gi)
+                                        render::plain_char_index(&out.galley, &plain_text, gi)
                                     }
                                 };
                             // 跨块选区扫过活动块：补画选中底色（垫在文字下层，
@@ -2086,7 +2132,7 @@ pub fn show_editor(
                                 let range = if code_block {
                                     (s0, e0)
                                 } else {
-                                    render::buffer_char_range(&out.galley, (s0, e0))
+                                    render::buffer_char_range(&out.galley, &plain_text, (s0, e0))
                                 };
                                 // 活动块同样按行带铺色：左到内容列左缘、右到可用宽度
                                 // 右缘，和渲染态块对齐，选区跨块时不会出现宽窄不一的断层。
@@ -2140,7 +2186,11 @@ pub fn show_editor(
                             let pressed_now = ui
                                 .input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
                             if pressed_now
-                                && let Some(p) = ui.input(|i| i.pointer.interact_pos())
+                                // 用锁定的按下点，不用当前指针：按下帧里指针往往已经
+                                // 微移了几像素（事件批处理），换算出的字符格就偏一个字。
+                                && let Some(p) = ui
+                                    .input(|i| i.pointer.press_origin())
+                                    .or_else(|| ui.input(|i| i.pointer.interact_pos()))
                                 // 按在行首标记/上下留白里也要记录锚点，否则会退回
                                 // 上一次光标位置，拖出的选区就只覆盖「一部分」。
                                 && band_hit.contains(p)
@@ -2149,9 +2199,13 @@ pub fn show_editor(
                                 // TextEdit 可能还没返回 cursor_range，cursor_idx
                                 // 仍是初始值（行尾），会把锚点记错。
                                 // 缓冲区下标 → 所见文本下标（跳过 ** 等隐藏标记）。
-                                let ci = out.galley.cursor_from_pos(p - out.galley_pos).index.0;
-                                let ci = galley_to_plain(ci);
-                                state.press_caret = Some((idx, ci.min(plain_len)));
+                                let (cell, caret) =
+                                    render::press_cells(&out.galley, p - out.galley_pos);
+                                state.press_hit = Some(PressHit {
+                                    block: idx,
+                                    cell: galley_to_plain(cell).min(plain_len),
+                                    caret: galley_to_plain(caret).min(plain_len),
+                                });
                             }
                             // 编辑态文本块内直接拖动也要建立跨块选区。此前活动块
                             // 完全依赖 TextEdit 原生选区，而标题（大字号、无自定义
@@ -2164,17 +2218,19 @@ pub fn show_editor(
                                 && state.cross_sel.is_none()
                                 && ui.input(|i| i.pointer.primary_down())
                                 && ui.input(|i| i.pointer.is_decidedly_dragging())
-                                && let Some((pa, pc)) = state.press_caret
-                                && pa == idx
+                                && let Some(hit) = state.press_hit.filter(|h| h.block == idx)
                                 && let Some(p) = ui.input(|i| i.pointer.interact_pos())
                                 && band_hit.contains(p)
                             {
                                 let buf_ci = out.galley.cursor_from_pos(p - out.galley_pos).index.0;
-                                let ci = render::plain_char_index(&out.galley, buf_ci);
-                                // 起点用按下锚点、终点用当前指针；CrossDrag(start) 会
-                                // 让帧末聚合以锚点建选区，随后再延伸终点。
-                                actions.push(Action::CrossDrag(idx, pc.min(plain_len), true));
-                                actions.push(Action::CrossDrag(idx, ci.min(plain_len), false));
+                                let ci = render::plain_char_index(&out.galley, &plain_text, buf_ci);
+                                let ci = ci.min(plain_len);
+                                // 起点用按下点所在的字符格、终点用当前指针；
+                                // CrossDrag(start) 会让帧末聚合以锚点建选区，
+                                // 随后再延伸终点。锚点要按方向把按下那个字算进来，
+                                // 否则按在字符右半边时「第一个字」选不上。
+                                actions.push(Action::CrossDrag(idx, hit.anchor(ci, plain_len), true));
+                                actions.push(Action::CrossDrag(idx, ci, false));
                             }
                             // 格式按钮（加粗/斜体等）用完选区后，把文本框里存的
                             // 旧选区收敛成单点光标，不然那段文字会一直保持选中。
@@ -2254,15 +2310,15 @@ pub fn show_editor(
                                         if idx >= a { len } else { 0 },
                                         false,
                                     ));
-                                } else if let Some((pa, _)) = state.press_caret {
+                                } else if let Some(hit) = state.press_hit {
                                     // 从活动块（TextEdit）里拖出来：以按下点为锚点，
                                     // 终点按本块在锚点下方/上方取块首/块尾。
                                     // 按下点就在本块内时不处理，避免抢走 TextEdit
                                     // 自己的拖选（代码块里选一段代码）。
-                                    if pa != idx {
+                                    if hit.block != idx {
                                         actions.push(Action::ShiftClick(
                                             idx,
-                                            if idx >= pa { len } else { 0 },
+                                            if idx >= hit.block { len } else { 0 },
                                         ));
                                     }
                                 } else if !editing && in_viewport && dragging {
@@ -2459,7 +2515,7 @@ pub fn show_editor(
             // 渲染层这一帧不上报锚点；不先补锚，聚合里 ShiftClick 的「无选区」分支会拿上一次光标当锚点，
             // 表现为「从表格起拖，表格和它前面的内容整块漏掉」。
             // 展开的代码块不在其列：它自己按字符报锚点（渲染态走代码区、编辑态走
-            // press_caret），这里再补一个「块首」锚点会把精确落点抹成 0。
+            // press_hit），这里再补一个「块首」锚点会把精确落点抹成 0。
             if drag_happening && state.cross_sel.is_none() {
                 let press_atomic_owner = ctx
                     .input(|i| i.pointer.press_origin())
@@ -2489,6 +2545,15 @@ pub fn show_editor(
             // 双击选词 / 三击选整段 / Shift+点击扩选 也在此聚成 cross_sel。
             let mut cross_drag_reported = false;
             actions.retain(|a| match a {
+                // 按下点落在哪个字符格：先记下，下面 CrossDrag 建选区时用它算锚点。
+                Action::PressCell(i, cell, caret) => {
+                    state.press_hit = Some(PressHit {
+                        block: *i,
+                        cell: *cell,
+                        caret: *caret,
+                    });
+                    false
+                }
                 Action::CrossDrag(i, c, start) => {
                     cross_drag_reported = true;
                     if *start {
@@ -2496,8 +2561,20 @@ pub fn show_editor(
                         if let Some(fid) = ctx.memory(|m| m.focused()) {
                             ctx.memory_mut(|m| m.surrender_focus(fid));
                         }
-                    } else if let Some((a, ac, _, _)) = state.cross_sel {
-                        state.cross_sel = Some((a, ac, *i, *c));
+                    } else if let Some(sel @ (a, ..)) = state.cross_sel {
+                        // 起拖后锚点按方向补正一次：按下那帧只能记下最近的插入
+                        // 点，按在字符右半边时按下那个字会漏在选区外（见
+                        // `correct_anchor`）。有了长度之后锚点冻住，往回拖不能
+                        // 跟着收。
+                        let head = if *i == a {
+                            *c
+                        } else if *i > a {
+                            usize::MAX
+                        } else {
+                            0
+                        };
+                        let anchor = correct_anchor(sel, state, head, plain_len);
+                        state.cross_sel = Some((a, anchor, *i, *c));
                     }
                     false
                 }
@@ -2535,8 +2612,21 @@ pub fn show_editor(
                 // Shift+点击：有选区时保持锚点、把终点移到点击处；
                 // 无选区时从光标（活动块 + 光标字符）选到点击处
                 Action::ShiftClick(i, c) => {
-                    if let Some((a, ac, _, _)) = state.cross_sel {
-                        state.cross_sel = Some((a, ac, *i, *c));
+                    if state.cross_sel.is_some() {
+                        // 已有选区：保持锚点、把终点移到点击/拖到的地方。锚点还
+                        // 是零长度时同样按方向补正——按下后指针一跳就进了邻块，
+                        // 块内那条逐帧上报根本没机会跑（见 `correct_anchor`）。
+                        let sel = state.cross_sel.unwrap_or((*i, *c, *i, *c));
+                        let a = sel.0;
+                        let head = if *i == a {
+                            *c
+                        } else if *i > a {
+                            usize::MAX
+                        } else {
+                            0
+                        };
+                        let anchor = correct_anchor(sel, state, head, plain_len);
+                        state.cross_sel = Some((a, anchor, *i, *c));
                     } else {
                         let buf_len = doc
                             .blocks
@@ -2544,11 +2634,19 @@ pub fn show_editor(
                             .map(|b| b.plain().chars().count())
                             .unwrap_or(0);
                         // 优先用「按下鼠标时的位置」当锚点（从编辑态段落拖出的场景），
-                        // 没有记录时退回当前光标。
+                        // 没有记录时退回当前光标。锚点按拖动方向取按下那个字的
+                        // 左界/右界，否则按在字符右半边时起始那个字会漏选。
+                        let head = if *i == active {
+                            *c
+                        } else if *i > active {
+                            usize::MAX
+                        } else {
+                            0
+                        };
                         let anchor = state
-                            .press_caret
-                            .filter(|(b, _)| *b == active)
-                            .map(|(_, c)| c.min(buf_len))
+                            .press_hit
+                            .filter(|h| h.block == active)
+                            .map(|h| h.anchor(head, buf_len))
                             .unwrap_or_else(|| state.last_cursor.min(buf_len));
                         state.cross_sel = Some((active, anchor, *i, *c));
                         // 从编辑态的 TextEdit 里拖出来时，放弃它的焦点，
@@ -2570,7 +2668,7 @@ pub fn show_editor(
                 && dragging
                 && press_in_editor
                 && !cross_drag_reported
-                && (state.cross_sel.is_some() || state.press_caret.is_some())
+                && (state.cross_sel.is_some() || state.press_hit.is_some())
                 && !(state.cross_sel.is_none() && over_active_edit)
                 && let Some(p) = drag_pointer
             {
@@ -2579,18 +2677,34 @@ pub fn show_editor(
                     .get(active)
                     .map(|b| b.plain().chars().count())
                     .unwrap_or(0);
-                let anchor = state
-                    .cross_sel
-                    .map(|(a, ac, _, _)| (a, ac))
-                    .unwrap_or_else(|| {
+                // 拖拽方向：指针在锚块上缘之下算往下拖。两个分支共用同一个口径。
+                let downward_of = |bi: usize| {
+                    all_rects
+                        .iter()
+                        .find(|(i, _)| *i == bi)
+                        .is_none_or(|(_, r)| p.y >= r.top())
+                };
+                let anchor = match state.cross_sel {
+                    Some(sel @ (a, ..)) => {
+                        // 选区还是零长度时锚点同样要补正：按下后指针一跳就离开
+                        // 锚块，块内那条逐帧上报没机会跑，这里是唯一的补正机会
+                        // （见 `correct_anchor`）。
+                        let head = if downward_of(a) { usize::MAX } else { 0 };
+                        (a, correct_anchor(sel, state, head, plain_len))
+                    }
+                    None => {
                         // 从编辑态的 TextEdit 里拖出来：用按下点当锚点，没记录时退回光标。
+                        // 指针已经甩到块外，按它落在活动块上方/下方定拖拽方向：
+                        // 往下拖取字符格左界、往上拖取格右界，按下那个字才算进选区。
+                        let head = if downward_of(active) { usize::MAX } else { 0 };
                         let c = state
-                            .press_caret
-                            .filter(|(b, _)| *b == active)
-                            .map(|(_, c)| c.min(buf_len))
+                            .press_hit
+                            .filter(|h| h.block == active)
+                            .map(|h| h.anchor(head, buf_len))
                             .unwrap_or_else(|| state.last_cursor.min(buf_len));
                         (active, c)
-                    });
+                    }
+                };
                 let endpoint_at = |i: usize| (i, if i >= anchor.0 { plain_len(i) } else { 0 });
                 // 指针竖直方向压在某个块上（哪怕 x 在标记/留白区）→ 取该块端点。
                 // 候选含空白行：指针停在空行上时选区就落到那一行（锚点仍是文字块，
@@ -2651,9 +2765,16 @@ pub fn show_editor(
             // 否则只会滚一帧就停住（用户反馈的「拖到底不会继续滚」）。
             // 用 scroll_to_rect 而不是 scroll_with_delta：后者的位移在
             // ScrollArea 里不会生效（实测 offset 始终为 0）。
-            // press_caret 也要算进来：在活动段落（TextEdit）里一直往下拖、
+            // press_hit 也要算进来：在活动段落（TextEdit）里一直往下拖、
             // 段落本身比视口高时还没有跨块选区，但同样应该自动滚动。
-            if (state.cross_sel.is_some() || state.press_caret.is_some())
+            // 本次按下必须落在编辑区内：点工具条时指针在编辑区上方，
+            // 若只凭遗留的 cross_sel 就按指针位置滚，正文会被向上拽一截
+            // （用户看到的就是「点下划线，滚动条往上跳」）。
+            let press_in_editor = ctx
+                .input(|i| i.pointer.press_origin())
+                .is_some_and(|p| ui.clip_rect().contains(p));
+            if press_in_editor
+                && (state.cross_sel.is_some() || state.press_hit.is_some())
                 && ctx.input(|i| i.pointer.primary_down())
                 && let Some(p) = ctx.input(|i| i.pointer.interact_pos())
             {
@@ -2681,6 +2802,9 @@ pub fn show_editor(
                 }
             }
         });
+
+    // 记下本帧的实际滚动偏移：排版表只有内容坐标，视口位置只有这里知道。
+    state.scroll_offset = scroll_out.state.offset().y;
 
     // ---------------- 滚动条上的分隔线与光标位置标记 ----------------
     // 位置取自排版表，不取本帧画出来的块矩形：锚点本来就是表算的，两者一致，

@@ -603,6 +603,8 @@ mod tests {
         let mut c = Config::default();
         c.color_overrides.set(ThemeColor::Heading, Some([1, 2, 3]));
         c.color_overrides.set(ThemeColor::Bg, Some([250, 251, 252]));
+        c.color_overrides
+            .set(ThemeColor::Highlight, Some([9, 8, 7]));
         let json = serde_json::to_string(&c).unwrap();
         let back: Config = serde_json::from_str(&json).unwrap();
         assert_eq!(
@@ -612,6 +614,10 @@ mod tests {
         assert_eq!(
             back.color_overrides.get(ThemeColor::Bg),
             Some([250, 251, 252])
+        );
+        assert_eq!(
+            back.color_overrides.get(ThemeColor::Highlight),
+            Some([9, 8, 7])
         );
         assert_eq!(back.color_overrides.get(ThemeColor::Link), None);
         // 空覆盖也能 round-trip。

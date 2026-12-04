@@ -532,6 +532,167 @@ impl MarkdApp {
         }
     }
 
+    /// 打开「插入锚点」弹窗：先记住选区，再算好本文的锚点列表。
+    pub(super) fn open_anchor_dialog(&mut self) {
+        let sel = editor::selection_text(&self.doc, &self.editor);
+        let (text, target) = match sel {
+            Some((idx, a, z, text)) => (text, Some((idx, a, z))),
+            None => (String::new(), None),
+        };
+        self.anchor_dialog = AnchorDialog {
+            open: true,
+            text,
+            target,
+            file: None,
+            anchors: Vec::new(),
+            loaded_file: None,
+            files: Vec::new(),
+            loaded: false,
+            picked: None,
+            custom: String::new(),
+            insert_node: false,
+            focus_text: true,
+        };
+    }
+
+    /// 锚点弹窗的目标列表：本文档直接算，其它文件读盘再解析。
+    /// 文件读不出来时列表留空（只保留「自定义锚点」那条路），不打断用户。
+    pub(super) fn load_anchor_targets(&mut self) {
+        let file = self.anchor_dialog.file.clone();
+        // 目标文件只在切换时扫一次：`collect_markdown` 是真实的目录遍历。
+        let base = self
+            .doc
+            .path
+            .as_deref()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_path_buf());
+        self.anchor_dialog.files = self
+            .anchor_files()
+            .into_iter()
+            .take(300)
+            .map(|p| {
+                let name = match &base {
+                    Some(dir) => crate::image_insert::relative_to(dir, &p),
+                    None => p.to_string_lossy().to_string(),
+                };
+                (p, name)
+            })
+            .collect();
+        let blocks = match &file {
+            None => Some(self.doc.blocks.clone()),
+            Some(p) => workspace::read(p).ok().map(|text| crate::ast::parse(&text)),
+        };
+        // 目标文件自己列不出来的时候，别把「本文标题」混进去：用户会以为选的是那个文件。
+        self.anchor_dialog.anchors = blocks
+            .as_deref()
+            .map(crate::anchor::collect)
+            .unwrap_or_default();
+        self.anchor_dialog.picked = None;
+        self.anchor_dialog.loaded_file = file;
+        self.anchor_dialog.loaded = true;
+    }
+
+    /// 锚点弹窗点「插入」：把选中的标题/自定义 id 写成链接。
+    ///
+    /// 本文件内跳转写 `#slug`，跨文件写相对路径 `笔记/某篇.md#slug`——都是
+    /// GitHub / Typora / VS Code 认识的写法，粘到别处也能跳。
+    pub(super) fn confirm_anchor_dialog(&mut self) {
+        // 先把弹窗里要用的值取出来（后面要借 `self` 的其它字段）。
+        let custom = crate::anchor::normalize_id(&self.anchor_dialog.custom);
+        let picked = self
+            .anchor_dialog
+            .picked
+            .and_then(|i| self.anchor_dialog.anchors.get(i))
+            .cloned();
+        let typed = self.anchor_dialog.text.trim().to_string();
+        let file = self.anchor_dialog.file.clone();
+        let insert_node = self.anchor_dialog.insert_node;
+        let target = self.anchor_dialog.target;
+
+        let (slug, title) = if !custom.is_empty() {
+            (custom.clone(), picked.map(|a| a.title).unwrap_or_default())
+        } else if let Some(a) = picked {
+            (a.slug.clone(), a.title.clone())
+        } else {
+            self.status = "先选一个标题，或填一个自定义锚点名".to_string();
+            return;
+        };
+        let href = match &file {
+            None => format!("#{slug}"),
+            Some(p) => format!("{}#{slug}", self.attachment_target(&p.to_string_lossy())),
+        };
+        // 显示文字：用户填了就用它；否则用标题原文，显式锚点（没有标题）退回用 id。
+        let mut label = typed;
+        if label.is_empty() {
+            label = if title.trim().is_empty() {
+                slug.clone()
+            } else {
+                title
+            };
+        }
+        // 自定义锚点可以顺手把节点写进本文：`<a id="…"></a>`，别的编辑器也认。
+        let mut target = target;
+        if insert_node && file.is_none() && !custom.is_empty() {
+            let tag = format!("<a id=\"{custom}\"></a>");
+            if !editor::insert_inline_tag(&mut self.doc, &mut self.editor, &tag) {
+                self.status = "锚点节点要插在有文字的地方：先点进段落、标题或列表".to_string();
+                return;
+            }
+            // 节点已经插在光标处，链接顺势排在它后面。
+            target = None;
+        }
+        if !editor::insert_link(&mut self.doc, &mut self.editor, target, &label, &href) {
+            self.status = "这一块放不下链接：代码块 / 表格里请先点进正文".to_string();
+            return;
+        }
+        self.on_changed();
+        self.status = format!("已插入锚点链接 {href}");
+        self.anchor_dialog.open = false;
+    }
+
+    /// 跳到某个块：滚到视野顶部并把光标放进去（与大纲 / 搜索结果同一口径）。
+    pub(super) fn jump_to_block(&mut self, block: usize) {
+        if self.doc.blocks.is_empty() {
+            return;
+        }
+        let block = block.min(self.doc.blocks.len() - 1);
+        self.home = false;
+        self.editor.active = block;
+        self.editor.scroll_req = Some(block);
+        self.editor.scroll_top = true;
+        self.editor.focus_req = Some(block);
+        self.editor.last_cursor = 0;
+        self.editor.caret_req = Some((block, 0));
+        self.editor.cross_sel = None;
+    }
+
+    /// 跳到一个 fragment（`#锚点` 里 `#` 后面的部分）。
+    /// 找不到时把候选写进状态栏，用户能看出是锚点对不上而不是点击没反应。
+    pub(super) fn jump_to_anchor(&mut self, frag: &str) -> bool {
+        match crate::anchor::resolve(&self.doc.blocks, frag) {
+            Some(block) => {
+                self.jump_to_block(block);
+                self.status = format!("已跳到锚点 #{frag}");
+                true
+            }
+            None => {
+                self.status = format!("本文档里没有锚点 #{frag}（标题改名或文件不是同一份？）");
+                false
+            }
+        }
+    }
+
+    /// 工作区里可选的 Markdown 文件（跨文件锚点的下拉），按相对路径排序。
+    pub(super) fn anchor_files(&self) -> Vec<PathBuf> {
+        let Some(root) = self.root.clone() else {
+            return Vec::new();
+        };
+        let mut files = workspace::collect_markdown(&root);
+        files.retain(|p| Some(p.as_path()) != self.doc.path.as_deref());
+        files.sort();
+        files
+    }
+
     /// 打开「插入视频」弹窗：链接要能解析成 B 站视频才插，所以先让用户粘贴。
     pub(super) fn open_video_dialog(&mut self) {
         self.video_dialog = VideoDialog {
@@ -666,8 +827,14 @@ impl MarkdApp {
         }
     }
 
+    /// 点链接：外链交给浏览器；`#锚点` 在本文内跳；`路径.md#锚点` 打开那个文件再跳。
+    ///
+    /// 锚点解析放宽到四种写法（slug / 标题原文 / 百分号编码 / 显式 `<a id>`），
+    /// 所以 Typora、Obsidian、GitHub 导出的文档互相跳都能用。跳到别的文件时先
+    /// `open_file`（可能只是切标签页），再在新文档上解析 fragment。
     pub(super) fn open_link(&mut self, url: &str) {
-        if url.starts_with("http://") || url.starts_with("https://") {
+        let url = url.trim();
+        if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
             #[cfg(target_os = "macos")]
             let _ = std::process::Command::new("open").arg(url).spawn();
             #[cfg(target_os = "linux")]
@@ -676,24 +843,46 @@ impl MarkdApp {
             let _ = std::process::Command::new("cmd")
                 .args(["/C", "start", url])
                 .spawn();
-            self.status = format!("已打开链接 {}", url);
-        } else if let Some(p) =
-            crate::attachment::local_path(self.doc.path.as_ref().and_then(|x| x.parent()), url)
+            self.status = format!("已打开链接 {url}");
+            return;
+        }
+        // 拆 fragment：`#锚点` 是本文内跳转，`路径#锚点` 是跨文件跳转。
+        let (path_part, frag) = match url.split_once('#') {
+            Some((p, f)) => (p, Some(f)),
+            None => (url, None),
+        };
+        if path_part.is_empty() {
+            let Some(frag) = frag.filter(|f| !f.trim().is_empty()) else {
+                self.status = "链接里没有锚点".to_string();
+                return;
+            };
+            self.jump_to_anchor(frag);
+            return;
+        }
+        let Some(p) = crate::attachment::local_path(
+            self.doc.path.as_ref().and_then(|x| x.parent()),
+            path_part,
+        ) else {
+            self.status = format!("认不出链接地址 {url}");
+            return;
+        };
+        if !p.is_file() {
+            self.status = format!("目标不存在: {}", p.display());
+            return;
+        }
+        if p.extension()
+            .map(|e| e.eq_ignore_ascii_case("md"))
+            .unwrap_or(false)
         {
-            if p.is_file() {
-                if p.extension()
-                    .map(|e| e.eq_ignore_ascii_case("md"))
-                    .unwrap_or(false)
-                {
-                    self.open_file(p);
-                } else if let Err(e) = open_with_default_app(&p) {
-                    self.status = format!("打开附件失败: {e}");
-                } else {
-                    self.status = format!("已用系统默认程序打开 {}", p.display());
-                }
-            } else {
-                self.status = format!("目标不存在: {}", p.display());
+            self.open_file(p);
+            // 文件可能只是切了标签页，也可能新开了一张——两种情况 self.doc 都已是目标文档。
+            if let Some(frag) = frag.filter(|f| !f.trim().is_empty()) {
+                self.jump_to_anchor(frag);
             }
+        } else if let Err(e) = open_with_default_app(&p) {
+            self.status = format!("打开附件失败: {e}");
+        } else {
+            self.status = format!("已用系统默认程序打开 {}", p.display());
         }
     }
 }

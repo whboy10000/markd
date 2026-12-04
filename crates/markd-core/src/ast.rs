@@ -35,6 +35,12 @@ pub enum Inline {
         tag: String,
         content: Vec<Inline>,
     },
+    /// 内嵌 HTML 的显式锚点：`<a id="…"></a>` / `<a name="…"></a>`。
+    ///
+    /// 存整段标签原文，导出时原样写回；**所见文本里没有它**（`plain()` 为空），
+    /// 渲染态也不画——它就是给「插入 → 锚点」和别处粘来的文档当一个跳转落点用。
+    /// 以前这种标签会被当普通文字渲染，文档里一眼就能看到 `<a id="x"></a>`。
+    Anchor(String),
     Break,
 }
 
@@ -546,6 +552,8 @@ fn inline_plain_with(inlines: &[Inline], brk: &str, keep_span: bool) -> String {
             }
             Inline::Image { alt, .. } => s.push_str(alt),
             Inline::Footnote(id) => s.push_str(id),
+            // 显式锚点不进所见文本：它就是给跳转用的落点。
+            Inline::Anchor(_) => {}
             Inline::Break => s.push_str(brk),
             Inline::Span { tag, content } => {
                 if keep_span {
@@ -689,6 +697,11 @@ pub fn plain_inline<S: PlainSink>(s: &str, out: &mut S) {
             if let Some(n) = break_tag_bytes(b, i) {
                 out.push_plain(" ");
                 i += n;
+                continue;
+            }
+            // 显式锚点整段（含闭合标签）都不进所见文本，与 Inline::Anchor 同口径。
+            if let Some(next) = anchor_tag_bytes(s, i) {
+                i = next;
                 continue;
             }
             // <span style=…>…</span>：标签不进纯文本，正文继续按行内规则剥离。
@@ -990,6 +1003,58 @@ fn span_tag_bytes(text: &str, i: usize) -> Option<(String, std::ops::Range<usize
     Some((tag.to_string(), after..close, close + "</span>".len()))
 }
 
+/// 从开始标签原文里取标签名（小写），用于拼 `</name>`。
+fn html_tag_name(tag: &str) -> Option<String> {
+    let rest = tag.strip_prefix('<')?.trim_start();
+    let n = rest
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(rest.len());
+    (n > 0).then(|| rest[..n].to_ascii_lowercase())
+}
+
+/// 从 `cs[i]` 起是不是一个「空内容的显式锚点」：`<a id="x"></a>`、
+/// `<a name='x'></a>`、`<span id=x></span>`、`<div id="x"></div>` …
+///
+/// 只认带 `id` / `name` 属性、且开始标签后面紧跟对应闭合标签的写法；
+/// `<a href="…">文字</a>`、`<span id=x>文字</span>` 仍按普通行内 HTML 处理，
+/// 免得把正文一起藏掉。返回 (整段原文, 之后的下标)。
+fn anchor_tag_chars(cs: &[char], i: usize) -> Option<(String, usize)> {
+    let gt = find_seq(cs, i + 1, &['>'])?;
+    let tag: String = cs[i..=gt].iter().collect();
+    if crate::anchor::explicit_ids(&tag).is_empty() {
+        return None;
+    }
+    let name = html_tag_name(&tag)?;
+    let close: Vec<char> = format!("</{name}>").chars().collect();
+    let after = gt + 1;
+    if cs.len() < after + close.len()
+        || !cs[after..after + close.len()]
+            .iter()
+            .zip(&close)
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+    {
+        return None;
+    }
+    let next = after + close.len();
+    Some((cs[i..next].iter().collect(), next))
+}
+
+/// 字节版 [`anchor_tag_chars`]：返回锚点整段之后的字节下标（`plain_inline` 零拷贝用）。
+fn anchor_tag_bytes(text: &str, i: usize) -> Option<usize> {
+    let gt = i + text[i..].find('>')?;
+    let tag = &text[i..=gt];
+    if crate::anchor::explicit_ids(tag).is_empty() {
+        return None;
+    }
+    let close = format!("</{}>", html_tag_name(tag)?);
+    let after = gt + 1;
+    let slice = text[after..].get(..close.len())?;
+    if !slice.eq_ignore_ascii_case(&close) {
+        return None;
+    }
+    Some(after + close.len())
+}
+
 /// 内嵌 div 的正文：剥掉 `<div …>` 与 `</div>`，供共享源码路径按行内规则继续剥离标记。
 fn div_body(text: &str) -> Option<&str> {
     let (_, after) = open_tag_at(text, "div")?;
@@ -1140,6 +1205,15 @@ fn parse_inline_slow(s: &str) -> Vec<Inline> {
                 flush!();
                 out.push(Inline::Break);
                 i += n;
+                continue;
+            }
+            // 显式锚点：整段标签存进 Inline::Anchor，既不显示在所见文本里，
+            // 导出 HTML 时又原样写回。必须早于 <span> 判，否则空的 <span id=x> 会被
+            // 当成带样式的 span 留下标签。
+            if let Some((tag, next)) = anchor_tag_chars(&c, i) {
+                flush!();
+                out.push(Inline::Anchor(tag));
+                i = next;
                 continue;
             }
             // 内嵌 HTML：<span style="color:red">正文</span> 留着标签，渲染层按样式上色。
@@ -2356,6 +2430,11 @@ mod tests {
             r#"红<span style="color:red; font-size:18px">大号</span>字 与 <SPAN style='x'>**粗**</SPAN>"#,
             r#"未闭合<span style="color:red">正文 与 <spanx>y</spanx> 与 `代码<span>`"#,
             r#"<div style="background:#eee">框</div>与<hr>"#,
+            r#"正文<a id="pin"></a>后续"#,
+            r#"<a name='old'></a>开头 <SPAN id=x></SPAN> 中间 <div id="d"></div>"#,
+            r#"<a href="http://x">链接文字</a> 不该被藏"#,
+            r#"<span id=x>可见文字</span>"#,
+            r#"<A ID="upper"></A>大小写都认"#,
         ];
         for s in cases {
             let want = inline_plain(&parse_inline(s));
@@ -2363,6 +2442,28 @@ mod tests {
             plain_inline(s, &mut got);
             assert_eq!(got, want, "plain_inline({s:?}) 与行内树不一致");
         }
+    }
+
+    /// 显式锚点：是一等行内节点、不进所见文本，但源码里的 id 仍可被跳转解析到。
+    #[test]
+    fn explicit_anchor_is_invisible_but_keeps_id() {
+        let src = r#"前<a id="pin"></a>后 <span id="tail"></span>"#;
+        let v = parse_inline(src);
+        assert_eq!(
+            v.iter().filter(|i| matches!(i, Inline::Anchor(_))).count(),
+            2,
+            "两个空锚点都应解析为 Inline::Anchor，实际 {v:?}"
+        );
+        assert_eq!(inline_plain(&v), "前后 ");
+        assert_eq!(
+            crate::anchor::explicit_ids(src),
+            vec!["pin".to_string(), "tail".to_string()]
+        );
+
+        // 有正文的 `<span id>` / `<a href>` 不能当锚点藏掉。
+        let v = parse_inline(r#"<span id=x>可见</span><a href="http://x">链接</a>"#);
+        assert!(!v.iter().any(|i| matches!(i, Inline::Anchor(_))));
+        assert_eq!(inline_plain(&v), "可见<a href=\"http://x\">链接</a>");
     }
 
     /// 并行分块解析必须逐块等价于串行，且源码可无损回写。

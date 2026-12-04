@@ -14,6 +14,43 @@ pub fn insert_template(doc: &mut Document, state: &mut EditorState, template: &s
     state.last_cursor = template.chars().count();
 }
 
+/// 插入 YAML Front Matter：**不管光标在哪，永远放在文档第一行**。
+///
+/// Front Matter 只有出现在文件最开头才会被解析成元数据（`ast::parse` 的入口判定）。
+/// 以前它和其它模板一样走 `insert_template`，插在活动块后面：光标停在正文中间时
+/// 点按钮，出来的是「两行 `---` 夹一行 yaml」的普通文本、甚至被当成两条分隔线，
+/// 用户看到的就是「点了按钮没反应」。
+///
+/// 已经有时只把光标送进那一块，不重复插入：第二段 `---…---` 不再是元数据，
+/// 只会污染正文。
+pub fn insert_front_matter(doc: &mut Document, state: &mut EditorState) {
+    const TEMPLATE: &str = "---\ntitle: 未命名\n---";
+    let existing = doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, Block::FrontMatter { .. }));
+    let idx = match existing {
+        Some(i) => i,
+        None => {
+            doc.record();
+            doc.insert_block_before(0, TEMPLATE);
+            0
+        }
+    };
+    // 光标落到 yaml 末尾（缓冲区是围栏内的正文，不含 `---`），可以直接改标题。
+    let cursor = block_buffer(&doc.blocks[idx]).chars().count();
+    state.active = idx;
+    state.focus_req = Some(idx);
+    state.scroll_req = Some(idx);
+    // Front Matter 永远在文档最上面：用它对齐视口顶部，省得用户自己往上翻。
+    state.scroll_top = true;
+    state.last_cursor = cursor;
+    state.caret_req = Some((idx, cursor));
+    state.sel = None;
+    state.last_sel = None;
+    state.cross_sel = None;
+}
+
 /// 插入一段「立刻以渲染态显示」的块（图片、视频）：新块本身不留在编辑态
 /// （否则预览里显示的是 `![](...)` 或围栏源码），而是在它后面补一个空段落
 /// 并把光标移过去。
@@ -384,18 +421,16 @@ pub fn copy_selection(doc: &Document, state: &EditorState) -> Option<String> {
     selection_text(doc, state).map(|(_, _, _, text)| text)
 }
 
-/// 复制选区为 Markdown：跨块选区按整块源码拼接，表格单元格按 `| a | b |` 行，
-/// 单块选区取可编辑文本。
+/// 复制选区为 Markdown：跨块选区按块源码 / 行内源码拼出可重新解析的源码文本，
+/// 表格单元格按 `| a | b |` 行，单块选区取可编辑文本（本身就带着行内标记）。
+///
+/// 剪贴板的「文本备选」用的就是它：粘贴走文本格式，只有源码才能把格式带回去
+/// （`copy_rich` 的 HTML 备选只管外部富文本目标）。
 pub fn copy_selection_markdown(doc: &Document, state: &EditorState) -> Option<String> {
     if let Some(sel) = state.cross_sel {
-        let (s, _, e, _) = cross_sel_range(sel);
-        let parts: Vec<String> = (s..=e)
-            .filter_map(|i| doc.blocks.get(i))
-            .map(|b| b.source().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        if !parts.is_empty() {
-            return Some(parts.join("\n\n"));
+        let md = crate::export::cross_sel_markdown(&doc.blocks, sel);
+        if !md.is_empty() {
+            return Some(md);
         }
     }
     if let Some(text) = table_sel_markdown(doc, state) {

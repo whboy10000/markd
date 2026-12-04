@@ -138,6 +138,7 @@ impl MarkdApp {
             table_rows: 3,
             table_cols: 3,
             link_dialog: LinkDialog::default(),
+            anchor_dialog: AnchorDialog::default(),
             video_dialog: VideoDialog::default(),
             attachment_dialog: AttachmentDialog::default(),
             html_dialog: HtmlDialog::default(),

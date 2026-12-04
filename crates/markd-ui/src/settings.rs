@@ -209,7 +209,10 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Cmd + Ctrl + 1", "显示大纲（macOS）"),
     ("F8 / F9", "专注 / 打字机模式"),
     ("Cmd/Ctrl + J", "显示 / 隐藏终端面板"),
-    ("Cmd/Ctrl + Z / Shift + Z", "撤销 / 重做"),
+    (
+        "Cmd/Ctrl + Z / Shift + Z",
+        "撤销 / 重做（Windows 上 Ctrl + Y 也可重做）",
+    ),
     ("Cmd/Ctrl + Shift + E", "导出 HTML"),
     ("Cmd/Ctrl + ,", "打开设置窗口"),
     ("F1", "快捷键（本页）"),
@@ -2095,7 +2098,7 @@ mod tests {
     fn appearance_tab_has_custom_color_pickers() {
         let mut cfg = Config::default();
         let shapes = render_whole_page(Page::Appearance, &mut cfg);
-        // 记录每个标签的 y，确认 14 项颜色标签都渲染出来、且纵向依次排列。
+        // 记录每个标签的 y，确认所有颜色标签都渲染出来、且纵向依次排列。
         let missing: Vec<&str> = ThemeColor::ALL
             .iter()
             .map(|c| c.label())
@@ -2106,11 +2109,16 @@ mod tests {
             .iter()
             .filter_map(|c| find_y(&shapes, c.label()))
             .collect();
-        assert_eq!(ys.len(), 14, "应渲染全部 14 项颜色标签，实际 {ys:?}");
+        assert_eq!(
+            ys.len(),
+            ThemeColor::ALL.len(),
+            "应渲染全部 {} 项颜色标签，实际 {ys:?}",
+            ThemeColor::ALL.len()
+        );
         for w in ys.windows(2) {
             assert!(w[1] >= w[0], "颜色项应自上而下排列：{ys:?}");
         }
-        // 14 个单项「恢复默认」+ 底部 1 个全局「恢复默认」= 15。
+        // 每个颜色项一个「恢复默认」+ 底部 1 个全局「恢复默认」。
         let restore_count = shapes
             .iter()
             .filter(|cs| match &cs.shape {
@@ -2119,7 +2127,7 @@ mod tests {
             })
             .count();
         assert!(
-            restore_count >= 15,
+            restore_count > ThemeColor::ALL.len(),
             "每项颜色都应有独立的恢复默认按钮，实际按钮数 {restore_count}"
         );
     }

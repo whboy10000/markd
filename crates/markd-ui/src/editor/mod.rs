@@ -41,6 +41,37 @@ pub use self::{
 };
 use self::{source_mode::*, text::*};
 
+/// 一次按下：按下点换算到「字符格 + 插入点」，作为拖选锚点的依据。
+///
+/// 只用插入点当锚点会漏掉按下那个字：`cursor_from_pos` 返回的是最近的插入点，
+/// 按在字符右半边就落到该字之后，于是从前往后拖时第一个字、从后往前拖时最后
+/// 一个字都选不上（用户反馈的「第一个字没被拖拽住」）。两个下标都按该块的
+/// 所见文本（plain）计。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PressHit {
+    pub block: usize,
+    /// 按下点所在字符格的左界。
+    pub cell: usize,
+    /// 离按下点最近的插入点（`cell` 或 `cell + 1`）。
+    pub caret: usize,
+}
+
+impl PressHit {
+    /// 拖选锚点：`head` 是当前拖动端点（所见文本下标），`len` 是本块文字长度。
+    ///
+    /// 往右拖就把按下那个字算进来（取格左界），往左拖同样算进来（取格右界）。
+    /// 端点还停在按下点（还没真正拖动）时保持零长度，单击不会莫名选中一个字。
+    pub fn anchor(&self, head: usize, len: usize) -> usize {
+        if head == self.caret {
+            self.caret.min(len)
+        } else if head > self.caret {
+            self.cell.min(len)
+        } else {
+            (self.cell + 1).min(len)
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct EditorState {
     pub active: usize,
@@ -48,6 +79,9 @@ pub struct EditorState {
     pub scroll_req: Option<usize>,
     /// true = 把目标块对齐到视口顶部（大纲跳转）；false = 只做最小滚动（新建/换行）。
     pub scroll_top: bool,
+    /// 上一帧编辑区滚动区的实际偏移（y）。排版表算的是内容坐标，视口位置只有
+    /// ScrollArea 知道；回归测试靠它区分「视口真的滚了」和「块高变了导致的排版位移」。
+    pub scroll_offset: f32,
     pub last_cursor: usize,
     pub sel: Option<(usize, usize)>,
     /// 表格刚成为活动块时要聚焦的单元格：(行, 列)，用一次就清。
@@ -89,10 +123,10 @@ pub struct EditorState {
     /// 覆盖首尾块之间的所有内容。Cmd+C 复制、输入/退格替换、单击清除。
     /// 字符按各块所见文本（plain）计，与渲染态 galley 光标同体系。
     pub cross_sel: Option<(usize, usize, usize, usize)>,
-    /// 在编辑态块里按下鼠标时的位置：(块下标, 字符下标)。
+    /// 按下鼠标时的落点（见 `PressHit`）。
     /// 从编辑态段落往下/上拖到别的块时，跨块选区以这个按下点为锚点，
     /// 否则锚点会变成"拖出去时已经跑到行尾的光标"，起始那一段就选不上。
-    pub press_caret: Option<(usize, usize)>,
+    pub press_hit: Option<PressHit>,
     /// 测试专用：最近一帧各块的真实矩形 (块下标, (left, top, right, bottom))。
     /// 「拖拽网格」用它当归属块判定基准，避免用文字带近似出假阳性。
     #[cfg(test)]

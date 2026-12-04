@@ -50,6 +50,8 @@ pub struct Theme {
     /// 表格线（外框 + 行列分隔线）。浅色主题固定 #F3F3F3，比通用 border 更浅一档。
     pub table_line: Color32,
     pub selection: Color32,
+    /// `==行内高亮==` 的底色。默认随主题，用户可在设置里覆盖。
+    pub highlight: Color32,
     pub body: f32,
     pub mono: f32,
     /// 源码模式行距，字号的倍数；由配置项 `line_height` 注入。
@@ -61,7 +63,7 @@ fn rgb(r: u8, g: u8, b: u8) -> Color32 {
 }
 
 /// 用户可自定义的主题颜色项。数据驱动的 UI 与覆盖逻辑共用此枚举，
-/// 避免为 14 个颜色字段各写一遍重复代码。
+/// 避免为 15 个颜色字段各写一遍重复代码。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemeColor {
     Bg,
@@ -78,10 +80,12 @@ pub enum ThemeColor {
     TableHead,
     TableLine,
     Selection,
+    /// `==行内高亮==` 的背景色，与「选中高亮」是两个不同的东西。
+    Highlight,
 }
 
 impl ThemeColor {
-    pub const ALL: [ThemeColor; 14] = [
+    pub const ALL: [ThemeColor; 15] = [
         ThemeColor::Bg,
         ThemeColor::Panel,
         ThemeColor::Text,
@@ -96,6 +100,7 @@ impl ThemeColor {
         ThemeColor::TableHead,
         ThemeColor::TableLine,
         ThemeColor::Selection,
+        ThemeColor::Highlight,
     ];
 
     /// 设置面板里显示的中文名。
@@ -115,6 +120,7 @@ impl ThemeColor {
             ThemeColor::TableHead => "表头背景",
             ThemeColor::TableLine => "表格线",
             ThemeColor::Selection => "选中高亮",
+            ThemeColor::Highlight => "行内高亮",
         }
     }
 
@@ -135,6 +141,7 @@ impl ThemeColor {
             ThemeColor::TableHead => t.table_head,
             ThemeColor::TableLine => t.table_line,
             ThemeColor::Selection => t.selection,
+            ThemeColor::Highlight => t.highlight,
         };
         [c.r(), c.g(), c.b()]
     }
@@ -161,6 +168,7 @@ impl ThemeColor {
             ThemeColor::TableHead => &mut t.table_head,
             ThemeColor::TableLine => &mut t.table_line,
             ThemeColor::Selection => &mut t.selection,
+            ThemeColor::Highlight => &mut t.highlight,
         }
     }
 }
@@ -197,6 +205,8 @@ pub struct ColorOverrides {
     pub table_line: Option<[u8; 3]>,
     #[serde(default)]
     pub selection: Option<[u8; 3]>,
+    #[serde(default)]
+    pub highlight: Option<[u8; 3]>,
 }
 
 impl ColorOverrides {
@@ -216,6 +226,7 @@ impl ColorOverrides {
             ThemeColor::TableHead => self.table_head,
             ThemeColor::TableLine => self.table_line,
             ThemeColor::Selection => self.selection,
+            ThemeColor::Highlight => self.highlight,
         }
     }
 
@@ -235,6 +246,7 @@ impl ColorOverrides {
             ThemeColor::TableHead => &mut self.table_head,
             ThemeColor::TableLine => &mut self.table_line,
             ThemeColor::Selection => &mut self.selection,
+            ThemeColor::Highlight => &mut self.highlight,
         };
         *slot = value;
     }
@@ -444,6 +456,7 @@ impl Theme {
             quote,
             table_head,
             selection,
+            highlight,
         ) = match kind {
             // 对齐 VS Code 默认浅色（Light+）：editor #FFFFFF、侧栏 #F3F3F3、链接 #006AB1、选区 #ADD6FF
             // 代码/Front Matter 盒子共用：编辑区 #FBFBFC，功能区 #F2F2F4（比编辑区深一档）
@@ -462,6 +475,7 @@ impl Theme {
                 // 表格标题行 #F7F7F7：比数据行（#FFFFFF）略深，铺满整个标题行
                 rgb(247, 247, 247),
                 rgb(173, 214, 255),
+                rgb(255, 235, 130),
             ),
             // 对齐 VS Code 默认深色（Dark+）：editor #1E1E1E、侧栏 #252526、链接 #3794FF、选区 #264F78
             ThemeKind::Dark => (
@@ -478,6 +492,7 @@ impl Theme {
                 rgb(156, 163, 175),
                 rgb(51, 51, 51),
                 rgb(38, 79, 120),
+                rgb(92, 74, 18),
             ),
         };
         Self {
@@ -495,6 +510,7 @@ impl Theme {
             quote,
             table_head,
             selection,
+            highlight,
             body: 16.0,
             // 代码字体与正文同字号（运行时还会按 config.font_size 覆盖两者）。
             mono: 16.0,
@@ -741,13 +757,19 @@ impl Theme {
         Color32::from_rgba_unmultiplied(self.accent.r(), self.accent.g(), self.accent.b(), 26)
     }
 
-    /// 行内高亮（`==文字==`）的底色：浅色用暖黄，深色用低饱和琥珀，
-    /// 保证黑/白正文都清晰。
+    /// 行内高亮（`==文字==`）的底色：默认浅色暖黄、深色低饱和琥珀，
+    /// 用户可在「设置 → 外观 → 行内高亮」里覆盖。渲染态与编辑态共用这一处。
     pub fn highlight_bg(&self) -> Color32 {
-        if self.kind.is_dark() {
-            Color32::from_rgb(92, 74, 18)
+        self.highlight
+    }
+
+    /// 高亮底色上的文字色。底色亮时沿用正文色，底色暗时切成近白——
+    /// 否则用户把高亮调成深蓝/深灰之后，黑字会糊在底色里看不清。
+    pub fn highlight_fg(&self) -> Color32 {
+        if self.highlight.intensity() < 0.5 {
+            rgb(250, 250, 250)
         } else {
-            Color32::from_rgb(255, 235, 130)
+            self.text
         }
     }
 
@@ -843,6 +865,43 @@ mod override_tests {
         assert!(o.is_empty());
         let restored = Theme::get_with_overrides(ThemeKind::Light, &o);
         assert_eq!(restored.link, Theme::get(ThemeKind::Light).link);
+    }
+
+    /// 行内高亮是用户可调的第 15 项：覆盖只改高亮底色，文字色按底色明暗自适应。
+    #[test]
+    fn highlight_override_changes_bg_and_adapts_fg() {
+        for kind in ThemeKind::ALL {
+            let mut o = ColorOverrides::default();
+            o.set(ThemeColor::Highlight, Some([20, 40, 90]));
+            let themed = Theme::get_with_overrides(kind, &o);
+            assert_eq!(themed.highlight_bg(), Color32::from_rgb(20, 40, 90));
+            assert_eq!(
+                themed.highlight_fg(),
+                Color32::from_rgb(250, 250, 250),
+                "深底色上必须用近白文字，实际 {:?}",
+                themed.highlight_fg()
+            );
+            // 覆盖项能读回、能被清掉。
+            assert_eq!(o.get(ThemeColor::Highlight), Some([20, 40, 90]));
+            o.set(ThemeColor::Highlight, None);
+            assert_eq!(
+                Theme::get_with_overrides(kind, &o).highlight_bg(),
+                Theme::get(kind).highlight_bg()
+            );
+        }
+        // 浅底色沿用正文色，不会被强行染白。
+        let mut o = ColorOverrides::default();
+        o.set(ThemeColor::Highlight, Some([250, 240, 10]));
+        let themed = Theme::get_with_overrides(ThemeKind::Light, &o);
+        assert_eq!(themed.highlight_fg(), themed.text);
+        assert_eq!(
+            Theme::get(ThemeKind::Light).highlight_bg(),
+            Color32::from_rgb(255, 235, 130)
+        );
+        assert_eq!(
+            Theme::get(ThemeKind::Dark).highlight_bg(),
+            Color32::from_rgb(92, 74, 18)
+        );
     }
 
     #[test]

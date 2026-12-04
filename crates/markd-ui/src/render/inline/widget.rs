@@ -354,8 +354,11 @@ pub(crate) fn text_response(
     if pressed_now && press_in_viewport && press_hit {
         if let Some(p) = press_origin {
             let local = p - text_origin;
-            let c = galley.cursor_from_pos(local).index.0;
-            env.actions.push(Action::CrossDrag(idx, c, true));
+            let (cell, caret) = press_cells(&galley, local);
+            // 先把「按下点落在哪个字」报给编辑器，锚点按拖动方向取左界/右界；
+            // 只报插入点的话，按在字符右半边会把按下那个字漏掉。
+            env.actions.push(Action::PressCell(idx, cell, caret));
+            env.actions.push(Action::CrossDrag(idx, caret, true));
         }
     } else if !pressed_now
         && press_in_viewport
@@ -541,30 +544,84 @@ pub fn selection_shapes(
     shapes
 }
 
-/// 编辑态 galley 的逐字符标记：(是否被隐藏, 字符)。
-/// inline_job 把 Markdown 标记（`**`、`[](…)` 等）用 0.1px 透明字渲染，
-/// 这些字符占着缓冲区下标但用户看不见。
-fn glyph_flags(galley: &egui::Galley) -> impl Iterator<Item = (bool, char)> + '_ {
-    galley.job.sections.iter().flat_map(|sec| {
-        let hidden = sec.format.font_id.size <= 0.5;
-        galley.job.text[sec.byte_range.start.0..sec.byte_range.end.0]
+/// 编辑态 galley 的逐字符标记：(是否不算所见文本, 字符)。
+///
+/// 两条判据，任一成立就算标记：
+/// 1. inline_job 用 0.1px 透明字藏起来了（字号 ≤ 0.5）；
+/// 2. 这个字符在所见文本（`plain`）里**对不上**——所见文本是按同样的顺序把
+///    源码里的正文挑出来，所以把 `plain` 当子序列去和 galley 的可见字符对表，
+///    对不上的就是标记。
+///
+/// 只看字号不够：`<span style=…>` 是**故意**露在编辑态里方便改样式的，`<u>`、
+/// `[[双链]]`、`$公式$`、`[^脚注]`、`![图](…)`、硬换行留下的两个空格更是没有
+/// 隐藏分支。它们露着也被算成「可见字符」时，galley 下标换算所见下标就整体
+/// 偏后，拖选/剪切会多删选区后面好几个字（用户反馈的「剪切内容超出选中部分」）。
+fn glyph_flags(galley: &egui::Galley, plain: &str) -> Vec<(bool, char)> {
+    let text = galley.text();
+    let chars: Vec<char> = text.chars().collect();
+    // 先把「0.1px 隐藏」按字符下标铺开：sections 覆盖整段文本，顺序与字符一致。
+    let mut tiny = vec![false; chars.len()];
+    let mut at = 0usize;
+    for sec in &galley.job.sections {
+        let n = text[sec.byte_range.start.0..sec.byte_range.end.0]
             .chars()
-            .map(move |ch| (hidden, ch))
-    })
+            .count();
+        if sec.format.font_id.size <= 0.5 {
+            for f in tiny.iter_mut().skip(at).take(n) {
+                *f = true;
+            }
+        }
+        at += n;
+    }
+    let mut out: Vec<(bool, char)> = Vec::with_capacity(chars.len());
+    let mut p = plain.chars().peekable();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if tiny[i] {
+            out.push((true, chars[i]));
+            i += 1;
+            continue;
+        }
+        // `<br>`：所见文本里它是一个空格（`Inline::Break`）。
+        if let Some(n) = super::job::break_tag_at(&chars, i) {
+            if p.peek() == Some(&' ') {
+                p.next();
+            }
+            for ch in &chars[i..i + n] {
+                out.push((true, *ch));
+            }
+            i += n;
+            continue;
+        }
+        match p.peek() {
+            // 换行符对应所见文本里的空格。
+            Some(&' ') if chars[i] == '\n' => {
+                p.next();
+                out.push((false, chars[i]));
+            }
+            Some(&w) if w == chars[i] => {
+                p.next();
+                out.push((false, chars[i]));
+            }
+            _ => out.push((true, chars[i])),
+        }
+        i += 1;
+    }
+    out
 }
 
 /// 编辑态缓冲区下标 → 所见文本（plain）下标。
 /// 跨块选区的字符坐标以「所见文本」计，按下点/终点必须先换算，
 /// 否则 `**粗体**` 这类块会把锚点算到标记上（多选/漏选）。
-pub fn plain_char_index(galley: &egui::Galley, buffer_idx: usize) -> usize {
+pub fn plain_char_index(galley: &egui::Galley, plain: &str, buffer_idx: usize) -> usize {
     let mut visible = 0usize;
     let mut seen = 0usize;
-    for (hidden, ch) in glyph_flags(galley) {
+    for (hidden, _) in glyph_flags(galley, plain) {
         if seen == buffer_idx {
             break;
         }
         seen += 1;
-        if !hidden && ch != '\n' {
+        if !hidden {
             visible += 1;
         }
     }
@@ -572,12 +629,16 @@ pub fn plain_char_index(galley: &egui::Galley, buffer_idx: usize) -> usize {
 }
 
 /// 所见文本区间 [start, end) → 编辑态缓冲区区间。
-pub fn buffer_char_range(galley: &egui::Galley, (start, end): (usize, usize)) -> (usize, usize) {
+pub fn buffer_char_range(
+    galley: &egui::Galley,
+    plain: &str,
+    (start, end): (usize, usize),
+) -> (usize, usize) {
     let mut visible = 0usize;
     let mut bstart: Option<usize> = None;
     let mut bend = galley.text().chars().count();
-    for (i, (hidden, ch)) in glyph_flags(galley).enumerate() {
-        if hidden || ch == '\n' {
+    for (i, (hidden, _)) in glyph_flags(galley, plain).into_iter().enumerate() {
+        if hidden {
             continue;
         }
         if bstart.is_none() && visible == start {
@@ -590,6 +651,55 @@ pub fn buffer_char_range(galley: &egui::Galley, (start, end): (usize, usize)) ->
     }
     let bstart = bstart.unwrap_or(bend);
     (bstart.min(bend), bend)
+}
+
+/// 按下点（galley 局部坐标）落在哪个字符格里：返回 `(格下标, 最近插入点)`。
+///
+/// egui 的 `cursor_from_pos` 取的是「最近的插入点」——按在一个字的右半边，
+/// 光标就落到该字之**后**。拖选锚点若直接用这个光标，按下那个字就不在选区里，
+/// 表现为「从前往后拖，第一个字没选中」「从后往前拖，最后一个字没选中」。
+/// 所以按下时把字符格一并记下，起拖后按拖动方向决定锚点取格左界还是格右界
+/// （见 `editor::PressHit::anchor`）。
+///
+/// 两处都按 galley 字符下标计：编辑态 galley 含隐藏标记，调用方再用
+/// `plain_char_index` 换成所见文本下标。按在行尾右侧的空白里时没有字符格，
+/// 格下标等于该行最后一个字之后的位置（`cell == caret`）。
+pub fn press_cells(galley: &egui::Galley, local: egui::Vec2) -> (usize, usize) {
+    let max = galley.text().chars().count();
+    let caret = galley.cursor_from_pos(local).index.0.min(max);
+    // 行按**竖直位置**选，不能按光标下标推：多行文本（代码块）里光标下标落在
+    // 上一行的换行符上时，按下标选行会把下一行的 x 拿去和上一行的字比，格点
+    // 一路退到行首。y 的判定与 cursor_from_pos 同口径：行内优先，否则取最近行。
+    let row_dist = |row: &egui::epaint::text::PlacedRow, y: f32| -> f32 {
+        let (top, bottom) = (row.min_y(), row.max_y());
+        if y < top {
+            top - y
+        } else if y > bottom {
+            y - bottom
+        } else {
+            0.0
+        }
+    };
+    let best = galley
+        .rows
+        .iter()
+        .map(|row| row_dist(row, local.y))
+        .fold(f32::INFINITY, f32::min);
+    let mut acc = 0usize;
+    for row in &galley.rows {
+        if row_dist(row, local.y) <= best {
+            // 字符格只在这一行里找：第一个「右缘还在指针右侧」的字就是它。
+            let x = local.x - row.pos.x;
+            let cell = row
+                .glyphs
+                .iter()
+                .position(|g| x < g.max_x())
+                .unwrap_or(row.glyphs.len());
+            return (acc + cell, caret);
+        }
+        acc += row.char_count_including_newline().0;
+    }
+    (max, max)
 }
 
 /// 双击选词的词边界：从字符下标 pos 向两侧扩展。

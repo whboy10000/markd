@@ -109,8 +109,10 @@ pub(super) fn apply_cross_sel_edit(
     let tail_plain = doc.blocks[e].plain();
     let sc = sc.min(head_plain.chars().count());
     let ec = ec.min(tail_plain.chars().count());
-    let head_keep: String = head_plain.chars().take(sc).collect();
-    let tail_keep: String = tail_plain.chars().skip(ec).collect();
+    // 选区两侧剩下的文字用 Markdown 源码表示（不是所见文本）：剪切中间几个字时，
+    // 旁边的 `**`、`[]()` 必须原样留着，否则整行格式会被抹平。
+    let head_keep = crate::export::block_markdown_range(&doc.blocks[s], 0, sc);
+    let tail_keep = crate::export::block_markdown_range(&doc.blocks[e], ec, usize::MAX);
     let merged = format!("{head_keep}{}{tail_keep}", insert.unwrap_or(""));
 
     doc.record();
@@ -123,11 +125,17 @@ pub(super) fn apply_cross_sel_edit(
             doc.remove_block(i);
         }
     }
-    // 光标落到插入文本之后
+    // 光标落到插入文本之后——必须走 `caret_req` 强制改写活动块 TextEdit 里的
+    // 光标状态：拖选时它自己的光标停在「拖到的那一头」，只写 `last_cursor` 的话
+    // 渲染时会被 TextEdit 的原生下标盖回去（缓冲区删短后钳到新长度），表现为
+    // 「剪切后光标往后窜到被删文字的末尾」。
+    let cursor = head_keep.chars().count() + insert.map(|t| t.chars().count()).unwrap_or(0);
     state.active = s;
     state.focus_req = Some(s);
-    state.last_cursor = head_keep.chars().count() + insert.map(|t| t.chars().count()).unwrap_or(0);
+    state.last_cursor = cursor;
+    state.caret_req = Some((s, cursor));
     state.sel = None;
+    state.last_sel = None;
     true
 }
 

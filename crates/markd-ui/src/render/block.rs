@@ -226,7 +226,11 @@ fn code_panel(
                 .input(|i| i.pointer.press_origin())
                 .filter(|p| hit(*p))
             {
-                env.actions.push(Action::CrossDrag(idx, char_at(p), true));
+                // 代码区同样按字符格报锚点：只报插入点的话，按在字符右半边会
+                // 把按下那个字漏在选区外（与文字块同口径，见 `press_cells`）。
+                let (cell, caret) = press_cells(galley, p - *origin);
+                env.actions.push(Action::PressCell(idx, cell, caret));
+                env.actions.push(Action::CrossDrag(idx, caret, true));
             }
         } else if anchored_here
             && env.ctx.input(|i| i.pointer.primary_down())

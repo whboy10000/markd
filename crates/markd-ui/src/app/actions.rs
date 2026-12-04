@@ -132,6 +132,7 @@ impl MarkdApp {
             // HTML 内嵌走弹窗：片段要用户自己写，预设只是起手。
             Command::HtmlEmbed => self.open_html_dialog(),
             Command::Link => self.open_link_dialog(),
+            Command::Anchor => self.open_anchor_dialog(),
             Command::Image => {
                 // 从磁盘选图片：按设置复制到文档旁的资源目录（默认 imgs/），
                 // 文档里写相对路径；未保存的文档回退到当前工作目录。
@@ -201,9 +202,9 @@ impl MarkdApp {
             Command::Footnote => {
                 editor::insert_template(&mut self.doc, &mut self.editor, "[^1]: 脚注内容")
             }
-            Command::FrontMatter => {
-                editor::insert_template(&mut self.doc, &mut self.editor, "---\ntitle: 未命名\n---")
-            }
+            // Front Matter 只有出现在文件第一行才是元数据，所以不走 insert_template
+            // （那个是「插在活动块后面」），改由专用命令强制放到文档最前面。
+            Command::FrontMatter => editor::insert_front_matter(&mut self.doc, &mut self.editor),
             Command::Snapshot => {
                 self.snapshots.capture(&self.doc);
                 self.snapshots.open = true;
@@ -238,6 +239,43 @@ impl MarkdApp {
             Command::OpenFile(p) => self.open_file(p),
         }
         self.on_changed();
+    }
+
+    /// 把这一档撤销/重做按键从本帧输入里抹掉。
+    ///
+    /// 活动块（以及表格单元格、源码模式）的 `TextEdit` 内部各自带一份 egui 的
+    /// `Undoer`。文档级撤销刚把文字恢复回来，它紧跟着又按自己那份**已经过期**的
+    /// 快照撤一次，缓冲区被改回旧文本，再由本帧的写回逻辑覆盖掉文档——现象正是
+    /// 「按了 Ctrl+Z 什么也不动」。撤销历史只认 `Document` 那一份，所以这档按键
+    /// 不许再往下传。
+    ///
+    /// 只在焦点确实落在编辑区时拦：查找条、命令面板、各类对话框都是 `Window`
+    /// （悬浮层），里面的输入框保留它们自己的撤销。
+    fn take_undo_key(&self, ctx: &egui::Context, key: egui::Key) {
+        if self.home {
+            return;
+        }
+        let Some(focused) = ctx.memory(|m| m.focused()) else {
+            return;
+        };
+        let in_doc = ctx
+            .read_response(focused)
+            .is_some_and(|r| r.layer_id.order == egui::Order::Background);
+        if !in_doc {
+            return;
+        }
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                !matches!(
+                    e,
+                    egui::Event::Key {
+                        key: k,
+                        pressed: true,
+                        ..
+                    } if *k == key
+                )
+            });
+        });
     }
 
     /// 快捷键尽量与 Typora 保持一致，方便无损切换。
@@ -460,9 +498,16 @@ impl MarkdApp {
         } else if key(egui::Key::H) && shift {
             self.execute(Command::Highlight, ctx);
         } else if key(egui::Key::Z) && shift {
+            self.take_undo_key(ctx, egui::Key::Z);
             self.execute(Command::Redo, ctx);
         } else if key(egui::Key::Z) {
+            self.take_undo_key(ctx, egui::Key::Z);
             self.execute(Command::Undo, ctx);
+        } else if key(egui::Key::Y) {
+            // Windows / Linux 习惯的重做键。必须在我们这里接住：`TextEdit` 内部也认
+            // Ctrl+Y，让它自己重做会把缓冲区改成和文档不一致的旧文本。
+            self.take_undo_key(ctx, egui::Key::Y);
+            self.execute(Command::Redo, ctx);
         } else if key(egui::Key::Comma) {
             self.execute(Command::Settings, ctx);
         } else if key(egui::Key::Num0) {

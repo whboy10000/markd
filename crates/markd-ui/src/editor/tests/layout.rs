@@ -142,8 +142,8 @@ fn source_mode_line_number_gap_matches_body_line_gap() {
     assert!(nums.len() >= 8, "首屏该画出一批行号，实际 {}", nums.len());
     let mut sorted = nums.clone();
     sorted.sort_by_key(|n| n.text.parse::<usize>().unwrap_or(0));
-    // 源码模式行号间距与正文行距都由物理 0.3 cm 行高决定，二者天然一致。
-    let want = source_row_height(&ctx);
+    // 源码模式行号间距与正文行距都由同一行高（字号 × 行距倍数）决定，二者天然一致。
+    let want = source_row_height(&theme);
     let mut pairs = 0;
     for w in sorted.windows(2) {
         let a = w[0].text.parse::<usize>().unwrap();
@@ -1345,18 +1345,16 @@ fn same_rect_approx(a: egui::Rect, b: egui::Rect) -> bool {
         && (a.max.y - b.max.y).abs() < 0.01
 }
 
-/// 源码模式的代码字体必须与正文同字号——此前 mono = font_size * 0.84，
-/// 16pt 正文对应 13.44pt 代码，用户反馈源码模式字明显偏小。
+/// 源码模式的代码字体必须与正文同字号：字号跟随设置里的「字体大小」，
+/// 不能被写死成物理尺寸，否则正文调大后源码模式仍是小字（用户反馈的 bug）。
 #[test]
-fn source_mode_font_follows_physical_row_height() {
+fn source_mode_font_follows_theme_size() {
     let theme = Theme::get(crate::theme::ThemeKind::Light);
-    // 源码模式字号固定为 0.3cm 行高的 0.85 倍（新需求），不再等于正文字号。
+    let expect_font = theme.mono;
     let ctx = egui::Context::default();
-    let expect_font = source_font_size(&ctx);
     // 实际 galley 用这个字号。
     let mut doc = Document::new("alpha\nbeta\ngamma", None);
     let mut state = EditorState::default();
-    let ctx = egui::Context::default();
     let mut out = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -1410,7 +1408,7 @@ fn source_mode_font_follows_physical_row_height() {
     for size in sizes {
         assert!(
             (size - expect_font).abs() < 0.5,
-            "源码模式 galley 字号 {size} 应为 0.3cm 行高 × 0.85（{expect_font:.2}pt）"
+            "源码模式 galley 字号 {size} 应与正文字号一致（{expect_font:.2}pt）"
         );
     }
     out.textures_delta.clear();

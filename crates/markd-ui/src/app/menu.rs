@@ -496,6 +496,7 @@ pub(super) fn menu_commands(k: MenuKind) -> Vec<Command> {
             Command::Highlight,
             Command::Code,
             Command::Link,
+            Command::Anchor,
             Command::Image,
             Command::ClearFormat,
         ],

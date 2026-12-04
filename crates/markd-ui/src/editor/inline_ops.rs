@@ -49,6 +49,8 @@ pub fn wrap(
 
     let open_c = open.chars().count();
     let close_c = close.chars().count();
+    let open_chars: Vec<char> = open.chars().collect();
+    let close_chars: Vec<char> = close.chars().collect();
     let sel_opt = state.sel.or_else(|| {
         state
             .last_sel
@@ -65,17 +67,29 @@ pub fn wrap(
     });
     let a = a.min(len);
     let z = z.min(len);
+    // 点按钮前光标的缓冲区位置：整块加标记时它要跟着平移，视觉上才不动。
+    let caret_before = state.last_cursor.min(len);
 
-    // 已经带着同样标记 → 这次点击是取消
-    let already = z > a
-        && chars[a..z].starts_with(&open.chars().collect::<Vec<_>>())
-        && chars[a..z].ends_with(&close.chars().collect::<Vec<_>>());
-    let whole_already = a == 0
+    // 选区里的标记判定（缓冲区坐标，标题/列表的可编辑文本已剥离行内标记）。
+    let already = z >= a + open_c + close_c
+        && chars[a..z].starts_with(&open_chars)
+        && chars[a..z].ends_with(&close_chars);
+    // 整块的判定不能只看缓冲区前后缀：标题 / 列表项的可编辑文本来自
+    // inline_cell_source，** 已被剥掉，看前后缀永远判不出「已经加粗」。
+    // 统一口径：把「去掉外层标记的文本」再包一层重建源码，若与当前源码相同
+    // 就说明整块已带该标记，再点一次是取消。
+    let whole_plain = strip_outer_pair(&text, open, close);
+    let whole_already = sel_opt.is_none()
+        && a == 0
         && z == len
-        && chars.starts_with(&open.chars().collect::<Vec<_>>())
-        && chars.ends_with(&close.chars().collect::<Vec<_>>());
+        && rebuild_source(b, &format!("{open}{whole_plain}{close}")) == b.source();
 
-    let out = if (sel_opt.is_some() && already) || (sel_opt.is_none() && whole_already) {
+    let removing = (sel_opt.is_some() && already) || (sel_opt.is_none() && whole_already);
+    let out = if removing && sel_opt.is_none() {
+        // 整块取消：标题/列表的缓冲区本来就是纯文本，段落/引用则剥掉外层标记；
+        // 内层其它标记（链接、行内代码）都留在 whole_plain 里不丢。
+        whole_plain
+    } else if removing {
         let mut t: String = chars[..a].iter().collect();
         t.extend(&chars[a + open_c..z - close_c]);
         t.extend(&chars[z..]);
@@ -91,7 +105,9 @@ pub fn wrap(
     // 标题等块的可编辑文本不含块级标记：还原成源码时由 rebuild_source 补回，
     // 否则加粗标题会把 # 一起丢掉。
     let src_out = rebuild_source(b, &out);
-    if out == text {
+    // 重建后的源码和原来一样就别记录撤销、更别发 caret_req：无意义的焦点请求
+    // 会让 egui 把视口滚回活动块（用户看到的就是「再点一次画面跳一下」）。
+    if src_out == b.source() {
         return;
     }
     doc.record();
@@ -100,8 +116,54 @@ pub fn wrap(
     // 不然文本框里存的旧选区会让刚加粗/斜体过的文字一直保持选中。
     state.sel = None;
     state.last_sel = None;
-    state.last_cursor = (a + open_c).min(out.chars().count());
+    // 有选区时把光标收到选区起点；整块（无选区）时保持光标的视觉位置——
+    // 标记插在开头会让缓冲区下标整体平移 open_c，不补偿就会看到光标跳。
+    let caret = if sel_opt.is_some() {
+        if removing { a } else { a + open_c }
+    } else if removing {
+        caret_before.saturating_sub(open_c)
+    } else {
+        caret_before + open_c
+    };
+    state.last_cursor = caret.min(out.chars().count());
     state.caret_req = Some((idx, state.last_cursor));
+}
+
+/// 剥掉文本最外层的 `open`/`close` 一对标记；没有完整包住时原样返回。
+fn strip_outer_pair(text: &str, open: &str, close: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let oc = open.chars().count();
+    let cc = close.chars().count();
+    if chars.len() >= oc + cc
+        && chars[..oc].iter().collect::<String>() == open
+        && chars[chars.len() - cc..].iter().collect::<String>() == close
+    {
+        chars[oc..chars.len() - cc].iter().collect()
+    } else {
+        text.to_string()
+    }
+}
+
+/// 在 `hay` 里找第 `nth` 个（从 0 开始）与 `needle` 完全相同的片段。
+/// 匹配不重叠，与 `str::matches` 的口径一致；找不到返回 None。
+fn find_nth_match(hay: &[char], needle: &[char], nth: usize) -> Option<usize> {
+    if needle.is_empty() || needle.len() > hay.len() {
+        return None;
+    }
+    let mut seen = 0;
+    let mut i = 0;
+    while i + needle.len() <= hay.len() {
+        if hay[i..i + needle.len()] == *needle {
+            if seen == nth {
+                return Some(i);
+            }
+            seen += 1;
+            i += needle.len();
+        } else {
+            i += 1;
+        }
+    }
+    None
 }
 
 /// 给「鼠标拖选的跨块选区」包裹行内标记：只对选中的文字加标记，
@@ -123,6 +185,10 @@ pub(super) fn wrap_cross_sel(doc: &mut Document, state: &mut EditorState, open: 
 
     let mut edits: Vec<(usize, String)> = Vec::new();
     let mut first_caret: Option<usize> = None;
+    // 第一个真正被改动的块：拖选时活动块往往在别处（甚至默认块 0），
+    // 不把活动块挪过来，下一次点按钮就会改错行、视口也跟着跳。
+    let mut target: Option<usize> = None;
+    let mut wrapped_sel: Option<(usize, usize, usize)> = None;
     for i in s..=e {
         let Some(b) = doc.blocks.get(i) else { continue };
         let buf = block_buffer(b);
@@ -134,12 +200,17 @@ pub(super) fn wrap_cross_sel(doc: &mut Document, state: &mut EditorState, open: 
         if pt0 >= pt1 {
             continue;
         }
-        // 用选中文字的内容在 buf 中定位（标记夹在文字之间，按下标映射会错位）
+        // 用选中文字的内容在 buf 中定位（标记夹在文字之间，按下标映射会错位）。
+        // 必须按「在这段纯文本里是第几次出现」来选，不能永远取第一次：
+        // 长段落里同一个词常重复多次，选后面那次却包住前面那次，光标会被
+        // 带到块首——块高于视口时，视口就跟着跳上去。
         let seg: String = plain_chars[pt0..pt1].iter().collect();
         let seg_chars: Vec<char> = seg.chars().collect();
         let buf_chars: Vec<char> = buf.chars().collect();
-        let b0 = (0..=buf_chars.len().saturating_sub(seg_chars.len()))
-            .find(|&k| buf_chars[k..k + seg_chars.len()] == seg_chars[..]);
+        let prefix: String = plain_chars[..pt0].iter().collect();
+        let ordinal = prefix.matches(&seg).count();
+        let b0 = find_nth_match(&buf_chars, &seg_chars, ordinal)
+            .or_else(|| find_nth_match(&buf_chars, &seg_chars, 0));
         let Some(b0) = b0 else { continue };
         let b1 = b0 + seg_chars.len();
         // 选中片段外围已带同样标记 → 这次是取消
@@ -147,7 +218,15 @@ pub(super) fn wrap_cross_sel(doc: &mut Document, state: &mut EditorState, open: 
             b0 >= open_c && buf_chars[b0 - open_c..b0].iter().collect::<String>() == open;
         let outer_close = b1 + close_c <= buf_chars.len()
             && buf_chars[b1..b1 + close_c].iter().collect::<String>() == close;
-        let out = if outer_open && outer_close {
+        // 标题 / 列表项的缓冲区是剥离标记的纯文本，看不到外围 **；
+        // 用「把选中内容整体包一层后重建源码是否等于原文」来兜底。
+        let whole_marked = b0 == 0
+            && b1 == buf_chars.len()
+            && rebuild_source(b, &format!("{open}{buf}{close}")) == b.source();
+        let removing = whole_marked || (outer_open && outer_close);
+        let out = if whole_marked {
+            buf.clone()
+        } else if removing {
             let mut t: String = buf_chars[..b0 - open_c].iter().collect();
             t.extend(&buf_chars[b0..b1]);
             t.extend(&buf_chars[b1 + close_c..]);
@@ -161,8 +240,19 @@ pub(super) fn wrap_cross_sel(doc: &mut Document, state: &mut EditorState, open: 
             t
         };
         let src_out = rebuild_source(b, &out);
+        if src_out == b.source() {
+            continue;
+        }
         if first_caret.is_none() {
-            first_caret = Some(b0 + open_c);
+            target = Some(i);
+            first_caret = Some(if removing {
+                b0.saturating_sub(open_c)
+            } else {
+                b0 + open_c
+            });
+            // 记住新缓冲区里「刚包好的那一段」：工具条点击会让 TextEdit 失焦，
+            // 下一次点加粗要靠 last_sel 才能取消同一段，而不是整行或别的块。
+            wrapped_sel = (!removing).then_some((i, b0, b1 + open_c + close_c));
         }
         edits.push((i, src_out));
     }
@@ -173,9 +263,14 @@ pub(super) fn wrap_cross_sel(doc: &mut Document, state: &mut EditorState, open: 
     for (i, src) in edits {
         doc.edit_block(i, &src);
     }
-    state.last_sel = None;
+    state.sel = None;
+    state.last_sel = wrapped_sel;
+    let t = target.unwrap_or(s);
+    state.active = t;
+    state.focus_req = Some(t);
     if let Some(c) = first_caret {
-        state.caret_req = Some((s, c));
+        state.last_cursor = c;
+        state.caret_req = Some((t, c));
     }
 }
 

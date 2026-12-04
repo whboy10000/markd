@@ -272,14 +272,103 @@ fn inline_job_reveals_paired_bold_markers_inside_span() {
         );
     }
 
-    // 斜体/删除线的配对标记仍保持隐藏（只对加粗做源码露出）。
-    for (src, cursor) in [("~~删~~", 2), ("*斜*", 1)] {
+    // `*斜*`（手打的星号斜体）的配对标记仍保持隐藏——按钮写的是 `<em>`，
+    // 星号属于用户手写源码，藏起来更像渲染结果；`~~` 会随光标露出（见下一个用例）。
+    let hex = inline_job("*斜*", &theme, 16.0, theme.text, 400.0, Some(1), None);
+    let (first, last) = (
+        hex.sections.first().expect("应有排版段"),
+        hex.sections.last().expect("应有排版段"),
+    );
+    assert!(
+        first.format.font_id.size < 1.0 && last.format.font_id.size < 1.0,
+        "光标在 *斜* 内部时星号应保持隐藏，实际 {hex:?}"
+    );
+}
+
+/// 斜体按钮写的是 `<em>…</em>`：光标落在这对标签之间时要露出标签
+/// （和 `**` 同一口径的「部分源码模式」），否则点完斜体只看到倾斜的字、
+/// 看不出标记落在哪儿。光标在 span 之外时仍然隐藏。
+#[test]
+fn inline_job_reveals_em_tags_inside_span() {
+    let theme = Theme::get(ThemeKind::Light);
+    // "<em>斜</em>"：0..4 是 `<em>`，4 是「斜」，5..10 是 `</em>`；span = (0, 5)。
+    let src = "<em>斜</em>";
+    for cursor in [1, 4, 5] {
+        let job = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(cursor), None);
+        let first = job.sections.first().expect("应有排版段");
+        let last = job.sections.last().expect("应有排版段");
+        assert!(
+            first.format.font_id.size >= 15.0 && last.format.font_id.size >= 15.0,
+            "cursor={cursor} 时 <em> 标签应显现，实际 {job:?}"
+        );
+        // 露出的标签按正体显示，不能跟着倾斜，否则看着像多打了字。
+        assert!(
+            !first.format.italics && !last.format.italics,
+            "cursor={cursor} 时露出的 <em> 标签应是正体"
+        );
+        // 正文本身仍然是斜体。
+        let body = job
+            .sections
+            .iter()
+            .find(|s| s.byte_range.start.0 <= 4 && s.byte_range.end.0 > 4)
+            .expect("应有正文段");
+        assert!(body.format.italics, "cursor={cursor} 时正文应保持斜体");
+    }
+
+    // 光标在 span 之外（标签前 / 闭标签之后）→ 标签仍隐藏。
+    for cursor in [0, 10, 11] {
         let job = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(cursor), None);
         let first = job.sections.first().expect("应有排版段");
         let last = job.sections.last().expect("应有排版段");
         assert!(
             first.format.font_id.size < 1.0 && last.format.font_id.size < 1.0,
-            "cursor={cursor} 时 [{src}] 的配对标记应保持隐藏，实际 {job:?}"
+            "cursor={cursor} 时 <em> 标签应隐藏，实际 {job:?}"
+        );
+    }
+}
+
+/// 删除线按钮写的是 `~~…~~`：光标落在这对标记之间时要露出标记
+/// （与 `**` / `<em>` 同一口径的「部分源码模式」），否则点完删除线只看到
+/// 一道横线、看不出标记落在哪儿。光标在 span 之外时仍然隐藏。
+#[test]
+fn inline_job_reveals_strike_markers_inside_span() {
+    let theme = Theme::get(ThemeKind::Light);
+    // "~~删~~"：0/1 是开标记，2 是「删」，3/4 是闭标记；span = (0, 3)。
+    let src = "~~删~~";
+    for cursor in [1, 2, 3] {
+        let job = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(cursor), None);
+        let first = job.sections.first().expect("应有排版段");
+        let last = job.sections.last().expect("应有排版段");
+        assert!(
+            first.format.font_id.size >= 15.0 && last.format.font_id.size >= 15.0,
+            "cursor={cursor} 时 ~~ 应显现，实际 {job:?}"
+        );
+        // 露出的标记本身不能带删除线，否则看着像多划了一道。
+        assert!(
+            first.format.strikethrough == egui::Stroke::NONE
+                && last.format.strikethrough == egui::Stroke::NONE,
+            "cursor={cursor} 时露出的 ~~ 不应带删除线"
+        );
+        // 正文仍然是删除线。
+        let body = job
+            .sections
+            .iter()
+            .find(|s| s.byte_range.start.0 <= 2 && s.byte_range.end.0 > 2)
+            .expect("应有正文段");
+        assert!(
+            body.format.strikethrough != egui::Stroke::NONE,
+            "cursor={cursor} 时正文应保持删除线"
+        );
+    }
+
+    // 光标在 span 之外（开标记之前 / 闭标记之后）→ 仍隐藏。
+    for cursor in [0, 4, 5] {
+        let job = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(cursor), None);
+        let first = job.sections.first().expect("应有排版段");
+        let last = job.sections.last().expect("应有排版段");
+        assert!(
+            first.format.font_id.size < 1.0 && last.format.font_id.size < 1.0,
+            "cursor={cursor} 时 ~~ 应隐藏，实际 {job:?}"
         );
     }
 }
@@ -471,4 +560,195 @@ fn inline_code_pills_match_scheme_b_and_c() {
             }
         });
     }
+}
+
+/// 高亮 `==文字==` 与删除线同口径：光标落在内部时露出这一对 `==`（部分源码模式），
+/// 让用户看得见标记落点；露出的标记本身不带高亮底色，否则看着像多涂了两个等号。
+#[test]
+fn inline_job_reveals_highlight_markers_inside_span() {
+    let theme = Theme::get(ThemeKind::Light);
+    // "==高=="：0/1 是开标记，2 是「高」，3/4 是闭标记。
+    let src = "==高==";
+    for cursor in [1, 2, 3] {
+        let job = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(cursor), None);
+        let first = job.sections.first().expect("应有排版段");
+        let last = job.sections.last().expect("应有排版段");
+        assert!(
+            first.format.font_id.size >= 15.0 && last.format.font_id.size >= 15.0,
+            "cursor={cursor} 时 == 应显现，实际 {job:?}"
+        );
+        for f in [&first.format, &last.format] {
+            assert_eq!(
+                f.background,
+                egui::Color32::TRANSPARENT,
+                "cursor={cursor} 时露出的 == 不应带高亮底色"
+            );
+        }
+        // 正文仍然是高亮。
+        let body = job
+            .sections
+            .iter()
+            .find(|s| s.byte_range.start.0 <= 2 && s.byte_range.end.0 > 2)
+            .expect("应有正文段");
+        assert_ne!(
+            body.format.background,
+            egui::Color32::TRANSPARENT,
+            "cursor={cursor} 时正文应保持高亮底色"
+        );
+    }
+
+    // 光标在 span 之外（开标记之前 / 闭标记之后）→ 仍隐藏。
+    for cursor in [0, 4, 5] {
+        let job = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(cursor), None);
+        let first = job.sections.first().expect("应有排版段");
+        let last = job.sections.last().expect("应有排版段");
+        assert!(
+            first.format.font_id.size < 1.0 && last.format.font_id.size < 1.0,
+            "cursor={cursor} 时 == 应隐藏，实际 {job:?}"
+        );
+    }
+}
+
+/// 高亮底色可在设置里覆盖：渲染态与编辑态必须同时跟着变；
+/// 深底色上文字自动切近白，浅底色沿用正文色。
+#[test]
+fn highlight_color_override_applies_in_both_modes_and_adapts_text() {
+    use crate::ast::parse_inline;
+    use crate::theme::{ColorOverrides, ThemeColor};
+
+    let with_highlight = |rgb: [u8; 3]| {
+        let mut o = ColorOverrides::default();
+        o.set(ThemeColor::Highlight, Some(rgb));
+        Theme::get_with_overrides(ThemeKind::Light, &o)
+    };
+    fn body_of<'a>(job: &'a egui::text::LayoutJob, text: &str) -> &'a egui::text::LayoutSection {
+        job.sections
+            .iter()
+            .find(|s| job.text.get(s.byte_range.start.0..s.byte_range.end.0) == Some(text))
+            .expect("应找到高亮正文段")
+    }
+
+    let dark = with_highlight([20, 40, 90]);
+    let want_bg = egui::Color32::from_rgb(20, 40, 90);
+    let want_fg = egui::Color32::from_rgb(250, 250, 250);
+    assert_eq!(dark.highlight_bg(), want_bg, "覆盖必须真的写进主题");
+    assert_eq!(dark.highlight_fg(), want_fg);
+    let rendered = build_layout(&parse_inline("==高亮=="), &dark, 16.0, dark.text, false);
+    let edit = inline_job("==高亮==", &dark, 16.0, dark.text, 400.0, None, None);
+    for job in [&rendered, &edit] {
+        let body = body_of(job, "高亮");
+        assert_eq!(
+            body.format.background, want_bg,
+            "高亮底色应使用设置里的颜色"
+        );
+        assert_eq!(
+            body.format.color, want_fg,
+            "深底色上的文字应为近白，实际 {:?}",
+            body.format.color
+        );
+    }
+
+    let light = with_highlight([250, 240, 10]);
+    let rendered = build_layout(&parse_inline("==高亮=="), &light, 16.0, light.text, false);
+    let edit = inline_job("==高亮==", &light, 16.0, light.text, 400.0, None, None);
+    for job in [&rendered, &edit] {
+        let body = body_of(job, "高亮");
+        assert_eq!(
+            body.format.background,
+            egui::Color32::from_rgb(250, 240, 10)
+        );
+        assert_eq!(
+            body.format.color, light.text,
+            "浅底色沿用正文色，实际 {:?}",
+            body.format.color
+        );
+    }
+}
+
+/// 编辑态 galley 下标 → 所见下标的换算：**渲染时没藏起来的标记也要算标记**。
+///
+/// `<u>`、`[[双链]]`、`$公式$`、`[^脚注]`、`<span style=…>` 在编辑态里字号是正文
+/// 大小（故意露出来方便改），只按字号判断会把它们算成可见字符，换算整体偏后，
+/// 拖选/剪切于是多删选区后面几个字。
+#[test]
+fn plain_index_skips_markup_that_stays_visible() {
+    let theme = Theme::get(ThemeKind::Light);
+    let cases = [
+        ("甲乙<u>下划线</u>丙丁", "甲乙下划线丙丁"),
+        ("甲乙[[双链目标]]丙丁", "甲乙双链目标丙丁"),
+        ("甲乙$E=mc^2$丙丁", "甲乙E=mc^2丙丁"),
+        ("甲乙[^注释]丙丁", "甲乙注释丙丁"),
+        (
+            "甲乙<span style=\"color:red\">红色</span>丙丁",
+            "甲乙红色丙丁",
+        ),
+        ("甲乙**加粗**丙丁", "甲乙加粗丙丁"),
+        ("甲乙普通丙丁", "甲乙普通丙丁"),
+    ];
+    for (src, want) in cases {
+        let job = crate::render::inline_job(src, &theme, theme.body, theme.text, 700.0, None, None);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_root| {});
+        out.textures_delta.clear();
+        let galley = ctx.fonts_mut(|f| f.layout_job(job));
+        let want_chars: Vec<char> = want.chars().collect();
+        for i in 0..=src.chars().count() {
+            let got = crate::render::plain_char_index(&galley, want, i);
+            // 期望：源码前 i 个字符里有多少是真正文——用 want 从头匹配算。
+            let expect = plain_prefix_len(src, i, &want_chars);
+            assert_eq!(
+                got, expect,
+                "{src:?} 第 {i} 个字符处换算错：got={got} expect={expect}"
+            );
+        }
+    }
+}
+
+/// 纯测试用：源码前 `n` 个字符里、按 `want` 顺序能对上的正文个数。
+fn plain_prefix_len(src: &str, n: usize, want: &[char]) -> usize {
+    let chars: Vec<char> = src.chars().collect();
+    let mut k = 0usize;
+    for &ch in chars.iter().take(n) {
+        if want.get(k) == Some(&ch) {
+            k += 1;
+        }
+    }
+    k
+}
+
+/// `<u>下划线</u>` 在编辑态也要藏掉标签、把文字真正置下划线。
+///
+/// 以前 `inline_job` 没有 `<u>` 分支：标签按正文字号原样显示，既难看，又让
+/// 「编辑态看得见的字符」比 `plain()` 多出 7 个，拖选/剪切的字符换算整体后移
+/// （剪切会多删选区后面几个字）。这里钉住两个结果：标签 0.1px、中间文字有下划线。
+#[test]
+fn edit_job_hides_underline_tags_and_underlines_text() {
+    let theme = Theme::get(ThemeKind::Light);
+    let job = crate::render::inline_job(
+        "甲乙<u>下划线</u>丙",
+        &theme,
+        theme.body,
+        theme.text,
+        700.0,
+        None,
+        None,
+    );
+    assert_eq!(job.text, "甲乙<u>下划线</u>丙", "缓冲区必须是原始 Markdown");
+    let tiny: Vec<&str> = job
+        .sections
+        .iter()
+        .filter(|s| s.format.font_id.size < 1.0)
+        .map(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0])
+        .collect();
+    assert_eq!(tiny, vec!["<u>", "</u>"], "标签必须藏起来，实际 {tiny:?}");
+    let body = job
+        .sections
+        .iter()
+        .find(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0] == "下划线")
+        .expect("正文分段");
+    assert_ne!(
+        body.format.underline,
+        egui::Stroke::NONE,
+        "标签之间的文字要真的有下划线"
+    );
 }

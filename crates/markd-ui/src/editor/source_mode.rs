@@ -126,9 +126,9 @@ pub(super) fn show_source_mode(
     show_line_numbers: bool,
     tab_key: u64,
 ) -> EditorEvent {
-    // 源码模式行高固定物理 0.3 cm，字号 ≈ 行高 × 0.85（避免重叠）。
-    let src_font = source_font_size(ctx);
-    let row_h = source_row_height(ctx);
+    // 字号与正文一致（跟随设置里的字体大小），行高 = 字号 × 行距倍数。
+    let src_font = source_font_size(theme);
+    let row_h = source_row_height(theme);
     // 派生数据只在文档改过（或字号改过）之后重算：静置、滚动时一帧都不扫全文。
     if state.source.rev != doc.rev || state.source.mono != src_font {
         state.source.rebuild(doc.rev, src_font, doc.source());
@@ -155,7 +155,7 @@ pub(super) fn show_source_mode(
     // 把源码字符串从缓存里借出来给 TextEdit 改写，帧末放回（见函数尾）。
     let mut src = std::mem::take(&mut state.source.src);
     let mut band_next: Option<(usize, f32, f32)> = None;
-    // 行高：物理 0.3 cm，空行与有字的行一致。
+    // 行高：字号 × 行距倍数，空行与有字的行一致。
     let total_rows = state.source.starts.len();
     // 视口上下各多留一点余量，滚动时不会出现「刚好处在 chunk 边缘」的空白。
     const OVERSCAN: usize = 80;
@@ -225,7 +225,7 @@ pub(super) fn show_source_mode(
             // 行号随之忽上忽下（用户反馈的"跳动"）。
             let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
                 let mut job = egui::text::LayoutJob::default();
-                // 行高固定物理 0.3 cm，字号 ≈ 行高 × 0.85；不用主题字号/行距倍数。
+                // 字号跟随主题（与正文一致），行高 = 字号 × 行距倍数。
                 let mut fmt = theme.mono_fmt();
                 fmt.font_id.size = src_font;
                 fmt.line_height = Some(row_h);
@@ -237,8 +237,8 @@ pub(super) fn show_source_mode(
 
             // 当前光标行的整行淡色底：必须在 TextEdit 之前画才能垫在文字下层。
             // 从行号栏右侧延伸到编辑区右缘（栏恒定存在，与是否显示数字无关）。
-            // 行几何取上一帧的实测值——请求的行高是 `mono * 1.4`（18.9），
-            // 排版出来是 19.0，按「行号 × 行高」算到 30 万行会漂出上万像素。
+            // 行几何取上一帧的实测值——请求的行高是 `mono * line_height`（如 16 × 1.4 = 22.4），
+            // 排版出来可能差零点几，按「行号 × 行高」算到 30 万行会漂出上万像素。
             if let Some((line, y, h)) = band
                 && line > first
                 && line <= last

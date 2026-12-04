@@ -12,19 +12,6 @@ fn esc(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn slug(s: &str) -> String {
-    s.chars()
-        .filter(|c| !c.is_whitespace())
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect()
-}
-
 /// 单个行内元素对应的「所见文本」字符数（与 `ast::inline_plain` 一致）。
 fn inline_plain_len(i: &Inline) -> usize {
     match i {
@@ -38,6 +25,7 @@ fn inline_plain_len(i: &Inline) -> usize {
         Inline::Image { alt, .. } => alt.chars().count(),
         Inline::Footnote(id) => id.chars().count(),
         Inline::Span { content, .. } => content.iter().map(inline_plain_len).sum(),
+        Inline::Anchor(_) => 0,
         Inline::Break => 1,
     }
 }
@@ -67,6 +55,7 @@ fn inline_html_range(v: &[Inline], start: usize, end: usize) -> String {
         let local_lo = start.saturating_sub(ipos);
         let local_hi = (end - ipos).min(len);
         match i {
+            Inline::Anchor(tag) => out.push_str(tag),
             Inline::Text(t) => out.push_str(&esc(slice_chars(t, local_lo, local_hi))),
             Inline::Code(t) => out.push_str(&format!(
                 "<code>{}</code>",
@@ -133,6 +122,86 @@ pub fn inline_markdown_html(src: &str) -> String {
     inline_html(&ast::parse_inline(src))
 }
 
+/// 只输出所见文本 [start, end) 区间的 **Markdown 源码**，尽量保留包裹其外的
+/// 行内标记（`**` / `<em>` / `~~` / 反引号 / 链接……）。
+///
+/// 这是 `inline_html_range` 的 Markdown 版本：复制到剪贴板的「文本备选」必须是
+/// 能重新解析回同样格式的源码，否则从编辑区剪切一段带格式的文字再粘回去，
+/// 标记就全丢了（粘贴进来的只是去掉标记的所见文本）。
+pub fn inline_markdown_range(v: &[Inline], start: usize, end: usize) -> String {
+    let mut out = String::new();
+    let mut pos = 0usize;
+    for i in v {
+        let len = inline_plain_len(i);
+        let ipos = pos;
+        pos += len;
+        if pos <= start {
+            continue;
+        }
+        if ipos >= end {
+            break;
+        }
+        let local_lo = start.saturating_sub(ipos);
+        let local_hi = (end - ipos).min(len);
+        match i {
+            Inline::Anchor(tag) => out.push_str(tag),
+            Inline::Text(t) => out.push_str(slice_chars(t, local_lo, local_hi)),
+            Inline::Code(t) => {
+                out.push('`');
+                out.push_str(slice_chars(t, local_lo, local_hi));
+                out.push('`');
+            }
+            Inline::Strong(ch) => {
+                out.push_str("**");
+                out.push_str(&inline_markdown_range(ch, local_lo, local_hi));
+                out.push_str("**");
+            }
+            // 与斜体按钮写出的标记一致（`<em>` 比 `*` 更不容易被空白吃掉）。
+            Inline::Emph(ch) => {
+                out.push_str("<em>");
+                out.push_str(&inline_markdown_range(ch, local_lo, local_hi));
+                out.push_str("</em>");
+            }
+            Inline::Strike(ch) => {
+                out.push_str("~~");
+                out.push_str(&inline_markdown_range(ch, local_lo, local_hi));
+                out.push_str("~~");
+            }
+            Inline::Underline(ch) => {
+                out.push_str("<u>");
+                out.push_str(&inline_markdown_range(ch, local_lo, local_hi));
+                out.push_str("</u>");
+            }
+            Inline::Highlight(ch) => {
+                out.push_str("==");
+                out.push_str(&inline_markdown_range(ch, local_lo, local_hi));
+                out.push_str("==");
+            }
+            Inline::Link { label, url } => {
+                out.push('[');
+                out.push_str(&inline_markdown_range(label, local_lo, local_hi));
+                out.push_str(&format!("]({url})"));
+            }
+            // 数学 / 双链 / 文件嵌入这类原子行内元素：与选区相交就整体输出，
+            // 截一半的公式或 `[[双链` 粘回去解析不出原样。
+            Inline::Math(t) => {
+                let _ = local_lo;
+                out.push_str(&format!("${t}$"));
+            }
+            Inline::Wiki(name) => out.push_str(&format!("[[{name}]]")),
+            Inline::Image { alt, url, .. } => out.push_str(&format!("![{alt}]({url})")),
+            Inline::Span { tag, content } => {
+                out.push_str(tag);
+                out.push_str(&inline_markdown_range(content, local_lo, local_hi));
+                out.push_str("</span>");
+            }
+            Inline::Footnote(id) => out.push_str(&format!("[^{id}]")),
+            Inline::Break => out.push_str("<br>"),
+        }
+    }
+    out
+}
+
 /// 把一段 Markdown 源码（可含多个块）渲染成 HTML 片段。
 /// 供「复制整块源码」的按钮使用：表格/代码块等复制按钮除了纯文本，
 /// 还要给出带格式的 HTML 版本。
@@ -150,6 +219,7 @@ fn inline_html(v: &[Inline]) -> String {
     for i in v {
         match i {
             Inline::Text(t) => s.push_str(&esc(t)),
+            Inline::Anchor(tag) => s.push_str(tag),
             Inline::Strong(x) => s.push_str(&format!("<strong>{}</strong>", inline_html(x))),
             Inline::Emph(x) => s.push_str(&format!("<em>{}</em>", inline_html(x))),
             Inline::Strike(x) => s.push_str(&format!("<del>{}</del>", inline_html(x))),
@@ -294,6 +364,8 @@ pub fn to_html(title: &str, source: &str, dark: bool) -> String {
     let blocks = ast::parse(source);
     let mut out = String::new();
     let mut list_open: Option<&'static str> = None;
+    // 标题 id 与文档里的 `#锚点` 链接、目录链接共用同一套分配（含重名后缀）。
+    let mut slugger = crate::anchor::Slugger::new();
 
     for b in &blocks {
         match b {
@@ -310,7 +382,7 @@ pub fn to_html(title: &str, source: &str, dark: bool) -> String {
                 out.push_str(&format!(
                     "<h{0} id=\"{1}\">{2}</h{0}>\n",
                     level,
-                    esc(&slug(&text)),
+                    esc(&slugger.next(&text)),
                     inline_html(content)
                 ));
             }
@@ -455,11 +527,13 @@ pub fn to_html(title: &str, source: &str, dark: bool) -> String {
             }
             Block::Toc { .. } => {
                 out.push_str("<nav class=\"toc\"><strong>目录</strong><ul>");
+                // 与正文标题同序、同一套 id：重名标题也各跳各的段落。
+                let mut toc_slugs = crate::anchor::Slugger::new();
                 for h in blocks.iter().filter_map(|x| x.heading()) {
                     out.push_str(&format!(
                         "<li style=\"margin-left:{}em\"><a href=\"#{}\">{}</a></li>",
                         (h.0 - 1) as usize,
-                        esc(&slug(&h.1)),
+                        esc(&toc_slugs.next(&h.1)),
                         esc(&h.1)
                     ));
                 }
@@ -656,11 +730,12 @@ fn block_html(b: &Block, blocks: &[Block]) -> String {
         }
         Block::Toc { .. } => {
             out.push_str("<nav class=\"toc\"><strong>目录</strong><ul>");
+            let mut toc_slugs = crate::anchor::Slugger::new();
             for h in blocks.iter().filter_map(|x| x.heading()) {
                 out.push_str(&format!(
                     "<li style=\"margin-left:{}em\"><a href=\"#{}\">{}</a></li>",
                     (h.0 - 1) as usize,
-                    esc(&slug(&h.1)),
+                    esc(&toc_slugs.next(&h.1)),
                     esc(&h.1)
                 ));
             }
@@ -738,6 +813,97 @@ pub fn cross_sel_html(blocks: &[Block], sel: (usize, usize, usize, usize)) -> St
     out
 }
 
+/// 把跨块选区导出成 **Markdown 源码**，供「复制/剪切」写进剪贴板的文本备选。
+///
+/// 为什么不用所见文本：从编辑区剪切一段带格式的文字再粘回编辑区时，粘贴走的是
+/// 剪贴板的文本格式，去掉 `` ** `` / `<em>` 这些标记后就再也解析不回格式了。
+/// 写成源码则粘回本编辑器、或粘到别的 Markdown 工具都能原样还原。
+///
+/// `sel` 为 (起块, 起字符, 止块, 止字符)（所见文本坐标，顺序不限）。
+/// 首尾块按选中区间裁出行内源码；整块被选中时直接用块源码（保留 `# `、`- `
+/// 这类块级标记）；代码块按区间裁；表格/公式/图表等原子块整块输出。
+pub fn cross_sel_markdown(blocks: &[Block], sel: (usize, usize, usize, usize)) -> String {
+    let (a, ac, b, bc) = if (sel.0, sel.1) <= (sel.2, sel.3) {
+        (sel.0, sel.1, sel.2, sel.3)
+    } else {
+        (sel.2, sel.3, sel.0, sel.1)
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for idx in a..=b {
+        let Some(block) = blocks.get(idx) else {
+            continue;
+        };
+        let plain_len = block.plain().chars().count();
+        let lo = if idx == a { ac.min(plain_len) } else { 0 };
+        let hi = if idx == b {
+            bc.min(plain_len)
+        } else {
+            plain_len
+        };
+        match block_inlines(block) {
+            Some(content) => {
+                if lo >= hi {
+                    continue;
+                }
+                if lo == 0 && hi >= plain_len {
+                    // 整块选中：块源码才能保住 `# `、`> `、`- ` 这些块级标记。
+                    let src = block.source();
+                    if !src.is_empty() {
+                        parts.push(src.to_string());
+                    }
+                } else {
+                    parts.push(inline_markdown_range(content, lo, hi));
+                }
+            }
+            // 代码块正文逐字符可映射（拖选可以只选其中几行），按区间裁剪。
+            None if matches!(block, Block::Code { .. }) => {
+                if lo >= hi {
+                    continue;
+                }
+                parts.push(block.plain().chars().skip(lo).take(hi - lo).collect());
+            }
+            // 其余是表格 / 公式 / 图表 / 目录这类原子块：整块输出。
+            None => {
+                let src = block.source();
+                if !src.is_empty() {
+                    parts.push(src.to_string());
+                }
+            }
+        }
+    }
+    parts.join("\n\n")
+}
+
+/// 取块里 [lo, hi) 所见文本对应的 **Markdown 源码片段**（超出范围自动钳住）。
+///
+/// 删除/替换一段选区时，选区两侧剩下的文字也必须用源码表示，否则选区旁边的
+/// 加粗、链接会被 `plain()` 抹成纯文本（剪切中间几个字，整行格式就散了）。
+/// 代码块等没有行内树的块退回纯文本切片。
+pub fn block_markdown_range(b: &Block, lo: usize, hi: usize) -> String {
+    match block_inlines(b) {
+        Some(content) => inline_markdown_range(content, lo, hi),
+        None => {
+            let chars: Vec<char> = b.plain().chars().collect();
+            let hi = hi.min(chars.len());
+            let lo = lo.min(hi);
+            chars[lo..hi].iter().collect()
+        }
+    }
+}
+
+/// 块里可按字符区间裁剪的行内内容（标题 / 段落 / 引用 / 列表项 / 提示框 / 脚注）。
+fn block_inlines(b: &Block) -> Option<&[Inline]> {
+    match b {
+        Block::Heading { content, .. }
+        | Block::Paragraph { content, .. }
+        | Block::Div { content, .. }
+        | Block::Quote { content, .. }
+        | Block::Footnote { content, .. } => Some(content),
+        Block::ListItem { item, .. } => Some(&item.content),
+        _ => None,
+    }
+}
+
 /// 把「某一块中被选中的源码片段」渲染成带格式的 HTML。
 /// 选中片段来自编辑缓冲区（标题=纯文字、代码块=纯代码、其余=Markdown 源码），
 /// 因此重新解析这段 Markdown 即可保留行内加粗/斜体/代码/链接等格式。
@@ -809,6 +975,76 @@ pub fn export_html(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 跨块选区导出的「文本备选」必须是 Markdown 源码：从编辑区剪切一段带格式的
+    /// 文字再粘回去，只有源码才解析得回同样格式（纯所见文本会把标记全丢掉）。
+    #[test]
+    fn cross_sel_markdown_keeps_inline_markers() {
+        let src = "**粗体**与<em>斜体</em>和`码`与~~删除~~与[链](https://e.com)尾";
+        let blocks = ast::parse(src);
+        let len = blocks[0].plain().chars().count();
+        // 整块选中：源码原样带出。
+        assert_eq!(cross_sel_markdown(&blocks, (0, 0, 0, len)), src);
+        // 只选「粗体」两个字：外层 ** 要保留。
+        assert_eq!(cross_sel_markdown(&blocks, (0, 0, 0, 2)), "**粗体**");
+        // 跨界片段「体和码」：斜体标记跟着补全，行内代码整体带出。
+        // 所见下标：粗0 体1 与2 斜3 体4 和5 码6 …
+        let md = cross_sel_markdown(&blocks, (0, 4, 0, 7));
+        assert_eq!(md, "<em>体</em>和`码`");
+    }
+
+    /// 跨块选区：整块选中带块级标记（`# ` / `- `），部分选中只带行内源码。
+    #[test]
+    fn cross_sel_markdown_keeps_block_markers() {
+        let blocks = ast::parse("# 标题**粗**\n\n- 列表`码`项");
+        let md = cross_sel_markdown(&blocks, (0, 0, 2, blocks[2].plain().chars().count()));
+        assert_eq!(md, "# 标题**粗**\n\n- 列表`码`项");
+
+        let title_only = cross_sel_markdown(&blocks, (0, 0, 0, blocks[0].plain().chars().count()));
+        assert_eq!(title_only, "# 标题**粗**");
+
+        // 只选标题里的「标题」两字：不带 `# `，但保留 `**` 之外的原文。
+        assert_eq!(cross_sel_markdown(&blocks, (0, 0, 0, 2)), "标题");
+    }
+
+    /// 行内区间导出的 Markdown 与「重新解析后再导出 HTML」应当一致：
+    /// 保住的格式是真格式，不是摆设。
+    #[test]
+    fn inline_markdown_range_round_trips_through_html() {
+        let inlines = ast::parse_inline("前**粗**中`码`后");
+        // 所见下标：前0 粗1 中2 码3 后4。
+        let md = inline_markdown_range(&inlines, 1, 4);
+        assert_eq!(md, "**粗**中`码`");
+        let html = inline_markdown_html(&md);
+        assert!(html.contains("<strong>粗</strong>"), "{html}");
+        assert!(html.contains("<code>码</code>"), "{html}");
+    }
+
+    /// 导出 HTML 的标题 id、目录链接必须和文档里的 `#锚点` 链接同一套 slug：
+    /// 统一走 `anchor::Slugger`（GitHub 规则 + 重名后缀），否则导出页里点了
+    /// 「插入 → 锚点」生成的链接跳不过去。
+    #[test]
+    fn exported_heading_ids_match_anchor_slugs() {
+        let src = "# Hello World\n\n## 第四节\n\n## 重复\n\n## 重复\n\n[TOC]";
+        let blocks = ast::parse(src);
+        let slugs: Vec<String> = crate::anchor::collect(&blocks)
+            .into_iter()
+            .filter(|a| !a.explicit)
+            .map(|a| a.slug)
+            .collect();
+        assert_eq!(slugs, vec!["hello-world", "第四节", "重复", "重复-1"]);
+        let html = to_html("T", src, false);
+        for s in &slugs {
+            assert!(
+                html.contains(&format!("id=\"{s}\"")),
+                "导出 HTML 缺少标题 id {s}"
+            );
+            assert!(
+                html.contains(&format!("href=\"#{s}\"")),
+                "目录里缺少指向 {s} 的链接"
+            );
+        }
+    }
 
     #[test]
     fn html_contains_structure() {

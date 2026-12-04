@@ -600,6 +600,202 @@ impl MarkdApp {
             }
         }
 
+        if self.anchor_dialog.open {
+            // 列表按需加载：打开弹窗、切目标文件时重算一次（弹窗一开就不再编辑正文）。
+            if !self.anchor_dialog.loaded
+                || self.anchor_dialog.loaded_file != self.anchor_dialog.file
+            {
+                self.load_anchor_targets();
+            }
+            let mut open = true;
+            let mut insert = false;
+            let mut cancel = false;
+            let mut pick: Option<usize> = None;
+            // 先把要画的行拷出来：画的时候要改 picked，不能一直借着 anchors。
+            let rows: Vec<(usize, u8, String)> = self
+                .anchor_dialog
+                .anchors
+                .iter()
+                .enumerate()
+                .map(|(i, a)| (i, a.level, a.label()))
+                .collect();
+            let current_file = self.anchor_dialog.file.clone();
+            let base = self
+                .doc
+                .path
+                .as_deref()
+                .and_then(|p| p.parent())
+                .map(|p| p.to_path_buf());
+            // 文件列表在 `load_anchor_targets` 里扫过一次，这里直接用（别每帧扫盘）。
+            let files = self.anchor_dialog.files.clone();
+            egui::Window::new("插入锚点")
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.set_max_width(460.0);
+                    ui.label(
+                        "跳到哪个位置：选一个标题，或自己起一个锚点名。生成的是通用的 Markdown 链接，\
+                         GitHub / Typora / VS Code 都能跳。",
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label("目标");
+                        let cur = match &current_file {
+                            None => "本文档".to_string(),
+                            Some(p) => {
+                                let name = match &base {
+                                    Some(dir) => crate::image_insert::relative_to(dir, p),
+                                    None => p.to_string_lossy().to_string(),
+                                };
+                                format!("其它文件：{name}")
+                            }
+                        };
+                        egui::ComboBox::from_id_salt("anchor_target_file")
+                            .selected_text(cur)
+                            .width(300.0)
+                            .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_label(current_file.is_none(), "本文档")
+                                    .clicked()
+                                {
+                                    self.anchor_dialog.file = None;
+                                }
+                                for (p, name) in &files {
+                                    let on = current_file.as_deref() == Some(p.as_path());
+                                    if ui.selectable_label(on, name).clicked() {
+                                        self.anchor_dialog.file = Some(p.clone());
+                                    }
+                                }
+                                if files.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new("（工作区里没有其它 Markdown 文件）")
+                                            .weak(),
+                                    );
+                                }
+                            });
+                    });
+                    ui.add_space(6.0);
+                    ui.label("目标标题");
+                    let picked = self.anchor_dialog.picked;
+                    egui::Frame::new()
+                        .fill(ui.visuals().extreme_bg_color)
+                        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                        .corner_radius(4.0)
+                        .inner_margin(4.0)
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .max_height(190.0)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    if rows.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "这一份里没有标题，也没有 <a id> 锚点；\
+                                                 可以直接用下面的自定义锚点名",
+                                            )
+                                            .weak(),
+                                        );
+                                    }
+                                    for (i, level, label) in &rows {
+                                        ui.horizontal(|ui| {
+                                            ui.add_space((*level).saturating_sub(1) as f32 * 12.0);
+                                            if ui.selectable_label(picked == Some(*i), label).clicked()
+                                            {
+                                                pick = Some(*i);
+                                            }
+                                        });
+                                    }
+                                });
+                        });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label("自定义锚点");
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.anchor_dialog.custom)
+                                .hint_text("留空则用上面选中的标题；填了优先用它")
+                                .desired_width(240.0),
+                        );
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            insert = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let can_node = current_file.is_none();
+                        ui.add_enabled_ui(can_node, |ui| {
+                            ui.checkbox(
+                                &mut self.anchor_dialog.insert_node,
+                                "同时在光标处写 <a id=\"…\"></a> 节点",
+                            )
+                            .on_hover_text(
+                                "勾上会在这篇文档光标处写一个锚点节点，别处链接就能用这个名字跳过来",
+                            );
+                        });
+                    });
+                    ui.add_space(4.0);
+                    ui.label("显示文字（留空用标题原文）");
+                    let text_resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.anchor_dialog.text)
+                            .hint_text("例如：见第三章")
+                            .desired_width(380.0),
+                    );
+                    if self.anchor_dialog.focus_text {
+                        text_resp.request_focus();
+                        self.anchor_dialog.focus_text = false;
+                    }
+                    if text_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        insert = true;
+                    }
+                    ui.add_space(4.0);
+                    // 预览将要写进文档的链接地址，用户一眼能看出是本文还是跨文件。
+                    let preview = {
+                        let custom = crate::anchor::normalize_id(&self.anchor_dialog.custom);
+                        let slug = if !custom.is_empty() {
+                            custom
+                        } else {
+                            picked
+                                .and_then(|i| self.anchor_dialog.anchors.get(i))
+                                .map(|a| a.slug.clone())
+                                .unwrap_or_else(|| "（未选）".to_string())
+                        };
+                        match &current_file {
+                            None => format!("#{slug}"),
+                            Some(p) => format!(
+                                "{}#{slug}",
+                                p.file_name().unwrap_or_default().to_string_lossy()
+                            ),
+                        }
+                    };
+                    ui.label(egui::RichText::new(format!("将写入：{preview}")).weak());
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("插入").clicked() {
+                            insert = true;
+                        }
+                        if ui.button("取消").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if let Some(i) = pick {
+                self.anchor_dialog.picked = Some(i);
+                // 显示文字还空着就顺手填成标题，省得每次都手打。
+                if self.anchor_dialog.text.trim().is_empty()
+                    && let Some(a) = self.anchor_dialog.anchors.get(i)
+                    && !a.title.is_empty()
+                {
+                    self.anchor_dialog.text = a.title.clone();
+                }
+            }
+            if insert {
+                self.confirm_anchor_dialog();
+            }
+            if cancel || !open {
+                self.anchor_dialog.open = false;
+            }
+        }
+
         if self.video_dialog.open {
             let mut open = true;
             let mut insert = false;

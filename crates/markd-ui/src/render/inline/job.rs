@@ -152,7 +152,15 @@ pub(crate) fn append_inline(
             } else {
                 theme.fmt(size)
             };
-            f.color = if linked { theme.link } else { color };
+            // 高亮底色由用户自定义，亮底沿用正文色、暗底切近白；
+            // 这里优先于链接色，否则高亮里的链接会在深底色上变成深蓝。
+            f.color = if highlight {
+                theme.highlight_fg()
+            } else if linked {
+                theme.link
+            } else {
+                color
+            };
             f.italics = italic;
             if strike {
                 f.strikethrough = Stroke::new(1.0, f.color);
@@ -244,13 +252,15 @@ pub(crate) fn append_inline(
             }
         }
         Inline::Highlight(v) => {
+            // 传下去的文字色按高亮底色自适应，深底色也能看清。
+            let fg = theme.highlight_fg();
             for x in v {
                 append_inline(
                     job,
                     x,
                     theme,
                     size,
-                    color,
+                    fg,
                     bold,
                     italic,
                     strike,
@@ -336,6 +346,8 @@ pub(crate) fn append_inline(
                 );
             }
         }
+        // 显式锚点只是跳转落点：导出时原样写回源码，渲染态不占字符位。
+        Inline::Anchor(_) => {}
         Inline::Break => job.append("\n", 0.0, theme.fmt(size)),
     }
 }
@@ -484,11 +496,20 @@ pub fn inline_job(
     let mut tick: Vec<usize> = Vec::new();
     // 成对加粗 run 的起始下标（每两个一组：开标记、闭标记）。
     let bold_runs: Vec<usize>;
+    // 成对 `<em>` / `</em>` 的起始下标（同样两两一组）。斜体按钮写的就是这套
+    // 标签，要和 `**` 一样支持「光标进去就露出标记」，否则点完斜体只看到倾斜的
+    // 字、看不到标记落点。
+    let em_tags: Vec<usize>;
+    // 成对 `~~` 的起始下标（两两一组）：删除线按钮写的就是它，同一个口径。
+    let strike_runs: Vec<usize>;
+    // 成对 `==` 的起始下标（两两一组）：工具条 / 菜单的「高亮」写的就是它。
+    let highlight_runs: Vec<usize>;
     {
         let mut ital: Vec<usize> = Vec::new();
         let mut bold: Vec<usize> = Vec::new();
         let mut tilde: Vec<usize> = Vec::new();
         let mut eq: Vec<usize> = Vec::new();
+        let mut em: Vec<usize> = Vec::new();
         let mut i = 0usize;
         while i < chars.len() {
             match chars[i] {
@@ -513,6 +534,14 @@ pub fn inline_job(
                     tick.push(i);
                     i += 1;
                 }
+                '<' if tag_at(&chars, i, "<em>") => {
+                    em.push(i);
+                    i += 4;
+                }
+                '<' if tag_at(&chars, i, "</em>") => {
+                    em.push(i);
+                    i += 5;
+                }
                 _ => i += 1,
             }
         }
@@ -528,11 +557,18 @@ pub fn inline_job(
         mark_lone(&eq, &mut lone);
         mark_lone(&tick, &mut lone);
         bold_runs = bold;
+        em_tags = em;
+        strike_runs = tilde;
+        highlight_runs = eq;
     }
     // 光标落在某对反引号之间（含两反引号中间的空代码）→ 露出这一对反引号。
-    // 加粗同理：光标在 `**粗体**` 内部时露出这一对 `**`。
+    // 加粗同理：光标在 `**粗体**` 内部时露出这一对 `**`；斜体的 `<em>`、
+    // 删除线的 `~~`、高亮的 `==` 也一样。
     let mut reveal_tick: Vec<usize> = Vec::new();
     let mut reveal_bold: Vec<usize> = Vec::new();
+    let mut reveal_em: Vec<usize> = Vec::new();
+    let mut reveal_strike: Vec<usize> = Vec::new();
+    let mut reveal_highlight: Vec<usize> = Vec::new();
     if let Some(c) = cursor {
         for pair in tick.chunks_exact(2) {
             let (a, b) = (pair[0], pair[1]);
@@ -548,44 +584,84 @@ pub fn inline_job(
                 reveal_bold.push(b);
             }
         }
-    }
-
-    let fmt_now = |code: bool, italic: bool, bold: bool, strike: bool, highlight: bool| {
-        if code {
-            inline_code_format(theme, size)
-        } else {
-            TextFormat {
-                font_id: FontId::new(
-                    size,
-                    if bold {
-                        bold_family.clone()
-                    } else {
-                        FontFamily::Proportional
-                    },
-                ),
-                color,
-                italics: italic,
-                background: if highlight {
-                    theme.highlight_bg()
-                } else {
-                    Color32::TRANSPARENT
-                },
-                strikethrough: if strike {
-                    Stroke::new(1.0, color)
-                } else {
-                    Stroke::NONE
-                },
-                line_height: None,
-                ..Default::default()
+        for pair in em_tags.chunks(2) {
+            let (Some(&a), Some(&b)) = (pair.first(), pair.get(1)) else {
+                continue;
+            };
+            if a < c && c <= b {
+                reveal_em.push(a);
+                reveal_em.push(b);
             }
         }
-    };
+        for pair in strike_runs.chunks(2) {
+            let (Some(&a), Some(&b)) = (pair.first(), pair.get(1)) else {
+                continue;
+            };
+            if a < c && c <= b {
+                reveal_strike.push(a);
+                reveal_strike.push(b);
+            }
+        }
+        for pair in highlight_runs.chunks(2) {
+            let (Some(&a), Some(&b)) = (pair.first(), pair.get(1)) else {
+                continue;
+            };
+            if a < c && c <= b {
+                reveal_highlight.push(a);
+                reveal_highlight.push(b);
+            }
+        }
+    }
+
+    let fmt_now =
+        |code: bool, italic: bool, bold: bool, strike: bool, highlight: bool, underline: bool| {
+            // 与渲染态同口径：用户把高亮调深时，里面的字切成近白。
+            let color = if highlight {
+                theme.highlight_fg()
+            } else {
+                color
+            };
+            if code {
+                inline_code_format(theme, size)
+            } else {
+                TextFormat {
+                    font_id: FontId::new(
+                        size,
+                        if bold {
+                            bold_family.clone()
+                        } else {
+                            FontFamily::Proportional
+                        },
+                    ),
+                    color,
+                    italics: italic,
+                    background: if highlight {
+                        theme.highlight_bg()
+                    } else {
+                        Color32::TRANSPARENT
+                    },
+                    strikethrough: if strike {
+                        Stroke::new(1.0, color)
+                    } else {
+                        Stroke::NONE
+                    },
+                    underline: if underline {
+                        Stroke::new(1.0, color)
+                    } else {
+                        Stroke::NONE
+                    },
+                    line_height: None,
+                    ..Default::default()
+                }
+            }
+        };
 
     let mut i = 0usize;
     let mut bold = false;
     let mut italic = false;
     let mut strike = false;
     let mut highlight = false;
+    let mut underline = false;
     let mut code = false;
 
     fn push(job: &mut LayoutJob, c: char, f: &TextFormat) {
@@ -606,7 +682,7 @@ pub fn inline_job(
         // 配不上对（孤立的开/闭标签）就按普通文字原样显示
         if c == '<' && tag_at(&chars, i, "<strong>") {
             let f = if bold {
-                fmt_now(code, italic, bold, strike, highlight)
+                fmt_now(code, italic, bold, strike, highlight, underline)
             } else {
                 marker.clone()
             };
@@ -621,7 +697,7 @@ pub fn inline_job(
             let f = if bold {
                 marker.clone()
             } else {
-                fmt_now(code, italic, bold, strike, highlight)
+                fmt_now(code, italic, bold, strike, highlight, underline)
             };
             for k in i..i + 9 {
                 push(&mut job, chars[k], &f);
@@ -631,10 +707,14 @@ pub fn inline_job(
             continue;
         }
         // <em> / </em>：与 * 一致地隐藏标签、切换斜体；
-        // 配不上对（孤立的开/闭标签）就按普通文字原样显示
+        // 配不上对（孤立的开/闭标签）就按普通文字原样显示。
+        // 光标落在这对标签之间时露出它们（部分源码模式，和 `**` 同一口径），
+        // 标记本身按正体显示，免得看起来像斜体的一部分。
         if c == '<' && tag_at(&chars, i, "<em>") {
-            let f = if italic {
-                fmt_now(code, italic, bold, strike, highlight)
+            let f = if reveal_em.contains(&i) {
+                fmt_now(code, false, bold, strike, highlight, underline)
+            } else if italic {
+                fmt_now(code, italic, bold, strike, highlight, underline)
             } else {
                 marker.clone()
             };
@@ -646,10 +726,12 @@ pub fn inline_job(
             continue;
         }
         if c == '<' && tag_at(&chars, i, "</em>") {
-            let f = if italic {
+            let f = if reveal_em.contains(&i) {
+                fmt_now(code, false, bold, strike, highlight, underline)
+            } else if italic {
                 marker.clone()
             } else {
-                fmt_now(code, italic, bold, strike, highlight)
+                fmt_now(code, italic, bold, strike, highlight, underline)
             };
             for k in i..i + 5 {
                 push(&mut job, chars[k], &f);
@@ -658,13 +740,43 @@ pub fn inline_job(
             i += 5;
             continue;
         }
+        // <u> / </u>：下划线按钮写的就是这一对。此前没有分支，标签按普通文字
+        // 原样显示——不只难看，标签还会占字宽，编辑态「看得见的文字」和
+        // `plain()` 对不上，拖选/剪切的字符换算随之偏。与 `<strong>` 同口径：
+        // 隐藏标签、把中间的文字置下划线。
+        if c == '<' && tag_at(&chars, i, "<u>") {
+            for &ch in &chars[i..i + 3] {
+                push(&mut job, ch, &marker);
+            }
+            underline = !underline;
+            i += 3;
+            continue;
+        }
+        if c == '<' && tag_at(&chars, i, "</u>") {
+            for &ch in &chars[i..i + 4] {
+                push(&mut job, ch, &marker);
+            }
+            underline = !underline;
+            i += 4;
+            continue;
+        }
+        // `<br>`：所见文本里它是一个空格，标签本身不该占位置。
+        if c == '<'
+            && let Some(n) = break_tag_at(&chars, i)
+        {
+            for &ch in &chars[i..i + n] {
+                push(&mut job, ch, &marker);
+            }
+            i += n;
+            continue;
+        }
         if c == '`' {
             let f = if lone.contains(&i) {
-                fmt_now(code, italic, bold, strike, highlight)
+                fmt_now(code, italic, bold, strike, highlight, underline)
             } else if reveal_tick.contains(&i) {
                 // 光标在代码内：这一对反引号按代码样式显示，和正文连成一片，
                 // 用户可以直接删改这段源码。
-                fmt_now(true, italic, bold, strike, highlight)
+                fmt_now(true, italic, bold, strike, highlight, underline)
             } else {
                 marker.clone()
             };
@@ -676,11 +788,11 @@ pub fn inline_job(
         if c == '*' {
             let n = chars[i..].iter().take_while(|&&x| x == '*').count();
             let f = if lone.contains(&i) {
-                fmt_now(code, italic, bold, strike, highlight)
+                fmt_now(code, italic, bold, strike, highlight, underline)
             } else if reveal_bold.contains(&i) {
                 // 光标在加粗范围内：露出这一对 **（普通字重，避免闭合标记
                 // 跟着变粗、看起来像多敲了一个星号）。
-                fmt_now(code, italic, false, strike, highlight)
+                fmt_now(code, italic, false, strike, highlight, underline)
             } else {
                 marker.clone()
             };
@@ -696,9 +808,12 @@ pub fn inline_job(
             continue;
         }
         if c == '~' && i + 1 < chars.len() && chars[i + 1] == '~' {
-            let visible = lone.contains(&i);
-            let f = if visible {
-                fmt_now(code, italic, bold, strike, highlight)
+            let f = if lone.contains(&i) {
+                fmt_now(code, italic, bold, strike, highlight, underline)
+            } else if reveal_strike.contains(&i) {
+                // 光标落在删除线范围内：露出这一对 ~~（不带删除线，免得
+                // 标记本身被划掉、看着像多敲了两个波浪号）。
+                fmt_now(code, italic, bold, false, highlight, underline)
             } else {
                 marker.clone()
             };
@@ -709,9 +824,12 @@ pub fn inline_job(
             continue;
         }
         if c == '=' && i + 1 < chars.len() && chars[i + 1] == '=' {
-            let visible = lone.contains(&i);
-            let f = if visible {
-                fmt_now(code, italic, bold, strike, highlight)
+            let f = if lone.contains(&i) {
+                fmt_now(code, italic, bold, strike, highlight, underline)
+            } else if reveal_highlight.contains(&i) {
+                // 光标落在高亮范围内：露出这一对 `==`（不带高亮底色，免得
+                // 标记本身被涂亮、看着像多涂了两个等号）。
+                fmt_now(code, italic, bold, strike, false, underline)
             } else {
                 marker.clone()
             };
@@ -738,7 +856,7 @@ pub fn inline_job(
                         // `[标签](地址)`，进入可编辑的源码模式。
                         let revealed = cursor.is_some_and(|c| i < c && c <= end);
                         if revealed {
-                            let plain = fmt_now(false, italic, bold, strike, highlight);
+                            let plain = fmt_now(false, italic, bold, strike, highlight, underline);
                             let url_fmt = TextFormat {
                                 font_id: FontId::new(size, FontFamily::Proportional),
                                 color: theme.link,
@@ -771,9 +889,23 @@ pub fn inline_job(
             }
         }
 
-        let fmt = fmt_now(code, italic, bold, strike, highlight);
+        let fmt = fmt_now(code, italic, bold, strike, highlight, underline);
         push(&mut job, c, &fmt);
         i += 1;
     }
     job
+}
+
+/// `i` 处若是 `<br>` / `<br/>` / `<br />`，返回它的字符长度。
+pub(super) fn break_tag_at(chars: &[char], i: usize) -> Option<usize> {
+    if chars.get(i) != Some(&'<') {
+        return None;
+    }
+    let rest: String = chars[i..chars.len().min(i + 8)].iter().collect();
+    for tag in ["<br>", "<br/>", "<br />"] {
+        if rest.starts_with(tag) {
+            return Some(tag.chars().count());
+        }
+    }
+    None
 }

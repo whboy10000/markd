@@ -58,6 +58,9 @@ pub enum Command {
     /// 代码组：同一个代码区用 Tab 切换多种语言。
     CodeGroup,
     Link,
+    /// 插入锚点：跳到本文某个标题 / 其它文件的标题 / 自定义 `<a id>` 锚点。
+    /// 生成的是各编辑器通用的 `[文字](#slug)`（跨文件带相对路径），不是私有语法。
+    Anchor,
     Image,
     /// 插入哔哩哔哩视频（```video 围栏）。
     Video,
@@ -145,6 +148,7 @@ impl Command {
             Command::CodeBlock => "代码块",
             Command::CodeGroup => "代码组（多语言 Tab）",
             Command::Link => "插入链接",
+            Command::Anchor => "插入锚点",
             Command::Image => "插入图片",
             Command::Video => "插入视频（哔哩哔哩）",
             Command::Attachment => "插入文件（PDF/Word/Excel…）",
@@ -231,6 +235,7 @@ impl Command {
             Command::CodeBlock,
             Command::CodeGroup,
             Command::Link,
+            Command::Anchor,
             Command::Image,
             Command::UploadImages,
             Command::Quote,

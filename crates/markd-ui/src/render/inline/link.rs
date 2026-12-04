@@ -33,6 +33,8 @@ pub(crate) fn collect_link_ranges(
             // 内嵌 HTML：append_inline 只画正文、不画标签，这里必须同样只数正文，
             // 否则 span 之后的链接命中区间会整体错位。
             Inline::Span { content, .. } => collect_link_ranges(content, out, pos),
+            // 与 append_inline 同口径：锚点不画、不占字符位。
+            Inline::Anchor(_) => {}
             Inline::Break => *pos += 1,
         }
     }

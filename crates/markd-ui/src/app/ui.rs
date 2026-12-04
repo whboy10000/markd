@@ -77,7 +77,7 @@ impl MarkdApp {
                 clicked = true;
             }
             ui.add_space(4.0);
-            // 已打开的文档排成一行圆角标签：小圆点 + 名字，激活标签右侧带 ×。
+            // 已打开的文档排成一行圆角标签：名字，激活标签右侧带 ×。
             if !self.tabs.is_empty() {
                 ui.add_space(6.0);
                 let mut to_switch: Option<usize> = None;
@@ -140,21 +140,15 @@ impl MarkdApp {
                                 self.theme.border.gamma_multiply(0.25),
                             );
                         }
-                        ui.painter().circle_filled(
-                            egui::pos2(rect.left() + 10.0, rect.center().y),
-                            3.0,
-                            if active {
-                                self.theme.accent
-                            } else {
-                                self.theme.dim
-                            },
-                        );
                         let text_color = if active {
                             self.theme.text
                         } else {
                             self.theme.dim
                         };
-                        let text_w = w - if active { 42.0 } else { 26.0 };
+                        // 不再画标签左侧的小圆点：活动/非活动已经由「从页面里长出来的
+                        // 白底页签」和文字颜色区分，多一个点只是重复表达，新建标签时
+                        // 那颗蓝点尤其显眼。文字因此左移到页签内边距（12pt）。
+                        let text_w = w - if active { 36.0 } else { 20.0 };
                         // 14pt 中文字符宽约 8.2pt（粗略估计，用于截断计数）。
                         let mut shown: String =
                             label.chars().take((text_w / 8.2) as usize).collect();
@@ -163,7 +157,7 @@ impl MarkdApp {
                             shown.push('…');
                         }
                         ui.painter().text(
-                            egui::pos2(rect.left() + 18.0, rect.center().y),
+                            egui::pos2(rect.left() + 12.0, rect.center().y),
                             Align2::LEFT_CENTER,
                             shown,
                             FontId::proportional(14.0),
@@ -504,13 +498,13 @@ impl MarkdApp {
                                 // 盒子作为一组居中：横向布局不会替我们做主轴整体居中，
                                 // 所以按当前页的盒子数量算好总宽，先在左侧补空；放不下时补空为 0。
                                 let count = if start {
-                                    17
+                                    17 // 7 标题 + 6 行内格式（含高亮）+ 3 列表 + 引用
                                 } else if insert {
-                                    15
+                                    16
                                 } else if advanced {
                                     9 // 原高级 3 个 + 并入的代码/公式 6 个
                                 } else if tools {
-                                    5 // PDF / Pandoc / 文档比对 / 英文比对 / YAML Front Matter
+                                    6 // PDF / Pandoc / 文档比对 / 英文比对 / YAML Front Matter / 查找和替换
                                 } else {
                                     0
                                 };
@@ -561,6 +555,13 @@ impl MarkdApp {
                                             "删除线",
                                             "删除线 (Ctrl+Shift+`)",
                                             Command::Strike,
+                                        ),
+                                        // 与原生菜单「格式 → 高亮」同一动作（`==文字==`）。
+                                        (
+                                            "highlight",
+                                            "高亮",
+                                            "高亮 (Cmd/Ctrl+Shift+H)：给选中文字加 ==…== 底色",
+                                            Command::Highlight,
                                         ),
                                         (
                                             "line_break",
@@ -631,6 +632,15 @@ impl MarkdApp {
                                     );
                                     if r.clicked() {
                                         chosen = Some(Command::Link);
+                                    }
+                                    let r = toolbar_box(
+                                        ui,
+                                        "anchor",
+                                        "锚点",
+                                        "插入锚点：跳到本文或其它文件的某个标题（生成通用 Markdown 链接)",
+                                    );
+                                    if r.clicked() {
+                                        chosen = Some(Command::Anchor);
                                     }
                                     let r = toolbar_box(
                                         ui,
@@ -782,10 +792,9 @@ impl MarkdApp {
                                     if r.clicked() {
                                         chosen = Some(Command::FrontMatter);
                                     }
-                                }
 
-                                // 「查找和替换」留在开始页；快照 / 关系图 / 统计迁到「高级」选项卡。
-                                if start {
+                                    // 「查找和替换」从「开始」页迁到这里：它是文档级操作，
+                                    // 和导出 / 比对 / Front Matter 一样属于「工具」范畴。
                                     let r = toolbar_box(
                                         ui,
                                         "search",

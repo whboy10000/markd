@@ -175,6 +175,39 @@ struct LinkDialog {
     focus_url: bool,
 }
 
+/// 插入锚点弹窗：选一个跳转目标（本文/其它文件的标题，或自定义 id），
+/// 生成各编辑器通用的 `[文字](#slug)` / `[文字](相对路径.md#slug)`。
+///
+/// 目标列表来自 `markd_core::anchor::collect`：标题按 GitHub 规则算 slug，
+/// 手写的 `<a id="…">` 也一并列出，所以别处粘来的文档一样能选。
+#[derive(Default)]
+struct AnchorDialog {
+    open: bool,
+    /// 显示文字；打开时有选中文字就预填，没选就留空（插入时用标题原文）。
+    text: String,
+    /// (块下标, 起始, 结束)：打开弹窗时记住的选区，确认时按它写回。
+    target: Option<(usize, usize, usize)>,
+    /// 目标文件：None = 当前文档；Some(path) = 工作区里另一个 Markdown。
+    file: Option<PathBuf>,
+    /// 目标列表（标题 + 显式锚点）。
+    anchors: Vec<crate::anchor::Anchor>,
+    /// 列表已经为哪个文件算过；与 `file` 不一致就要重算（切文件时置脏）。
+    loaded_file: Option<PathBuf>,
+    /// 工作区里可选的 Markdown 文件：(路径, 相对文档目录的显示名)。
+    /// 只在打开弹窗 / 切目标文件时扫一次盘——每帧扫工作区会卡。
+    files: Vec<(PathBuf, String)>,
+    /// 列表是否就绪；打开弹窗、切文件时置 false，下一帧加载。
+    loaded: bool,
+    /// 选中的锚点在 `anchors` 里的下标。
+    picked: Option<usize>,
+    /// 自定义锚点 id；填了就优先用它（对应文档里手写的 `<a id>`）。
+    custom: String,
+    /// 同时在本文件光标处插入 `<a id="…"></a>`（只有「自定义 id + 本文件」才有意义）。
+    insert_node: bool,
+    /// 打开后的第一帧把焦点交给「显示文字」输入框。
+    focus_text: bool,
+}
+
 /// 插入视频弹窗：粘贴 B 站分享链接，确认后插入 ```video 围栏。
 #[derive(Default)]
 struct VideoDialog {
@@ -284,6 +317,8 @@ pub struct MarkdApp {
     table_cols: usize,
     /// 插入链接弹窗。
     link_dialog: LinkDialog,
+    /// 插入锚点弹窗（本文/跨文件标题跳转、自定义 `<a id>`）。
+    anchor_dialog: AnchorDialog,
     /// 插入视频弹窗。
     video_dialog: VideoDialog,
     /// 插入文件弹窗（本地附件 / 远程链接）。

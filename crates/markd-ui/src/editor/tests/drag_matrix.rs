@@ -243,7 +243,11 @@ impl Rig {
     ) -> Option<(egui::Pos2, usize)> {
         let (o, g) = self.galley(doc, state, idx)?;
         let ch = ch.min(g.text().chars().count());
-        Some((char_pos(o, &g, ch), crate::render::plain_char_index(&g, ch)))
+        let plain = doc.blocks.get(idx).map(|b| b.plain()).unwrap_or_default();
+        Some((
+            char_pos(o, &g, ch),
+            crate::render::plain_char_index(&g, &plain, ch),
+        ))
     }
 
     /// 依次经过若干航点拖动：按下 → 逐点分步移动 → 松开。
@@ -1033,4 +1037,102 @@ fn press_in_gap_then_drag_anchors() {
     let gap = egui::pos2(h.0.x + 10.0, (h_end.y + p.0.y) * 0.5);
     let sel = rig.drag(&mut doc, &mut st, &[gap, p.0]);
     verify(&doc, sel, (0, 2), "块间留白按下起拖").unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// 字符格内偏 `frac` 处的屏幕坐标：`frac > 0.5` 时 `cursor_from_pos` 给出的是
+/// 该字**之后**的插入点，正是「按下那个字漏选」的触发姿势。
+fn pos_in_char(
+    origin: egui::Pos2,
+    g: &std::sync::Arc<egui::Galley>,
+    ch: usize,
+    frac: f32,
+) -> egui::Pos2 {
+    let l = g.pos_from_cursor(egui::text::CCursor::new(ch)).center();
+    let r = g.pos_from_cursor(egui::text::CCursor::new(ch + 1)).center();
+    egui::pos2(origin.x + l.x + (r.x - l.x) * frac, origin.y + l.y)
+}
+
+/// 逐帧拖动，每帧走 `step` 像素：仿「甩鼠标」——一帧就能跨过整块。每帧步长
+/// 越大，指针离开锚块越早，块内那条逐帧上报越没机会跑。
+fn drag_flick(
+    rig: &mut Rig,
+    doc: &mut Document,
+    state: &mut EditorState,
+    from: egui::Pos2,
+    to: egui::Pos2,
+    step: f32,
+) -> Option<(usize, usize, usize, usize)> {
+    let btn = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    rig.frame(
+        doc,
+        state,
+        vec![egui::Event::PointerMoved(from), btn(from, true)],
+    );
+    for p in path(from, to, step) {
+        rig.frame(doc, state, vec![egui::Event::PointerMoved(p)]);
+    }
+    rig.frame(doc, state, vec![btn(to, false)]);
+    state.cross_sel
+}
+
+/// 用户反馈：拖拽某段文字时，按下那个字（常是段首字）没被选中，
+/// 有时候触发、有时候不触发。
+///
+/// 触发姿势：在**渲染态段落**（非活动块）上按下，且按下点落在字符格右半边
+/// ——`cursor_from_pos` 这时给出的是该字**之后**的插入点；随后鼠标一甩，
+/// 一帧里指针就跳到两段之外。块内那条逐帧上报（`CrossDrag`）根本没机会跑，
+/// 选区由帧末兜底延伸，锚点若直接用按下时的插入点，按下那个字就漏在选区外。
+/// 补正不能只写在 `CrossDrag` 分支里，必须落在兜底/ShiftClick 这些公共路径上。
+#[test]
+fn flick_drag_from_rendered_block_keeps_pressed_char() {
+    let src = "第一段开头在这里，后面还有一点点文字。\n\n\
+               第二段中间那段，也有一点点文字而已。\n\n\
+               第三段收尾的那一段文字内容。";
+    // 段落(0) 空行(1) 段落(2) 空行(3) 段落(4)
+    for step in [40.0f32, 60.0, 120.0, 400.0] {
+        for frac in [0.2f32, 0.8] {
+            for down in [true, false] {
+                let mut doc = Document::new(src, None);
+                let mut rig = Rig::new();
+                let mut st = EditorState {
+                    active: 4,
+                    ..Default::default()
+                };
+                for _ in 0..3 {
+                    rig.frame(&mut doc, &mut st, vec![]);
+                }
+                let (o2, g2) = rig.galley(&mut doc, &mut st, 2).expect("第二段可定位");
+                let (o4, g4) = rig.galley(&mut doc, &mut st, 4).expect("第三段可定位");
+                let n4 = g4.text().chars().count();
+                // 按下点在第二段第 4 个字（下标 3）的格子里。
+                let (from, to) = if down {
+                    (pos_in_char(o2, &g2, 3, frac), char_pos(o4, &g4, n4))
+                } else {
+                    (pos_in_char(o4, &g4, n4 - 1, frac), char_pos(o2, &g2, 0))
+                };
+                let sel = drag_flick(&mut rig, &mut doc, &mut st, from, to, step)
+                    .expect("甩动拖拽应建立选区");
+                let n = norm(sel);
+                let want = if down { (2, 3, 4, n4) } else { (2, 0, 4, n4) };
+                assert_eq!(
+                    n, want,
+                    "step={step} frac={frac} down={down}：按下那个字必须进选区，实际 {n:?}"
+                );
+                let copied = crate::editor::selection::cross_sel_text(&doc, Some(n)).unwrap();
+                assert!(
+                    if down {
+                        copied.starts_with("中间")
+                    } else {
+                        copied.ends_with("内容。")
+                    },
+                    "step={step} frac={frac} down={down}：复制文本两头都要含按下那个字，实际 {copied:?}"
+                );
+            }
+        }
+    }
 }

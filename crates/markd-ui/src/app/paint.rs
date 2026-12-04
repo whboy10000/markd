@@ -228,6 +228,30 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                 stroke,
             );
         }
+        "highlight" => {
+            // 荧光笔：笔尾 → 笔身 → 笔尖一笔画成一个多边形（分成两块画会留下
+            // 一条抗锯齿接缝），下面一道被涂亮的粗横杠。
+            // 与其它图标一样只用图元，不依赖符号字体（避免缺字变豆腐块）。
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    c + egui::vec2(11.1, -8.4), // 笔尾右上
+                    c + egui::vec2(6.9, -12.6), // 笔尾左上
+                    c + egui::vec2(-1.1, -4.6), // 笔身与笔尖交界（上侧）
+                    c + egui::vec2(-4.0, 2.5),  // 笔尖
+                    c + egui::vec2(3.1, -0.4),  // 笔身与笔尖交界（下侧）
+                ],
+                fg,
+                egui::Stroke::NONE,
+            ));
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(c.x - 10.0, c.y + 5.8),
+                    egui::pos2(c.x + 10.0, c.y + 10.8),
+                ),
+                egui::CornerRadius::same(2),
+                fg,
+            );
+        }
         "line_break" => {
             // 回车箭头 ⏎：上一行文字 → 折到下一行，只用线段画，不依赖符号字体。
             painter.line_segment(
@@ -370,6 +394,27 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                 egui::CornerRadius::same(3),
                 stroke,
                 egui::StrokeKind::Outside,
+            );
+        }
+        "anchor" => {
+            // 锚：顶部圆环 + 竖杆 + 横担 + 底部圆弧钩爪。只用图元，不依赖符号字体。
+            painter.circle_stroke(c + egui::vec2(0.0, -8.5), 2.6, stroke);
+            painter.line_segment(
+                [c + egui::vec2(0.0, -5.9), c + egui::vec2(0.0, 7.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [c + egui::vec2(-6.5, -3.2), c + egui::vec2(6.5, -3.2)],
+                stroke,
+            );
+            // 底部钩爪：下半圆（屏幕坐标里 y 向下，0..π 画出的就是下凸的弧）。
+            arc(
+                painter,
+                c + egui::vec2(0.0, 1.0),
+                6.6,
+                0.0,
+                std::f32::consts::PI,
+                stroke,
             );
         }
         "video" => {

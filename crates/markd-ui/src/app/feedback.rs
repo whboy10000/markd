@@ -4,7 +4,10 @@ use super::*;
 
 impl MarkdApp {
     /// 复制渲染态拖选出的跨块选区；没有选区时返回 false（交给 TextEdit 原生复制）。
-    /// 同时写入带格式的 HTML 与纯文本，粘贴到富文本编辑器时保留块/行内格式。
+    ///
+    /// 剪贴板写两套格式：HTML 给 Word / 浏览器这类富文本目标，**文本备选写 Markdown
+    /// 源码**（不是去掉标记的所见文本）——粘回本编辑器或其它 Markdown 工具时走的是
+    /// 文本格式，只有源码才带得回加粗/斜体/链接这些格式。
     pub(super) fn copy_cross_sel(&mut self, ctx: &egui::Context) -> bool {
         // 表格单元格选区：只复制选中的那几格（列用制表符分隔，粘到表格软件正好一格一个）。
         if self.editor.cross_sel.is_none()
@@ -18,9 +21,10 @@ impl MarkdApp {
         let Some(sel) = self.editor.cross_sel else {
             return false;
         };
-        let Some(text) = editor::cross_sel_text(&self.doc, Some(sel)) else {
+        if editor::cross_sel_text(&self.doc, Some(sel)).is_none() {
             return false;
-        };
+        }
+        let text = editor::copy_selection_markdown(&self.doc, &self.editor).unwrap_or_default();
         let html = crate::export::cross_sel_html(&self.doc.blocks, sel);
         crate::clipboard::copy_rich(ctx, &text, &html);
         self.notify(ctx, "已复制".to_string());
@@ -36,17 +40,25 @@ impl MarkdApp {
         {
             let html = editor::table_sel_html(&self.doc, &self.editor).unwrap_or_default();
             crate::clipboard::copy_rich(ctx, &text, &html);
+            // 表格单元格「只复制不删」：把 `Event::Cut` 从输入里去掉，否则聚焦的
+            // 单元格 TextEdit 会照着它自己的选区原生剪一刀，删掉格子里的字。
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Cut)));
             self.notify(ctx, "已复制（表格单元格不支持剪切）".to_string());
             return true;
         }
         let Some(sel) = self.editor.cross_sel else {
             return false;
         };
+        // 源码要在删除之前取：删完就拼不出选区原文了。
+        let text = editor::copy_selection_markdown(&self.doc, &self.editor).unwrap_or_default();
         let html = crate::export::cross_sel_html(&self.doc.blocks, sel);
-        let Some(text) = editor::cut_cross_sel(&mut self.doc, &mut self.editor) else {
+        if editor::cut_cross_sel(&mut self.doc, &mut self.editor).is_none() {
             return false;
-        };
+        }
         crate::clipboard::copy_rich(ctx, &text, &html);
+        // 删掉输入里的 `Event::Cut`：活动块的 TextEdit 还留着自己那份（拖选时的）
+        // 原生选区，它随后会再按老下标剪一遍——文字被删两次、光标跑到删完的位置。
+        ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Cut)));
         self.notify(ctx, "已剪切".to_string());
         self.on_changed();
         ctx.request_repaint();
@@ -122,38 +134,43 @@ impl MarkdApp {
     /// 轻提示音效：不引音频库，直接调系统自带播放器放一声短促的提示音，
     /// 后台线程 wait 防僵尸进程；系统/音效文件不存在时静默跳过，不影响任何功能。
     pub(super) fn play_toast_sound() {
-        #[cfg(target_os = "macos")]
-        let mut cmd = {
-            let mut c = std::process::Command::new("afplay");
-            // Tink 是系统音效里最轻脆短促的一声，-v 0.4 压低音量做轻提示
-            c.args(["-v", "0.4", "/System/Library/Sounds/Tink.aiff"]);
-            c
-        };
-        #[cfg(windows)]
-        let mut cmd = {
-            let mut c = std::process::Command::new("powershell");
-            c.args([
-                "-NoProfile",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                "[System.Media.SystemSounds]::Asterisk.Play()",
-            ]);
-            c
-        };
-        #[cfg(target_os = "linux")]
-        let mut cmd = {
-            let mut c = std::process::Command::new("paplay");
-            c.arg("/usr/share/sounds/freedesktop/stereo/complete.oga");
-            c
-        };
-        cmd.stdout(std::process::Stdio::null());
-        cmd.stderr(std::process::Stdio::null());
-        if let Ok(mut child) = cmd.spawn() {
-            // 后台线程回收子进程，避免反复复制后留下僵尸进程
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
+        // 测试里不放声音：复制/剪切/换行等回归测试会频繁触发提示，
+        // 每次都 spawn 一个播放器既拖慢测试也会真的出声。
+        #[cfg(not(test))]
+        {
+            #[cfg(target_os = "macos")]
+            let mut cmd = {
+                let mut c = std::process::Command::new("afplay");
+                // Tink 是系统音效里最轻脆短促的一声，-v 0.4 压低音量做轻提示
+                c.args(["-v", "0.4", "/System/Library/Sounds/Tink.aiff"]);
+                c
+            };
+            #[cfg(windows)]
+            let mut cmd = {
+                let mut c = std::process::Command::new("powershell");
+                c.args([
+                    "-NoProfile",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    "[System.Media.SystemSounds]::Asterisk.Play()",
+                ]);
+                c
+            };
+            #[cfg(target_os = "linux")]
+            let mut cmd = {
+                let mut c = std::process::Command::new("paplay");
+                c.arg("/usr/share/sounds/freedesktop/stereo/complete.oga");
+                c
+            };
+            cmd.stdout(std::process::Stdio::null());
+            cmd.stderr(std::process::Stdio::null());
+            if let Ok(mut child) = cmd.spawn() {
+                // 后台线程回收子进程，避免反复复制后留下僵尸进程
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
         }
     }
 

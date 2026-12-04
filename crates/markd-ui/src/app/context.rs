@@ -247,6 +247,12 @@ impl MarkdApp {
                                     close = true;
                                     ui.close();
                                 }
+                                if menu_button_row(ui, "锚点（跳转链接）", None, false, &theme)
+                                {
+                                    self.execute(Command::Anchor, ctx);
+                                    close = true;
+                                    ui.close();
+                                }
                                 menu_separator(ui, &theme);
                                 for (label, key, cmd) in [
                                     ("代码块", "⌥⌘C", Command::CodeBlock),
@@ -313,11 +319,15 @@ impl MarkdApp {
                 // 提示语也要跟着改成「已复制」，否则用户以为行被删掉了。
                 let cells_only = self.editor.cross_sel.is_none() && self.editor.table_sel.is_some();
                 let html = self.selection_html();
-                if let Some(text) = editor::cut_selection(&mut self.doc, &mut self.editor) {
+                // 文本备选要 Markdown 源码（不是去掉标记的所见文本），剪切后粘回
+                // 编辑区才能保住格式；源码必须在删之前取。
+                let text = editor::copy_selection_markdown(&self.doc, &self.editor);
+                if let Some(text) = text {
                     crate::clipboard::copy_rich(ctx, &text, html.as_deref().unwrap_or(""));
                     if cells_only {
                         self.notify(ctx, "已复制（表格单元格不支持剪切）".to_string());
                     } else {
+                        editor::cut_selection(&mut self.doc, &mut self.editor);
                         self.notify(ctx, "已剪切".to_string());
                         self.on_changed();
                     }
@@ -326,7 +336,7 @@ impl MarkdApp {
                 }
             }
             ContextAction::Copy => {
-                if let Some(text) = editor::copy_selection(&self.doc, &self.editor) {
+                if let Some(text) = editor::copy_selection_markdown(&self.doc, &self.editor) {
                     let html = self.selection_html().unwrap_or_default();
                     crate::clipboard::copy_rich(ctx, &text, &html);
                     self.notify(ctx, "已复制".to_string());
