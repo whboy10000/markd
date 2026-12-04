@@ -317,6 +317,22 @@ impl ImageCache {
 ///
 /// 返回 `(响应, 拖动产生的新宽度)`：调用方把新宽度写回文档的
 /// `{width=N}` 属性，下一帧就按新宽度显示。
+/// 图片预览的右键：把「哪张图 + 在哪弹」交给 app 层画专用菜单。
+/// 返回 None 表示这次右键不落在图片上（或还没松开）。
+pub fn image_context_action(
+    resp: &egui::Response,
+    url: &str,
+    ctx: &egui::Context,
+) -> Option<Action> {
+    if !resp.secondary_clicked() {
+        return None;
+    }
+    let pos = ctx
+        .input(|i| i.pointer.interact_pos().or(i.pointer.latest_pos()))
+        .unwrap_or_else(|| resp.rect.left_top());
+    Some(Action::ImageContextMenu(url.to_string(), pos))
+}
+
 pub fn image_preview(
     ui: &mut egui::Ui,
     alt: &str,

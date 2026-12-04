@@ -2463,9 +2463,9 @@ fn cos_error(status: u16, body: &str) -> String {
     msg
 }
 
-/// 下载远程图片并解码成 egui 图像；失败返回 None（编辑器显示占位框）。
+/// 下载远程图片的原始字节；「上传覆盖」需要把云端图片重新交给图床上传。
 /// 在后台线程里调用，不要直接放到 UI 线程。
-pub fn fetch_remote_image(url: &str) -> Option<egui::ColorImage> {
+pub fn fetch_remote_bytes(url: &str) -> Result<Vec<u8>, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(20)))
         .build()
@@ -2474,13 +2474,49 @@ pub fn fetch_remote_image(url: &str) -> Option<egui::ColorImage> {
         .get(url)
         .header("User-Agent", "markd-image-host/1.0")
         .call()
-        .ok()?;
+        .map_err(|e| format!("下载图片失败：{e}"))?;
     let bytes = resp
         .body_mut()
         .with_config()
         .limit(MAX_IMAGE_BYTES)
         .read_to_vec()
-        .ok()?;
+        .map_err(|e| format!("读取图片失败：{e}"))?;
+    if bytes.is_empty() {
+        return Err("图片内容为空".to_string());
+    }
+    Ok(bytes)
+}
+
+/// 从图片 URL 里取文件名，用于重新上传时生成远端路径。
+/// 查询串/片段（图床签名、时间戳）要去掉，百分号编码要还原。
+pub fn name_from_url(url: &str) -> String {
+    let without_query = url.split(['?', '#']).next().unwrap_or(url);
+    // 去掉协议与主机名：根目录 URL 的最后一个斜杠后面不能误取域名当文件名。
+    let without_host = without_query
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(without_query);
+    let path = without_host
+        .split_once('/')
+        .map(|(_, rest)| rest)
+        .unwrap_or("");
+    let last = path.rsplit('/').find(|s| !s.is_empty()).unwrap_or("");
+    let decoded = crate::attachment::percent_decode(last);
+    let name = Path::new(&decoded)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if name.is_empty() {
+        "image.png".to_string()
+    } else {
+        name
+    }
+}
+
+/// 下载远程图片并解码成 egui 图像；失败返回 None（编辑器显示占位框）。
+/// 在后台线程里调用，不要直接放到 UI 线程。
+pub fn fetch_remote_image(url: &str) -> Option<egui::ColorImage> {
+    let bytes = fetch_remote_bytes(url).ok()?;
     let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
     let (w, h) = (img.width() as usize, img.height() as usize);
     if w == 0 || h == 0 {
@@ -2586,6 +2622,16 @@ mod tests {
         assert!(is_remote("HTTP://example.com/a.png"));
         assert!(!is_remote("imgs/a.png"));
         assert!(!is_remote("/tmp/a.png"));
+    }
+
+    #[test]
+    fn name_from_url_ignores_query_and_decodes_spaces() {
+        assert_eq!(
+            name_from_url("https://cdn.example.com/img/my%20photo.PNG?x=1#frag"),
+            "my photo.PNG"
+        );
+        assert_eq!(name_from_url("https://cdn.example.com/img/"), "img");
+        assert_eq!(name_from_url("https://cdn.example.com/"), "image.png");
     }
 
     fn fixed_time() -> DateTimeParts {

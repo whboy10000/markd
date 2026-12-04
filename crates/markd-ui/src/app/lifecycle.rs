@@ -186,6 +186,7 @@ impl MarkdApp {
             next_uid: 1,
             frame_count: 0,
             ctx_menu: None,
+            image_ctx_menu: None,
             file_clipboard: None,
             rename_dialog: None,
             delete_confirm: None,

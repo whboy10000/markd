@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// 右键上传的图片来源：本地文件，或需要重新下载的云端图片。
+pub(super) enum ImageUploadSource {
+    Local { path: PathBuf, name: String },
+    Remote { name: String },
+}
+
 impl MarkdApp {
     /// 把文件记进「最近打开」：最新在前、去重、最多 10 条。
     pub(super) fn push_recent(&mut self, path: &Path) {
@@ -15,9 +21,14 @@ impl MarkdApp {
     /// 插入磁盘上的图片：按设置复制到文档旁的资源目录（默认 imgs/），
     /// 再在光标所在块之后插入 Markdown 图片链接。
     ///
-    /// 启用了图床时，先插入本地链接让图片立刻可见，同时后台上传；
-    /// 上传完成后把链接替换成公网 URL（失败则保留本地图片并提示）。
-    pub(super) fn insert_image_path(&mut self, src: &Path, ctx: &egui::Context) {
+    /// 显式指定模式插入磁盘图片：工具条的「本地图片」「云端图片」各传各的档位，
+    /// 不被全局默认模式盖掉。
+    pub(super) fn insert_image_path_with_mode(
+        &mut self,
+        src: &Path,
+        ctx: &egui::Context,
+        mode: crate::workspace::ImageInsertMode,
+    ) {
         let (copy, assets, relative) = (
             self.config.insert_image_to_assets,
             self.config.image_assets_dir.clone(),
@@ -29,7 +40,7 @@ impl MarkdApp {
                 editor::insert_rendered_block(&mut self.doc, &mut self.editor, &img.markdown);
                 self.on_changed();
                 self.status = format!("已插入图片：{}", src.display());
-                self.maybe_upload_image(&img, ctx);
+                self.maybe_upload_image(&img, ctx, mode);
             }
             Err(e) => self.status = format!("插入图片失败：{e}"),
         }
@@ -52,7 +63,7 @@ impl MarkdApp {
                 editor::insert_rendered_block(&mut self.doc, &mut self.editor, &img.markdown);
                 self.on_changed();
                 self.status = "已插入剪贴板图片".to_string();
-                self.maybe_upload_image(&img, ctx);
+                self.maybe_upload_image(&img, ctx, self.config.effective_image_mode());
             }
             Err(e) => self.status = format!("插入剪贴板图片失败：{e}"),
         }
@@ -187,38 +198,142 @@ impl MarkdApp {
         }
     }
 
-    /// 图床启用时，把刚插入的图片交给后台线程上传。
+    /// 「云端模式 / 两者共存」时，把刚插入的图片交给后台线程上传。
     /// 上传在后台进行，UI 不卡顿；完成后由 [`Self::poll_image_uploads`] 替换链接。
+    /// 「本地模式」不上传；没选平台时给出提示并保留刚写好的本地链接。
     fn maybe_upload_image(
         &mut self,
         img: &crate::image_insert::InsertedImage,
         ctx: &egui::Context,
+        mode: crate::workspace::ImageInsertMode,
     ) {
+        if !mode.uploads() {
+            return;
+        }
+        // 显式选了「云端图片」却没配图床：图片照常插入，但写本地链接，
+        // 并把「需要配置云端」说清楚，别让用户以为已经上传成功。
         if !self.config.image_host.is_enabled() {
+            let msg = if mode == crate::workspace::ImageInsertMode::Cloud {
+                "未配置图床平台：已按本地图片插入（文档写本地链接）。到「设置 → 图像 → 平台」配置云端后，才能上传云端链接。"
+            } else {
+                "云端/共存模式：还没选图床平台，图片已保留本地链接（设置 → 图像 → 平台）"
+            };
+            self.notify(ctx, msg.to_string());
             return;
         }
-        let cfg = crate::image_host::ImageHostConfig::from_config(&self.config);
-        if let Err(e) = cfg.validate() {
-            self.notify(ctx, format!("图床配置不完整：{e}（图片已保留本地）"));
+        let Some(cfg) = self.image_host_for_upload(ctx) else {
             return;
-        }
+        };
         let Some(path) = img.path.clone() else {
             return;
         };
-        self.spawn_upload(cfg, img.url.clone(), img.alt.clone(), path, ctx);
+        // 决定要在这里固定：上传期间用户改了设置，也不该改变这次插入的结果。
+        let replace =
+            mode != crate::workspace::ImageInsertMode::Both || !self.config.image_both_keep_local;
+        self.spawn_upload(cfg, img.url.clone(), img.alt.clone(), path, replace, ctx);
     }
 
-    /// 把当前文档里所有本地图片批量上传到图床（「插入 → 上传本地图片」）。
-    pub(super) fn upload_local_images(&mut self, ctx: &egui::Context) {
+    /// 三种上传入口共用的配置校验：没选平台 / 配置不全时只提示，不启动线程。
+    fn image_host_for_upload(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Option<crate::image_host::ImageHostConfig> {
         if !self.config.image_host.is_enabled() {
-            self.notify(ctx, "请先在「设置 → 图像」里启用图床".to_string());
-            return;
+            self.notify(
+                ctx,
+                "请先在「设置 → 图像 → 平台」里选一个图床平台（图片已保留原链接）".to_string(),
+            );
+            return None;
         }
         let cfg = crate::image_host::ImageHostConfig::from_config(&self.config);
         if let Err(e) = cfg.validate() {
-            self.notify(ctx, format!("图床配置不完整：{e}"));
-            return;
+            self.notify(
+                ctx,
+                format!("图床配置不完整：{e}（图片已保留原链接，未上传）"),
+            );
+            return None;
         }
+        Some(cfg)
+    }
+
+    /// 解析右键图片的实际来源，顺便把「本地文件不存在」挡在起线程之前。
+    pub(super) fn image_upload_source(&self, url: &str) -> Result<ImageUploadSource, String> {
+        if crate::image_host::is_remote(url) {
+            return Ok(ImageUploadSource::Remote {
+                name: crate::image_host::name_from_url(url),
+            });
+        }
+        let base = self.doc.path.as_deref().and_then(|p| p.parent());
+        let path = crate::attachment::local_path(base, url)
+            .filter(|p| p.is_file())
+            .ok_or_else(|| format!("找不到本地图片：{url}（请检查文档旁的资源目录）"))?;
+        let name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "image.png".to_string());
+        Ok(ImageUploadSource::Local { path, name })
+    }
+
+    /// 图片右键菜单「上传到云端 / 上传覆盖」：
+    /// 本地图片读磁盘文件；云端图片重新下载字节后上传，成功后把文档里的旧链接换成新链接。
+    pub(super) fn reupload_image(&mut self, url: &str, ctx: &egui::Context) {
+        let Some(cfg) = self.image_host_for_upload(ctx) else {
+            return;
+        };
+        let old_url = url.to_string();
+        let source = match self.image_upload_source(&old_url) {
+            Ok(s) => s,
+            Err(e) => {
+                self.notify(ctx, e);
+                return;
+            }
+        };
+        match source {
+            ImageUploadSource::Local { path, name } => {
+                self.status = format!("正在上传图片到图床：{name}…");
+                self.spawn_upload(cfg, old_url, name, path, true, ctx);
+            }
+            ImageUploadSource::Remote { name } => {
+                self.status = format!("正在重新上传图片到图床：{name}…");
+                self.spawn_remote_reupload(cfg, old_url, name, ctx);
+            }
+        }
+    }
+
+    /// 云端图片「上传覆盖」：下载当前 URL 的内容，交给图床重新上传。
+    /// 下载与上传都在后台线程，结果走 `poll_image_uploads` 统一替换链接。
+    fn spawn_remote_reupload(
+        &mut self,
+        cfg: crate::image_host::ImageHostConfig,
+        old_url: String,
+        name: String,
+        ctx: &egui::Context,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.image_uploads.push(rx);
+        let tab_uid = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            let result = crate::image_host::fetch_remote_bytes(&old_url)
+                .and_then(|bytes| crate::image_host::upload(&cfg, &name, &bytes));
+            let _ = tx.send(ImageUpload {
+                tab_uid,
+                old_url,
+                name,
+                replace: true,
+                result,
+            });
+            ctx2.request_repaint();
+        });
+    }
+
+    /// 一键把当前文档里所有本地图片上传到图床，并把文档里的链接换成云端 URL。
+    /// 这是显式的一次性转换操作：即使全局是「本地模式」也照做，
+    /// 因为用户就是想把这篇 MD 变成可单独分享、图片仍可见的版本。
+    pub(super) fn upload_local_images(&mut self, ctx: &egui::Context) {
+        let Some(cfg) = self.image_host_for_upload(ctx) else {
+            return;
+        };
         let base = self.doc.path.as_deref().and_then(|p| p.parent());
         let mut urls: Vec<String> = Vec::new();
         for b in &self.doc.blocks {
@@ -233,7 +348,7 @@ impl MarkdApp {
             if crate::image_host::is_remote(&url) {
                 continue;
             }
-            if let Some(p) = workspace::resolve(base, &url)
+            if let Some(p) = crate::attachment::local_path(base, &url)
                 && p.is_file()
             {
                 jobs.push((url, p));
@@ -257,7 +372,7 @@ impl MarkdApp {
             })
             .collect();
         self.spawn_bulk_upload(cfg, jobs, ctx);
-        self.status = format!("正在上传 {n} 张图片到图床…");
+        self.status = format!("正在一键上传 {n} 张本地图片到图床，完成后替换文档链接…");
     }
 
     fn spawn_bulk_upload(
@@ -281,6 +396,7 @@ impl MarkdApp {
                     tab_uid,
                     old_url,
                     name,
+                    replace: true,
                     result,
                 });
                 ctx2.request_repaint();
@@ -296,6 +412,7 @@ impl MarkdApp {
         old_url: String,
         name: String,
         path: PathBuf,
+        replace: bool,
         ctx: &egui::Context,
     ) {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -310,13 +427,14 @@ impl MarkdApp {
                 tab_uid,
                 old_url,
                 name,
+                replace,
                 result,
             });
             ctx2.request_repaint();
         });
     }
 
-    /// 每帧收一下后台上传结果：成功就把文档里的本地链接换成图床 URL。
+    /// 每帧收一下后台上传结果：按发起时固定的 `replace` 决定要不要换链接。
     pub(super) fn poll_image_uploads(&mut self, ctx: &egui::Context) {
         if self.image_uploads.is_empty() {
             return;
@@ -337,7 +455,10 @@ impl MarkdApp {
             let active_uid = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
             match u.result {
                 Ok(url) => {
-                    if active_uid != u.tab_uid {
+                    if !u.replace {
+                        // 「两者共存 + 保留本地链接」：云端地址只提示，不写进文档。
+                        self.notify(ctx, format!("图片已上传到图床：{url}（文档保留本地链接）"));
+                    } else if active_uid != u.tab_uid {
                         // 上传期间切到了别的标签：不擅自改当前文档，把地址提示出来。
                         self.notify(ctx, format!("图片已上传：{url}"));
                     } else if editor::replace_image_url(&mut self.doc, &u.old_url, &url) {

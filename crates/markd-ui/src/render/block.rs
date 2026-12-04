@@ -457,6 +457,9 @@ pub fn render_block(
                         if let Some(w) = resized {
                             env.actions.push(Action::ResizeImage(idx, 0, w));
                         }
+                        if let Some(a) = image_context_action(&resp, url, env.ctx) {
+                            env.actions.push(a);
+                        }
                         return resp;
                     }
                 }
@@ -484,6 +487,9 @@ pub fn render_block(
                             );
                             if let Some(w) = resized {
                                 env.actions.push(Action::ResizeImage(idx, no, w));
+                            }
+                            if let Some(a) = image_context_action(&r, url, env.ctx) {
+                                env.actions.push(a);
                             }
                             no += 1;
                             merged = Some(match merged.take() {

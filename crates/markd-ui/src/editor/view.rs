@@ -2040,6 +2040,11 @@ pub fn show_editor(
                                                         idx, no, w,
                                                     ));
                                                 }
+                                                if let Some(a) = render::image_context_action(
+                                                    &r, url, ctx,
+                                                ) {
+                                                    actions.push(a);
+                                                }
                                                 prev = Some(match prev.take() {
                                                     Some(p) => p.union(r),
                                                     None => r,

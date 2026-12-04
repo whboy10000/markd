@@ -702,11 +702,11 @@ impl MarkdApp {
                                 let count = if start {
                                     16 // 7 标题 + 7 行内格式（含高亮/字体颜色）+ 1 列表下拉 + 引用
                                 } else if insert {
-                                    15 // 原 6 + 10，警告/提示合并为一个下拉后少一个
+                                    14 // 警告/提示、图片/云端图片各合并为一个下拉盒
                                 } else if advanced {
                                     7 // 原高级 3 个 + 代码 3 个 + 1 个公式下拉
                                 } else if tools {
-                                    6 // PDF / Pandoc / 文档比对 / 英文比对 / YAML Front Matter / 查找和替换
+                                    7 // PDF / Pandoc / 图片上云 / 文档比对 / 英文比对 / YAML Front Matter / 查找和替换
                                 } else {
                                     0
                                 };
@@ -825,15 +825,32 @@ impl MarkdApp {
                                 }
 
                                 if insert {
-                                    let r = toolbar_box(
+                                    // 与「内容提示」同款下拉盒：本地图片 / 云端图片共用一个入口。
+                                    let r = toolbar_dropdown_box(
                                         ui,
                                         "image",
                                         "图片",
-                                        "插入图片 (Cmd+Ctrl+I，macOS)；也可 Cmd/Ctrl+V 粘贴剪贴板图片",
+                                        "插入图片：本地图片写本地路径，云端图片上传后写公网 URL",
                                     );
-                                    if r.clicked() {
-                                        chosen = Some(Command::Image);
-                                    }
+                                    egui::Popup::menu(&r).show(|ui| {
+                                        dropdown_menu_header(ui, &self.theme, "image", "图片");
+                                        ui.separator();
+                                        for (label, icon, cmd) in [
+                                            ("本地图片", "image", Command::Image),
+                                            ("云端图片", "cloud", Command::CloudImage),
+                                        ] {
+                                            let resp = dropdown_menu_row(
+                                                ui,
+                                                label,
+                                                icon,
+                                                self.theme.accent,
+                                            );
+                                            if resp.clicked() {
+                                                chosen = Some(cmd);
+                                                ui.close();
+                                            }
+                                        }
+                                    });
                                     let r = toolbar_box(
                                         ui,
                                         "link",
@@ -936,12 +953,6 @@ impl MarkdApp {
                                         ("footnote", "脚注", "插入脚注", Command::Footnote),
                                         ("toc", "目录", "插入目录 [TOC]", Command::Toc),
                                         (
-                                            "upload",
-                                            "上传图片",
-                                            "上传本地图片并插入",
-                                            Command::UploadImages,
-                                        ),
-                                        (
                                             "html",
                                             "HTML 内嵌",
                                             "插入 HTML 内嵌：span 改颜色字号、div 做背景提示框、hr 分割线、br 换行",
@@ -1043,6 +1054,18 @@ impl MarkdApp {
                                     let r = toolbar_box(ui, "pandoc", "Pandoc 导出", hover);
                                     if r.clicked() {
                                         chosen = Some(Command::ExportWithPandoc);
+                                    }
+
+                                    // 一键把当前文档里的本地图片全传到图床并换链接：
+                                    // 换来的单个 MD 文件发给别人也能看到图。
+                                    let r = toolbar_box(
+                                        ui,
+                                        "cloud",
+                                        "图片上云",
+                                        "一键上传当前文档的所有本地图片到图床，文档链接换成云端 URL；这样只发一个 MD 文件对方也能看图",
+                                    );
+                                    if r.clicked() {
+                                        chosen = Some(Command::UploadImages);
                                     }
 
                                     // 比对业务还没接进来：只保留按钮外观，点击不执行任何命令。

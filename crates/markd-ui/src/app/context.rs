@@ -17,6 +17,7 @@ enum MenuIcon {
     Paragraph,
     Format,
     Insert,
+    Upload,
 }
 
 enum ContextAction {
@@ -35,6 +36,12 @@ impl MarkdApp {
     pub(super) fn editor_context_menu(&mut self, ctx: &egui::Context) {
         if self.home {
             self.editor.context_menu = None;
+            self.image_ctx_menu = None;
+            return;
+        }
+        // 图片的右键有专用菜单（本地上传 / 云端覆盖），优先于通用编辑区菜单。
+        if self.image_ctx_menu.is_some() {
+            self.image_context_menu(ctx);
             return;
         }
         let Some(pos) = self.editor.context_menu else {
@@ -242,7 +249,8 @@ impl MarkdApp {
                         egui::Popup::menu(&insert)
                             .style(menu_style(&theme))
                             .show(|ui| {
-                                if menu_button_row(ui, "图像", Some("⌃⌘I"), false, &theme) {
+                                if menu_button_row(ui, "本地图片", Some("⌃⌘I"), false, &theme)
+                                {
                                     self.execute(Command::Image, ctx);
                                     close = true;
                                     ui.close();
@@ -303,6 +311,103 @@ impl MarkdApp {
                 .is_some_and(|p| !rect.contains(p));
         if close || clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.editor.context_menu = None;
+        }
+    }
+
+    /// 图片专用右键菜单：本地图片「上传到云端」，云端图片「上传覆盖」。
+    /// 与通用编辑区菜单互斥，同一个位置只弹这一个。
+    fn image_context_menu(&mut self, ctx: &egui::Context) {
+        let Some((url, pos)) = self.image_ctx_menu.clone() else {
+            return;
+        };
+        // 通用菜单本帧可能也记了右键位置，图片菜单优先时直接丢掉它。
+        self.editor.context_menu = None;
+        let remote = crate::image_host::is_remote(&url);
+        let label = if remote {
+            "上传覆盖"
+        } else {
+            "上传到云端"
+        };
+        let hint = if remote {
+            "重新下载当前云端图片并上传，成功后更新文档链接"
+        } else {
+            "把这张本地图片上传到图床，文档链接换成云端地址"
+        };
+        let theme = self.theme.clone();
+        let tab_key = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
+        let mut close = false;
+
+        let area = egui::Area::new(Id::unique(("image_context_menu", tab_key)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .constrain(true)
+            .show(ctx, |ui| {
+                egui::Frame::menu(ui.style())
+                    .fill(theme.panel)
+                    .stroke(Stroke::new(1.0, theme.border))
+                    .corner_radius(8.0)
+                    .inner_margin(6.0)
+                    .show(ui, |ui| {
+                        ui.set_width(212.0);
+                        ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+
+                        let (head, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 22.0),
+                            Sense::hover(),
+                        );
+                        let short: String = url.chars().take(30).collect();
+                        let short = if url.chars().count() > 30 {
+                            format!("{short}…")
+                        } else {
+                            short
+                        };
+                        ui.painter().text(
+                            Pos2::new(head.left() + 8.0, head.center().y),
+                            Align2::LEFT_CENTER,
+                            short,
+                            FontId::proportional(11.0),
+                            theme.dim,
+                        );
+
+                        menu_separator(ui, &theme);
+
+                        let row = menu_row(
+                            ui,
+                            Some(MenuIcon::Upload),
+                            label,
+                            None,
+                            false,
+                            true,
+                            false,
+                            &theme,
+                        );
+                        if row.clicked() {
+                            self.reupload_image(&url, ctx);
+                            close = true;
+                            ui.close();
+                        }
+
+                        let (tip, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 24.0),
+                            Sense::hover(),
+                        );
+                        ui.painter().text(
+                            Pos2::new(tip.left() + 8.0, tip.center().y),
+                            Align2::LEFT_CENTER,
+                            hint,
+                            FontId::proportional(10.0),
+                            theme.dim,
+                        );
+                    });
+            });
+
+        let rect = area.response.rect;
+        let clicked_outside = ctx.input(|i| i.pointer.primary_clicked())
+            && ctx
+                .input(|i| i.pointer.interact_pos())
+                .is_some_and(|p| !rect.contains(p));
+        if close || clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.image_ctx_menu = None;
         }
     }
 
@@ -616,6 +721,24 @@ fn paint_icon_kind(painter: &egui::Painter, rect: Rect, icon: MenuIcon, color: C
         MenuIcon::Insert => {
             painter.line_segment([Pos2::new(c.x - 5.0, c.y), Pos2::new(c.x + 5.0, c.y)], s);
             painter.line_segment([Pos2::new(c.x, c.y - 5.0), Pos2::new(c.x, c.y + 5.0)], s);
+        }
+        MenuIcon::Upload => {
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - 5.0, c.y + 4.0),
+                    Pos2::new(c.x + 5.0, c.y + 4.0),
+                ],
+                s,
+            );
+            painter.line_segment([Pos2::new(c.x, c.y - 5.0), Pos2::new(c.x, c.y + 2.0)], s);
+            painter.line_segment(
+                [Pos2::new(c.x - 3.0, c.y - 2.0), Pos2::new(c.x, c.y - 5.0)],
+                s,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x + 3.0, c.y - 2.0), Pos2::new(c.x, c.y - 5.0)],
+                s,
+            );
         }
     }
 }

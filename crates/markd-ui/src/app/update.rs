@@ -509,6 +509,11 @@ impl eframe::App for MarkdApp {
                         );
                     }
                 }
+                Action::ImageContextMenu(url, pos) => {
+                    // 图片自己的右键优先：编辑区本帧也会记录右键位置，清掉它避免两个菜单叠加。
+                    self.editor.context_menu = None;
+                    self.image_ctx_menu = Some((url, pos));
+                }
                 Action::ResizeImage(bi, no, width) => {
                     // 拖动图片右下角缩放：把新宽度写成 `{width=N}` 属性。
                     // 拖动过程中每帧都会来，所以不记撤销栈（否则一次拖动几十步）。

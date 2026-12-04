@@ -97,6 +97,8 @@ pub enum Action {
     ShiftClick(usize, usize),
     /// 拖动图片右下角缩放：(块下标, 图片序号, 新宽度像素)。
     ResizeImage(usize, usize, u32),
+    /// 右键点在某张图片上：地址 + 屏幕坐标，交给 app 画图片专用菜单。
+    ImageContextMenu(String, egui::Pos2),
     /// 点开附件卡片：本地文件直接交给系统程序，远程文件先下到本机再打开。
     PreviewFile(String),
 }

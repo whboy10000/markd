@@ -4,7 +4,7 @@
 //! 窗口本身是独立的系统窗口（副视口），能拖出主窗口、用系统标题栏和边角缩放。
 
 use crate::theme::{Theme, ThemeColor, ThemeKind};
-use crate::workspace::{Config, Language};
+use crate::workspace::{Config, ImageInsertMode, Language};
 use egui::RichText;
 
 /// 右侧内容区的一页，同时也是左侧导航里的一项。
@@ -107,6 +107,12 @@ const SEARCH: &[(&str, &str, Page)] = &[
     ("专注模式", "打字 高亮当前段", Page::Editor),
     ("打字机模式", "光标居中", Page::Editor),
     ("默认工作区", "目录 文件夹 路径", Page::Files),
+    ("图片模式", "图床 本地 上传 默认 主存储 共存", Page::Images),
+    (
+        "共存模式保留本地链接",
+        "两者共存 上传后 替换 云端 URL 本地链接",
+        Page::Images,
+    ),
     ("插入图片时复制到资源目录", "图片 资源 拷贝", Page::Images),
     ("资源目录名", "imgs 目录", Page::Images),
     ("使用相对路径引用图片", "相对路径 图片", Page::Images),
@@ -203,7 +209,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Cmd + Option + −", "分隔线"),
     ("Cmd/Ctrl + F", "文档内查找"),
     ("Cmd + Option + F / Ctrl + H", "查找并替换 / 文档内替换"),
-    ("Cmd + Ctrl + I", "插入图片（macOS）"),
+    ("Cmd + Ctrl + I", "插入本地图片（macOS）"),
     ("Cmd/Ctrl + E 或 /", "切换源码模式"),
     ("Cmd/Ctrl + Shift + F", "切换专注模式"),
     ("Cmd/Ctrl + Shift + L", "显示 / 隐藏侧边栏"),
@@ -873,11 +879,42 @@ impl Settings {
                 );
             }
             Page::Images => {
+                changed |= row(
+                    ui,
+                    theme,
+                    "图片模式",
+                    "两者共存：文档里本地/云端链接都可以有；云端模式只上传，本地模式只写本地路径。",
+                    focus,
+                    |ui| {
+                        let mut mode = cfg.effective_image_mode();
+                        egui::ComboBox::from_id_salt("settings_image_mode")
+                            .selected_text(mode.label())
+                            .show_ui(ui, |ui| {
+                                for m in ImageInsertMode::ALL {
+                                    ui.selectable_value(&mut mode, m, m.label());
+                                }
+                            });
+                        if mode == cfg.effective_image_mode() {
+                            false
+                        } else {
+                            cfg.image_insert_mode = mode;
+                            true
+                        }
+                    },
+                );
+                changed |= bool_row(
+                    ui,
+                    theme,
+                    "共存模式保留本地链接",
+                    "仅在「两者共存」下生效：开启后上传成功仍写本地路径，云端 URL 只提示不写进文档。",
+                    focus,
+                    &mut cfg.image_both_keep_local,
+                );
                 changed |= bool_row(
                     ui,
                     theme,
                     "插入图片时复制到资源目录",
-                    "拖进来的图片先拷一份到文档旁边的资源目录。",
+                    "云端/共存模式下这也决定本地副本是否保留；关掉就只有云端那份。",
                     focus,
                     &mut cfg.insert_image_to_assets,
                 );
@@ -901,7 +938,7 @@ impl Settings {
                     ui,
                     theme,
                     "图床",
-                    "开启后插入的图片上传到远端，文档里直接写公网可读的 URL。",
+                    "云端/共存模式下，新插入的图片上传后写公网 URL；上传失败自动退回本地链接。",
                 );
                 changed |= row(
                     ui,
@@ -1314,8 +1351,11 @@ impl Settings {
                     });
                     ui.label(
                         RichText::new(
-                            "插入图片会先显示本地副本，上传完成后自动替换为公网 URL；\
-                             已有文档可用「插入 → 上传本地图片」批量上传。",
+                            "两者共存（默认）：工具条的「本地图片」写本地路径，「云端图片」自动上传后写公网 URL；\
+                             剪贴板等没有显式选择的入口先写本地，上传成功后换成公网 URL。\
+                             云端模式一律上传，本地模式一律不上传；上传失败或没选平台就保留本地链接。\
+                             别人发来的含本地图片链接的文档照常能打开。\
+                             已有文档可用命令面板的「上传本地图片到图床」批量上传。",
                         )
                         .small(),
                     );
@@ -1741,6 +1781,35 @@ mod tests {
             egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos.y),
             _ => None,
         })
+    }
+
+    /// 图片模式默认「两者共存」，且三档都能在设置里显示。
+    #[test]
+    fn image_mode_row_shows_both_by_default_and_all_three_options() {
+        let mut cfg = Config::default();
+        let shapes = render_whole_page(Page::Images, &mut cfg);
+        assert!(find_pos(&shapes, "图片模式").is_some(), "应有图片模式一行");
+        assert!(
+            find_pos(&shapes, "共存模式保留本地链接").is_some(),
+            "共存模式应能设置上传后保留本地链接"
+        );
+        assert!(
+            find_pos(&shapes, "两者共存").is_some(),
+            "新配置默认两者共存，{:?}",
+            texts(&shapes)
+        );
+        for (mode, label) in [
+            (ImageInsertMode::Cloud, "云端模式"),
+            (ImageInsertMode::Local, "本地模式"),
+        ] {
+            cfg.image_insert_mode = mode;
+            let shapes = render_whole_page(Page::Images, &mut cfg);
+            assert!(
+                find_pos(&shapes, label).is_some(),
+                "切到 {label} 后下拉应显示它，{:?}",
+                texts(&shapes)
+            );
+        }
     }
 
     /// 图床各字段（用户名/仓库/分支/目录/令牌）应各占一行。
