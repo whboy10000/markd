@@ -974,6 +974,7 @@ fn test_app() -> MarkdApp {
         attachment_dialog: Default::default(),
         html_dialog: Default::default(),
         font_color_dialog: Default::default(),
+        comment_dialog: Default::default(),
         pandoc_dialog: Default::default(),
         file_downloads: Vec::new(),
         pandoc: pandoc_export::PandocExport::new(),
@@ -5738,7 +5739,7 @@ fn toolbar_callout_dropdown_inserts_selected_kind() {
     );
 }
 
-/// 图片下拉：按钮与内容提示同款，菜单里是「本地图片 / 云端图片」两项，
+/// 图片下拉：按钮与内容提示同款，菜单里是「本地图片 / 云端图片 / AI生成图片」三项，
 /// 原来的两个独立按钮不该再出现。
 #[test]
 fn toolbar_image_dropdown_replaces_two_buttons() {
@@ -5814,7 +5815,9 @@ fn toolbar_image_dropdown_replaces_two_buttons() {
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let local = any_text(&shapes, "本地图片").expect("菜单应有本地图片选项");
     let cloud = any_text(&shapes, "云端图片").expect("菜单应有云端图片选项");
-    assert!(cloud.y > local.y, "两项应上下排列");
+    let ai = any_text(&shapes, "AI生成图片").expect("菜单应有 AI 生成图片占位项");
+    assert!(cloud.y > local.y, "前两项应上下排列");
+    assert!(ai.y > cloud.y, "AI生成图片应排在云端图片下方");
 }
 
 /// Mermaid 下拉与内容提示同款：同样的按钮盒尺寸与文字位置，菜单同为 logo 头 +
@@ -6314,14 +6317,15 @@ fn toolbar_button_boxes_are_centered() {
 
     // 插入页拆走公式 / 代码两组后剩 13 个盒子，加「锚点」14 个，
     // 「警告 / 提示」合并成一个内容提示下拉盒后 15 个，
-    // 「图片 / 上传图片」再合并成一个图片下拉盒——共 14 个，1280 宽下仍应居中。
+    // 「图片 / 上传图片」再合并成一个图片下拉盒——14 个；再加「批注」共 15 个，
+    // 1280 宽下仍应居中。
     app.toolbar_tab = ToolbarTab::Insert;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let insert_rects = box_rects(&shapes);
     assert_eq!(
         insert_rects.len(),
-        14,
-        "插入页应有 14 个盒子，实际 {}",
+        15,
+        "插入页应有 15 个盒子，实际 {}",
         insert_rects.len()
     );
     let insert_center = center(&insert_rects);
@@ -10446,4 +10450,76 @@ fn outline_header_uses_single_fold_toggle_icon() {
     let icon_again = glyph(&shapes, "«").expect("取消收起态仍应显示同一枚 « 图标");
     click(&ctx, &mut app, &mut frame, icon_again);
     assert!(app.outline_folded.is_empty(), "再点同一图标应取消收起");
+}
+
+/// 插入选项卡的「批注」按钮：真实点击应打开弹窗，填标签与内容后确认写
+/// `<span data-note=… data-tag=…>`；同标签同内容再应用一次应取消。
+#[test]
+fn toolbar_comment_button_inserts_annotation_span() {
+    fn label_pos_after(
+        shapes: &[egui::epaint::ClippedShape],
+        label: &str,
+        min_y: f32,
+    ) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > min_y).then_some(p)
+            }
+            _ => None,
+        })
+    }
+    let click = |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            run_real_frame_stable_ext(ctx, app, frame, ev);
+        }
+        for _ in 0..2 {
+            run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        }
+    };
+
+    assert!(Command::all().contains(&Command::Comment));
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Insert;
+    app.doc = Document::new("这段文字", None);
+    // 选中中间两个字
+    app.editor.active = 0;
+    app.editor.sel = Some((2, 4));
+    app.editor.last_sel = Some((0, 2, 4));
+    let mut frame = eframe::Frame::_new_kittest();
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let box_pos = label_pos_after(&shapes, "批注", TOOLBOX_AREA_TOP).expect("插入页应有批注盒");
+    click(&ctx, &mut app, &mut frame, box_pos);
+    assert!(app.comment_dialog.open, "点批注应打开弹窗");
+    assert_eq!(app.comment_dialog.tag, "批注", "默认标签应是「批注」");
+
+    app.comment_dialog.tag = "重点".to_string();
+    app.comment_dialog.note = "这里需要补充说明 A > B".to_string();
+    app.confirm_comment_dialog();
+    assert!(!app.comment_dialog.open, "确认后应关弹窗");
+    assert_eq!(
+        app.doc.source(),
+        "这段<span data-note=\"这里需要补充说明 A &gt; B\" data-tag=\"重点\">文字</span>",
+        "应写入转义后的批注 span"
+    );
+
+    // 同标签同内容再应用一次（重新选中批注的可见文字）应取消批注。
+    let src = app.doc.source();
+    let byte_a = src.find('>').unwrap() + 1; // 开标签结束
+    let a = src[..byte_a].chars().count();
+    let z = a + "文字".chars().count();
+    app.editor.sel = Some((a, z)); // 跳过开标签，选「文字」
+    app.editor.last_sel = Some((0, a, z));
+    app.open_comment_dialog();
+    app.comment_dialog.tag = "重点".to_string();
+    app.comment_dialog.note = "这里需要补充说明 A > B".to_string();
+    app.confirm_comment_dialog();
+    assert_eq!(app.doc.source(), "这段文字", "相同批注再应用应取消");
 }

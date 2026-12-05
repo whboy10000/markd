@@ -774,20 +774,82 @@ impl MarkdApp {
 
     /// 弹窗点「应用」：给选中文字（无选区则整行）包一层 `<span style="color:#RRGGBB">`。
     ///
-    /// 走的是加粗/高亮同一条 `editor::wrap`：选区、跨块拖选、无选区整块、标题/列表
-    /// 的块级前缀还原，以及「同一种标记再点一次取消」都自动沿用；写出的又是标准
-    /// HTML，渲染态和导出与手写的 `<span>` 完全一致。
+    /// 走的是 `editor::wrap_color`（加粗/高亮那条 `editor::wrap` 的换色专用版）：
+    /// 选区、跨块拖选、无选区整块、标题/列表的块级前缀还原，以及「同色再点一次
+    /// 取消」都自动沿用。额外做了两项清理：换色剥掉旧 color span 不再层层嵌套，
+    /// 同色取消一次剥净所有嵌套；写出的又是标准 HTML，渲染态和导出与手写的
+    /// `<span>` 完全一致。
     pub(super) fn confirm_font_color_dialog(&mut self) {
         let [r, g, b] = self.font_color_dialog.rgb;
         let open = format!("<span style=\"color:#{r:02x}{g:02x}{b:02x}\">");
         let before = self.doc.source();
-        editor::wrap(&mut self.doc, &mut self.editor, &open, "</span>", true);
+        editor::wrap_color(&mut self.doc, &mut self.editor, &open, "</span>", true);
         self.font_color_dialog.open = false;
         if self.doc.source() == before {
             self.status = "先选中文字，或把光标放进段落/标题/列表再设颜色".to_string();
         } else {
             self.on_changed();
             self.status = format!("已应用字体颜色 #{r:02X}{g:02X}{b:02X}");
+        }
+    }
+
+    /// 打开「批注」弹窗：先把选中的文字和选区记下来，避免点工具条失焦后选区被清掉。
+    /// 默认标签用「批注」，用户可改成「设计要点」这类短标签，气泡顶部会显示它。
+    pub(super) fn open_comment_dialog(&mut self) {
+        let sel = editor::selection_text(&self.doc, &self.editor);
+        let target = sel.map(|(idx, a, z, _)| (idx, a, z));
+        self.comment_dialog = CommentDialog {
+            open: true,
+            tag: "批注".to_string(),
+            note: String::new(),
+            target,
+            focus_note: true,
+        };
+    }
+
+    /// 批注弹窗点「插入」：写 `<span data-note="…" data-tag="…">文字</span>`。
+    ///
+    /// 走 `editor::wrap_annotation`（换色那条路的批注版）：只选了可见文字时
+    /// 扩展到整段已有批注再替换，不会层层嵌套；同标签同内容再点一次即取消。
+    /// 属性内容用 `html_style::escape_attr` 转义——`>` 会骗过 AST 的标签收尾，
+    /// 引号会截断属性，换行会破坏单行标签。
+    pub(super) fn confirm_comment_dialog(&mut self) {
+        let note = self.comment_dialog.note.trim().to_string();
+        if note.is_empty() {
+            self.status = "请先写批注内容".to_string();
+            self.comment_dialog.focus_note = true;
+            return;
+        }
+        let tag = {
+            let t = self.comment_dialog.tag.trim();
+            if t.is_empty() {
+                "批注".to_string()
+            } else {
+                t.to_string()
+            }
+        };
+        let open = format!(
+            "<span data-note=\"{}\" data-tag=\"{}\">",
+            crate::html_style::escape_attr(&note),
+            crate::html_style::escape_attr(&tag),
+        );
+        // 点工具条会让编辑框失焦、实时 sel 被清空；用打开时记住的选区恢复，
+        // 这样即便 last_sel 被别的操作覆盖，批注也落在用户当初选的那段文字上。
+        if let Some((idx, a, z)) = self.comment_dialog.target {
+            if self.doc.blocks.get(idx).is_some() {
+                self.editor.active = idx;
+                self.editor.sel = Some((a, z));
+                self.editor.last_sel = Some((idx, a, z));
+            }
+        }
+        let before = self.doc.source();
+        editor::wrap_annotation(&mut self.doc, &mut self.editor, &open, "</span>", true);
+        self.comment_dialog.open = false;
+        if self.doc.source() == before {
+            self.status = "先选中文字，或把光标放进段落/标题/列表再插入批注".to_string();
+        } else {
+            self.on_changed();
+            self.status = format!("已插入批注：{tag}");
         }
     }
 

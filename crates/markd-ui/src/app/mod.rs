@@ -263,6 +263,22 @@ impl Default for FontColorDialog {
     }
 }
 
+/// 批注弹窗：给选中文字写 `<span data-note="…" data-tag="…">…</span>`。
+/// 标签是气泡顶部那行小字（如「设计要点」），正文是批注内容；打开时记住
+/// 选区，避免点工具条失焦后选区被清掉。再次给同一段文字上同标签同内容 = 取消。
+#[derive(Default)]
+struct CommentDialog {
+    open: bool,
+    /// 气泡顶部的小标签，留空则显示默认「批注」。
+    tag: String,
+    /// 批注正文（支持多行）。
+    note: String,
+    /// (块下标, 起始字符, 结束字符)：打开弹窗时记住的选区。
+    target: Option<(usize, usize, usize)>,
+    /// 打开后的第一帧把焦点交给批注正文输入框。
+    focus_note: bool,
+}
+
 /// Pandoc 导出弹窗：左侧选输出格式，右侧定保存目录与文件名。
 /// 这里的格式选择是「本次导出」的独立设置，不改写偏好设置里的默认值。
 #[derive(Default)]
@@ -348,6 +364,8 @@ pub struct MarkdApp {
     html_dialog: HtmlDialog,
     /// 字体颜色弹窗（色板 / 自定义色，写 `<span style="color:…">`）。
     font_color_dialog: FontColorDialog,
+    /// 批注弹窗（标签 + 正文，写 `<span data-note="…" data-tag="…">`）。
+    comment_dialog: CommentDialog,
     /// Pandoc 导出格式选择弹窗。
     pandoc_dialog: PandocExportDialog,
     /// 后台下载附件的结果通道：地址自己留着，通道断开（线程意外退出）时好把

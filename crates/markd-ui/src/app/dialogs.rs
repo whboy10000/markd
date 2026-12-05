@@ -1031,6 +1031,65 @@ impl MarkdApp {
             }
         }
 
+        // 批注：标签（气泡顶部小字）+ 正文，写 <span data-note=… data-tag=…>。
+        if self.comment_dialog.open {
+            let mut open = true;
+            let mut insert = false;
+            let mut cancel = false;
+            egui::Window::new("插入批注")
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new("给选中文字加批注，预览时鼠标悬停即可展开")
+                            .size(12.0)
+                            .color(self.theme.dim),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label("标签");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.comment_dialog.tag)
+                                .desired_width(200.0)
+                                .hint_text("批注"),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    let note_resp = ui.add(
+                        egui::TextEdit::multiline(&mut self.comment_dialog.note)
+                            .desired_rows(5)
+                            .desired_width(420.0)
+                            .hint_text("写下这条批注的内容…"),
+                    );
+                    if self.comment_dialog.focus_note {
+                        note_resp.request_focus();
+                        self.comment_dialog.focus_note = false;
+                    }
+                    ui.add_space(4.0);
+                    let submit =
+                        ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+                    ui.horizontal(|ui| {
+                        if ui.button("插入").clicked() {
+                            insert = true;
+                        }
+                        if ui.button("取消").clicked() {
+                            cancel = true;
+                        }
+                    });
+                    if submit {
+                        insert = true;
+                    }
+                });
+            if insert {
+                self.confirm_comment_dialog();
+            }
+            if cancel || !open {
+                self.comment_dialog.open = false;
+            }
+        }
+
         if self.html_dialog.open {
             let mut open = true;
             let mut insert = false;

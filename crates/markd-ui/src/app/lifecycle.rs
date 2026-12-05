@@ -143,6 +143,7 @@ impl MarkdApp {
             attachment_dialog: AttachmentDialog::default(),
             html_dialog: HtmlDialog::default(),
             font_color_dialog: FontColorDialog::default(),
+            comment_dialog: CommentDialog::default(),
             pandoc_dialog: PandocExportDialog::default(),
             file_downloads: Vec::new(),
             pandoc: pandoc_export::PandocExport::new(),

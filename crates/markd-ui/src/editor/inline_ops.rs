@@ -25,6 +25,45 @@ pub fn wrap(
     close: &str,
     whole_block: bool,
 ) {
+    wrap_impl(doc, state, open, close, whole_block, None);
+}
+
+/// 字体颜色专用：换色时剥掉外层已有的任意颜色 span 再包上新色，避免
+/// `<span 紫><span 黄>文字</span></span>` 层层嵌套（嵌套后内层闭合标签
+/// 又因选区映射被跳过、退格删不掉）。同色时仍按「取消」处理。
+pub fn wrap_color(
+    doc: &mut Document,
+    state: &mut EditorState,
+    open: &str,
+    close: &str,
+    whole_block: bool,
+) {
+    wrap_impl(doc, state, open, close, whole_block, Some("color:"));
+}
+
+/// 批注专用：给同一段文字换标签/改内容时剥掉外层已有的批注 span 再包新的，
+/// 避免 `<span data-note=旧><span data-note=新>…</span></span>` 层层嵌套。
+/// 完全相同的标签 + 内容再点一次 = 取消批注。
+pub fn wrap_annotation(
+    doc: &mut Document,
+    state: &mut EditorState,
+    open: &str,
+    close: &str,
+    whole_block: bool,
+) {
+    wrap_impl(doc, state, open, close, whole_block, Some("data-note="));
+}
+
+/// `replace_marker` 为 `Some` 时进入「替换同类 span」模式：只认开标签里带这个
+/// 属性片段的 span（颜色用 `color:`、批注用 `data-note=`），其它 span 不碰。
+fn wrap_impl(
+    doc: &mut Document,
+    state: &mut EditorState,
+    open: &str,
+    close: &str,
+    whole_block: bool,
+    replace_marker: Option<&str>,
+) {
     // 鼠标拖选的跨块选区优先：只包裹选中的文字，绝不动光标所在的活动块
     // （两者往往不是同一行）。
     if state.cross_sel.is_some() {
@@ -84,8 +123,58 @@ pub fn wrap(
         && z == len
         && rebuild_source(b, &format!("{open}{whole_plain}{close}")) == b.source();
 
-    let removing = (sel_opt.is_some() && already) || (sel_opt.is_none() && whole_already);
-    let out = if removing && sel_opt.is_none() {
+    let mut removing = (sel_opt.is_some() && already) || (sel_opt.is_none() && whole_already);
+
+    // 换色/换批注专用：用户在实际编辑态里往往只拖选了「可见文字」，选区并不
+    // 包含外层的 `<span …>` 标签。若直接按选区包裹，就会在旧 span 里再套一层
+    // 新 span（用户报告的嵌套 bug）。所以先把选区扩展到最外层完整包住它的
+    // 同类 span 正文，再统一替换。
+    let color_expand = if replace_marker.is_some() && sel_opt.is_some() {
+        enclosing_color_span_range(&chars, a, z, close, replace_marker)
+    } else {
+        None
+    };
+    let (ea, ez) = color_expand.unwrap_or((a, z));
+
+    // 不管取消还是替换，都先把外层所有嵌套的同类 span 剥干净。
+    // 返回 (剥掉标签后的正文, 共剥掉的字符数, 最外层是否就是新标签)。
+    // 同标签/同色 → 取消（只留正文）；不同 → 用新标签重包；都不会再嵌套。
+    let color_replace = if replace_marker.is_some() && (sel_opt.is_some() || (a == 0 && z == len))
+    {
+        let seg: String = chars[ea..ez].iter().collect();
+        strip_outer_color_span(&seg, close, open, replace_marker)
+    } else {
+        None
+    };
+    // 只选了可见文字时 `already` 判不出外层是否同标签；用剥标签时记下的
+    // 「最外层是否就是新标签」补齐，保证相同内容再点一次仍是取消。
+    if let Some((_, _, true)) = color_replace {
+        removing = true;
+    }
+
+    let out = if let Some((inner, _removed, _same)) = &color_replace {
+        if removing {
+            // 同色取消：剥掉所有嵌套颜色 span，只留正文。
+            if sel_opt.is_some() {
+                let mut t: String = chars[..ea].iter().collect();
+                t.push_str(inner);
+                t.extend(&chars[ez..]);
+                t
+            } else {
+                inner.clone()
+            }
+        } else if sel_opt.is_some() {
+            // 异色换色：新标签 + 旧正文，替换掉所有旧颜色 span。
+            let mut t: String = chars[..ea].iter().collect();
+            t.push_str(open);
+            t.push_str(inner);
+            t.push_str(close);
+            t.extend(&chars[ez..]);
+            t
+        } else {
+            format!("{open}{inner}{close}")
+        }
+    } else if removing && sel_opt.is_none() {
         // 整块取消：标题/列表的缓冲区本来就是纯文本，段落/引用则剥掉外层标记；
         // 内层其它标记（链接、行内代码）都留在 whole_plain 里不丢。
         whole_plain
@@ -118,8 +207,16 @@ pub fn wrap(
     state.last_sel = None;
     // 有选区时把光标收到选区起点；整块（无选区）时保持光标的视觉位置——
     // 标记插在开头会让缓冲区下标整体平移 open_c，不补偿就会看到光标跳。
+    // 换色时旧标签被新标签替换，光标同样落在选区/整块起点的标记之后。
+    // 换色把选区扩展到了外层 span 时，光标也按扩展后的起点算，
+    // 不然会落在刚剥掉/重包的标签中间。
+    let caret_base = if color_replace.is_some() { ea } else { a };
     let caret = if sel_opt.is_some() {
-        if removing { a } else { a + open_c }
+        if removing {
+            caret_base
+        } else {
+            caret_base + open_c
+        }
     } else if removing {
         caret_before.saturating_sub(open_c)
     } else {
@@ -127,6 +224,108 @@ pub fn wrap(
     };
     state.last_cursor = caret.min(out.chars().count());
     state.caret_req = Some((idx, state.last_cursor));
+}
+
+/// 换色用：若 `text` 外层包着任意颜色的 `<span style="color:…">…</span>`，
+/// 返回 `(剥掉所有嵌套颜色 span 后的正文, 共剥掉的字符数, 最外层颜色是否等于 new_open)`。
+/// 只认「颜色 span」——带别的属性（font-size 等）或 `<span id=…>` 不动，
+/// 免得换色把用户手写的其它 span 语义抹掉。
+fn strip_outer_color_span(
+    text: &str,
+    close: &str,
+    new_open: &str,
+    marker: Option<&str>,
+) -> Option<(String, usize, bool)> {
+    let marker = marker?;
+    let mut cur = text.to_string();
+    let mut same_color = false;
+    let mut stripped = 0usize;
+    // 一次换色/换批注把多层嵌套的同类 span 全部剥掉，只留正文。
+    // 用户以前反复换色攒出的 `<span 紫><span 黄>…</span></span>` 由此一并清掉，
+    // 不必再手动去删那些选区映射会跳过的内层 `</span>`。
+    while cur.starts_with("<span") && cur.ends_with(close) {
+        let gt = cur.find('>')?;
+        let old_open = &cur[..=gt];
+        if !old_open.contains(marker) || !old_open.starts_with("<span") {
+            break;
+        }
+        if stripped == 0 {
+            same_color = old_open == new_open;
+        }
+        cur = cur[gt + 1..cur.len() - close.len()].to_string();
+        stripped += 1;
+    }
+    if stripped == 0 {
+        None
+    } else {
+        let removed = text.chars().count() - cur.chars().count();
+        Some((cur, removed, same_color))
+    }
+}
+
+/// 选区只落在颜色 span 的「正文」里（用户只拖选了可见文字、没连标签一起选）
+/// 且**覆盖了整段着色文字**时，找到最外层颜色 span，返回**含开闭标签**的字符
+/// 区间。换色据此替换整个旧 span，而不是在它里面再套一层新 span。
+///
+/// 关键边界：必须选满整段着色文字才扩展。同一行里「甲乙」红、「丙丁」蓝这种
+/// 只选后半段再上色的合法用法必须保留嵌套（否则整段会被一起改成蓝色）。
+/// 用户报告的 bug 恰是「对着整段已着色文字再换色」——那种情况才该整体替换。
+///
+/// 用栈配对 `<span …>` 与 `</span>`，只有开标签带 `color:` 才当候选；
+/// 正文里可能还嵌着旧的 color span（历史嵌套），剥掉后与选区文字比对，
+/// 一致才算「选满了整段」；多层嵌套取最外层。
+fn enclosing_color_span_range(
+    chars: &[char],
+    a: usize,
+    z: usize,
+    close: &str,
+    marker: Option<&str>,
+) -> Option<(usize, usize)> {
+    let marker = marker?;
+    let open_chars: Vec<char> = "<span".chars().collect();
+    let close_chars: Vec<char> = close.chars().collect();
+    let selected: String = chars[a..z].iter().collect();
+    // 栈元素：(是否颜色 span, 开标签起点, 正文起点)
+    let mut stack: Vec<(bool, usize, usize)> = Vec::new();
+    let mut best: Option<(usize, usize)> = None;
+    let mut i = 0usize;
+    while i < chars.len() {
+        if i + open_chars.len() <= chars.len()
+            && chars[i..i + open_chars.len()] == open_chars[..]
+        {
+            // 找到开标签的 '>'；找不到说明标签写坏了，停止扫描。
+            let Some(rel) = chars[i..].iter().position(|&c| c == '>') else {
+                break;
+            };
+            let gt = i + rel;
+            let tag: String = chars[i..=gt].iter().collect();
+            stack.push((tag.contains(marker), i, gt + 1));
+            i = gt + 1;
+            continue;
+        }
+        if i + close_chars.len() <= chars.len()
+            && chars[i..i + close_chars.len()] == close_chars[..]
+        {
+            if let Some((true, open_start, content_start)) = stack.pop() {
+                // 剥掉正文里嵌套的旧 color span，得到这段着色文字的「纯文字」。
+                let content: String = chars[content_start..i].iter().collect();
+                let plain = strip_outer_color_span(&content, close, "", Some(marker))
+                    .map(|(inner, _, _)| inner)
+                    .unwrap_or(content);
+                if plain == selected {
+                    let end = i + close_chars.len();
+                    // 最外层 = 覆盖范围最大的候选。
+                    if best.is_none_or(|(bs, be)| open_start <= bs && be <= end) {
+                        best = Some((open_start, end));
+                    }
+                }
+            }
+            i += close_chars.len();
+            continue;
+        }
+        i += 1;
+    }
+    best
 }
 
 /// 剥掉文本最外层的 `open`/`close` 一对标记；没有完整包住时原样返回。

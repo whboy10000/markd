@@ -402,11 +402,32 @@ pub(crate) fn text_response(
             Some((band_left, band_right)),
         );
     }
+    // 批注：虚线下划线 + 右上角小圆点垫在文字下层；鼠标停在批注正文上时
+    // 弹气泡。悬停判定用「指针字符下标落在批注区间内」，与链接同口径；
+    // 正在拖选 / 指针不在本层时不弹，免得盖住选区或弹层上的点击。
+    let mut annotations = Vec::new();
+    let mut ann_pos = 0usize;
+    collect_annotation_ranges(inlines, &mut annotations, &mut ann_pos);
+    let hovered_ann = if annotations.is_empty() || pointer_down || env.cross_sel.is_some() {
+        None
+    } else {
+        pointer
+            .filter(|p| resp.rect.contains(*p))
+            .filter(|p| pointer_on_ui_layer(ui, *p))
+            .and_then(|p| annotation_at(inlines, galley.cursor_from_pos(p - text_origin).index.0))
+    };
+    let mut bg_shapes =
+        annotation_shapes(&galley, text_origin, &annotations, theme, hovered_ann.as_ref());
     // 代码片垫底、选区叠在代码片上面（同一槽位里后画的在上层）。
-    let mut bg_shapes = inline_code_bg_shapes(&galley, text_origin, theme);
+    bg_shapes.extend(inline_code_bg_shapes(&galley, text_origin, theme));
     bg_shapes.extend(sel_shapes);
     if !bg_shapes.is_empty() {
         ui.painter().set(bg_slot, egui::Shape::Vec(bg_shapes));
+    }
+    if let Some(ann) = &hovered_ann
+        && let Some(rect) = annotation_rect(&galley, text_origin, ann)
+    {
+        show_annotation_tip(ui.ctx(), theme, ann, rect);
     }
     // 双击选词 / 三击选整段 / Shift+点击扩选。必须在普通 clicked 之前处理：
     // egui 里双击的第二击也会触发 clicked，命中后直接 return，避免叠加 Caret。

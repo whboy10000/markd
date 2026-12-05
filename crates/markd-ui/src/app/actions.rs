@@ -139,6 +139,7 @@ impl MarkdApp {
             }
             Command::Highlight => editor::wrap(&mut self.doc, &mut self.editor, "==", "==", true),
             Command::FontColor => self.open_font_color_dialog(),
+            Command::Comment => self.open_comment_dialog(),
             Command::Code => editor::wrap(&mut self.doc, &mut self.editor, "`", "`", true),
             // 换行按钮：段落插真实换行（编辑态立刻断行），其余块插 `<br>` 标签。
             // 表格走单元格草稿，普通块直接改块源码；两种写法导出 HTML 都是 `<br/>`。

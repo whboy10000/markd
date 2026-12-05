@@ -811,6 +811,25 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
             // 尖括号对：一看就是「写标签」，和「代码」的 </> 区分开。
             text("<>", 16.0, c);
         }
+        "comment" => {
+            // 对话气泡：圆角矩形 + 左下小尾巴 + 三点省略号，表示「附着一段说明」。
+            let box_rect = egui::Rect::from_min_max(
+                c + egui::vec2(-9.0, -7.0),
+                c + egui::vec2(9.0, 5.0),
+            );
+            painter.rect_stroke(box_rect, 4.0, stroke, egui::StrokeKind::Outside);
+            painter.add(egui::Shape::line(
+                vec![
+                    c + egui::vec2(-5.0, 4.0),
+                    c + egui::vec2(-7.0, 9.0),
+                    c + egui::vec2(-1.0, 4.0),
+                ],
+                stroke,
+            ));
+            for dx in [-4.0_f32, 0.0, 4.0] {
+                painter.circle_filled(c + egui::vec2(dx, -1.0), 1.2, fg);
+            }
+        }
         "mermaid" => text("M", 21.0, c),
         // 小尺寸图表标记：菜单徽标与右侧行图标共用，和 callout 的线性风格一致。
         "diagram" => {

@@ -605,6 +605,11 @@ img{{max-width:100%}} .wiki{{color:#8957e5}}
 .code-group-tabs button.active{{opacity:1;font-weight:600;background:rgba(127,127,127,.14)}}
 .code-group-panel{{display:none;margin:0;border-radius:0}}
 .code-group-panel.active{{display:block}}
+/* 批注：轻量虚线标记 + 纯 CSS 悬停气泡（data-tag / data-note 已写在 span 上） */
+span[data-note]{{position:relative;border-bottom:1.5px dashed #6366f1;cursor:help;padding:0 1px;transition:background .2s}}
+span[data-note]::after{{content:"";position:absolute;top:-2px;right:-6px;width:6px;height:6px;border-radius:50%;background:#6366f1;opacity:.55}}
+span[data-note]:hover{{background:rgba(99,102,241,.22);border-bottom-style:solid}}
+span[data-note]:hover::before{{content:attr(data-tag) "\A" attr(data-note);white-space:pre-wrap;position:absolute;left:0;top:calc(100% + 12px);z-index:50;width:290px;padding:14px 16px;background:#fff;color:#3d3d44;border:1px solid #e7e7ee;border-radius:12px;box-shadow:0 8px 28px rgba(30,30,60,.14);font-size:14px;line-height:1.7}}
 @media print{{body{{padding:0;max-width:none}}}}
 </style></head><body>
 {body}
@@ -1110,6 +1115,18 @@ mod tests {
             "span 内不能漏出 Markdown 字面量: {h}"
         );
         assert!(h.contains("<p>结束</p>"), "hr 之后的段落照常: {h}");
+    }
+
+    #[test]
+    fn to_html_exports_annotation_with_hover_css() {
+        let src = r#"重点<span data-note="A &gt; B" data-tag="设计要点">文字</span>"#;
+        let h = to_html("T", src, false);
+        assert!(
+            h.contains(r#"<span data-note="A &gt; B" data-tag="设计要点">文字</span>"#),
+            "批注的 data-* 要原样带出: {h}"
+        );
+        assert!(h.contains("span[data-note]:hover"), "导出 HTML 要自带悬停气泡样式: {h}");
+        assert!(h.contains("attr(data-note)"), "气泡内容要取自 data-note: {h}");
     }
 
     /// 块级导出（拖选复制用的片段 HTML）与整篇导出同一口径：div 带标签、span 带标签。

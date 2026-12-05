@@ -84,6 +84,32 @@ fn read_attr_value(tag: &str, from: usize) -> Option<(String, usize)> {
     }
 }
 
+/// 写进 HTML 属性值前的转义。批注内容会原样放进 `data-note="…"`，
+/// 里面的 `>` 会骗过 AST 的「找第一个 `>` 收尾」（见 `ast::open_tag_at`），
+/// 引号会提前截断属性，换行会破坏单行标签——这些都必须变成实体。
+/// 顺序不能换：`&` 必须最先替换，否则会把刚生成的 `&gt;` 再转义一次。
+pub fn escape_attr(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+        .replace('\r', "&#13;")
+        .replace('\n', "&#10;")
+}
+
+/// [`escape_attr`] 的逆运算：`tag_attr` 读到的是带实体的原文，渲染气泡前要还原。
+/// `&amp;` 放最后，避免把 `&lt;` 里的 `&` 提前吃掉。
+pub fn unescape_attr(s: &str) -> String {
+    s.replace("&#10;", "\n")
+        .replace("&#13;", "\r")
+        .replace("&#39;", "'")
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
 /// 从一条 `style` 声明里取某个属性的值：`background-color: #eee; padding: 10px` 取 `padding`。
 ///
 /// 属性名整词相等才算命中，`background-color` 不会被 `color` 读到；
@@ -368,6 +394,19 @@ pub fn html_drop(src: &str) -> Option<HtmlDrop> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn annotation_attr_escapes_quotes_gt_and_newlines() {
+        let raw = "A > B & \"引用\" '单' 两\n行";
+        let escaped = escape_attr(raw);
+        // `>` 必须转义，否则 AST 会把属性值里的第一个 `>` 当成标签结尾。
+        assert!(!escaped.contains('>'));
+        assert!(!escaped.contains('"'));
+        assert!(!escaped.contains('\n'));
+        // tag_attr 读到的就是转义后的原文，unescape 要能一字不差还原。
+        let tag = format!("<span data-note=\"{escaped}\">文字</span>");
+        assert_eq!(unescape_attr(&tag_attr(&tag, "data-note").unwrap()), raw);
+    }
 
     #[test]
     fn html_drop_routes_inline_and_block() {

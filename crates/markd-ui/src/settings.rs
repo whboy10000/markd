@@ -5,7 +5,7 @@
 
 use crate::theme::{Theme, ThemeColor, ThemeKind};
 use crate::workspace::{Config, ImageInsertMode, Language};
-use egui::RichText;
+use egui::{Color32, RichText};
 
 /// 右侧内容区的一页，同时也是左侧导航里的一项。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +73,21 @@ impl Page {
             Page::General | Page::Appearance | Page::Shortcuts => Group::General,
             Page::Personalize | Page::Editor => Group::Features,
             Page::Files | Page::Images | Page::Markdown | Page::Export => Group::Content,
+        }
+    }
+
+    /// 左侧导航的图标 key（单色 UI 图标，绘制时 tint 成主题色）。
+    fn icon_key(self) -> &'static str {
+        match self {
+            Page::General => "ui:settings-general",
+            Page::Appearance => "ui:settings-appearance",
+            Page::Shortcuts => "ui:settings-shortcuts",
+            Page::Personalize => "ui:settings-personalize",
+            Page::Editor => "ui:settings-editor",
+            Page::Files => "ui:settings-files",
+            Page::Images => "ui:settings-images",
+            Page::Markdown => "ui:settings-markdown",
+            Page::Export => "ui:settings-export",
         }
     }
 }
@@ -246,7 +261,10 @@ fn row(
             ui.set_width(left_w);
             ui.label(title);
             if !desc.is_empty() {
-                ui.label(RichText::new(desc).small().color(theme.dim));
+                // 描述原来用 .small()（9pt + 全局 bump 2 = 11pt），实测偏小；
+                // 提到 14pt：比 11pt 明显大，又比 15pt 的标题小一档，层次还在。
+                // 不要写 13pt——那是 egui 默认 Body 字号，字号测试要求设置里没有这个尺寸。
+                ui.label(RichText::new(desc).size(14.0).color(theme.dim));
             }
         });
         ui.vertical(|ui| {
@@ -270,7 +288,55 @@ fn row(
     changed
 }
 
-/// 布尔项的一行：右侧一个不带文字的复选框（0.37 没有 Switch 控件）。
+/// 拨动开关的尺寸与配色。egui 0.37 没有内置 Switch，这里用 painter 自绘：
+/// 胶囊轨道 + 圆形滑块，开启态用主题强调色并做平滑滑动，关闭态用中性灰。
+const SWITCH_SIZE: egui::Vec2 = egui::vec2(38.0, 22.0);
+/// 滑块与轨道边缘的留白。
+const SWITCH_INSET: f32 = 3.0;
+
+/// 关闭态的轨道底色：深色主题用稍亮的灰，浅色主题用中灰，保证白色滑块看得清。
+fn switch_off_color(theme: &Theme) -> Color32 {
+    if theme.kind.is_dark() {
+        Color32::from_gray(85)
+    } else {
+        Color32::from_gray(170)
+    }
+}
+
+/// 绘制一个拨动开关，返回本次是否点击切换。
+/// `id` 用设置项标题生成，保证每行动画互不干扰。
+fn toggle_switch(ui: &mut egui::Ui, theme: &Theme, id: egui::Id, value: &mut bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(SWITCH_SIZE, egui::Sense::click());
+    if resp.clicked() {
+        *value = !*value;
+    }
+    let t = ui.ctx().animate_bool(id, *value);
+    let p = ui.painter();
+    // 轨道：圆角取高度一半，画成胶囊。
+    let off = switch_off_color(theme);
+    let on = theme.accent;
+    let track = Color32::from_rgba_unmultiplied(
+        (off.r() as f32 + (on.r() as f32 - off.r() as f32) * t).round() as u8,
+        (off.g() as f32 + (on.g() as f32 - off.g() as f32) * t).round() as u8,
+        (off.b() as f32 + (on.b() as f32 - off.b() as f32) * t).round() as u8,
+        255,
+    );
+    let radius = rect.height() / 2.0;
+    p.add(egui::Shape::rect_filled(rect, radius, track));
+    // 滑块：在轨道内左右滑动，半径比轨道高度的一半略小。
+    let knob_r = radius - SWITCH_INSET;
+    let left = rect.left() + radius;
+    let right = rect.right() - radius;
+    let cx = left + (right - left) * t;
+    p.add(egui::Shape::circle_filled(
+        egui::pos2(cx, rect.center().y),
+        knob_r,
+        Color32::WHITE,
+    ));
+    resp.changed()
+}
+
+/// 布尔项的一行：右侧一个拨动开关。
 fn bool_row(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -280,7 +346,7 @@ fn bool_row(
     value: &mut bool,
 ) -> bool {
     row(ui, theme, title, desc, focus, |ui| {
-        ui.checkbox(value, "").changed()
+        toggle_switch(ui, theme, ui.scope_id().with(("settings_switch", title)), value)
     })
 }
 
@@ -304,7 +370,7 @@ fn viewport_id() -> egui::ViewportId {
 fn viewport_builder() -> egui::ViewportBuilder {
     egui::ViewportBuilder::default()
         .with_title("设置")
-        .with_inner_size([860.0, 500.0])
+        .with_inner_size([900.0, 600.0])
         .with_min_inner_size([700.0, 380.0])
         .with_resizable(true)
 }
@@ -354,6 +420,8 @@ pub struct Settings {
     /// 后台「测试上传」的结果通道：网络请求不能阻塞 UI 线程。
     host_test: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     host_test_status: String,
+    /// 左侧导航的图标纹理缓存（SVG 首次显示时栅格化）。
+    icons: crate::icons::IconCache,
 }
 
 impl Settings {
@@ -469,6 +537,37 @@ impl Settings {
         out
     }
 
+    /// 左侧导航的一个条目：图标 + 文字，整行占满侧栏宽度的圆角盒子。
+    /// 选中态整块背景换成主题淡色（不是只给文字上色），未选中态保留默认 hover 反馈。
+    fn nav_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        selected: bool,
+        icon: &str,
+        title: &str,
+    ) -> egui::Response {
+        let texture = self.icons.ui_texture(ui, icon);
+        let icon_color = if selected { theme.accent } else { theme.dim };
+        let image = egui::Image::new(&texture)
+            .tint(icon_color)
+            .fit_to_exact_size(egui::vec2(16.0, 16.0));
+        // 按钮撑满侧栏可用宽度，背景色才会覆盖整行，而不是只裹住文字那一小块。
+        let width = ui.available_width();
+        let button = egui::Button::image_and_text(image, title)
+            .min_size(egui::vec2(width, 30.0))
+            .corner_radius(egui::CornerRadius::same(8))
+            .selected(selected);
+        // 选中态显式刷一层主题淡色背景。egui 默认的 selected 背景太淡，
+        // 视觉上像"只变了文字颜色"，这里让整行盒子一眼能看出选中。
+        let button = if selected {
+            button.fill(theme.accent.gamma_multiply(0.25))
+        } else {
+            button
+        };
+        ui.add(button)
+    }
+
     /// 左侧导航：顶部搜索框 + 分组条目；有查询词时改成列命中项。
     fn show_sidebar(&mut self, ui: &mut egui::Ui, theme: &Theme, page: &mut Page) {
         let w = ui.available_width();
@@ -492,7 +591,8 @@ impl Settings {
                     for group in GROUPS {
                         ui.label(RichText::new(group.title()).strong().color(theme.dim));
                         for p in PAGES.iter().filter(|p| p.group() == group) {
-                            if ui.selectable_label(*page == *p, p.title()).clicked() {
+                            if self.nav_button(ui, theme, *page == *p, p.icon_key(), p.title()).clicked()
+                            {
                                 *page = *p;
                             }
                         }
@@ -511,7 +611,10 @@ impl Settings {
                         };
                         let item_hit = *title != target.title();
                         ui.horizontal(|ui| {
-                            if ui.selectable_label(*page == *target, *title).clicked() {
+                            if self
+                                .nav_button(ui, theme, *page == *target, target.icon_key(), title)
+                                .clicked()
+                            {
                                 *page = *target;
                                 if item_hit {
                                     self.focus = Some(title.to_string());
@@ -1656,7 +1759,7 @@ mod tests {
             .unwrap_or(0.0)
     }
 
-    /// 默认窗口只有 860×500，比图床表单、外观页 14 行取色器矮，一帧只画得出上半页，
+    /// 默认窗口 900×600，遇到图床表单、外观页 14 行取色器这类长列表时一帧仍画不全，
     /// 折到页面下方的文字根本进不了绘制列表（导航栏 12 行在更矮时也会截）。这些测试要验的是
     /// 「整页渲染了哪些项、各项各占一行」，与一眼能看到多少无关，所以把内容区和导航栏
     /// 都逐段滚一遍，按每帧位移把文字折算回同一套文档 y 坐标，拼成一份「整页绘制结果」。
@@ -2402,7 +2505,7 @@ mod tests {
         );
     }
 
-    /// 设置窗口是独立系统窗口：默认 860×500、带原生标题、可手动缩放，
+    /// 设置窗口是独立系统窗口：默认 900×600、带原生标题、可手动缩放，
     /// 最小宽度要放得下图床表单那一行（300pt 输入框 + 标签 + 左侧分类栏）。
     #[test]
     fn settings_uses_a_resizable_native_window() {
@@ -2411,8 +2514,8 @@ mod tests {
         assert_eq!(b.resizable, Some(true), "窗口要能手动拉大缩小");
         assert_eq!(
             b.inner_size,
-            Some(egui::vec2(860.0, 500.0)),
-            "默认尺寸应是 860×500，实际 {:?}",
+            Some(egui::vec2(900.0, 600.0)),
+            "默认尺寸应是 900×600，实际 {:?}",
             b.inner_size
         );
         let min = b.min_inner_size.expect("应设最小尺寸");
@@ -2450,6 +2553,31 @@ mod tests {
                 p.title()
             );
         }
+    }
+
+    /// 选中的导航项应给整行盒子刷背景，而不是只给文字上色：
+    /// 这一行的矩形要占满侧栏宽度，且有非透明的填充色。
+    #[test]
+    fn selected_nav_item_fills_the_whole_row() {
+        let mut cfg = Config::default();
+        let shapes = render(Page::General, &mut cfg);
+        let label_pos = find_pos(&shapes, "常规").expect("导航应有「常规」这一项");
+        let row = shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if r.rect.contains(label_pos)
+                    && r.rect.width() > 150.0
+                    && (r.rect.height() - 30.0).abs() < 2.0 =>
+            {
+                Some(r)
+            }
+            _ => None,
+        });
+        let row = row.expect("选中项应有一个占满侧栏宽度的盒子");
+        assert!(
+            row.fill.a() > 0 && row.fill != Color32::TRANSPARENT,
+            "选中项整行应有背景色，实际 {:?}",
+            row.fill
+        );
     }
 
     /// 搜索索引不能和界面上的文案脱节：每条标题都要在它所登记的页里出现。
@@ -2612,5 +2740,109 @@ mod tests {
         h.frame(&mut s, &mut cfg, Vec::new());
         assert!(cfg.theme_follow_system, "选「跟随系统」应写进跟随位");
         assert_eq!(cfg.theme, ThemeKind::Light, "手动档不该被顺手改掉");
+    }
+
+    /// 一帧里所有拨动开关的胶囊轨道（宽高与 SWITCH_SIZE 精确一致）。
+    fn switch_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r)
+                    if (r.rect.width() - SWITCH_SIZE.x).abs() < 0.5
+                        && (r.rect.height() - SWITCH_SIZE.y).abs() < 0.5 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 布尔项用拨动开关而不是复选框：胶囊轨道 + 白色滑块各画一份。
+    /// 滑块半径 = 轨道高一半 - inset，配合圆心落在轨道内把它从别的圆里挑出来。
+    #[test]
+    fn bool_rows_render_toggle_switches() {
+        let mut cfg = Config::default();
+        let shapes = render(Page::General, &mut cfg);
+        let rects = switch_rects(&shapes);
+        assert!(
+            rects.len() >= 2,
+            "通用页应至少有两个开关（恢复文件 / 退出确认），实际 {}",
+            rects.len()
+        );
+        // 窗口淡入动画会把整层颜色乘系数，不能比滑块填充色；
+        // 改用「半径匹配 + 圆心落在某条轨道内」定位，每个轨道恰好一个滑块。
+        let knob_r = SWITCH_SIZE.y / 2.0 - SWITCH_INSET;
+        let knobs: Vec<_> = shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Circle(c)
+                    if (c.radius - knob_r).abs() < 0.5
+                        && rects.iter().any(|r| r.contains(c.center)) =>
+                {
+                    Some(c.center)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            knobs.len() >= rects.len(),
+            "每个开关都要有一个滑块：轨道 {} 个、滑块 {} 个",
+            rects.len(),
+            knobs.len()
+        );
+    }
+
+    /// 点开关轨道能把配置翻转：默认关的「退出前确认」点一下变 true。
+    #[test]
+    fn clicking_toggle_switch_flips_config() {
+        let mut cfg = Config::default();
+        let mut s = Settings::default();
+        s.open = true;
+        s.page = Some(Page::General);
+        let mut h = Frames::new();
+        let before = h.idle(&mut s, &mut cfg, 3);
+        assert!(!cfg.confirm_on_exit, "退出确认默认是关的");
+
+        // 用标题 y 定位这一行的开关：开关轨道与标题同一行，取其中心 x。
+        let title_y = find_y(&before, "退出前确认").expect("应有退出前确认这一行");
+        let rect = switch_rects(&before)
+            .into_iter()
+            .find(|r| (r.center().y - title_y).abs() < 24.0)
+            .expect("退出前确认那行应有一个开关");
+        let p = rect.center();
+        let click = vec![
+            egui::Event::PointerMoved(p),
+            egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+            egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            },
+        ];
+        h.frame(&mut s, &mut cfg, click);
+        h.frame(&mut s, &mut cfg, Vec::new());
+        assert!(cfg.confirm_on_exit, "点开关应把「退出前确认」翻成开");
+    }
+
+    /// 设置项的描述文字应是 14pt：比原来的 11pt 大，比 15pt 的标题小一档。
+    #[test]
+    fn setting_descriptions_are_14pt() {
+        let mut cfg = Config::default();
+        let shapes = render(Page::General, &mut cfg);
+        let desc = "下次启动自动打开上次的文档。";
+        let size = shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == desc => {
+                t.galley.job.sections.first().map(|s| s.format.font_id.size)
+            }
+            _ => None,
+        });
+        assert_eq!(size, Some(14.0), "描述文字应是 14pt，实测 {size:?}");
     }
 }

@@ -752,3 +752,24 @@ fn edit_job_hides_underline_tags_and_underlines_text() {
         "标签之间的文字要真的有下划线"
     );
 }
+
+/// 批注 span 的正文要按所见文本的字符下标登记区间，且标签/正文要把 HTML 实体还原。
+#[test]
+fn annotation_ranges_cover_visible_text_only() {
+    let src = r#"前<span data-note="A &gt; B" data-tag="设计要点">重点文字</span>后"#;
+    let inlines = crate::ast::parse_inline(src);
+    let mut ranges = Vec::new();
+    let mut pos = 0usize;
+    crate::render::inline::collect_annotation_ranges(&inlines, &mut ranges, &mut pos);
+    assert_eq!(pos, "前重点文字后".chars().count(), "标签不算字符位");
+    assert_eq!(ranges.len(), 1);
+    let a = &ranges[0];
+    assert_eq!(a.start, 1);
+    assert_eq!(a.end, 5);
+    assert_eq!(a.note, "A > B", "实体应还原");
+    assert_eq!(a.tag, "设计要点");
+    assert_eq!(
+        crate::render::inline::annotation_at(&inlines, 3).map(|a| a.note),
+        Some("A > B".to_string())
+    );
+}

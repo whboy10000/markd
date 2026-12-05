@@ -144,3 +144,145 @@ fn table_inline_request_carries_the_tag() {
         "草稿与源码要同步"
     );
 }
+
+/// 换颜色：给已着色的文字应用另一种颜色，应替换旧 span 而不是层层嵌套。
+/// 用户报告的 bug 就是嵌套 `<span 紫><span 黄>文字</span></span>`，
+/// 随后想删内层 `</span></span>` 却发现选区映射跳过标签、退格删不掉。
+#[test]
+fn changing_font_color_replaces_old_span_instead_of_nesting() {
+    let mut doc = Document::new("hhahahaahha", None);
+    let mut state = EditorState {
+        active: 0,
+        sel: Some((0, 11)),
+        ..Default::default()
+    };
+    let purple = "<span style=\"color:#8a54c4\">";
+    let yellow = "<span style=\"color:#d9b323\">";
+    wrap(&mut doc, &mut state, purple, "</span>", true);
+    assert_eq!(
+        doc.source(),
+        format!("{purple}hhahahaahha</span>"),
+        "第一次上色包一层"
+    );
+    // 重新选中整段文字（wrap 用完会清选区），再换黄色。
+    state.sel = Some((0, doc.source().chars().count()));
+    wrap_color(&mut doc, &mut state, yellow, "</span>", true);
+    assert_eq!(
+        doc.source(),
+        format!("{yellow}hhahahaahha</span>"),
+        "换色应替换旧 span，不该嵌套成两层"
+    );
+}
+
+/// 用户文档里已存在的多层嵌套（反复换色攒出来的），换色时应一次性清理成单层。
+/// 这样用户不必手动去删那些选区映射会跳过、退格删不掉的内层 `</span>`。
+#[test]
+fn changing_color_cleans_up_existing_nested_spans() {
+    let purple = "<span style=\"color:#8a54c4\">";
+    let yellow = "<span style=\"color:#d9b323\">";
+    let blue = "<span style=\"color:#006ab1\">";
+    let src = format!("{purple}{yellow}hhahahaahha</span></span>");
+    let mut doc = Document::new(&src, None);
+    let mut state = EditorState {
+        active: 0,
+        sel: Some((0, src.chars().count())),
+        ..Default::default()
+    };
+    wrap_color(&mut doc, &mut state, blue, "</span>", true);
+    assert_eq!(
+        doc.source(),
+        format!("{blue}hhahahaahha</span>"),
+        "换色应把所有嵌套颜色 span 收成一层"
+    );
+}
+
+/// 同色再点一次仍是「取消」：清理掉所有嵌套颜色 span，回到纯文本。
+#[test]
+fn applying_same_color_to_nested_spans_removes_all() {
+    let purple = "<span style=\"color:#8a54c4\">";
+    let yellow = "<span style=\"color:#d9b323\">";
+    let src = format!("{purple}{yellow}hhahahaahha</span></span>");
+    let mut doc = Document::new(&src, None);
+    let mut state = EditorState {
+        active: 0,
+        sel: Some((0, src.chars().count())),
+        ..Default::default()
+    };
+    // 最外层是紫色，应用紫色 = 取消。
+    wrap_color(&mut doc, &mut state, purple, "</span>", true);
+    assert_eq!(
+        doc.source(),
+        "hhahahaahha",
+        "同色应剥掉所有嵌套颜色 span，回到纯文本"
+    );
+}
+
+/// 用户实际场景：在编辑态里往往只拖选「可见文字」，不包含外层的 <span> 标签。
+/// 换色仍应替换外层颜色，而不是在内层再包一层。
+#[test]
+fn changing_color_with_inner_text_selection_does_not_nest() {
+    let purple = "<span style=\"color:#8a54c4\">";
+    let yellow = "<span style=\"color:#d9b323\">";
+    let src = format!("{purple}hhahahaahha</span>");
+    let mut doc = Document::new(&src, None);
+    // 选中 span 正文（不含开闭标签）
+    let a = purple.chars().count();
+    let z = a + "hhahahaahha".chars().count();
+    let mut state = EditorState {
+        active: 0,
+        sel: Some((a, z)),
+        ..Default::default()
+    };
+    wrap_color(&mut doc, &mut state, yellow, "</span>", true);
+    assert_eq!(
+        doc.source(),
+        format!("{yellow}hhahahaahha</span>"),
+        "只选可见文字换色时也应替换外层颜色，不应嵌套"
+    );
+}
+
+/// 批注：选中可见文字插入 data-note span；换内容不嵌套；同标签同内容再点 = 取消。
+#[test]
+fn annotation_wrap_replaces_and_toggles() {
+    let src = "这段文字需要说明";
+    let mut doc = Document::new(src, None);
+    let mut state = EditorState {
+        active: 0,
+        sel: Some((2, 6)),
+        ..Default::default()
+    };
+    let open1 = "<span data-note=\"第一版\" data-tag=\"批注\">";
+    wrap_annotation(&mut doc, &mut state, open1, "</span>", true);
+    assert_eq!(
+        doc.source(),
+        format!("这段{open1}文字需要</span>说明"),
+        "批注应包住选中的可见文字"
+    );
+
+    // 只选可见文字换批注内容：应替换整段旧 span，而不是在里面再套一层。
+    let plain_inner = "文字需要";
+    let byte_a = doc.source().find(plain_inner).unwrap();
+    let a = doc.source()[..byte_a].chars().count();
+    let mut state2 = EditorState {
+        active: 0,
+        sel: Some((a, a + plain_inner.chars().count())),
+        ..Default::default()
+    };
+    let open2 = "<span data-note=\"第二版\" data-tag=\"重点\">";
+    wrap_annotation(&mut doc, &mut state2, open2, "</span>", true);
+    assert_eq!(
+        doc.source(),
+        format!("这段{open2}文字需要</span>说明"),
+        "换批注内容应替换旧 span，不应嵌套"
+    );
+    assert!(!doc.source().contains("第一版"), "旧批注内容应被清掉");
+
+    // 同标签同内容再点一次 = 取消。
+    let mut state3 = EditorState {
+        active: 0,
+        sel: Some((a, a + plain_inner.chars().count())),
+        ..Default::default()
+    };
+    wrap_annotation(&mut doc, &mut state3, open2, "</span>", true);
+    assert_eq!(doc.source(), src, "相同批注再应用应取消，回到纯文本");
+}

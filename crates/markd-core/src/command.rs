@@ -50,6 +50,9 @@ pub enum Command {
     Highlight,
     /// 字体颜色：弹出调色板，给选中的文字（或整行）写 `<span style="color:#RRGGBB">`。
     FontColor,
+    /// 批注：给选中文字写 `<span data-note="…" data-tag="…">`，渲染态虚线标记 +
+    /// 鼠标悬停弹出气泡。文档里存的是原生 HTML，其它渲染器也能读到 data-*。
+    Comment,
     Code,
     /// 硬换行：普通段落插入真实换行（编辑态即可见），标题 / 引用 / 列表 / 表格
     /// 因块级语法限制插入 `<br>` 标签。两种写法导出 HTML 都是 `<br/>`。
@@ -154,6 +157,7 @@ impl Command {
             Command::Underline => "下划线",
             Command::Highlight => "高亮",
             Command::FontColor => "字体颜色…",
+            Command::Comment => "插入批注…",
             Command::Code => "行内代码",
             Command::LineBreak => "换行",
             Command::HtmlEmbed => "插入 HTML 内嵌（颜色/提示框/分割线）",
@@ -245,6 +249,7 @@ impl Command {
             Command::Underline,
             Command::Highlight,
             Command::FontColor,
+            Command::Comment,
             Command::ClearFormat,
             Command::Code,
             Command::LineBreak,

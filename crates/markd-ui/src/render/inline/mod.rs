@@ -2,9 +2,14 @@
 
 use super::*;
 
+mod annotation;
 mod job;
 mod link;
 mod widget;
 
 pub(crate) use self::widget::*;
 pub use self::{job::*, link::*};
+pub(crate) use self::annotation::{
+    annotation_at, annotation_rect, annotation_shapes, collect_annotation_ranges,
+    show_annotation_tip,
+};

@@ -78,6 +78,20 @@ impl IconCache {
         let r = egui::Rect::from_center_size(rect.center(), egui::vec2(size, size));
         egui::Image::new(&texture).tint(tint).paint_at(ui, r);
     }
+
+    /// 取单色 UI 图标的纹理句柄，供 `egui::Image` 之类的控件内嵌使用
+    /// （例如设置导航里「图标 + 文字」的 selectable 按钮）。
+    /// 首次使用时栅格化并缓存，与 `paint_ui` 共用同一份纹理。
+    pub fn ui_texture(&mut self, ui: &Ui, key: &str) -> TextureHandle {
+        if let Some(t) = self.textures.get(key) {
+            return t.clone();
+        }
+        let bytes = ui_icon_bytes(key).unwrap_or_default();
+        let image = rasterize_canvas(bytes, PIXELS);
+        let handle = ui.ctx().load_texture(key, image, TextureOptions::LINEAR);
+        self.textures.insert(key.to_string(), handle.clone());
+        handle
+    }
 }
 
 /// SVG → egui 图像。resvg 输出预乘 RGBA，正好对应 `from_rgba_premultiplied`。
@@ -353,6 +367,16 @@ fn ui_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "ui:moon" => "moon.svg",
         "ui:sun" => "sun.svg",
         "ui:close" => "close.svg",
+        // 设置窗口左侧导航图标。
+        "ui:settings-general" => "settings-general.svg",
+        "ui:settings-appearance" => "settings-appearance.svg",
+        "ui:settings-shortcuts" => "settings-shortcuts.svg",
+        "ui:settings-personalize" => "settings-personalize.svg",
+        "ui:settings-editor" => "settings-editor.svg",
+        "ui:settings-files" => "settings-files.svg",
+        "ui:settings-images" => "settings-images.svg",
+        "ui:settings-markdown" => "settings-markdown.svg",
+        "ui:settings-export" => "settings-export.svg",
     }
 }
 
@@ -595,6 +619,30 @@ fn icon_bytes(key: &str) -> Option<&'static [u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 设置导航的 9 个图标都要真的嵌入且能栅格化出可见内容，
+    /// 防止文件名写错时运行时变空白图标。
+    #[test]
+    fn settings_nav_icons_are_embedded_and_visible() {
+        let keys = [
+            "ui:settings-general",
+            "ui:settings-appearance",
+            "ui:settings-shortcuts",
+            "ui:settings-personalize",
+            "ui:settings-editor",
+            "ui:settings-files",
+            "ui:settings-images",
+            "ui:settings-markdown",
+            "ui:settings-export",
+        ];
+        for key in keys {
+            let bytes = ui_icon_bytes(key)
+                .unwrap_or_else(|| panic!("设置图标 {key} 没嵌入，检查 assets/ui-icons/ 文件名"));
+            let image = rasterize_canvas(bytes, PIXELS);
+            let opaque = image.pixels.iter().filter(|p| p.a() > 0).count();
+            assert!(opaque > 100, "{key} 栅格化后几乎没有像素：{opaque}");
+        }
+    }
 
     /// 文件夹按名字、文件按后缀/特殊文件名映射到不同图标。
     #[test]

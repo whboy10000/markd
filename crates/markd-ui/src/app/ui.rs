@@ -336,11 +336,12 @@ impl MarkdApp {
     ///
     /// 工具条点击后用前后对比判断：这次点击如果打开了这类界面，就让它们保留
     /// 焦点；否则把焦点还给编辑区，光标才能继续闪烁。
-    fn focus_surfaces(&self) -> [bool; 24] {
+    fn focus_surfaces(&self) -> [bool; 25] {
         [
             self.find.open,
             self.palette.open,
             self.font_color_dialog.open,
+            self.comment_dialog.open,
             self.ai_panel_open,
             self.table_dialog,
             self.link_dialog.open,
@@ -371,7 +372,7 @@ impl MarkdApp {
     /// 而且 `view.rs` 在拿不到 `cursor_range` 时会把行尾误当成新光标写回。
     /// 只要这次点击没有打开会抢焦点的弹窗、也没有命令自己指定新焦点，
     /// 就通过 `focus_req` 让下一帧的活动块 TextEdit 重新拿到焦点。
-    fn restore_editor_focus(&mut self, clicked: bool, surfaces_before: [bool; 24]) {
+    fn restore_editor_focus(&mut self, clicked: bool, surfaces_before: [bool; 25]) {
         if clicked && self.focus_surfaces() == surfaces_before && self.editor.focus_req.is_none() {
             self.editor.focus_req = Some(self.editor.active);
         }
@@ -702,7 +703,7 @@ impl MarkdApp {
                                 let count = if start {
                                     16 // 7 标题 + 7 行内格式（含高亮/字体颜色）+ 1 列表下拉 + 引用
                                 } else if insert {
-                                    14 // 警告/提示、图片/云端图片各合并为一个下拉盒
+                                    15 // 警告/提示、图片/云端图片各合并为一个下拉盒，另加批注
                                 } else if advanced {
                                     7 // 原高级 3 个 + 代码 3 个 + 1 个公式下拉
                                 } else if tools {
@@ -850,6 +851,16 @@ impl MarkdApp {
                                                 ui.close();
                                             }
                                         }
+                                        // AI 生成图片：占位项，暂不执行任何命令，后续补全。
+                                        let resp = dropdown_menu_row(
+                                            ui,
+                                            "AI生成图片",
+                                            "image",
+                                            self.theme.dim,
+                                        );
+                                        if resp.clicked() {
+                                            ui.close();
+                                        }
                                     });
                                     let r = toolbar_box(
                                         ui,
@@ -951,6 +962,12 @@ impl MarkdApp {
                                             Command::Flowchart,
                                         ),
                                         ("footnote", "脚注", "插入脚注", Command::Footnote),
+                                        (
+                                            "comment",
+                                            "批注",
+                                            "给选中文字插入批注 (悬停显示)",
+                                            Command::Comment,
+                                        ),
                                         ("toc", "目录", "插入目录 [TOC]", Command::Toc),
                                         (
                                             "html",
