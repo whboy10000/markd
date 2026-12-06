@@ -1,0 +1,10 @@
+[package]
+name = "markd-ui-shared"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd UI 渲染层与编辑器共享的事件与表格类型"
+
+[dependencies]
+egui.workspace = true
+markd-core-ast.workspace = true

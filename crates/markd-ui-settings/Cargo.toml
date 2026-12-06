@@ -1,0 +1,13 @@
+[package]
+name = "markd-ui-settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 设置窗口"
+
+[dependencies]
+egui.workspace = true
+image.workspace = true
+rfd.workspace = true
+markd-core.workspace = true
+markd-ui-icons.workspace = true

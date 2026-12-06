@@ -1,0 +1,11 @@
+[package]
+name = "markd-ui-icons"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 侧栏图标：SVG 编译期嵌入、运行时栅格化缓存"
+
+[dependencies]
+egui.workspace = true
+# 侧栏图标是 SVG，编译期嵌入、运行时用 resvg 栅格化。
+resvg = { version = "0.47.0", default-features = false }

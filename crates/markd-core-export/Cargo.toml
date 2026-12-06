@@ -1,0 +1,11 @@
+[package]
+name = "markd-core-export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 导出：HTML 与 PDF"
+
+[dependencies]
+markd-core-ast.workspace = true
+markd-core-document.workspace = true
+markd-core-media.workspace = true

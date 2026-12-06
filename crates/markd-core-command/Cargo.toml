@@ -1,0 +1,8 @@
+[package]
+name = "markd-core-command"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 命令定义"
+
+[dependencies]

@@ -1,0 +1,22 @@
+[package]
+name = "markd-ui-editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd Hybrid View 编辑器、查找与侧栏"
+
+[features]
+# 供上层 crate 的测试读取逐块矩形探针；正常构建不开启，避免额外开销。
+test-support = []
+
+[dependencies]
+egui.workspace = true
+image.workspace = true
+regex.workspace = true
+serde_json.workspace = true
+markd-core.workspace = true
+markd-platform.workspace = true
+markd-ui-clipboard.workspace = true
+markd-ui-icons.workspace = true
+markd-ui-render.workspace = true
+markd-ui-shared.workspace = true

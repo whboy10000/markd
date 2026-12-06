@@ -1,0 +1,104 @@
+//! Author: aurelianus <aurelianus@126.com>
+
+//! 渲染层与编辑器共享的公共类型：
+//! - [`Action`]：渲染态块交互产生的事件；
+//! - [`TableOp`]：表格结构操作；
+//! - [`TableSel`]：表格单元格选区与对应的 egui Id。
+//!
+//! 这些类型同时被 render 与 editor 两个 crate 使用，单独下沉到本 crate
+//! 以打破两者之间的循环依赖。
+
+/// 表格选中的单元格矩形：`(块下标, 起点(行, 列), 终点(行, 列))`。
+/// 行列下标含表头，与编辑态草稿一致：0 = 表头行。
+pub type TableSel = (usize, (usize, usize), (usize, usize));
+
+/// 单元格矩形归一化成「左上 — 右下」。
+pub fn table_sel_rect(sel: TableSel) -> ((usize, usize), (usize, usize)) {
+    let (_, (r0, c0), (r1, c1)) = sel;
+    ((r0.min(r1), c0.min(c1)), (r0.max(r1), c1.max(c1)))
+}
+
+/// 本帧的表格单元格选区：编辑器在块循环之前挂进来，渲染层拿它给选中的格子叠底色
+/// （只有它知道每格的矩形）。一个键装整份选区，按下标自己比对，避免逐块留键。
+pub const TABLE_SEL_KEY: &str = "markd_table_sel_frame";
+
+/// 上面那个键对应的 `Id`（编辑器与渲染层必须用同一个）。
+pub fn table_sel_id() -> egui::Id {
+    #[allow(deprecated)]
+    {
+        egui::Id::unique(TABLE_SEL_KEY)
+    }
+}
+
+/// 表格工具栏的操作。行/列下标按「含表头」计：0 = 表头行，数据行从 1 起。
+#[derive(Clone, Copy, Debug)]
+pub enum TableOp {
+    /// 在指定行下方插入空行（指定表头行 0 时插到数据区最前）
+    InsertRow(usize),
+    /// 删除指定数据行（表头行 0 不可删）
+    DeleteRow(usize),
+    /// 在指定列右侧插入空列
+    InsertCol(usize),
+    /// 删除指定列（至少保留一列）
+    DeleteCol(usize),
+    /// 整表所有列设置为同一种对齐
+    SetAlign(markd_core_ast::ast::Align),
+    /// 删除整张表格（变成空段落）
+    Delete,
+}
+
+/// 渲染态块交互产生的事件，由 app 层消费。
+#[derive(Clone, Debug)]
+pub enum Action {
+    ToggleTask(usize),
+    OpenLink(String),
+    Jump(usize),
+    Notify(String),
+    /// 修改代码块的语言（info string）。
+    SetLang(usize, String),
+    /// 切换代码组里显示的标签：(块下标, 标签下标)。
+    CodeGroupTab(usize, usize),
+    /// 修改代码组当前标签的语言（下拉选择）。
+    CodeGroupLang(usize, String),
+    /// 给代码组新增一个语言标签。
+    CodeGroupAddTab(usize),
+    /// 删除代码组当前的语言标签（至少保留一个）。
+    CodeGroupRemoveTab(usize),
+    /// 点击了某个块：块下标 + 点击位置（相对块左上角），用于把光标放到点击处。
+    Caret(usize, egui::Vec2),
+    /// 点击了表格单元格：(块下标, 行, 列, 光标是否在文字末尾)。
+    /// 进入编辑态时聚焦该单元格，光标落在点击位置附近而不是固定跳到第一格。
+    TableCellClick(usize, usize, usize, bool),
+    /// 表格内按住拖动：`Some((起格, 止格))` = 只选中经过的单元格；
+    /// `None` = 指针已拖出表格，交回「整张表」的跨块选区。
+    TableDrag(usize, Option<((usize, usize), (usize, usize))>),
+    /// 表格工具栏的结构操作：(块下标, 操作)。
+    TableOp(usize, TableOp),
+    /// 请求删除某个代码块：app 层弹确认窗，确定后整块删除。
+    AskDeleteBlock(usize),
+    /// 打开思维导图画布编辑器，编辑这个渲染块。
+    EditMindMap(usize),
+    /// 请求删除整张表格：app 层弹确认窗，确定后才删除。
+    AskDeleteTable(usize),
+    /// 折叠/展开某个代码块（渲染态右上角的折叠按钮）。
+    FoldToggle(usize),
+    /// 跨块拖选进展：(块下标, 字符下标, 是否拖动开始)。
+    /// 拖动开始时锚定选区起点，之后每次移动更新选区终点。
+    CrossDrag(usize, usize, bool),
+    /// 按下点落到的字符格：(块下标, 格左界, 最近插入点)，与 `CrossDrag(.., true)`
+    /// 同帧上报。两者不同说明按在字符右半边——锚点要按拖动方向取格左界/格右界，
+    /// 否则按下那个字会漏在选区外。
+    PressCell(usize, usize, usize),
+    /// 双击选词：块下标 + 词的字符区间 [起, 止)。
+    WordSel(usize, usize, usize),
+    /// 三击选中整块（一行/一段）。
+    BlockSel(usize),
+    /// Shift+点击：从光标/选区锚点到点击位置全部选中。
+    ShiftClick(usize, usize),
+    /// 拖动图片右下角缩放：(块下标, 图片序号, 新宽度像素)。
+    ResizeImage(usize, usize, u32),
+    /// 右键点在某张图片上：地址 + 屏幕坐标，交给 app 画图片专用菜单。
+    ImageContextMenu(String, egui::Pos2),
+    /// 点开附件卡片：本地文件直接交给系统程序，远程文件先下到本机再打开。
+    PreviewFile(String),
+}
