@@ -89,7 +89,8 @@ fn all_mermaid_templates_render_graphics() {
         let first = tpl.lines().nth(1).unwrap_or_default().trim().to_lowercase();
         let (texts, height) = render_texts(&doc.blocks[0]);
         assert!(height > 40.0, "{label} 应画出有高度的图形，实际 {height}");
-        if texts.iter().any(|t| t.trim().to_lowercase() == first) {
+        // 思维导图的代码栏现在显示语言名 "mindmap"，与首行同名，不能算回退。
+        if *label != "思维导图" && texts.iter().any(|t| t.trim().to_lowercase() == first) {
             missing.push(label);
         }
         for need in expected_texts(label) {

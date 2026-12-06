@@ -425,6 +425,21 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                 stroke,
             );
         }
+        "topic" => {
+            // 父子主题：上面的父级方框用折线连到下面的子级方框。
+            let parent =
+                egui::Rect::from_center_size(c + egui::vec2(-3.0, -5.0), egui::vec2(15.0, 9.0));
+            let child =
+                egui::Rect::from_center_size(c + egui::vec2(4.0, 6.0), egui::vec2(15.0, 9.0));
+            painter.rect_stroke(parent, 2.0, stroke, egui::StrokeKind::Inside);
+            painter.rect_stroke(child, 2.0, stroke, egui::StrokeKind::Inside);
+            let start = egui::pos2(parent.center().x, parent.bottom());
+            let mid = egui::pos2(parent.center().x, parent.bottom() + 3.5);
+            let end = egui::pos2(child.left(), mid.y);
+            painter.line_segment([start, mid], stroke);
+            painter.line_segment([mid, end], stroke);
+            painter.line_segment([end, egui::pos2(end.x, child.center().y)], stroke);
+        }
         "list" => {
             for (i, len) in [10.0_f32, 13.0, 8.0].into_iter().enumerate() {
                 let y = c.y - 9.0 + i as f32 * 9.0;
@@ -518,6 +533,128 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                 painter.line_segment([egui::pos2(c.x - 1.0, y), egui::pos2(c.x + 7.0, y)], stroke);
             }
         }
+        "align" => {
+            for (i, len) in [18.0_f32, 10.0, 15.0].into_iter().enumerate() {
+                let y = c.y - 7.0 + i as f32 * 7.0;
+                painter.line_segment(
+                    [
+                        egui::pos2(c.x - len / 2.0, y),
+                        egui::pos2(c.x + len / 2.0, y),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        "shape" => {
+            painter.rect_stroke(
+                egui::Rect::from_center_size(c, egui::vec2(25.0, 17.0)),
+                egui::CornerRadius::same(5),
+                stroke,
+                egui::StrokeKind::Outside,
+            );
+        }
+        "fill" => {
+            let r = egui::Rect::from_center_size(c, egui::vec2(24.0, 18.0));
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(r.left() + 2.0, r.center().y),
+                    egui::pos2(r.right() - 2.0, r.bottom() - 2.0),
+                ),
+                egui::CornerRadius::same(3),
+                fg,
+            );
+            painter.rect_stroke(
+                r,
+                egui::CornerRadius::same(4),
+                stroke,
+                egui::StrokeKind::Outside,
+            );
+        }
+        "palette" => {
+            for (dx, dy) in [(-6.0, -3.0), (6.0, -3.0), (0.0, 5.0)] {
+                painter.circle_stroke(c + egui::vec2(dx, dy), 5.2, stroke);
+            }
+        }
+        "watermark" => text("WM", 12.0, c),
+        "width" => {
+            painter.line_segment(
+                [c + egui::vec2(-11.0, -5.0), c + egui::vec2(11.0, -5.0)],
+                egui::Stroke::new(3.2, fg),
+            );
+            painter.line_segment(
+                [c + egui::vec2(-11.0, 5.0), c + egui::vec2(11.0, 5.0)],
+                egui::Stroke::new(1.2, fg),
+            );
+        }
+        // 外框：虚线圆角方框 + 中间一个实心小方块。
+        "frame" => {
+            let outer = egui::Rect::from_center_size(c, egui::vec2(23.0, 16.0));
+            let dash = 3.0;
+            let gap = 2.0;
+            let edge = |a: egui::Pos2, b: egui::Pos2| {
+                let len = (b - a).length();
+                if len <= 0.0 {
+                    return;
+                }
+                let dir = (b - a) / len;
+                let mut t = 0.0;
+                while t < len {
+                    let end = (t + dash).min(len);
+                    painter.line_segment([a + dir * t, a + dir * end], egui::Stroke::new(1.3, fg));
+                    t = end + gap;
+                }
+            };
+            edge(outer.left_top(), outer.right_top());
+            edge(outer.right_top(), outer.right_bottom());
+            edge(outer.right_bottom(), outer.left_bottom());
+            edge(outer.left_bottom(), outer.left_top());
+            painter.rect_filled(
+                egui::Rect::from_center_size(c, egui::vec2(12.0, 8.0)),
+                egui::CornerRadius::same(2),
+                fg,
+            );
+        }
+        "border" => {
+            painter.rect_stroke(
+                egui::Rect::from_center_size(c, egui::vec2(22.0, 16.0)),
+                egui::CornerRadius::same(2),
+                egui::Stroke::new(2.0, fg),
+                egui::StrokeKind::Outside,
+            );
+        }
+        "connector" => {
+            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [
+                    c + egui::vec2(-11.0, 5.0),
+                    c + egui::vec2(-2.0, 5.0),
+                    c + egui::vec2(2.0, -5.0),
+                    c + egui::vec2(11.0, -5.0),
+                ],
+                false,
+                egui::Color32::TRANSPARENT,
+                egui::Stroke::new(1.8, fg),
+            ));
+        }
+        "canvas" => {
+            let r = egui::Rect::from_center_size(c, egui::vec2(25.0, 19.0));
+            painter.rect_stroke(
+                r,
+                egui::CornerRadius::same(3),
+                stroke,
+                egui::StrokeKind::Outside,
+            );
+            for i in 1..3 {
+                let x = r.left() + r.width() * i as f32 / 3.0;
+                painter.line_segment(
+                    [
+                        egui::pos2(x, r.top() + 2.0),
+                        egui::pos2(x, r.bottom() - 2.0),
+                    ],
+                    egui::Stroke::new(0.8, fg),
+                );
+            }
+        }
+        "ai" => text("AI", 15.0, c),
         "quote" => text("\"", 30.0, c),
         // 下拉按钮的 logo：圆角对话框 + 感叹号，对应「内容提示框」。
         "callout" => {
@@ -811,12 +948,28 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
             // 尖括号对：一看就是「写标签」，和「代码」的 </> 区分开。
             text("<>", 16.0, c);
         }
+        // 标注：便签方框 + 右下角斜铅笔。
+        "annotation" => {
+            let box_rect =
+                egui::Rect::from_min_max(c + egui::vec2(-11.0, -9.0), c + egui::vec2(7.0, 5.0));
+            painter.rect_stroke(box_rect, 3.0, stroke, egui::StrokeKind::Outside);
+            for dy in [-4.0_f32, 0.0] {
+                painter.line_segment([c + egui::vec2(-7.0, dy), c + egui::vec2(0.0, dy)], stroke);
+            }
+            // 铅笔：笔身 + 笔尖，斜放在便签右下角。
+            painter.line_segment(
+                [c + egui::vec2(0.0, 9.0), c + egui::vec2(9.0, 0.0)],
+                egui::Stroke::new(2.2, fg),
+            );
+            painter.line_segment(
+                [c + egui::vec2(0.0, 9.0), c + egui::vec2(-2.0, 10.0)],
+                egui::Stroke::new(1.4, fg),
+            );
+        }
         "comment" => {
             // 对话气泡：圆角矩形 + 左下小尾巴 + 三点省略号，表示「附着一段说明」。
-            let box_rect = egui::Rect::from_min_max(
-                c + egui::vec2(-9.0, -7.0),
-                c + egui::vec2(9.0, 5.0),
-            );
+            let box_rect =
+                egui::Rect::from_min_max(c + egui::vec2(-9.0, -7.0), c + egui::vec2(9.0, 5.0));
             painter.rect_stroke(box_rect, 4.0, stroke, egui::StrokeKind::Outside);
             painter.add(egui::Shape::line(
                 vec![
@@ -860,6 +1013,30 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                 ],
                 stroke,
             ));
+        }
+        // 思维导图：左侧根节点 + 右侧两层分支，工具条小尺寸下也能一眼认出。
+        "mindmap" => {
+            let root = c + egui::vec2(-6.5, 0.0);
+            painter.circle_filled(root, 3.0, fg);
+            let branch_a = c + egui::vec2(2.0, -5.0);
+            let branch_b = c + egui::vec2(2.0, 5.0);
+            painter.line_segment([root + egui::vec2(3.0, 0.0), branch_a], stroke);
+            painter.line_segment([root + egui::vec2(3.0, 0.0), branch_b], stroke);
+            for (p, h) in [(branch_a, 2.5_f32), (branch_b, 2.5)] {
+                painter.rect_filled(
+                    egui::Rect::from_center_size(p, egui::vec2(6.0, h * 2.0)),
+                    egui::CornerRadius::same(1),
+                    fg,
+                );
+            }
+            painter.line_segment(
+                [branch_a + egui::vec2(3.0, 0.0), c + egui::vec2(7.5, -5.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [branch_b + egui::vec2(3.0, 0.0), c + egui::vec2(7.5, 5.0)],
+                stroke,
+            );
         }
         "pdf" => text("PDF", 12.0, c),
         "pandoc" => {
@@ -999,6 +1176,35 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                 egui::Stroke::new(1.3, fg),
             );
             draw_person(painter, c + egui::vec2(-h * 0.1, 0.0), head_r, stroke);
+        }
+        // 摘要：一个「}」大括号，和画布上的摘要气泡保持同一形状。
+        "summary" => {
+            let x = c.x - 2.0;
+            let half = 10.0;
+            let w = 5.0;
+            let k = 4.5;
+            let tip = x + w * 1.5;
+            for pts in [
+                [
+                    egui::pos2(x, c.y - half),
+                    egui::pos2(x + w, c.y - half),
+                    egui::pos2(x + w, c.y - k),
+                    egui::pos2(tip, c.y),
+                ],
+                [
+                    egui::pos2(tip, c.y),
+                    egui::pos2(x + w, c.y + k),
+                    egui::pos2(x + w, c.y + half),
+                    egui::pos2(x, c.y + half),
+                ],
+            ] {
+                painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                    pts,
+                    false,
+                    egui::Color32::TRANSPARENT,
+                    egui::Stroke::new(1.7, fg),
+                ));
+            }
         }
         // 回收站：桶盖一条线 + 提手 + 桶身 + 两道竖纹。
         "trash" => {

@@ -12,7 +12,7 @@ use crate::features::{
     Command, GraphPanel, Palette, PaletteMode, SearchPanel, SnapshotStore, WritingStats,
 };
 use crate::find::FindPanel;
-use crate::render::{Action, ImageCache};
+use crate::render::{Action, ImageCache, MindStyle};
 use crate::sidebar::{self, SideAction};
 use crate::terminal::Terminal;
 use crate::theme::{Theme, ThemeKind};
@@ -124,9 +124,10 @@ const TAB_CHIP_WIDTH: f32 = 148.0;
 /// 标签循环内单独把它压到 3pt（用 ui.scope 隔离，不影响菜单栏其它按钮间距）。
 const TAB_CHIP_GAP: f32 = 3.0;
 
-/// 格式工具条总高度 3.2 cm ≈ 121 pt；上 0.7 cm（≈26.5 pt）留白备用，
-/// 下 2.5 cm（≈94.5 pt）放现有按钮，中间一条横线分隔。
-const TOOLBAR_HEIGHT: f32 = 121.0;
+/// 格式工具条总高度约 2.75 cm ≈ 104 pt；上 0.7 cm（≈26.5 pt）留白备用，
+/// 下 ~2 cm 放按钮。盒子高 64.3 pt，底部只留约 13 pt 呼吸空间——之前 121 pt
+/// 时盒子离工具条底部太远，视觉上悬空。
+const TOOLBAR_HEIGHT: f32 = 104.0;
 const TOOLBAR_RESERVED_HEIGHT: f32 = 26.5;
 /// 下半区每个功能按钮的独立盒子：1.5 cm × 1.7 cm。
 const TOOLBOX_WIDTH: f32 = 56.7;
@@ -243,6 +244,97 @@ struct HtmlDialog {
     text: String,
     /// 打开后的第一帧把焦点交给片段框。
     focus_text: bool,
+}
+
+/// 插入思维导图弹窗：左边是缩进大纲，右边是实时预览。
+/// 文档里存的仍是标准 ```mermaid mindmap 围栏，这里只编辑它的正文。
+#[derive(Default)]
+struct MindMapDialog {
+    open: bool,
+    /// 每行一个节点，4 个空格为一级缩进（与 Mermaid 示例一致）。
+    text: String,
+    /// 画布里点中的节点对应的源码行；结构按钮作用于这一行。
+    selected_line: Option<usize>,
+    /// 正在画布上直接改文字的节点行；None 表示没有进行中的编辑。
+    editing_line: Option<usize>,
+    edit_buffer: String,
+    /// 双击命中的节点矩形，用来把输入框盖在节点原位置上。
+    edit_rect: Option<egui::Rect>,
+    /// 正在拖动的节点：(行号, 起始中心, 按下坐标, 半宽高)。
+    drag: Option<(usize, egui::Vec2, egui::Pos2, egui::Vec2)>,
+    /// 新建 = None；编辑已有块 = Some(块下标)。
+    target_block: Option<usize>,
+    /// 顶部功能区标签：0 开始 / 1 样式 / 2 插入（对齐截图里的三页）。
+    ribbon_tab: usize,
+    /// 左侧大纲面板是否收起；收起后画布占满整个下半窗口。
+    outline_collapsed: bool,
+    /// 每次打开递增，用不同 Window id 让 default_size 重新生效，但仍可拖动/缩放。
+    open_seq: u32,
+    /// 自绘标题栏后由我们记录的窗口位置；None 表示用默认位置。
+    pos: Option<egui::Pos2>,
+    /// 右侧样式设置面板：是否展开、当前是画布样式还是主题样式。
+    settings_open: bool,
+    settings_tab: u8,
+    /// 骨架下拉的展开状态：默认收起，只显示当前骨架的缩略图。
+    skeleton_open: bool,
+    /// 画布滚动偏移；空白处拖拽平移与滚动条共用同一个状态。
+    canvas_scroll: egui::Vec2,
+    /// 中心主题拖动时，记录按下那一刻的画布滚动值（支持上下左右平移）。
+    drag_scroll0: egui::Vec2,
+    /// 弹窗打开后是否已经按内容尺寸把画布滚动到中心。
+    canvas_centered: bool,
+    /// 方向 / 配色 / 背景 / 形状，写回围栏里的 `%% markd-style` 注释。
+    style: MindStyle,
+    /// 右侧「创建风格」生成的会话内预设，点卡片即可套用。
+    custom_styles: Vec<MindStyle>,
+    /// 打开后的第一帧把焦点交给大纲输入框。
+    focus_text: bool,
+    /// 大纲编辑的撤销 / 重做快照（只存文字，样式改动不追溯）。
+    undo: Vec<String>,
+    redo: Vec<String>,
+    /// 顶栏「查找替换」展开条。
+    find_open: bool,
+    find: String,
+    replace: String,
+    /// 画布缩放倍率；底部 ± 按钮与百分比共用。
+    zoom: f32,
+    /// 底部状态栏的拖动模式：开启后在画布任意位置拖动都平移视图。
+    pan_mode: bool,
+    /// 是否已脱离主窗口，放进独立原生窗口里。
+    detached: bool,
+    /// 「标注 / 超链接 / 概要 / 水印」共用的行内输入框。
+    prompt: Option<MindPrompt>,
+    prompt_text: String,
+    /// 节点背景色选择器：Hex 输入缓冲。
+    fill_hex: String,
+    /// 最近使用过的节点背景色（只在本次弹窗内保存）。
+    recent_colors: Vec<egui::Color32>,
+    /// 「更多颜色」「填充类型」两个折叠区的状态。
+    picker_more: bool,
+    picker_type: bool,
+}
+
+/// 思维导图弹窗里需要输入一小段文字的动作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MindPrompt {
+    Note,
+    Link,
+    Summary,
+    Watermark,
+    /// 外框没有输入内容，只需要一个确认浮窗。
+    Frame,
+}
+
+impl MindPrompt {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Note => "给选中节点加标注",
+            Self::Link => "给选中节点加超链接",
+            Self::Summary => "给选中主题加摘要",
+            Self::Watermark => "画布水印文字（留空清除）",
+            Self::Frame => "外框",
+        }
+    }
 }
 
 /// 字体颜色弹窗：色板 + 自定义颜色。确认时给选中文字（或整行）包一层
@@ -362,6 +454,8 @@ pub struct MarkdApp {
     attachment_dialog: AttachmentDialog,
     /// 插入 HTML 内嵌弹窗（span / div / hr / br）。
     html_dialog: HtmlDialog,
+    /// 插入思维导图弹窗（缩进大纲 + 实时树预览）。
+    mindmap_dialog: MindMapDialog,
     /// 字体颜色弹窗（色板 / 自定义色，写 `<span style="color:…">`）。
     font_color_dialog: FontColorDialog,
     /// 批注弹窗（标签 + 正文，写 `<span data-note="…" data-tag="…">`）。

@@ -315,7 +315,8 @@ impl MarkdApp {
                 if drag.double_clicked() {
                     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-                } else if drag.dragged() {
+                } else if drag.dragged() && !self.mindmap_dialog.open {
+                    // 思维导图弹窗打开时，拖动它不能让主窗口跟着移动。
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
                 clicked |= drag.clicked();
@@ -336,7 +337,7 @@ impl MarkdApp {
     ///
     /// 工具条点击后用前后对比判断：这次点击如果打开了这类界面，就让它们保留
     /// 焦点；否则把焦点还给编辑区，光标才能继续闪烁。
-    fn focus_surfaces(&self) -> [bool; 25] {
+    fn focus_surfaces(&self) -> [bool; 26] {
         [
             self.find.open,
             self.palette.open,
@@ -363,6 +364,7 @@ impl MarkdApp {
             self.rename_dialog.is_some(),
             self.delete_confirm.is_some(),
             self.new_dialog.is_some(),
+            self.mindmap_dialog.open,
         ]
     }
 
@@ -372,7 +374,7 @@ impl MarkdApp {
     /// 而且 `view.rs` 在拿不到 `cursor_range` 时会把行尾误当成新光标写回。
     /// 只要这次点击没有打开会抢焦点的弹窗、也没有命令自己指定新焦点，
     /// 就通过 `focus_req` 让下一帧的活动块 TextEdit 重新拿到焦点。
-    fn restore_editor_focus(&mut self, clicked: bool, surfaces_before: [bool; 25]) {
+    fn restore_editor_focus(&mut self, clicked: bool, surfaces_before: [bool; 26]) {
         if clicked && self.focus_surfaces() == surfaces_before && self.editor.focus_req.is_none() {
             self.editor.focus_req = Some(self.editor.active);
         }
@@ -679,7 +681,8 @@ impl MarkdApp {
             return;
         }
 
-        // 下半 2.5 cm：每个功能占一个 1.5 cm × 1.7 cm 的独立盒子，上图标下文字。
+        // 下半区：每个功能占一个 1.5 cm × 1.7 cm 的独立盒子，上图标下文字；
+        // 盒子贴着工具条底部，只留约 13pt 呼吸空间。
         // 空白选项卡只占高度，不画按钮。
         // 盒子较多时可能超过窗口宽度：25 个 1.5 cm 盒子在 1280 宽窗口放不下。
         // 用横向滚动而不是换行——下半区 2.5 cm 只够放一行 1.7 cm 的盒子。
@@ -703,7 +706,7 @@ impl MarkdApp {
                                 let count = if start {
                                     16 // 7 标题 + 7 行内格式（含高亮/字体颜色）+ 1 列表下拉 + 引用
                                 } else if insert {
-                                    15 // 警告/提示、图片/云端图片各合并为一个下拉盒，另加批注
+                                    15 // 图片/提示各一个下拉盒 + 批注 + 思维导图；原「图表」已隐藏
                                 } else if advanced {
                                     7 // 原高级 3 个 + 代码 3 个 + 1 个公式下拉
                                 } else if tools {
@@ -950,16 +953,16 @@ impl MarkdApp {
                                             Command::Rule,
                                         ),
                                         (
-                                            "chart",
-                                            "图表",
-                                            "插入 Mermaid 图表模板",
-                                            Command::Mermaid,
-                                        ),
-                                        (
                                             "flowchart",
                                             "流程图",
                                             "插入流程图模板",
                                             Command::Flowchart,
+                                        ),
+                                        (
+                                            "mindmap",
+                                            "思维导图",
+                                            "插入思维导图：可视化编辑大纲，确认后写入 Mermaid mindmap 围栏",
+                                            Command::MindMap,
                                         ),
                                         ("footnote", "脚注", "插入脚注", Command::Footnote),
                                         (

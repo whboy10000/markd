@@ -490,6 +490,7 @@ pub(super) fn menu_commands(k: MenuKind) -> Vec<Command> {
             Command::Video,
             Command::Attachment,
             Command::FrontMatter,
+            Command::MindMap,
         ],
         MenuKind::Format => vec![
             Command::Bold,

@@ -416,8 +416,13 @@ pub(crate) fn text_response(
             .filter(|p| pointer_on_ui_layer(ui, *p))
             .and_then(|p| annotation_at(inlines, galley.cursor_from_pos(p - text_origin).index.0))
     };
-    let mut bg_shapes =
-        annotation_shapes(&galley, text_origin, &annotations, theme, hovered_ann.as_ref());
+    let mut bg_shapes = annotation_shapes(
+        &galley,
+        text_origin,
+        &annotations,
+        theme,
+        hovered_ann.as_ref(),
+    );
     // 代码片垫底、选区叠在代码片上面（同一槽位里后画的在上层）。
     bg_shapes.extend(inline_code_bg_shapes(&galley, text_origin, theme));
     bg_shapes.extend(sel_shapes);

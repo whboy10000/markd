@@ -1,0 +1,683 @@
+use super::harness::*;
+use super::*;
+
+/// 长文档（内容高于视口）：拖到视口之外要能自动滚动并一路选到底部块。
+#[test]
+fn drag_beyond_viewport_autoscrolls_to_bottom_block() {
+    let mut src = String::new();
+    for i in 0..40 {
+        src.push_str(&format!(
+            "第 {i} 段文字内容，带 `code_{i}` 的行内代码也一并排进去。\n\n"
+        ));
+    }
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new(&src, None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let start = point_of_key(&shapes, "code_0", EDITOR_TOP, 0);
+    // 终点在视口外：按下后先滚一帧再落到视口底缘之外，靠越界自动滚动延伸。
+    let below = egui::pos2(start.x + 40.0, 1400.0);
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(start)],
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(start, true)],
+    );
+    for k in 1..=20 {
+        let p = egui::pos2(
+            start.x + 40.0,
+            start.y + (below.y - start.y) * k as f32 / 20.0,
+        );
+        run_real_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(p)],
+        );
+    }
+    // 停在视口之外持续滚动，直到内容不再移动（最多 120 帧）
+    let mut last_sel_end = app.editor.cross_sel.map_or(0, |s| s.2);
+    let mut still = 0;
+    for _ in 0..120 {
+        run_real_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(below)],
+        );
+        let end = app.editor.cross_sel.map_or(0, |s| s.2.max(s.0));
+        if end == last_sel_end {
+            still += 1;
+            if still >= 6 {
+                break;
+            }
+        } else {
+            still = 0;
+            last_sel_end = end;
+        }
+    }
+    let last = app.doc.blocks.len() - 1;
+    // 松手前指针仍在视口外：按最后一次落点松手
+    let p = ctx.input(|i| i.pointer.interact_pos()).unwrap_or(below);
+    run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(p, false)]);
+    let sel = app.editor.cross_sel.unwrap_or((0, 0, 0, 0));
+    assert!(
+        sel.0.min(sel.2) == 0 && sel.0.max(sel.2) >= last - 2,
+        "拖到视口外应自动滚动并选到文档末尾附近，实际选区 {sel:?}（末块 {last}）"
+    );
+    let got = sweep_expect(&app.doc, app.editor.cross_sel);
+    assert!(
+        got.contains("第 30 段") || got.contains("第 39 段"),
+        "选区应包含视口外的段落文字，实际长度 {}",
+        got.chars().count()
+    );
+}
+
+/// 跟随系统：系统深浅档一变，配色立刻跟着换；关掉跟随后系统档不再插手。
+#[test]
+fn theme_follow_system_tracks_the_os_theme() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.config.theme = ThemeKind::Light;
+    app.config.theme_follow_system = true;
+    app.rebuild_theme();
+    assert_eq!(app.theme.kind, ThemeKind::Light, "没收到系统档时按浅色兜底");
+
+    run_frame_os_theme(&ctx, &mut app, &mut frame, Some(egui::Theme::Dark));
+    assert_eq!(app.theme.kind, ThemeKind::Dark, "系统转深色应立刻换配色");
+    run_frame_os_theme(&ctx, &mut app, &mut frame, Some(egui::Theme::Light));
+    assert_eq!(app.theme.kind, ThemeKind::Light, "系统转回浅色也要跟着换");
+
+    app.config.theme_follow_system = false;
+    app.rebuild_theme();
+    run_frame_os_theme(&ctx, &mut app, &mut frame, Some(egui::Theme::Dark));
+    assert_eq!(
+        app.theme.kind,
+        ThemeKind::Light,
+        "不跟随时系统档不该插手手动选择"
+    );
+}
+
+/// 源码模式行高跟随「源码模式行距」设置：字号 × 倍数。
+/// 写死成物理尺寸会让源码模式字号远小于正文，行距设置也一同失效。
+#[test]
+fn source_mode_row_height_follows_line_height_setting() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("甲\n乙\n丙\n丁", None);
+    app.home = false;
+    app.execute(Command::ToggleSource, &ctx);
+    assert!(app.config.source_mode, "夹具应已切到源码模式");
+
+    for setting in [1.0, 2.0] {
+        app.config.line_height = setting;
+        app.apply_config(&ctx);
+        let got = source_row_height(&ctx, &mut app, &mut frame);
+        let want = app.theme.mono * setting;
+        assert!(
+            (got - want).abs() < 1.5,
+            "行距设置 {setting} 下源码行高 {got:.2}pt 应为字号 × 倍数（{want:.2}pt）"
+        );
+    }
+}
+
+/// 标题栏锁定约 1 cm 高，且主界面按钮要在这一行里垂直居中——
+/// 不能因为加高就把内容顶到上缘，跟 macOS 红绿灯错开。
+#[test]
+fn titlebar_is_one_centimeter_tall_and_centered() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let bar = shapes.first().expect("至少要画出标题栏背景");
+    assert!(
+        (bar.clip_rect.height() - TITLEBAR_HEIGHT).abs() < 0.01,
+        "标题栏高度应是 {TITLEBAR_HEIGHT} 逻辑点（约 1 cm），实际 {}",
+        bar.clip_rect.height()
+    );
+    let title = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "主界面" => Some(t),
+            _ => None,
+        })
+        .expect("标题栏上的主界面按钮");
+    let title_mid = title.pos.y + title.galley.rect.height() / 2.0;
+    assert!(
+        (title_mid - TITLEBAR_HEIGHT / 2.0).abs() < 2.0,
+        "主界面按钮文字应在标题栏垂直居中，实际文字中点 {title_mid}"
+    );
+}
+
+/// 标题栏「主界面」按钮和活动标签必须是同高、上下对齐的两块盒子。
+#[test]
+fn titlebar_home_button_matches_active_tab_height() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.new_document();
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let boxes: Vec<egui::Rect> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if r.rect.top() < TITLEBAR_HEIGHT
+                    && r.rect.height() > 30.0
+                    && r.rect.width() < 400.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    let home = boxes
+        .iter()
+        .find(|r| (r.width() - HOME_BUTTON_WIDTH).abs() < 0.5)
+        .expect("标题栏应有主界面按钮盒子");
+    let tab = boxes
+        .iter()
+        .find(|r| (r.width() - TAB_CHIP_WIDTH).abs() < 0.5)
+        .expect("标题栏应有活动标签盒子");
+    assert!(
+        (home.height() - tab.height()).abs() < 0.01,
+        "两个盒子高度应一致：主界面 {home:?}，标签 {tab:?}"
+    );
+    assert!(
+        (home.top() - tab.top()).abs() < 0.01 && (home.bottom() - tab.bottom()).abs() < 0.01,
+        "两个盒子上下缘应对齐：主界面 {home:?}，标签 {tab:?}"
+    );
+    let gap = tab.left() - home.right();
+    assert!(
+        (4.0..=14.0).contains(&gap),
+        "主界面与第一个标签之间应留一小段缝（原 26pt 太远）：{gap:.2}pt"
+    );
+}
+
+/// 标题栏只剩「主界面」入口：点它回首页，但不关闭已有文档。
+#[test]
+fn titlebar_main_view_button_returns_home() {
+    fn button_pos(shapes: &[egui::epaint::ClippedShape], text: &str) -> egui::Pos2 {
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == text && t.pos.y < TITLEBAR_HEIGHT => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("标题栏上应有「{text}」按钮"))
+    }
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+
+    app.new_document();
+    assert!(!app.home && app.tabs.len() == 1);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = button_pos(&shapes, "主界面");
+    for ev in [
+        vec![egui::Event::PointerMoved(p)],
+        vec![pointer_button(p, true)],
+        vec![pointer_button(p, false)],
+    ] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(app.home, "点标题栏「主界面」应进入首页");
+    assert_eq!(app.tabs.len(), 1, "回首页不应关掉已有标签");
+}
+
+/// 主界面按钮仍是 3 cm 定宽，标签条末尾的 + 是 40 pt 小方块；文档名不占标题栏。
+#[test]
+fn titlebar_main_view_width_and_plus_button() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        !shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::Shape::Text(t) if t.galley.text() == "Markd" && t.pos.y < TITLEBAR_HEIGHT
+        )),
+        "文档名不应占据「主界面」左侧"
+    );
+    let center = |text: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == text && t.pos.y < TITLEBAR_HEIGHT => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let home = center("主界面").expect("标题栏应有「主界面」按钮");
+    let plus = center("+").expect("标题栏应有「+ 新建」按钮");
+    let spacing = ctx.style_of(egui::Theme::Dark).spacing.item_spacing.x;
+    let expected =
+        HOME_BUTTON_WIDTH / 2.0 + TITLEBAR_HOME_GAP + spacing + NEW_TAB_BUTTON_WIDTH / 2.0;
+    assert!(
+        (plus.x - home.x - expected).abs() < 2.0,
+        "主界面/新建按钮宽度不符：文字中心间距 {}，按 3 cm / 40 pt 应为 {expected}",
+        plus.x - home.x
+    );
+}
+
+/// 恢复的标签条：+ 新建 → 出现「新建标签页一/二」标签；点标签切换、点 × 关闭。
+#[test]
+fn titlebar_tab_strip_creates_switches_and_closes() {
+    fn center(shapes: &[egui::epaint::ClippedShape], text: &str, nth: usize) -> egui::Pos2 {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == text && t.pos.y < TITLEBAR_HEIGHT => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .nth(nth)
+            .unwrap_or_else(|| panic!("标题栏上应有第 {nth} 个「{text}」"))
+    }
+    fn click_at(ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2) {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            run_real_frame(ctx, app, frame, ev);
+        }
+        for _ in 0..2 {
+            run_real_frame(ctx, app, frame, vec![]);
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+
+    // 首页态点 +：新建标签并离开首页。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let plus = center(&shapes, "+", 0);
+    click_at(&ctx, &mut app, &mut frame, plus);
+    assert!(!app.home && app.tabs.len() == 1, "+ 应新建标签并离开首页");
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let _ = center(&shapes, "新建标签页一", 0);
+    let _ = center(&shapes, "×", 0);
+
+    // 再建一个，默认名应递增为「新建标签页二」，点回第一个标签切换。
+    app.new_document();
+    assert_eq!(app.active, 1);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let _ = center(&shapes, "新建标签页二", 0);
+    let first = center(&shapes, "新建标签页一", 0);
+    click_at(&ctx, &mut app, &mut frame, first);
+    assert_eq!(app.active, 0, "点第一个标签应切回第一个文档");
+
+    // 激活标签上的 × 只关当前标签。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let close = center(&shapes, "×", 0);
+    click_at(&ctx, &mut app, &mut frame, close);
+    assert_eq!(app.tabs.len(), 1, "× 应只关闭激活标签");
+    assert_eq!(app.active, 0);
+}
+
+/// 标签之间的间隔要紧凑（浏览器式），不是 egui 默认的 8pt：
+/// 两个同宽标签的文字中心间距应恰为 TAB_CHIP_WIDTH + TAB_CHIP_GAP。
+#[test]
+fn titlebar_tabs_use_a_tight_gap() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.new_document();
+    app.new_document(); // 「新建标签页一」「新建标签页二」两个标签。
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    let centers: Vec<f32> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t)
+                if t.galley.text().starts_with("新建标签页") && t.pos.y < TITLEBAR_HEIGHT =>
+            {
+                Some((t.pos + t.galley.rect.center().to_vec2()).x)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(centers.len(), 2, "应有两个标签文字");
+    let measured = (centers[1] - centers[0]).abs();
+    let expected = TAB_CHIP_WIDTH + TAB_CHIP_GAP;
+    assert!(
+        (measured - expected).abs() < 1.5,
+        "标签中心间距 {measured} 应约等于 标签宽 {TAB_CHIP_WIDTH} + 间隔 {TAB_CHIP_GAP} = {expected}"
+    );
+}
+
+/// 拖入的 .md 文件应用即时渲染模式（Hybrid View）打开，而不是继承全局的源码模式。
+#[test]
+fn dropping_md_file_switches_off_source_mode() {
+    use eframe::App as _;
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct TestDroppedFile(std::path::PathBuf);
+    impl egui::DroppedFile for TestDroppedFile {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            std::fs::read(&self.0).map_err(|e| e.to_string())
+        }
+    }
+
+    // 准备一个真实的 .md 文件。
+    let path = std::env::temp_dir().join(format!("markd-drop-{}.md", std::process::id()));
+    std::fs::write(&path, "# 拖入的文档\n\n正文").expect("临时文件应可写");
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.config.source_mode = true; // 用户此前正处在源码模式。
+    let tabs_before = app.tabs.len();
+
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 800.0),
+        )),
+        dropped_files: vec![Arc::new(TestDroppedFile(path.clone())) as _],
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |root| {
+        let mut root = egui::Ui::new(
+            root.ctx().clone(),
+            egui::Id::unique("markd_test_root"),
+            egui::UiBuilder::new(),
+        );
+        app.ui(&mut root, &mut frame);
+    });
+    out.textures_delta.clear();
+
+    assert!(!app.config.source_mode, "拖入 md 后应回到即时渲染模式");
+    assert_eq!(
+        app.tabs.len(),
+        tabs_before + 1,
+        "拖入的 md 应作为新标签打开"
+    );
+    assert!(!app.home, "拖入文件后应离开主界面");
+    let _ = std::fs::remove_file(&path);
+}
+
+/// 主界面只留新建/打开、搜索和最近文档；工具条、导航项与模板区都不渲染。
+#[test]
+fn home_view_only_has_actions_search_and_recent_table() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.config.recent = vec![format!("{}/Cargo.toml", env!("CARGO_MANIFEST_DIR"))];
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let has = |text: &str| {
+        shapes.iter().any(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Text(t)
+                    if t.galley.text() == text && t.pos.y > TITLEBAR_HEIGHT
+            )
+        })
+    };
+    for text in [
+        "＋   新建",
+        "打开",
+        "搜索文件、模板…",
+        "最近文档",
+        "来源",
+        "打开时间排序",
+        "文件大小",
+        "本地文件",
+        "Cargo.toml",
+        // 侧栏占位导航（照参考图加回）：工作台/云文件/团队空间/回收站 + 底部两项。
+        "工作台",
+        "云文件",
+        "团队空间",
+        "回收站",
+        "个人中心",
+        "选项",
+    ] {
+        assert!(has(text), "主界面应渲染「{text}」");
+    }
+    for text in ["开始", "推荐", "空白文档", "插入"] {
+        assert!(!has(text), "主界面不应渲染「{text}」");
+    }
+}
+
+/// 侧栏占位导航：点「云文件」只把高亮挪过去，不离开主界面、不打开任何文档。
+/// 后续接上真实业务时，这条测试应改成断言对应页面/动作。
+#[test]
+fn home_nav_click_only_moves_highlight() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.home_nav, 0, "默认应高亮第一项「工作台」");
+
+    let target = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "云文件" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("应渲染「云文件」导航行");
+
+    // egui 的 clicked 在松开帧触发：先按下、再松开。
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: target,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        }],
+    );
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: target,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
+    );
+    assert_eq!(app.home_nav, 1, "点击「云文件」后高亮应挪过去");
+    assert!(app.home, "点占位导航不应离开主界面");
+}
+
+/// 用户报：文章滚到中段后点一下标题栏，视图会跳回开头。
+/// 标题栏的空白拖动区只是窗口操作，不该改变文档的滚动位置或编辑区焦点。
+#[test]
+#[allow(deprecated)] // Id::new 与编辑器实际用的 Id 口径一致
+fn titlebar_click_keeps_scroll_and_focus() {
+    const WIDTH: f32 = 1280.0;
+    let source = (0..30)
+        .map(|i| format!("PARA_{i:02} 内容内容"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    /// 当前真正画出来的正文块编号范围（只看可见 y），用来抓「视口跳回开头」。
+    fn visible_range(shapes: &[egui::epaint::ClippedShape]) -> (String, String) {
+        let mut v: Vec<String> = shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) => {
+                    let s = t.galley.text().to_string();
+                    if s.starts_with("PARA_") {
+                        let p = t.pos + t.galley.rect.center().to_vec2();
+                        if p.y > TOOLBOX_AREA_TOP && p.y < 800.0 {
+                            Some(s)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        v.sort();
+        v.dedup();
+        (
+            v.first().cloned().unwrap_or_default(),
+            v.last().cloned().unwrap_or_default(),
+        )
+    }
+
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new(&source, None);
+    // 打开文档后活动块停在 0（还没点进正文），随后只用滚轮浏览到中段。
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    app.editor.last_cursor = 2;
+    for _ in 0..5 {
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], WIDTH);
+    }
+    // 滚到文档尾部，让首页不可见。
+    for _ in 0..8 {
+        run_real_frame_stable_ext_with_width(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(WIDTH * 0.5, 400.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -300.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Default::default(),
+                },
+            ],
+            WIDTH,
+        );
+    }
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], WIDTH);
+    let before = visible_range(&shapes);
+    assert!(
+        before.0.starts_with("PARA_1"),
+        "夹具应先滚到文档尾部，实际 {before:?}"
+    );
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::new(("block_edit", 0u64, 0usize))),
+        "点击前应让块 0 持有焦点"
+    );
+
+    // 标题栏右侧空白 = 拖动区（终端图标在更右的位置），只点一下不拖动。
+    let pos = egui::pos2(WIDTH - 60.0, TITLEBAR_HEIGHT * 0.5);
+    for ev in [
+        vec![egui::Event::PointerMoved(pos)],
+        vec![pointer_button(pos, true)],
+        vec![pointer_button(pos, false)],
+    ] {
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, ev, WIDTH);
+    }
+    for _ in 0..4 {
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], WIDTH);
+    }
+    let (after_shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], WIDTH);
+    assert_eq!(
+        visible_range(&after_shapes).1,
+        before.1,
+        "点标题栏后视口不应跳回文档开头（点击前 {before:?}）"
+    );
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::new(("block_edit", 0u64, 0usize))),
+        "点标题栏后光标所在块应继续持有焦点"
+    );
+}
+
+/// 标签页左侧不再画状态小圆点（用户反馈：新建标签页时那颗蓝点多余）。
+///
+/// 活动/非活动已经由「从页面里长出来的白底页签」+ 文字颜色区分，多一个点只是
+/// 重复表达。去掉后文字左移到页签内边距 12pt，不再给圆点让出那 8pt。
+#[test]
+fn titlebar_tabs_draw_no_status_dot() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.new_document();
+    app.new_document(); // 一个活动、一个非活动，两种颜色都覆盖到
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    let dots: Vec<egui::epaint::CircleShape> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Circle(c)
+                if c.center.y < TITLEBAR_HEIGHT && (c.radius - 3.0).abs() < 0.5 =>
+            {
+                Some(*c)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(dots.is_empty(), "标签页不该再画状态小圆点，实际 {dots:?}");
+
+    // 活动标签的页签底色（theme.bg）就是它的矩形：文字左缘应贴到 left + 12。
+    let chip = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if r.fill == app.theme.bg
+                    && (r.rect.width() - TAB_CHIP_WIDTH).abs() < 1.0
+                    && r.rect.top() < TITLEBAR_HEIGHT =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("活动标签应有页签底色");
+    // 活动标签的文字（落在该页签矩形内的那一条）：左缘应贴到 left + 12。
+    let text = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t)
+                if t.pos.y < TITLEBAR_HEIGHT
+                    && t.galley.text().starts_with("新建标签页")
+                    && t.pos.x > chip.left()
+                    && t.pos.x < chip.right() =>
+            {
+                Some(t.pos)
+            }
+            _ => None,
+        })
+        .expect("活动标签应有文字");
+    assert!(
+        (text.x - (chip.left() + 12.0)).abs() < 1.5,
+        "标签文字应从页签左缘 12pt 开始（不再给圆点留位）：文字 x={} 页签 left={}",
+        text.x,
+        chip.left()
+    );
+}

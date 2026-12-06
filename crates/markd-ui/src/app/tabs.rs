@@ -4,6 +4,9 @@ use super::*;
 
 /// 「插入 HTML 内嵌」弹窗的四个预设：按钮名 + 片段模板。
 /// 模板就是文档里该写的原文（标准 HTML，别的渲染器照常识别），用户可在框里接着改。
+/// 「插入思维导图」弹窗的默认大纲：不写围栏，和预览一一对应。
+pub(super) const MINDMAP_OUTLINE: &str = "中心主题\n    采集\n        网页剪藏\n        手动录入\n    整理\n        标签体系\n        双向链接\n    输出\n        文章\n        演示文稿";
+
 pub(super) const HTML_PRESETS: [(&str, &str); 4] = [
     (
         "文字样式",
@@ -52,6 +55,45 @@ fn chinese_number(n: usize) -> String {
         return format!("{head}零{}", D[rest]);
     }
     format!("{head}{}", chinese_number(rest))
+}
+
+/// 把「节点序号 → 附加数据」按节点文字重新映射到新大纲。
+/// 文字匹配优先；节点数量不变时按序号兜底，覆盖只改文字的重命名场景。
+fn remap_node_items<T>(
+    old_nodes: &[crate::render::MindNode],
+    new_nodes: &[crate::render::MindNode],
+    items: Vec<(usize, T)>,
+) -> Vec<(usize, T)> {
+    let same_count = old_nodes.len() == new_nodes.len();
+    let mut used: Vec<usize> = Vec::new();
+    let mut out = Vec::new();
+    for (idx, payload) in items {
+        let Some(old) = old_nodes.get(idx) else {
+            continue;
+        };
+        let mut found = new_nodes
+            .iter()
+            .position(|n| n.label == old.label && n.depth == old.depth && !used.contains(&n.line));
+        if found.is_none() {
+            found = new_nodes
+                .iter()
+                .position(|n| n.label == old.label && !used.contains(&n.line));
+        }
+        if found.is_none()
+            && same_count
+            && let Some(n) = new_nodes.get(idx)
+            && n.depth == old.depth
+            && !used.contains(&n.line)
+        {
+            found = Some(idx);
+        }
+        if let Some(i) = found {
+            used.push(new_nodes[i].line);
+            out.push((i, payload));
+        }
+    }
+    out.sort_by_key(|(i, _)| *i);
+    out
 }
 
 impl MarkdApp {
@@ -895,6 +937,828 @@ impl MarkdApp {
         self.status =
             format!("已{describe} HTML 片段：点这一块进编辑态可直接改标签，导出 HTML 原样保留");
         self.html_dialog.open = false;
+    }
+
+    /// 打开「插入思维导图」画布编辑器：默认给一棵可改的小树。
+    pub(super) fn open_mindmap_dialog(&mut self) {
+        let seq = self.mindmap_dialog.open_seq.wrapping_add(1);
+        self.mindmap_dialog = MindMapDialog {
+            open: true,
+            text: MINDMAP_OUTLINE.to_string(),
+            selected_line: Some(0),
+            editing_line: None,
+            edit_buffer: String::new(),
+            edit_rect: None,
+            drag: None,
+            target_block: None,
+            ribbon_tab: 0,
+            outline_collapsed: false,
+            open_seq: seq,
+            pos: None,
+            settings_open: false,
+            skeleton_open: false,
+            settings_tab: 0,
+            canvas_scroll: egui::Vec2::ZERO,
+            drag_scroll0: egui::Vec2::ZERO,
+            canvas_centered: false,
+            style: MindStyle::default(),
+            custom_styles: Vec::new(),
+            focus_text: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            find_open: false,
+            find: String::new(),
+            replace: String::new(),
+            zoom: 1.0,
+            pan_mode: false,
+            detached: true,
+            prompt: None,
+            prompt_text: String::new(),
+            fill_hex: "FFFFFF".to_string(),
+            recent_colors: Vec::new(),
+            picker_more: false,
+            picker_type: false,
+        };
+    }
+
+    /// 打开已有思维导图块进行编辑。把 Mermaid 源码归一成「一行一节点」的大纲，
+    /// 这样画布上报的行号与编辑器里的行号一一对应。
+    pub(super) fn open_mindmap_dialog_for(&mut self, idx: usize) {
+        let Some(crate::ast::Block::Diagram { code, .. }) = self.doc.blocks.get(idx) else {
+            return;
+        };
+        let code = code.clone();
+        let mut style = crate::render::parse_mind_style(&code);
+        // 旧文档里可能存着拖动坐标，打开编辑时先回到自动布局，避免节点重叠。
+        style.clear_positions();
+        let text = crate::render::parse_mindmap(&code)
+            .iter()
+            .map(|n| format!("{}{}", " ".repeat(n.depth * 4), n.label))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let fill_hex = style
+            .fill
+            .map(|c| format!("{:02X}{:02X}{:02X}", c.r(), c.g(), c.b()))
+            .unwrap_or_else(|| "FFFFFF".to_string());
+        let seq = self.mindmap_dialog.open_seq.wrapping_add(1);
+        self.mindmap_dialog = MindMapDialog {
+            open: true,
+            text: if text.is_empty() {
+                MINDMAP_OUTLINE.to_string()
+            } else {
+                text
+            },
+            selected_line: Some(0),
+            editing_line: None,
+            edit_buffer: String::new(),
+            edit_rect: None,
+            drag: None,
+            target_block: Some(idx),
+            ribbon_tab: 0,
+            outline_collapsed: false,
+            open_seq: seq,
+            pos: None,
+            settings_open: false,
+            skeleton_open: false,
+            settings_tab: 0,
+            canvas_scroll: egui::Vec2::ZERO,
+            drag_scroll0: egui::Vec2::ZERO,
+            canvas_centered: false,
+            style,
+            custom_styles: self.mindmap_dialog.custom_styles.clone(),
+            focus_text: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            find_open: false,
+            find: String::new(),
+            replace: String::new(),
+            zoom: 1.0,
+            pan_mode: false,
+            detached: true,
+            prompt: None,
+            prompt_text: String::new(),
+            fill_hex,
+            recent_colors: Vec::new(),
+            picker_more: false,
+            picker_type: false,
+        };
+    }
+
+    /// 双击 / F2 / 右键「编辑主题」共用的行内编辑入口。
+    pub(super) fn mindmap_begin_edit(&mut self, line: usize, rect: egui::Rect) {
+        let label = self
+            .mindmap_dialog
+            .text
+            .lines()
+            .nth(line)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        self.mindmap_dialog.selected_line = Some(line);
+        self.mindmap_dialog.editing_line = Some(line);
+        self.mindmap_dialog.edit_buffer = label;
+        self.mindmap_dialog.edit_rect = Some(rect);
+    }
+
+    /// 画布上双击节点后按 Enter 提交：只替换这一行的文字，缩进和结构不动。
+    pub(super) fn mindmap_commit_edit(&mut self) {
+        let Some(line) = self.mindmap_dialog.editing_line else {
+            return;
+        };
+        let label = self.mindmap_dialog.edit_buffer.trim().to_string();
+        if !label.is_empty() {
+            let mut lines: Vec<String> = self
+                .mindmap_dialog
+                .text
+                .lines()
+                .map(str::to_string)
+                .collect();
+            if let Some(target) = lines.get_mut(line) {
+                let indent = Self::outline_indent(target.as_str());
+                *target = format!("{}{}", " ".repeat(indent), label);
+            }
+            self.commit_outline(lines, line);
+        }
+        self.mindmap_dialog.editing_line = None;
+        self.mindmap_dialog.edit_buffer.clear();
+        self.mindmap_dialog.edit_rect = None;
+    }
+
+    /// 拖动节点：坐标存进样式，随围栏一起落盘；左侧/右侧留 8pt 边距避免拖出画布。
+    pub(super) fn mindmap_move_node(&mut self, line: usize, center: egui::Vec2, half: egui::Vec2) {
+        let x = center.x.max(half.x + 8.0);
+        let y = center.y.max(half.y + 8.0);
+        self.mindmap_dialog
+            .style
+            .set_position(line, egui::vec2(x, y));
+    }
+
+    /// 选中节点在大纲树里的序号（用于摘要等以节点为单位的样式）。
+    /// 选中行失效时回落到中心主题（序号 0）。
+    pub(super) fn mindmap_selected_index(&self) -> usize {
+        let Some(line) = self.mindmap_dialog.selected_line else {
+            return 0;
+        };
+        crate::render::parse_mindmap(&self.mindmap_dialog.text)
+            .iter()
+            .position(|n| n.line == line)
+            .unwrap_or(0)
+    }
+
+    /// 「摘要」：给选中主题挂一个括号气泡；文字留空则移除。
+    pub(super) fn mindmap_add_summary(&mut self, text: &str) {
+        let idx = self.mindmap_selected_index();
+        self.mindmap_dialog.style.set_summary(idx, text);
+    }
+
+    /// 文字改动后，按节点文字把摘要重新锚定到新的节点序号。
+    /// 文字匹配优先（插入 / 重排都能跟随节点）；节点数量没变时再按序号兜底，
+    /// 覆盖「只改了一个节点的文字」这种重命名场景。
+    pub(super) fn mindmap_remap_summaries(&mut self, old_text: &str) {
+        if self.mindmap_dialog.style.summaries.is_empty() {
+            return;
+        }
+        let old_nodes = crate::render::parse_mindmap(old_text);
+        let new_nodes = crate::render::parse_mindmap(&self.mindmap_dialog.text);
+        let items = std::mem::take(&mut self.mindmap_dialog.style.summaries);
+        self.mindmap_dialog.style.summaries = remap_node_items(&old_nodes, &new_nodes, items);
+    }
+
+    /// 「标注」：给选中主题挂一个气泡；文字留空则移除。
+    pub(super) fn mindmap_add_annotation(&mut self, text: &str) {
+        let idx = self.mindmap_selected_index();
+        self.mindmap_dialog.style.set_annotation(idx, text);
+    }
+
+    /// 标注同样按节点文字重新锚定。
+    pub(super) fn mindmap_remap_annotations(&mut self, old_text: &str) {
+        if self.mindmap_dialog.style.annotations.is_empty() {
+            return;
+        }
+        let old_nodes = crate::render::parse_mindmap(old_text);
+        let new_nodes = crate::render::parse_mindmap(&self.mindmap_dialog.text);
+        let items = std::mem::take(&mut self.mindmap_dialog.style.annotations);
+        self.mindmap_dialog.style.annotations = remap_node_items(&old_nodes, &new_nodes, items);
+    }
+
+    /// 外框同样按节点文字重新锚定，避免增删节点后框到别的主题上。
+    pub(super) fn mindmap_remap_frames(&mut self, old_text: &str) {
+        if self.mindmap_dialog.style.frames.is_empty() {
+            return;
+        }
+        let old_nodes = crate::render::parse_mindmap(old_text);
+        let new_nodes = crate::render::parse_mindmap(&self.mindmap_dialog.text);
+        let items: Vec<(usize, ())> = std::mem::take(&mut self.mindmap_dialog.style.frames)
+            .into_iter()
+            .map(|i| (i, ()))
+            .collect();
+        self.mindmap_dialog.style.frames = remap_node_items(&old_nodes, &new_nodes, items)
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect();
+    }
+
+    /// 「复位位置」：清掉所有手动坐标，回到自动布局并重新居中画布。
+    pub(super) fn mindmap_reset_positions(&mut self) {
+        self.mindmap_dialog.style.clear_positions();
+        self.mindmap_dialog.drag = None;
+        self.mindmap_dialog.drag_scroll0 = egui::Vec2::ZERO;
+        self.mindmap_dialog.canvas_scroll = egui::Vec2::ZERO;
+        self.mindmap_dialog.canvas_centered = false;
+    }
+
+    /// 拖动节点时自动吸附：横向贴近同层节点就对齐到那一列，纵向贴近兄弟就对齐到那一行。
+    /// 阈值之外的坐标保持自由，避免强拽时被“吸住”。
+    pub(super) fn mindmap_snap_node_center(
+        &self,
+        line: usize,
+        center: egui::Vec2,
+        nodes: &[(usize, egui::Rect)],
+        origin: egui::Vec2,
+    ) -> egui::Vec2 {
+        let lines: Vec<String> = self
+            .mindmap_dialog
+            .text
+            .lines()
+            .map(str::to_string)
+            .collect();
+        if line >= lines.len() {
+            return center;
+        }
+        let indent = Self::outline_indent(lines[line].as_str());
+        let siblings = Self::mindmap_sibling_lines(&lines, line);
+        let mut snapped = center;
+        // 列对齐：同缩进（同一层）的节点共用 x。
+        let mut best_x = 40.0f32;
+        for (other, rect) in nodes {
+            if *other == line || *other >= lines.len() {
+                continue;
+            }
+            if Self::outline_indent(lines[*other].as_str()) != indent {
+                continue;
+            }
+            let other_center = rect.center().to_vec2() - origin;
+            let dx = (other_center.x - center.x).abs();
+            if dx < best_x {
+                best_x = dx;
+                snapped.x = other_center.x;
+            }
+        }
+        // 行对齐：同一父节点下的兄弟节点，吸附最近的槽位。
+        let mut best_y = 18.0f32;
+        for sibling in siblings {
+            if sibling == line {
+                continue;
+            }
+            if let Some((_, rect)) = nodes.iter().find(|(l, _)| *l == sibling) {
+                let other_center = rect.center().to_vec2() - origin;
+                let dy = (other_center.y - center.y).abs();
+                if dy < best_y {
+                    best_y = dy;
+                    snapped.y = other_center.y;
+                }
+            }
+        }
+        snapped
+    }
+
+    /// 大纲里某一行的缩进（4 空格 = 一级；tab 也按 4 算，与解析器一致）。
+    fn outline_indent(line: &str) -> usize {
+        line.chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .map(|c| if c == '\t' { 4 } else { 1 })
+            .sum()
+    }
+
+    /// 当前选中行的子树范围：从该行到下一个缩进不超过它的非空行之前。
+    fn outline_subtree_end(lines: &[String], at: usize) -> usize {
+        let indent = Self::outline_indent(lines[at].as_str());
+        let mut end = at + 1;
+        while end < lines.len() {
+            let line = lines[end].trim();
+            if !line.is_empty() && Self::outline_indent(lines[end].as_str()) <= indent {
+                break;
+            }
+            end += 1;
+        }
+        end
+    }
+
+    /// 与拖拽节点同一父节点下的兄弟行（含自己）。用于松手时判断吸附到哪个槽位。
+    fn mindmap_sibling_lines(lines: &[String], at: usize) -> Vec<usize> {
+        let indent = Self::outline_indent(lines[at].as_str());
+        if indent == 0 {
+            return lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| !l.trim().is_empty() && Self::outline_indent(l.as_str()) == 0)
+                .map(|(i, _)| i)
+                .collect();
+        }
+        let parent = (0..at).rev().find(|&j| {
+            !lines[j].trim().is_empty() && Self::outline_indent(lines[j].as_str()) < indent
+        });
+        let parent_indent = parent
+            .map(|j| Self::outline_indent(lines[j].as_str()))
+            .unwrap_or(0);
+        let end = (at + 1..lines.len())
+            .find(|&j| {
+                !lines[j].trim().is_empty()
+                    && Self::outline_indent(lines[j].as_str()) <= parent_indent
+            })
+            .unwrap_or(lines.len());
+        let start = parent.map(|p| p + 1).unwrap_or(0);
+        (start..end)
+            .filter(|&j| {
+                !lines[j].trim().is_empty() && Self::outline_indent(lines[j].as_str()) == indent
+            })
+            .collect()
+    }
+
+    /// 拖拽松手：按落点 y 吸附到兄弟槽位，整棵子树跟着移动，然后清掉手动坐标，
+    /// 让自动布局把它排成等距固定版式（截图里那种上下对称的树）。
+    pub(super) fn mindmap_drop_node(
+        &mut self,
+        line: usize,
+        drop_y: f32,
+        nodes: &[(usize, egui::Rect)],
+    ) {
+        let lines: Vec<String> = self
+            .mindmap_dialog
+            .text
+            .lines()
+            .map(str::to_string)
+            .collect();
+        if line >= lines.len() {
+            self.mindmap_dialog.drag = None;
+            return;
+        }
+        let siblings = Self::mindmap_sibling_lines(&lines, line);
+        let Some(from) = siblings.iter().position(|&i| i == line) else {
+            self.mindmap_dialog.drag = None;
+            return;
+        };
+        // 落点上方有几个兄弟，就吸附到第几个槽位（被拖的那个不算）。
+        let mut to = 0usize;
+        for &s in &siblings {
+            if s == line {
+                continue;
+            }
+            if nodes
+                .iter()
+                .find(|(i, _)| *i == s)
+                .is_some_and(|(_, r)| r.center().y < drop_y)
+            {
+                to += 1;
+            }
+        }
+        let subtree_end = Self::outline_subtree_end(&lines, line);
+        let block: Vec<String> = lines[line..subtree_end].to_vec();
+        let mut rest = lines.clone();
+        rest.drain(line..subtree_end);
+        let insert_at = if to <= from {
+            // 往上移：插在目标兄弟之前，前面的行号不会因删除而变化。
+            siblings[to]
+        } else if to + 1 < siblings.len() {
+            // 往下移：to 是「剩下兄弟里第几个在上面」，所以插在它的下一个之前。
+            siblings[to + 1].saturating_sub(block.len())
+        } else {
+            // 拖到最后：追加到末尾。
+            rest.len()
+        };
+        for (k, text) in block.into_iter().enumerate() {
+            rest.insert(insert_at + k, text);
+        }
+        self.commit_outline(rest, insert_at);
+        // 关键：不保留任意坐标，自动布局立刻把整棵树排回固定槽位。
+        self.mindmap_dialog.style.clear_positions();
+        self.mindmap_dialog.drag = None;
+    }
+
+    /// 结构按钮共用的写回：改完重建文本，并把选中行钳在合法范围内。
+    fn commit_outline(&mut self, lines: Vec<String>, selected: usize) {
+        // 结构或文字变了就回到自动布局，避免残留的拖动坐标让节点叠在一起。
+        self.mindmap_dialog.style.clear_positions();
+        let old = self.mindmap_dialog.text.clone();
+        self.mindmap_dialog.text = lines.join("\n");
+        self.mindmap_remap_summaries(&old);
+        self.mindmap_remap_frames(&old);
+        self.mindmap_remap_annotations(&old);
+        self.mindmap_dialog.selected_line = Some(selected.min(lines.len().saturating_sub(1)));
+    }
+
+    /// 记录一次撤销快照；连续拖拽 / 输入时按帧粒度回退。
+    pub(super) fn mindmap_record_undo(&mut self, prev: &str) {
+        if prev == self.mindmap_dialog.text {
+            return;
+        }
+        if self.mindmap_dialog.undo.last().is_some_and(|s| s == prev) {
+            return;
+        }
+        self.mindmap_dialog.undo.push(prev.to_string());
+        if self.mindmap_dialog.undo.len() > 120 {
+            self.mindmap_dialog.undo.remove(0);
+        }
+        self.mindmap_dialog.redo.clear();
+    }
+
+    pub(super) fn mindmap_undo(&mut self) {
+        let Some(prev) = self.mindmap_dialog.undo.pop() else {
+            self.status = "没有可撤销的操作".to_string();
+            return;
+        };
+        let current = std::mem::replace(&mut self.mindmap_dialog.text, prev);
+        self.mindmap_dialog.redo.push(current);
+        self.mindmap_dialog.selected_line = Some(0);
+        self.mindmap_dialog.editing_line = None;
+    }
+
+    pub(super) fn mindmap_redo(&mut self) {
+        let Some(next) = self.mindmap_dialog.redo.pop() else {
+            self.status = "没有可重做的操作".to_string();
+            return;
+        };
+        let current = std::mem::replace(&mut self.mindmap_dialog.text, next);
+        self.mindmap_dialog.undo.push(current);
+        self.mindmap_dialog.selected_line = Some(0);
+        self.mindmap_dialog.editing_line = None;
+    }
+
+    /// 查找：从当前选中行往后找，命中后把选中行切到那一行。
+    pub(super) fn mindmap_find_next(&mut self) {
+        let needle = self.mindmap_dialog.find.trim().to_lowercase();
+        if needle.is_empty() {
+            self.status = "请输入要查找的文字".to_string();
+            return;
+        }
+        let lines: Vec<String> = self
+            .mindmap_dialog
+            .text
+            .lines()
+            .map(str::to_string)
+            .collect();
+        if lines.is_empty() {
+            return;
+        }
+        let start = self
+            .mindmap_dialog
+            .selected_line
+            .unwrap_or(0)
+            .min(lines.len() - 1);
+        for k in 0..lines.len() {
+            let i = (start + k) % lines.len();
+            if lines[i].to_lowercase().contains(&needle) {
+                self.mindmap_dialog.selected_line = Some(i);
+                self.status = format!("找到：第 {} 行", i + 1);
+                return;
+            }
+        }
+        self.status = format!("没有找到「{}」", self.mindmap_dialog.find.trim());
+    }
+
+    /// 只替换当前行（或往后第一个命中的行）里的第一处内容。
+    pub(super) fn mindmap_replace_one(&mut self) {
+        let find = self.mindmap_dialog.find.clone();
+        let rep = self.mindmap_dialog.replace.clone();
+        if find.is_empty() {
+            self.status = "请输入要查找的文字".to_string();
+            return;
+        }
+        let mut lines: Vec<String> = self
+            .mindmap_dialog
+            .text
+            .lines()
+            .map(str::to_string)
+            .collect();
+        if lines.is_empty() {
+            return;
+        }
+        let start = self
+            .mindmap_dialog
+            .selected_line
+            .unwrap_or(0)
+            .min(lines.len() - 1);
+        for k in 0..lines.len() {
+            let i = (start + k) % lines.len();
+            let lower = lines[i].to_lowercase();
+            let Some(pos) = lower.find(&find.to_lowercase()) else {
+                continue;
+            };
+            let end = pos + find.to_lowercase().len();
+            let (Some(before), Some(after)) = (lines[i].get(..pos), lines[i].get(end..)) else {
+                continue;
+            };
+            lines[i] = format!("{before}{rep}{after}");
+            self.commit_outline(lines, i);
+            self.status = format!("已替换第 {} 行的第一处", i + 1);
+            return;
+        }
+        self.status = format!("没有找到「{find}」");
+    }
+
+    pub(super) fn mindmap_replace_all(&mut self) {
+        let find = self.mindmap_dialog.find.clone();
+        let rep = self.mindmap_dialog.replace.clone();
+        if find.is_empty() {
+            self.status = "请输入要查找的文字".to_string();
+            return;
+        }
+        let needle = find.to_lowercase();
+        let mut out = String::new();
+        let mut rest = self.mindmap_dialog.text.as_str();
+        let mut count = 0usize;
+        loop {
+            let Some(pos) = rest.to_lowercase().find(&needle) else {
+                out.push_str(rest);
+                break;
+            };
+            let end = pos + needle.len();
+            let (Some(before), Some(after)) = (rest.get(..pos), rest.get(end..)) else {
+                out.push_str(rest);
+                break;
+            };
+            out.push_str(before);
+            out.push_str(&rep);
+            count += 1;
+            rest = after;
+        }
+        if count == 0 {
+            self.status = format!("没有找到「{find}」");
+            return;
+        }
+        self.mindmap_dialog.text = out;
+        self.status = format!("已替换 {count} 处");
+    }
+
+    /// 在选中节点下插入一个带前缀的子节点（标注 / 超链接 / 概要共用）。
+    pub(super) fn mindmap_insert_child_label(&mut self, prefix: &str, text: &str) {
+        let mut lines: Vec<String> = self
+            .mindmap_dialog
+            .text
+            .lines()
+            .map(str::to_string)
+            .collect();
+        if lines.is_empty() {
+            lines.push("中心主题".to_string());
+        }
+        let at = self
+            .mindmap_dialog
+            .selected_line
+            .unwrap_or(0)
+            .min(lines.len() - 1);
+        let indent = Self::outline_indent(lines[at].as_str()) + 4;
+        let text = text.trim();
+        let label = if text.is_empty() {
+            format!("{prefix}新节点")
+        } else {
+            format!("{prefix}{text}")
+        };
+        lines.insert(at + 1, format!("{}{label}", " ".repeat(indent)));
+        self.commit_outline(lines, at + 1);
+    }
+
+    /// 图标：去掉已有 emoji 前缀后换成新的；空串 = 清除图标。
+    pub(super) fn mindmap_apply_icon(&mut self, icon: &str) {
+        const ICONS: &[&str] = &["📌", "✅", "⚠️", "💡", "🚀", "❤️", "⭐", "🖼"];
+        let mut lines: Vec<String> = self
+            .mindmap_dialog
+            .text
+            .lines()
+            .map(str::to_string)
+            .collect();
+        if lines.is_empty() {
+            return;
+        }
+        let at = self
+            .mindmap_dialog
+            .selected_line
+            .unwrap_or(0)
+            .min(lines.len() - 1);
+        let label = lines[at].trim_start();
+        let rest = ICONS
+            .iter()
+            .find_map(|i| label.strip_prefix(i))
+            .unwrap_or(label)
+            .trim_start();
+        let prefix = &lines[at][..lines[at].len() - label.len()];
+        let label = if icon.is_empty() {
+            rest.to_string()
+        } else {
+            format!("{icon} {rest}")
+        };
+        lines[at] = format!("{prefix}{label}");
+        self.commit_outline(lines, at);
+    }
+
+    /// 离线「AI 伴写」：给选中节点补三个通用子主题，不依赖网络。
+    pub(super) fn mindmap_ai_expand(&mut self) {
+        let mut lines: Vec<String> = self
+            .mindmap_dialog
+            .text
+            .lines()
+            .map(str::to_string)
+            .collect();
+        if lines.is_empty() {
+            lines.push("中心主题".to_string());
+        }
+        let at = self
+            .mindmap_dialog
+            .selected_line
+            .unwrap_or(0)
+            .min(lines.len() - 1);
+        let indent = Self::outline_indent(lines[at].as_str()) + 4;
+        for (k, label) in ["背景", "关键点", "下一步"].into_iter().enumerate() {
+            lines.insert(at + 1 + k, format!("{}{label}", " ".repeat(indent)));
+        }
+        self.commit_outline(lines, at + 1);
+        self.status = "AI 伴写（离线模板）：已补全 3 个子主题".to_string();
+    }
+
+    /// 给选中节点加一个子节点，并选中它，接着可以直接在左侧改文字。
+    pub(super) fn mindmap_add_child(&mut self) {
+        let mut lines: Vec<String> = self
+            .mindmap_dialog
+            .text
+            .lines()
+            .map(str::to_string)
+            .collect();
+        if lines.is_empty() {
+            lines.push("中心主题".to_string());
+        }
+        let at = self
+            .mindmap_dialog
+            .selected_line
+            .unwrap_or(0)
+            .min(lines.len() - 1);
+        let indent = Self::outline_indent(lines[at].as_str()) + 4;
+        lines.insert(at + 1, format!("{}新节点", " ".repeat(indent)));
+        self.commit_outline(lines, at + 1);
+    }
+
+    /// 在选中节点所在子树之后加同级节点。
+    pub(super) fn mindmap_add_sibling(&mut self) {
+        let mut lines: Vec<String> = self
+            .mindmap_dialog
+            .text
+            .lines()
+            .map(str::to_string)
+            .collect();
+        if lines.is_empty() {
+            lines.push("中心主题".to_string());
+        }
+        let at = self
+            .mindmap_dialog
+            .selected_line
+            .unwrap_or(0)
+            .min(lines.len() - 1);
+        let indent = Self::outline_indent(lines[at].as_str());
+        let end = Self::outline_subtree_end(&lines, at);
+        lines.insert(end, format!("{}新节点", " ".repeat(indent)));
+        self.commit_outline(lines, end);
+    }
+
+    /// 在选中节点上方插入一个父主题：新节点占据原位置，原节点及其子树下降一级。
+    pub(super) fn mindmap_add_parent(&mut self) {
+        let mut lines: Vec<String> = self
+            .mindmap_dialog
+            .text
+            .lines()
+            .map(str::to_string)
+            .collect();
+        if lines.is_empty() {
+            lines.push("中心主题".to_string());
+        }
+        let at = self
+            .mindmap_dialog
+            .selected_line
+            .unwrap_or(0)
+            .min(lines.len() - 1);
+        let indent = Self::outline_indent(lines[at].as_str());
+        if indent == 0 {
+            self.status = "中心主题不能再加父主题".to_string();
+            return;
+        }
+        let end = Self::outline_subtree_end(&lines, at);
+        for line in &mut lines[at..end] {
+            line.insert_str(0, "    ");
+        }
+        lines.insert(at, format!("{}新节点", " ".repeat(indent)));
+        self.commit_outline(lines, at);
+    }
+
+    /// 删除选中节点及其子树；删空时保留一个根节点，免得预览变成空白框。
+    pub(super) fn mindmap_remove(&mut self) {
+        let mut lines: Vec<String> = self
+            .mindmap_dialog
+            .text
+            .lines()
+            .map(str::to_string)
+            .collect();
+        if lines.is_empty() {
+            return;
+        }
+        let at = self
+            .mindmap_dialog
+            .selected_line
+            .unwrap_or(0)
+            .min(lines.len() - 1);
+        let end = Self::outline_subtree_end(&lines, at);
+        lines.drain(at..end);
+        if lines.is_empty() {
+            lines.push("中心主题".to_string());
+        }
+        let selected = at.min(lines.len() - 1);
+        self.commit_outline(lines, selected);
+    }
+
+    /// 升级/降级：选中节点连同子树一起缩进。根节点不能升到负缩进。
+    pub(super) fn mindmap_shift(&mut self, delta: i32) {
+        let mut lines: Vec<String> = self
+            .mindmap_dialog
+            .text
+            .lines()
+            .map(str::to_string)
+            .collect();
+        if lines.is_empty() {
+            return;
+        }
+        let at = self
+            .mindmap_dialog
+            .selected_line
+            .unwrap_or(0)
+            .min(lines.len() - 1);
+        let indent = Self::outline_indent(lines[at].as_str());
+        if delta < 0 && indent == 0 {
+            self.status = "根节点不能再升级".to_string();
+            return;
+        }
+        let end = Self::outline_subtree_end(&lines, at);
+        for line in &mut lines[at..end] {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let old = Self::outline_indent(line.as_str());
+            let new = (old as i32 + delta * 4).max(0) as usize;
+            let rest = line.trim_start();
+            *line = format!("{}{rest}", " ".repeat(new));
+        }
+        self.commit_outline(lines, at);
+    }
+
+    /// 弹窗点「插入 / 完成」：大纲 + 样式包回标准 ```mermaid mindmap 围栏。
+    /// 新建时整块插入；从渲染快的「编辑」进来时原地替换那一块。
+    pub(super) fn confirm_mindmap_dialog(&mut self) {
+        let mut body = self.mindmap_dialog.text.trim().to_string();
+        if body.is_empty() {
+            self.status = "请先写思维导图大纲，或用默认的中心主题".to_string();
+            self.mindmap_dialog.focus_text = true;
+            return;
+        }
+        // 允许从别处粘来完整 Mermaid 源码：去掉重复的 `mindmap` 头行即可。
+        if body
+            .lines()
+            .next()
+            .is_some_and(|l| l.trim().eq_ignore_ascii_case("mindmap"))
+        {
+            body = body
+                .lines()
+                .skip(1)
+                .collect::<Vec<_>>()
+                .join("\n")
+                .trim()
+                .to_string();
+        }
+        if self.mindmap_dialog.editing_line.is_some() {
+            self.mindmap_commit_edit();
+            body = self.mindmap_dialog.text.trim().to_string();
+        }
+        // 写入文档前不保留临时拖动坐标，保证下次打开是干净的自动布局。
+        self.mindmap_dialog.style.clear_positions();
+        let styled = crate::render::with_mind_style(&body, &self.mindmap_dialog.style);
+        // 原生思维导图围栏，不再写成 Mermaid。
+        let source = format!("```mindmap\n{styled}\n```");
+        if let Some(idx) = self.mindmap_dialog.target_block {
+            if matches!(
+                self.doc.blocks.get(idx),
+                Some(crate::ast::Block::Diagram { .. })
+            ) {
+                self.doc.record();
+                self.doc.edit_block(idx, &source);
+                self.editor.active = idx;
+                self.on_changed();
+                self.status = "思维导图已更新".to_string();
+            } else {
+                self.status = "原思维导图块已经不在了，改为插入新的一块".to_string();
+                editor::insert_rendered_block(&mut self.doc, &mut self.editor, &source);
+                self.on_changed();
+            }
+        } else {
+            editor::insert_rendered_block(&mut self.doc, &mut self.editor, &source);
+            self.on_changed();
+            self.status = "已插入思维导图：点这一块右上「编辑」可继续改".to_string();
+        }
+        self.mindmap_dialog.open = false;
+        self.mindmap_dialog.detached = false;
     }
 
     /// 附件地址落文档前的形状：远程链接原样；本地绝对路径尽量转成相对文档的

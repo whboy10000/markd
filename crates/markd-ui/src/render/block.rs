@@ -1139,7 +1139,9 @@ pub fn render_block(
                 });
                 r.response.interact(Sense::click())
             }
-            Block::Diagram { code, .. } => {
+            Block::Diagram {
+                kind: dkind, code, ..
+            } => {
                 let folded = env.folded.contains(&idx);
                 // 折叠动画：与代码块一致。
                 let openness = env.ctx.animate_value_with_time(
@@ -1156,16 +1158,34 @@ pub fn render_block(
                     .find(|l| !l.trim().is_empty())
                     .map(|l| l.trim().to_lowercase())
                     .unwrap_or_default();
+                // 原生思维导图由围栏类型决定，不再依赖首行是不是 "mindmap"；
+                // 旧文档里的 ```mermaid + mindmap 仍然兼容。
+                let is_mindmap = *dkind == DiagramKind::MindMap || kind.starts_with("mindmap");
                 let r = panel_frame(theme).show(ui, |ui| {
                     // 功能栏：左语言 + 右操作按钮（默认 mermaid，选其它语言即转为普通代码块）。
                     code_header_frame(theme).show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            if let Some(l) = language_combo(ui, ("diagram_lang", idx), "mermaid") {
+                            if let Some(l) = language_combo(
+                                ui,
+                                ("diagram_lang", idx),
+                                if is_mindmap { "mindmap" } else { "mermaid" },
+                            ) {
                                 new_lang = Some(l);
                             }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
+                                    if is_mindmap {
+                                        if ui
+                                            .button(
+                                                egui::RichText::new("编辑").size(theme.body * 0.85),
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::Default)
+                                            .clicked()
+                                        {
+                                            env.actions.push(Action::EditMindMap(idx));
+                                        }
+                                    }
                                     let fold_label = if folded { "展开" } else { "折叠" };
                                     if ui
                                         .button(
@@ -1219,7 +1239,9 @@ pub fn render_block(
                         let body_resp = ui
                             .scope(|ui| {
                                 ui.set_opacity(openness);
-                                if kind.starts_with("pie") {
+                                if is_mindmap {
+                                    draw_mindmap(ui, code, theme)
+                                } else if kind.starts_with("pie") {
                                     draw_pie(ui, code, theme)
                                 } else if kind.starts_with("sequencediagram") {
                                     draw_sequence(ui, code, theme)
@@ -1243,8 +1265,6 @@ pub fn render_block(
                                     draw_git(ui, code, theme)
                                 } else if kind.starts_with("timeline") {
                                     draw_timeline(ui, code, theme)
-                                } else if kind.starts_with("mindmap") {
-                                    draw_mindmap(ui, code, theme)
                                 } else if kind.starts_with("quadrantchart") {
                                     draw_quadrant(ui, code, theme)
                                 } else if kind.starts_with("xychart") {
