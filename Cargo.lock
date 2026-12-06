@@ -2024,7 +2024,7 @@ dependencies = [
 
 [[package]]
 name = "markd"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "eframe",
  "egui",
@@ -2036,7 +2036,7 @@ dependencies = [
 
 [[package]]
 name = "markd-core"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "markd-core-ast",
  "markd-core-command",
@@ -2049,7 +2049,7 @@ dependencies = [
 
 [[package]]
 name = "markd-core-ast"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "memmap2",
  "pulldown-cmark",
@@ -2057,11 +2057,11 @@ dependencies = [
 
 [[package]]
 name = "markd-core-command"
-version = "2026.12.4"
+version = "2026.12.7"
 
 [[package]]
 name = "markd-core-document"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "markd-core-ast",
  "serde_json",
@@ -2070,7 +2070,7 @@ dependencies = [
 
 [[package]]
 name = "markd-core-export"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "markd-core-ast",
  "markd-core-document",
@@ -2079,7 +2079,7 @@ dependencies = [
 
 [[package]]
 name = "markd-core-media"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2097,11 +2097,11 @@ dependencies = [
 
 [[package]]
 name = "markd-core-pandoc"
-version = "2026.12.4"
+version = "2026.12.7"
 
 [[package]]
 name = "markd-core-theme"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "egui",
  "serde",
@@ -2109,7 +2109,7 @@ dependencies = [
 
 [[package]]
 name = "markd-platform"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "core-graphics",
  "egui",
@@ -2119,7 +2119,7 @@ dependencies = [
 
 [[package]]
 name = "markd-ui"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "arboard",
  "chrono",
@@ -2142,7 +2142,7 @@ dependencies = [
 
 [[package]]
 name = "markd-ui-chart"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "base64 0.22.1",
  "egui",
@@ -2154,7 +2154,7 @@ dependencies = [
 
 [[package]]
 name = "markd-ui-clipboard"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "arboard",
  "egui",
@@ -2163,7 +2163,7 @@ dependencies = [
 
 [[package]]
 name = "markd-ui-editor"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "egui",
  "image",
@@ -2179,7 +2179,7 @@ dependencies = [
 
 [[package]]
 name = "markd-ui-features"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "egui",
  "markd-core",
@@ -2189,7 +2189,7 @@ dependencies = [
 
 [[package]]
 name = "markd-ui-icons"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "egui",
  "resvg",
@@ -2197,7 +2197,7 @@ dependencies = [
 
 [[package]]
 name = "markd-ui-image-insert"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "egui",
  "image",
@@ -2206,7 +2206,7 @@ dependencies = [
 
 [[package]]
 name = "markd-ui-mindmap"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "base64 0.22.1",
  "egui",
@@ -2217,7 +2217,7 @@ dependencies = [
 
 [[package]]
 name = "markd-ui-render"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "ab_glyph",
  "egui",
@@ -2238,7 +2238,7 @@ dependencies = [
 
 [[package]]
 name = "markd-ui-settings"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "egui",
  "image",
@@ -2249,7 +2249,7 @@ dependencies = [
 
 [[package]]
 name = "markd-ui-shared"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "egui",
  "markd-core-ast",
@@ -2257,7 +2257,7 @@ dependencies = [
 
 [[package]]
 name = "markd-ui-terminal"
-version = "2026.12.4"
+version = "2026.12.7"
 dependencies = [
  "egui",
  "markd-core",
