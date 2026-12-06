@@ -17,7 +17,6 @@ mod gantt;
 mod git;
 mod journey;
 mod kanban;
-mod mindmap;
 mod packet;
 mod pie;
 mod quadrant;
@@ -33,9 +32,12 @@ mod xychart;
 
 pub use self::{
     blockdiagram::*, boxes::*, c4::*, class::*, cynefin::*, er::*, flow::*, gantt::*, git::*,
-    journey::*, kanban::*, mindmap::*, packet::*, pie::*, quadrant::*, radar::*, railroad::*,
-    requirement::*, sankey::*, sequence::*, swimlane::*, timeline::*, treemap::*, xychart::*,
+    journey::*, kanban::*, packet::*, pie::*, quadrant::*, radar::*, railroad::*, requirement::*,
+    sankey::*, sequence::*, swimlane::*, timeline::*, treemap::*, xychart::*,
 };
+
+// 思维导图已拆分为独立 crate `markd-ui-mindmap`，这里整体重导出以保持原有路径兼容。
+pub use markd_ui_mindmap::*;
 
 /// 无法识别的图表源码：按代码保真显示（绝不乱画）。
 pub fn raw_code(ui: &mut egui::Ui, code: &str, theme: &Theme) -> egui::Response {

@@ -945,7 +945,7 @@ fn insert_tab_mindmap_dialog_writes_mermaid_block() {
     let src = app.doc.source();
     assert!(
         src.starts_with(
-            "第一段文字\n```mindmap\n@style layout=both theme=ocean shape=round bg=none font=16 fill=none border=none bw=1.2 line=none lw=1.4\n中心主题"
+            "第一段文字\n```mindmap\n@style layout=both theme=dawn shape=round bg=none font=18 fill=none border=none bw=1.2 line=none lw=1.4 rainbow=1 palette=0 family=puhuiti\n中心主题"
         ),
         "应整块插入原生 ```mindmap 围栏：{src:?}"
     );
@@ -1146,11 +1146,11 @@ fn mindmap_dialog_renders_compact_controls_and_zoom() {
             .map(|(_, x)| x)
     };
     let tab_start = text_center_x("开始").expect("开始页签");
-    let tab_end = text_center_x("插入").expect("插入页签");
+    let tab_end = text_center_x("导出").expect("导出页签");
     let tab_mid = (tab_start + tab_end) / 2.0;
     assert!(
         (tab_mid - 640.0).abs() < 40.0,
-        "三个页签应整体居中，实际中点 {tab_mid:.1}（开始 {tab_start:.1} / 插入 {tab_end:.1}）"
+        "四个页签应整体居中，实际中点 {tab_mid:.1}（开始 {tab_start:.1} / 导出 {tab_end:.1}）"
     );
     assert!(
         has_text(&shapes, "✕"),
@@ -1160,14 +1160,21 @@ fn mindmap_dialog_renders_compact_controls_and_zoom() {
         !has_text(&shapes, "关闭"),
         "不再保留重复的「关闭」按钮；实际文字：{texts:?}"
     );
-    assert!(!has_text(&shapes, "导出图片"), "导出图片只在插入页出现");
+    assert!(!has_text(&shapes, "导出图片"), "导出图片只在导出页出现");
 
     app.mindmap_dialog.ribbon_tab = 2;
     for _ in 0..3 {
         shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
     }
-    assert!(has_text(&shapes, "导出图片"));
     assert!(has_text(&shapes, "AI 伴写"));
+    assert!(!has_text(&shapes, "导出图片"));
+
+    app.mindmap_dialog.ribbon_tab = 3;
+    for _ in 0..3 {
+        shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
+    }
+    assert!(has_text(&shapes, "导出图片"));
+    assert!(has_text(&shapes, "导出 PDF"));
 
     app.mindmap_dialog.zoom = 1.2;
     for _ in 0..2 {

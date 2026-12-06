@@ -335,6 +335,36 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
             );
         }
         "search" => painter_search_icon(painter, rect, Color32::TRANSPARENT, fg),
+        "zoom_in" | "zoom_out" => {
+            painter.circle_stroke(c + egui::vec2(-1.0, -1.0), 6.5, stroke);
+            painter.line_segment(
+                [c + egui::vec2(3.6, 3.6), c + egui::vec2(9.5, 9.5)],
+                stroke,
+            );
+            painter.line_segment(
+                [c + egui::vec2(-4.5, -1.0), c + egui::vec2(2.5, -1.0)],
+                stroke,
+            );
+            if icon == "zoom_in" {
+                painter.line_segment(
+                    [c + egui::vec2(-1.0, -4.5), c + egui::vec2(-1.0, 2.5)],
+                    stroke,
+                );
+            }
+        }
+        "fit" => {
+            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let corner = c + egui::vec2(8.0 * dx, 7.0 * dy);
+                painter.line_segment(
+                    [corner, corner + egui::vec2(-4.5 * dx, 0.0)],
+                    stroke,
+                );
+                painter.line_segment(
+                    [corner, corner + egui::vec2(0.0, -4.5 * dy)],
+                    stroke,
+                );
+            }
+        }
         "paragraph" => text("P", 21.0, c),
         "h1" => text("H1", 18.0, c),
         "h2" => text("H2", 18.0, c),
@@ -577,13 +607,21 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
         }
         "watermark" => text("WM", 12.0, c),
         "width" => {
-            painter.line_segment(
-                [c + egui::vec2(-11.0, -5.0), c + egui::vec2(11.0, -5.0)],
-                egui::Stroke::new(3.2, fg),
+            // 两个小方框由一条斜线相连，表示连线宽度。
+            let a = egui::Rect::from_center_size(c + egui::vec2(-6.0, -4.0), egui::vec2(8.0, 8.0));
+            let b = egui::Rect::from_center_size(c + egui::vec2(6.0, 4.0), egui::vec2(8.0, 8.0));
+            painter.line_segment([a.center(), b.center()], egui::Stroke::new(1.5, fg));
+            painter.rect_stroke(
+                a,
+                egui::CornerRadius::same(2),
+                egui::Stroke::new(1.5, fg),
+                egui::StrokeKind::Inside,
             );
-            painter.line_segment(
-                [c + egui::vec2(-11.0, 5.0), c + egui::vec2(11.0, 5.0)],
-                egui::Stroke::new(1.2, fg),
+            painter.rect_stroke(
+                b,
+                egui::CornerRadius::same(2),
+                egui::Stroke::new(1.5, fg),
+                egui::StrokeKind::Inside,
             );
         }
         // 外框：虚线圆角方框 + 中间一个实心小方块。
@@ -634,6 +672,159 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                 egui::Color32::TRANSPARENT,
                 egui::Stroke::new(1.8, fg),
             ));
+        }
+        // 展开：三行主题 + 向下箭头。
+        "expand" => {
+            for dy in [-6.0_f32, 0.0, 6.0] {
+                painter.line_segment(
+                    [c + egui::vec2(-9.0, dy), c + egui::vec2(1.0, dy)],
+                    egui::Stroke::new(1.6, fg),
+                );
+            }
+            painter.line_segment(
+                [c + egui::vec2(7.0, -5.0), c + egui::vec2(7.0, 4.0)],
+                egui::Stroke::new(1.6, fg),
+            );
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    c + egui::vec2(7.0, 6.0),
+                    c + egui::vec2(4.0, 3.0),
+                    c + egui::vec2(10.0, 3.0),
+                ],
+                fg,
+                egui::Stroke::NONE,
+            ));
+        }
+        // 收起：左右两个向内箭头，表示折叠子树。
+        "collapse" => {
+            for dir in [-1.0_f32, 1.0] {
+                let edge = c + egui::vec2(9.0 * dir, 0.0);
+                painter.line_segment(
+                    [edge, edge + egui::vec2(-4.0 * dir, 0.0)],
+                    egui::Stroke::new(1.6, fg),
+                );
+                for dy in [-4.0_f32, 4.0] {
+                    painter.line_segment(
+                        [
+                            edge + egui::vec2(0.0, dy),
+                            edge + egui::vec2(-4.0 * dir, dy * 0.6),
+                        ],
+                        egui::Stroke::new(1.6, fg),
+                    );
+                }
+            }
+        }
+        // 主题宽度：方框 + 左右双向箭头。
+        "topic_width" => {
+            painter.rect_stroke(
+                egui::Rect::from_center_size(c, egui::vec2(22.0, 14.0)),
+                egui::CornerRadius::same(2),
+                egui::Stroke::new(1.5, fg),
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment(
+                [c + egui::vec2(-7.0, 0.0), c + egui::vec2(7.0, 0.0)],
+                egui::Stroke::new(1.5, fg),
+            );
+            for dir in [-1.0_f32, 1.0] {
+                let tip = c + egui::vec2(7.0 * dir, 0.0);
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        tip,
+                        tip + egui::vec2(-4.0 * dir, -3.0),
+                        tip + egui::vec2(-4.0 * dir, 3.0),
+                    ],
+                    fg,
+                    egui::Stroke::NONE,
+                ));
+            }
+        }
+        // 主题间距：左侧竖线 + 三条水平线，表示行距。
+        "spacing" => {
+            painter.line_segment(
+                [c + egui::vec2(-9.0, -7.0), c + egui::vec2(-9.0, 7.0)],
+                egui::Stroke::new(1.5, fg),
+            );
+            for dy in [-5.0_f32, 0.0, 5.0] {
+                painter.line_segment(
+                    [c + egui::vec2(-6.0, dy), c + egui::vec2(8.0, dy)],
+                    egui::Stroke::new(1.5, fg),
+                );
+            }
+        }
+        // 边框类型：虚线方框。
+        "border_type" => {
+            let r = egui::Rect::from_center_size(c, egui::vec2(22.0, 17.0));
+            let edge = |a: egui::Pos2, b: egui::Pos2| {
+                let len = (b - a).length();
+                if len <= 0.0 {
+                    return;
+                }
+                let dir = (b - a) / len;
+                let mut t = 0.0;
+                while t < len {
+                    let end = (t + 3.0).min(len);
+                    painter.line_segment([a + dir * t, a + dir * end], egui::Stroke::new(1.5, fg));
+                    t = end + 2.0;
+                }
+            };
+            edge(r.left_top(), r.right_top());
+            edge(r.right_top(), r.right_bottom());
+            edge(r.right_bottom(), r.left_bottom());
+            edge(r.left_bottom(), r.left_top());
+        }
+        // 边框颜色：方框描边 + 右下角色块。
+        "border_color" => {
+            painter.rect_stroke(
+                egui::Rect::from_center_size(c + egui::vec2(-2.0, -2.0), egui::vec2(20.0, 16.0)),
+                egui::CornerRadius::same(3),
+                egui::Stroke::new(1.6, fg),
+                egui::StrokeKind::Inside,
+            );
+            painter.rect_filled(
+                egui::Rect::from_center_size(c + egui::vec2(8.0, 6.0), egui::vec2(9.0, 9.0)),
+                egui::CornerRadius::same(2),
+                fg,
+            );
+        }
+        // 连线颜色：一条线段 + 右下角色块。
+        "line_color" => {
+            painter.line_segment(
+                [c + egui::vec2(-11.0, -4.0), c + egui::vec2(3.0, -4.0)],
+                egui::Stroke::new(1.6, fg),
+            );
+            painter.line_segment(
+                [c + egui::vec2(3.0, -4.0), c + egui::vec2(9.0, 2.0)],
+                egui::Stroke::new(1.6, fg),
+            );
+            painter.rect_filled(
+                egui::Rect::from_center_size(c + egui::vec2(-4.0, 6.0), egui::vec2(10.0, 10.0)),
+                egui::CornerRadius::same(2),
+                fg,
+            );
+        }
+        // 连线类型的四个预览图标：按当前选择动态画在按钮上。
+        "connector_curve"
+        | "connector_round_elbow"
+        | "connector_sharp_elbow"
+        | "connector_round_branch"
+        | "connector_curve_branch"
+        | "connector_line_branch" => {
+            let kind = match icon {
+                "connector_curve" => crate::render::MindConnector::Curve,
+                "connector_round_elbow" => crate::render::MindConnector::RoundElbow,
+                "connector_sharp_elbow" => crate::render::MindConnector::SharpElbow,
+                "connector_round_branch" => crate::render::MindConnector::RoundBranch,
+                "connector_curve_branch" => crate::render::MindConnector::CurveBranch,
+                _ => crate::render::MindConnector::LineBranch,
+            };
+            crate::render::paint_connector_icon(
+                painter,
+                kind,
+                egui::Rect::from_center_size(c, egui::vec2(rect.width().min(34.0), 14.0)),
+                fg,
+                1.6,
+            );
         }
         "canvas" => {
             let r = egui::Rect::from_center_size(c, egui::vec2(25.0, 19.0));
@@ -790,6 +981,32 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                 egui::CornerRadius::same(3),
                 stroke,
                 egui::StrokeKind::Outside,
+            );
+        }
+        "relation" => {
+            // 关联：右上角小圆环引出一条 S 曲线，箭头落在左下。
+            let ring = c + egui::vec2(6.0, -6.5);
+            painter.circle_stroke(ring, 3.2, egui::Stroke::new(1.4, fg));
+            let start = ring + egui::vec2(-2.0, 2.2);
+            let end = c + egui::vec2(-8.5, 7.5);
+            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [
+                    start,
+                    c + egui::vec2(5.0, 7.0),
+                    c + egui::vec2(-3.0, 7.0),
+                    end,
+                ],
+                false,
+                Color32::TRANSPARENT,
+                egui::Stroke::new(1.4, fg),
+            ));
+            painter.line_segment(
+                [end, end + egui::vec2(1.0, -4.6)],
+                egui::Stroke::new(1.4, fg),
+            );
+            painter.line_segment(
+                [end, end + egui::vec2(4.6, -1.2)],
+                egui::Stroke::new(1.4, fg),
             );
         }
         "anchor" => {
