@@ -10,7 +10,12 @@
 A desktop Markdown editor built from scratch in pure Rust + egui. No web kernel, no Tauri/Electron, no off-the-shelf editor component — from Markdown parsing to every pixel on screen, Markd draws it all itself.
 
 ![Markd light theme](assets/screenshots/main-light.png)
+
+*Light theme: callouts, annotation underlines, tables and in-place editing*
+
 ![Markd dark theme](assets/screenshots/main-dark.png)
+
+*Dark theme: the same document, with syntax and math colors driven by the theme*
 
 ## Why Markd
 
@@ -26,19 +31,51 @@ A desktop Markdown editor built from scratch in pure Rust + egui. No web kernel,
 
 **The current block shows source; every other block renders live.** Click any paragraph to edit it — that block turns into Markdown source so you can edit characters precisely; move focus away and it returns to rich text. You keep the intuitiveness of WYSIWYG editors like Typora without auto-formatting "eating" details in your source file — indentation, blank lines and original marker order all survive untouched.
 
+## Native mind map
+
+Insert → Mind Map opens a movable, resizable canvas editor: an indented outline on the left, a live preview on the right; click to select, double-click to rename, drag nodes around. On drop, a node snaps into its sibling slot and the tree re-layouts. You can switch between right / left / both-sides layouts, pick from **35 node shapes**, 51 palettes, font size, fill, border and connector styles, canvas background and watermarks, plus frames, annotations, summaries and relationship lines. The canvas supports panning, zooming and a collapsible outline.
+
+In the document it remains a plain `mindmap` fence (`mermaid` is accepted too): the body is just an indented outline, and style directives live on an `@style` line — no proprietary binary format.
+
+````markdown
+```mindmap
+mindmap
+@style layout=both theme=ocean font=14
+    root((Markd))
+        Editing
+            Hybrid View
+            Annotations
+        Export
+            HTML
+            PDF
+```
+````
+
+![Native mind map editor](assets/screenshots/mindmap.png)
+
+The export tab writes PNG / JPG / SVG / PDF, and can also export the same map as an outline, table, FreeMind (.mm), Markdown, OPML or PPT-friendly indented text.
+
 ## Features
 
-**Editing** Block-level WYSIWYG for headings, paragraphs, quotes, lists (including task lists), tables, code blocks, math, Mermaid, images, attachments (a lone `PDF` / `Word` / `Excel` link), footnotes, YAML front matter and `[TOC]`; continuous cross-block drag selection (the active block stays in edit mode so layout doesn't jump); right-click "Copy as / Paste as" for Markdown, plain text and HTML; 30+ shortcuts with `F1` cheatsheet; inline `==highlight==` as a first-class marker alongside bold, italic, strikethrough and inline code, fully nestable. The toolbar's line-break button drops a `<br>` at the caret — it forces a break in paragraphs, list items and table cells alike, and clicking into that block reveals the raw tag (partial-source mode). Insert → Embedded HTML drops `<span style="color:red; font-size:18px">` coloured text, a `<div style="background:#eee; padding:10px">` callout box or an `<hr>` rule into the body — the file stays plain Markdown and these tags are standard HTML; other renderers keep the tag semantics, but whether they apply the styles depends on the target renderer. An attachment is just a plain Markdown link in the file (other renderers keep reading it as a link) — Markd turns it into a file card: local files open in the system default app, remote ones download to `~/.markd/attachments` in the background and open when done.
+**Editing** Block-level WYSIWYG for headings, paragraphs, quotes, lists (including task lists), tables, code blocks, math, Mermaid, mind maps, images, attachments (a lone `PDF` / `Word` / `Excel` link), footnotes, YAML front matter and `[TOC]`; continuous cross-block drag selection (the active block stays in edit mode so layout doesn't jump); right-click "Copy as / Paste as" for Markdown, plain text and HTML; 30+ shortcuts with `F1` cheatsheet; inline `==highlight==` as a first-class marker alongside bold, italic, strikethrough and inline code, fully nestable. Font colors, five callout styles and annotations all use standard HTML tags. The toolbar's line-break button inserts a real newline in paragraphs and table cells (the break happens immediately, the caret lands at the start of the next line, and table writes turn it into `<br>`), and a `<br>` tag in headings / quotes / lists; clicking into that block reveals the raw tag (partial-source mode). Insert → Embedded HTML drops `<span style="color:red; font-size:18px">` coloured text, a `<div style="background:#eee; padding:10px">` box or an `<hr>` rule into the body — the file stays plain Markdown and these tags are standard HTML; other renderers keep the tag semantics, but whether the styles apply depends on the renderer. An attachment is just a normal Markdown link (other renderers still see a link); Markd draws it as a card by extension — local files open in the system default app, remote files are downloaded to `~/.markd/attachments` in the background and opened automatically.
 
-**Markdown** ATX / Setext headings, ordered / unordered / nested lists, nested quotes, links, images, horizontal rules, hard breaks; GFM tables with alignment, strikethrough, task lists and fenced code blocks; super / subscript, autolinks and auto-numbered `[^1]` footnotes; top-of-file YAML front matter rendered as its own code-block panel, never mixed into the body.
+**Callouts & annotations** Five GitHub-style callouts — `> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!CAUTION]`, `[!WARNING]` — each with its own icon and semantic color; the body inside is regular Markdown, and pressing Enter in edit mode continues the `> ` prefix. Annotations are written as `<span data-note="text" data-tag="label">content</span>`: rendered as a dashed underline, with a hover bubble showing the tag, note and metadata. Exported HTML ships the same pure-CSS interaction with no JavaScript.
+
+**Images & image hosts** Paste a screenshot, use the menu / `Cmd + Ctrl + I`, or drag a file in; drag the lower-right handle to resize, and the width is written back as `{width=N}`. Image insertion has three modes — local / cloud / both. In "both" mode the image is local first, then uploaded in the background and swapped for a public URL; you can also choose to keep the local link. Eight hosts are supported: GitHub, Gitee, Alibaba Cloud OSS, Qiniu Kodo, Volcano Engine TOS, Baidu BOS, Huawei OBS and Tencent COS. Path templates accept `{year}` `{month}` `{day}` `{random}` `{filename}` and more. Right-click a single image to "Upload to cloud / Upload and replace"; the toolbar's "Images to cloud" action converts every local image in the document to a durable public link in one go.
+
+**Markdown** Embedded HTML tags (`<span style>` color and size, `<div style>` background boxes, `<br>` breaks, `<hr>` rules, `<span data-note>` annotations), ATX / Setext headings, ordered / unordered / nested lists, nested quotes, links, images, horizontal rules, hard breaks; GFM tables with alignment, strikethrough, task lists and fenced code blocks; super / subscript, autolinks and auto-numbered `[^1]` footnotes; top-of-file YAML front matter rendered as its own code-block panel, never mixed into the body.
 
 **Math & diagrams** Inline `$...$`, display `$$...$$` and fenced `math` syntaxes; inline math aligns to the text baseline, display math is centered and scales down uniformly when too wide. RaTeX lays LaTeX out into a display list, lyon tessellates it and epaint `Mesh` draws it straight to GPU — **no PNG, no texture upload, no bitmap cache**; shapes are cached by (formula, font size, display mode). 25+ Mermaid diagram types (flowchart / sequence / gantt / mindmap / sankey / kanban / C4 and more) are all self-rendered — no mermaid.js.
 
-**Code & workspace** In-house lexical highlighting: 10 colour families (Rust / Python / JavaScript / C-like / Markup / CSS / data formats / Shell / SQL / generic), per-language line and block comment syntax, and dedicated keyword tables for Dockerfile, Makefile, CMake, Terraform, Nginx, Lua, Haskell, Ruby, Go, LaTeX, MATLAB, Julia, R, Elixir, Clojure, Solidity and GraphQL. A 460+ row language dropdown where every spelling is its own entry — `cpp`/`c++`/`cxx`/`cc`, `dart`/`flutter`, `yaml`/`yml`/`k8s`/`github-actions` — clicking a row writes exactly that spelling into the fence, and aliases highlight identically. One-click copy, line numbers, current-line highlight. Folder workspaces scan with a 4,000-file / 60k-entry safety net, plus outline jumping, `Cmd/Ctrl+Shift+O` quick open, `[[wiki-link]]` backlink graph, full-text search, writing statistics, version snapshots and drag-to-open.
+**Code & workspace** In-house lexical highlighting: 10 colour families (Rust / Python / JavaScript / C-like / Markup / CSS / data formats / Shell / SQL / generic), per-language line and block comment syntax, and dedicated keyword tables for Dockerfile, Makefile, CMake, Terraform, Nginx, Lua, Haskell, Ruby, Go, LaTeX, MATLAB, Julia, R, Elixir, Clojure, Solidity and GraphQL. A 460+ row language dropdown where every spelling is its own entry — `cpp`/`c++`/`cxx`/`cc`, `dart`/`flutter`, `yaml`/`yml`/`k8s`/`github-actions` — clicking a row writes exactly that spelling into the fence, and aliases highlight identically. One-click copy, a VS Code-style line-number gutter that widens with the line count, and current-line highlight. Folder workspaces scan with a 4,000-file / 60k-entry safety net, plus outline jumping, `Cmd/Ctrl+Shift+O` quick open, `[[wiki-link]]` backlink graph, full-text search, writing statistics, version snapshots and drag-to-open.
+
+**Navigation & anchors** Outline jumping, command palette, in-document find / replace, workspace-wide search and a backlink graph. Insert → Anchor generates GitHub-compatible heading slugs and supports same-file jumps, cross-file jumps, custom ids and hand-written `<a id="…">`; HTML export and `[TOC]` share the same anchor allocation, so every table-of-contents entry lands in the right place.
 
 **Writing & terminal** Source mode, focus mode `F8` (only the current paragraph stays bright), typewriter mode `F9` (the editing line stays centered) and configurable auto-save. A PTY-based interactive shell supports colored output and alternate-screen apps (vim / less / htop); panel resizing syncs rows and columns (`SIGWINCH`). When the terminal has focus, every app shortcut except `Cmd/Ctrl+J` is handed to the shell.
 
-**Export & appearance** Self-contained HTML export with CSS, math, highlighting, Mermaid and table styles all inlined — printable to PDF from any browser. A lone attachment link exports as a file bar with "Download" and "Open in new tab" (absolute local paths become `file://` URLs). Light / dark themes drive both syntax and math colors; a macOS native menu bar plus custom title bar; 220+ SVG icons embedded at compile time and rasterized once at runtime.
+**Export** Self-contained HTML export with CSS, math, highlighting, Mermaid and table styles all inlined — printable to PDF from any browser. A lone attachment link exports as a file bar with "Download" and "Open in new tab"; a Bilibili video fence becomes a playable `<iframe>`; absolute local paths become `file://` URLs. **Pandoc 3.14 is bundled**, and the tool tab's "Pandoc export" offers about 55 output formats (Word, EPUB, LaTeX, reStructuredText, AsciiDoc and more). "Export PDF" drives headless Chrome / Edge / Chromium, adding a printed table of contents and PDF sidebar bookmarks automatically.
+
+**Appearance & settings** Light / dark themes drive syntax and math colors, with 15 theme colors individually overridable. The settings window has nine icon-labelled categories, search, toggle switches and "Restore defaults". A macOS native menu bar plus custom title bar; 220+ SVG icons embedded at compile time and rasterized once at runtime.
 
 ## Quick start
 
@@ -75,6 +112,7 @@ sudo apt-get install -y libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev \
 | `Cmd/Ctrl + Shift + O` | Quick open |
 | `Cmd/Ctrl + N` | New document |
 | `Cmd/Ctrl + P` | Command palette |
+| `Cmd/Ctrl + ,` | Preferences |
 | `Cmd/Ctrl + 1 / 2 / 3` | Heading level 1 / 2 / 3 |
 | `Cmd/Ctrl + B / I / K` | Bold / Italic / Link (paste URL in a popup) |
 | ``Cmd/Ctrl + Shift + ` `` | Inline code |
@@ -94,16 +132,27 @@ sudo apt-get install -y libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev \
 
 ## Architecture
 
-A Cargo workspace with strictly one-way dependency flow:
+A Cargo workspace with strictly one-way dependencies. `markd-core` is the business facade, while `markd-ui` is split into small crates by UI responsibility:
 
 ```text
-markd (bin)            entry point + icon resources
-└─ markd-ui            app / editor / render / terminal / sidebar / icons
-   └─ markd-platform   macOS native menu (muda) / font loading
-      └─ markd-core    ast / document / command / export / workspace / image_host / theme
+markd (bin)                 entry point + icon resources
+└─ markd-ui                app / window orchestration / global action dispatch
+   ├─ markd-ui-editor       editor viewport, Hybrid View, selection and input
+   ├─ markd-ui-render       block rendering, inline widgets, image and attachment cards
+   ├─ markd-ui-mindmap      native mind-map canvas, layout cache and SVG / bitmap export
+   ├─ markd-ui-chart        self-rendered math and Mermaid
+   ├─ markd-ui-settings     preferences window
+   ├─ markd-ui-terminal     PTY terminal
+   ├─ markd-ui-image-insert image insertion and image-host upload
+   ├─ markd-ui-clipboard    clipboard access
+   ├─ markd-ui-features     command palette, find, statistics and other panels
+   ├─ markd-ui-icons        compile-time SVG icons
+   ├─ markd-ui-shared       shared types between UI crates
+   └─ markd-platform        macOS native menu bar (muda) / font loading
+      └─ markd-core         facade: ast / document / command / export / media / pandoc / theme
 ```
 
-Inside `markd-ui`: `app/` state and action dispatch, `editor/` editor and viewport culling, `render/` block rendering, `terminal/` PTY, `sidebar.rs` file tree and search, `icons.rs` compile-time icons.
+`markd-core` is split by responsibility too: `markd-core-ast` (parsing and lossless round-trip), `markd-core-document` (block model and edit operations), `markd-core-command` (command table), `markd-core-export` (HTML export), `markd-core-media` (workspace, image hosts, attachments, config), `markd-core-pandoc` (Pandoc process wrapper) and `markd-core-theme` (colors and themes).
 
 ## Performance: measured on a 10-million-character file
 
@@ -132,6 +181,7 @@ The point of all of this is that **per-frame cost does not scale with document l
 | Source mode caches by revision and lays out only ~200 lines near the viewport, with spacers keeping scroll length | Cold frame 6.6 s → **460 ms**; per frame 113 ms → 15.7 ms |
 | Virtualized sidebar lists | Backlink index 307 ms / 254 MB → 0.25 ms / 0.2 MB |
 | Explicit-width layout, icons rasterized once, RaTeX zero rasterization | Three costs independent of document size |
+| Mind-map layout cached by subtree fingerprint, only the changed branch re-laid out, no repaint requests while idle | Editing one node re-lays out only its branch |
 | Lazy workspace, scanned in the background only when a panel opens | No synchronous scanning at startup |
 | Dev builds optimize only dependencies with `opt-level = 3` | `cargo run` is day-to-day fast, own code stays debuggable |
 
@@ -139,7 +189,7 @@ Reproduce the measurements (they require `MARKD_STRESS=1`, so plain `cargo test`
 
 ```bash
 MARKD_STRESS=1 MARKD_STRESS_TARGET=10000000 \
-  cargo test --release -p markd-ui stress -- --nocapture --test-threads=1
+  cargo test --release -p markd-ui-editor stress -- --nocapture --test-threads=1
 ```
 
 Reference point at 1M characters / 24,420 blocks: open pipeline read 4.4 + parse 49.9 + outline 0.8 + stats 0.1 ms; idle 1.2 ms, scroll 4.0 ms, keypress 2.5 ms; 137 MB resident; HTML export 189.9 ms; full-text scan 2.6 ms parallel vs 9.9 ms serial.
@@ -152,17 +202,18 @@ Configuration and version snapshots live under `~/.markd/` in the user directory
 
 | Path | Purpose |
 | --- | --- |
-| `config.json` | Theme, font, font size, auto-save, image-host token, etc. |
+| `config.json` | Theme, font, font size, auto-save, image-host tokens, Pandoc and PDF settings, etc. |
 | `folds.json` | Block fold state, keyed by absolute document path |
 | `fonts/` | Custom fonts (Regular weight preferred) |
 | `assets/` | Where inserted images are written locally |
+| `attachments/` | Remote attachment download cache, keyed by URL hash |
 | `snapshots/` | Version snapshots (time machine), indexed by `snapshots/index.json` |
 
-Body text uses **Alibaba PuHuiTi 3.0** by default: detected automatically when installed; otherwise place the font file in `~/.markd/fonts/` or install it into a system font directory; if nothing is found it falls back to system fonts. Code blocks always use a monospace font.
+Body text uses **Alibaba PuHuiTi 3.0** by default: detected automatically when installed; otherwise place the font file in `~/.markd/fonts/` or install it into a system font directory; if nothing is found it falls back to system fonts. Inline code / code blocks / code groups use the bundled **JetBrains Mono** for Latin text (no installation needed), with the same PuHuiTi fallback for Chinese.
 
 ## Build
 
-GitHub Actions builds on macOS / Windows / Linux automatically (`.github/workflows/build.yml`): every push to `main` / `master` and every PR runs compile & tests with artifacts uploaded as Actions Artifacts; pushing a `v*` / `20*` tag creates a Release automatically — macOS produces Intel / Apple Silicon / universal DMGs (`scripts/package-macos.sh`, same logic locally and in CI), Linux produces `.deb` / `.rpm` / `.tar.gz`, and Windows produces an NSIS installer. CI runners are pinned (`ubuntu-26.04` / `macos-latest` / `windows-latest`) — we don't chase `*-latest` to avoid migration banners.
+GitHub Actions builds on macOS / Windows / Linux automatically (`.github/workflows/build.yml`): every push to `main` / `master` and every PR runs compile & tests with artifacts uploaded as Actions Artifacts; pushing a `v*` / `20*` tag creates a Release automatically — macOS produces Intel / Apple Silicon / universal DMGs (`scripts/package-macos.sh`, same logic locally and in CI), Linux produces `.deb` / `.rpm` / `.tar.gz`, and Windows produces an NSIS installer. All three platforms bundle **Pandoc 3.14** via `scripts/fetch-pandoc.sh`; the third-party license text lives in `packaging/third-party/PANDOC-LICENSE.md`. CI runners are pinned (`ubuntu-26.04` / `macos-latest` / `windows-latest`) — we don't chase `*-latest` to avoid migration banners.
 
 ## License
 

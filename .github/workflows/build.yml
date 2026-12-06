@@ -72,7 +72,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # Pandoc 官方包单个 26~42 MB，缓存下载结果省去每次构建的重复流量。
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: vendor/.cache
           key: pandoc-${{ runner.os }}-3.14

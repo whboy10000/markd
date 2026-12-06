@@ -10,7 +10,12 @@
 纯 Rust + egui 从零实现的桌面 Markdown 编辑器。不套 Web 内核，不用 Tauri/Electron，不依赖现成的编辑器组件——从 Markdown 解析到屏幕上的每一个像素，都由 Markd 自己绘制。
 
 ![Markd 浅色主题](assets/screenshots/main-light.png)
+
+*浅色主题：内容提示框、批注下划线、表格与选区编辑*
+
 ![Markd 深色主题](assets/screenshots/main-dark.png)
+
+*深色主题：同一份文档，主题同时驱动正文、语法与公式配色*
 
 ## 为什么是 Markd
 
@@ -26,19 +31,51 @@
 
 **当前块显示源码，其余块实时渲染。** 点击任意段落进入编辑态，那一块变回 Markdown 源码供你精确修改字符；焦点移开，立即回到富文本。既有 Typora 式 WYSIWYG 的直观，又不会被自动格式化「吃掉」源文件里的细节——缩进、空行、原始标记顺序都原样保留。
 
+## 原生思维导图
+
+插入 → 思维导图会打开一个可拖动、可缩放的画布编辑器：左侧是缩进大纲，右侧实时预览，可点选、双击改字、拖动节点；松手时节点自动吸附到兄弟槽位重排，也可直接切换向右 / 向左 / 双侧布局。编辑器提供 **35 种节点形状**、51 套配色、字号 / 填充 / 边框 / 连线样式、画布背景与水印，以及外框、标注、概要、关系线；画布支持平移、缩放与大纲折叠。
+
+文档里仍是一个普通的 `mindmap` 围栏（写 `mermaid` 也认），正文就是缩进大纲，样式写在 `@style` 行，不写私有二进制：
+
+````markdown
+```mindmap
+mindmap
+@style layout=both theme=ocean font=14
+    root((Markd))
+        编辑
+            Hybrid View
+            批注
+        导出
+            HTML
+            PDF
+```
+````
+
+![原生思维导图编辑器](assets/screenshots/mindmap.png)
+
+导出一栏支持 PNG / JPG / SVG / PDF，也能把同一张图导成大纲、表格、FreeMind (.mm)、Markdown、OPML 或可导入 PPT 的缩进文本。
+
 ## 功能
 
-**编辑** 标题、段落、引用、列表（含任务列表）、表格、代码块、公式、Mermaid、图片、附件（独占一段的 PDF / Word / Excel 链接）、脚注、YAML Front Matter、`[TOC]` 的全量块级所见即所得；跨块连续拖选（活动块在拖拽期间保持编辑态，布局不跳动）；右键「复制为 / 粘贴为」覆盖 Markdown、纯文本、HTML；30+ 快捷键，`F1` 随时速查；行内 `==高亮==` 与加粗、斜体、删除线、行内代码同级可嵌套；工具条「换行」按钮在普通段落和表格单元格里插真实换行（编辑态即刻断行、光标落到下一行行首，表格写回源码时自动转成 `<br>`），标题/引用/列表里插 `<br>` 标签，点进这一段时标签原样露出可改（部分源码模式）；「插入 → HTML 内嵌」把 `<span style="color:red; font-size:18px">` 的彩色大字、`<div style="background:#eee; padding:10px">` 的提示框和 `<hr>` 分割线插进正文——文件仍是普通 Markdown，这些标签是标准 HTML；其它渲染器保留标签语义，但样式是否生效取决于目标渲染器。附件在文档里就是一个普通 Markdown 链接（别的渲染器照旧当链接读），Markd 按扩展名画成附件卡片：本地文件点开即交系统默认程序，远程文件后台下载到 `~/.markd/attachments` 后自动打开。
+**编辑** 标题、段落、引用、列表（含任务列表）、表格、代码块、公式、Mermaid、思维导图、图片、附件（独占一段的 PDF / Word / Excel 链接）、脚注、YAML Front Matter、`[TOC]` 的全量块级所见即所得；跨块连续拖选（活动块在拖拽期间保持编辑态，布局不跳动）；右键「复制为 / 粘贴为」覆盖 Markdown、纯文本、HTML；30+ 快捷键，`F1` 随时速查；行内 `==高亮==` 与加粗、斜体、删除线、行内代码同级可嵌套；字体颜色、五级内容提示框与批注都走标准 HTML 标签。工具条「换行」按钮在普通段落和表格单元格里插真实换行（编辑态即刻断行、光标落到下一行行首，表格写回源码时自动转成 `<br>`），标题 / 引用 / 列表里插 `<br>` 标签，点进这一段时标签原样露出可改（部分源码模式）；「插入 → HTML 内嵌」把 `<span style="color:red; font-size:18px">` 的彩色大字、`<div style="background:#eee; padding:10px">` 的提示框和 `<hr>` 分割线插进正文——文件仍是普通 Markdown，这些标签是标准 HTML；其它渲染器保留标签语义，但样式是否生效取决于目标渲染器。附件在文档里就是一个普通 Markdown 链接（别的渲染器照旧当链接读），Markd 按扩展名画成附件卡片：本地文件点开即交系统默认程序，远程文件后台下载到 `~/.markd/attachments` 后自动打开。
 
-**Markdown** 内嵌 HTML 标签（`<span style>` 颜色字号、`<div style>` 背景框、`<br>` 换行、`<hr>` 分割线）、ATX / Setext 标题、有序 / 无序 / 嵌套列表、嵌套引用、链接、图片、水平线、硬换行；GFM 表格（含对齐）、删除线、任务列表、围栏代码块；上下标、自动链接、`[^1]` 脚注自动编号；顶部 YAML Front Matter 按代码块面板独立渲染，不混入正文。
+**内容提示与批注** `> [!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!CAUTION]` / `[!WARNING]` 五种 GitHub 风格提示框，各有图标与语义色，框内照常写 Markdown，编辑态回车自动续 `> ` 前缀。批注写成 `<span data-note="说明文字" data-tag="标签">正文</span>`：渲染态是虚线下划线，悬停弹出带标签、正文与元信息的气泡；导出的 HTML 带同款纯 CSS 交互，不需要脚本。
+
+**图片与图床** 粘贴截图、菜单 / `Cmd + Ctrl + I`、拖拽文件三种插入方式，拖动右下角手柄即可缩放，宽度以 `{width=N}` 写回源码。图片插入分「本地模式 / 云端模式 / 两者共存」三档：共存时先本地可见、后台上传成功后换公网 URL，也可设置保留本地链接。支持 GitHub、Gitee、阿里云 OSS、七牛云 Kodo、火山引擎 TOS、百度智能云 BOS、华为云 OBS、腾讯云 COS 八家图床，路径模板支持 `{year}` `{month}` `{day}` `{random}` `{filename}` 等占位符；右键单张图片可「上传到云端 / 上传覆盖」，工具页「图片上云」一键把全文本地图片换成长期有效的公网链接。
+
+**Markdown** 内嵌 HTML 标签（`<span style>` 颜色字号、`<div style>` 背景框、`<br>` 换行、`<hr>` 分割线、`<span data-note>` 批注）、ATX / Setext 标题、有序 / 无序 / 嵌套列表、嵌套引用、链接、图片、水平线、硬换行；GFM 表格（含对齐）、删除线、任务列表、围栏代码块；上下标、自动链接、`[^1]` 脚注自动编号；顶部 YAML Front Matter 按代码块面板独立渲染，不混入正文。
 
 **公式与图表** 行内 `$...$`、块级 `$$...$$`、围栏 `math` 三种语法，行内按文字基线对齐、块级居中超宽等比缩小。RaTeX 把 LaTeX 排版成显示列表，lyon 细分后交给 epaint `Mesh` 直上 GPU——**无 PNG、无纹理上传、无位图缓存**；形状按「公式串 × 字号 × 显示模式」缓存。Mermaid 25+ 种图（flowchart / sequence / gantt / mindmap / sankey / kanban / C4 等）全部自绘，不调用 mermaid.js。
 
-**代码与工作区** 自研词法高亮：10 个配色族、多种行注释与块注释语法、十几种语言专用关键字表；460+ 语言别名下拉，点谁写谁进围栏，高亮等价；一键复制、行号、当前行高亮。文件夹工作区按 4000 文件 / 6 万条目兜底扫描，配大纲跳转、`Cmd/Ctrl+Shift+O` 快速打开、`[[wiki-link]]` 双链关系图、全文搜索、写作统计、版本快照、拖拽打开。
+**代码与工作区** 自研词法高亮：10 个配色族、多种行注释与块注释语法、十几种语言专用关键字表；460+ 语言别名下拉，点谁写谁进围栏，高亮等价；一键复制、VS Code 风格行号栏（按行数动态调宽）、当前行高亮。文件夹工作区按 4000 文件 / 6 万条目兜底扫描，配大纲跳转、`Cmd/Ctrl+Shift+O` 快速打开、`[[wiki-link]]` 双链关系图、全文搜索、写作统计、版本快照、拖拽打开。
+
+**导航与锚点** 大纲跳转、命令面板、文档内查找 / 替换、工作区全文搜索、双向链接关系图。插入 → 锚点可按 GitHub 规则生成标题 slug，支持本文跳转、跨文件跳转、自定义 id 与手写 `<a id="…">`；导出 HTML 与 `[TOC]` 共用同一套锚点分配，点目录能直接跳到位。
 
 **写作与终端** 源码模式、专注模式 `F8`（只高亮当前段落）、打字机模式 `F9`（编辑行居中）、可配置间隔的自动保存。PTY 交互终端支持彩色输出与备用屏（vim / less / htop），面板缩放自动同步行列（`SIGWINCH`）；终端聚焦时除 `Cmd/Ctrl+J` 外的应用快捷键让位给 shell。
 
-**导出与外观** 自包含 HTML 导出，CSS、公式、高亮、Mermaid、表格样式全部内联，可直接用浏览器打印为 PDF；独占一段的附件链接导出成带「下载 / 新标签页打开」的附件条，本地绝对路径转成 `file://`；浅色 / 深色两套主题随语法与公式配色切换；macOS 原生菜单栏 + 自定义标题栏，220+ SVG 图标编译期嵌入、运行时一次栅格化。
+**导出** 自包含 HTML 导出，CSS、公式、高亮、Mermaid、表格样式全部内联，可直接用浏览器打印为 PDF；独占一段的附件链接导出成带「下载 / 新标签页打开」的附件条，B 站视频围栏导出成可播放的 `<iframe>`，本地绝对路径转成 `file://`。随包内置 **Pandoc 3.14**，工具页「Pandoc 导出」提供约 55 种输出格式（Word、EPUB、LaTeX、reStructuredText、AsciiDoc 等）；「PDF 导出」调用本机 Chrome / Edge / Chromium 无头打印，自动加纸面目录与 PDF 侧边栏书签。
+
+**外观与设置** 浅色 / 深色两套主题随语法与公式配色切换，15 项主题颜色可逐项覆盖；偏好设置窗口分九个带图标的分类，支持搜索、拨动开关与「恢复默认」。macOS 原生菜单栏 + 自定义标题栏，220+ SVG 图标编译期嵌入、运行时一次栅格化。
 
 ## 快速开始
 
@@ -75,6 +112,7 @@ sudo apt-get install -y libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev \
 | `Cmd/Ctrl + Shift + O` | 快速打开 |
 | `Cmd/Ctrl + N` | 新建文档 |
 | `Cmd/Ctrl + P` | 命令面板 |
+| `Cmd/Ctrl + ,` | 偏好设置 |
 | `Cmd/Ctrl + 1 / 2 / 3` | 一级 / 二级 / 三级标题 |
 | `Cmd/Ctrl + B / I / K` | 加粗 / 斜体 / 链接（弹窗粘贴地址） |
 | ``Cmd/Ctrl + Shift + ` `` | 行内代码 |
@@ -94,16 +132,27 @@ sudo apt-get install -y libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev \
 
 ## 架构
 
-Cargo workspace，依赖严格单向：
+Cargo workspace，依赖严格单向。`markd-core` 是业务门面，`markd-ui` 按界面职责继续拆成细粒度 crate：
 
 ```text
-markd (bin)            入口 + 图标资源
-└─ markd-ui            app / editor / render / terminal / sidebar / icons
-   └─ markd-platform   macOS 原生菜单栏（muda）/ 字体加载
-      └─ markd-core    ast / document / command / export / workspace / image_host / theme
+markd (bin)                 入口 + 图标资源
+└─ markd-ui                 app / 窗口编排 / 全局动作分发
+   ├─ markd-ui-editor       编辑器视口、Hybrid View、选区与输入
+   ├─ markd-ui-render       块级渲染、行内控件、图片与附件卡片
+   ├─ markd-ui-mindmap      原生思维导图画布、布局缓存与 SVG / 位图导出
+   ├─ markd-ui-chart        公式与 Mermaid 自绘
+   ├─ markd-ui-settings     偏好设置窗口
+   ├─ markd-ui-terminal     PTY 终端
+   ├─ markd-ui-image-insert 图片插入与图床上传
+   ├─ markd-ui-clipboard    剪贴板读写
+   ├─ markd-ui-features     命令面板、查找、统计等功能面板
+   ├─ markd-ui-icons        编译期 SVG 图标
+   ├─ markd-ui-shared       跨 UI crate 的公共类型
+   └─ markd-platform        macOS 原生菜单栏（muda）/ 字体加载
+      └─ markd-core         门面：ast / document / command / export / media / pandoc / theme
 ```
 
-其中 `markd-ui` 细分：`app/` 状态与动作分发、`editor/` 编辑器与视口裁剪、`render/` 块级渲染、`terminal/` PTY、`sidebar.rs` 文件树与搜索、`icons.rs` 编译期图标。
+`markd-core` 内部同样按职责拆开：`markd-core-ast`（解析与无损往返）、`markd-core-document`（块模型与编辑操作）、`markd-core-command`（命令表）、`markd-core-export`（HTML 导出）、`markd-core-media`（工作区、图床、附件、配置）、`markd-core-pandoc`（Pandoc 进程封装）、`markd-core-theme`（配色与主题）。
 
 ## 性能：1000 万字单文件实测
 
@@ -132,6 +181,7 @@ markd (bin)            入口 + 图标资源
 | 源码模式按文档修订号缓存，并只排版视口附近约 200 行、上下占位撑开滚动区 | 冷首帧 6.6 s → **460 ms**；每帧 113 ms → 15.7 ms |
 | 侧栏虚拟列表 | 双链索引 307 ms / 254 MB → 0.25 ms / 0.2 MB |
 | 显式宽度排版、图标一次栅格化、RaTeX 零栅格化 | 三项成本与规模无关 |
+| 思维导图按「子树指纹」缓存布局，只重算改动分支，静止时不请求重绘 | 改一个节点只重排所在分支 |
 | 工作区懒加载，仅在面板打开时后台扫描 | 启动不同步扫盘 |
 | dev 构建只给依赖开 `opt-level = 3` | `cargo run` 可日用，自身仍可断点 |
 
@@ -139,7 +189,7 @@ markd (bin)            入口 + 图标资源
 
 ```bash
 MARKD_STRESS=1 MARKD_STRESS_TARGET=10000000 \
-  cargo test --release -p markd-ui stress -- --nocapture --test-threads=1
+  cargo test --release -p markd-ui-editor stress -- --nocapture --test-threads=1
 ```
 
 中小体量参考（1M 字 / 24,420 块）：打开流水线读盘 4.4 + 解析 49.9 + 大纲 0.8 + 统计 0.1 ms，静置 1.2 ms、滚动 4.0 ms、敲字 2.5 ms，常驻 137 MB，HTML 导出 189.9 ms，搜索并行 2.6 ms / 串行 9.9 ms。
@@ -152,17 +202,18 @@ MARKD_STRESS=1 MARKD_STRESS_TARGET=10000000 \
 
 | 路径 | 用途 |
 | --- | --- |
-| `config.json` | 主题、字体、字号、自动保存、图床令牌等 |
+| `config.json` | 主题、字体、字号、自动保存、图床令牌、Pandoc 与 PDF 设置等 |
 | `folds.json` | 块折叠状态，按文档绝对路径记录 |
 | `fonts/` | 自定义字体（优先 Regular 字重） |
 | `assets/` | 插入图片写入的本地资产目录 |
+| `attachments/` | 远程附件下载缓存，按地址哈希分目录 |
 | `snapshots/` | 版本快照（时间机器），索引在 `snapshots/index.json` |
 
 正文默认使用 **阿里巴巴普惠体 3.0**：系统已安装会自动识别；未安装时可把字体文件放到 `~/.markd/fonts/`，或安装到系统字体目录；都找不到则回退系统中文字体。行内代码 / 代码块 / 代码组的英文字体是随包内置的 **JetBrains Mono**（无需安装），中文同样回退到普惠体 3.0。
 
 ## 构建
 
-GitHub Actions 在 macOS / Windows / Linux 三平台自动构建（`.github/workflows/build.yml`）：push 到 `main` / `master` 或提 PR 时编译并测试，产物上传为 Actions Artifacts；推送 `v*` / `20*` 标签时自动创建 Release——macOS 产出 Intel / Apple Silicon / 通用三种 DMG（`scripts/package-macos.sh`，本地与 CI 同一份逻辑），Linux 产出 `.deb` / `.rpm` / `.tar.gz`，Windows 产出 NSIS 安装程序。CI runner 版本固定（`ubuntu-26.04` / `macos-latest` / `windows-latest`），不追 `*-latest` 以避免迁移横幅。
+GitHub Actions 在 macOS / Windows / Linux 三平台自动构建（`.github/workflows/build.yml`）：push 到 `main` / `master` 或提 PR 时编译并测试，产物上传为 Actions Artifacts；推送 `v*` / `20*` 标签时自动创建 Release——macOS 产出 Intel / Apple Silicon / 通用三种 DMG（`scripts/package-macos.sh`，本地与 CI 同一份逻辑），Linux 产出 `.deb` / `.rpm` / `.tar.gz`，Windows 产出 NSIS 安装程序。三个平台都通过 `scripts/fetch-pandoc.sh` 随包分发 **Pandoc 3.14**，第三方授权文本在 `packaging/third-party/PANDOC-LICENSE.md`。CI runner 版本固定（`ubuntu-26.04` / `macos-latest` / `windows-latest`），不追 `*-latest` 以避免迁移横幅。
 
 ## 许可
 
