@@ -946,18 +946,27 @@ impl MarkdApp {
             open: true,
             text: MINDMAP_OUTLINE.to_string(),
             selected_line: Some(0),
+            select_all: false,
             editing_line: None,
             edit_buffer: String::new(),
             edit_rect: None,
             drag: None,
             target_block: None,
             ribbon_tab: 0,
-            outline_collapsed: false,
+            outline_collapsed: true,
             open_seq: seq,
             pos: None,
             settings_open: false,
             skeleton_open: false,
+            skeleton_fold_open: true,
+            layout_open: true,
+            spacing_branch_vertical: false,
+            spacing_child_vertical: false,
             settings_tab: 0,
+            text_open: true,
+            structure_open: true,
+            shape_open: true,
+            branch_open: true,
             canvas_scroll: egui::Vec2::ZERO,
             drag_scroll0: egui::Vec2::ZERO,
             canvas_centered: false,
@@ -975,9 +984,30 @@ impl MarkdApp {
             prompt: None,
             prompt_text: String::new(),
             fill_hex: "FFFFFF".to_string(),
+            text_hex: String::new(),
             recent_colors: Vec::new(),
             picker_more: false,
             picker_type: false,
+            line_hex: "FFFFFF".to_string(),
+            line_recent_colors: Vec::new(),
+            line_picker_more: false,
+            border_hex: "FFFFFF".to_string(),
+            border_recent_colors: Vec::new(),
+            border_picker_more: false,
+            canvas_hex: "FFFFFF".to_string(),
+            canvas_recent_colors: Vec::new(),
+            canvas_picker_more: false,
+            gap_branch_vertical: false,
+            gap_child_vertical: false,
+            relation_target: None,
+            export_open: false,
+            export_format: Default::default(),
+            export_high_quality: true,
+            export_watermark: Default::default(),
+            export_watermark_text: String::new(),
+            export_transparent: false,
+            export_selected_only: true,
+            export_preview_zoom: 1.0,
         };
     }
 
@@ -1000,6 +1030,18 @@ impl MarkdApp {
             .fill
             .map(|c| format!("{:02X}{:02X}{:02X}", c.r(), c.g(), c.b()))
             .unwrap_or_else(|| "FFFFFF".to_string());
+        let line_hex = style
+            .line
+            .map(|c| format!("{:02X}{:02X}{:02X}", c.r(), c.g(), c.b()))
+            .unwrap_or_else(|| "FFFFFF".to_string());
+        let border_hex = style
+            .border
+            .map(|c| format!("{:02X}{:02X}{:02X}", c.r(), c.g(), c.b()))
+            .unwrap_or_else(|| "FFFFFF".to_string());
+        let canvas_hex = style
+            .bg
+            .map(|c| format!("{:02X}{:02X}{:02X}", c.r(), c.g(), c.b()))
+            .unwrap_or_else(|| "FFFFFF".to_string());
         let seq = self.mindmap_dialog.open_seq.wrapping_add(1);
         self.mindmap_dialog = MindMapDialog {
             open: true,
@@ -1009,18 +1051,27 @@ impl MarkdApp {
                 text
             },
             selected_line: Some(0),
+            select_all: false,
             editing_line: None,
             edit_buffer: String::new(),
             edit_rect: None,
             drag: None,
             target_block: Some(idx),
             ribbon_tab: 0,
-            outline_collapsed: false,
+            outline_collapsed: true,
             open_seq: seq,
             pos: None,
             settings_open: false,
             skeleton_open: false,
+            skeleton_fold_open: true,
+            layout_open: true,
+            spacing_branch_vertical: false,
+            spacing_child_vertical: false,
             settings_tab: 0,
+            text_open: true,
+            structure_open: true,
+            shape_open: true,
+            branch_open: true,
             canvas_scroll: egui::Vec2::ZERO,
             drag_scroll0: egui::Vec2::ZERO,
             canvas_centered: false,
@@ -1038,9 +1089,30 @@ impl MarkdApp {
             prompt: None,
             prompt_text: String::new(),
             fill_hex,
+            text_hex: String::new(),
             recent_colors: Vec::new(),
             picker_more: false,
             picker_type: false,
+            line_hex,
+            line_recent_colors: Vec::new(),
+            line_picker_more: false,
+            border_hex,
+            border_recent_colors: Vec::new(),
+            border_picker_more: false,
+            canvas_hex,
+            canvas_recent_colors: Vec::new(),
+            canvas_picker_more: false,
+            gap_branch_vertical: false,
+            gap_child_vertical: false,
+            relation_target: None,
+            export_open: false,
+            export_format: Default::default(),
+            export_high_quality: true,
+            export_watermark: Default::default(),
+            export_watermark_text: String::new(),
+            export_transparent: false,
+            export_selected_only: true,
+            export_preview_zoom: 1.0,
         };
     }
 
@@ -1055,6 +1127,7 @@ impl MarkdApp {
             .trim()
             .to_string();
         self.mindmap_dialog.selected_line = Some(line);
+        self.mindmap_dialog.select_all = false;
         self.mindmap_dialog.editing_line = Some(line);
         self.mindmap_dialog.edit_buffer = label;
         self.mindmap_dialog.edit_rect = Some(rect);
@@ -1156,6 +1229,194 @@ impl MarkdApp {
             .into_iter()
             .map(|(i, _)| i)
             .collect();
+    }
+
+    /// 关联线两端都要按节点文字重新锚定，避免增删节点后连到别的主题上。
+    pub(super) fn mindmap_remap_relations(&mut self, old_text: &str) {
+        if self.mindmap_dialog.style.relations.is_empty() {
+            return;
+        }
+        let old_nodes = crate::render::parse_mindmap(old_text);
+        let new_nodes = crate::render::parse_mindmap(&self.mindmap_dialog.text);
+        let remap = |idx: usize| -> Option<usize> {
+            let old = old_nodes.get(idx)?;
+            let same_count = old_nodes.len() == new_nodes.len();
+            new_nodes
+                .iter()
+                .position(|n| n.label == old.label && n.depth == old.depth)
+                .or_else(|| new_nodes.iter().position(|n| n.label == old.label))
+                .or_else(|| {
+                    same_count
+                        .then_some(idx)
+                        .filter(|&i| new_nodes.get(i).is_some_and(|n| n.depth == old.depth))
+                })
+        };
+        let items = std::mem::take(&mut self.mindmap_dialog.style.relations);
+        let mut out: Vec<crate::render::MindRelation> = Vec::new();
+        for rel in items {
+            let (Some(from), Some(to)) = (remap(rel.from), remap(rel.to)) else {
+                continue;
+            };
+            if from == to {
+                continue;
+            }
+            if let Some(entry) = out.iter_mut().find(|r| {
+                (r.from == from && r.to == to) || (r.from == to && r.to == from)
+            }) {
+                entry.label = rel.label;
+            } else {
+                out.push(crate::render::MindRelation {
+                    from,
+                    to,
+                    label: rel.label,
+                });
+            }
+        }
+        out.sort_by_key(|r| (r.from.min(r.to), r.from.max(r.to)));
+        self.mindmap_dialog.style.relations = out;
+    }
+
+    /// 「导出图片」弹窗的内容来源：整张画布，或当前选中主题的子树。
+    /// 子树导出会同时裁掉子树之外的摘要 / 外框 / 标注 / 关联。
+    pub(super) fn mindmap_export_doc(
+        &self,
+        selected_only: bool,
+    ) -> (String, crate::render::MindStyle) {
+        let code = &self.mindmap_dialog.text;
+        let style = &self.mindmap_dialog.style;
+        if !selected_only {
+            return (code.clone(), style.clone());
+        }
+        let nodes = crate::render::parse_mindmap(code);
+        if nodes.is_empty() {
+            return (code.clone(), style.clone());
+        }
+        let root = self.mindmap_selected_index().min(nodes.len() - 1);
+        let keep: Vec<usize> = (0..nodes.len())
+            .filter(|&i| {
+                let mut cur = Some(i);
+                while let Some(c) = cur {
+                    if c == root {
+                        return true;
+                    }
+                    cur = nodes[c].parent;
+                }
+                false
+            })
+            .collect();
+        if keep.len() == nodes.len() {
+            return (code.clone(), style.clone());
+        }
+        let mut map = vec![None; nodes.len()];
+        let root_depth = nodes[root].depth;
+        let mut text = String::new();
+        for (new_i, &old_i) in keep.iter().enumerate() {
+            map[old_i] = Some(new_i);
+            text.push_str(&"    ".repeat(nodes[old_i].depth - root_depth));
+            text.push_str(&nodes[old_i].label);
+            text.push('\n');
+        }
+        let remap = |i: usize| map.get(i).copied().flatten();
+        let mut sub = style.clone();
+        sub.collapsed.clear();
+        sub.positions.clear();
+        sub.summaries = style
+            .summaries
+            .iter()
+            .filter_map(|(i, t)| remap(*i).map(|n| (n, t.clone())))
+            .collect();
+        sub.frames = style.frames.iter().filter_map(|i| remap(*i)).collect();
+        sub.annotations = style
+            .annotations
+            .iter()
+            .filter_map(|(i, t)| remap(*i).map(|n| (n, t.clone())))
+            .collect();
+        sub.node_styles = style
+            .node_styles
+            .iter()
+            .filter_map(|(i, s)| remap(*i).map(|n| (n, *s)))
+            .collect();
+        sub.node_bold = style
+            .node_bold
+            .iter()
+            .filter_map(|(i, b)| remap(*i).map(|n| (n, *b)))
+            .collect();
+        sub.relations = style
+            .relations
+            .iter()
+            .filter_map(|r| {
+                let from = remap(r.from)?;
+                let to = remap(r.to)?;
+                (from != to).then(|| crate::render::MindRelation {
+                    from,
+                    to,
+                    label: r.label.clone(),
+                })
+            })
+            .collect();
+        (text.trim_end().to_string(), sub)
+    }
+
+    /// 「复制为图片」：把导出 SVG 栅格化后放进系统剪贴板（2 倍分辨率）。
+    pub(super) fn mindmap_copy_export(&mut self, svg: &str) {
+        let Some((w, h, rgba)) = crate::render::rasterize_svg(svg, 2.0) else {
+            self.status = "复制图片失败：无法渲染".to_string();
+            return;
+        };
+        let bytes = crate::render::straight_rgba(&rgba);
+        let result = arboard::Clipboard::new().and_then(|mut clipboard| {
+            clipboard.set_image(arboard::ImageData {
+                width: w as usize,
+                height: h as usize,
+                bytes: std::borrow::Cow::Owned(bytes),
+            })
+        });
+        self.status = match result {
+            Ok(()) => "已复制为图片".to_string(),
+            Err(e) => format!("复制图片失败：{e}"),
+        };
+    }
+
+    /// 「导出」：SVG 直接写文件，PNG / JPG 先栅格化再编码；高清 = 2 倍分辨率。
+    pub(super) fn mindmap_save_export(
+        &mut self,
+        svg: &str,
+        format: MindExportFormat,
+        high_quality: bool,
+    ) {
+        let (ext, kind) = match format {
+            MindExportFormat::Png => ("png", "PNG 图片"),
+            MindExportFormat::Jpg => ("jpg", "JPEG 图片"),
+            MindExportFormat::Svg => ("svg", "SVG 矢量图"),
+        };
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("导出思维导图")
+            .set_file_name(format!("mindmap.{ext}"))
+            .add_filter(kind, &[ext])
+            .save_file()
+        else {
+            return;
+        };
+        let bytes = match format {
+            MindExportFormat::Svg => Some(svg.as_bytes().to_vec()),
+            MindExportFormat::Png | MindExportFormat::Jpg => {
+                let scale = if high_quality { 2.0 } else { 1.0 };
+                crate::render::rasterize_svg(svg, scale).and_then(|(w, h, rgba)| {
+                    if format == MindExportFormat::Png {
+                        crate::render::encode_png(w, h, &rgba)
+                    } else {
+                        crate::render::encode_jpeg(w, h, &rgba)
+                    }
+                })
+            }
+        };
+        match bytes {
+            Some(bytes) => match std::fs::write(&path, bytes) {
+                Ok(()) => self.status = format!("已导出图片：{}", path.display()),
+                Err(e) => self.status = format!("导出图片失败：{e}"),
+            },
+            None => self.status = "导出图片失败：无法渲染".to_string(),
+        }
     }
 
     /// 「复位位置」：清掉所有手动坐标，回到自动布局并重新居中画布。
@@ -1519,7 +1780,6 @@ impl MarkdApp {
 
     /// 图标：去掉已有 emoji 前缀后换成新的；空串 = 清除图标。
     pub(super) fn mindmap_apply_icon(&mut self, icon: &str) {
-        const ICONS: &[&str] = &["📌", "✅", "⚠️", "💡", "🚀", "❤️", "⭐", "🖼"];
         let mut lines: Vec<String> = self
             .mindmap_dialog
             .text
@@ -1535,11 +1795,43 @@ impl MarkdApp {
             .unwrap_or(0)
             .min(lines.len() - 1);
         let label = lines[at].trim_start();
-        let rest = ICONS
-            .iter()
-            .find_map(|i| label.strip_prefix(i))
-            .unwrap_or(label)
-            .trim_start();
+        // 去掉已有标记前缀：emoji / ① / → 等符号，以及 Jan..Dec、Sun..Sat。
+        let rest = if let Some((head, tail)) = label.split_once(' ') {
+            let is_symbol = head
+                .chars()
+                .any(|c| !c.is_ascii() && !c.is_alphanumeric());
+            let is_time = matches!(
+                head,
+                "Jan"
+                    | "Feb"
+                    | "Mar"
+                    | "Apr"
+                    | "May"
+                    | "Jun"
+                    | "Jul"
+                    | "Aug"
+                    | "Sep"
+                    | "Oct"
+                    | "Nov"
+                    | "Dec"
+                    | "Sun"
+                    | "Mon"
+                    | "Tue"
+                    | "Wed"
+                    | "Thu"
+                    | "Fri"
+                    | "Sat"
+            );
+            // 进度标记是分数符号，属于数字字符，需要单独识别才能被替换。
+            let is_progress = matches!(head, "⅛" | "¼" | "⅜" | "½" | "⅝" | "¾" | "⅞");
+            if (is_symbol || is_time || is_progress) && !tail.trim().is_empty() {
+                tail.trim_start()
+            } else {
+                label
+            }
+        } else {
+            label
+        };
         let prefix = &lines[at][..lines[at].len() - label.len()];
         let label = if icon.is_empty() {
             rest.to_string()

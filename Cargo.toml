@@ -81,6 +81,7 @@ markd-ui-editor = { path = "crates/markd-ui-editor" }
 markd-ui-features = { path = "crates/markd-ui-features" }
 markd-ui-icons = { path = "crates/markd-ui-icons" }
 markd-ui-image-insert = { path = "crates/markd-ui-image-insert" }
+markd-ui-mindmap = { path = "crates/markd-ui-mindmap" }
 markd-ui-render = { path = "crates/markd-ui-render" }
 markd-ui-settings = { path = "crates/markd-ui-settings" }
 markd-ui-shared = { path = "crates/markd-ui-shared" }

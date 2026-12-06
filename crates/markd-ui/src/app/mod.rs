@@ -31,6 +31,7 @@ mod graph;
 mod home;
 mod lifecycle;
 pub(crate) mod menu;
+mod mindmap_export;
 mod paint;
 mod pandoc_export;
 mod pdf_export;
@@ -255,6 +256,8 @@ struct MindMapDialog {
     text: String,
     /// 画布里点中的节点对应的源码行；结构按钮作用于这一行。
     selected_line: Option<usize>,
+    /// Ctrl+A 全选所有节点：此时快捷加粗等按钮作用于整张图。
+    select_all: bool,
     /// 正在画布上直接改文字的节点行；None 表示没有进行中的编辑。
     editing_line: Option<usize>,
     edit_buffer: String,
@@ -275,8 +278,20 @@ struct MindMapDialog {
     /// 右侧样式设置面板：是否展开、当前是画布样式还是主题样式。
     settings_open: bool,
     settings_tab: u8,
+    /// 主题样式里「结构」「文本」「形状」「分支」区块的折叠状态。
+    structure_open: bool,
+    text_open: bool,
+    shape_open: bool,
+    branch_open: bool,
     /// 骨架下拉的展开状态：默认收起，只显示当前骨架的缩略图。
     skeleton_open: bool,
+    /// 画布样式里「骨架」区块的折叠状态。
+    skeleton_fold_open: bool,
+    /// 画布样式里「布局」区块的折叠状态。
+    layout_open: bool,
+    /// 画布样式里「主题间距」弹窗的水平/垂直切换。
+    spacing_branch_vertical: bool,
+    spacing_child_vertical: bool,
     /// 画布滚动偏移；空白处拖拽平移与滚动条共用同一个状态。
     canvas_scroll: egui::Vec2,
     /// 中心主题拖动时，记录按下那一刻的画布滚动值（支持上下左右平移）。
@@ -307,11 +322,39 @@ struct MindMapDialog {
     prompt_text: String,
     /// 节点背景色选择器：Hex 输入缓冲。
     fill_hex: String,
+    /// 字体颜色选择器：Hex 输入缓冲。
+    text_hex: String,
     /// 最近使用过的节点背景色（只在本次弹窗内保存）。
     recent_colors: Vec<egui::Color32>,
     /// 「更多颜色」「填充类型」两个折叠区的状态。
     picker_more: bool,
     picker_type: bool,
+    /// 连线颜色选择器：Hex 输入缓冲、最近使用与「更多颜色」折叠状态。
+    line_hex: String,
+    line_recent_colors: Vec<egui::Color32>,
+    line_picker_more: bool,
+    /// 边框颜色选择器的 Hex 缓冲、最近使用与「更多颜色」状态。
+    border_hex: String,
+    border_recent_colors: Vec<egui::Color32>,
+    border_picker_more: bool,
+    /// 画布背景选择器：Hex 缓冲、最近使用与「更多颜色」状态。
+    canvas_hex: String,
+    canvas_recent_colors: Vec<egui::Color32>,
+    canvas_picker_more: bool,
+    /// 主题间距菜单里「分支主题 / 子主题」当前展示的是否为垂直方向。
+    gap_branch_vertical: bool,
+    gap_child_vertical: bool,
+    /// 「关联」弹窗里选中的目标节点（解析树顺序的下标）。
+    relation_target: Option<usize>,
+    /// 「导出图片」弹窗：开关、格式、品质、水印、背景、内容范围与预览缩放。
+    export_open: bool,
+    export_format: MindExportFormat,
+    export_high_quality: bool,
+    export_watermark: MindExportWatermark,
+    export_watermark_text: String,
+    export_transparent: bool,
+    export_selected_only: bool,
+    export_preview_zoom: f32,
 }
 
 /// 思维导图弹窗里需要输入一小段文字的动作。
@@ -323,18 +366,38 @@ enum MindPrompt {
     Watermark,
     /// 外框没有输入内容，只需要一个确认浮窗。
     Frame,
+    /// 关联两个节点：选择目标节点，可附一段说明。
+    Relation,
 }
 
-impl MindPrompt {
-    fn title(self) -> &'static str {
+
+
+/// 「导出图片」弹窗的输出格式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum MindExportFormat {
+    #[default]
+    Png,
+    Jpg,
+    Svg,
+}
+
+impl MindExportFormat {
+    fn label(self) -> &'static str {
         match self {
-            Self::Note => "给选中节点加标注",
-            Self::Link => "给选中节点加超链接",
-            Self::Summary => "给选中主题加摘要",
-            Self::Watermark => "画布水印文字（留空清除）",
-            Self::Frame => "外框",
+            Self::Png => "PNG",
+            Self::Jpg => "JPG",
+            Self::Svg => "SVG",
         }
     }
+}
+
+/// 「导出图片」弹窗的水印选项。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum MindExportWatermark {
+    #[default]
+    None,
+    Custom,
+    Default,
 }
 
 /// 字体颜色弹窗：色板 + 自定义颜色。确认时给选中文字（或整行）包一层

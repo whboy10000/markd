@@ -1,4 +1,116 @@
+    use crate::prelude::*;
     use super::*;
+
+    #[test]
+    fn fishbone_variants_alternate_bones_along_spine() {
+        let code = "中心\n    采集\n        网页剪藏\n        用户访谈\n    输出\n        文章\n    复盘\n        数据";
+        let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+        for skeleton in [
+            MindSkeleton::FishboneRight,
+            MindSkeleton::FishboneLeft,
+            MindSkeleton::FishboneRib,
+            MindSkeleton::FishboneFish,
+            MindSkeleton::FishboneFishRib,
+            MindSkeleton::FishboneSketch,
+        ] {
+            let style = MindStyle {
+                skeleton,
+                ..Default::default()
+            };
+            egui::__run_test_ui(|ui| {
+                let layout = cached_layout(ui, code, &theme, &style, 1.0);
+                let root = layout.nodes[0].center;
+                let bones: Vec<Pos2> = layout
+                    .metas
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| n.depth == 1)
+                    .map(|(i, _)| layout.nodes[i].center)
+                    .collect();
+                assert_eq!(bones.len(), 3);
+                assert!(bones[0].y < root.y, "{skeleton:?} 第一根主刺应在上方");
+                assert!(bones[1].y > root.y, "{skeleton:?} 第二根主刺应在下方");
+                assert!(bones[2].y < root.y, "{skeleton:?} 第三根主刺应在上方");
+                if skeleton.fixed_left() {
+                    assert!(bones[0].x > bones[1].x && bones[1].x > bones[2].x);
+                    assert!(bones[0].x < root.x);
+                } else {
+                    assert!(bones[0].x < bones[1].x && bones[1].x < bones[2].x);
+                    assert!(bones[0].x > root.x);
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn timeline_variants_share_axis_and_alternate_branches() {
+        let code = "中心\n    采集\n        网页剪藏\n        用户访谈\n    输出\n        文章\n    复盘\n        数据";
+        let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+        for skeleton in [
+            MindSkeleton::TimelineRight,
+            MindSkeleton::TimelineCenter,
+            MindSkeleton::TimelineDown,
+            MindSkeleton::TimelineUp,
+            MindSkeleton::TimelineLeft,
+        ] {
+            let style = MindStyle {
+                skeleton,
+                ..Default::default()
+            };
+            egui::__run_test_ui(|ui| {
+                let layout = cached_layout(ui, code, &theme, &style, 1.0);
+                let root = layout.nodes[0].center;
+                let bones: Vec<Pos2> = layout
+                    .metas
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| n.depth == 1)
+                    .map(|(i, _)| layout.nodes[i].center)
+                    .collect();
+                assert_eq!(bones.len(), 3);
+                for b in &bones {
+                    assert!(
+                        (b.y - root.y).abs() < 0.5,
+                        "{skeleton:?} 一级主题应落在轴线上"
+                    );
+                }
+                assert!(bones[0].x < bones[1].x && bones[1].x < bones[2].x);
+                let child_of = |parent_idx: usize| -> Pos2 {
+                    let child = layout
+                        .metas
+                        .iter()
+                        .enumerate()
+                        .find(|(_, n)| n.parent == Some(parent_idx))
+                        .map(|(i, _)| layout.nodes[i].center)
+                        .expect("一级主题应有子节点");
+                    child
+                };
+                let first = layout
+                    .metas
+                    .iter()
+                    .enumerate()
+                    .find(|(_, n)| n.depth == 1)
+                    .map(|(i, _)| i)
+                    .unwrap();
+                assert!(
+                    child_of(first).y < root.y,
+                    "{skeleton:?} 第一个分支应在轴线上方"
+                );
+                let second = layout
+                    .metas
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| n.depth == 1)
+                    .map(|(i, _)| i)
+                    .nth(1)
+                    .unwrap();
+                assert!(
+                    child_of(second).y > root.y,
+                    "{skeleton:?} 第二个分支应在轴线下方"
+                );
+            });
+        }
+    }
 
     #[test]
     fn parse_mindmap_keeps_source_lines() {
@@ -12,7 +124,7 @@
         assert_eq!(nodes[2].line, 3);
         assert_eq!(nodes[2].parent, Some(1));
         assert_eq!(nodes[3].line, 4);
-        assert_eq!(nodes[3].branch, 3);
+        assert_eq!(nodes[3].branch, 2);
     }
 
     #[test]
@@ -35,8 +147,27 @@
         };
         style.set_position(1, Vec2::new(120.5, 48.0));
         style.set_position(0, Vec2::new(32.0, 64.0));
+        // 节点样式只覆盖指定节点，写回后再读回必须一致。
+        style.set_node_style(
+            1,
+            MindNodeStyle {
+                fill: Color32::from_rgb(0x4F, 0x9B, 0xE8),
+                border: Some(Color32::from_rgb(0x1F, 0x2A, 0x44)),
+                border_width: 1.6,
+                text_color: None,
+                dashed: true,
+            },
+        );
+        // 单节点加粗也只影响指定节点。
+        style.set_node_bold(1, true);
         let styled = with_mind_style(code, &style);
         assert!(styled.starts_with("@style"));
+        assert!(styled.contains("@node 1 "), "节点样式应随样式写回：{styled}");
+        assert!(styled.contains("@nb 1 1"), "单节点加粗应随样式写回：{styled}");
+        assert_eq!(style.node_bold_of(0), None);
+        assert_eq!(style.node_bold_of(1), Some(true));
+        assert_eq!(style.node_style_of(0), None);
+        assert_eq!(style.node_style_of(1).map(|s| s.fill), Some(Color32::from_rgb(0x4F, 0x9B, 0xE8)));
         assert!(styled.contains("@pos 0=32.0,64.0 1=120.5,48.0"));
         assert!(
             styled.contains("skeleton=org-up"),
@@ -56,7 +187,7 @@
 
         let broken = "mindmap\n%% markd-style layout=sideways bg=oops\n    root";
         assert_eq!(parse_mind_style(broken).dir, MindDir::Both);
-        assert_eq!(parse_mind_style(broken).bg, None);
+        assert_eq!(parse_mind_style(broken).bg, MindStyle::default().bg);
     }
 
     #[test]
@@ -68,6 +199,7 @@
             italic: true,
             underline: true,
             dashed: true,
+            border_style: MindBorderStyle::Dashed,
             text_color: Some(Color32::from_rgb(214, 92, 74)),
             watermark: "内部资料".to_string(),
             ..Default::default()
@@ -96,7 +228,7 @@
         );
         assert_eq!(parse_mind_style(&styled), style);
 
-        let theme = Theme::get(crate::theme::ThemeKind::Light);
+        let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
         egui::__run_test_ui(|ui| {
             let layout = cached_layout(ui, "中心\n    分支主题", &theme, &style, 1.0);
             assert_eq!(layout.summaries.len(), 1);
@@ -148,14 +280,14 @@
         assert_eq!(parse_mind_style(&styled), style);
         assert_eq!(parse_mindmap(&styled).len(), 2, "指令行不该变成节点");
 
-        let theme = Theme::get(crate::theme::ThemeKind::Light);
+        let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
         egui::__run_test_ui(|ui| {
             let layout = cached_layout(ui, "中心\n    分支主题", &theme, &style, 1.0);
             assert_eq!(layout.annotations.len(), 1);
             let note = &layout.annotations[0];
             assert_eq!(note.node, 1);
             let node = &layout.nodes[note.node];
-            let bubble = annotation_rect(
+            let bubble = mind_annotation_rect(
                 Rect::from_center_size(node.center, node.size),
                 note.size,
                 1.0,
@@ -170,6 +302,45 @@
         // 留空即删除标注。
         style.set_annotation(1, " ");
         assert!(style.annotations.is_empty());
+    }
+
+    #[test]
+    fn relation_directive_roundtrip_and_remove() {
+        let code = "mindmap\n    中心\n        分支主题\n        另一分支";
+        let mut style = MindStyle::default();
+        style.set_relation(1, 2, "参考");
+        let styled = with_mind_style(code, &style);
+        assert!(
+            styled.contains("@rel 1 2 参考"),
+            "关联应随样式写回：{styled}"
+        );
+        assert_eq!(parse_mind_style(&styled), style);
+        assert_eq!(parse_mindmap(&styled).len(), 3, "指令行不该变成节点");
+
+        // 已存在同一对节点时只更新说明，不重复添加。
+        style.set_relation(2, 1, "更新");
+        assert_eq!(style.relations.len(), 1);
+        assert_eq!(style.relations[0].label, "更新");
+        style.remove_relation(1, 2);
+        assert!(style.relations.is_empty());
+    }
+
+    #[test]
+    fn export_svg_rasterizes_and_encodes() {
+        // 小画布同时包含图形与文字，确保 resvg 的文本特性可用。
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"32\">\
+                   <rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\
+                   <text x=\"32\" y=\"16\" text-anchor=\"middle\" dominant-baseline=\"central\" \
+                   font-size=\"12\" fill=\"#000000\">测试</text></svg>";
+        let (w, h, rgba) = rasterize_svg(svg, 1.0).expect("SVG 应能栅格化");
+        assert_eq!((w, h), (64, 32));
+        assert_eq!(rgba.len(), (w * h * 4) as usize);
+        assert!(rgba.chunks_exact(4).any(|p| p[3] > 0), "画布不应全透明");
+
+        let png = encode_png(w, h, &rgba).expect("PNG 编码");
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let jpg = encode_jpeg(w, h, &rgba).expect("JPEG 编码");
+        assert_eq!(&jpg[..2], [0xFF, 0xD8]);
     }
 
     #[test]
@@ -232,7 +403,7 @@
 
     #[test]
     fn root_node_is_centered_in_canvas() {
-        let theme = Theme::get(crate::theme::ThemeKind::Light);
+        let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
         egui::__run_test_ui(|ui| {
             let layout = cached_layout(
                 ui,
@@ -261,13 +432,13 @@
         // 至少下移 40 + 22(SIBLING_GAP) + 10 = 72。
         let acc = vec![(-10.0, 10.0), (20.0, 40.0)];
         let contours = vec![(-5.0, 5.0), (-10.0, -5.0)];
-        let shift = shift_for(&acc, &contours, SIBLING_GAP);
+        let shift = shift_for(&acc, &contours, 22.0);
         assert!((shift - 72.0).abs() < 0.01, "shift={shift}");
     }
 
     #[test]
     fn auto_layout_never_overlaps_nodes() {
-        let theme = Theme::get(crate::theme::ThemeKind::Light);
+        let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
         // 多个一级分支、每个分支两个孩子：根节点曾因为没进 entries 全部堆在 y=0，
         // 表现为分支互相盖住。这里直接检查任意两个节点矩形都不相交。
         let codes = [
@@ -283,6 +454,10 @@
                 MindSkeleton::OrgUp,
                 MindSkeleton::OrgRight,
                 MindSkeleton::OrgLeft,
+                MindSkeleton::OrgRound,
+                MindSkeleton::OrgDouble,
+                MindSkeleton::OrgAlign,
+                MindSkeleton::OrgGroup,
                 MindSkeleton::TreeRight,
                 MindSkeleton::TreeLeft,
                 MindSkeleton::TreeDown,
@@ -348,5 +523,42 @@
                     });
                 }
             }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn dump_basic_previews() {
+        let code = "中心主题\n    目标受众画像\n    核心功能边界划定\n    目标用户核心需求匹配\n    核心价值定位\n    差异化竞争优势\n    分支主题";
+        let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+        for (name, kind) in [
+            ("basic_card", BasicStyle::Card),
+            ("basic_branch", BasicStyle::BranchCurve),
+            ("basic_sharp", BasicStyle::SharpBranch),
+            ("basic_slant", BasicStyle::SlantBranch),
+            ("basic_sketch", BasicStyle::SketchCard),
+            ("basic_ellipse", BasicStyle::EllipseFan),
+            ("basic_card_right", BasicStyle::CardRight),
+            ("basic_curve_right", BasicStyle::CurveRight),
+            ("basic_hollow_right", BasicStyle::HollowRight),
+        ] {
+            let dir = if kind.two_sided() {
+                MindDir::Both
+            } else {
+                MindDir::Right
+            };
+            let style = MindStyle {
+                skeleton: MindSkeleton::Basic(kind),
+                dir,
+                ..Default::default()
+            };
+            egui::__run_test_ui(|ui| {
+                let svg = mindmap_svg_with(ui, code, &theme, &style, 1.0, false);
+                if let Some((w, h, px)) = rasterize_svg(&svg, 2.0) {
+                    if let Some(png) = encode_png(w, h, &px) {
+                        let _ = std::fs::write(format!("/tmp/basic_{name}.png"), png);
+                    }
+                }
+            });
         }
     }
