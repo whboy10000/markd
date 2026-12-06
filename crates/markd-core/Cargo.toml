@@ -3,18 +3,13 @@ name = "markd-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Markdown 解析、文档模型、主题、配置与导出（无 UI 控件依赖）"
+description = "Markd 数据与逻辑层门面：聚合 AST、文档、资源、导出等子 crate"
 
 [dependencies]
-egui.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-ureq.workspace = true
-base64.workspace = true
-hmac.workspace = true
-sha1.workspace = true
-sha2.workspace = true
-chrono.workspace = true
-image.workspace = true
-pulldown-cmark.workspace = true
-memmap2.workspace = true
+markd-core-ast.workspace = true
+markd-core-command.workspace = true
+markd-core-document.workspace = true
+markd-core-export.workspace = true
+markd-core-media.workspace = true
+markd-core-pandoc.workspace = true
+markd-core-theme.workspace = true

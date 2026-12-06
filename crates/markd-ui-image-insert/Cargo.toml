@@ -1,0 +1,11 @@
+[package]
+name = "markd-ui-image-insert"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 插入图片：本地/云端路径与资源目录"
+
+[dependencies]
+egui.workspace = true
+image.workspace = true
+markd-core.workspace = true

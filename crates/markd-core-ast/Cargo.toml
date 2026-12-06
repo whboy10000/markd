@@ -1,0 +1,10 @@
+[package]
+name = "markd-core-ast"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd Markdown AST 解析与源码往返"
+
+[dependencies]
+memmap2.workspace = true
+pulldown-cmark.workspace = true

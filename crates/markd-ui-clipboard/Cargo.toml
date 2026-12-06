@@ -1,0 +1,15 @@
+[package]
+name = "markd-ui-clipboard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 剪贴板：Markdown / HTML / 纯文本互转"
+
+[features]
+# 上层 crate 的测试需要避开真实系统剪贴板，改走 CopyText 命令断言。
+test-support = []
+
+[dependencies]
+arboard.workspace = true
+egui.workspace = true
+markd-core.workspace = true

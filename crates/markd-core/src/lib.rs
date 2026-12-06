@@ -1,18 +1,13 @@
 //! Author: aurelianus <aurelianus@126.com>
 
-//! 数据与逻辑层：Markdown 解析、文档模型、主题、配置、导出与命令定义。
+//! 数据与逻辑层门面：把各子 crate 的模块重新挂到本 crate 根，
+//! 上层仍可沿用 `markd_core::ast`、`markd_core::theme` 等路径。
 //! 该层不依赖 eframe/窗口，可被 UI、平台集成等上层 crate 复用。
 
-pub mod anchor;
-pub mod ast;
-pub mod attachment;
-pub mod command;
-pub mod document;
-pub mod export;
-pub mod html_style;
-pub mod image_host;
-pub mod pandoc;
-pub mod pdf;
-pub mod theme;
-pub mod video;
-pub mod workspace;
+pub use markd_core_ast::{anchor, ast, html_style, percent_decode};
+pub use markd_core_command::command;
+pub use markd_core_document::{document, video};
+pub use markd_core_export::{export, pdf};
+pub use markd_core_media::{attachment, image_host, workspace};
+pub use markd_core_pandoc::pandoc;
+pub use markd_core_theme::theme;

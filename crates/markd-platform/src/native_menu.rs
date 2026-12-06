@@ -5,7 +5,7 @@
 //! 菜单分类对齐 Typora：Markd / 文件 / 编辑 / 段落 / 格式 / 视图 / 主题 / 窗口 / 帮助。
 //! 非 macOS 平台为空实现，仍使用窗口内的菜单栏。
 
-use markd_core::command::Command;
+use markd_core_command::command::Command;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 

@@ -66,5 +66,22 @@ lyon = "1.0.12"
 # 图床保存路径模板里的 {year}/{month}/{day} 需要本地时区时间。
 chrono = { version = "0.4.42", default-features = false, features = ["clock"] }
 markd-core = { path = "crates/markd-core" }
+markd-core-ast = { path = "crates/markd-core-ast" }
+markd-core-command = { path = "crates/markd-core-command" }
+markd-core-document = { path = "crates/markd-core-document" }
+markd-core-export = { path = "crates/markd-core-export" }
+markd-core-media = { path = "crates/markd-core-media" }
+markd-core-pandoc = { path = "crates/markd-core-pandoc" }
+markd-core-theme = { path = "crates/markd-core-theme" }
 markd-platform = { path = "crates/markd-platform" }
 markd-ui = { path = "crates/markd-ui" }
+markd-ui-chart = { path = "crates/markd-ui-chart" }
+markd-ui-clipboard = { path = "crates/markd-ui-clipboard" }
+markd-ui-editor = { path = "crates/markd-ui-editor" }
+markd-ui-features = { path = "crates/markd-ui-features" }
+markd-ui-icons = { path = "crates/markd-ui-icons" }
+markd-ui-image-insert = { path = "crates/markd-ui-image-insert" }
+markd-ui-render = { path = "crates/markd-ui-render" }
+markd-ui-settings = { path = "crates/markd-ui-settings" }
+markd-ui-shared = { path = "crates/markd-ui-shared" }
+markd-ui-terminal = { path = "crates/markd-ui-terminal" }

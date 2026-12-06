@@ -1,0 +1,8 @@
+[package]
+name = "markd-core-pandoc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 的 Pandoc 多格式转换封装"
+
+[dependencies]

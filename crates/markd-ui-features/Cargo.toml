@@ -1,0 +1,12 @@
+[package]
+name = "markd-ui-features"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 特色功能：专注模式、打字机模式等"
+
+[dependencies]
+egui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+markd-core.workspace = true

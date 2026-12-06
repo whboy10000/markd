@@ -1,0 +1,27 @@
+[package]
+name = "markd-ui-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd egui 渲染层：富文本、代码块、表格、公式、图片与图表"
+
+[features]
+# 供上层 crate 的测试读取运行时探针；正常构建不开启，避免额外开销。
+test-support = []
+
+[dependencies]
+egui.workspace = true
+image.workspace = true
+regex.workspace = true
+markd-core.workspace = true
+markd-platform.workspace = true
+markd-ui-chart.workspace = true
+markd-ui-shared.workspace = true
+ratex-parser.workspace = true
+ratex-layout.workspace = true
+ratex-render.workspace = true
+ratex-types.workspace = true
+ratex-font.workspace = true
+ratex-font-loader.workspace = true
+ab_glyph.workspace = true
+lyon.workspace = true

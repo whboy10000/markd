@@ -1,0 +1,10 @@
+[package]
+name = "markd-core-theme"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 主题与配色"
+
+[dependencies]
+egui.workspace = true
+serde.workspace = true
