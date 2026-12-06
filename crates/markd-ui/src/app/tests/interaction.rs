@@ -1,0 +1,1252 @@
+use super::harness::*;
+use super::*;
+
+/// 跨块拖选：鼠标选中某块的文字后点加粗，只加粗选中的文字，
+/// 不碰光标所在的活动块（两者往往不是同一行）。
+#[test]
+fn bold_applies_to_cross_sel_not_active_block() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("光标行\n\n第二行选中文字结尾\n\n第三行", None);
+    app.editor.active = 0; // 光标在第 0 块
+    // 鼠标拖选的是第 2 块的「选中文字」（字符 3..7）
+    app.editor.cross_sel = Some((2, 3, 2, 7));
+    app.execute(Command::Bold, &ctx);
+    assert_eq!(app.doc.blocks[0].source(), "光标行", "光标所在行不应被加粗");
+    assert_eq!(app.doc.blocks[2].source(), "第二行**选中文字**结尾");
+}
+
+/// 跨多块选区：首块取选中片段、中间块整块、尾块取片段。
+#[test]
+fn bold_cross_sel_spans_multiple_blocks() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("甲甲乙丙丁\n\n第二块全文\n\n戊己庚辛", None);
+    app.editor.active = 0;
+    // 选区：块0 的 2..5（乙丙丁） → 块4 的 0..2（戊己）；0/4 是块下标
+    app.editor.cross_sel = Some((0, 2, 4, 2));
+    app.execute(Command::Bold, &ctx);
+    assert_eq!(app.doc.blocks[0].source(), "甲甲**乙丙丁**");
+    assert_eq!(app.doc.blocks[4].source(), "**戊己**庚辛");
+}
+
+/// 再次对已加粗的选区点加粗 → 取消加粗。
+#[test]
+fn bold_cross_sel_toggles_off() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("前缀粗体后缀", None);
+    app.editor.cross_sel = Some((0, 2, 0, 4));
+    app.execute(Command::Bold, &ctx);
+    assert_eq!(app.doc.source(), "前缀**粗体**后缀");
+    // 渲染态仍显示纯文本「前缀粗体后缀」，再次选中「粗体」应取消加粗
+    app.editor.cross_sel = Some((0, 2, 0, 4));
+    app.execute(Command::Bold, &ctx);
+    assert_eq!(app.doc.source(), "前缀粗体后缀");
+}
+
+/// 标题 / 列表项的拖选加粗也要能取消：这类块的编辑缓冲已剥掉 `**`，
+/// 只看缓冲区前后缀永远判不出「已加粗」。
+#[test]
+fn bold_cross_sel_toggles_off_in_heading_and_list() {
+    for (src, bolded) in [
+        ("# 标题文字", "# **标题文字**"),
+        ("- 列表项文字", "- **列表项文字**"),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.doc = Document::new(src, None);
+        let len = app.doc.blocks[0].plain().chars().count();
+        app.editor.cross_sel = Some((0, 0, 0, len));
+        app.execute(Command::Bold, &ctx);
+        assert_eq!(app.doc.source(), bolded, "{src} 第一次点击应加粗");
+        app.editor.cross_sel = Some((0, 0, 0, len));
+        app.execute(Command::Bold, &ctx);
+        assert_eq!(app.doc.source(), src, "{src} 第二次点击应取消加粗");
+    }
+}
+
+/// 无跨块选区时，加粗仍作用于活动块（原有行为不变）。
+#[test]
+fn bold_without_cross_sel_uses_active_block() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("正文一段", None);
+    app.editor.last_sel = Some((0, 2, 4));
+    app.execute(Command::Bold, &ctx);
+    assert_eq!(app.doc.source(), "正文**一段**");
+}
+
+/// 行内代码按钮：跨块拖选一段文字后点「行内代码」，应只包裹选中文字，
+/// 光标所在的活动块不受影响（与加粗共用 wrap 逻辑）。
+#[test]
+fn inline_code_applies_to_cross_sel() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("光标行\n\n第二行选中文字结尾", None);
+    app.editor.active = 0;
+    app.editor.cross_sel = Some((2, 3, 2, 7)); // 选中块2的「选中文字」
+    app.execute(Command::Code, &ctx);
+    assert_eq!(app.doc.blocks[0].source(), "光标行", "光标行不应被改动");
+    assert_eq!(app.doc.blocks[2].source(), "第二行`选中文字`结尾");
+}
+
+/// 手动链路验证：拖选跨块 → Cmd+C 复制剪贴板 → 退格合并 → Cmd+Z 撤销。
+#[test]
+fn cross_block_manual_flow() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("第一段\n\n第二段\n\n第三段", None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    // 抓"第二段"/"第三段"的文本锚点（块文字左上角）
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let find = |shapes: &[egui::epaint::ClippedShape], name: &str| -> egui::Pos2 {
+        for cs in shapes {
+            if let egui::Shape::Text(t) = &cs.shape {
+                if t.galley.text() == name {
+                    return t.pos;
+                }
+            }
+        }
+        panic!("{name} 未渲染");
+    };
+    let p2 = find(&shapes, "第二段");
+    let p4 = find(&shapes, "第三段");
+    println!(
+        "[坐标] 第二段@({:.1},{:.1}) 第三段@({:.1},{:.1})",
+        p2.x, p2.y, p4.x, p4.y
+    );
+    // 拖选点：起点在块 2 文字开头（字符 0），终点在块 4 行尾空白（钳到末尾）
+    let start = egui::pos2(p2.x + 3.0, p2.y + 9.0);
+    let end = egui::pos2(p4.x + 300.0, p4.y + 9.0);
+
+    // 拖选：按下 → 移动 → 多帧保持（drag_started 晚一帧生效）→ 抬起
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![
+            egui::Event::PointerMoved(start),
+            pointer_button(start, true),
+        ],
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(end, false)]);
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let sel = app.editor.cross_sel.expect("拖选后应建立跨块选区");
+    let (lo, hi) = (sel.0.min(sel.2), sel.0.max(sel.2));
+    assert_eq!((lo, hi), (2, 4), "选区应覆盖第二段到第三段，实际 {sel:?}");
+
+    // Cmd+C：egui-winit 会把它转成 Event::Copy（不产生 Key 事件），
+    // 剪贴板应收到两段文本。
+    let (_, copied) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![egui::Event::Copy]);
+    assert_eq!(copied, "第二段\n\n第三段", "Cmd+C 应把跨块选区复制进剪贴板");
+
+    // 退格：删除选区（跨块合并）
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+    let src = app.doc.source();
+    assert!(
+        !src.contains("第二段") && !src.contains("第三段"),
+        "退格应删除选中的两段，实际 {src:?}"
+    );
+    assert!(src.contains("第一段"), "未选中的第一段必须保留：{src:?}");
+
+    // Cmd+Z：撤销恢复
+    let cmd_z = egui::Event::Key {
+        key: egui::Key::Z,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers {
+            command: true,
+            ..Default::default()
+        },
+    };
+    let mods_cmd = egui::Event::ModifiersChanged(egui::Modifiers {
+        command: true,
+        mac_cmd: true,
+        ..Default::default()
+    });
+    run_real_frame(&ctx, &mut app, &mut frame, vec![mods_cmd, cmd_z]);
+    assert_eq!(
+        app.doc.source(),
+        "第一段\n\n第二段\n\n第三段",
+        "Cmd+Z 应恢复被删除的两段"
+    );
+}
+
+/// Cmd+X：跨块选区应先复制进剪贴板，再从文档里删除。
+#[test]
+fn cross_block_cut_shortcut_copies_and_deletes() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("第一段\n\n第二段\n\n第三段", None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    // 直接给一个跨块选区：第二段(2) 到第三段(4) 全选。
+    app.editor.cross_sel = Some((2, 0, 4, 3));
+
+    // egui-winit 把 Cmd+X 转成 Event::Cut（不产生 Key 事件）。
+    let (_, copied) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![egui::Event::Cut]);
+    assert_eq!(copied, "第二段\n\n第三段", "Cmd+X 应把跨块选区复制进剪贴板");
+    assert!(app.editor.cross_sel.is_none(), "剪切后选区应清除");
+    let src = app.doc.source();
+    assert!(
+        !src.contains("第二段") && !src.contains("第三段"),
+        "Cmd+X 应删除选中的两段，实际 {src:?}"
+    );
+    assert!(src.contains("第一段"), "未选中的第一段必须保留：{src:?}");
+}
+
+/// 真实 app 完整帧路径：新建文档后点编辑区空白，光标必须一直在第一行。
+/// 这是用户报告 bug 的原始场景；驱动的是 `MarkdApp::ui`，不是仿真面板。
+#[test]
+fn real_app_blank_click_after_new_document() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+
+    // 首页一帧，然后走「+ 新建」的真实路径
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    app.new_document();
+    // 让 focus_req=Some(0) 落地：此时光标应已在第一行（用户确认的初始状态）
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let tab_key = app.tabs[app.active].uid;
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique(("block_edit", tab_key, 0))),
+        "新建文档后光标应默认在第一行"
+    );
+
+    // 反复点编辑区空白，每次点完光标都必须还在第一行：
+    // 正文下方 / 左侧页边距 / 正文上方贴着的空白，全部覆盖。
+    for (round, blank) in [
+        (1, egui::pos2(600.0, 400.0)),
+        (2, egui::pos2(240.0, 300.0)),
+        // 工具条加高到 3.2 cm 后，130 已落在工具条里，正文上沿改成 175。
+        (3, egui::pos2(600.0, 175.0)),
+    ] {
+        run_real_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![
+                egui::Event::PointerMoved(blank),
+                pointer_button(blank, true),
+            ],
+        );
+        run_real_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![pointer_button(blank, false)],
+        );
+        for _ in 0..3 {
+            run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+        }
+        assert_eq!(
+            ctx.memory(|m| m.focused()),
+            Some(egui::Id::unique(("block_edit", tab_key, 0))),
+            "第 {round} 次点空白后光标必须仍在第一行"
+        );
+        assert_eq!(
+            app.editor.active, 0,
+            "第 {round} 次点空白后活动块应为第一块"
+        );
+        assert_eq!(
+            app.editor.last_cursor, 0,
+            "第 {round} 次点空白后光标应在行首"
+        );
+    }
+}
+
+/// 单击正文块就应进入编辑并获得焦点，不能要求点第二次。
+#[test]
+fn real_app_single_click_focuses_block() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("第一段\n\n第二段", None);
+    app.home = false;
+    for _ in 0..3 {
+        let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let pos = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "第二段" => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > EDITOR_TOP).then_some(p)
+            }
+            _ => None,
+        })
+        .expect("第二段未渲染");
+
+    let _ = run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(pos)],
+    );
+    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(pos, true)]);
+    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(pos, false)]);
+    for _ in 0..2 {
+        let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    assert_eq!(app.editor.active, 2, "单击后活动块应切到第二段");
+    let tab_key = app.tabs.get(app.active).map(|t| t.uid).unwrap_or(0);
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique(("block_edit", tab_key, 2))),
+        "单击一次后第二段就必须持有焦点（光标闪烁）"
+    );
+}
+
+/// 空白处右键应记录菜单位置并保持打开；点别处后关闭。
+#[test]
+fn real_app_blank_secondary_click_opens_context_menu() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("第一段\n\n第二段", None);
+    app.home = false;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    let blank = egui::pos2(600.0, 500.0);
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![
+            egui::Event::PointerMoved(blank),
+            egui::Event::PointerButton {
+                pos: blank,
+                button: egui::PointerButton::Secondary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+        ],
+    );
+    // egui 的 clicked/secondary_clicked 在松开时触发：按下帧只登记指针。
+    assert!(
+        app.editor.context_menu.is_none(),
+        "按下右键不应提前打开菜单"
+    );
+
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: blank,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
+    );
+    assert!(
+        app.editor.context_menu.is_some(),
+        "松开右键后应打开上下文菜单"
+    );
+
+    // Area 首帧是 sizing pass（不可见），下一帧才真正绘制。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    fn collect_texts<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a str>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text()),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect_texts(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut texts = Vec::new();
+    for cs in &shapes {
+        collect_texts(&cs.shape, &mut texts);
+    }
+    for label in ["剪切", "拷贝", "粘贴", "段落", "格式", "插入"] {
+        assert!(
+            texts.contains(&label),
+            "右键菜单应渲染「{label}」，实际：{texts:?}"
+        );
+    }
+    assert!(
+        app.editor.context_menu.is_some(),
+        "没有点击外部时菜单应保持打开"
+    );
+
+    // 点「段落」→ 子菜单出现 → 点「一级标题」→ 当前块变成 H1。
+    let find = |shapes: &[egui::epaint::ClippedShape], name: &str| -> egui::Pos2 {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == name => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            // 跳过菜单栏/标签栏里的同名文字，只取正文区域。
+            .filter(|p| p.y > EDITOR_TOP)
+            .last()
+            .unwrap_or_else(|| panic!("未渲染：{name}"))
+    };
+    let paragraph = find(&shapes, "段落");
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(paragraph, true)],
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(paragraph, false)],
+    );
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let h1 = find(&shapes, "一级标题");
+    run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(h1, true)]);
+    run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(h1, false)]);
+    assert!(
+        matches!(
+            app.doc.blocks.first(),
+            Some(crate::ast::Block::Heading { level: 1, .. })
+        ),
+        "点击「一级标题」应把当前块变成一级标题"
+    );
+
+    // 再验证一次「在正文块上右键」：块矩形通常占满整行，不应因此失效。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let body = find(&shapes, "第一段");
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![
+            egui::Event::PointerMoved(body),
+            egui::Event::PointerButton {
+                pos: body,
+                button: egui::PointerButton::Secondary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+        ],
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: body,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
+    );
+    assert!(
+        app.editor.context_menu.is_some(),
+        "在正文块上右键也应稳定打开菜单"
+    );
+}
+
+/// 回归：插入空代码块 → 点别处让它变成渲染态 → 再点代码区空白处，
+/// 必须进入编辑并能输入。以前空代码块只把文字 label 当点击区，
+/// 空白处命不中，active/focus 都不变，看起来就是「代码块不能输入」。
+#[test]
+fn clicking_rendered_empty_code_block_enters_edit() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("上面段落", None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    app.execute(Command::CodeBlock, &ctx);
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let find = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos + egui::vec2(3.0, 5.0)),
+            _ => None,
+        })
+    };
+    // 点回上面的段落，让代码块退出编辑态（变成渲染态）。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let para = find(&shapes, "上面段落").expect("段落");
+    for ev in [
+        vec![egui::Event::PointerMoved(para)],
+        vec![pointer_button(para, true)],
+        vec![pointer_button(para, false)],
+    ] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(app.editor.active, 0);
+
+    // 渲染态代码块的代码区留白（功能栏下方偏左）：点它应重新进入编辑。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let copy = find(&shapes, "复制").expect("渲染态复制按钮");
+    let p = copy + egui::vec2(-120.0, 30.0);
+    for ev in [
+        vec![egui::Event::PointerMoved(p)],
+        vec![pointer_button(p, true)],
+        vec![pointer_button(p, false)],
+    ] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(app.editor.active, 1, "点空代码块应进入编辑");
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique(("block_edit", 0, 1))),
+        "应聚焦代码编辑框"
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("x".into())],
+    );
+    let blocks: Vec<String> = app
+        .doc
+        .blocks
+        .iter()
+        .map(|b| b.source().to_string())
+        .collect();
+    assert!(blocks[1].contains('x'), "输入应进入代码块：{blocks:?}");
+}
+
+/// 回归：刚插入空代码块、还没输入任何字时，鼠标移开再点代码区空白处
+/// 也要能继续输入（不能因为「点击区只是文字宽度」而点不中）。
+#[test]
+fn moving_away_and_reclicking_empty_code_block_keeps_editing() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("段落", None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    app.execute(Command::CodeBlock, &ctx);
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    // 鼠标离开代码块（只移动，不点击）。
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(egui::pos2(900.0, 500.0))],
+    );
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let combo = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "纯文本" => Some(t.pos),
+            _ => None,
+        })
+        .expect("代码块语言下拉");
+    // 语言下拉右侧下方的代码区留白。
+    let p = combo + egui::vec2(100.0, 45.0);
+    for ev in [
+        vec![egui::Event::PointerMoved(p)],
+        vec![pointer_button(p, true)],
+        vec![pointer_button(p, false)],
+    ] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(app.editor.active, 1);
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique(("block_edit", 0, 1))),
+        "点回代码区应重新聚焦"
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("x".into())],
+    );
+    let blocks: Vec<String> = app
+        .doc
+        .blocks
+        .iter()
+        .map(|b| b.source().to_string())
+        .collect();
+    assert!(blocks[1].contains('x'), "输入应进入代码块：{blocks:?}");
+}
+
+/// 点渲染态代码块的某个字符：光标要落在那里，不能跳到整段代码末尾。
+/// 以前代码块不报 `Action::Caret`（只有文字块报），实测点第一行行首后
+/// `last_cursor` 是 51（缓冲末尾），紧跟着按退格删掉的是最后一行的字符。
+#[test]
+fn clicking_code_block_char_places_caret_there() {
+    let (ctx, mut app, mut frame) = code_doc_app();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    // 代码 galley 的下标与缓冲下标一致：CCursor(35) 就是第三行第 5 个字符。
+    let p = code_char_pos(&shapes, "let ccc", LINE3 + 5);
+    click_at(&ctx, &mut app, &mut frame, p);
+    assert_eq!(app.editor.active, 2, "点代码块应进入该块编辑态");
+    assert_eq!(
+        app.editor.last_cursor,
+        LINE3 + 5,
+        "光标应落在第三行第 5 个字符（缓冲下标 {}），实际 {}",
+        LINE3 + 5,
+        app.editor.last_cursor
+    );
+}
+
+/// 用户报的现场：光标在代码块第一行第一个字符，按退格不该退出代码块。
+/// 真 app 帧驱动——先点第一行行首（光标落点由上一条测试钉住），再按退格。
+#[test]
+fn backspace_at_first_char_of_code_block_keeps_it_code() {
+    let (ctx, mut app, mut frame) = code_doc_app();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = code_char_pos(&shapes, "let aaa", 0);
+    click_at(&ctx, &mut app, &mut frame, p);
+    assert_eq!(app.editor.last_cursor, 0, "夹具：光标应在第一行第一个字符");
+
+    let before = app.doc.source();
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+
+    assert_eq!(app.doc.source(), before, "退格不该改动文档一个字节");
+    assert_eq!(app.doc.blocks.len(), 5, "代码块不该被并回上一块");
+    assert!(
+        matches!(app.doc.blocks[2], crate::ast::Block::Code { .. }),
+        "第 2 块还得是代码块：{:?}",
+        app.doc.blocks[2].source()
+    );
+    assert_eq!(app.editor.active, 2, "活动块不该跳走");
+    assert_eq!(app.editor.last_cursor, 0, "光标应原地不动");
+}
+
+/// 真实鼠标复现：多块文档里点中段某段再点「换行」盒子，换行必须落在被点的那段，
+/// 活动块不能被按钮点击甩回开头/末尾（“有时跳首页、有时不动”）。
+#[test]
+fn real_click_line_break_stays_on_clicked_paragraph() {
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+    }
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            for ev in [
+                vec![egui::Event::PointerMoved(p)],
+                vec![pointer_button(p, true)],
+                vec![pointer_button(p, false)],
+            ] {
+                run_real_frame_stable_ext(ctx, app, frame, ev);
+            }
+            for _ in 0..2 {
+                run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            }
+        };
+
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut app = test_app();
+    let src = (0..12)
+        .map(|i| format!("第{i}段独立正文文字"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    app.doc = Document::new(&src, None);
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Start;
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let target = body_text_center(&shapes, "第2段独立正文文字").expect("第 2 段一定在视口内");
+    click(&ctx, &mut app, &mut frame, target);
+    let clicked_active = app.editor.active;
+    // 文档用 \n\n 连接会插入 Blank 块：第 2 段对应块下标 4
+    assert_eq!(
+        clicked_active, 4,
+        "点第 2 段应让它成为活动块，实际 {clicked_active}"
+    );
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = label_pos(&shapes, "换行").expect("开始页应有「换行」盒子");
+    click(&ctx, &mut app, &mut frame, p);
+
+    assert_eq!(
+        app.editor.active,
+        clicked_active,
+        "点换行后活动块应保持 4，实际 {}（doc={:?}）",
+        app.editor.active,
+        app.doc.source()
+    );
+    assert!(
+        app.doc.blocks[clicked_active].source().contains('\n'),
+        "换行应写进被点的第 2 段，实际各块：{:?}",
+        app.doc
+            .blocks
+            .iter()
+            .map(|b| b.source())
+            .collect::<Vec<_>>()
+    );
+}
+
+/// 没点进任何段落、活动块停在默认块 0 时点「换行」：不该凭空在开头改文档。
+/// （用户报“点换行有时跳回首页”对应这种入口态）
+#[test]
+fn line_break_without_clicked_paragraph_is_refused() {
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut app = test_app();
+    let src = (0..6)
+        .map(|i| format!("第{i}段独立正文文字"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    app.doc = Document::new(&src, None);
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Start;
+    let before = app.doc.source();
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = label_pos_for_test(&shapes, "换行");
+    for ev in [
+        vec![egui::Event::PointerMoved(p)],
+        vec![pointer_button(p, true)],
+        vec![pointer_button(p, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        app.doc.source(),
+        before,
+        "没点进段落时点换行不该改动开头那段：{:?}",
+        app.doc.source()
+    );
+}
+
+/// 回归：整行加下划线 / 加粗后光标视觉位置不动。
+/// 标记插在行首会让缓冲区下标整体平移，旧实现直接把光标设到标记之后，
+/// 用户看到的是「光标跳到行首」。
+#[test]
+fn whole_line_style_keeps_caret_visual_position() {
+    for (cmd, open) in [
+        (Command::Bold, "**"),
+        (Command::Underline, "<u>"),
+        (Command::Italic, "<em>"),
+        (Command::Strike, "~~"),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.doc = Document::new("一行需要加样式的文字", None);
+        app.editor.active = 0;
+        app.editor.last_cursor = 4; // 光标停在「需」前后
+        app.execute(cmd.clone(), &ctx);
+        assert_eq!(
+            app.editor.last_cursor,
+            4 + open.chars().count(),
+            "光标在缓冲区里的下标应随行首标记一起平移"
+        );
+        // 再点一次取消：标记被移除，下标要平移回去，视觉位置仍是原来的第 4 个字符。
+        app.execute(cmd, &ctx);
+        assert_eq!(
+            app.editor.last_cursor, 4,
+            "取消样式后光标也应回到原来的视觉位置"
+        );
+    }
+}
+
+#[test]
+fn italic_wraps_the_selected_repeated_occurrence() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let unit = "很长的段落内容";
+    let body = unit.repeat(1400);
+    // 前面垫一批短段落：长段落（≈1250pt 高，比视口高）才能被滚到中间，
+    // 而它的块首留在视口上方——这正是旧 bug 会跳的条件。
+    let mut parts: Vec<String> = (1..=30).map(|i| format!("第{i}段文字内容")).collect();
+    parts.push(body.clone());
+    parts.push("后记".to_string());
+    app.doc = Document::new(&parts.join("\n\n"), None);
+    app.home = false;
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let long_idx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| b.plain().starts_with(unit))
+        .expect("长段落应在文档里");
+    // 滚到长段落中段（不用到底：到底会因块高变化被 clamp，干扰偏移比较）。
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -1500.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Default::default(),
+    };
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(egui::pos2(400.0, 400.0)), wheel],
+    );
+    for _ in 0..40 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let offset_before = app.editor.scroll_offset;
+    assert!(
+        offset_before > 0.0,
+        "应确实滚动过（否则这条回归不成立），offset={offset_before}"
+    );
+
+    // 选第 861 次出现的「很长的段落内容」（plain 偏移 860*7..861*7）。
+    let nth = 860;
+    app.editor.cross_sel = Some((long_idx, nth * 7, long_idx, (nth + 1) * 7));
+    app.execute(Command::Italic, &ctx);
+    for _ in 0..8 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let offset_after = app.editor.scroll_offset;
+    assert!(
+        (offset_after - offset_before).abs() < 1.0,
+        "选后面那次加斜体不应让视口跳走：offset {offset_before} → {offset_after}"
+    );
+
+    let src = app.doc.blocks[long_idx].source();
+    let want = format!(
+        "{}<em>{unit}</em>{}",
+        unit.repeat(nth),
+        unit.repeat(1400 - nth - 1)
+    );
+    assert_eq!(src, want, "应包裹第 {} 次出现的文字，而不是第一次", nth + 1);
+    assert_eq!(app.editor.active, long_idx);
+    assert_eq!(app.editor.last_cursor, nth * 7 + 4, "光标应落在选中片段前");
+}
+
+/// 回归（用户实际路径）：从编辑区剪切一段带格式的文字，再粘回编辑区，格式不能丢。
+///
+/// 剪贴板的「文本备选」以前写的是去掉标记的所见文本（`cross_sel_text`），而粘贴
+/// 走的是文本格式（TextEdit 直接吃 `Event::Paste(文本)`），于是 `**`、`<em>`、
+/// 反引号全被剥掉。现在文本备选写 Markdown 源码，粘回去还能解析回同样格式。
+#[test]
+fn cut_then_paste_keeps_inline_format() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let src = "**粗体**与<em>斜体</em>和`码`与~~删除~~与[链](https://e.com)尾";
+    app.doc = Document::new(src, None);
+    app.home = false;
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    // 整块选中，按 Ctrl+X（egui-winit 发的是 Event::Cut）。
+    let len = app.doc.blocks[0].plain().chars().count();
+    app.editor.cross_sel = Some((0, 0, 0, len));
+    // 剪贴板内容从本帧的 CopyText 命令取：全局静态会被并行测试互相覆盖。
+    let (_, copied) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![egui::Event::Cut]);
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(copied, src, "剪贴板文本备选应是 Markdown 源码");
+    assert!(
+        app.doc.blocks[0].source().is_empty(),
+        "剪切应把选中的文字删掉，实际 {:?}",
+        app.doc.blocks[0].source()
+    );
+
+    // 粘回去（剪贴板的文本格式就是我们刚写的源码）。
+    app.editor.active = 0;
+    app.editor.last_cursor = 0;
+    app.editor.cross_sel = None;
+    assert!(crate::editor::paste_text(
+        &mut app.doc,
+        &mut app.editor,
+        &copied
+    ));
+    assert_eq!(
+        app.doc.blocks[0].source(),
+        src,
+        "粘回后源码应与剪切前一模一样（格式靠标记带回来）"
+    );
+}
+
+/// 局部选区：只选「斜体」两个字剪切再粘回，斜体标记要跟着走，正文其余不变。
+#[test]
+fn cut_then_paste_partial_selection_keeps_markers() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let src = "前**粗**中<em>斜体</em>后";
+    app.doc = Document::new(src, None);
+    app.home = false;
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    // 所见文本：前0 粗1 中2 斜3 体4 后5 —— 选「斜体」(3..5)。
+    app.editor.cross_sel = Some((0, 3, 0, 5));
+    let (_, copied) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![egui::Event::Cut]);
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(copied, "<em>斜体</em>", "局部选区也要带上行内标记");
+    assert_eq!(app.doc.blocks[0].source(), "前**粗**中后");
+
+    // 粘回剪切点（段落源码即缓冲区，找「中」之后的位置）。
+    app.editor.active = 0;
+    app.editor.cross_sel = None;
+    let kept = app.doc.blocks[0].source();
+    app.editor.last_cursor = kept.chars().position(|c| c == '中').unwrap_or(0) + 1;
+    assert!(crate::editor::paste_text(
+        &mut app.doc,
+        &mut app.editor,
+        &copied
+    ));
+    assert_eq!(app.doc.blocks[0].source(), src, "粘回原位应还原原文");
+}
+
+/// 用户反馈：选中一行文字删掉后按 Ctrl+Z，有时候「什么也不动」。
+///
+/// 退格删除若由活动块的 `TextEdit` 自己办理（键盘选区、双击选词），撤销走的是
+/// 另一条链路——`maybe_record()` 写回 + `TextEdit` 自带的 `Undoer`。这里覆盖它。
+#[test]
+fn undo_after_textedit_deletes_selection_restores_text() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("一二三四五六七八\n\n尾段", None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    // 点进第二个字之后，光标落在活动块里（TextEdit 拿焦点）
+    let at = point_in_char(&shapes, "一二三四五六七八", EDITOR_TOP, 2, 0.1);
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(at), pointer_button(at, true)],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(at, false)]);
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let shift = egui::Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![
+            egui::Event::ModifiersChanged(shift),
+            egui::Event::Key {
+                key: egui::Key::End,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: shift,
+            },
+        ],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        app.editor.last_sel.is_some(),
+        "Shift+End 后活动块内应有选区，实际 {:?}",
+        app.editor.last_sel
+    );
+    // 退格：由 TextEdit 删除选区
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        app.doc.blocks[0].source(),
+        "一二",
+        "退格应删掉选中的后半行，实际 {:?}",
+        app.doc.blocks[0].source()
+    );
+    // 停顿：跨过 TextEdit 内部 Undoer 的 stable_time（1s），它这份历史才会真的
+    // 记下「删除后」的状态，从而在撤销时抢着再撤一次。
+    for _ in 0..90 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    // Cmd+Z
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![
+            egui::Event::ModifiersChanged(egui::Modifiers {
+                command: true,
+                mac_cmd: true,
+                ..Default::default()
+            }),
+            egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    command: true,
+                    ..Default::default()
+                },
+            },
+        ],
+    );
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        app.doc.blocks[0].source(),
+        "一二三四五六七八",
+        "Cmd+Z 应恢复被删掉的后半行，实际 {:?}",
+        app.doc.blocks[0].source()
+    );
+}
+
+/// 回归：光标在表格某行时点「− 行」，删掉该行后光标不能消失，
+/// 要落到顶上来的那一行、同一列、同一格内位置继续闪烁。
+#[test]
+fn deleting_table_row_moves_caret_to_next_row() {
+    let src = "| H0 | H1 | H2 | H3 | H4 |\n| --- | --- | --- | --- | --- |\n\
+               | R1C0 | R1C1 | R1C2 | R1C3 | R1C4 |\n\
+               | R2C0 | R2C1 | R2C2 | R2C3 | R2C4 |\n\
+               | R3C0 | R3C1 | R3C2 | R3C3 | R3C4 |\n\
+               | R4C0 | R4C1 | R4C2 | R4C3 | R4C4 |";
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new(src, None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    let find = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos + egui::vec2(3.0, 3.0)),
+            _ => None,
+        })
+    };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            run_real_frame(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, true)]);
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
+            run_real_frame(ctx, app, frame, vec![]);
+        };
+
+    // 点第三行第三列（含表头行下标 2）的格子，让光标落在那里。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let cell = find(&shapes, "R2C2").expect("编辑态应渲染该单元格");
+    click(&ctx, &mut app, &mut frame, cell);
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        app.editor.table_cell.map(|(b, r, c, _)| (b, r, c)),
+        Some((0, 2, 2)),
+        "光标应先落在待删除的那一格"
+    );
+
+    // 点「− 行」：操作基准就是光标所在行。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let minus = find(&shapes, "− 行").expect("编辑态表格应有「− 行」按钮");
+    click(&ctx, &mut app, &mut frame, minus);
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    assert!(
+        !app.doc.source().contains("R2C2"),
+        "该行应已被删除：{:?}",
+        app.doc.source()
+    );
+    assert!(
+        app.doc.source().contains("R3C2"),
+        "下一行应前移：{:?}",
+        app.doc.source()
+    );
+    assert_eq!(
+        app.editor.table_cell.map(|(b, r, c, _)| (b, r, c)),
+        Some((0, 2, 2)),
+        "删除后光标应留在原来的行/列位置，由下一行顶上来的格子接住"
+    );
+    assert!(
+        ctx.memory(|m| m.focused().is_some()),
+        "删除行后必须有控件持有键盘焦点（光标在闪烁）"
+    );
+    assert_eq!(app.editor.table_focus_caret, None, "聚焦请求应已消费");
+}
+
+/// 回归：加行/减行/加列/减列之后光标都不能消失，要落到新格或顶上来的格。
+#[test]
+fn table_add_delete_ops_keep_caret_in_target_cell() {
+    let src = "| H0 | H1 | H2 | H3 | H4 |\n| --- | --- | --- | --- | --- |\n\
+               | R1C0 | R1C1 | R1C2 | R1C3 | R1C4 |\n\
+               | R2C0 | R2C1 | R2C2 | R2C3 | R2C4 |\n\
+               | R3C0 | R3C1 | R3C2 | R3C3 | R3C4 |\n\
+               | R4C0 | R4C1 | R4C2 | R4C3 | R4C4 |";
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new(src, None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    let find = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos + egui::vec2(3.0, 3.0)),
+            _ => None,
+        })
+    };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, true)]);
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
+            run_real_frame(ctx, app, frame, vec![]);
+        };
+    let click_named =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, name: &str| {
+            let (shapes, _) = run_real_frame_ext(ctx, app, frame, vec![]);
+            let p = find(&shapes, name).unwrap_or_else(|| panic!("未找到按钮/单元格：{name}"));
+            run_real_frame(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
+            click(ctx, app, frame, p);
+            for _ in 0..2 {
+                run_real_frame(ctx, app, frame, vec![]);
+            }
+        };
+    let caret_cell = |app: &MarkdApp| app.editor.table_cell.map(|(b, r, c, _)| (b, r, c));
+
+    // 起点：第三行第三列
+    click_named(&ctx, &mut app, &mut frame, "R2C2");
+    assert_eq!(caret_cell(&app), Some((0, 2, 2)));
+
+    // 加行：落到新插入的空行、同一列，光标在空开头。
+    click_named(&ctx, &mut app, &mut frame, "+ 行");
+    assert_eq!(caret_cell(&app), Some((0, 3, 2)), "加行后光标应落在新行");
+    assert_eq!(app.editor.table_cell.map(|(_, _, _, p)| p), Some(0));
+    assert!(ctx.memory(|m| m.focused().is_some()), "加行后光标应还在闪");
+
+    // 减行：把刚加的空行删掉，下一行顶上来，列不变。
+    click_named(&ctx, &mut app, &mut frame, "− 行");
+    assert_eq!(
+        caret_cell(&app),
+        Some((0, 3, 2)),
+        "减行后光标应被下一行接住"
+    );
+    assert!(
+        app.doc.source().contains("R3C2"),
+        "删掉的是光标所在的空行，下一行应仍在"
+    );
+    assert_eq!(app.doc.source().lines().count(), 6, "加的行应已被删掉");
+
+    // 加列：落到新插入的空列、同一行。
+    click_named(&ctx, &mut app, &mut frame, "+ 列");
+    assert_eq!(caret_cell(&app), Some((0, 3, 3)), "加列后光标应落在新列");
+    assert_eq!(app.editor.table_cell.map(|(_, _, _, p)| p), Some(0));
+
+    // 换个格子再减列：光标不在被删列时也不能丢。
+    click_named(&ctx, &mut app, &mut frame, "R3C2");
+    assert_eq!(caret_cell(&app), Some((0, 3, 2)));
+    click_named(&ctx, &mut app, &mut frame, "− 列");
+    assert_eq!(
+        caret_cell(&app),
+        Some((0, 3, 2)),
+        "减列后光标应被下一列接住"
+    );
+    assert!(ctx.memory(|m| m.focused().is_some()), "减列后光标应还在闪");
+    assert!(
+        app.doc.source().contains("R3C3"),
+        "删的是第 2 列，后面的列应左移"
+    );
+}

@@ -346,7 +346,12 @@ fn bool_row(
     value: &mut bool,
 ) -> bool {
     row(ui, theme, title, desc, focus, |ui| {
-        toggle_switch(ui, theme, ui.scope_id().with(("settings_switch", title)), value)
+        toggle_switch(
+            ui,
+            theme,
+            ui.scope_id().with(("settings_switch", title)),
+            value,
+        )
     })
 }
 
@@ -591,7 +596,9 @@ impl Settings {
                     for group in GROUPS {
                         ui.label(RichText::new(group.title()).strong().color(theme.dim));
                         for p in PAGES.iter().filter(|p| p.group() == group) {
-                            if self.nav_button(ui, theme, *page == *p, p.icon_key(), p.title()).clicked()
+                            if self
+                                .nav_button(ui, theme, *page == *p, p.icon_key(), p.title())
+                                .clicked()
                             {
                                 *page = *p;
                             }

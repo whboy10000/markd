@@ -209,6 +209,8 @@ impl MarkdApp {
             Command::Mermaid => {
                 editor::insert_template(&mut self.doc, &mut self.editor, mermaid_template("饼图"))
             }
+            // 思维导图不是固定模板：打开大纲 + 实时预览的专用弹窗，确认后才写围栏。
+            Command::MindMap => self.open_mindmap_dialog(),
             Command::Toc => editor::insert_template(&mut self.doc, &mut self.editor, "[TOC]"),
             Command::Footnote => {
                 editor::insert_template(&mut self.doc, &mut self.editor, "[^1]: 脚注内容")

@@ -18,6 +18,45 @@ use std::sync::Arc;
 const JETBRAINS_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
 const JETBRAINS_MONO_BOLD: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf");
 
+/// 思维导图可选字体的字族名与系统字体文件名关键字。
+/// 字族名必须与 `markd-ui` 里 `MindFont::family()` 保持一致。
+pub const MIND_FONT_FAMILIES: &[(&str, &[&str])] = &[
+    (
+        "markd-mm-source-sans",
+        &[
+            "sourcehansanssc",
+            "sourcehansans",
+            "notosanssc",
+            "notosanscjk",
+            "notosanshans",
+        ],
+    ),
+    (
+        "markd-mm-source-serif",
+        &[
+            "sourcehanserifsc",
+            "sourcehanserif",
+            "notoserifsc",
+            "notoserifcjk",
+            "stsong",
+            "songti",
+        ],
+    ),
+    (
+        "markd-mm-puhuiti",
+        &["alibabapuhuiti3", "puhuiti3", "puhuiti"],
+    ),
+    ("markd-mm-cangeryumo", &["cangeryumo", "cangermoyu"]),
+    ("markd-mm-beau", &["beau"]),
+    ("markd-mm-bertha", &["bertha"]),
+    ("markd-mm-brela", &["brela"]),
+    ("markd-mm-smiley", &["smileysans"]),
+    ("markd-mm-lxgw", &["lxgwwenkai", "lxgw"]),
+    ("markd-mm-glow", &["glowsans"]),
+    ("markd-mm-chill", &["chillround"]),
+    ("markd-mm-zcool", &["zcoolkuaile"]),
+];
+
 fn dirs() -> Vec<PathBuf> {
     let mut out = Vec::new();
     // Windows 没有 HOME 环境变量，用户目录是 USERPROFILE
@@ -290,6 +329,26 @@ fn definitions() -> egui::FontDefinitions {
                 list.push("cjk_fallback".to_string());
             }
         }
+    }
+
+    // ---------------- 思维导图可选字体：免费商用字体优先 ----------------
+    // 系统里没装也注册空壳字族，回退到正文字体，避免切换字体时出现缺字。
+    let proportional_fallback = fonts
+        .families
+        .get(&proportional)
+        .cloned()
+        .unwrap_or_default();
+    for (family, keys) in MIND_FONT_FAMILIES {
+        let key = format!("mindface_{}", family.trim_start_matches("markd-mm-"));
+        let mut list: Vec<String> = Vec::new();
+        if let Some(bytes) = find_font(&files, keys) {
+            register(&mut fonts, &key, bytes);
+            list.push(key);
+        }
+        list.extend(proportional_fallback.iter().cloned());
+        fonts
+            .families
+            .insert(egui::FontFamily::Name((*family).into()), list);
     }
 
     // Windows 系统粗体（微软雅黑 Bold）：没装普惠体时让加粗文字真的有字重

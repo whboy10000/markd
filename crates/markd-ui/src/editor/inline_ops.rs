@@ -139,8 +139,7 @@ fn wrap_impl(
     // 不管取消还是替换，都先把外层所有嵌套的同类 span 剥干净。
     // 返回 (剥掉标签后的正文, 共剥掉的字符数, 最外层是否就是新标签)。
     // 同标签/同色 → 取消（只留正文）；不同 → 用新标签重包；都不会再嵌套。
-    let color_replace = if replace_marker.is_some() && (sel_opt.is_some() || (a == 0 && z == len))
-    {
+    let color_replace = if replace_marker.is_some() && (sel_opt.is_some() || (a == 0 && z == len)) {
         let seg: String = chars[ea..ez].iter().collect();
         strip_outer_color_span(&seg, close, open, replace_marker)
     } else {
@@ -290,9 +289,7 @@ fn enclosing_color_span_range(
     let mut best: Option<(usize, usize)> = None;
     let mut i = 0usize;
     while i < chars.len() {
-        if i + open_chars.len() <= chars.len()
-            && chars[i..i + open_chars.len()] == open_chars[..]
-        {
+        if i + open_chars.len() <= chars.len() && chars[i..i + open_chars.len()] == open_chars[..] {
             // 找到开标签的 '>'；找不到说明标签写坏了，停止扫描。
             let Some(rel) = chars[i..].iter().position(|&c| c == '>') else {
                 break;

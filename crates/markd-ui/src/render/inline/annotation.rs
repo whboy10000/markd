@@ -150,7 +150,11 @@ pub(crate) fn annotation_shapes(
                     egui::pos2(x1, row.pos.y + row.row.height() - 1.0),
                 )
                 .translate(origin.to_vec2());
-                shapes.push(egui::Shape::rect_filled(bg, 3.0, theme.accent.gamma_multiply(0.22)));
+                shapes.push(egui::Shape::rect_filled(
+                    bg,
+                    3.0,
+                    theme.accent.gamma_multiply(0.22),
+                ));
             }
             // 虚线：4px 实 + 3px 空；悬停收成实线，暗示「已激活」。
             let stroke = egui::Stroke::new(if is_hover { 1.6 } else { 1.4 }, theme.accent);
@@ -183,7 +187,9 @@ pub(crate) fn annotation_shapes(
                 shapes.push(egui::Shape::circle_filled(
                     dot,
                     if is_hover { 3.2 } else { 2.6 },
-                    theme.accent.gamma_multiply(if is_hover { 1.0 } else { 0.6 }),
+                    theme
+                        .accent
+                        .gamma_multiply(if is_hover { 1.0 } else { 0.6 }),
                 ));
             }
         }
@@ -299,8 +305,11 @@ pub(crate) fn show_annotation_tip(
                         p + egui::vec2(s, 0.0),
                     ],
                 };
-                ui.painter()
-                    .add(egui::Shape::convex_polygon(tri, theme.panel, egui::Stroke::NONE));
+                ui.painter().add(egui::Shape::convex_polygon(
+                    tri,
+                    theme.panel,
+                    egui::Stroke::NONE,
+                ));
             });
         });
 }

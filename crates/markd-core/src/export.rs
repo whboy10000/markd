@@ -1125,8 +1125,14 @@ mod tests {
             h.contains(r#"<span data-note="A &gt; B" data-tag="设计要点">文字</span>"#),
             "批注的 data-* 要原样带出: {h}"
         );
-        assert!(h.contains("span[data-note]:hover"), "导出 HTML 要自带悬停气泡样式: {h}");
-        assert!(h.contains("attr(data-note)"), "气泡内容要取自 data-note: {h}");
+        assert!(
+            h.contains("span[data-note]:hover"),
+            "导出 HTML 要自带悬停气泡样式: {h}"
+        );
+        assert!(
+            h.contains("attr(data-note)"),
+            "气泡内容要取自 data-note: {h}"
+        );
     }
 
     /// 块级导出（拖选复制用的片段 HTML）与整篇导出同一口径：div 带标签、span 带标签。

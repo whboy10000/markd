@@ -1,0 +1,1291 @@
+use super::harness::*;
+use super::*;
+
+/// 大纲显隐开关：点击隐藏、再点显示，且状态可往返。
+#[test]
+fn outline_toggle_roundtrip() {
+    // 初始隐藏（文件树）→ 点击 → 显示大纲
+    let (show, tab) = outline_toggle(false);
+    assert!(show);
+    assert_eq!(tab, SideTab::Outline);
+
+    // 再点击 → 隐藏（回到文件树）
+    let (show2, tab2) = outline_toggle(show && tab == SideTab::Outline);
+    assert!(!show2);
+    assert_eq!(tab2, SideTab::Files);
+
+    // 第三次点击 → 又显示
+    let (show3, tab3) = outline_toggle(show2 && tab2 == SideTab::Outline);
+    assert!(show3);
+    assert_eq!(tab3, SideTab::Outline);
+}
+
+/// 验证「文件 / 大纲」入口的四种点击组合：展开、收起、互切。
+#[test]
+fn sidebar_click_toggles_and_switches() {
+    // 1) 收起状态点「文件」→ 展开文件树
+    let (show, tab, outline) = sidebar_click(false, SideTab::Outline, SideTab::Files);
+    assert!(show, "应收起->展开");
+    assert_eq!(tab, SideTab::Files);
+    assert!(!outline);
+
+    // 2) 正显示文件树再点「文件」→ 收起
+    let (show, tab, outline) = sidebar_click(true, SideTab::Files, SideTab::Files);
+    assert!(!show, "再点当前页签应收起侧栏");
+    assert_eq!(tab, SideTab::Files);
+    assert!(!outline);
+
+    // 3) 正显示文件树点「大纲」→ 切换到大纲
+    let (show, tab, outline) = sidebar_click(true, SideTab::Files, SideTab::Outline);
+    assert!(show, "切到另一页签应保持展开");
+    assert_eq!(tab, SideTab::Outline);
+    assert!(outline);
+
+    // 4) 正显示大纲再点「大纲」→ 收起
+    let (show, tab, outline) = sidebar_click(true, SideTab::Outline, SideTab::Outline);
+    assert!(!show, "再点当前页签应收起侧栏");
+    assert_eq!(tab, SideTab::Outline);
+    assert!(outline);
+
+    // 5) 收起状态点「大纲」→ 展开大纲
+    let (show, tab, outline) = sidebar_click(false, SideTab::Files, SideTab::Outline);
+    assert!(show);
+    assert_eq!(tab, SideTab::Outline);
+    assert!(outline);
+}
+
+/// 模态对话框要开在视口正中，而不是 egui 级联出来的左上角。
+/// 走真实帧：「插入表格」由命令弹出、「插入链接」由链接工具弹出。
+/// 对话框外框用它的三处文字（标题 +「插入」+「取消」）的并集近似；
+/// 菜单栏的「插入」在窗口顶部 80px 内，按 y 排除，标题取最后一个同名文字。
+#[test]
+fn modal_dialogs_open_at_viewport_center() {
+    let openers: Vec<(&str, fn(&mut MarkdApp))> = vec![
+        ("插入表格", |a| a.table_dialog = true),
+        ("插入链接", |a| a.link_dialog.open = true),
+    ];
+    for (title, open) in openers {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let mut frame = eframe::Frame::_new_kittest();
+        app.doc = Document::new("段落", None);
+        app.home = false;
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+        open(&mut app);
+        let mut shapes = Vec::new();
+        for _ in 0..4 {
+            let (s, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+            shapes = s;
+        }
+        let mut box_rect = egui::Rect::NOTHING;
+        let mut found: Vec<String> = Vec::new();
+        for cs in shapes.iter().rev() {
+            let egui::Shape::Text(t) = &cs.shape else {
+                continue;
+            };
+            let text = t.galley.text().to_string();
+            let in_body = t.pos.y >= EDITOR_TOP;
+            let take = if text == title {
+                // 只取最靠后的一个（弹层在菜单之后绘制）
+                found.iter().all(|s| s != "标题")
+            } else {
+                in_body && matches!(text.as_str(), "插入" | "取消") && found.len() < 3
+            };
+            if take {
+                box_rect = box_rect.union(t.galley.rect.translate(t.pos.to_vec2()));
+                found.push(if text == title {
+                    "标题".to_string()
+                } else {
+                    text
+                });
+            }
+        }
+        assert_eq!(
+            found.len(),
+            3,
+            "{title} 应渲染出标题与两个按钮，实际 {found:?}"
+        );
+        let area = ctx.content_rect();
+        let off = box_rect.center().to_vec2() - area.center().to_vec2();
+        assert!(
+            off.x.abs() < 80.0 && off.y.abs() < 80.0,
+            "{title} 应居中弹出：对话框外框 {box_rect:?}（中心 {:.0}, {:.0}），内容区 {area:?}（中心 {:.0}, {:.0}），偏移 ({:.0}, {:.0})",
+            box_rect.center().x,
+            box_rect.center().y,
+            area.center().x,
+            area.center().y,
+            off.x,
+            off.y
+        );
+    }
+}
+
+/// 插入选项卡的「视频」盒子：点开弹窗，粘贴 B 站链接后插入 ```video 围栏；
+/// 认不出的链接不动文档。
+#[test]
+fn toolbar_video_box_opens_dialog_and_inserts_fence() {
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+    }
+
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            for ev in [
+                vec![egui::Event::PointerMoved(p)],
+                vec![pointer_button(p, true)],
+                vec![pointer_button(p, false)],
+            ] {
+                run_real_frame_stable_ext(ctx, app, frame, ev);
+            }
+            for _ in 0..2 {
+                run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            }
+        };
+
+    // 「视频」只在插入页出现。
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        label_pos(&shapes, "视频").is_none(),
+        "「视频」应只放在插入选项卡里"
+    );
+    app.toolbar_tab = ToolbarTab::Insert;
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = label_pos(&shapes, "视频").expect("插入页应有「视频」盒子");
+
+    // 真实点击：打开弹窗而不是直接插模板（链接要先认得出是 B 站）。
+    click(&ctx, &mut app, &mut frame, p);
+    assert!(app.video_dialog.open, "点「视频」应打开插入视频弹窗");
+    assert!(
+        !app.doc.source().contains("```video"),
+        "没填链接前不该改文档：{:?}",
+        app.doc.source()
+    );
+
+    // 粘贴 B 站链接后确认：插入围栏、弹窗关闭、状态栏给出视频标识。
+    app.new_document();
+    app.video_dialog.url = "https://www.bilibili.com/bangumi/play/ep406221".to_string();
+    app.confirm_video_dialog();
+    let src = app.doc.source();
+    assert!(
+        src.contains("```video\nhttps://www.bilibili.com/bangumi/play/ep406221"),
+        "{src:?}"
+    );
+    assert!(!app.video_dialog.open, "插入后弹窗应关闭");
+    assert!(
+        app.status.contains("ep406221"),
+        "状态栏应报视频标识：{}",
+        app.status
+    );
+    // 围栏块不进编辑态：卡片直接以渲染态显示（与插图一致）。
+    let video_idx = crate::ast::parse(&src)
+        .iter()
+        .position(|b| matches!(b, crate::ast::Block::Code { lang, .. } if lang == "video"))
+        .expect("应有 video 围栏块");
+    assert!(
+        app.editor.active > video_idx,
+        "活动块应落在视频块之后，让卡片可见：active={}, video_idx={video_idx}",
+        app.editor.active
+    );
+
+    // 认不出的链接：文档不动，状态栏说明原因。
+    app.new_document();
+    let before = app.doc.source();
+    app.video_dialog.url = "https://example.com/not-a-bilibili-video".to_string();
+    app.video_dialog.open = true;
+    app.confirm_video_dialog();
+    assert_eq!(app.doc.source(), before, "无效链接不该改文档");
+    assert!(
+        app.status.contains("认不出"),
+        "状态栏应提示识别失败：{}",
+        app.status
+    );
+    assert!(
+        app.video_dialog.open,
+        "识别失败时弹窗保持打开，可改链接重试"
+    );
+
+    // 空链接同样不动文档。
+    app.video_dialog.url = "   ".to_string();
+    app.confirm_video_dialog();
+    assert_eq!(app.doc.source(), before);
+    assert!(app.status.contains("请先粘贴"), "{}", app.status);
+}
+
+/// 弹窗本体：四个预设按钮填模板、点「插入」才落文档、「取消」只关窗；校验不过时
+/// 文档不动、窗留着。全程走真实点击（`MarkdApp::windows` 层），保证用户点得到这些控件。
+#[test]
+fn html_dialog_presets_insert_and_cancel() {
+    // 挂上弹窗的第一帧只登记区域、不画内容，取快照固定跑两帧
+    let snapshot = |ctx: &egui::Context, app: &mut MarkdApp| -> Vec<egui::epaint::ClippedShape> {
+        run_frame_with_windows(ctx, app, vec![]);
+        run_frame_with_windows(ctx, app, vec![])
+    };
+    let widget = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+    };
+    let click = |ctx: &egui::Context, app: &mut MarkdApp, p: egui::Pos2| {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            run_frame_with_windows(ctx, app, ev);
+        }
+        run_frame_with_windows(ctx, app, vec![])
+    };
+    // 工具条选项卡也叫「插入」，只取和「取消」同一行的那一处
+    let insert_btn = |shapes: &[egui::epaint::ClippedShape], cancel: egui::Pos2| -> egui::Pos2 {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == "插入" => {
+                    let p = t.pos + t.galley.rect.center().to_vec2();
+                    (p.y > TOP_BARS_HEIGHT).then_some(p)
+                }
+                _ => None,
+            })
+            .min_by_key(|p| ((p.y - cancel.y).abs() * 1000.0) as i64)
+            .expect("弹窗应有「插入」按钮")
+    };
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("正文", None);
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Start;
+    app.editor.active = 0;
+    // 先跑一帧常规画面：中文字体在这一步装好，弹窗帧才排得出文字
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    // 命令面板那条路（快速打开里选「插入 HTML 内嵌」）应开同一个弹窗
+    app.execute(Command::HtmlEmbed, &ctx);
+    assert!(app.html_dialog.open, "命令应打开弹窗");
+    assert!(
+        app.html_dialog.text.starts_with("<span style="),
+        "弹窗应预填文字样式模板：{:?}",
+        app.html_dialog.text
+    );
+    let shapes = snapshot(&ctx, &mut app);
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|t| t == "插入 HTML 内嵌"),
+        "应画出弹窗标题：{texts:?}"
+    );
+    for preset in ["文字样式", "提示框", "分割线", "换行"] {
+        assert!(
+            widget(&shapes, preset).is_some(),
+            "弹窗应有「{preset}」预设按钮：{texts:?}"
+        );
+    }
+    let cancel = widget(&shapes, "取消").expect("弹窗应有「取消」按钮");
+    let ins = insert_btn(&shapes, cancel);
+    assert!(
+        (ins.y - cancel.y).abs() < 30.0,
+        "「插入」应与「取消」同排：{ins:?} {cancel:?}"
+    );
+
+    // 点预设只换框里的模板，文档要等「插入」才动
+    click(
+        &ctx,
+        &mut app,
+        widget(&shapes, "分割线").expect("分割线预设"),
+    );
+    assert_eq!(app.html_dialog.text, "<hr>", "点「分割线」应填入 hr 模板");
+    assert_eq!(app.doc.source(), "正文", "点预设不该改文档");
+    let shapes = snapshot(&ctx, &mut app);
+    click(
+        &ctx,
+        &mut app,
+        widget(&shapes, "提示框").expect("重绘后仍有「提示框」预设"),
+    );
+    assert!(
+        app.html_dialog.text.starts_with("<div style="),
+        "点「提示框」应换成 div 模板：{:?}",
+        app.html_dialog.text
+    );
+
+    // 「插入」：div 整块落进文档，窗口关闭
+    let shapes = snapshot(&ctx, &mut app);
+    let cancel = widget(&shapes, "取消").expect("弹窗应有「取消」按钮");
+    click(&ctx, &mut app, insert_btn(&shapes, cancel));
+    assert!(
+        app.doc.source().contains("<div style=\"background:#eee;"),
+        "div 模板应整块落进文档：{:?}",
+        app.doc.source()
+    );
+    assert!(
+        app.doc.source().contains("正文"),
+        "整块插入不该吃掉原有正文"
+    );
+    assert!(!app.html_dialog.open, "插入后应关窗");
+
+    // 校验不过：文档不动、窗留着
+    app.execute(Command::HtmlEmbed, &ctx);
+    app.html_dialog.text = "just words".to_string();
+    let before = app.doc.source();
+    let shapes = snapshot(&ctx, &mut app);
+    let cancel = widget(&shapes, "取消").expect("弹窗应有「取消」按钮");
+    click(&ctx, &mut app, insert_btn(&shapes, cancel));
+    assert_eq!(app.doc.source(), before, "非法片段不应写文档");
+    assert!(app.html_dialog.open, "非法片段时窗应留着");
+
+    // 「取消」：只关窗
+    let shapes = snapshot(&ctx, &mut app);
+    let cancel = widget(&shapes, "取消").expect("弹窗应有「取消」按钮");
+    click(&ctx, &mut app, cancel);
+    assert!(!app.html_dialog.open, "取消应关窗");
+    assert_eq!(app.doc.source(), before, "取消不应改文档");
+}
+
+/// 工具条「工具」页的 Pandoc 导出盒子：点击后先弹窗选格式，
+/// 确认才按所选格式与文件名走后台导出（不再直接按偏好设置里的格式开跑）。
+#[test]
+fn toolbar_tools_tab_opens_pandoc_export_dialog() {
+    const WIDTH: f32 = 1280.0;
+
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+    }
+    fn widget(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    }
+    fn click(ctx: &egui::Context, app: &mut MarkdApp, p: egui::Pos2) {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            run_frame_with_windows(ctx, app, ev);
+        }
+        run_frame_with_windows(ctx, app, vec![]);
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Tools;
+    // 指向一个必然不存在的可执行文件：确认导出后后台线程立刻失败，
+    // 状态栏的变化就是「命令真的被派发」的证据。
+    app.config.pandoc_path = "definitely-not-a-real-pandoc-xyz".to_string();
+    let mut frame = eframe::Frame::_new_kittest();
+    // 先跑一帧装中文字体，弹窗帧才排得出文字。
+    run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], WIDTH);
+
+    let shapes = run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], WIDTH).0;
+    let p = label_pos(&shapes, "Pandoc 导出").expect("工具页应有 Pandoc 导出盒子");
+    for ev in [
+        vec![egui::Event::PointerMoved(p)],
+        vec![pointer_button(p, true)],
+        vec![pointer_button(p, false)],
+    ] {
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, ev, WIDTH);
+    }
+    assert!(app.pandoc_dialog.open, "点工具条按钮应打开格式选择弹窗");
+    assert!(
+        !app.status.contains("启动 pandoc 失败"),
+        "打开弹窗时还不该启动导出：{}",
+        app.status
+    );
+    assert_eq!(app.pandoc_dialog.format_id, "html5", "默认格式取自设置页");
+
+    // 弹窗里应同时有格式列表、保存位置、文件名与确认按钮。
+    let shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    for label in [
+        "Pandoc 导出",
+        "导出格式",
+        "保存位置",
+        "文件名称",
+        "Microsoft Word (.docx)",
+        "导出",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == label),
+            "弹窗缺少「{label}」：{texts:?}"
+        );
+    }
+
+    // 选 Word：只改本次弹窗的格式，不写回偏好设置。
+    let word = widget(&shapes, "Microsoft Word (.docx)").expect("格式列表应有 Word");
+    click(&ctx, &mut app, word);
+    assert_eq!(
+        app.pandoc_dialog.format_id, "docx",
+        "点格式项应切换选中格式"
+    );
+    assert_eq!(
+        app.config.pandoc_format, "html5",
+        "弹窗里的选择不该写回设置"
+    );
+
+    app.pandoc_dialog.name = "报告".to_string();
+    app.pandoc_dialog.dir = std::env::temp_dir().to_string_lossy().to_string();
+    let shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
+    let export = widget(&shapes, "导出").expect("弹窗应有「导出」按钮");
+    click(&ctx, &mut app, export);
+    assert!(!app.pandoc_dialog.open, "确认后应关窗");
+
+    for _ in 0..20 {
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], WIDTH);
+        if app.status.contains("启动 pandoc 失败") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        app.status.contains("启动 pandoc 失败"),
+        "确认导出后应派发 Pandoc 命令，实际状态：{}",
+        app.status
+    );
+}
+
+/// 弹窗里填的目录/文件名决定落盘路径，扩展名由格式决定。
+#[test]
+fn pandoc_export_target_uses_dialog_inputs() {
+    let fmt = *crate::pandoc::format_by_id("docx").unwrap();
+    let p = MarkdApp::pandoc_export_target("/tmp/导出", " 报告 ", &fmt);
+    assert_eq!(p, PathBuf::from("/tmp/导出/报告.docx"));
+
+    let blank = MarkdApp::pandoc_export_target("", "", &fmt);
+    assert_eq!(
+        blank.file_name().and_then(|s| s.to_str()),
+        Some("untitled.docx")
+    );
+}
+
+/// 「取消」只关窗，绝不启动导出。
+#[test]
+fn pandoc_export_dialog_cancel_does_not_export() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+
+    app.execute(Command::ExportWithPandoc, &ctx);
+    assert!(app.pandoc_dialog.open);
+    // egui 窗口首帧先定尺寸，第二帧按钮才稳定出现在可点区域。
+    run_frame_with_windows(&ctx, &mut app, vec![]);
+    let shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
+    let cancel = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "取消" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("弹窗应有「取消」按钮");
+    for ev in [
+        vec![egui::Event::PointerMoved(cancel)],
+        vec![pointer_button(cancel, true)],
+        vec![pointer_button(cancel, false)],
+    ] {
+        run_frame_with_windows(&ctx, &mut app, ev);
+    }
+    assert!(!app.pandoc_dialog.open, "取消应关窗");
+    assert!(app.status.is_empty(), "取消不该启动导出：{}", app.status);
+}
+
+/// 反向用例：打开查找面板的按钮必须让面板拿焦点，不能被上面的焦点回抢覆盖。
+#[test]
+#[allow(deprecated)] // Id::new 与编辑器实际用的 Id 口径一致
+fn toolbar_button_opening_dialog_keeps_its_focus() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("第一段\n\n第二段", None);
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    // 「查找和替换」在「工具」选项卡里。
+    app.toolbar_tab = ToolbarTab::Tools;
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let pos = toolbar_pos_for_test(&shapes, "查找和替换");
+    for ev in [
+        vec![egui::Event::PointerMoved(pos)],
+        vec![pointer_button(pos, true)],
+        vec![pointer_button(pos, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(app.find.open, "点「查找和替换」应打开查找面板");
+    assert_ne!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::new(("block_edit", 0u64, 0usize))),
+        "打开面板后焦点应留在面板，不能被编辑区抢回"
+    );
+}
+
+/// 「插入 → 锚点」：命令一开就把本文锚点列出来（标题 + 手写 `<a id>`）。
+#[test]
+fn anchor_command_opens_dialog_with_heading_list() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("# 第一章\n\n正文 <a id=\"pin\"></a>\n\n## 小节 一", None);
+    app.home = false;
+    app.execute(Command::Anchor, &ctx);
+    assert!(app.anchor_dialog.open, "命令应打开锚点弹窗");
+    app.load_anchor_targets();
+    let slugs: Vec<&str> = app
+        .anchor_dialog
+        .anchors
+        .iter()
+        .map(|a| a.slug.as_str())
+        .collect();
+    assert_eq!(
+        slugs,
+        vec!["第一章", "pin", "小节-一"],
+        "锚点列表：{slugs:?}"
+    );
+    assert!(
+        app.anchor_dialog.anchors[1].explicit,
+        "手写 <a id> 要标成显式锚点"
+    );
+}
+
+/// 选中某个标题后确认：写入的是 GitHub/Typora 通用的 `[标题](#slug)`。
+#[test]
+fn anchor_dialog_inserts_github_style_link() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("# 第一章\n\n正文段落\n\n## 小节 一", None);
+    app.home = false;
+    // 光标停在正文段落末尾（active=2 是段落，块 1 是空行）。
+    app.editor.active = 2;
+    app.editor.last_cursor = app.doc.blocks[2].plain().chars().count();
+    app.execute(Command::Anchor, &ctx);
+    app.load_anchor_targets();
+    let i = app
+        .anchor_dialog
+        .anchors
+        .iter()
+        .position(|a| a.slug == "小节-一")
+        .expect("应列出二级标题");
+    app.anchor_dialog.picked = Some(i);
+    app.anchor_dialog.text.clear();
+    app.confirm_anchor_dialog();
+    assert!(
+        app.doc.source().contains("[小节 一](#小节-一)"),
+        "写入的链接要兼容 GitHub 的标题锚：{}",
+        app.doc.source()
+    );
+    assert!(!app.anchor_dialog.open, "确认后弹窗关闭");
+}
+
+/// 自定义锚点 + 「同时插入节点」：文档里落地的是 `<a id="…"></a>` 加一条 `#id` 链接。
+#[test]
+fn anchor_dialog_custom_id_writes_node_and_link() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("正文段落", None);
+    app.home = false;
+    app.editor.active = 0;
+    app.editor.last_cursor = app.doc.blocks[0].plain().chars().count();
+    app.execute(Command::Anchor, &ctx);
+    app.load_anchor_targets();
+    app.anchor_dialog.custom = "我的锚点".to_string();
+    app.anchor_dialog.insert_node = true;
+    app.anchor_dialog.text = "跳到那里".to_string();
+    app.confirm_anchor_dialog();
+    let src = app.doc.source();
+    assert!(
+        src.contains("<a id=\"我的锚点\"></a>"),
+        "应写入锚点节点：{src}"
+    );
+    assert!(
+        src.contains("[跳到那里](#我的锚点)"),
+        "应写入跳转链接：{src}"
+    );
+}
+
+/// 锚点弹窗要真的能画出来（下拉、标题列表、预览、复选框）。
+///
+/// 弹窗里的 UI 代码只有跑一帧才会执行：下拉里画工作区文件、列表画标题、
+/// 底部有「将写入」预览。这条测试专门覆盖那段渲染路径，避免只在单测里拼
+/// 数据结构、真机上一点就崩。
+#[test]
+fn anchor_dialog_renders_in_a_real_frame() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("# 第一章\n\n正文\n\n## 小节 一\n\n更多", None);
+    app.home = false;
+    app.execute(Command::Anchor, &ctx);
+    app.toolbar_tab = ToolbarTab::Insert;
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..3 {
+        run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(app.anchor_dialog.open, "空转几帧后弹窗仍开着");
+    assert!(
+        !app.anchor_dialog.anchors.is_empty(),
+        "渲染时也要把锚点列表加载好"
+    );
+    // 点一个标题（模拟用户单击列表项）后确认，链接要按该项生成。
+    app.anchor_dialog.picked = Some(0);
+    app.anchor_dialog.text.clear();
+    app.confirm_anchor_dialog();
+    assert!(
+        app.doc.source().contains("(#第一章)"),
+        "{}",
+        app.doc.source()
+    );
+}
+
+/// 编辑区左右上角把手：右键开 AI 输入面板（预留），左键切大纲侧栏。
+#[test]
+fn editor_edge_handles_toggle_ai_input_and_outline() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("# 标题\n正文", None);
+    app.editor.active = 0;
+    app.outline = app.doc.outline();
+    app.config.show_sidebar = false;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    let handle = |shapes: &[egui::epaint::ClippedShape], right: bool| -> egui::Pos2 {
+        let mut xs: Vec<egui::Pos2> = shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == "<" || t.galley.text() == ">" => {
+                    let p = t.pos + t.galley.rect.center().to_vec2();
+                    (p.y < 300.0).then_some(p)
+                }
+                _ => None,
+            })
+            .collect();
+        xs.sort_by(|a, b| a.x.total_cmp(&b.x));
+        if right {
+            *xs.last().expect("应有右上角把手")
+        } else {
+            *xs.first().expect("应有左上角把手")
+        }
+    };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            run_real_frame(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, true)]);
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
+            run_real_frame(ctx, app, frame, vec![]);
+        };
+
+    // 右把手：打开预留输入框，打字只留在草稿里，不动正文。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = handle(&shapes, true);
+    click(&ctx, &mut app, &mut frame, p);
+    assert!(app.ai_panel_open, "点右把手应打开 AI 输入面板");
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("问题".into())],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.ai_input, "问题", "输入应写进面板草稿");
+    assert_eq!(app.doc.source(), "# 标题\n正文", "预留面板不能改文档");
+
+    // 再点一次右把手：关闭。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = handle(&shapes, true);
+    click(&ctx, &mut app, &mut frame, p);
+    assert!(!app.ai_panel_open, "再点右把手应收起面板");
+
+    // 左把手：默认展开大纲侧栏。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = handle(&shapes, false);
+    click(&ctx, &mut app, &mut frame, p);
+    assert!(
+        app.config.show_sidebar && app.side_tab == SideTab::Outline && app.config.show_outline,
+        "点左把手应显示大纲"
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+
+    // 再点左把手：收起大纲。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = handle(&shapes, false);
+    click(&ctx, &mut app, &mut frame, p);
+    assert!(!app.config.show_sidebar, "再点左把手应收起大纲");
+}
+
+/// 大纲默认比文件树宽，且两者宽度互不影响。
+#[test]
+fn outline_width_is_independent_and_wider_by_default() {
+    let config = Config::default();
+    assert!(
+        config.outline_width > config.sidebar_width,
+        "大纲标题较长，默认应比文件栏宽"
+    );
+    assert_eq!(
+        super::update::sidebar_width_for(&config, SideTab::Outline),
+        302.0
+    );
+    assert_eq!(
+        super::update::sidebar_width_for(&config, SideTab::Files),
+        189.0
+    );
+
+    let mut config = config;
+    config.outline_width = 420.0;
+    config.sidebar_width = 200.0;
+    assert_eq!(
+        super::update::sidebar_width_for(&config, SideTab::Outline),
+        420.0
+    );
+    assert_eq!(
+        super::update::sidebar_width_for(&config, SideTab::Files),
+        200.0
+    );
+}
+
+/// 大纲页头只留一枚「收起」图标（«），点一下收起全部小节，再点取消收起；
+/// 左侧不再显示「大纲」两个小字。
+#[test]
+fn outline_header_uses_single_fold_toggle_icon() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("# 甲\n## 甲一\n# 乙\n## 乙一", None);
+    app.outline = app.doc.outline();
+    app.config.show_sidebar = true;
+    app.side_tab = SideTab::Outline;
+    app.config.show_sidebar_header = true;
+    app.outline_folded.clear();
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    let glyph = |shapes: &[egui::epaint::ClippedShape], text: &str| -> Option<egui::Pos2> {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    let p = t.pos + t.galley.rect.center().to_vec2();
+                    (p.x < 400.0).then_some(p)
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+    };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            run_real_frame(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, true)]);
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
+            run_real_frame(ctx, app, frame, vec![]);
+        };
+    let has_text = |shapes: &[egui::epaint::ClippedShape], text: &str| {
+        shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) => t.galley.text() == text,
+            _ => false,
+        })
+    };
+
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        !has_text(&shapes, "展开") && !has_text(&shapes, "折叠"),
+        "页头不应再用「展开 / 折叠」文字"
+    );
+    let icon = glyph(&shapes, "«").expect("页头应显示 « 收起图标");
+    // 「大纲」两个字只能从页头消失；底部状态栏里的文件/大纲切换入口仍要保留，
+    // 所以按「与图标同一行」来限定检查范围，避免误伤底部切换入口。
+    assert!(
+        !shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "大纲" => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                p.x < 400.0 && (p.y - icon.y).abs() < 20.0
+            }
+            _ => false,
+        }),
+        "页头不应再显示「大纲」两个小字"
+    );
+    click(&ctx, &mut app, &mut frame, icon);
+    assert!(
+        app.outline_folded.contains(&0) && app.outline_folded.contains(&2),
+        "点图标应收起所有含小节的标题：{:?}",
+        app.outline_folded
+    );
+
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let icon_again = glyph(&shapes, "«").expect("取消收起态仍应显示同一枚 « 图标");
+    click(&ctx, &mut app, &mut frame, icon_again);
+    assert!(app.outline_folded.is_empty(), "再点同一图标应取消收起");
+}
+
+#[test]
+fn insert_tab_mindmap_dialog_writes_mermaid_block() {
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+    }
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            for ev in [
+                vec![egui::Event::PointerMoved(p)],
+                vec![pointer_button(p, true)],
+                vec![pointer_button(p, false)],
+            ] {
+                run_real_frame_stable_ext(ctx, app, frame, ev);
+            }
+            for _ in 0..2 {
+                run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            }
+        };
+
+    assert!(
+        Command::all().contains(&Command::MindMap),
+        "命令面板应含「插入思维导图」"
+    );
+    assert_eq!(Command::MindMap.label(), "插入思维导图…");
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("第一段文字", None);
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Start;
+    app.editor.active = 0;
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        label_pos(&shapes, "思维导图").is_none(),
+        "「思维导图」只应出现在插入选项卡"
+    );
+
+    app.toolbar_tab = ToolbarTab::Insert;
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let fallback: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "?" => {
+                let c = t.pos + t.galley.rect.center().to_vec2();
+                (c.y > TOOLBOX_AREA_TOP && c.y < TOP_BARS_HEIGHT).then_some(c.to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(fallback.is_empty(), "插入页出现兜底图标：{fallback:?}");
+    let p = label_pos(&shapes, "思维导图").expect("插入页应有「思维导图」盒子");
+
+    click(&ctx, &mut app, &mut frame, p);
+    assert!(app.mindmap_dialog.open, "点盒子应打开思维导图弹窗");
+    assert!(
+        app.mindmap_dialog.text.starts_with("中心主题"),
+        "弹窗应预填可编辑大纲"
+    );
+
+    app.mindmap_add_child();
+    assert!(
+        app.mindmap_dialog.text.contains("\n    新节点"),
+        "子节点应插在选中行下：{:?}",
+        app.mindmap_dialog.text
+    );
+    app.mindmap_remove();
+    assert!(
+        !app.mindmap_dialog.text.contains("新节点"),
+        "删除应连同刚加的子节点一起去掉"
+    );
+
+    app.confirm_mindmap_dialog();
+    assert!(!app.mindmap_dialog.open, "确认后应关窗");
+    let src = app.doc.source();
+    assert!(
+        src.starts_with(
+            "第一段文字\n```mindmap\n@style layout=both theme=ocean shape=round bg=none font=16 fill=none border=none bw=1.2 line=none lw=1.4\n中心主题"
+        ),
+        "应整块插入原生 ```mindmap 围栏：{src:?}"
+    );
+    assert!(src.contains("\n        网页剪藏"), "子树缩进应保留");
+    assert!(src.trim_end().ends_with("```"), "围栏应闭合");
+}
+
+#[test]
+fn mindmap_add_parent_demotes_selected_subtree() {
+    let mut app = test_app();
+    app.mindmap_dialog.text = "中心\n    子主题\n        孙主题\n    另一个".to_string();
+    app.mindmap_dialog.selected_line = Some(1);
+
+    app.mindmap_add_parent();
+
+    // 新节点占据原子主题的位置，原子主题连同整棵子树下降一级。
+    assert_eq!(
+        app.mindmap_dialog.text,
+        "中心\n    新节点\n        子主题\n            孙主题\n    另一个"
+    );
+    assert_eq!(app.mindmap_dialog.selected_line, Some(1));
+
+    // 中心主题不能再加父主题，内容保持不变。
+    let before = app.mindmap_dialog.text.clone();
+    app.mindmap_dialog.selected_line = Some(0);
+    app.mindmap_add_parent();
+    assert_eq!(app.mindmap_dialog.text, before);
+    assert!(app.status.contains("中心主题"));
+}
+
+#[test]
+fn mindmap_editor_reopens_existing_block_and_saves_style() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new(
+        "前言\n```mermaid\nmindmap\n    root((旧中心))\n        旧分支\n```",
+        None,
+    );
+    assert_eq!(app.doc.blocks.len(), 2);
+
+    app.open_mindmap_dialog_for(1);
+    assert!(app.mindmap_dialog.open);
+    assert_eq!(app.mindmap_dialog.target_block, Some(1));
+    assert_eq!(app.mindmap_dialog.text, "旧中心\n    旧分支");
+    assert_eq!(app.mindmap_dialog.style.dir, crate::render::MindDir::Both);
+
+    // 双击改文字：只替换那一行，缩进保留。
+    app.mindmap_dialog.editing_line = Some(1);
+    app.mindmap_dialog.edit_buffer = "新分支".to_string();
+    app.mindmap_commit_edit();
+    assert_eq!(app.mindmap_dialog.text, "旧中心\n    新分支");
+
+    app.mindmap_dialog.style.dir = crate::render::MindDir::Both;
+    app.mindmap_dialog.style.theme = crate::render::MindThemeKind::Forest;
+    app.mindmap_dialog.style.bg = Some(egui::Color32::from_rgb(255, 247, 230));
+    app.mindmap_add_child();
+    app.confirm_mindmap_dialog();
+
+    assert!(!app.mindmap_dialog.open, "完成后应关窗");
+    let src = app.doc.source();
+    assert!(
+        src.contains("@style layout=both theme=forest shape=round bg=#fff7e6"),
+        "样式指令应写回围栏：{src:?}"
+    );
+    assert!(src.contains("新分支"), "画布里改的文字应写回");
+    assert!(src.contains("新节点"), "结构操作应写回");
+    assert_eq!(app.doc.blocks.len(), 2, "编辑已有块不应新增块");
+
+    // 重新打开应读回保存的样式。
+    app.open_mindmap_dialog_for(1);
+    assert_eq!(app.mindmap_dialog.style.dir, crate::render::MindDir::Both);
+    assert_eq!(
+        app.mindmap_dialog.style.theme,
+        crate::render::MindThemeKind::Forest
+    );
+    assert_eq!(
+        app.mindmap_dialog.style.bg,
+        Some(egui::Color32::from_rgb(255, 247, 230))
+    );
+    let _ = ctx;
+}
+
+#[test]
+fn mindmap_drag_positions_are_transient() {
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+
+    app.mindmap_move_node(1, egui::vec2(220.0, 140.0), egui::vec2(30.0, 12.0));
+    assert_eq!(
+        app.mindmap_dialog.style.position_of(1),
+        Some(egui::vec2(220.0, 140.0))
+    );
+    // 拖出左上角时钳住，节点不会被推到画布外。
+    app.mindmap_move_node(1, egui::vec2(-10.0, -10.0), egui::vec2(30.0, 12.0));
+    assert_eq!(
+        app.mindmap_dialog.style.position_of(1),
+        Some(egui::vec2(38.0, 20.0))
+    );
+
+    app.confirm_mindmap_dialog();
+    let src = app.doc.source();
+    assert!(
+        !src.contains("%% markd-pos"),
+        "临时拖动坐标不应写回围栏，否则重开时节点容易重叠：{src:?}"
+    );
+
+    let idx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, crate::ast::Block::Diagram { .. }))
+        .expect("应有思维导图块");
+    app.open_mindmap_dialog_for(idx);
+    assert_eq!(
+        app.mindmap_dialog.style.position_of(1),
+        None,
+        "重开应回到自动布局"
+    );
+
+    app.mindmap_reset_positions();
+    assert!(app.mindmap_dialog.style.positions.is_empty());
+    app.confirm_mindmap_dialog();
+    assert!(
+        !app.doc.source().contains("%% markd-pos"),
+        "复位后写回的围栏不应再带坐标注释"
+    );
+}
+
+#[test]
+fn mindmap_drop_snaps_sibling_into_slot_and_clears_manual_positions() {
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog
+        .style
+        .set_position(1, egui::vec2(180.0, 180.0));
+
+    let node = |line: usize, y: f32| {
+        (
+            line,
+            egui::Rect::from_center_size(egui::pos2(0.0, y), egui::vec2(40.0, 20.0)),
+        )
+    };
+    // 采集（第 1 行，带两个子节点）拖到整理之后、输出之前。
+    app.mindmap_drop_node(1, 180.0, &[node(1, 50.0), node(4, 120.0), node(7, 220.0)]);
+
+    let lines: Vec<&str> = app.mindmap_dialog.text.lines().collect();
+    assert_eq!(lines[0].trim(), "中心主题");
+    assert_eq!(lines[1].trim(), "整理", "松手后应吸附到下一个槽位");
+    assert_eq!(lines[2].trim(), "标签体系", "目标槽位的子树应紧随其后");
+    assert_eq!(lines[4].trim(), "采集", "被拖节点连同子树整体移动");
+    assert_eq!(lines[5].trim(), "网页剪藏", "子树不能散架");
+    assert!(
+        app.mindmap_dialog.style.positions.is_empty(),
+        "吸附后应交给自动布局，不再保留任意坐标"
+    );
+    assert!(app.mindmap_dialog.drag.is_none());
+}
+
+#[test]
+fn mindmap_dialog_renders_compact_controls_and_zoom() {
+    fn has_text(shapes: &[egui::epaint::ClippedShape], label: &str) -> bool {
+        shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) => t.galley.text() == label,
+            _ => false,
+        })
+    }
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    // egui 的 Window 会先按内容量尺寸，再逐帧长到 default_size；多跑几帧再断言。
+    let mut shapes = Vec::new();
+    for _ in 0..8 {
+        shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
+    }
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        has_text(&shapes, "查找替换"),
+        "开始页应有可用的查找替换；实际文字：{texts:?}"
+    );
+    // 三个功能区页签应整体居中：取首尾页签文字的中点，应落在窗口中线附近。
+    // 页签在标题行（最靠上），「插入」同时也是底部确认按钮，所以取 y 最小的那个。
+    let text_center_x = |label: &str| -> Option<f32> {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some((t.pos.y, t.pos.x + t.galley.size().x / 2.0))
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
+            .map(|(_, x)| x)
+    };
+    let tab_start = text_center_x("开始").expect("开始页签");
+    let tab_end = text_center_x("插入").expect("插入页签");
+    let tab_mid = (tab_start + tab_end) / 2.0;
+    assert!(
+        (tab_mid - 640.0).abs() < 40.0,
+        "三个页签应整体居中，实际中点 {tab_mid:.1}（开始 {tab_start:.1} / 插入 {tab_end:.1}）"
+    );
+    assert!(
+        has_text(&shapes, "✕"),
+        "弹窗顶部应保留唯一的关闭按钮；实际文字：{texts:?}"
+    );
+    assert!(
+        !has_text(&shapes, "关闭"),
+        "不再保留重复的「关闭」按钮；实际文字：{texts:?}"
+    );
+    assert!(!has_text(&shapes, "导出图片"), "导出图片只在插入页出现");
+
+    app.mindmap_dialog.ribbon_tab = 2;
+    for _ in 0..3 {
+        shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
+    }
+    assert!(has_text(&shapes, "导出图片"));
+    assert!(has_text(&shapes, "AI 伴写"));
+
+    app.mindmap_dialog.zoom = 1.2;
+    for _ in 0..2 {
+        shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
+    }
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        has_text(&shapes, "120%"),
+        "缩放百分比应实时更新；实际文字：{texts:?}"
+    );
+}
+
+/// 顶部三个页签是自绘的（为了不被窗口底色盖住），这里验证点击真的能切页。
+#[test]
+fn mindmap_tabs_switch_pages_on_click() {
+    fn has_text(shapes: &[egui::epaint::ClippedShape], label: &str) -> bool {
+        shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) => t.galley.text() == label,
+            _ => false,
+        })
+    }
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    let mut shapes = Vec::new();
+    for _ in 0..8 {
+        shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
+    }
+    assert!(has_text(&shapes, "查找替换"), "默认应在开始页");
+    // 「样式」只出现在页签上，取它的文字中心点击。
+    let p = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "样式" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .next()
+        .expect("样式页签");
+    for ev in [
+        vec![egui::Event::PointerMoved(p)],
+        vec![pointer_button(p, true)],
+        vec![pointer_button(p, false)],
+    ] {
+        run_frame_with_windows(&ctx, &mut app, ev);
+    }
+    shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
+    assert_eq!(app.mindmap_dialog.ribbon_tab, 1, "点击后应切到样式页");
+    assert!(has_text(&shapes, "配色"), "样式页的功能按钮应出现");
+    assert!(!has_text(&shapes, "查找替换"), "开始页内容应被切走");
+}
+
+/// 思维导图弹窗打开时主编辑区进入只读：在画布上按回车不能改动文档、
+/// 也不能把键盘焦点抢回主编辑区（否则光标会突然跑到正文里闪烁）。
+#[test]
+fn enter_in_mindmap_dialog_does_not_edit_main_document() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("第一段\n\n第二段", None);
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    app.open_mindmap_dialog();
+    // 弹窗打开后的第一帧让 read_only 生效。
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(app.editor.read_only, "思维导图弹窗打开时编辑区应只读");
+    let before_src = app.doc.source();
+    let before_blocks = app.doc.blocks.len();
+    // 光标停在弹窗画布上，按回车。
+    let canvas = egui::pos2(640.0, 400.0);
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    for ev in [vec![egui::Event::PointerMoved(canvas)], vec![enter], vec![]] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    assert_eq!(
+        app.doc.blocks.len(),
+        before_blocks,
+        "回车不应在主编辑区拆分段落"
+    );
+    assert_eq!(app.doc.source(), before_src, "回车不应改动主编辑区文档");
+}
+
+/// 拖动节点时自动对齐：贴近同层节点吸附列，贴近兄弟吸附行；离得远则保持自由。
+#[test]
+fn dragging_node_snaps_to_column_and_sibling_row() {
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.text = "中心主题\n    子节点 A\n    子节点 B".to_string();
+    let rect =
+        |x: f32, y: f32| egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(80.0, 30.0));
+    let nodes = vec![
+        (0, rect(300.0, 100.0)),
+        (1, rect(200.0, 160.0)),
+        (2, rect(200.0, 220.0)),
+    ];
+
+    let snapped =
+        app.mindmap_snap_node_center(1, egui::vec2(215.0, 210.0), &nodes, egui::Vec2::ZERO);
+    assert_eq!(snapped.x, 200.0, "横向应贴住同层节点的列");
+    assert_eq!(snapped.y, 220.0, "纵向应贴住最近兄弟的行");
+
+    let free = app.mindmap_snap_node_center(1, egui::vec2(260.0, 260.0), &nodes, egui::Vec2::ZERO);
+    assert_eq!(free, egui::vec2(260.0, 260.0), "超出阈值时保持自由拖动");
+}

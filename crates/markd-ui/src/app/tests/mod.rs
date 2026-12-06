@@ -1,0 +1,19 @@
+//! 应用层单元测试。
+//!
+//! 测试按主题拆成多个子模块；公共的 `test_app` / 帧渲染 / 拖拽等工具函数在
+//! `harness` 里，子模块同时导入 `super::*` 和 `super::harness::*`。
+
+use super::*;
+
+mod blocks;
+mod chrome;
+mod code_group;
+mod dialogs;
+mod drag;
+mod editing;
+mod harness;
+mod interaction;
+mod media;
+mod misc;
+mod tabs;
+mod toolbar;

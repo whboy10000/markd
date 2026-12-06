@@ -66,6 +66,8 @@ pub enum DiagramKind {
     Flow,
     Sequence,
     Gantt,
+    /// 原生思维导图：```mindmap 围栏，正文是缩进大纲 + @style 指令行。
+    MindMap,
 }
 
 /// 代码组里的一个语言标签：语言名 + 该标签下的代码。
@@ -2278,6 +2280,12 @@ fn parse_with_lines(
             } else if lang == "gantt" {
                 Block::Diagram {
                     kind: DiagramKind::Gantt,
+                    code,
+                    source,
+                }
+            } else if lang == "mindmap" {
+                Block::Diagram {
+                    kind: DiagramKind::MindMap,
                     code,
                     source,
                 }

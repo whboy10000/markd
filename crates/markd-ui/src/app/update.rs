@@ -221,8 +221,9 @@ impl eframe::App for MarkdApp {
         // 标签栏已整体移除：首页与新建按钮收进标题栏，页签切换走命令面板，
         // 关闭当前文档走标题栏的 ×。编辑区因此直接顶到工具条下面。
 
-        // 终端持有焦点时编辑区进入只读，避免它每帧把焦点抢回去。
-        self.editor.read_only = self.terminal.has_focus();
+        // 终端或思维导图弹窗持有键盘时编辑区进入只读：避免主编辑区抢回焦点，
+        // 也避免在弹窗画布上按回车被当成文档换行（光标突然跳到正文里闪烁）。
+        self.editor.read_only = self.terminal.has_focus() || self.mindmap_dialog.open;
         let show_home = self.home;
         // CentralPanel 默认填充 panel_fill（浅色 #F3F3F3），编辑区应是正文色：
         // 复现 egui 0.37 Frame::central_panel（inner_margin 8），仅把底色换成 theme.bg（浅色 #FFFFFF）。
@@ -357,6 +358,10 @@ impl eframe::App for MarkdApp {
                     }
                     self.on_changed();
                 }
+                Action::EditMindMap(i) => {
+                    // 渲染块右上「编辑」：打开画布编辑器，确认后原地替换这个块。
+                    self.open_mindmap_dialog_for(i);
+                }
                 Action::AskDeleteBlock(i) => {
                     // 请求删除代码块：弹确认窗，确定才真正删除（取消不删）。
                     self.code_delete_confirm = Some(i);
@@ -485,9 +490,14 @@ impl eframe::App for MarkdApp {
                                 ))
                             }
                         }
-                        // 图表块：选 mermaid 保持不变，选其它语言即转为普通代码块
-                        Some(crate::ast::Block::Diagram { code, .. }) => {
-                            if lang == "mermaid" {
+                        // 图表块：选回它自己的语言保持不变，选其它语言即转为普通代码块。
+                        Some(crate::ast::Block::Diagram { kind, code, .. }) => {
+                            let current = if *kind == crate::ast::DiagramKind::MindMap {
+                                "mindmap"
+                            } else {
+                                "mermaid"
+                            };
+                            if lang == current {
                                 None
                             } else {
                                 Some(format!("```{}\n{}\n```", lang, code))
