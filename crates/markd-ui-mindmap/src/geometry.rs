@@ -139,19 +139,14 @@ pub fn connector_points(kind: MindConnector, start: Pos2, end: Pos2, zoom: f32) 
     let fork_x = start.x + dx * 0.34;
     match kind {
         MindConnector::Curve | MindConnector::CurveBranch => {
+            // 与主画布一致：起点竖直起笔、终点水平收尾的二次贝塞尔。
             let cx = if kind == MindConnector::Curve {
-                mid_x
+                start.x + dx * 0.12
             } else {
                 fork_x
             };
             let mut pts = vec![start];
-            pts.extend(cubic_samples(
-                start,
-                Pos2::new(cx, start.y),
-                Pos2::new(cx, end.y),
-                end,
-                18,
-            ));
+            quad_samples(start, Pos2::new(cx, end.y), end, 18, &mut pts);
             pts
         }
         MindConnector::SharpElbow => vec![
@@ -166,7 +161,81 @@ pub fn connector_points(kind: MindConnector, start: Pos2, end: Pos2, zoom: f32) 
     }
 }
 
-/// 连线类型选择器里的迷你图标：单线类型画一条，分支类型画出上下两条。
+/// 连线类型选择器里的迷你图标路径，形状与项目里的连线算法一一对应。
+pub(crate) fn connector_icon_paths(kind: MindConnector, rect: Rect) -> Vec<Vec<Pos2>> {
+    let w = rect.width();
+    let h = rect.height();
+    let mid_y = rect.center().y;
+    let stub = Pos2::new(rect.left() + w * 0.08, mid_y);
+    let fork = Pos2::new(rect.left() + w * 0.34, mid_y);
+    let end_x = rect.right() - w * 0.08;
+    let ys = [rect.top() + h * 0.18, rect.bottom() - h * 0.18];
+    let mut out = Vec::new();
+    match kind {
+        MindConnector::Curve => {
+            for y in ys {
+                let mut pts = vec![stub];
+                quad_samples(stub, Pos2::new(stub.x, y), Pos2::new(end_x, y), 18, &mut pts);
+                out.push(pts);
+            }
+        }
+        MindConnector::RoundElbow => {
+            out.push(vec![stub, fork]);
+            for y in ys {
+                let sign = if y < mid_y { -1.0 } else { 1.0 };
+                let r = (h * 0.16).min((y - mid_y).abs() * 0.55);
+                let mut pts = vec![fork, Pos2::new(fork.x, y - sign * r)];
+                quad_samples(
+                    Pos2::new(fork.x, y - sign * r),
+                    Pos2::new(fork.x, y),
+                    Pos2::new(fork.x + r, y),
+                    8,
+                    &mut pts,
+                );
+                pts.push(Pos2::new(end_x, y));
+                out.push(pts);
+            }
+        }
+        MindConnector::SharpElbow => {
+            out.push(vec![stub, fork]);
+            for y in ys {
+                out.push(vec![fork, Pos2::new(fork.x, y), Pos2::new(end_x, y)]);
+            }
+        }
+        MindConnector::RoundBranch => {
+            out.push(vec![stub, fork]);
+            for y in ys {
+                let mut pts = Vec::new();
+                quad_samples(
+                    fork,
+                    Pos2::new(fork.x + w * 0.10, mid_y),
+                    Pos2::new(end_x - w * 0.12, y),
+                    12,
+                    &mut pts,
+                );
+                pts.push(Pos2::new(end_x, y));
+                out.push(pts);
+            }
+        }
+        MindConnector::CurveBranch => {
+            out.push(vec![stub, fork]);
+            for y in ys {
+                let mut pts = Vec::new();
+                quad_samples(fork, Pos2::new(fork.x, y), Pos2::new(end_x, y), 14, &mut pts);
+                out.push(pts);
+            }
+        }
+        MindConnector::LineBranch => {
+            out.push(vec![stub, fork]);
+            for y in ys {
+                out.push(vec![fork, Pos2::new(end_x, y)]);
+            }
+        }
+    }
+    out
+}
+
+/// 连线类型选择器里的迷你图标。
 pub fn paint_connector_icon(
     p: &egui::Painter,
     kind: MindConnector,
@@ -174,18 +243,10 @@ pub fn paint_connector_icon(
     color: Color32,
     stroke_width: f32,
 ) {
-    let start = Pos2::new(rect.left() + 1.0, rect.center().y);
-    let up = Pos2::new(rect.right() - 1.0, rect.top() + rect.height() * 0.16);
-    let down = Pos2::new(rect.right() - 1.0, rect.bottom() - rect.height() * 0.16);
     let stroke = Stroke::new(stroke_width, color);
-    p.add(egui::Shape::line(
-        connector_points(kind, start, up, 1.0),
-        stroke,
-    ));
-    p.add(egui::Shape::line(
-        connector_points(kind, start, down, 1.0),
-        stroke,
-    ));
+    for pts in connector_icon_paths(kind, rect) {
+        p.add(egui::Shape::line(pts, stroke));
+    }
 }
 
 /// 云朵：带明显起伏的闭合轮廓，底部略压平。
@@ -528,6 +589,11 @@ pub fn paint_node_shape(
     zoom: f32,
     selected: bool,
 ) {
+    let mut r = r;
+    // 实心卡片的子主题文字画在横线上方，选中框也跟着抬升，避免框线压在横线上。
+    if selected && style.skeleton.basic_style() == Some(BasicStyle::Card) && depth >= 2 {
+        r = r.translate(egui::vec2(0.0, -18.0 * zoom));
+    }
     let shape = style.shape;
     let border = Stroke::new((visual.border_width * zoom).max(0.5), visual.border);
     let accent = Stroke::new((2.0 * zoom).max(1.4), theme.accent);

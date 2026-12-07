@@ -1,6 +1,5 @@
-use crate::prelude::*;
 use super::*;
-
+use crate::prelude::*;
 
 /// 括号图的字号比例：中心主题明显更大，子主题更小，和参考图一致。
 pub fn bracket_font_scale(depth: usize) -> f32 {
@@ -20,7 +19,6 @@ fn bracket_padding(depth: usize, zoom: f32) -> (f32, f32) {
     };
     (x * zoom, y * zoom)
 }
-
 
 /// 取得（或重建）当前源码对应的布局。返回 `Arc`，每帧绘制只克隆指针。
 pub fn cached_layout(
@@ -115,11 +113,7 @@ pub fn cached_layout(
             if style.numbering == MindNumbering::None || n.depth == 0 || n.depth > levels {
                 n.label.clone()
             } else {
-                let sib = nodes[..i]
-                    .iter()
-                    .filter(|m| m.parent == n.parent)
-                    .count()
-                    + 1;
+                let sib = nodes[..i].iter().filter(|m| m.parent == n.parent).count() + 1;
                 format!("{} {}", style.numbering.format(sib), n.label)
             }
         })
@@ -322,8 +316,11 @@ pub fn cached_layout(
         let main = roots[0];
         let mut right_roots = Vec::new();
         let mut left_roots = Vec::new();
+        // 实心卡片参考图：三个及以内的一级分支都向右展开，超过三个再左右分摊。
+        let card_all_right = style.skeleton.basic_style() == Some(BasicStyle::Card)
+            && layout_children[main].len() <= 3;
         for (k, &c) in layout_children[main].iter().enumerate() {
-            if k % 2 == 0 {
+            if k % 2 == 0 || card_all_right {
                 right_roots.push(c);
                 mark_side(c, 1, &layout_children, &mut sides);
             } else {
@@ -414,6 +411,69 @@ pub fn cached_layout(
         })
         .collect();
     let root = nodes.iter().position(|n| n.parent.is_none()).unwrap_or(0);
+    // 锥形分支：左右两侧的一级分支以中心主题为轴均匀铺开，
+    // 子树跟着分支整体平移，中间那条分支线才能保持水平。
+    if style.skeleton.basic_style() == Some(BasicStyle::TaperLine) {
+        // 自由布局时保留用户拖动的位置，不能再把一级分支均匀重排回去。
+        if !style.free_layout {
+        let mut branch_of = vec![usize::MAX; nodes.len()];
+        for i in 0..nodes.len() {
+            let mut cur = Some(i);
+            while let Some(j) = cur {
+                if nodes[j].depth == 1 {
+                    branch_of[i] = j;
+                    break;
+                }
+                cur = nodes[j].parent;
+            }
+        }
+        let root_y = positions[root].center.y;
+        for side in [-1_i8, 1] {
+            let mut kids: Vec<usize> = (0..nodes.len())
+                .filter(|&i| !hidden[i] && nodes[i].depth == 1 && sides[i] == side)
+                .collect();
+            if kids.len() < 2 {
+                continue;
+            }
+            kids.sort_by(|&a, &b| {
+                positions[a]
+                    .center
+                    .y
+                    .partial_cmp(&positions[b].center.y)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let first = positions[kids[0]].center.y;
+            let last = positions[kids[kids.len() - 1]].center.y;
+            let step = (last - first) / (kids.len() - 1) as f32;
+            let mid = (kids.len() - 1) as f32 * 0.5;
+            let shifts: Vec<f32> = kids
+                .iter()
+                .enumerate()
+                .map(|(k, &b)| root_y + (k as f32 - mid) * step - positions[b].center.y)
+                .collect();
+            for (k, &b) in kids.iter().enumerate() {
+                for (i, pos) in positions.iter_mut().enumerate() {
+                    if !hidden[i] && branch_of[i] == b {
+                        pos.center.y += shifts[k];
+                    }
+                }
+            }
+        }
+        }
+        // 文字在线上方：把整侧节点上移「半个节点高 + 线外扩」，
+        // 让中间那条分支线与中心主题中线重合。
+        let line_off = (0..nodes.len())
+            .find(|&i| !hidden[i] && nodes[i].depth == 1)
+            .map(|i| positions[i].size.y * 0.5 + 6.0 * zoom)
+            .unwrap_or(0.0);
+        if line_off > 0.0 {
+            for (i, pos) in positions.iter_mut().enumerate() {
+                if !hidden[i] && nodes[i].depth >= 1 {
+                    pos.center.y -= line_off;
+                }
+            }
+        }
+    }
     // 鱼骨图：主刺沿水平方向铺开，一级分支上下交替，子树继续向右伸展。
     if style.skeleton.is_fishbone() && !layout_children[root].is_empty() {
         positions = fishbone_positions(
@@ -497,10 +557,7 @@ pub fn cached_layout(
         for node in &mut positions {
             node.center -= egui::vec2(min_x - pad_l, min_y - pad_t);
         }
-        size = Vec2::new(
-            max_x - min_x + pad_l + pad_r,
-            max_y - min_y + pad_t + pad_b,
-        );
+        size = Vec2::new(max_x - min_x + pad_l + pad_r, max_y - min_y + pad_t + pad_b);
     } else {
         // 拖到画布更远处时把内容框撑大，否则节点会被裁掉。
         // 以中心主题为原点算四周跨度，再把整棵树平移到画布正中。
@@ -548,7 +605,12 @@ pub fn cached_layout(
         }
     }
     // 左对齐 / 分组组织图：一级分支保持居中，子树改为左对齐的纵向列表。
-    if vertical && matches!(style.skeleton, MindSkeleton::OrgAlign | MindSkeleton::OrgGroup) {
+    if vertical
+        && matches!(
+            style.skeleton,
+            MindSkeleton::OrgAlign | MindSkeleton::OrgGroup
+        )
+    {
         let first_gap = style.branch_gap_h * gap_scale;
         let row_gap = (style.branch_gap_v * gap_scale).max(10.0);
         let indent = 16.0_f32;
@@ -588,13 +650,7 @@ pub fn cached_layout(
         }
     }
     if style.skeleton.radial() {
-        size = radial_layout(
-            style.skeleton,
-            root,
-            &layout_children,
-            &mut positions,
-            zoom,
-        );
+        size = radial_layout(style.skeleton, root, &layout_children, &mut positions, zoom);
     }
     // 隐藏节点收拢到中心主题处且不占尺寸，避免影响内容包围盒。
     for (i, hidden_flag) in hidden.iter().enumerate() {
@@ -603,17 +659,99 @@ pub fn cached_layout(
             positions[i].size = Vec2::ZERO;
         }
     }
+    // 自动平衡：让每个父节点的孩子重心回到父节点，整体不会偏向一侧。
+    let can_balance = style.auto_balance_layout
+        && style.skeleton.basic_style().is_some()
+        && !style.skeleton.fixed_left()
+        && !style.skeleton.is_fishbone()
+        && !style.skeleton.is_timeline()
+        && !style.skeleton.radial();
+    if can_balance {
+        let mut parents: Vec<usize> = (0..nodes.len())
+            .filter(|&p| !hidden[p] && layout_children[p].iter().any(|&c| !hidden[c]))
+            .collect();
+        parents.sort_by_key(|&p| std::cmp::Reverse(nodes[p].depth));
+        for p in parents {
+            let kids: Vec<usize> = layout_children[p]
+                .iter()
+                .copied()
+                .filter(|&c| !hidden[c])
+                .collect();
+            if kids.len() < 2 {
+                continue;
+            }
+            // 只做纵向平衡：横向层级列由 xs[] 决定，动 x 会把孙子节点拽回
+            // 父节点身上，造成重叠。
+            let avg_y =
+                kids.iter().map(|&c| positions[c].center.y).sum::<f32>() / kids.len() as f32;
+            let delta = egui::vec2(0.0, positions[p].center.y - avg_y);
+            if delta.length_sq() < 0.01 {
+                continue;
+            }
+            for k in kids {
+                let mut stack = vec![k];
+                while let Some(i) = stack.pop() {
+                    if hidden[i] {
+                        continue;
+                    }
+                    positions[i].center += delta;
+                    stack.extend(
+                        layout_children[i]
+                            .iter()
+                            .copied()
+                            .filter(|&c| !hidden[c]),
+                    );
+                }
+            }
+        }
+    }
+    // 同级主题对齐：同一层、同一侧的节点归到同一列。
+    if can_balance && style.align_siblings {
+        let max_depth = nodes.iter().map(|n| n.depth).max().unwrap_or(0);
+        for depth in 1..=max_depth {
+            for side in [-1_i8, 1] {
+                let group: Vec<usize> = (0..nodes.len())
+                    .filter(|&i| {
+                        !hidden[i] && nodes[i].depth == depth && sides[i] == side
+                    })
+                    .collect();
+                if group.len() < 2 {
+                    continue;
+                }
+                let target_x =
+                    group.iter().map(|&i| positions[i].center.x).sum::<f32>() / group.len() as f32;
+                for &i in &group {
+                    positions[i].center.x = target_x;
+                }
+            }
+        }
+    }
     // 自动布局完成后才套用手动坐标：拖动时记录的坐标就是画布内容坐标。
     // 中心主题始终由布局算法钉在正中间，不接受手动坐标。
     for (i, n) in nodes.iter().enumerate() {
         if hidden[i] {
             continue;
         }
-        if n.parent.is_some()
-            && style.free_layout
+        if style.free_layout
             && let Some(p) = style.position_of(n.line)
         {
             positions[i].center = p.to_pos2();
+        }
+    }
+    // 实心卡片：拖动后一级分支的左右以实际落点为准，连线和颜色跟着换侧。
+    if style.skeleton.basic_style() == Some(BasicStyle::Card) && style.free_layout {
+        let root_x = positions[root].center.x;
+        for i in 0..nodes.len() {
+            if hidden[i] || nodes[i].depth != 1 {
+                continue;
+            }
+            if let Some(p) = style.position_of(nodes[i].line) {
+                let new_side = if p.x < root_x { -1_i8 } else { 1 };
+                if sides[i] != new_side {
+                    sides[i] = new_side;
+                    mark_side(i, new_side, &layout_children, &mut sides);
+                }
+            }
         }
     }
     // 拖到自动布局范围外时把内容框撑大，避免节点被裁掉；原点保持不变。
@@ -734,12 +872,27 @@ pub fn cached_layout(
     let metas = nodes
         .iter()
         .enumerate()
-        .map(|(i, n)| NodeMeta {
-            parent: n.parent,
-            branch: n.branch,
-            line: n.line,
-            depth: n.depth,
-            side: sides[i],
+        .map(|(i, n)| {
+            // 同侧分支序号沿父链取：一级分支按出现次序，后代继承所属分支。
+            let mut branch_slot = 0;
+            let mut cur = Some(i);
+            while let Some(j) = cur {
+                if nodes[j].depth == 1 {
+                    branch_slot = (0..j)
+                        .filter(|&k| nodes[k].depth == 1 && sides[k] == sides[j])
+                        .count();
+                    break;
+                }
+                cur = nodes[j].parent;
+            }
+            NodeMeta {
+                parent: n.parent,
+                branch: n.branch,
+                line: n.line,
+                depth: n.depth,
+                side: sides[i],
+                branch_slot,
+            }
         })
         .collect();
     let layout = Arc::new(MindLayout {

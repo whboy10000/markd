@@ -44,6 +44,19 @@ pub(crate) fn paint_mind_skeleton_glyph(
     };
     let theme = &toned;
     let ink = egui::Stroke::new(1.3, theme.dim);
+    // 统一的项目曲线算法：起点竖直起笔、终点水平收尾的二次贝塞尔。
+    let curve = |painter: &egui::Painter, from: egui::Pos2, to: egui::Pos2, ink: egui::Stroke| {
+        let mut pts = vec![from];
+        for k in 1..=18 {
+            let t = k as f32 / 18.0;
+            let u = 1.0 - t;
+            pts.push(egui::pos2(
+                u * u * from.x + 2.0 * u * t * from.x + t * t * to.x,
+                u * u * from.y + 2.0 * u * t * to.y + t * t * to.y,
+            ));
+        }
+        painter.add(egui::Shape::line(pts, ink));
+    };
     let node = |p: egui::Pos2, w: f32, h: f32, fill: egui::Color32| {
         painter.rect_filled(egui::Rect::from_center_size(p, egui::vec2(w, h)), 2.5, fill);
     };
@@ -74,7 +87,10 @@ pub(crate) fn paint_mind_skeleton_glyph(
             ink,
         ));
         painter.line_segment(
-            [egui::pos2(from.x + dir * r, mid), egui::pos2(to.x - dir * r, mid)],
+            [
+                egui::pos2(from.x + dir * r, mid),
+                egui::pos2(to.x - dir * r, mid),
+            ],
             ink,
         );
         painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
@@ -92,20 +108,6 @@ pub(crate) fn paint_mind_skeleton_glyph(
     match skeleton {
         MindSkeleton::Basic(kind) => {
             // 基础思维导图：12 种迷你示意图，尽量贴近参考图的连线与节点形态。
-            let curve = |from: egui::Pos2, to: egui::Pos2| {
-                let mid = (from.x + to.x) * 0.5;
-                painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                    [
-                        from,
-                        egui::pos2(mid, from.y),
-                        egui::pos2(mid, to.y),
-                        to,
-                    ],
-                    false,
-                    egui::Color32::TRANSPARENT,
-                    ink,
-                ));
-            };
             let rule = |p: egui::Pos2, w: f32| {
                 painter.line_segment(
                     [
@@ -128,36 +130,86 @@ pub(crate) fn paint_mind_skeleton_glyph(
                     theme.dim,
                 );
             };
-            let child = |p: egui::Pos2, sx: f32| {
-                line(egui::pos2(p.x + sx * 7.0, p.y), egui::pos2(p.x + sx * 14.0, p.y));
-                dot_bar(egui::pos2(p.x + sx * 18.0, p.y), 8.0);
-            };
             match kind {
                 BasicStyle::Card => {
+                    // 缩略图：实心中心 + 每侧三条分支，中间直、上下弯，末端是浅色胶囊。
                     node(c, 24.0, 10.0, theme.accent);
                     for sx in [-1.0_f32, 1.0] {
-                        for dy in [-10.0_f32, 10.0] {
+                        for dy in [-10.0_f32, 0.0, 10.0] {
                             let p = egui::pos2(c.x + sx * 27.0, c.y + dy);
-                            curve(
-                                egui::pos2(c.x + sx * 12.0, c.y),
-                                egui::pos2(p.x - sx * 7.0, p.y),
-                            );
+                            let end = egui::pos2(p.x - sx * 6.5, p.y);
+                            if dy == 0.0 {
+                                line(egui::pos2(c.x + sx * 12.0, c.y), end);
+                            } else {
+                                curve(painter, egui::pos2(c.x + sx * 6.0, c.y + dy.signum() * 4.0), end, ink);
+                            }
                             node(p, 13.0, 6.0, theme.dim);
-                            child(p, sx);
                         }
                     }
                 }
                 BasicStyle::TaperLine => {
-                    outline(c, 25.0, 11.0);
+                    // 1:1 参考缩略图：空心中心 + 每侧三条线，上下两条由粗到细再压平，
+                    // 中间一条水平细线，线端上方是浅灰文字条。
+                    let ink = egui::Color32::from_rgb(0x9D, 0xA7, 0xB9);
+                    let bar = egui::Color32::from_rgb(0xE7, 0xE7, 0xE7);
+                    let cc = egui::pos2(c.x, c.y + 2.0);
+                    let root = egui::Rect::from_center_size(cc, egui::vec2(25.0, 12.0));
+                    painter.rect_filled(root, 3.5, egui::Color32::WHITE);
+                    painter.rect_stroke(
+                        root,
+                        3.5,
+                        egui::Stroke::new(1.2, ink),
+                        egui::StrokeKind::Inside,
+                    );
+                    let taper = |pts: &[egui::Pos2], w0: f32, w1: f32| {
+                        let n = pts.len();
+                        let mut left: Vec<egui::Pos2> = Vec::with_capacity(n);
+                        let mut right: Vec<egui::Pos2> = Vec::with_capacity(n);
+                        for (i, &p) in pts.iter().enumerate() {
+                            let prev = if i == 0 { p } else { pts[i - 1] };
+                            let next = if i + 1 == n { p } else { pts[i + 1] };
+                            let d = (next - prev).normalized();
+                            let nor = egui::vec2(-d.y, d.x);
+                            let w = w0 + (w1 - w0) * (i as f32 / (n.max(2) - 1) as f32);
+                            left.push(p + nor * w * 0.5);
+                            right.push(p - nor * w * 0.5);
+                        }
+                        left.extend(right.into_iter().rev());
+                        painter.add(egui::Shape::convex_polygon(left, ink, egui::Stroke::NONE));
+                    };
                     for sx in [-1.0_f32, 1.0] {
-                        for dy in [-10.0_f32, 10.0] {
-                            let p = egui::pos2(c.x + sx * 30.0, c.y + dy);
-                            painter.line_segment(
-                                [egui::pos2(c.x + sx * 12.0, c.y), egui::pos2(p.x - sx * 8.0, p.y)],
-                                egui::Stroke::new(3.0, theme.dim),
+                        for dy in [-13.0_f32, -1.0, 11.0] {
+                            let y = cc.y + dy;
+                            // 起点按纵向距离内缩，和主画布的 Mind Elixir 算法一致。
+                            let pct = (dy.abs() / 14.0).min(1.0);
+                            let start_x = cc.x + sx * (11.0 + (1.0 - pct) * 2.0);
+                            let start = egui::pos2(start_x, cc.y);
+                            let flat = egui::pos2(cc.x + sx * 17.5, y);
+                            let end = egui::pos2(cc.x + sx * 34.0, y);
+                            if dy.abs() < 2.0 {
+                                painter.line_segment([start, end], egui::Stroke::new(1.8, ink));
+                            } else {
+                                let control = egui::pos2(start.x, y);
+                                let mut pts = vec![start];
+                                for k in 1..=8 {
+                                    let t = k as f32 / 8.0;
+                                    let u = 1.0 - t;
+                                    pts.push(egui::pos2(
+                                        u * u * start.x + 2.0 * u * t * control.x + t * t * flat.x,
+                                        u * u * start.y + 2.0 * u * t * control.y + t * t * flat.y,
+                                    ));
+                                }
+                                taper(&pts, 4.5, 1.2);
+                                painter.line_segment([flat, end], egui::Stroke::new(1.2, ink));
+                            }
+                            painter.rect_filled(
+                                egui::Rect::from_center_size(
+                                    egui::pos2(cc.x + sx * 29.0, y - 5.0),
+                                    egui::vec2(10.0, 3.0),
+                                ),
+                                1.0,
+                                bar,
                             );
-                            rule(p, 14.0);
-                            dot_bar(egui::pos2(p.x + sx * 12.0, p.y - 4.0), 7.0);
                         }
                     }
                 }
@@ -168,7 +220,10 @@ pub(crate) fn paint_mind_skeleton_glyph(
                             let y = c.y + dy;
                             let p = egui::pos2(c.x + sx * 30.0, y);
                             painter.line_segment(
-                                [egui::pos2(c.x + sx * 12.0, c.y), egui::pos2(c.x + sx * 12.0, y)],
+                                [
+                                    egui::pos2(c.x + sx * 12.0, c.y),
+                                    egui::pos2(c.x + sx * 12.0, y),
+                                ],
                                 ink,
                             );
                             line(egui::pos2(c.x + sx * 12.0, y), p);
@@ -183,7 +238,10 @@ pub(crate) fn paint_mind_skeleton_glyph(
                         for dy in [-10.0_f32, 10.0] {
                             let y = c.y + dy;
                             let p = egui::pos2(c.x + sx * 30.0, y);
-                            line(egui::pos2(c.x + sx * 12.0, c.y), egui::pos2(c.x + sx * 20.0, y));
+                            line(
+                                egui::pos2(c.x + sx * 12.0, c.y),
+                                egui::pos2(c.x + sx * 20.0, y),
+                            );
                             line(egui::pos2(c.x + sx * 20.0, y), p);
                             rule(p, 14.0);
                             dot_bar(egui::pos2(p.x + sx * 10.0, y), 6.0);
@@ -196,11 +254,16 @@ pub(crate) fn paint_mind_skeleton_glyph(
                         for dy in [-10.0_f32, 10.0] {
                             let p = egui::pos2(c.x + sx * 28.0, c.y + dy);
                             curve(
+                                painter,
                                 egui::pos2(c.x + sx * 13.0, c.y),
                                 egui::pos2(p.x - sx * 9.0, p.y),
+                                ink,
                             );
                             outline(p, 16.0, 7.0);
-                            line(egui::pos2(p.x + sx * 8.0, p.y), egui::pos2(p.x + sx * 11.0, p.y));
+                            line(
+                                egui::pos2(p.x + sx * 8.0, p.y),
+                                egui::pos2(p.x + sx * 11.0, p.y),
+                            );
                             outline(egui::pos2(p.x + sx * 16.0, p.y), 8.0, 6.0);
                         }
                     }
@@ -213,22 +276,23 @@ pub(crate) fn paint_mind_skeleton_glyph(
                                 egui::pos2(p.x + w * 0.5 * a.cos(), p.y + h * 0.5 * a.sin())
                             })
                             .collect();
-                        painter.add(egui::Shape::convex_polygon(
-                            pts,
-                            fill,
-                            egui::Stroke::NONE,
-                        ));
+                        painter.add(egui::Shape::convex_polygon(pts, fill, egui::Stroke::NONE));
                     };
                     oval(c, 30.0, 14.0, theme.accent);
                     for sx in [-1.0_f32, 1.0] {
                         for dy in [-10.0_f32, 10.0] {
                             let p = egui::pos2(c.x + sx * 27.0, c.y + dy);
                             curve(
+                                painter,
                                 egui::pos2(c.x + sx * 15.0, c.y),
                                 egui::pos2(p.x - sx * 9.0, p.y),
+                                ink,
                             );
                             oval(p, 16.0, 8.0, theme.dim);
-                            line(egui::pos2(p.x + sx * 8.0, p.y), egui::pos2(p.x + sx * 13.0, p.y));
+                            line(
+                                egui::pos2(p.x + sx * 8.0, p.y),
+                                egui::pos2(p.x + sx * 13.0, p.y),
+                            );
                             rule(egui::pos2(p.x + sx * 17.0, p.y), 7.0);
                         }
                     }
@@ -238,7 +302,10 @@ pub(crate) fn paint_mind_skeleton_glyph(
                     node(root, 18.0, 9.0, theme.accent);
                     let trunk = egui::pos2(area.left() + area.width() * 0.42, c.y);
                     line(egui::pos2(root.x + 9.0, root.y), trunk);
-                    line(egui::pos2(trunk.x, c.y - 13.0), egui::pos2(trunk.x, c.y + 13.0));
+                    line(
+                        egui::pos2(trunk.x, c.y - 13.0),
+                        egui::pos2(trunk.x, c.y + 13.0),
+                    );
                     for dy in [-13.0_f32, -4.5, 4.5, 13.0] {
                         let p = egui::pos2(area.right() - 24.0, c.y + dy);
                         line(egui::pos2(trunk.x, p.y), egui::pos2(p.x - 8.0, p.y));
@@ -253,7 +320,7 @@ pub(crate) fn paint_mind_skeleton_glyph(
                     for dy in [-13.0_f32, -4.5, 4.5, 13.0] {
                         let y = c.y + dy;
                         let p = egui::pos2(area.right() - 8.0, y);
-                        curve(egui::pos2(root.x + 9.0, root.y), egui::pos2(p.x - 28.0, y));
+                        curve(painter, egui::pos2(root.x + 9.0, root.y), egui::pos2(p.x - 28.0, y), ink);
                         soft(egui::pos2(p.x - 28.0, y), p);
                         dot_bar(egui::pos2(p.x - 18.0, y - 4.0), 12.0);
                     }
@@ -271,7 +338,7 @@ pub(crate) fn paint_mind_skeleton_glyph(
                     for dy in [-13.0_f32, -4.5, 4.5, 13.0] {
                         let y = c.y + dy;
                         let p = egui::pos2(area.right() - 28.0, y);
-                        curve(egui::pos2(rr.right(), c.y), p);
+                        curve(painter, egui::pos2(rr.right(), c.y), p, ink);
                         dot_bar(egui::pos2(p.x + 8.0, y), 12.0);
                         line(egui::pos2(p.x + 14.0, y), egui::pos2(p.x + 19.0, y));
                         dot_bar(egui::pos2(p.x + 22.0, y), 6.0);
@@ -291,7 +358,7 @@ pub(crate) fn paint_mind_skeleton_glyph(
                         let y = c.y + dy;
                         let p = egui::pos2(area.right() - 24.0, y);
                         let sy = rr.top() + rr.height() * (k as f32 + 0.5) / 4.0;
-                        curve(egui::pos2(rr.right(), sy), egui::pos2(p.x - 10.0, y));
+                        curve(painter, egui::pos2(rr.right(), sy), egui::pos2(p.x - 10.0, y), ink);
                         node(p, 16.0, 5.0, theme.dim);
                         line(egui::pos2(p.x + 8.0, y), egui::pos2(p.x + 14.0, y));
                         dot_bar(egui::pos2(p.x + 18.0, y), 6.0);
@@ -310,7 +377,7 @@ pub(crate) fn paint_mind_skeleton_glyph(
                     for dy in [-13.0_f32, -4.5, 4.5, 13.0] {
                         let y = c.y + dy;
                         let p = egui::pos2(area.right() - 24.0, y);
-                        curve(egui::pos2(root.x + 11.0, root.y), egui::pos2(p.x - 10.0, y));
+                        curve(painter, egui::pos2(root.x + 11.0, root.y), egui::pos2(p.x - 10.0, y), ink);
                         node(p, 16.0, 5.0, theme.dim);
                         line(egui::pos2(p.x + 8.0, y), egui::pos2(p.x + 14.0, y));
                         dot_bar(egui::pos2(p.x + 18.0, y), 6.0);
@@ -331,7 +398,7 @@ pub(crate) fn paint_mind_skeleton_glyph(
                     for dy in [-13.0_f32, -4.5, 4.5, 13.0] {
                         let y = c.y + dy;
                         let p = egui::pos2(area.right() - 24.0, y);
-                        curve(egui::pos2(root.x + 11.0, root.y), egui::pos2(p.x - 10.0, y));
+                        curve(painter, egui::pos2(root.x + 11.0, root.y), egui::pos2(p.x - 10.0, y), ink);
                         node(p, 16.0, 5.0, theme.dim);
                         line(egui::pos2(p.x + 8.0, y), egui::pos2(p.x + 14.0, y));
                         dot_bar(egui::pos2(p.x + 18.0, y), 6.0);
@@ -378,12 +445,7 @@ pub(crate) fn paint_mind_skeleton_glyph(
             // 根节点：卡片 / 双横线 / 手绘圆。
             match kind {
                 BracketStyle::Card => {
-                    node(
-                        egui::pos2(root_x, cy),
-                        19.0,
-                        8.0,
-                        theme.accent,
-                    );
+                    node(egui::pos2(root_x, cy), 19.0, 8.0, theme.accent);
                 }
                 BracketStyle::Text => {
                     painter.line_segment(
@@ -531,24 +593,17 @@ pub(crate) fn paint_mind_skeleton_glyph(
                 )
             };
             node(root, 22.0, 8.0, theme.accent);
-            let sides: &[f32] = if both { &[-1.0, 1.0] } else { &[if left { -1.0 } else { 1.0 }] };
+            let sides: &[f32] = if both {
+                &[-1.0, 1.0]
+            } else {
+                &[if left { -1.0 } else { 1.0 }]
+            };
             for &sx in sides {
                 for dy in [-12.0, 0.0, 12.0] {
                     let p = egui::pos2(root.x + sx * 32.0, c.y + dy);
                     let start = egui::pos2(root.x + sx * 11.0, c.y);
                     let end = egui::pos2(p.x - sx * 8.0, p.y);
-                    let mid = (start.x + end.x) / 2.0;
-                    painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                        [
-                            start,
-                            egui::pos2(mid, start.y),
-                            egui::pos2(mid, end.y),
-                            end,
-                        ],
-                        false,
-                        egui::Color32::TRANSPARENT,
-                        ink,
-                    ));
+                    curve(painter, start, end, ink);
                     node(p, 16.0, 6.0, theme.dim);
                 }
             }
@@ -603,7 +658,10 @@ pub(crate) fn paint_mind_skeleton_glyph(
                 let child = egui::pos2(c.x + dx, area.top() + 26.0);
                 painter.line_segment([row1, egui::pos2(child.x, row1.y)], ink);
                 painter.line_segment(
-                    [egui::pos2(child.x, row1.y), egui::pos2(child.x, child.y - 3.0)],
+                    [
+                        egui::pos2(child.x, row1.y),
+                        egui::pos2(child.x, child.y - 3.0),
+                    ],
                     ink,
                 );
                 node(child, 18.0, 6.0, theme.dim);
@@ -612,7 +670,8 @@ pub(crate) fn paint_mind_skeleton_glyph(
                 for gdx in [-8.0_f32, 8.0] {
                     let g = egui::pos2(child.x + gdx, area.bottom() - 4.0);
                     painter.line_segment([row2, egui::pos2(g.x, row2.y)], ink);
-                    painter.line_segment([egui::pos2(g.x, row2.y), egui::pos2(g.x, g.y - 2.0)], ink);
+                    painter
+                        .line_segment([egui::pos2(g.x, row2.y), egui::pos2(g.x, g.y - 2.0)], ink);
                     node(g, 12.0, 4.0, theme.dim);
                 }
             }
@@ -654,7 +713,10 @@ pub(crate) fn paint_mind_skeleton_glyph(
             for top_x in [c.x - 20.0_f32, c.x + 20.0] {
                 let top = egui::pos2(top_x, area.top() + 8.0);
                 node(top, 20.0, 10.0, theme.accent);
-                painter.line_segment([egui::pos2(top.x, top.y + 5.0), egui::pos2(top.x, c.y)], ink);
+                painter.line_segment(
+                    [egui::pos2(top.x, top.y + 5.0), egui::pos2(top.x, c.y)],
+                    ink,
+                );
                 for dx in [-12.0_f32, 12.0] {
                     let p = egui::pos2(top.x + dx, area.bottom() - 6.0);
                     painter.line_segment([egui::pos2(top.x, c.y), egui::pos2(p.x, c.y)], ink);
@@ -676,7 +738,10 @@ pub(crate) fn paint_mind_skeleton_glyph(
                 );
                 painter.line_segment([egui::pos2(root.x, mid1), egui::pos2(child.x, mid1)], ink);
                 painter.line_segment(
-                    [egui::pos2(child.x, mid1), egui::pos2(child.x, child.y - 3.0)],
+                    [
+                        egui::pos2(child.x, mid1),
+                        egui::pos2(child.x, child.y - 3.0),
+                    ],
                     ink,
                 );
                 node(child, 16.0, 6.0, theme.dim);
@@ -684,7 +749,10 @@ pub(crate) fn paint_mind_skeleton_glyph(
                 for gdx in [-6.5_f32, 6.5] {
                     let g = egui::pos2(child.x + gdx, area.bottom() - 4.0);
                     painter.line_segment(
-                        [egui::pos2(child.x, child.y + 3.0), egui::pos2(child.x, mid2)],
+                        [
+                            egui::pos2(child.x, child.y + 3.0),
+                            egui::pos2(child.x, mid2),
+                        ],
                         ink,
                     );
                     painter.line_segment([egui::pos2(child.x, mid2), egui::pos2(g.x, mid2)], ink);
@@ -699,13 +767,19 @@ pub(crate) fn paint_mind_skeleton_glyph(
             node(root, 26.0, 8.0, theme.accent);
             let spine_x = root.x;
             painter.line_segment(
-                [egui::pos2(spine_x, root.y + 4.0), egui::pos2(spine_x, area.bottom() - 6.0)],
+                [
+                    egui::pos2(spine_x, root.y + 4.0),
+                    egui::pos2(spine_x, area.bottom() - 6.0),
+                ],
                 ink,
             );
             for k in 0..3 {
                 let row_y = area.top() + 20.0 + k as f32 * 13.0;
                 let p = egui::pos2(spine_x + 32.0, row_y);
-                painter.line_segment([egui::pos2(spine_x, row_y), egui::pos2(p.x - 12.0, row_y)], ink);
+                painter.line_segment(
+                    [egui::pos2(spine_x, row_y), egui::pos2(p.x - 12.0, row_y)],
+                    ink,
+                );
                 node(p, 24.0, 5.0, theme.dim);
             }
         }
@@ -824,18 +898,9 @@ pub(crate) fn paint_mind_skeleton_glyph(
                     painter.add(egui::Shape::convex_polygon(
                         vec![
                             egui::pos2(spine_end.x + tail_dir * 2.0, c.y),
-                            egui::pos2(
-                                spine_end.x + tail_dir * 2.0,
-                                c.y + sign * 11.0,
-                            ),
-                            egui::pos2(
-                                spine_end.x + tail_dir * 15.0,
-                                c.y + sign * 15.0,
-                            ),
-                            egui::pos2(
-                                spine_end.x + tail_dir * 8.0,
-                                c.y + sign * 4.0,
-                            ),
+                            egui::pos2(spine_end.x + tail_dir * 2.0, c.y + sign * 11.0),
+                            egui::pos2(spine_end.x + tail_dir * 15.0, c.y + sign * 15.0),
+                            egui::pos2(spine_end.x + tail_dir * 8.0, c.y + sign * 4.0),
                         ],
                         theme.accent,
                         egui::Stroke::NONE,
@@ -846,16 +911,9 @@ pub(crate) fn paint_mind_skeleton_glyph(
             }
             painter.line_segment([root, spine_end], ink);
             // 三根主刺：上、下、上，末端挂子节点。
-            let bones = [
-                (0.36, -1.0, rib),
-                (0.58, 1.0, false),
-                (0.78, -1.0, rib),
-            ];
+            let bones = [(0.36, -1.0, rib), (0.58, 1.0, false), (0.78, -1.0, rib)];
             for (t, side, extra) in bones {
-                let anchor = egui::pos2(
-                    root.x + (spine_end.x - root.x) * t,
-                    c.y,
-                );
+                let anchor = egui::pos2(root.x + (spine_end.x - root.x) * t, c.y);
                 let tip = egui::pos2(anchor.x, c.y + side * 13.0);
                 painter.line_segment([anchor, tip], ink);
                 node(tip, 15.0, 5.0, theme.dim);
@@ -902,10 +960,7 @@ pub(crate) fn paint_mind_skeleton_glyph(
             let x0 = area.left() + 16.0;
             let x1 = area.left() + area.width() * 0.46;
             let x2 = area.left() + area.width() * 0.74;
-            painter.line_segment(
-                [egui::pos2(x0, y), egui::pos2(area.right() - 10.0, y)],
-                ink,
-            );
+            painter.line_segment([egui::pos2(x0, y), egui::pos2(area.right() - 10.0, y)], ink);
             // 根节点：极简样式画短横条 + 下划线，其余画卡片 / 空心框。
             if text {
                 painter.line_segment(
@@ -932,10 +987,7 @@ pub(crate) fn paint_mind_skeleton_glyph(
                         egui::Stroke::new(2.2, theme.accent),
                     );
                     painter.line_segment([egui::pos2(x, y), egui::pos2(x, by)], ink);
-                    painter.line_segment(
-                        [egui::pos2(x, by), egui::pos2(x + 26.0, by)],
-                        ink,
-                    );
+                    painter.line_segment([egui::pos2(x, by), egui::pos2(x + 26.0, by)], ink);
                     for k in 0..2 {
                         let ly = by + side * (k as f32 * 5.0);
                         painter.line_segment(
@@ -957,10 +1009,7 @@ pub(crate) fn paint_mind_skeleton_glyph(
                         node(egui::pos2(x, y), 14.0, 7.0, theme.dim);
                     }
                     painter.line_segment([egui::pos2(x, y), egui::pos2(x, by)], ink);
-                    painter.line_segment(
-                        [egui::pos2(x, by), egui::pos2(x + 26.0, by)],
-                        ink,
-                    );
+                    painter.line_segment([egui::pos2(x, by), egui::pos2(x + 26.0, by)], ink);
                     for k in 0..2 {
                         let py = by + side * (k as f32 * 7.0);
                         if hollow {
@@ -1035,4 +1084,3 @@ pub(crate) fn paint_mind_skeleton_glyph(
         }
     }
 }
-

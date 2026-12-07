@@ -5,7 +5,7 @@ use super::*;
 /// 「插入 HTML 内嵌」弹窗的四个预设：按钮名 + 片段模板。
 /// 模板就是文档里该写的原文（标准 HTML，别的渲染器照常识别），用户可在框里接着改。
 /// 「插入思维导图」弹窗的默认大纲：不写围栏，和预览一一对应。
-pub(super) const MINDMAP_OUTLINE: &str = "中心主题\n    采集\n        网页剪藏\n        手动录入\n    整理\n        标签体系\n        双向链接\n    输出\n        文章\n        演示文稿";
+pub(super) const MINDMAP_OUTLINE: &str = "中心主题\n    分支主题1\n    分支主题2\n    分支主题3\n    分支主题4\n    分支主题5\n    分支主题6";
 
 pub(super) const HTML_PRESETS: [(&str, &str); 4] = [
     (
@@ -947,6 +947,7 @@ impl MarkdApp {
             text: MINDMAP_OUTLINE.to_string(),
             selected_line: Some(0),
             select_all: false,
+            selected_lines: Vec::new(),
             editing_line: None,
             edit_buffer: String::new(),
             edit_rect: None,
@@ -958,7 +959,6 @@ impl MarkdApp {
             pos: None,
             settings_open: false,
             skeleton_open: false,
-            skeleton_fold_open: true,
             layout_open: true,
             spacing_branch_vertical: false,
             spacing_child_vertical: false,
@@ -969,7 +969,7 @@ impl MarkdApp {
             canvas_scroll: egui::Vec2::ZERO,
             drag_scroll0: egui::Vec2::ZERO,
             canvas_centered: false,
-            style: MindStyle::default(),
+            style: crate::render::default_mindmap_style(),
             custom_styles: Vec::new(),
             focus_text: false,
             undo: Vec::new(),
@@ -1018,6 +1018,11 @@ impl MarkdApp {
         };
         let code = code.clone();
         let mut style = crate::render::parse_mind_style(&code);
+        // 旧文档可能没有 @style 行，此时应沿用项目默认样式（实心卡片），
+        // 否则 parse_mind_style 的 Logic 基底会让编辑界面和新建时不一致。
+        if !code.lines().any(|l| l.trim_start().starts_with("@style")) {
+            style = crate::render::default_mindmap_style();
+        }
         // 旧文档里可能存着拖动坐标，打开编辑时先回到自动布局，避免节点重叠。
         style.clear_positions();
         let text = crate::render::parse_mindmap(&code)
@@ -1051,6 +1056,7 @@ impl MarkdApp {
             },
             selected_line: Some(0),
             select_all: false,
+            selected_lines: Vec::new(),
             editing_line: None,
             edit_buffer: String::new(),
             edit_rect: None,
@@ -1062,7 +1068,6 @@ impl MarkdApp {
             pos: None,
             settings_open: false,
             skeleton_open: false,
-            skeleton_fold_open: true,
             layout_open: true,
             spacing_branch_vertical: false,
             spacing_child_vertical: false,
@@ -1114,6 +1119,21 @@ impl MarkdApp {
         };
     }
 
+    /// Ctrl / Cmd + 单击：把节点加入或移出多选集合。
+    pub(super) fn mindmap_toggle_selected_line(&mut self, line: usize) {
+        let lines = &mut self.mindmap_dialog.selected_lines;
+        if let Some(pos) = lines.iter().position(|&l| l == line) {
+            lines.remove(pos);
+        } else {
+            lines.push(line);
+            lines.sort_unstable();
+        }
+        self.mindmap_dialog.selected_line = Some(line);
+        self.mindmap_dialog.select_all = false;
+        self.mindmap_dialog.editing_line = None;
+        self.mindmap_dialog.edit_rect = None;
+    }
+
     /// 双击 / F2 / 右键「编辑主题」共用的行内编辑入口。
     pub(super) fn mindmap_begin_edit(&mut self, line: usize, rect: egui::Rect) {
         let label = self
@@ -1155,13 +1175,117 @@ impl MarkdApp {
         self.mindmap_dialog.edit_rect = None;
     }
 
+    /// 拖动开始时把当前所有节点的位置固定下来，避免动一个节点时其它节点被自动布局带走。
+    pub(super) fn mindmap_freeze_positions(
+        &mut self,
+        nodes: &[(usize, egui::Rect)],
+        origin: egui::Vec2,
+    ) {
+        for &(line, rect) in nodes {
+            // 节点矩形是屏幕坐标，样式里的手动坐标是画布内容坐标。
+            // 中心节点也要冻结：否则拖动子节点时布局重算会把中心挪走。
+            let center = rect.center().to_vec2() - origin;
+            self.mindmap_dialog.style.set_position(line, center);
+        }
+    }
+
+    /// 松手吸附：跨侧时并入目标侧的列，纵向贴到邻近兄弟节点，其它节点保持原位。
+    pub(super) fn mindmap_drop_snap(
+        &mut self,
+        line: usize,
+        drop: egui::Pos2,
+        half: egui::Vec2,
+        nodes: &[(usize, egui::Rect)],
+        origin: egui::Vec2,
+    ) {
+        let content = |r: egui::Rect| {
+            egui::Rect::from_center_size(r.center() - origin, r.size())
+        };
+        let root = nodes.iter().find(|(l, _)| *l == 0).map(|(_, r)| content(*r));
+        let dragged = nodes.iter().find(|(l, _)| *l == line).map(|(_, r)| content(*r));
+        let (Some(root), Some(_dragged)) = (root, dragged) else {
+            self.mindmap_dialog.drag = None;
+            return;
+        };
+        let drop = (drop - origin).to_vec2();
+        let side = if drop.x < root.center().x { -1.0_f32 } else { 1.0 };
+        let lines: Vec<String> = self
+            .mindmap_dialog
+            .text
+            .lines()
+            .map(str::to_string)
+            .collect();
+        // 一级分支允许任意摆放，松手就停在落点，不再吸附到兄弟槽位。
+        if lines.get(line).is_some_and(|l| Self::outline_indent(l) == 4) {
+            self.mindmap_move_node(line, drop, half, root.center().x);
+            self.mindmap_dialog.drag = None;
+            return;
+        }
+        let siblings = Self::mindmap_sibling_lines(&lines, line);
+        let target = siblings
+            .iter()
+            .filter(|&&s| s != line)
+            .filter_map(|s| nodes.iter().find(|(l, _)| *l == *s).map(|(_, r)| content(*r)))
+            .find(|r| (r.center().x - root.center().x).signum() == side);
+        let style = &self.mindmap_dialog.style;
+        let target_x = target.map(|r| r.center().x).unwrap_or_else(|| {
+            root.center().x + side * (root.width() / 2.0 + style.branch_gap_h + half.x)
+        });
+        let target_y = target
+            .map(|r| {
+                let dir = if drop.y < r.center().y { -1.0 } else { 1.0 };
+                r.center().y + dir * (r.height() / 2.0 + style.branch_gap_v + half.y)
+            })
+            .unwrap_or(drop.y);
+        self.mindmap_move_node(line, egui::vec2(target_x, target_y), half, root.center().x);
+        self.mindmap_dialog.drag = None;
+    }
+
     /// 拖动节点：坐标存进样式，随围栏一起落盘；左侧/右侧留 8pt 边距避免拖出画布。
-    pub(super) fn mindmap_move_node(&mut self, line: usize, center: egui::Vec2, half: egui::Vec2) {
+    /// 一级分支连同整棵子树移动；跨过中心轴时子树左右镜像，不会留在反方向。
+    pub(super) fn mindmap_move_node(
+        &mut self,
+        line: usize,
+        center: egui::Vec2,
+        half: egui::Vec2,
+        root_x: f32,
+    ) {
         let x = center.x.max(half.x + 8.0);
         let y = center.y.max(half.y + 8.0);
-        self.mindmap_dialog
-            .style
-            .set_position(line, egui::vec2(x, y));
+        let center = egui::vec2(x, y);
+        let previous = self.mindmap_dialog.style.position_of(line);
+        self.mindmap_dialog.style.set_position(line, center);
+        let Some(previous) = previous else {
+            return;
+        };
+        let delta = center - previous;
+        if delta.length_sq() < 0.01 {
+            return;
+        }
+        let lines: Vec<String> = self
+            .mindmap_dialog
+            .text
+            .lines()
+            .map(str::to_string)
+            .collect();
+        if !lines.get(line).is_some_and(|l| Self::outline_indent(l) == 4) {
+            return;
+        }
+        let end = Self::outline_subtree_end(&lines, line);
+        let old_side = if previous.x < root_x { -1.0 } else { 1.0 };
+        let new_side = if center.x < root_x { -1.0 } else { 1.0 };
+        let crossed = old_side != new_side;
+        for child in line + 1..end {
+            if let Some(pos) = self.mindmap_dialog.style.position_of(child) {
+                let next = if crossed {
+                    // 镜像到中心轴另一侧，孩子才会跟着一级分支换边。
+                    egui::vec2(2.0 * root_x - pos.x, pos.y + delta.y)
+                } else {
+                    pos + delta
+                };
+                self.mindmap_dialog.style.set_position(child, next);
+            }
+        }
     }
 
     /// 选中节点在大纲树里的序号（用于摘要等以节点为单位的样式）。
@@ -1536,6 +1660,7 @@ impl MarkdApp {
 
     /// 拖拽松手：按落点 y 吸附到兄弟槽位，整棵子树跟着移动，然后清掉手动坐标，
     /// 让自动布局把它排成等距固定版式（截图里那种上下对称的树）。
+    #[allow(dead_code)]
     pub(super) fn mindmap_drop_node(
         &mut self,
         line: usize,
@@ -1629,6 +1754,9 @@ impl MarkdApp {
         let current = std::mem::replace(&mut self.mindmap_dialog.text, prev);
         self.mindmap_dialog.redo.push(current);
         self.mindmap_dialog.selected_line = Some(0);
+        self.mindmap_dialog.selected_lines.clear();
+        self.mindmap_dialog.select_all = false;
+        self.mindmap_dialog.style.clear_positions();
         self.mindmap_dialog.editing_line = None;
     }
 
@@ -1640,6 +1768,9 @@ impl MarkdApp {
         let current = std::mem::replace(&mut self.mindmap_dialog.text, next);
         self.mindmap_dialog.undo.push(current);
         self.mindmap_dialog.selected_line = Some(0);
+        self.mindmap_dialog.selected_lines.clear();
+        self.mindmap_dialog.select_all = false;
+        self.mindmap_dialog.style.clear_positions();
         self.mindmap_dialog.editing_line = None;
     }
 
@@ -1882,7 +2013,22 @@ impl MarkdApp {
             .min(lines.len() - 1);
         let indent = Self::outline_indent(lines[at].as_str()) + 4;
         lines.insert(at + 1, format!("{}新节点", " ".repeat(indent)));
+        // 孙子节点超过两个时自动折叠父分支，画布上显示带数量的圆形徽标。
+        let parent_indent = indent - 4;
+        let child_count = lines
+            .iter()
+            .skip(at + 1)
+            .take_while(|line| Self::outline_indent(line) > parent_indent)
+            .filter(|line| Self::outline_indent(line) == indent)
+            .count();
         self.commit_outline(lines, at + 1);
+        if at != 0 && child_count > 2 {
+            let style = &mut self.mindmap_dialog.style;
+            if !style.collapsed.contains(&at) {
+                style.collapsed.push(at);
+                style.collapsed.sort_unstable();
+            }
+        }
     }
 
     /// 在选中节点所在子树之后加同级节点。
@@ -1947,17 +2093,28 @@ impl MarkdApp {
         if lines.is_empty() {
             return;
         }
-        let at = self
-            .mindmap_dialog
-            .selected_line
-            .unwrap_or(0)
-            .min(lines.len() - 1);
-        let end = Self::outline_subtree_end(&lines, at);
-        lines.drain(at..end);
+        let mut targets: Vec<usize> = if self.mindmap_dialog.selected_lines.is_empty() {
+            vec![self.mindmap_dialog.selected_line.unwrap_or(0)]
+        } else {
+            self.mindmap_dialog.selected_lines.clone()
+        };
+        targets.retain(|&l| l > 0 && l < lines.len());
+        targets.sort_unstable_by(|a, b| b.cmp(a));
+        targets.dedup();
+        let first = targets.iter().copied().min().unwrap_or(0);
+        // 从后往前删，行号不会因前面的删除而失效；子树里的重复项一并跳过。
+        for at in targets {
+            if at >= lines.len() {
+                continue;
+            }
+            let end = Self::outline_subtree_end(&lines, at);
+            lines.drain(at..end);
+        }
         if lines.is_empty() {
             lines.push("中心主题".to_string());
         }
-        let selected = at.min(lines.len() - 1);
+        self.mindmap_dialog.selected_lines.clear();
+        let selected = first.min(lines.len() - 1);
         self.commit_outline(lines, selected);
     }
 

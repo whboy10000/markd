@@ -19,6 +19,7 @@ pub fn mindmap_preview(
         false,
         1.0,
         None,
+        None,
     )
     .clicked
     .map(|h| h.line)

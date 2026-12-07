@@ -258,6 +258,8 @@ struct MindMapDialog {
     selected_line: Option<usize>,
     /// Ctrl+A 全选所有节点：此时快捷加粗等按钮作用于整张图。
     select_all: bool,
+    /// 画布上框选出来的多行节点；删除等结构操作会一起处理。
+    selected_lines: Vec<usize>,
     /// 正在画布上直接改文字的节点行；None 表示没有进行中的编辑。
     editing_line: Option<usize>,
     edit_buffer: String,
@@ -285,7 +287,6 @@ struct MindMapDialog {
     /// 骨架下拉的展开状态：默认收起，只显示当前骨架的缩略图。
     skeleton_open: bool,
     /// 画布样式里「骨架」区块的折叠状态。
-    skeleton_fold_open: bool,
     /// 画布样式里「布局」区块的折叠状态。
     layout_open: bool,
     /// 画布样式里「主题间距」弹窗的水平/垂直切换。

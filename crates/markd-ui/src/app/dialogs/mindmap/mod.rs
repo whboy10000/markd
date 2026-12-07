@@ -10,7 +10,7 @@ mod controls;
 mod marks;
 mod node_preset;
 mod palette;
-mod skeleton;
+pub(crate) mod skeleton;
 mod skeleton_glyph;
 mod text_style;
 mod toolbar;

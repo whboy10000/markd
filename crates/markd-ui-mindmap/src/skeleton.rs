@@ -7,9 +7,10 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum BasicStyle {
     /// 实心卡片：中心与一级实色圆角卡，子主题纯文字，平滑曲线。
-    #[default]
     Card,
     /// 锥形分支：空心中心，中心附近粗、向外收细的锥形长线，文字压线。
+    /// 参考图的默认基础导图。
+    #[default]
     TaperLine,
     /// 圆角分支：实心中心，文字配粗下划线，连线从顶/底边圆角折出。
     RoundRule,

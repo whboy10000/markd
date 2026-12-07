@@ -18,6 +18,8 @@ pub struct NodeMeta {
     pub depth: usize,
     /// -1 = 画在根节点左侧，1 = 右侧。
     pub side: i8,
+    /// 同一侧一级分支里的序号（0 起），用于逐支取色。
+    pub branch_slot: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -112,11 +114,17 @@ pub fn hash_of<T: Hash>(value: &T) -> u64 {
 
 /// Walker 风格的轮廓合并：把 `sub` 放到已有 `acc` 右边，返回需要下移的距离。
 pub fn shift_for(acc: &[(f32, f32)], contours: &[(f32, f32)], gap: f32) -> f32 {
-    let mut shift = 0.0_f32;
-    for (&(lo, _), (_, prev_hi)) in contours.iter().zip(acc.iter()) {
-        shift = shift.max(prev_hi + gap - lo);
-    }
-    shift.max(0.0)
+    // 兄弟之间按「整棵子树」的上下界错开，而不只是按节点自身高度。
+    // 否则一个有很多孙子的分支会纵向穿过相邻分支所在的区域。
+    let prev_hi = acc
+        .iter()
+        .map(|&(_, hi)| hi)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let lo = contours
+        .iter()
+        .map(|&(lo, _)| lo)
+        .fold(f32::INFINITY, f32::min);
+    (prev_hi + gap - lo).max(0.0)
 }
 
 pub fn merge_contours(acc: &mut Vec<(f32, f32)>, contours: &[(f32, f32)], shift: f32) {
@@ -229,7 +237,14 @@ pub fn layout_roots(
             keys,
             cache,
         );
-        let shift = shift_for(&acc, &sub.contours, child_gap_v);
+        // 一级分支之间用 branch_gap_v，更深层级用 child_gap_v；
+        // 之前这里一律用 child_gap_v，孙子节点变多时一级分支间距不会跟着撑开。
+        let gap = if depths[root] == 1 {
+            branch_gap_v
+        } else {
+            child_gap_v
+        };
+        let shift = shift_for(&acc, &sub.contours, gap);
         merge_contours(&mut acc, &sub.contours, shift);
         for &(i, y) in &sub.entries {
             ys[i] = y + shift;

@@ -87,10 +87,11 @@ pub fn font_family_for_bold(style: &MindStyle, bold: bool) -> FontFamily {
 
 /// 节点内边距：中心主题最舒展，深层节点更紧凑。
 pub fn node_padding(depth: usize, zoom: f32) -> (f32, f32) {
+    // XMind 惯例：节点贴着文字收边，靠圆角和留白而不是厚 padding 撑开。
     let (x, y) = match depth {
-        0 => (32.0, 17.0),
-        1 => (22.0, 11.0),
-        _ => (18.0, 9.0),
+        0 => (28.0, 14.0),
+        1 => (20.0, 10.0),
+        _ => (16.0, 8.0),
     };
     (x * zoom, y * zoom)
 }
@@ -206,4 +207,17 @@ pub fn node_paint(style: &MindStyle, theme: &Theme, meta: &NodeMeta, idx: usize)
         shadow: Color32::from_black_alpha(if meta.depth == 0 { 44 } else { 22 }),
         border_style: style.border_style,
     }
+}
+
+/// 选中节点的显著提示色：统一用蓝色描边，和主题强调色区分开。
+pub const SELECTION_BLUE: Color32 = Color32::from_rgb(0x00, 0x6A, 0xB1);
+
+/// 选中蓝框的线宽，随缩放变化但始终可见。
+pub fn selection_stroke(zoom: f32) -> Stroke {
+    Stroke::new((2.5 * zoom).max(2.0), SELECTION_BLUE)
+}
+
+/// 选中蓝框外侧的淡蓝光晕，进一步强化提示。
+pub fn selection_halo() -> Color32 {
+    Color32::from_rgba_unmultiplied(0x00, 0x6A, 0xB1, 34)
 }

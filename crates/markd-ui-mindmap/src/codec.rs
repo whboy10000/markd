@@ -255,6 +255,7 @@ pub fn parse_mind_style(code: &str) -> MindStyle {
                         style.line_width = w;
                     }
                 }
+                "taper" => style.line_taper = value != "0",
                 "rainbow" => style.rainbow = value != "0",
                 "palette" => {
                     if let Ok(p) = value.parse::<u8>() {
@@ -277,6 +278,8 @@ pub fn parse_mind_style(code: &str) -> MindStyle {
                 "hide-root" => style.hide_root = value != "0",
                 "free-layout" => style.free_layout = value != "0",
                 "compact" => style.compact = value != "0",
+                "auto-balance" => style.auto_balance_layout = value != "0",
+                "align-siblings" => style.align_siblings = value != "0",
                 "mono" => style.mono = value != "0",
                 "bold" => style.bold = value != "0",
                 "italic" => style.italic = value != "0",
@@ -372,6 +375,9 @@ pub fn with_mind_style(code: &str, style: &MindStyle) -> String {
     if style.connector != MindConnector::RoundElbow {
         line.push_str(&format!(" connector={}", style.connector.token()));
     }
+    if style.line_taper {
+        line.push_str(" taper=1");
+    }
     if style.rainbow {
         line.push_str(&format!(
             " rainbow=1 palette={}",
@@ -401,6 +407,12 @@ pub fn with_mind_style(code: &str, style: &MindStyle) -> String {
     }
     if style.compact {
         line.push_str(" compact=1");
+    }
+    if !style.auto_balance_layout {
+        line.push_str(" auto-balance=0");
+    }
+    if style.align_siblings {
+        line.push_str(" align-siblings=1");
     }
     // 非默认字体才写入，旧文档保持干净。
     if style.font_family != MindFont::System {

@@ -929,12 +929,42 @@ fn insert_tab_mindmap_dialog_writes_mermaid_block() {
     let src = app.doc.source();
     assert!(
         src.starts_with(
-            "第一段文字\n```mindmap\n@style layout=both theme=dawn shape=round bg=none font=18 fill=none border=none bw=1.2 line=none lw=1.4 rainbow=1 palette=0 family=puhuiti\n中心主题"
+            "第一段文字\n```mindmap\n@style layout=both theme=dawn shape=round bg=#fcfcfc font=18 fill=#c7654e border=none bw=1.2 line=none lw=3 skeleton=basic-card connector=curve taper=1 rainbow=1 palette=0 family=puhuiti bh=60 bv=70 ch=28 cv=14\n@nb 0 1\n中心主题\n    分支主题1\n    分支主题2\n    分支主题3\n    分支主题4\n    分支主题5\n    分支主题6"
         ),
         "应整块插入原生 ```mindmap 围栏：{src:?}"
     );
-    assert!(src.contains("\n        网页剪藏"), "子树缩进应保留");
+    assert!(src.contains("\n    分支主题6\n"), "默认应有 6 个子节点");
     assert!(src.trim_end().ends_with("```"), "围栏应闭合");
+}
+
+#[test]
+fn ctrl_click_toggles_multi_selection() {
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.text = "中心主题\n    分支一\n    分支二".to_string();
+    app.mindmap_toggle_selected_line(1);
+    app.mindmap_toggle_selected_line(2);
+    assert_eq!(app.mindmap_dialog.selected_lines, vec![1, 2]);
+    app.mindmap_toggle_selected_line(1);
+    assert_eq!(app.mindmap_dialog.selected_lines, vec![2]);
+    assert_eq!(app.mindmap_dialog.selected_line, Some(1));
+}
+
+#[test]
+fn box_selected_nodes_are_deleted_together() {
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.text =
+        "中心主题\n    分支一\n    分支二\n    分支三\n    分支四".to_string();
+    app.mindmap_dialog.selected_lines = vec![1, 3];
+    app.mindmap_dialog.selected_line = Some(1);
+    app.mindmap_remove();
+    assert_eq!(
+        app.mindmap_dialog.text,
+        "中心主题\n    分支二\n    分支四",
+        "框选的多个节点应一起删除"
+    );
+    assert!(app.mindmap_dialog.selected_lines.is_empty());
 }
 
 #[test]
@@ -975,6 +1005,11 @@ fn mindmap_editor_reopens_existing_block_and_saves_style() {
     assert_eq!(app.mindmap_dialog.target_block, Some(1));
     assert_eq!(app.mindmap_dialog.text, "旧中心\n    旧分支");
     assert_eq!(app.mindmap_dialog.style.dir, crate::render::MindDir::Both);
+    assert_eq!(
+        app.mindmap_dialog.style.skeleton,
+        crate::render::MindSkeleton::Basic(crate::render::BasicStyle::Card),
+        "没有 @style 行的旧块也应显示默认实心卡片样式"
+    );
 
     // 双击改文字：只替换那一行，缩进保留。
     app.mindmap_dialog.editing_line = Some(1);
@@ -1017,13 +1052,13 @@ fn mindmap_drag_positions_are_transient() {
     let mut app = test_app();
     app.open_mindmap_dialog();
 
-    app.mindmap_move_node(1, egui::vec2(220.0, 140.0), egui::vec2(30.0, 12.0));
+    app.mindmap_move_node(1, egui::vec2(220.0, 140.0), egui::vec2(30.0, 12.0), 0.0);
     assert_eq!(
         app.mindmap_dialog.style.position_of(1),
         Some(egui::vec2(220.0, 140.0))
     );
     // 拖出左上角时钳住，节点不会被推到画布外。
-    app.mindmap_move_node(1, egui::vec2(-10.0, -10.0), egui::vec2(30.0, 12.0));
+    app.mindmap_move_node(1, egui::vec2(-10.0, -10.0), egui::vec2(30.0, 12.0), 0.0);
     assert_eq!(
         app.mindmap_dialog.style.position_of(1),
         Some(egui::vec2(38.0, 20.0))
@@ -1059,9 +1094,135 @@ fn mindmap_drag_positions_are_transient() {
 }
 
 #[test]
+fn card_style_preset_uses_requested_defaults() {
+    let mut style = crate::render::default_mindmap_style();
+    style.theme = crate::render::MindThemeKind::Forest;
+    crate::app::dialogs::mindmap::skeleton::apply_basic_style_defaults(
+        &mut style,
+        crate::render::BasicStyle::Card,
+    );
+    assert_eq!(
+        style.fill,
+        Some(egui::Color32::from_rgb(0xC7, 0x65, 0x4E))
+    );
+    assert_eq!(style.line_width, 3.0);
+    assert_eq!(style.connector, crate::render::MindConnector::Curve);
+    assert_eq!(
+        style.theme,
+        crate::render::MindThemeKind::Forest,
+        "切换骨架不应覆盖用户选择的配色方案"
+    );
+}
+
+#[test]
+fn mindmap_inline_edit_stays_inside_node() {
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.style = crate::render::default_mindmap_style();
+    app.mindmap_dialog.style.skeleton =
+        crate::render::MindSkeleton::Basic(crate::render::BasicStyle::Card);
+    app.mindmap_dialog.zoom = 1.0;
+    app.mindmap_dialog.text = "中心主题\n    分支\n        子主题".to_string();
+    let rect = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(40.0, 20.0));
+    app.mindmap_begin_edit(2, rect);
+    assert_eq!(
+        app.mindmap_dialog.edit_rect,
+        Some(rect),
+        "双击编辑应直接在节点内，不再把输入框抬到节点上方"
+    );
+}
+
+#[test]
+fn dragging_first_level_moves_its_children_and_releases_mouse() {
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.text =
+        "中心主题\n    分支\n        子A\n        子B\n    其它".to_string();
+    let rect = |x: f32, y: f32| {
+        egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(40.0, 20.0))
+    };
+    let nodes = vec![
+        (0, rect(300.0, 180.0)),
+        (1, rect(500.0, 100.0)),
+        (2, rect(600.0, 200.0)),
+        (3, rect(640.0, 240.0)),
+        (4, rect(500.0, 300.0)),
+    ];
+    app.mindmap_freeze_positions(&nodes, egui::Vec2::ZERO);
+    app.mindmap_dialog.drag = Some((1, egui::vec2(0.0, 0.0), egui::pos2(0.0, 0.0), egui::vec2(20.0, 10.0)));
+
+    app.mindmap_move_node(1, egui::vec2(120.0, 100.0), egui::vec2(20.0, 10.0), 300.0);
+    assert_eq!(
+        app.mindmap_dialog.style.position_of(2),
+        Some(egui::vec2(0.0, 200.0)),
+        "跨侧拖动时孩子应镜像到中心左侧"
+    );
+    assert_eq!(
+        app.mindmap_dialog.style.position_of(3),
+        Some(egui::vec2(-40.0, 240.0))
+    );
+    assert_eq!(
+        app.mindmap_dialog.style.position_of(4),
+        Some(egui::vec2(500.0, 300.0)),
+        "其它分支不应被带动"
+    );
+
+    app.mindmap_drop_snap(1, egui::pos2(130.0, 110.0), egui::vec2(20.0, 10.0), &nodes, egui::Vec2::ZERO);
+    assert!(app.mindmap_dialog.drag.is_none(), "松手必须解除拖动，节点不能粘在鼠标上");
+}
+
+#[test]
+fn mindmap_freeze_uses_canvas_content_coordinates() {
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    let node = (
+        1,
+        egui::Rect::from_center_size(egui::pos2(500.0, 300.0), egui::vec2(40.0, 20.0)),
+    );
+    app.mindmap_freeze_positions(&[node], egui::vec2(120.0, 80.0));
+    assert_eq!(
+        app.mindmap_dialog.style.position_of(1),
+        Some(egui::vec2(380.0, 220.0)),
+        "冻结坐标必须扣掉画布滚动，否则拖中心主题时整张图会被拉开"
+    );
+}
+
+#[test]
+fn mindmap_drag_keeps_other_nodes_in_place_and_frees_first_level_positions() {
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.text =
+        "中心主题\n    分支\n        子A\n        子B\n    其它".to_string();
+    let rect = |x: f32, y: f32| {
+        egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(40.0, 20.0))
+    };
+    let nodes = [(1, rect(500.0, 100.0)), (2, rect(500.0, 180.0)), (3, rect(500.0, 260.0))];
+    app.mindmap_freeze_positions(&[(0, rect(300.0, 180.0))].into_iter().chain(nodes).collect::<Vec<_>>(), egui::Vec2::ZERO);
+    app.mindmap_move_node(1, egui::vec2(120.0, 100.0), egui::vec2(20.0, 10.0), 300.0);
+    assert_eq!(app.mindmap_dialog.style.position_of(1), Some(egui::vec2(120.0, 100.0)));
+
+    app.mindmap_drop_snap(1, egui::pos2(120.0, 100.0), egui::vec2(20.0, 10.0), &[(0, rect(300.0, 180.0))].into_iter().chain(nodes).collect::<Vec<_>>(), egui::Vec2::ZERO);
+    let moved = app.mindmap_dialog.style.position_of(1).unwrap();
+    assert_eq!(
+        moved,
+        egui::vec2(120.0, 100.0),
+        "一级分支应停在用户拖到的任意位置：{moved:?}"
+    );
+    assert_eq!(
+        app.mindmap_dialog.style.position_of(3),
+        Some(egui::vec2(100.0, 260.0)),
+        "跨过中心轴后子节点应镜像到左侧"
+    );
+    assert!(app.mindmap_dialog.drag.is_none(), "松手必须解除拖动");
+}
+
+#[test]
 fn mindmap_drop_snaps_sibling_into_slot_and_clears_manual_positions() {
     let mut app = test_app();
     app.open_mindmap_dialog();
+    app.mindmap_dialog.text =
+        "中心主题\n    采集\n        网页剪藏\n        手动录入\n    整理\n        标签体系\n        双向链接\n    输出\n        文章\n        演示文稿"
+            .to_string();
     app.mindmap_dialog
         .style
         .set_position(1, egui::vec2(180.0, 180.0));
@@ -1256,6 +1417,72 @@ fn enter_in_mindmap_dialog_does_not_edit_main_document() {
         "回车不应在主编辑区拆分段落"
     );
     assert_eq!(app.doc.source(), before_src, "回车不应改动主编辑区文档");
+}
+
+#[test]
+fn mindmap_undo_restores_text_and_clears_selection() {
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.text = "中心主题\n    新节点".to_string();
+    app.mindmap_dialog.undo.push("中心主题".to_string());
+    app.mindmap_dialog.selected_lines = vec![1];
+    app.mindmap_dialog.style.set_position(1, egui::vec2(300.0, 200.0));
+    app.mindmap_undo();
+    assert_eq!(app.mindmap_dialog.text, "中心主题");
+    assert!(app.mindmap_dialog.selected_lines.is_empty());
+    assert!(app.mindmap_dialog.style.positions.is_empty());
+    assert_eq!(app.mindmap_dialog.redo.len(), 1);
+}
+
+#[test]
+fn tab_child_action_creates_grandchild_from_branch() {
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.text = "中心主题\n    分支主题\n    同级主题".to_string();
+    app.mindmap_dialog.selected_line = Some(1);
+    app.mindmap_add_child();
+    assert_eq!(
+        app.mindmap_dialog.text,
+        "中心主题\n    分支主题\n        新节点\n    同级主题",
+        "选中一级分支时创建子节点应得到孙子节点"
+    );
+}
+
+#[test]
+fn adding_third_grandchild_auto_collapses_parent() {
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.text =
+        "中心主题\n    分支主题\n        子主题 A\n        子主题 B".to_string();
+    app.mindmap_dialog.selected_line = Some(1);
+    app.mindmap_dialog.style.collapsed.clear();
+    app.mindmap_add_child();
+    assert_eq!(
+        app.mindmap_dialog.text,
+        "中心主题\n    分支主题\n        新节点\n        子主题 A\n        子主题 B"
+    );
+    assert!(
+        app.mindmap_dialog.style.collapsed.contains(&1),
+        "超过两个孙子节点后应自动折叠分支"
+    );
+}
+
+#[test]
+fn box_selected_nodes_remove_together() {
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.text =
+        "中心主题\n    子节点 A\n        孙节点\n    子节点 B\n    子节点 C".to_string();
+    app.mindmap_dialog.selected_lines = vec![1, 3];
+    app.mindmap_remove();
+    assert_eq!(
+        app.mindmap_dialog.text, "中心主题\n    子节点 C",
+        "框选的 A / B 连同子树应一起删除"
+    );
+    assert!(
+        app.mindmap_dialog.selected_lines.is_empty(),
+        "删除后应清空多选"
+    );
 }
 
 /// 拖动节点时自动对齐：贴近同层节点吸附列，贴近兄弟吸附行；离得远则保持自由。

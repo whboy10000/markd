@@ -338,6 +338,7 @@ pub fn paint_bracket_node(
     galley: &Arc<egui::Galley>,
     zoom: f32,
     selected: bool,
+    hide_text: bool,
 ) {
     let Some(kind) = style.skeleton.bracket_style() else {
         return;
@@ -349,6 +350,9 @@ pub fn paint_bracket_node(
     let branch = bracket_branch_color(style, theme, meta.branch);
     let root = bracket_root_color(style, theme);
     let text_center = |color: Color32| {
+        if hide_text {
+            return;
+        }
         p.galley(
             Pos2::new(
                 r.center().x - galley.size().x / 2.0,
@@ -450,13 +454,13 @@ pub fn paint_bracket_node(
             p.circle_stroke(
                 r.center(),
                 r.width().min(r.height()) / 2.0 + 2.0 * zoom,
-                Stroke::new(1.8 * zoom, theme.accent),
+                selection_stroke(zoom),
             );
         } else {
             p.rect_stroke(
                 r.expand(2.0 * zoom),
                 8.0 * zoom,
-                Stroke::new(1.8 * zoom, theme.accent),
+                selection_stroke(zoom),
                 egui::StrokeKind::Inside,
             );
         }

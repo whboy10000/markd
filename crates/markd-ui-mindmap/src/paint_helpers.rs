@@ -149,20 +149,23 @@ pub fn rounded_org_points(start: Pos2, mid_y: f32, end: Pos2, r: f32) -> Vec<Pos
 }
 
 /// 由粗到细的曲线：沿采样点逐段收窄，做出手绘分支的笔锋。
+/// `taper` 是过渡占全长的比例，之后的线段保持末端宽度。
 pub fn paint_tapered_line(
     p: &egui::Painter,
     pts: &[Pos2],
     start_w: f32,
     end_w: f32,
+    taper: f32,
     color: Color32,
 ) {
     if pts.len() < 2 {
         return;
     }
     let n = (pts.len() - 1) as f32;
+    let t_end = taper.clamp(0.01, 1.0);
     let mut prev_w = start_w;
     for (k, seg) in pts.windows(2).enumerate() {
-        let t = (k as f32 + 1.0) / n;
+        let t = ((k as f32 + 1.0) / n / t_end).min(1.0);
         let w = start_w + (end_w - start_w) * t;
         p.line_segment([seg[0], seg[1]], Stroke::new(w, color));
         // 段与段之间补一个圆点，宽窄过渡不会有缺口。

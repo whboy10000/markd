@@ -143,6 +143,7 @@ pub fn paint_timeline_node(
     galley: &Arc<egui::Galley>,
     zoom: f32,
     selected: bool,
+    hide_text: bool,
 ) {
     let branch = style
         .theme
@@ -150,6 +151,9 @@ pub fn paint_timeline_node(
     // 时间轴的中心主题统一用暖色实底，和参考效果图一致。
     let root_color = style.theme.color(1, mind_palette_color(theme, 1));
     let draw_text = |color: Color32| {
+        if hide_text {
+            return;
+        }
         p.galley(
             Pos2::new(
                 r.center().x - galley.size().x / 2.0,
@@ -165,7 +169,7 @@ pub fn paint_timeline_node(
             p.rect_stroke(
                 r.expand(2.0 * zoom),
                 4.0 * zoom,
-                Stroke::new(1.5 * zoom, theme.accent),
+                selection_stroke(zoom),
                 egui::StrokeKind::Inside,
             );
         }
@@ -190,7 +194,7 @@ pub fn paint_timeline_node(
                 p.rect_stroke(
                     r.expand(2.0 * zoom),
                     8.0 * zoom,
-                    Stroke::new(2.0 * zoom, theme.accent),
+                    selection_stroke(zoom),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -202,7 +206,7 @@ pub fn paint_timeline_node(
                 p.circle_stroke(
                     r.center(),
                     radius + 2.0 * zoom,
-                    Stroke::new(2.0 * zoom, theme.accent),
+                    selection_stroke(zoom),
                 );
             }
             draw_text(contrast_text(branch));
@@ -211,7 +215,7 @@ pub fn paint_timeline_node(
                 p.rect_stroke(
                     r.expand(2.0 * zoom),
                     4.0 * zoom,
-                    Stroke::new(1.5 * zoom, theme.accent),
+                    selection_stroke(zoom),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -227,7 +231,7 @@ pub fn paint_timeline_node(
             Stroke::new(
                 (1.6 * zoom).max(1.0),
                 if selected {
-                    theme.accent
+                    SELECTION_BLUE
                 } else if meta.depth == 0 {
                     root_color
                 } else {
@@ -251,7 +255,7 @@ pub fn paint_timeline_node(
             p.rect_stroke(
                 r.expand(2.0 * zoom),
                 8.0 * zoom,
-                Stroke::new(2.0 * zoom, theme.accent),
+                selection_stroke(zoom),
                 egui::StrokeKind::Inside,
             );
         }

@@ -174,3 +174,108 @@ pub(crate) fn mind_canvas_picker(
     pick
 }
 
+
+/// 样式面板「背景颜色」弹层：色板 → Hex / 透明度 / 取色器 → 当前风格 → 最近使用。
+/// 与参考图保持一致：点击色块或输入 Hex 都会立即修改 style.bg。
+pub(crate) fn mind_background_picker(
+    ui: &mut egui::Ui,
+    style: &mut crate::render::MindStyle,
+    recent: &mut Vec<egui::Color32>,
+    hex: &mut String,
+    more_open: &mut bool,
+    theme: &Theme,
+) -> bool {
+    ui.set_min_width(260.0);
+    if hex.is_empty() {
+        *hex = style.bg.map(color_hex).unwrap_or_else(|| "FFFFFF".to_string());
+    }
+    // 色板：浅色到深色 + 彩色，共 5 行。
+    egui::Grid::new("markd_mind_background_palette")
+        .spacing([3.0, 3.0])
+        .show(ui, |ui| {
+            for row in MIND_SYSTEM_COLORS {
+                for v in row {
+                    let c = color_of(v);
+                    if fill_swatch(ui, c, style.bg == Some(c), theme).clicked() {
+                        style.bg = Some(c);
+                        *hex = color_hex(c);
+                        push_recent(recent, c);
+                    }
+                }
+                ui.end_row();
+            }
+        });
+    ui.add_space(6.0);
+    // Hex + 透明度 + 取色轮。
+    ui.horizontal(|ui| {
+        ui.add_space(2.0);
+        ui.label("#");
+        let resp = ui.add(
+            egui::TextEdit::singleline(hex)
+                .desired_width(76.0)
+                .char_limit(6)
+                .font(egui::TextStyle::Monospace),
+        );
+        if resp.changed()
+            && let Some(c) = parse_hex_color(hex)
+        {
+            style.bg = Some(c);
+            push_recent(recent, c);
+        }
+        ui.add_space(4.0);
+        ui.label("100%");
+        ui.add_space(4.0);
+        let wheel_resp = ui.add(egui::Button::new("◉").frame(false));
+        if wheel_resp.clicked() {
+            *more_open = !*more_open;
+        }
+    });
+    if *more_open {
+        let mut c = style.bg.unwrap_or_else(|| color_of(0xFFFFFF));
+        if egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque) {
+            style.bg = Some(c);
+            *hex = color_hex(c);
+            push_recent(recent, c);
+        }
+    }
+    ui.separator();
+    ui.collapsing("当前风格", |ui| {
+        ui.horizontal(|ui| {
+            for i in 1..=6 {
+                let c = color_of(MIND_STANDARD_COLORS[i]);
+                if fill_swatch(ui, c, style.bg == Some(c), theme).clicked() {
+                    style.bg = Some(c);
+                    *hex = color_hex(c);
+                    push_recent(recent, c);
+                }
+            }
+        });
+    });
+    ui.separator();
+    ui.collapsing("最近使用", |ui| {
+        ui.horizontal(|ui| {
+            for i in 0..6 {
+                match recent.get(i).copied() {
+                    Some(c) => {
+                        if fill_swatch(ui, c, style.bg == Some(c), theme).clicked() {
+                            style.bg = Some(c);
+                            *hex = color_hex(c);
+                            push_recent(recent, c);
+                        }
+                    }
+                    None => {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(17.0, 17.0), egui::Sense::hover());
+                        ui.painter().rect_stroke(
+                            rect,
+                            3.0,
+                            egui::Stroke::new(1.0, theme.border),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                }
+            }
+        });
+    });
+    false
+}

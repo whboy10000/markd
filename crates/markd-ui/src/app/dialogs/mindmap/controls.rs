@@ -549,18 +549,110 @@ pub(crate) fn mind_border_type_menu(
     }
 }
 
-/// 连线宽度菜单：左对齐的 1px–5px 列表，当前值左侧打勾。
+/// 粗细档位的显示名，按钮和菜单共用。
+pub(crate) fn line_width_label(width: f32, taper: bool) -> String {
+    let name = match width.round() as i32 {
+        1 => "极细",
+        2 => "细",
+        3 => "中等",
+        4 => "粗",
+        5 => "极粗",
+        _ => "自定义",
+    };
+    if taper {
+        format!("{name} - 线条渐细")
+    } else {
+        name.to_string()
+    }
+}
+
+/// 连线粗细菜单：五档粗细 × 等宽 / 由粗渐细，当前项左侧打勾。
 pub(crate) fn mind_line_width_menu(
     ui: &mut egui::Ui,
     style: &mut crate::render::MindStyle,
     theme: &Theme,
 ) {
-    mind_width_menu(
-        ui,
-        &mut style.line_width,
-        &[1.0, 2.0, 3.0, 4.0, 5.0],
-        theme,
+    const WIDTHS: [f32; 5] = [1.0, 2.0, 3.0, 4.0, 5.0];
+    const NAMES: [&str; 5] = ["极细", "细", "中等", "粗", "极粗"];
+    ui.set_min_width(190.0);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for (group, taper) in [false, true].into_iter().enumerate() {
+        if group == 1 {
+            ui.separator();
+        }
+        for (w, name) in WIDTHS.into_iter().zip(NAMES) {
+            let selected = (style.line_width - w).abs() < 0.01 && style.line_taper == taper;
+            let (rect, resp) =
+                ui.allocate_exact_size(egui::vec2(180.0, 30.0), egui::Sense::click());
+            if resp.hovered() {
+                ui.painter()
+                    .rect_filled(rect, 5.0, ui.visuals().widgets.hovered.weak_bg_fill);
+            }
+            if selected {
+                ui.painter().text(
+                    egui::pos2(rect.left() + 18.0, rect.center().y),
+                    egui::Align2::CENTER_CENTER,
+                    "✓",
+                    egui::FontId::proportional(14.0),
+                    theme.accent,
+                );
+            }
+            let label = if taper {
+                format!("{name} - 线条渐细")
+            } else {
+                name.to_string()
+            };
+            ui.painter().text(
+                egui::pos2(rect.left() + 40.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                label,
+                egui::FontId::proportional(13.0),
+                ui.visuals().text_color(),
+            );
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                style.line_width = w;
+                style.line_taper = taper;
+                ui.close();
+            }
+        }
+    }
+}
+
+/// 线条粗细按钮：白底细边框的选择框，左侧显示当前档名，右侧箭头。
+pub(crate) fn mind_line_width_button(
+    ui: &mut egui::Ui,
+    width: f32,
+    style: &crate::render::MindStyle,
+    theme: &Theme,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 34.0), egui::Sense::click());
+    let fill = if resp.hovered() {
+        theme.panel
+    } else {
+        theme.bg
+    };
+    ui.painter().rect(
+        rect,
+        7.0,
+        fill,
+        egui::Stroke::new(1.0, theme.border),
+        egui::StrokeKind::Inside,
     );
+    ui.painter().text(
+        egui::pos2(rect.left() + 10.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        line_width_label(style.line_width, style.line_taper),
+        egui::FontId::proportional(12.0),
+        theme.text,
+    );
+    ui.painter().text(
+        egui::pos2(rect.right() - 12.0, rect.center().y),
+        egui::Align2::CENTER_CENTER,
+        "⌄",
+        egui::FontId::proportional(12.0),
+        theme.dim,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// 边框宽度菜单：无 + 1px–5px 列表，当前值左侧打勾。
