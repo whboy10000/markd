@@ -33,6 +33,47 @@ pub(super) fn gutter_bucket(total_lines: usize) -> i32 {
     digits.saturating_sub(3) as i32
 }
 
+/// 画出编辑框；标题块在源码标记显示态下额外补上行首 `#`。
+///
+/// 标题的可编辑缓冲刻意不含 `#`（行内格式的偏移、复制粘贴都按纯文字算），
+/// 所以这里把标记画成编辑框左侧的独立标签：光标和选区坐标仍按纯文字计算，
+/// 渲染上则与「部分源码模式」一致地露出标题级别。
+fn show_edit_text(
+    ui: &mut egui::Ui,
+    te: egui::TextEdit<'_>,
+    heading_marker: Option<&(String, egui::FontId)>,
+    id: egui::Id,
+    theme: &Theme,
+) -> egui::widgets::text_edit::TextEditOutput {
+    let Some((marker, font)) = heading_marker else {
+        return te.show(ui);
+    };
+    ui.horizontal_top(|ui| {
+        // 标记与正文之间留一个紧凑的空格，接近 `# 标题` 的源码间距。
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let resp = ui.add(
+            egui::Label::new(
+                egui::RichText::new(marker)
+                    .font(font.clone())
+                    .color(theme.dim),
+            )
+            .selectable(false)
+            .sense(egui::Sense::click()),
+        );
+        // 标记本身不可编辑，但点它应该像点正文行首一样把光标放到标题开头。
+        if resp.clicked() {
+            let mut ts = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+            ts.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+                egui::text::CCursor::new(0),
+            )));
+            ts.store(ui.ctx(), id);
+            ui.ctx().memory_mut(|m| m.request_focus(id));
+        }
+        te.desired_width(ui.available_width().max(80.0)).show(ui)
+    })
+    .inner
+}
+
 /// 画行号栏的占位：填充**与正文完全相同的底色**，不画分隔线，让行号直接浮在
 /// 正文背景上——VS Code 的行号栏就是这个观感（实测图里行号区与正文区背景同色、
 /// 没有任何竖线）。矩形仍画出来是为了给测试一个可定位的锚点，以及保证横向
@@ -1251,19 +1292,26 @@ pub fn show_editor(
                                     job.wrap.max_width = wrap;
                                     ui.fonts_mut(|f| f.layout_job(job))
                                 };
+                            let mut heading_marker: Option<(String, egui::FontId)> = None;
                             let mut te = TextEdit::multiline(&mut active_buf)
                                 .id(id)
                                 .desired_rows(rows)
                                 .desired_width(page_w);
                             te = match &edit_kind {
-                                EditKind::Heading(level) => te
-                                    .font(egui::FontId::new(
+                                EditKind::Heading(level) => {
+                                    let font = egui::FontId::new(
                                         theme.heading_size(*level),
                                         egui::FontFamily::Proportional,
-                                    ))
-                                    .text_color(theme.heading)
-                                    .frame(egui::Frame::NONE)
-                                    .return_key(Option::<egui::KeyboardShortcut>::None),
+                                    );
+                                    heading_marker = Some((
+                                        format!("{} ", "#".repeat(*level as usize)),
+                                        font.clone(),
+                                    ));
+                                    te.font(font)
+                                        .text_color(theme.heading)
+                                        .frame(egui::Frame::NONE)
+                                        .return_key(Option::<egui::KeyboardShortcut>::None)
+                                }
                                 // 代码块：外层 panel_frame 提供盒子（按钮行 + 代码同盒，
                                 // 与渲染态一致），TextEdit 自身不再带底色边距。
                                 // 宽度对齐渲染态：盒子内可用宽 = page_w - 两侧边距 24。
@@ -2021,7 +2069,13 @@ pub fn show_editor(
                                     let mut prev: Option<egui::Response> = None;
                                     let out = ui
                                         .vertical(|ui| {
-                                            let out = te.show(ui);
+                                            let out = show_edit_text(
+                                                ui,
+                                                te,
+                                                heading_marker.as_ref(),
+                                                id,
+                                                theme,
+                                            );
                                             ui.add_space(2.0);
                                             for (no, (alt, url, width)) in imgs.iter().enumerate() {
                                                 let (r, resized) = render::image_preview(
@@ -2057,7 +2111,13 @@ pub fn show_editor(
                                 } else {
                                     // 行内代码的圆角底色垫在文字下层。
                                     let code_bg = ui.painter().add(egui::Shape::Noop);
-                                    let out = te.show(ui);
+                                    let out = show_edit_text(
+                                        ui,
+                                        te,
+                                        heading_marker.as_ref(),
+                                        id,
+                                        theme,
+                                    );
                                     let shapes = render::inline_code_bg_shapes(
                                         &out.galley,
                                         out.galley_pos,

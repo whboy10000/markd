@@ -676,9 +676,9 @@ fn anchor_dialog_renders_in_a_real_frame() {
     );
 }
 
-/// 编辑区左右上角把手：右键开 AI 输入面板（预留），左键切大纲侧栏。
+/// 编辑区右上角把手：左键开关 AI 输入面板（预留）。
 #[test]
-fn editor_edge_handles_toggle_ai_input_and_outline() {
+fn editor_edge_handle_toggles_ai_input_panel() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -738,22 +738,6 @@ fn editor_edge_handles_toggle_ai_input_and_outline() {
     let p = handle(&shapes, true);
     click(&ctx, &mut app, &mut frame, p);
     assert!(!app.ai_panel_open, "再点右把手应收起面板");
-
-    // 左把手：默认展开大纲侧栏。
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let p = handle(&shapes, false);
-    click(&ctx, &mut app, &mut frame, p);
-    assert!(
-        app.config.show_sidebar && app.side_tab == SideTab::Outline && app.config.show_outline,
-        "点左把手应显示大纲"
-    );
-    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
-
-    // 再点左把手：收起大纲。
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let p = handle(&shapes, false);
-    click(&ctx, &mut app, &mut frame, p);
-    assert!(!app.config.show_sidebar, "再点左把手应收起大纲");
 }
 
 /// 大纲默认比文件树宽，且两者宽度互不影响。

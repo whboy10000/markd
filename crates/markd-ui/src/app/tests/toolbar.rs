@@ -715,6 +715,55 @@ fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
     assert!(!toolbox_text(&shapes, "加粗"), "高级页不该出现开始页的加粗");
 }
 
+/// 「开始」选项卡的「大纲」盒子：点一下展开大纲侧栏，再点收起。
+#[test]
+fn toolbar_start_outline_box_toggles_sidebar() {
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+    }
+    fn click(ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2) {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            run_real_frame(ctx, app, frame, ev);
+        }
+        for _ in 0..2 {
+            run_real_frame(ctx, app, frame, vec![]);
+        }
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.config.show_sidebar = false;
+    app.config.show_outline = false;
+    app.side_tab = SideTab::Files;
+    let mut frame = eframe::Frame::_new_kittest();
+
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = label_pos(&shapes, "大纲").expect("开始页应有「大纲」盒子");
+    let paragraph = label_pos(&shapes, "正文段落").expect("开始页应有「正文段落」盒子");
+    assert!(p.x < paragraph.x, "「大纲」盒子应排在功能栏首位");
+    click(&ctx, &mut app, &mut frame, p);
+    assert!(
+        app.config.show_sidebar && app.side_tab == SideTab::Outline && app.config.show_outline,
+        "点「大纲」盒子应展开大纲侧栏"
+    );
+
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = label_pos(&shapes, "大纲").expect("开始页应有「大纲」盒子");
+    click(&ctx, &mut app, &mut frame, p);
+    assert!(!app.config.show_sidebar, "再点「大纲」盒子应收起侧栏");
+}
+
 /// 选项卡行最右侧的折叠按钮：点一下收起下半工具区（工具条只剩 0.7 cm），再点展开。
 #[test]
 fn toolbar_collapse_button_folds_tool_area() {
@@ -951,7 +1000,7 @@ fn toolbar_button_boxes_are_centered() {
         (left + right) * 0.5
     }
 
-    // 1280 宽：开始页 16 个盒子（含「高亮」「字体颜色」、列表下拉）可能超出宽度；
+    // 1280 宽：开始页 17 个盒子（含「高亮」「字体颜色」、列表下拉、大纲）可能超出宽度；
     // 无论如何都只占一行，放不下时从左侧铺到右侧（横向滚动），放得下时整组居中。
     let ctx = egui::Context::default();
     let mut app = test_app();
@@ -961,8 +1010,8 @@ fn toolbar_button_boxes_are_centered() {
     let rects = box_rects(&shapes);
     assert_bottom_gap(&rects, "开始页");
     assert!(
-        rects.len() <= 16,
-        "开始页最多 16 个盒子，实际 {}",
+        rects.len() <= 17,
+        "开始页最多 17 个盒子，实际 {}",
         rects.len()
     );
     let left = rects.iter().map(|r| r.left()).fold(f32::INFINITY, f32::min);
@@ -996,8 +1045,8 @@ fn toolbar_button_boxes_are_centered() {
     let rects = box_rects(&shapes);
     assert_eq!(
         rects.len(),
-        16,
-        "宽窗口应画出开始页全部 16 个盒子，实际 {}",
+        17,
+        "宽窗口应画出开始页全部 17 个盒子，实际 {}",
         rects.len()
     );
     let start_center = center(&rects);

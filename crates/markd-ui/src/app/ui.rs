@@ -2,13 +2,11 @@
 
 use super::*;
 
-/// 编辑区左右上角把手的位置。右侧必须让开垂直滚动条的完整占用宽度
+/// 编辑区右上角把手的位置。必须让开垂直滚动条的完整占用宽度
 /// （条宽 + 内外边距），否则折叠按钮会盖在滚动条上，两者都点不中。
-pub(super) fn edge_handle_pos(bounds: egui::Rect, scroll_width: f32) -> (egui::Pos2, egui::Pos2) {
+pub(super) fn edge_handle_pos(bounds: egui::Rect, scroll_width: f32) -> egui::Pos2 {
     const SIZE: egui::Vec2 = egui::vec2(25.0, 46.0);
-    let left = bounds.min;
-    let right = egui::pos2(bounds.max.x - SIZE.x - scroll_width.max(0.0), bounds.min.y);
-    (left, right)
+    egui::pos2(bounds.max.x - SIZE.x - scroll_width.max(0.0), bounds.min.y)
 }
 
 impl MarkdApp {
@@ -380,7 +378,7 @@ impl MarkdApp {
         }
     }
 
-    /// 编辑区左右上角的折叠把手：左键切大纲，右键开 AI 输入面板。
+    /// 编辑区右上角的折叠把手：左键开关 AI 输入面板。
     ///
     /// 用独立的 `Area`（Foreground 层）画，不占布局、也不会被 ScrollArea 盖住；
     /// 自带的层隔离让编辑区的「点空白」判定不会把手上的点击算进去。
@@ -389,10 +387,8 @@ impl MarkdApp {
         let bounds = ui.max_rect();
         let scroll = &ui.spacing().scroll;
         let scroll_width = scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin;
-        let (left_at, right_at) = edge_handle_pos(bounds, scroll_width);
+        let right_at = edge_handle_pos(bounds, scroll_width);
 
-        let outline_open = self.config.show_sidebar && self.side_tab == SideTab::Outline;
-        let left_label = if outline_open { "<" } else { ">" };
         let right_label = if self.ai_panel_open { ">" } else { "<" };
 
         let draw = |ui: &mut egui::Ui, label: &str, hover: &str, active: bool| -> bool {
@@ -420,22 +416,6 @@ impl MarkdApp {
                 .clicked()
         };
 
-        let mut left_click = false;
-        egui::Area::new(egui::Id::unique("editor_outline_handle"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(left_at)
-            .show(ctx, |ui| {
-                left_click = draw(
-                    ui,
-                    left_label,
-                    if outline_open {
-                        "收起大纲"
-                    } else {
-                        "显示大纲"
-                    },
-                    outline_open,
-                );
-            });
         let mut right_click = false;
         egui::Area::new(egui::Id::unique("editor_ai_handle"))
             .order(egui::Order::Foreground)
@@ -453,15 +433,6 @@ impl MarkdApp {
                 );
             });
 
-        if left_click {
-            let (show, tab, show_outline) =
-                sidebar_click(self.config.show_sidebar, self.side_tab, SideTab::Outline);
-            self.config.show_sidebar = show;
-            self.side_tab = tab;
-            self.config.show_outline = show_outline;
-            self.config.save();
-            self.editor.focus_req = Some(self.editor.active);
-        }
         if right_click {
             self.ai_panel_open = !self.ai_panel_open;
             self.ai_focus = self.ai_panel_open;
@@ -704,7 +675,7 @@ impl MarkdApp {
                                 // 盒子作为一组居中：横向布局不会替我们做主轴整体居中，
                                 // 所以按当前页的盒子数量算好总宽，先在左侧补空；放不下时补空为 0。
                                 let count = if start {
-                                    16 // 7 标题 + 7 行内格式（含高亮/字体颜色）+ 1 列表下拉 + 引用
+                                    17 // 7 标题 + 7 行内格式（含高亮/字体颜色）+ 1 列表下拉 + 引用 + 大纲
                                 } else if insert {
                                     15 // 图片/提示各一个下拉盒 + 批注 + 思维导图；原「图表」已隐藏
                                 } else if advanced {
@@ -722,6 +693,32 @@ impl MarkdApp {
                                 }
 
                                 if start {
+                                    // 大纲显隐：原先贴在编辑区左上角的浮动把手已收进这里，排在首位。
+                                    let outline_open =
+                                        self.config.show_sidebar && self.side_tab == SideTab::Outline;
+                                    let r = toolbar_box(
+                                        ui,
+                                        "toc",
+                                        "大纲",
+                                        if outline_open {
+                                            "收起大纲"
+                                        } else {
+                                            "展开大纲"
+                                        },
+                                    );
+                                    if r.clicked() {
+                                        let (show, tab, show_outline) = sidebar_click(
+                                            self.config.show_sidebar,
+                                            self.side_tab,
+                                            SideTab::Outline,
+                                        );
+                                        self.config.show_sidebar = show;
+                                        self.side_tab = tab;
+                                        self.config.show_outline = show_outline;
+                                        self.config.save();
+                                        upper_clicked = true;
+                                    }
+
                                     for (icon, label, hover, cmd) in [
                                         (
                                             "paragraph",

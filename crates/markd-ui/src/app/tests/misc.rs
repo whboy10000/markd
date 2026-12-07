@@ -379,11 +379,10 @@ fn ai_panel_sends_on_enter_and_button() {
 fn right_edge_handle_clears_scrollbar() {
     let bounds = egui::Rect::from_min_size(egui::pos2(100.0, 200.0), egui::vec2(800.0, 500.0));
     let scroll_width = 14.0; // 条宽 + 内外边距的合成值
-    let (left, right) = super::ui::edge_handle_pos(bounds, scroll_width);
+    let right = super::ui::edge_handle_pos(bounds, scroll_width);
     let size = egui::vec2(25.0, 46.0);
     let right_rect = egui::Rect::from_min_size(right, size);
 
-    assert_eq!(left, bounds.min, "左把手仍贴左上角");
     assert!(
         right_rect.right() <= bounds.right() - scroll_width + 0.01,
         "右把手右缘不得进入滚动条区域：{right_rect:?}"
