@@ -10,6 +10,39 @@ use super::mindmap_export::MindExportKind;
 mod mindmap;
 use mindmap::*;
 
+/// 思维导图画布底部两条浮层（左状态条 / 右主按钮）的统一高度，
+/// 两边必须一致，否则并排看会一高一低。
+const MIND_BAR_H: f32 = 32.0;
+
+/// 思维导图统计：主题数（非空行）、字数（按空白分词 + 每个 CJK 记 1）、
+/// 字符数（不计空白）。口径与主文档「写作统计」一致。
+fn mindmap_stats(text: &str) -> (usize, usize, usize) {
+    fn is_cjk(c: char) -> bool {
+        matches!(
+            c as u32,
+            0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x3040..=0x30FF | 0xAC00..=0xD7AF
+        )
+    }
+    let mut topics = 0;
+    let mut words = 0;
+    let mut chars = 0;
+    for line in text.lines() {
+        if !line.trim().is_empty() {
+            topics += 1;
+        }
+        words += line.split_whitespace().count();
+        for c in line.chars() {
+            if !c.is_whitespace() {
+                chars += 1;
+                if is_cjk(c) {
+                    words += 1;
+                }
+            }
+        }
+    }
+    (topics, words, chars)
+}
+
 impl MarkdApp {
     pub(super) fn windows(&mut self, ctx: &egui::Context) {
         // 只有快速打开面板真的打开时才扫盘。之前每帧都算一次，
@@ -4198,7 +4231,7 @@ impl MarkdApp {
                                         .add(
                                             egui::Button::new("取消")
                                                 .fill(theme.panel)
-                                                .min_size(egui::vec2(68.0, 30.0))
+                                                .min_size(egui::vec2(68.0, MIND_BAR_H))
                                                 .corner_radius(6.0),
                                         )
                                         .on_hover_text("放弃本次修改（Esc）")
@@ -4213,7 +4246,7 @@ impl MarkdApp {
                                             .color(egui::Color32::WHITE),
                                     )
                                     .fill(theme.accent)
-                                    .min_size(egui::vec2(84.0, 30.0))
+                                    .min_size(egui::vec2(84.0, MIND_BAR_H))
                                     .corner_radius(6.0);
                                     if ui
                                         .add(btn)
@@ -4227,18 +4260,8 @@ impl MarkdApp {
                     }
                     // 统计与视图工具浮在画布左下角、横向滚动条上方，省出底部一整行高度。
                     if canvas_rect.width() > 80.0 && !export_open {
-                        let chars = self
-                            .mindmap_dialog
-                            .text
-                            .chars()
-                            .filter(|c| !c.is_whitespace())
-                            .count();
-                        let topics = self
-                            .mindmap_dialog
-                            .text
-                            .lines()
-                            .filter(|l| !l.trim().is_empty())
-                            .count();
+                        let (topics, words, chars) =
+                            mindmap_stats(&self.mindmap_dialog.text);
                         egui::Area::new(egui::Id::NULL.with("markd_mindmap_status"))
                             .fixed_pos(egui::pos2(
                                 canvas_rect.left() + 8.0,
@@ -4253,11 +4276,118 @@ impl MarkdApp {
                                     .corner_radius(6.0)
                                     .inner_margin(egui::Margin::symmetric(8, 4))
                                     .show(ui, |ui| {
+                                        // 弹窗内默认 interact_size.y = 30，会把滑块撑高，
+                                        // 让状态条比右侧「取消 / 插入」按钮高一截。
+                                        // 内容高度 = 总高 - 上下内边距 4×2 - 描边 1×2，
+                                        // 这样外框总高与右侧按钮完全一致。
+                                        ui.spacing_mut().interact_size.y =
+                                            MIND_BAR_H - 8.0 - 2.0;
+                                        // 按钮默认上下留白 2，会让 16px 的「◎」比滑块高，
+                                        // 收窄到 1 保证所有控件都不超过行高。
+                                        ui.spacing_mut().button_padding.y = 1.0;
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 4.0;
-                                            ui.label(format!("字数：{chars}"));
-                                            ui.add_space(4.0);
-                                            ui.label(format!("主题数：{topics}"));
+                                            // 主题数做成可点的胶囊，点击在状态栏上方弹出
+                                            // 主题 / 字数 / 字符数的统计气泡。
+                                            let pill_id = ui
+                                                .make_persistent_id(
+                                                    "markd_mindmap_stats_pill",
+                                                );
+                                            let popup_id = pill_id.with("popup");
+                                            let open = egui::Popup::is_id_open(
+                                                ui.ctx(),
+                                                popup_id,
+                                            );
+                                            let galley = ui.painter().layout_no_wrap(
+                                                format!("主题：{topics}"),
+                                                egui::FontId::proportional(13.0),
+                                                theme.text,
+                                            );
+                                            // 胶囊高度跟随行高，避免文字行高把状态条撑高。
+                                            let (rect, _) = ui.allocate_exact_size(
+                                                egui::vec2(
+                                                    galley.size().x + 14.0,
+                                                    MIND_BAR_H - 8.0 - 2.0,
+                                                ),
+                                                egui::Sense::hover(),
+                                            );
+                                            if open {
+                                                ui.painter().rect_filled(
+                                                    rect,
+                                                    egui::CornerRadius::same(5),
+                                                    theme.accent.gamma_multiply(0.14),
+                                                );
+                                            } else if ui.rect_contains_pointer(rect) {
+                                                ui.painter().rect_filled(
+                                                    rect,
+                                                    egui::CornerRadius::same(5),
+                                                    ui.visuals().widgets.hovered.weak_bg_fill,
+                                                );
+                                            }
+                                            ui.painter().galley(
+                                                rect.center() - galley.size() * 0.5,
+                                                galley,
+                                                theme.text,
+                                            );
+                                            let pill = ui
+                                                .interact(
+                                                    rect,
+                                                    pill_id,
+                                                    egui::Sense::click(),
+                                                )
+                                                .on_hover_text(
+                                                    "查看主题数 / 字数 / 字符数",
+                                                )
+                                                .on_hover_cursor(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
+                                            egui::Popup::from_toggle_button_response(
+                                                &pill,
+                                            )
+                                            .align(egui::RectAlign::TOP_START)
+                                            .gap(6.0)
+                                            .frame(
+                                                egui::Frame::new()
+                                                    .fill(theme.panel)
+                                                    .stroke(egui::Stroke::new(
+                                                        1.0,
+                                                        theme.border,
+                                                    ))
+                                                    .corner_radius(8.0)
+                                                    .inner_margin(
+                                                        egui::Margin::symmetric(14, 10),
+                                                    )
+                                                    .shadow(egui::epaint::Shadow {
+                                                        offset: [0, 4],
+                                                        blur: 12,
+                                                        spread: 0,
+                                                        color: egui::Color32::from_black_alpha(28),
+                                                    }),
+                                            )
+                                            .show(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 6.0;
+                                                for (name, value) in [
+                                                    ("主题", topics),
+                                                    ("字数", words),
+                                                    ("字符数", chars),
+                                                ] {
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(
+                                                            egui::RichText::new(
+                                                                format!("{name}："),
+                                                            )
+                                                            .color(theme.dim),
+                                                        );
+                                                        ui.label(
+                                                            egui::RichText::new(
+                                                                value.to_string(),
+                                                            )
+                                                            .strong()
+                                                            .color(theme.text),
+                                                        );
+                                                    });
+                                                }
+                                            });
                                             ui.separator();
                                             if ui
                                                 .button(egui::RichText::new("◎").size(16.0))
