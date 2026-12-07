@@ -60,7 +60,6 @@ fn expected_texts(label: &str) -> &'static [&'static str] {
         "饼图" => &["浏览器市场份额", "Chrome"],
         "旅程图" => &["用户购物旅程", "浏览首页", "支付成功"],
         "Git 图" => &["a3f82c1", "d4e8f3a", "b9d7e21", "feature"],
-        "思维导图" => &["知识管理", "采集", "网页剪藏"],
         "时间线" => &["产品迭代", "2024", "原型上线"],
         "象限图" => &["功能优先级", "核心编辑", "优先做"],
         "XY 图表" => &["月度活跃用户", "1月", "1200"],
@@ -89,8 +88,7 @@ fn all_mermaid_templates_render_graphics() {
         let first = tpl.lines().nth(1).unwrap_or_default().trim().to_lowercase();
         let (texts, height) = render_texts(&doc.blocks[0]);
         assert!(height > 40.0, "{label} 应画出有高度的图形，实际 {height}");
-        // 思维导图的代码栏现在显示语言名 "mindmap"，与首行同名，不能算回退。
-        if *label != "思维导图" && texts.iter().any(|t| t.trim().to_lowercase() == first) {
+        if texts.iter().any(|t| t.trim().to_lowercase() == first) {
             missing.push(label);
         }
         for need in expected_texts(label) {

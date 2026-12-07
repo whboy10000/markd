@@ -674,7 +674,7 @@ fn quote_button_single_click_survives_jitter_and_double_click() {
     }
 }
 
-/// Mermaid 下拉：覆盖全部 24 种常用图类型，每个模板都是合法的 mermaid 围栏，
+/// Mermaid 下拉：覆盖全部 23 种常用图类型，每个模板都是合法的 mermaid 围栏，
 /// 且插入后能解析成单个图表块（而不是普通代码块）。
 #[test]
 fn mermaid_templates_cover_all_types() {
@@ -688,7 +688,6 @@ fn mermaid_templates_cover_all_types() {
         "饼图",
         "旅程图",
         "Git 图",
-        "思维导图",
         "时间线",
         "象限图",
         "XY 图表",

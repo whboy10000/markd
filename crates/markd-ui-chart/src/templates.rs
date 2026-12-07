@@ -2,7 +2,7 @@
 
 /// Mermaid 下拉的图类型与标准模板（覆盖 Mermaid 全部常用图类型）。
 /// 这些类型都有自绘渲染器：流程图/时序图/类图/状态图/ER 图/甘特图/饼图/
-/// 旅程图/Git 图/思维导图/时间线/象限图/XY 图表/雷达图/桑基图/矩形树图/
+/// 旅程图/Git 图/时间线/象限图/XY 图表/雷达图/桑基图/矩形树图/
 /// C4/块图/需求图/数据包图/看板/泳道图/Cynefin/铁路图。
 pub static MERMAID_TEMPLATES: &[(&str, &str)] = &[
     (
@@ -152,26 +152,6 @@ gitGraph
     commit id: "a8c3f54"
     checkout main
     merge feature id: "b9d7e21"
-```"#,
-    ),
-    (
-        "思维导图",
-        r#"```mermaid
-mindmap
-    root((知识管理))
-        采集
-            网页剪藏
-            手动录入
-        整理
-            标签体系
-            双向链接
-        输出
-            文章
-            演示文稿
-        工具
-            Markdown
-            Mermaid
-            编辑器
 ```"#,
     ),
     (
