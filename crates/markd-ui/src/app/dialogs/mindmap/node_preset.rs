@@ -212,62 +212,6 @@ pub(crate) fn mind_node_preset_grid(
         });
 }
 
-/// 主题画廊卡片：白色底 + 迷你双侧思维导图。
-pub(crate) fn paint_mind_theme_card(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    kind: crate::render::MindThemeKind,
-    selected: bool,
-    theme: &Theme,
-) {
-    let card_bg = kind.canvas_bg().unwrap_or(egui::Color32::WHITE);
-    painter.rect_filled(rect, 6.0, card_bg);
-    painter.rect_stroke(
-        rect,
-        6.0,
-        egui::Stroke::new(
-            if selected { 2.0 } else { 1.0 },
-            if selected { theme.accent } else { theme.border },
-        ),
-        egui::StrokeKind::Inside,
-    );
-    let c = rect.center();
-    for i in 0..3 {
-        let dy = (i as f32 - 1.0) * 15.0;
-        for (side, color) in [
-            (-1.0, kind.color(i + 1, theme.accent)),
-            (1.0, kind.color(i + 4, theme.accent)),
-        ] {
-            let end = egui::pos2(c.x + side * 44.0, c.y + dy);
-            painter.line_segment(
-                [egui::pos2(c.x + side * 16.0, c.y), end],
-                egui::Stroke::new(1.6, color),
-            );
-            let branch_rect = egui::Rect::from_center_size(end, egui::vec2(18.0, 7.0));
-            painter.rect_filled(branch_rect, 2.0, color);
-            if color.r() > 225 && color.g() > 225 && color.b() > 225 {
-                painter.rect_stroke(
-                    branch_rect,
-                    2.0,
-                    egui::Stroke::new(1.0, egui::Color32::from_gray(170)),
-                    egui::StrokeKind::Inside,
-                );
-            }
-        }
-    }
-    let root_fill = kind.color(0, theme.accent);
-    let root_rect = egui::Rect::from_center_size(c, egui::vec2(34.0, 13.0));
-    painter.rect_filled(root_rect, 3.0, root_fill);
-    // 白色 / 极浅的中心节点在浅色卡片上要有一圈描边才看得见。
-    if root_fill.r() > 225 && root_fill.g() > 225 && root_fill.b() > 225 {
-        painter.rect_stroke(
-            root_rect,
-            3.0,
-            egui::Stroke::new(1.0, egui::Color32::from_gray(140)),
-            egui::StrokeKind::Inside,
-        );
-    }
-}
 
 /// 主题间距预设：分支水平/垂直、子级水平/垂直。
 pub(crate) const SPACING_PRESETS: [(&str, [f32; 4]); 3] = [

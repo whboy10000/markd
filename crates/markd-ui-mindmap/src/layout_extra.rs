@@ -98,10 +98,11 @@ pub fn fishbone_positions(
     let depths: Vec<usize> = nodes.iter().map(|n| n.depth).collect();
     let dir = if skeleton.fixed_left() { -1.0 } else { 1.0 };
     let root_half = sizes[root].x / 2.0;
-    let step = 150.0 * zoom;
-    let base_x = root_half + 90.0 * zoom;
-    let mut upper_edge = -55.0 * zoom;
-    let mut lower_edge = 55.0 * zoom;
+    // 默认收得更紧，保证新建鱼骨图时整张图落在画布可视范围内。
+    let step = 45.0 * zoom;
+    let base_x = root_half + 52.0 * zoom;
+    let mut upper_edge = -24.0 * zoom;
+    let mut lower_edge = 24.0 * zoom;
     for (k, &child) in children[root].iter().enumerate() {
         let child_x_base = xs.get(1).copied().unwrap_or(0.0) + sizes[child].x / 2.0;
         let sub = layout_subtree(
@@ -114,17 +115,22 @@ pub fn fishbone_positions(
             keys,
             cache,
         );
-        let (sub_min, sub_max) = sub.contours.iter().fold(
+        let (mut sub_min, mut sub_max) = sub.contours.iter().fold(
             (0.0_f32, 0.0_f32),
             |(lo, hi), &(a, b)| (lo.min(a), hi.max(b)),
         );
-        let gap = child_gap_v.max(18.0 * zoom);
+        // 鱼骨主刺只需要包住节点中心附近，不用把整棵子树的轮廓都算进间距。
+        sub_min *= 0.15;
+        sub_max *= 0.15;
+        let gap = child_gap_v.max(8.0 * zoom);
         let upper = k % 2 == 0;
         // 二级及更深的节点向主刺一侧收拢，像参考图那样挂在主刺旁。
         // 收拢后子树范围会变化，先粗排一次，再按收拢后的范围重排，
         // 避免同一侧的相邻主刺互相压住。
+        // 收拢量必须限幅：否则 y 越大收拢越多、又推高 y，形成正反馈把鱼骨撑爆。
+        let collapse = |y: f32| (-y * 0.4).clamp(-18.0 * zoom, 18.0 * zoom);
         let spread = |y: f32| -> (f32, f32) {
-            let shift = -y * 0.4;
+            let shift = collapse(y);
             (
                 sub_min.min(sub_min + shift),
                 sub_max.max(sub_max + shift),
@@ -138,15 +144,16 @@ pub fn fishbone_positions(
         let (lo, hi) = spread(y0);
         let y = if upper {
             let y = upper_edge - gap - hi;
-            upper_edge = y + lo;
+            // 相邻主刺的推进距离限幅，避免子树轮廓把鱼骨越撑越大。
+            upper_edge = (y + lo).max(y - 50.0 * zoom);
             y
         } else {
             let y = lower_edge + gap - lo;
-            lower_edge = y + hi;
+            lower_edge = (y + hi).min(y + 50.0 * zoom);
             y
         };
-        let x = dir * (base_x + k as f32 * step + y.abs() * 0.55);
-        let shift = -y * 0.4;
+        let x = dir * (base_x + k as f32 * step + y.abs() * 0.10);
+        let shift = collapse(y);
         for &(j, rel_y) in &sub.entries {
             let d = nodes[j].depth;
             let dx = (xs.get(d).copied().unwrap_or(0.0) + sizes[j].x / 2.0) - child_x_base;

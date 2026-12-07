@@ -1,6 +1,15 @@
 use crate::prelude::*;
 use super::*;
 
+/// 折叠徽标文字：有子节点时显示数量，空分支仍显示「+」。
+pub(crate) fn collapse_badge_label(count: usize) -> String {
+    if count == 0 {
+        "+".to_string()
+    } else {
+        count.to_string()
+    }
+}
+
 pub fn paint_mindmap(
     ui: &mut egui::Ui,
     code: &str,
@@ -11,6 +20,7 @@ pub fn paint_mindmap(
     pick: bool,
     zoom: f32,
     viewport_h: Option<f32>,
+    editing_line: Option<usize>,
 ) -> MindCanvasOut {
     let layout = cached_layout(ui, code, theme, style, zoom);
     if layout.nodes.is_empty() {
@@ -304,11 +314,15 @@ pub fn paint_mindmap(
                 continue;
             }
             let r = node_rect(i);
+            let hide_text = editing_line == Some(n.line);
             if !r.intersects(visible) {
                 continue;
             }
             // 鱼形鱼骨图的中心主题直接写在鱼头里，不画节点底框。
             if style.skeleton.fishbone_fish() && n.depth == 0 {
+                if hide_text {
+                    continue;
+                }
                 let g = layout.galleys[i].clone();
                 p.galley(
                     Pos2::new(
@@ -331,6 +345,7 @@ pub fn paint_mindmap(
                     &layout.galleys[i],
                     zoom,
                     selected,
+                    hide_text,
                 );
                 continue;
             }
@@ -344,6 +359,7 @@ pub fn paint_mindmap(
                     &layout.galleys[i],
                     zoom,
                     selected,
+                    hide_text,
                 );
                 continue;
             }
@@ -358,6 +374,7 @@ pub fn paint_mindmap(
                     &layout.galleys[i],
                     zoom,
                     selected,
+                    hide_text,
                 );
                 continue;
             }
@@ -372,6 +389,9 @@ pub fn paint_mindmap(
                 visual.text
             };
             paint_node_shape(p, style, theme, &visual, r, n.depth, zoom, selected);
+            if hide_text {
+                continue;
+            }
             let g = layout.galleys[i].clone();
             // 节点内水平对齐：按字形宽度贴着左 / 中 / 右，留出内边距。
             let inset = (node_padding(n.depth, zoom).0 * 0.5).max(6.0 * zoom);
@@ -391,7 +411,7 @@ pub fn paint_mindmap(
                     style.font_size as f32 * node_font_scale(n.depth) * zoom * 1.05,
                     node_font_family_at(style, i, n.depth),
                 );
-                let color = if selected { theme.accent } else { text_color };
+                let color = if selected { SELECTION_BLUE } else { text_color };
                 p.text(
                     egui::pos2(r.left() + 4.0 * zoom, r.center().y),
                     egui::Align2::LEFT_CENTER,
@@ -428,6 +448,12 @@ pub fn paint_mindmap(
             if !hover_rect.intersects(visible) {
                 continue;
             }
+            let child_count = layout
+                .metas
+                .iter()
+                .filter(|m| m.parent == Some(i))
+                .count();
+            let badge_label = collapse_badge_label(child_count);
             let accent = style
                 .theme
                 .color(meta.branch, mind_palette_color(theme, meta.branch));
@@ -445,8 +471,8 @@ pub fn paint_mindmap(
             p.text(
                 center,
                 egui::Align2::CENTER_CENTER,
-                "+",
-                FontId::proportional(12.0 * zoom),
+                &badge_label,
+                FontId::proportional(11.0 * zoom),
                 contrast_text(accent),
             );
             badge_hits.push((meta.line, hover_rect));

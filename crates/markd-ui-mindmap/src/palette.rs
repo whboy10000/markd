@@ -74,7 +74,8 @@ pub const RAINBOW_PALETTES: [[[u8; 3]; 6]; 8] = [
 pub fn rainbow_color(palette: u8, index: usize) -> Color32 {
     let pal = RAINBOW_PALETTES[(palette as usize) % RAINBOW_PALETTES.len()];
     let [r, g, b] = pal[index % pal.len()];
-    Color32::from_rgb(r, g, b)
+    // 彩虹分支也收敛到同一套 XMind 柔和色，避免默认风格突然出现高饱和色。
+    xmind_tone(Color32::from_rgb(r, g, b), 1)
 }
 
 /// 组织结构图的一级分支编号从 1 开始，而彩虹配色从 0 开始；
@@ -153,6 +154,52 @@ pub enum MindThemeKind {
     Perfume,
     Zen,
     Rhythm,
+}
+
+/// 把任意 RGB 收敛到 XMind 风格的柔和色：保留色相，统一饱和度与明度。
+/// 中心主题更深、一级分支更浅，整图看起来是同一套协调色卡。
+fn xmind_tone(c: Color32, branch: usize) -> Color32 {
+    let r = c.r() as f32 / 255.0;
+    let g = c.g() as f32 / 255.0;
+    let b = c.b() as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    if d < 0.04 {
+        // 灰阶保持原样，避免把黑白主题染上颜色。
+        return c;
+    }
+    let h = if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    } / 6.0;
+    let (sat, light) = if branch == 0 { (0.56, 0.46) } else { (0.48, 0.68) };
+    let q = if light < 0.5 {
+        light * (1.0 + sat)
+    } else {
+        light + sat - light * sat
+    };
+    let p = 2.0 * light - q;
+    let channel = |t: f32| -> f32 {
+        let t = t.rem_euclid(1.0);
+        if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        }
+    };
+    Color32::from_rgb(
+        (channel(h + 1.0 / 3.0) * 255.0).round().clamp(0.0, 255.0) as u8,
+        (channel(h) * 255.0).round().clamp(0.0, 255.0) as u8,
+        (channel(h - 1.0 / 3.0) * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
 }
 
 impl MindThemeKind {
@@ -917,12 +964,21 @@ impl MindThemeKind {
         }
     }
 
+    /// 未做 XMind 收敛的原始配色，供需要逐像素还原的样式使用。
+    pub fn raw_color(self, branch: usize, fallback: Color32) -> Color32 {
+        let colors = self.meta().2;
+        colors
+            .get(branch % colors.len())
+            .map(|&(r, g, b)| Color32::from_rgb(r, g, b))
+            .unwrap_or(fallback)
+    }
+
     /// 0 = 中心主题，1..=6 = 六个一级分支。
     pub fn color(self, branch: usize, fallback: Color32) -> Color32 {
         let colors = self.meta().2;
         colors
             .get(branch % colors.len())
-            .map(|&(r, g, b)| Color32::from_rgb(r, g, b))
+            .map(|&(r, g, b)| xmind_tone(Color32::from_rgb(r, g, b), branch))
             .unwrap_or(fallback)
     }
 }

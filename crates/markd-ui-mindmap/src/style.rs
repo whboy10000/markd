@@ -1,6 +1,5 @@
-use crate::prelude::*;
 use super::*;
-
+use crate::prelude::*;
 
 /// 思维导图样式，存在围栏里的 `@style ...` 指令行。
 /// 旧文档的 `%% markd-style ...` 注释仍能读取，写回时统一成新格式。
@@ -25,6 +24,8 @@ pub struct MindStyle {
     pub border_width: f32,
     pub line: Option<Color32>,
     pub line_width: f32,
+    /// 线条是否由粗渐细；关闭时整条线等宽。
+    pub line_taper: bool,
     /// 分支连线类型：实线 / 虚线 / 手绘。
     pub line_style: MindLineStyle,
     /// 分支连线按分支循环取彩虹色。
@@ -37,10 +38,12 @@ pub struct MindStyle {
     pub numbering_depth: MindNumberingDepth,
     /// 分支连线终点样式。
     pub endpoint: MindEndpoint,
-    /// 布局：隐藏中心主题、分支自由布局、紧凑布局。
+    /// 布局：隐藏中心主题、分支自由布局、紧凑布局、自动平衡、同级对齐。
     pub hide_root: bool,
     pub free_layout: bool,
     pub compact: bool,
+    pub auto_balance_layout: bool,
+    pub align_siblings: bool,
     /// 字体族：默认正文字体 / 等宽字体。
     pub mono: bool,
     /// 节点文字的粗体 / 斜体 / 下划线。
@@ -221,6 +224,8 @@ impl MindStyle {
             self.positions.push((line, pos));
         }
         self.positions.sort_by_key(|(i, _)| *i);
+        // 只要拖动过节点，就按手动坐标渲染，否则布局会立刻把节点弹回自动位置。
+        self.free_layout = true;
     }
 
     pub fn clear_positions(&mut self) {
@@ -264,6 +269,32 @@ impl MindStyle {
     }
 }
 
+/// 新建思维导图的默认样式：实心卡片 + 晨曦配色。
+pub fn default_mindmap_style() -> MindStyle {
+    MindStyle {
+        // 默认就是参考图里的锥形分支：中心白底红框，粗弧细横线。
+        skeleton: MindSkeleton::Basic(BasicStyle::Card),
+        dir: MindDir::Both,
+        theme: MindThemeKind::Dawn,
+        // 默认使用自动布局，不开启分支自由布局。
+        free_layout: false,
+        // 中心卡片与分支卡片之间留出一段水平/弧形连接距离。
+        branch_gap_h: 60.0,
+        branch_gap_v: 70.0,
+        child_gap_h: 28.0,
+        child_gap_v: 14.0,
+        fill: Some(egui::Color32::from_rgb(0xC7, 0x65, 0x4E)),
+        line_width: 3.0,
+        // 默认连线类型必须是曲线，否则基础样式会走通用折线，而不是项目算法。
+        connector: MindConnector::Curve,
+        line_taper: true,
+        // 首次插入时中心主题显式加粗，后续编辑就不会回落到常规字重。
+        node_bold: vec![(0, true)],
+        rainbow: true,
+        ..MindStyle::default()
+    }
+}
+
 impl Default for MindStyle {
     fn default() -> Self {
         Self {
@@ -273,7 +304,7 @@ impl Default for MindStyle {
             connector: MindConnector::RoundElbow,
             // 默认用「晨曦」：暖白中心 + 红橙黄绿青紫的分支，干净又有清晨的暖意。
             theme: MindThemeKind::Dawn,
-            bg: None,
+            bg: Some(egui::Color32::from_rgb(0xFC, 0xFC, 0xFC)),
             shape: MindShape::Round,
             font_size: 18,
             font_family: MindFont::PuhuiTi,
@@ -283,6 +314,7 @@ impl Default for MindStyle {
             border_width: 1.2,
             line: None,
             line_width: 1.4,
+            line_taper: false,
             line_style: MindLineStyle::Solid,
             // 默认开启彩虹分支：每个一级分支一种颜色，配曲线由粗到细更出彩。
             rainbow: true,
@@ -293,6 +325,8 @@ impl Default for MindStyle {
             hide_root: false,
             free_layout: false,
             compact: false,
+            auto_balance_layout: true,
+            align_siblings: false,
             mono: false,
             bold: false,
             italic: false,

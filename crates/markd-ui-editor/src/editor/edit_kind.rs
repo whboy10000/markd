@@ -62,7 +62,14 @@ impl EditKind {
                 lang: lang.clone(),
                 quote: *quote,
             },
-            Block::Diagram { .. } => EditKind::Diagram("mermaid".to_string()),
+            Block::Diagram { kind, .. } => EditKind::Diagram(
+                if *kind == crate::ast::DiagramKind::MindMap {
+                    "mindmap"
+                } else {
+                    "mermaid"
+                }
+                .to_string(),
+            ),
             Block::Quote { level, .. } => EditKind::Quote { level: *level },
             Block::ListItem { item, .. } => EditKind::List {
                 indent: item.indent,

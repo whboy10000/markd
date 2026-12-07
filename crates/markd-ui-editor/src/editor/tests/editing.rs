@@ -1,5 +1,21 @@
 use super::*;
 
+#[test]
+fn mindmap_source_edit_keeps_mindmap_fence() {
+    let blocks = crate::ast::parse("```mindmap\n@style theme=dawn\n中心主题\n```");
+    let ek = EditKind::of(&blocks[0]);
+    let src = ek.rebuild("@style theme=dawn\n中心主题2");
+    assert!(
+        src.starts_with("```mindmap\n"),
+        "思维导图源码编辑后必须仍是 mindmap 围栏：{src:?}"
+    );
+    let again = crate::ast::parse(&src);
+    assert!(matches!(
+        &again[0],
+        Block::Diagram { kind: crate::ast::DiagramKind::MindMap, .. }
+    ));
+}
+
 /// 原地编辑：标题只编辑文字、代码块只编辑代码，写回时再补回 Markdown 标记。
 #[test]
 fn edit_kind_rebuilds_markdown() {

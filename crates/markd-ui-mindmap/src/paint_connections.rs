@@ -34,22 +34,17 @@ pub fn paint_connections(
             let b = origin + layout.nodes[i].center.to_vec2();
             let pw = layout.nodes[parent].size.x / 2.0;
             let cw = layout.nodes[i].size.x / 2.0;
-            let color = if style.skeleton.is_basic() {
+            // XMind 惯例：连线跟随分支色，彩虹开关优先。
+            let color = if style.rainbow {
+                rainbow_color(style.rainbow_palette, org_rainbow_index(style.skeleton, n.branch))
+            } else {
                 style
                     .line
                     .unwrap_or_else(|| style.theme.color(n.branch, mind_palette_color(theme, n.branch)))
-            } else if style.rainbow {
-                rainbow_color(style.rainbow_palette, org_rainbow_index(style.skeleton, n.branch))
-            } else {
-                style.line.unwrap_or_else(|| {
-                    // 连线用中性灰，不抢节点的视觉重心；深色主题下自动提亮。
-                    let canvas = style.bg.unwrap_or(Color32::WHITE);
-                    mix(canvas, theme.text, 0.26)
-                })
             };
             // 统一细线，只在根到一级分支略微加粗。
             let width = if n.depth <= 1 {
-                style.line_width * 1.35
+                style.line_width * 1.15
             } else {
                 style.line_width
             }
@@ -468,7 +463,7 @@ pub fn paint_connections(
                     let pts = connector_points(MindConnector::Curve, start, end, zoom);
                     let start_w = (width * 3.2).max(2.4);
                     let end_w = (width * 0.9).max(1.1);
-                    paint_tapered_line(p, &pts, start_w, end_w, color);
+                    paint_tapered_line(p, &pts, start_w, end_w, 1.0, color);
                 }
                 // 逻辑图：按样式里选择的连线类型走线。
                 _ => {
@@ -519,7 +514,7 @@ pub fn paint_connections(
                                 // 曲线分支：根部粗、末端细，配合彩虹色更像手绘导图。
                                 let start_w = (width * 3.2).max(2.4);
                                 let end_w = (width * 0.9).max(1.1);
-                                paint_tapered_line(p, &pts, start_w, end_w, color);
+                                paint_tapered_line(p, &pts, start_w, end_w, 1.0, color);
                             } else {
                                 for stroke in strokes {
                                     p.add(egui::Shape::line(pts.clone(), stroke));

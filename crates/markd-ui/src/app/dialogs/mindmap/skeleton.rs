@@ -1,5 +1,50 @@
 use super::*;
 
+/// 选中基础样式时套用的预设：方向、间距，以及各样式特有的默认。
+/// 主题配色由用户自己控制，切换骨架不应把用户选好的配色覆盖掉。
+pub(crate) fn apply_basic_style_defaults(style: &mut MindStyle, kind: BasicStyle) {
+
+    style.dir = if kind.two_sided() {
+        MindDir::Both
+    } else {
+        MindDir::Right
+    };
+    style.branch_gap_h = if kind == BasicStyle::TaperLine {
+        100.0
+    } else {
+        50.0
+    };
+    style.branch_gap_v = if kind == BasicStyle::TaperLine {
+        200.0
+    } else if kind.two_sided() {
+        48.0
+    } else {
+        34.0
+    };
+    style.child_gap_h = 28.0;
+    style.child_gap_v = if kind == BasicStyle::TaperLine {
+        14.0
+    } else if kind.two_sided() {
+        10.0
+    } else {
+        20.0
+    };
+    // 所有基础样式统一走项目曲线算法，默认连线类型设为曲线。
+    style.connector = MindConnector::Curve;
+    // 切换骨架时回到自动布局，避免沿用上一个骨架的自由布局状态。
+    style.free_layout = false;
+    // 中心主题始终显式加粗。
+    style.set_node_bold(0, true);
+    // 锥形分支默认由粗渐细，其它基础样式先保持等宽。
+    style.line_taper = kind == BasicStyle::TaperLine || kind == BasicStyle::Card;
+    if kind == BasicStyle::Card {
+        // 实心卡片参考配置：指定中心底色、3px 连线、第一个连线类型。
+        style.fill = Some(egui::Color32::from_rgb(0xC7, 0x65, 0x4E));
+        style.line_width = 3.0;
+        style.connector = MindConnector::Curve;
+    }
+}
+
 /// 骨架画廊分组：家族名 + (骨架, 方向, 卡片名)。
 pub(crate) const SKELETON_GROUPS: [(&str, &[(MindSkeleton, MindDir, &str)]); 8] = [
     (
@@ -143,47 +188,6 @@ pub(crate) const SKELETON_GROUPS: [(&str, &[(MindSkeleton, MindDir, &str)]); 8] 
     ),
 ];
 
-/// 骨架所属的家族名，显示在下拉框左侧。
-pub(crate) fn skeleton_family(s: MindSkeleton) -> &'static str {
-    match s {
-        MindSkeleton::Basic(_) => "基础思维导图",
-        MindSkeleton::Bracket(_) => "括号图",
-        MindSkeleton::Logic | MindSkeleton::LogicLine | MindSkeleton::ArcFan => {
-            "思维导图(逻辑图)"
-        }
-        MindSkeleton::OrgDown
-        | MindSkeleton::OrgUp
-        | MindSkeleton::OrgRight
-        | MindSkeleton::OrgLeft
-        | MindSkeleton::OrgRound
-        | MindSkeleton::OrgDouble
-        | MindSkeleton::OrgAlign
-        | MindSkeleton::OrgGroup => "组织结构图",
-        MindSkeleton::FishboneRight
-        | MindSkeleton::FishboneLeft
-        | MindSkeleton::FishboneRib
-        | MindSkeleton::FishboneFish
-        | MindSkeleton::FishboneFishRib
-        | MindSkeleton::FishboneSketch => "鱼骨图",
-        MindSkeleton::TreeRight
-        | MindSkeleton::TreeLeft
-        | MindSkeleton::TreeDown
-        | MindSkeleton::TreeUp
-        | MindSkeleton::TreeBoth
-        | MindSkeleton::TreeFan => "树状图",
-        MindSkeleton::TimelineDown
-        | MindSkeleton::TimelineUp
-        | MindSkeleton::TimelineRight
-        | MindSkeleton::TimelineLeft
-        | MindSkeleton::TimelineCenter => "时间轴",
-        MindSkeleton::BracketRight | MindSkeleton::BracketLeft => "括号图",
-        MindSkeleton::TreeTableDown | MindSkeleton::TreeTableRight => "树形表格",
-        MindSkeleton::Radial
-        | MindSkeleton::Network
-        | MindSkeleton::Star
-        | MindSkeleton::CenterMap => "其他",
-    }
-}
 
 
 
