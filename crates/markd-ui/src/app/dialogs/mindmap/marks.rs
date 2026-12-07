@@ -191,23 +191,6 @@ const MARK_GROUPS: &[MarkGroup] = &[
         ],
     },
     MarkGroup {
-        title: "表情",
-        items: &[
-            plain_mark!("😀"),
-            plain_mark!("😢"),
-            plain_mark!("😂"),
-            plain_mark!("😮"),
-            plain_mark!("😆"),
-            plain_mark!("😡"),
-            plain_mark!("😭"),
-            plain_mark!("😏"),
-            plain_mark!("🤔"),
-            plain_mark!("😺"),
-            plain_mark!("💩"),
-            plain_mark!("🙃"),
-        ],
-    },
-    MarkGroup {
         title: "箭头",
         items: &[
             badge_mark!("↑", MC[1]),

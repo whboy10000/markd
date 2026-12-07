@@ -178,20 +178,14 @@ pub fn paint_connector_icon(
     let up = Pos2::new(rect.right() - 1.0, rect.top() + rect.height() * 0.16);
     let down = Pos2::new(rect.right() - 1.0, rect.bottom() - rect.height() * 0.16);
     let stroke = Stroke::new(stroke_width, color);
-    let single = matches!(
-        kind,
-        MindConnector::Curve | MindConnector::RoundElbow | MindConnector::SharpElbow
-    );
     p.add(egui::Shape::line(
         connector_points(kind, start, up, 1.0),
         stroke,
     ));
-    if !single {
-        p.add(egui::Shape::line(
-            connector_points(kind, start, down, 1.0),
-            stroke,
-        ));
-    }
+    p.add(egui::Shape::line(
+        connector_points(kind, start, down, 1.0),
+        stroke,
+    ));
 }
 
 /// 云朵：带明显起伏的闭合轮廓，底部略压平。

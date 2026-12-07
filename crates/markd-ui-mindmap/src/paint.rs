@@ -151,14 +151,6 @@ pub fn paint_mindmap(
         if style.skeleton.timeline_sketch() {
             paint_timeline_sketch_mark(p, origin, &layout, theme, zoom);
         }
-        if style
-            .skeleton
-            .basic_style()
-            .is_some_and(|b| b.sketch_mark())
-        {
-            paint_basic_sketch_mark(p, origin, &layout, theme, zoom);
-        }
-
 
     // 连线先画：不同骨架走不同的连接方式。
     paint_connections(p, style, theme, origin, &layout, &hidden, visible, zoom);
@@ -329,6 +321,19 @@ pub fn paint_mindmap(
                 continue;
             }
             let selected = select_all || selected_line == Some(n.line);
+            if style.skeleton.is_bracket_style() {
+                paint_bracket_node(
+                    p,
+                    style,
+                    theme,
+                    n,
+                    r,
+                    &layout.galleys[i],
+                    zoom,
+                    selected,
+                );
+                continue;
+            }
             if style.skeleton.is_basic() {
                 paint_basic_node(
                     p,

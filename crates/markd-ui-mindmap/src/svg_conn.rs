@@ -13,6 +13,16 @@ pub fn svg_connections(
     fn css(c: Color32) -> String {
         format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
     }
+    // 括号图：分组花括号与画布共用同一套几何。
+    if style.skeleton.is_bracket_style() {
+        emit_bracket_connections_svg(out, style, theme, layout, hidden, zoom);
+        return;
+    }
+    // 基础思维导图：12 种预设共用画布里的连线几何。
+    if style.skeleton.is_basic() {
+        emit_basic_connections_svg(out, style, theme, layout, hidden, zoom);
+        return;
+    }
     for (i, n) in layout.metas.iter().enumerate() {
         let Some(parent) = n.parent else { continue };
         if hidden[i] || hidden[parent] {
@@ -148,7 +158,7 @@ pub fn svg_connections(
             })
         };
         // 导出与画布共用同一套骨架走线，避免 SVG 里组织结构图被画成逻辑图。
-        let mut stroke_scale = 1.0_f32;
+        let stroke_scale = 1.0_f32;
         let d = if style.skeleton.is_fishbone() && n.depth == 1 {
             let dir = if style.skeleton.fixed_left() { -1.0 } else { 1.0 };
             let dy = (b.y - a.y).abs();
@@ -279,96 +289,6 @@ pub fn svg_connections(
             MindSkeleton::Radial | MindSkeleton::Network | MindSkeleton::Star
         ) {
             format!("M {:.1} {:.1} L {:.1} {:.1}", a.x, a.y, b.x, b.y)
-        } else if let Some(kind) = style.skeleton.basic_style() {
-            let (sx, ex) = if n.side >= 0 {
-                (a.x + pw, b.x - cw)
-            } else {
-                (a.x - pw, b.x + cw)
-            };
-            let rule_y = b.y + layout.nodes[i].size.y / 2.0 - (8.0 * zoom).max(3.0);
-            let ey = if kind.text_nodes() && n.depth >= 1 {
-                rule_y
-            } else {
-                b.y
-            };
-            match kind {
-                BasicStyle::SharpBranch => {
-                    if (ey - a.y).abs() <= 14.0 * zoom {
-                        format!("M {:.1} {:.1} L {:.1} {:.1}", sx, a.y, ex, ey)
-                    } else {
-                        let mid = sx + n.side as f32 * 24.0 * zoom;
-                        let mid = if n.side >= 0 {
-                            mid.min(ex)
-                        } else {
-                            mid.max(ex)
-                        };
-                        format!(
-                            "M {sx:.1} {:.1} L {mid:.1} {:.1} L {mid:.1} {ey:.1} L {ex:.1} {ey:.1}",
-                            a.y, a.y
-                        )
-                    }
-                }
-                BasicStyle::SlantBranch => {
-                    if (ey - a.y).abs() <= 14.0 * zoom {
-                        format!("M {:.1} {:.1} L {:.1} {:.1}", sx, a.y, ex, ey)
-                    } else {
-                        let dx = ex - sx;
-                        let dy = ey - a.y;
-                        let knee = sx + dx.signum() * dy.abs().min(dx.abs());
-                        format!(
-                            "M {sx:.1} {:.1} L {knee:.1} {ey:.1} L {ex:.1} {ey:.1}",
-                            a.y
-                        )
-                    }
-                }
-                BasicStyle::EllipseFan => {
-                    format!("M {:.1} {:.1} L {:.1} {:.1}", sx, a.y, ex, ey)
-                }
-                BasicStyle::CardRight if n.depth >= 2 => {
-                    let mid = sx + (ex - sx) * 0.42;
-                    format!(
-                        "M {sx:.1} {:.1} L {mid:.1} {:.1} L {mid:.1} {ey:.1} L {ex:.1} {ey:.1}",
-                        a.y, a.y
-                    )
-                }
-                BasicStyle::BranchCurve => {
-                    stroke_scale = 3.4;
-                    let pts =
-                        connector_points(MindConnector::Curve, Pos2::new(sx, a.y), Pos2::new(ex, ey), zoom);
-                    let mut path = format!("M {:.1} {:.1}", pts[0].x, pts[0].y);
-                    for q in &pts[1..] {
-                        path.push_str(&format!(" L {:.1} {:.1}", q.x, q.y));
-                    }
-                    path
-                }
-                BasicStyle::HollowRight => {
-                    stroke_scale = 1.8;
-                    let pts = connector_points(
-                        MindConnector::CurveBranch,
-                        Pos2::new(sx, a.y),
-                        Pos2::new(ex, ey),
-                        zoom,
-                    );
-                    let mut path = format!("M {:.1} {:.1}", pts[0].x, pts[0].y);
-                    for q in &pts[1..] {
-                        path.push_str(&format!(" L {:.1} {:.1}", q.x, q.y));
-                    }
-                    path
-                }
-                _ => {
-                    let pts = connector_points(
-                        MindConnector::Curve,
-                        Pos2::new(sx, a.y),
-                        Pos2::new(ex, ey),
-                        zoom,
-                    );
-                    let mut path = format!("M {:.1} {:.1}", pts[0].x, pts[0].y);
-                    for q in &pts[1..] {
-                        path.push_str(&format!(" L {:.1} {:.1}", q.x, q.y));
-                    }
-                    path
-                }
-            }
         } else {
             let (sx, ex) = if n.side >= 0 {
                 (a.x + pw, b.x - cw)

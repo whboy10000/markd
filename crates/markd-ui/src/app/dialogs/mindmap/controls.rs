@@ -174,144 +174,6 @@ pub(crate) fn mind_swatch_button(
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// 分支连线下拉：当前连线类型的缩略图 + 箭头。
-pub(crate) fn mind_connector_dropdown(
-    ui: &mut egui::Ui,
-    connector: crate::render::MindConnector,
-    width: f32,
-    theme: &Theme,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 28.0), egui::Sense::click());
-    let visuals = if resp.hovered() {
-        ui.visuals().widgets.hovered
-    } else {
-        ui.visuals().widgets.inactive
-    };
-    ui.painter().rect(
-        rect,
-        6.0,
-        visuals.weak_bg_fill,
-        visuals.bg_stroke,
-        egui::StrokeKind::Inside,
-    );
-    let icon = egui::Rect::from_center_size(
-        egui::pos2(rect.center().x - 8.0, rect.center().y),
-        egui::vec2(44.0, 18.0),
-    );
-    crate::render::paint_connector_icon(
-        ui.painter(),
-        connector,
-        icon,
-        ui.visuals().text_color(),
-        1.2,
-    );
-    ui.painter().text(
-        egui::pos2(rect.right() - 10.0, rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        "⌄",
-        egui::FontId::proportional(13.0),
-        theme.dim,
-    );
-    resp.on_hover_text(connector.label())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// 彩虹分支配色的圆环形色轮。
-fn mind_palette_wheel(
-    painter: &egui::Painter,
-    center: egui::Pos2,
-    radius: f32,
-    palette: usize,
-    selected: bool,
-    theme: &Theme,
-    hole: egui::Color32,
-) {
-    use std::f32::consts::{FRAC_PI_2, TAU};
-    let pal = crate::render::RAINBOW_PALETTES[palette % crate::render::RAINBOW_PALETTES.len()];
-    let n = pal.len() as f32;
-    for (i, c) in pal.iter().enumerate() {
-        let a0 = -FRAC_PI_2 + TAU * i as f32 / n;
-        let a1 = -FRAC_PI_2 + TAU * (i + 1) as f32 / n;
-        let mut pts = vec![center];
-        for k in 0..=6 {
-            let a = a0 + (a1 - a0) * k as f32 / 6.0;
-            pts.push(center + egui::vec2(a.cos(), a.sin()) * radius);
-        }
-        painter.add(egui::Shape::convex_polygon(
-            pts,
-            egui::Color32::from_rgb(c[0], c[1], c[2]),
-            egui::Stroke::NONE,
-        ));
-    }
-    painter.circle_filled(center, radius * 0.52, hole);
-    if selected {
-        painter.circle_stroke(center, radius + 3.0, egui::Stroke::new(2.0, theme.accent));
-    }
-}
-
-/// 彩虹分支调色板：3 列圆环，点选切换配色。
-pub(crate) fn mind_rainbow_menu(
-    ui: &mut egui::Ui,
-    style: &mut crate::render::MindStyle,
-    theme: &Theme,
-) {
-    ui.set_min_width(200.0);
-    let hole = ui.visuals().window_fill();
-    egui::Grid::new("markd_rainbow_palettes")
-        .spacing([12.0, 10.0])
-        .show(ui, |ui| {
-            for i in 0..crate::render::RAINBOW_PALETTES.len() {
-                let (rect, resp) =
-                    ui.allocate_exact_size(egui::vec2(54.0, 54.0), egui::Sense::click());
-                mind_palette_wheel(
-                    ui.painter(),
-                    rect.center(),
-                    21.0,
-                    i,
-                    style.rainbow_palette as usize == i,
-                    theme,
-                    hole,
-                );
-                if resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    style.rainbow_palette = i as u8;
-                    style.rainbow = true;
-                    ui.close();
-                }
-                if (i + 1) % 3 == 0 {
-                    ui.end_row();
-                }
-            }
-        });
-}
-
-/// 开关按钮：彩虹分支这类布尔选项。
-pub(crate) fn mind_switch(
-    ui: &mut egui::Ui,
-    value: &mut bool,
-    theme: &Theme,
-) -> egui::Response {
-    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(38.0, 21.0), egui::Sense::click());
-    let t = ui.ctx().animate_bool(resp.id, *value);
-    let bg = if *value {
-        theme.accent
-    } else {
-        ui.visuals().widgets.inactive.bg_fill
-    };
-    ui.painter()
-        .rect_filled(rect, rect.height() / 2.0, bg);
-    let x = rect.left() + 10.5 + (rect.width() - 21.0) * t;
-    ui.painter()
-        .circle_filled(egui::pos2(x, rect.center().y), 7.5, egui::Color32::WHITE);
-    if resp.clicked() {
-        *value = !*value;
-        resp.mark_changed();
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 /// 形状选择网格：三列迷你图标，点选即套用。
 pub(crate) fn mind_shape_grid(ui: &mut egui::Ui, style: &mut crate::render::MindStyle, theme: &Theme) {
     ui.set_min_width(204.0);
@@ -715,7 +577,468 @@ pub(crate) fn mind_border_width_menu(
     );
 }
 
-/// 连线类型选择网格：三列两行，点选即套用。
+/// 分支下拉按钮的通用外观：白底、细边框、右侧箭头。
+fn branch_dropdown_button(
+    ui: &mut egui::Ui,
+    width: f32,
+    theme: &Theme,
+    icon: impl FnOnce(&egui::Painter, egui::Rect),
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 34.0), egui::Sense::click());
+    let fill = if resp.hovered() {
+        theme.panel
+    } else {
+        theme.bg
+    };
+    ui.painter().rect(
+        rect,
+        7.0,
+        fill,
+        egui::Stroke::new(1.0, theme.border),
+        egui::StrokeKind::Inside,
+    );
+    let icon_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 8.0, rect.top() + 6.0),
+        egui::pos2(rect.right() - 24.0, rect.bottom() - 6.0),
+    );
+    icon(ui.painter(), icon_rect);
+    ui.painter().text(
+        egui::pos2(rect.right() - 12.0, rect.center().y),
+        egui::Align2::CENTER_CENTER,
+        "⌄",
+        egui::FontId::proportional(12.0),
+        theme.dim,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// 线条类型图标：左下到右上的小弧线，实线 / 虚线 / 手绘三种笔触。
+pub(crate) fn paint_line_style_icon(
+    p: &egui::Painter,
+    rect: egui::Rect,
+    style: crate::render::MindLineStyle,
+    color: egui::Color32,
+) {
+    let p0 = egui::pos2(rect.left() + 1.0, rect.bottom() - 1.0);
+    let p1 = egui::pos2(rect.left() + rect.width() * 0.18, rect.top() + 1.0);
+    let p2 = egui::pos2(rect.right() - 1.0, rect.top() + 1.0);
+    let pts: Vec<egui::Pos2> = (0..=14)
+        .map(|i| {
+            let t = i as f32 / 14.0;
+            let u = 1.0 - t;
+            egui::pos2(
+                u * u * p0.x + 2.0 * u * t * p1.x + t * t * p2.x,
+                u * u * p0.y + 2.0 * u * t * p1.y + t * t * p2.y,
+            )
+        })
+        .collect();
+    let stroke = egui::Stroke::new(1.6, color);
+    match style {
+        crate::render::MindLineStyle::Solid => {
+            p.add(egui::Shape::line(pts, stroke));
+        }
+        crate::render::MindLineStyle::Dashed => {
+            crate::render::paint_dash_pattern(p, &pts, false, stroke, 3.0, 3.0);
+        }
+        crate::render::MindLineStyle::Sketch => {
+            let mut jittered = pts;
+            for (k, q) in jittered.iter_mut().enumerate().skip(1) {
+                q.y += (k as f32 * 2.1).sin() * 0.8;
+            }
+            p.add(egui::Shape::line(jittered, stroke));
+        }
+    }
+}
+
+/// 终点图标：一条短横线 + 右侧终点标记。
+pub(crate) fn paint_endpoint_icon(
+    p: &egui::Painter,
+    rect: egui::Rect,
+    kind: crate::render::MindEndpoint,
+    color: egui::Color32,
+) {
+    let tip = egui::pos2(rect.right() - 1.0, rect.center().y);
+    p.line_segment(
+        [
+            egui::pos2(rect.left() + 1.0, rect.center().y),
+            tip - egui::vec2(3.0, 0.0),
+        ],
+        egui::Stroke::new(1.4, color),
+    );
+    crate::render::paint_endpoint_marker(
+        p,
+        kind,
+        tip,
+        egui::Vec2::X,
+        color,
+        (rect.height() * 0.62).max(6.0),
+    );
+}
+
+/// 线条类型按钮 + 实线 / 虚线 / 手绘弹窗。
+pub(crate) fn mind_line_style_button(
+    ui: &mut egui::Ui,
+    width: f32,
+    style: &mut crate::render::MindStyle,
+    theme: &Theme,
+) {
+    let text = ui.visuals().text_color();
+    let current = style.line_style;
+    let resp = branch_dropdown_button(ui, width, theme, |p, rect| {
+        paint_line_style_icon(p, rect, current, text);
+    });
+    egui::Popup::menu(&resp).show(|ui| {
+        ui.set_min_width(206.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for kind in crate::render::MindLineStyle::ALL {
+                let selected = style.line_style == kind;
+                let (rect, item) =
+                    ui.allocate_exact_size(egui::vec2(64.0, 58.0), egui::Sense::click());
+                if selected {
+                    ui.painter().rect_filled(rect, 6.0, theme.border);
+                } else if item.hovered() {
+                    ui.painter().rect_filled(rect, 6.0, theme.panel);
+                }
+                let icon = egui::Rect::from_center_size(
+                    egui::pos2(rect.center().x, rect.top() + 22.0),
+                    egui::vec2(34.0, 24.0),
+                );
+                paint_line_style_icon(ui.painter(), icon, kind, ui.visuals().text_color());
+                ui.painter().text(
+                    egui::pos2(rect.center().x, rect.bottom() - 14.0),
+                    egui::Align2::CENTER_CENTER,
+                    kind.label(),
+                    egui::FontId::proportional(13.0),
+                    ui.visuals().text_color(),
+                );
+                if item.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    style.line_style = kind;
+                    ui.close();
+                }
+            }
+        });
+    });
+}
+
+/// 线条终点按钮 + 4×3 终点弹窗。
+pub(crate) fn mind_endpoint_button(
+    ui: &mut egui::Ui,
+    width: f32,
+    style: &mut crate::render::MindStyle,
+    theme: &Theme,
+) {
+    let text = ui.visuals().text_color();
+    let current = style.endpoint;
+    let resp = branch_dropdown_button(ui, width, theme, |p, rect| {
+        paint_endpoint_icon(p, rect, current, text);
+    });
+    egui::Popup::menu(&resp).show(|ui| {
+        ui.set_min_width(164.0);
+        egui::Grid::new("markd_mind_endpoint_menu")
+            .spacing([6.0, 6.0])
+            .show(ui, |ui| {
+                for (i, kind) in crate::render::MindEndpoint::ALL.iter().enumerate() {
+                    let selected = style.endpoint == *kind;
+                    let (rect, item) =
+                        ui.allocate_exact_size(egui::vec2(48.0, 30.0), egui::Sense::click());
+                    if selected {
+                        ui.painter().rect_filled(rect, 5.0, theme.border);
+                    } else if item.hovered() {
+                        ui.painter().rect_filled(rect, 5.0, theme.panel);
+                    }
+                    let icon = rect.shrink(5.0);
+                    paint_endpoint_icon(ui.painter(), icon, *kind, ui.visuals().text_color());
+                    if item
+                        .on_hover_text(kind.label())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        style.endpoint = *kind;
+                        ui.close();
+                    }
+                    if (i + 1) % 3 == 0 {
+                        ui.end_row();
+                    }
+                }
+            });
+    });
+}
+
+/// 线条颜色按钮 + 系统色板弹窗。
+pub(crate) fn mind_line_color_button(
+    ui: &mut egui::Ui,
+    width: f32,
+    style: &mut crate::render::MindStyle,
+    recent: &mut Vec<egui::Color32>,
+    hex: &mut String,
+    more_open: &mut bool,
+    theme: &Theme,
+) {
+    let current = style
+        .line
+        .unwrap_or_else(|| egui::Color32::from_rgb(0xB9, 0x50, 0x3E));
+    let resp = branch_dropdown_button(ui, width, theme, |p, rect| {
+        let swatch = egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 20.0));
+        p.rect_filled(swatch, 5.0, current);
+        p.rect_stroke(
+            swatch,
+            5.0,
+            egui::Stroke::new(1.0, theme.border),
+            egui::StrokeKind::Inside,
+        );
+    });
+    let before = style.line;
+    egui::Popup::menu(&resp).show(|ui| {
+        mind_style_color_picker(
+            ui,
+            "markd_mind_line_color_system",
+            &mut style.line,
+            recent,
+            hex,
+            more_open,
+            theme,
+        );
+    });
+    if style.line != before {
+        style.rainbow = false;
+    }
+}
+
+/// 编号行：左侧标题，右侧当前编号样式的下拉按钮。
+pub(crate) fn mind_numbering_row(
+    ui: &mut egui::Ui,
+    style: &mut crate::render::MindStyle,
+    theme: &Theme,
+) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("编号").size(14.0));
+        ui.with_layout(
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                let text = ui.visuals().text_color();
+                let label = style.numbering.label();
+                let resp = branch_dropdown_button(ui, 120.0, theme, |p, rect| {
+                    p.text(
+                        rect.left_center(),
+                        egui::Align2::LEFT_CENTER,
+                        label,
+                        egui::FontId::proportional(14.0),
+                        text,
+                    );
+                });
+                egui::Popup::menu(&resp).show(|ui| {
+                    ui.set_min_width(210.0);
+                    let mut chosen_style = None;
+                    for kind in crate::render::MindNumbering::ALL {
+                        if numbering_item(
+                            ui,
+                            style.numbering == kind,
+                            kind.label(),
+                            theme,
+                        ) {
+                            chosen_style = Some(kind);
+                        }
+                    }
+                    ui.separator();
+                    let mut chosen_depth = None;
+                    for depth in crate::render::MindNumberingDepth::ALL {
+                        if numbering_item(
+                            ui,
+                            style.numbering_depth == depth,
+                            depth.label(),
+                            theme,
+                        ) {
+                            chosen_depth = Some(depth);
+                        }
+                    }
+                    if let Some(kind) = chosen_style {
+                        style.numbering = kind;
+                        ui.close();
+                    } else if let Some(depth) = chosen_depth {
+                        style.numbering_depth = depth;
+                        ui.close();
+                    }
+                });
+            },
+        );
+    });
+}
+
+/// 编号弹窗里的一行：选中时左侧显示蓝色对勾。
+fn numbering_item(
+    ui: &mut egui::Ui,
+    selected: bool,
+    label: &str,
+    theme: &Theme,
+) -> bool {
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(210.0, 30.0), egui::Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 5.0, theme.panel);
+    }
+    if selected {
+        ui.painter().text(
+            rect.left_center() + egui::vec2(12.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            "✓",
+            egui::FontId::proportional(15.0),
+            egui::Color32::from_rgb(0x2F, 0x6F, 0xE4),
+        );
+    }
+    ui.painter().text(
+        rect.left_center() + egui::vec2(30.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(14.0),
+        ui.visuals().text_color(),
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+/// 彩虹分支行：左侧勾选框，右侧当前配色圆环按钮。
+pub(crate) fn mind_rainbow_row(
+    ui: &mut egui::Ui,
+    style: &mut crate::render::MindStyle,
+    theme: &Theme,
+) {
+    ui.horizontal(|ui| {
+        let (rect, resp) =
+            ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+        let checked = style.rainbow;
+        if checked {
+            ui.painter()
+                .rect_filled(rect, 4.0, egui::Color32::from_rgb(0x2F, 0x6F, 0xE4));
+            let c = rect.center();
+            let stroke = egui::Stroke::new(2.0, egui::Color32::WHITE);
+            ui.painter()
+                .line_segment([c + egui::vec2(-4.5, 0.0), c + egui::vec2(-1.0, 3.5)], stroke);
+            ui.painter()
+                .line_segment([c + egui::vec2(-1.0, 3.5), c + egui::vec2(5.0, -4.0)], stroke);
+        } else {
+            ui.painter().rect(
+                rect,
+                4.0,
+                theme.bg,
+                egui::Stroke::new(1.2, theme.border),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            style.rainbow = !checked;
+        }
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("彩虹分支").size(14.0));
+        ui.with_layout(
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                let palette = style.rainbow_palette as usize;
+                let resp = branch_dropdown_button(ui, 104.0, theme, |p, rect| {
+                    paint_rainbow_wheel(
+                        p,
+                        rect.center(),
+                        rect.height().min(rect.width()) * 0.40,
+                        palette,
+                        theme,
+                    );
+                });
+                egui::Popup::menu(&resp).show(|ui| mind_rainbow_menu(ui, style, theme));
+            },
+        );
+    });
+}
+
+/// 四象限圆环：显示某套彩虹配色的前四种颜色。
+fn paint_rainbow_wheel(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    palette: usize,
+    theme: &Theme,
+) {
+    use std::f32::consts::{FRAC_PI_2, TAU};
+    let pal = crate::render::RAINBOW_PALETTES[palette % crate::render::RAINBOW_PALETTES.len()];
+    let gap = 0.06;
+    for i in 0..4 {
+        let a0 = -FRAC_PI_2 + TAU * i as f32 / 4.0 + gap;
+        let a1 = -FRAC_PI_2 + TAU * (i + 1) as f32 / 4.0 - gap;
+        let mut pts = vec![center];
+        for k in 0..=6 {
+            let a = a0 + (a1 - a0) * k as f32 / 6.0;
+            pts.push(center + egui::vec2(a.cos(), a.sin()) * radius);
+        }
+        let c = pal[i % pal.len()];
+        painter.add(egui::Shape::convex_polygon(
+            pts,
+            egui::Color32::from_rgb(c[0], c[1], c[2]),
+            egui::Stroke::NONE,
+        ));
+    }
+    painter.circle_filled(center, radius * 0.46, theme.bg);
+}
+
+/// 彩虹配色弹窗：3 列圆环，选中项带浅灰底。
+pub(crate) fn mind_rainbow_menu(
+    ui: &mut egui::Ui,
+    style: &mut crate::render::MindStyle,
+    theme: &Theme,
+) {
+    ui.set_min_width(190.0);
+    egui::Grid::new("markd_rainbow_palettes")
+        .spacing([10.0, 10.0])
+        .show(ui, |ui| {
+            for i in 0..crate::render::RAINBOW_PALETTES.len() {
+                let selected = style.rainbow_palette as usize == i;
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::click());
+                if selected {
+                    ui.painter().rect_filled(rect, 8.0, theme.border);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(rect, 8.0, theme.panel);
+                }
+                paint_rainbow_wheel(
+                    ui.painter(),
+                    rect.center(),
+                    19.0,
+                    i,
+                    theme,
+                );
+                if resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    style.rainbow_palette = i as u8;
+                    style.rainbow = true;
+                    ui.close();
+                }
+                if (i + 1) % 3 == 0 {
+                    ui.end_row();
+                }
+            }
+            if crate::render::RAINBOW_PALETTES.len() % 3 != 0 {
+                ui.end_row();
+            }
+        });
+}
+
+pub(crate) fn mind_connector_button(
+    ui: &mut egui::Ui,
+    width: f32,
+    style: &mut crate::render::MindStyle,
+    theme: &Theme,
+) {
+    let text = ui.visuals().text_color();
+    let current = style.connector;
+    let resp = branch_dropdown_button(ui, width, theme, |p, rect| {
+        crate::render::paint_connector_icon(p, current, rect, text, 1.4);
+    });
+    egui::Popup::menu(&resp).show(|ui| mind_connector_grid(ui, style, theme));
+}
+
 pub(crate) fn mind_connector_grid(
     ui: &mut egui::Ui,
     style: &mut crate::render::MindStyle,
@@ -729,19 +1052,10 @@ pub(crate) fn mind_connector_grid(
                 let selected = style.connector == *kind;
                 let (rect, resp) =
                     ui.allocate_exact_size(egui::vec2(54.0, 34.0), egui::Sense::click());
-                if resp.hovered() {
-                    ui.painter()
-                        .rect_filled(rect, 5.0, ui.visuals().widgets.hovered.weak_bg_fill);
-                }
                 if selected {
-                    ui.painter()
-                        .rect_filled(rect, 5.0, theme.accent.gamma_multiply(0.16));
-                    ui.painter().rect_stroke(
-                        rect,
-                        5.0,
-                        egui::Stroke::new(1.4, theme.accent),
-                        egui::StrokeKind::Inside,
-                    );
+                    ui.painter().rect_filled(rect, 5.0, theme.border);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(rect, 5.0, theme.panel);
                 }
                 let icon = egui::Rect::from_center_size(rect.center(), egui::vec2(36.0, 25.0));
                 crate::render::paint_connector_icon(

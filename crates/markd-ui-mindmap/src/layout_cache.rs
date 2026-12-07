@@ -2,6 +2,26 @@ use crate::prelude::*;
 use super::*;
 
 
+/// 括号图的字号比例：中心主题明显更大，子主题更小，和参考图一致。
+pub fn bracket_font_scale(depth: usize) -> f32 {
+    match depth {
+        0 => 1.6,
+        1 => 0.95,
+        _ => 0.78,
+    }
+}
+
+/// 括号图的节点内边距：中心主题留白更大，子主题更紧凑。
+fn bracket_padding(depth: usize, zoom: f32) -> (f32, f32) {
+    let (x, y) = match depth {
+        0 => (32.0, 18.0),
+        1 => (22.0, 9.0),
+        _ => (18.0, 9.0),
+    };
+    (x * zoom, y * zoom)
+}
+
+
 /// 取得（或重建）当前源码对应的布局。返回 `Arc`，每帧绘制只克隆指针。
 pub fn cached_layout(
     ui: &mut egui::Ui,
@@ -52,6 +72,8 @@ pub fn cached_layout(
         ),
         style.hide_root,
         style.compact,
+        style.numbering,
+        style.numbering_depth,
         zoom.to_bits(),
     );
     let pos_key = format!("{:?}", style.positions);
@@ -84,19 +106,44 @@ pub fn cached_layout(
     }
 
     let nodes = parse_mindmap(code);
+    // 编号：一级及更深节点按兄弟顺序加前缀，中心主题不编号。
+    let display_labels: Vec<String> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let levels = style.numbering_depth.levels();
+            if style.numbering == MindNumbering::None || n.depth == 0 || n.depth > levels {
+                n.label.clone()
+            } else {
+                let sib = nodes[..i]
+                    .iter()
+                    .filter(|m| m.parent == n.parent)
+                    .count()
+                    + 1;
+                format!("{} {}", style.numbering.format(sib), n.label)
+            }
+        })
+        .collect();
     // 中心主题与一级分支的字号略大、默认加粗，形成 MindMaster 那样的层级观感；
     // 文字颜色留到绘制阶段按节点底色现算（Placeholder = 使用 Painter 的回退色）。
     let galleys: Vec<Arc<egui::Galley>> = nodes
         .iter()
         .enumerate()
         .map(|(idx, n)| {
+            let scale = if style.skeleton.is_bracket_style() {
+                bracket_font_scale(n.depth)
+            } else if style.skeleton.is_basic() {
+                basic_font_scale(n.depth)
+            } else {
+                node_font_scale(n.depth)
+            };
             let font = FontId::new(
-                style.font_size as f32 * node_font_scale(n.depth) * zoom,
+                style.font_size as f32 * scale * zoom,
                 node_font_family_at(style, idx, n.depth),
             );
             let mut job = LayoutJob::default();
             job.append(
-                &n.label,
+                &display_labels[idx],
                 0.0,
                 TextFormat {
                     font_id: font,
@@ -121,14 +168,29 @@ pub fn cached_layout(
     let mut sizes: Vec<Vec2> = galleys
         .iter()
         .zip(&nodes)
-        .map(|(g, n)| {
-            let (pad_x, pad_y) = node_padding(n.depth, zoom);
+        .zip(&display_labels)
+        .map(|((g, n), label)| {
+            let (pad_x, pad_y) = if style.skeleton.is_bracket_style() {
+                bracket_padding(n.depth, zoom)
+            } else if let Some(kind) = style.skeleton.basic_style() {
+                basic_padding(kind, n.depth, zoom)
+            } else {
+                node_padding(n.depth, zoom)
+            };
             let (sx, sy) = style.shape.size_scale();
             let min_w = if n.depth == 0 { 92.0 } else { 54.0 } * zoom;
             let min_h = if n.depth == 0 { 46.0 } else { 30.0 } * zoom;
+            // 基础样式按字号估算文字宽度，字体未就绪时也不会把卡片挤窄。
+            let mut text_size = g.size();
+            if style.skeleton.is_basic() {
+                let font_px = style.font_size as f32 * basic_font_scale(n.depth) * zoom;
+                let est = basic_text_estimate(label, font_px);
+                text_size.x = text_size.x.max(est.x);
+                text_size.y = text_size.y.max(est.y);
+            }
             Vec2::new(
-                ((g.size().x + pad_x) * sx + style.shape.bracket_extra() * zoom).max(min_w),
-                ((g.size().y + pad_y) * sy).max(min_h),
+                ((text_size.x + pad_x) * sx + style.shape.bracket_extra() * zoom).max(min_w),
+                ((text_size.y + pad_y) * sy).max(min_h),
             )
         })
         .collect();
@@ -136,6 +198,25 @@ pub fn cached_layout(
         let fixed = style.width_px.max(20.0) * zoom;
         for size in sizes.iter_mut() {
             size.x = fixed;
+        }
+    }
+    // 手绘椭圆的中心块参照图固定得较宽，短标题也保持叶片形。
+    if style.skeleton.basic_style() == Some(BasicStyle::SketchEllipse) {
+        for (i, n) in nodes.iter().enumerate() {
+            if n.depth == 0 {
+                sizes[i].x = sizes[i].x.max(200.0 * zoom);
+                sizes[i].y = sizes[i].y.max(100.0 * zoom);
+            }
+        }
+    }
+    // 手绘括号图的中心是一枚大圆：按中心卡片的宽度撑成正方形，
+    // 既给圆形留出空间，也让分支整体从圆的右侧展开。
+    if style.skeleton.bracket_style().is_some_and(|b| b.sketch()) {
+        for (i, n) in nodes.iter().enumerate() {
+            if n.depth == 0 {
+                let d = (sizes[i].x * 1.4).max(190.0 * zoom);
+                sizes[i] = Vec2::new(d, d);
+            }
         }
     }
     // 收起节点的整棵子树不参与布局，避免画布留下大片空白。

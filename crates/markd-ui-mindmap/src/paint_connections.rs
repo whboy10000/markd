@@ -15,6 +15,16 @@ pub fn paint_connections(
     let node_rect = |i: usize| -> Rect {
         Rect::from_center_size(origin + layout.nodes[i].center.to_vec2(), layout.nodes[i].size)
     };
+    // 括号图：每个父节点只画一条分组花括号，上下两段按最外侧分支上色。
+    if style.skeleton.is_bracket_style() {
+        paint_bracket_connections(p, style, theme, origin, layout, hidden, visible, zoom);
+        return;
+    }
+    // 基础思维导图：12 种预设各有整套节点 / 连线几何。
+    if style.skeleton.is_basic() {
+        paint_basic_connections(p, style, theme, origin, layout, hidden, visible, zoom);
+        return;
+    }
         for (i, n) in layout.metas.iter().enumerate() {
             let Some(parent) = n.parent else { continue };
             if hidden[i] || hidden[parent] {
@@ -460,120 +470,6 @@ pub fn paint_connections(
                     let end_w = (width * 0.9).max(1.1);
                     paint_tapered_line(p, &pts, start_w, end_w, color);
                 }
-                // 基础思维导图：9 种预设各有自己的连线走法。
-                MindSkeleton::Basic(kind) => {
-                    let (start_x, end_x) = if n.side >= 0 {
-                        (a.x + pw, b.x - cw)
-                    } else {
-                        (a.x - pw, b.x + cw)
-                    };
-                    // 文字型节点没有底框，连线要落到下划线上，不能停在文字中间。
-                    let rule_y = b.y + layout.nodes[i].size.y / 2.0 - (8.0 * zoom).max(3.0);
-                    let end_y = if kind.text_nodes() && n.depth >= 1 {
-                        rule_y
-                    } else {
-                        b.y
-                    };
-                    let start = Pos2::new(start_x, a.y);
-                    let end = Pos2::new(end_x, end_y);
-                    if !Rect::from_two_pos(start, end)
-                        .expand(4.0)
-                        .intersects(visible)
-                    {
-                        continue;
-                    }
-                    match kind {
-                        // 直角分支：细折线，垂直段落在父子之间；近似同高时直接走直线。
-                        BasicStyle::SharpBranch => {
-                            if (end.y - start.y).abs() <= 14.0 * zoom {
-                                for stroke in strokes {
-                                    p.line_segment([start, end], stroke);
-                                }
-                            } else {
-                                let mid = start.x + n.side as f32 * 24.0 * zoom;
-                                let mid = if n.side >= 0 {
-                                    mid.min(end.x)
-                                } else {
-                                    mid.max(end.x)
-                                };
-                                for stroke in strokes {
-                                    p.line_segment([start, Pos2::new(mid, start.y)], stroke);
-                                    p.line_segment(
-                                        [Pos2::new(mid, start.y), Pos2::new(mid, end.y)],
-                                        stroke,
-                                    );
-                                    p.line_segment([Pos2::new(mid, end.y), end], stroke);
-                                }
-                            }
-                        }
-                        // 斜角分支：先 45° 斜线，再转水平铺到下划线上。
-                        BasicStyle::SlantBranch => {
-                            if (end.y - start.y).abs() <= 14.0 * zoom {
-                                for stroke in strokes {
-                                    p.line_segment([start, end], stroke);
-                                }
-                            } else {
-                                let dx = end.x - start.x;
-                                let dy = end.y - start.y;
-                                let knee = Pos2::new(
-                                    start.x + dx.signum() * dy.abs().min(dx.abs()),
-                                    end.y,
-                                );
-                                for stroke in strokes {
-                                    p.add(egui::Shape::line(vec![start, knee, end], stroke));
-                                }
-                            }
-                        }
-                        // 椭圆放射：从中心直线发散。
-                        BasicStyle::EllipseFan => {
-                            for stroke in strokes {
-                                p.line_segment([start, end], stroke);
-                            }
-                        }
-                        // 向右卡片：一级到二级用方括号式折线。
-                        BasicStyle::CardRight if n.depth >= 2 => {
-                            let mid = start.x + (end.x - start.x) * 0.42;
-                            for stroke in strokes {
-                                p.line_segment([start, Pos2::new(mid, start.y)], stroke);
-                                p.line_segment(
-                                    [Pos2::new(mid, start.y), Pos2::new(mid, end.y)],
-                                    stroke,
-                                );
-                                p.line_segment([Pos2::new(mid, end.y), end], stroke);
-                            }
-                        }
-                        // 分支曲线：靠近父节点处分叉，主干粗、末端细。
-                        BasicStyle::BranchCurve => {
-                            let pts = connector_points(MindConnector::Curve, start, end, zoom);
-                            paint_tapered_line(
-                                p,
-                                &pts,
-                                (width * 4.4).max(3.0),
-                                (width * 1.5).max(1.5),
-                                color,
-                            );
-                        }
-                        // 向右空心：有机曲线，根部略粗。
-                        BasicStyle::HollowRight => {
-                            let pts =
-                                connector_points(MindConnector::CurveBranch, start, end, zoom);
-                            paint_tapered_line(
-                                p,
-                                &pts,
-                                (width * 2.2).max(1.8),
-                                (width * 1.1).max(1.2),
-                                color,
-                            );
-                        }
-                        // 其余（经典卡片 / 手绘卡片 / 向右卡片一级 / 向右曲线）：平滑曲线。
-                        _ => {
-                            let pts = connector_points(MindConnector::Curve, start, end, zoom);
-                            for stroke in strokes {
-                                p.add(egui::Shape::line(pts.clone(), stroke));
-                            }
-                        }
-                    }
-                }
                 // 逻辑图：按样式里选择的连线类型走线。
                 _ => {
                     let (start_x, end_x) = if n.side >= 0 {
@@ -594,18 +490,41 @@ pub fn paint_connections(
                         continue;
                     }
                     let pts = connector_points(style.connector, start, end, zoom);
-                    if matches!(
-                        style.connector,
-                        MindConnector::Curve | MindConnector::RoundElbow
-                    ) && pts.len() > 2
-                    {
-                        // 曲线分支：根部粗、末端细，配合彩虹色更像手绘导图。
-                        let start_w = (width * 3.2).max(2.4);
-                        let end_w = (width * 0.9).max(1.1);
-                        paint_tapered_line(p, &pts, start_w, end_w, color);
-                    } else {
-                        for stroke in strokes {
-                            p.add(egui::Shape::line(pts.clone(), stroke));
+                    match style.line_style {
+                        MindLineStyle::Dashed => {
+                            paint_dash_pattern(
+                                p,
+                                &pts,
+                                false,
+                                Stroke::new(width, color),
+                                (7.0 * zoom).max(3.0),
+                                (4.0 * zoom).max(2.0),
+                            );
+                        }
+                        MindLineStyle::Sketch => {
+                            let mut jittered = pts.clone();
+                            for (k, q) in jittered.iter_mut().enumerate().skip(1) {
+                                q.y += (k as f32 * 1.7).sin() * 0.9 * zoom;
+                            }
+                            for stroke in strokes {
+                                p.add(egui::Shape::line(jittered.clone(), stroke));
+                            }
+                        }
+                        MindLineStyle::Solid => {
+                            if matches!(
+                                style.connector,
+                                MindConnector::Curve | MindConnector::RoundElbow
+                            ) && pts.len() > 2
+                            {
+                                // 曲线分支：根部粗、末端细，配合彩虹色更像手绘导图。
+                                let start_w = (width * 3.2).max(2.4);
+                                let end_w = (width * 0.9).max(1.1);
+                                paint_tapered_line(p, &pts, start_w, end_w, color);
+                            } else {
+                                for stroke in strokes {
+                                    p.add(egui::Shape::line(pts.clone(), stroke));
+                                }
+                            }
                         }
                     }
                 }

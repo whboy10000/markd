@@ -174,7 +174,99 @@ pub fn paint_tapered_line(
     }
 }
 
-/// 分支连线的终点标记：圆点或箭头，tip 为线的末端，dir 指向子节点。
+/// 分支连线的终点标记；`s` 是标记的基准长度（px）。
+pub fn paint_endpoint_marker(
+    p: &egui::Painter,
+    kind: MindEndpoint,
+    tip: Pos2,
+    dir: Vec2,
+    color: Color32,
+    s: f32,
+) {
+    if kind == MindEndpoint::None {
+        return;
+    }
+    let dir = if dir.length_sq() > 0.0001 {
+        dir.normalized()
+    } else {
+        Vec2::X
+    };
+    let n = egui::vec2(-dir.y, dir.x);
+    let stroke = Stroke::new((s * 0.18).max(1.0), color);
+    let tri = |p: &egui::Painter, at: Pos2, len: f32, half: f32| {
+        p.add(egui::Shape::convex_polygon(
+            vec![at, at - dir * len + n * half, at - dir * len - n * half],
+            color,
+            Stroke::NONE,
+        ));
+    };
+    let chevron = |p: &egui::Painter, at: Pos2, len: f32, half: f32| {
+        let back = at - dir * len;
+        p.line_segment([at, back + n * half], stroke);
+        p.line_segment([at, back - n * half], stroke);
+    };
+    match kind {
+        MindEndpoint::None => {}
+        MindEndpoint::Dot => {
+            p.circle_filled(tip - dir * s * 0.28, s * 0.30, color);
+        }
+        MindEndpoint::ArrowFilled => tri(p, tip, s, s * 0.44),
+        MindEndpoint::ArrowOpen => chevron(p, tip, s, s * 0.42),
+        MindEndpoint::ArrowChevron => {
+            chevron(p, tip - dir * s * 0.2, s * 0.8, s * 0.38);
+            p.line_segment([tip - dir * s * 1.2, tip - dir * s * 0.55], stroke);
+        }
+        MindEndpoint::Square => {
+            let c = tip - dir * s * 0.35;
+            p.rect_filled(
+                Rect::from_center_size(c, egui::vec2(s * 0.62, s * 0.62)),
+                (s * 0.06).max(0.5),
+                color,
+            );
+        }
+        MindEndpoint::Diamond => {
+            let c = tip - dir * s * 0.38;
+            let r = s * 0.42;
+            p.add(egui::Shape::convex_polygon(
+                vec![c + n * r, c + dir * r, c - n * r, c - dir * r],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        MindEndpoint::ChevronTriple => {
+            for k in 0..3 {
+                chevron(
+                    p,
+                    tip - dir * s * 0.55 * k as f32,
+                    s * 0.62,
+                    s * 0.34,
+                );
+            }
+        }
+        MindEndpoint::DoubleArrow => {
+            tri(p, tip, s * 0.78, s * 0.36);
+            tri(p, tip - dir * s * 0.9, s * 0.78, s * 0.36);
+        }
+        MindEndpoint::TriLeft => {
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    tip - dir * s,
+                    tip + n * s * 0.42,
+                    tip - n * s * 0.42,
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        MindEndpoint::Bar => {
+            let c = tip - dir * s * 0.25;
+            p.line_segment([c + n * s * 0.55, c - n * s * 0.55], stroke);
+        }
+        MindEndpoint::TriSmall => tri(p, tip, s * 0.58, s * 0.28),
+    }
+}
+
+/// 分支连线的终点标记：tip 为线的末端，dir 指向子节点。
 pub fn paint_endpoint(
     p: &egui::Painter,
     kind: MindEndpoint,
@@ -183,26 +275,7 @@ pub fn paint_endpoint(
     color: Color32,
     zoom: f32,
 ) {
-    match kind {
-        MindEndpoint::None => {}
-        MindEndpoint::Dot => {
-            p.circle_filled(tip, (2.4 * zoom).max(1.6), color);
-        }
-        MindEndpoint::Arrow => {
-            let dir = if dir.length_sq() > 0.0001 {
-                dir.normalized()
-            } else {
-                Vec2::X
-            };
-            let back = tip - dir * (8.0 * zoom);
-            let normal = egui::vec2(-dir.y, dir.x) * (3.6 * zoom);
-            p.add(egui::Shape::convex_polygon(
-                vec![tip, back + normal, back - normal],
-                color,
-                Stroke::NONE,
-            ));
-        }
-    }
+    paint_endpoint_marker(p, kind, tip, dir, color, 8.0 * zoom);
 }
 
 /// 绘制入口。`pick` 为真时报告单击/双击命中，供画布编辑器直接改节点。

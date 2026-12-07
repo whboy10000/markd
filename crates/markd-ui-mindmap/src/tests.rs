@@ -113,6 +113,17 @@
     }
 
     #[test]
+    fn numbering_formats() {
+        assert_eq!(MindNumbering::Arabic.format(3), "3");
+        assert_eq!(MindNumbering::Roman.format(4), "IV");
+        assert_eq!(MindNumbering::Roman.format(9), "IX");
+        assert_eq!(MindNumbering::LowerAlpha.format(2), "b");
+        assert_eq!(MindNumbering::UpperAlpha.format(27), "AA");
+        assert_eq!(MindNumbering::Circled.format(2), "②");
+        assert_eq!(MindNumbering::None.format(5), "");
+    }
+
+    #[test]
     fn parse_mindmap_keeps_source_lines() {
         let nodes = parse_mindmap(
             "mindmap\n    root((中心))\n        采集\n            网页剪藏\n        输出\n",
@@ -529,31 +540,38 @@
     #[test]
     #[ignore]
     fn dump_basic_previews() {
-        let code = "中心主题\n    目标受众画像\n    核心功能边界划定\n    目标用户核心需求匹配\n    核心价值定位\n    差异化竞争优势\n    分支主题";
+        let two_sided = "中心主题\n    核心需求偏好特征\n        子主题\n    分支主题\n        子主题\n    目标受众画像\n        子主题\n    分支主题\n        子主题";
+        let right_only = "中心主题\n    核心需求偏好特征\n        子主题\n    目标受众画像\n        子主题\n    分支主题\n        子主题\n    分支主题\n        子主题";
         let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
         for (name, kind) in [
             ("basic_card", BasicStyle::Card),
-            ("basic_branch", BasicStyle::BranchCurve),
-            ("basic_sharp", BasicStyle::SharpBranch),
-            ("basic_slant", BasicStyle::SlantBranch),
-            ("basic_sketch", BasicStyle::SketchCard),
-            ("basic_ellipse", BasicStyle::EllipseFan),
+            ("basic_taper", BasicStyle::TaperLine),
+            ("basic_round", BasicStyle::RoundRule),
+            ("basic_sharp", BasicStyle::SharpRule),
+            ("basic_hollow", BasicStyle::HollowCards),
+            ("basic_sketch", BasicStyle::SketchEllipse),
+            ("basic_spine", BasicStyle::SpineRight),
+            ("basic_long", BasicStyle::LongLine),
+            ("basic_capsule", BasicStyle::CapsuleRight),
             ("basic_card_right", BasicStyle::CardRight),
-            ("basic_curve_right", BasicStyle::CurveRight),
-            ("basic_hollow_right", BasicStyle::HollowRight),
+            ("basic_brush", BasicStyle::BrushRight),
+            ("basic_hatch", BasicStyle::HatchRight),
         ] {
-            let dir = if kind.two_sided() {
-                MindDir::Both
-            } else {
-                MindDir::Right
-            };
+            let two = kind.two_sided();
+            let code = if two { two_sided } else { right_only };
             let style = MindStyle {
                 skeleton: MindSkeleton::Basic(kind),
-                dir,
+                dir: if two { MindDir::Both } else { MindDir::Right },
+                theme: MindThemeKind::Terracotta,
+                branch_gap_h: 50.0,
+                branch_gap_v: if two { 64.0 } else { 34.0 },
+                child_gap_h: 28.0,
+                child_gap_v: 20.0,
                 ..Default::default()
             };
             egui::__run_test_ui(|ui| {
                 let svg = mindmap_svg_with(ui, code, &theme, &style, 1.0, false);
+                let _ = std::fs::write(format!("/tmp/basic_{name}.svg"), &svg);
                 if let Some((w, h, px)) = rasterize_svg(&svg, 2.0) {
                     if let Some(png) = encode_png(w, h, &px) {
                         let _ = std::fs::write(format!("/tmp/basic_{name}.png"), png);

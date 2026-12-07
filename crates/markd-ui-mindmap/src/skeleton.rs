@@ -2,74 +2,104 @@ use crate::prelude::*;
 use super::*;
 
 
-/// 基础思维导图的 9 种预设样式。
-/// 前 6 种双侧展开，后 3 种固定向右展开。
+/// 基础思维导图的 12 种预设样式，顺序与参考图 4×3 网格一致。
+/// 前 6 种双侧展开，后 6 种固定向右展开。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum BasicStyle {
-    /// 经典卡片：中心与一级实色卡片，更深层浅色卡片，平滑曲线。
+    /// 实心卡片：中心与一级实色圆角卡，子主题纯文字，平滑曲线。
     #[default]
     Card,
-    /// 分支曲线：中心白底彩边卡，其余文字 + 彩条，粗圆角主干分叉。
-    BranchCurve,
-    /// 直角分支：中心实色卡，其余文字 + 彩条，细直角折线。
-    SharpBranch,
-    /// 斜角分支：中心实色卡，其余文字 + 彩条，45°斜线后转水平。
-    SlantBranch,
-    /// 手绘卡片：白底彩边卡，平滑曲线，右上角手绘波浪。
-    SketchCard,
-    /// 椭圆放射：中心实色椭圆、一级实色胶囊，直线放射。
-    EllipseFan,
-    /// 向右卡片：根与一级实色卡，二级文字，短曲线 + 方括号连线。
+    /// 锥形分支：空心中心，中心附近粗、向外收细的锥形长线，文字压线。
+    TaperLine,
+    /// 圆角分支：实心中心，文字配粗下划线，连线从顶/底边圆角折出。
+    RoundRule,
+    /// 尖角分支：实心中心，文字配粗下划线，从四角走尖角斜折线。
+    SharpRule,
+    /// 空心卡片：中心、分支、子主题全部为白底彩边空心卡。
+    HollowCards,
+    /// 手绘椭圆：手绘锯齿椭圆块，子主题文字压线。
+    SketchEllipse,
+    /// 竖干分支：中心向右接竖直主干，圆角折角进入各分支卡。
+    SpineRight,
+    /// 长线分支：四条线从中心右侧扇形散开，长横线上方压文字。
+    LongLine,
+    /// 空心胶囊：空心胶囊中心，四线汇聚于右端，子主题与短线共中线。
+    CapsuleRight,
+    /// 向右卡片：空心矩形中心，实色分支卡，子主题与短线共中线。
     CardRight,
-    /// 向右曲线：根实色卡，其余文字 + 彩条，平滑曲线。
-    CurveRight,
-    /// 向右空心：根白底彩边胶囊，其余文字 + 彩条，有机曲线。
-    HollowRight,
+    /// 笔刷：中心与分支卡为横向笔刷填充，带飞白条纹。
+    BrushRight,
+    /// 排线：中心与分支卡为细锯齿边 + 45° 斜排线填充。
+    HatchRight,
 }
 
 impl BasicStyle {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
         Self::Card,
-        Self::BranchCurve,
-        Self::SharpBranch,
-        Self::SlantBranch,
-        Self::SketchCard,
-        Self::EllipseFan,
+        Self::TaperLine,
+        Self::RoundRule,
+        Self::SharpRule,
+        Self::HollowCards,
+        Self::SketchEllipse,
+        Self::SpineRight,
+        Self::LongLine,
+        Self::CapsuleRight,
         Self::CardRight,
-        Self::CurveRight,
-        Self::HollowRight,
+        Self::BrushRight,
+        Self::HatchRight,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Card => "经典卡片",
-            Self::BranchCurve => "分支曲线",
-            Self::SharpBranch => "直角分支",
-            Self::SlantBranch => "斜角分支",
-            Self::SketchCard => "手绘卡片",
-            Self::EllipseFan => "椭圆放射",
+            Self::Card => "实心卡片",
+            Self::TaperLine => "锥形分支",
+            Self::RoundRule => "圆角分支",
+            Self::SharpRule => "尖角分支",
+            Self::HollowCards => "空心卡片",
+            Self::SketchEllipse => "手绘椭圆",
+            Self::SpineRight => "竖干分支",
+            Self::LongLine => "长线分支",
+            Self::CapsuleRight => "空心胶囊",
             Self::CardRight => "向右卡片",
-            Self::CurveRight => "向右曲线",
-            Self::HollowRight => "向右空心",
+            Self::BrushRight => "笔刷",
+            Self::HatchRight => "排线",
         }
     }
 
     pub fn token(self) -> &'static str {
         match self {
             Self::Card => "basic-card",
-            Self::BranchCurve => "basic-branch",
-            Self::SharpBranch => "basic-sharp",
-            Self::SlantBranch => "basic-slant",
-            Self::SketchCard => "basic-sketch",
-            Self::EllipseFan => "basic-ellipse",
+            Self::TaperLine => "basic-branch",
+            Self::RoundRule => "basic-sharp",
+            Self::SharpRule => "basic-slant",
+            Self::HollowCards => "basic-hollow",
+            Self::SketchEllipse => "basic-sketch",
+            Self::SpineRight => "basic-spine",
+            Self::LongLine => "basic-curve-right",
+            Self::CapsuleRight => "basic-hollow-right",
             Self::CardRight => "basic-card-right",
-            Self::CurveRight => "basic-curve-right",
-            Self::HollowRight => "basic-hollow-right",
+            Self::BrushRight => "basic-brush",
+            Self::HatchRight => "basic-hatch",
         }
     }
 
+    /// 解析 token；旧文档里的 `basic-ellipse` 也归到手绘椭圆。
     pub fn parse(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|b| b.token() == s)
+        Some(match s {
+            "basic-card" => Self::Card,
+            "basic-branch" => Self::TaperLine,
+            "basic-sharp" => Self::RoundRule,
+            "basic-slant" => Self::SharpRule,
+            "basic-hollow" => Self::HollowCards,
+            "basic-sketch" | "basic-ellipse" => Self::SketchEllipse,
+            "basic-spine" => Self::SpineRight,
+            "basic-curve-right" => Self::LongLine,
+            "basic-hollow-right" => Self::CapsuleRight,
+            "basic-card-right" => Self::CardRight,
+            "basic-brush" => Self::BrushRight,
+            "basic-hatch" => Self::HatchRight,
+            _ => return None,
+        })
     }
 
     /// 是否左右双侧展开（前 6 种）。
@@ -77,29 +107,59 @@ impl BasicStyle {
         matches!(
             self,
             Self::Card
-                | Self::BranchCurve
-                | Self::SharpBranch
-                | Self::SlantBranch
-                | Self::SketchCard
-                | Self::EllipseFan
+                | Self::TaperLine
+                | Self::RoundRule
+                | Self::SharpRule
+                | Self::HollowCards
+                | Self::SketchEllipse
         )
     }
+}
 
-    /// 一级及更深节点是否只显示文字 + 彩色下划线（不画底框）。
+/// 括号图的三种基本样式：卡片、文字、手绘。
+/// 三者的排布完全一致，只有节点形态、配色和连线笔触不同。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum BracketStyle {
+    /// 卡片：中心与一级分支实色卡片，子主题浅色胶囊，彩色花括号。
+    #[default]
+    Card,
+    /// 文字：中心双下划线，分支文字 + 彩色粗下划线，子主题纯文字。
+    Text,
+    /// 手绘：中心圆形、分支手绘卡片，白色斜线纹理与手绘花括号。
+    Sketch,
+}
+
+impl BracketStyle {
+    pub const ALL: [Self; 3] = [Self::Card, Self::Text, Self::Sketch];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Card => "卡片",
+            Self::Text => "文字",
+            Self::Sketch => "手绘",
+        }
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Card => "bracket-card",
+            Self::Text => "bracket-text",
+            Self::Sketch => "bracket-sketch",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|b| b.token() == s)
+    }
+
+    /// 手绘样式：节点描边带抖动，并叠加白色斜线纹理。
+    pub fn sketch(self) -> bool {
+        matches!(self, Self::Sketch)
+    }
+
+    /// 文字样式：一级及更深节点不画底框，只画文字和下划线。
     pub fn text_nodes(self) -> bool {
-        matches!(
-            self,
-            Self::BranchCurve
-                | Self::SharpBranch
-                | Self::SlantBranch
-                | Self::CurveRight
-                | Self::HollowRight
-        )
-    }
-
-    /// 是否在画布右上角画两笔手绘波浪。
-    pub fn sketch_mark(self) -> bool {
-        matches!(self, Self::SketchCard | Self::EllipseFan)
+        matches!(self, Self::Text)
     }
 }
 
@@ -179,8 +239,10 @@ pub enum MindSkeleton {
     TreeTableRight,
     /// 弧形分支：一级子节点成框，中心到子节点用弧线连接，同高时退化为直线。
     ArcFan,
-    /// 基础思维导图：9 种预设样式。
+    /// 基础思维导图：12 种预设样式。
     Basic(BasicStyle),
+    /// 括号图：根在左，彩色花括号向右连接分支。
+    Bracket(BracketStyle),
 }
 
 impl MindSkeleton {
@@ -223,6 +285,7 @@ impl MindSkeleton {
             "tree-table-right" => Some(Self::TreeTableRight),
             "arc-fan" => Some(Self::ArcFan),
             s if s.starts_with("basic-") => BasicStyle::parse(s).map(Self::Basic),
+            s if s.starts_with("bracket-") => BracketStyle::parse(s).map(Self::Bracket),
             _ => None,
         }
     }
@@ -266,6 +329,7 @@ impl MindSkeleton {
             Self::TreeTableRight => "tree-table-right",
             Self::ArcFan => "arc-fan",
             Self::Basic(b) => b.token(),
+            Self::Bracket(b) => b.token(),
         }
     }
 
@@ -372,6 +436,19 @@ impl MindSkeleton {
     pub fn basic_style(self) -> Option<BasicStyle> {
         match self {
             Self::Basic(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// 是否属于括号图的新版基本样式家族。
+    pub fn is_bracket_style(self) -> bool {
+        matches!(self, Self::Bracket(_))
+    }
+
+    /// 括号图的具体基本样式。
+    pub fn bracket_style(self) -> Option<BracketStyle> {
+        match self {
+            Self::Bracket(b) => Some(b),
             _ => None,
         }
     }

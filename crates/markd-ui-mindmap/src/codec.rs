@@ -264,6 +264,16 @@ pub fn parse_mind_style(code: &str) -> MindStyle {
                 "endpoint" => {
                     style.endpoint = MindEndpoint::parse(value).unwrap_or(style.endpoint)
                 }
+                "line-style" => {
+                    style.line_style = MindLineStyle::parse(value).unwrap_or(style.line_style)
+                }
+                "numbering" => {
+                    style.numbering = MindNumbering::parse(value).unwrap_or(style.numbering)
+                }
+                "numbering-depth" => {
+                    style.numbering_depth =
+                        MindNumberingDepth::parse(value).unwrap_or(style.numbering_depth)
+                }
                 "hide-root" => style.hide_root = value != "0",
                 "free-layout" => style.free_layout = value != "0",
                 "compact" => style.compact = value != "0",
@@ -370,6 +380,18 @@ pub fn with_mind_style(code: &str, style: &MindStyle) -> String {
     }
     if style.endpoint != MindEndpoint::None {
         line.push_str(&format!(" endpoint={}", style.endpoint.token()));
+    }
+    if style.line_style != MindLineStyle::Solid {
+        line.push_str(&format!(" line-style={}", style.line_style.token()));
+    }
+    if style.numbering != MindNumbering::None {
+        line.push_str(&format!(" numbering={}", style.numbering.token()));
+        if style.numbering_depth != MindNumberingDepth::One {
+            line.push_str(&format!(
+                " numbering-depth={}",
+                style.numbering_depth.token()
+            ));
+        }
     }
     if style.hide_root {
         line.push_str(" hide-root=1");

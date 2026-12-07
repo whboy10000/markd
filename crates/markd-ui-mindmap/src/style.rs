@@ -25,10 +25,16 @@ pub struct MindStyle {
     pub border_width: f32,
     pub line: Option<Color32>,
     pub line_width: f32,
+    /// 分支连线类型：实线 / 虚线 / 手绘。
+    pub line_style: MindLineStyle,
     /// 分支连线按分支循环取彩虹色。
     pub rainbow: bool,
     /// 彩虹配色索引（RAINBOW_PALETTES）。
     pub rainbow_palette: u8,
+    /// 节点编号样式。
+    pub numbering: MindNumbering,
+    /// 编号作用到第几层。
+    pub numbering_depth: MindNumberingDepth,
     /// 分支连线终点样式。
     pub endpoint: MindEndpoint,
     /// 布局：隐藏中心主题、分支自由布局、紧凑布局。
@@ -277,9 +283,12 @@ impl Default for MindStyle {
             border_width: 1.2,
             line: None,
             line_width: 1.4,
+            line_style: MindLineStyle::Solid,
             // 默认开启彩虹分支：每个一级分支一种颜色，配曲线由粗到细更出彩。
             rainbow: true,
             rainbow_palette: 0,
+            numbering: MindNumbering::None,
+            numbering_depth: MindNumberingDepth::One,
             endpoint: MindEndpoint::None,
             hide_root: false,
             free_layout: false,

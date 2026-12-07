@@ -278,8 +278,7 @@ struct MindMapDialog {
     /// 右侧样式设置面板：是否展开、当前是画布样式还是主题样式。
     settings_open: bool,
     settings_tab: u8,
-    /// 主题样式里「结构」「文本」「形状」「分支」区块的折叠状态。
-    structure_open: bool,
+    /// 主题样式里「文本」「形状」「分支」区块的折叠状态。
     text_open: bool,
     shape_open: bool,
     branch_open: bool,

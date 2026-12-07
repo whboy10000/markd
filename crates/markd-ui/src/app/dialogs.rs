@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::render::{
-    BasicStyle, MindConnector, MindDir, MindEndpoint, MindFont, MindFontWeight, MindShape,
-    MindSkeleton, MindTextAlign, MindThemeKind,
+    BasicStyle, BracketStyle, MindConnector, MindDir, MindFont, MindFontWeight,
+    MindShape, MindSkeleton, MindTextAlign, MindThemeKind,
 };
 use super::mindmap_export::MindExportKind;
 
@@ -2996,49 +2996,73 @@ impl MarkdApp {
                                         }
                                         if self.mindmap_dialog.skeleton_fold_open {
                                         ui.add_space(10.0);
-                                        // 当前骨架：名称 + 带缩略图的下拉，点开后再展开分组卡片。
+                                        // 当前骨架：左侧名称、右侧缩略图，两处都可点开分组下拉。
+                                        let card_w = 146.0;
+                                        let card_h = 70.0;
                                         ui.horizontal(|ui| {
-                                            ui.label(
-                                                egui::RichText::new(
-                                                    skeleton_family(style.skeleton),
+                                            // 左侧名字本身也是下拉按钮。
+                                            let name = skeleton_family(style.skeleton);
+                                            let name_resp = ui
+                                                .add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(name).size(14.0),
+                                                    )
+                                                    .sense(egui::Sense::click()),
                                                 )
-                                                .size(14.0),
-                                            );
+                                                .on_hover_cursor(
+                                                    egui::CursorIcon::PointingHand,
+                                                )
+                                                .on_hover_text("展开 / 收起全部骨架样式");
+                                            if name_resp.clicked() {
+                                                skeleton_open = !skeleton_open;
+                                            }
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(
                                                     egui::Align::Center,
                                                 ),
                                                 |ui| {
-                                                    let (rect, resp) = ui.allocate_exact_size(
-                                                        egui::vec2(150.0, 52.0),
-                                                        egui::Sense::click(),
-                                                    );
+                                                    let (rect, resp) =
+                                                        ui.allocate_exact_size(
+                                                            egui::vec2(card_w, card_h),
+                                                            egui::Sense::click(),
+                                                        );
+                                                    // 参考图：白卡片 + 轻投影，没有描边。
+                                                    for (dy, alpha) in
+                                                        [(1.0, 10), (3.0, 7), (5.0, 4)]
+                                                    {
+                                                        ui.painter().rect_filled(
+                                                            rect.translate(egui::vec2(
+                                                                0.0, dy,
+                                                            ))
+                                                            .expand(0.5),
+                                                            10.0,
+                                                            egui::Color32::from_black_alpha(
+                                                                alpha,
+                                                            ),
+                                                        );
+                                                    }
                                                     ui.painter().rect_filled(
                                                         rect,
-                                                        9.0,
+                                                        10.0,
                                                         egui::Color32::WHITE,
                                                     );
-                                                    ui.painter().rect_stroke(
-                                                        rect,
-                                                        9.0,
-                                                        egui::Stroke::new(
-                                                            1.0,
-                                                            if resp.hovered() {
-                                                                theme.accent
-                                                            } else {
-                                                                egui::Color32::from_rgb(
-                                                                    0xE4, 0xE8, 0xEF,
-                                                                )
-                                                            },
-                                                        ),
-                                                        egui::StrokeKind::Inside,
-                                                    );
+                                                    if resp.hovered() {
+                                                        ui.painter().rect_stroke(
+                                                            rect,
+                                                            10.0,
+                                                            egui::Stroke::new(
+                                                                1.4, theme.accent,
+                                                            ),
+                                                            egui::StrokeKind::Inside,
+                                                        );
+                                                    }
                                                     paint_mind_skeleton_glyph(
                                                         ui.painter(),
                                                         egui::Rect::from_min_max(
-                                                            rect.min + egui::vec2(12.0, 8.0),
+                                                            rect.min
+                                                                + egui::vec2(8.0, 8.0),
                                                             egui::pos2(
-                                                                rect.right() - 30.0,
+                                                                rect.right() - 26.0,
                                                                 rect.bottom() - 8.0,
                                                             ),
                                                         ),
@@ -3046,15 +3070,25 @@ impl MarkdApp {
                                                         style.dir,
                                                         &theme,
                                                     );
-                                                    ui.painter().text(
-                                                        egui::pos2(
-                                                            rect.right() - 16.0,
-                                                            rect.center().y,
-                                                        ),
-                                                        egui::Align2::CENTER_CENTER,
-                                                        "⌄",
-                                                        egui::FontId::proportional(15.0),
-                                                        theme.dim,
+                                                    // 右侧细箭头，和下拉框观感一致。
+                                                    let cx = rect.right() - 15.0;
+                                                    let cy = rect.center().y;
+                                                    let stroke = egui::Stroke::new(
+                                                        1.5, theme.dim,
+                                                    );
+                                                    ui.painter().line_segment(
+                                                        [
+                                                            egui::pos2(cx - 4.0, cy - 2.0),
+                                                            egui::pos2(cx, cy + 2.5),
+                                                        ],
+                                                        stroke,
+                                                    );
+                                                    ui.painter().line_segment(
+                                                        [
+                                                            egui::pos2(cx, cy + 2.5),
+                                                            egui::pos2(cx + 4.0, cy - 2.0),
+                                                        ],
+                                                        stroke,
                                                     );
                                                     if resp.clicked() {
                                                         skeleton_open = !skeleton_open;
@@ -3077,7 +3111,7 @@ impl MarkdApp {
                                                     egui::ComboBox::from_id_salt(
                                                         "mindmap_dir",
                                                     )
-                                                    .width(150.0)
+                                                    .width(146.0)
                                                     .selected_text(style.dir.label())
                                                     .show_ui(ui, |ui| {
                                                         for dir in [
@@ -3556,67 +3590,6 @@ impl MarkdApp {
                                             }
                                         });
                                     } else if settings_tab == 1 {
-                                        // 结构：标题右侧是结构下拉，下一行是方向。
-                                        ui.horizontal(|ui| {
-                                            let _ = mind_fold_header(
-                                                ui,
-                                                &mut self.mindmap_dialog.structure_open,
-                                                "结构",
-                                            );
-                                            if self.mindmap_dialog.structure_open {
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        let r = mind_structure_dropdown(
-                                                            ui,
-                                                            style.skeleton,
-                                                            style.dir,
-                                                            &theme,
-                                                        );
-                                                        egui::Popup::menu(&r).show(|ui| {
-                                                            mind_structure_menu(
-                                                                ui,
-                                                                &mut style,
-                                                                &theme,
-                                                            );
-                                                        });
-                                                    },
-                                                );
-                                            }
-                                        });
-                                        if self.mindmap_dialog.structure_open {
-                                            ui.add_space(8.0);
-                                            let options = structure_options(style.skeleton);
-                                            let current = options
-                                                .iter()
-                                                .find(|(s, _, _)| *s == style.skeleton)
-                                                .map(|(_, _, label)| *label)
-                                                .unwrap_or(options[0].2);
-                                            egui::ComboBox::from_id_salt(
-                                                "mindmap_structure_dir",
-                                            )
-                                            .width(ui.available_width())
-                                            .selected_text(current)
-                                            .show_ui(ui, |ui| {
-                                                for (skeleton, dir, label) in options {
-                                                    if ui
-                                                        .selectable_label(
-                                                            style.skeleton == *skeleton,
-                                                            *label,
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        style.skeleton = *skeleton;
-                                                        style.dir = *dir;
-                                                        style.clear_positions();
-                                                    }
-                                                }
-                                            });
-                                        }
-                                        ui.add_space(8.0);
-                                        ui.separator();
                                         let _ = mind_fold_header(
                                             ui,
                                             &mut self.mindmap_dialog.text_open,
@@ -3698,6 +3671,8 @@ impl MarkdApp {
                                         ui.add_space(10.0);
                                         mind_text_align_bar(ui, &mut style, &theme);
                                         }
+                                        ui.add_space(10.0);
+                                        mind_numbering_row(ui, &mut style, &theme);
                                         ui.add_space(8.0);
                                         ui.separator();
                                         ui.horizontal(|ui| {
@@ -3892,202 +3867,49 @@ impl MarkdApp {
                                                         egui::Align::Center,
                                                     ),
                                                     |ui| {
-                                                        let r = mind_connector_dropdown(
+                                                        mind_connector_button(
                                                             ui,
-                                                            style.connector,
                                                             104.0,
+                                                            &mut style,
                                                             &theme,
                                                         );
-                                                        egui::Popup::menu(&r).show(|ui| {
-                                                            mind_connector_grid(
-                                                                ui,
-                                                                &mut style,
-                                                                &theme,
-                                                            );
-                                                        });
                                                     },
                                                 );
                                             }
                                         });
                                         if self.mindmap_dialog.branch_open {
                                             ui.add_space(8.0);
-                                            // 线条 + 终点
+                                            let gap = 8.0;
+                                            let w = ((ui.available_width() - gap * 2.0) / 3.0)
+                                                .max(56.0);
                                             ui.horizontal(|ui| {
-                                                let gap = 8.0;
-                                                let total = ui.available_width();
-                                                let line_w = (total - gap) * 0.62;
-                                                let end_w = (total - gap - line_w).max(52.0);
-                                                ui.allocate_ui_with_layout(
-                                                    egui::vec2(line_w, 48.0),
-                                                    egui::Layout::top_down(
-                                                        egui::Align::Min,
-                                                    ),
-                                                    |ui| {
-                                                        ui.set_width(line_w);
-                                                        ui.label(
-                                                            egui::RichText::new("线条")
-                                                                .size(12.0)
-                                                                .color(theme.dim),
-                                                        );
-                                                        ui.add_space(2.0);
-                                                        let r = mind_connector_dropdown(
-                                                            ui,
-                                                            style.connector,
-                                                            line_w,
-                                                            &theme,
-                                                        );
-                                                        egui::Popup::menu(&r).show(|ui| {
-                                                            mind_connector_grid(
-                                                                ui,
-                                                                &mut style,
-                                                                &theme,
-                                                            );
-                                                        });
-                                                    },
+                                                ui.spacing_mut().item_spacing.x = gap;
+                                                mind_line_style_button(
+                                                    ui, w, &mut style, &theme,
                                                 );
-                                                ui.allocate_ui_with_layout(
-                                                    egui::vec2(end_w, 48.0),
-                                                    egui::Layout::top_down(
-                                                        egui::Align::Min,
-                                                    ),
-                                                    |ui| {
-                                                        ui.set_width(end_w);
-                                                        ui.label(
-                                                            egui::RichText::new("终点")
-                                                                .size(12.0)
-                                                                .color(theme.dim),
-                                                        );
-                                                        ui.add_space(2.0);
-                                                        egui::ComboBox::from_id_salt(
-                                                            "mindmap_line_endpoint",
-                                                        )
-                                                        .width(end_w)
-                                                        .selected_text(style.endpoint.label())
-                                                        .show_ui(ui, |ui| {
-                                                            for ep in MindEndpoint::ALL {
-                                                                ui.selectable_value(
-                                                                    &mut style.endpoint,
-                                                                    ep,
-                                                                    ep.label(),
-                                                                );
-                                                            }
-                                                        });
-                                                    },
+                                                mind_endpoint_button(
+                                                    ui, w, &mut style, &theme,
+                                                );
+                                                let recent = &mut self
+                                                    .mindmap_dialog
+                                                    .line_recent_colors;
+                                                let hex =
+                                                    &mut self.mindmap_dialog.line_hex;
+                                                let more = &mut self
+                                                    .mindmap_dialog
+                                                    .line_picker_more;
+                                                mind_line_color_button(
+                                                    ui,
+                                                    w,
+                                                    &mut style,
+                                                    recent,
+                                                    hex,
+                                                    more,
+                                                    &theme,
                                                 );
                                             });
                                             ui.add_space(8.0);
-                                            // 粗细
-                                            let width_label = if style.line_width < 1.2 {
-                                                "细"
-                                            } else if style.line_width < 2.0 {
-                                                "中等"
-                                            } else {
-                                                "粗"
-                                            };
-                                            egui::ComboBox::from_id_salt(
-                                                "mindmap_line_width",
-                                            )
-                                            .width(ui.available_width())
-                                            .selected_text(width_label)
-                                            .show_ui(ui, |ui| {
-                                                for (w, label) in [
-                                                    (1.0_f32, "细"),
-                                                    (1.4, "中等"),
-                                                    (2.4, "粗"),
-                                                ] {
-                                                    ui.selectable_value(
-                                                        &mut style.line_width,
-                                                        w,
-                                                        label,
-                                                    );
-                                                }
-                                            });
-                                            ui.add_space(8.0);
-                                            // 彩虹分支
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    egui::RichText::new("彩虹分支")
-                                                        .size(14.0),
-                                                );
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        let _ = mind_switch(
-                                                            ui,
-                                                            &mut style.rainbow,
-                                                            &theme,
-                                                        );
-                                                    },
-                                                );
-                                            });
-                                            ui.add_space(8.0);
-                                            // 颜色：单色选线色，彩虹时选配色圆环。
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    egui::RichText::new("颜色").size(14.0),
-                                                );
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        let shown = if style.rainbow {
-                                                            crate::render::rainbow_color(
-                                                                style.rainbow_palette,
-                                                                0,
-                                                            )
-                                                        } else {
-                                                            style.line.unwrap_or_else(|| {
-                                                                egui::Color32::from_rgb(
-                                                                    0x80, 0x80, 0x80,
-                                                                )
-                                                            })
-                                                        };
-                                                        let r = mind_swatch_button(
-                                                            ui,
-                                                            Some(shown),
-                                                            120.0,
-                                                            &theme,
-                                                        );
-                                                        if style.rainbow {
-                                                            egui::Popup::menu(&r).show(
-                                                                |ui| {
-                                                                    mind_rainbow_menu(
-                                                                        ui,
-                                                                        &mut style,
-                                                                        &theme,
-                                                                    );
-                                                                },
-                                                            );
-                                                        } else {
-                                                            let recent = &mut self
-                                                                .mindmap_dialog
-                                                                .line_recent_colors;
-                                                            let hex = &mut self
-                                                                .mindmap_dialog
-                                                                .line_hex;
-                                                            let more = &mut self
-                                                                .mindmap_dialog
-                                                                .line_picker_more;
-                                                            egui::Popup::menu(&r).show(
-                                                                |ui| {
-                                                                    mind_style_color_picker(
-                                                                        ui,
-                                                                        "markd_mind_line_color_system",
-                                                                        &mut style.line,
-                                                                        recent,
-                                                                        hex,
-                                                                        more,
-                                                                        &theme,
-                                                                    );
-                                                                },
-                                                            );
-                                                        }
-                                                    },
-                                                );
-                                            });
+                                            mind_rainbow_row(ui, &mut style, &theme);
                                         }
                                         ui.add_space(12.0);
                                         ui.separator();
@@ -4181,6 +4003,35 @@ impl MarkdApp {
                                                                     | MindSkeleton::ArcFan
                                                             ) {
                                                                 style.dir = dir;
+                                                            }
+                                                            // 括号图基本样式是一整套预设：
+                                                            // 同时套用参考图配色与间距。
+                                                            if sk.is_bracket_style() {
+                                                                style.theme =
+                                                                    MindThemeKind::Terracotta;
+                                                                style.branch_gap_h = 64.0;
+                                                                style.branch_gap_v = 34.0;
+                                                                style.child_gap_h = 64.0;
+                                                                style.child_gap_v = 32.0;
+                                                            }
+                                                            // 基础思维导图 12 种预设：
+                                                            // 自动选择方向并套用参考图间距。
+                                                            if let Some(kind) = sk.basic_style() {
+                                                                style.theme =
+                                                                    MindThemeKind::Terracotta;
+                                                                style.dir = if kind.two_sided() {
+                                                                    MindDir::Both
+                                                                } else {
+                                                                    MindDir::Right
+                                                                };
+                                                                style.branch_gap_h = 50.0;
+                                                                style.branch_gap_v = if kind.two_sided() {
+                                                                    64.0
+                                                                } else {
+                                                                    34.0
+                                                                };
+                                                                style.child_gap_h = 28.0;
+                                                                style.child_gap_v = 20.0;
                                                             }
                                                             style.clear_positions();
                                                             skeleton_open = false;

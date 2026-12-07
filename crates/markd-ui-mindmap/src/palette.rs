@@ -109,6 +109,8 @@ pub enum MindThemeKind {
     Royal,
     // 画布配色：按参考图顺序排列，颜色都做了轻微偏移。
     Dawn,
+    /// 括号图预设配色：砖红中心 + 苔绿 / 姜黄 / 陶土橙分支。
+    Terracotta,
     Rainbow,
     Vitality,
     Dance,
@@ -157,6 +159,7 @@ impl MindThemeKind {
     /// 下拉列表顺序：参考图配色在前，旧版配色保留在末尾以兼容旧文档。
     pub const ALL: &'static [Self] = &[
         Self::Dawn,
+        Self::Terracotta,
         Self::Rainbow,
         Self::Vitality,
         Self::Dance,
@@ -327,6 +330,19 @@ impl MindThemeKind {
                     (122, 186, 144),
                     (86, 166, 178),
                     (148, 120, 196),
+                ],
+            ),
+            Self::Terracotta => (
+                "terracotta",
+                "陶土",
+                &[
+                    (185, 80, 62),
+                    (96, 138, 123),
+                    (233, 204, 114),
+                    (216, 133, 97),
+                    (216, 227, 206),
+                    (140, 127, 168),
+                    (176, 122, 121),
                 ],
             ),
             Self::Rainbow => (

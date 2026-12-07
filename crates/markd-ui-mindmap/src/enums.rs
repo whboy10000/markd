@@ -41,10 +41,10 @@ impl MindDir {
 /// 只作用于逻辑图骨架，其它骨架保持各自的固定走线。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum MindConnector {
-    /// 平滑曲线（默认，兼容旧文档）。
-    #[default]
+    /// 平滑曲线。
     Curve,
-    /// 圆角折线。
+    /// 圆角折线（默认分支）。
+    #[default]
     RoundElbow,
     /// 直角折线。
     SharpElbow,
@@ -102,31 +102,47 @@ impl MindConnector {
     }
 }
 
-/// 分支连线的终点样式。
+/// 节点编号样式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-pub enum MindEndpoint {
+pub enum MindNumbering {
     #[default]
     None,
-    Dot,
-    Arrow,
+    Arabic,
+    Roman,
+    LowerAlpha,
+    UpperAlpha,
+    Circled,
 }
 
-impl MindEndpoint {
-    pub const ALL: [Self; 3] = [Self::None, Self::Dot, Self::Arrow];
+impl MindNumbering {
+    pub const ALL: [Self; 6] = [
+        Self::None,
+        Self::Arabic,
+        Self::Roman,
+        Self::LowerAlpha,
+        Self::UpperAlpha,
+        Self::Circled,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::None => "无",
-            Self::Dot => "圆点",
-            Self::Arrow => "箭头",
+            Self::Arabic => "1, 2, 3, ...",
+            Self::Roman => "I, II, III, ...",
+            Self::LowerAlpha => "a, b, c, ...",
+            Self::UpperAlpha => "A, B, C, ...",
+            Self::Circled => "①, ②",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "none" => Self::None,
-            "dot" => Self::Dot,
-            "arrow" => Self::Arrow,
+            "arabic" => Self::Arabic,
+            "roman" => Self::Roman,
+            "lower-alpha" => Self::LowerAlpha,
+            "upper-alpha" => Self::UpperAlpha,
+            "circled" => Self::Circled,
             _ => return None,
         })
     }
@@ -134,8 +150,258 @@ impl MindEndpoint {
     pub fn token(self) -> &'static str {
         match self {
             Self::None => "none",
+            Self::Arabic => "arabic",
+            Self::Roman => "roman",
+            Self::LowerAlpha => "lower-alpha",
+            Self::UpperAlpha => "upper-alpha",
+            Self::Circled => "circled",
+        }
+    }
+
+    /// 第 n 个（从 1 开始）的编号文本。
+    pub fn format(self, n: usize) -> String {
+        match self {
+            Self::None => String::new(),
+            Self::Arabic => n.to_string(),
+            Self::Roman => roman(n),
+            Self::LowerAlpha => alpha(n, false),
+            Self::UpperAlpha => alpha(n, true),
+            Self::Circled => circled(n),
+        }
+    }
+}
+
+fn roman(mut n: usize) -> String {
+    if n == 0 || n > 3999 {
+        return n.to_string();
+    }
+    let table = [
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ];
+    let mut out = String::new();
+    for (v, s) in table {
+        while n >= v {
+            out.push_str(s);
+            n -= v;
+        }
+    }
+    out
+}
+
+fn alpha(mut n: usize, upper: bool) -> String {
+    if n == 0 {
+        return String::new();
+    }
+    let base = if upper { b'A' } else { b'a' } as usize;
+    let mut chars = Vec::new();
+    while n > 0 {
+        n -= 1;
+        chars.push((base + n % 26) as u8 as char);
+        n /= 26;
+    }
+    chars.into_iter().rev().collect()
+}
+
+fn circled(n: usize) -> String {
+    const CIRCLED: [char; 20] = [
+        '①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩', '⑪', '⑫', '⑬', '⑭', '⑮', '⑯',
+        '⑰', '⑱', '⑲', '⑳',
+    ];
+    if (1..=20).contains(&n) {
+        CIRCLED[n - 1].to_string()
+    } else {
+        format!("({n})")
+    }
+}
+
+/// 编号作用到第几层。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum MindNumberingDepth {
+    #[default]
+    One,
+    Two,
+    Three,
+}
+
+impl MindNumberingDepth {
+    pub const ALL: [Self; 3] = [Self::One, Self::Two, Self::Three];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::One => "编号首层",
+            Self::Two => "编号前两层",
+            Self::Three => "编号前三层",
+        }
+    }
+
+    pub fn levels(self) -> usize {
+        match self {
+            Self::One => 1,
+            Self::Two => 2,
+            Self::Three => 3,
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "one" => Self::One,
+            "two" => Self::Two,
+            "three" => Self::Three,
+            _ => return None,
+        })
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::One => "one",
+            Self::Two => "two",
+            Self::Three => "three",
+        }
+    }
+}
+
+/// 线条类型：实线 / 虚线 / 手绘。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum MindLineStyle {
+    #[default]
+    Solid,
+    Dashed,
+    Sketch,
+}
+
+impl MindLineStyle {
+    pub const ALL: [Self; 3] = [Self::Solid, Self::Dashed, Self::Sketch];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Solid => "实线",
+            Self::Dashed => "虚线",
+            Self::Sketch => "手绘",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "solid" => Self::Solid,
+            "dashed" => Self::Dashed,
+            "sketch" => Self::Sketch,
+            _ => return None,
+        })
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Solid => "solid",
+            Self::Dashed => "dashed",
+            Self::Sketch => "sketch",
+        }
+    }
+}
+
+/// 分支连线的终点样式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum MindEndpoint {
+    #[default]
+    None,
+    /// 空心箭头。
+    ArrowOpen,
+    /// 实心箭头（旧文档的 arrow）。
+    ArrowFilled,
+    Dot,
+    /// 折角箭头。
+    ArrowChevron,
+    Square,
+    Diamond,
+    /// 三连箭头。
+    ChevronTriple,
+    /// 双箭头。
+    DoubleArrow,
+    /// 左向三角。
+    TriLeft,
+    /// 竖线。
+    Bar,
+    /// 小三角。
+    TriSmall,
+}
+
+impl MindEndpoint {
+    pub const ALL: [Self; 12] = [
+        Self::None,
+        Self::ArrowOpen,
+        Self::ArrowFilled,
+        Self::Dot,
+        Self::ArrowChevron,
+        Self::Square,
+        Self::Diamond,
+        Self::ChevronTriple,
+        Self::DoubleArrow,
+        Self::TriLeft,
+        Self::Bar,
+        Self::TriSmall,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "无",
+            Self::ArrowOpen => "空心箭头",
+            Self::ArrowFilled => "实心箭头",
+            Self::Dot => "圆点",
+            Self::ArrowChevron => "折角箭头",
+            Self::Square => "方块",
+            Self::Diamond => "菱形",
+            Self::ChevronTriple => "三连箭头",
+            Self::DoubleArrow => "双箭头",
+            Self::TriLeft => "左三角",
+            Self::Bar => "竖线",
+            Self::TriSmall => "小三角",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "none" => Self::None,
+            "arrow-open" => Self::ArrowOpen,
+            // 旧文档只有 arrow，统一落到实心箭头。
+            "arrow" | "arrow-filled" => Self::ArrowFilled,
+            "dot" => Self::Dot,
+            "arrow-chevron" => Self::ArrowChevron,
+            "square" => Self::Square,
+            "diamond" => Self::Diamond,
+            "chevron-triple" => Self::ChevronTriple,
+            "double-arrow" => Self::DoubleArrow,
+            "tri-left" => Self::TriLeft,
+            "bar" => Self::Bar,
+            "tri-small" => Self::TriSmall,
+            _ => return None,
+        })
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::ArrowOpen => "arrow-open",
+            Self::ArrowFilled => "arrow",
             Self::Dot => "dot",
-            Self::Arrow => "arrow",
+            Self::ArrowChevron => "arrow-chevron",
+            Self::Square => "square",
+            Self::Diamond => "diamond",
+            Self::ChevronTriple => "chevron-triple",
+            Self::DoubleArrow => "double-arrow",
+            Self::TriLeft => "tri-left",
+            Self::Bar => "bar",
+            Self::TriSmall => "tri-small",
         }
     }
 }

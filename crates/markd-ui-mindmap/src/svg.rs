@@ -191,31 +191,6 @@ pub fn mindmap_svg_with(
             ));
         }
     }
-    // 基础思维导图的手绘样式：右上角两笔波浪。
-    if style
-        .skeleton
-        .basic_style()
-        .is_some_and(|b| b.sketch_mark())
-    {
-        let color = css(theme.accent);
-        let x = w - 30.0 * zoom;
-        let y = 30.0 * zoom;
-        for (x0, y0, cx, cy, x1, y1) in [
-            (-14.0, 6.0, -7.0, -10.0, 0.0, 2.0),
-            (-4.0, 10.0, 3.0, -6.0, 10.0, 6.0),
-        ] {
-            out.push_str(&format!(
-                "<path d=\"M {:.1} {:.1} Q {:.1} {:.1} {:.1} {:.1}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"{:.1}\" stroke-linecap=\"round\"/>",
-                x + x0 * zoom,
-                y + y0 * zoom,
-                x + cx * zoom,
-                y + cy * zoom,
-                x + x1 * zoom,
-                y + y1 * zoom,
-                1.6 * zoom
-            ));
-        }
-    }
     // 连线
     let hidden = hidden_nodes(style, &layout.metas);
 
@@ -311,9 +286,12 @@ pub fn mindmap_svg_with(
             ));
             continue;
         }
-        // 基础思维导图：9 种预设的节点形状单独导出。
+        // 基础思维导图：12 种预设的节点形状单独导出。
         let basic_text = if style.skeleton.is_basic() {
             Some(emit_basic_node_svg(&mut out, style, theme, n, r, zoom))
+        } else if style.skeleton.is_bracket_style() {
+            // 括号图：三种基本样式的节点形状单独导出。
+            Some(emit_bracket_node_svg(&mut out, style, theme, n, r, zoom))
         } else {
             None
         };
@@ -510,6 +488,18 @@ pub fn mindmap_svg_with(
                 MindTextAlign::Right => ("end", r.right() - inset),
             }
         };
+        let font_scale = if style.skeleton.is_bracket_style() {
+            bracket_font_scale(n.depth)
+        } else if style.skeleton.is_basic() {
+            basic_font_scale(n.depth)
+        } else {
+            node_font_scale(n.depth)
+        };
+        let text_lift = style
+            .skeleton
+            .basic_style()
+            .map(|kind| basic_text_lift(kind, n.depth) * zoom)
+            .unwrap_or(0.0);
         let mut decoration = String::new();
         if style.underline {
             decoration.push_str("underline ");
@@ -519,8 +509,8 @@ pub fn mindmap_svg_with(
         }
         out.push_str(&format!(
             "<text x=\"{tx:.1}\" y=\"{:.1}\" text-anchor=\"{anchor}\" dominant-baseline=\"central\" font-size=\"{:.1}\" font-family=\"{}\" fill=\"{}\"{}{}>{}</text>",
-            r.center().y,
-            style.font_size as f32 * node_font_scale(n.depth) * zoom,
+            r.center().y - text_lift,
+            style.font_size as f32 * font_scale * zoom,
             if style.mono { "monospace" } else if style.font_family == MindFont::System { "sans-serif" } else { style.font_family.label() },
             css(text_fill),
             if style.node_is_bold(i, n.depth) {

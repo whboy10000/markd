@@ -91,7 +91,7 @@ pub(crate) fn paint_mind_skeleton_glyph(
     };
     match skeleton {
         MindSkeleton::Basic(kind) => {
-            // 基础思维导图：9 种迷你示意图，尽量贴近参考图的连线与节点形态。
+            // 基础思维导图：12 种迷你示意图，尽量贴近参考图的连线与节点形态。
             let curve = |from: egui::Pos2, to: egui::Pos2| {
                 let mid = (from.x + to.x) * 0.5;
                 painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
@@ -115,163 +115,152 @@ pub(crate) fn paint_mind_skeleton_glyph(
                     egui::Stroke::new(2.0, theme.accent),
                 );
             };
-            let squiggle = || {
-                let x = area.right() - 11.0;
-                let y = area.top() + 8.0;
-                for dy in [0.0_f32, 4.5] {
-                    painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
-                        [
-                            egui::pos2(x - 8.0, y + dy),
-                            egui::pos2(x - 3.0, y + dy - 4.0),
-                            egui::pos2(x, y + dy + 3.0),
-                        ],
-                        false,
-                        egui::Color32::TRANSPARENT,
-                        egui::Stroke::new(1.1, theme.accent),
-                    ));
-                }
+            let line = |from: egui::Pos2, to: egui::Pos2| {
+                painter.line_segment([from, to], ink);
+            };
+            let soft = |from: egui::Pos2, to: egui::Pos2| {
+                painter.line_segment([from, to], egui::Stroke::new(1.4, theme.dim));
+            };
+            let dot_bar = |p: egui::Pos2, w: f32| {
+                painter.rect_filled(
+                    egui::Rect::from_center_size(p, egui::vec2(w, 3.5)),
+                    1.5,
+                    theme.dim,
+                );
+            };
+            let child = |p: egui::Pos2, sx: f32| {
+                line(egui::pos2(p.x + sx * 7.0, p.y), egui::pos2(p.x + sx * 14.0, p.y));
+                dot_bar(egui::pos2(p.x + sx * 18.0, p.y), 8.0);
             };
             match kind {
                 BasicStyle::Card => {
                     node(c, 24.0, 10.0, theme.accent);
                     for sx in [-1.0_f32, 1.0] {
                         for dy in [-10.0_f32, 10.0] {
-                            let p = egui::pos2(c.x + sx * 31.0, c.y + dy);
-                            curve(
-                                egui::pos2(c.x + sx * 12.0, c.y),
-                                egui::pos2(p.x - sx * 8.0, p.y),
-                            );
-                            node(p, 16.0, 6.0, theme.dim);
-                        }
-                    }
-                }
-                BasicStyle::BranchCurve => {
-                    outline(c, 25.0, 11.0);
-                    for sx in [-1.0_f32, 1.0] {
-                        for dy in [-11.0_f32, 0.0, 11.0] {
-                            let from = egui::pos2(c.x + sx * 12.0, c.y);
-                            let p = egui::pos2(c.x + sx * 33.0, c.y + dy);
-                            let mid = (from.x + p.x) * 0.5;
-                            painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                                [
-                                    from,
-                                    egui::pos2(mid, from.y),
-                                    egui::pos2(mid, p.y),
-                                    p,
-                                ],
-                                false,
-                                egui::Color32::TRANSPARENT,
-                                egui::Stroke::new(2.2, theme.dim),
-                            ));
-                            rule(p, 13.0);
-                        }
-                    }
-                }
-                BasicStyle::SharpBranch => {
-                    node(c, 24.0, 10.0, theme.accent);
-                    for sx in [-1.0_f32, 1.0] {
-                        for dy in [-11.0_f32, 0.0, 11.0] {
-                            let from = egui::pos2(c.x + sx * 12.0, c.y);
-                            let p = egui::pos2(c.x + sx * 33.0, c.y + dy);
-                            let mid = (from.x + p.x) * 0.5;
-                            painter.line_segment([from, egui::pos2(mid, from.y)], ink);
-                            painter.line_segment(
-                                [egui::pos2(mid, from.y), egui::pos2(mid, p.y)],
-                                ink,
-                            );
-                            painter.line_segment([egui::pos2(mid, p.y), p], ink);
-                            rule(p, 13.0);
-                        }
-                    }
-                }
-                BasicStyle::SlantBranch => {
-                    node(c, 24.0, 10.0, theme.accent);
-                    for sx in [-1.0_f32, 1.0] {
-                        for dy in [-11.0_f32, 0.0, 11.0] {
-                            let from = egui::pos2(c.x + sx * 12.0, c.y);
-                            let p = egui::pos2(c.x + sx * 33.0, c.y + dy);
-                            let knee = egui::pos2(
-                                from.x + sx * (p.y - c.y).abs(),
-                                p.y,
-                            );
-                            painter.line_segment([from, knee], ink);
-                            painter.line_segment([knee, p], ink);
-                            rule(p, 13.0);
-                        }
-                    }
-                }
-                BasicStyle::SketchCard => {
-                    outline(c, 25.0, 10.0);
-                    for sx in [-1.0_f32, 1.0] {
-                        for dy in [-10.0_f32, 10.0] {
-                            let p = egui::pos2(c.x + sx * 31.0, c.y + dy);
+                            let p = egui::pos2(c.x + sx * 27.0, c.y + dy);
                             curve(
                                 egui::pos2(c.x + sx * 12.0, c.y),
                                 egui::pos2(p.x - sx * 7.0, p.y),
                             );
-                            outline(p, 15.0, 6.0);
+                            node(p, 13.0, 6.0, theme.dim);
+                            child(p, sx);
                         }
                     }
-                    squiggle();
                 }
-                BasicStyle::EllipseFan => {
-                    let pts: Vec<egui::Pos2> = (0..32)
-                        .map(|k| {
-                            let a = std::f32::consts::TAU * k as f32 / 32.0;
-                            egui::pos2(c.x + 14.0 * a.cos(), c.y + 8.0 * a.sin())
-                        })
-                        .collect();
-                    painter.add(egui::Shape::convex_polygon(
-                        pts,
-                        theme.accent,
-                        egui::Stroke::NONE,
-                    ));
+                BasicStyle::TaperLine => {
+                    outline(c, 25.0, 11.0);
                     for sx in [-1.0_f32, 1.0] {
-                        for dy in [-10.0_f32, 0.0, 10.0] {
-                            let p = egui::pos2(c.x + sx * 32.0, c.y + dy);
-                            painter.line_segment([c, p], ink);
-                            painter.rect_filled(
-                                egui::Rect::from_center_size(p, egui::vec2(16.0, 7.0)),
-                                3.5,
-                                theme.dim,
+                        for dy in [-10.0_f32, 10.0] {
+                            let p = egui::pos2(c.x + sx * 30.0, c.y + dy);
+                            painter.line_segment(
+                                [egui::pos2(c.x + sx * 12.0, c.y), egui::pos2(p.x - sx * 8.0, p.y)],
+                                egui::Stroke::new(3.0, theme.dim),
                             );
+                            rule(p, 14.0);
+                            dot_bar(egui::pos2(p.x + sx * 12.0, p.y - 4.0), 7.0);
                         }
                     }
-                    squiggle();
                 }
-                BasicStyle::CardRight => {
-                    let root = egui::pos2(area.left() + 12.0, c.y);
-                    node(root, 18.0, 9.0, theme.accent);
-                    let mid = egui::pos2(area.left() + area.width() * 0.44, c.y);
-                    curve(
-                        egui::pos2(root.x + 9.0, root.y),
-                        egui::pos2(mid.x - 12.0, mid.y),
-                    );
-                    node(mid, 22.0, 9.0, theme.accent);
-                    let spine = egui::pos2(mid.x + 16.0, c.y);
-                    painter.line_segment([egui::pos2(mid.x + 11.0, c.y), spine], ink);
-                    painter.line_segment(
-                        [egui::pos2(spine.x, c.y - 10.0), egui::pos2(spine.x, c.y + 10.0)],
-                        ink,
-                    );
-                    for dy in [-10.0_f32, 10.0] {
-                        let p = egui::pos2(area.right() - 10.0, c.y + dy);
-                        painter.line_segment([egui::pos2(spine.x, p.y), egui::pos2(p.x - 7.0, p.y)], ink);
-                        node(p, 14.0, 5.0, theme.dim);
+                BasicStyle::RoundRule => {
+                    node(c, 24.0, 10.0, theme.accent);
+                    for sx in [-1.0_f32, 1.0] {
+                        for dy in [-10.0_f32, 10.0] {
+                            let y = c.y + dy;
+                            let p = egui::pos2(c.x + sx * 30.0, y);
+                            painter.line_segment(
+                                [egui::pos2(c.x + sx * 12.0, c.y), egui::pos2(c.x + sx * 12.0, y)],
+                                ink,
+                            );
+                            line(egui::pos2(c.x + sx * 12.0, y), p);
+                            rule(p, 14.0);
+                            dot_bar(egui::pos2(p.x + sx * 10.0, y), 6.0);
+                        }
                     }
                 }
-                BasicStyle::CurveRight => {
-                    let root = egui::pos2(area.left() + 12.0, c.y);
-                    node(root, 18.0, 9.0, theme.accent);
-                    for dy in [-10.0_f32, 10.0] {
-                        let p = egui::pos2(area.right() - 17.0, c.y + dy);
-                        curve(egui::pos2(root.x + 9.0, root.y), egui::pos2(p.x - 10.0, p.y));
-                        rule(p, 22.0);
+                BasicStyle::SharpRule => {
+                    node(c, 24.0, 10.0, theme.accent);
+                    for sx in [-1.0_f32, 1.0] {
+                        for dy in [-10.0_f32, 10.0] {
+                            let y = c.y + dy;
+                            let p = egui::pos2(c.x + sx * 30.0, y);
+                            line(egui::pos2(c.x + sx * 12.0, c.y), egui::pos2(c.x + sx * 20.0, y));
+                            line(egui::pos2(c.x + sx * 20.0, y), p);
+                            rule(p, 14.0);
+                            dot_bar(egui::pos2(p.x + sx * 10.0, y), 6.0);
+                        }
                     }
                 }
-                BasicStyle::HollowRight => {
-                    let root = egui::pos2(area.left() + 14.0, c.y);
-                    let rr = egui::Rect::from_center_size(root, egui::vec2(24.0, 11.0));
+                BasicStyle::HollowCards => {
+                    outline(c, 25.0, 11.0);
+                    for sx in [-1.0_f32, 1.0] {
+                        for dy in [-10.0_f32, 10.0] {
+                            let p = egui::pos2(c.x + sx * 28.0, c.y + dy);
+                            curve(
+                                egui::pos2(c.x + sx * 13.0, c.y),
+                                egui::pos2(p.x - sx * 9.0, p.y),
+                            );
+                            outline(p, 16.0, 7.0);
+                            line(egui::pos2(p.x + sx * 8.0, p.y), egui::pos2(p.x + sx * 11.0, p.y));
+                            outline(egui::pos2(p.x + sx * 16.0, p.y), 8.0, 6.0);
+                        }
+                    }
+                }
+                BasicStyle::SketchEllipse => {
+                    let oval = |p: egui::Pos2, w: f32, h: f32, fill| {
+                        let pts: Vec<egui::Pos2> = (0..36)
+                            .map(|k| {
+                                let a = std::f32::consts::TAU * k as f32 / 36.0;
+                                egui::pos2(p.x + w * 0.5 * a.cos(), p.y + h * 0.5 * a.sin())
+                            })
+                            .collect();
+                        painter.add(egui::Shape::convex_polygon(
+                            pts,
+                            fill,
+                            egui::Stroke::NONE,
+                        ));
+                    };
+                    oval(c, 30.0, 14.0, theme.accent);
+                    for sx in [-1.0_f32, 1.0] {
+                        for dy in [-10.0_f32, 10.0] {
+                            let p = egui::pos2(c.x + sx * 27.0, c.y + dy);
+                            curve(
+                                egui::pos2(c.x + sx * 15.0, c.y),
+                                egui::pos2(p.x - sx * 9.0, p.y),
+                            );
+                            oval(p, 16.0, 8.0, theme.dim);
+                            line(egui::pos2(p.x + sx * 8.0, p.y), egui::pos2(p.x + sx * 13.0, p.y));
+                            rule(egui::pos2(p.x + sx * 17.0, p.y), 7.0);
+                        }
+                    }
+                }
+                BasicStyle::SpineRight => {
+                    let root = egui::pos2(area.left() + 12.0, c.y);
+                    node(root, 18.0, 9.0, theme.accent);
+                    let trunk = egui::pos2(area.left() + area.width() * 0.42, c.y);
+                    line(egui::pos2(root.x + 9.0, root.y), trunk);
+                    line(egui::pos2(trunk.x, c.y - 13.0), egui::pos2(trunk.x, c.y + 13.0));
+                    for dy in [-13.0_f32, -4.5, 4.5, 13.0] {
+                        let p = egui::pos2(area.right() - 24.0, c.y + dy);
+                        line(egui::pos2(trunk.x, p.y), egui::pos2(p.x - 8.0, p.y));
+                        node(p, 16.0, 5.0, theme.dim);
+                        line(egui::pos2(p.x + 8.0, p.y), egui::pos2(p.x + 14.0, p.y));
+                        dot_bar(egui::pos2(p.x + 18.0, p.y), 6.0);
+                    }
+                }
+                BasicStyle::LongLine => {
+                    let root = egui::pos2(area.left() + 12.0, c.y);
+                    node(root, 18.0, 9.0, theme.accent);
+                    for dy in [-13.0_f32, -4.5, 4.5, 13.0] {
+                        let y = c.y + dy;
+                        let p = egui::pos2(area.right() - 8.0, y);
+                        curve(egui::pos2(root.x + 9.0, root.y), egui::pos2(p.x - 28.0, y));
+                        soft(egui::pos2(p.x - 28.0, y), p);
+                        dot_bar(egui::pos2(p.x - 18.0, y - 4.0), 12.0);
+                    }
+                }
+                BasicStyle::CapsuleRight => {
+                    let root = egui::pos2(area.left() + 16.0, c.y);
+                    let rr = egui::Rect::from_center_size(root, egui::vec2(26.0, 11.0));
                     painter.rect_filled(rr, 5.5, egui::Color32::WHITE);
                     painter.rect_stroke(
                         rr,
@@ -279,22 +268,250 @@ pub(crate) fn paint_mind_skeleton_glyph(
                         egui::Stroke::new(1.1, theme.accent),
                         egui::StrokeKind::Inside,
                     );
-                    for dy in [-10.0_f32, 10.0] {
-                        let p = egui::pos2(area.right() - 17.0, c.y + dy);
-                        painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                            [
-                                egui::pos2(root.x + 12.0, root.y),
-                                egui::pos2(root.x + 26.0, root.y),
-                                egui::pos2(p.x - 24.0, p.y),
-                                egui::pos2(p.x - 10.0, p.y),
-                            ],
-                            false,
-                            egui::Color32::TRANSPARENT,
-                            ink,
-                        ));
-                        rule(p, 22.0);
+                    for dy in [-13.0_f32, -4.5, 4.5, 13.0] {
+                        let y = c.y + dy;
+                        let p = egui::pos2(area.right() - 28.0, y);
+                        curve(egui::pos2(rr.right(), c.y), p);
+                        dot_bar(egui::pos2(p.x + 8.0, y), 12.0);
+                        line(egui::pos2(p.x + 14.0, y), egui::pos2(p.x + 19.0, y));
+                        dot_bar(egui::pos2(p.x + 22.0, y), 6.0);
                     }
                 }
+                BasicStyle::CardRight => {
+                    let root = egui::pos2(area.left() + 14.0, c.y);
+                    let rr = egui::Rect::from_center_size(root, egui::vec2(24.0, 12.0));
+                    painter.rect_filled(rr, 2.5, egui::Color32::WHITE);
+                    painter.rect_stroke(
+                        rr,
+                        2.5,
+                        egui::Stroke::new(1.1, theme.accent),
+                        egui::StrokeKind::Inside,
+                    );
+                    for (k, dy) in [-13.0_f32, -4.5, 4.5, 13.0].iter().enumerate() {
+                        let y = c.y + dy;
+                        let p = egui::pos2(area.right() - 24.0, y);
+                        let sy = rr.top() + rr.height() * (k as f32 + 0.5) / 4.0;
+                        curve(egui::pos2(rr.right(), sy), egui::pos2(p.x - 10.0, y));
+                        node(p, 16.0, 5.0, theme.dim);
+                        line(egui::pos2(p.x + 8.0, y), egui::pos2(p.x + 14.0, y));
+                        dot_bar(egui::pos2(p.x + 18.0, y), 6.0);
+                    }
+                }
+                BasicStyle::BrushRight => {
+                    let root = egui::pos2(area.left() + 14.0, c.y);
+                    node(root, 22.0, 11.0, theme.accent);
+                    for k in 0..3 {
+                        let y = root.y - 3.0 + k as f32 * 3.0;
+                        painter.line_segment(
+                            [egui::pos2(root.x - 8.0, y), egui::pos2(root.x + 8.0, y)],
+                            egui::Stroke::new(1.0, egui::Color32::WHITE),
+                        );
+                    }
+                    for dy in [-13.0_f32, -4.5, 4.5, 13.0] {
+                        let y = c.y + dy;
+                        let p = egui::pos2(area.right() - 24.0, y);
+                        curve(egui::pos2(root.x + 11.0, root.y), egui::pos2(p.x - 10.0, y));
+                        node(p, 16.0, 5.0, theme.dim);
+                        line(egui::pos2(p.x + 8.0, y), egui::pos2(p.x + 14.0, y));
+                        dot_bar(egui::pos2(p.x + 18.0, y), 6.0);
+                    }
+                }
+                BasicStyle::HatchRight => {
+                    let root = egui::pos2(area.left() + 14.0, c.y);
+                    node(root, 22.0, 11.0, theme.accent);
+                    for k in 0..3 {
+                        painter.line_segment(
+                            [
+                                egui::pos2(root.x - 8.0 + k as f32 * 5.0, root.y + 5.0),
+                                egui::pos2(root.x - 2.0 + k as f32 * 5.0, root.y - 5.0),
+                            ],
+                            egui::Stroke::new(0.9, egui::Color32::WHITE),
+                        );
+                    }
+                    for dy in [-13.0_f32, -4.5, 4.5, 13.0] {
+                        let y = c.y + dy;
+                        let p = egui::pos2(area.right() - 24.0, y);
+                        curve(egui::pos2(root.x + 11.0, root.y), egui::pos2(p.x - 10.0, y));
+                        node(p, 16.0, 5.0, theme.dim);
+                        line(egui::pos2(p.x + 8.0, y), egui::pos2(p.x + 14.0, y));
+                        dot_bar(egui::pos2(p.x + 18.0, y), 6.0);
+                    }
+                }
+            }
+        }
+        MindSkeleton::Bracket(kind) => {
+            // 括号图：根在左，一条分组花括号串起两个分支，每个分支再带两个子主题。
+            let cy = c.y;
+            let root_x = area.left() + 12.0;
+            let spine = area.left() + area.width() * 0.40;
+            let branch_x = spine + 9.0;
+            let branch_w = 17.0;
+            let child_x = area.left() + area.width() * 0.78;
+            let rows = [cy - 13.0, cy + 13.0];
+            let sub_off = 4.5;
+            let light = egui::Color32::from_rgb(0xDA, 0xE1, 0xEA);
+            let brace = |spine_x: f32, top: f32, cusp: f32, bottom: f32, tip: f32, stroke| {
+                let k = ((cusp - top).abs() / 2.0).clamp(2.0, 5.0);
+                let beziers = [
+                    [
+                        egui::pos2(spine_x + tip, top),
+                        egui::pos2(spine_x, top),
+                        egui::pos2(spine_x, top + k),
+                        egui::pos2(spine_x - tip * 0.7, cusp),
+                    ],
+                    [
+                        egui::pos2(spine_x - tip * 0.7, cusp),
+                        egui::pos2(spine_x, bottom - k),
+                        egui::pos2(spine_x, bottom),
+                        egui::pos2(spine_x + tip, bottom),
+                    ],
+                ];
+                for pts in beziers {
+                    painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                        pts,
+                        false,
+                        egui::Color32::TRANSPARENT,
+                        stroke,
+                    ));
+                }
+            };
+            // 根节点：卡片 / 双横线 / 手绘圆。
+            match kind {
+                BracketStyle::Card => {
+                    node(
+                        egui::pos2(root_x, cy),
+                        19.0,
+                        8.0,
+                        theme.accent,
+                    );
+                }
+                BracketStyle::Text => {
+                    painter.line_segment(
+                        [
+                            egui::pos2(root_x - 9.0, cy - 2.5),
+                            egui::pos2(root_x + 7.0, cy - 2.5),
+                        ],
+                        egui::Stroke::new(2.6, theme.dim),
+                    );
+                    painter.line_segment(
+                        [
+                            egui::pos2(root_x - 9.0, cy + 3.0),
+                            egui::pos2(root_x + 11.0, cy + 3.0),
+                        ],
+                        egui::Stroke::new(2.6, theme.accent),
+                    );
+                }
+                BracketStyle::Sketch => {
+                    let pts: Vec<egui::Pos2> = (0..28)
+                        .map(|k| {
+                            let a = std::f32::consts::TAU * k as f32 / 28.0;
+                            let r = 8.5 + ((k as f32 * 2.1).sin() * 0.7);
+                            egui::pos2(root_x + r * a.cos(), cy + r * a.sin())
+                        })
+                        .collect();
+                    painter.add(egui::Shape::convex_polygon(
+                        pts,
+                        theme.accent,
+                        egui::Stroke::NONE,
+                    ));
+                    for dy in [-3.0_f32, 2.0] {
+                        painter.line_segment(
+                            [
+                                egui::pos2(root_x - 6.0, cy + dy),
+                                egui::pos2(root_x + 6.0, cy + dy - 3.0),
+                            ],
+                            egui::Stroke::new(1.0, egui::Color32::from_white_alpha(150)),
+                        );
+                    }
+                }
+            }
+            // 分组花括号：从根指向两个分支。
+            brace(spine, rows[0], cy, rows[1], 4.5, ink);
+            for &row in &rows {
+                match kind {
+                    BracketStyle::Card => {
+                        painter.rect_filled(
+                            egui::Rect::from_min_size(
+                                egui::pos2(branch_x, row - 3.0),
+                                egui::vec2(branch_w, 6.0),
+                            ),
+                            2.5,
+                            theme.dim,
+                        );
+                    }
+                    BracketStyle::Text => {
+                        painter.rect_filled(
+                            egui::Rect::from_min_size(
+                                egui::pos2(branch_x, row - 3.6),
+                                egui::vec2(branch_w * 0.9, 3.4),
+                            ),
+                            1.5,
+                            light,
+                        );
+                        painter.line_segment(
+                            [
+                                egui::pos2(branch_x, row + 2.4),
+                                egui::pos2(branch_x + branch_w * 0.9, row + 2.4),
+                            ],
+                            egui::Stroke::new(1.7, theme.accent),
+                        );
+                    }
+                    BracketStyle::Sketch => {
+                        painter.rect_filled(
+                            egui::Rect::from_min_size(
+                                egui::pos2(branch_x, row - 3.4),
+                                egui::vec2(branch_w, 6.8),
+                            ),
+                            3.2,
+                            theme.dim,
+                        );
+                        painter.line_segment(
+                            [
+                                egui::pos2(branch_x + 3.0, row + 2.0),
+                                egui::pos2(branch_x + branch_w - 3.0, row - 1.0),
+                            ],
+                            egui::Stroke::new(1.0, egui::Color32::from_white_alpha(140)),
+                        );
+                    }
+                }
+                // 分支到子主题的小花括号。
+                let spine2 = branch_x + branch_w + 4.0;
+                brace(spine2, row - sub_off, row, row + sub_off, 3.2, ink);
+                for (k, dy) in [-sub_off, sub_off].into_iter().enumerate() {
+                    let w = if k == 0 { 9.0 } else { 11.0 };
+                    painter.rect_filled(
+                        egui::Rect::from_min_size(
+                            egui::pos2(child_x, row + dy - 1.2),
+                            egui::vec2(w, 2.4),
+                        ),
+                        1.2,
+                        light,
+                    );
+                }
+            }
+            if kind.sketch() {
+                // 右上角的纸张小角标，呼应手绘样式的白方框。
+                let sq = egui::Rect::from_min_size(
+                    egui::pos2(area.right() - 17.0, area.top() + 3.0),
+                    egui::vec2(13.0, 13.0),
+                );
+                painter.rect_filled(sq, 2.0, egui::Color32::WHITE);
+                painter.rect_stroke(
+                    sq,
+                    2.0,
+                    egui::Stroke::new(1.0, egui::Color32::from_rgb(0xED, 0xF1, 0xF6)),
+                    egui::StrokeKind::Inside,
+                );
+                painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
+                    [
+                        egui::pos2(sq.right() - 3.0, sq.bottom() + 1.0),
+                        egui::pos2(sq.right() + 1.5, sq.bottom() - 2.0),
+                        egui::pos2(sq.right() + 1.0, sq.bottom() + 3.0),
+                    ],
+                    false,
+                    egui::Color32::TRANSPARENT,
+                    egui::Stroke::new(1.0, theme.dim),
+                ));
             }
         }
         MindSkeleton::ArcFan => {
