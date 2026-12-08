@@ -1,4 +1,5 @@
 use super::*;
+use crate::render::{CircleStyle, MatrixStyle};
 
 /// 选中基础样式时套用的预设：方向、间距，以及各样式特有的默认。
 /// 主题配色由用户自己控制，切换骨架不应把用户选好的配色覆盖掉。
@@ -15,7 +16,8 @@ pub(crate) fn apply_basic_style_defaults(style: &mut MindStyle, kind: BasicStyle
         50.0
     };
     style.branch_gap_v = if kind == BasicStyle::TaperLine {
-        200.0
+        // 锥形分支的一级孩子共用一条锥形主干，间距过大会把同侧分支拉得太散。
+        80.0
     } else if kind.two_sided() {
         48.0
     } else {
@@ -31,8 +33,8 @@ pub(crate) fn apply_basic_style_defaults(style: &mut MindStyle, kind: BasicStyle
     };
     // 所有基础样式统一走项目曲线算法，默认连线类型设为曲线。
     style.connector = MindConnector::Curve;
-    // 切换骨架时回到自动布局，避免沿用上一个骨架的自由布局状态。
-    style.free_layout = false;
+    // 切换骨架时恢复默认的自由布局，分支仍可直接拖动。
+    style.free_layout = true;
     // 中心主题始终显式加粗。
     style.set_node_bold(0, true);
     // 锥形分支默认由粗渐细，其它基础样式先保持等宽。
@@ -46,7 +48,7 @@ pub(crate) fn apply_basic_style_defaults(style: &mut MindStyle, kind: BasicStyle
 }
 
 /// 骨架画廊分组：家族名 + (骨架, 方向, 卡片名)。
-pub(crate) const SKELETON_GROUPS: [(&str, &[(MindSkeleton, MindDir, &str)]); 8] = [
+pub(crate) const SKELETON_GROUPS: [(&str, &[(MindSkeleton, MindDir, &str)]); 11] = [
     (
         "基础思维导图",
         &[
@@ -59,37 +61,42 @@ pub(crate) const SKELETON_GROUPS: [(&str, &[(MindSkeleton, MindDir, &str)]); 8] 
             (
                 MindSkeleton::Basic(BasicStyle::RoundRule),
                 MindDir::Both,
-                "圆角分支",
+                "圆角托线",
             ),
             (
                 MindSkeleton::Basic(BasicStyle::SharpRule),
                 MindDir::Both,
-                "尖角分支",
+                "斜线托线",
             ),
             (
                 MindSkeleton::Basic(BasicStyle::HollowCards),
                 MindDir::Both,
-                "空心卡片",
+                "空心线框",
             ),
             (
                 MindSkeleton::Basic(BasicStyle::SketchEllipse),
                 MindDir::Both,
                 "手绘椭圆",
             ),
+        ],
+    ),
+    (
+        "逻辑图",
+        &[
             (
                 MindSkeleton::Basic(BasicStyle::SpineRight),
                 MindDir::Right,
-                "竖干分支",
+                "主干分支",
             ),
             (
                 MindSkeleton::Basic(BasicStyle::LongLine),
                 MindDir::Right,
-                "长线分支",
+                "长线托线",
             ),
             (
                 MindSkeleton::Basic(BasicStyle::CapsuleRight),
                 MindDir::Right,
-                "空心胶囊",
+                "胶囊分支",
             ),
             (
                 MindSkeleton::Basic(BasicStyle::CardRight),
@@ -129,7 +136,7 @@ pub(crate) const SKELETON_GROUPS: [(&str, &[(MindSkeleton, MindDir, &str)]); 8] 
         ],
     ),
     (
-        "树状图",
+        "树形图",
         &[
             (MindSkeleton::TreeRight, MindDir::Right, "向右"),
             (MindSkeleton::TreeLeft, MindDir::Right, "向左"),
@@ -175,15 +182,32 @@ pub(crate) const SKELETON_GROUPS: [(&str, &[(MindSkeleton, MindDir, &str)]); 8] 
         &[
             (MindSkeleton::TreeTableDown, MindDir::Right, "向下"),
             (MindSkeleton::TreeTableRight, MindDir::Right, "向右"),
+            (MindSkeleton::TreeTableSketch, MindDir::Right, "手绘"),
         ],
     ),
     (
-        "其他",
+        "网格图",
         &[
             (MindSkeleton::Radial, MindDir::Both, "中心放射"),
             (MindSkeleton::Network, MindDir::Both, "网络"),
             (MindSkeleton::Star, MindDir::Both, "星形"),
             (MindSkeleton::CenterMap, MindDir::Both, "中心导图"),
+        ],
+    ),
+    (
+        "矩阵图",
+        &[
+            (MindSkeleton::Matrix(MatrixStyle::Classic), MindDir::Right, "矩阵图·彩色"),
+            (MindSkeleton::Matrix(MatrixStyle::Brace), MindDir::Right, "矩阵图·花括号"),
+            (MindSkeleton::Matrix(MatrixStyle::Card), MindDir::Right, "矩阵图·方框"),
+        ],
+    ),
+    (
+        "圆形图",
+        &[
+            (MindSkeleton::Circle(CircleStyle::Fan), MindDir::Both, "扇形放射"),
+            (MindSkeleton::Circle(CircleStyle::Circle), MindDir::Both, "圆形"),
+            (MindSkeleton::Circle(CircleStyle::Bubble), MindDir::Both, "气泡"),
         ],
     ),
 ];

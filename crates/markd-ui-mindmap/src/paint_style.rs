@@ -149,7 +149,7 @@ pub fn node_paint(style: &MindStyle, theme: &Theme, meta: &NodeMeta, idx: usize)
     let branch = style
         .theme
         .color(meta.branch, mind_palette_color(theme, meta.branch));
-    let canvas = style.bg.unwrap_or(Color32::WHITE);
+    let canvas = style.canvas_color();
     // 参考 MindMaster：只有中心主题用实色，其余分支是白卡片 + 浅灰描边，
     // 层次靠留白和连线表达，不靠大块颜色堆叠。
     let card = if luminance(canvas) < 0.5 {

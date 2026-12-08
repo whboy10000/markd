@@ -1,4 +1,5 @@
 use crate::prelude::*;
+use crate::marks::{MARK_SIZE, MarkShape, mark_shapes};
 use super::*;
 
 /// 折叠徽标文字：有子节点时显示数量，空分支仍显示「+」。
@@ -8,6 +9,57 @@ pub(crate) fn collapse_badge_label(count: usize) -> String {
     } else {
         count.to_string()
     }
+}
+
+/// 在所有骨架的节点专用绘制之前调用：标记是矢量图形，与骨架无关。
+/// 标记位置固定在节点框左侧，文字由各骨架绘制时按 mark_w 右移。
+fn paint_node_mark(
+    p: &egui::Painter,
+    layout: &MindLayout,
+    i: usize,
+    r: Rect,
+    zoom: f32,
+    depth: usize,
+) -> f32 {
+    let Some(glyph) = &layout.marks[i] else { return 0.0 };
+    let mark_w = (MARK_SIZE + 4.0) * zoom;
+    let mc = Pos2::new(
+        r.left() + (node_padding(depth, zoom).0 * 0.5).max(6.0 * zoom) + MARK_SIZE * 0.5 * zoom,
+        r.center().y,
+    );
+    for shape in mark_shapes(glyph, mc, zoom) {
+        match shape {
+            MarkShape::Disc(c, rad, col) => {
+                p.circle_filled(c, rad, col);
+            }
+            MarkShape::Ring(c, rad, col, w) => {
+                p.circle_stroke(c, rad, Stroke::new(w, col));
+            }
+            MarkShape::Sector(pts, col) => {
+                p.add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+            }
+            MarkShape::Text(c, text, size, col) => {
+                p.text(
+                    c,
+                    egui::Align2::CENTER_CENTER,
+                    text,
+                    FontId::proportional(size),
+                    col,
+                );
+            }
+            MarkShape::Line(pts, col, w) => {
+                p.add(egui::Shape::line(pts, Stroke::new(w, col)));
+            }
+            MarkShape::RiPoly(polys, col) => {
+                for poly in polys {
+                    if poly.len() >= 3 {
+                        p.add(egui::Shape::convex_polygon(poly, col, Stroke::NONE));
+                    }
+                }
+            }
+        }
+    }
+    mark_w
 }
 
 pub fn paint_mindmap(
@@ -127,7 +179,7 @@ pub fn paint_mindmap(
         if editing && style.bg_image.is_none() {
             // 细点网格：只画视口内的点，滚动时跟随内容移动，像 WPS 的画布一样安静。
             let step = (22.0 * zoom).max(12.0);
-            let dot = if luminance(style.bg.unwrap_or(Color32::WHITE)) < 0.45 {
+            let dot = if luminance(style.canvas_color()) < 0.45 {
                 Color32::from_white_alpha(24)
             } else {
                 Color32::from_black_alpha(20)
@@ -180,7 +232,7 @@ pub fn paint_mindmap(
                     rainbow_color(style.rainbow_palette, org_rainbow_index(style.skeleton, n.branch))
                 } else {
                     style.line.unwrap_or_else(|| {
-                        let canvas = style.bg.unwrap_or(Color32::WHITE);
+                        let canvas = style.canvas_color();
                         mix(canvas, theme.text, 0.26)
                     })
                 };
@@ -264,7 +316,7 @@ pub fn paint_mindmap(
                 let pill =
                     Rect::from_center_size(peak, egui::vec2(estimate + 12.0 * zoom, 18.0 * zoom));
                 let radius = (5.0 * zoom).min(pill.height() / 2.0);
-                p.rect_filled(pill, radius, style.bg.unwrap_or(Color32::WHITE));
+                p.rect_filled(pill, radius, style.canvas_color());
                 p.rect_stroke(
                     pill,
                     radius,
@@ -294,7 +346,7 @@ pub fn paint_mindmap(
             if !r.intersects(visible) {
                 continue;
             }
-            let canvas = style.bg.unwrap_or(Color32::WHITE);
+            let canvas = style.canvas_color();
             let color = style.line.unwrap_or_else(|| mix(canvas, theme.text, 0.30));
             let radius = (12.0 * zoom).min(r.height() / 2.0);
             paint_dashed_round_rect(
@@ -318,6 +370,8 @@ pub fn paint_mindmap(
             if !r.intersects(visible) {
                 continue;
             }
+            // 标记与骨架无关，统一在这里画；返回文字需要右移的宽度。
+            let mark_w = paint_node_mark(p, &layout, i, r, zoom, n.depth);
             // 鱼形鱼骨图的中心主题直接写在鱼头里，不画节点底框。
             if style.skeleton.fishbone_fish() && n.depth == 0 {
                 if hide_text {
@@ -346,6 +400,7 @@ pub fn paint_mindmap(
                     zoom,
                     selected,
                     hide_text,
+                    mark_w,
                 );
                 continue;
             }
@@ -360,6 +415,66 @@ pub fn paint_mindmap(
                     zoom,
                     selected,
                     hide_text,
+                    mark_w,
+                );
+                continue;
+            }
+            if style.skeleton.is_circle() {
+                paint_circle_node(
+                    p,
+                    style,
+                    n,
+                    r,
+                    &layout.galleys[i],
+                    zoom,
+                    selected,
+                    hide_text,
+                    mark_w,
+                );
+                continue;
+            }
+            if style.skeleton.is_matrix() {
+                paint_matrix_node(
+                    p,
+                    style,
+                    theme,
+                    n,
+                    r,
+                    &layout.galleys[i],
+                    zoom,
+                    selected,
+                    hide_text,
+                    mark_w,
+                );
+                continue;
+            }
+            if style.skeleton.is_tree_table() {
+                paint_tree_table_node(
+                    p,
+                    style,
+                    theme,
+                    n,
+                    r,
+                    &layout.galleys[i],
+                    zoom,
+                    selected,
+                    hide_text,
+                    mark_w,
+                );
+                continue;
+            }
+            if style.skeleton.is_tree() {
+                paint_tree_node(
+                    p,
+                    style,
+                    theme,
+                    n,
+                    r,
+                    &layout.galleys[i],
+                    zoom,
+                    selected,
+                    hide_text,
+                    mark_w,
                 );
                 continue;
             }
@@ -375,6 +490,7 @@ pub fn paint_mindmap(
                     zoom,
                     selected,
                     hide_text,
+                    mark_w,
                 );
                 continue;
             }
@@ -396,8 +512,8 @@ pub fn paint_mindmap(
             // 节点内水平对齐：按字形宽度贴着左 / 中 / 右，留出内边距。
             let inset = (node_padding(n.depth, zoom).0 * 0.5).max(6.0 * zoom);
             let x = match style.align {
-                MindTextAlign::Left => r.left() + inset,
-                MindTextAlign::Center => r.center().x - g.size().x / 2.0,
+                MindTextAlign::Left => r.left() + inset + mark_w,
+                MindTextAlign::Center => r.center().x - g.size().x / 2.0 + mark_w * 0.5,
                 MindTextAlign::Right => r.right() - inset - g.size().x,
             };
             p.galley(
@@ -496,7 +612,7 @@ pub fn paint_mindmap(
                 .theme
                 .color(meta.branch, mind_palette_color(theme, meta.branch));
             let text_color = style.text_color.unwrap_or_else(|| contrast_text(fill));
-            let canvas = style.bg.unwrap_or(Color32::WHITE);
+            let canvas = style.canvas_color();
             let brace_color = style.line.unwrap_or_else(|| mix(canvas, theme.text, 0.26));
             paint_summary_brace(
                 p,
@@ -574,6 +690,39 @@ pub fn paint_mindmap(
                 g,
                 Color32::WHITE,
             );
+        }
+
+        // 标签：节点下方一排浅灰 chip，可多选，由 @tag 数据驱动。
+        for tag in &layout.tags {
+            if hidden.get(tag.node).copied().unwrap_or(false) {
+                continue;
+            }
+            for (r, g) in tag.rects.iter().zip(&tag.galleys) {
+                let r = r.translate(origin.to_vec2());
+                if !r.intersects(visible) {
+                    continue;
+                }
+                let radius = (5.0 * zoom).min(r.height() / 2.0);
+                p.rect_filled(
+                    r,
+                    radius,
+                    Color32::from_rgb(0xF2, 0xF2, 0xF2),
+                );
+                p.rect_stroke(
+                    r,
+                    radius,
+                    Stroke::new((1.0 * zoom).max(0.6), Color32::from_rgb(0xD8, 0xD8, 0xD8)),
+                    egui::StrokeKind::Inside,
+                );
+                p.galley(
+                    Pos2::new(
+                        r.center().x - g.size().x / 2.0,
+                        r.center().y - g.size().y / 2.0,
+                    ),
+                    g.clone(),
+                    Color32::from_rgb(0x66, 0x66, 0x66),
+                );
+            }
         }
 
         if let Some((galley, color)) = watermark {

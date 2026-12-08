@@ -14,7 +14,7 @@ pub(crate) fn mind_canvas_picker(
         *hex = style
             .bg
             .map(color_hex)
-            .unwrap_or_else(|| "FFFFFF".to_string());
+            .unwrap_or_else(|| "FCFCFC".to_string());
     }
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("系统色").strong());
@@ -105,7 +105,7 @@ pub(crate) fn mind_canvas_picker(
     ui.separator();
     mind_more_colors_row(ui, more_open, theme);
     if *more_open {
-        let mut c = style.bg.unwrap_or_else(|| color_of(0xFFFFFF));
+        let mut c = style.bg.unwrap_or_else(|| color_of(0xFCFCFC));
         if egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque) {
             style.bg = Some(c);
             *hex = color_hex(c);
@@ -187,7 +187,7 @@ pub(crate) fn mind_background_picker(
 ) -> bool {
     ui.set_min_width(260.0);
     if hex.is_empty() {
-        *hex = style.bg.map(color_hex).unwrap_or_else(|| "FFFFFF".to_string());
+        *hex = style.bg.map(color_hex).unwrap_or_else(|| "FCFCFC".to_string());
     }
     // 色板：浅色到深色 + 彩色，共 5 行。
     egui::Grid::new("markd_mind_background_palette")
@@ -231,7 +231,7 @@ pub(crate) fn mind_background_picker(
         }
     });
     if *more_open {
-        let mut c = style.bg.unwrap_or_else(|| color_of(0xFFFFFF));
+        let mut c = style.bg.unwrap_or_else(|| color_of(0xFCFCFC));
         if egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque) {
             style.bg = Some(c);
             *hex = color_hex(c);

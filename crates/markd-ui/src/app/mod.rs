@@ -263,10 +263,18 @@ struct MindMapDialog {
     /// 正在画布上直接改文字的节点行；None 表示没有进行中的编辑。
     editing_line: Option<usize>,
     edit_buffer: String,
+    /// 编辑框里隐藏的标记前缀（如 `ri:circle`），提交时原样拼回，避免用户看到源码。
+    edit_mark_prefix: String,
     /// 双击命中的节点矩形，用来把输入框盖在节点原位置上。
     edit_rect: Option<egui::Rect>,
     /// 正在拖动的节点：(行号, 起始中心, 按下坐标, 半宽高)。
     drag: Option<(usize, egui::Vec2, egui::Pos2, egui::Vec2)>,
+    /// 框选起点：必须跨帧保存，否则松开鼠标那一帧起点已丢失，框选永远不生效。
+    box_start: Option<egui::Pos2>,
+    /// 空白拖拽平移的起点，同样跨帧保存。
+    pan_start: Option<egui::Pos2>,
+    /// 平移开始时的滚动偏移。
+    pan_origin: egui::Vec2,
     /// 新建 = None；编辑已有块 = Some(块下标)。
     target_block: Option<usize>,
     /// 顶部功能区标签：0 开始 / 1 样式 / 2 插入（对齐截图里的三页）。
@@ -368,6 +376,8 @@ enum MindPrompt {
     Frame,
     /// 关联两个节点：选择目标节点，可附一段说明。
     Relation,
+    /// 给选中节点打标签：输入区 + 自动排序开关 + 已有标签 chips。
+    Tags,
 }
 
 

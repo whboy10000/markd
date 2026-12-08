@@ -12,6 +12,7 @@ pub const FRAME_PREFIX: &str = "@frame";
 pub const NODE_PREFIX: &str = "@node";
 pub const NODE_BOLD_PREFIX: &str = "@nb";
 pub const ANNOTATION_PREFIX: &str = "@note";
+pub const TAG_PREFIX: &str = "@tag";
 pub const RELATION_PREFIX: &str = "@rel";
 pub const LEGACY_STYLE_PREFIX: &str = "%% markd-style";
 pub const LEGACY_POS_PREFIX: &str = "%% markd-pos";
@@ -169,6 +170,22 @@ pub fn parse_mind_style(code: &str) -> MindStyle {
             }
             continue;
         }
+        if let Some(rest) = line.strip_prefix(TAG_PREFIX) {
+            let mut parts = rest.trim_start().splitn(2, char::is_whitespace);
+            if let (Some(idx), Some(tags)) = (parts.next(), parts.next())
+                && let Ok(idx) = idx.parse::<usize>()
+            {
+                let list: Vec<String> = tags
+                    .split(',')
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .collect();
+                if !list.is_empty() {
+                    style.set_tags(idx, list);
+                }
+            }
+            continue;
+        }
         if let Some(rest) = line.strip_prefix(RELATION_PREFIX) {
             let mut parts = rest.trim_start().splitn(3, char::is_whitespace);
             if let (Some(from), Some(to)) = (parts.next(), parts.next())
@@ -256,6 +273,7 @@ pub fn parse_mind_style(code: &str) -> MindStyle {
                     }
                 }
                 "taper" => style.line_taper = value != "0",
+                "tag-sort" => style.auto_sort_tags = value != "0",
                 "rainbow" => style.rainbow = value != "0",
                 "palette" => {
                     if let Ok(p) = value.parse::<u8>() {
@@ -377,6 +395,10 @@ pub fn with_mind_style(code: &str, style: &MindStyle) -> String {
     }
     if style.line_taper {
         line.push_str(" taper=1");
+    }
+    // 只在确实有标签时写排序开关，避免给没有标签的旧文档凭空加字段。
+    if style.auto_sort_tags && !style.tags.is_empty() {
+        line.push_str(" tag-sort=1");
     }
     if style.rainbow {
         line.push_str(&format!(
@@ -538,6 +560,10 @@ pub fn with_mind_style(code: &str, style: &MindStyle) -> String {
     }
     for (idx, text) in &style.annotations {
         lines.insert(next, format!("{ANNOTATION_PREFIX} {idx} {text}"));
+        next += 1;
+    }
+    for (idx, tags) in &style.tags {
+        lines.insert(next, format!("{TAG_PREFIX} {idx} {}", tags.join(",")));
         next += 1;
     }
     for rel in &style.relations {

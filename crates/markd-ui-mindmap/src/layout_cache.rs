@@ -1,5 +1,6 @@
 use super::*;
 use crate::prelude::*;
+use crate::marks::{MarkGlyph, MARK_SIZE, split_leading_mark};
 
 /// 括号图的字号比例：中心主题明显更大，子主题更小，和参考图一致。
 pub fn bracket_font_scale(depth: usize) -> f32 {
@@ -105,16 +106,21 @@ pub fn cached_layout(
 
     let nodes = parse_mindmap(code);
     // 编号：一级及更深节点按兄弟顺序加前缀，中心主题不编号。
+    // 标记前缀从文字里剥离：emoji 在正文字体里没有字形，直接当文字画会变黑块。
+    let mut marks: Vec<Option<MarkGlyph>> = vec![None; nodes.len()];
     let display_labels: Vec<String> = nodes
         .iter()
         .enumerate()
         .map(|(i, n)| {
+            let (mark, _used, rest) = split_leading_mark(&n.label);
+            marks[i] = mark;
+            let label = rest.to_string();
             let levels = style.numbering_depth.levels();
             if style.numbering == MindNumbering::None || n.depth == 0 || n.depth > levels {
-                n.label.clone()
+                label
             } else {
                 let sib = nodes[..i].iter().filter(|m| m.parent == n.parent).count() + 1;
-                format!("{} {}", style.numbering.format(sib), n.label)
+                format!("{} {}", style.numbering.format(sib), label)
             }
         })
         .collect();
@@ -163,7 +169,8 @@ pub fn cached_layout(
         .iter()
         .zip(&nodes)
         .zip(&display_labels)
-        .map(|((g, n), label)| {
+        .enumerate()
+        .map(|(idx, ((g, n), label))| {
             let (pad_x, pad_y) = if style.skeleton.is_bracket_style() {
                 bracket_padding(n.depth, zoom)
             } else if let Some(kind) = style.skeleton.basic_style() {
@@ -182,8 +189,15 @@ pub fn cached_layout(
                 text_size.x = text_size.x.max(est.x);
                 text_size.y = text_size.y.max(est.y);
             }
+            // 有标记时给自绘图形留出位置（20px + 4px 间距），不挤占文字。
+            let mark_w = if marks[idx].is_some() {
+                (MARK_SIZE + 4.0) * zoom
+            } else {
+                0.0
+            };
             Vec2::new(
-                ((text_size.x + pad_x) * sx + style.shape.bracket_extra() * zoom).max(min_w),
+                ((text_size.x + mark_w + pad_x) * sx + style.shape.bracket_extra() * zoom)
+                    .max(min_w),
                 ((text_size.y + pad_y) * sy).max(min_h),
             )
         })
@@ -506,8 +520,62 @@ pub fn cached_layout(
             zoom,
         );
     }
+    // 圆形图：扇形放射 / 圆形花瓣 / 中心气泡。
+    if style.skeleton.is_circle() {
+        positions = circle_positions(style.skeleton, root, &layout_children, &nodes, zoom);
+    }
+    // 矩阵图：中心跨整行，分支与标签构成二维表格。
+    if style.skeleton.is_matrix() {
+        positions = matrix_cells(style.skeleton, root, &layout_children, &nodes, zoom);
+    }
+    // 树形表格：无缝矩形切割，中心占顶部整行或左侧整列。
+    if style.skeleton.is_tree_table() {
+        positions = tree_table_cells(style.skeleton, root, &layout_children, &nodes, zoom);
+    }
+    // 树形图：中心在上，竖直主干向下，一级分支沿主干交替挂两侧。
+    if style.skeleton.is_tree() && !layout_children[root].is_empty() {
+        // 同步 meta.side：连线颜色与水平折线方向都依赖它。
+        match style.skeleton.tree_side_mode() {
+            TreeSideMode::Left => {
+                for (i, n) in nodes.iter().enumerate() {
+                    if n.depth >= 1 { sides[i] = -1; }
+                }
+            }
+            TreeSideMode::Right => {
+                for (i, n) in nodes.iter().enumerate() {
+                    if n.depth >= 1 { sides[i] = 1; }
+                }
+            }
+            TreeSideMode::AlternateRight => {
+                for (k, &c) in layout_children[root].iter().enumerate() {
+                    let s = if k % 2 == 0 { 1 } else { -1 };
+                    mark_side(c, s, &layout_children, &mut sides);
+                }
+            }
+        }
+        positions = tree_positions(
+            style.skeleton,
+            root,
+            &layout_children,
+            &nodes,
+            &sizes,
+            &xs,
+            style.branch_gap_v * gap_scale,
+            style.child_gap_v * gap_scale,
+            &keys,
+            &mut subtrees,
+            zoom,
+        );
+    }
     let mut size;
-    if vertical || style.skeleton.is_fishbone() || style.skeleton.is_timeline() {
+    if vertical
+        || style.skeleton.is_fishbone()
+        || style.skeleton.is_timeline()
+        || style.skeleton.is_tree()
+        || style.skeleton.is_tree_table()
+        || style.skeleton.is_matrix()
+        || style.skeleton.is_circle()
+    {
         // 组织结构图 / 鱼骨图 / 时间轴按内容包围盒归一化，根不会被放到整块内容的正中。
         let min_x = positions
             .iter()
@@ -551,6 +619,9 @@ pub fn cached_layout(
             } else {
                 (24.0 * zoom, 28.0 * zoom, 24.0 * zoom, 24.0 * zoom)
             }
+        } else if style.skeleton.is_tree_table() || style.skeleton.is_matrix() || style.skeleton.is_circle() {
+            // 表格格子必须无缝贴合，只留一圈统一外边距。
+            (16.0, 16.0, 16.0, 16.0)
         } else {
             (16.0, 16.0, 16.0, 16.0)
         };
@@ -770,7 +841,13 @@ pub fn cached_layout(
             continue;
         }
         let font = FontId::new(
-            style.font_size as f32 * node_font_scale(node.depth) * zoom,
+            style.font_size as f32
+                * if style.skeleton.is_matrix() {
+                    matrix_font_scale(style, node.depth)
+                } else {
+                    tree_table_font_scale(style, node.depth)
+                }
+                * zoom,
             node_font_family(style, node.depth),
         );
         let mut job = LayoutJob::default();
@@ -806,7 +883,13 @@ pub fn cached_layout(
             continue;
         }
         let font = FontId::new(
-            style.font_size as f32 * node_font_scale(node.depth) * zoom,
+            style.font_size as f32
+                * if style.skeleton.is_matrix() {
+                    matrix_font_scale(style, node.depth)
+                } else {
+                    tree_table_font_scale(style, node.depth)
+                }
+                * zoom,
             node_font_family(style, node.depth),
         );
         let mut job = LayoutJob::default();
@@ -830,6 +913,44 @@ pub fn cached_layout(
             node: *idx,
             size: bubble,
             galley,
+        });
+    }
+    // 标签 chip：每个节点的标签横向排在节点下方，尺寸按实际文字排版。
+    let mut tags: Vec<TagLayout> = Vec::new();
+    for (idx, labels) in &style.tags {
+        if labels.is_empty() || hidden.get(*idx).copied().unwrap_or(false) {
+            continue;
+        }
+        let font = FontId::new(
+            (style.font_size as f32 * 0.62 * zoom).max(9.0),
+            node_font_family(style, 0),
+        );
+        let mut rects = Vec::with_capacity(labels.len());
+        let mut galleys = Vec::with_capacity(labels.len());
+        let mut cursor_x = positions[*idx].center.x - positions[*idx].size.x / 2.0;
+        let top = positions[*idx].center.y + positions[*idx].size.y / 2.0 + 5.0 * zoom;
+        for text in labels {
+            let mut job = LayoutJob::default();
+            job.append(
+                text,
+                0.0,
+                TextFormat {
+                    font_id: font.clone(),
+                    color: Color32::PLACEHOLDER,
+                    ..Default::default()
+                },
+            );
+            let galley = ui.fonts_mut(|f| f.layout_job(job));
+            let w = galley.size().x + 12.0 * zoom;
+            let h = galley.size().y + 7.0 * zoom;
+            rects.push(Rect::from_min_size(Pos2::new(cursor_x, top), Vec2::new(w, h)));
+            galleys.push(galley);
+            cursor_x += w + 4.0 * zoom;
+        }
+        tags.push(TagLayout {
+            node: *idx,
+            rects,
+            galleys,
         });
     }
     // 汇总所有节点 / 气泡的外接矩形，必要时整体右移 / 下移，避免被画布边缘裁掉。
@@ -858,11 +979,21 @@ pub fn cached_layout(
     for n in &annotations {
         include(mind_annotation_rect(node_rect_at(n.node), n.size, zoom));
     }
+    for t in &tags {
+        for r in &t.rects {
+            include(*r);
+        }
+    }
     let dx = (8.0 - min_x).max(0.0);
     let dy = (8.0 - min_y).max(0.0);
     if dx > 0.0 || dy > 0.0 {
         for node in &mut positions {
             node.center += egui::vec2(dx, dy);
+        }
+        for t in &mut tags {
+            for r in &mut t.rects {
+                *r = r.translate(egui::vec2(dx, dy));
+            }
         }
         max_x += dx;
         max_y += dy;
@@ -900,6 +1031,8 @@ pub fn cached_layout(
         metas,
         summaries,
         annotations,
+        tags,
+        marks,
         galleys,
         size,
     });

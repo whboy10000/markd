@@ -1,4 +1,5 @@
 use crate::prelude::*;
+use crate::marks::{MARK_SIZE, MarkShape, mark_shapes};
 use super::*;
 
 /// 导出 SVG：复用同一套布局，把节点/连线/水印写成矢量文本。
@@ -37,7 +38,7 @@ pub fn mindmap_svg_with(
     let mut out = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w:.0}\" height=\"{h:.0}\" viewBox=\"0 0 {w:.0} {h:.0}\">"
     );
-    let bg = style.bg.unwrap_or(Color32::WHITE);
+    let bg = style.canvas_color();
     if !transparent {
         out.push_str(&format!(
             "<rect width=\"100%\" height=\"100%\" fill=\"{}\"/>",
@@ -269,6 +270,23 @@ pub fn mindmap_svg_with(
         }
         let node = &layout.nodes[i];
         let r = Rect::from_center_size(node.center, node.size);
+        // 圆形图：圆/扇区/连线由 svg_conn 统一画，这里只输出文字。
+        if style.skeleton.is_circle() {
+            let skip = style.skeleton.circle_style() == Some(CircleStyle::Circle) && n.depth == 0;
+            if !skip {
+                let tc = if n.depth == 0 { Color32::from_rgb(60, 60, 60) } else { Color32::WHITE };
+                out.push_str(&format!(
+                    "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{:.1}\" font-family=\"{}\" fill=\"{}\"{}>{}</text>",
+                    r.center().x, r.center().y,
+                    style.font_size as f32 * circle_font_scale(style, n.depth) * zoom,
+                    if style.mono { "monospace" } else if style.font_family == MindFont::System { "sans-serif" } else { style.font_family.label() },
+                    css(tc),
+                    if style.node_is_bold(i, n.depth) { " font-weight=\"bold\"" } else { "" },
+                    esc(layout.galleys[i].text()),
+                ));
+            }
+            continue;
+        }
         // 鱼形鱼骨图的中心主题直接写在鱼头里，不画节点底框。
         if style.skeleton.fishbone_fish() && n.depth == 0 {
             out.push_str(&format!(
@@ -292,6 +310,15 @@ pub fn mindmap_svg_with(
         } else if style.skeleton.is_bracket_style() {
             // 括号图：三种基本样式的节点形状单独导出。
             Some(emit_bracket_node_svg(&mut out, style, theme, n, r, zoom))
+        } else if style.skeleton.is_matrix() {
+            // 矩阵图：边框由 svg_conn 统一画，这里只填色。
+            Some(emit_matrix_node_svg(&mut out, style, theme, n, r))
+        } else if style.skeleton.is_tree_table() {
+            // 树形表格：无缝矩形格子。
+            Some(emit_tree_table_node_svg(&mut out, style, theme, n, r, zoom))
+        } else if style.skeleton.is_tree() {
+            // 树形图：六种骨架共用竖直主干布局，节点形状各不相同。
+            Some(emit_tree_node_svg(&mut out, style, theme, n, r, zoom))
         } else {
             None
         };
@@ -478,13 +505,59 @@ pub fn mindmap_svg_with(
             }
         }
         }
+        // 标记：自绘图形，emoji 不经过字体渲染。
+        let mark_w = if layout.marks[i].is_some() {
+            (MARK_SIZE + 4.0) * zoom
+        } else {
+            0.0
+        };
+        if let Some(glyph) = &layout.marks[i] {
+            let mc = Pos2::new(
+                r.left() + (node_padding(n.depth, zoom).0 * 0.5).max(6.0 * zoom)
+                    + MARK_SIZE * 0.5 * zoom,
+                r.center().y,
+            );
+            for shape in mark_shapes(glyph, mc, zoom) {
+                match shape {
+                    MarkShape::Disc(c, rad, col) => out.push_str(&format!(
+                        "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\" fill=\"{}\"/>",
+                        c.x, c.y, rad, css(col)
+                    )),
+                    MarkShape::Ring(c, rad, col, w) => out.push_str(&format!(
+                        "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{:.1}\"/>",
+                        c.x, c.y, rad, css(col), w
+                    )),
+                    MarkShape::Sector(pts, col) => {
+                        let attr = pts.iter().map(|q| format!("{:.1},{:.1}", q.x, q.y)).collect::<Vec<_>>().join(" ");
+                        out.push_str(&format!("<polygon points=\"{attr}\" fill=\"{}\"/>", css(col)));
+                    }
+                    MarkShape::Text(c, text, size, col) => out.push_str(&format!(
+                        "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{:.1}\" fill=\"{}\">{}</text>",
+                        c.x, c.y, size, css(col), esc(&text)
+                    )),
+                    MarkShape::Line(pts, col, w) => {
+                        let mut d = format!("M {:.1} {:.1}", pts[0].x, pts[0].y);
+                        for q in &pts[1..] { d.push_str(&format!(" L {:.1} {:.1}", q.x, q.y)); }
+                        out.push_str(&format!("<path d=\"{d}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{:.1}\" stroke-linecap=\"round\"/>", css(col), w));
+                    }
+                    MarkShape::RiPoly(polys, col) => {
+                        for poly in polys {
+                            if poly.len() >= 3 {
+                                let attr = poly.iter().map(|q| format!("{:.1},{:.1}", q.x, q.y)).collect::<Vec<_>>().join(" ");
+                                out.push_str(&format!("<polygon points=\"{attr}\" fill=\"{}\"/>", css(col)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let inset = (node_padding(n.depth, zoom).0 * 0.5).max(6.0 * zoom);
         let (anchor, tx) = if basic_text.is_some() {
             ("middle", r.center().x)
         } else {
             match style.align {
-                MindTextAlign::Left => ("start", r.left() + inset),
-                MindTextAlign::Center => ("middle", r.center().x),
+                MindTextAlign::Left => ("start", r.left() + inset + mark_w),
+                MindTextAlign::Center => ("middle", r.center().x + mark_w * 0.5),
                 MindTextAlign::Right => ("end", r.right() - inset),
             }
         };
@@ -492,6 +565,10 @@ pub fn mindmap_svg_with(
             bracket_font_scale(n.depth)
         } else if style.skeleton.is_basic() {
             basic_font_scale(n.depth)
+        } else if style.skeleton.is_matrix() {
+            matrix_font_scale(style, n.depth)
+        } else if style.skeleton.is_tree_table() {
+            tree_table_font_scale(style, n.depth)
         } else {
             node_font_scale(n.depth)
         };
@@ -587,7 +664,7 @@ pub fn mindmap_svg_with(
             "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{:.1}\" fill=\"{}\">{}</text>",
             pr.center().x,
             pr.center().y,
-            style.font_size as f32 * node_font_scale(meta.depth) * zoom,
+            style.font_size as f32 * tree_table_font_scale(style, meta.depth) * zoom,
             css(text_color),
             esc(s.galley.text()),
         ));
@@ -630,6 +707,22 @@ pub fn mindmap_svg_with(
             esc(note.galley.text()),
         ));
     }
+    // 标签：节点下方一排浅灰 chip。
+    for tag in &layout.tags {
+        for (r, g) in tag.rects.iter().zip(&tag.galleys) {
+            let radius = (5.0 * zoom).min(r.height() / 2.0);
+            out.push_str(&format!(
+                "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"{:.1}\" fill=\"#f2f2f2\" stroke=\"#d8d8d8\" stroke-width=\"{:.1}\"/>",
+                r.min.x, r.min.y, r.width(), r.height(), radius, (1.0 * zoom).max(0.6)
+            ));
+            out.push_str(&format!(
+                "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{:.1}\" fill=\"#666666\">{}</text>",
+                r.center().x, r.center().y,
+                (style.font_size as f32 * 0.62 * zoom).max(9.0),
+                esc(g.text())
+            ));
+        }
+    }
     let wm = style.watermark.trim();
     if !wm.is_empty() {
         out.push_str(&format!(
@@ -645,4 +738,243 @@ pub fn mindmap_svg_with(
     }
     out.push_str("</svg>");
     out
+}
+
+/// 树形图节点的 SVG 形状。与画布的 `paint_tree_node` 共用配色与样式口径，
+/// 返回文字颜色供外层统一输出 `<text>`。
+fn emit_tree_node_svg(
+    out: &mut String,
+    style: &MindStyle,
+    theme: &Theme,
+    n: &NodeMeta,
+    r: Rect,
+    zoom: f32,
+) -> Color32 {
+    fn css(c: Color32) -> String {
+        format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+    }
+    let color = tree_node_color(style, theme, n, n.branch);
+    let canvas = style.canvas_color();
+    let light = if canvas.r() > 128 {
+        mix(color, Color32::WHITE, 0.82)
+    } else {
+        mix(color, canvas, 0.55)
+    };
+    let radius = (6.0 * zoom).min(r.height() / 2.0);
+    let rect = |out: &mut String, fill: Color32, stroke: Option<(Color32, f32)>| {
+        let stroke_attr = stroke
+            .map(|(c, w)| format!(" stroke=\"{}\" stroke-width=\"{w:.1}\"", css(c)))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"{radius:.1}\" fill=\"{}\"{stroke_attr} />",
+            r.min.x, r.min.y, r.width(), r.height(), css(fill)
+        ));
+    };
+    let rule = |out: &mut String, color: Color32, width: f32, dy: f32| {
+        let w = 28.0 * zoom;
+        let x0 = r.center().x - w / 2.0;
+        let y = r.bottom() - 4.0 * zoom + dy;
+        out.push_str(&format!(
+            "<line x1=\"{x0:.1}\" y1=\"{y:.1}\" x2=\"{:.1}\" y2=\"{y:.1}\" stroke=\"{}\" stroke-width=\"{width:.1}\" stroke-linecap=\"round\"/>",
+            x0 + w, css(color)
+        ));
+    };
+    match style.skeleton {
+        MindSkeleton::TreeRight => {
+            let fill = if n.depth >= 2 { light } else { color };
+            rect(out, fill, None);
+            basic_text_on(fill)
+        }
+        MindSkeleton::TreeLeft => {
+            if n.depth == 0 {
+                rule(out, color, 2.2 * zoom, 0.0);
+                rule(out, color, 2.2 * zoom, 5.0 * zoom);
+            } else {
+                rule(out, color, 2.0 * zoom, 0.0);
+            }
+            style.text_color.unwrap_or(theme.text)
+        }
+        MindSkeleton::TreeDown => {
+            // 中心与一级分支才画右下偏移空心边框；二级只有文字 + 横线。
+            let shift = (4.0 * zoom).min(6.0);
+            if n.depth <= 1 {
+                out.push_str(&format!(
+                    "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"{radius:.1}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{:.1}\" />",
+                    r.min.x + shift, r.min.y + shift, r.width(), r.height(),
+                    css(color), (1.4 * zoom).max(1.0)
+                ));
+            }
+            if n.depth <= 1 {
+                rect(out, color, None);
+                basic_text_on(color)
+            } else {
+                rule(out, color, 1.8 * zoom, 1.0);
+                style.text_color.unwrap_or(theme.text)
+            }
+        }
+        MindSkeleton::TreeUp => {
+            let w = if n.depth == 0 { (1.8 * zoom).max(1.0) } else { (1.4 * zoom).max(1.0) };
+            rect(out, canvas, Some((color, w)));
+            style.text_color.unwrap_or_else(|| mix(theme.text, color, 0.25))
+        }
+        MindSkeleton::TreeBoth => {
+            if n.depth <= 1 {
+                rect(out, color, None);
+                basic_text_on(color)
+            } else {
+                rule(out, color, 1.6 * zoom, 1.0);
+                style.text_color.unwrap_or(theme.text)
+            }
+        }
+        MindSkeleton::TreeFan => {
+            if n.depth <= 1 {
+                let pts = tree_brush_rect(r);
+                let attr = pts
+                    .iter()
+                    .map(|q| format!("{:.1},{:.1}", q.x, q.y))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                out.push_str(&format!(
+                    "<polygon points=\"{attr}\" fill=\"{}\" />",
+                    css(color)
+                ));
+                basic_text_on(color)
+            } else {
+                rule(out, color, 1.6 * zoom, 1.0);
+                style.text_color.unwrap_or(theme.text)
+            }
+        }
+        _ => style.text_color.unwrap_or(theme.text),
+    }
+}
+
+/// 树形表格节点的 SVG 格子绘制，与画布共用同一份配色与边框口径。
+fn emit_tree_table_node_svg(
+    out: &mut String,
+    style: &MindStyle,
+    theme: &Theme,
+    n: &NodeMeta,
+    r: Rect,
+    zoom: f32,
+) -> Color32 {
+    fn css(c: Color32) -> String {
+        format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+    }
+    let sketch = style.skeleton.tree_table_sketch();
+    let top = style.skeleton.tree_table_top();
+    let base = tree_branch_color(style, theme, n.branch);
+    let red = MindThemeKind::Terracotta.raw_color(0, base);
+    let green = MindThemeKind::Terracotta.raw_color(1, base);
+    let yellow = MindThemeKind::Terracotta.raw_color(2, base);
+    let orange = MindThemeKind::Terracotta.raw_color(3, base);
+    let pale = MindThemeKind::Terracotta.raw_color(4, base);
+    let (fill, border, text) = if sketch {
+        if n.depth == 0 {
+            (Color32::from_rgb(18, 18, 18), Color32::BLACK, Color32::WHITE)
+        } else {
+            (Color32::WHITE, Color32::BLACK, Color32::BLACK)
+        }
+    } else if top {
+        match n.depth {
+            0 => (red, red, Color32::WHITE),
+            1 => {
+                let f = match n.branch {
+                    1 => green,
+                    2 => yellow,
+                    3 => orange,
+                    4 => pale,
+                    _ => base,
+                };
+                (f, red, Color32::WHITE)
+            }
+            // 细分主题：白底 + 红字。
+            _ => (Color32::WHITE, red, red),
+        }
+    } else {
+        (Color32::WHITE, Color32::BLACK, Color32::BLACK)
+    };
+    out.push_str(&format!(
+        "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"{}\" />",
+        r.min.x, r.min.y, r.width(), r.height(), css(fill)
+    ));
+    if sketch && n.depth == 0 {
+        // 黑板横纹留白。
+        for k in 0..9 {
+            let y = r.min.y + r.height() * (k as f32 + 0.5) / 9.0;
+            let wobble = ((k as f32 * 2.7).sin() * 1.5) * zoom;
+            out.push_str(&format!(
+                "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#ffffff\" stroke-opacity=\"0.27\" stroke-width=\"{:.1}\"/>",
+                r.left() + 2.0 * zoom, y + wobble, r.right() - 2.0 * zoom, y - wobble,
+                (0.7 * zoom).max(0.4)
+            ));
+        }
+    }
+    if sketch {
+        let pts = tree_table_brush_rect(r);
+        let mut d = String::new();
+        for (k, q) in pts.iter().enumerate() {
+            d.push_str(&format!("{} {:.1} {:.1}", if k == 0 { "M" } else { "L" }, q.x, q.y));
+        }
+        d.push_str(" Z");
+        out.push_str(&format!(
+            "<path d=\"{d}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{:.1}\"/>",
+            css(border), (1.2 * zoom).max(1.0)
+        ));
+    } else {
+        out.push_str(&format!(
+            "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{:.1}\"/>",
+            r.min.x, r.min.y, r.width(), r.height(), css(border), (1.2 * zoom).max(1.0)
+        ));
+    }
+    if n.depth >= 2 && (!top || sketch) {
+        red
+    } else {
+        text
+    }
+}
+
+/// 矩阵图节点填色，返回文字颜色。表格边框由 svg_conn 的 matrix_shapes 统一输出。
+fn emit_matrix_node_svg(
+    out: &mut String,
+    style: &MindStyle,
+    theme: &Theme,
+    n: &NodeMeta,
+    r: Rect,
+) -> Color32 {
+    fn css(c: Color32) -> String {
+        format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+    }
+    let Some(kind) = style.skeleton.matrix_style() else {
+        return style.text_color.unwrap_or(theme.text);
+    };
+    let base = tree_branch_color(style, theme, n.branch);
+    let red = MindThemeKind::Terracotta.raw_color(0, base);
+    let green = MindThemeKind::Terracotta.raw_color(1, base);
+    let yellow = MindThemeKind::Terracotta.raw_color(2, base);
+    let orange = MindThemeKind::Terracotta.raw_color(3, base);
+    let (fill, text) = if kind.transposed() {
+        match n.depth {
+            0 => (Color32::from_rgb(12, 12, 12), Color32::WHITE),
+            1 => {
+                let f = match n.branch {
+                    1 => red,
+                    2 => orange,
+                    3 => green,
+                    _ => yellow,
+                };
+                (f, Color32::BLACK)
+            }
+            2 => (Color32::from_rgb(28, 28, 28), Color32::WHITE),
+            _ => (Color32::WHITE, red),
+        }
+    } else if n.depth >= 3 {
+        (Color32::WHITE, red)
+    } else {
+        (Color32::WHITE, Color32::BLACK)
+    };
+    out.push_str(&format!(
+        "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"{}\" />",
+        r.min.x, r.min.y, r.width(), r.height(), css(fill)
+    ));
+    text
 }

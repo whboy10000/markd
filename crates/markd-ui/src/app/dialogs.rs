@@ -1186,10 +1186,11 @@ impl MarkdApp {
                 let mut clicked: Option<(usize, egui::Rect)> = None;
                 let mut double_clicked: Option<(usize, egui::Rect)> = None;
                 let mut drag_start: Option<(usize, egui::Vec2, egui::Pos2, egui::Vec2)> = None;
-                let mut pan_start: Option<egui::Pos2> = None;
-                // 空白画布按下拖拽 = 框选；按住空格 / 平移模式仍是平移。
-                let mut box_start: Option<egui::Pos2> = None;
-                let mut pan_origin = egui::Vec2::ZERO;
+                // 框选 / 平移起点跨帧保存在 dialog 里：drag_started 只在按下那帧上报，
+                // 用局部变量会在松开帧重置为 None，框选完成不了。
+                let mut pan_start = self.mindmap_dialog.pan_start;
+                let mut box_start = self.mindmap_dialog.box_start;
+                let mut pan_origin = self.mindmap_dialog.pan_origin;
                 let mut scroll = self.mindmap_dialog.canvas_scroll;
                 let mut nodes: Vec<(usize, egui::Rect)> = Vec::new();
                 let mut content_size = egui::Vec2::ZERO;
@@ -1930,7 +1931,7 @@ impl MarkdApp {
                                     mind_palette_grid(ui, style.theme, &theme)
                                 {
                                     style.theme = kind;
-                                    style.bg = kind.canvas_bg();
+                                    style.apply_theme_background(kind);
                                     style.clear_positions();
                                     ui.close();
                                 }
@@ -2193,6 +2194,18 @@ impl MarkdApp {
                                     .annotation_of(self.mindmap_selected_index())
                                     .unwrap_or("标注")
                                     .to_string();
+                            }
+                            let r = super::paint::toolbar_box(
+                                ui,
+                                "tag",
+                                "标签",
+                                "给选中节点打标签，可打多个",
+                            );
+                            if r.clicked() {
+                                prompt = Some(super::MindPrompt::Tags);
+                                prompt_text = style
+                                    .tags_of(self.mindmap_selected_index())
+                                    .join(",");
                             }
                             let r = super::paint::toolbar_box(
                                 ui,
@@ -2614,6 +2627,104 @@ impl MarkdApp {
                                     relation_target = None;
                                 }
                             }
+                            super::MindPrompt::Tags => {
+                                // 标签浮窗：标题 + 自动排序开关 + 输入区 + 已有标签 chips。
+                                let target = self.mindmap_selected_index();
+                                let mut close = false;
+                                let mut commit = false;
+                                let mut cancel = false;
+                                egui::Window::new("标签")
+                                    .id(egui::Id::NULL.with("markd_mindmap_tags"))
+                                    .collapsible(false)
+                                    .resizable(false)
+                                    .fade_in(false)
+                                    .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 120.0))
+                                    .show(ctx, |ui| {
+                                        ui.set_min_width(250.0);
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new("标签").strong());
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label("自动排序");
+                                                    if ui
+                                                        .toggle_value(
+                                                            &mut style.auto_sort_tags,
+                                                            "",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        style.resort_tags();
+                                                        // 同步输入框里的顺序。
+                                                        prompt_text =
+                                                            style.tags_of(target).join(",");
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(3.0);
+                                        let resp = ui.add(
+                                            egui::TextEdit::singleline(&mut prompt_text)
+                                                .desired_width(240.0)
+                                                .hint_text("输入标签，多个用逗号分隔"),
+                                        );
+                                        if prompt_was.is_none() {
+                                            resp.request_focus();
+                                        }
+                                        ui.add_space(6.0);
+                                        // 已有标签：点击 chip 从输入区移除。
+                                        let current: Vec<String> = prompt_text
+                                            .split(',')
+                                            .map(|t| t.trim().to_string())
+                                            .filter(|t| !t.is_empty())
+                                            .collect();
+                                        if !current.is_empty() {
+                                            ui.horizontal_wrapped(|ui| {
+                                                for t in &current {
+                                                    if ui.button(t).clicked() {
+                                                        let remain: Vec<String> = current
+                                                            .iter()
+                                                            .filter(|x| *x != t)
+                                                            .cloned()
+                                                            .collect();
+                                                        prompt_text = remain.join(",");
+                                                    }
+                                                }
+                                            });
+                                        }
+                                        ui.add_space(8.0);
+                                        ui.separator();
+                                        ui.horizontal(|ui| {
+                                            if ui.button("确定").clicked()
+                                                || (resp.lost_focus()
+                                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                                            {
+                                                commit = true;
+                                                close = true;
+                                            }
+                                            if ui.button("取消").clicked() {
+                                                cancel = true;
+                                                close = true;
+                                            }
+                                        });
+                                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                            cancel = true;
+                                            close = true;
+                                        }
+                                    });
+                                if commit {
+                                    let tags: Vec<String> = prompt_text
+                                        .split(',')
+                                        .map(|t| t.trim().to_string())
+                                        .filter(|t| !t.is_empty())
+                                        .collect();
+                                    style.set_tags(target, tags);
+                                }
+                                let _ = cancel;
+                                if close {
+                                    prompt = None;
+                                }
+                            }
                             super::MindPrompt::Link => {
                                 // 超链接单独弹窗：输入地址后确认，回车即插入。
                                 let mut close = false;
@@ -2833,39 +2944,63 @@ impl MarkdApp {
                                             egui::CursorIcon::Grab
                                         });
                                     } else if out.hovered.is_some() {
-                                        ui.ctx().set_cursor_icon(if out.response.dragged() {
+                                        // 关闭自由布局后普通分支不能再拖，光标也不应提示可抓取；
+                                        // 中心主题仍可拖动来平移整张画布。
+                                        let draggable = style.free_layout
+                                            || out.hovered.is_some_and(|h| h.line == 0);
+                                        ui.ctx().set_cursor_icon(if !draggable {
+                                            egui::CursorIcon::Default
+                                        } else if out.response.dragged() {
                                             egui::CursorIcon::Grabbing
                                         } else {
                                             egui::CursorIcon::Grab
                                         });
                                     }
-                                    if !pan_mode
-                                        && let Some(hit) = out.drag_started
-                                    {
-                                        let origin =
-                                            (hit.rect.center() - out.rect.min.to_vec2()).to_vec2();
-                                        let pointer = ui
-                                            .input(|i| i.pointer.press_origin())
-                                            .unwrap_or_default();
-                                        if hit.line == 0 {
-                                            self.mindmap_dialog.drag_scroll0 = scroll;
-                                        }
-                                        drag_start = Some((
-                                            hit.line,
-                                            origin,
-                                            pointer,
-                                            hit.rect.size() / 2.0,
-                                        ));
-                                    } else if out.response.drag_started() {
-                                        if pan_mode
-                                            || ui.input(|i| i.modifiers.shift)
-                                        {
-                                            // 平移模式 / Shift + 拖拽空白画布 = 平移整个画布。
-                                            pan_start = ui.input(|i| i.pointer.press_origin());
-                                            pan_origin = scroll;
+                                    if !pan_mode {
+                                        if let Some(hit) = out.drag_started {
+                                            // 自由布局关闭时普通节点不进入拖动；中心主题例外，
+                                            // 它承担画布平移，不受这个开关影响。
+                                            if hit.line == 0 || style.free_layout {
+                                                let origin = (hit.rect.center()
+                                                    - out.rect.min.to_vec2())
+                                                .to_vec2();
+                                                let pointer = ui
+                                                    .input(|i| i.pointer.press_origin())
+                                                    .unwrap_or_default();
+                                                if hit.line == 0 {
+                                                    self.mindmap_dialog.drag_scroll0 = scroll;
+                                                }
+                                                drag_start = Some((
+                                                    hit.line,
+                                                    origin,
+                                                    pointer,
+                                                    hit.rect.size() / 2.0,
+                                                ));
+                                            }
                                         } else {
-                                            box_start =
-                                                ui.input(|i| i.pointer.press_origin());
+                                            // 空白画布：drag_started 只在按下那帧上报，
+                                            // 之后靠跨帧保存的起点延续，直到松开。
+                                            let pointer_down = ui.input(|i| {
+                                                i.pointer.button_down(egui::PointerButton::Primary)
+                                            });
+                                            let begun = out.response.drag_started()
+                                                || ((box_start.is_some()
+                                                    || pan_start.is_some())
+                                                    && pointer_down);
+                                            if begun {
+                                                if pan_mode
+                                                    || ui.input(|i| i.modifiers.shift)
+                                                {
+                                                    if pan_start.is_none() {
+                                                        pan_start =
+                                                            ui.input(|i| i.pointer.press_origin());
+                                                        pan_origin = scroll;
+                                                    }
+                                                } else if box_start.is_none() {
+                                                    box_start =
+                                                        ui.input(|i| i.pointer.press_origin());
+                                                }
+                                            }
                                         }
                                     }
                                 });
@@ -3034,46 +3169,46 @@ impl MarkdApp {
                                         ui.add_space(2.0);
                                         let box_w = ui.available_width();
                                         let (rect, resp) = ui.allocate_exact_size(
-                                            egui::vec2(box_w, 46.0),
+                                            egui::vec2(box_w, 66.0),
                                             egui::Sense::click(),
                                         );
                                         for (dy, alpha) in [(1.0, 10), (3.0, 7), (5.0, 4)] {
                                             ui.painter().rect_filled(
                                                 rect.translate(egui::vec2(0.0, dy)).expand(0.5),
-                                                9.0,
+                                                11.0,
                                                 egui::Color32::from_black_alpha(alpha),
                                             );
                                         }
                                         ui.painter().rect_filled(
                                             rect,
-                                            9.0,
+                                            11.0,
                                             egui::Color32::WHITE,
                                         );
                                         ui.painter().rect_stroke(
                                             rect,
-                                            9.0,
+                                            11.0,
                                             egui::Stroke::new(1.0, theme.border),
                                             egui::StrokeKind::Inside,
                                         );
                                         let icon_rect = egui::Rect::from_min_max(
-                                            rect.min + egui::vec2(24.0, 12.0),
-                                            rect.min + egui::vec2(70.0, 34.0),
+                                            rect.min + egui::vec2(28.0, 15.0),
+                                            rect.min + egui::vec2(80.0, 51.0),
                                         );
                                         paint_mind_skeleton_glyph(
                                             ui.painter(),
                                             icon_rect,
-                                            MindSkeleton::Basic(BasicStyle::Card),
+                                            style.skeleton,
                                             style.dir,
                                             &theme,
                                         );
                                         ui.painter().text(
-                                            egui::pos2(rect.left() + 86.0, rect.center().y),
+                                            egui::pos2(rect.left() + 94.0, rect.center().y),
                                             egui::Align2::LEFT_CENTER,
                                             "思维导图",
                                             egui::FontId::proportional(14.0),
                                             theme.text,
                                         );
-                                        let cx = rect.right() - 16.0;
+                                        let cx = rect.right() - 20.0;
                                         let cy = rect.center().y;
                                         let stroke = egui::Stroke::new(1.5, theme.dim);
                                         ui.painter().line_segment(
@@ -3519,7 +3654,7 @@ impl MarkdApp {
                                                     mind_palette_grid(ui, style.theme, &theme)
                                                 {
                                                     style.theme = kind;
-                                                    style.bg = kind.canvas_bg();
+                                                    style.apply_theme_background(kind);
                                                     style.clear_positions();
                                                     ui.close();
                                                 }
@@ -3560,7 +3695,7 @@ impl MarkdApp {
                                             mind_palette_preview_grid(ui, style.theme, &theme, style.skeleton)
                                         {
                                             style.theme = kind;
-                                            style.bg = kind.canvas_bg();
+                                            style.apply_theme_background(kind);
                                             style.clear_positions();
                                         }
                                     } else if settings_tab == 1 {
@@ -3912,6 +4047,35 @@ impl MarkdApp {
                                             .clicked()
                                         {
                                             style = crate::render::default_mindmap_style();
+                                        }
+                                        ui.add_space(4.0);
+                                        let is_default = self.config.mindmap_default_style.is_some();
+                                        let set_default = ui.add_sized(
+                                            egui::vec2(ui.available_width(), 30.0),
+                                            egui::Button::new(
+                                                egui::RichText::new(if is_default {
+                                                    "更新默认样式"
+                                                } else {
+                                                    "设置默认样式"
+                                                })
+                                                .size(14.0),
+                                            ),
+                                        );
+                                        if set_default
+                                            .on_hover_text(
+                                                "把当前样式保存为新思维导图的默认值，重启后依然生效",
+                                            )
+                                            .clicked()
+                                        {
+                                            // 用 codec 生成完整的 @style 行，只存样式不存大纲。
+                                            let line = crate::render::with_mind_style("", &style)
+                                                .lines()
+                                                .next()
+                                                .unwrap_or("")
+                                                .to_string();
+                                            self.config.mindmap_default_style = Some(line);
+                                            self.config.save();
+                                            self.status = "已将当前样式设为新建思维导图的默认值".to_string();
                                         }
                                     } else {
                                         // 标记：点一下就给选中节点加上前缀图标。
@@ -4613,17 +4777,27 @@ impl MarkdApp {
                     self.mindmap_remap_summaries(&before_edit);
                     self.mindmap_remap_frames(&before_edit);
                     self.mindmap_remap_annotations(&before_edit);
+                    self.mindmap_remap_tags(&before_edit);
                     self.mindmap_remap_relations(&before_edit);
                 }
                 if let Some((_line, _, _, _)) = drag_start {
                     // 先冻结所有节点，拖动过程中只改被拖的那一个。
                     self.mindmap_freeze_positions(&nodes, canvas_origin);
                 }
+                // Ctrl/Cmd + 点击节点：追加 / 取消多选，不进入拖动。
+                // egui 对可拖拽节点在按下那一帧就报 drag_started、不报 clicked，
+                // 所以多选必须在这里处理，否则 Ctrl+点击永远不会 toggle。
+                let additive_drag = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
                 if let Some((line, origin, pointer, half)) = drag_start {
-                    self.mindmap_dialog.selected_line = Some(line);
-                    self.mindmap_dialog.select_all = false;
-                    self.mindmap_dialog.editing_line = None;
-                    self.mindmap_dialog.drag = Some((line, origin, pointer, half));
+                    if additive_drag {
+                        self.mindmap_toggle_selected_line(line);
+                    } else {
+                        self.mindmap_dialog.selected_line = Some(line);
+                        self.mindmap_dialog.select_all = false;
+                        self.mindmap_dialog.selected_lines.clear();
+                        self.mindmap_dialog.editing_line = None;
+                        self.mindmap_dialog.drag = Some((line, origin, pointer, half));
+                    }
                 }
                 if let Some((line, origin, pointer, half)) = self.mindmap_dialog.drag {
                     let released = ctx.input(|i| {
@@ -4672,6 +4846,16 @@ impl MarkdApp {
                         // 往右/下拖内容时，滚动偏移反向减小。
                         self.mindmap_dialog.canvas_scroll = pan_origin - (pos - start);
                     }
+                }
+                // 跨帧状态回写：鼠标松开时清空起点，否则保留供下一帧延续框选 / 平移。
+                let pointer_down = ctx.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
+                if pointer_down {
+                    self.mindmap_dialog.box_start = box_start;
+                    self.mindmap_dialog.pan_start = pan_start;
+                    self.mindmap_dialog.pan_origin = pan_origin;
+                } else {
+                    self.mindmap_dialog.box_start = None;
+                    self.mindmap_dialog.pan_start = None;
                 }
                 // 单击只选中：不清空结构、不进入编辑；双击才进入节点内编辑。
                 if let Some((line, _)) = clicked {

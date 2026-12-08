@@ -195,6 +195,11 @@ pub struct Config {
     #[serde(default)]
     pub confirm_on_exit: bool,
 
+    /// 用户设置的思维导图默认样式：存一整行 `@style ...` 文本。
+    /// None 表示未设置，新建导图时用系统默认样式。
+    #[serde(default)]
+    pub mindmap_default_style: Option<String>,
+
     // ---- 图床：把图片上传到远端仓库，文档里直接写公网 URL ----
     /// 图床平台；`Disabled` 时图片仍写本地路径。
     #[serde(default)]
@@ -379,6 +384,7 @@ impl Default for Config {
             footnote_enabled: true,
             auto_number_heading: false,
             confirm_on_exit: false,
+            mindmap_default_style: None,
             image_host: crate::image_host::ImageHostKind::Disabled,
             image_host_owner: default_image_host_owner(),
             image_host_repo: default_image_host_repo(),

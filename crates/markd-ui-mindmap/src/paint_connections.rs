@@ -25,6 +25,69 @@ pub fn paint_connections(
         paint_basic_connections(p, style, theme, origin, layout, hidden, visible, zoom);
         return;
     }
+    // 树形表格：节点拼成无缝格子，不需要任何连线。
+    if style.skeleton.is_tree_table() {
+        return;
+    }
+    // 圆形图：扇形 / 圆点 / 气泡 + 放射直线，全部由共享几何生成。
+    if style.skeleton.is_circle() {
+        for shape in circle_shapes(style, origin, layout, hidden, zoom) {
+            match shape {
+                CircleShape::Disc(center, r, fill, stroke) => {
+                    p.circle_filled(center, r, fill);
+                    if let Some((c, w)) = stroke {
+                        p.circle_stroke(center, r, Stroke::new(w, c));
+                    }
+                }
+                CircleShape::Ring(center, r, color, w) => {
+                    p.circle_stroke(center, r, Stroke::new(w, color));
+                }
+                CircleShape::Sector(pts, fill) => {
+                    p.add(egui::Shape::convex_polygon(pts, fill, Stroke::NONE));
+                }
+                CircleShape::Line(a, b, color, w) => {
+                    p.line_segment([a, b], Stroke::new(w, color));
+                }
+            }
+        }
+        return;
+    }
+    // 矩阵图：表格边框 + 花括号 / 方框树形细分连线。
+    if style.skeleton.is_matrix() {
+        for shape in matrix_shapes(style, theme, origin, layout, hidden, zoom) {
+            match shape {
+                MatrixShape::Filled(r, color) => {
+                    p.rect_filled(r, 0.0, color);
+                }
+                MatrixShape::Rect(r, color, w) => {
+                    p.rect_stroke(r, 0.0, Stroke::new(w, color), egui::StrokeKind::Inside);
+                }
+                MatrixShape::Line(pts, color, w) => {
+                    if pts.len() >= 2 && Rect::from_points(&pts).expand(w).intersects(visible) {
+                        p.add(egui::Shape::line(pts, Stroke::new(w, color)));
+                    }
+                }
+            }
+        }
+        return;
+    }
+    // 树形图：竖直主干 + 主干到分支的水平折线 + 分支到子树的折线，全部是直线。
+    if style.skeleton.is_tree() {
+        for seg in tree_segments(style, theme, origin, layout, hidden, zoom) {
+            if seg.points.len() < 2 {
+                continue;
+            }
+            let bound = Rect::from_points(&seg.points).expand(seg.width);
+            if !bound.intersects(visible) {
+                continue;
+            }
+            p.add(egui::Shape::line(
+                seg.points,
+                Stroke::new(seg.width, seg.color),
+            ));
+        }
+        return;
+    }
         for (i, n) in layout.metas.iter().enumerate() {
             let Some(parent) = n.parent else { continue };
             if hidden[i] || hidden[parent] {
@@ -123,7 +186,7 @@ pub fn paint_connections(
                             rainbow_color(style.rainbow_palette, org_rainbow_index(style.skeleton, branch))
                         } else {
                             style.line.unwrap_or_else(|| {
-                                let canvas = style.bg.unwrap_or(Color32::WHITE);
+                                let canvas = style.canvas_color();
                                 mix(canvas, theme.text, 0.26)
                             })
                         }

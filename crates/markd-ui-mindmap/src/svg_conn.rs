@@ -23,6 +23,95 @@ pub fn svg_connections(
         emit_basic_connections_svg(out, style, theme, layout, hidden, zoom);
         return;
     }
+    // 圆形图：与画布共用同一份几何。
+    if style.skeleton.is_circle() {
+        for shape in circle_shapes(style, Pos2::ZERO, layout, hidden, zoom) {
+            match shape {
+                CircleShape::Disc(center, r, fill, stroke) => {
+                    out.push_str(&format!(
+                        "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\" fill=\"{}\" />",
+                        center.x, center.y, r, css(fill)
+                    ));
+                    if let Some((c, w)) = stroke {
+                        out.push_str(&format!(
+                            "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{:.1}\"/>",
+                            center.x, center.y, r, css(c), w
+                        ));
+                    }
+                }
+                CircleShape::Ring(center, r, color, w) => {
+                    out.push_str(&format!(
+                        "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{:.1}\"/>",
+                        center.x, center.y, r, css(color), w
+                    ));
+                }
+                CircleShape::Sector(pts, fill) => {
+                    let attr = pts.iter().map(|q| format!("{:.1},{:.1}", q.x, q.y)).collect::<Vec<_>>().join(" ");
+                    out.push_str(&format!("<polygon points=\"{attr}\" fill=\"{}\" />", css(fill)));
+                }
+                CircleShape::Line(a, b, color, w) => {
+                    out.push_str(&format!(
+                        "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"{}\" stroke-width=\"{:.1}\" stroke-linecap=\"round\"/>",
+                        a.x, a.y, b.x, b.y, css(color), w
+                    ));
+                }
+            }
+        }
+        return;
+    }
+    // 树形表格：格子无缝贴合，不输出连线。
+    if style.skeleton.is_tree_table() {
+        return;
+    }
+    // 矩阵图：与画布共用同一份表格边框 / 花括号 / 树形几何。
+    if style.skeleton.is_matrix() {
+        let origin = Pos2::ZERO;
+        for shape in matrix_shapes(style, theme, origin, layout, hidden, zoom) {
+            match shape {
+                MatrixShape::Filled(r, color) => {
+                    out.push_str(&format!(
+                        "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"{}\"/>",
+                        r.min.x, r.min.y, r.width(), r.height(), css(color)
+                    ));
+                }
+                MatrixShape::Rect(r, color, w) => {
+                    out.push_str(&format!(
+                        "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{:.1}\"/>",
+                        r.min.x, r.min.y, r.width(), r.height(), css(color), w
+                    ));
+                }
+                MatrixShape::Line(pts, color, w) => {
+                    if pts.len() < 2 { continue; }
+                    let mut d = format!("M {:.1} {:.1}", pts[0].x, pts[0].y);
+                    for q in &pts[1..] {
+                        d.push_str(&format!(" L {:.1} {:.1}", q.x, q.y));
+                    }
+                    out.push_str(&format!(
+                        "<path d=\"{d}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{:.1}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+                        css(color), w
+                    ));
+                }
+            }
+        }
+        return;
+    }
+    // 树形图：与画布共用同一份直线段几何。
+    if style.skeleton.is_tree() {
+        for seg in tree_segments(style, theme, Pos2::ZERO, layout, hidden, zoom) {
+            if seg.points.len() < 2 {
+                continue;
+            }
+            let mut d = format!("M {:.1} {:.1}", seg.points[0].x, seg.points[0].y);
+            for q in &seg.points[1..] {
+                d.push_str(&format!(" L {:.1} {:.1}", q.x, q.y));
+            }
+            out.push_str(&format!(
+                "<path d=\"{d}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{:.1}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+                css(seg.color), seg.width
+            ));
+        }
+        return;
+    }
     for (i, n) in layout.metas.iter().enumerate() {
         let Some(parent) = n.parent else { continue };
         if hidden[i] || hidden[parent] {
@@ -64,7 +153,7 @@ pub fn svg_connections(
                     rainbow_color(style.rainbow_palette, org_rainbow_index(style.skeleton, branch))
                 } else {
                     style.line.unwrap_or_else(|| {
-                        let canvas = style.bg.unwrap_or(Color32::WHITE);
+                        let canvas = style.canvas_color();
                         mix(canvas, theme.text, 0.26)
                     })
                 }
@@ -153,7 +242,7 @@ pub fn svg_connections(
             rainbow_color(style.rainbow_palette, org_rainbow_index(style.skeleton, n.branch))
         } else {
             style.line.unwrap_or_else(|| {
-                let canvas = style.bg.unwrap_or(Color32::WHITE);
+                let canvas = style.canvas_color();
                 mix(canvas, theme.text, 0.26)
             })
         };

@@ -1,5 +1,6 @@
 use super::*;
 use crate::prelude::*;
+use crate::marks::{MarkShape, mark_from_symbol, mark_shapes, split_leading_mark};
 
 #[test]
 fn fishbone_layout_stays_compact() {
@@ -535,7 +536,12 @@ fn auto_layout_never_overlaps_nodes() {
                     let child = layout.nodes[1].center;
                     let both = skeleton.both_sides(dir) || skeleton == MindSkeleton::CenterMap;
                     let logic = matches!(skeleton, MindSkeleton::Logic | MindSkeleton::LogicLine);
-                    if skeleton.vertical() {
+                    if skeleton.is_tree_table() {
+                        // 树形表格格子无缝贴合，边界相交是设计使然。
+                    } else if skeleton.is_tree() {
+                        // 树形图六种骨架统一：根在上、主干向下，左右只决定分支挂哪侧。
+                        assert!(root.y < child.y, "{skeleton:?} 根应在最上方");
+                    } else if skeleton.vertical() {
                         if skeleton.upward() {
                             assert!(root.y > child.y, "{skeleton:?} 根应在最下方");
                         } else {
@@ -558,6 +564,9 @@ fn auto_layout_never_overlaps_nodes() {
                                 layout.nodes[j].center,
                                 layout.nodes[j].size,
                             );
+                            if skeleton.is_tree_table() {
+                                continue; // 格子无缝贴合，边界相交是设计使然
+                            }
                             assert!(
                                 !a.intersects(b),
                                 "{skeleton:?}/{dir:?} 布局里节点 {i} 与 {j} 重叠：{a:?} / {b:?}"
@@ -935,12 +944,16 @@ fn default_style_uses_curve_connector() {
         Some(true),
         "默认中心主题必须显式加粗"
     );
-    assert!(!style.free_layout, "默认不应开启分支自由布局");
+    assert!(
+        style.free_layout,
+        "默认应开启分支自由布局，用户可以直接拖动节点"
+    );
 }
 
 #[test]
 fn dragging_a_node_enables_free_layout() {
         let mut style = default_mindmap_style();
+        style.free_layout = false;
         assert!(!style.free_layout);
         style.set_position(3, Vec2::new(120.0, 80.0));
         assert!(style.free_layout, "拖动后必须按手动坐标渲染");
@@ -965,7 +978,251 @@ fn taper_line_free_layout_keeps_manual_branch_positions() {
     });
 }
 
-    #[test]
+#[test]
+fn taper_line_compact_gap_keeps_uneven_branches_separated() {
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    let code = "中心主题\n    分支一\n        子一\n        子二\n        子三\n        子四\n    分支二\n        子一\n    分支三\n        子一\n        子二\n    分支四";
+    let style = MindStyle {
+        skeleton: MindSkeleton::Basic(BasicStyle::TaperLine),
+        dir: MindDir::Both,
+        branch_gap_h: 100.0,
+        branch_gap_v: 80.0,
+        child_gap_h: 28.0,
+        child_gap_v: 14.0,
+        ..default_mindmap_style()
+    };
+    egui::__run_test_ui(|ui| {
+        let layout = cached_layout(ui, code, &theme, &style, 1.0);
+        for i in 0..layout.nodes.len() {
+            for j in (i + 1)..layout.nodes.len() {
+                let a = Rect::from_center_size(layout.nodes[i].center, layout.nodes[i].size);
+                let b = Rect::from_center_size(layout.nodes[j].center, layout.nodes[j].size);
+                assert!(
+                    !a.intersects(b),
+                    "紧凑间距下节点不应重叠：{i}/{j} {a:?} vs {b:?}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn taper_line_child_tail_extends_past_the_node_box() {
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    let code = "中心主题\n    分支主题\n        细分一\n        细分二\n        细分三";
+    let style = MindStyle {
+        skeleton: MindSkeleton::Basic(BasicStyle::TaperLine),
+        dir: MindDir::Both,
+        branch_gap_h: 100.0,
+        branch_gap_v: 80.0,
+        child_gap_h: 28.0,
+        child_gap_v: 14.0,
+        ..default_mindmap_style()
+    };
+    let mut svg = String::new();
+    let mut box_right = 0.0_f32;
+    let mut line_y = 0.0_f32;
+    egui::__run_test_ui(|ui| {
+        let layout = cached_layout(ui, code, &theme, &style, 1.0);
+        let r = Rect::from_center_size(layout.nodes[2].center, layout.nodes[2].size);
+        svg = mindmap_svg_with(ui, code, &theme, &style, 1.0, false);
+        // 锥形分支连线压在节点底部外扩 6px 的位置。
+        box_right = r.right();
+        line_y = r.bottom() + 6.0;
+    });
+    let tail_x = box_right + 14.0;
+    assert!(
+        svg.contains(&format!("L {tail_x:.1} {line_y:.1}")),
+        "孙子节点的水平尾线要越过框右缘兜住文字，实际 SVG：{svg}"
+    );
+}
+
+#[test]
+fn round_rule_connector_starts_at_center_side_with_thin_stroke() {
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    let code = "中心主题\n    分支一\n    分支二\n    分支三";
+    let style = MindStyle {
+        skeleton: MindSkeleton::Basic(BasicStyle::RoundRule),
+        ..default_mindmap_style()
+    };
+    let mut svg = String::new();
+    let mut start_x = 0.0_f32;
+    let mut start_y = 0.0_f32;
+    egui::__run_test_ui(|ui| {
+        let layout = cached_layout(ui, code, &theme, &style, 1.0);
+        let root = Rect::from_center_size(layout.nodes[0].center, layout.nodes[0].size);
+        let side = layout.metas[1].side;
+        start_x = if side >= 0 { root.right() } else { root.left() };
+        start_y = root.center().y;
+        svg = mindmap_svg_with(ui, code, &theme, &style, 1.0, false);
+    });
+    assert!(
+        svg.contains(&format!("M {start_x:.1} {start_y:.1}")),
+        "圆角托线应从中心框左右侧中线出线，而不是从顶/底边：{svg}"
+    );
+    assert!(
+        svg.contains("stroke-width=\"2.1\""),
+        "中心到子节点的连接线应是细线：{svg}"
+    );
+    assert!(
+        svg.contains("stroke-width=\"3.0\""),
+        "子节点下方应保留稍粗的托线：{svg}"
+    );
+}
+
+#[test]
+fn sharp_rule_connector_starts_at_center_side_with_thin_stroke() {
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    let code = "中心主题\n    分支一\n    分支二\n    分支三";
+    let style = MindStyle {
+        skeleton: MindSkeleton::Basic(BasicStyle::SharpRule),
+        ..default_mindmap_style()
+    };
+    let mut svg = String::new();
+    let mut start_x = 0.0_f32;
+    let mut start_y = 0.0_f32;
+    egui::__run_test_ui(|ui| {
+        let layout = cached_layout(ui, code, &theme, &style, 1.0);
+        let root = Rect::from_center_size(layout.nodes[0].center, layout.nodes[0].size);
+        let side = layout.metas[1].side;
+        start_x = if side >= 0 { root.right() } else { root.left() };
+        start_y = root.center().y;
+        svg = mindmap_svg_with(ui, code, &theme, &style, 1.0, false);
+    });
+    assert!(
+        svg.contains(&format!("M {start_x:.1} {start_y:.1}")),
+        "斜线托线应从中心框左右侧中线出线：{svg}"
+    );
+    assert!(
+        svg.contains("stroke-width=\"2.1\""),
+        "中心到子节点的连接线应是细线：{svg}"
+    );
+    assert!(
+        svg.contains("stroke-width=\"3.0\""),
+        "子节点下方应保留稍粗的托线：{svg}"
+    );
+}
+
+#[test]
+fn hollow_cards_connector_is_curve_to_child_box_edge() {
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    let code = "中心主题\n    分支一\n    分支二\n    分支三";
+    let style = MindStyle {
+        skeleton: MindSkeleton::Basic(BasicStyle::HollowCards),
+        ..default_mindmap_style()
+    };
+    let mut svg = String::new();
+    let mut end_x = 0.0_f32;
+    let mut end_y = 0.0_f32;
+    egui::__run_test_ui(|ui| {
+        let layout = cached_layout(ui, code, &theme, &style, 1.0);
+        let child = Rect::from_center_size(layout.nodes[1].center, layout.nodes[1].size);
+        let side = layout.metas[1].side;
+        end_x = if side >= 0 { child.left() } else { child.right() };
+        end_y = child.center().y;
+        svg = mindmap_svg_with(ui, code, &theme, &style, 1.0, false);
+    });
+    assert!(
+        svg.contains(&format!("L {end_x:.1} {end_y:.1}")),
+        "曲线应连接到子节点靠近中心的框边：{svg}"
+    );
+    assert!(
+        svg.contains("fill=\"none\" stroke="),
+        "空心线框的子节点应保留描边框：{svg}"
+    );
+}
+
+#[test]
+fn spine_right_grandchild_uses_curve_to_node_edge() {
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    let code = "中心主题\n    分支主题\n        子主题";
+    let style = MindStyle {
+        skeleton: MindSkeleton::Basic(BasicStyle::SpineRight),
+        ..default_mindmap_style()
+    };
+    let mut svg = String::new();
+    let mut end_x = 0.0_f32;
+    let mut end_y = 0.0_f32;
+    egui::__run_test_ui(|ui| {
+        let layout = cached_layout(ui, code, &theme, &style, 1.0);
+        let grand = Rect::from_center_size(layout.nodes[2].center, layout.nodes[2].size);
+        end_x = grand.left();
+        end_y = grand.center().y;
+        svg = mindmap_svg_with(ui, code, &theme, &style, 1.0, false);
+    });
+    assert!(
+        svg.contains(&format!("L {end_x:.1} {end_y:.1}")),
+        "主干分支的孙子连线应是到节点左缘中点的曲线：{svg}"
+    );
+}
+
+#[test]
+fn long_line_uses_curves_from_center_side_to_child_line() {
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    let code = "中心主题\n    分支主题\n        子主题";
+    let style = MindStyle {
+        skeleton: MindSkeleton::Basic(BasicStyle::LongLine),
+        ..default_mindmap_style()
+    };
+    let mut svg = String::new();
+    let mut start_x = 0.0_f32;
+    let mut start_y = 0.0_f32;
+    let mut child_end_x = 0.0_f32;
+    let mut child_end_y = 0.0_f32;
+    egui::__run_test_ui(|ui| {
+        let layout = cached_layout(ui, code, &theme, &style, 1.0);
+        let root = Rect::from_center_size(layout.nodes[0].center, layout.nodes[0].size);
+        let child = Rect::from_center_size(layout.nodes[1].center, layout.nodes[1].size);
+        start_x = root.right();
+        start_y = root.center().y;
+        child_end_x = child.right();
+        child_end_y = child.bottom() - 4.0;
+        svg = mindmap_svg_with(ui, code, &theme, &style, 1.0, false);
+    });
+    assert!(
+        svg.contains(&format!("M {start_x:.1} {start_y:.1}")),
+        "长线托线应从中心框右侧中线出曲线：{svg}"
+    );
+    assert!(
+        svg.contains(&format!("L {child_end_x:.1} {child_end_y:.1}")),
+        "曲线应压平到子节点文字下方的横线末端：{svg}"
+    );
+}
+
+#[test]
+fn capsule_right_uses_curves_at_node_centers() {
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    let code = "中心主题\n    分支主题\n        子主题";
+    let style = MindStyle {
+        skeleton: MindSkeleton::Basic(BasicStyle::CapsuleRight),
+        ..default_mindmap_style()
+    };
+    let mut svg = String::new();
+    let mut start_x = 0.0_f32;
+    let mut start_y = 0.0_f32;
+    let mut end_x = 0.0_f32;
+    let mut end_y = 0.0_f32;
+    egui::__run_test_ui(|ui| {
+        let layout = cached_layout(ui, code, &theme, &style, 1.0);
+        let root = Rect::from_center_size(layout.nodes[0].center, layout.nodes[0].size);
+        let child = Rect::from_center_size(layout.nodes[1].center, layout.nodes[1].size);
+        start_x = root.right();
+        start_y = root.center().y;
+        end_x = child.left();
+        end_y = child.center().y;
+        svg = mindmap_svg_with(ui, code, &theme, &style, 1.0, false);
+    });
+    assert!(
+        svg.contains(&format!("M {start_x:.1} {start_y:.1}")),
+        "胶囊分支应从中心框右侧中线出曲线：{svg}"
+    );
+    assert!(
+        svg.contains(&format!("L {end_x:.1} {end_y:.1}")),
+        "曲线应落到子节点左侧中线：{svg}"
+    );
+}
+
+#[test]
     fn card_style_has_filled_boxes_and_child_brackets() {
     let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
     let style = MindStyle {
@@ -1136,6 +1393,9 @@ fn audit_all_skeletons_for_deep_tree_overlaps() {
                                 layout.nodes[j].center,
                                 layout.nodes[j].size,
                             );
+                            if skeleton.is_tree_table() {
+                                continue; // 格子无缝贴合，边界相交是设计使然
+                            }
                             assert!(
                                 !a.intersects(b),
                                 "{skeleton:?} dir={dir:?} align={align} compact={compact} balance={balance} 节点 {i}/{j} 重叠：{a:?} vs {b:?}"
@@ -1200,4 +1460,614 @@ fn selection_frame_is_blue_and_visible() {
     assert_eq!(stroke.color, SELECTION_BLUE);
     assert!(stroke.width >= 2.0);
     assert_eq!(selection_halo().a(), 34);
+}
+
+
+
+#[test]
+fn tree_skeletons_use_vertical_trunk_layout() {
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    let code = "中心主题\n    分支一\n        子主题\n        子主题\n    分支二\n        子主题\n        子主题";
+    for sk in [
+        MindSkeleton::TreeRight,
+        MindSkeleton::TreeLeft,
+        MindSkeleton::TreeDown,
+        MindSkeleton::TreeUp,
+        MindSkeleton::TreeBoth,
+        MindSkeleton::TreeFan,
+    ] {
+        let style = MindStyle {
+            skeleton: sk,
+            ..default_mindmap_style()
+        };
+        egui::__run_test_ui(|ui| {
+            let layout = cached_layout(ui, code, &theme, &style, 1.0);
+            let root = layout.nodes[0].center;
+            let b1 = layout.nodes[1].center;
+            let b2 = layout.nodes[4].center;
+            assert!(b1.y > root.y + 20.0, "{sk:?} 第一个分支应在中心下方");
+            assert!(b2.y > b1.y + 20.0, "{sk:?} 第二个分支应继续沿主干向下");
+            assert!(
+                layout.nodes[2].center.y > b1.y,
+                "{sk:?} 子节点应在分支下方"
+            );
+        });
+    }
+}
+
+#[test]
+fn tree_skeletons_connections_are_all_straight_lines() {
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    let code = "中心主题\n    分支一\n        子主题\n        子主题\n    分支二\n        子主题\n        子主题";
+    for sk in [
+        MindSkeleton::TreeRight,
+        MindSkeleton::TreeLeft,
+        MindSkeleton::TreeDown,
+        MindSkeleton::TreeUp,
+        MindSkeleton::TreeBoth,
+        MindSkeleton::TreeFan,
+    ] {
+        let style = MindStyle {
+            skeleton: sk,
+            ..default_mindmap_style()
+        };
+        let mut svg = String::new();
+        egui::__run_test_ui(|ui| {
+            svg = mindmap_svg_with(ui, code, &theme, &style, 1.0, false);
+        });
+        assert!(!svg.contains('C'), "{sk:?} 不应有三次贝塞尔曲线：{svg}");
+        assert!(!svg.contains('Q'), "{sk:?} 不应有二次贝塞尔曲线：{svg}");
+        assert!(
+            svg.contains("<path d=\"M "),
+            "{sk:?} 应有折线路径：{svg}"
+        );
+    }
+}
+
+#[test]
+fn tree_skeletons_use_fixed_terracotta_colors() {
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    let style = MindStyle {
+        skeleton: MindSkeleton::TreeRight,
+        ..default_mindmap_style()
+    };
+    for (branch, expected) in [(0, "b9503e"), (1, "608a7b"), (3, "d88561")] {
+        let c = tree_branch_color(&style, &theme, branch);
+        assert_eq!(
+            format!("{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()),
+            expected,
+            "树形图分支 {branch} 应固定用陶土色"
+        );
+    }
+}
+
+#[test]
+fn tree_skeletons_branch_side_modes_follow_reference() {
+    assert_eq!(MindSkeleton::TreeRight.tree_side_mode(), TreeSideMode::AlternateRight);
+    assert_eq!(MindSkeleton::TreeLeft.tree_side_mode(), TreeSideMode::AlternateRight);
+    assert_eq!(MindSkeleton::TreeFan.tree_side_mode(), TreeSideMode::AlternateRight);
+    assert_eq!(MindSkeleton::TreeDown.tree_side_mode(), TreeSideMode::Left);
+    assert_eq!(MindSkeleton::TreeUp.tree_side_mode(), TreeSideMode::Right);
+    assert_eq!(MindSkeleton::TreeBoth.tree_side_mode(), TreeSideMode::Right);
+}
+
+
+
+
+#[test]
+fn tree_table_cells_tile_without_gaps() {
+    let code = "中心主题\n    分支主题 1\n        细分主题 1\n        细分主题 2\n        细分主题 3\n    分支主题 2\n    分支主题 3";
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    for sk in [
+        MindSkeleton::TreeTableDown,
+        MindSkeleton::TreeTableRight,
+        MindSkeleton::TreeTableSketch,
+    ] {
+        let style = MindStyle {
+            skeleton: sk,
+            ..default_mindmap_style()
+        };
+        egui::__run_test_ui(|ui| {
+            let layout = cached_layout(ui, code, &theme, &style, 1.0);
+            // 所有格子拼成一张无缝矩形：中心格与任一相邻分支格应恰好贴合。
+            let root = Rect::from_center_size(layout.nodes[0].center, layout.nodes[0].size);
+            let b1 = Rect::from_center_size(layout.nodes[1].center, layout.nodes[1].size);
+            if sk.tree_table_top() {
+                assert!(
+                    (b1.top() - root.bottom()).abs() < 0.5,
+                    "{sk:?} 中心下缘应与分支上缘贴合"
+                );
+            } else {
+                assert!(
+                    (b1.left() - root.right()).abs() < 0.5,
+                    "{sk:?} 中心右缘应与分支左缘贴合"
+                );
+            }
+            // 细分主题格与分支 1 横向并列、纵向同高。
+            let sub = Rect::from_center_size(layout.nodes[2].center, layout.nodes[2].size);
+            assert!(
+                sub.min.x >= b1.max.x - 0.5,
+                "{sk:?} 细分主题应在分支格右侧"
+            );
+            // 三个细分格纵向均分分支行：每格高度约为分支行的 1/3。
+            let sub2 = Rect::from_center_size(layout.nodes[3].center, layout.nodes[3].size);
+            let sub3 = Rect::from_center_size(layout.nodes[4].center, layout.nodes[4].size);
+            let pitch = (b1.height() / 3.0).abs();
+            assert!(
+                (sub.height() - pitch).abs() < 1.0
+                    && (sub2.height() - pitch).abs() < 1.0
+                    && (sub3.height() - pitch).abs() < 1.0,
+                "{sk:?} 三个细分格应纵向均分分支行"
+            );
+        });
+    }
+}
+
+#[test]
+fn tree_table_skeletons_have_no_connection_lines() {
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    let code = "中心主题\n    分支主题 1\n        细分主题 1\n    分支主题 2";
+    for sk in [
+        MindSkeleton::TreeTableDown,
+        MindSkeleton::TreeTableRight,
+        MindSkeleton::TreeTableSketch,
+    ] {
+        let style = MindStyle {
+            skeleton: sk,
+            ..default_mindmap_style()
+        };
+        let mut svg = String::new();
+        egui::__run_test_ui(|ui| {
+            svg = mindmap_svg_with(ui, code, &theme, &style, 1.0, false);
+        });
+        // 树形表格的格子边框允许 <path>（手绘风），但连线会带圆角端点属性。
+        assert!(
+            !svg.contains("stroke-linecap=\"round\""),
+            "{sk:?} 树形表格不应有连线：{svg}"
+        );
+    }
+}
+
+#[test]
+fn tree_table_sketch_token_roundtrip() {
+    assert_eq!(
+        MindSkeleton::parse("tree-table-sketch"),
+        Some(MindSkeleton::TreeTableSketch)
+    );
+    assert_eq!(
+        MindSkeleton::TreeTableSketch.token(),
+        "tree-table-sketch"
+    );
+    assert!(MindSkeleton::TreeTableSketch.tree_table_sketch());
+    assert!(MindSkeleton::TreeTableSketch.tree_table_top());
+}
+
+
+#[test]
+fn matrix_skeletons_token_roundtrip() {
+    for kind in MatrixStyle::ALL {
+        let sk = MindSkeleton::Matrix(kind);
+        assert_eq!(MindSkeleton::parse(sk.token()), Some(sk));
+        assert_eq!(sk.matrix_style(), Some(kind));
+        assert!(sk.is_matrix());
+    }
+}
+
+#[test]
+fn matrix_skeletons_place_center_and_headers() {
+    let code = "中心主题\n    分支主题 1\n        标签 2\n            细分主题 1\n                细分主题 1\n                细分主题 2\n        标签 3\n            细分主题 2\n                细分主题 1\n                细分主题 2\n    分支主题 2\n    分支主题 3";
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    for kind in MatrixStyle::ALL {
+        let style = MindStyle {
+            skeleton: MindSkeleton::Matrix(kind),
+            ..default_mindmap_style()
+        };
+        egui::__run_test_ui(|ui| {
+            let layout = cached_layout(ui, code, &theme, &style, 1.0);
+            let root = Rect::from_center_size(layout.nodes[0].center, layout.nodes[0].size);
+            // 中心必须跨整行：宽度大于任一分支格。
+            for i in 1..layout.nodes.len() {
+                let r = Rect::from_center_size(layout.nodes[i].center, layout.nodes[i].size);
+                assert!(root.width() >= r.width(), "{kind:?} 中心应跨整行");
+                assert!(r.top() >= root.bottom() - 0.5, "{kind:?} 其它节点应在中心下方");
+            }
+            // 细分叶子不应挤在中心位置。
+            let leaf = layout.nodes[4].center;
+            assert!(
+                (leaf - layout.nodes[0].center).length() > 20.0,
+                "{kind:?} 细分叶子应落在独立格子内"
+            );
+        });
+    }
+}
+
+#[test]
+fn matrix_skeletons_emit_table_grid_and_subbraces() {
+    let code = "中心主题\n    分支主题 1\n        标签 2\n            细分主题 1\n                细分主题 1\n                细分主题 2\n        标签 3\n            细分主题 2\n                细分主题 1\n                细分主题 2\n    分支主题 2\n    分支主题 3";
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    for kind in MatrixStyle::ALL {
+        let style = MindStyle {
+            skeleton: MindSkeleton::Matrix(kind),
+            ..default_mindmap_style()
+        };
+        let mut svg = String::new();
+        egui::__run_test_ui(|ui| {
+            svg = mindmap_svg_with(ui, code, &theme, &style, 1.0, false);
+        });
+        // 表格边框：必须有多个矩形描边。
+        assert!(
+            svg.matches("fill=\"none\" stroke=").count() >= 4,
+            "{kind:?} 应输出表格边框：{svg}"
+        );
+        // 细分连线：花括号/树形都应是红色折线。
+        assert!(
+            svg.contains("#b9503e"),
+            "{kind:?} 细分连线应用陶土红：{svg}"
+        );
+    }
+}
+
+#[test]
+fn dashed_frame_rect_is_closed_and_covers_top_edge() {
+    let r = Rect::from_min_max(Pos2::new(10.0, 20.0), Pos2::new(110.0, 70.0));
+    let pts = dashed_round_rect_points(r, 12.0);
+    assert!(pts.len() > 8, "应采样出完整轮廓");
+    // 首尾必须重合，否则顶边（左上弧终点 → 右上弧起点）缺失。
+    assert_eq!(pts.first(), pts.last(), "虚线框轮廓必须闭合");
+    // 顶边段：必须存在 y≈top 且横跨左右的两个采样点。
+    let top_pts: Vec<Pos2> = pts
+        .iter()
+        .copied()
+        .filter(|p| (p.y - r.top()).abs() < 0.5)
+        .collect();
+    assert!(
+        top_pts.len() >= 2,
+        "顶边应被轮廓覆盖，实际只有 {} 个点在 y=top",
+        top_pts.len()
+    );
+    let min_x = top_pts.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+    let max_x = top_pts.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        max_x - min_x > r.width() * 0.5,
+        "顶边应横跨矩形大半宽度：{min_x}..{max_x}"
+    );
+}
+
+
+
+
+#[test]
+fn circle_skeletons_token_roundtrip() {
+    for kind in CircleStyle::ALL {
+        let sk = MindSkeleton::Circle(kind);
+        assert_eq!(MindSkeleton::parse(sk.token()), Some(sk));
+        assert_eq!(sk.circle_style(), Some(kind));
+        assert!(sk.is_circle());
+    }
+}
+
+#[test]
+fn circle_skeletons_render_rings_and_lines() {
+    let code = "中心主题\n    主题\n    主题\n    主题\n    主题\n    主题\n    主题\n    主题\n    主题\n    主题\n    主题";
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    for kind in CircleStyle::ALL {
+        let style = MindStyle {
+            skeleton: MindSkeleton::Circle(kind),
+            ..default_mindmap_style()
+        };
+        let mut svg = String::new();
+        egui::__run_test_ui(|ui| {
+            svg = mindmap_svg_with(ui, code, &theme, &style, 1.0, false);
+        });
+        // 10 色高饱和配色必须出现。
+        assert!(svg.contains("#ff009f"), "{kind:?} 应有粉色扇区/节点：{svg}");
+        assert!(svg.contains("#174eff"), "{kind:?} 应有蓝色扇区/节点：{svg}");
+        if kind == CircleStyle::Bubble {
+            assert!(svg.contains("<line "), "气泡图应有放射直线：{svg}");
+        }
+        if kind == CircleStyle::Circle {
+            assert!(svg.contains("#ff009f"), "圆形图应有粉色外圆：{svg}");
+        }
+    }
+}
+
+#[test]
+fn circle_positions_are_centered_and_distinct() {
+    let code = "中心主题\n    主题\n    主题\n    主题\n    主题";
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    for kind in CircleStyle::ALL {
+        let style = MindStyle {
+            skeleton: MindSkeleton::Circle(kind),
+            ..default_mindmap_style()
+        };
+        egui::__run_test_ui(|ui| {
+            let layout = cached_layout(ui, code, &theme, &style, 1.0);
+            let root = layout.nodes[0].center;
+            let children: Vec<Pos2> = (1..layout.nodes.len())
+                .map(|i| layout.nodes[i].center)
+                .collect();
+            assert!(children.len() >= 4, "{kind:?} 应有多个分支");
+            // 所有分支围绕中心，距离不为零且互不重叠。
+            for &p in &children {
+                assert!((p - root).length() > 10.0, "{kind:?} 分支不能压在中心");
+            }
+            let d0 = (children[0] - children[1]).length();
+            assert!(d0 > 8.0, "{kind:?} 相邻分支不应重叠");
+        });
+    }
+}
+
+#[test]
+fn empty_placeholder_label_keeps_node_in_layout() {
+    let code = "中心主题\n    \"\"\n    分支二";
+    let nodes = parse_mindmap(code);
+    assert_eq!(nodes.len(), 3, "空占位节点仍应被解析出来");
+    assert!(nodes[1].label.is_empty(), "占位的 label 应为空串");
+    assert_eq!(nodes[1].depth, 1, "空节点应保留层级");
+
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    egui::__run_test_ui(|ui| {
+        let layout = cached_layout(ui, code, &theme, &MindStyle::default(), 1.0);
+        assert_eq!(layout.nodes.len(), 3);
+        assert!(
+            layout.nodes[1].size.x > 0.0 && layout.nodes[1].size.y > 0.0,
+            "空节点仍应有可见的最小框"
+        );
+    });
+}
+
+
+#[test]
+fn mindmap_canvas_defaults_to_fcfcfc() {
+    let style = MindStyle::default();
+    assert_eq!(style.canvas_color(), Color32::from_rgb(0xFC, 0xFC, 0xFC));
+    // 显式 None（用户选的无填充）仍保留透明语义，但取色兜底是 FCFCFC。
+    let mut transparent = MindStyle::default();
+    transparent.bg = None;
+    assert_eq!(transparent.canvas_color(), Color32::from_rgb(0xFC, 0xFC, 0xFC));
+}
+
+#[test]
+fn light_theme_switch_keeps_fcfcfc_background() {
+    let mut style = MindStyle::default();
+    for kind in [
+        MindThemeKind::Dawn,
+        MindThemeKind::Retro,
+        MindThemeKind::Forest,
+        MindThemeKind::Vivid,
+        MindThemeKind::Contrast,
+    ] {
+        style.apply_theme_background(kind);
+        let expected = kind
+            .canvas_bg()
+            .unwrap_or(Color32::from_rgb(0xFC, 0xFC, 0xFC));
+        assert_eq!(style.bg, Some(expected), "{kind:?} 切换后应有确定底色");
+    }
+}
+
+#[test]
+fn svg_export_uses_fcfcfc_background() {
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    let style = MindStyle::default();
+    let mut svg = String::new();
+    egui::__run_test_ui(|ui| {
+        svg = mindmap_svg_with(ui, "中心\n    分支", &theme, &style, 1.0, false);
+    });
+    assert!(
+        svg.contains("fill=\"#fcfcfc\""),
+        "SVG 背景应为 #fcfcfc：{svg}"
+    );
+}
+
+
+#[test]
+fn mind_tags_codec_roundtrip() {
+    let mut style = MindStyle::default();
+    style.set_tags(2, vec!["标签 3".into(), "标签 2".into()]);
+    style.set_tags(5, vec!["重要".into()]);
+    let code = "中心\n    分支一\n    分支二";
+    let written = with_mind_style(code, &style);
+    assert!(written.contains("@tag 2 标签 2,标签 3"), "写入应按字典序：{written}");
+    assert!(written.contains("@tag 5 重要"), "第二个标签行应写入：{written}");
+    let parsed = parse_mind_style(&written);
+    assert_eq!(parsed.tags_of(2), &["标签 2".to_string(), "标签 3".to_string()]);
+    assert_eq!(parsed.tags_of(5), &["重要".to_string()]);
+}
+
+#[test]
+fn mind_tags_auto_sort_toggle() {
+    let mut style = MindStyle::default();
+    style.auto_sort_tags = false;
+    style.set_tags(1, vec!["标签 3".into(), "标签 2".into()]);
+    assert_eq!(style.tags_of(1), &["标签 3".to_string(), "标签 2".to_string()], "默认不排序");
+    style.auto_sort_tags = true;
+    style.resort_tags();
+    assert_eq!(style.tags_of(1), &["标签 2".to_string(), "标签 3".to_string()], "开启后应排序");
+}
+
+#[test]
+fn mind_tags_render_as_chips_in_svg() {
+    let code = "中心\n    分支一\n    分支二";
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    let mut style = MindStyle::default();
+    style.set_tags(1, vec!["标签 2".into(), "标签 3".into()]);
+    let mut svg = String::new();
+    egui::__run_test_ui(|ui| {
+        svg = mindmap_svg_with(ui, code, &theme, &style, 1.0, false);
+    });
+    assert!(svg.contains("fill=\"#f2f2f2\""), "应有灰色 chip 底：{svg}");
+    assert!(svg.contains("标签 2") && svg.contains("标签 3"), "chip 文字应输出：{svg}");
+}
+
+
+
+
+#[test]
+fn mark_prefix_is_split_from_label() {
+    for (line, expected_text) in [
+        ("📌 标记文字", "标记文字"),
+        ("✅ 完成项", "完成项"),
+        ("① 优先", "优先"),
+        ("⅛ 进度", "进度"),
+        ("普通文字", "普通文字"),
+    ] {
+        let (mark, used, rest) = split_leading_mark(line);
+        assert_eq!(rest, expected_text, "{line:?} 应剥离标记");
+        if line == "普通文字" {
+            assert!(mark.is_none() && used == 0);
+        } else {
+            assert!(mark.is_some(), "{line:?} 应识别为标记");
+        }
+    }
+}
+
+#[test]
+fn emoji_marks_render_as_shapes_not_font() {
+    let code = "中心主题\n    📌 标记\n    ✅ 完成\n    💡 想法";
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    let mut svg = String::new();
+    egui::__run_test_ui(|ui| {
+        svg = mindmap_svg_with(ui, code, &theme, &MindStyle::default(), 1.0, false);
+    });
+    // 标记走自绘圆点：应有三个彩色 <circle>；文字里不应再含 emoji。
+    assert!(!svg.contains("📌") && !svg.contains("✅") && !svg.contains("💡"),
+        "emoji 不应出现在 SVG 文字里：{svg}");
+    assert!(
+        svg.matches("<circle").count() >= 3,
+        "三个 emoji 标记应画成彩色圆点：{svg}"
+    );
+}
+
+#[test]
+fn mark_shapes_badge_uses_disc_and_white_text() {
+    let glyph = mark_from_symbol("①").unwrap();
+    let shapes = mark_shapes(&glyph, Pos2::ZERO, 1.0);
+    assert!(matches!(shapes.first(), Some(MarkShape::Disc(..))), "徽章应有彩圆底");
+    assert!(shapes.iter().any(|s| matches!(s, MarkShape::Text(_, t, ..) if t == "①")),
+        "① 应画白字");
+    let emoji = mark_from_symbol("💡").unwrap();
+    let shapes = mark_shapes(&emoji, Pos2::ZERO, 1.0);
+    assert!(!shapes.iter().any(|s| matches!(s, MarkShape::Text(..))),
+        "emoji 标记不应输出文字（字体无字形）");
+}
+
+#[test]
+fn all_panel_marks_are_recognized() {
+    // 标记面板里的全部符号都必须被 mark_from_symbol 识别，
+    // 否则写进节点后会当普通文字渲染，emoji 变乱码方块。
+    const PANEL: &[&str] = &[
+        "⅛","¼","⅜","½","⅝","¾","⅞","✓","⚑",
+        "①","②","③","④","⑤","⑥","⑦","⑧","⑨","⑩","⑪","⑫","⑬","⑭","⑮","⑯",
+        "○","◔","◑","◕","●","✔",
+        "★","↑","→","↓","←","↗","↘","↙","↖",
+        "📋","🕓","⚠","ℹ","❓","💡","👥","🔒","🔓","✉","📎","⚙","👤","📱","📲",
+        "👍","👎","🔑","❤","🛡","💼","✏","📠","📉","📈",
+        "Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec",
+        "Sun","Mon","Tue","Wed","Thu","Fri","Sat",
+        "✅","❌","📅","🕐","⚠️","ℹ️","⁉️","🔔","🧭","🏠","✉️","🔗","⚙️","📄","📌",
+    ];
+    for s in PANEL {
+        assert!(mark_from_symbol(s).is_some(), "面板符号 {s:?} 未被识别，写进节点会乱码");
+    }
+}
+
+
+#[test]
+fn ri_icon_tokens_are_lookupable() {
+    assert_eq!(ri_icon("pushpin").map(|i| i.name), Some("pushpin-line"));
+    assert_eq!(ri_icon("check").map(|i| i.name), Some("check-line"));
+    assert!(ri_icon("nonexistent").is_none());
+    assert!(RI_ICONS.len() >= 40, "应有足够多的图标");
+}
+
+#[test]
+fn ri_path_parses_remixicon_commands() {
+    // check-line: 只有 M/L/Z
+    let polys = parse_ri_path("M9 15L19 5L20 7L9 17L3 11L5 10L9 15Z");
+    assert_eq!(polys.len(), 1, "应解析出一个闭合多边形");
+    assert!(polys[0].len() >= 6);
+    // 贝塞尔细分
+    let polys = parse_ri_path("M0 0C0 0 12 0 12 12Z");
+    assert!(polys[0].len() > 3, "C 命令应细分成多个点");
+    // scale 到 24px 中心
+    let scaled = scale_ri(&polys, Pos2::new(100.0, 100.0), 24.0);
+    assert!(scaled[0].iter().all(|p| p.x >= 88.0 && p.x <= 112.0));
+}
+
+#[test]
+fn ri_mark_renders_colored_polygon_in_svg() {
+    let code = "中心主题\n    ri:pushpin 标记\n    ri:check 完成";
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    let mut svg = String::new();
+    egui::__run_test_ui(|ui| {
+        svg = mindmap_svg_with(ui, code, &theme, &MindStyle::default(), 1.0, false);
+    });
+    // 图标走彩色多边形，不应出现 token 文字。
+    assert!(!svg.contains("ri:pushpin") && !svg.contains("ri:check"),
+        "token 不应出现在 SVG 文字里：{svg}");
+    // 红色图钉 (#e12d4a) 和绿色对勾 (#1ba850) 的彩色 polygon。
+    let red = "fill=\"#e12d4a\"";
+    let green = "fill=\"#1ba850\"";
+    assert!(svg.contains(&red), "图钉应渲染成红色：{svg}");
+    assert!(svg.contains(&green), "对勾应渲染成绿色：{svg}");
+    assert!(svg.matches("<polygon").count() >= 2, "应输出彩色多边形");
+}
+
+#[test]
+fn all_ri_tokens_render_without_leaking_source() {
+    // 面板用到的每个 token 都必须能查表，否则节点里会显示 `ri:xxx` 源码。
+    const TOKENS: &[&str] = &[
+        "circle", "checkbox", "checkbox-circle", "dot", "check", "close",
+        "flag", "star", "heart", "bookmark", "pushpin", "alert", "question",
+        "info", "lightbulb", "rocket", "mail", "lock", "unlock", "settings",
+        "user", "users", "smartphone", "thumb-up", "thumb-down", "key", "shield",
+        "briefcase", "pencil", "file-copy", "image", "calendar", "time",
+        "trending-up", "trending-down", "arrow-up", "arrow-down", "arrow-left",
+        "arrow-right", "arrow-up-right", "arrow-down-right", "arrow-down-left",
+        "arrow-up-left",
+    ];
+    for &t in TOKENS {
+        assert!(ri_icon(t).is_some(), "图标表缺少 token {t:?}");
+    }
+    // 即便 token 拼错，也不能把源码当文字画出来。
+    let (mark, _used, rest) = split_leading_mark("ri:nonexistent 分支主题");
+    assert!(mark.is_some(), "未知 ri token 也应识别为标记");
+    assert_eq!(rest, "分支主题");
+}
+
+#[test]
+fn ri_circle_renders_as_icon_not_source_text() {
+    let code = "中心主题\n    ri:circle 分支主题1";
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    let mut svg = String::new();
+    egui::__run_test_ui(|ui| {
+        svg = mindmap_svg_with(ui, code, &theme, &MindStyle::default(), 1.0, false);
+    });
+    assert!(!svg.contains("ri:circle"), "SVG 不应出现 token 源码：{svg}");
+    assert!(svg.contains("分支主题1"), "文字部分应保留");
+}
+
+
+#[test]
+fn ri_color_suffix_overrides_icon_color() {
+    let glyph = mark_from_symbol("ri:flag:f33c53").unwrap();
+    assert_eq!(glyph, MarkGlyph::Ri { token: "flag".to_string(), rgb: [0xF3, 0x3C, 0x53] });
+    // 不带颜色后缀时用图标默认色。
+    let default = mark_from_symbol("ri:flag").unwrap();
+    assert!(matches!(default, MarkGlyph::Ri { rgb, .. } if rgb != [0xF3, 0x3C, 0x53]));
+    // 非法 hex 不应 panic，退回默认色。
+    let bad = mark_from_symbol("ri:flag:zzz").unwrap();
+    assert!(matches!(bad, MarkGlyph::Ri { rgb, .. } if rgb != [0xF3, 0x3C, 0x53]));
+}
+
+#[test]
+fn ri_color_suffix_renders_custom_color_in_svg() {
+    let code = "中心主题\n    ri:flag:f33c53 红旗";
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    let mut svg = String::new();
+    egui::__run_test_ui(|ui| {
+        svg = mindmap_svg_with(ui, code, &theme, &MindStyle::default(), 1.0, false);
+    });
+    assert!(svg.contains("fill=\"#f33c53\""), "应渲染自定义红色：{svg}");
+    assert!(!svg.contains("ri:flag"), "不应露出 token 源码：{svg}");
 }

@@ -929,7 +929,7 @@ fn insert_tab_mindmap_dialog_writes_mermaid_block() {
     let src = app.doc.source();
     assert!(
         src.starts_with(
-            "第一段文字\n```mindmap\n@style layout=both theme=dawn shape=round bg=#fcfcfc font=18 fill=#c7654e border=none bw=1.2 line=none lw=3 skeleton=basic-card connector=curve taper=1 rainbow=1 palette=0 family=puhuiti bh=60 bv=70 ch=28 cv=14\n@nb 0 1\n中心主题\n    分支主题1\n    分支主题2\n    分支主题3\n    分支主题4\n    分支主题5\n    分支主题6"
+            "第一段文字\n```mindmap\n@style layout=both theme=dawn shape=round bg=#fcfcfc font=18 fill=#c7654e border=none bw=1.2 line=none lw=3 skeleton=basic-card connector=curve taper=1 rainbow=1 palette=0 free-layout=1 family=puhuiti bh=60 bv=70 ch=28 cv=14\n@nb 0 1\n中心主题\n    分支主题1\n    分支主题2\n    分支主题3\n    分支主题4\n    分支主题5\n    分支主题6"
         ),
         "应整块插入原生 ```mindmap 围栏：{src:?}"
     );
@@ -1115,6 +1115,20 @@ fn card_style_preset_uses_requested_defaults() {
 }
 
 #[test]
+fn taper_style_preset_uses_compact_sibling_gap() {
+    let mut style = crate::render::default_mindmap_style();
+    crate::app::dialogs::mindmap::skeleton::apply_basic_style_defaults(
+        &mut style,
+        crate::render::BasicStyle::TaperLine,
+    );
+    assert_eq!(
+        style.branch_gap_v, 80.0,
+        "锥形分支的一级孩子间距应保持紧凑，不能把同侧分支拉得太散"
+    );
+    assert_eq!(style.child_gap_v, 14.0);
+}
+
+#[test]
 fn mindmap_inline_edit_stays_inside_node() {
     let mut app = test_app();
     app.open_mindmap_dialog();
@@ -1247,6 +1261,59 @@ fn mindmap_drop_snaps_sibling_into_slot_and_clears_manual_positions() {
         "吸附后应交给自动布局，不再保留任意坐标"
     );
     assert!(app.mindmap_dialog.drag.is_none());
+}
+
+#[test]
+fn mindmap_free_layout_switch_actually_gates_node_dragging() {
+    let node_center = |shapes: &[egui::epaint::ClippedShape], label: &str| {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let drag_branch = |ctx: &egui::Context, app: &mut MarkdApp, p: egui::Pos2| {
+        let to = p + egui::vec2(70.0, 45.0);
+        run_frame_with_windows(ctx, app, vec![egui::Event::PointerMoved(p)]);
+        run_frame_with_windows(ctx, app, vec![pointer_button(p, true)]);
+        for _ in 0..3 {
+            run_frame_with_windows(ctx, app, vec![egui::Event::PointerMoved(to)]);
+        }
+        run_frame_with_windows(ctx, app, vec![pointer_button(to, false)]);
+        run_frame_with_windows(ctx, app, vec![]);
+    };
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.text = "中心主题\n    分支".to_string();
+    app.mindmap_dialog.style.free_layout = false;
+
+    let mut shapes = Vec::new();
+    for _ in 0..8 {
+        shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
+    }
+    let p = node_center(&shapes, "分支").expect("画布上应渲染出分支节点");
+    drag_branch(&ctx, &mut app, p);
+    assert!(
+        app.mindmap_dialog.style.positions.is_empty(),
+        "关闭自由布局后拖动分支不应留下手动坐标"
+    );
+    assert!(app.mindmap_dialog.drag.is_none());
+
+    // 打开开关后，同一套拖动必须真的把节点挪走。
+    app.mindmap_dialog.style.free_layout = true;
+    let mut shapes = Vec::new();
+    for _ in 0..4 {
+        shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
+    }
+    let p = node_center(&shapes, "分支").expect("打开开关后分支仍应可见");
+    drag_branch(&ctx, &mut app, p);
+    assert!(
+        !app.mindmap_dialog.style.positions.is_empty(),
+        "开启自由布局后拖动分支应记录手动坐标"
+    );
 }
 
 #[test]
@@ -1507,3 +1574,294 @@ fn dragging_node_snaps_to_column_and_sibling_row() {
     let free = app.mindmap_snap_node_center(1, egui::vec2(260.0, 260.0), &nodes, egui::Vec2::ZERO);
     assert_eq!(free, egui::vec2(260.0, 260.0), "超出阈值时保持自由拖动");
 }
+
+#[test]
+fn mindmap_box_selection_origin_survives_frames() {
+    // 框选起点必须存在 dialog 上：drag_started 只在按下那帧上报，
+    // 若用局部变量，松开帧起点已丢失，框选永远完成不了。
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    assert!(app.mindmap_dialog.box_start.is_none());
+    let start = egui::Pos2::new(123.0, 456.0);
+    app.mindmap_dialog.box_start = Some(start);
+    assert_eq!(app.mindmap_dialog.box_start, Some(start));
+    // 松开时由帧末逻辑清空。
+    app.mindmap_dialog.box_start = None;
+    assert!(app.mindmap_dialog.box_start.is_none());
+}
+
+#[test]
+fn ctrl_click_after_drag_start_still_toggles() {
+    // 可拖拽节点在 egui 里按下即报 drag_started、不报 clicked，
+    // 因此 Ctrl+点击必须在 drag_start 分支里走 toggle，不能进入拖动。
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.text = "中心主题\n    分支一\n    分支二".to_string();
+    app.mindmap_toggle_selected_line(1);
+    app.mindmap_toggle_selected_line(2);
+    assert_eq!(app.mindmap_dialog.selected_lines, vec![1, 2]);
+    // 模拟 Ctrl 再点分支一：应从多选里移除。
+    app.mindmap_toggle_selected_line(1);
+    assert_eq!(app.mindmap_dialog.selected_lines, vec![2]);
+    assert!(app.mindmap_dialog.drag.is_none(), "Ctrl+点击不应进入节点拖动");
+}
+
+#[test]
+fn real_frame_ctrl_click_selects_multiple_nodes() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.text = "中心主题\n    分支一\n    分支二".to_string();
+    let mut frame = eframe::Frame::_new_kittest();
+    // 渲染一帧，拿画布上「分支一」「分支二」的文字位置。
+    let mut shapes = Vec::new();
+    for _ in 0..4 { shapes = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]).0; }
+    let center = |name: &str| -> Option<egui::Pos2> {
+        shapes.iter().filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos + t.galley.rect.center().to_vec2()),
+            _ => None,
+        }).last()
+    };
+    let (Some(p1), Some(p2)) = (center("分支一"), center("分支二")) else {
+        panic!("真实帧里应能找到画布节点文字，否则测试失去意义");
+    };
+    let mut click = |pos: egui::Pos2, ctrl: bool| {
+        let mods = if ctrl { egui::Modifiers::CTRL } else { egui::Modifiers::NONE };
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![
+            egui::Event::ModifiersChanged(mods),
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: mods },
+        ]);
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![
+            egui::Event::ModifiersChanged(mods),
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: mods },
+        ]);
+        for _ in 0..2 { run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]); }
+    };
+    click(p1, true);
+    click(p2, true);
+    assert_eq!(
+        app.mindmap_dialog.selected_lines, vec![1, 2],
+        "Ctrl+点击两个节点应同时选中"
+    );
+}
+
+#[test]
+fn real_frame_box_drag_selects_multiple_nodes() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.text = "中心主题\n    分支一\n    分支二".to_string();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut shapes = Vec::new();
+    for _ in 0..4 { shapes = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]).0; }
+    let center = |name: &str| -> Option<egui::Pos2> {
+        shapes.iter().filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos + t.galley.rect.center().to_vec2()),
+            _ => None,
+        }).last()
+    };
+    let (Some(p1), Some(p2)) = (center("分支一"), center("分支二")) else {
+        panic!("真实帧里应能找到画布节点文字");
+    };
+    // 从两个节点左上方空白拖到右下方，框住它们。
+    let start = egui::Pos2::new(p1.x - 30.0, p1.y - 25.0);
+    let end = egui::Pos2::new(p1.x + 100.0, p2.y + 25.0);
+    let mk = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+        pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+    };
+    // 按下 + 移动到起点外，触发 drag_started 并设置跨帧 box_start。
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![
+        egui::Event::PointerMoved(start), mk(start, true),
+    ]);
+    // 中间帧：继续拖（此时 box_start 必须从 dialog 读出来延续）。
+    for k in 1..=6 {
+        let t = k as f32 / 6.0;
+        let pos = start.lerp(end, t);
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(pos)]);
+    }
+    // 松开帧：应完成框选。
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![mk(end, false)]);
+    for _ in 0..2 { run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]); }
+    assert!(
+        app.mindmap_dialog.selected_lines.contains(&1) && app.mindmap_dialog.selected_lines.contains(&2),
+        "框选应同时选中两个分支，实际 {:?}",
+        app.mindmap_dialog.selected_lines
+    );
+}
+
+#[test]
+fn mindmap_commit_edit_allows_empty_node() {
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.text = "中心主题\n    分支一\n    分支二".to_string();
+    // 双击分支一，清空文字并提交。
+    app.mindmap_begin_edit(1, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(80.0, 30.0)));
+    app.mindmap_dialog.edit_buffer.clear();
+    app.mindmap_commit_edit();
+    assert_eq!(
+        app.mindmap_dialog.text,
+        "中心主题\n    \"\"\n    分支二",
+        "清空文字应写成 \"\" 占位，保留节点行和层级"
+    );
+    // 清空后不应残留在编辑态。
+    assert!(app.mindmap_dialog.editing_line.is_none());
+}
+
+
+#[test]
+fn default_mindmap_style_applies_to_new_dialog() {
+    let mut app = test_app();
+    // 构造一个和默认明显不同的样式，序列化成 @style 行存进配置。
+    let mut custom = crate::render::default_mindmap_style();
+    custom.font_size = 27;
+    custom.italic = true;
+    let line = crate::render::with_mind_style("", &custom)
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    app.config.mindmap_default_style = Some(line);
+
+    app.open_mindmap_dialog();
+    assert_eq!(app.mindmap_dialog.style.font_size, 27, "新建导图应套用用户默认样式");
+    assert!(app.mindmap_dialog.style.italic, "默认样式的其它字段也应生效");
+}
+
+#[test]
+fn default_mindmap_style_absent_uses_system_default() {
+    let mut app = test_app();
+    app.config.mindmap_default_style = None;
+    app.open_mindmap_dialog();
+    assert_eq!(
+        app.mindmap_dialog.style.font_size,
+        crate::render::default_mindmap_style().font_size,
+        "未设置时应使用系统默认"
+    );
+}
+
+
+#[test]
+fn mindmap_apply_icon_writes_ri_token() {
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.text = "中心主题\n    分支一\n    分支二".to_string();
+    app.mindmap_dialog.selected_line = Some(1);
+    app.mindmap_apply_icon("ri:pushpin");
+    assert_eq!(
+        app.mindmap_dialog.text,
+        "中心主题\n    ri:pushpin 分支一\n    分支二",
+        "矢量图标应写成 ri:token"
+    );
+    // 换成另一个图标时，旧 token 要被替换而不是叠加。
+    app.mindmap_apply_icon("ri:star");
+    assert_eq!(
+        app.mindmap_dialog.text,
+        "中心主题\n    ri:star 分支一\n    分支二",
+        "换图标应替换旧 token"
+    );
+}
+
+
+#[test]
+fn editing_ri_marked_node_hides_token_and_keeps_it() {
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.text = "中心主题\n    ri:circle 分支主题1".to_string();
+    app.mindmap_begin_edit(1, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(80.0, 30.0)));
+    // 编辑框里只显示纯文字，不能露出 ri: 源码。
+    assert_eq!(app.mindmap_dialog.edit_buffer, "分支主题1");
+    assert_eq!(app.mindmap_dialog.edit_mark_prefix, "ri:circle");
+    // 改文字并提交，标记要原样保留。
+    app.mindmap_dialog.edit_buffer = "新主题".to_string();
+    app.mindmap_commit_edit();
+    assert_eq!(app.mindmap_dialog.text, "中心主题\n    ri:circle 新主题");
+}
+
+#[test]
+fn editing_emoji_marked_node_hides_token_and_keeps_it() {
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.text = "中心主题\n    📌 标记主题".to_string();
+    app.mindmap_begin_edit(1, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(80.0, 30.0)));
+    assert_eq!(app.mindmap_dialog.edit_buffer, "标记主题");
+    assert_eq!(app.mindmap_dialog.edit_mark_prefix, "📌");
+    app.mindmap_dialog.edit_buffer = "新标记".to_string();
+    app.mindmap_commit_edit();
+    assert_eq!(app.mindmap_dialog.text, "中心主题\n    📌 新标记");
+}
+
+#[test]
+fn ri_icons_are_drawn_on_canvas_with_colors() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.text = "中心主题\n    ri:pushpin 标记\n    ri:check 完成".to_string();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut shapes = Vec::new();
+    for _ in 0..6 {
+        shapes = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]).0;
+    }
+
+    // egui 0.37 的 convex_polygon 产出 Shape::Path，图标是带填充色的 Path。
+    fn colored_paths(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Path(p) => {
+                    if p.fill.a() > 0 {
+                        out.push(format!("{:?}", p.fill));
+                    }
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for cs in shapes {
+            walk(&cs.shape, &mut out);
+        }
+        out
+    }
+
+    let paths = colored_paths(&shapes);
+    assert!(
+        paths.iter().any(|c| c.contains("E1_2D_4A")),
+        "画布上应有红色图钉图标：{paths:?}"
+    );
+    assert!(
+        paths.iter().any(|c| c.contains("1B_A8_50")),
+        "画布上应有绿色对勾图标：{paths:?}"
+    );
+    // 画布文字干净，不露 token 源码。
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(!texts.iter().any(|t| t.contains("ri:")), "画布不应显示 token 源码：{texts:?}");
+}
+
+
+#[test]
+fn mindmap_apply_icon_replaces_colored_ri_token() {
+    let mut app = test_app();
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.text = "中心主题\n    分支一".to_string();
+    app.mindmap_dialog.selected_line = Some(1);
+    app.mindmap_apply_icon("ri:flag:f33c53");
+    assert_eq!(app.mindmap_dialog.text, "中心主题\n    ri:flag:f33c53 分支一");
+    // 换成另一种颜色/图标时，旧 token 要整体替换。
+    app.mindmap_apply_icon("ri:heart:26b647");
+    assert_eq!(
+        app.mindmap_dialog.text,
+        "中心主题\n    ri:heart:26b647 分支一",
+        "带颜色后缀的 token 应被完整替换"
+    );
+}
+

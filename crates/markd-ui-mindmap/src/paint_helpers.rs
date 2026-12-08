@@ -2,8 +2,10 @@ use crate::prelude::*;
 use super::*;
 
 
-/// 虚线圆角矩形：沿圆角矩形轮廓采样后按 dash / gap 交替画短段。
-pub fn paint_dashed_round_rect(p: &egui::Painter, rect: Rect, radius: f32, stroke: Stroke) {
+/// 生成虚线圆角矩形的完整闭合轮廓点序列。
+/// 四个圆角按「右上→右下→左下→左上」采样，必须显式闭合（补回左上到右上的顶边），
+/// 否则顶边整条缺失，外框看起来只剩左 / 下 / 右三段。
+pub fn dashed_round_rect_points(rect: Rect, radius: f32) -> Vec<Pos2> {
     let r = radius
         .min(rect.width() / 2.0)
         .min(rect.height() / 2.0)
@@ -38,6 +40,20 @@ pub fn paint_dashed_round_rect(p: &egui::Painter, rect: Rect, radius: f32, strok
             pts.push(egui::pos2(center.x + r * t.cos(), center.y + r * t.sin()));
         }
     }
+    // 四个圆角按「右上→右下→左下→左上」采样，首尾之间（左上到右上）
+    // 正是矩形的顶边。不闭合的话顶边整条缺失，虚线框看起来只有下半部分。
+    if let (Some(first), Some(last)) = (pts.first(), pts.last()) {
+        if (*first - *last).length() > f32::EPSILON {
+            pts.push(*first);
+        }
+    }
+    pts
+}
+
+
+/// 虚线圆角矩形：沿闭合轮廓采样后按 dash / gap 交替画短段。
+pub fn paint_dashed_round_rect(p: &egui::Painter, rect: Rect, radius: f32, stroke: Stroke) {
+    let pts = dashed_round_rect_points(rect, radius);
     let dash = (6.0 + stroke.width * 1.2).max(3.0);
     let gap = (3.5 + stroke.width * 0.8).max(2.0);
     let mut drawing = true;

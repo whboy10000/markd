@@ -88,6 +88,10 @@ pub struct MindStyle {
     pub frames: Vec<usize>,
     /// 标注气泡：节点序号 → 文字，画在节点上方的红色气泡里。
     pub annotations: Vec<(usize, String)>,
+    /// 节点标签：节点序号 → 多个标签，画在节点下方的灰色小 chip 里。
+    pub tags: Vec<(usize, Vec<String>)>,
+    /// 标签是否自动按字典序排序。
+    pub auto_sort_tags: bool,
     /// 单个节点的样式覆盖：节点序号 → 填充/边框/文字/虚线，优先于全局样式。
     pub node_styles: Vec<(usize, MindNodeStyle)>,
     /// 单个节点的加粗覆盖：节点序号 → 是否加粗；用来让快捷加粗只作用于选中节点。
@@ -97,6 +101,57 @@ pub struct MindStyle {
 }
 
 impl MindStyle {
+    /// 某个节点的标签列表。
+    pub fn tags_of(&self, idx: usize) -> &[String] {
+        self.tags
+            .iter()
+            .find(|(i, _)| *i == idx)
+            .map(|(_, t)| t.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// 设置某个节点的标签；空列表表示移除该节点的标签。
+    pub fn set_tags(&mut self, idx: usize, mut tags: Vec<String>) {
+        if self.auto_sort_tags {
+            tags.sort();
+        }
+        tags.dedup();
+        if tags.is_empty() {
+            self.tags.retain(|(i, _)| *i != idx);
+            return;
+        }
+        if let Some(entry) = self.tags.iter_mut().find(|(i, _)| *i == idx) {
+            entry.1 = tags;
+        } else {
+            self.tags.push((idx, tags));
+        }
+        self.tags.sort_by_key(|(i, _)| *i);
+    }
+
+    /// 切换自动排序后，对所有已有标签重新排序。
+    pub fn resort_tags(&mut self) {
+        if self.auto_sort_tags {
+            for (_, tags) in &mut self.tags {
+                tags.sort();
+                tags.dedup();
+            }
+        }
+    }
+
+    /// 画布底色：未显式设置时用统一的暖白 #FCFCFC。
+    /// 显式设为 None 仍表示「无填充」（用户在画布样式里主动选的透明）。
+    pub fn canvas_color(&self) -> Color32 {
+        self.bg.unwrap_or_else(|| Color32::from_rgb(0xFC, 0xFC, 0xFC))
+    }
+
+    /// 切换配色时同步画布底色：深色风格用自带的深色底，
+    /// 浅色风格统一用暖白 #FCFCFC，不再把已有背景清成 None（透明）。
+    pub fn apply_theme_background(&mut self, kind: MindThemeKind) {
+        self.bg = Some(kind.canvas_bg().unwrap_or_else(|| {
+            Color32::from_rgb(0xFC, 0xFC, 0xFC)
+        }));
+    }
+
     /// 某个节点的标注文字。
     pub fn annotation_of(&self, idx: usize) -> Option<&str> {
         self.annotations
@@ -276,8 +331,8 @@ pub fn default_mindmap_style() -> MindStyle {
         skeleton: MindSkeleton::Basic(BasicStyle::Card),
         dir: MindDir::Both,
         theme: MindThemeKind::Dawn,
-        // 默认使用自动布局，不开启分支自由布局。
-        free_layout: false,
+        // 默认开启分支自由布局，中心以外的节点可以直接拖动。
+        free_layout: true,
         // 中心卡片与分支卡片之间留出一段水平/弧形连接距离。
         branch_gap_h: 60.0,
         branch_gap_v: 70.0,
@@ -323,7 +378,7 @@ impl Default for MindStyle {
             numbering_depth: MindNumberingDepth::One,
             endpoint: MindEndpoint::None,
             hide_root: false,
-            free_layout: false,
+            free_layout: true,
             compact: false,
             auto_balance_layout: true,
             align_siblings: false,
@@ -350,6 +405,8 @@ impl Default for MindStyle {
             summaries: Vec::new(),
             frames: Vec::new(),
             annotations: Vec::new(),
+            tags: Vec::new(),
+            auto_sort_tags: true,
             node_styles: Vec::new(),
             node_bold: Vec::new(),
             relations: Vec::new(),

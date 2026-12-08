@@ -339,11 +339,12 @@ pub fn paint_bracket_node(
     zoom: f32,
     selected: bool,
     hide_text: bool,
+    mark_w: f32,
 ) {
     let Some(kind) = style.skeleton.bracket_style() else {
         return;
     };
-    let canvas = style.bg.unwrap_or(Color32::WHITE);
+    let canvas = style.canvas_color();
     let text_dark = style
         .text_color
         .unwrap_or_else(|| mind_text_color(style.bg, theme.text));
@@ -355,7 +356,7 @@ pub fn paint_bracket_node(
         }
         p.galley(
             Pos2::new(
-                r.center().x - galley.size().x / 2.0,
+                r.center().x - galley.size().x / 2.0 + mark_w * 0.5,
                 r.center().y - galley.size().y / 2.0,
             ),
             galley.clone(),
@@ -481,7 +482,7 @@ pub fn emit_bracket_node_svg(
         return theme.text;
     };
     let hex = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
-    let canvas = style.bg.unwrap_or(Color32::WHITE);
+    let canvas = style.canvas_color();
     let text_dark = style
         .text_color
         .unwrap_or_else(|| mind_text_color(style.bg, theme.text));

@@ -48,7 +48,7 @@ pub enum MindConnector {
     RoundElbow,
     /// 直角折线。
     SharpElbow,
-    /// 圆角分支：主线靠近父节点处分叉。
+    /// 圆角托线：主线靠近父节点处分叉。
     RoundBranch,
     /// 曲线分支。
     CurveBranch,
@@ -72,7 +72,7 @@ impl MindConnector {
             Self::Curve => "曲线",
             Self::RoundElbow => "圆角折线",
             Self::SharpElbow => "直角折线",
-            Self::RoundBranch => "圆角分支",
+            Self::RoundBranch => "圆角托线",
             Self::CurveBranch => "曲线分支",
             Self::LineBranch => "直线分支",
         }

@@ -12,19 +12,19 @@ pub enum BasicStyle {
     /// 参考图的默认基础导图。
     #[default]
     TaperLine,
-    /// 圆角分支：实心中心，文字配粗下划线，连线从顶/底边圆角折出。
+    /// 圆角托线：实心中心，文字配粗下划线，连线从顶/底边圆角折出。
     RoundRule,
-    /// 尖角分支：实心中心，文字配粗下划线，从四角走尖角斜折线。
+    /// 斜线托线：实心中心，文字配粗下划线，从四角走尖角斜折线。
     SharpRule,
-    /// 空心卡片：中心、分支、子主题全部为白底彩边空心卡。
+    /// 空心线框：中心、分支、子主题全部为白底彩边空心卡。
     HollowCards,
     /// 手绘椭圆：手绘锯齿椭圆块，子主题文字压线。
     SketchEllipse,
-    /// 竖干分支：中心向右接竖直主干，圆角折角进入各分支卡。
+    /// 主干分支：中心向右接竖直主干，圆角折角进入各分支卡。
     SpineRight,
-    /// 长线分支：四条线从中心右侧扇形散开，长横线上方压文字。
+    /// 长线托线：四条线从中心右侧扇形散开，长横线上方压文字。
     LongLine,
-    /// 空心胶囊：空心胶囊中心，四线汇聚于右端，子主题与短线共中线。
+    /// 胶囊分支：胶囊分支中心，四线汇聚于右端，子主题与短线共中线。
     CapsuleRight,
     /// 向右卡片：空心矩形中心，实色分支卡，子主题与短线共中线。
     CardRight,
@@ -54,13 +54,13 @@ impl BasicStyle {
         match self {
             Self::Card => "实心卡片",
             Self::TaperLine => "锥形分支",
-            Self::RoundRule => "圆角分支",
-            Self::SharpRule => "尖角分支",
-            Self::HollowCards => "空心卡片",
+            Self::RoundRule => "圆角托线",
+            Self::SharpRule => "斜线托线",
+            Self::HollowCards => "空心线框",
             Self::SketchEllipse => "手绘椭圆",
-            Self::SpineRight => "竖干分支",
-            Self::LongLine => "长线分支",
-            Self::CapsuleRight => "空心胶囊",
+            Self::SpineRight => "主干分支",
+            Self::LongLine => "长线托线",
+            Self::CapsuleRight => "胶囊分支",
             Self::CardRight => "向右卡片",
             Self::BrushRight => "笔刷",
             Self::HatchRight => "排线",
@@ -128,6 +128,100 @@ pub enum BracketStyle {
     Text,
     /// 手绘：中心圆形、分支手绘卡片，白色斜线纹理与手绘花括号。
     Sketch,
+}
+
+/// 圆形图的三种样式：扇形放射 / 圆形花瓣 / 中心气泡。
+/// 三者共用同一组高饱和配色，但几何结构完全不同。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum CircleStyle {
+    /// 扇形放射图：中心白圆 + 环形扇区。
+    #[default]
+    Fan,
+    /// 圆形图：粉色外圆 + 内部蜂窝排列的圆点，无中心。
+    Circle,
+    /// 气泡图：中心白圆 + 环形气泡 + 放射直线。
+    Bubble,
+}
+
+impl CircleStyle {
+    pub const ALL: [Self; 3] = [Self::Fan, Self::Circle, Self::Bubble];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fan => "扇形放射",
+            Self::Circle => "圆形",
+            Self::Bubble => "气泡",
+        }
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Fan => "circle-fan",
+            Self::Circle => "circle",
+            Self::Bubble => "circle-bubble",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "circle-fan" => Some(Self::Fan),
+            "circle" => Some(Self::Circle),
+            "circle-bubble" => Some(Self::Bubble),
+            _ => None,
+        }
+    }
+}
+
+/// 矩阵图的三种样式：彩色转置 / 文字花括号 / 方框树形。
+/// 三者的表格结构相同，只是行列方向、配色与细分主题的画法不同。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum MatrixStyle {
+    /// 彩色转置：中心黑底，分支作列头（红/橙/绿），标签作行头，细分用花括号。
+    #[default]
+    Classic,
+    /// 文字花括号：白底黑框，标签作列头，分支作行头，细分用红色花括号。
+    Brace,
+    /// 方框树形：白底黑框，标签作列头，分支作行头，细分用红色方框树形。
+    Card,
+}
+
+impl MatrixStyle {
+    pub const ALL: [Self; 3] = [Self::Classic, Self::Brace, Self::Card];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "彩色",
+            Self::Brace => "花括号",
+            Self::Card => "方框",
+        }
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Classic => "matrix-classic",
+            Self::Brace => "matrix-brace",
+            Self::Card => "matrix-card",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "matrix-classic" => Some(Self::Classic),
+            "matrix-brace" => Some(Self::Brace),
+            "matrix-card" => Some(Self::Card),
+            _ => None,
+        }
+    }
+
+    /// 是否把一级分支放在列头（彩色版），否则标签放列头。
+    pub fn transposed(self) -> bool {
+        matches!(self, Self::Classic)
+    }
+
+    /// 细分主题是否用方框树形（否则用花括号）。
+    pub fn card_subnodes(self) -> bool {
+        matches!(self, Self::Card)
+    }
 }
 
 impl BracketStyle {
@@ -238,12 +332,18 @@ pub enum MindSkeleton {
     TreeTableDown,
     /// 树形表格：根在左侧，逐行向右。
     TreeTableRight,
+    /// 树形表格：手绘黑板风，根在顶部，格子边框为手绘笔触。
+    TreeTableSketch,
     /// 弧形分支：一级子节点成框，中心到子节点用弧线连接，同高时退化为直线。
     ArcFan,
     /// 基础思维导图：12 种预设样式。
     Basic(BasicStyle),
     /// 括号图：根在左，彩色花括号向右连接分支。
     Bracket(BracketStyle),
+    /// 矩阵图：中心跨整行，分支与标签构成二维表格。
+    Matrix(MatrixStyle),
+    /// 圆形图：扇形放射 / 圆形花瓣 / 中心气泡。
+    Circle(CircleStyle),
 }
 
 impl MindSkeleton {
@@ -284,9 +384,13 @@ impl MindSkeleton {
             "bracket-left" => Some(Self::BracketLeft),
             "tree-table" => Some(Self::TreeTableDown),
             "tree-table-right" => Some(Self::TreeTableRight),
+            "tree-table-sketch" => Some(Self::TreeTableSketch),
             "arc-fan" => Some(Self::ArcFan),
             s if s.starts_with("basic-") => BasicStyle::parse(s).map(Self::Basic),
             s if s.starts_with("bracket-") => BracketStyle::parse(s).map(Self::Bracket),
+            s if s.starts_with("matrix-") => MatrixStyle::parse(s).map(Self::Matrix),
+            "circle" => Some(Self::Circle(CircleStyle::Circle)),
+            s if s.starts_with("circle-") => CircleStyle::parse(s).map(Self::Circle),
             _ => None,
         }
     }
@@ -328,9 +432,12 @@ impl MindSkeleton {
             Self::BracketLeft => "bracket-left",
             Self::TreeTableDown => "tree-table",
             Self::TreeTableRight => "tree-table-right",
+            Self::TreeTableSketch => "tree-table-sketch",
             Self::ArcFan => "arc-fan",
             Self::Basic(b) => b.token(),
             Self::Bracket(b) => b.token(),
+            Self::Matrix(b) => b.token(),
+            Self::Circle(b) => b.token(),
         }
     }
 
@@ -450,6 +557,32 @@ impl MindSkeleton {
     pub fn bracket_style(self) -> Option<BracketStyle> {
         match self {
             Self::Bracket(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// 是否属于圆形图家族。
+    pub fn is_circle(self) -> bool {
+        matches!(self, Self::Circle(_))
+    }
+
+    /// 圆形图的具体样式。
+    pub fn circle_style(self) -> Option<CircleStyle> {
+        match self {
+            Self::Circle(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// 是否属于矩阵图家族。
+    pub fn is_matrix(self) -> bool {
+        matches!(self, Self::Matrix(_))
+    }
+
+    /// 矩阵图的具体样式。
+    pub fn matrix_style(self) -> Option<MatrixStyle> {
+        match self {
+            Self::Matrix(b) => Some(b),
             _ => None,
         }
     }

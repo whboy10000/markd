@@ -1,4 +1,5 @@
 use super::*;
+use crate::render::CircleStyle;
 
 /// 骨架画廊卡片：白底 + 迷你骨架示意，选中时描边用主题强调色。
 pub(crate) fn paint_mind_skeleton_card(
@@ -106,17 +107,169 @@ pub(crate) fn paint_mind_skeleton_glyph(
         painter.line_segment([egui::pos2(to.x, mid + r), to], ink);
     };
     match skeleton {
-        MindSkeleton::Basic(kind) => {
-            // 基础思维导图：12 种迷你示意图，尽量贴近参考图的连线与节点形态。
-            let rule = |p: egui::Pos2, w: f32| {
+        MindSkeleton::Circle(kind) => {
+            // 圆形图：灰阶缩略图 + 一个强调色，三种样式分别画扇形环 / 花瓣圆点 / 气泡。
+            let scale = (area.width() / 80.0).min(area.height() / 56.0) * 0.42;
+            let cc = area.center();
+            let accent = egui::Color32::from_rgb(0x00, 0xC8, 0x8C);
+            let gray = egui::Color32::from_rgb(0xDD, 0xDD, 0xDD);
+            let blue = egui::Color32::from_rgb(0x35, 0x6C, 0xE8);
+            match kind {
+                CircleStyle::Fan => {
+                    // 两圈浅灰环 + 青绿中心圆。
+                    for &(r, w) in &[(17.0_f32, 3.0_f32), (11.0, 3.0)] {
+                        painter.circle_stroke(cc, r * scale, egui::Stroke::new(w * scale, gray));
+                    }
+                    for k in 0..8 {
+                        let a = std::f32::consts::TAU * k as f32 / 8.0;
+                        painter.line_segment(
+                            [
+                                cc + egui::vec2(a.cos() * 9.0 * scale, a.sin() * 9.0 * scale),
+                                cc + egui::vec2(a.cos() * 19.0 * scale, a.sin() * 19.0 * scale),
+                            ],
+                            egui::Stroke::new(1.0 * scale, gray),
+                        );
+                    }
+                    painter.circle_filled(cc, 8.0 * scale, accent);
+                }
+                CircleStyle::Circle => {
+                    painter.circle_stroke(cc, 19.0 * scale, egui::Stroke::new(1.4 * scale, gray));
+                    let spots = [
+                        (-8.0_f32, -6.0_f32), (8.0, -6.0), (0.0, 8.0),
+                    ];
+                    for (k, &(dx, dy)) in spots.iter().enumerate() {
+                        let p = cc + egui::vec2(dx * scale, dy * scale);
+                        painter.circle_filled(p, 5.0 * scale, if k == 2 { blue } else { gray });
+                    }
+                }
+                CircleStyle::Bubble => {
+                    let center = egui::Color32::from_rgb(0x9A, 0xD0, 0x1E);
+                    painter.circle_filled(cc, 9.0 * scale, center);
+                    for k in 0..6 {
+                        let a = std::f32::consts::TAU * k as f32 / 6.0 - std::f32::consts::FRAC_PI_2;
+                        let p = cc + egui::vec2(a.cos() * 17.0 * scale, a.sin() * 17.0 * scale);
+                        painter.line_segment(
+                            [cc + egui::vec2(a.cos() * 9.0 * scale, a.sin() * 9.0 * scale), p],
+                            egui::Stroke::new(1.2 * scale, gray),
+                        );
+                        painter.circle_filled(p, 4.5 * scale, gray);
+                    }
+                }
+            }
+        }
+        MindSkeleton::Matrix(kind) => {
+            // 矩阵图：4 行 × 4 列（彩色版）或 5 行 × 3 列（文字版）的迷你表格。
+            // 用 80×56 设计画布 + 自适应缩放，避免小盒子里溢出。
+            const DW: f32 = 80.0;
+            const DH: f32 = 56.0;
+            let scale = (area.width() / DW).min(area.height() / DH) * 0.86;
+            let ox = area.center().x - DW * scale / 2.0;
+            let oy = area.center().y - DH * scale / 2.0;
+            let pt = |x: f32, y: f32| egui::pos2(ox + x * scale, oy + y * scale);
+            let red = egui::Color32::from_rgb(0xE9, 0x6B, 0x6B);
+            let orange = egui::Color32::from_rgb(0xF0, 0xA0, 0x60);
+            let green = egui::Color32::from_rgb(0x7F, 0xC0, 0xA8);
+            let dark = egui::Color32::from_rgb(0x1E, 0x1E, 0x1E);
+            let line = |x0: f32, y0: f32, x1: f32, y1: f32, c: egui::Color32| {
                 painter.line_segment(
-                    [
-                        egui::pos2(p.x - w * 0.5, p.y),
-                        egui::pos2(p.x + w * 0.5, p.y),
-                    ],
-                    egui::Stroke::new(2.0, theme.accent),
+                    [pt(x0, y0), pt(x1, y1)],
+                    egui::Stroke::new((1.0 * scale).max(0.6), c),
                 );
             };
+            let fill = |x0: f32, y0: f32, x1: f32, y1: f32, c: egui::Color32| {
+                painter.rect_filled(
+                    egui::Rect::from_min_max(pt(x0, y0), pt(x1, y1)),
+                    0.0,
+                    c,
+                );
+            };
+            let classic = kind.transposed();
+            if classic {
+                // 彩色转置：中心整行黑底，下面 3 行 × 4 列；列头彩色、行头深灰、数据格花括号。
+                fill(0.0, 0.0, DW, 13.0, dark);
+                let colw = DW / 4.0;
+                let rowh = (DH - 13.0) / 3.0;
+                for c in 0..4 {
+                    let x0 = colw * c as f32;
+                    let fillc = match c { 1 => red, 2 => orange, 3 => green, _ => dark };
+                    fill(x0, 13.0, x0 + colw, 13.0 + rowh, fillc);
+                }
+                for r in 1..3 {
+                    let y0 = 13.0 + rowh * r as f32;
+                    fill(0.0, y0, colw, y0 + rowh, dark);
+                }
+                // 花括号（红色，两行各一个）。
+                for r in 1..3 {
+                    let y0 = 13.0 + rowh * r as f32 + rowh * 0.3;
+                    let x0 = colw * 1.2;
+                    line(x0, y0, x0 + 6.0, y0, red);
+                    line(x0 + 6.0, y0 - 4.0, x0 + 6.0, y0 + 4.0, red);
+                    line(x0 + 6.0, y0 - 4.0, x0 + 1.0, y0 - 5.0, red);
+                    line(x0 + 6.0, y0 + 4.0, x0 + 1.0, y0 + 5.0, red);
+                }
+                for c in 0..=4 {
+                    line(colw * c as f32, 0.0, colw * c as f32, DH, theme.dim);
+                }
+                for r in 0..=3 {
+                    let y = if r == 0 { 0.0 } else { 13.0 + rowh * (r - 1) as f32 };
+                    line(0.0, y, DW, y, theme.dim);
+                }
+                line(0.0, DH, DW, DH, theme.dim);
+            } else {
+                // 文字版：中心整行 + 表头行 + 3 数据行 × 3 列，白底黑框。
+                let colw = DW / 3.0;
+                let root_h = 13.0;
+                let head_h = 11.0;
+                let row_h = (DH - root_h - head_h) / 3.0;
+                for c in 0..=3 {
+                    line(colw * c as f32, root_h, colw * c as f32, DH, theme.accent);
+                }
+                for r in 0..=3 {
+                    let y = root_h + head_h + row_h * r as f32;
+                    line(0.0, y, DW, y, theme.accent);
+                }
+                line(0.0, 0.0, DW, 0.0, theme.accent);
+                line(0.0, root_h, DW, root_h, theme.accent);
+                line(0.0, root_h + head_h, DW, root_h + head_h, theme.accent);
+                // 细分主题：花括号或方框树形，落在前两行数据格。
+                for r in 0..2 {
+                    let y0 = root_h + head_h + row_h * r as f32;
+                    for c in 1..3 {
+                        let cx0 = colw * c as f32;
+                        let cy = y0 + row_h * 0.5;
+                        if kind.card_subnodes() {
+                            let bw = colw * 0.34;
+                            let bh = row_h * 0.20;
+                            painter.rect_stroke(
+                                egui::Rect::from_center_size(pt(cx0 + colw * 0.5, cy - bh), egui::vec2(bw * scale, bh * scale)),
+                                0.0,
+                                egui::Stroke::new(0.8, red),
+                                egui::StrokeKind::Inside,
+                            );
+                            for k in 0..2 {
+                                let bx = cx0 + colw * (0.28 + k as f32 * 0.42);
+                                painter.rect_stroke(
+                                    egui::Rect::from_center_size(pt(bx, cy + bh), egui::vec2(bw * scale, bh * scale)),
+                                    0.0,
+                                    egui::Stroke::new(0.8, red),
+                                    egui::StrokeKind::Inside,
+                                );
+                                line(bx, cy, bx, cy + bh - bh * 0.5, red);
+                            }
+                            line(cx0 + colw * 0.28, cy - bh * 0.5, cx0 + colw * 0.70, cy - bh * 0.5, red);
+                        } else {
+                            let x0 = cx0 + colw * 0.12;
+                            line(x0, cy, x0 + 6.0, cy, red);
+                            line(x0 + 6.0, cy - 4.0, x0 + 6.0, cy + 4.0, red);
+                            line(x0 + 6.0, cy - 4.0, x0 + 1.0, cy - 5.0, red);
+                            line(x0 + 6.0, cy + 4.0, x0 + 1.0, cy + 5.0, red);
+                        }
+                    }
+                }
+            }
+        }
+        MindSkeleton::Basic(kind) => {
+            // 基础思维导图：12 种迷你示意图，尽量贴近参考图的连线与节点形态。
             let line = |from: egui::Pos2, to: egui::Pos2| {
                 painter.line_segment([from, to], ink);
             };
@@ -148,19 +301,10 @@ pub(crate) fn paint_mind_skeleton_glyph(
                     }
                 }
                 BasicStyle::TaperLine => {
-                    // 1:1 参考缩略图：空心中心 + 每侧三条线，上下两条由粗到细再压平，
-                    // 中间一条水平细线，线端上方是浅灰文字条。
-                    let ink = egui::Color32::from_rgb(0x9D, 0xA7, 0xB9);
-                    let bar = egui::Color32::from_rgb(0xE7, 0xE7, 0xE7);
-                    let cc = egui::pos2(c.x, c.y + 2.0);
-                    let root = egui::Rect::from_center_size(cc, egui::vec2(25.0, 12.0));
-                    painter.rect_filled(root, 3.5, egui::Color32::WHITE);
-                    painter.rect_stroke(
-                        root,
-                        3.5,
-                        egui::Stroke::new(1.2, ink),
-                        egui::StrokeKind::Inside,
-                    );
+                    // 参考缩略图：去掉中心方框，左右两组由粗到细的弧线在中心相接，
+                    // 像一对相对的锥形；外侧末端是浅灰文字条。
+                    let ink = egui::Color32::from_rgb(0x93, 0x9F, 0xB2);
+                    let bar = egui::Color32::from_rgb(0xE3, 0xE7, 0xEE);
                     let taper = |pts: &[egui::Pos2], w0: f32, w1: f32| {
                         let n = pts.len();
                         let mut left: Vec<egui::Pos2> = Vec::with_capacity(n);
@@ -178,34 +322,30 @@ pub(crate) fn paint_mind_skeleton_glyph(
                         painter.add(egui::Shape::convex_polygon(left, ink, egui::Stroke::NONE));
                     };
                     for sx in [-1.0_f32, 1.0] {
-                        for dy in [-13.0_f32, -1.0, 11.0] {
-                            let y = cc.y + dy;
-                            // 起点按纵向距离内缩，和主画布的 Mind Elixir 算法一致。
-                            let pct = (dy.abs() / 14.0).min(1.0);
-                            let start_x = cc.x + sx * (11.0 + (1.0 - pct) * 2.0);
-                            let start = egui::pos2(start_x, cc.y);
-                            let flat = egui::pos2(cc.x + sx * 17.5, y);
-                            let end = egui::pos2(cc.x + sx * 34.0, y);
-                            if dy.abs() < 2.0 {
-                                painter.line_segment([start, end], egui::Stroke::new(1.8, ink));
+                        for dy in [-13.0_f32, 0.0, 13.0] {
+                            let y = c.y + dy;
+                            // 两侧共用中心作为粗端，合起来就是参考图里相对的锥形。
+                            let start = egui::pos2(c.x, c.y);
+                            let end = egui::pos2(c.x + sx * 30.0, y);
+                            if dy == 0.0 {
+                                painter.line_segment([start, end], egui::Stroke::new(1.6, ink));
                             } else {
                                 let control = egui::pos2(start.x, y);
                                 let mut pts = vec![start];
-                                for k in 1..=8 {
-                                    let t = k as f32 / 8.0;
+                                for k in 1..=10 {
+                                    let t = k as f32 / 10.0;
                                     let u = 1.0 - t;
                                     pts.push(egui::pos2(
-                                        u * u * start.x + 2.0 * u * t * control.x + t * t * flat.x,
-                                        u * u * start.y + 2.0 * u * t * control.y + t * t * flat.y,
+                                        u * u * start.x + 2.0 * u * t * control.x + t * t * end.x,
+                                        u * u * start.y + 2.0 * u * t * control.y + t * t * end.y,
                                     ));
                                 }
-                                taper(&pts, 4.5, 1.2);
-                                painter.line_segment([flat, end], egui::Stroke::new(1.2, ink));
+                                taper(&pts, 4.0, 1.0);
                             }
                             painter.rect_filled(
                                 egui::Rect::from_center_size(
-                                    egui::pos2(cc.x + sx * 29.0, y - 5.0),
-                                    egui::vec2(10.0, 3.0),
+                                    egui::pos2(c.x + sx * 37.0, y - 4.0),
+                                    egui::vec2(13.0, 3.0),
                                 ),
                                 1.0,
                                 bar,
@@ -214,57 +354,99 @@ pub(crate) fn paint_mind_skeleton_glyph(
                     }
                 }
                 BasicStyle::RoundRule => {
+                    // 参考缩略图：实心中心 + 每侧三条细圆角折线，文字条压在线上方，
+                    // 末端用稍粗的横线托住。
+                    let bar = egui::Color32::from_rgb(0xE3, 0xE7, 0xEE);
                     node(c, 24.0, 10.0, theme.accent);
                     for sx in [-1.0_f32, 1.0] {
-                        for dy in [-10.0_f32, 10.0] {
+                        for dy in [-11.0_f32, 0.0, 11.0] {
                             let y = c.y + dy;
-                            let p = egui::pos2(c.x + sx * 30.0, y);
+                            let start = egui::pos2(c.x + sx * 12.0, c.y);
+                            let elbow_x = c.x + sx * 21.0;
+                            let end = egui::pos2(c.x + sx * 38.0, y);
+                            if dy == 0.0 {
+                                line(start, end);
+                            } else {
+                                line(start, egui::pos2(elbow_x, c.y));
+                                painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
+                                    [
+                                        egui::pos2(elbow_x, c.y),
+                                        egui::pos2(elbow_x, y),
+                                        egui::pos2(elbow_x + sx * 6.0, y),
+                                    ],
+                                    false,
+                                    egui::Color32::TRANSPARENT,
+                                    ink,
+                                ));
+                                line(egui::pos2(elbow_x + sx * 6.0, y), end);
+                            }
                             painter.line_segment(
                                 [
-                                    egui::pos2(c.x + sx * 12.0, c.y),
-                                    egui::pos2(c.x + sx * 12.0, y),
+                                    egui::pos2(end.x - sx * 9.0, y),
+                                    egui::pos2(end.x + sx * 9.0, y),
                                 ],
-                                ink,
+                                egui::Stroke::new(2.0, theme.accent),
                             );
-                            line(egui::pos2(c.x + sx * 12.0, y), p);
-                            rule(p, 14.0);
-                            dot_bar(egui::pos2(p.x + sx * 10.0, y), 6.0);
+                            painter.rect_filled(
+                                egui::Rect::from_center_size(
+                                    egui::pos2(end.x - sx * 2.0, y - 4.0),
+                                    egui::vec2(13.0, 3.0),
+                                ),
+                                1.0,
+                                bar,
+                            );
                         }
                     }
                 }
                 BasicStyle::SharpRule => {
+                    // 参考缩略图：实心中心 + 每侧三条细线，上下两条直接斜拉到子节点，
+                    // 中间一条水平；文字条压在线上方，末端用横线托住。
+                    let bar = egui::Color32::from_rgb(0xE3, 0xE7, 0xEE);
                     node(c, 24.0, 10.0, theme.accent);
                     for sx in [-1.0_f32, 1.0] {
-                        for dy in [-10.0_f32, 10.0] {
+                        for dy in [-11.0_f32, 0.0, 11.0] {
                             let y = c.y + dy;
-                            let p = egui::pos2(c.x + sx * 30.0, y);
-                            line(
-                                egui::pos2(c.x + sx * 12.0, c.y),
-                                egui::pos2(c.x + sx * 20.0, y),
+                            let start = egui::pos2(c.x + sx * 12.0, c.y);
+                            let elbow = egui::pos2(c.x + sx * 22.0, y);
+                            let end = egui::pos2(c.x + sx * 38.0, y);
+                            if dy == 0.0 {
+                                line(start, end);
+                            } else {
+                                line(start, elbow);
+                                line(elbow, end);
+                            }
+                            painter.line_segment(
+                                [
+                                    egui::pos2(end.x - sx * 9.0, y),
+                                    egui::pos2(end.x + sx * 9.0, y),
+                                ],
+                                egui::Stroke::new(2.0, theme.accent),
                             );
-                            line(egui::pos2(c.x + sx * 20.0, y), p);
-                            rule(p, 14.0);
-                            dot_bar(egui::pos2(p.x + sx * 10.0, y), 6.0);
+                            painter.rect_filled(
+                                egui::Rect::from_center_size(
+                                    egui::pos2(end.x - sx * 2.0, y - 4.0),
+                                    egui::vec2(13.0, 3.0),
+                                ),
+                                1.0,
+                                bar,
+                            );
                         }
                     }
                 }
                 BasicStyle::HollowCards => {
-                    outline(c, 25.0, 11.0);
+                    // 参考缩略图：中心与每侧三个子节点都是空心圆角框，
+                    // 曲线从中心侧边连到子节点靠近中心的那条边。
+                    outline(c, 24.0, 11.0);
                     for sx in [-1.0_f32, 1.0] {
-                        for dy in [-10.0_f32, 10.0] {
-                            let p = egui::pos2(c.x + sx * 28.0, c.y + dy);
+                        for dy in [-11.0_f32, 0.0, 11.0] {
+                            let p = egui::pos2(c.x + sx * 32.0, c.y + dy);
                             curve(
                                 painter,
-                                egui::pos2(c.x + sx * 13.0, c.y),
-                                egui::pos2(p.x - sx * 9.0, p.y),
+                                egui::pos2(c.x + sx * 12.0, c.y + dy * 0.35),
+                                egui::pos2(p.x - sx * 8.0, p.y),
                                 ink,
                             );
                             outline(p, 16.0, 7.0);
-                            line(
-                                egui::pos2(p.x + sx * 8.0, p.y),
-                                egui::pos2(p.x + sx * 11.0, p.y),
-                            );
-                            outline(egui::pos2(p.x + sx * 16.0, p.y), 8.0, 6.0);
                         }
                     }
                 }
@@ -278,56 +460,95 @@ pub(crate) fn paint_mind_skeleton_glyph(
                             .collect();
                         painter.add(egui::Shape::convex_polygon(pts, fill, egui::Stroke::NONE));
                     };
+                    // 参考缩略图：深灰中心椭圆 + 四个浅灰子椭圆，细曲线直接连到子椭圆边缘，
+                    // 不再额外画小尾巴和横线。
                     oval(c, 30.0, 14.0, theme.accent);
                     for sx in [-1.0_f32, 1.0] {
-                        for dy in [-10.0_f32, 10.0] {
-                            let p = egui::pos2(c.x + sx * 27.0, c.y + dy);
+                        for dy in [-11.0_f32, 11.0] {
+                            let p = egui::pos2(c.x + sx * 29.0, c.y + dy);
                             curve(
                                 painter,
                                 egui::pos2(c.x + sx * 15.0, c.y),
-                                egui::pos2(p.x - sx * 9.0, p.y),
+                                egui::pos2(p.x - sx * 10.0, p.y),
                                 ink,
                             );
-                            oval(p, 16.0, 8.0, theme.dim);
-                            line(
-                                egui::pos2(p.x + sx * 8.0, p.y),
-                                egui::pos2(p.x + sx * 13.0, p.y),
-                            );
-                            rule(egui::pos2(p.x + sx * 17.0, p.y), 7.0);
+                            oval(p, 18.0, 8.0, theme.dim);
                         }
                     }
                 }
                 BasicStyle::SpineRight => {
-                    let root = egui::pos2(area.left() + 12.0, c.y);
-                    node(root, 18.0, 9.0, theme.accent);
-                    let trunk = egui::pos2(area.left() + area.width() * 0.42, c.y);
-                    line(egui::pos2(root.x + 9.0, root.y), trunk);
+                    // 参考缩略图：实心中心 → 一条竖直主干 → 直线接入两个实心分支框；
+                    // 每个分支框右侧再用细曲线连出两个浅灰文字条。
+                    let bar = egui::Color32::from_rgb(0xE3, 0xE7, 0xEE);
+                    let root = egui::pos2(area.left() + 8.0, c.y);
+                    node(root, 14.0, 9.0, theme.accent);
+                    let trunk_x = area.left() + 20.0;
+                    line(egui::pos2(root.x + 7.0, root.y), egui::pos2(trunk_x, root.y));
                     line(
-                        egui::pos2(trunk.x, c.y - 13.0),
-                        egui::pos2(trunk.x, c.y + 13.0),
+                        egui::pos2(trunk_x, c.y - 9.0),
+                        egui::pos2(trunk_x, c.y + 9.0),
                     );
-                    for dy in [-13.0_f32, -4.5, 4.5, 13.0] {
-                        let p = egui::pos2(area.right() - 24.0, c.y + dy);
-                        line(egui::pos2(trunk.x, p.y), egui::pos2(p.x - 8.0, p.y));
-                        node(p, 16.0, 5.0, theme.dim);
-                        line(egui::pos2(p.x + 8.0, p.y), egui::pos2(p.x + 14.0, p.y));
-                        dot_bar(egui::pos2(p.x + 18.0, p.y), 6.0);
+                    for dy in [-9.0_f32, 9.0] {
+                        let child = egui::pos2(area.left() + 29.0, c.y + dy);
+                        line(
+                            egui::pos2(trunk_x, child.y),
+                            egui::pos2(child.x - 7.0, child.y),
+                        );
+                        node(child, 14.0, 7.0, theme.dim);
+                        for gdy in [-3.5_f32, 3.5] {
+                            let grand = egui::pos2(area.right() - 5.0, child.y + gdy);
+                            curve(
+                                painter,
+                                egui::pos2(child.x + 7.0, child.y),
+                                egui::pos2(grand.x - 5.0, grand.y),
+                                ink,
+                            );
+                            painter.rect_filled(
+                                egui::Rect::from_center_size(
+                                    egui::pos2(grand.x, grand.y),
+                                    egui::vec2(9.0, 2.5),
+                                ),
+                                1.0,
+                                bar,
+                            );
+                        }
                     }
                 }
                 BasicStyle::LongLine => {
-                    let root = egui::pos2(area.left() + 12.0, c.y);
-                    node(root, 18.0, 9.0, theme.accent);
-                    for dy in [-13.0_f32, -4.5, 4.5, 13.0] {
+                    // 参考缩略图：实心中心 → 曲线压成长横线托住分支文字，
+                    // 横线末端再用小曲线分出孙节点的短横线。
+                    let root = egui::pos2(area.left() + 9.0, c.y);
+                    node(root, 14.0, 9.0, theme.accent);
+                    for dy in [-10.0_f32, 10.0] {
                         let y = c.y + dy;
-                        let p = egui::pos2(area.right() - 8.0, y);
-                        curve(painter, egui::pos2(root.x + 9.0, root.y), egui::pos2(p.x - 28.0, y), ink);
-                        soft(egui::pos2(p.x - 28.0, y), p);
-                        dot_bar(egui::pos2(p.x - 18.0, y - 4.0), 12.0);
+                        let flat = egui::pos2(area.left() + 26.0, y);
+                        let tail = egui::pos2(area.left() + 36.0, y);
+                        curve(
+                            painter,
+                            egui::pos2(root.x + 7.0, root.y),
+                            egui::pos2(flat.x, flat.y),
+                            ink,
+                        );
+                        soft(flat, tail);
+                        dot_bar(egui::pos2(flat.x - 5.0, y - 4.0), 10.0);
+                        for gdy in [-4.5_f32, 4.5] {
+                            let gy = y + gdy;
+                            let gx = area.right() - 5.0;
+                            curve(
+                                painter,
+                                egui::pos2(tail.x, tail.y),
+                                egui::pos2(gx - 4.0, gy),
+                                ink,
+                            );
+                            soft(egui::pos2(gx - 4.0, gy), egui::pos2(gx, gy));
+                        }
                     }
                 }
                 BasicStyle::CapsuleRight => {
-                    let root = egui::pos2(area.left() + 16.0, c.y);
-                    let rr = egui::Rect::from_center_size(root, egui::vec2(26.0, 11.0));
+                    // 参考缩略图：空心胶囊中心，右侧中线分出两条曲线连到子节点文字，
+                    // 每条曲线末端再分出两条曲线连到孙节点文字。
+                    let root = egui::pos2(area.left() + 14.0, c.y);
+                    let rr = egui::Rect::from_center_size(root, egui::vec2(24.0, 11.0));
                     painter.rect_filled(rr, 5.5, egui::Color32::WHITE);
                     painter.rect_stroke(
                         rr,
@@ -335,13 +556,21 @@ pub(crate) fn paint_mind_skeleton_glyph(
                         egui::Stroke::new(1.1, theme.accent),
                         egui::StrokeKind::Inside,
                     );
-                    for dy in [-13.0_f32, -4.5, 4.5, 13.0] {
+                    for dy in [-9.0_f32, 9.0] {
                         let y = c.y + dy;
-                        let p = egui::pos2(area.right() - 28.0, y);
-                        curve(painter, egui::pos2(rr.right(), c.y), p, ink);
-                        dot_bar(egui::pos2(p.x + 8.0, y), 12.0);
-                        line(egui::pos2(p.x + 14.0, y), egui::pos2(p.x + 19.0, y));
-                        dot_bar(egui::pos2(p.x + 22.0, y), 6.0);
+                        let child = egui::pos2(area.left() + 32.0, y);
+                        curve(painter, egui::pos2(rr.right(), c.y), child, ink);
+                        dot_bar(egui::pos2(child.x + 5.0, y), 10.0);
+                        for gdy in [-4.0_f32, 4.0] {
+                            let grand = egui::pos2(area.right() - 3.0, y + gdy);
+                            curve(
+                                painter,
+                                egui::pos2(child.x + 10.0, y),
+                                egui::pos2(grand.x - 4.0, grand.y),
+                                ink,
+                            );
+                            dot_bar(egui::pos2(grand.x - 2.0, grand.y), 7.0);
+                        }
                     }
                 }
                 BasicStyle::CardRight => {
@@ -442,7 +671,65 @@ pub(crate) fn paint_mind_skeleton_glyph(
                     ));
                 }
             };
-            // 根节点：卡片 / 双横线 / 手绘圆。
+            if kind.sketch() {
+                // 手绘括号图：深蓝灰手绘圆 → 花括号 → 两个浅灰圆角块
+                // → 各自花括号 → 四条浅灰文字条。参考图没有右上角纸张角标。
+                let root = egui::pos2(area.left() + 21.0, cy);
+                let pts: Vec<egui::Pos2> = (0..28)
+                    .map(|k| {
+                        let a = std::f32::consts::TAU * k as f32 / 28.0;
+                        let r = 8.5 + ((k as f32 * 2.1).sin() * 0.7);
+                        egui::pos2(root.x + r * a.cos(), root.y + r * a.sin())
+                    })
+                    .collect();
+                painter.add(egui::Shape::convex_polygon(
+                    pts,
+                    theme.accent,
+                    egui::Stroke::NONE,
+                ));
+                for dy in [-3.0_f32, 2.0] {
+                    painter.line_segment(
+                        [
+                            egui::pos2(root.x - 6.0, root.y + dy),
+                            egui::pos2(root.x + 6.0, root.y + dy - 3.0),
+                        ],
+                        egui::Stroke::new(1.0, egui::Color32::from_white_alpha(150)),
+                    );
+                }
+                let sketch_rows = [cy - 12.0, cy + 12.0];
+                let brace_ink = egui::Stroke::new(1.8, theme.accent);
+                let spine_x = area.left() + 34.0;
+                brace(spine_x, sketch_rows[0], cy, sketch_rows[1], 5.0, brace_ink);
+                let branch_x = spine_x + 6.0;
+                let branch_w = 15.0;
+                let branch_h = 11.0;
+                for &row in &sketch_rows {
+                    painter.rect_filled(
+                        egui::Rect::from_min_size(
+                            egui::pos2(branch_x, row - branch_h / 2.0),
+                            egui::vec2(branch_w, branch_h),
+                        ),
+                        branch_h / 2.0,
+                        light,
+                    );
+                    let spine2 = branch_x + branch_w + 3.0;
+                    brace(spine2, row - 5.0, row, row + 5.0, 3.5, brace_ink);
+                    let child_x = spine2 + 7.0;
+                    for (k, dy) in [-5.0_f32, 5.0].into_iter().enumerate() {
+                        let w = if k == 0 { 9.0 } else { 12.0 };
+                        painter.rect_filled(
+                            egui::Rect::from_min_size(
+                                egui::pos2(child_x, row + dy - 1.5),
+                                egui::vec2(w, 3.0),
+                            ),
+                            1.5,
+                            light,
+                        );
+                    }
+                }
+                return;
+            }
+            // 根节点：卡片 / 双横线。
             match kind {
                 BracketStyle::Card => {
                     node(egui::pos2(root_x, cy), 19.0, 8.0, theme.accent);
@@ -463,29 +750,7 @@ pub(crate) fn paint_mind_skeleton_glyph(
                         egui::Stroke::new(2.6, theme.accent),
                     );
                 }
-                BracketStyle::Sketch => {
-                    let pts: Vec<egui::Pos2> = (0..28)
-                        .map(|k| {
-                            let a = std::f32::consts::TAU * k as f32 / 28.0;
-                            let r = 8.5 + ((k as f32 * 2.1).sin() * 0.7);
-                            egui::pos2(root_x + r * a.cos(), cy + r * a.sin())
-                        })
-                        .collect();
-                    painter.add(egui::Shape::convex_polygon(
-                        pts,
-                        theme.accent,
-                        egui::Stroke::NONE,
-                    ));
-                    for dy in [-3.0_f32, 2.0] {
-                        painter.line_segment(
-                            [
-                                egui::pos2(root_x - 6.0, cy + dy),
-                                egui::pos2(root_x + 6.0, cy + dy - 3.0),
-                            ],
-                            egui::Stroke::new(1.0, egui::Color32::from_white_alpha(150)),
-                        );
-                    }
-                }
+                BracketStyle::Sketch => {}
             }
             // 分组花括号：从根指向两个分支。
             brace(spine, rows[0], cy, rows[1], 4.5, ink);
@@ -518,23 +783,7 @@ pub(crate) fn paint_mind_skeleton_glyph(
                             egui::Stroke::new(1.7, theme.accent),
                         );
                     }
-                    BracketStyle::Sketch => {
-                        painter.rect_filled(
-                            egui::Rect::from_min_size(
-                                egui::pos2(branch_x, row - 3.4),
-                                egui::vec2(branch_w, 6.8),
-                            ),
-                            3.2,
-                            theme.dim,
-                        );
-                        painter.line_segment(
-                            [
-                                egui::pos2(branch_x + 3.0, row + 2.0),
-                                egui::pos2(branch_x + branch_w - 3.0, row - 1.0),
-                            ],
-                            egui::Stroke::new(1.0, egui::Color32::from_white_alpha(140)),
-                        );
-                    }
+                    BracketStyle::Sketch => {}
                 }
                 // 分支到子主题的小花括号。
                 let spine2 = branch_x + branch_w + 4.0;
@@ -550,30 +799,6 @@ pub(crate) fn paint_mind_skeleton_glyph(
                         light,
                     );
                 }
-            }
-            if kind.sketch() {
-                // 右上角的纸张小角标，呼应手绘样式的白方框。
-                let sq = egui::Rect::from_min_size(
-                    egui::pos2(area.right() - 17.0, area.top() + 3.0),
-                    egui::vec2(13.0, 13.0),
-                );
-                painter.rect_filled(sq, 2.0, egui::Color32::WHITE);
-                painter.rect_stroke(
-                    sq,
-                    2.0,
-                    egui::Stroke::new(1.0, egui::Color32::from_rgb(0xED, 0xF1, 0xF6)),
-                    egui::StrokeKind::Inside,
-                );
-                painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
-                    [
-                        egui::pos2(sq.right() - 3.0, sq.bottom() + 1.0),
-                        egui::pos2(sq.right() + 1.5, sq.bottom() - 2.0),
-                        egui::pos2(sq.right() + 1.0, sq.bottom() + 3.0),
-                    ],
-                    false,
-                    egui::Color32::TRANSPARENT,
-                    egui::Stroke::new(1.0, theme.dim),
-                ));
             }
         }
         MindSkeleton::ArcFan => {
@@ -783,89 +1008,220 @@ pub(crate) fn paint_mind_skeleton_glyph(
                 node(p, 24.0, 5.0, theme.dim);
             }
         }
-        MindSkeleton::TreeDown | MindSkeleton::TreeUp | MindSkeleton::TreeTableDown => {
-            let up = skeleton == MindSkeleton::TreeUp;
-            let root = egui::pos2(
-                c.x,
-                if up {
-                    area.bottom() - 6.0
-                } else {
-                    area.top() + 6.0
-                },
+        MindSkeleton::TreeRight
+        | MindSkeleton::TreeLeft
+        | MindSkeleton::TreeDown
+        | MindSkeleton::TreeUp
+        | MindSkeleton::TreeBoth
+        | MindSkeleton::TreeFan => {
+            // 树形图六种骨架共用「中心在上 + 竖直主干 + 分支挂两侧」的缩略图。
+            // 用 96×56 的设计画布 + 统一缩放，既能在 74 高的画廊卡片里画，
+            // 也能在样式面板入口那个更矮的小盒子里完整放下，不会溢出。
+            const DW: f32 = 96.0;
+            const DH: f32 = 56.0;
+            let scale = (area.width() / DW).min(area.height() / DH) * 0.82;
+            let ox = area.center().x - DW * scale / 2.0;
+            let oy = area.center().y - DH * scale / 2.0;
+            let pt = |x: f32, y: f32| egui::pos2(ox + x * scale, oy + y * scale);
+            let sz = |v: f32| v * scale;
+            let mode = match skeleton {
+                MindSkeleton::TreeDown => -1,
+                MindSkeleton::TreeUp | MindSkeleton::TreeBoth => 1,
+                _ => 0,
+            };
+            // 设计坐标：中心在上，主干竖直向下，两级分支分别挂在 y=25 / 40。
+            let root = pt(38.0, 9.0);
+            let by = [pt(0.0, 25.0).y, pt(0.0, 40.0).y];
+            let trunk_x = root.x;
+            painter.line_segment(
+                [egui::pos2(trunk_x, pt(0.0, 13.0).y), egui::pos2(trunk_x, by[1])],
+                ink,
             );
-            node(root, 22.0, 8.0, theme.accent);
-            for dx in [-18.0, 18.0] {
-                let p = egui::pos2(
-                    c.x + dx,
-                    if up {
-                        area.top() + 6.0
-                    } else {
-                        area.bottom() - 6.0
-                    },
+            let solid = |p: egui::Pos2, w: f32, h: f32, fill: egui::Color32| {
+                painter.rect_filled(
+                    egui::Rect::from_center_size(p, egui::vec2(sz(w), sz(h))),
+                    sz(2.5),
+                    fill,
                 );
-                let mid = (root.y + p.y) / 2.0;
-                painter.line_segment([root, egui::pos2(root.x, mid)], ink);
-                painter.line_segment([egui::pos2(root.x, mid), egui::pos2(p.x, mid)], ink);
-                painter.line_segment([egui::pos2(p.x, mid), p], ink);
-                node(p, 16.0, 6.0, theme.dim);
+            };
+            let hollow = |p: egui::Pos2, w: f32, h: f32| {
+                let r = egui::Rect::from_center_size(p, egui::vec2(sz(w), sz(h)));
+                painter.rect_filled(r, sz(2.5), egui::Color32::WHITE);
+                painter.rect_stroke(r, sz(2.5), egui::Stroke::new(1.0, theme.dim), egui::StrokeKind::Inside);
+            };
+            let rule = |p: egui::Pos2, w: f32, color: egui::Color32, double: bool| {
+                let x0 = p.x - sz(w) / 2.0;
+                painter.line_segment(
+                    [egui::pos2(x0, p.y + sz(3.0)), egui::pos2(x0 + sz(w), p.y + sz(3.0))],
+                    egui::Stroke::new((1.4 * scale).max(0.8), color),
+                );
+                if double {
+                    painter.line_segment(
+                        [egui::pos2(x0, p.y + sz(6.0)), egui::pos2(x0 + sz(w), p.y + sz(6.0))],
+                        egui::Stroke::new((1.4 * scale).max(0.8), color),
+                    );
+                }
+            };
+            match skeleton {
+                MindSkeleton::TreeLeft => rule(root, 22.0, theme.accent, true),
+                MindSkeleton::TreeUp => hollow(root, 22.0, 8.0),
+                MindSkeleton::TreeDown => {
+                    painter.rect_stroke(
+                        egui::Rect::from_center_size(root + egui::vec2(sz(3.0), sz(2.0)), egui::vec2(sz(22.0), sz(8.0))),
+                        sz(2.5),
+                        egui::Stroke::new(1.0, theme.accent),
+                        egui::StrokeKind::Inside,
+                    );
+                    solid(root, 22.0, 8.0, theme.accent);
+                }
+                MindSkeleton::TreeFan => {
+                    let pts: Vec<egui::Pos2> = (0..20)
+                        .map(|k| {
+                            let a = std::f32::consts::TAU * k as f32 / 20.0;
+                            let j = ((k as f32 * 3.7).sin() * 0.8).abs();
+                            pt(38.0 + a.cos() * (11.0 + j), 9.0 + a.sin() * (4.5 + j * 0.4))
+                        })
+                        .collect();
+                    painter.add(egui::Shape::convex_polygon(pts, theme.accent, egui::Stroke::NONE));
+                }
+                _ => solid(root, 22.0, 8.0, theme.accent),
             }
-        }
-        MindSkeleton::TreeBoth => {
-            node(c, 22.0, 8.0, theme.accent);
-            for dx in [-26.0, 26.0] {
-                for dy in [-10.0, 10.0] {
-                    let p = egui::pos2(c.x + dx, c.y + dy);
-                    painter.line_segment([c, p], ink);
-                    node(p, 16.0, 6.0, theme.dim);
+            for (k, &y) in by.iter().enumerate() {
+                let side = if mode == -1 { -1 } else if mode == 1 { 1 } else if k % 2 == 0 { 1 } else { -1 };
+                let bx = pt(38.0 + side as f32 * 20.0, 0.0).x;
+                painter.line_segment([egui::pos2(trunk_x, y), egui::pos2(bx, y)], ink);
+                let bp = egui::pos2(bx, y);
+                match skeleton {
+                    MindSkeleton::TreeLeft => rule(bp, 16.0, theme.dim, false),
+                    MindSkeleton::TreeUp => hollow(bp, 16.0, 6.0),
+                    MindSkeleton::TreeDown => {
+                        painter.rect_stroke(
+                            egui::Rect::from_center_size(bp + egui::vec2(sz(2.5), sz(2.0)), egui::vec2(sz(16.0), sz(6.5))),
+                            sz(2.0),
+                            egui::Stroke::new(0.9, theme.dim),
+                            egui::StrokeKind::Inside,
+                        );
+                        solid(bp, 16.0, 6.5, theme.dim);
+                    }
+                    _ => solid(bp, 16.0, 6.5, theme.dim),
+                }
+                // 分支下方竖线 + 两个子节点。
+                let cx = pt(38.0 + side as f32 * 32.0, 0.0).x;
+                painter.line_segment(
+                    [egui::pos2(bx, pt(0.0, 25.0).y + sz(3.0)), egui::pos2(bx, y + sz(7.0))],
+                    ink,
+                );
+                for (k2, &cy) in [y + sz(4.0), y + sz(7.0)].iter().enumerate() {
+                    painter.line_segment([egui::pos2(bx, cy), egui::pos2(cx - side as f32 * sz(2.0), cy)], ink);
+                    let cp = egui::pos2(cx + side as f32 * sz(1.0), cy);
+                    match skeleton {
+                        MindSkeleton::TreeLeft | MindSkeleton::TreeBoth | MindSkeleton::TreeFan => rule(cp, 9.0, theme.dim, false),
+                        MindSkeleton::TreeUp => hollow(cp, 9.0, 4.0),
+                        _ => solid(cp, 10.0, 4.0, theme.dim),
+                    }
+                    let _ = k2;
                 }
             }
         }
-        MindSkeleton::TreeFan => {
-            let root = egui::pos2(area.left() + 12.0, c.y);
-            node(root, 22.0, 8.0, theme.accent);
-            for dy in [-12.0, 0.0, 12.0] {
-                let p = egui::pos2(area.right() - 12.0, c.y + dy);
-                painter.line_segment([root, p], ink);
-                node(p, 16.0, 6.0, theme.dim);
-            }
-        }
-        MindSkeleton::TreeRight | MindSkeleton::TreeLeft | MindSkeleton::TreeTableRight => {
-            let left = skeleton == MindSkeleton::TreeLeft;
-            let root = egui::pos2(
-                if left {
-                    area.right() - 12.0
-                } else {
-                    area.left() + 12.0
-                },
-                c.y,
-            );
-            node(root, 22.0, 8.0, theme.accent);
-            for dy in [-10.0, 10.0] {
-                let p = egui::pos2(
-                    if left {
-                        area.left() + 12.0
-                    } else {
-                        area.right() - 12.0
-                    },
-                    c.y + dy,
+        MindSkeleton::TreeTableDown
+        | MindSkeleton::TreeTableRight
+        | MindSkeleton::TreeTableSketch => {
+            // 树形表格：无缝矩形切割网格。三种骨架的切分方向 / 配色不同，
+            // 共用一个 80×56 的设计画布 + 自适应缩放，避免在小盒子里溢出。
+            const DW: f32 = 80.0;
+            const DH: f32 = 56.0;
+            let scale = (area.width() / DW).min(area.height() / DH) * 0.86;
+            let ox = area.center().x - DW * scale / 2.0;
+            let oy = area.center().y - DH * scale / 2.0;
+            let pt = |x: f32, y: f32| egui::pos2(ox + x * scale, oy + y * scale);
+            let top = skeleton != MindSkeleton::TreeTableRight;
+            let sketch = skeleton == MindSkeleton::TreeTableSketch;
+            let fill = |x0: f32, y0: f32, x1: f32, y1: f32, c: egui::Color32| {
+                painter.rect_filled(
+                    egui::Rect::from_min_max(pt(x0, y0), pt(x1, y1)),
+                    0.0,
+                    c,
                 );
-                let mid = (root.x + p.x) / 2.0;
-                painter.line_segment([root, egui::pos2(mid, root.y)], ink);
-                painter.line_segment([egui::pos2(mid, root.y), egui::pos2(mid, p.y)], ink);
-                painter.line_segment([egui::pos2(mid, p.y), p], ink);
-                node(p, 16.0, 6.0, theme.dim);
+            };
+            let frame = |x0: f32, y0: f32, x1: f32, y1: f32| {
+                painter.rect_stroke(
+                    egui::Rect::from_min_max(pt(x0, y0), pt(x1, y1)),
+                    0.0,
+                    egui::Stroke::new(1.0 * scale + 0.4, theme.dim),
+                    egui::StrokeKind::Inside,
+                );
+            };
+            let line = |xa: f32, ya: f32, xb: f32, yb: f32| {
+                painter.line_segment(
+                    [pt(xa, ya), pt(xb, yb)],
+                    egui::Stroke::new(1.0 * scale + 0.4, theme.dim),
+                );
+            };
+            let pale = egui::Color32::from_rgb(0xE7, 0xEB, 0xF0);
+            let dark = egui::Color32::from_rgb(0x8D, 0x9A, 0xAD);
+            if top {
+                // 中心占顶部整行；手绘版这一行是深色刷条。
+                let root_h = if sketch { 14.0 } else { 12.0 };
+                fill(0.0, 0.0, DW, root_h, if sketch { dark } else { pale });
+                if sketch {
+                    for k in 0..5 {
+                        let y = 2.0 + k as f32 * 2.6;
+                        line(2.0, y, DW - 2.0, y);
+                    }
+                } else {
+                    frame(0.0, 0.0, DW, root_h);
+                }
+                // 主体三行：第一行左侧大格 + 右侧三小格。
+                let body_top = root_h;
+                let row = (DH - body_top) / 3.0;
+                let split = DW * 0.55;
+                for k in 0..3 {
+                    let y0 = body_top + row * k as f32;
+                    let y1 = y0 + row;
+                    if k == 0 {
+                        fill(0.0, y0, split, y1, pale);
+                        frame(0.0, y0, split, y1);
+                        for j in 1..3 {
+                            let yy = y0 + row * j as f32 / 3.0;
+                            line(split, yy, DW, yy);
+                        }
+                        frame(split, y0, DW, y1);
+                    } else {
+                        fill(0.0, y0, DW, y1, pale);
+                        frame(0.0, y0, DW, y1);
+                    }
+                }
+                frame(0.0, 0.0, DW, DH);
+            } else {
+                // 中心占左侧整列，右侧三行，第一行再切三小格。
+                let split = DW * 0.42;
+                fill(0.0, 0.0, split, DH, pale);
+                frame(0.0, 0.0, split, DH);
+                let row = DH / 3.0;
+                for k in 0..3 {
+                    let y0 = row * k as f32;
+                    let y1 = y0 + row;
+                    if k == 0 {
+                        for j in 1..3 {
+                            let yy = y0 + row * j as f32 / 3.0;
+                            line(split, yy, DW, yy);
+                        }
+                        let cut = split + (DW - split) * 0.62;
+                        line(cut, y0, cut, y1);
+                    }
+                }
+                frame(split, 0.0, DW, DH);
+                frame(0.0, 0.0, DW, DH);
             }
         }
         MindSkeleton::FishboneRight
         | MindSkeleton::FishboneLeft
         | MindSkeleton::FishboneRib
         | MindSkeleton::FishboneFish
-        | MindSkeleton::FishboneFishRib
-        | MindSkeleton::FishboneSketch => {
+        | MindSkeleton::FishboneFishRib => {
             let left = skeleton == MindSkeleton::FishboneLeft;
             let fish = skeleton.fishbone_fish();
             let rib = skeleton.fishbone_rib();
-            let sketch = skeleton.fishbone_sketch();
             let root = egui::pos2(
                 if left {
                     area.right() - 14.0
@@ -930,23 +1286,36 @@ pub(crate) fn paint_mind_skeleton_glyph(
                     }
                 }
             }
-            if sketch {
-                // 右上角两笔手绘弧线。
-                let x = area.right() - 14.0;
-                let y = area.top() + 8.0;
-                for dy in [0.0, 5.0] {
-                    painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
-                        [
-                            egui::pos2(x - 8.0, y + dy),
-                            egui::pos2(x - 3.0, y + dy - 4.0),
-                            egui::pos2(x, y + dy + 3.0),
-                        ],
-                        false,
-                        egui::Color32::TRANSPARENT,
-                        egui::Stroke::new(1.2, theme.accent),
-                    ));
-                }
+        }
+        MindSkeleton::FishboneSketch => {
+            // 手绘鱼骨：深色中心块 + 水平主干 + 三根斜刺，末端挂浅灰文字条。
+            // 参考缩略图没有额外的手绘弧线，刺是斜的、节点是实心浅灰块。
+            let root = egui::pos2(area.left() + 14.0, c.y);
+            node(root, 22.0, 13.0, theme.accent);
+            let spine_start = egui::pos2(root.x + 11.0, c.y);
+            let spine_end = egui::pos2(area.right() - 14.0, c.y);
+            painter.line_segment([spine_start, spine_end], ink);
+            let span = spine_end.x - spine_start.x;
+            for (t, side) in [(0.30, -1.0_f32), (0.53, 1.0), (0.78, -1.0)] {
+                let anchor_x = spine_start.x + span * t;
+                let tip = egui::pos2(anchor_x + 6.0, c.y + side * 12.0);
+                painter.line_segment([egui::pos2(anchor_x, c.y), tip], ink);
+                node(
+                    egui::pos2(tip.x + 2.0, tip.y + side * 4.5),
+                    19.0,
+                    8.5,
+                    theme.dim,
+                );
             }
+            // 第一根上刺旁的小短横：对应参考图里手绘分支的短刺。
+            let stub_x = spine_start.x + span * 0.30 + 6.0;
+            painter.line_segment(
+                [
+                    egui::pos2(stub_x, c.y - 6.0),
+                    egui::pos2(stub_x + 7.0, c.y - 6.0),
+                ],
+                egui::Stroke::new(1.0, theme.dim),
+            );
         }
         MindSkeleton::TimelineDown
         | MindSkeleton::TimelineUp

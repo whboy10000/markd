@@ -1,4 +1,5 @@
 use crate::prelude::*;
+use crate::marks::MarkGlyph;
 
 
 /// 子树布局：条目是 (节点下标, 相对子树根中心的 y)，轮廓是每一层的上下边界。
@@ -79,6 +80,14 @@ pub fn mind_annotation_rect(node: Rect, size: Vec2, zoom: f32) -> Rect {
     )
 }
 
+/// 一个节点下方的一组标签 chip。
+#[derive(Clone, Debug)]
+pub struct TagLayout {
+    pub node: usize,
+    pub rects: Vec<Rect>,
+    pub galleys: Vec<Arc<egui::Galley>>,
+}
+
 #[derive(Clone, Debug)]
 pub struct MindLayout {
     pub nodes: Vec<LayoutNode>,
@@ -88,6 +97,10 @@ pub struct MindLayout {
     pub summaries: Vec<SummaryLayout>,
     /// 标注气泡（挂在 metas 的节点下标上）。
     pub annotations: Vec<NoteLayout>,
+    /// 节点下方的标签 chip（挂在 metas 的节点下标上）。
+    pub tags: Vec<TagLayout>,
+    /// 节点文字开头的标记图形（已从文字里剥离，避免 emoji 走字体渲染）。
+    pub marks: Vec<Option<MarkGlyph>>,
     /// 文本排版结果跟着布局一起缓存；每帧画字只是 Arc 克隆，不再走 fonts.layout。
     pub galleys: Vec<Arc<egui::Galley>>,
     pub size: Vec2,

@@ -533,7 +533,7 @@ pub fn emit_basic_node_svg(
     } else {
         basic_branch_color(style, theme, kind, meta.branch)
     };
-    let canvas = style.bg.unwrap_or(Color32::WHITE);
+    let canvas = style.canvas_color();
     let card = if luminance(canvas) < 0.5 {
         mix(canvas, Color32::WHITE, 0.08)
     } else {
@@ -657,7 +657,8 @@ pub fn emit_basic_node_svg(
                 solid(out, root_fill, (12.0 * zoom).max(3.0))
             } else {
                 if meta.depth == 1 {
-                    rule(out, (4.5 * zoom).max(2.0));
+                    // 只比细连接线略粗，像参考图那样轻轻托住文字，不再是一条粗杠。
+                    rule(out, (3.0 * zoom).max(1.8));
                 }
                 body
             }
@@ -667,7 +668,7 @@ pub fn emit_basic_node_svg(
                 solid(out, root_fill, (10.0 * zoom).max(3.0))
             } else {
                 if meta.depth == 1 {
-                    rule(out, (4.0 * zoom).max(2.0));
+                    rule(out, (3.0 * zoom).max(1.8));
                 }
                 body
             }
@@ -748,6 +749,7 @@ pub fn paint_basic_node(
     zoom: f32,
     selected: bool,
     hide_text: bool,
+    mark_w: f32,
 ) {
     let Some(kind) = style.skeleton.basic_style() else {
         return;
@@ -762,7 +764,7 @@ pub fn paint_basic_node(
     } else {
         basic_branch_color(style, theme, kind, meta.branch)
     };
-    let canvas = style.bg.unwrap_or(Color32::WHITE);
+    let canvas = style.canvas_color();
     let card = if luminance(canvas) < 0.5 {
         mix(canvas, Color32::WHITE, 0.08)
     } else {
@@ -776,7 +778,7 @@ pub fn paint_basic_node(
         }
         p.galley(
             Pos2::new(
-                r.center().x - galley.size().x / 2.0,
+                r.center().x - galley.size().x / 2.0 + mark_w * 0.5,
                 r.center().y - galley.size().y / 2.0 - lift,
             ),
             galley.clone(),
@@ -1092,7 +1094,17 @@ fn basic_conn(
     }
     // 其余基础样式的一级分支统一走 Mind Elixir 曲线，保证所有弧形连线一致。
     if depth == 1
-        && !matches!(kind, BasicStyle::Card | BasicStyle::TaperLine | BasicStyle::SpineRight)
+        && !matches!(
+            kind,
+            BasicStyle::Card
+            | BasicStyle::TaperLine
+            | BasicStyle::SpineRight
+            | BasicStyle::RoundRule
+            | BasicStyle::SharpRule
+            | BasicStyle::HollowCards
+            | BasicStyle::LongLine
+            | BasicStyle::CapsuleRight
+        )
     {
         let (pts, _) = elixir_main_pts(pr, cr, side, layout.size.y, zoom, cr.center().y, false);
         return conn(pts, w0, w1);
@@ -1134,11 +1146,17 @@ fn basic_conn(
                 // 子主题：在分支线末端用一个小圆角分叉，随即压成水平细线。
                 let fork_x = side_edge_x(pr, side, true) + side as f32 * 16.0 * zoom;
                 let start = Pos2::new(fork_x, line_y(kind, depth - 1, pr, zoom));
-                let end = Pos2::new(side_edge_x(cr, side, true), line_y(kind, depth, cr, zoom));
-                // 弯曲幅度跟随拖动距离增长：拖得越远，弧线越明显，
-                // 而不是一直挤在分支末端的一小段固定圆角里。
+                // 尾巴越过节点外缘，像参考图那样把文字框兜住，而不是刚好停在框边。
+                let tail = (14.0 * zoom).max(6.0);
+                let end = Pos2::new(
+                    side_edge_x(cr, side, true) + side as f32 * tail,
+                    line_y(kind, depth, cr, zoom),
+                );
+                // 拐弯必须发生在节点左侧的空白里：之前 bend = dx * 0.5 会把竖向爬升
+                // 拖到节点列里，多条线就会穿过相邻的孙子框。固定小圆角后先完成分叉，
+                // 再水平兜住每个框。
                 let dx = (end.x - start.x).abs();
-                let bend = (dx * 0.5).max(20.0 * zoom);
+                let bend = (10.0 * zoom).min(dx * 0.35).max(4.0 * zoom);
                 let corner_x = start.x + side as f32 * bend;
                 let mut pts = vec![start];
                 quad_samples(
@@ -1155,22 +1173,30 @@ fn basic_conn(
         }
         BasicStyle::RoundRule => {
             if depth == 1 {
-                let top = cr.center().y < pr.center().y;
-                let y0 = if top { pr.top() } else { pr.bottom() };
-                let sx = pr.center().x + side as f32 * 22.0 * zoom;
+                // 参考图：从中心框左右侧的中线水平出线，走一小段后圆角折向子节点，
+                // 细线只负责连接；承托文字的粗横线由节点自身绘制。
+                let y0 = pr.center().y;
+                let root_edge = side_edge_x(pr, side, true);
+                let child_edge = side_edge_x(cr, side, false);
+                let gap = (child_edge - root_edge).abs();
+                let sx = root_edge + side as f32 * (22.0 * zoom).min(gap * 0.4);
                 let ey = line_y(kind, depth, cr, zoom);
                 let r = (10.0 * zoom).min((ey - y0).abs());
-                let vert_end = ey + if top { r } else { -r };
-                let mut pts = vec![Pos2::new(sx, y0), Pos2::new(sx, vert_end)];
-                quad_samples(
-                    Pos2::new(sx, vert_end),
-                    Pos2::new(sx, ey),
-                    Pos2::new(sx + side as f32 * r, ey),
-                    8,
-                    &mut pts,
-                );
-                pts.push(Pos2::new(side_edge_x(cr, side, false), ey));
-                conn(pts, w, w)
+                let vert_end = ey + if ey < y0 { r } else { -r };
+                let mut pts = vec![Pos2::new(root_edge, y0), Pos2::new(sx, y0)];
+                if (vert_end - y0).abs() > 0.01 {
+                    pts.push(Pos2::new(sx, vert_end));
+                    quad_samples(
+                        Pos2::new(sx, vert_end),
+                        Pos2::new(sx, ey),
+                        Pos2::new(sx + side as f32 * r, ey),
+                        8,
+                        &mut pts,
+                    );
+                }
+                pts.push(Pos2::new(child_edge, ey));
+                let thin = (base_w * 0.7).max(0.8);
+                conn(pts, thin, thin)
             } else {
                 let y = line_y(kind, depth, pr, zoom);
                 let ey = line_y(kind, depth, cr, zoom);
@@ -1181,19 +1207,22 @@ fn basic_conn(
         }
         BasicStyle::SharpRule => {
             if depth == 1 {
-                let top = cr.center().y < pr.center().y;
-                let y0 = if top { pr.top() } else { pr.bottom() };
-                let sx = side_edge_x(pr, side, true);
+                // 参考图：从中心框左右侧中线水平出线，走一小段后用斜线拉到子节点，
+                // 再水平接上托线；整条连接线保持细，托线由节点自身绘制。
+                let y0 = pr.center().y;
+                let root_edge = side_edge_x(pr, side, true);
+                let child_edge = side_edge_x(cr, side, false);
+                let gap = (child_edge - root_edge).abs();
+                let sx = root_edge + side as f32 * (22.0 * zoom).min(gap * 0.4);
                 let ey = line_y(kind, depth, cr, zoom);
-                let ex = side_edge_x(cr, side, false);
-                let dy = (ey - y0).abs();
-                let dx = (ex - sx).abs();
-                let kx = sx + side as f32 * (dy * 0.8).min(dx);
-                conn(
-                    vec![Pos2::new(sx, y0), Pos2::new(kx, ey), Pos2::new(ex, ey)],
-                    (4.0 * zoom).max(2.0),
-                    (4.0 * zoom).max(2.0),
-                )
+                let kx = sx + side as f32 * (10.0 * zoom).min(gap * 0.35);
+                let mut pts = vec![Pos2::new(root_edge, y0), Pos2::new(sx, y0)];
+                if (ey - y0).abs() > 0.01 {
+                    pts.push(Pos2::new(kx, ey));
+                }
+                pts.push(Pos2::new(child_edge, ey));
+                let thin = (base_w * 0.7).max(0.8);
+                conn(pts, thin, thin)
             } else {
                 let y = line_y(kind, depth, pr, zoom);
                 let ey = line_y(kind, depth, cr, zoom);
@@ -1216,10 +1245,12 @@ fn basic_conn(
             let start = Pos2::new(side_edge_x(pr, side, true), start_y);
             let end = Pos2::new(side_edge_x(cr, side, false), cr.center().y);
             if depth == 1 {
+                // 参考图里连线只是细曲线，节点框本身才是视觉重点。
+                let thin = (base_w * 0.7).max(0.8);
                 conn(
                     connector_points(MindConnector::Curve, start, end, zoom),
-                    w,
-                    w,
+                    thin,
+                    thin,
                 )
             } else {
                 conn(vec![start, end], w, w)
@@ -1249,24 +1280,31 @@ fn basic_conn(
         }
         BasicStyle::SpineRight => {
             if depth == 1 {
+                // 一级分支由 basic_spine_conns 统一画竖直主干 + 直线接入框左侧中线。
                 None
             } else {
+                // 孙子节点用细曲线从分支框右侧连出，和参考图一致。
                 let start = Pos2::new(pr.right(), pr.center().y);
                 let end = Pos2::new(cr.left(), cr.center().y);
-                conn(vec![start, end], w, w)
+                let thin = (base_w * 0.7).max(0.8);
+                conn(
+                    connector_points(MindConnector::Curve, start, end, zoom),
+                    thin,
+                    thin,
+                )
             }
         }
         BasicStyle::LongLine => {
+            // 参考图：中心右侧中线出曲线，逐渐压平成一条长横线托住文字；
+            // 横线末端再分出曲线托住孙子文字。整条线保持均匀细宽。
+            let thin = (style.line_width * zoom).max(0.8);
             if depth == 1 {
-                let start = Pos2::new(
-                    pr.right(),
-                    pr.center().y + (n.branch as f32 - 2.5) * 3.0 * zoom,
-                );
+                let start = Pos2::new(pr.right(), pr.center().y);
                 let end = Pos2::new(cr.right(), line_y(kind, depth, cr, zoom));
                 conn(
                     connector_points(MindConnector::Curve, start, end, zoom),
-                    (7.0 * zoom).max(3.5),
-                    (style.line_width * zoom).max(0.8),
+                    thin,
+                    thin,
                 )
             } else {
                 let y = line_y(kind, depth, pr, zoom);
@@ -1274,26 +1312,23 @@ fn basic_conn(
                 let start = Pos2::new(pr.right(), y);
                 let end = Pos2::new(cr.right() + 6.0 * zoom, ey);
                 conn(
-                    vec![start, end],
-                    (2.6 * zoom).max(1.4),
-                    (2.6 * zoom).max(1.4),
+                    connector_points(MindConnector::Curve, start, end, zoom),
+                    thin,
+                    thin,
                 )
             }
         }
         BasicStyle::CapsuleRight => {
-            if depth == 1 {
-                let start = Pos2::new(pr.right(), pr.center().y);
-                let end = Pos2::new(cr.left(), cr.center().y);
-                conn(
-                    connector_points(MindConnector::Curve, start, end, zoom),
-                    (6.0 * zoom).max(3.0),
-                    (style.line_width * zoom).max(0.8),
-                )
-            } else {
-                let start = Pos2::new(pr.right(), pr.center().y);
-                let end = Pos2::new(cr.left(), cr.center().y);
-                conn(vec![start, end], w, w)
-            }
+            // 参考图：中心胶囊右侧中线 → 子节点左侧中线的均匀细曲线；
+            // 孙子层同样从父节点右侧中线曲线连到子节点左侧中线。
+            let thin = (style.line_width * zoom).max(0.8);
+            let start = Pos2::new(pr.right(), pr.center().y);
+            let end = Pos2::new(cr.left(), cr.center().y);
+            conn(
+                connector_points(MindConnector::Curve, start, end, zoom),
+                thin,
+                thin,
+            )
         }
         BasicStyle::CardRight | BasicStyle::BrushRight | BasicStyle::HatchRight => {
             if depth == 1 {

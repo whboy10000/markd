@@ -939,6 +939,16 @@ impl MarkdApp {
         self.html_dialog.open = false;
     }
 
+    /// 新建导图时的初始样式：用户设置过默认样式就套用，否则系统默认。
+    fn mindmap_style_for_new(&self) -> crate::render::MindStyle {
+        match &self.config.mindmap_default_style {
+            Some(line) if !line.trim().is_empty() => {
+                crate::render::parse_mind_style(line)
+            }
+            _ => crate::render::default_mindmap_style(),
+        }
+    }
+
     /// 打开「插入思维导图」画布编辑器：默认给一棵可改的小树。
     pub(super) fn open_mindmap_dialog(&mut self) {
         let seq = self.mindmap_dialog.open_seq.wrapping_add(1);
@@ -950,8 +960,12 @@ impl MarkdApp {
             selected_lines: Vec::new(),
             editing_line: None,
             edit_buffer: String::new(),
+            edit_mark_prefix: String::new(),
             edit_rect: None,
             drag: None,
+            box_start: None,
+            pan_start: None,
+            pan_origin: egui::Vec2::ZERO,
             target_block: None,
             ribbon_tab: 0,
             outline_collapsed: true,
@@ -969,7 +983,7 @@ impl MarkdApp {
             canvas_scroll: egui::Vec2::ZERO,
             drag_scroll0: egui::Vec2::ZERO,
             canvas_centered: false,
-            style: crate::render::default_mindmap_style(),
+            style: self.mindmap_style_for_new(),
             custom_styles: Vec::new(),
             focus_text: false,
             undo: Vec::new(),
@@ -1059,8 +1073,12 @@ impl MarkdApp {
             selected_lines: Vec::new(),
             editing_line: None,
             edit_buffer: String::new(),
+            edit_mark_prefix: String::new(),
             edit_rect: None,
             drag: None,
+            box_start: None,
+            pan_start: None,
+            pan_origin: egui::Vec2::ZERO,
             target_block: Some(idx),
             ribbon_tab: 0,
             outline_collapsed: true,
@@ -1136,18 +1154,22 @@ impl MarkdApp {
 
     /// 双击 / F2 / 右键「编辑主题」共用的行内编辑入口。
     pub(super) fn mindmap_begin_edit(&mut self, line: usize, rect: egui::Rect) {
-        let label = self
+        let raw = self
             .mindmap_dialog
             .text
             .lines()
             .nth(line)
             .unwrap_or("")
-            .trim()
-            .to_string();
+            .trim();
+        // 标记前缀（如 `ri:circle`）在画布上是矢量图标，不该在编辑框里露出源码。
+        // 把它记下来，提交时原样拼回；用户只编辑纯文字部分。
+        let (_, _used, rest) = crate::render::split_leading_mark(raw);
+        let prefix = raw[..raw.len() - rest.len()].trim_end().to_string();
         self.mindmap_dialog.selected_line = Some(line);
         self.mindmap_dialog.select_all = false;
         self.mindmap_dialog.editing_line = Some(line);
-        self.mindmap_dialog.edit_buffer = label;
+        self.mindmap_dialog.edit_buffer = rest.to_string();
+        self.mindmap_dialog.edit_mark_prefix = prefix;
         self.mindmap_dialog.edit_rect = Some(rect);
     }
 
@@ -1157,21 +1179,27 @@ impl MarkdApp {
             return;
         };
         let label = self.mindmap_dialog.edit_buffer.trim().to_string();
-        if !label.is_empty() {
-            let mut lines: Vec<String> = self
-                .mindmap_dialog
-                .text
-                .lines()
-                .map(str::to_string)
-                .collect();
-            if let Some(target) = lines.get_mut(line) {
-                let indent = Self::outline_indent(target.as_str());
-                *target = format!("{}{}", " ".repeat(indent), label);
-            }
-            self.commit_outline(lines, line);
+        let mut lines: Vec<String> = self
+            .mindmap_dialog
+            .text
+            .lines()
+            .map(str::to_string)
+            .collect();
+        if let Some(target) = lines.get_mut(line) {
+            let indent = Self::outline_indent(target.as_str());
+            // 允许节点文字全部删空：用 `""` 占位保留这一行和它的层级。
+            // 纯空行会被 parse_mindmap 跳过，节点会消失；`""` 经 mindmap_label
+            // 解析为空串，节点仍在，布局有 min_w/min_h 保证空框可见可选。
+            let body = if label.is_empty() { "\"\"".to_string() } else { label };
+            // 编辑框里隐藏的标记前缀原样拼回，避免编辑一次就丢图标。
+            let prefix = self.mindmap_dialog.edit_mark_prefix.clone();
+            *target = format!("{}{}{}{}", " ".repeat(indent), prefix,
+                if prefix.is_empty() { "" } else { " " }, body);
         }
+        self.commit_outline(lines, line);
         self.mindmap_dialog.editing_line = None;
         self.mindmap_dialog.edit_buffer.clear();
+        self.mindmap_dialog.edit_mark_prefix.clear();
         self.mindmap_dialog.edit_rect = None;
     }
 
@@ -1334,6 +1362,17 @@ impl MarkdApp {
         let new_nodes = crate::render::parse_mindmap(&self.mindmap_dialog.text);
         let items = std::mem::take(&mut self.mindmap_dialog.style.annotations);
         self.mindmap_dialog.style.annotations = remap_node_items(&old_nodes, &new_nodes, items);
+    }
+
+    /// 节点标签同样按文字重新锚定，避免增删节点后标签挂到别的主题上。
+    pub(super) fn mindmap_remap_tags(&mut self, old_text: &str) {
+        if self.mindmap_dialog.style.tags.is_empty() {
+            return;
+        }
+        let old_nodes = crate::render::parse_mindmap(old_text);
+        let new_nodes = crate::render::parse_mindmap(&self.mindmap_dialog.text);
+        let items = std::mem::take(&mut self.mindmap_dialog.style.tags);
+        self.mindmap_dialog.style.tags = remap_node_items(&old_nodes, &new_nodes, items);
     }
 
     /// 外框同样按节点文字重新锚定，避免增删节点后框到别的主题上。
@@ -1926,6 +1965,11 @@ impl MarkdApp {
         let label = lines[at].trim_start();
         // 去掉已有标记前缀：emoji / ① / → 等符号，以及 Jan..Dec、Sun..Sat。
         let rest = if let Some((head, tail)) = label.split_once(' ') {
+            // ri:token 是矢量图标标记，也要能被替换；带颜色后缀时取名字查表。
+            let is_ri = head.strip_prefix("ri:").is_some_and(|rest| {
+                let name = rest.split_once(':').map(|(n, _)| n).unwrap_or(rest);
+                crate::render::ri_icon(name).is_some()
+            });
             let is_symbol = head
                 .chars()
                 .any(|c| !c.is_ascii() && !c.is_alphanumeric());
@@ -1953,7 +1997,7 @@ impl MarkdApp {
             );
             // 进度标记是分数符号，属于数字字符，需要单独识别才能被替换。
             let is_progress = matches!(head, "⅛" | "¼" | "⅜" | "½" | "⅝" | "¾" | "⅞");
-            if (is_symbol || is_time || is_progress) && !tail.trim().is_empty() {
+            if (is_ri || is_symbol || is_time || is_progress) && !tail.trim().is_empty() {
                 tail.trim_start()
             } else {
                 label
