@@ -223,7 +223,9 @@ impl eframe::App for MarkdApp {
 
         // 终端或思维导图弹窗持有键盘时编辑区进入只读：避免主编辑区抢回焦点，
         // 也避免在弹窗画布上按回车被当成文档换行（光标突然跳到正文里闪烁）。
-        self.editor.read_only = self.terminal.has_focus() || self.mindmap_dialog.open;
+        self.editor.read_only = self.terminal.has_focus()
+            || self.mindmap_dialog.open
+            || self.git_graph_dialog.open;
         let show_home = self.home;
         // CentralPanel 默认填充 panel_fill（浅色 #F3F3F3），编辑区应是正文色：
         // 复现 egui 0.37 Frame::central_panel（inner_margin 8），仅把底色换成 theme.bg（浅色 #FFFFFF）。
@@ -361,6 +363,10 @@ impl eframe::App for MarkdApp {
                 Action::EditMindMap(i) => {
                     // 渲染块右上「编辑」：打开画布编辑器，确认后原地替换这个块。
                     self.open_mindmap_dialog_for(i);
+                }
+                Action::EditGitGraph(i) => {
+                    // Git 图同理：打开独立事件编辑器，确认后原地替换。
+                    self.open_git_graph_dialog_for(i);
                 }
                 Action::AskDeleteBlock(i) => {
                     // 请求删除代码块：弹确认窗，确定才真正删除（取消不删）。

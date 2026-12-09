@@ -63,10 +63,10 @@ impl EditKind {
                 quote: *quote,
             },
             Block::Diagram { kind, .. } => EditKind::Diagram(
-                if *kind == crate::ast::DiagramKind::MindMap {
-                    "mindmap"
-                } else {
-                    "mermaid"
+                match kind {
+                    crate::ast::DiagramKind::MindMap => "mindmap",
+                    crate::ast::DiagramKind::GitGraph => "gitgraph",
+                    _ => "mermaid",
                 }
                 .to_string(),
             ),

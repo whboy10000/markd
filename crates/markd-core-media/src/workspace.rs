@@ -200,6 +200,12 @@ pub struct Config {
     #[serde(default)]
     pub mindmap_default_style: Option<String>,
 
+    /// Git 图独立窗口上次的位置与大小（egui 点，屏幕坐标）。None = 用默认几何。
+    #[serde(default)]
+    pub git_graph_window_pos: Option<[f32; 2]>,
+    #[serde(default)]
+    pub git_graph_window_size: Option<[f32; 2]>,
+
     // ---- 图床：把图片上传到远端仓库，文档里直接写公网 URL ----
     /// 图床平台；`Disabled` 时图片仍写本地路径。
     #[serde(default)]
@@ -385,6 +391,8 @@ impl Default for Config {
             auto_number_heading: false,
             confirm_on_exit: false,
             mindmap_default_style: None,
+            git_graph_window_pos: None,
+            git_graph_window_size: None,
             image_host: crate::image_host::ImageHostKind::Disabled,
             image_host_owner: default_image_host_owner(),
             image_host_repo: default_image_host_repo(),
@@ -1095,5 +1103,20 @@ mod tests {
         // 出错那项之前的 theme、之后的两家桶名都要活下来。
         assert_eq!(lenient.theme, markd_core_theme::theme::ThemeKind::Dark);
         assert_eq!(lenient.image_host_cos_secret_id, "", "没写的项保持为空");
+    }
+
+    #[test]
+    fn config_git_graph_window_geometry_roundtrip() {
+        let mut c = Config::default();
+        assert_eq!(c.git_graph_window_pos, None);
+        assert_eq!(c.git_graph_window_size, None);
+        c.git_graph_window_pos = Some([120.0, 80.0]);
+        c.git_graph_window_size = Some([1024.0, 768.0]);
+        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.git_graph_window_pos, Some([120.0, 80.0]));
+        assert_eq!(back.git_graph_window_size, Some([1024.0, 768.0]));
+        // 老配置缺字段时仍应能反序列化。
+        let old: Config = serde_json::from_str(r#"{"theme":"Light"}"#).unwrap();
+        assert_eq!(old.git_graph_window_pos, None);
     }
 }

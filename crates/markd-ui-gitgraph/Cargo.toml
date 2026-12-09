@@ -1,0 +1,13 @@
+[package]
+name = "markd-ui-gitgraph"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 原生 Git 提交历史图：自研解析、布局与画布绘制"
+
+[dependencies]
+egui.workspace = true
+markd-core-theme.workspace = true
+chrono.workspace = true
+# 只读本地仓库：禁用 ssh/https，只带 vendored libgit2，避免引入 OpenSSL。
+git2 = { version = "0.20.2", default-features = false, features = ["vendored-libgit2"] }

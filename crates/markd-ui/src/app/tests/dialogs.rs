@@ -960,8 +960,7 @@ fn box_selected_nodes_are_deleted_together() {
     app.mindmap_dialog.selected_line = Some(1);
     app.mindmap_remove();
     assert_eq!(
-        app.mindmap_dialog.text,
-        "中心主题\n    分支二\n    分支四",
+        app.mindmap_dialog.text, "中心主题\n    分支二\n    分支四",
         "框选的多个节点应一起删除"
     );
     assert!(app.mindmap_dialog.selected_lines.is_empty());
@@ -1101,10 +1100,7 @@ fn card_style_preset_uses_requested_defaults() {
         &mut style,
         crate::render::BasicStyle::Card,
     );
-    assert_eq!(
-        style.fill,
-        Some(egui::Color32::from_rgb(0xC7, 0x65, 0x4E))
-    );
+    assert_eq!(style.fill, Some(egui::Color32::from_rgb(0xC7, 0x65, 0x4E)));
     assert_eq!(style.line_width, 3.0);
     assert_eq!(style.connector, crate::render::MindConnector::Curve);
     assert_eq!(
@@ -1150,11 +1146,9 @@ fn mindmap_inline_edit_stays_inside_node() {
 fn dragging_first_level_moves_its_children_and_releases_mouse() {
     let mut app = test_app();
     app.open_mindmap_dialog();
-    app.mindmap_dialog.text =
-        "中心主题\n    分支\n        子A\n        子B\n    其它".to_string();
-    let rect = |x: f32, y: f32| {
-        egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(40.0, 20.0))
-    };
+    app.mindmap_dialog.text = "中心主题\n    分支\n        子A\n        子B\n    其它".to_string();
+    let rect =
+        |x: f32, y: f32| egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(40.0, 20.0));
     let nodes = vec![
         (0, rect(300.0, 180.0)),
         (1, rect(500.0, 100.0)),
@@ -1163,7 +1157,12 @@ fn dragging_first_level_moves_its_children_and_releases_mouse() {
         (4, rect(500.0, 300.0)),
     ];
     app.mindmap_freeze_positions(&nodes, egui::Vec2::ZERO);
-    app.mindmap_dialog.drag = Some((1, egui::vec2(0.0, 0.0), egui::pos2(0.0, 0.0), egui::vec2(20.0, 10.0)));
+    app.mindmap_dialog.drag = Some((
+        1,
+        egui::vec2(0.0, 0.0),
+        egui::pos2(0.0, 0.0),
+        egui::vec2(20.0, 10.0),
+    ));
 
     app.mindmap_move_node(1, egui::vec2(120.0, 100.0), egui::vec2(20.0, 10.0), 300.0);
     assert_eq!(
@@ -1181,8 +1180,17 @@ fn dragging_first_level_moves_its_children_and_releases_mouse() {
         "其它分支不应被带动"
     );
 
-    app.mindmap_drop_snap(1, egui::pos2(130.0, 110.0), egui::vec2(20.0, 10.0), &nodes, egui::Vec2::ZERO);
-    assert!(app.mindmap_dialog.drag.is_none(), "松手必须解除拖动，节点不能粘在鼠标上");
+    app.mindmap_drop_snap(
+        1,
+        egui::pos2(130.0, 110.0),
+        egui::vec2(20.0, 10.0),
+        &nodes,
+        egui::Vec2::ZERO,
+    );
+    assert!(
+        app.mindmap_dialog.drag.is_none(),
+        "松手必须解除拖动，节点不能粘在鼠标上"
+    );
 }
 
 #[test]
@@ -1205,17 +1213,37 @@ fn mindmap_freeze_uses_canvas_content_coordinates() {
 fn mindmap_drag_keeps_other_nodes_in_place_and_frees_first_level_positions() {
     let mut app = test_app();
     app.open_mindmap_dialog();
-    app.mindmap_dialog.text =
-        "中心主题\n    分支\n        子A\n        子B\n    其它".to_string();
-    let rect = |x: f32, y: f32| {
-        egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(40.0, 20.0))
-    };
-    let nodes = [(1, rect(500.0, 100.0)), (2, rect(500.0, 180.0)), (3, rect(500.0, 260.0))];
-    app.mindmap_freeze_positions(&[(0, rect(300.0, 180.0))].into_iter().chain(nodes).collect::<Vec<_>>(), egui::Vec2::ZERO);
+    app.mindmap_dialog.text = "中心主题\n    分支\n        子A\n        子B\n    其它".to_string();
+    let rect =
+        |x: f32, y: f32| egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(40.0, 20.0));
+    let nodes = [
+        (1, rect(500.0, 100.0)),
+        (2, rect(500.0, 180.0)),
+        (3, rect(500.0, 260.0)),
+    ];
+    app.mindmap_freeze_positions(
+        &[(0, rect(300.0, 180.0))]
+            .into_iter()
+            .chain(nodes)
+            .collect::<Vec<_>>(),
+        egui::Vec2::ZERO,
+    );
     app.mindmap_move_node(1, egui::vec2(120.0, 100.0), egui::vec2(20.0, 10.0), 300.0);
-    assert_eq!(app.mindmap_dialog.style.position_of(1), Some(egui::vec2(120.0, 100.0)));
+    assert_eq!(
+        app.mindmap_dialog.style.position_of(1),
+        Some(egui::vec2(120.0, 100.0))
+    );
 
-    app.mindmap_drop_snap(1, egui::pos2(120.0, 100.0), egui::vec2(20.0, 10.0), &[(0, rect(300.0, 180.0))].into_iter().chain(nodes).collect::<Vec<_>>(), egui::Vec2::ZERO);
+    app.mindmap_drop_snap(
+        1,
+        egui::pos2(120.0, 100.0),
+        egui::vec2(20.0, 10.0),
+        &[(0, rect(300.0, 180.0))]
+            .into_iter()
+            .chain(nodes)
+            .collect::<Vec<_>>(),
+        egui::Vec2::ZERO,
+    );
     let moved = app.mindmap_dialog.style.position_of(1).unwrap();
     assert_eq!(
         moved,
@@ -1493,7 +1521,9 @@ fn mindmap_undo_restores_text_and_clears_selection() {
     app.mindmap_dialog.text = "中心主题\n    新节点".to_string();
     app.mindmap_dialog.undo.push("中心主题".to_string());
     app.mindmap_dialog.selected_lines = vec![1];
-    app.mindmap_dialog.style.set_position(1, egui::vec2(300.0, 200.0));
+    app.mindmap_dialog
+        .style
+        .set_position(1, egui::vec2(300.0, 200.0));
     app.mindmap_undo();
     assert_eq!(app.mindmap_dialog.text, "中心主题");
     assert!(app.mindmap_dialog.selected_lines.is_empty());
@@ -1509,8 +1539,7 @@ fn tab_child_action_creates_grandchild_from_branch() {
     app.mindmap_dialog.selected_line = Some(1);
     app.mindmap_add_child();
     assert_eq!(
-        app.mindmap_dialog.text,
-        "中心主题\n    分支主题\n        新节点\n    同级主题",
+        app.mindmap_dialog.text, "中心主题\n    分支主题\n        新节点\n    同级主题",
         "选中一级分支时创建子节点应得到孙子节点"
     );
 }
@@ -1603,7 +1632,10 @@ fn ctrl_click_after_drag_start_still_toggles() {
     // 模拟 Ctrl 再点分支一：应从多选里移除。
     app.mindmap_toggle_selected_line(1);
     assert_eq!(app.mindmap_dialog.selected_lines, vec![2]);
-    assert!(app.mindmap_dialog.drag.is_none(), "Ctrl+点击不应进入节点拖动");
+    assert!(
+        app.mindmap_dialog.drag.is_none(),
+        "Ctrl+点击不应进入节点拖动"
+    );
 }
 
 #[test]
@@ -1615,33 +1647,67 @@ fn real_frame_ctrl_click_selects_multiple_nodes() {
     let mut frame = eframe::Frame::_new_kittest();
     // 渲染一帧，拿画布上「分支一」「分支二」的文字位置。
     let mut shapes = Vec::new();
-    for _ in 0..4 { shapes = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]).0; }
+    for _ in 0..4 {
+        shapes = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]).0;
+    }
     let center = |name: &str| -> Option<egui::Pos2> {
-        shapes.iter().filter_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos + t.galley.rect.center().to_vec2()),
-            _ => None,
-        }).last()
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == name => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .last()
     };
     let (Some(p1), Some(p2)) = (center("分支一"), center("分支二")) else {
         panic!("真实帧里应能找到画布节点文字，否则测试失去意义");
     };
     let mut click = |pos: egui::Pos2, ctrl: bool| {
-        let mods = if ctrl { egui::Modifiers::CTRL } else { egui::Modifiers::NONE };
-        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![
-            egui::Event::ModifiersChanged(mods),
-            egui::Event::PointerMoved(pos),
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: mods },
-        ]);
-        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![
-            egui::Event::ModifiersChanged(mods),
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: mods },
-        ]);
-        for _ in 0..2 { run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]); }
+        let mods = if ctrl {
+            egui::Modifiers::CTRL
+        } else {
+            egui::Modifiers::NONE
+        };
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![
+                egui::Event::ModifiersChanged(mods),
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: mods,
+                },
+            ],
+        );
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![
+                egui::Event::ModifiersChanged(mods),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: mods,
+                },
+            ],
+        );
+        for _ in 0..2 {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
     };
     click(p1, true);
     click(p2, true);
     assert_eq!(
-        app.mindmap_dialog.selected_lines, vec![1, 2],
+        app.mindmap_dialog.selected_lines,
+        vec![1, 2],
         "Ctrl+点击两个节点应同时选中"
     );
 }
@@ -1654,12 +1720,19 @@ fn real_frame_box_drag_selects_multiple_nodes() {
     app.mindmap_dialog.text = "中心主题\n    分支一\n    分支二".to_string();
     let mut frame = eframe::Frame::_new_kittest();
     let mut shapes = Vec::new();
-    for _ in 0..4 { shapes = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]).0; }
+    for _ in 0..4 {
+        shapes = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]).0;
+    }
     let center = |name: &str| -> Option<egui::Pos2> {
-        shapes.iter().filter_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos + t.galley.rect.center().to_vec2()),
-            _ => None,
-        }).last()
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == name => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .last()
     };
     let (Some(p1), Some(p2)) = (center("分支一"), center("分支二")) else {
         panic!("真实帧里应能找到画布节点文字");
@@ -1668,23 +1741,37 @@ fn real_frame_box_drag_selects_multiple_nodes() {
     let start = egui::Pos2::new(p1.x - 30.0, p1.y - 25.0);
     let end = egui::Pos2::new(p1.x + 100.0, p2.y + 25.0);
     let mk = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
-        pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
     };
     // 按下 + 移动到起点外，触发 drag_started 并设置跨帧 box_start。
-    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![
-        egui::Event::PointerMoved(start), mk(start, true),
-    ]);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(start), mk(start, true)],
+    );
     // 中间帧：继续拖（此时 box_start 必须从 dialog 读出来延续）。
     for k in 1..=6 {
         let t = k as f32 / 6.0;
         let pos = start.lerp(end, t);
-        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(pos)]);
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(pos)],
+        );
     }
     // 松开帧：应完成框选。
     run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![mk(end, false)]);
-    for _ in 0..2 { run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]); }
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
     assert!(
-        app.mindmap_dialog.selected_lines.contains(&1) && app.mindmap_dialog.selected_lines.contains(&2),
+        app.mindmap_dialog.selected_lines.contains(&1)
+            && app.mindmap_dialog.selected_lines.contains(&2),
         "框选应同时选中两个分支，实际 {:?}",
         app.mindmap_dialog.selected_lines
     );
@@ -1696,18 +1783,19 @@ fn mindmap_commit_edit_allows_empty_node() {
     app.open_mindmap_dialog();
     app.mindmap_dialog.text = "中心主题\n    分支一\n    分支二".to_string();
     // 双击分支一，清空文字并提交。
-    app.mindmap_begin_edit(1, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(80.0, 30.0)));
+    app.mindmap_begin_edit(
+        1,
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(80.0, 30.0)),
+    );
     app.mindmap_dialog.edit_buffer.clear();
     app.mindmap_commit_edit();
     assert_eq!(
-        app.mindmap_dialog.text,
-        "中心主题\n    \"\"\n    分支二",
+        app.mindmap_dialog.text, "中心主题\n    \"\"\n    分支二",
         "清空文字应写成 \"\" 占位，保留节点行和层级"
     );
     // 清空后不应残留在编辑态。
     assert!(app.mindmap_dialog.editing_line.is_none());
 }
-
 
 #[test]
 fn default_mindmap_style_applies_to_new_dialog() {
@@ -1724,8 +1812,14 @@ fn default_mindmap_style_applies_to_new_dialog() {
     app.config.mindmap_default_style = Some(line);
 
     app.open_mindmap_dialog();
-    assert_eq!(app.mindmap_dialog.style.font_size, 27, "新建导图应套用用户默认样式");
-    assert!(app.mindmap_dialog.style.italic, "默认样式的其它字段也应生效");
+    assert_eq!(
+        app.mindmap_dialog.style.font_size, 27,
+        "新建导图应套用用户默认样式"
+    );
+    assert!(
+        app.mindmap_dialog.style.italic,
+        "默认样式的其它字段也应生效"
+    );
 }
 
 #[test]
@@ -1740,7 +1834,6 @@ fn default_mindmap_style_absent_uses_system_default() {
     );
 }
 
-
 #[test]
 fn mindmap_apply_icon_writes_ri_token() {
     let mut app = test_app();
@@ -1749,26 +1842,26 @@ fn mindmap_apply_icon_writes_ri_token() {
     app.mindmap_dialog.selected_line = Some(1);
     app.mindmap_apply_icon("ri:pushpin");
     assert_eq!(
-        app.mindmap_dialog.text,
-        "中心主题\n    ri:pushpin 分支一\n    分支二",
+        app.mindmap_dialog.text, "中心主题\n    ri:pushpin 分支一\n    分支二",
         "矢量图标应写成 ri:token"
     );
     // 换成另一个图标时，旧 token 要被替换而不是叠加。
     app.mindmap_apply_icon("ri:star");
     assert_eq!(
-        app.mindmap_dialog.text,
-        "中心主题\n    ri:star 分支一\n    分支二",
+        app.mindmap_dialog.text, "中心主题\n    ri:star 分支一\n    分支二",
         "换图标应替换旧 token"
     );
 }
-
 
 #[test]
 fn editing_ri_marked_node_hides_token_and_keeps_it() {
     let mut app = test_app();
     app.open_mindmap_dialog();
     app.mindmap_dialog.text = "中心主题\n    ri:circle 分支主题1".to_string();
-    app.mindmap_begin_edit(1, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(80.0, 30.0)));
+    app.mindmap_begin_edit(
+        1,
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(80.0, 30.0)),
+    );
     // 编辑框里只显示纯文字，不能露出 ri: 源码。
     assert_eq!(app.mindmap_dialog.edit_buffer, "分支主题1");
     assert_eq!(app.mindmap_dialog.edit_mark_prefix, "ri:circle");
@@ -1783,7 +1876,10 @@ fn editing_emoji_marked_node_hides_token_and_keeps_it() {
     let mut app = test_app();
     app.open_mindmap_dialog();
     app.mindmap_dialog.text = "中心主题\n    📌 标记主题".to_string();
-    app.mindmap_begin_edit(1, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(80.0, 30.0)));
+    app.mindmap_begin_edit(
+        1,
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(80.0, 30.0)),
+    );
     assert_eq!(app.mindmap_dialog.edit_buffer, "标记主题");
     assert_eq!(app.mindmap_dialog.edit_mark_prefix, "📌");
     app.mindmap_dialog.edit_buffer = "新标记".to_string();
@@ -1844,9 +1940,11 @@ fn ri_icons_are_drawn_on_canvas_with_colors() {
             _ => None,
         })
         .collect();
-    assert!(!texts.iter().any(|t| t.contains("ri:")), "画布不应显示 token 源码：{texts:?}");
+    assert!(
+        !texts.iter().any(|t| t.contains("ri:")),
+        "画布不应显示 token 源码：{texts:?}"
+    );
 }
-
 
 #[test]
 fn mindmap_apply_icon_replaces_colored_ri_token() {
@@ -1855,13 +1953,489 @@ fn mindmap_apply_icon_replaces_colored_ri_token() {
     app.mindmap_dialog.text = "中心主题\n    分支一".to_string();
     app.mindmap_dialog.selected_line = Some(1);
     app.mindmap_apply_icon("ri:flag:f33c53");
-    assert_eq!(app.mindmap_dialog.text, "中心主题\n    ri:flag:f33c53 分支一");
+    assert_eq!(
+        app.mindmap_dialog.text,
+        "中心主题\n    ri:flag:f33c53 分支一"
+    );
     // 换成另一种颜色/图标时，旧 token 要整体替换。
     app.mindmap_apply_icon("ri:heart:26b647");
     assert_eq!(
-        app.mindmap_dialog.text,
-        "中心主题\n    ri:heart:26b647 分支一",
+        app.mindmap_dialog.text, "中心主题\n    ri:heart:26b647 分支一",
         "带颜色后缀的 token 应被完整替换"
     );
 }
 
+/// 插入选项卡里的 Git 图按钮：预填示例 → 独立弹窗 → 写回原生 ```gitgraph 围栏。
+#[test]
+fn insert_tab_git_graph_button_opens_dialog_and_writes_native_fence() {
+    assert!(
+        Command::all().contains(&Command::GitGraph),
+        "命令面板应含「插入 Git 图」"
+    );
+    assert_eq!(Command::GitGraph.label(), "插入 Git 图…");
+
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let c = t.pos + t.galley.rect.center().to_vec2();
+                (c.y > TOOLBOX_AREA_TOP && c.y < TOP_BARS_HEIGHT).then_some(c)
+            }
+            _ => None,
+        })
+    }
+    fn click(ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2) {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            run_real_frame_stable_ext(ctx, app, frame, ev);
+        }
+        for _ in 0..2 {
+            run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        }
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("第一段文字", None);
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Start;
+    app.editor.active = 0;
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        label_pos(&shapes, "Git 图").is_none(),
+        "「Git 图」只应出现在插入选项卡"
+    );
+
+    app.toolbar_tab = ToolbarTab::Insert;
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = label_pos(&shapes, "Git 图").expect("插入页应有「Git 图」盒子");
+    click(&ctx, &mut app, &mut frame, p);
+
+    assert!(app.git_graph_dialog.open, "点盒子应打开 Git 图弹窗");
+    assert!(
+        app.git_graph_dialog.text.starts_with("commit 初始提交"),
+        "弹窗应预填可编辑的提交事件：{:?}",
+        app.git_graph_dialog.text
+    );
+
+    app.confirm_git_graph_dialog();
+    assert!(!app.git_graph_dialog.open, "确认后应关窗");
+    let src = app.doc.source();
+    assert!(
+        src.starts_with("第一段文字\n```gitgraph\ncommit 初始提交"),
+        "应整块插入原生 ```gitgraph 围栏：{src:?}"
+    );
+    assert!(src.contains("color develop #D69E00"), "示例里应带分支颜色");
+    assert!(src.trim_end().ends_with("```"), "围栏应闭合");
+
+    let blocks = crate::ast::parse(&src);
+    assert!(
+        blocks.iter().any(|b| matches!(
+            b,
+            crate::ast::Block::Diagram {
+                kind: crate::ast::DiagramKind::GitGraph,
+                ..
+            }
+        )),
+        "AST 应把 gitgraph 围栏识别成原生 Git 图：{blocks:?}"
+    );
+}
+
+/// 渲染块右上「编辑」进来时应该原地替换，而不是再插一块。
+#[test]
+fn git_graph_dialog_edits_existing_block_in_place() {
+    let mut app = test_app();
+    app.doc = Document::new("前言\n```gitgraph\ncommit 旧提交\n```\n后记", None);
+    assert_eq!(app.doc.blocks.len(), 3);
+
+    app.open_git_graph_dialog_for(1);
+    assert!(app.git_graph_dialog.open);
+    assert_eq!(app.git_graph_dialog.target_block, Some(1));
+    assert_eq!(app.git_graph_dialog.text, "commit 旧提交");
+
+    app.git_graph_dialog.text = "commit 新提交\nbranch dev\ncommit 开发".to_string();
+    app.confirm_git_graph_dialog();
+
+    let src = app.doc.source();
+    assert!(
+        src.contains("```gitgraph\ncommit 新提交"),
+        "应原地更新：{src:?}"
+    );
+    assert!(!src.contains("旧提交"));
+    assert_eq!(app.doc.blocks.len(), 3, "不该多出一个块");
+}
+
+/// 插入 Git 图一律以独立原生窗口打开。
+#[test]
+fn git_graph_dialog_opens_detached_by_default() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_git_graph_dialog();
+
+    assert!(app.git_graph_dialog.open);
+    assert!(app.git_graph_dialog.detached, "打开即应是独立窗口");
+    assert!(!app.git_graph_dialog.geometry_applied);
+    // 子 viewport 的形状不出现在主 ctx 的 shapes 里，这里验证主帧不被打断。
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(app.git_graph_dialog.open, "独立窗口不应打断主帧");
+    assert!(
+        app.git_graph_dialog.geometry_applied,
+        "窗口几何只允许在打开的第一帧应用一次，否则 builder.patch 每帧移动窗口会闪"
+    );
+}
+
+/// 新布局：顶部页签 + 左大纲 + 中画布 + 右插入功能栏 + 底部插入/取消。
+#[test]
+fn git_graph_dialog_layout_has_canvas_and_insert_panel() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_git_graph_dialog();
+    // 测试钩子：子 viewport 的文字不进主 ctx shapes，这里临时改回嵌入态检查布局。
+    app.git_graph_dialog.detached = false;
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..4 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<&str> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    for want in [
+        "开始",
+        "插入",
+        "样式",
+        "事件大纲",
+        "画布",
+        "插入功能",
+        "插入 Git 图",
+        "取消",
+        "导入仓库",
+    ] {
+        assert!(
+            labels.contains(&want),
+            "Git 图弹窗缺少「{want}」：{labels:?}"
+        );
+    }
+}
+
+#[test]
+fn git_graph_footer_stays_visible_with_many_commits() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.detached = false;
+    app.git_graph_dialog.text = (0..40)
+        .map(|i| format!("commit 提交{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..4 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<&str> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.contains(&"取消"), "提交很多时底部取消按钮不能消失");
+    assert!(
+        labels.contains(&"插入 Git 图"),
+        "提交很多时底部插入按钮不能消失"
+    );
+}
+
+/// 没有提交事件时不能写空图进文档。
+#[test]
+fn git_graph_dialog_rejects_empty_history() {
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.text = "branch dev\ncolor dev #123456".to_string();
+    app.confirm_git_graph_dialog();
+    assert!(app.git_graph_dialog.open, "校验失败时弹窗应保持打开");
+    assert!(app.doc.source().is_empty(), "校验失败时不应改动文档");
+    assert!(app.status.contains("至少需要一个提交"));
+}
+
+/// 仓库导入产出的 DAG 指令也必须能确认写入，不能被空历史校验误杀。
+#[test]
+fn git_graph_dialog_accepts_imported_dag_source() {
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.text = "@commit aa|张三|2026-12-08|A\n@commit bb|李四|2026-12-09|B\n@parent bb aa\n@branch main bb".to_string();
+    app.confirm_git_graph_dialog();
+
+    assert!(!app.git_graph_dialog.open);
+    let src = app.doc.source();
+    assert!(src.contains("```gitgraph\n@commit aa|张三|2026-12-08|A"));
+    assert!(src.contains("@parent bb aa"));
+    assert!(src.trim_end().ends_with("```"));
+}
+
+#[test]
+fn git_graph_import_date_range_parses_bounds() {
+    use super::super::dialogs::git_graph::parse_date_range;
+
+    assert_eq!(parse_date_range("", "").unwrap(), (None, None));
+    let (since, until) = parse_date_range("2026-12-08", "2026-12-09").unwrap();
+    let since = since.expect("起始应有值");
+    let until = until.expect("结束应有值");
+    assert!(until > since);
+    // 结束取当天 23:59:59，与起始 00:00:00 相差不到两天。
+    assert!(until - since < 2 * 24 * 3600);
+    assert!(parse_date_range("2026/12/08", "").is_err());
+}
+
+#[test]
+fn git_graph_node_detail_writes_back_to_commit_source() {
+    use super::super::dialogs::git_graph::apply_commit_detail;
+
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.text =
+        "@commit aa|old|t|旧说明\n@commit bb|b|t|B\n@parent bb aa\n@branch main bb".to_string();
+    app.git_graph_dialog.selected_commit = Some(0);
+    app.git_graph_dialog.detail_message = "新说明".to_string();
+    app.git_graph_dialog.detail_author = "张三".to_string();
+    app.git_graph_dialog.detail_time = "2026-12-08 22:00".to_string();
+
+    apply_commit_detail(&mut app.git_graph_dialog);
+
+    let src = app.git_graph_dialog.text;
+    assert!(src.contains("@commit aa|张三|2026-12-08 22:00|新说明"));
+    assert!(src.contains("@parent bb aa"), "父关系不能被详情写回冲掉");
+    assert!(
+        src.contains("@branch main bb"),
+        "分支引用不能被详情写回冲掉"
+    );
+}
+
+#[test]
+fn git_graph_new_commit_after_selected_advances_branch_ref() {
+    use super::super::dialogs::git_graph::insert_commit_after_selected;
+
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.text = "@commit aa|a|t|A\n@branch main aa".to_string();
+    app.git_graph_dialog.selected_commit = Some(0);
+    app.git_graph_dialog.add_message = "新提交".to_string();
+
+    insert_commit_after_selected(&mut app.git_graph_dialog);
+
+    let src = &app.git_graph_dialog.text;
+    assert!(src.contains("@commit n1|本地|刚刚|新提交"));
+    assert!(
+        src.contains("@parent n1 aa"),
+        "新提交的父节点应是选中的提交"
+    );
+    assert!(src.contains("@branch main n1"), "分支引用应推进到新提交");
+    assert!(!src.contains("@branch main aa"), "旧引用应被替换");
+    assert_eq!(app.git_graph_dialog.selected_commit, Some(1));
+}
+
+#[test]
+fn git_graph_checkout_picker_lists_branches_main_first() {
+    use super::super::dialogs::git_graph::branch_names;
+
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.text =
+        "commit A\nbranch dev\ncommit B\nbranch feature\ncommit C".to_string();
+
+    assert_eq!(
+        branch_names(&app.git_graph_dialog),
+        vec!["main", "dev", "feature"]
+    );
+}
+
+#[test]
+fn git_graph_new_commit_on_main_leaves_other_branch_untouched() {
+    use super::super::dialogs::git_graph::insert_commit_after_selected;
+
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    // 新建的 dev 还没有自己的提交，和 main 指向同一个提交。
+    app.git_graph_dialog.text = "@commit aa|a|t|A\n@branch main aa\n@branch dev aa".to_string();
+    app.git_graph_dialog.selected_commit = Some(0);
+
+    insert_commit_after_selected(&mut app.git_graph_dialog);
+
+    let src = &app.git_graph_dialog.text;
+    assert!(src.contains("@parent n1 aa"));
+    assert!(src.contains("@branch main n1"), "main 应前进到新提交");
+    assert!(src.contains("@branch dev aa"), "dev 应保持在原提交不动");
+}
+
+#[test]
+fn git_graph_checkout_appends_after_all_events() {
+    use super::super::dialogs::git_graph::append_checkout;
+
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.text =
+        "commit A\nbranch dev\ncheckout main\ncommit B\ncolor main #2563EB".to_string();
+    app.git_graph_dialog.selected_line = Some(0);
+
+    append_checkout(&mut app.git_graph_dialog, "dev");
+
+    let src = &app.git_graph_dialog.text;
+    assert!(
+        src.lines().nth(4) == Some("checkout dev"),
+        "切换分支必须追加在最后一条事件之后、color 之前"
+    );
+    let graph = crate::render::parse_gitgraph(src);
+    assert_eq!(graph.current_branch, "dev");
+}
+
+#[test]
+fn git_graph_new_commit_follows_current_branch_not_selected_node() {
+    use super::super::dialogs::git_graph::insert_commit_after_selected;
+
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.text = "@commit aa|a|t|A\n@commit bb|b|t|B\n@parent bb aa\n@branch main bb\n@branch dev aa\ncheckout dev".to_string();
+    // 画布上选中的是 main 的根提交，但当前分支是 dev。
+    app.git_graph_dialog.selected_commit = Some(0);
+
+    insert_commit_after_selected(&mut app.git_graph_dialog);
+
+    let src = &app.git_graph_dialog.text;
+    assert!(
+        src.contains("@parent n2 aa"),
+        "新提交应接在当前 dev 的 tip 上"
+    );
+    assert!(src.contains("@branch dev n2"), "dev 引用应前进");
+    assert!(src.contains("@branch main bb"), "main 引用不应被带走");
+}
+
+#[test]
+fn git_graph_merge_picker_excludes_current_and_writes_real_merge() {
+    use super::super::dialogs::git_graph::{append_merge, merge_candidates};
+
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.text = "commit A\nbranch develop\ncommit B\ncheckout main".to_string();
+
+    assert_eq!(merge_candidates(&app.git_graph_dialog), vec!["develop"]);
+    append_merge(&mut app.git_graph_dialog, "develop", "合并 develop");
+
+    let src = &app.git_graph_dialog.text;
+    assert!(src.trim_end().ends_with("merge develop 合并 develop"));
+    let graph = crate::render::parse_gitgraph(src);
+    let merge = graph.commits.last().expect("应有合并提交");
+    assert_eq!(merge.parents.len(), 2, "真正合并应有两个父节点");
+}
+
+#[test]
+fn git_graph_new_branch_extends_chosen_source_branch() {
+    use super::super::dialogs::git_graph::append_branch;
+
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.text = "commit A\nbranch develop\ncommit B\ncheckout main".to_string();
+
+    append_branch(&mut app.git_graph_dialog, "feature", "develop");
+
+    let src = &app.git_graph_dialog.text;
+    assert!(src.contains("checkout develop\nbranch feature"));
+    let graph = crate::render::parse_gitgraph(src);
+    assert_eq!(graph.current_branch, "feature");
+    assert_eq!(
+        graph.ref_commit("feature"),
+        graph.ref_commit("develop"),
+        "feature 应从 develop 的 tip 延伸"
+    );
+}
+
+#[test]
+fn git_graph_init_resets_canvas_to_single_main_node() {
+    use super::super::dialogs::git_graph::git_init;
+
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.text = "commit A\nbranch dev\ncommit B".to_string();
+
+    git_init(&mut app.git_graph_dialog);
+
+    let graph = crate::render::parse_gitgraph(&app.git_graph_dialog.text);
+    assert_eq!(graph.commits.len(), 1);
+    assert_eq!(graph.refs.len(), 1);
+    assert_eq!(graph.refs[0].name, "main");
+    assert_eq!(graph.refs[0].commit, 0);
+    assert_eq!(graph.current_branch, "main");
+    assert_eq!(app.git_graph_dialog.selected_commit, Some(0));
+}
+
+#[test]
+fn git_graph_footer_stays_visible_after_git_init() {
+    use super::super::dialogs::git_graph::git_init;
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.detached = false;
+    app.git_graph_dialog.text = (0..40)
+        .map(|i| format!("commit 提交{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    git_init(&mut app.git_graph_dialog);
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..4 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<&str> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.contains(&"取消"), "Git Init 后取消按钮不能消失");
+    assert!(
+        labels.contains(&"插入 Git 图"),
+        "Git Init 后插入按钮不能消失"
+    );
+}
+
+#[test]
+fn git_graph_append_tag_targets_selected_commit() {
+    use super::super::dialogs::git_graph::append_tag;
+
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.text =
+        "@commit aa|a|t|A\n@commit bb|b|t|B\n@parent bb aa\n@branch main bb".to_string();
+    app.git_graph_dialog.selected_commit = Some(1);
+
+    append_tag(&mut app.git_graph_dialog, "2026.12.7.1");
+
+    let src = &app.git_graph_dialog.text;
+    assert!(src.contains("@tag bb 2026.12.7.1"));
+    let graph = crate::render::parse_gitgraph(src);
+    assert_eq!(
+        graph.tags,
+        vec![("bb".to_string(), "2026.12.7.1".to_string())]
+    );
+}

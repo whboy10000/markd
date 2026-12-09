@@ -143,6 +143,7 @@ impl MarkdApp {
             attachment_dialog: AttachmentDialog::default(),
             html_dialog: HtmlDialog::default(),
             mindmap_dialog: MindMapDialog::default(),
+            git_graph_dialog: GitGraphDialog::default(),
             font_color_dialog: FontColorDialog::default(),
             comment_dialog: CommentDialog::default(),
             pandoc_dialog: PandocExportDialog::default(),

@@ -335,7 +335,7 @@ impl MarkdApp {
     ///
     /// 工具条点击后用前后对比判断：这次点击如果打开了这类界面，就让它们保留
     /// 焦点；否则把焦点还给编辑区，光标才能继续闪烁。
-    fn focus_surfaces(&self) -> [bool; 26] {
+    fn focus_surfaces(&self) -> [bool; 27] {
         [
             self.find.open,
             self.palette.open,
@@ -363,6 +363,7 @@ impl MarkdApp {
             self.delete_confirm.is_some(),
             self.new_dialog.is_some(),
             self.mindmap_dialog.open,
+            self.git_graph_dialog.open,
         ]
     }
 
@@ -372,7 +373,7 @@ impl MarkdApp {
     /// 而且 `view.rs` 在拿不到 `cursor_range` 时会把行尾误当成新光标写回。
     /// 只要这次点击没有打开会抢焦点的弹窗、也没有命令自己指定新焦点，
     /// 就通过 `focus_req` 让下一帧的活动块 TextEdit 重新拿到焦点。
-    fn restore_editor_focus(&mut self, clicked: bool, surfaces_before: [bool; 26]) {
+    fn restore_editor_focus(&mut self, clicked: bool, surfaces_before: [bool; 27]) {
         if clicked && self.focus_surfaces() == surfaces_before && self.editor.focus_req.is_none() {
             self.editor.focus_req = Some(self.editor.active);
         }
@@ -677,7 +678,7 @@ impl MarkdApp {
                                 let count = if start {
                                     17 // 7 标题 + 7 行内格式（含高亮/字体颜色）+ 1 列表下拉 + 引用 + 大纲
                                 } else if insert {
-                                    15 // 图片/提示各一个下拉盒 + 批注 + 思维导图；原「图表」已隐藏
+                                    16 // 图片/提示各一个下拉盒 + 批注 + 思维导图 + Git 图；原「图表」已隐藏
                                 } else if advanced {
                                     7 // 原高级 3 个 + 代码 3 个 + 1 个公式下拉
                                 } else if tools {
@@ -960,6 +961,12 @@ impl MarkdApp {
                                             "思维导图",
                                             "插入思维导图：可视化编辑大纲，确认后写入 Mermaid mindmap 围栏",
                                             Command::MindMap,
+                                        ),
+                                        (
+                                            "git_graph",
+                                            "Git 图",
+                                            "插入 Git 图：编辑提交 / 分支事件，确认后写入 Mermaid gitGraph 围栏",
+                                            Command::GitGraph,
                                         ),
                                         ("footnote", "脚注", "插入脚注", Command::Footnote),
                                         (

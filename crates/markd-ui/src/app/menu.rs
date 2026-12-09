@@ -105,6 +105,7 @@ pub(super) fn menu_commands(k: MenuKind) -> Vec<Command> {
             Command::Attachment,
             Command::FrontMatter,
             Command::MindMap,
+            Command::GitGraph,
         ],
         MenuKind::Format => vec![
             Command::Bold,

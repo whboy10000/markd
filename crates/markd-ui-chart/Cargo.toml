@@ -9,6 +9,7 @@ description = "Markd 自绘 Mermaid 图表与面板外框"
 egui.workspace = true
 markd-core-theme.workspace = true
 markd-ui-mindmap.workspace = true
+markd-ui-gitgraph.workspace = true
 image.workspace = true
 base64.workspace = true
 # 导出图片弹窗：把自绘 SVG 栅格化成 PNG / JPEG，并生成实时预览。

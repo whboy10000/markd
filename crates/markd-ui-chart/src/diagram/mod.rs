@@ -38,6 +38,8 @@ pub use self::{
 
 // 思维导图已拆分为独立 crate `markd-ui-mindmap`，这里整体重导出以保持原有路径兼容。
 pub use markd_ui_mindmap::*;
+// Git 图同样是自研模块（```gitgraph），与 Mermaid 的 gitGraph 渲染器无关。
+pub use markd_ui_gitgraph::*;
 
 /// 无法识别的图表源码：按代码保真显示（绝不乱画）。
 pub fn raw_code(ui: &mut egui::Ui, code: &str, theme: &Theme) -> egui::Response {

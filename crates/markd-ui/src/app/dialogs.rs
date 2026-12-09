@@ -7,6 +7,7 @@ use crate::render::{
     MindSkeleton, MindTextAlign, MindThemeKind,
 };
 
+pub(crate) mod git_graph;
 pub(crate) mod mindmap;
 use mindmap::*;
 
@@ -1171,6 +1172,9 @@ impl MarkdApp {
                 self.html_dialog.open = false;
             }
         }
+
+        // Git 图编辑器：独立事件列表 + 自研提交历史画布预览。
+        self.show_git_graph_dialog(ctx);
 
         // 思维导图编辑器：画布上点选 / 双击改字，左侧大纲批量编辑，顶栏调结构、
         // 布局、配色与背景。画布与正文共用同一套 Painter + 子树缓存渲染器。

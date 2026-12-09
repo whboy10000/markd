@@ -77,6 +77,7 @@ markd-platform = { path = "crates/markd-platform" }
 markd-ui = { path = "crates/markd-ui" }
 markd-ui-chart = { path = "crates/markd-ui-chart" }
 markd-ui-clipboard = { path = "crates/markd-ui-clipboard" }
+markd-ui-gitgraph = { path = "crates/markd-ui-gitgraph" }
 markd-ui-editor = { path = "crates/markd-ui-editor" }
 markd-ui-features = { path = "crates/markd-ui-features" }
 markd-ui-icons = { path = "crates/markd-ui-icons" }

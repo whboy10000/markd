@@ -115,6 +115,44 @@ pub(super) fn painter_search_icon(
     painter.line_segment([a, b], stroke);
 }
 
+/// Remix Icon v4.9.1 `git-merge-line`（24×24）的描边等价实现。
+/// 官方 path 用的是「粗描边轮廓 + 挖空圆点」，本项目的工具条只吃 painter 图元，
+/// 因此按同一几何画：三个半径 3 的空心提交点 + 主干竖线 + 两条分支曲线。
+/// 原始 path（备查）：
+/// `M7.10508 8.78991C7.45179 10.0635 8.61653 11 10 11H14C16.4703 11 18.5222 12.7915 18.9274 15.1461...`
+fn paint_git_merge_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color32) {
+    let s = rect.width().min(rect.height()) * 0.78 / 24.0;
+    let off = egui::vec2(rect.center().x - 12.0 * s, rect.center().y - 12.0 * s);
+    let pt = |x: f32, y: f32| egui::pos2(off.x + x * s, off.y + y * s);
+    let stroke = egui::Stroke::new(2.0 * s, fg);
+    for (x, y) in [(6.0, 6.0), (6.0, 18.0), (18.0, 18.0)] {
+        painter.circle_stroke(pt(x, y), 3.0 * s, stroke);
+    }
+    painter.line_segment([pt(6.0, 9.0), pt(6.0, 15.0)], stroke);
+    // 三次贝塞尔细分：与 Remix 官方 path 的两段控制点同走向。
+    let curve = |p0: egui::Pos2, p1: egui::Pos2, p2: egui::Pos2, p3: egui::Pos2| {
+        (0..=10)
+            .map(|i| {
+                let t = i as f32 / 10.0;
+                let u = 1.0 - t;
+                egui::pos2(
+                    u * u * u * p0.x + 3.0 * u * u * t * p1.x + 3.0 * u * t * t * p2.x + t * t * t * p3.x,
+                    u * u * u * p0.y + 3.0 * u * u * t * p1.y + 3.0 * u * t * t * p2.y + t * t * t * p3.y,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    painter.add(egui::Shape::line(
+        curve(pt(7.1, 9.2), pt(8.4, 10.4), pt(8.8, 12.0), pt(10.0, 12.0)),
+        stroke,
+    ));
+    painter.line_segment([pt(10.0, 12.0), pt(14.0, 12.0)], stroke);
+    painter.add(egui::Shape::line(
+        curve(pt(14.0, 12.0), pt(16.5, 12.0), pt(18.3, 13.6), pt(18.3, 15.2)),
+        stroke,
+    ));
+}
+
 /// 下半区的功能按钮：一个独立圆角盒子，上半放图标、下半放文字。
 pub(super) fn toolbar_box(
     ui: &mut egui::Ui,
@@ -1231,6 +1269,8 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                 stroke,
             ));
         }
+        // Git 图：Remix Icon 官方 git-merge-line 的描边等价实现。
+        "git_graph" => paint_git_merge_icon(painter, rect, fg),
         // 思维导图：左侧根节点 + 右侧两层分支，工具条小尺寸下也能一眼认出。
         "mindmap" => {
             let root = c + egui::vec2(-6.5, 0.0);
