@@ -652,9 +652,74 @@ pub fn is_image(url: &str) -> bool {
         || l.ends_with(".bmp")
 }
 
+/// 退出时清理本程序产生的缓存文件，避免长期积累成千上万个下载/导出残留。
+/// 只清缓存目录和带 markd 前缀的临时导出目录，不碰用户文档、配置、字体和快照。
+pub fn clear_cache() -> usize {
+    let mut removed = clear_dir_contents(&Config::dir().join("attachments"));
+    let temp = std::env::temp_dir();
+    if let Ok(entries) = fs::read_dir(&temp) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let is_ours = ["markd-pdf-", "markd-pandoc-", "markd-img-"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix));
+            if !is_ours {
+                continue;
+            }
+            let path = entry.path();
+            let ok = if path.is_dir() {
+                fs::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            };
+            if ok.is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
+fn clear_dir_contents(dir: &std::path::Path) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ok = if path.is_dir() {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        };
+        if ok.is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_dir_contents_removes_files_and_dirs() {
+        let dir = std::env::temp_dir().join(format!(
+            "markd-cache-clear-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        std::fs::write(dir.join("nested/b.txt"), "b").unwrap();
+        assert_eq!(clear_dir_contents(&dir), 2);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn config_backward_compatible() {
