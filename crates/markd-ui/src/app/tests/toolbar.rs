@@ -1055,15 +1055,15 @@ fn toolbar_button_boxes_are_centered() {
         "宽窗口里开始页盒子组应居中，实际中心 {start_center}"
     );
 
-    // 插入页 15 个盒子：加了「思维导图」，同时去掉重复的「图表」，1280 宽下仍应居中。
+    // 插入页 16 个盒子：在「思维导图」之后又加了「Git 图」，1280 宽下仍应居中。
     app.toolbar_tab = ToolbarTab::Insert;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let insert_rects = box_rects(&shapes);
     assert_bottom_gap(&insert_rects, "插入页");
     assert_eq!(
         insert_rects.len(),
-        15,
-        "插入页应有 15 个盒子，实际 {}",
+        16,
+        "插入页应有 16 个盒子，实际 {}",
         insert_rects.len()
     );
     let insert_center = center(&insert_rects);

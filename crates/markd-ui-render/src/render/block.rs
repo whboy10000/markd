@@ -1161,6 +1161,9 @@ pub fn render_block(
                 // 原生思维导图由围栏类型决定，不再依赖首行是不是 "mindmap"；
                 // 旧文档里的 ```mermaid + mindmap 仍然兼容。
                 let is_mindmap = *dkind == DiagramKind::MindMap || kind.starts_with("mindmap");
+                // 原生 Git 图走自研渲染器；Mermaid 围栏里的旧 gitGraph 模板仍由
+                // Mermaid 自己画，两条路径互不串线。
+                let is_gitgraph = *dkind == DiagramKind::GitGraph;
                 let r = panel_frame(theme).show(ui, |ui| {
                     // 功能栏：左语言 + 右操作按钮（默认 mermaid，选其它语言即转为普通代码块）。
                     code_header_frame(theme).show(ui, |ui| {
@@ -1168,14 +1171,20 @@ pub fn render_block(
                             if let Some(l) = language_combo(
                                 ui,
                                 ("diagram_lang", idx),
-                                if is_mindmap { "mindmap" } else { "mermaid" },
+                                if is_mindmap {
+                                    "mindmap"
+                                } else if is_gitgraph {
+                                    "gitgraph"
+                                } else {
+                                    "mermaid"
+                                },
                             ) {
                                 new_lang = Some(l);
                             }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if is_mindmap {
+                                    if is_mindmap || is_gitgraph {
                                         if ui
                                             .button(
                                                 egui::RichText::new("编辑").size(theme.body * 0.85),
@@ -1183,7 +1192,11 @@ pub fn render_block(
                                             .on_hover_cursor(egui::CursorIcon::Default)
                                             .clicked()
                                         {
-                                            env.actions.push(Action::EditMindMap(idx));
+                                            env.actions.push(if is_mindmap {
+                                                Action::EditMindMap(idx)
+                                            } else {
+                                                Action::EditGitGraph(idx)
+                                            });
                                         }
                                     }
                                     let fold_label = if folded { "展开" } else { "折叠" };
@@ -1241,6 +1254,10 @@ pub fn render_block(
                                 ui.set_opacity(openness);
                                 if is_mindmap {
                                     draw_mindmap(ui, code, theme)
+                                } else if is_gitgraph {
+                                    // 文档里也用竖排提交历史表：和弹窗同一套布局，
+                                    // 最新在上、主干在左、分支向右展开。
+                                    draw_gitgraph_table(ui, code, theme, None).response
                                 } else if kind.starts_with("pie") {
                                     draw_pie(ui, code, theme)
                                 } else if kind.starts_with("sequencediagram") {
@@ -1508,12 +1525,7 @@ pub fn table_drag_range(
 
 /// 选中格子的底色：叠在单元格内容之上（半透明，文字依然清晰），
 /// 与代码块/图表那套选区叠加层同一口径。
-pub fn paint_table_sel(
-    ui: &egui::Ui,
-    theme: &Theme,
-    row_rects: &[Vec<Rect>],
-    sel: TableCellRect,
-) {
+pub fn paint_table_sel(ui: &egui::Ui, theme: &Theme, row_rects: &[Vec<Rect>], sel: TableCellRect) {
     let ((r0, c0), (r1, c1)) = sel;
     let color = selection_overlay(theme);
     for (ri, row) in row_rects.iter().enumerate() {

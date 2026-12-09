@@ -68,6 +68,8 @@ pub enum DiagramKind {
     Gantt,
     /// 原生思维导图：```mindmap 围栏，正文是缩进大纲 + @style 指令行。
     MindMap,
+    /// 原生 Git 图：```gitgraph 围栏，正文是自研的提交 / 分支事件序列。
+    GitGraph,
 }
 
 /// 代码组里的一个语言标签：语言名 + 该标签下的代码。
@@ -2286,6 +2288,12 @@ fn parse_with_lines(
             } else if lang == "mindmap" {
                 Block::Diagram {
                     kind: DiagramKind::MindMap,
+                    code,
+                    source,
+                }
+            } else if lang == "gitgraph" {
+                Block::Diagram {
+                    kind: DiagramKind::GitGraph,
                     code,
                     source,
                 }

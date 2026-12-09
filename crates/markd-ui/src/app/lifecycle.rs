@@ -143,6 +143,7 @@ impl MarkdApp {
             attachment_dialog: AttachmentDialog::default(),
             html_dialog: HtmlDialog::default(),
             mindmap_dialog: MindMapDialog::default(),
+            git_graph_dialog: GitGraphDialog::default(),
             font_color_dialog: FontColorDialog::default(),
             comment_dialog: CommentDialog::default(),
             pandoc_dialog: PandocExportDialog::default(),
@@ -401,6 +402,7 @@ impl MarkdApp {
                 self.exit_dialog = false;
                 self.force_quit = true;
                 self.config.save();
+                workspace::clear_cache();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else {
                 // 取消了路径选择或写入失败：收起弹窗，留在应用里。
@@ -410,6 +412,7 @@ impl MarkdApp {
             self.exit_dialog = false;
             self.force_quit = true;
             self.config.save();
+            workspace::clear_cache();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if cancel || !open {
             self.exit_dialog = false;

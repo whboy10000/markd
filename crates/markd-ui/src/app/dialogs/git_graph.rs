@@ -1,0 +1,1345 @@
+//! 「插入 Git 图」独立弹窗。
+//!
+//! 弹窗编辑的是原生 ` ```gitgraph ` 围栏正文，左侧事件列表与右侧实时预览
+//! 共用自研的 `markd-ui-gitgraph` 解析与绘制，不经过 Mermaid 渲染器。
+
+use super::*;
+use chrono::NaiveDate;
+
+/// 新建时的示例历史：一条主干 + 一条开发分支 + 一次合并。
+pub(super) const GIT_GRAPH_SAMPLE: &str = "commit 初始提交\nbranch develop\ncheckout develop\ncommit 功能开发\ncheckout main\nmerge develop 合并 develop\ncolor main #2563EB\ncolor develop #D69E00";
+
+fn lines(text: &str) -> Vec<String> {
+    text.lines().map(str::to_string).collect()
+}
+
+/// 与思维导图一致的格子按钮：图标在上、文字在下。
+fn ribbon_button(ui: &mut egui::Ui, icon: &str, label: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(60.0, 48.0), egui::Sense::click());
+    let visuals = &ui.visuals().widgets;
+    let fill = if resp.is_pointer_button_down_on() {
+        visuals.active.bg_fill
+    } else if resp.hovered() {
+        visuals.hovered.bg_fill
+    } else {
+        visuals.inactive.bg_fill
+    };
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(6), fill);
+    let fg = if resp.hovered() {
+        visuals.hovered.text_color()
+    } else {
+        visuals.inactive.text_color()
+    };
+    ui.painter().text(
+        rect.center() - egui::vec2(0.0, 8.0),
+        egui::Align2::CENTER_CENTER,
+        icon,
+        egui::FontId::proportional(16.0),
+        fg,
+    );
+    ui.painter().text(
+        rect.center() + egui::vec2(0.0, 14.0),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(11.0),
+        fg,
+    );
+    resp.clicked()
+}
+
+fn is_color_directive_for(line: &str, name: &str) -> bool {
+    let Some(rest) = line.trim().strip_prefix("color ") else {
+        return false;
+    };
+    rest.split_whitespace()
+        .next()
+        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// 从源码里读出所有车道名：main 永远在，branch 行追加。
+fn lane_names(text: &str) -> Vec<String> {
+    let mut names = vec!["main".to_string()];
+    for line in lines(text) {
+        let trimmed = line.trim();
+        let lower = trimmed.to_lowercase();
+        if lower.starts_with("branch ") {
+            let name = trimmed[7..]
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_string();
+            if !name.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// 底部状态条口径：提交数含合并点，分支数含 main。
+fn event_stats(text: &str) -> (usize, usize) {
+    let commits = lines(text)
+        .iter()
+        .filter(|l| {
+            let x = l.trim().to_lowercase();
+            x.starts_with("@commit ") || x.starts_with("commit") || x.starts_with("merge ")
+        })
+        .count();
+    (commits, lane_names(text).len())
+}
+
+/// 把 YYYY-MM-DD 日期框转成闭区间 Unix 秒；起始取 00:00:00，结束取 23:59:59。
+pub(crate) fn parse_date_range(
+    since: &str,
+    until: &str,
+) -> Result<(Option<i64>, Option<i64>), String> {
+    fn one(s: &str, end_of_day: bool) -> Result<Option<i64>, String> {
+        let s = s.trim();
+        if s.is_empty() {
+            return Ok(None);
+        }
+        let date = NaiveDate::parse_from_str(s, "%Y-%m-%d")
+            .map_err(|_| format!("日期「{s}」应写成 YYYY-MM-DD"))?;
+        let time = if end_of_day {
+            date.and_hms_opt(23, 59, 59)
+        } else {
+            date.and_hms_opt(0, 0, 0)
+        }
+        .ok_or_else(|| format!("日期「{s}」无效"))?;
+        Ok(Some(time.and_utc().timestamp()))
+    }
+    Ok((one(since, false)?, one(until, true)?))
+}
+
+/// 选一个本地仓库目录，读提交历史并转成可继续编辑的 DAG 源码。
+fn import_repo(d: &mut GitGraphDialog) {
+    let (since, until) = match parse_date_range(&d.since_date, &d.until_date) {
+        Ok(bounds) => bounds,
+        Err(err) => {
+            d.repo_hint = err;
+            return;
+        }
+    };
+    let Some(dir) = rfd::FileDialog::new()
+        .set_title("选择 Git 仓库目录")
+        .pick_folder()
+    else {
+        d.repo_hint = "已取消选择".to_string();
+        return;
+    };
+    match crate::render::load_repo_filtered(&dir, 200, since, until) {
+        Ok(graph) => {
+            let count = graph.commits.len();
+            d.text = crate::render::gitgraph_to_source(&graph);
+            d.selected_line = Some(0);
+            let range = match (
+                d.since_date.trim().is_empty(),
+                d.until_date.trim().is_empty(),
+            ) {
+                (false, false) => format!("（{} ~ {}）", d.since_date.trim(), d.until_date.trim()),
+                (false, true) => format!("（{} 起）", d.since_date.trim()),
+                (true, false) => format!("（{} 止）", d.until_date.trim()),
+                (true, true) => String::new(),
+            };
+            d.repo_hint = format!("{} · 已读取 {count} 个提交{range}", dir.display());
+        }
+        Err(err) => d.repo_hint = format!("读取失败：{err}"),
+    }
+}
+
+/// 源码里已有的分支：main 排最前，其余按出现顺序。
+pub(crate) fn branch_names(d: &GitGraphDialog) -> Vec<String> {
+    let graph = crate::render::parse_gitgraph(&d.text);
+    let mut names: Vec<String> = graph.refs.into_iter().map(|r| r.name).collect();
+    names.sort_by(|a, b| {
+        let a_main = a.eq_ignore_ascii_case("main");
+        let b_main = b.eq_ignore_ascii_case("main");
+        b_main.cmp(&a_main)
+    });
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    names
+}
+
+/// 初始化画布：清空当前图，只留一个 main 根节点。
+pub(crate) fn git_init(d: &mut GitGraphDialog) {
+    d.text = "commit 初始化仓库".to_string();
+    d.selected_line = Some(0);
+    d.selected_commit = Some(0);
+    d.editing_line = None;
+    d.edit_buffer.clear();
+    d.add_name.clear();
+    d.add_message.clear();
+    d.detail_message = "初始化仓库".to_string();
+    d.detail_author.clear();
+    d.detail_time.clear();
+    d.tooltip_pos = None;
+    d.tooltip_until = None;
+    d.repo_hint.clear();
+    d.checkout_picker_open = false;
+    d.merge_picker_open = false;
+    d.branch_picker_open = false;
+}
+
+/// checkout 是全局状态变更，必须放在所有事件之后，否则后面的事件会把它覆盖。
+/// color 指令只是样式，插在它们前面即可。
+pub(crate) fn append_checkout(d: &mut GitGraphDialog, name: &str) {
+    insert_event(d, format!("checkout {name}"));
+}
+
+/// 合并的源分支候选：排除当前分支，否则 `merge main` 只会生成普通提交。
+pub(crate) fn merge_candidates(d: &GitGraphDialog) -> Vec<String> {
+    let current = crate::render::parse_gitgraph(&d.text).current_branch;
+    branch_names(d)
+        .into_iter()
+        .filter(|name| !name.eq_ignore_ascii_case(&current))
+        .collect()
+}
+
+pub(crate) fn append_merge(d: &mut GitGraphDialog, source: &str, message: &str) {
+    let msg = if message.trim().is_empty() {
+        "合并"
+    } else {
+        message.trim()
+    };
+    insert_event(d, format!("merge {source} {msg}"));
+}
+
+/// 给当前选中的提交打版本标签。
+pub(crate) fn append_tag(d: &mut GitGraphDialog, version: &str) {
+    let Some(version) = version.trim().split_whitespace().next() else {
+        return;
+    };
+    let Some(idx) = d.selected_commit else {
+        return;
+    };
+    let graph = crate::render::parse_gitgraph(&d.text);
+    let Some(commit) = graph.commits.get(idx) else {
+        return;
+    };
+    insert_event(d, format!("@tag {} {}", commit.id, version));
+}
+
+/// 新分支必须从选中的源分支延伸：先切到源分支，再创建分支。
+pub(crate) fn append_branch(d: &mut GitGraphDialog, name: &str, source: &str) {
+    let source = if source.trim().is_empty() {
+        "main"
+    } else {
+        source.trim()
+    };
+    let name = name.trim();
+    if name.is_empty() {
+        return;
+    }
+    if !crate::render::parse_gitgraph(&d.text)
+        .current_branch
+        .eq_ignore_ascii_case(source)
+    {
+        insert_event(d, format!("checkout {source}"));
+    }
+    insert_event(d, format!("branch {name}"));
+}
+
+/// 所有快捷事件都追加到事件流末尾（color 样式行之前）。
+/// 大纲里的选中行只用于编辑/删除，不能当插入点——否则新提交会插到旧事件中间，
+/// 当前分支状态被后面的 checkout 覆盖，看起来就像提交没跟上。
+fn insert_event(d: &mut GitGraphDialog, event: String) {
+    let mut ls = lines(&d.text);
+    let at = ls
+        .iter()
+        .position(|l| l.trim().to_lowercase().starts_with("color "))
+        .unwrap_or(ls.len());
+    ls.insert(at, event);
+    d.selected_line = Some(at);
+    d.text = ls.join("\n");
+}
+
+fn commit_edit(d: &mut GitGraphDialog) {
+    let Some(i) = d.editing_line else {
+        return;
+    };
+    let mut ls = lines(&d.text);
+    if let Some(line) = ls.get_mut(i) {
+        *line = d.edit_buffer.trim().to_string();
+        d.text = ls.join("\n");
+    }
+    d.editing_line = None;
+    d.edit_buffer.clear();
+}
+
+fn remove_selected(d: &mut GitGraphDialog) {
+    let Some(i) = d.selected_line else {
+        return;
+    };
+    let mut ls = lines(&d.text);
+    if i >= ls.len() {
+        return;
+    }
+    ls.remove(i);
+    d.selected_line = Some(i.saturating_sub(1).min(ls.len().saturating_sub(1)));
+    d.text = ls.join("\n");
+}
+
+fn move_selected(d: &mut GitGraphDialog, delta: isize) {
+    let Some(i) = d.selected_line else {
+        return;
+    };
+    let mut ls = lines(&d.text);
+    let j = i as isize + delta;
+    if j < 0 || j as usize >= ls.len() {
+        return;
+    }
+    ls.swap(i, j as usize);
+    d.selected_line = Some(j as usize);
+    d.text = ls.join("\n");
+}
+
+fn apply_lane_color(d: &mut GitGraphDialog) {
+    let name = d.lane_name.trim();
+    if name.is_empty() {
+        return;
+    }
+    let [r, g, b] = d.lane_rgb;
+    let directive = format!("color {name} #{r:02X}{g:02X}{b:02X}");
+    let mut ls = lines(&d.text);
+    ls.retain(|l| !is_color_directive_for(l, name));
+    ls.push(directive);
+    d.text = ls.join("\n");
+}
+
+/// 在选中的提交之后追加一个新提交：更新分支引用，并把选中态移到新节点。
+pub(crate) fn insert_commit_after_selected(d: &mut GitGraphDialog) {
+    let Some(idx) = d.selected_commit else {
+        return;
+    };
+    let graph = crate::render::parse_gitgraph(&d.text);
+    // 当前分支存在时永远从它的 tip 继续，即使画布上选中的是 main 的节点；
+    // 没有当前分支信息才退回选中提交。
+    let parent_idx = graph.ref_commit(&graph.current_branch).unwrap_or(idx);
+    let Some(parent) = graph.commits.get(parent_idx) else {
+        return;
+    };
+    let parent_id = parent.id.clone();
+    // 一个提交可能同时挂着 main 和刚建好还没提交的分支引用。
+    // 优先推进当前分支；否则按车道选，避免在 main 上提交误伤其它分支。
+    let layout = crate::render::assign_lanes(&graph);
+    let lane = layout.lanes.get(parent_idx).copied().unwrap_or(0);
+    let here: Vec<&str> = graph
+        .refs
+        .iter()
+        .filter(|r| r.commit == parent_idx)
+        .map(|r| r.name.as_str())
+        .collect();
+    let is_main =
+        |name: &str| name.eq_ignore_ascii_case("main") || name.eq_ignore_ascii_case("master");
+    let target = here
+        .iter()
+        .copied()
+        .find(|n| n.eq_ignore_ascii_case(&graph.current_branch))
+        .or_else(|| {
+            if lane == 0 {
+                here.iter().copied().find(|n| is_main(n))
+            } else {
+                here.iter().copied().find(|n| !is_main(n))
+            }
+        })
+        .or_else(|| here.first().copied());
+    let moving_refs: Vec<String> = target.into_iter().map(str::to_string).collect();
+
+    let mut id = format!("n{}", graph.commits.len());
+    while graph.id_index(&id).is_some() {
+        id.push('x');
+    }
+    let message = if d.add_message.trim().is_empty() {
+        "新提交"
+    } else {
+        d.add_message.trim()
+    };
+    let author = if d.detail_author.trim().is_empty() {
+        "本地"
+    } else {
+        d.detail_author.trim()
+    };
+    let time = if d.detail_time.trim().is_empty() {
+        "刚刚"
+    } else {
+        d.detail_time.trim()
+    };
+
+    let mut out = lines(&crate::render::gitgraph_to_source(&graph));
+    let moved = if moving_refs.is_empty() {
+        vec!["main".to_string()]
+    } else {
+        moving_refs
+    };
+    out.retain(|l| {
+        let lower = l.trim().to_lowercase();
+        !moved
+            .iter()
+            .any(|name| lower.starts_with(&format!("@branch {} ", name.to_lowercase())))
+    });
+    out.push(format!("@commit {id}|{author}|{time}|{message}"));
+    out.push(format!("@parent {id} {parent_id}"));
+    for name in &moved {
+        out.push(format!("@branch {name} {id}"));
+    }
+
+    d.text = out.join("\n");
+    d.selected_commit = Some(graph.commits.len());
+    d.detail_message = message.to_string();
+    d.detail_author = author.to_string();
+    d.detail_time = time.to_string();
+}
+
+fn clean_detail(s: &str) -> String {
+    s.replace('|', " ").replace(['\r', '\n'], " ")
+}
+
+/// 把详情面板里的三个字段写回 @commit 行；手工事件图会先整体转成 DAG 源码。
+pub(crate) fn apply_commit_detail(d: &mut GitGraphDialog) {
+    let Some(idx) = d.selected_commit else {
+        return;
+    };
+    let graph = crate::render::parse_gitgraph(&d.text);
+    let Some(commit) = graph.commits.get(idx) else {
+        return;
+    };
+    let id = commit.id.clone();
+    let prefix = format!("@commit {id}|");
+    let replacement = format!(
+        "@commit {}|{}|{}|{}",
+        id,
+        clean_detail(&d.detail_author),
+        clean_detail(&d.detail_time),
+        clean_detail(&d.detail_message)
+    );
+    let mut ls = lines(&d.text);
+    if let Some(pos) = ls.iter().position(|l| l.trim().starts_with(&prefix)) {
+        ls[pos] = replacement;
+    } else {
+        let mut converted = lines(&crate::render::gitgraph_to_source(&graph));
+        if let Some(pos) = converted.iter().position(|l| l.trim().starts_with(&prefix)) {
+            converted[pos] = replacement;
+            ls = converted;
+        }
+    }
+    d.text = ls.join("\n");
+}
+
+impl MarkdApp {
+    /// 新建 Git 图：给一段能直接渲染的示例历史，用户在此基础上增删改。
+    pub(crate) fn open_git_graph_dialog(&mut self) {
+        let seq = self.git_graph_dialog.open_seq.wrapping_add(1);
+        self.git_graph_dialog = GitGraphDialog {
+            open: true,
+            text: GIT_GRAPH_SAMPLE.to_string(),
+            selected_line: Some(0),
+            lane_name: "main".to_string(),
+            lane_rgb: [37, 99, 235],
+            outline_open: true,
+            insert_panel_open: true,
+            detached: true,
+            geometry_applied: false,
+            open_seq: seq,
+            ..Default::default()
+        };
+    }
+
+    /// 编辑文档里已有的原生 Git 图块；找不到就不打开。
+    pub(crate) fn open_git_graph_dialog_for(&mut self, idx: usize) {
+        let Some(crate::ast::Block::Diagram { kind, code, .. }) = self.doc.blocks.get(idx) else {
+            return;
+        };
+        if *kind != crate::ast::DiagramKind::GitGraph {
+            return;
+        }
+        let code = code.clone();
+        let seq = self.git_graph_dialog.open_seq.wrapping_add(1);
+        self.git_graph_dialog = GitGraphDialog {
+            open: true,
+            text: code,
+            selected_line: Some(0),
+            lane_name: "main".to_string(),
+            lane_rgb: [37, 99, 235],
+            outline_open: true,
+            insert_panel_open: true,
+            target_block: Some(idx),
+            detached: true,
+            geometry_applied: false,
+            open_seq: seq,
+            ..Default::default()
+        };
+    }
+
+    /// 确认：把事件序列写成原生 ```gitgraph 围栏。
+    pub(crate) fn confirm_git_graph_dialog(&mut self) {
+        let body = self.git_graph_dialog.text.trim().to_string();
+        let has_commit = body.lines().any(|l| {
+            let x = l.trim().to_lowercase();
+            x.starts_with("@commit ") || x.starts_with("commit") || x.starts_with("merge ")
+        });
+        if !has_commit {
+            self.status = "Git 图至少需要一个提交或合并事件".to_string();
+            return;
+        }
+        let source = format!("```gitgraph\n{body}\n```");
+        if let Some(idx) = self.git_graph_dialog.target_block {
+            if matches!(
+                self.doc.blocks.get(idx),
+                Some(crate::ast::Block::Diagram {
+                    kind: crate::ast::DiagramKind::GitGraph,
+                    ..
+                })
+            ) {
+                self.doc.record();
+                self.doc.edit_block(idx, &source);
+                self.editor.active = idx;
+                self.on_changed();
+                self.status = "Git 图已更新".to_string();
+            } else {
+                editor::insert_rendered_block(&mut self.doc, &mut self.editor, &source);
+                self.on_changed();
+                self.status = "原 Git 图块已经不在了，改为插入新的一块".to_string();
+            }
+        } else {
+            editor::insert_rendered_block(&mut self.doc, &mut self.editor, &source);
+            self.on_changed();
+            self.status = "已插入 Git 图：点这一块右上「编辑」可继续改".to_string();
+        }
+        self.git_graph_dialog.open = false;
+    }
+
+    /// Git 图编辑器始终以 eframe 子 viewport 打开，可直接拖到主窗口之外。
+    /// `detached` 保留为内部/测试开关：测试需要检查主 ctx 的形状时才临时置 false。
+    pub(crate) fn show_git_graph_dialog(&mut self, ctx: &egui::Context) {
+        if !self.git_graph_dialog.open {
+            return;
+        }
+        enum Op {
+            Confirm,
+            Cancel,
+        }
+        let mut op: Option<Op> = None;
+        let mut close_child = false;
+        let detached = self.git_graph_dialog.detached;
+        let saved_pos = self.config.git_graph_window_pos;
+        let saved_size = self.config.git_graph_window_size;
+        let apply_geometry = !self.git_graph_dialog.geometry_applied;
+        let applied_this_frame = apply_geometry;
+        let mut remembered_pos: Option<[f32; 2]> = None;
+        let mut remembered_size: Option<[f32; 2]> = None;
+        {
+            let theme = &self.theme;
+            let d = &mut self.git_graph_dialog;
+            let seq = d.open_seq;
+            // 先抄出 open：content 闭包会独占 &mut d，后面还要把 X 关闭结果写回。
+            let mut open_flag = d.open;
+
+            let mut content = |ui: &mut egui::Ui| {
+                // 标题行：左侧标题，右侧关闭。
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Git 图").strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(egui::RichText::new("✕").size(15.0)).frame(false),
+                            )
+                            .on_hover_text("关闭")
+                            .clicked()
+                        {
+                            op = Some(Op::Cancel);
+                        }
+                    });
+                });
+                ui.separator();
+
+                // 页签居中，与思维导图一致：开始 / 样式 / 插入 / 导出。
+                ui.horizontal(|ui| {
+                    let labels = ["开始", "样式", "插入", "导出"];
+                    let width = labels.len() as f32 * 78.0;
+                    ui.add_space(((ui.available_width() - width) * 0.5).max(0.0));
+                    for (i, label) in labels.iter().enumerate() {
+                        let resp =
+                            ui.add(egui::Button::new(egui::RichText::new(*label)).frame(false));
+                        if resp.clicked() {
+                            d.ribbon_tab = i;
+                        }
+                        if d.ribbon_tab == i {
+                            let r = resp.rect;
+                            ui.painter().line_segment(
+                                [
+                                    egui::pos2(r.left(), r.bottom()),
+                                    egui::pos2(r.right(), r.bottom()),
+                                ],
+                                egui::Stroke::new(2.0, theme.accent),
+                            );
+                        }
+                        ui.add_space(12.0);
+                    }
+                });
+                ui.separator();
+
+                // 顶部功能区：图标在上、文字在下的格子按钮，整行居中。
+                // 不能用 horizontal_centered：它会吃掉剩余高度，把下面两个面板标题挤出可视区。
+                let estimated_width = match d.ribbon_tab {
+                    0 => 10.0 * 60.0 + 9.0 * 6.0,
+                    1 => 430.0,
+                    2 => 3.0 * 60.0 + 2.0 * 6.0,
+                    _ => 2.0 * 60.0 + 6.0,
+                };
+                ui.horizontal(|ui| {
+                    ui.add_space(((ui.available_width() - estimated_width) * 0.5).max(0.0));
+                    ui.horizontal_wrapped(|ui| match d.ribbon_tab {
+                        0 => {
+                            if ribbon_button(ui, "初", "Git Init") {
+                                git_init(d);
+                            }
+                            if ribbon_button(ui, "↑", "上移") {
+                                move_selected(d, -1);
+                            }
+                            if ribbon_button(ui, "↓", "下移") {
+                                move_selected(d, 1);
+                            }
+                            if ribbon_button(ui, "改", "改行")
+                                && let Some(i) = d.selected_line
+                                && let Some(line) = lines(&d.text).get(i)
+                            {
+                                d.editing_line = Some(i);
+                                d.edit_buffer = line.clone();
+                            }
+                            if ribbon_button(ui, "删", "删除") {
+                                remove_selected(d);
+                            }
+                            if ribbon_button(ui, "+", "提交") {
+                                let msg = if d.add_message.trim().is_empty() {
+                                    "新提交"
+                                } else {
+                                    d.add_message.trim()
+                                };
+                                insert_event(d, format!("commit {msg}"));
+                            }
+                            if ribbon_button(ui, "合", "合并") {
+                                d.merge_picker_open = true;
+                            }
+                            if ribbon_button(ui, "主", "切 main") {
+                                append_checkout(d, "main");
+                            }
+                            if ribbon_button(
+                                ui,
+                                "纲",
+                                if d.outline_open {
+                                    "隐大纲"
+                                } else {
+                                    "大纲"
+                                },
+                            ) {
+                                d.outline_open = !d.outline_open;
+                            }
+                            if ribbon_button(
+                                ui,
+                                "栏",
+                                if d.insert_panel_open {
+                                    "隐功能"
+                                } else {
+                                    "功能"
+                                },
+                            ) {
+                                d.insert_panel_open = !d.insert_panel_open;
+                            }
+                        }
+                        1 => {
+                            ui.label("分支颜色");
+                            let names = lane_names(&d.text);
+                            if !names.iter().any(|n| n.eq_ignore_ascii_case(&d.lane_name)) {
+                                d.lane_name = "main".to_string();
+                            }
+                            egui::ComboBox::from_id_salt(format!("git_graph_lane_{seq}"))
+                                .selected_text(&d.lane_name)
+                                .show_ui(ui, |ui| {
+                                    for name in &names {
+                                        ui.selectable_value(&mut d.lane_name, name.clone(), name);
+                                    }
+                                });
+                            ui.color_edit_button_srgb(&mut d.lane_rgb);
+                            if ui.button("应用颜色").clicked() {
+                                apply_lane_color(d);
+                            }
+                            for rgb in [
+                                [37, 99, 235],
+                                [214, 158, 0],
+                                [30, 170, 78],
+                                [168, 85, 247],
+                                [234, 100, 40],
+                                [20, 160, 170],
+                            ] {
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(18.0, 18.0),
+                                    egui::Sense::click(),
+                                );
+                                ui.painter().rect_filled(
+                                    rect,
+                                    egui::CornerRadius::same(3),
+                                    egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+                                );
+                                if resp.clicked() {
+                                    d.lane_rgb = rgb;
+                                    apply_lane_color(d);
+                                }
+                            }
+                        }
+                        2 => {
+                            if ribbon_button(ui, "分", "分支") {
+                                d.branch_source =
+                                    crate::render::parse_gitgraph(&d.text).current_branch;
+                                if d.add_name.trim().is_empty() {
+                                    d.add_name = "feature".to_string();
+                                }
+                                d.branch_kind = "feature".to_string();
+                                d.branch_picker_open = true;
+                            }
+                            if ribbon_button(ui, "切", "切换") {
+                                d.checkout_picker_open = true;
+                            }
+                            if ribbon_button(ui, "标", "Git Tag") {
+                                d.tag_version.clear();
+                                d.tag_picker_open = true;
+                            }
+                        }
+                        _ => {
+                            if ribbon_button(ui, "复", "复制源码") {
+                                ui.ctx().copy_text(d.text.clone());
+                                d.repo_hint = "源码已复制到剪贴板".to_string();
+                            }
+                            if ribbon_button(ui, "导", "导入仓库") {
+                                import_repo(d);
+                            }
+                        }
+                    });
+                });
+                ui.separator();
+
+                // 主区：左事件大纲 + 中画布 + 右插入功能栏。
+                // 底部按钮固定占 52pt（含分隔线），不能让画布把主区撑高吃掉它们。
+                let footer_h = 52.0;
+                let main_h = (ui.available_height() - footer_h).max(120.0);
+                ui.horizontal_top(|ui| {
+                    if d.outline_open {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(180.0, main_h),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new("事件大纲").strong());
+                                    ui.label(
+                                        egui::RichText::new("最新在上").small().color(theme.dim),
+                                    );
+                                });
+                                egui::ScrollArea::vertical()
+                                    .id_salt(format!("git_graph_events_{seq}"))
+                                    .auto_shrink(false)
+                                    .show(ui, |ui| {
+                                        let ls = lines(&d.text);
+                                        // 大纲和画布同向：最新事件在上面，旧事件在下面。
+                                        // color 是样式指令不是事件，从大纲隐藏；
+                                        // i 仍是源码里的真实行号，编辑/删除不会错位。
+                                        for (i, line) in
+                                            ls.iter().enumerate().rev().filter(|(_, l)| {
+                                                !l.trim().to_lowercase().starts_with("color ")
+                                            })
+                                        {
+                                            if d.editing_line == Some(i) {
+                                                ui.horizontal(|ui| {
+                                                    ui.text_edit_singleline(&mut d.edit_buffer);
+                                                    if ui.button("保存").clicked() {
+                                                        commit_edit(d);
+                                                    }
+                                                });
+                                            } else {
+                                                let resp = ui.selectable_label(
+                                                    d.selected_line == Some(i),
+                                                    line,
+                                                );
+                                                if resp.clicked() {
+                                                    d.selected_line = Some(i);
+                                                }
+                                                if resp.double_clicked() {
+                                                    d.selected_line = Some(i);
+                                                    d.editing_line = Some(i);
+                                                    d.edit_buffer = line.clone();
+                                                }
+                                            }
+                                        }
+                                    });
+                            },
+                        );
+                    }
+                    let right_w = if d.insert_panel_open { 230.0 } else { 0.0 };
+                    let canvas_w = (ui.available_width() - right_w - 6.0).max(260.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(canvas_w, main_h),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("画布").strong());
+                                if d.selected_commit.is_some() {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.button("＋ 新提交").clicked() {
+                                                insert_commit_after_selected(d);
+                                            }
+                                        },
+                                    );
+                                }
+                            });
+                            egui::ScrollArea::both()
+                                .id_salt(format!("git_graph_preview_{seq}"))
+                                .auto_shrink(false)
+                                .show(ui, |ui| {
+                                    let code = d.text.clone();
+                                    // 给画布一个比可视区更大的内容尺寸，少提交时也能上下/左右滑动，
+                                    // 和思维导图画布的手感一致。
+                                    let rows = crate::render::parse_gitgraph(&code).commits.len();
+                                    let min_h = (rows as f32 * 34.0 + 200.0).max(main_h + 160.0);
+                                    ui.set_min_size(egui::vec2(canvas_w.max(1200.0), min_h));
+                                    let table = crate::render::draw_gitgraph_table(
+                                        ui,
+                                        &code,
+                                        theme,
+                                        d.selected_commit,
+                                    );
+                                    if let Some(idx) = table.clicked {
+                                        d.selected_commit = Some(idx);
+                                        d.tooltip_pos = table.clicked_pos;
+                                        d.tooltip_until = Some(
+                                            std::time::Instant::now()
+                                                + std::time::Duration::from_secs(6),
+                                        );
+                                        let graph = crate::render::parse_gitgraph(&code);
+                                        if let Some(c) = graph.commits.get(idx) {
+                                            d.detail_message = c.message.clone();
+                                            d.detail_author = c.author.clone();
+                                            d.detail_time = c.time.clone();
+                                        }
+                                    }
+                                });
+                        },
+                    );
+                    if d.insert_panel_open {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(right_w, main_h),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui.label(egui::RichText::new("插入功能").strong());
+                                egui::Frame::new()
+                                    .fill(theme.panel)
+                                    .corner_radius(6.0)
+                                    .inner_margin(10.0)
+                                    .show(ui, |ui| {
+                                        if let Some(idx) = d.selected_commit {
+                                            let graph = crate::render::parse_gitgraph(&d.text);
+                                            if let Some(commit) = graph.commits.get(idx) {
+                                                let refs: Vec<&str> = graph
+                                                    .refs
+                                                    .iter()
+                                                    .filter(|r| r.commit == idx)
+                                                    .map(|r| r.name.as_str())
+                                                    .collect();
+                                                ui.label(egui::RichText::new("节点详情").strong());
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "{} · {} 个父节点",
+                                                        commit.id,
+                                                        commit.parents.len()
+                                                    ))
+                                                    .small()
+                                                    .color(theme.dim),
+                                                );
+                                                if !refs.is_empty() {
+                                                    ui.label(
+                                                        egui::RichText::new(refs.join(" / "))
+                                                            .small()
+                                                            .color(theme.accent),
+                                                    );
+                                                }
+                                                ui.label("说明");
+                                                ui.add(
+                                                    egui::TextEdit::singleline(
+                                                        &mut d.detail_message,
+                                                    )
+                                                    .desired_width(190.0),
+                                                );
+                                                ui.label("作者");
+                                                ui.add(
+                                                    egui::TextEdit::singleline(
+                                                        &mut d.detail_author,
+                                                    )
+                                                    .desired_width(190.0),
+                                                );
+                                                ui.label("时间");
+                                                ui.add(
+                                                    egui::TextEdit::singleline(&mut d.detail_time)
+                                                        .desired_width(190.0),
+                                                );
+                                                ui.horizontal(|ui| {
+                                                    if ui.button("保存详情").clicked() {
+                                                        apply_commit_detail(d);
+                                                    }
+                                                    if ui.button("取消选中").clicked() {
+                                                        d.selected_commit = None;
+                                                    }
+                                                });
+                                                ui.separator();
+                                            }
+                                        }
+                                        ui.label("分支 / 提交名");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut d.add_name)
+                                                .hint_text("feature / main")
+                                                .desired_width(190.0),
+                                        );
+                                        ui.label("提交说明 / 标签");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut d.add_message)
+                                                .hint_text("例如：修复登录")
+                                                .desired_width(190.0),
+                                        );
+                                        ui.separator();
+                                        ui.label("导入时间范围（YYYY-MM-DD）");
+                                        ui.horizontal(|ui| {
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut d.since_date)
+                                                    .hint_text("起始")
+                                                    .desired_width(86.0),
+                                            );
+                                            ui.label("至");
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut d.until_date)
+                                                    .hint_text("结束")
+                                                    .desired_width(86.0),
+                                            );
+                                        });
+                                        if ui.button("+ 提交").clicked() {
+                                            let msg = if d.add_message.trim().is_empty() {
+                                                "新提交"
+                                            } else {
+                                                d.add_message.trim()
+                                            };
+                                            insert_event(d, format!("commit {msg}"));
+                                        }
+                                        if ui.button("+ 分支").clicked() {
+                                            d.branch_source =
+                                                crate::render::parse_gitgraph(&d.text)
+                                                    .current_branch;
+                                            if d.add_name.trim().is_empty() {
+                                                d.add_name = "feature".to_string();
+                                            }
+                                            d.branch_kind = "feature".to_string();
+                                            d.branch_picker_open = true;
+                                        }
+                                        if ui.button("切换分支").clicked() {
+                                            d.checkout_picker_open = true;
+                                        }
+                                        if ui.button("合并分支").clicked() {
+                                            d.merge_picker_open = true;
+                                        }
+                                        ui.separator();
+                                        if ui.button("导入仓库").clicked() {
+                                            import_repo(d);
+                                        }
+                                        if !d.repo_hint.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new(&d.repo_hint)
+                                                    .small()
+                                                    .color(theme.dim),
+                                            );
+                                        }
+                                    });
+                            },
+                        );
+                    }
+                });
+                ui.separator();
+
+                // 底部功能区：左侧统计，右侧「取消 / 插入 Git 图」。
+                // 直接钉在窗口底部：Init 等操作改变主区内容后也不会被推下去。
+                let win = ui.max_rect();
+                let footer_rect = egui::Rect::from_min_max(
+                    egui::pos2(win.left(), win.bottom() - footer_h),
+                    win.max,
+                );
+                let mut footer_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(footer_rect)
+                        .layout(egui::Layout::top_down(egui::Align::Center)),
+                );
+                footer_ui.horizontal(|ui| {
+                    let (commits, branches) = event_stats(&d.text);
+                    ui.label(format!("提交 {commits} · 分支 {branches}"));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new("插入 Git 图")
+                                    .min_size(egui::vec2(110.0, 32.0))
+                                    .corner_radius(6.0),
+                            )
+                            .clicked()
+                        {
+                            if d.editing_line.is_some() {
+                                commit_edit(d);
+                            }
+                            op = Some(Op::Confirm);
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new("取消")
+                                    .min_size(egui::vec2(68.0, 32.0))
+                                    .corner_radius(6.0),
+                            )
+                            .clicked()
+                        {
+                            op = Some(Op::Cancel);
+                        }
+                    });
+                });
+
+                // 新建分支弹窗：名字 + 从哪个分支延伸（默认当前标记的分支）。
+                let mut branch_open = d.branch_picker_open;
+                if branch_open {
+                    let candidates = branch_names(d);
+                    let mut name = d.add_name.clone();
+                    let mut source = d.branch_source.clone();
+                    let mut kind = d.branch_kind.clone();
+                    if source.trim().is_empty() {
+                        source = crate::render::parse_gitgraph(&d.text).current_branch;
+                    }
+                    let mut create = false;
+                    let mut cancel = false;
+                    egui::Window::new("新建分支")
+                        .id(ui.scope_id().with("git_graph_branch_picker"))
+                        .open(&mut branch_open)
+                        .resizable(false)
+                        .collapsible(false)
+                        .show(ui.ctx(), |ui| {
+                            ui.label("分支类型");
+                            ui.horizontal_wrapped(|ui| {
+                                for option in ["main", "develop", "feature"] {
+                                    if ui
+                                        .selectable_label(kind.eq_ignore_ascii_case(option), option)
+                                        .clicked()
+                                    {
+                                        kind = option.to_string();
+                                        let preset = name.trim().is_empty()
+                                            || ["main", "develop", "feature"]
+                                                .iter()
+                                                .any(|k| name.eq_ignore_ascii_case(k));
+                                        if preset {
+                                            name = option.to_string();
+                                        }
+                                    }
+                                }
+                            });
+                            ui.add_space(6.0);
+                            ui.label("分支名");
+                            ui.text_edit_singleline(&mut name);
+                            ui.add_space(6.0);
+                            ui.label("从哪个分支延伸");
+                            ui.horizontal_wrapped(|ui| {
+                                for candidate in &candidates {
+                                    if ui
+                                        .selectable_label(
+                                            source.eq_ignore_ascii_case(candidate),
+                                            candidate,
+                                        )
+                                        .clicked()
+                                    {
+                                        source = candidate.clone();
+                                    }
+                                }
+                            });
+                            ui.separator();
+                            ui.label(format!(
+                                "将从 {} 创建 {}",
+                                if source.trim().is_empty() {
+                                    "main"
+                                } else {
+                                    &source
+                                },
+                                if name.trim().is_empty() {
+                                    "（未命名）"
+                                } else {
+                                    name.trim()
+                                }
+                            ));
+                            ui.horizontal(|ui| {
+                                if ui.button("创建分支").clicked() && !name.trim().is_empty() {
+                                    create = true;
+                                }
+                                if ui.button("取消").clicked() {
+                                    cancel = true;
+                                }
+                            });
+                        });
+                    d.add_name = name.clone();
+                    d.branch_source = source.clone();
+                    d.branch_kind = kind;
+                    if create {
+                        append_branch(d, &name, &source);
+                        branch_open = false;
+                    } else if cancel {
+                        branch_open = false;
+                    }
+                }
+                d.branch_picker_open = branch_open;
+
+                // 切换分支选择窗：从源码已有分支里挑，选中后写 checkout 事件。
+                let mut picker_open = d.checkout_picker_open;
+                if picker_open {
+                    let names = branch_names(d);
+                    let mut picked: Option<String> = None;
+                    egui::Window::new("切换分支")
+                        .id(ui.scope_id().with("git_graph_checkout_picker"))
+                        .open(&mut picker_open)
+                        .resizable(false)
+                        .collapsible(false)
+                        .show(ui.ctx(), |ui| {
+                            ui.label("选择要切换到的分支");
+                            ui.separator();
+                            if names.is_empty() {
+                                ui.label("还没有分支，先用「+ 分支」创建一条");
+                            }
+                            for name in names {
+                                if ui.button(&name).clicked() {
+                                    picked = Some(name);
+                                }
+                            }
+                        });
+                    if let Some(name) = picked {
+                        append_checkout(d, &name);
+                        picker_open = false;
+                    }
+                }
+                d.checkout_picker_open = picker_open;
+
+                // 合并选择窗：明确显示把哪个分支合并到当前分支，
+                // 避免再写出 merge main 这种只有单父节点的「假合并」。
+                let mut merge_open = d.merge_picker_open;
+                if merge_open {
+                    let current = crate::render::parse_gitgraph(&d.text).current_branch;
+                    let candidates = merge_candidates(d);
+                    let mut picked: Option<String> = None;
+                    egui::Window::new("合并分支")
+                        .id(ui.scope_id().with("git_graph_merge_picker"))
+                        .open(&mut merge_open)
+                        .resizable(false)
+                        .collapsible(false)
+                        .show(ui.ctx(), |ui| {
+                            ui.label(format!(
+                                "当前分支：{}",
+                                if current.is_empty() { "main" } else { &current }
+                            ));
+                            ui.label("选择要合并进来的分支");
+                            ui.separator();
+                            if candidates.is_empty() {
+                                ui.label("没有其它分支可合并，先用「+ 分支」创建一条");
+                            }
+                            for name in candidates {
+                                if ui.button(&name).clicked() {
+                                    picked = Some(name);
+                                }
+                            }
+                        });
+                    if let Some(name) = picked {
+                        let msg = d.add_message.clone();
+                        append_merge(d, &name, &msg);
+                        merge_open = false;
+                    }
+                }
+                d.merge_picker_open = merge_open;
+
+                // Git Tag 弹窗：给当前选中的提交打版本标签。
+                let mut tag_open = d.tag_picker_open;
+                if tag_open {
+                    let graph = crate::render::parse_gitgraph(&d.text);
+                    let selected = d
+                        .selected_commit
+                        .and_then(|i| graph.commits.get(i))
+                        .map(|c| format!("{} · {}", c.id, c.message))
+                        .unwrap_or_else(|| "未选中提交".to_string());
+                    let tag_just_opened = d.tag_version.is_empty();
+                    let mut version = d.tag_version.clone();
+                    let mut confirm = false;
+                    let mut cancel = false;
+                    egui::Window::new("Git Tag")
+                        .id(ui.scope_id().with("git_graph_tag_picker"))
+                        .open(&mut tag_open)
+                        .resizable(false)
+                        .collapsible(false)
+                        .show(ui.ctx(), |ui| {
+                            ui.label(format!("目标提交：{selected}"));
+                            ui.label("版本号");
+                            let response = ui.text_edit_singleline(&mut version);
+                            if tag_just_opened {
+                                response.request_focus();
+                            }
+                            ui.horizontal(|ui| {
+                                if ui.button("打标签").clicked() && !version.trim().is_empty() {
+                                    confirm = true;
+                                }
+                                if ui.button("取消").clicked() {
+                                    cancel = true;
+                                }
+                            });
+                        });
+                    d.tag_version = version.clone();
+                    if confirm {
+                        append_tag(d, &version);
+                        d.tag_version.clear();
+                        tag_open = false;
+                    } else if cancel {
+                        tag_open = false;
+                    }
+                }
+                d.tag_picker_open = tag_open;
+
+                // 点击节点后的轻提示：几秒后自动消失，不占右侧面板。
+                if let Some(until) = d.tooltip_until {
+                    if std::time::Instant::now() >= until {
+                        d.tooltip_pos = None;
+                        d.tooltip_until = None;
+                    } else if let (Some(pos), Some(idx)) = (d.tooltip_pos, d.selected_commit) {
+                        let graph = crate::render::parse_gitgraph(&d.text);
+                        if let Some(commit) = graph.commits.get(idx) {
+                            let refs: Vec<&str> = graph
+                                .refs
+                                .iter()
+                                .filter(|r| r.commit == idx)
+                                .map(|r| r.name.as_str())
+                                .collect();
+                            let tip_id = ui.make_persistent_id("git_graph_commit_tip");
+                            egui::Tooltip::always_open(
+                                ui.ctx().clone(),
+                                ui.layer_id(),
+                                tip_id,
+                                pos,
+                            )
+                            .width(320.0)
+                            .gap(10.0)
+                            .show(|tip| {
+                                tip.label(
+                                    egui::RichText::new(format!("提交 {}", commit.id)).strong(),
+                                );
+                                tip.label(&commit.message);
+                                tip.label(
+                                    egui::RichText::new(format!(
+                                        "{} · {} · {} 个父节点",
+                                        commit.author,
+                                        if commit.time.is_empty() {
+                                            "时间未知"
+                                        } else {
+                                            &commit.time
+                                        },
+                                        commit.parents.len()
+                                    ))
+                                    .small()
+                                    .color(theme.dim),
+                                );
+                                if !refs.is_empty() {
+                                    tip.label(
+                                        egui::RichText::new(format!("分支：{}", refs.join(" / ")))
+                                            .small()
+                                            .color(theme.accent),
+                                    );
+                                }
+                            });
+                        }
+                    }
+                }
+            };
+
+            if detached {
+                let viewport_id = egui::ViewportId::from_hash_of("markd_git_graph_viewport");
+                let mut builder = egui::ViewportBuilder::default()
+                    .with_title("Git 图")
+                    .with_min_inner_size([720.0, 480.0])
+                    .with_resizable(true);
+                // 只在打开的第一帧带上保存的几何。每帧都把当前 outer_rect 当
+                // with_position 回喂，会让 builder.patch 不停发移动命令，窗口就会闪。
+                if apply_geometry {
+                    if let Some([x, y]) = saved_pos {
+                        builder = builder.with_position(egui::pos2(x, y));
+                    }
+                    builder = builder.with_inner_size(saved_size.unwrap_or([940.0, 640.0]));
+                }
+                ctx.show_viewport_immediate(viewport_id, builder, |vctx, _| {
+                    // 记住原生窗口的真实几何：outer_rect 才是带标题栏的窗口位置，
+                    // inner_rect 是内容区尺寸。用错一个会导致每帧往上挪一点。
+                    let info = vctx.input(|i| i.viewport().clone());
+                    if let Some(outer) = info.outer_rect {
+                        remembered_pos = Some([outer.min.x, outer.min.y]);
+                    }
+                    if let Some(inner) = info.inner_rect {
+                        remembered_size = Some([inner.width(), inner.height()]);
+                    }
+                    // 关闭按钮的 close_requested 属于子 viewport，必须从 vctx 读；
+                    // 从主 ctx 读会把主窗口的关闭误当成关掉这个弹窗。
+                    if info.close_requested() {
+                        close_child = true;
+                        return;
+                    }
+                    // 原生子窗口默认清屏色是黑的，先铺一层窗口底色防黑边。
+                    let bg = vctx.style().visuals.window_fill;
+                    vctx.layer_painter(egui::LayerId::background()).rect_filled(
+                        vctx.content_rect(),
+                        0.0,
+                        bg,
+                    );
+                    egui::CentralPanel::default().show(vctx, |ui| content(ui));
+                });
+            } else {
+                egui::Window::new("插入 Git 图")
+                    .id(egui::Id::NULL.with("markd_git_graph").with(seq))
+                    .open(&mut open_flag)
+                    .default_size(egui::vec2(940.0, 700.0))
+                    .min_size(egui::vec2(720.0, 560.0))
+                    .resizable(true)
+                    .collapsible(false)
+                    .show(ctx, |ui| content(ui));
+                d.open = open_flag;
+            }
+        }
+        self.git_graph_dialog.geometry_applied = true;
+        // 应用旧几何的那一帧不回写：此时 viewport 刚被移动/缩放，读到的是过渡值。
+        // 之后只有移动/缩放超过 2pt 才写盘，避免亚像素抖动反复触发。
+        let pos_changed = !applied_this_frame
+            && remembered_pos.is_some_and(|p| {
+                saved_pos
+                    .is_none_or(|old| (old[0] - p[0]).abs() > 2.0 || (old[1] - p[1]).abs() > 2.0)
+            });
+        let size_changed = !applied_this_frame
+            && remembered_size.is_some_and(|s| {
+                saved_size
+                    .is_none_or(|old| (old[0] - s[0]).abs() > 2.0 || (old[1] - s[1]).abs() > 2.0)
+            });
+        if pos_changed || size_changed {
+            if pos_changed {
+                self.config.git_graph_window_pos = remembered_pos;
+            }
+            if size_changed {
+                self.config.git_graph_window_size = remembered_size;
+            }
+            self.config.save();
+        }
+        if close_child {
+            self.git_graph_dialog.open = false;
+            self.git_graph_dialog.detached = false;
+            return;
+        }
+        if let Some(op) = op {
+            match op {
+                Op::Confirm => self.confirm_git_graph_dialog(),
+                Op::Cancel => self.git_graph_dialog.open = false,
+            }
+        }
+    }
+}

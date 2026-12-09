@@ -365,6 +365,68 @@ struct MindMapDialog {
     export_preview_zoom: f32,
 }
 
+/// 插入 Git 图弹窗：事件列表 + 实时预览，源码就是标准 Mermaid gitGraph。
+/// 分支颜色用 `%% @lane-color <lane> #RRGGBB` 注释承载，Mermaid 侧当普通注释忽略。
+#[derive(Default)]
+struct GitGraphDialog {
+    open: bool,
+    /// 完整围栏正文（含 `gitGraph` 头行与颜色注释行）。
+    text: String,
+    /// 事件列表中选中的源码行。
+    selected_line: Option<usize>,
+    /// 双击后原地编辑的行。
+    editing_line: Option<usize>,
+    edit_buffer: String,
+    /// 分支 / 切换 / 合并用的名称输入。
+    add_name: String,
+    /// 提交说明 / 合并标签输入。
+    add_message: String,
+    /// 颜色面板当前选择的分支。
+    lane_name: String,
+    /// 颜色面板当前选择的颜色。
+    lane_rgb: [u8; 3],
+    /// 「导入仓库」后的结果提示（路径 / 提交数 / 错误）。
+    repo_hint: String,
+    /// 导入时间窗，YYYY-MM-DD；空表示不限。
+    since_date: String,
+    until_date: String,
+    /// 当前点击选中的提交下标（提交按 DAG 顺序，界面反向显示）。
+    selected_commit: Option<usize>,
+    /// 详情面板的可编辑字段。
+    detail_message: String,
+    detail_author: String,
+    detail_time: String,
+    /// 点击节点后的轻量提示：位置与自动消失时间。
+    tooltip_pos: Option<egui::Pos2>,
+    tooltip_until: Option<std::time::Instant>,
+    /// 「切换分支」选择弹窗是否打开。
+    checkout_picker_open: bool,
+    /// 「合并分支」选择弹窗是否打开。
+    merge_picker_open: bool,
+    /// 「新建分支」弹窗是否打开，以及选中的源分支。
+    branch_picker_open: bool,
+    branch_source: String,
+    /// 新建分支弹窗的快捷类型：main / develop / feature。
+    branch_kind: String,
+    /// Git Tag 弹窗是否打开，以及待填写的版本号。
+    tag_picker_open: bool,
+    tag_version: String,
+    /// 顶部功能区页签：0 开始 / 1 插入 / 2 样式。
+    ribbon_tab: usize,
+    /// 左侧事件大纲是否展开（思维导图那套的 outline 对应物）。
+    outline_open: bool,
+    /// 右侧插入功能栏是否展开。
+    insert_panel_open: bool,
+    /// 新建 = None；编辑已有块 = Some(块下标)。
+    target_block: Option<usize>,
+    /// 每次打开递增，不同 Window id 保证 default_size 生效。
+    open_seq: u32,
+    /// true = 用 eframe 子 viewport 显示，可拖到主窗口之外。
+    detached: bool,
+    /// 保存的窗口几何只在打开的第一帧喂给 ViewportBuilder，避免每帧 patch 造成窗口振荡。
+    geometry_applied: bool,
+}
+
 /// 思维导图弹窗里需要输入一小段文字的动作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MindPrompt {
@@ -529,6 +591,8 @@ pub struct MarkdApp {
     html_dialog: HtmlDialog,
     /// 插入思维导图弹窗（缩进大纲 + 实时树预览）。
     mindmap_dialog: MindMapDialog,
+    /// 插入 Git 图弹窗（提交事件列表 + 实时提交历史预览）。
+    git_graph_dialog: GitGraphDialog,
     /// 字体颜色弹窗（色板 / 自定义色，写 `<span style="color:…">`）。
     font_color_dialog: FontColorDialog,
     /// 批注弹窗（标签 + 正文，写 `<span data-note="…" data-tag="…">`）。

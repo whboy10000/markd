@@ -78,6 +78,8 @@ pub enum Action {
     AskDeleteBlock(usize),
     /// 打开思维导图画布编辑器，编辑这个渲染块。
     EditMindMap(usize),
+    /// 打开 Git 图编辑器，编辑这个原生 gitGraph 块。
+    EditGitGraph(usize),
     /// 请求删除整张表格：app 层弹确认窗，确定后才删除。
     AskDeleteTable(usize),
     /// 折叠/展开某个代码块（渲染态右上角的折叠按钮）。

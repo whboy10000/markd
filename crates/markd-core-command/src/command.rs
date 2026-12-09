@@ -102,6 +102,8 @@ pub enum Command {
     Flowchart,
     /// 打开思维导图插入弹窗：可视化编辑树，确认后写回 ```mermaid mindmap 围栏。
     MindMap,
+    /// 打开 Git 图插入弹窗：编辑提交 / 分支事件，确认后写回 ```mermaid gitGraph 围栏。
+    GitGraph,
     Toc,
     Footnote,
     FrontMatter,
@@ -190,6 +192,7 @@ impl Command {
             Command::Mermaid => "插入 Mermaid 图",
             Command::Flowchart => "插入流程图",
             Command::MindMap => "插入思维导图…",
+            Command::GitGraph => "插入 Git 图…",
             Command::Toc => "插入目录 [TOC]",
             Command::Footnote => "插入脚注",
             Command::FrontMatter => "插入 YAML Front Matter",
@@ -281,6 +284,7 @@ impl Command {
             Command::Mermaid,
             Command::Flowchart,
             Command::MindMap,
+            Command::GitGraph,
             Command::Toc,
             Command::Footnote,
             Command::FrontMatter,
