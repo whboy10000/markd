@@ -327,28 +327,6 @@ pub fn draw_commit_table(
         };
         let x = node_x(*v_lane);
         let y = row_y(row_of(*fork));
-        // 远程偏差标注 ↑N ↓M：让用户一眼看出本地领先/落后多少。
-        if is_remote {
-            if let Some(r) = graph.refs.iter().find(|r| r.is_remote && r.name == *v_name)
-                && (r.ahead > 0 || r.behind > 0)
-            {
-                let mut marks = String::new();
-                if r.ahead > 0 {
-                    marks.push_str(&format!("↑{}", r.ahead));
-                }
-                if r.behind > 0 {
-                    marks.push_str(&format!("↓{}", r.behind));
-                }
-                let mid_y = (header_bottom + 2.0 + y) * 0.5;
-                p.text(
-                    Pos2::new(x + 8.0, mid_y),
-                    Align2::LEFT_CENTER,
-                    marks,
-                    FontId::proportional(10.0),
-                    color,
-                );
-            }
-        }
         if is_remote {
             dashed_line(
                 p,
@@ -470,14 +448,29 @@ pub fn draw_commit_table(
             p.circle_filled(c, 5.0, color);
             p.circle_stroke(c, 5.0, Stroke::new(1.5, theme.code_bg));
         }
-        // 远程 tip 且有偏差：在节点右侧画紫色空心小圆，表示远程停在这里。
-        let remote_here = graph
+        // 远程 tip 且有偏差：空心小圆 + ↑N↓M 标注（画在节点旁，
+        // 无论远程 ref 落在虚拟车道还是真实节点上都能看到）。
+        if let Some(rr) = graph
             .refs
             .iter()
-            .any(|r| r.is_remote && r.commit == i && (r.ahead > 0 || r.behind > 0));
-        if remote_here {
+            .find(|r| r.is_remote && r.commit == i && (r.ahead > 0 || r.behind > 0))
+        {
             let rc = Pos2::new(c.x + 9.0, c.y);
             p.circle_stroke(rc, 3.5, Stroke::new(1.5, crate::model::remote_color()));
+            let mut marks = String::new();
+            if rr.ahead > 0 {
+                marks.push_str(&format!("↑{}", rr.ahead));
+            }
+            if rr.behind > 0 {
+                marks.push_str(&format!("↓{}", rr.behind));
+            }
+            p.text(
+                Pos2::new(c.x + 15.0, c.y + 8.0),
+                Align2::LEFT_CENTER,
+                marks,
+                FontId::proportional(10.0),
+                crate::model::remote_color(),
+            );
         }
         if current_tip == Some(i) {
             p.circle_stroke(c, 9.0, Stroke::new(2.0, theme.accent));
