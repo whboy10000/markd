@@ -30,6 +30,14 @@ fn find_text(shapes: &[egui::epaint::ClippedShape], want: &str) -> Option<egui::
     })
 }
 
+/// 测试结束自动删除临时目录，避免 /tmp 下累积几百个 markd-att-card-* 残留。
+struct TempDirGuard(std::path::PathBuf);
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// 临时目录里放一个已知字节数的 PDF，卡片走真实 `stat`，大小文案才是定值。
 fn fake_doc_dir() -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -114,6 +122,7 @@ fn file_frame(
 #[test]
 fn single_attachment_link_renders_file_card() {
     let dir = fake_doc_dir();
+    let _dir_guard = TempDirGuard(dir.clone());
     let block = link_para("年报 2026.pdf", "files/%E5%B9%B4%E6%8A%A5%202026.pdf");
     let (actions, shapes, _) = file_frame(&block, None, &dir);
     let t = texts(&shapes);
@@ -138,6 +147,7 @@ fn single_attachment_link_renders_file_card() {
 #[test]
 fn clicking_file_name_previews_attachment() {
     let dir = fake_doc_dir();
+    let _dir_guard = TempDirGuard(dir.clone());
     let block = link_para("年报 2026.pdf", "files/%E5%B9%B4%E6%8A%A5%202026.pdf");
     let (_, shapes, _) = file_frame(&block, None, &dir);
     let name = find_text(&shapes, "年报 2026.pdf").expect("应有文件名一行");
@@ -160,6 +170,7 @@ fn clicking_file_name_previews_attachment() {
 #[test]
 fn card_buttons_open_tab_edit_and_delete() {
     let dir = fake_doc_dir();
+    let _dir_guard = TempDirGuard(dir.clone());
     let block = link_para("年报 2026.pdf", "files/%E5%B9%B4%E6%8A%A5%202026.pdf");
     let (_, shapes, _) = file_frame(&block, None, &dir);
     let abs = dir.join("files/年报 2026.pdf");
@@ -200,6 +211,7 @@ fn card_buttons_open_tab_edit_and_delete() {
 #[test]
 fn inline_file_link_stays_plain_text() {
     let dir = fake_doc_dir();
+    let _dir_guard = TempDirGuard(dir.clone());
     let block = Block::Paragraph {
         content: vec![
             Inline::Link {
@@ -227,6 +239,7 @@ fn inline_file_link_stays_plain_text() {
 #[test]
 fn non_attachment_links_stay_links() {
     let dir = fake_doc_dir();
+    let _dir_guard = TempDirGuard(dir.clone());
     for url in [
         "https://x.com/a.png",
         "https://www.rust-lang.org/",
@@ -248,6 +261,7 @@ fn non_attachment_links_stay_links() {
 #[test]
 fn empty_label_falls_back_to_url_name() {
     let dir = fake_doc_dir();
+    let _dir_guard = TempDirGuard(dir.clone());
     let block = link_para("", "files/%E5%B9%B4%E6%8A%A5%202026.pdf");
     let (_, shapes, _) = file_frame(&block, None, &dir);
     let t = texts(&shapes);
@@ -261,6 +275,7 @@ fn empty_label_falls_back_to_url_name() {
 #[test]
 fn missing_local_file_says_so() {
     let dir = fake_doc_dir();
+    let _dir_guard = TempDirGuard(dir.clone());
     let block = link_para("没了.pdf", "files/没了.pdf");
     let (_, shapes, _) = file_frame(&block, None, &dir);
     let t = texts(&shapes);
@@ -275,6 +290,7 @@ fn missing_local_file_says_so() {
 #[test]
 fn remote_card_offers_download_and_shows_progress() {
     let dir = fake_doc_dir();
+    let _dir_guard = TempDirGuard(dir.clone());
     let url = "https://example.com/files/report.pdf";
     let block = link_para("report.pdf", url);
     let (_, shapes, _) = file_frame(&block, None, &dir);
@@ -306,6 +322,7 @@ fn remote_card_offers_download_and_shows_progress() {
 #[test]
 fn file_card_is_capped_and_centered() {
     let dir = fake_doc_dir();
+    let _dir_guard = TempDirGuard(dir.clone());
     let block = link_para("年报 2026.pdf", "files/%E5%B9%B4%E6%8A%A5%202026.pdf");
     let (_, _, rect) = file_frame(&block, None, &dir);
     // 面板内边距 12×2 之外就是卡片宽（harness 的 max_width = 700，超过上限）。

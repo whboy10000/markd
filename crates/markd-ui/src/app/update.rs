@@ -22,13 +22,19 @@ impl eframe::App for MarkdApp {
         let ctx = root_ui.ctx().clone();
         // 关闭窗口（红绿灯、Cmd+Q、菜单退出）前先拦一道：有未保存的修改就弹确认框，
         // 而不是像以前那样直接写盘或悄悄丢掉。「不保存」会把 force_quit 置位，下一帧放行。
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
         if needs_exit_confirm(
             self.force_quit,
-            ctx.input(|i| i.viewport().close_requested()),
+            close_requested,
             self.unsaved_tabs().len(),
         ) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.exit_dialog = true;
+        } else if close_requested {
+            // 没有未保存文件（或已确认放弃）时窗口会直接关闭，不再经过 exit_confirm。
+            // 在这条路径上清缓存，覆盖所有直接退出方式；clear_cache 幂等，
+            // 与 exit_confirm 里的调用重复也无害。
+            workspace::clear_cache();
         }
         self.terminal.poll();
         // 消费 macOS 原生菜单栏产生的命令。
