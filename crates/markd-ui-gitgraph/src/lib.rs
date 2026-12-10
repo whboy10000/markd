@@ -23,6 +23,7 @@
 mod layout;
 mod model;
 mod paint;
+mod rebase;
 mod repo;
 mod source;
 mod table;
@@ -30,6 +31,7 @@ mod table;
 pub use layout::*;
 pub use model::*;
 pub use paint::*;
+pub use rebase::*;
 // 对外保留原名，render/app 侧不用跟着改调用点。
 pub use paint::draw_graph as draw_gitgraph;
 pub use repo::*;

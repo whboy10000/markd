@@ -2123,6 +2123,7 @@ fn git_graph_dialog_layout_has_canvas_and_insert_panel() {
         "插入 Git 图",
         "取消",
         "导入仓库",
+        "变基",
     ] {
         assert!(
             labels.contains(&want),
@@ -2219,6 +2220,50 @@ fn git_graph_insert_panel_has_scroll_when_node_selected() {
         labels.contains(&"取消") && labels.contains(&"插入 Git 图"),
         "右侧栏溢出时底部按钮不能被顶出窗口"
     );
+}
+
+/// 开始选项卡的「变基」入口：把 feature 的提交接到 main tip 之后。
+#[test]
+fn git_graph_apply_rebase_rewrites_source() {
+    use super::super::dialogs::git_graph::apply_rebase;
+
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.text = "commit c0\ncommit c1\nbranch feature\ncommit f1\ncommit f2\ncheckout main\ncommit c2\ncommit c3".to_string();
+
+    let hint = apply_rebase(&mut app.git_graph_dialog, "feature", "main");
+    assert!(hint.contains("变基"), "提示应说明变基结果：{hint}");
+
+    let g = crate::render::parse_gitgraph(&app.git_graph_dialog.text);
+    let main_tip = g.ref_commit("main").expect("main 应存在");
+    let f2 = g.ref_commit("feature").expect("feature 应存在");
+    let f1 = g.commits[f2].parents[0];
+    assert_eq!(
+        g.commits[f1].parents[0], main_tip,
+        "feature 链应接到 main tip"
+    );
+    assert_eq!(g.commits[f1].message, "f1");
+    assert_eq!(g.commits[f2].message, "f2");
+}
+
+/// 变基后快进合并：两个分支指向同一提交。
+#[test]
+fn git_graph_apply_fast_forward_after_rebase() {
+    use super::super::dialogs::git_graph::{apply_fast_forward, apply_rebase};
+
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.text = "commit c0\ncommit c1\nbranch feature\ncommit f1\ncommit f2\ncheckout main\ncommit c2\ncommit c3".to_string();
+
+    apply_rebase(&mut app.git_graph_dialog, "feature", "main");
+    assert!(apply_fast_forward(
+        &mut app.git_graph_dialog,
+        "feature",
+        "main"
+    ));
+
+    let g = crate::render::parse_gitgraph(&app.git_graph_dialog.text);
+    assert_eq!(g.ref_commit("main"), g.ref_commit("feature"));
 }
 
 /// 没有提交事件时不能写空图进文档。

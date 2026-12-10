@@ -179,6 +179,7 @@ pub(crate) fn git_init(d: &mut GitGraphDialog) {
     d.checkout_picker_open = false;
     d.merge_picker_open = false;
     d.branch_picker_open = false;
+    d.rebase_picker_open = false;
 }
 
 /// checkout 是全局状态变更，必须放在所有事件之后，否则后面的事件会把它覆盖。
@@ -203,6 +204,45 @@ pub(crate) fn append_merge(d: &mut GitGraphDialog, source: &str, message: &str) 
         message.trim()
     };
     insert_event(d, format!("merge {source} {msg}"));
+}
+
+/// 把 source 分支变基到 target 之上：重接分支链后写回 DAG 源码。
+/// 返回人类可读的结果提示；失败时保持源码不变。
+pub(crate) fn apply_rebase(d: &mut GitGraphDialog, source: &str, target: &str) -> String {
+    let graph = crate::render::parse_gitgraph(&d.text);
+    match crate::render::rebase_graph(&graph, source, target) {
+        Ok(result) => {
+            if result.replayed == 0 {
+                format!("「{source}」已基于「{target}」最新提交，无需变基")
+            } else {
+                d.text = crate::render::gitgraph_to_source(&result.graph);
+                d.selected_line = Some(0);
+                d.selected_commit = result.graph.ref_commit(source);
+                d.detail_message.clear();
+                d.detail_author.clear();
+                d.detail_time.clear();
+                d.tooltip_pos = None;
+                d.tooltip_until = None;
+                format!(
+                    "已把「{source}」的 {} 个提交变基到「{target}」之上",
+                    result.replayed
+                )
+            }
+        }
+        Err(err) => err,
+    }
+}
+
+/// 把 source 分支快进合并进 target（target 已是 source 祖先时）。
+/// 返回是否成功快进。
+pub(crate) fn apply_fast_forward(d: &mut GitGraphDialog, source: &str, target: &str) -> bool {
+    let graph = crate::render::parse_gitgraph(&d.text);
+    let Some(merged) = crate::render::fast_forward_merge(&graph, source, target) else {
+        return false;
+    };
+    d.text = crate::render::gitgraph_to_source(&merged);
+    d.selected_line = Some(0);
+    true
 }
 
 /// 给当前选中的提交打版本标签。
@@ -587,7 +627,7 @@ impl MarkdApp {
                 // 顶部功能区：图标在上、文字在下的格子按钮，整行居中。
                 // 不能用 horizontal_centered：它会吃掉剩余高度，把下面两个面板标题挤出可视区。
                 let estimated_width = match d.ribbon_tab {
-                    0 => 10.0 * 60.0 + 9.0 * 6.0,
+                    0 => 11.0 * 60.0 + 10.0 * 6.0,
                     1 => 430.0,
                     2 => 3.0 * 60.0 + 2.0 * 6.0,
                     _ => 2.0 * 60.0 + 6.0,
@@ -625,6 +665,16 @@ impl MarkdApp {
                             }
                             if ribbon_button(ui, "合", "合并") {
                                 d.merge_picker_open = true;
+                            }
+                            if ribbon_button(ui, "基", "变基") {
+                                let current = crate::render::parse_gitgraph(&d.text).current_branch;
+                                d.rebase_source = if current.is_empty() {
+                                    "main".to_string()
+                                } else {
+                                    current
+                                };
+                                d.rebase_target = "main".to_string();
+                                d.rebase_picker_open = true;
                             }
                             if ribbon_button(ui, "主", "切 main") {
                                 append_checkout(d, "main");
@@ -1181,6 +1231,70 @@ impl MarkdApp {
                     }
                 }
                 d.merge_picker_open = merge_open;
+
+                // 变基弹窗：把 source 的独有提交接到 target 的 tip 之后，
+                // source 成为一条直线，target 引用保持不动。
+                let mut rebase_open = d.rebase_picker_open;
+                if rebase_open {
+                    let names = branch_names(d);
+                    let mut source = d.rebase_source.clone();
+                    let mut target = d.rebase_target.clone();
+                    let mut ff = d.rebase_fast_forward;
+                    let mut confirm = false;
+                    let mut cancel = false;
+                    egui::Window::new("变基（Rebase）")
+                        .id(ui.scope_id().with("git_graph_rebase_picker"))
+                        .open(&mut rebase_open)
+                        .resizable(false)
+                        .collapsible(false)
+                        .show(ui.ctx(), |ui| {
+                            ui.label("把哪个分支的提交接到目标分支之后");
+                            ui.label("变基分支");
+                            egui::ComboBox::from_id_salt(ui.scope_id().with("rebase_source_combo"))
+                                .selected_text(source.clone())
+                                .show_ui(ui, |ui| {
+                                    for name in &names {
+                                        ui.selectable_value(&mut source, name.clone(), name);
+                                    }
+                                });
+                            ui.label("目标分支（保持不动）");
+                            egui::ComboBox::from_id_salt(ui.scope_id().with("rebase_target_combo"))
+                                .selected_text(target.clone())
+                                .show_ui(ui, |ui| {
+                                    for name in &names {
+                                        ui.selectable_value(&mut target, name.clone(), name);
+                                    }
+                                });
+                            ui.separator();
+                            ui.checkbox(&mut ff, "变基后快进合并（让两个分支完全一致）");
+                            ui.label(format!("将把「{source}」变基到「{target}」之上"));
+                            ui.horizontal(|ui| {
+                                if ui.button("开始变基").clicked() {
+                                    confirm = true;
+                                }
+                                if ui.button("取消").clicked() {
+                                    cancel = true;
+                                }
+                            });
+                        });
+                    d.rebase_source = source.clone();
+                    d.rebase_target = target.clone();
+                    d.rebase_fast_forward = ff;
+                    if confirm {
+                        let mut hint = apply_rebase(d, &source, &target);
+                        // 变基成功后按勾选快进：把 target 移到 source tip，两者指向同一提交。
+                        if !hint.contains("无需变基") && ff {
+                            if apply_fast_forward(d, &source, &target) {
+                                hint.push_str(&format!("；已将「{target}」快进到同一提交"));
+                            }
+                        }
+                        d.repo_hint = hint;
+                        rebase_open = false;
+                    } else if cancel {
+                        rebase_open = false;
+                    }
+                }
+                d.rebase_picker_open = rebase_open;
 
                 // Git Tag 弹窗：给当前选中的提交打版本标签。
                 let mut tag_open = d.tag_picker_open;

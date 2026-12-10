@@ -411,6 +411,12 @@ struct GitGraphDialog {
     /// Git Tag 弹窗是否打开，以及待填写的版本号。
     tag_picker_open: bool,
     tag_version: String,
+    /// 变基弹窗：把 rebase_source 变基到 rebase_target 之上。
+    rebase_picker_open: bool,
+    rebase_source: String,
+    rebase_target: String,
+    /// 变基后是否把 target 快进到 source（让两个分支完全一致）。
+    rebase_fast_forward: bool,
     /// 顶部功能区页签：0 开始 / 1 插入 / 2 样式。
     ribbon_tab: usize,
     /// 左侧事件大纲是否展开（思维导图那套的 outline 对应物）。
