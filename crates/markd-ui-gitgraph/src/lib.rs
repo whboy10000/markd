@@ -282,6 +282,23 @@ mod tests {
         );
     }
 
+    /// 导入仓库的长分支名（feature/hotfix 等）必须错开，不能挤成一团。
+    #[test]
+    fn long_branch_labels_get_wide_lane_gap() {
+        // 截断：超长名字加省略号，短名保持原样。
+        assert_eq!(short_lane_name("main"), "main");
+        assert_eq!(short_lane_name("feature/pay"), "feature/pay");
+        let long = short_lane_name("feature/hotfix/config/2026");
+        assert!(long.ends_with('…'), "超长名字应以省略号结尾：{long}");
+        assert!(long.chars().count() <= 12);
+
+        // 间距：短名用最小 36pt，长名随最宽标签增大，且有上限。
+        assert_eq!(lane_gap_for_widths(&[20.0, 24.0]), 36.0);
+        let wide = lane_gap_for_widths(&[20.0, 72.0, 55.0]);
+        assert!(wide >= 84.0, "最宽标签 72pt 时间距应 >= 84pt，实际 {wide}");
+        assert!(lane_gap_for_widths(&[500.0]) <= 130.0, "间距必须有上限");
+    }
+
     /// 同一帧画多张表（文档多个 gitgraph 块 / 弹窗预览）时 widget id 不能撞车，
     /// 否则 egui 会把整张表刷成 "Second use of widget ID" 红色乱码。
     #[test]

@@ -8,6 +8,24 @@ use super::source::parse;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use markd_core_theme::theme::Theme;
 
+/// 车道标签过长时截断加省略号，避免一条长分支名占满整张表。
+/// 完整名字仍可从左侧事件大纲读到。
+pub fn short_lane_name(name: &str) -> String {
+    if name.chars().count() <= 12 {
+        return name.to_string();
+    }
+    let mut s: String = name.chars().take(11).collect();
+    s.push('…');
+    s
+}
+
+/// 根据各车道标签的渲染宽度算出间距：至少 36pt 保证节点不挤，
+/// 最多 130pt 避免一条长名字撑爆画布。相邻标签留 12pt 空隙。
+pub fn lane_gap_for_widths(widths: &[f32]) -> f32 {
+    let max_w = widths.iter().copied().fold(0.0f32, f32::max);
+    (max_w + 12.0).clamp(36.0, 130.0)
+}
+
 #[derive(Clone, Debug)]
 pub struct CommitTableResponse {
     pub response: egui::Response,
@@ -98,9 +116,53 @@ pub fn draw_commit_table(
         };
     }
 
-    // 一条车道一条竖线：主干固定在最左，支线依次向右展开，宽度随车道数增长。
-    // 车道间距要放得下 "feature" 这样的标签，否则表头会糊成一团。
-    let graph_w = (48.0 + layout.lane_count as f32 * 36.0).clamp(130.0, 260.0);
+    // 每条车道顶端的分支名。仓库导入后名字可能很长（feature/hotfix、feature/pay），
+    // 必须按实际文字宽度决定车道间距，否则表头标签会互相重叠成一团。
+    let lane_font = FontId::proportional(9.0);
+    let lane_names: Vec<String> = (0..layout.lane_count)
+        .map(|lane| {
+            if lane == 0 {
+                return "main".to_string();
+            }
+            layout
+                .virtual_branches
+                .iter()
+                .find(|(_, l, _)| *l == lane)
+                .map(|(n, _, _)| n.clone())
+                .or_else(|| {
+                    graph
+                        .refs
+                        .iter()
+                        .find(|r| layout.lanes.get(r.commit) == Some(&lane))
+                        .map(|r| r.name.clone())
+                })
+                .unwrap_or_default()
+        })
+        .collect();
+    let lane_labels: Vec<String> = lane_names.iter().map(|n| short_lane_name(n)).collect();
+
+    // 用实际渲染宽度算每条车道需要的最小间距（最小 36pt 保证节点不挤）。
+    let label_widths: Vec<f32> = lane_labels
+        .iter()
+        .map(|name| {
+            p.ctx()
+                .fonts_mut(|fonts| {
+                    fonts.layout_no_wrap(name.clone(), lane_font.clone(), Color32::WHITE)
+                })
+                .size()
+                .x
+        })
+        .collect();
+    let lane_gap = lane_gap_for_widths(&label_widths);
+
+    // 一条车道一条竖线：主干固定在最左，支线依次向右展开。
+    // 上限随可用宽度收缩，保证 Description 列至少还有 120pt。
+    let graph_budget = (w - 104.0 - 92.0 - 76.0 - 120.0).max(130.0);
+    let graph_w = (48.0 + layout.lane_count as f32 * lane_gap)
+        .min(graph_budget)
+        .max(130.0);
+    // 实际间距可能因 graph_budget 被压缩，按最终 graph_w 重算，保证节点落在表内。
+    let lane_gap = ((graph_w - 48.0) / layout.lane_count.max(1) as f32).clamp(30.0, lane_gap);
     let date_w = 104.0;
     let author_w = 92.0;
     let commit_w = 76.0;
@@ -140,36 +202,19 @@ pub fn draw_commit_table(
         }
         let _ = width;
     }
-    // 每条线顶端标分支名：最左固定 main，其余按创建顺序（泳道序号）向右排。
-    for lane in 0..layout.lane_count {
-        let name = if lane == 0 {
-            "main".to_string()
-        } else {
-            layout
-                .virtual_branches
-                .iter()
-                .find(|(_, l, _)| *l == lane)
-                .map(|(n, _, _)| n.clone())
-                .or_else(|| {
-                    graph
-                        .refs
-                        .iter()
-                        .find(|r| layout.lanes.get(r.commit) == Some(&lane))
-                        .map(|r| r.name.clone())
-                })
-                .unwrap_or_default()
-        };
+    // 每条线顶端标分支名：名字已按实际宽度错开，长名截断显示。
+    for (lane, name) in lane_labels.iter().enumerate() {
         if name.is_empty() {
             continue;
         }
         p.text(
             Pos2::new(
-                x_graph + 26.0 + lane as f32 * 36.0,
+                x_graph + 26.0 + lane as f32 * lane_gap,
                 rect.top() + header_h * 0.5,
             ),
             Align2::CENTER_CENTER,
-            name,
-            FontId::proportional(9.0),
+            name.clone(),
+            lane_font.clone(),
             lane_color(&graph, &layout, lane),
         );
     }
@@ -197,7 +242,7 @@ pub fn draw_commit_table(
     let n = graph.commits.len();
     let current_tip = graph.ref_commit(&graph.current_branch);
     let row_y = |row: usize| header_bottom + row as f32 * row_h + row_h * 0.5;
-    let node_x = |lane: usize| x_graph + 26.0 + lane as f32 * 36.0;
+    let node_x = |lane: usize| x_graph + 26.0 + lane as f32 * lane_gap;
     let row_of = |commit: usize| n.saturating_sub(1).saturating_sub(commit);
 
     // main 从根到最新一条实线通到底；其它车道在创建点以上是实线、
