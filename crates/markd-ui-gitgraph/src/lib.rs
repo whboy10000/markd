@@ -281,4 +281,48 @@ mod tests {
             "建分支前的提交在 main"
         );
     }
+
+    /// 同一帧画多张表（文档多个 gitgraph 块 / 弹窗预览）时 widget id 不能撞车，
+    /// 否则 egui 会把整张表刷成 "Second use of widget ID" 红色乱码。
+    #[test]
+    fn multiple_tables_same_frame_have_no_id_clash() {
+        use markd_core_theme::theme::{Theme, ThemeKind};
+        let theme = Theme::get(ThemeKind::Light);
+        let code = "commit c0\ncommit c1\nbranch dev\ncommit c2";
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        for times in [1, 2, 3] {
+            let mut out = ctx.run_ui(input.clone(), |root| {
+                let mut ui = egui::Ui::new(
+                    root.ctx().clone(),
+                    egui::Id::unique("multi_table_root"),
+                    egui::UiBuilder::new(),
+                );
+                for _ in 0..times {
+                    draw_gitgraph_table(&mut ui, code, &theme, None);
+                }
+            });
+            out.textures_delta.clear();
+            let clashes: Vec<String> = out
+                .shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::Shape::Text(t) if t.galley.text().contains("use of widget ID") => {
+                        Some(t.galley.text().to_string())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                clashes.is_empty(),
+                "同帧画 {times} 张表不应有 widget id 冲突：{clashes:?}"
+            );
+        }
+    }
 }

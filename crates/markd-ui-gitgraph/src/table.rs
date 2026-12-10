@@ -293,7 +293,10 @@ pub fn draw_commit_table(
         );
         let resp = ui.interact(
             row_rect,
-            ui.scope_id().with(("git_table_commit", commit.id.clone())),
+            // 用 auto_id 而非 scope_id：同一帧多次调用本函数（文档多个块 / 弹窗预览）
+            // 时 scope_id 相同会让相同 commit.id 的 interact 撞车，报 "Second use of
+            // widget ID" 并把整张表刷成红色乱码。auto_id 随已添加控件递增，天然隔离。
+            ui.auto_id_with(("git_table_commit", commit.id.clone())),
             Sense::click(),
         );
         if resp.clicked() {
