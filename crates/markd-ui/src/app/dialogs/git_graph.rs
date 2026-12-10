@@ -1337,6 +1337,7 @@ impl MarkdApp {
                     let mut url = d.remote_url.clone();
                     let mut rname = d.remote_name.clone();
                     let mut clone_url = d.clone_url.clone();
+                    let mut clone_target = d.clone_target.clone();
                     let repo_display = if d.repo_path.trim().is_empty() {
                         "（未导入仓库）".to_string()
                     } else {
@@ -1389,17 +1390,19 @@ impl MarkdApp {
                                 add_clicked = true;
                             }
                             ui.separator();
-                            ui.label("克隆仓库（URL → 本地目录）");
-                            ui.horizontal(|ui| {
-                                ui.text_edit_singleline(&mut clone_url);
-                                if ui.button("clone").clicked() {
-                                    clone_clicked = true;
-                                }
-                            });
+                            ui.label("克隆仓库");
+                            ui.label("仓库地址（https:// 或本地路径）");
+                            ui.text_edit_singleline(&mut clone_url);
+                            ui.label("目标目录（填路径，自动创建；不要指向已有非空目录）");
+                            ui.text_edit_singleline(&mut clone_target);
+                            if ui.button("clone").clicked() {
+                                clone_clicked = true;
+                            }
                         });
                     d.remote_url = url;
                     d.remote_name = rname;
                     d.clone_url = clone_url;
+                    d.clone_target = clone_target;
                     if fetch_clicked {
                         let name = remotes
                             .first()
@@ -1424,16 +1427,18 @@ impl MarkdApp {
                         run_remote_op(d, |p| crate::render::add_remote(p, &name, &url));
                     } else if clone_clicked {
                         let url = d.clone_url.clone();
+                        let target = d.clone_target.clone();
                         if url.trim().is_empty() {
-                            d.repo_hint = "请先填写仓库 URL".to_string();
-                        } else if let Some(dir) = rfd::FileDialog::new()
-                            .set_title("选择克隆目标目录")
-                            .pick_folder()
-                        {
+                            d.repo_hint = "请先填写仓库地址（URL 或本地路径）".to_string();
+                        } else if target.trim().is_empty() {
+                            d.repo_hint = "请填写目标目录路径".to_string();
+                        } else {
+                            let dir = std::path::PathBuf::from(target.trim());
                             match crate::render::clone(url.trim(), &dir) {
                                 Ok(msg) => {
                                     d.repo_hint = msg;
                                     d.repo_path = dir.to_string_lossy().to_string();
+                                    d.last_fetch_label = crate::render::last_fetch_label(&dir);
                                     if let Ok(graph) = crate::render::load_repo(&dir, 200) {
                                         d.text = crate::render::gitgraph_to_source(&graph);
                                     }

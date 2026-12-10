@@ -422,6 +422,8 @@ struct GitGraphDialog {
     remote_url: String,
     remote_name: String,
     clone_url: String,
+    /// 克隆目标路径（直接在输入框填写，避免原生文件夹对话框卡住）。
+    clone_target: String,
     /// 当前仓库上次 fetch 的时间描述（导入仓库时刷新）。
     last_fetch_label: String,
     /// 当前仓库路径（远程操作复用，避免每次弹文件选择框）。

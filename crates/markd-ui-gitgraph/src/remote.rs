@@ -153,8 +153,49 @@ pub fn push(path: &Path, remote: &str) -> Result<String, String> {
 }
 
 /// git clone：克隆 URL 到指定目录。
-pub fn clone(url: &str, into: &Path) -> Result<String, String> {
-    let repo = Repository::clone(url, into).map_err(|e| format!("clone 失败：{e}"))?;
+pub fn clone(source: &str, into: &Path) -> Result<String, String> {
+    let source = source.trim();
+    if source.is_empty() {
+        return Err("仓库地址不能为空".to_string());
+    }
+    // 本地路径（含 ~）转成绝对路径；git2 对本地路径 clone 也要求目标不存在或为空。
+    let source_url = {
+        let p = std::path::Path::new(source);
+        let expanded = if let Some(rest) = source.strip_prefix("~/") {
+            std::env::var_os("HOME")
+                .map(|h| std::path::PathBuf::from(h).join(rest))
+                .unwrap_or_else(|| p.to_path_buf())
+        } else {
+            p.to_path_buf()
+        };
+        if expanded.exists() {
+            let abs = if expanded.is_absolute() {
+                expanded
+            } else {
+                std::env::current_dir()
+                    .map_err(|e| format!("读取当前目录失败：{e}"))?
+                    .join(&expanded)
+            };
+            // 本地路径优先用绝对路径，避免相对路径在不同工作目录下解析不一致。
+            abs.to_string_lossy().to_string()
+        } else {
+            source.to_string()
+        }
+    };
+    if into.exists() {
+        let empty = std::fs::read_dir(into)
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(false);
+        if !empty {
+            return Err(format!(
+                "目标目录「{}」已存在且不为空，请换一个空目录",
+                into.display()
+            ));
+        }
+    } else {
+        std::fs::create_dir_all(into).map_err(|e| format!("创建目标目录失败：{e}"))?;
+    }
+    let repo = Repository::clone(&source_url, into).map_err(|e| format!("clone 失败：{e}"))?;
     let count = repo
         .revwalk()
         .and_then(|mut w| {
@@ -298,5 +339,29 @@ pub fn last_fetch_label(path: &Path) -> String {
             }
         }
         None => "从未 fetch（数据来自本地仓库）".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod clone_tests {
+    use super::*;
+
+    /// 本地路径 clone + 目标目录校验：空源报错、非空目标给清晰提示而非卡住。
+    #[test]
+    fn clone_local_path_and_target_validation() {
+        let src = "/Users/whboy/Desktop/testgitgraph-origin.git";
+        if !std::path::Path::new(src).exists() {
+            return; // 测试仓库不在时跳过（CI 环境）
+        }
+        let dst = std::path::Path::new("/tmp/markd_clone_test");
+        let _ = std::fs::remove_dir_all(dst);
+        assert!(clone("", dst).is_err(), "空源应报错");
+        let r = clone(src, dst);
+        assert!(r.is_ok(), "本地路径 clone 应成功：{r:?}");
+        assert!(dst.join(".git").exists());
+        let r2 = clone(src, dst);
+        assert!(r2.is_err());
+        assert!(r2.unwrap_err().contains("不为空"), "非空目标应给清晰错误");
+        let _ = std::fs::remove_dir_all(dst);
     }
 }
