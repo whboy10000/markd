@@ -196,6 +196,8 @@ pub fn clone(source: &str, into: &Path) -> Result<String, String> {
         std::fs::create_dir_all(into).map_err(|e| format!("创建目标目录失败：{e}"))?;
     }
     let repo = Repository::clone(&source_url, into).map_err(|e| format!("clone 失败：{e}"))?;
+    // 远程 HEAD 指向不存在的分支时 clone 不会建本地分支，补建以便本地+远程并列显示。
+    let created = ensure_local_branches(&repo).unwrap_or_default();
     let count = repo
         .revwalk()
         .and_then(|mut w| {
@@ -203,7 +205,15 @@ pub fn clone(source: &str, into: &Path) -> Result<String, String> {
             Ok(w.count())
         })
         .unwrap_or(0);
-    Ok(format!("已克隆到 {}（{count} 个提交）", into.display()))
+    let branch_note = if created.is_empty() {
+        String::new()
+    } else {
+        format!("，已建立本地分支：{}", created.join("、"))
+    };
+    Ok(format!(
+        "已克隆到 {}（{count} 个提交{branch_note}）",
+        into.display()
+    ))
 }
 
 /// 列出所有远程及其 URL。
@@ -252,6 +262,65 @@ pub fn init_repo(dir: &Path) -> Result<String, String> {
     }
 }
 
+/// 确保拉取下来的仓库有本地分支，与远程跟踪分支并列显示。
+/// 远程 HEAD 指向不存在的分支时，clone 只会有远程引用而没有本地分支，
+/// 导致图上只有 origin/main 没有 main。这里为每个远程跟踪分支补建同名
+/// 本地分支，并把 HEAD 指向 main/master。返回新建的本地分支名。
+pub fn ensure_local_branches(repo: &Repository) -> Result<Vec<String>, String> {
+    let remote_refs = remote_refs(repo);
+    if remote_refs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut created = Vec::new();
+    for (_, short, oid) in &remote_refs {
+        let local_name = short
+            .strip_prefix("origin/")
+            .or_else(|| short.strip_prefix("upstream/"))
+            .unwrap_or(short);
+        if local_name.is_empty() || local_name == "HEAD" {
+            continue;
+        }
+        // 本地已有同名且指向有效提交的分支就不动（不覆盖用户分支）。
+        if let Ok(b) = repo.find_branch(local_name, git2::BranchType::Local)
+            && b.get().target().is_some()
+        {
+            continue;
+        }
+        if let Ok(commit) = repo.find_commit(*oid) {
+            if repo.branch(local_name, &commit, false).is_ok() {
+                created.push(local_name.to_string());
+            }
+        }
+    }
+    // 修掉指向不存在提交的空壳本地分支（远程 HEAD 损坏时 clone 会留下）。
+    if let Ok(branches) = repo.branches(Some(git2::BranchType::Local)) {
+        let broken: Vec<String> = branches
+            .flatten()
+            .filter_map(|(b, _)| {
+                let name = b.name().ok().flatten().unwrap_or("").to_string();
+                if !name.is_empty() && b.get().target().is_none() {
+                    Some(name)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for name in broken {
+            if let Ok(mut b) = repo.find_branch(&name, git2::BranchType::Local) {
+                let _ = b.delete();
+            }
+        }
+    }
+    // HEAD 指向 main / master（优先 main）。
+    for name in ["main", "master"] {
+        if repo.find_reference(&format!("refs/heads/{name}")).is_ok() {
+            let _ = repo.set_head(&format!("refs/heads/{name}"));
+            break;
+        }
+    }
+    Ok(created)
+}
+
 /// 关联远程并拉取：目标不是仓库则 clone（下载全部内容），
 /// 已是仓库则添加 remote + fetch。返回操作摘要。
 pub fn link_and_pull(source: &str, local: &Path, name: &str) -> Result<String, String> {
@@ -263,7 +332,6 @@ pub fn link_and_pull(source: &str, local: &Path, name: &str) -> Result<String, S
     if !is_repo {
         // 目标不是仓库：直接把它当 clone 源，下载远程全部内容到本地。
         let msg = clone(source, local)?;
-        // 裸仓库 HEAD 可能指向不存在的分支，这里不强制 checkout。
         return Ok(format!("已从远程下载到本地：{msg}"));
     }
     // 已是仓库：添加/更新远程引用后 fetch。
@@ -281,7 +349,13 @@ pub fn link_and_pull(source: &str, local: &Path, name: &str) -> Result<String, S
         .fetch(&[] as &[&str], Some(&mut opts), None)
         .map_err(|e| format!("fetch 失败：{e}"))?;
     record_fetch(&repo);
-    Ok(format!("已关联远程 {name} 并 fetch：{source}"))
+    let created = ensure_local_branches(&repo).unwrap_or_default();
+    let note = if created.is_empty() {
+        String::new()
+    } else {
+        format!("，已建立本地分支：{}", created.join("、"))
+    };
+    Ok(format!("已关联远程 {name} 并 fetch：{source}{note}"))
 }
 
 /// 计算每条本地分支相对远程跟踪分支的 ahead/behind。
@@ -485,5 +559,64 @@ mod init_repo_tests {
         let repo = Repository::discover(local).unwrap();
         assert!(!remote_refs(&repo).is_empty(), "fetch 后应有远程跟踪分支");
         let _ = std::fs::remove_dir_all(local);
+    }
+}
+
+#[cfg(test)]
+mod local_branch_restore_tests {
+    use super::*;
+
+    /// 远程 HEAD 指向不存在的分支时，clone 后应自动补建本地分支，
+    /// 让图上同时显示本地 main 和远程 origin/main。
+    #[test]
+    fn clone_from_broken_head_restores_local_branch() {
+        let src = std::path::Path::new("/tmp/markd_broken_head.git");
+        let work = std::path::Path::new("/tmp/markd_broken_head_work");
+        let _ = std::fs::remove_dir_all(src);
+        let _ = std::fs::remove_dir_all(work);
+
+        // 建一个只有 main 分支、HEAD 却指向 master 的裸仓库（模拟用户遇到的情况）。
+        let seed = std::path::Path::new("/tmp/markd_broken_seed");
+        let _ = std::fs::remove_dir_all(seed);
+        {
+            let repo = Repository::init(seed).unwrap();
+            let sig = git2::Signature::now("t", "t@t").unwrap();
+            let tree_id = repo.index().map(|mut i| i.write_tree().unwrap()).unwrap();
+            let tree = repo.find_tree(tree_id).unwrap();
+            let commit = repo
+                .commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+                .unwrap();
+            repo.branch("main", &repo.find_commit(commit).unwrap(), false)
+                .unwrap();
+        }
+        std::process::Command::new("git")
+            .args(["clone", "--bare", "-q"])
+            .arg(seed)
+            .arg(src)
+            .status()
+            .ok();
+        // 制造损坏的 HEAD。
+        std::fs::write(src.join("HEAD"), "ref: refs/heads/master\n").unwrap();
+
+        let msg = clone(src.to_str().unwrap(), work).expect("clone 应成功");
+        assert!(msg.contains("已建立本地分支"), "应补建本地分支：{msg}");
+        let cloned = Repository::discover(work).unwrap();
+        let branches: Vec<String> = cloned
+            .branches(Some(git2::BranchType::Local))
+            .unwrap()
+            .filter_map(|b| {
+                b.ok()
+                    .and_then(|(b, _)| b.name().ok().flatten().map(|s| s.to_string()))
+            })
+            .collect();
+        assert!(
+            branches.iter().any(|b| b == "main"),
+            "应有本地 main：{branches:?}"
+        );
+        assert!(!remote_refs(&cloned).is_empty(), "应保留远程跟踪分支");
+
+        let _ = std::fs::remove_dir_all(src);
+        let _ = std::fs::remove_dir_all(work);
+        let _ = std::fs::remove_dir_all(seed);
     }
 }
