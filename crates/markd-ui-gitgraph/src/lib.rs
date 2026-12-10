@@ -24,6 +24,7 @@ mod layout;
 mod model;
 mod paint;
 mod rebase;
+mod remote;
 mod repo;
 mod source;
 mod table;
@@ -32,6 +33,7 @@ pub use layout::*;
 pub use model::*;
 pub use paint::*;
 pub use rebase::*;
+pub use remote::*;
 // 对外保留原名，render/app 侧不用跟着改调用点。
 pub use paint::draw_graph as draw_gitgraph;
 pub use repo::*;
@@ -293,10 +295,10 @@ mod tests {
         assert!(long.chars().count() <= 12);
 
         // 间距：短名用最小 36pt，长名随最宽标签增大，且有上限。
-        assert_eq!(lane_gap_for_widths(&[20.0, 24.0]), 36.0);
+        assert_eq!(lane_gap_for_widths(&[8.0, 10.0]), 36.0); // 下限
         let wide = lane_gap_for_widths(&[20.0, 72.0, 55.0]);
-        assert!(wide >= 84.0, "最宽标签 72pt 时间距应 >= 84pt，实际 {wide}");
-        assert!(lane_gap_for_widths(&[500.0]) <= 130.0, "间距必须有上限");
+        assert!(wide >= 92.0, "最宽标签 72pt 时间距应 >= 92pt，实际 {wide}");
+        assert!(lane_gap_for_widths(&[500.0]) <= 150.0, "间距必须有上限");
     }
 
     /// 同一帧画多张表（文档多个 gitgraph 块 / 弹窗预览）时 widget id 不能撞车，

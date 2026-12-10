@@ -128,6 +128,8 @@ fn import_repo(d: &mut GitGraphDialog) {
         d.repo_hint = "已取消选择".to_string();
         return;
     };
+    d.repo_path = dir.to_string_lossy().to_string();
+    d.last_fetch_label = crate::render::last_fetch_label(&dir);
     match crate::render::load_repo_filtered(&dir, 200, since, until) {
         Ok(graph) => {
             let count = graph.commits.len();
@@ -145,6 +147,30 @@ fn import_repo(d: &mut GitGraphDialog) {
             d.repo_hint = format!("{} · 已读取 {count} 个提交{range}", dir.display());
         }
         Err(err) => d.repo_hint = format!("读取失败：{err}"),
+    }
+}
+
+/// 执行远程操作并刷新图与提示。path 为空时提示先导入仓库。
+fn run_remote_op(
+    d: &mut GitGraphDialog,
+    op: impl FnOnce(&std::path::Path) -> Result<String, String>,
+) {
+    if d.repo_path.trim().is_empty() {
+        d.repo_hint = "请先点「导入仓库」选择本地仓库目录".to_string();
+        return;
+    }
+    let path = std::path::PathBuf::from(d.repo_path.trim());
+    match op(&path) {
+        Ok(msg) => {
+            d.repo_hint = msg;
+            d.last_fetch_label = crate::render::last_fetch_label(&path);
+            // 操作后重新读取，让 ahead/behind 与远程 ref 立即刷新。
+            if let Ok(graph) = crate::render::load_repo(&path, 200) {
+                d.text = crate::render::gitgraph_to_source(&graph);
+                d.selected_line = Some(0);
+            }
+        }
+        Err(err) => d.repo_hint = err,
     }
 }
 
@@ -627,7 +653,7 @@ impl MarkdApp {
                 // 顶部功能区：图标在上、文字在下的格子按钮，整行居中。
                 // 不能用 horizontal_centered：它会吃掉剩余高度，把下面两个面板标题挤出可视区。
                 let estimated_width = match d.ribbon_tab {
-                    0 => 11.0 * 60.0 + 10.0 * 6.0,
+                    0 => 12.0 * 60.0 + 11.0 * 6.0,
                     1 => 430.0,
                     2 => 3.0 * 60.0 + 2.0 * 6.0,
                     _ => 2.0 * 60.0 + 6.0,
@@ -675,6 +701,9 @@ impl MarkdApp {
                                 };
                                 d.rebase_target = "main".to_string();
                                 d.rebase_picker_open = true;
+                            }
+                            if ribbon_button(ui, "远", "远端") {
+                                d.remote_picker_open = true;
                             }
                             if ribbon_button(ui, "主", "切 main") {
                                 append_checkout(d, "main");
@@ -1295,6 +1324,126 @@ impl MarkdApp {
                     }
                 }
                 d.rebase_picker_open = rebase_open;
+
+                // 远程仓库管理：fetch / pull / push / clone / remote add，
+                // 并显示上次 fetch 时间（远程数据来自上次 fetch 的快照）。
+                let mut remote_open = d.remote_picker_open;
+                if remote_open {
+                    let mut fetch_clicked = false;
+                    let mut pull_clicked = false;
+                    let mut push_clicked = false;
+                    let mut add_clicked = false;
+                    let mut clone_clicked = false;
+                    let mut url = d.remote_url.clone();
+                    let mut rname = d.remote_name.clone();
+                    let mut clone_url = d.clone_url.clone();
+                    let repo_display = if d.repo_path.trim().is_empty() {
+                        "（未导入仓库）".to_string()
+                    } else {
+                        d.repo_path.clone()
+                    };
+                    let remotes: Vec<crate::render::RemoteInfo> = if d.repo_path.trim().is_empty() {
+                        Vec::new()
+                    } else {
+                        crate::render::list_remotes(std::path::Path::new(d.repo_path.trim()))
+                            .unwrap_or_default()
+                    };
+                    egui::Window::new("远程仓库")
+                        .id(ui.scope_id().with("git_graph_remote_picker"))
+                        .open(&mut remote_open)
+                        .resizable(false)
+                        .collapsible(false)
+                        .show(ui.ctx(), |ui| {
+                            ui.label(format!("仓库：{repo_display}"));
+                            ui.label(
+                                egui::RichText::new(&d.last_fetch_label)
+                                    .small()
+                                    .color(theme.dim),
+                            );
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                if ui.button("fetch 拉取引用").clicked() {
+                                    fetch_clicked = true;
+                                }
+                                if ui.button("pull 快进").clicked() {
+                                    pull_clicked = true;
+                                }
+                                if ui.button("push 推送").clicked() {
+                                    push_clicked = true;
+                                }
+                            });
+                            ui.separator();
+                            ui.label("已有远程：");
+                            if remotes.is_empty() {
+                                ui.label(egui::RichText::new("（无）").small().color(theme.dim));
+                            }
+                            for r in &remotes {
+                                ui.label(format!("{} → {}", r.name, r.url));
+                            }
+                            ui.label("添加远程");
+                            ui.horizontal(|ui| {
+                                ui.text_edit_singleline(&mut rname);
+                                ui.text_edit_singleline(&mut url);
+                            });
+                            if ui.button("remote add").clicked() {
+                                add_clicked = true;
+                            }
+                            ui.separator();
+                            ui.label("克隆仓库（URL → 本地目录）");
+                            ui.horizontal(|ui| {
+                                ui.text_edit_singleline(&mut clone_url);
+                                if ui.button("clone").clicked() {
+                                    clone_clicked = true;
+                                }
+                            });
+                        });
+                    d.remote_url = url;
+                    d.remote_name = rname;
+                    d.clone_url = clone_url;
+                    if fetch_clicked {
+                        let name = remotes
+                            .first()
+                            .map(|r| r.name.clone())
+                            .unwrap_or_else(|| "origin".to_string());
+                        run_remote_op(d, |p| crate::render::fetch(p, &name));
+                    } else if pull_clicked {
+                        let name = remotes
+                            .first()
+                            .map(|r| r.name.clone())
+                            .unwrap_or_else(|| "origin".to_string());
+                        run_remote_op(d, |p| crate::render::pull(p, &name));
+                    } else if push_clicked {
+                        let name = remotes
+                            .first()
+                            .map(|r| r.name.clone())
+                            .unwrap_or_else(|| "origin".to_string());
+                        run_remote_op(d, |p| crate::render::push(p, &name));
+                    } else if add_clicked {
+                        let name = d.remote_name.clone();
+                        let url = d.remote_url.clone();
+                        run_remote_op(d, |p| crate::render::add_remote(p, &name, &url));
+                    } else if clone_clicked {
+                        let url = d.clone_url.clone();
+                        if url.trim().is_empty() {
+                            d.repo_hint = "请先填写仓库 URL".to_string();
+                        } else if let Some(dir) = rfd::FileDialog::new()
+                            .set_title("选择克隆目标目录")
+                            .pick_folder()
+                        {
+                            match crate::render::clone(url.trim(), &dir) {
+                                Ok(msg) => {
+                                    d.repo_hint = msg;
+                                    d.repo_path = dir.to_string_lossy().to_string();
+                                    if let Ok(graph) = crate::render::load_repo(&dir, 200) {
+                                        d.text = crate::render::gitgraph_to_source(&graph);
+                                    }
+                                }
+                                Err(err) => d.repo_hint = err,
+                            }
+                        }
+                    }
+                }
+                d.remote_picker_open = remote_open;
 
                 // Git Tag 弹窗：给当前选中的提交打版本标签。
                 let mut tag_open = d.tag_picker_open;

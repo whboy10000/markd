@@ -20,10 +20,10 @@ pub fn short_lane_name(name: &str) -> String {
 }
 
 /// 根据各车道标签的渲染宽度算出间距：至少 36pt 保证节点不挤，
-/// 最多 130pt 避免一条长名字撑爆画布。相邻标签留 12pt 空隙。
+/// 最多 150pt 避免一条长名字撑爆画布。相邻标签留 20pt 空隙。
 pub fn lane_gap_for_widths(widths: &[f32]) -> f32 {
     let max_w = widths.iter().copied().fold(0.0f32, f32::max);
-    (max_w + 12.0).clamp(36.0, 130.0)
+    (max_w + 20.0).clamp(36.0, 150.0)
 }
 
 #[derive(Clone, Debug)]
@@ -35,6 +35,45 @@ pub struct CommitTableResponse {
     pub hovered: Option<usize>,
     /// 点击节点在屏幕上的位置，用来挂轻量信息卡。
     pub clicked_pos: Option<Pos2>,
+}
+
+/// 某条车道上要显示的本地 / 远程分支名。
+/// 同步时远程 ref 不占独立车道，会并列显示在本地那条线上。
+fn lane_branch_names(
+    graph: &crate::model::GitGraph,
+    layout: &crate::layout::Layout,
+    lane: usize,
+) -> (Option<String>, Option<String>) {
+    let mut local = None;
+    let mut local_commit: Option<usize> = None;
+    let mut remote = None;
+    for r in &graph.refs {
+        let on_lane = if r.is_remote {
+            // 远程有偏差时用 virtual_branches 借用的右侧车道；同步时跟本地同车道。
+            layout
+                .virtual_branches
+                .iter()
+                .find(|(n, _, _)| n == &r.name)
+                .map(|(_, l, _)| *l == lane)
+                .unwrap_or(layout.lanes.get(r.commit) == Some(&lane))
+        } else {
+            layout.lanes.get(r.commit) == Some(&lane)
+        };
+        if !on_lane {
+            continue;
+        }
+        if r.is_remote {
+            remote = Some(r.name.clone());
+        } else if !r.name.eq_ignore_ascii_case("head") {
+            // 一条 lane 上可能有多个历史分支的 ref（都在主干链上），
+            // 只显示 tip 最新的那个作为该车道代表，避免标签张冠李戴。
+            if local_commit.is_none_or(|c| r.commit >= c) {
+                local = Some(r.name.clone());
+                local_commit = Some(r.commit);
+            }
+        }
+    }
+    (local, remote)
 }
 
 fn dashed_line(p: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke, dash: f32, gap: f32) {
@@ -119,38 +158,23 @@ pub fn draw_commit_table(
     // 每条车道顶端的分支名。仓库导入后名字可能很长（feature/hotfix、feature/pay），
     // 必须按实际文字宽度决定车道间距，否则表头标签会互相重叠成一团。
     let lane_font = FontId::proportional(9.0);
-    let lane_names: Vec<String> = (0..layout.lane_count)
+    // 每条车道可能同时挂本地 + 远程两个标签（同步时并列），取其中最长者算宽度。
+    let label_widths: Vec<f32> = (0..layout.lane_count)
         .map(|lane| {
-            if lane == 0 {
-                return "main".to_string();
-            }
-            layout
-                .virtual_branches
-                .iter()
-                .find(|(_, l, _)| *l == lane)
-                .map(|(n, _, _)| n.clone())
-                .or_else(|| {
-                    graph
-                        .refs
-                        .iter()
-                        .find(|r| layout.lanes.get(r.commit) == Some(&lane))
-                        .map(|r| r.name.clone())
+            let (local, remote) = lane_branch_names(&graph, &layout, lane);
+            [local, remote]
+                .into_iter()
+                .flatten()
+                .map(|n| {
+                    let short = short_lane_name(&n);
+                    p.ctx()
+                        .fonts_mut(|fonts| {
+                            fonts.layout_no_wrap(short, lane_font.clone(), Color32::WHITE)
+                        })
+                        .size()
+                        .x
                 })
-                .unwrap_or_default()
-        })
-        .collect();
-    let lane_labels: Vec<String> = lane_names.iter().map(|n| short_lane_name(n)).collect();
-
-    // 用实际渲染宽度算每条车道需要的最小间距（最小 36pt 保证节点不挤）。
-    let label_widths: Vec<f32> = lane_labels
-        .iter()
-        .map(|name| {
-            p.ctx()
-                .fonts_mut(|fonts| {
-                    fonts.layout_no_wrap(name.clone(), lane_font.clone(), Color32::WHITE)
-                })
-                .size()
-                .x
+                .fold(0.0f32, f32::max)
         })
         .collect();
     let lane_gap = lane_gap_for_widths(&label_widths);
@@ -202,21 +226,40 @@ pub fn draw_commit_table(
         }
         let _ = width;
     }
-    // 每条线顶端标分支名：名字已按实际宽度错开，长名截断显示。
-    for (lane, name) in lane_labels.iter().enumerate() {
-        if name.is_empty() {
+    // 每条线顶端标分支名：黄底胶囊。同步时本地 + 远程并列（上下两行），
+    // 远程保留完整 origin/ 前缀；长名截断显示。
+    let yellow_bg = Color32::from_rgb(0xF5, 0xD0, 0x4A);
+    for lane in 0..layout.lane_count {
+        let (local, remote) = lane_branch_names(&graph, &layout, lane);
+        let entries: Vec<(String, Color32)> = [
+            local.map(|n| (short_lane_name(&n), lane_color(&graph, &layout, lane))),
+            remote.map(|n| (short_lane_name(&n), crate::model::remote_color())),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if entries.is_empty() {
             continue;
         }
-        p.text(
-            Pos2::new(
-                x_graph + 26.0 + lane as f32 * lane_gap,
-                rect.top() + header_h * 0.5,
-            ),
-            Align2::CENTER_CENTER,
-            name.clone(),
-            lane_font.clone(),
-            lane_color(&graph, &layout, lane),
-        );
+        let cx = x_graph + 26.0 + lane as f32 * lane_gap;
+        let row_h_label = (header_h - 4.0) / entries.len() as f32;
+        for (i, (name, fg)) in entries.iter().enumerate() {
+            let galley = p
+                .ctx()
+                .fonts_mut(|fonts| fonts.layout_no_wrap(name.clone(), lane_font.clone(), *fg));
+            let badge = Rect::from_center_size(
+                Pos2::new(cx, rect.top() + 2.0 + row_h_label * (i as f32 + 0.5)),
+                egui::vec2(galley.size().x + 6.0, row_h_label.min(13.0)),
+            );
+            p.rect_filled(badge, egui::CornerRadius::same(3), yellow_bg);
+            p.text(
+                badge.center(),
+                Align2::CENTER_CENTER,
+                name.clone(),
+                lane_font.clone(),
+                *fg,
+            );
+        }
     }
 
     // 左侧竖轴 + 每行刻度。
@@ -274,29 +317,75 @@ pub fn draw_commit_table(
     }
 
     // 刚创建、还没有自己提交的分支：从它分叉出来的提交向右引一条线。
-    for (_, v_lane, fork) in &layout.virtual_branches {
-        let color = lane_color(&graph, &layout, *v_lane);
+    // 远程跟踪分支用虚线 + 低饱和紫（黑白下也能靠线型区分），本地用实线。
+    for (v_name, v_lane, fork) in &layout.virtual_branches {
+        let is_remote = crate::model::is_remote_name(v_name);
+        let color = if is_remote {
+            crate::model::remote_color()
+        } else {
+            lane_color(&graph, &layout, *v_lane)
+        };
         let x = node_x(*v_lane);
         let y = row_y(row_of(*fork));
-        p.line_segment(
-            [
+        // 远程偏差标注 ↑N ↓M：让用户一眼看出本地领先/落后多少。
+        if is_remote {
+            if let Some(r) = graph.refs.iter().find(|r| r.is_remote && r.name == *v_name)
+                && (r.ahead > 0 || r.behind > 0)
+            {
+                let mut marks = String::new();
+                if r.ahead > 0 {
+                    marks.push_str(&format!("↑{}", r.ahead));
+                }
+                if r.behind > 0 {
+                    marks.push_str(&format!("↓{}", r.behind));
+                }
+                let mid_y = (header_bottom + 2.0 + y) * 0.5;
+                p.text(
+                    Pos2::new(x + 8.0, mid_y),
+                    Align2::LEFT_CENTER,
+                    marks,
+                    FontId::proportional(10.0),
+                    color,
+                );
+            }
+        }
+        if is_remote {
+            dashed_line(
+                p,
                 Pos2::new(x, header_bottom + 2.0),
-                Pos2::new(x, rect.bottom() - 6.0),
-            ],
-            Stroke::new(2.5, color),
-        );
-        let from_x = node_x(layout.lanes[*fork]);
-        p.add(egui::Shape::line(
-            bezier(
-                Pos2::new(from_x, y),
-                Pos2::new(from_x + 14.0, y - 4.0),
-                Pos2::new(x - 14.0, y + 4.0),
                 Pos2::new(x, y),
-            ),
-            Stroke::new(2.5, color),
-        ));
-        p.circle_filled(Pos2::new(x, y), 4.0, theme.code_bg);
-        p.circle_stroke(Pos2::new(x, y), 4.0, Stroke::new(2.0, color));
+                Stroke::new(2.0, color),
+                5.0,
+                3.0,
+            );
+        } else {
+            p.line_segment(
+                [
+                    Pos2::new(x, header_bottom + 2.0),
+                    Pos2::new(x, rect.bottom() - 6.0),
+                ],
+                Stroke::new(2.5, color),
+            );
+        }
+        let from_x = node_x(layout.lanes[*fork]);
+        let curve = bezier(
+            Pos2::new(from_x, y),
+            Pos2::new(from_x + 14.0, y - 4.0),
+            Pos2::new(x - 14.0, y + 4.0),
+            Pos2::new(x, y),
+        );
+        if is_remote {
+            // 虚线曲线：对采样点逐段画短划，保证黑白下与本地实线可区分。
+            for pair in curve.windows(2) {
+                dashed_line(p, pair[0], pair[1], Stroke::new(2.0, color), 4.0, 2.0);
+            }
+            // 远程 tip：空心描边圆（本地是实心）。
+            p.circle_stroke(Pos2::new(x, y), 4.0, Stroke::new(2.0, color));
+        } else {
+            p.add(egui::Shape::line(curve, Stroke::new(2.5, color)));
+            p.circle_filled(Pos2::new(x, y), 4.0, theme.code_bg);
+            p.circle_stroke(Pos2::new(x, y), 4.0, Stroke::new(2.0, color));
+        }
     }
 
     // 只画跨车道的 fork / merge 曲线；同车道的线已由上面的连续实线覆盖。
@@ -380,6 +469,15 @@ pub fn draw_commit_table(
         } else {
             p.circle_filled(c, 5.0, color);
             p.circle_stroke(c, 5.0, Stroke::new(1.5, theme.code_bg));
+        }
+        // 远程 tip 且有偏差：在节点右侧画紫色空心小圆，表示远程停在这里。
+        let remote_here = graph
+            .refs
+            .iter()
+            .any(|r| r.is_remote && r.commit == i && (r.ahead > 0 || r.behind > 0));
+        if remote_here {
+            let rc = Pos2::new(c.x + 9.0, c.y);
+            p.circle_stroke(rc, 3.5, Stroke::new(1.5, crate::model::remote_color()));
         }
         if current_tip == Some(i) {
             p.circle_stroke(c, 9.0, Stroke::new(2.0, theme.accent));
@@ -507,5 +605,44 @@ pub fn draw_commit_table(
         clicked,
         hovered,
         clicked_pos,
+    }
+}
+
+#[cfg(test)]
+mod remote_visual_tests {
+    use super::*;
+    use crate::model::{BranchRef, Commit, GitGraph};
+
+    fn c(id: &str, parents: &[usize]) -> Commit {
+        Commit {
+            id: id.to_string(),
+            message: id.to_string(),
+            author: String::new(),
+            time: String::new(),
+            parents: parents.to_vec(),
+        }
+    }
+
+    /// 同步时本地与远程共线，标签函数应同时返回两个名字（并列显示）。
+    #[test]
+    fn synced_lane_shows_both_local_and_remote_names() {
+        let mut g = GitGraph::default();
+        g.commits = vec![c("c0", &[]), c("c1", &[0])];
+        g.refs = vec![
+            BranchRef::local("main", 1),
+            BranchRef::remote("origin/main", 1),
+        ];
+        let layout = crate::layout::assign_lanes(&g);
+        let (local, remote) = lane_branch_names(&g, &layout, 0);
+        assert_eq!(local.as_deref(), Some("main"));
+        assert_eq!(remote.as_deref(), Some("origin/main"));
+    }
+
+    #[test]
+    fn remote_color_is_distinct_from_local_palette() {
+        let rc = crate::model::remote_color();
+        for c in crate::model::PALETTE {
+            assert_ne!(rc, crate::model::rgb(c), "远程色不能和本地调色板撞色");
+        }
     }
 }

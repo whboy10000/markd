@@ -54,7 +54,7 @@ pub fn parse(code: &str) -> GitGraph {
     let mut heads = Heads::new();
     let mut current = "main".to_string();
     let mut pending_parents: Vec<(String, String)> = Vec::new();
-    let mut pending_refs: Vec<(String, String)> = Vec::new();
+    let mut pending_refs: Vec<(String, String, Option<(usize, usize)>)> = Vec::new();
     let mut pending_tags: Vec<(String, String)> = Vec::new();
     let mut manual_count = 0usize;
 
@@ -119,7 +119,18 @@ pub fn parse(code: &str) -> GitGraph {
                 if let Some(&c) = ids.get(id) {
                     heads.set(name, Some(c));
                 }
-                pending_refs.push((name.to_string(), id.to_string()));
+                // 可选第 3/4 段是 ahead/behind，必须随源码往返，
+                // 否则重新 parse 后远程 ref 被当成同步，双车道会丢失。
+                let delta = parts.next().and_then(|a| {
+                    a.parse::<usize>().ok().map(|ahead| {
+                        let behind = parts
+                            .next()
+                            .and_then(|b| b.parse::<usize>().ok())
+                            .unwrap_or(0);
+                        (ahead, behind)
+                    })
+                });
+                pending_refs.push((name.to_string(), id.to_string(), delta));
             }
             continue;
         }
@@ -164,7 +175,7 @@ pub fn parse(code: &str) -> GitGraph {
                 || name.eq_ignore_ascii_case("main")
                 || pending_refs
                     .iter()
-                    .any(|(n, _)| n.eq_ignore_ascii_case(name));
+                    .any(|(n, _, _)| n.eq_ignore_ascii_case(name));
             if known {
                 current = name.to_string();
             }
@@ -228,12 +239,14 @@ pub fn parse(code: &str) -> GitGraph {
             graph.tags.push((graph.commits[c].id.clone(), version));
         }
     }
-    for (name, id) in pending_refs {
+    for (name, id, delta) in pending_refs {
         if let Some(&c) = ids.get(&id) {
-            graph.refs.push(BranchRef {
-                name: name.clone(),
-                commit: c,
-            });
+            let mut r = BranchRef::remote_ref_if(name.clone(), c);
+            if let Some((ahead, behind)) = delta {
+                r.ahead = ahead;
+                r.behind = behind;
+            }
+            graph.refs.push(r);
             // 只在还没有头指针时补上；否则会把手工提交推进过的 dev/main 覆盖回导入值。
             if heads.get(&name).is_none() {
                 heads.set(&name, Some(c));
@@ -251,17 +264,14 @@ pub fn parse(code: &str) -> GitGraph {
             {
                 r.commit = c;
             } else {
-                graph.refs.push(BranchRef { name, commit: c });
+                graph.refs.push(BranchRef::remote_ref_if(name, c));
             }
         }
     }
     if graph.refs.is_empty()
         && let Some(last) = graph.commits.len().checked_sub(1)
     {
-        graph.refs.push(BranchRef {
-            name: "main".to_string(),
-            commit: last,
-        });
+        graph.refs.push(BranchRef::local("main", last));
     }
     graph.current_branch = current;
     graph
@@ -292,7 +302,17 @@ pub fn to_source(graph: &GitGraph) -> String {
     }
     for r in &graph.refs {
         if let Some(c) = graph.commits.get(r.commit) {
-            out.push(format!("@branch {} {}", clean(&r.name), clean(&c.id)));
+            if r.ahead > 0 || r.behind > 0 {
+                out.push(format!(
+                    "@branch {} {} {} {}",
+                    clean(&r.name),
+                    clean(&c.id),
+                    r.ahead,
+                    r.behind
+                ));
+            } else {
+                out.push(format!("@branch {} {}", clean(&r.name), clean(&c.id)));
+            }
         }
     }
     for (id, version) in &graph.tags {

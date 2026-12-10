@@ -129,6 +129,9 @@ pub fn normalize_order(graph: &GitGraph) -> GitGraph {
             old_to_new.get(r.commit).copied().map(|commit| BranchRef {
                 name: r.name.clone(),
                 commit,
+                is_remote: r.is_remote,
+                ahead: r.ahead,
+                behind: r.behind,
             })
         })
         .collect();
@@ -204,6 +207,24 @@ pub fn assign_lanes(graph: &GitGraph) -> Layout {
         if main_ref.is_some_and(|m| std::ptr::eq(m, r)) {
             continue;
         }
+        // 只有「与本地同名分支同步」的远程 ref 才合并到本地车道并列显示。
+        // 其余远程 ref（如 origin/feat/xxx 没有对应本地分支）必须自己占一条
+        // 虚拟车道，否则所有远程标签会全叠在 lane 0。
+        if r.is_remote && r.ahead == 0 && r.behind == 0 {
+            let local_name = r
+                .name
+                .strip_prefix("origin/")
+                .or_else(|| r.name.strip_prefix("upstream/"));
+            let has_synced_local = local_name.is_some_and(|n| {
+                graph
+                    .refs
+                    .iter()
+                    .any(|l| !l.is_remote && l.name.eq_ignore_ascii_case(n))
+            });
+            if has_synced_local {
+                continue;
+            }
+        }
         let chain = chain_to_main(graph, r.commit, &on_main, n);
         let tip_time = graph.commits[r.commit].time.clone();
         if chain.is_empty() {
@@ -224,7 +245,8 @@ pub fn assign_lanes(graph: &GitGraph) -> Layout {
         candidates.push(Candidate {
             created_at,
             tip_time,
-            priority: 0,
+            // 远程支线排在最后（右侧），本地分支优先占据靠左车道。
+            priority: if r.is_remote { 2 } else { 0 },
             chain,
             virtual_name: None,
             tip: r.commit,
@@ -326,5 +348,56 @@ pub fn assign_lanes(graph: &GitGraph) -> Layout {
         lanes: commit_lane.into_iter().map(|l| l.unwrap_or(0)).collect(),
         lane_count: lanes.len().max(lane_count).max(1),
         virtual_branches,
+    }
+}
+
+#[cfg(test)]
+mod remote_lane_tests {
+    use super::*;
+    use crate::model::{BranchRef, Commit, GitGraph};
+
+    fn c(id: &str, parents: &[usize]) -> Commit {
+        Commit {
+            id: id.to_string(),
+            message: id.to_string(),
+            author: String::new(),
+            time: String::new(),
+            parents: parents.to_vec(),
+        }
+    }
+
+    /// 同步（ahead=0 behind=0）：远程 ref 与本地共用节点，不能独立占车道。
+    #[test]
+    fn synced_remote_shares_lane_with_local() {
+        let mut g = GitGraph::default();
+        g.commits = vec![c("c0", &[]), c("c1", &[0])];
+        g.refs = vec![
+            BranchRef::local("main", 1),
+            BranchRef::remote("origin/main", 1), // 同节点 = 同步
+        ];
+        let layout = assign_lanes(&g);
+        assert_eq!(layout.lane_count, 1, "同步时远程不应多占一条车道");
+    }
+
+    /// 本地领先：远程停在后一个节点，本地继续 → 远程应借用右侧车道。
+    #[test]
+    fn ahead_remote_splits_to_second_lane() {
+        let mut g = GitGraph::default();
+        g.commits = vec![c("c0", &[]), c("c1", &[0]), c("c2", &[1])];
+        let mut local = BranchRef::local("main", 2);
+        local.ahead = 1;
+        let mut remote = BranchRef::remote("origin/main", 1);
+        remote.ahead = 1; // repo.rs 会把偏差同时写到双方
+        g.refs = vec![local, remote];
+        let layout = assign_lanes(&g);
+        assert_eq!(layout.lane_count, 2, "有偏差时应分裂出两条车道");
+        assert!(
+            layout
+                .virtual_branches
+                .iter()
+                .any(|(n, _, tip)| n == "origin/main" && *tip == 1),
+            "远程 tip 应作为右侧虚拟车道显形：{:?}",
+            layout.virtual_branches
+        );
     }
 }

@@ -417,6 +417,15 @@ struct GitGraphDialog {
     rebase_target: String,
     /// 变基后是否把 target 快进到 source（让两个分支完全一致）。
     rebase_fast_forward: bool,
+    /// 远程仓库管理弹窗是否打开，以及 clone / remote add 的输入。
+    remote_picker_open: bool,
+    remote_url: String,
+    remote_name: String,
+    clone_url: String,
+    /// 当前仓库上次 fetch 的时间描述（导入仓库时刷新）。
+    last_fetch_label: String,
+    /// 当前仓库路径（远程操作复用，避免每次弹文件选择框）。
+    repo_path: String,
     /// 顶部功能区页签：0 开始 / 1 插入 / 2 样式。
     ribbon_tab: usize,
     /// 左侧事件大纲是否展开（思维导图那套的 outline 对应物）。

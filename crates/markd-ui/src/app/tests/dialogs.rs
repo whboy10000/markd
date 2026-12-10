@@ -2124,6 +2124,7 @@ fn git_graph_dialog_layout_has_canvas_and_insert_panel() {
         "取消",
         "导入仓库",
         "变基",
+        "远端",
     ] {
         assert!(
             labels.contains(&want),

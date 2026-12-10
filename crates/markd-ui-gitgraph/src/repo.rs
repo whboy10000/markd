@@ -37,6 +37,11 @@ pub fn load_repo_filtered(
             pushed = true;
         }
     }
+    // 远程跟踪分支的 tip 也要进 revwalk，否则「本地落后」时远程独有的提交画不出来。
+    for (_, _, oid) in super::remote::remote_refs(&repo) {
+        let _ = walk.push(oid);
+        pushed = true;
+    }
     if !pushed {
         walk.push_head()
             .map_err(|e| format!("仓库还没有提交：{e}"))?;
@@ -90,10 +95,7 @@ pub fn load_repo_filtered(
         && let Some(oid) = head.target()
         && let Some(&idx) = index_by_oid.get(&oid)
     {
-        graph.refs.push(BranchRef {
-            name: "HEAD".to_string(),
-            commit: idx,
-        });
+        graph.refs.push(BranchRef::local("HEAD", idx));
     }
     let branches = repo
         .branches(Some(BranchType::Local))
@@ -107,8 +109,81 @@ pub fn load_repo_filtered(
         if let Some(oid) = branch.get().target()
             && let Some(&idx) = index_by_oid.get(&oid)
         {
-            graph.refs.push(BranchRef { name, commit: idx });
+            graph.refs.push(BranchRef::local(name, idx));
         }
     }
+
+    // 远程跟踪分支：保留完整 origin/main 前缀，并把 ahead/behind 挂在本地 ref 上，
+    // 供布局层判断「合并显示」还是「分裂成两条车道」。
+    let mut remote_tips: Vec<(String, usize)> = Vec::new();
+    for (_, short, oid) in super::remote::remote_refs(&repo) {
+        if let Some(&idx) = index_by_oid.get(&oid) {
+            remote_tips.push((short, idx));
+        }
+    }
+    for (remote_name, remote_idx) in &remote_tips {
+        // 同名本地分支 main ↔ origin/main 计算偏差，同时写到双方 ref，
+        // 布局层据此决定「合并显示」还是「分裂双车道」。
+        let local_name = remote_name
+            .strip_prefix("origin/")
+            .or_else(|| remote_name.strip_prefix("upstream/"))
+            .unwrap_or(remote_name);
+        let delta = graph
+            .refs
+            .iter()
+            .find(|r| !r.is_remote && r.name.eq_ignore_ascii_case(local_name))
+            .and_then(|local| {
+                let local_oid = {
+                    let short = &graph.commits[local.commit].id;
+                    oid_by_index
+                        .iter()
+                        .find(|o| o.to_string().starts_with(short))
+                        .copied()
+                };
+                let remote_oid = oid_by_index.get(*remote_idx).copied();
+                match (local_oid, remote_oid) {
+                    (Some(l), Some(r)) => repo.graph_ahead_behind(l, r).ok(),
+                    _ => None,
+                }
+            });
+        let mut remote_ref = BranchRef::remote(remote_name.clone(), *remote_idx);
+        if let Some((ahead, behind)) = delta {
+            remote_ref.ahead = ahead;
+            remote_ref.behind = behind;
+            if let Some(local) = graph
+                .refs
+                .iter_mut()
+                .find(|r| !r.is_remote && r.name.eq_ignore_ascii_case(local_name))
+            {
+                local.ahead = ahead;
+                local.behind = behind;
+            }
+        }
+        graph.refs.push(remote_ref);
+    }
     Ok(normalize_order(&graph))
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use super::*;
+
+    #[test]
+    fn load_repo_includes_remote_refs_with_ahead_behind() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let g = load_repo(dir, 50).expect("应能读取仓库");
+        let remotes: Vec<&BranchRef> = g.refs.iter().filter(|r| r.is_remote).collect();
+        eprintln!(
+            "DIAG remotes={:?}",
+            remotes
+                .iter()
+                .map(|r| (&r.name, r.commit, r.ahead, r.behind))
+                .collect::<Vec<_>>()
+        );
+        assert!(!remotes.is_empty(), "应读到远程跟踪分支");
+        assert!(
+            remotes.iter().all(|r| r.name.contains('/')),
+            "远程 ref 名应保留 origin/ 前缀"
+        );
+    }
 }

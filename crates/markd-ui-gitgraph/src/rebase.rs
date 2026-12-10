@@ -136,10 +136,8 @@ pub fn fast_forward_merge(graph: &GitGraph, source: &str, onto: &str) -> Option<
     {
         r.commit = source_tip;
     } else {
-        out.refs.push(BranchRef {
-            name: onto.to_string(),
-            commit: source_tip,
-        });
+        out.refs
+            .push(BranchRef::local(onto.to_string(), source_tip));
     }
     // 变基后 onto 不再是 current_branch 时也保持当前分支不变——快进只动引用。
     Some(out)
