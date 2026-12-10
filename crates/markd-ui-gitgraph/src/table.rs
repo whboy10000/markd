@@ -335,10 +335,12 @@ pub fn draw_commit_table(
         }
         if current_tip == Some(i) {
             p.circle_stroke(c, 9.0, Stroke::new(2.0, theme.accent));
+            // 带上分支名：main 与新分支指向同一提交时，光写「最新」分不清标记属于谁，
+            // 用户切分支后会误以为标记还停在 main。
             p.text(
                 Pos2::new(c.x + 9.0, y - 10.0),
                 Align2::LEFT_CENTER,
-                "最新",
+                format!("最新 {}", graph.current_branch),
                 FontId::proportional(9.0),
                 theme.accent,
             );

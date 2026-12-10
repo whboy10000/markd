@@ -536,6 +536,11 @@ impl MarkdApp {
             let mut open_flag = d.open;
 
             let mut content = |ui: &mut egui::Ui| {
+                // 先记下窗口真实可用区。egui 在内容溢出时会用 `max_rect |= min_rect`
+                // 把 ui.max_rect() 撑大；Git Init 后右侧「节点详情」面板变高正是这种情况。
+                // 底部按钮若按渲染后的 max_rect 定位就会被推到可视区之外（表现为消失）。
+                let window_rect = ui.max_rect();
+
                 // 标题行：左侧标题，右侧关闭。
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Git 图").strong());
@@ -836,124 +841,143 @@ impl MarkdApp {
                                     .corner_radius(6.0)
                                     .inner_margin(10.0)
                                     .show(ui, |ui| {
-                                        if let Some(idx) = d.selected_commit {
-                                            let graph = crate::render::parse_gitgraph(&d.text);
-                                            if let Some(commit) = graph.commits.get(idx) {
-                                                let refs: Vec<&str> = graph
-                                                    .refs
-                                                    .iter()
-                                                    .filter(|r| r.commit == idx)
-                                                    .map(|r| r.name.as_str())
-                                                    .collect();
-                                                ui.label(egui::RichText::new("节点详情").strong());
-                                                ui.label(
-                                                    egui::RichText::new(format!(
-                                                        "{} · {} 个父节点",
-                                                        commit.id,
-                                                        commit.parents.len()
-                                                    ))
-                                                    .small()
-                                                    .color(theme.dim),
-                                                );
-                                                if !refs.is_empty() {
-                                                    ui.label(
-                                                        egui::RichText::new(refs.join(" / "))
+                                        // 右侧栏内容在 Git Init / 选中节点后会变高，
+                                        // 独立滚动避免「导入仓库」等底部按钮被挤出可视区。
+                                        egui::ScrollArea::vertical()
+                                            .id_salt(format!("git_graph_insert_panel_{seq}"))
+                                            .auto_shrink(false)
+                                            .show(ui, |ui| {
+                                                if let Some(idx) = d.selected_commit {
+                                                    let graph =
+                                                        crate::render::parse_gitgraph(&d.text);
+                                                    if let Some(commit) = graph.commits.get(idx) {
+                                                        let refs: Vec<&str> = graph
+                                                            .refs
+                                                            .iter()
+                                                            .filter(|r| r.commit == idx)
+                                                            .map(|r| r.name.as_str())
+                                                            .collect();
+                                                        ui.label(
+                                                            egui::RichText::new("节点详情")
+                                                                .strong(),
+                                                        );
+                                                        ui.label(
+                                                            egui::RichText::new(format!(
+                                                                "{} · {} 个父节点",
+                                                                commit.id,
+                                                                commit.parents.len()
+                                                            ))
                                                             .small()
-                                                            .color(theme.accent),
-                                                    );
+                                                            .color(theme.dim),
+                                                        );
+                                                        if !refs.is_empty() {
+                                                            ui.label(
+                                                                egui::RichText::new(
+                                                                    refs.join(" / "),
+                                                                )
+                                                                .small()
+                                                                .color(theme.accent),
+                                                            );
+                                                        }
+                                                        ui.label("说明");
+                                                        ui.add(
+                                                            egui::TextEdit::singleline(
+                                                                &mut d.detail_message,
+                                                            )
+                                                            .desired_width(190.0),
+                                                        );
+                                                        ui.label("作者");
+                                                        ui.add(
+                                                            egui::TextEdit::singleline(
+                                                                &mut d.detail_author,
+                                                            )
+                                                            .desired_width(190.0),
+                                                        );
+                                                        ui.label("时间");
+                                                        ui.add(
+                                                            egui::TextEdit::singleline(
+                                                                &mut d.detail_time,
+                                                            )
+                                                            .desired_width(190.0),
+                                                        );
+                                                        ui.horizontal(|ui| {
+                                                            if ui.button("保存详情").clicked() {
+                                                                apply_commit_detail(d);
+                                                            }
+                                                            if ui.button("取消选中").clicked() {
+                                                                d.selected_commit = None;
+                                                            }
+                                                        });
+                                                        ui.separator();
+                                                    }
                                                 }
-                                                ui.label("说明");
+                                                ui.label("分支 / 提交名");
                                                 ui.add(
-                                                    egui::TextEdit::singleline(
-                                                        &mut d.detail_message,
-                                                    )
-                                                    .desired_width(190.0),
-                                                );
-                                                ui.label("作者");
-                                                ui.add(
-                                                    egui::TextEdit::singleline(
-                                                        &mut d.detail_author,
-                                                    )
-                                                    .desired_width(190.0),
-                                                );
-                                                ui.label("时间");
-                                                ui.add(
-                                                    egui::TextEdit::singleline(&mut d.detail_time)
+                                                    egui::TextEdit::singleline(&mut d.add_name)
+                                                        .hint_text("feature / main")
                                                         .desired_width(190.0),
                                                 );
-                                                ui.horizontal(|ui| {
-                                                    if ui.button("保存详情").clicked() {
-                                                        apply_commit_detail(d);
-                                                    }
-                                                    if ui.button("取消选中").clicked() {
-                                                        d.selected_commit = None;
-                                                    }
-                                                });
+                                                ui.label("提交说明 / 标签");
+                                                ui.add(
+                                                    egui::TextEdit::singleline(&mut d.add_message)
+                                                        .hint_text("例如：修复登录")
+                                                        .desired_width(190.0),
+                                                );
                                                 ui.separator();
-                                            }
-                                        }
-                                        ui.label("分支 / 提交名");
-                                        ui.add(
-                                            egui::TextEdit::singleline(&mut d.add_name)
-                                                .hint_text("feature / main")
-                                                .desired_width(190.0),
-                                        );
-                                        ui.label("提交说明 / 标签");
-                                        ui.add(
-                                            egui::TextEdit::singleline(&mut d.add_message)
-                                                .hint_text("例如：修复登录")
-                                                .desired_width(190.0),
-                                        );
-                                        ui.separator();
-                                        ui.label("导入时间范围（YYYY-MM-DD）");
-                                        ui.horizontal(|ui| {
-                                            ui.add(
-                                                egui::TextEdit::singleline(&mut d.since_date)
-                                                    .hint_text("起始")
-                                                    .desired_width(86.0),
-                                            );
-                                            ui.label("至");
-                                            ui.add(
-                                                egui::TextEdit::singleline(&mut d.until_date)
-                                                    .hint_text("结束")
-                                                    .desired_width(86.0),
-                                            );
-                                        });
-                                        if ui.button("+ 提交").clicked() {
-                                            let msg = if d.add_message.trim().is_empty() {
-                                                "新提交"
-                                            } else {
-                                                d.add_message.trim()
-                                            };
-                                            insert_event(d, format!("commit {msg}"));
-                                        }
-                                        if ui.button("+ 分支").clicked() {
-                                            d.branch_source =
-                                                crate::render::parse_gitgraph(&d.text)
-                                                    .current_branch;
-                                            if d.add_name.trim().is_empty() {
-                                                d.add_name = "feature".to_string();
-                                            }
-                                            d.branch_kind = "feature".to_string();
-                                            d.branch_picker_open = true;
-                                        }
-                                        if ui.button("切换分支").clicked() {
-                                            d.checkout_picker_open = true;
-                                        }
-                                        if ui.button("合并分支").clicked() {
-                                            d.merge_picker_open = true;
-                                        }
-                                        ui.separator();
-                                        if ui.button("导入仓库").clicked() {
-                                            import_repo(d);
-                                        }
-                                        if !d.repo_hint.is_empty() {
-                                            ui.label(
-                                                egui::RichText::new(&d.repo_hint)
-                                                    .small()
-                                                    .color(theme.dim),
-                                            );
-                                        }
+                                                ui.label("导入时间范围（YYYY-MM-DD）");
+                                                ui.horizontal(|ui| {
+                                                    ui.add(
+                                                        egui::TextEdit::singleline(
+                                                            &mut d.since_date,
+                                                        )
+                                                        .hint_text("起始")
+                                                        .desired_width(86.0),
+                                                    );
+                                                    ui.label("至");
+                                                    ui.add(
+                                                        egui::TextEdit::singleline(
+                                                            &mut d.until_date,
+                                                        )
+                                                        .hint_text("结束")
+                                                        .desired_width(86.0),
+                                                    );
+                                                });
+                                                if ui.button("+ 提交").clicked() {
+                                                    let msg = if d.add_message.trim().is_empty() {
+                                                        "新提交"
+                                                    } else {
+                                                        d.add_message.trim()
+                                                    };
+                                                    insert_event(d, format!("commit {msg}"));
+                                                }
+                                                if ui.button("+ 分支").clicked() {
+                                                    d.branch_source =
+                                                        crate::render::parse_gitgraph(&d.text)
+                                                            .current_branch;
+                                                    if d.add_name.trim().is_empty() {
+                                                        d.add_name = "feature".to_string();
+                                                    }
+                                                    d.branch_kind = "feature".to_string();
+                                                    d.branch_picker_open = true;
+                                                }
+                                                if ui.button("切换分支").clicked() {
+                                                    d.checkout_picker_open = true;
+                                                }
+                                                if ui.button("合并分支").clicked() {
+                                                    d.merge_picker_open = true;
+                                                }
+                                                ui.separator();
+                                                if ui.button("导入仓库").clicked() {
+                                                    import_repo(d);
+                                                }
+                                                if !d.repo_hint.is_empty() {
+                                                    ui.label(
+                                                        egui::RichText::new(&d.repo_hint)
+                                                            .small()
+                                                            .color(theme.dim),
+                                                    );
+                                                }
+                                            });
                                     });
                             },
                         );
@@ -962,11 +986,12 @@ impl MarkdApp {
                 ui.separator();
 
                 // 底部功能区：左侧统计，右侧「取消 / 插入 Git 图」。
-                // 直接钉在窗口底部：Init 等操作改变主区内容后也不会被推下去。
-                let win = ui.max_rect();
+                // 钉在「进入内容时」的窗口底边，不能用此刻的 ui.max_rect()——
+                // 主区内容（Git Init 后详情面板变高、提交变多等）溢出时会把 max_rect
+                // 撑大到可视区之外，footer 跟着被推下去就不显示了。
                 let footer_rect = egui::Rect::from_min_max(
-                    egui::pos2(win.left(), win.bottom() - footer_h),
-                    win.max,
+                    egui::pos2(window_rect.left(), window_rect.bottom() - footer_h),
+                    window_rect.max,
                 );
                 let mut footer_ui = ui.new_child(
                     egui::UiBuilder::new()

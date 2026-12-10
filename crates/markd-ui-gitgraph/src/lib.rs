@@ -252,4 +252,31 @@ mod tests {
             "应显示 7 位短哈希"
         );
     }
+
+    /// 建分支后紧接着的提交必须落在新分支自己的车道上，这样「最新」标记
+    /// 切到该分支时才会画在分支线上，而不是停在 main 那条蓝色竖线上。
+    #[test]
+    fn new_branch_commits_get_their_own_lane_for_latest_marker() {
+        let mut code = String::new();
+        for _ in 0..6 {
+            code.push_str("commit 新提交\n");
+        }
+        code.push_str("branch feature\n");
+        for _ in 0..6 {
+            code.push_str("commit 新提交\n");
+        }
+        code.push_str("checkout feature");
+        let g = parse(&code);
+        let layout = assign_lanes(&g);
+        assert_eq!(g.current_branch, "feature");
+        let tip = g.ref_commit("feature").expect("feature 应有引用");
+        assert_eq!(
+            layout.lanes[tip], 1,
+            "feature 的 tip 应在独立车道，不能在 main 车道"
+        );
+        assert!(
+            layout.lanes[..6].iter().all(|&l| l == 0),
+            "建分支前的提交在 main"
+        );
+    }
 }

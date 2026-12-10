@@ -2163,6 +2163,64 @@ fn git_graph_footer_stays_visible_with_many_commits() {
     );
 }
 
+/// 右侧「插入功能」栏内容溢出时要有独立滚动区，不能把画布和底部按钮顶出窗口。
+/// 选中节点后「节点详情」会展开一整块编辑区，这是最容易触发溢出的场景。
+#[test]
+fn git_graph_insert_panel_has_scroll_when_node_selected() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.detached = false;
+    app.git_graph_dialog.text = (0..40)
+        .map(|i| format!("commit 提交{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    // 选中节点 -> 右侧「节点详情」展开，内容高度超过窗口。
+    app.git_graph_dialog.selected_commit = Some(0);
+
+    // 用 940×640 矮窗口复现右侧栏溢出（独立窗口默认尺寸）。
+    use eframe::App as _;
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(940.0, 640.0),
+        )),
+        ..Default::default()
+    };
+    let mut shapes = Vec::new();
+    for _ in 0..6 {
+        let mut out = ctx.run_ui(input.clone(), |root| {
+            let mut root = egui::Ui::new(
+                root.ctx().clone(),
+                egui::Id::unique("git_graph_scroll_root"),
+                egui::UiBuilder::new(),
+            );
+            app.ui(&mut root, &mut frame);
+        });
+        out.textures_delta.clear();
+        shapes = out.shapes;
+    }
+    let labels: Vec<&str> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    // 右侧栏顶部的编辑框仍可见（未被顶出），底部按钮也没被挤掉。
+    assert!(labels.contains(&"节点详情"), "选中后节点详情应在右侧栏显示");
+    assert!(
+        labels.contains(&"分支 / 提交名"),
+        "右侧栏内容不应被整块裁掉"
+    );
+    assert!(
+        labels.contains(&"取消") && labels.contains(&"插入 Git 图"),
+        "右侧栏溢出时底部按钮不能被顶出窗口"
+    );
+}
+
 /// 没有提交事件时不能写空图进文档。
 #[test]
 fn git_graph_dialog_rejects_empty_history() {

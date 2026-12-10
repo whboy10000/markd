@@ -153,6 +153,8 @@ pub fn parse(code: &str) -> GitGraph {
             }
             let head = heads.get(&current);
             heads.set(&name, head);
+            // 创建分支后即切换到它：编辑器里「建分支 → 接着提交」是连续动作，
+            // 若停在 main，后续提交全落主干，新分支永远没有自己的提交线。
             current = name;
             continue;
         }
