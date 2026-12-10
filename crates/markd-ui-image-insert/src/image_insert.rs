@@ -255,6 +255,14 @@ pub fn relative_to(base: &Path, target: &Path) -> String {
 mod tests {
     use super::*;
 
+    /// 测试结束自动删除临时目录，避免 /tmp 下残留 markd-img-*。
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn temp_dir(tag: &str) -> PathBuf {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -269,6 +277,7 @@ mod tests {
     #[test]
     fn copies_file_into_imgs_and_links_relatively() {
         let root = temp_dir("copy");
+        let _dir_guard = TempDirGuard(root.clone());
         let doc = root.join("note.md");
         std::fs::write(&doc, "").unwrap();
         let src = root.join("a.png");
@@ -298,6 +307,7 @@ mod tests {
     #[test]
     fn links_original_file_when_not_copying() {
         let root = temp_dir("link");
+        let _dir_guard = TempDirGuard(root.clone());
         let doc = root.join("note.md");
         std::fs::write(&doc, "").unwrap();
         let src = root.join("pics/b c.jpg");
@@ -313,6 +323,7 @@ mod tests {
     #[test]
     fn clipboard_image_is_saved_as_png() {
         let root = temp_dir("paste");
+        let _dir_guard = TempDirGuard(root.clone());
         let doc = root.join("note.md");
         std::fs::write(&doc, "").unwrap();
         let pixels = vec![egui::Color32::from_rgb(255, 0, 0); 4];
@@ -363,6 +374,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let root = temp_dir("readonly");
+        let _dir_guard = TempDirGuard(root.clone());
         let doc = root.join("note.md");
         std::fs::write(&doc, "").unwrap();
         let mut perms = std::fs::metadata(&root).unwrap().permissions();
