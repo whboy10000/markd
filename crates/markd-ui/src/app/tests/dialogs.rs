@@ -2125,12 +2125,46 @@ fn git_graph_dialog_layout_has_canvas_and_insert_panel() {
         "导入仓库",
         "变基",
         "远端",
+        "远程", // 新增的远程页签
     ] {
         assert!(
             labels.contains(&want),
             "Git 图弹窗缺少「{want}」：{labels:?}"
         );
     }
+}
+
+/// 远程页签应平铺原弹窗里的全部远程操作按钮，无需再开弹窗。
+#[test]
+fn git_graph_remote_tab_exposes_remote_actions() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.detached = false;
+    app.git_graph_dialog.ribbon_tab = 3; // 远程页签
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..4 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    for want in ["fetch", "pull", "push", "remote add", "关联拉取", "clone"] {
+        assert!(
+            labels.iter().any(|l| l.contains(want)),
+            "远程页签缺少「{want}」按钮：{labels:?}"
+        );
+    }
+    // 远程页签不该再出现「远程仓库」弹窗标题
+    assert!(!labels.iter().any(|l| l == "远程仓库"), "远程操作不应再依赖弹窗");
 }
 
 #[test]

@@ -48,6 +48,209 @@ fn ribbon_button(ui: &mut egui::Ui, icon: &str, label: &str) -> bool {
     resp.clicked()
 }
 
+/// 「远程」页签：把原弹窗里的远程操作平铺到功能区。
+/// 上半区是仓库状态与 fetch 时间，下半区是按钮 + 输入框。
+fn remote_ribbon(ui: &mut egui::Ui, d: &mut GitGraphDialog, theme: &Theme) {
+    let mut fetch_clicked = false;
+    let mut pull_clicked = false;
+    let mut push_clicked = false;
+
+    let repo_display = if d.repo_path.trim().is_empty() {
+        "（未初始化/导入仓库）".to_string()
+    } else {
+        d.repo_path.clone()
+    };
+    let remotes: Vec<crate::render::RemoteInfo> = if d.repo_path.trim().is_empty() {
+        Vec::new()
+    } else {
+        crate::render::list_remotes(std::path::Path::new(d.repo_path.trim())).unwrap_or_default()
+    };
+
+    ui.vertical(|ui| {
+        // 格子按钮（图标在上、文字在下），与插入工具栏风格一致；
+        // 需要填路径的「增/关联/克隆」点击后弹窗输入。
+        ui.horizontal_wrapped(|ui| {
+            if ribbon_button(ui, "取", "fetch") {
+                fetch_clicked = true;
+            }
+            if ribbon_button(ui, "拉", "pull") {
+                pull_clicked = true;
+            }
+            if ribbon_button(ui, "推", "push") {
+                push_clicked = true;
+            }
+            if ribbon_button(ui, "增", "remote add") {
+                d.remote_add_dialog_open = true;
+            }
+            if ribbon_button(ui, "联", "关联拉取") {
+                d.link_pull_dialog_open = true;
+            }
+            if ribbon_button(ui, "克", "clone") {
+                d.clone_dialog_open = true;
+            }
+        });
+        // 状态行
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("仓库：").small());
+            ui.label(egui::RichText::new(&repo_display).small().color(theme.accent));
+            ui.separator();
+            ui.label(
+                egui::RichText::new(&d.last_fetch_label)
+                    .small()
+                    .color(theme.dim),
+            );
+        });
+        let remote_list = if remotes.is_empty() {
+            "（无远程）".to_string()
+        } else {
+            remotes
+                .iter()
+                .map(|r| format!("{} → {}", r.name, r.url))
+                .collect::<Vec<_>>()
+                .join("  ·  ")
+        };
+        ui.label(egui::RichText::new(remote_list).small().color(theme.dim));
+    });
+
+    // fetch / pull / push 不需要路径，直接执行。
+    if fetch_clicked || pull_clicked || push_clicked {
+        let name = remotes
+            .first()
+            .map(|r| r.name.clone())
+            .unwrap_or_else(|| "origin".to_string());
+        if fetch_clicked {
+            run_remote_op(d, |p| crate::render::fetch(p, &name));
+        } else if pull_clicked {
+            run_remote_op(d, |p| crate::render::pull(p, &name));
+        } else {
+            run_remote_op(d, |p| crate::render::push(p, &name));
+        }
+    }
+}
+
+/// 远程操作弹窗：add / 关联拉取 / clone 共用，填完路径再执行。
+fn remote_path_dialogs(ui: &egui::Context, d: &mut GitGraphDialog, theme: &Theme) {
+    // 1) remote add：填名称 + 地址
+    if d.remote_add_dialog_open {
+        let mut open = true;
+        let mut name = d.remote_name.clone();
+        let mut url = d.remote_url.clone();
+        let mut confirm = false;
+        let mut cancel = false;
+        egui::Window::new("添加远程")
+            .id(egui::Id::unique("git_graph_remote_add_dialog"))
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .show(ui, |ui| {
+                ui.label("远程名称");
+                ui.text_edit_singleline(&mut name);
+                ui.label("远程地址（https:// 或本地路径）");
+                ui.text_edit_singleline(&mut url);
+                ui.separator();
+                if ui.button("添加").clicked() {
+                    confirm = true;
+                }
+                if ui.button("取消").clicked() {
+                    cancel = true;
+                }
+            });
+        if cancel {
+            open = false;
+        }
+        d.remote_name = name;
+        d.remote_url = url;
+        d.remote_add_dialog_open = open;
+        if confirm {
+            let name = d.remote_name.clone();
+            let url = d.remote_url.clone();
+            run_remote_op(d, |p| crate::render::add_remote(p, &name, &url));
+            d.remote_add_dialog_open = false;
+        }
+    }
+
+    // 2) 关联拉取 / clone：填仓库地址 + 本地目录
+    for (is_open, is_link, title) in [
+        (&mut d.link_pull_dialog_open, true, "关联远程并拉取"),
+        (&mut d.clone_dialog_open, false, "克隆仓库"),
+    ] {
+        if !*is_open {
+            continue;
+        }
+        let mut open = true;
+        let mut source = d.clone_url.clone();
+        let mut target = d.clone_target.clone();
+        let mut confirm = false;
+        let mut cancel = false;
+        egui::Window::new(title)
+            .id(egui::Id::unique(format!("git_graph_path_dialog_{is_link}")))
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .show(ui, |ui| {
+                ui.label(if is_link {
+                    "远程地址（https:// 或本地仓库路径）"
+                } else {
+                    "仓库地址（https:// 或本地路径）"
+                });
+                ui.text_edit_singleline(&mut source);
+                ui.label("本地目录（不存在则新建；关联拉取时已存在则 fetch）");
+                ui.text_edit_singleline(&mut target);
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(if is_link {
+                        "将远程内容下载到本地并自动显示；已有本地仓库则关联 + fetch。"
+                    } else {
+                        "把远程仓库完整克隆到本地目录并自动显示。"
+                    })
+                    .small()
+                    .color(theme.dim),
+                );
+                if ui.button(title).clicked() {
+                    confirm = true;
+                }
+                if ui.button("取消").clicked() {
+                    cancel = true;
+                }
+            });
+        if cancel {
+            open = false;
+        }
+        d.clone_url = source;
+        d.clone_target = target;
+        *is_open = open;
+        if confirm {
+            let source = d.clone_url.clone();
+            let target = d.clone_target.clone();
+            if source.trim().is_empty() {
+                d.repo_hint = "请先填写仓库地址".to_string();
+            } else if target.trim().is_empty() {
+                d.repo_hint = "请填写本地目录路径".to_string();
+            } else {
+                let dir = std::path::PathBuf::from(target.trim());
+                let result = if is_link {
+                    crate::render::link_and_pull(source.trim(), &dir, "origin")
+                } else {
+                    crate::render::clone(source.trim(), &dir)
+                };
+                match result {
+                    Ok(msg) => {
+                        d.repo_hint = msg;
+                        d.repo_path = dir.to_string_lossy().to_string();
+                        d.last_fetch_label = crate::render::last_fetch_label(&dir);
+                        if let Ok(graph) = crate::render::load_repo(&dir, 200) {
+                            d.text = crate::render::gitgraph_to_source(&graph);
+                            d.selected_line = Some(0);
+                        }
+                    }
+                    Err(err) => d.repo_hint = err,
+                }
+            }
+            *is_open = false;
+        }
+    }
+}
+
 fn is_color_directive_for(line: &str, name: &str) -> bool {
     let Some(rest) = line.trim().strip_prefix("color ") else {
         return false;
@@ -630,7 +833,7 @@ impl MarkdApp {
 
                 // 页签居中，与思维导图一致：开始 / 样式 / 插入 / 导出。
                 ui.horizontal(|ui| {
-                    let labels = ["开始", "样式", "插入", "导出"];
+                    let labels = ["开始", "样式", "插入", "远程", "导出"];
                     let width = labels.len() as f32 * 78.0;
                     ui.add_space(((ui.available_width() - width) * 0.5).max(0.0));
                     for (i, label) in labels.iter().enumerate() {
@@ -660,6 +863,7 @@ impl MarkdApp {
                     0 => 12.0 * 60.0 + 11.0 * 6.0,
                     1 => 430.0,
                     2 => 3.0 * 60.0 + 2.0 * 6.0,
+                    3 => 640.0, // 远程面板：按钮 + 输入框多行，留足避免右侧裁切
                     _ => 2.0 * 60.0 + 6.0,
                 };
                 ui.horizontal(|ui| {
@@ -716,7 +920,7 @@ impl MarkdApp {
                                 d.rebase_picker_open = true;
                             }
                             if ribbon_button(ui, "远", "远端") {
-                                d.remote_picker_open = true;
+                                d.ribbon_tab = 3; // 切到「远程」页签
                             }
                             if ribbon_button(ui, "主", "切 main") {
                                 append_checkout(d, "main");
@@ -802,6 +1006,7 @@ impl MarkdApp {
                                 d.tag_picker_open = true;
                             }
                         }
+                        3 => remote_ribbon(ui, d, theme),
                         _ => {
                             if ribbon_button(ui, "复", "复制源码") {
                                 ui.ctx().copy_text(d.text.clone());
@@ -1391,158 +1596,8 @@ impl MarkdApp {
                 }
                 d.git_init_picker_open = init_open;
 
-                // 远程仓库管理：fetch / pull / push / clone / remote add，
-                // 并显示上次 fetch 时间（远程数据来自上次 fetch 的快照）。
-                let mut remote_open = d.remote_picker_open;
-                if remote_open {
-                    let mut fetch_clicked = false;
-                    let mut pull_clicked = false;
-                    let mut push_clicked = false;
-                    let mut add_clicked = false;
-                    let mut clone_clicked = false;
-                    let mut link_clicked = false;
-                    let mut url = d.remote_url.clone();
-                    let mut rname = d.remote_name.clone();
-                    let mut clone_url = d.clone_url.clone();
-                    let mut clone_target = d.clone_target.clone();
-                    let repo_display = if d.repo_path.trim().is_empty() {
-                        "（未导入仓库）".to_string()
-                    } else {
-                        d.repo_path.clone()
-                    };
-                    let remotes: Vec<crate::render::RemoteInfo> = if d.repo_path.trim().is_empty() {
-                        Vec::new()
-                    } else {
-                        crate::render::list_remotes(std::path::Path::new(d.repo_path.trim()))
-                            .unwrap_or_default()
-                    };
-                    egui::Window::new("远程仓库")
-                        .id(ui.scope_id().with("git_graph_remote_picker"))
-                        .open(&mut remote_open)
-                        .resizable(false)
-                        .collapsible(false)
-                        .show(ui.ctx(), |ui| {
-                            ui.label(format!("仓库：{repo_display}"));
-                            ui.label(
-                                egui::RichText::new(&d.last_fetch_label)
-                                    .small()
-                                    .color(theme.dim),
-                            );
-                            ui.separator();
-                            ui.horizontal(|ui| {
-                                if ui.button("fetch 拉取引用").clicked() {
-                                    fetch_clicked = true;
-                                }
-                                if ui.button("pull 快进").clicked() {
-                                    pull_clicked = true;
-                                }
-                                if ui.button("push 推送").clicked() {
-                                    push_clicked = true;
-                                }
-                            });
-                            ui.separator();
-                            ui.label("已有远程：");
-                            if remotes.is_empty() {
-                                ui.label(egui::RichText::new("（无）").small().color(theme.dim));
-                            }
-                            for r in &remotes {
-                                ui.label(format!("{} → {}", r.name, r.url));
-                            }
-                            ui.label("添加远程");
-                            ui.horizontal(|ui| {
-                                ui.text_edit_singleline(&mut rname);
-                                ui.text_edit_singleline(&mut url);
-                            });
-                            if ui.button("remote add").clicked() {
-                                add_clicked = true;
-                            }
-                            ui.separator();
-                            ui.label("关联远程并拉取（没有本地仓库时，下载远程内容到本地并自动显示）");
-                            ui.label("远程地址（https:// 或本地仓库路径）");
-                            ui.text_edit_singleline(&mut clone_url);
-                            ui.label("本地目录（不存在则新建并下载；已存在则关联+fetch）");
-                            ui.text_edit_singleline(&mut clone_target);
-                            ui.horizontal(|ui| {
-                                if ui.button("关联并拉取").clicked() {
-                                    link_clicked = true;
-                                }
-                                if ui.button("仅 clone").clicked() {
-                                    clone_clicked = true;
-                                }
-                            });
-                        });
-                    d.remote_url = url;
-                    d.remote_name = rname;
-                    d.clone_url = clone_url;
-                    d.clone_target = clone_target;
-                    if fetch_clicked {
-                        let name = remotes
-                            .first()
-                            .map(|r| r.name.clone())
-                            .unwrap_or_else(|| "origin".to_string());
-                        run_remote_op(d, |p| crate::render::fetch(p, &name));
-                    } else if pull_clicked {
-                        let name = remotes
-                            .first()
-                            .map(|r| r.name.clone())
-                            .unwrap_or_else(|| "origin".to_string());
-                        run_remote_op(d, |p| crate::render::pull(p, &name));
-                    } else if push_clicked {
-                        let name = remotes
-                            .first()
-                            .map(|r| r.name.clone())
-                            .unwrap_or_else(|| "origin".to_string());
-                        run_remote_op(d, |p| crate::render::push(p, &name));
-                    } else if add_clicked {
-                        let name = d.remote_name.clone();
-                        let url = d.remote_url.clone();
-                        run_remote_op(d, |p| crate::render::add_remote(p, &name, &url));
-                    } else if link_clicked {
-                        let url = d.clone_url.clone();
-                        let target = d.clone_target.clone();
-                        if url.trim().is_empty() {
-                            d.repo_hint = "请先填写远程地址".to_string();
-                        } else if target.trim().is_empty() {
-                            d.repo_hint = "请填写本地目录路径".to_string();
-                        } else {
-                            let dir = std::path::PathBuf::from(target.trim());
-                            match crate::render::link_and_pull(url.trim(), &dir, "origin") {
-                                Ok(msg) => {
-                                    d.repo_hint = msg;
-                                    d.repo_path = dir.to_string_lossy().to_string();
-                                    d.last_fetch_label = crate::render::last_fetch_label(&dir);
-                                    if let Ok(graph) = crate::render::load_repo(&dir, 200) {
-                                        d.text = crate::render::gitgraph_to_source(&graph);
-                                        d.selected_line = Some(0);
-                                    }
-                                }
-                                Err(err) => d.repo_hint = err,
-                            }
-                        }
-                    } else if clone_clicked {
-                        let url = d.clone_url.clone();
-                        let target = d.clone_target.clone();
-                        if url.trim().is_empty() {
-                            d.repo_hint = "请先填写仓库地址（URL 或本地路径）".to_string();
-                        } else if target.trim().is_empty() {
-                            d.repo_hint = "请填写目标目录路径".to_string();
-                        } else {
-                            let dir = std::path::PathBuf::from(target.trim());
-                            match crate::render::clone(url.trim(), &dir) {
-                                Ok(msg) => {
-                                    d.repo_hint = msg;
-                                    d.repo_path = dir.to_string_lossy().to_string();
-                                    d.last_fetch_label = crate::render::last_fetch_label(&dir);
-                                    if let Ok(graph) = crate::render::load_repo(&dir, 200) {
-                                        d.text = crate::render::gitgraph_to_source(&graph);
-                                    }
-                                }
-                                Err(err) => d.repo_hint = err,
-                            }
-                        }
-                    }
-                }
-                d.remote_picker_open = remote_open;
+                // 远程路径弹窗：add / 关联拉取 / clone 填路径。
+                remote_path_dialogs(ui.ctx(), d, theme);
 
                 // Git Tag 弹窗：给当前选中的提交打版本标签。
                 let mut tag_open = d.tag_picker_open;

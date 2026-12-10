@@ -417,8 +417,6 @@ struct GitGraphDialog {
     rebase_target: String,
     /// 变基后是否把 target 快进到 source（让两个分支完全一致）。
     rebase_fast_forward: bool,
-    /// 远程仓库管理弹窗是否打开，以及 clone / remote add 的输入。
-    remote_picker_open: bool,
     remote_url: String,
     remote_name: String,
     clone_url: String,
@@ -427,6 +425,10 @@ struct GitGraphDialog {
     /// Git Init 弹窗：在指定目录创建真实本地仓库。
     git_init_picker_open: bool,
     git_init_dir: String,
+    /// 远程页签里需要填路径的操作弹窗（增/关联/克隆）。
+    remote_add_dialog_open: bool,
+    link_pull_dialog_open: bool,
+    clone_dialog_open: bool,
     /// 当前仓库上次 fetch 的时间描述（导入仓库时刷新）。
     last_fetch_label: String,
     /// 当前仓库路径（远程操作复用，避免每次弹文件选择框）。
