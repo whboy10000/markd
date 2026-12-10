@@ -202,6 +202,10 @@ pub(crate) fn git_init(d: &mut GitGraphDialog) {
     d.tooltip_pos = None;
     d.tooltip_until = None;
     d.repo_hint.clear();
+    // 画布初始化后不再对应任何磁盘仓库，清掉旧路径，
+    // 避免远程操作误作用到上一次导入的仓库。
+    d.repo_path.clear();
+    d.last_fetch_label.clear();
     d.checkout_picker_open = false;
     d.merge_picker_open = false;
     d.branch_picker_open = false;
@@ -663,7 +667,16 @@ impl MarkdApp {
                     ui.horizontal_wrapped(|ui| match d.ribbon_tab {
                         0 => {
                             if ribbon_button(ui, "初", "Git Init") {
-                                git_init(d);
+                                // 不再直接清空画布：弹窗让用户输入要初始化的目录，
+                                // 真实创建本地仓库，后续远程操作才有落点。
+                                d.git_init_picker_open = true;
+                                if d.git_init_dir.trim().is_empty() {
+                                    d.git_init_dir = std::env::current_dir()
+                                        .unwrap_or_default()
+                                        .join("markd-repo")
+                                        .to_string_lossy()
+                                        .to_string();
+                                }
                             }
                             if ribbon_button(ui, "↑", "上移") {
                                 move_selected(d, -1);
@@ -1325,6 +1338,59 @@ impl MarkdApp {
                 }
                 d.rebase_picker_open = rebase_open;
 
+                // Git Init 弹窗：输入目录 → 真实创建本地仓库并清空画布。
+                // 这样「关联远程并拉取」就有明确的本地仓库落点。
+                let mut init_open = d.git_init_picker_open;
+                if init_open {
+                    let mut dir = d.git_init_dir.clone();
+                    let mut confirm = false;
+                    let mut cancel = false;
+                    egui::Window::new("Git Init · 初始化本地仓库")
+                        .id(ui.scope_id().with("git_graph_init_picker"))
+                        .open(&mut init_open)
+                        .resizable(false)
+                        .collapsible(false)
+                        .show(ui.ctx(), |ui| {
+                            ui.label("选择要初始化的目录（不存在会自动创建）");
+                            ui.text_edit_singleline(&mut dir);
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new("初始化后该目录成为本地仓库，可用「远端」关联并拉取。")
+                                    .small()
+                                    .color(theme.dim),
+                            );
+                            ui.horizontal(|ui| {
+                                if ui.button("初始化").clicked() {
+                                    confirm = true;
+                                }
+                                if ui.button("取消").clicked() {
+                                    cancel = true;
+                                }
+                            });
+                        });
+                    d.git_init_dir = dir.clone();
+                    if confirm {
+                        let target = std::path::PathBuf::from(dir.trim());
+                        if dir.trim().is_empty() {
+                            d.repo_hint = "请填写要初始化的目录".to_string();
+                        } else {
+                            match crate::render::init_repo(&target) {
+                                Ok(msg) => {
+                                    git_init(d);
+                                    d.repo_path = target.to_string_lossy().to_string();
+                                    d.last_fetch_label = crate::render::last_fetch_label(&target);
+                                    d.repo_hint = msg;
+                                }
+                                Err(err) => d.repo_hint = err,
+                            }
+                        }
+                        init_open = false;
+                    } else if cancel {
+                        init_open = false;
+                    }
+                }
+                d.git_init_picker_open = init_open;
+
                 // 远程仓库管理：fetch / pull / push / clone / remote add，
                 // 并显示上次 fetch 时间（远程数据来自上次 fetch 的快照）。
                 let mut remote_open = d.remote_picker_open;
@@ -1334,6 +1400,7 @@ impl MarkdApp {
                     let mut push_clicked = false;
                     let mut add_clicked = false;
                     let mut clone_clicked = false;
+                    let mut link_clicked = false;
                     let mut url = d.remote_url.clone();
                     let mut rname = d.remote_name.clone();
                     let mut clone_url = d.clone_url.clone();
@@ -1390,14 +1457,19 @@ impl MarkdApp {
                                 add_clicked = true;
                             }
                             ui.separator();
-                            ui.label("克隆仓库");
-                            ui.label("仓库地址（https:// 或本地路径）");
+                            ui.label("关联远程并拉取（没有本地仓库时，下载远程内容到本地并自动显示）");
+                            ui.label("远程地址（https:// 或本地仓库路径）");
                             ui.text_edit_singleline(&mut clone_url);
-                            ui.label("目标目录（填路径，自动创建；不要指向已有非空目录）");
+                            ui.label("本地目录（不存在则新建并下载；已存在则关联+fetch）");
                             ui.text_edit_singleline(&mut clone_target);
-                            if ui.button("clone").clicked() {
-                                clone_clicked = true;
-                            }
+                            ui.horizontal(|ui| {
+                                if ui.button("关联并拉取").clicked() {
+                                    link_clicked = true;
+                                }
+                                if ui.button("仅 clone").clicked() {
+                                    clone_clicked = true;
+                                }
+                            });
                         });
                     d.remote_url = url;
                     d.remote_name = rname;
@@ -1425,6 +1497,28 @@ impl MarkdApp {
                         let name = d.remote_name.clone();
                         let url = d.remote_url.clone();
                         run_remote_op(d, |p| crate::render::add_remote(p, &name, &url));
+                    } else if link_clicked {
+                        let url = d.clone_url.clone();
+                        let target = d.clone_target.clone();
+                        if url.trim().is_empty() {
+                            d.repo_hint = "请先填写远程地址".to_string();
+                        } else if target.trim().is_empty() {
+                            d.repo_hint = "请填写本地目录路径".to_string();
+                        } else {
+                            let dir = std::path::PathBuf::from(target.trim());
+                            match crate::render::link_and_pull(url.trim(), &dir, "origin") {
+                                Ok(msg) => {
+                                    d.repo_hint = msg;
+                                    d.repo_path = dir.to_string_lossy().to_string();
+                                    d.last_fetch_label = crate::render::last_fetch_label(&dir);
+                                    if let Ok(graph) = crate::render::load_repo(&dir, 200) {
+                                        d.text = crate::render::gitgraph_to_source(&graph);
+                                        d.selected_line = Some(0);
+                                    }
+                                }
+                                Err(err) => d.repo_hint = err,
+                            }
+                        }
                     } else if clone_clicked {
                         let url = d.clone_url.clone();
                         let target = d.clone_target.clone();

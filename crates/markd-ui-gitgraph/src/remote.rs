@@ -230,6 +230,60 @@ pub fn add_remote(path: &Path, name: &str, url: &str) -> Result<String, String> 
     Ok(format!("已添加远程 {name} → {url}"))
 }
 
+/// 在指定目录初始化一个真实的本地 Git 仓库（git init）。
+/// 目录不存在则创建；已是仓库则直接复用（幂等）。
+pub fn init_repo(dir: &Path) -> Result<String, String> {
+    let path = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("读取当前目录失败：{e}"))?
+            .join(dir)
+    };
+    if !path.exists() {
+        std::fs::create_dir_all(&path).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    match Repository::open(&path) {
+        Ok(_) => Ok(format!("目录「{}」已是 Git 仓库", path.display())),
+        Err(_) => {
+            Repository::init(&path).map_err(|e| format!("初始化仓库失败：{e}"))?;
+            Ok(format!("已初始化本地仓库：{}", path.display()))
+        }
+    }
+}
+
+/// 关联远程并拉取：目标不是仓库则 clone（下载全部内容），
+/// 已是仓库则添加 remote + fetch。返回操作摘要。
+pub fn link_and_pull(source: &str, local: &Path, name: &str) -> Result<String, String> {
+    let source = source.trim();
+    if source.is_empty() {
+        return Err("远程地址不能为空".to_string());
+    }
+    let is_repo = local.join(".git").exists() || Repository::discover(local).is_ok();
+    if !is_repo {
+        // 目标不是仓库：直接把它当 clone 源，下载远程全部内容到本地。
+        let msg = clone(source, local)?;
+        // 裸仓库 HEAD 可能指向不存在的分支，这里不强制 checkout。
+        return Ok(format!("已从远程下载到本地：{msg}"));
+    }
+    // 已是仓库：添加/更新远程引用后 fetch。
+    let repo = Repository::discover(local).map_err(|e| format!("打不开仓库：{e}"))?;
+    if repo.find_remote(name).is_err() {
+        repo.remote(name, source)
+            .map_err(|e| format!("添加远程失败：{e}"))?;
+    }
+    let mut handle = repo
+        .find_remote(name)
+        .map_err(|e| format!("找不到远程「{name}」：{e}"))?;
+    let mut opts = FetchOptions::new();
+    opts.remote_callbacks(callbacks());
+    handle
+        .fetch(&[] as &[&str], Some(&mut opts), None)
+        .map_err(|e| format!("fetch 失败：{e}"))?;
+    record_fetch(&repo);
+    Ok(format!("已关联远程 {name} 并 fetch：{source}"))
+}
+
 /// 计算每条本地分支相对远程跟踪分支的 ahead/behind。
 pub fn track_statuses(path: &Path, remote: &str) -> Result<Vec<TrackStatus>, String> {
     let repo = Repository::discover(path).map_err(|e| format!("找不到 Git 仓库：{e}"))?;
@@ -363,5 +417,73 @@ mod clone_tests {
         assert!(r2.is_err());
         assert!(r2.unwrap_err().contains("不为空"), "非空目标应给清晰错误");
         let _ = std::fs::remove_dir_all(dst);
+    }
+}
+
+#[cfg(test)]
+mod link_pull_tests {
+    use super::*;
+
+    /// 用户场景：Git Init 后的空画布，填远程地址 + 本地目录，
+    /// 「关联并拉取」应把远程内容下载到本地，并能读到提交与远程引用。
+    #[test]
+    fn link_pull_downloads_remote_content() {
+        let src = "/Users/whboy/Desktop/testgitgraph-origin.git";
+        if !std::path::Path::new(src).exists() {
+            return;
+        }
+        let dst = std::path::Path::new("/tmp/markd_link_pull_test");
+        let _ = std::fs::remove_dir_all(dst);
+
+        let msg = link_and_pull(src, dst, "origin").expect("应能关联并拉取");
+        assert!(msg.contains("下载"), "新目录应走 clone 分支：{msg}");
+        assert!(dst.join(".git").exists());
+
+        // 拉取后图里应有远程跟踪分支（裸仓库推送过来的分支）。
+        let repo = Repository::discover(dst).unwrap();
+        let refs = remote_refs(&repo);
+        assert!(!refs.is_empty(), "拉取后应有远程跟踪分支");
+
+        // 对已存在的仓库再次关联：走 add remote + fetch 分支。
+        let msg2 = link_and_pull(src, dst, "origin").expect("再次关联应成功");
+        assert!(msg2.contains("fetch"), "已有仓库应走 fetch：{msg2}");
+        assert!(last_fetch(&repo).is_some(), "fetch 后应记录时间");
+
+        let _ = std::fs::remove_dir_all(dst);
+    }
+}
+
+#[cfg(test)]
+mod init_repo_tests {
+    use super::*;
+
+    /// Git Init 弹窗的核心：在输入目录创建真实仓库，可重复调用（幂等）。
+    #[test]
+    fn init_repo_creates_and_reuses_repository() {
+        let dir = std::path::Path::new("/tmp/markd_init_repo_test");
+        let _ = std::fs::remove_dir_all(dir);
+        let msg = init_repo(dir).expect("应能初始化");
+        assert!(msg.contains("已初始化"), "{msg}");
+        assert!(dir.join(".git").exists());
+        let msg2 = init_repo(dir).expect("重复初始化应幂等");
+        assert!(msg2.contains("已是"), "{msg2}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 完整用户流程：init 空仓库 → 关联远程 → fetch → 读到远程分支。
+    #[test]
+    fn init_then_link_and_pull() {
+        let src = "/Users/whboy/Desktop/testgitgraph-origin.git";
+        if !std::path::Path::new(src).exists() {
+            return;
+        }
+        let local = std::path::Path::new("/tmp/markd_init_then_pull_test");
+        let _ = std::fs::remove_dir_all(local);
+        init_repo(local).unwrap();
+        let msg = link_and_pull(src, local, "origin").expect("应能关联并拉取");
+        assert!(msg.contains("fetch"), "{msg}");
+        let repo = Repository::discover(local).unwrap();
+        assert!(!remote_refs(&repo).is_empty(), "fetch 后应有远程跟踪分支");
+        let _ = std::fs::remove_dir_all(local);
     }
 }
