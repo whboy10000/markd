@@ -320,9 +320,30 @@ pub fn list_remotes(path: &Path) -> Result<Vec<RemoteInfo>, String> {
 /// 添加远程（git remote add）。
 pub fn add_remote(path: &Path, name: &str, url: &str) -> Result<String, String> {
     let repo = Repository::discover(path).map_err(|e| format!("找不到 Git 仓库：{e}"))?;
-    repo.remote(name, url)
-        .map_err(|e| format!("添加远程失败：{e}"))?;
-    Ok(format!("已添加远程 {name} → {url}"))
+    // 已存在同名远程时更新 URL，而不是报错。
+    if repo.find_remote(name).is_ok() {
+        repo.remote_set_url(name, url)
+            .map_err(|e| format!("更新远程地址失败：{e}"))?;
+    } else {
+        repo.remote(name, url)
+            .map_err(|e| format!("添加远程失败：{e}"))?;
+    }
+    // 关联后立即 fetch：让 refs/remotes/* 出现，画布才能显示远程分支名称。
+    // fetch 失败（如远程不可达）不影响关联本身，只提示，不回滚。
+    let mut handle = repo
+        .find_remote(name)
+        .map_err(|e| format!("找不到远程「{name}」：{e}"))?;
+    let mut opts = FetchOptions::new();
+    opts.remote_callbacks(callbacks());
+    let fetch_note = match handle.fetch(&[] as &[&str], Some(&mut opts), None) {
+        Ok(_) => {
+            record_fetch(&repo);
+            let n = remote_refs(&repo).len();
+            format!("，已拉取远程引用（{n} 个分支）")
+        }
+        Err(e) => format!("（关联成功，但拉取失败：{e}）"),
+    };
+    Ok(format!("已关联远程 {name} → {url}{fetch_note}"))
 }
 
 /// 在指定目录初始化一个真实的本地 Git 仓库（git init）。
@@ -817,6 +838,49 @@ mod canvas_sync_tests {
 
         // 再次同步应幂等
         assert_eq!(sync_pending_commits(&local, source).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+
+#[cfg(test)]
+mod add_remote_tests {
+    use super::*;
+
+    /// 关联远程后应自动 fetch，让远程引用出现在画布（否则用户看不到关联效果）。
+    #[test]
+    fn add_remote_fetches_and_graph_shows_remote() {
+        let src = "/Users/whboy/temp_test/model/remote";
+        if !std::path::Path::new(src).exists() {
+            return;
+        }
+        let root = "/tmp/markd_addremote_e2e";
+        let _ = std::fs::remove_dir_all(root);
+        let local = std::path::Path::new(root).join("local");
+        init_repo(&local).unwrap();
+
+        let msg = add_remote(&local, "origin", src).expect("add_remote");
+        assert!(msg.contains("已拉取远程引用"), "应自动 fetch：{msg}");
+        assert!(!remote_refs(&Repository::discover(&local).unwrap()).is_empty());
+
+        // 有提交与空仓库两种情况下，画布都应包含远程分支名
+        for dir in [&local, std::path::Path::new(root).join("empty").as_path()] {
+            if dir != &local {
+                init_repo(dir).unwrap();
+                add_remote(dir, "origin", src).unwrap();
+            }
+            let g = crate::load_repo(dir, 200).unwrap();
+            let remote_names: Vec<&str> = g
+                .refs
+                .iter()
+                .filter(|r| r.is_remote)
+                .map(|r| r.name.as_str())
+                .collect();
+            assert!(
+                remote_names.iter().any(|n| n.contains("origin/main")),
+                "画布应显示 origin/main：{remote_names:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 }
