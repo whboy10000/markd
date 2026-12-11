@@ -411,6 +411,51 @@ struct GitGraphDialog {
     /// Git Tag 弹窗是否打开，以及待填写的版本号。
     tag_picker_open: bool,
     tag_version: String,
+    /// 变基弹窗：把 rebase_source 变基到 rebase_target 之上。
+    rebase_picker_open: bool,
+    rebase_source: String,
+    rebase_target: String,
+    /// 变基后是否把 target 快进到 source（让两个分支完全一致）。
+    rebase_fast_forward: bool,
+    /// 「压缩提交」弹窗：把分支最近 N 个提交合成一个。
+    squash_picker_open: bool,
+    squash_branch: String,
+    squash_count: String,
+    squash_message: String,
+    /// 「提交」弹窗：提交说明 / 作者 / 时间 / ID。
+    commit_dialog_open: bool,
+    commit_dialog_message: String,
+    commit_dialog_author: String,
+    commit_dialog_time: String,
+    commit_dialog_id: String,
+    remote_url: String,
+    remote_name: String,
+    clone_url: String,
+    /// 克隆目标路径（直接在输入框填写，避免原生文件夹对话框卡住）。
+    clone_target: String,
+    /// Git Init 弹窗：在指定目录创建真实本地仓库。
+    git_init_picker_open: bool,
+    git_init_dir: String,
+    /// 远程页签里需要填路径的操作弹窗（增/关联/克隆）。
+    remote_add_dialog_open: bool,
+    link_pull_dialog_open: bool,
+    clone_dialog_open: bool,
+    /// 「查看关联」弹窗：展示本地分支与远程跟踪分支的对应关系。
+    remote_view_open: bool,
+    /// 「初始化远程仓库」弹窗：在指定路径建裸仓库并与当前本地仓库关联。
+    remote_init_open: bool,
+    remote_init_dir: String,
+    /// 「推送分支」弹窗：选本地分支 → 远程分支名。
+    push_dialog_open: bool,
+    push_local_branch: String,
+    push_remote_branch: String,
+    push_remote_name: String,
+    /// 提交模式：false=画布编辑（只改源码，不碰磁盘）；true=真实仓库（git commit 落盘）。
+    commit_mode_real: bool,
+    /// 当前仓库上次 fetch 的时间描述（导入仓库时刷新）。
+    last_fetch_label: String,
+    /// 当前仓库路径（远程操作复用，避免每次弹文件选择框）。
+    repo_path: String,
     /// 顶部功能区页签：0 开始 / 1 插入 / 2 样式。
     ribbon_tab: usize,
     /// 左侧事件大纲是否展开（思维导图那套的 outline 对应物）。

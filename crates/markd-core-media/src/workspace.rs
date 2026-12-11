@@ -653,17 +653,18 @@ pub fn is_image(url: &str) -> bool {
 }
 
 /// 退出时清理本程序产生的缓存文件，避免长期积累成千上万个下载/导出残留。
-/// 只清缓存目录和带 markd 前缀的临时导出目录，不碰用户文档、配置、字体和快照。
+/// 清缓存目录 + 系统临时目录下所有 `markd-` 前缀的条目（视频封面、附件卡片、
+/// 图片导出、PDF/Pandoc 中间产物、导入仓库的临时副本等），不碰用户文档、
+/// 配置、字体和快照。`markd-` 前缀只有本程序使用，不会误删别人的文件。
 pub fn clear_cache() -> usize {
     let mut removed = clear_dir_contents(&Config::dir().join("attachments"));
     let temp = std::env::temp_dir();
     if let Ok(entries) = fs::read_dir(&temp) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            let is_ours = ["markd-pdf-", "markd-pandoc-", "markd-img-"]
-                .iter()
-                .any(|prefix| name.starts_with(prefix));
-            if !is_ours {
+            // 用统一前缀而非白名单：白名单漏一个前缀（如 markd-video- /
+            // markd-att-card-）就会让成百上千个临时目录永久残留。
+            if !name.starts_with("markd-") {
                 continue;
             }
             let path = entry.path();
@@ -719,6 +720,44 @@ mod tests {
         assert_eq!(clear_dir_contents(&dir), 2);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 退出清理必须覆盖所有 markd- 前缀的临时目录，尤其是视频封面和附件卡片——
+    /// 之前白名单漏掉这两个前缀，导致 /tmp 下积累了几百个残留目录。
+    #[test]
+    fn clear_cache_removes_all_markd_temp_prefixes() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp = std::env::temp_dir();
+        let names: Vec<String> = [
+            "markd-video",
+            "markd-att-card",
+            "markd-img",
+            "markd-pdf",
+            "markd-pandoc",
+            "markd-mindmap",
+        ]
+        .iter()
+        .map(|p| format!("{p}-{stamp}"))
+        .collect();
+        for name in &names {
+            let dir = temp.join(name);
+            std::fs::create_dir_all(dir.join("nested")).unwrap();
+            std::fs::write(dir.join("nested/a.txt"), "a").unwrap();
+        }
+        // 一个非 markd 前缀的对照目录必须保留。
+        let other = temp.join(format!("other-app-{stamp}"));
+        std::fs::create_dir_all(&other).unwrap();
+
+        let removed = clear_cache();
+        assert!(removed >= names.len());
+        for name in &names {
+            assert!(!temp.join(name).exists(), "{name} 应被清除");
+        }
+        assert!(other.exists(), "非 markd 前缀不能误删");
+        std::fs::remove_dir_all(other).unwrap();
     }
 
     #[test]

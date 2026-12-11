@@ -2123,10 +2123,214 @@ fn git_graph_dialog_layout_has_canvas_and_insert_panel() {
         "插入 Git 图",
         "取消",
         "导入仓库",
+        "变基",
+        "压缩", // 提交压缩按钮
+        "远端",
+        "远程", // 新增的远程页签
+        "模式:画布", // 提交模式开关，默认画布模式
     ] {
         assert!(
             labels.contains(&want),
             "Git 图弹窗缺少「{want}」：{labels:?}"
+        );
+    }
+}
+
+/// 远程页签应平铺原弹窗里的全部远程操作按钮，无需再开弹窗。
+#[test]
+fn git_graph_remote_tab_exposes_remote_actions() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.detached = false;
+    app.git_graph_dialog.ribbon_tab = 3; // 远程页签
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..4 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    for want in [
+        "fetch",
+        "pull",
+        "push",
+        "remote add",
+        "关联拉取",
+        "clone",
+        "查看关联",
+        "初始化远程",
+    ] {
+        assert!(
+            labels.iter().any(|l| l.contains(want)),
+            "远程页签缺少「{want}」按钮：{labels:?}"
+        );
+    }
+    // 远程页签不该再出现「远程仓库」弹窗标题
+    assert!(!labels.iter().any(|l| l == "远程仓库"), "远程操作不应再依赖弹窗");
+}
+
+/// 画布模式提交应把四个字段写进源码行。
+#[test]
+fn commit_action_writes_all_fields_to_source() {
+    use super::super::dialogs::git_graph::commit_action;
+
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    let d = &mut app.git_graph_dialog;
+    d.detached = false;
+    d.commit_mode_real = false;
+    d.text = "commit 初始提交".to_string();
+    commit_action(d, "修复登录", "张三", "2026-12-11 10:30", "a1b2c3d4");
+
+    assert!(
+        d.text.contains("commit 修复登录|张三|2026-12-11 10:30|a1b2c3d4"),
+        "源码应含四字段：{}",
+        d.text
+    );
+    // 解析后字段各归其位
+    let g = crate::render::parse_gitgraph(&d.text);
+    let last = &g.commits[g.commits.len() - 1];
+    assert_eq!(last.message, "修复登录");
+    assert_eq!(last.author, "张三");
+    assert_eq!(last.time, "2026-12-11 10:30");
+    assert_eq!(last.id, "a1b2c3d4");
+}
+
+/// 「新建提交」弹窗应展示四个字段与默认值。
+#[test]
+fn git_graph_commit_dialog_shows_all_fields() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_git_graph_dialog();
+    let d = &mut app.git_graph_dialog;
+    d.detached = false;
+    d.commit_dialog_open = true;
+    d.commit_dialog_message = "修复登录".to_string();
+    d.commit_dialog_author = "张三".to_string();
+    d.commit_dialog_time = "2026-12-11 10:30".to_string();
+    d.commit_dialog_id = "a1b2c3d4".to_string();
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..4 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    for want in [
+        "新建提交",
+        "提交说明",
+        "提交作者",
+        "提交时间",
+        "提交 ID",
+        "换一个",
+        "修复登录",
+        "张三",
+        "a1b2c3d4",
+    ] {
+        assert!(
+            labels.iter().any(|l| l.contains(want)),
+            "提交弹窗缺少「{want}」：{labels:?}"
+        );
+    }
+}
+
+/// 「推送分支」弹窗应展示本地分支与远程分支输入。
+#[test]
+fn git_graph_push_dialog_shows_branch_selection() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_git_graph_dialog();
+    let d = &mut app.git_graph_dialog;
+    d.detached = false;
+    d.ribbon_tab = 3;
+    d.push_dialog_open = true;
+    d.push_local_branch = "feature/login".to_string();
+    d.push_remote_branch = "feature/login".to_string();
+    d.push_remote_name = "origin".to_string();
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..4 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    for want in [
+        "推送分支到远程",
+        "本地分支",
+        "远程名称",
+        "推送到远程的分支名",
+        "feature/login",
+        "推送",
+    ] {
+        assert!(
+            labels.iter().any(|l| l.contains(want)),
+            "推送弹窗缺少「{want}」：{labels:?}"
+        );
+    }
+}
+
+/// 「查看关联」弹窗应展示本地仓库、远程仓库与分支跟踪关系。
+#[test]
+fn git_graph_remote_view_dialog_shows_tracking_relations() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_git_graph_dialog();
+    let d = &mut app.git_graph_dialog;
+    d.detached = false;
+    d.ribbon_tab = 3;
+    d.repo_path = "/Users/whboy/Desktop/testgitgraph".to_string();
+    d.remote_view_open = true;
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..4 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    for want in [
+        "本地仓库",
+        "已关联的远程",
+        "分支跟踪关系",
+        "origin",
+        "本地分支",
+        "远程跟踪分支",
+    ] {
+        assert!(
+            labels.iter().any(|l| l.contains(want)),
+            "关联弹窗缺少「{want}」：{labels:?}"
         );
     }
 }
@@ -2161,6 +2365,130 @@ fn git_graph_footer_stays_visible_with_many_commits() {
         labels.contains(&"插入 Git 图"),
         "提交很多时底部插入按钮不能消失"
     );
+}
+
+/// 右侧「插入功能」栏内容溢出时要有独立滚动区，不能把画布和底部按钮顶出窗口。
+/// 选中节点后「节点详情」会展开一整块编辑区，这是最容易触发溢出的场景。
+#[test]
+fn git_graph_insert_panel_has_scroll_when_node_selected() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.detached = false;
+    app.git_graph_dialog.text = (0..40)
+        .map(|i| format!("commit 提交{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    // 选中节点 -> 右侧「节点详情」展开，内容高度超过窗口。
+    app.git_graph_dialog.selected_commit = Some(0);
+
+    // 用 940×640 矮窗口复现右侧栏溢出（独立窗口默认尺寸）。
+    use eframe::App as _;
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(940.0, 640.0),
+        )),
+        ..Default::default()
+    };
+    let mut shapes = Vec::new();
+    for _ in 0..6 {
+        let mut out = ctx.run_ui(input.clone(), |root| {
+            let mut root = egui::Ui::new(
+                root.ctx().clone(),
+                egui::Id::unique("git_graph_scroll_root"),
+                egui::UiBuilder::new(),
+            );
+            app.ui(&mut root, &mut frame);
+        });
+        out.textures_delta.clear();
+        shapes = out.shapes;
+    }
+    let labels: Vec<&str> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    // 右侧栏顶部的编辑框仍可见（未被顶出），底部按钮也没被挤掉。
+    assert!(labels.contains(&"节点详情"), "选中后节点详情应在右侧栏显示");
+    assert!(
+        labels.contains(&"+ 提交"),
+        "右侧栏内容不应被整块裁掉（输入框已隐藏，改查其后的按钮）"
+    );
+    assert!(
+        labels.contains(&"取消") && labels.contains(&"插入 Git 图"),
+        "右侧栏溢出时底部按钮不能被顶出窗口"
+    );
+}
+
+/// 开始选项卡的「压缩」入口：把 main 最近 3 个提交合成 1 个。
+#[test]
+fn git_graph_apply_squash_rewrites_source() {
+    use super::super::dialogs::git_graph::apply_squash;
+
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.text =
+        "commit c0\ncommit c1\ncommit c2\ncommit c3".to_string();
+
+    let hint = apply_squash(&mut app.git_graph_dialog, "main", 3, "合并提交");
+    assert!(hint.contains("压缩"), "提示应说明压缩结果：{hint}");
+
+    let g = crate::render::parse_gitgraph(&app.git_graph_dialog.text);
+    // 4 个提交压缩最近 3 个 → 2 个提交
+    assert_eq!(g.commits.len(), 2, "压缩后应只剩 c0 + 新提交");
+    let tip = g.ref_commit("main").expect("main 应存在");
+    assert_eq!(g.commits[tip].message, "合并提交");
+    assert_eq!(g.commits[tip].parents.len(), 1);
+    assert_eq!(g.commits[g.commits[tip].parents[0]].message, "c0");
+}
+
+/// 开始选项卡的「变基」入口：把 feature 的提交接到 main tip 之后。
+#[test]
+fn git_graph_apply_rebase_rewrites_source() {
+    use super::super::dialogs::git_graph::apply_rebase;
+
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.text = "commit c0\ncommit c1\nbranch feature\ncommit f1\ncommit f2\ncheckout main\ncommit c2\ncommit c3".to_string();
+
+    let hint = apply_rebase(&mut app.git_graph_dialog, "feature", "main");
+    assert!(hint.contains("变基"), "提示应说明变基结果：{hint}");
+
+    let g = crate::render::parse_gitgraph(&app.git_graph_dialog.text);
+    let main_tip = g.ref_commit("main").expect("main 应存在");
+    let f2 = g.ref_commit("feature").expect("feature 应存在");
+    let f1 = g.commits[f2].parents[0];
+    assert_eq!(
+        g.commits[f1].parents[0], main_tip,
+        "feature 链应接到 main tip"
+    );
+    assert_eq!(g.commits[f1].message, "f1");
+    assert_eq!(g.commits[f2].message, "f2");
+}
+
+/// 变基后快进合并：两个分支指向同一提交。
+#[test]
+fn git_graph_apply_fast_forward_after_rebase() {
+    use super::super::dialogs::git_graph::{apply_fast_forward, apply_rebase};
+
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.text = "commit c0\ncommit c1\nbranch feature\ncommit f1\ncommit f2\ncheckout main\ncommit c2\ncommit c3".to_string();
+
+    apply_rebase(&mut app.git_graph_dialog, "feature", "main");
+    assert!(apply_fast_forward(
+        &mut app.git_graph_dialog,
+        "feature",
+        "main"
+    ));
+
+    let g = crate::render::parse_gitgraph(&app.git_graph_dialog.text);
+    assert_eq!(g.ref_commit("main"), g.ref_commit("feature"));
 }
 
 /// 没有提交事件时不能写空图进文档。

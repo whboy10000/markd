@@ -43,6 +43,51 @@ impl Commit {
 pub struct BranchRef {
     pub name: String,
     pub commit: usize,
+    /// true = 远程跟踪分支（refs/remotes/origin/*），画虚线空心节点。
+    pub is_remote: bool,
+    /// 本地领先远程的提交数（ahead），用于分裂车道时标注 ↑N。
+    pub ahead: usize,
+    /// 本地落后远程的提交数（behind），用于标注 ↓N。
+    pub behind: usize,
+}
+
+impl BranchRef {
+    /// 普通本地分支引用。
+    pub fn local(name: impl Into<String>, commit: usize) -> Self {
+        Self {
+            name: name.into(),
+            commit,
+            is_remote: false,
+            ahead: 0,
+            behind: 0,
+        }
+    }
+
+    /// 远程跟踪分支引用。
+    pub fn remote(name: impl Into<String>, commit: usize) -> Self {
+        Self {
+            name: name.into(),
+            commit,
+            is_remote: true,
+            ahead: 0,
+            behind: 0,
+        }
+    }
+
+    /// 源码里的 @branch 行：名字带 `origin/` 前缀的当作远程跟踪分支。
+    pub fn remote_ref_if(name: impl Into<String>, commit: usize) -> Self {
+        let name = name.into();
+        if is_remote_name(&name) {
+            Self::remote(name, commit)
+        } else {
+            Self::local(name, commit)
+        }
+    }
+}
+
+/// `origin/xxx` / `upstream/xxx` 这类带远程前缀的名字。
+pub fn is_remote_name(name: &str) -> bool {
+    ["origin/", "upstream/"].iter().any(|p| name.starts_with(p))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -94,6 +139,21 @@ pub fn color_of(graph: &GitGraph, name: &str) -> Color32 {
 }
 
 /// 兼容旧调用：按分支名找引用下标。
+/// 远程跟踪分支的固定色：低饱和洋红/紫，和本地分支色系明显区分；
+/// 即使黑白打印，也靠虚线 + 空心节点区分（颜色只是辅助编码）。
+pub fn remote_color() -> Color32 {
+    Color32::from_rgb(0xA0, 0x55, 0x9E)
+}
+
+/// 按分支名取色：远程名自动用低饱和紫色。
+pub fn branch_color(graph: &GitGraph, name: &str) -> Color32 {
+    if is_remote_name(name) {
+        remote_color()
+    } else {
+        color_of(graph, name)
+    }
+}
+
 pub fn lane_index(graph: &GitGraph, name: &str) -> usize {
     graph
         .refs

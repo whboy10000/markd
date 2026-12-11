@@ -29,6 +29,14 @@ fn find_text(shapes: &[egui::epaint::ClippedShape], want: &str) -> Option<egui::
     })
 }
 
+/// 测试结束自动删除临时目录，避免 /tmp 下累积几百个 markd-video-* 残留。
+struct TempDirGuard(std::path::PathBuf);
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// 临时目录里放一张「封面」，卡片走本地解码，单测不碰网络。
 fn fake_cover_dir() -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -129,6 +137,7 @@ fn video_frame(
 #[test]
 fn video_fence_renders_as_player_card() {
     let dir = fake_cover_dir();
+    let _dir_guard = TempDirGuard(dir.clone());
     let block = fence("video", "https://www.bilibili.com/bangumi/play/ep406221");
     let (actions, shapes, rect) = video_frame(&block, None, &dir, true);
     let t = texts(&shapes);
@@ -162,6 +171,7 @@ fn video_fence_renders_as_player_card() {
 #[test]
 fn clicking_poster_opens_bilibili_page() {
     let dir = fake_cover_dir();
+    let _dir_guard = TempDirGuard(dir.clone());
     let block = fence("video", "https://www.bilibili.com/bangumi/play/ep406221");
     // 第一帧量出卡片矩形，点击落在封面区（卡片上部）。
     let (_, shapes, rect) = video_frame(&block, None, &dir, true);
@@ -191,6 +201,7 @@ fn clicking_poster_opens_bilibili_page() {
 #[test]
 fn video_card_buttons_jump_and_delete() {
     let dir = fake_cover_dir();
+    let _dir_guard = TempDirGuard(dir.clone());
     let block = fence("video", "https://www.bilibili.com/bangumi/play/ep406221");
     let (_, shapes, _) = video_frame(&block, None, &dir, true);
     let edit = find_text(&shapes, "编辑").expect("应有「编辑」按钮");
@@ -218,6 +229,7 @@ fn video_card_buttons_jump_and_delete() {
 #[test]
 fn unparseable_video_fence_stays_code() {
     let dir = fake_cover_dir();
+    let _dir_guard = TempDirGuard(dir.clone());
     let block = fence("video", "这里写视频说明，不是链接");
     let (actions, shapes, _) = video_frame(&block, None, &dir, false);
     let t = texts(&shapes);
@@ -236,6 +248,7 @@ fn unparseable_video_fence_stays_code() {
 #[test]
 fn bilibili_url_in_plain_code_stays_code() {
     let dir = fake_cover_dir();
+    let _dir_guard = TempDirGuard(dir.clone());
     let code = "// https://www.bilibili.com/video/BV1GJ411x7h7\nfn main() {}";
     let block = fence("rust", code);
     let (actions, shapes, _) = video_frame(&block, None, &dir, false);
@@ -251,6 +264,7 @@ fn bilibili_url_in_plain_code_stays_code() {
 #[test]
 fn video_card_is_capped_and_centered() {
     let dir = fake_cover_dir();
+    let _dir_guard = TempDirGuard(dir.clone());
     let block = fence("video", "https://www.bilibili.com/bangumi/play/ep406221");
     let (_, _, rect) = video_frame(&block, None, &dir, true);
     // 面板内边距 12×2 之外就是封面宽（harness 的 max_width = 700，超过上限）。

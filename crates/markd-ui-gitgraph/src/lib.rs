@@ -23,6 +23,9 @@
 mod layout;
 mod model;
 mod paint;
+mod rebase;
+mod squash;
+mod remote;
 mod repo;
 mod source;
 mod table;
@@ -30,6 +33,9 @@ mod table;
 pub use layout::*;
 pub use model::*;
 pub use paint::*;
+pub use rebase::*;
+pub use squash::*;
+pub use remote::*;
 // 对外保留原名，render/app 侧不用跟着改调用点。
 pub use paint::draw_graph as draw_gitgraph;
 pub use repo::*;
@@ -251,5 +257,93 @@ mod tests {
             g.commits.iter().all(|c| c.id.len() == 7),
             "应显示 7 位短哈希"
         );
+    }
+
+    /// 建分支后紧接着的提交必须落在新分支自己的车道上，这样「最新」标记
+    /// 切到该分支时才会画在分支线上，而不是停在 main 那条蓝色竖线上。
+    #[test]
+    fn new_branch_commits_get_their_own_lane_for_latest_marker() {
+        let mut code = String::new();
+        for _ in 0..6 {
+            code.push_str("commit 新提交\n");
+        }
+        code.push_str("branch feature\n");
+        for _ in 0..6 {
+            code.push_str("commit 新提交\n");
+        }
+        code.push_str("checkout feature");
+        let g = parse(&code);
+        let layout = assign_lanes(&g);
+        assert_eq!(g.current_branch, "feature");
+        let tip = g.ref_commit("feature").expect("feature 应有引用");
+        assert_eq!(
+            layout.lanes[tip], 1,
+            "feature 的 tip 应在独立车道，不能在 main 车道"
+        );
+        assert!(
+            layout.lanes[..6].iter().all(|&l| l == 0),
+            "建分支前的提交在 main"
+        );
+    }
+
+    /// 导入仓库的长分支名（feature/hotfix 等）必须错开，不能挤成一团。
+    #[test]
+    fn long_branch_labels_get_wide_lane_gap() {
+        // 截断：超长名字加省略号，短名保持原样。
+        assert_eq!(short_lane_name("main"), "main");
+        assert_eq!(short_lane_name("feature/pay"), "feature/pay");
+        let long = short_lane_name("feature/hotfix/config/2026");
+        assert!(long.ends_with('…'), "超长名字应以省略号结尾：{long}");
+        assert!(long.chars().count() <= 12);
+
+        // 间距：短名用最小 36pt，长名随最宽标签增大，且有上限。
+        assert_eq!(lane_gap_for_widths(&[8.0, 10.0]), 36.0); // 下限
+        let wide = lane_gap_for_widths(&[20.0, 72.0, 55.0]);
+        assert!(wide >= 92.0, "最宽标签 72pt 时间距应 >= 92pt，实际 {wide}");
+        assert!(lane_gap_for_widths(&[500.0]) <= 150.0, "间距必须有上限");
+    }
+
+    /// 同一帧画多张表（文档多个 gitgraph 块 / 弹窗预览）时 widget id 不能撞车，
+    /// 否则 egui 会把整张表刷成 "Second use of widget ID" 红色乱码。
+    #[test]
+    fn multiple_tables_same_frame_have_no_id_clash() {
+        use markd_core_theme::theme::{Theme, ThemeKind};
+        let theme = Theme::get(ThemeKind::Light);
+        let code = "commit c0\ncommit c1\nbranch dev\ncommit c2";
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        for times in [1, 2, 3] {
+            let mut out = ctx.run_ui(input.clone(), |root| {
+                let mut ui = egui::Ui::new(
+                    root.ctx().clone(),
+                    egui::Id::unique("multi_table_root"),
+                    egui::UiBuilder::new(),
+                );
+                for _ in 0..times {
+                    draw_gitgraph_table(&mut ui, code, &theme, None);
+                }
+            });
+            out.textures_delta.clear();
+            let clashes: Vec<String> = out
+                .shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::Shape::Text(t) if t.galley.text().contains("use of widget ID") => {
+                        Some(t.galley.text().to_string())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                clashes.is_empty(),
+                "同帧画 {times} 张表不应有 widget id 冲突：{clashes:?}"
+            );
+        }
     }
 }
