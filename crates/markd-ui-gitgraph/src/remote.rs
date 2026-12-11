@@ -254,7 +254,9 @@ fn canvas_events(source: &str) -> Vec<CanvasEvent> {
                 out.push(CanvasEvent::Checkout(name));
             }
         } else if lower.starts_with("commit") {
-            let msg = t[6..].trim().trim_matches('"').to_string();
+            // 手工提交格式 commit message|author|time|id，落盘只需要 message。
+            let raw = t[6..].trim().trim_matches('"');
+            let msg = raw.split('|').next().unwrap_or("").trim().to_string();
             if !msg.is_empty() {
                 out.push(CanvasEvent::Commit(msg));
             }

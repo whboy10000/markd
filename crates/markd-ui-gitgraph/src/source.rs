@@ -215,14 +215,27 @@ pub fn parse(code: &str) -> GitGraph {
             if let Some(h) = heads.get(&current) {
                 parents.push(h);
             }
-            let id = format!("edit{manual_count}");
-            manual_count += 1;
+            // 手工提交支持四段：commit message|author|time|id
+            // 与 @commit 的 | 分隔约定一致；缺省字段留空，id 缺省时自动生成 editN。
+            let raw = line[6..].trim().trim_matches('"');
+            let mut parts = raw.split('|');
+            let msg = parts.next().unwrap_or("").trim().to_string();
+            let author = parts.next().unwrap_or("").trim().to_string();
+            let time = parts.next().unwrap_or("").trim().to_string();
+            let custom_id = parts.next().unwrap_or("").trim().to_string();
+            let id = if custom_id.is_empty() {
+                let auto = format!("edit{manual_count}");
+                manual_count += 1;
+                auto
+            } else {
+                custom_id
+            };
             let idx = graph.commits.len();
             graph.commits.push(Commit {
                 id: id.clone(),
-                message: line[6..].trim().trim_matches('"').to_string(),
-                author: String::new(),
-                time: String::new(),
+                message: msg,
+                author,
+                time,
                 parents,
             });
             ids.insert(id, idx);
@@ -333,6 +346,28 @@ fn recompute_manual_deltas(graph: &mut GitGraph, advanced: &std::collections::Ha
     }
 }
 
+/// 生成一个 8 位数字+小写字母的随机提交 ID。
+/// 用系统时间做种子的简易伪随机（xorshift），无需额外依赖；
+/// 画布里的 id 只是展示用标识，不参与真实 git 哈希计算。
+pub fn random_commit_id() -> String {
+    const CHARS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9E37_79B9_7F4A_7C15);
+    let mut state = seed ^ (std::process::id() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut out = String::with_capacity(8);
+    for _ in 0..8 {
+        // xorshift64*
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        let r = state.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        out.push(CHARS[((r >> 33) as usize) % CHARS.len()] as char);
+    }
+    out
+}
+
 fn clean(s: &str) -> String {
     s.replace('|', " ").replace(['\r', '\n'], " ")
 }
@@ -413,5 +448,64 @@ mod canvas_ahead_tests {
         let g2 = parse(&src2);
         let main2 = g2.refs.iter().find(|r| r.name == "main").unwrap();
         assert_eq!(main2.ahead, 2, "序列化往返后 ahead 应保留");
+    }
+}
+
+#[cfg(test)]
+mod commit_fields_tests {
+    use super::*;
+
+    #[test]
+    fn manual_commit_parses_all_four_fields() {
+        let src = "commit 修复登录|张三|2026-12-11 10:30|a1B2c3D4";
+        let g = parse(src);
+        assert_eq!(g.commits.len(), 1);
+        let c = &g.commits[0];
+        assert_eq!(c.message, "修复登录");
+        assert_eq!(c.author, "张三");
+        assert_eq!(c.time, "2026-12-11 10:30");
+        assert_eq!(c.id, "a1B2c3D4");
+    }
+
+    #[test]
+    fn manual_commit_without_optional_fields_falls_back() {
+        let src = "commit 仅说明\ncommit 带作者|李四";
+        let g = parse(src);
+        assert_eq!(g.commits.len(), 2);
+        assert_eq!(g.commits[0].id, "edit0");
+        assert!(g.commits[0].author.is_empty());
+        assert_eq!(g.commits[1].id, "edit1");
+        assert_eq!(g.commits[1].author, "李四");
+    }
+
+    #[test]
+    fn manual_commit_fields_survive_source_roundtrip() {
+        let g = parse("commit 消息|王五|2026-01-02|Zx9Yw8Vu");
+        let src = to_source(&g);
+        let g2 = parse(&src);
+        // to_source 会输出 @commit 格式（含全部字段）
+        let c = &g2.commits[0];
+        assert_eq!(c.message, "消息");
+        assert_eq!(c.author, "王五");
+        assert_eq!(c.time, "2026-01-02");
+        assert_eq!(c.id, "Zx9Yw8Vu");
+    }
+}
+
+#[cfg(test)]
+mod random_id_tests {
+    use super::*;
+
+    #[test]
+    fn random_id_is_eight_alphanumeric_lowercase() {
+        for _ in 0..20 {
+            let id = random_commit_id();
+            assert_eq!(id.len(), 8, "ID 应为8位：{id}");
+            assert!(
+                id.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'z').contains(&b)),
+                "ID 只能是数字或小写字母：{id}"
+            );
+        }
     }
 }

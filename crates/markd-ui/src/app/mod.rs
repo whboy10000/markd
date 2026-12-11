@@ -422,6 +422,12 @@ struct GitGraphDialog {
     squash_branch: String,
     squash_count: String,
     squash_message: String,
+    /// 「提交」弹窗：提交说明 / 作者 / 时间 / ID。
+    commit_dialog_open: bool,
+    commit_dialog_message: String,
+    commit_dialog_author: String,
+    commit_dialog_time: String,
+    commit_dialog_id: String,
     remote_url: String,
     remote_name: String,
     clone_url: String,

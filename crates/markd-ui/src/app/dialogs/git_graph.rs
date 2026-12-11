@@ -1019,9 +1019,24 @@ fn insert_event(d: &mut GitGraphDialog, event: String) {
 /// 提交动作按「提交模式」分流：
 /// - 画布编辑模式：只往源码插一行，纯画图，不碰磁盘；
 /// - 真实仓库模式：做真实 git commit 并刷新画布显示本地+远程。
-fn commit_action(d: &mut GitGraphDialog, message: &str) {
+pub(crate) fn commit_action(
+    d: &mut GitGraphDialog,
+    message: &str,
+    author: &str,
+    time: &str,
+    id: &str,
+) {
     if !d.commit_mode_real {
-        insert_event(d, format!("commit {message}"));
+        // 画布模式：把四个字段写进同一行源码（| 分隔），UI 显示时各归其位。
+        let clean = |s: &str| s.trim().replace('|', " ");
+        let line = format!(
+            "commit {}|{}|{}|{}",
+            clean(message),
+            clean(author),
+            clean(time),
+            clean(id)
+        );
+        insert_event(d, line);
         d.repo_hint = "画布模式：已添加到源码（未写入磁盘仓库）".to_string();
         return;
     }
@@ -1041,6 +1056,103 @@ fn commit_action(d: &mut GitGraphDialog, message: &str) {
         }
         Err(err) => d.repo_hint = err,
     }
+}
+
+/// 打开提交弹窗，并预填默认值：说明沿用输入框、作者取系统用户、
+/// 时间取当前、ID 随机 8 位。
+fn open_commit_dialog(d: &mut GitGraphDialog) {
+    d.commit_dialog_open = true;
+    if d.commit_dialog_message.trim().is_empty() && !d.add_message.trim().is_empty() {
+        d.commit_dialog_message = d.add_message.trim().to_string();
+    }
+    if d.commit_dialog_message.trim().is_empty() {
+        d.commit_dialog_message = "新提交".to_string();
+    }
+    if d.commit_dialog_author.trim().is_empty() {
+        d.commit_dialog_author = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "Markd 用户".to_string());
+    }
+    if d.commit_dialog_time.trim().is_empty() {
+        d.commit_dialog_time = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+    }
+    if d.commit_dialog_id.trim().is_empty() {
+        d.commit_dialog_id = crate::render::random_commit_id();
+    }
+}
+
+/// 提交弹窗：填写说明 / 作者 / 时间 / ID 后提交。
+fn commit_dialog(ui: &egui::Context, d: &mut GitGraphDialog, theme: &Theme) {
+    if !d.commit_dialog_open {
+        return;
+    }
+    let mut open = true;
+    let mut msg = d.commit_dialog_message.clone();
+    let mut author = d.commit_dialog_author.clone();
+    let mut time = d.commit_dialog_time.clone();
+    let mut id = d.commit_dialog_id.clone();
+    let mut confirm = false;
+    let mut cancel = false;
+    let mut regen = false;
+    egui::Window::new("新建提交")
+        .id(egui::Id::unique("git_graph_commit_dialog"))
+        .open(&mut open)
+        .resizable(false)
+        .collapsible(false)
+        .show(ui, |ui| {
+            ui.label("提交说明");
+            ui.text_edit_singleline(&mut msg);
+            ui.label("提交作者");
+            ui.text_edit_singleline(&mut author);
+            ui.label("提交时间（YYYY-MM-DD HH:MM）");
+            ui.text_edit_singleline(&mut time);
+            ui.label("提交 ID（8 位数字字母，画布展示用）");
+            ui.horizontal(|ui| {
+                ui.text_edit_singleline(&mut id);
+                if ui.button("换一个").clicked() {
+                    regen = true;
+                }
+            });
+            ui.separator();
+            ui.label(
+                egui::RichText::new(if d.commit_mode_real {
+                    "仓库模式：作者/时间取仓库配置，ID 由 git 生成；此处填写仅画布可见。"
+                } else {
+                    "画布模式：以上四项都会写入画布源码，不会写入磁盘仓库。"
+                })
+                .small()
+                .color(theme.dim),
+            );
+            ui.horizontal(|ui| {
+                if ui.button("提交").clicked() {
+                    confirm = true;
+                }
+                if ui.button("取消").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+    if regen {
+        id = crate::render::random_commit_id();
+    }
+    d.commit_dialog_message = msg.clone();
+    d.commit_dialog_author = author.clone();
+    d.commit_dialog_time = time.clone();
+    d.commit_dialog_id = id.clone();
+    if confirm {
+        if msg.trim().is_empty() {
+            d.repo_hint = "提交说明不能为空".to_string();
+        } else {
+            commit_action(d, &msg, &author, &time, &id);
+            // 提交后清空，下次打开重新生成默认值
+            d.commit_dialog_message.clear();
+            d.commit_dialog_id.clear();
+        }
+        open = false;
+    } else if cancel {
+        open = false;
+    }
+    d.commit_dialog_open = open;
 }
 
 fn commit_edit(d: &mut GitGraphDialog) {
@@ -1391,12 +1503,7 @@ impl MarkdApp {
                                 remove_selected(d);
                             }
                             if ribbon_button(ui, "+", "提交") {
-                                let msg = if d.add_message.trim().is_empty() {
-                                    "新提交".to_string()
-                                } else {
-                                    d.add_message.trim().to_string()
-                                };
-                                commit_action(d, &msg);
+                                open_commit_dialog(d);
                             }
                             // 提交模式开关：画布编辑（只改源码） / 真实仓库（git commit 落盘）。
                             if ribbon_button(
@@ -1760,12 +1867,7 @@ impl MarkdApp {
                                                     );
                                                 });
                                                 if ui.button("+ 提交").clicked() {
-                                                    let msg = if d.add_message.trim().is_empty() {
-                                                        "新提交".to_string()
-                                                    } else {
-                                                        d.add_message.trim().to_string()
-                                                    };
-                                                    commit_action(d, &msg);
+                                                    open_commit_dialog(d);
                                                 }
                                                 if ui.button("+ 分支").clicked() {
                                                     d.branch_source =
@@ -2210,6 +2312,7 @@ impl MarkdApp {
                 remote_view_dialog(ui.ctx(), d, theme);
                 remote_init_dialog(ui.ctx(), d, theme);
                 push_dialog(ui.ctx(), d, theme);
+                commit_dialog(ui.ctx(), d, theme);
 
                 // Git Tag 弹窗：给当前选中的提交打版本标签。
                 let mut tag_open = d.tag_picker_open;

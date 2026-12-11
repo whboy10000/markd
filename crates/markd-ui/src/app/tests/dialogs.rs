@@ -2178,6 +2178,79 @@ fn git_graph_remote_tab_exposes_remote_actions() {
     assert!(!labels.iter().any(|l| l == "远程仓库"), "远程操作不应再依赖弹窗");
 }
 
+/// 画布模式提交应把四个字段写进源码行。
+#[test]
+fn commit_action_writes_all_fields_to_source() {
+    use super::super::dialogs::git_graph::commit_action;
+
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    let d = &mut app.git_graph_dialog;
+    d.detached = false;
+    d.commit_mode_real = false;
+    d.text = "commit 初始提交".to_string();
+    commit_action(d, "修复登录", "张三", "2026-12-11 10:30", "a1b2c3d4");
+
+    assert!(
+        d.text.contains("commit 修复登录|张三|2026-12-11 10:30|a1b2c3d4"),
+        "源码应含四字段：{}",
+        d.text
+    );
+    // 解析后字段各归其位
+    let g = crate::render::parse_gitgraph(&d.text);
+    let last = &g.commits[g.commits.len() - 1];
+    assert_eq!(last.message, "修复登录");
+    assert_eq!(last.author, "张三");
+    assert_eq!(last.time, "2026-12-11 10:30");
+    assert_eq!(last.id, "a1b2c3d4");
+}
+
+/// 「新建提交」弹窗应展示四个字段与默认值。
+#[test]
+fn git_graph_commit_dialog_shows_all_fields() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_git_graph_dialog();
+    let d = &mut app.git_graph_dialog;
+    d.detached = false;
+    d.commit_dialog_open = true;
+    d.commit_dialog_message = "修复登录".to_string();
+    d.commit_dialog_author = "张三".to_string();
+    d.commit_dialog_time = "2026-12-11 10:30".to_string();
+    d.commit_dialog_id = "a1b2c3d4".to_string();
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..4 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    for want in [
+        "新建提交",
+        "提交说明",
+        "提交作者",
+        "提交时间",
+        "提交 ID",
+        "换一个",
+        "修复登录",
+        "张三",
+        "a1b2c3d4",
+    ] {
+        assert!(
+            labels.iter().any(|l| l.contains(want)),
+            "提交弹窗缺少「{want}」：{labels:?}"
+        );
+    }
+}
+
 /// 「推送分支」弹窗应展示本地分支与远程分支输入。
 #[test]
 fn git_graph_push_dialog_shows_branch_selection() {
