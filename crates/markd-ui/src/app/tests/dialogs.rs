@@ -2126,6 +2126,7 @@ fn git_graph_dialog_layout_has_canvas_and_insert_panel() {
         "变基",
         "远端",
         "远程", // 新增的远程页签
+        "模式:画布", // 提交模式开关，默认画布模式
     ] {
         assert!(
             labels.contains(&want),

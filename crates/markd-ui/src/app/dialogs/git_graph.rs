@@ -665,18 +665,23 @@ fn insert_event(d: &mut GitGraphDialog, event: String) {
     d.text = ls.join("\n");
 }
 
-/// 提交动作：已关联磁盘仓库时做真实 git commit 并刷新画布；
-/// 否则维持原来的源码编辑模式（纯画图）。
+/// 提交动作按「提交模式」分流：
+/// - 画布编辑模式：只往源码插一行，纯画图，不碰磁盘；
+/// - 真实仓库模式：做真实 git commit 并刷新画布显示本地+远程。
 fn commit_action(d: &mut GitGraphDialog, message: &str) {
-    if d.repo_path.trim().is_empty() {
+    if !d.commit_mode_real {
         insert_event(d, format!("commit {message}"));
-        d.repo_hint = "已添加到源码（未关联仓库，仅编辑画布）".to_string();
+        d.repo_hint = "画布模式：已添加到源码（未写入磁盘仓库）".to_string();
+        return;
+    }
+    if d.repo_path.trim().is_empty() {
+        d.repo_hint = "真实仓库模式需要先「Git Init」初始化或「导入仓库」".to_string();
         return;
     }
     let path = std::path::PathBuf::from(d.repo_path.trim());
     match crate::render::commit_to_repo(&path, message) {
         Ok(msg) => {
-            d.repo_hint = msg;
+            d.repo_hint = format!("仓库模式：{msg}");
             // 真实提交后重新读取仓库：画布显示本地 + 远程真实状态。
             if let Ok(graph) = crate::render::load_repo(&path, 200) {
                 d.text = crate::render::gitgraph_to_source(&graph);
@@ -1020,7 +1025,7 @@ impl MarkdApp {
                 // 顶部功能区：图标在上、文字在下的格子按钮，整行居中。
                 // 不能用 horizontal_centered：它会吃掉剩余高度，把下面两个面板标题挤出可视区。
                 let estimated_width = match d.ribbon_tab {
-                    0 => 12.0 * 60.0 + 11.0 * 6.0,
+                    0 => 13.0 * 60.0 + 12.0 * 6.0,
                     1 => 430.0,
                     2 => 3.0 * 60.0 + 2.0 * 6.0,
                     3 => 640.0, // 远程面板：按钮 + 输入框多行，留足避免右侧裁切
@@ -1065,6 +1070,23 @@ impl MarkdApp {
                                     d.add_message.trim().to_string()
                                 };
                                 commit_action(d, &msg);
+                            }
+                            // 提交模式开关：画布编辑（只改源码） / 真实仓库（git commit 落盘）。
+                            if ribbon_button(
+                                ui,
+                                if d.commit_mode_real { "库" } else { "画" },
+                                if d.commit_mode_real {
+                                    "模式:仓库"
+                                } else {
+                                    "模式:画布"
+                                },
+                            ) {
+                                d.commit_mode_real = !d.commit_mode_real;
+                                d.repo_hint = if d.commit_mode_real {
+                                    "已切到「真实仓库」模式：点提交会 git commit 落盘".to_string()
+                                } else {
+                                    "已切到「画布编辑」模式：点提交只改源码，不碰磁盘".to_string()
+                                };
                             }
                             if ribbon_button(ui, "合", "合并") {
                                 d.merge_picker_open = true;

@@ -431,6 +431,8 @@ struct GitGraphDialog {
     clone_dialog_open: bool,
     /// 「查看关联」弹窗：展示本地分支与远程跟踪分支的对应关系。
     remote_view_open: bool,
+    /// 提交模式：false=画布编辑（只改源码，不碰磁盘）；true=真实仓库（git commit 落盘）。
+    commit_mode_real: bool,
     /// 当前仓库上次 fetch 的时间描述（导入仓库时刷新）。
     last_fetch_label: String,
     /// 当前仓库路径（远程操作复用，避免每次弹文件选择框）。
