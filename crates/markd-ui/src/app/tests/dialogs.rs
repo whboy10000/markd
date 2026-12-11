@@ -2157,7 +2157,7 @@ fn git_graph_remote_tab_exposes_remote_actions() {
             _ => None,
         })
         .collect();
-    for want in ["fetch", "pull", "push", "remote add", "关联拉取", "clone"] {
+    for want in ["fetch", "pull", "push", "remote add", "关联拉取", "clone", "查看关联"] {
         assert!(
             labels.iter().any(|l| l.contains(want)),
             "远程页签缺少「{want}」按钮：{labels:?}"
@@ -2165,6 +2165,47 @@ fn git_graph_remote_tab_exposes_remote_actions() {
     }
     // 远程页签不该再出现「远程仓库」弹窗标题
     assert!(!labels.iter().any(|l| l == "远程仓库"), "远程操作不应再依赖弹窗");
+}
+
+/// 「查看关联」弹窗应展示本地仓库、远程仓库与分支跟踪关系。
+#[test]
+fn git_graph_remote_view_dialog_shows_tracking_relations() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_git_graph_dialog();
+    let d = &mut app.git_graph_dialog;
+    d.detached = false;
+    d.ribbon_tab = 3;
+    d.repo_path = "/Users/whboy/Desktop/testgitgraph".to_string();
+    d.remote_view_open = true;
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..4 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    for want in [
+        "本地仓库",
+        "已关联的远程",
+        "分支跟踪关系",
+        "origin",
+        "本地分支",
+        "远程跟踪分支",
+    ] {
+        assert!(
+            labels.iter().any(|l| l.contains(want)),
+            "关联弹窗缺少「{want}」：{labels:?}"
+        );
+    }
 }
 
 #[test]

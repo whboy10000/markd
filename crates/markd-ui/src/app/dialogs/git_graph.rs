@@ -88,6 +88,9 @@ fn remote_ribbon(ui: &mut egui::Ui, d: &mut GitGraphDialog, theme: &Theme) {
             if ribbon_button(ui, "克", "clone") {
                 d.clone_dialog_open = true;
             }
+            if ribbon_button(ui, "查", "查看关联") {
+                d.remote_view_open = true;
+            }
         });
         // 状态行
         ui.horizontal(|ui| {
@@ -248,6 +251,141 @@ fn remote_path_dialogs(ui: &egui::Context, d: &mut GitGraphDialog, theme: &Theme
             }
             *is_open = false;
         }
+    }
+}
+
+/// 「查看关联」弹窗：展示本地仓库与远程仓库的关联关系。
+/// 列出每个远程（名称/URL），以及本地分支 → 远程跟踪分支的对应关系与领先/落后。
+fn remote_view_dialog(ui: &egui::Context, d: &mut GitGraphDialog, theme: &Theme) {
+    if !d.remote_view_open {
+        return;
+    }
+    let mut open = true;
+    let mut refresh = false;
+    let mut close_clicked = false;
+
+    // 取数据（只读，不改动 d）。
+    let (repo_display, remotes, statuses, fetch_label) = if d.repo_path.trim().is_empty() {
+        (
+            "（未初始化/导入仓库）".to_string(),
+            Vec::new(),
+            Vec::new(),
+            String::new(),
+        )
+    } else {
+        let path = std::path::Path::new(d.repo_path.trim());
+        let remotes = crate::render::list_remotes(path).unwrap_or_default();
+        let remote_name = remotes
+            .first()
+            .map(|r| r.name.clone())
+            .unwrap_or_else(|| "origin".to_string());
+        let statuses = crate::render::track_statuses(path, &remote_name).unwrap_or_default();
+        (
+            d.repo_path.clone(),
+            remotes,
+            statuses,
+            d.last_fetch_label.clone(),
+        )
+    };
+
+    egui::Window::new("本地 ↔ 远程 关联关系")
+        .id(egui::Id::unique("git_graph_remote_view_dialog"))
+        .open(&mut open)
+        .resizable(true)
+        .default_size(egui::vec2(520.0, 420.0))
+        .collapsible(false)
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new("本地仓库").strong());
+            ui.label(egui::RichText::new(&repo_display).small().color(theme.accent));
+            ui.label(egui::RichText::new(&fetch_label).small().color(theme.dim));
+            ui.separator();
+
+            ui.label(egui::RichText::new("已关联的远程").strong());
+            if remotes.is_empty() {
+                ui.label(
+                    egui::RichText::new("（无远程；点「增」添加，或「关联拉取」下载远程）")
+                        .small()
+                        .color(theme.dim),
+                );
+            } else {
+                for r in &remotes {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(&r.name).small().strong());
+                        ui.label(egui::RichText::new("→").small().color(theme.dim));
+                        ui.label(egui::RichText::new(&r.url).small());
+                    });
+                }
+            }
+            ui.separator();
+
+            ui.label(egui::RichText::new("分支跟踪关系").strong());
+            if statuses.is_empty() {
+                ui.label(
+                    egui::RichText::new("（无分支跟踪信息）")
+                        .small()
+                        .color(theme.dim),
+                );
+            } else {
+                egui::Grid::new("git_graph_track_grid")
+                    .num_columns(4)
+                    .spacing(egui::vec2(12.0, 6.0))
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new("本地分支").small().strong());
+                        ui.label(egui::RichText::new("远程跟踪分支").small().strong());
+                        ui.label(egui::RichText::new("状态").small().strong());
+                        ui.label(egui::RichText::new("提交").small().strong());
+                        ui.end_row();
+                        for st in &statuses {
+                            ui.label(egui::RichText::new(&st.local).small());
+                            ui.label(egui::RichText::new(&st.remote).small());
+                            let (state, color) = if st.ahead == 0 && st.behind == 0 {
+                                ("已同步".to_string(), theme.accent)
+                            } else if st.behind == 0 {
+                                (format!("领先 ↑{}", st.ahead), theme.accent)
+                            } else if st.ahead == 0 {
+                                (format!("落后 ↓{}", st.behind), egui::Color32::from_rgb(0xA0, 0x55, 0x9E))
+                            } else {
+                                (
+                                    format!("偏离 ↑{} ↓{}", st.ahead, st.behind),
+                                    egui::Color32::from_rgb(0xA0, 0x55, 0x9E),
+                                )
+                            };
+                            ui.label(egui::RichText::new(state).small().color(color));
+                            let ids = format!(
+                                "{} → {}",
+                                &st.local_oid.to_string()[..7.min(st.local_oid.to_string().len())],
+                                st.remote_oid
+                                    .map(|o| o.to_string()[..7.min(o.to_string().len())].to_string())
+                                    .unwrap_or_else(|| "无".to_string())
+                            );
+                            ui.label(egui::RichText::new(ids).small().color(theme.dim));
+                            ui.end_row();
+                        }
+                    });
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("刷新").clicked() {
+                    refresh = true;
+                }
+                if ui.button("关闭").clicked() {
+                    close_clicked = true;
+                }
+            });
+        });
+    if close_clicked {
+        open = false;
+    }
+    d.remote_view_open = open;
+    // 「刷新」重新读取仓库状态到画布与状态栏。
+    if refresh && !d.repo_path.trim().is_empty() {
+        let path = std::path::PathBuf::from(d.repo_path.trim());
+        d.last_fetch_label = crate::render::last_fetch_label(&path);
+        if let Ok(graph) = crate::render::load_repo(&path, 200) {
+            d.text = crate::render::gitgraph_to_source(&graph);
+            d.selected_line = Some(0);
+        }
+        d.repo_hint = "关联关系已刷新".to_string();
     }
 }
 
@@ -1598,6 +1736,7 @@ impl MarkdApp {
 
                 // 远程路径弹窗：add / 关联拉取 / clone 填路径。
                 remote_path_dialogs(ui.ctx(), d, theme);
+                remote_view_dialog(ui.ctx(), d, theme);
 
                 // Git Tag 弹窗：给当前选中的提交打版本标签。
                 let mut tag_open = d.tag_picker_open;
