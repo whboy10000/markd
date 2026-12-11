@@ -380,6 +380,34 @@ fn adopt_remote_head(repo: &Repository, remote: &str) -> Option<String> {
     Some(branch)
 }
 
+/// 在指定目录初始化一个裸仓库（git init --bare），作为远程仓库。
+/// 目录不存在则创建；已存在且非空或已是仓库则报错，避免误覆盖。
+/// HEAD 指向 main，与本地默认分支一致。
+pub fn init_bare_repo(dir: &Path) -> Result<String, String> {
+    let path = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("读取当前目录失败：{e}"))?
+            .join(dir)
+    };
+    if path.exists() {
+        let empty = std::fs::read_dir(&path)
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(false);
+        if !empty {
+            return Err(format!("目录「{}」非空，不能初始化远程仓库", path.display()));
+        }
+    } else {
+        std::fs::create_dir_all(&path)
+            .map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let repo = Repository::init_bare(&path)
+        .map_err(|e| format!("初始化远程仓库失败：{e}"))?;
+    let _ = repo.set_head("refs/heads/main");
+    Ok(format!("已初始化远程仓库（裸仓库）：{}（默认分支 main）", path.display()))
+}
+
 /// 在指定目录初始化一个真实的本地 Git 仓库（git init）。
 /// 目录不存在则创建；已是仓库则直接复用（幂等）。
 pub fn init_repo(dir: &Path) -> Result<String, String> {
@@ -1074,6 +1102,51 @@ mod adopt_head_tests {
         let source = "commit 画布提交一\ncommit 画布提交二";
         assert_eq!(sync_pending_commits(&local, source).unwrap(), 2);
         assert!(push(&local, "origin").is_ok(), "有共同祖先后应能快进 push");
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+
+#[cfg(test)]
+mod init_bare_tests {
+    use super::*;
+
+    /// 用户场景：本地 init 空仓库 + 远程 init 裸仓库 → 关联 → 提交同步。
+    #[test]
+    fn init_local_remote_and_sync() {
+        let root = "/tmp/markd_initbare_e2e";
+        let _ = std::fs::remove_dir_all(root);
+        let local = std::path::Path::new(root).join("local");
+        let bare = std::path::Path::new(root).join("remote.git");
+
+        assert!(init_repo(&local).unwrap().contains("默认分支 main"));
+        assert!(init_bare_repo(&bare).unwrap().contains("裸仓库"));
+        assert!(git2::Repository::open_bare(&bare).is_ok());
+        add_remote(&local, "origin", bare.to_str().unwrap()).unwrap();
+
+        // 远程是空的，没有 origin/main 可 adopt，本地 main 保持 unborn
+        let repo = Repository::discover(&local).unwrap();
+        assert!(repo.head().is_err(), "本地 main 应仍是 unborn");
+
+        let source = "commit 第一次提交\ncommit 第二次提交";
+        assert_eq!(sync_pending_commits(&local, source).unwrap(), 2);
+        assert!(push(&local, "origin").is_ok());
+
+        let br = Repository::open_bare(&bare).unwrap();
+        let cnt = br
+            .find_reference("refs/heads/main")
+            .and_then(|r| r.peel_to_commit())
+            .map(|c| c.id())
+            .ok()
+            .and_then(|oid| {
+                let mut w = br.revwalk().ok()?;
+                w.push(oid).ok()?;
+                Some(w.count())
+            })
+            .unwrap_or(0);
+        assert_eq!(cnt, 2, "远程应收到2个提交");
+
+        assert!(init_bare_repo(&bare).is_err(), "非空目录应报错");
         let _ = std::fs::remove_dir_all(root);
     }
 }

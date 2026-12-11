@@ -13,6 +13,67 @@ fn lines(text: &str) -> Vec<String> {
     text.lines().map(str::to_string).collect()
 }
 
+/// 本地仓库默认临时目录（Git Init / 关联拉取的目标）。
+fn default_local_repo_dir() -> String {
+    std::env::temp_dir()
+        .join("markd-local-repo")
+        .to_string_lossy()
+        .to_string()
+}
+
+/// 远程仓库默认临时目录（初始化远程 / 关联的源）。
+fn default_remote_repo_dir() -> String {
+    std::env::temp_dir()
+        .join("markd-remote.git")
+        .to_string_lossy()
+        .to_string()
+}
+
+/// 关联时的远程源默认路径：优先用用户实际初始化过的远程目录。
+fn preferred_remote_source(d: &GitGraphDialog) -> String {
+    if d.remote_init_dir.trim().is_empty() {
+        default_remote_repo_dir()
+    } else {
+        d.remote_init_dir.clone()
+    }
+}
+
+/// 点「增/联/克」按钮时预填默认路径，用户无需手抄目录。
+/// 本地仓库目录与远程临时目录自动衔接：关联拉取直接指向两端。
+pub(super) fn fill_remote_defaults(d: &mut GitGraphDialog, kind: &str) {
+    match kind {
+        "add" => {
+            if d.remote_name.trim().is_empty() {
+                d.remote_name = "origin".to_string();
+            }
+            if d.remote_url.trim().is_empty() {
+                d.remote_url = preferred_remote_source(d);
+            }
+        }
+        "link" => {
+            if d.clone_url.trim().is_empty() {
+                d.clone_url = preferred_remote_source(d);
+            }
+            if d.clone_target.trim().is_empty() {
+                d.clone_target = if d.repo_path.trim().is_empty() {
+                    default_local_repo_dir()
+                } else {
+                    d.repo_path.clone()
+                };
+            }
+        }
+        "clone" => {
+            if d.clone_url.trim().is_empty() {
+                d.clone_url = preferred_remote_source(d);
+            }
+            if d.clone_target.trim().is_empty() {
+                d.clone_target = default_local_repo_dir();
+            }
+        }
+        _ => {}
+    }
+}
+
 /// 与思维导图一致的格子按钮：图标在上、文字在下。
 fn ribbon_button(ui: &mut egui::Ui, icon: &str, label: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(60.0, 48.0), egui::Sense::click());
@@ -81,15 +142,24 @@ fn remote_ribbon(ui: &mut egui::Ui, d: &mut GitGraphDialog, theme: &Theme) {
             }
             if ribbon_button(ui, "增", "remote add") {
                 d.remote_add_dialog_open = true;
+                fill_remote_defaults(d, "add");
             }
             if ribbon_button(ui, "联", "关联拉取") {
                 d.link_pull_dialog_open = true;
+                fill_remote_defaults(d, "link");
             }
             if ribbon_button(ui, "克", "clone") {
                 d.clone_dialog_open = true;
+                fill_remote_defaults(d, "clone");
             }
             if ribbon_button(ui, "查", "查看关联") {
                 d.remote_view_open = true;
+            }
+            if ribbon_button(ui, "远", "初始化远程") {
+                d.remote_init_open = true;
+                if d.remote_init_dir.trim().is_empty() {
+                    d.remote_init_dir = default_remote_repo_dir();
+                }
             }
         });
         // 状态行
@@ -401,6 +471,74 @@ fn remote_view_dialog(ui: &egui::Context, d: &mut GitGraphDialog, theme: &Theme)
         }
         d.repo_hint = "关联关系已刷新".to_string();
     }
+}
+
+/// 「初始化远程仓库」弹窗：建裸仓库，并与当前本地仓库关联。
+/// 这样本地空仓库和远程空仓库就连通了，之后画提交就能 push 同步。
+fn remote_init_dialog(ui: &egui::Context, d: &mut GitGraphDialog, theme: &Theme) {
+    if !d.remote_init_open {
+        return;
+    }
+    let mut open = true;
+    let mut dir = d.remote_init_dir.clone();
+    let mut confirm = false;
+    let mut cancel = false;
+    egui::Window::new("初始化远程仓库")
+        .id(egui::Id::unique("git_graph_remote_init_dialog"))
+        .open(&mut open)
+        .resizable(false)
+        .collapsible(false)
+        .show(ui, |ui| {
+            ui.label("远程仓库目录（将创建为裸仓库，不存在会自动新建）");
+            ui.text_edit_singleline(&mut dir);
+            ui.separator();
+            ui.label(
+                egui::RichText::new("创建后会自动关联到当前本地仓库（origin）。")
+                    .small()
+                    .color(theme.dim),
+            );
+            ui.horizontal(|ui| {
+                if ui.button("创建并关联").clicked() {
+                    confirm = true;
+                }
+                if ui.button("取消").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+    d.remote_init_dir = dir.clone();
+    if cancel {
+        open = false;
+    }
+    if confirm {
+        let target = std::path::PathBuf::from(d.remote_init_dir.trim());
+        if d.remote_init_dir.trim().is_empty() {
+            d.repo_hint = "请填写远程仓库目录".to_string();
+        } else {
+            match crate::render::init_bare_repo(&target) {
+                Ok(msg) => {
+                    let mut hint = msg;
+                    // 当前有关联的本地仓库时，自动把新裸仓库关联为 origin。
+                    if !d.repo_path.trim().is_empty() {
+                        match crate::render::add_remote(
+                            std::path::Path::new(d.repo_path.trim()),
+                            "origin",
+                            target.to_string_lossy().as_ref(),
+                        ) {
+                            Ok(link) => hint.push_str(&format!("；{link}")),
+                            Err(err) => hint.push_str(&format!("；自动关联失败：{err}")),
+                        }
+                    } else {
+                        hint.push_str("；请再点「Git Init」初始化本地仓库并关联");
+                    }
+                    d.repo_hint = hint;
+                }
+                Err(err) => d.repo_hint = err,
+            }
+        }
+        open = false;
+    }
+    d.remote_init_open = open;
 }
 
 fn is_color_directive_for(line: &str, name: &str) -> bool {
@@ -1054,11 +1192,7 @@ impl MarkdApp {
                                 // 真实创建本地仓库，后续远程操作才有落点。
                                 d.git_init_picker_open = true;
                                 if d.git_init_dir.trim().is_empty() {
-                                    d.git_init_dir = std::env::current_dir()
-                                        .unwrap_or_default()
-                                        .join("markd-repo")
-                                        .to_string_lossy()
-                                        .to_string();
+                                    d.git_init_dir = default_local_repo_dir();
                                 }
                             }
                             if ribbon_button(ui, "↑", "上移") {
@@ -1795,6 +1929,7 @@ impl MarkdApp {
                 // 远程路径弹窗：add / 关联拉取 / clone 填路径。
                 remote_path_dialogs(ui.ctx(), d, theme);
                 remote_view_dialog(ui.ctx(), d, theme);
+                remote_init_dialog(ui.ctx(), d, theme);
 
                 // Git Tag 弹窗：给当前选中的提交打版本标签。
                 let mut tag_open = d.tag_picker_open;
@@ -1980,5 +2115,41 @@ impl MarkdApp {
                 Op::Cancel => self.git_graph_dialog.open = false,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod prefill_tests {
+    use super::*;
+
+    #[test]
+    fn fill_remote_defaults_uses_temp_dirs_and_local_repo() {
+        let mut d = GitGraphDialog::default();
+        let local = std::env::temp_dir().join("markd-local-repo");
+        let remote = std::env::temp_dir().join("markd-remote.git");
+        d.repo_path = local.to_string_lossy().to_string();
+        d.remote_init_dir = remote.to_string_lossy().to_string();
+
+        // 关联拉取：源=远程临时目录，目标=当前本地仓库
+        fill_remote_defaults(&mut d, "link");
+        assert_eq!(d.clone_url, remote.to_string_lossy().to_string());
+        assert_eq!(d.clone_target, local.to_string_lossy().to_string());
+
+        // 不覆盖用户已填的值
+        d.clone_url = "custom-url".to_string();
+        fill_remote_defaults(&mut d, "link");
+        assert_eq!(d.clone_url, "custom-url");
+
+        // 无本地仓库时目标用本地临时目录
+        let mut d2 = GitGraphDialog::default();
+        fill_remote_defaults(&mut d2, "clone");
+        assert_eq!(d2.clone_url, default_remote_repo_dir());
+        assert_eq!(d2.clone_target, default_local_repo_dir());
+
+        // remote add：名称 origin + 远程源
+        let mut d3 = GitGraphDialog::default();
+        fill_remote_defaults(&mut d3, "add");
+        assert_eq!(d3.remote_name, "origin");
+        assert_eq!(d3.remote_url, default_remote_repo_dir());
     }
 }

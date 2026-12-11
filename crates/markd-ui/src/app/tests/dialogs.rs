@@ -2158,7 +2158,16 @@ fn git_graph_remote_tab_exposes_remote_actions() {
             _ => None,
         })
         .collect();
-    for want in ["fetch", "pull", "push", "remote add", "关联拉取", "clone", "查看关联"] {
+    for want in [
+        "fetch",
+        "pull",
+        "push",
+        "remote add",
+        "关联拉取",
+        "clone",
+        "查看关联",
+        "初始化远程",
+    ] {
         assert!(
             labels.iter().any(|l| l.contains(want)),
             "远程页签缺少「{want}」按钮：{labels:?}"
