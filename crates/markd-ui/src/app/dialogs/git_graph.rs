@@ -532,6 +532,16 @@ fn remote_init_dialog(ui: &egui::Context, d: &mut GitGraphDialog, theme: &Theme)
                         hint.push_str("；请再点「Git Init」初始化本地仓库并关联");
                     }
                     d.repo_hint = hint;
+                    // 关联成功后必须重新读取仓库：画布显示的是 d.text 源码快照，
+                    // 不 reload 就看不到刚 fetch 出来的 origin/* 远程分支。
+                    if !d.repo_path.trim().is_empty() {
+                        let path = std::path::PathBuf::from(d.repo_path.trim());
+                        d.last_fetch_label = crate::render::last_fetch_label(&path);
+                        if let Ok(graph) = crate::render::load_repo(&path, 200) {
+                            d.text = crate::render::gitgraph_to_source(&graph);
+                            d.selected_line = Some(0);
+                        }
+                    }
                 }
                 Err(err) => d.repo_hint = err,
             }
