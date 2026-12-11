@@ -2066,8 +2066,24 @@ impl MarkdApp {
                             }
                         });
                     if let Some(name) = picked {
-                        let msg = d.add_message.clone();
-                        append_merge(d, &name, &msg);
+                        let graph = crate::render::parse_gitgraph(&d.text);
+                        let current = graph.current_branch.clone();
+                        let current_branch = if current.trim().is_empty() {
+                            "main".to_string()
+                        } else {
+                            current
+                        };
+                        // 已合并过就不再重复插入 merge 事件：
+                        // 连续点两次合并会产生重复提交，甚至触发画布渲染问题。
+                        if crate::render::is_branch_ancestor(&graph, &name, &current_branch) {
+                            d.repo_hint = format!(
+                                "「{name}」已合并进「{current_branch}」，无需再次合并"
+                            );
+                        } else {
+                            let msg = d.add_message.clone();
+                            append_merge(d, &name, &msg);
+                            d.repo_hint = format!("已把「{name}」合并进「{current_branch}」");
+                        }
                         merge_open = false;
                     }
                 }

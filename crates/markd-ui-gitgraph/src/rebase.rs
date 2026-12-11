@@ -117,6 +117,16 @@ pub fn rebase_graph(graph: &GitGraph, branch: &str, onto: &str) -> Result<Rebase
     })
 }
 
+/// 判断 `ancestor` 分支的 tip 是否是 `branch` 分支 tip 的祖先。
+/// 若为真，说明 `ancestor` 已经合并进 `branch`（合并提交会把 source
+/// 作为第二父节点，因此 source tip 会进入当前分支的祖先集合）。
+pub fn is_branch_ancestor(graph: &GitGraph, ancestor: &str, branch: &str) -> bool {
+    let (Some(a), Some(b)) = (graph.ref_commit(ancestor), graph.ref_commit(branch)) else {
+        return false;
+    };
+    ancestors_set(graph, b).contains(&a)
+}
+
 /// 快进合并：若 `onto` 的 tip 是 `source` tip 的祖先，把 onto 引用直接移到 source tip。
 /// 返回 None 表示不能快进（需要生成真正的合并提交）。
 pub fn fast_forward_merge(graph: &GitGraph, source: &str, onto: &str) -> Option<GitGraph> {
@@ -209,5 +219,28 @@ mod tests {
         let r = rebase_graph(&g, "feature", "main").unwrap();
         assert_eq!(r.replayed, 0);
         assert_eq!(r.graph, g);
+    }
+}
+
+#[cfg(test)]
+mod merge_ancestor_tests {
+    use super::*;
+    use crate::parse;
+
+    #[test]
+    fn merged_branch_is_detected_as_ancestor() {
+        let src = "commit c0\nbranch feature\ncommit f1\ncheckout main\ncommit c1";
+        let g = parse(src);
+        assert!(!is_branch_ancestor(&g, "feature", "main"), "合并前应不是祖先");
+    }
+
+    #[test]
+    fn after_merge_source_becomes_ancestor_of_current() {
+        let src = "commit c0\nbranch feature\ncommit f1\ncheckout main\ncommit c1\nmerge feature 合并";
+        let g = parse(src);
+        assert!(
+            is_branch_ancestor(&g, "feature", "main"),
+            "合并后 feature 应成为 main 的祖先"
+        );
     }
 }
