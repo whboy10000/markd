@@ -49,12 +49,18 @@ extract_binary() {
         unzip -p "$archive" "$member" > "$out.part"
       elif command -v powershell.exe >/dev/null 2>&1; then
         # Git Bash 未必带 unzip；Windows runner 一定有 PowerShell。
+        # 不用 Expand-Archive：PowerShell 7 里 Microsoft.PowerShell.Archive
+        # 调用的 ExtractToDirectory 三参数重载在部分 .NET 版本不存在，
+        # 报 "Cannot find an overload for ExtractToDirectory and argument count 3"。
+        # 改直接调 .NET 的两参数重载，兼容 Windows PowerShell 5 与 PowerShell 7。
         local tmpdir
         tmpdir="$(mktemp -d)"
+        # 两参数 ExtractToDirectory 要求目标目录不存在，用 tmpdir 下一个新子目录
+        extractdir="$tmpdir/extract"
         powershell.exe -NoProfile -Command \
-          "Expand-Archive -LiteralPath '$(cygpath -w "$archive")' -DestinationPath '$(cygpath -w "$tmpdir")' -Force" >/dev/null
-        cp "$tmpdir/$member_hint" "$out.part" 2>/dev/null \
-          || cp "$tmpdir/$(basename "$member_hint")" "$out.part"
+          "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('$(cygpath -w "$archive")', '$(cygpath -w "$extractdir")')" >/dev/null
+        cp "$extractdir/$member_hint" "$out.part" 2>/dev/null \
+          || cp "$extractdir/$(basename "$member_hint")" "$out.part"
         rm -rf "$tmpdir"
       else
         echo "需要 unzip 或 PowerShell 来解压 $archive" >&2

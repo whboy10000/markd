@@ -2297,6 +2297,28 @@ fn git_graph_push_dialog_shows_branch_selection() {
 /// 「查看关联」弹窗应展示本地仓库、远程仓库与分支跟踪关系。
 #[test]
 fn git_graph_remote_view_dialog_shows_tracking_relations() {
+    // 用临时仓库而非开发者本机路径：CI 上没有 Desktop/testgitgraph，
+    // 硬编码路径会让测试在 CI 挂掉（本地却能过）。
+    let root = std::env::temp_dir().join(format!(
+        "markd-remote-view-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0)
+    ));
+    let local = root.join("local");
+    let remote = root.join("origin.git");
+    let _ = std::fs::remove_dir_all(&root);
+    crate::render::init_repo(&local).expect("建本地仓库");
+    crate::render::init_bare_repo(&remote).expect("建远程仓库");
+    crate::render::add_remote(&local, "origin", remote.to_string_lossy().as_ref())
+        .expect("关联远程");
+    // 造一个提交并 push，建立真实的分支跟踪关系，
+    // 否则 track_statuses 为空，弹窗不渲染"本地分支/远程跟踪分支"表头。
+    crate::render::commit_to_repo(&local, "初始提交").expect("造提交");
+    crate::render::push(&local, "origin").expect("push 建立跟踪");
+
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -2305,7 +2327,7 @@ fn git_graph_remote_view_dialog_shows_tracking_relations() {
     let d = &mut app.git_graph_dialog;
     d.detached = false;
     d.ribbon_tab = 3;
-    d.repo_path = "/Users/whboy/Desktop/testgitgraph".to_string();
+    d.repo_path = local.to_string_lossy().to_string();
     d.remote_view_open = true;
 
     let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
@@ -2333,6 +2355,7 @@ fn git_graph_remote_view_dialog_shows_tracking_relations() {
             "关联弹窗缺少「{want}」：{labels:?}"
         );
     }
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
