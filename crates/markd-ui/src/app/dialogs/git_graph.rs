@@ -1069,20 +1069,6 @@ fn remove_selected(d: &mut GitGraphDialog) {
     d.text = ls.join("\n");
 }
 
-fn move_selected(d: &mut GitGraphDialog, delta: isize) {
-    let Some(i) = d.selected_line else {
-        return;
-    };
-    let mut ls = lines(&d.text);
-    let j = i as isize + delta;
-    if j < 0 || j as usize >= ls.len() {
-        return;
-    }
-    ls.swap(i, j as usize);
-    d.selected_line = Some(j as usize);
-    d.text = ls.join("\n");
-}
-
 fn apply_lane_color(d: &mut GitGraphDialog) {
     let name = d.lane_name.trim();
     if name.is_empty() {
@@ -1376,7 +1362,7 @@ impl MarkdApp {
                 // 顶部功能区：图标在上、文字在下的格子按钮，整行居中。
                 // 不能用 horizontal_centered：它会吃掉剩余高度，把下面两个面板标题挤出可视区。
                 let estimated_width = match d.ribbon_tab {
-                    0 => 14.0 * 60.0 + 13.0 * 6.0,
+                    0 => 12.0 * 60.0 + 11.0 * 6.0,
                     1 => 430.0,
                     2 => 3.0 * 60.0 + 2.0 * 6.0,
                     3 => 640.0, // 远程面板：按钮 + 输入框多行，留足避免右侧裁切
@@ -1393,12 +1379,6 @@ impl MarkdApp {
                                 if d.git_init_dir.trim().is_empty() {
                                     d.git_init_dir = default_local_repo_dir();
                                 }
-                            }
-                            if ribbon_button(ui, "↑", "上移") {
-                                move_selected(d, -1);
-                            }
-                            if ribbon_button(ui, "↓", "下移") {
-                                move_selected(d, 1);
                             }
                             if ribbon_button(ui, "改", "改行")
                                 && let Some(i) = d.selected_line
