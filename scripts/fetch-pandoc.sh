@@ -59,8 +59,16 @@ extract_binary() {
         extractdir="$tmpdir/extract"
         powershell.exe -NoProfile -Command \
           "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('$(cygpath -w "$archive")', '$(cygpath -w "$extractdir")')" >/dev/null
-        cp "$extractdir/$member_hint" "$out.part" 2>/dev/null \
-          || cp "$extractdir/$(basename "$member_hint")" "$out.part"
+        # 官方包成员带版本目录（pandoc-3.14/bin/pandoc.exe），
+        # 不能只拼 member_hint；按 basename 在解压目录里递归找。
+        local found
+        found="$(find "$extractdir" -type f -name "$(basename "$member_hint")" | head -n 1)"
+        test -n "$found" || {
+          echo "解压后找不到 $(basename "$member_hint")：$archive" >&2
+          rm -rf "$tmpdir"
+          exit 1
+        }
+        cp "$found" "$out.part"
         rm -rf "$tmpdir"
       else
         echo "需要 unzip 或 PowerShell 来解压 $archive" >&2
