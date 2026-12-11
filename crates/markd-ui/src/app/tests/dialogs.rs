@@ -2416,8 +2416,8 @@ fn git_graph_insert_panel_has_scroll_when_node_selected() {
     // 右侧栏顶部的编辑框仍可见（未被顶出），底部按钮也没被挤掉。
     assert!(labels.contains(&"节点详情"), "选中后节点详情应在右侧栏显示");
     assert!(
-        labels.contains(&"分支 / 提交名"),
-        "右侧栏内容不应被整块裁掉"
+        labels.contains(&"+ 提交"),
+        "右侧栏内容不应被整块裁掉（输入框已隐藏，改查其后的按钮）"
     );
     assert!(
         labels.contains(&"取消") && labels.contains(&"插入 Git 图"),

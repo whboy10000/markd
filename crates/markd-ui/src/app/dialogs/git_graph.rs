@@ -1835,37 +1835,9 @@ impl MarkdApp {
                                                         ui.separator();
                                                     }
                                                 }
-                                                ui.label("分支 / 提交名");
-                                                ui.add(
-                                                    egui::TextEdit::singleline(&mut d.add_name)
-                                                        .hint_text("feature / main")
-                                                        .desired_width(190.0),
-                                                );
-                                                ui.label("提交说明 / 标签");
-                                                ui.add(
-                                                    egui::TextEdit::singleline(&mut d.add_message)
-                                                        .hint_text("例如：修复登录")
-                                                        .desired_width(190.0),
-                                                );
-                                                ui.separator();
-                                                ui.label("导入时间范围（YYYY-MM-DD）");
-                                                ui.horizontal(|ui| {
-                                                    ui.add(
-                                                        egui::TextEdit::singleline(
-                                                            &mut d.since_date,
-                                                        )
-                                                        .hint_text("起始")
-                                                        .desired_width(86.0),
-                                                    );
-                                                    ui.label("至");
-                                                    ui.add(
-                                                        egui::TextEdit::singleline(
-                                                            &mut d.until_date,
-                                                        )
-                                                        .hint_text("结束")
-                                                        .desired_width(86.0),
-                                                    );
-                                                });
+                                                // 分支/提交名、提交说明、导入时间范围三个输入框
+                                                // 暂时隐藏（用户反馈用不到）；字段与功能逻辑保留，
+                                                // 按钮改用默认/弹窗输入。
                                                 if ui.button("+ 提交").clicked() {
                                                     open_commit_dialog(d);
                                                 }
