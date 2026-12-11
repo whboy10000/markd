@@ -665,6 +665,28 @@ fn insert_event(d: &mut GitGraphDialog, event: String) {
     d.text = ls.join("\n");
 }
 
+/// 提交动作：已关联磁盘仓库时做真实 git commit 并刷新画布；
+/// 否则维持原来的源码编辑模式（纯画图）。
+fn commit_action(d: &mut GitGraphDialog, message: &str) {
+    if d.repo_path.trim().is_empty() {
+        insert_event(d, format!("commit {message}"));
+        d.repo_hint = "已添加到源码（未关联仓库，仅编辑画布）".to_string();
+        return;
+    }
+    let path = std::path::PathBuf::from(d.repo_path.trim());
+    match crate::render::commit_to_repo(&path, message) {
+        Ok(msg) => {
+            d.repo_hint = msg;
+            // 真实提交后重新读取仓库：画布显示本地 + 远程真实状态。
+            if let Ok(graph) = crate::render::load_repo(&path, 200) {
+                d.text = crate::render::gitgraph_to_source(&graph);
+                d.selected_line = Some(0);
+            }
+        }
+        Err(err) => d.repo_hint = err,
+    }
+}
+
 fn commit_edit(d: &mut GitGraphDialog) {
     let Some(i) = d.editing_line else {
         return;
@@ -1038,11 +1060,11 @@ impl MarkdApp {
                             }
                             if ribbon_button(ui, "+", "提交") {
                                 let msg = if d.add_message.trim().is_empty() {
-                                    "新提交"
+                                    "新提交".to_string()
                                 } else {
-                                    d.add_message.trim()
+                                    d.add_message.trim().to_string()
                                 };
-                                insert_event(d, format!("commit {msg}"));
+                                commit_action(d, &msg);
                             }
                             if ribbon_button(ui, "合", "合并") {
                                 d.merge_picker_open = true;
@@ -1379,11 +1401,11 @@ impl MarkdApp {
                                                 });
                                                 if ui.button("+ 提交").clicked() {
                                                     let msg = if d.add_message.trim().is_empty() {
-                                                        "新提交"
+                                                        "新提交".to_string()
                                                     } else {
-                                                        d.add_message.trim()
+                                                        d.add_message.trim().to_string()
                                                     };
-                                                    insert_event(d, format!("commit {msg}"));
+                                                    commit_action(d, &msg);
                                                 }
                                                 if ui.button("+ 分支").clicked() {
                                                     d.branch_source =

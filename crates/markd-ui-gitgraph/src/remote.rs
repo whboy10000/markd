@@ -152,6 +152,40 @@ pub fn push(path: &Path, remote: &str) -> Result<String, String> {
     Ok(format!("已 push {branch_name} → {remote}/{branch_name}"))
 }
 
+/// 在当前分支创建一个真实的本地提交（空提交，仅用于模拟历史）。
+/// 仓库还没有提交（unborn HEAD）时也能工作：HEAD 指向的分支会被建立。
+pub fn commit_to_repo(path: &Path, message: &str) -> Result<String, String> {
+    let repo = Repository::discover(path).map_err(|e| format!("找不到 Git 仓库：{e}"))?;
+    let msg = message.trim();
+    if msg.is_empty() {
+        return Err("提交说明不能为空".to_string());
+    }
+    // 作者信息优先用仓库配置，回退到默认值。
+    let sig = repo.signature().unwrap_or_else(|_| {
+        git2::Signature::now("Markd 用户", "markd@example.com")
+            .unwrap_or_else(|_| git2::Signature::now("Git User", "git@example.com").unwrap())
+    });
+    let tree_id = repo
+        .index()
+        .and_then(|mut i| i.write_tree())
+        .map_err(|e| format!("写树失败：{e}"))?;
+    let tree = repo
+        .find_tree(tree_id)
+        .map_err(|e| format!("读树失败：{e}"))?;
+    let parents = match repo.head() {
+        Ok(head) => match head.peel_to_commit() {
+            Ok(c) => vec![c],
+            Err(_) => Vec::new(),
+        },
+        Err(_) => Vec::new(),
+    };
+    let parent_refs: Vec<&git2::Commit> = parents.iter().collect();
+    let oid = repo
+        .commit(Some("HEAD"), &sig, &sig, msg, &tree, &parent_refs)
+        .map_err(|e| format!("提交失败：{e}"))?;
+    Ok(format!("已提交 {} {}", &oid.to_string()[..7], msg))
+}
+
 /// git clone：克隆 URL 到指定目录。
 pub fn clone(source: &str, into: &Path) -> Result<String, String> {
     let source = source.trim();
@@ -256,8 +290,14 @@ pub fn init_repo(dir: &Path) -> Result<String, String> {
     match Repository::open(&path) {
         Ok(_) => Ok(format!("目录「{}」已是 Git 仓库", path.display())),
         Err(_) => {
-            Repository::init(&path).map_err(|e| format!("初始化仓库失败：{e}"))?;
-            Ok(format!("已初始化本地仓库：{}", path.display()))
+            let repo = Repository::init(&path).map_err(|e| format!("初始化仓库失败：{e}"))?;
+            // 统一用 main 作为默认分支，与主流远程默认分支一致，
+            // 否则本地 master 与远程 main 对不上，push/fetch 看起来"没反应"。
+            let _ = repo.set_head("refs/heads/main");
+            Ok(format!(
+                "已初始化本地仓库：{}（默认分支 main）",
+                path.display()
+            ))
         }
     }
 }
@@ -618,5 +658,62 @@ mod local_branch_restore_tests {
         let _ = std::fs::remove_dir_all(src);
         let _ = std::fs::remove_dir_all(work);
         let _ = std::fs::remove_dir_all(seed);
+    }
+}
+
+
+#[cfg(test)]
+mod commit_push_tests {
+    use super::*;
+
+    /// 用户场景：Git Init 建空仓库 → 关联远程 → 在界面提交 → push。
+    /// 验证提交真实写入磁盘、push 更新远程、状态恢复同步。
+    #[test]
+    fn commit_then_push_updates_remote() {
+        let root = "/tmp/markd_commit_push_e2e";
+        let _ = std::fs::remove_dir_all(root);
+        let bare = std::path::Path::new(root).join("origin.git");
+        let local = std::path::Path::new(root).join("local");
+
+        let origin_repo = git2::Repository::init_bare(&bare).unwrap();
+        let _ = origin_repo.set_head("refs/heads/main");
+
+        init_repo(&local).unwrap();
+        let repo = Repository::discover(&local).unwrap();
+        let head_ref = repo.find_reference("HEAD").unwrap();
+        assert_eq!(head_ref.symbolic_target().unwrap(), "refs/heads/main");
+        add_remote(&local, "origin", bare.to_str().unwrap()).unwrap();
+
+        for i in 1..=3 {
+            commit_to_repo(&local, &format!("本地提交{i}")).expect("commit");
+        }
+        let repo = Repository::discover(&local).unwrap();
+        let count = repo
+            .revwalk()
+            .and_then(|mut w| {
+                w.push_head()?;
+                Ok(w.count())
+            })
+            .unwrap_or(0);
+        assert_eq!(count, 3, "本地应有3个提交");
+
+        push(&local, "origin").expect("push");
+        let origin_repo = Repository::open_bare(&bare).unwrap();
+        let remote_count = origin_repo
+            .find_reference("refs/heads/main")
+            .and_then(|r| r.peel_to_commit())
+            .map(|c| c.id())
+            .ok()
+            .and_then(|oid| {
+                let mut w = origin_repo.revwalk().ok()?;
+                w.push(oid).ok()?;
+                Some(w.count())
+            })
+            .unwrap_or(0);
+        assert_eq!(remote_count, 3, "远程应收到3个提交");
+
+        let st = track_statuses(&local, "origin").unwrap();
+        assert!(st.iter().any(|s| s.local == "main" && s.ahead == 0 && s.behind == 0));
+        let _ = std::fs::remove_dir_all(root);
     }
 }
