@@ -434,6 +434,11 @@ struct GitGraphDialog {
     /// 「初始化远程仓库」弹窗：在指定路径建裸仓库并与当前本地仓库关联。
     remote_init_open: bool,
     remote_init_dir: String,
+    /// 「推送分支」弹窗：选本地分支 → 远程分支名。
+    push_dialog_open: bool,
+    push_local_branch: String,
+    push_remote_branch: String,
+    push_remote_name: String,
     /// 提交模式：false=画布编辑（只改源码，不碰磁盘）；true=真实仓库（git commit 落盘）。
     commit_mode_real: bool,
     /// 当前仓库上次 fetch 的时间描述（导入仓库时刷新）。

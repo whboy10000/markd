@@ -114,7 +114,6 @@ fn ribbon_button(ui: &mut egui::Ui, icon: &str, label: &str) -> bool {
 fn remote_ribbon(ui: &mut egui::Ui, d: &mut GitGraphDialog, theme: &Theme) {
     let mut fetch_clicked = false;
     let mut pull_clicked = false;
-    let mut push_clicked = false;
 
     let repo_display = if d.repo_path.trim().is_empty() {
         "（未初始化/导入仓库）".to_string()
@@ -138,7 +137,24 @@ fn remote_ribbon(ui: &mut egui::Ui, d: &mut GitGraphDialog, theme: &Theme) {
                 pull_clicked = true;
             }
             if ribbon_button(ui, "推", "push") {
-                push_clicked = true;
+                // 打开推送弹窗，让用户选本地分支 → 远程分支名。
+                d.push_dialog_open = true;
+                if d.push_local_branch.trim().is_empty() && !d.repo_path.trim().is_empty() {
+                    if let Ok(branches) =
+                        crate::render::list_local_branches(std::path::Path::new(d.repo_path.trim()))
+                    {
+                        if let Some(cur) = branches.first() {
+                            d.push_local_branch = cur.clone();
+                            d.push_remote_branch = cur.clone();
+                        }
+                    }
+                }
+                if d.push_remote_name.trim().is_empty() {
+                    d.push_remote_name = remotes
+                        .first()
+                        .map(|r| r.name.clone())
+                        .unwrap_or_else(|| "origin".to_string());
+                }
             }
             if ribbon_button(ui, "增", "remote add") {
                 d.remote_add_dialog_open = true;
@@ -186,31 +202,15 @@ fn remote_ribbon(ui: &mut egui::Ui, d: &mut GitGraphDialog, theme: &Theme) {
     });
 
     // fetch / pull / push 不需要路径，直接执行。
-    if fetch_clicked || pull_clicked || push_clicked {
+    if fetch_clicked || pull_clicked {
         let name = remotes
             .first()
             .map(|r| r.name.clone())
             .unwrap_or_else(|| "origin".to_string());
         if fetch_clicked {
             run_remote_op(d, |p| crate::render::fetch(p, &name));
-        } else if pull_clicked {
-            run_remote_op(d, |p| crate::render::pull(p, &name));
         } else {
-            // push 前先把画布上未落盘的提交补写到磁盘（画布模式画的提交），
-            // 否则推的是空/旧仓库，看起来"没反应"。
-            if !d.repo_path.trim().is_empty() {
-                let path = std::path::PathBuf::from(d.repo_path.trim());
-                let source = d.text.clone();
-                match crate::render::sync_pending_commits(&path, &source) {
-                    Ok(0) => {}
-                    Ok(n) => d.repo_hint = format!("已将画布上 {n} 个提交写入磁盘，准备 push…"),
-                    Err(err) => {
-                        d.repo_hint = err;
-                        return;
-                    }
-                }
-            }
-            run_remote_op(d, |p| crate::render::push(p, &name));
+            run_remote_op(d, |p| crate::render::pull(p, &name));
         }
     }
 }
@@ -549,6 +549,101 @@ fn remote_init_dialog(ui: &egui::Context, d: &mut GitGraphDialog, theme: &Theme)
         open = false;
     }
     d.remote_init_open = open;
+}
+
+/// 「推送分支」弹窗：选本地分支 + 远程分支名，支持改名推送。
+fn push_dialog(ui: &egui::Context, d: &mut GitGraphDialog, theme: &Theme) {
+    if !d.push_dialog_open {
+        return;
+    }
+    let mut open = true;
+    let mut local = d.push_local_branch.clone();
+    let mut remote_branch = d.push_remote_branch.clone();
+    let mut remote_name = d.push_remote_name.clone();
+    let mut confirm = false;
+    let mut cancel = false;
+
+    let branches = if d.repo_path.trim().is_empty() {
+        Vec::new()
+    } else {
+        crate::render::list_local_branches(std::path::Path::new(d.repo_path.trim()))
+            .unwrap_or_default()
+    };
+
+    egui::Window::new("推送分支到远程")
+        .id(egui::Id::unique("git_graph_push_dialog"))
+        .open(&mut open)
+        .resizable(false)
+        .collapsible(false)
+        .show(ui, |ui| {
+            ui.label("本地分支");
+            egui::ComboBox::from_id_salt("push_local_branch")
+                .selected_text(if local.is_empty() { "（无分支）" } else { &local })
+                .show_ui(ui, |ui| {
+                    for b in &branches {
+                        if ui
+                            .selectable_value(&mut local, b.clone(), b)
+                            .clicked()
+                        {
+                            // 改选本地分支时，远程名跟着变（除非用户已手动改过）
+                            if remote_branch == d.push_remote_branch {
+                                remote_branch = b.clone();
+                            }
+                        }
+                    }
+                });
+            ui.label("远程名称");
+            ui.text_edit_singleline(&mut remote_name);
+            ui.label("推送到远程的分支名（可与本地不同）");
+            ui.text_edit_singleline(&mut remote_branch);
+            ui.separator();
+            ui.label(
+                egui::RichText::new("推送前会先把画布上未落盘的提交写入磁盘。")
+                    .small()
+                    .color(theme.dim),
+            );
+            ui.horizontal(|ui| {
+                if ui.button("推送").clicked() {
+                    confirm = true;
+                }
+                if ui.button("取消").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+
+    d.push_local_branch = local.clone();
+    d.push_remote_branch = remote_branch.clone();
+    d.push_remote_name = remote_name.clone();
+    if cancel {
+        open = false;
+    }
+    if confirm {
+        if d.repo_path.trim().is_empty() {
+            d.repo_hint = "请先 Git Init 或导入仓库".to_string();
+        } else if local.trim().is_empty() || remote_branch.trim().is_empty() {
+            d.repo_hint = "请填写本地分支与远程分支名".to_string();
+        } else {
+            let path = std::path::PathBuf::from(d.repo_path.trim());
+            let source = d.text.clone();
+            // 先把画布未落盘的提交/分支重放到磁盘
+            match crate::render::sync_pending_commits(&path, &source) {
+                Ok(0) => {}
+                Ok(n) => d.repo_hint = format!("已将画布上 {n} 个事件写入磁盘，准备 push…"),
+                Err(err) => {
+                    d.repo_hint = err;
+                    d.push_dialog_open = false;
+                    return;
+                }
+            }
+            let rb = remote_branch.clone();
+            let lb = local.clone();
+            let rn = remote_name.clone();
+            run_remote_op(d, |p| crate::render::push_to(p, &rn, &lb, &rb));
+        }
+        open = false;
+    }
+    d.push_dialog_open = open;
 }
 
 fn is_color_directive_for(line: &str, name: &str) -> bool {
@@ -1950,6 +2045,7 @@ impl MarkdApp {
                 remote_path_dialogs(ui.ctx(), d, theme);
                 remote_view_dialog(ui.ctx(), d, theme);
                 remote_init_dialog(ui.ctx(), d, theme);
+                push_dialog(ui.ctx(), d, theme);
 
                 // Git Tag 弹窗：给当前选中的提交打版本标签。
                 let mut tag_open = d.tag_picker_open;

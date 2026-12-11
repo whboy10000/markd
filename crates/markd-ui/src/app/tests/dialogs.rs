@@ -2177,6 +2177,49 @@ fn git_graph_remote_tab_exposes_remote_actions() {
     assert!(!labels.iter().any(|l| l == "远程仓库"), "远程操作不应再依赖弹窗");
 }
 
+/// 「推送分支」弹窗应展示本地分支与远程分支输入。
+#[test]
+fn git_graph_push_dialog_shows_branch_selection() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_git_graph_dialog();
+    let d = &mut app.git_graph_dialog;
+    d.detached = false;
+    d.ribbon_tab = 3;
+    d.push_dialog_open = true;
+    d.push_local_branch = "feature/login".to_string();
+    d.push_remote_branch = "feature/login".to_string();
+    d.push_remote_name = "origin".to_string();
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..4 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    for want in [
+        "推送分支到远程",
+        "本地分支",
+        "远程名称",
+        "推送到远程的分支名",
+        "feature/login",
+        "推送",
+    ] {
+        assert!(
+            labels.iter().any(|l| l.contains(want)),
+            "推送弹窗缺少「{want}」：{labels:?}"
+        );
+    }
+}
+
 /// 「查看关联」弹窗应展示本地仓库、远程仓库与分支跟踪关系。
 #[test]
 fn git_graph_remote_view_dialog_shows_tracking_relations() {

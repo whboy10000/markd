@@ -136,28 +136,55 @@ pub fn pull(path: &Path, remote: &str) -> Result<String, String> {
 }
 
 /// git push：把当前分支推到同名远程分支。
-pub fn push(path: &Path, remote: &str) -> Result<String, String> {
+/// 列出本地分支名（供 push 弹窗选择）。
+pub fn list_local_branches(path: &Path) -> Result<Vec<String>, String> {
     let repo = Repository::discover(path).map_err(|e| format!("找不到 Git 仓库：{e}"))?;
-    let head = repo.head().map_err(|e| format!("读取 HEAD 失败：{e}"))?;
-    let branch_name = head.shorthand().unwrap_or("main").to_string();
-    // push 前检查与远程跟踪分支的偏离：落后时非快进会被服务器拒绝，
-    // 明确提示用户先 pull，避免"点 push 没反应"的困惑。
-    let track_ref = format!("refs/remotes/{remote}/{branch_name}");
-    if let Ok(remote_ref) = repo.find_reference(&track_ref)
-        && let Ok(local_commit) = head.peel_to_commit()
-        && let Ok(remote_commit) = remote_ref.peel_to_commit()
-        && local_commit.id() != remote_commit.id()
+    let mut out = Vec::new();
+    for b in repo
+        .branches(Some(git2::BranchType::Local))
+        .map_err(|e| format!("列举分支失败：{e}"))?
     {
-        let (ahead, behind) = repo
-            .graph_ahead_behind(local_commit.id(), remote_commit.id())
-            .unwrap_or((0, 0));
-        if behind > 0 {
-            return Err(format!(
-                "本地落后远程 {behind} 个提交（领先 {ahead}），push 被拒绝；请先点「pull 快进」再 push"
-            ));
+        if let Ok((branch, _)) = b
+            && let Some(name) = branch.name().ok().flatten()
+        {
+            out.push(name.to_string());
         }
     }
-    let refspec = format!("refs/heads/{branch_name}:refs/heads/{branch_name}");
+    Ok(out)
+}
+
+/// 推送指定本地分支到指定远程分支名。
+/// remote_branch 可与 local_branch 不同（改名推送）。
+pub fn push_to(
+    path: &Path,
+    remote: &str,
+    local_branch: &str,
+    remote_branch: &str,
+) -> Result<String, String> {
+    let repo = Repository::discover(path).map_err(|e| format!("找不到 Git 仓库：{e}"))?;
+    let local_ref = format!("refs/heads/{local_branch}");
+    let local_commit = repo
+        .find_reference(&local_ref)
+        .and_then(|r| r.peel_to_commit())
+        .map_err(|e| format!("本地分支「{local_branch}」不存在：{e}"))?;
+    // 偏离检查：仅当推到同名远程跟踪分支时才有意义（改名推送跳过）。
+    if local_branch == remote_branch {
+        let track_ref = format!("refs/remotes/{remote}/{remote_branch}");
+        if let Ok(remote_ref) = repo.find_reference(&track_ref)
+            && let Ok(remote_commit) = remote_ref.peel_to_commit()
+            && local_commit.id() != remote_commit.id()
+        {
+            let (ahead, behind) = repo
+                .graph_ahead_behind(local_commit.id(), remote_commit.id())
+                .unwrap_or((0, 0));
+            if behind > 0 {
+                return Err(format!(
+                    "本地落后远程 {behind} 个提交（领先 {ahead}），push 被拒绝；请先点「pull 快进」再 push"
+                ));
+            }
+        }
+    }
+    let refspec = format!("{local_ref}:refs/heads/{remote_branch}");
     let mut opts = PushOptions::new();
     opts.remote_callbacks(callbacks());
     let mut handle = repo
@@ -166,52 +193,83 @@ pub fn push(path: &Path, remote: &str) -> Result<String, String> {
     handle
         .push(&[refspec.as_str()], Some(&mut opts))
         .map_err(|e| format!("push 失败：{e}"))?;
-    Ok(format!("已 push {branch_name} → {remote}/{branch_name}"))
+    Ok(format!(
+        "已 push {local_branch} → {remote}/{remote_branch}"
+    ))
+}
+
+/// push 当前 HEAD 分支到远程同名分支（兼容旧调用）。
+pub fn push(path: &Path, remote: &str) -> Result<String, String> {
+    let repo = Repository::discover(path).map_err(|e| format!("找不到 Git 仓库：{e}"))?;
+    let head = repo.head().map_err(|e| format!("读取 HEAD 失败：{e}"))?;
+    let branch_name = head.shorthand().unwrap_or("main").to_string();
+    push_to(path, remote, &branch_name, &branch_name)
 }
 
 /// 把画布源码里尚未落盘的提交补写到磁盘仓库。
 /// 画布模式下用户点「提交」只改源码（@commit 行），磁盘仓库没有对应提交；
 /// 在 push 前调用本函数，把这些提交真实 commit 到当前分支，push 才有内容。
 /// 返回补写的提交数；若画布与磁盘历史对不上（分叉/改写），返回错误让 UI 提示。
-/// 记录已同步到磁盘的 edit 提交消息，路径 <git_dir>/markd_synced_edits。
-/// 每行一条，按同步顺序；用消息序列而非数量对齐，容忍同名提交。
-fn synced_edits_path(repo: &Repository) -> std::path::PathBuf {
-    repo.path().join("markd_synced_edits")
+/// 记录已重放的手工事件数，路径 <git_dir>/markd_synced_events。
+fn synced_events_path(repo: &Repository) -> std::path::PathBuf {
+    repo.path().join("markd_synced_events")
 }
 
-fn read_synced_edits(repo: &Repository) -> Vec<String> {
-    std::fs::read_to_string(synced_edits_path(repo))
-        .unwrap_or_default()
-        .lines()
-        .map(|l| l.trim_end_matches('\r').to_string())
-        .collect()
+fn read_synced_events(repo: &Repository) -> usize {
+    std::fs::read_to_string(synced_events_path(repo))
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
 }
 
-fn write_synced_edits(repo: &Repository, edits: &[String]) -> Result<(), String> {
-    let mut body = edits.join("\n");
-    if !body.is_empty() {
-        body.push('\n');
-    }
-    std::fs::write(synced_edits_path(repo), body)
+fn write_synced_events(repo: &Repository, count: usize) -> Result<(), String> {
+    std::fs::write(synced_events_path(repo), count.to_string())
         .map_err(|e| format!("记录同步状态失败：{e}"))
 }
 
-/// 把画布源码里尚未落盘的提交补写到磁盘仓库。
-/// 画布模式下用户点「提交」只改源码（@commit 行），磁盘仓库没有对应提交；
-/// 在 push 前调用本函数，把这些提交真实 commit 到当前分支，push 才有内容。
-/// 返回补写的提交数。
+/// 画布里的一条手工事件（按源码顺序）。
+#[derive(Clone, Debug)]
+enum CanvasEvent {
+    Branch(String),
+    Checkout(String),
+    Commit(String),
+}
+
+/// 从源码提取手工事件：branch / checkout / commit（只取画布手工语法，
+/// 不含 @commit 等仓库真实数据）。分支创建后 parse 会隐式 checkout，
+/// 所以 branch 事件也要触发磁盘切换。
+fn canvas_events(source: &str) -> Vec<CanvasEvent> {
+    let mut out = Vec::new();
+    for line in source.lines() {
+        let t = line.trim();
+        let lower = t.to_lowercase();
+        if let Some(rest) = lower.strip_prefix("branch ") {
+            let name = rest.split_whitespace().next().unwrap_or("").to_string();
+            if !name.is_empty() {
+                out.push(CanvasEvent::Branch(name));
+            }
+        } else if let Some(rest) = lower.strip_prefix("checkout ") {
+            let name = rest.split_whitespace().next().unwrap_or("").to_string();
+            if !name.is_empty() {
+                out.push(CanvasEvent::Checkout(name));
+            }
+        } else if lower.starts_with("commit") {
+            let msg = t[6..].trim().trim_matches('"').to_string();
+            if !msg.is_empty() {
+                out.push(CanvasEvent::Commit(msg));
+            }
+        }
+    }
+    out
+}
+
+/// 把画布源码里尚未落盘的手工事件重放到磁盘仓库：
+/// branch → 创建并切换本地分支；checkout → 切换；commit → 真实提交。
+/// 这样画布上创建的分支才会真实存在于磁盘，push 后不会"消失"。
+/// 返回重放的事件数。
 pub fn sync_pending_commits(path: &Path, source: &str) -> Result<usize, String> {
-    let graph = crate::parse(source);
-    // 只取画布手工画的提交（id = editN）。仓库真实提交（哈希 id，含远程分支的）
-    // 已经在磁盘上，不能拿来对比/重复提交——否则有远程分支时整条序列对不上。
-    let pending: Vec<String> = graph
-        .commits
-        .iter()
-        .filter(|c| c.id.starts_with("edit"))
-        .map(|c| c.message.trim().to_string())
-        .filter(|m| !m.is_empty())
-        .collect();
-    if pending.is_empty() {
+    let events = canvas_events(source);
+    if events.is_empty() {
         return Ok(0);
     }
     let repo = Repository::discover(path).map_err(|e| format!("找不到 Git 仓库：{e}"))?;
@@ -226,36 +284,74 @@ pub fn sync_pending_commits(path: &Path, source: &str) -> Result<usize, String> 
             Some(w.count())
         })
         .unwrap_or(0);
-    // 源码里的真实提交（哈希 id，非 editN）条数。
     let real_commit_lines = source
         .lines()
         .filter(|l| l.trim_start().starts_with("@commit "))
         .count();
-    // 画布已 reload：真实 @commit 已覆盖磁盘全部提交，此时源码里的 editN
-    // 全是新画的，sidecar 属于上一轮、必须作废，否则同名提交会被误跳过。
+    // 画布已 reload：真实 @commit 覆盖磁盘提交，手工事件是新一轮，sidecar 作废。
     let canvas_reloaded = real_commit_lines >= disk_count && disk_count > 0;
-
-    let synced = read_synced_edits(&repo);
-    // pending 若以 synced 为前缀，说明前 synced.len() 条已落盘，只补后面新增的。
-    // 按消息序列逐条对齐（而非只看最后一条），连续同名提交也不会误判。
-    let already = if !canvas_reloaded
-        && pending.len() >= synced.len()
-        && pending[..synced.len()] == synced[..]
-    {
-        synced.len()
-    } else {
-        // 画布已 reload，或历史对不上（用户改写过画布/换了仓库）：全量同步。
+    let synced = if canvas_reloaded {
         0
+    } else {
+        read_synced_events(&repo)
     };
-    let mut added = 0usize;
-    for msg in pending.iter().skip(already) {
-        commit_to_repo(path, msg)?;
-        added += 1;
+    if synced >= events.len() {
+        return Ok(0);
     }
-    if added > 0 {
-        write_synced_edits(&repo, &pending)?;
+    let mut replayed = 0usize;
+    for event in events.iter().skip(synced) {
+        match event {
+            CanvasEvent::Branch(name) => {
+                create_and_checkout_branch(path, name)?;
+            }
+            CanvasEvent::Checkout(name) => {
+                checkout_branch(path, name)?;
+            }
+            CanvasEvent::Commit(msg) => {
+                commit_to_repo(path, msg)?;
+            }
+        }
+        replayed += 1;
     }
-    Ok(added)
+    write_synced_events(&repo, synced + replayed)?;
+    Ok(replayed)
+}
+
+/// 在磁盘仓库创建本地分支（若不存在），基于当前 HEAD，并切换过去。
+pub fn create_and_checkout_branch(path: &Path, name: &str) -> Result<String, String> {
+    let repo = Repository::discover(path).map_err(|e| format!("找不到 Git 仓库：{e}"))?;
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("分支名不能为空".to_string());
+    }
+    let ref_name = format!("refs/heads/{name}");
+    let target = repo
+        .head()
+        .and_then(|h| h.peel_to_commit())
+        .ok();
+    if repo.find_reference(&ref_name).is_err() {
+        if let Some(commit) = target {
+            repo.branch(name, &commit, false)
+                .map_err(|e| format!("创建分支「{name}」失败：{e}"))?;
+        } else {
+            return Ok(format!("分支「{name}」将在首次提交后建立"));
+        }
+    }
+    repo.set_head(&ref_name)
+        .map_err(|e| format!("切换到分支「{name}」失败：{e}"))?;
+    Ok(format!("已切换到分支「{name}」"))
+}
+
+/// 切换到已存在的本地分支。
+pub fn checkout_branch(path: &Path, name: &str) -> Result<String, String> {
+    let repo = Repository::discover(path).map_err(|e| format!("找不到 Git 仓库：{e}"))?;
+    let ref_name = format!("refs/heads/{name}");
+    if repo.find_reference(&ref_name).is_err() {
+        return Err(format!("本地分支「{name}」不存在"));
+    }
+    repo.set_head(&ref_name)
+        .map_err(|e| format!("切换到分支「{name}」失败：{e}"))?;
+    Ok(format!("已切换到分支「{name}」"))
 }
 
 /// 在当前分支创建一个真实的本地提交（空提交，仅用于模拟历史）。
@@ -1341,6 +1437,52 @@ mod repeated_push_tests {
             let mut w=br.revwalk().unwrap(); w.push(c.id()).unwrap(); w.count()
         }).unwrap_or(0);
         assert_eq!(c3, 7, "reload 后新画2条应推上去，共7个提交");
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod branch_sync_tests {
+    use super::*;
+
+    #[test]
+    fn canvas_created_branch_survives_push() {
+        let root = "/tmp/markd_branch_sync_e2e";
+        let _ = std::fs::remove_dir_all(root);
+        let bare = std::path::Path::new(root).join("origin.git");
+        let local = std::path::Path::new(root).join("local");
+        let seed = std::path::Path::new(root).join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        {
+            let sr = Repository::init(&seed).unwrap();
+            let sig = git2::Signature::now("t", "t@t").unwrap();
+            let tid = sr.index().map(|mut i| i.write_tree().unwrap()).unwrap();
+            let tree = sr.find_tree(tid).unwrap();
+            let c = sr.commit(Some("HEAD"), &sig, &sig, "基础", &tree, &[]).unwrap();
+            sr.branch("main", &sr.find_commit(c).unwrap(), false).unwrap();
+        }
+        std::process::Command::new("git").args(["clone","--bare","-q"]).arg(&seed).arg(&bare).status().ok();
+        let _ = git2::Repository::open_bare(&bare).unwrap().set_head("refs/heads/main");
+        clone(bare.to_str().unwrap(), &local).unwrap();
+
+        // 画布：在 main 上建 feature 分支并切换，再提交两个
+        let src = "branch feature\ncommit 功能一\ncommit 功能二";
+        let n = sync_pending_commits(&local, src).expect("sync");
+
+        // 磁盘上应有 feature 分支，且 HEAD 指向它
+        let repo = Repository::discover(&local).unwrap();
+        let branches = list_local_branches(&local).unwrap();
+        assert!(branches.iter().any(|b| b == "feature"), "feature 分支应在磁盘存在");
+        let head = repo.head().unwrap().shorthand().unwrap().to_string();
+        assert_eq!(head, "feature", "HEAD 应在 feature");
+
+        // push feature 到远程
+        assert!(push_to(&local, "origin", "feature", "feature").is_ok());
+        let br = Repository::open_bare(&bare).unwrap();
+        assert!(br.find_reference("refs/heads/feature").is_ok(), "远程应有 feature");
+
+        // 幂等：再同步一次不应重复
+        assert_eq!(sync_pending_commits(&local, src).unwrap(), 0);
         let _ = std::fs::remove_dir_all(root);
     }
 }
