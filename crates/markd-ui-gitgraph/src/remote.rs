@@ -140,6 +140,23 @@ pub fn push(path: &Path, remote: &str) -> Result<String, String> {
     let repo = Repository::discover(path).map_err(|e| format!("找不到 Git 仓库：{e}"))?;
     let head = repo.head().map_err(|e| format!("读取 HEAD 失败：{e}"))?;
     let branch_name = head.shorthand().unwrap_or("main").to_string();
+    // push 前检查与远程跟踪分支的偏离：落后时非快进会被服务器拒绝，
+    // 明确提示用户先 pull，避免"点 push 没反应"的困惑。
+    let track_ref = format!("refs/remotes/{remote}/{branch_name}");
+    if let Ok(remote_ref) = repo.find_reference(&track_ref)
+        && let Ok(local_commit) = head.peel_to_commit()
+        && let Ok(remote_commit) = remote_ref.peel_to_commit()
+        && local_commit.id() != remote_commit.id()
+    {
+        let (ahead, behind) = repo
+            .graph_ahead_behind(local_commit.id(), remote_commit.id())
+            .unwrap_or((0, 0));
+        if behind > 0 {
+            return Err(format!(
+                "本地落后远程 {behind} 个提交（领先 {ahead}），push 被拒绝；请先点「pull 快进」再 push"
+            ));
+        }
+    }
     let refspec = format!("refs/heads/{branch_name}:refs/heads/{branch_name}");
     let mut opts = PushOptions::new();
     opts.remote_callbacks(callbacks());
@@ -158,45 +175,31 @@ pub fn push(path: &Path, remote: &str) -> Result<String, String> {
 /// 返回补写的提交数；若画布与磁盘历史对不上（分叉/改写），返回错误让 UI 提示。
 pub fn sync_pending_commits(path: &Path, source: &str) -> Result<usize, String> {
     let graph = crate::parse(source);
-    // 画布里的提交消息（按源码/@commit 顺序 = 从根到头）。
-    let canvas_msgs: Vec<String> = graph
+    // 只取画布手工画的提交（id = editN）。仓库真实提交（哈希 id，含远程分支的）
+    // 已经在磁盘上，不能拿来对比/重复提交——否则有远程分支时整条序列对不上。
+    let pending: Vec<&str> = graph
         .commits
         .iter()
-        .map(|c| c.message.trim().to_string())
+        .filter(|c| c.id.starts_with("edit"))
+        .map(|c| c.message.trim())
+        .filter(|m| !m.is_empty())
         .collect();
-    if canvas_msgs.is_empty() {
+    if pending.is_empty() {
         return Ok(0);
     }
     let repo = Repository::discover(path).map_err(|e| format!("找不到 Git 仓库：{e}"))?;
-    // 磁盘 HEAD 链的提交消息，整理成从根到头。
-    let mut disk_msgs: Vec<String> = Vec::new();
-    match repo.head() {
-        Ok(head) => {
-            if let Ok(commit) = head.peel_to_commit() {
-                let mut walk = repo
-                    .revwalk()
-                    .map_err(|e| format!("遍历提交失败：{e}"))?;
-                walk.push(commit.id()).map_err(|e| format!("遍历提交失败：{e}"))?;
-                walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::REVERSE)
-                    .ok();
-                for oid in walk {
-                    if let Ok(c) = repo.find_commit(oid.unwrap_or(git2::Oid::zero())) {
-                        disk_msgs.push(c.message().unwrap_or("").trim().to_string());
-                    }
-                }
-            }
-        }
-        Err(_) => {} // unborn HEAD：磁盘还没有提交
-    }
-    // 画布历史必须以磁盘历史为前缀，才安全追加；否则说明用户在画布做了改写，
-    // 不自动覆盖磁盘，交给用户处理。
-    if disk_msgs.len() > canvas_msgs.len()
-        || disk_msgs.iter().zip(canvas_msgs.iter()).any(|(d, c)| d != c)
-    {
-        return Err("画布与磁盘仓库历史不一致，请切到「仓库模式」重新提交或先拉取最新".to_string());
+    // 磁盘 HEAD 最新一条提交的 message：若已等于最后一个待同步提交，
+    // 说明上次已落盘（只是画布还没刷新），避免重复提交。
+    let head_msg = repo
+        .head()
+        .ok()
+        .and_then(|h| h.peel_to_commit().ok())
+        .and_then(|c| c.message().map(|m| m.trim().to_string()));
+    if head_msg.as_deref() == Some(*pending.last().unwrap()) {
+        return Ok(0);
     }
     let mut added = 0usize;
-    for msg in canvas_msgs.iter().skip(disk_msgs.len()) {
+    for msg in &pending {
         commit_to_repo(path, msg)?;
         added += 1;
     }
@@ -881,6 +884,103 @@ mod add_remote_tests {
                 "画布应显示 origin/main：{remote_names:?}"
             );
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+
+#[cfg(test)]
+mod mixed_sync_tests {
+    use super::*;
+
+    /// 用户截图的场景：画布里既有仓库真实提交（含远程分支引用），
+    /// 又有手工画的 editN 提交。同步时只能落盘 editN，不能被真实提交干扰。
+    #[test]
+    fn sync_only_edit_commits_with_remote_refs_present() {
+        let root = "/tmp/markd_mixed_sync_e2e";
+        let _ = std::fs::remove_dir_all(root);
+        let bare = std::path::Path::new(root).join("origin.git");
+        let local = std::path::Path::new(root).join("local");
+        let seed = std::path::Path::new(root).join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        {
+            let sr = Repository::init(&seed).unwrap();
+            let sig = git2::Signature::now("t", "t@t").unwrap();
+            let tid = sr.index().map(|mut i| i.write_tree().unwrap()).unwrap();
+            let tree = sr.find_tree(tid).unwrap();
+            let c1 = sr.commit(Some("HEAD"), &sig, &sig, "真实提交A", &tree, &[]).unwrap();
+            sr.branch("main", &sr.find_commit(c1).unwrap(), false).unwrap();
+        }
+        std::process::Command::new("git")
+            .args(["clone", "--bare", "-q"])
+            .arg(&seed)
+            .arg(&bare)
+            .status()
+            .ok();
+        let _ = git2::Repository::open_bare(&bare)
+            .unwrap()
+            .set_head("refs/heads/main");
+        clone(bare.to_str().unwrap(), &local).unwrap();
+
+        // 画布源码：真实 @commit + 远程分支 ref（带 ahead/behind）+ 3 个手工提交
+        let source = "@commit 1ee5689|t|time|真实提交A\n@branch main 1ee5689\n@branch origin/main 1ee5689 8 4\ncommit 新提交1\ncommit 新提交2\ncommit 新提交3";
+        assert_eq!(sync_pending_commits(&local, source).unwrap(), 3);
+        let repo = Repository::discover(&local).unwrap();
+        let count = repo
+            .revwalk()
+            .and_then(|mut w| {
+                w.push_head()?;
+                Ok(w.count())
+            })
+            .unwrap_or(0);
+        assert_eq!(count, 4, "1 真实 + 3 手工 = 4");
+        assert_eq!(sync_pending_commits(&local, source).unwrap(), 0, "应幂等");
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+
+#[cfg(test)]
+mod push_behind_tests {
+    use super::*;
+
+    /// 本地落后远程时 push 应给出清晰提示（而非静默失败）。
+    #[test]
+    fn push_when_behind_gives_clear_hint() {
+        let root = "/tmp/markd_push_behind_e2e";
+        let _ = std::fs::remove_dir_all(root);
+        let bare = std::path::Path::new(root).join("origin.git");
+        let a = std::path::Path::new(root).join("a");
+        let b = std::path::Path::new(root).join("b");
+        let seed = std::path::Path::new(root).join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        {
+            let sr = Repository::init(&seed).unwrap();
+            let sig = git2::Signature::now("t", "t@t").unwrap();
+            let tid = sr.index().map(|mut i| i.write_tree().unwrap()).unwrap();
+            let tree = sr.find_tree(tid).unwrap();
+            let c = sr.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[]).unwrap();
+            sr.branch("main", &sr.find_commit(c).unwrap(), false).unwrap();
+        }
+        std::process::Command::new("git")
+            .args(["clone", "--bare", "-q"])
+            .arg(&seed)
+            .arg(&bare)
+            .status()
+            .ok();
+        let _ = git2::Repository::open_bare(&bare)
+            .unwrap()
+            .set_head("refs/heads/main");
+        clone(bare.to_str().unwrap(), &a).unwrap();
+        clone(bare.to_str().unwrap(), &b).unwrap();
+        commit_to_repo(&b, "远程新提交").unwrap();
+        push(&b, "origin").unwrap();
+        fetch(&a, "origin").unwrap();
+        let err = push(&a, "origin").unwrap_err();
+        assert!(
+            err.contains("落后") && err.contains("pull"),
+            "应提示先 pull：{err}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }
