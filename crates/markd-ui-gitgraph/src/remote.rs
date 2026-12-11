@@ -152,6 +152,57 @@ pub fn push(path: &Path, remote: &str) -> Result<String, String> {
     Ok(format!("已 push {branch_name} → {remote}/{branch_name}"))
 }
 
+/// 把画布源码里尚未落盘的提交补写到磁盘仓库。
+/// 画布模式下用户点「提交」只改源码（@commit 行），磁盘仓库没有对应提交；
+/// 在 push 前调用本函数，把这些提交真实 commit 到当前分支，push 才有内容。
+/// 返回补写的提交数；若画布与磁盘历史对不上（分叉/改写），返回错误让 UI 提示。
+pub fn sync_pending_commits(path: &Path, source: &str) -> Result<usize, String> {
+    let graph = crate::parse(source);
+    // 画布里的提交消息（按源码/@commit 顺序 = 从根到头）。
+    let canvas_msgs: Vec<String> = graph
+        .commits
+        .iter()
+        .map(|c| c.message.trim().to_string())
+        .collect();
+    if canvas_msgs.is_empty() {
+        return Ok(0);
+    }
+    let repo = Repository::discover(path).map_err(|e| format!("找不到 Git 仓库：{e}"))?;
+    // 磁盘 HEAD 链的提交消息，整理成从根到头。
+    let mut disk_msgs: Vec<String> = Vec::new();
+    match repo.head() {
+        Ok(head) => {
+            if let Ok(commit) = head.peel_to_commit() {
+                let mut walk = repo
+                    .revwalk()
+                    .map_err(|e| format!("遍历提交失败：{e}"))?;
+                walk.push(commit.id()).map_err(|e| format!("遍历提交失败：{e}"))?;
+                walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::REVERSE)
+                    .ok();
+                for oid in walk {
+                    if let Ok(c) = repo.find_commit(oid.unwrap_or(git2::Oid::zero())) {
+                        disk_msgs.push(c.message().unwrap_or("").trim().to_string());
+                    }
+                }
+            }
+        }
+        Err(_) => {} // unborn HEAD：磁盘还没有提交
+    }
+    // 画布历史必须以磁盘历史为前缀，才安全追加；否则说明用户在画布做了改写，
+    // 不自动覆盖磁盘，交给用户处理。
+    if disk_msgs.len() > canvas_msgs.len()
+        || disk_msgs.iter().zip(canvas_msgs.iter()).any(|(d, c)| d != c)
+    {
+        return Err("画布与磁盘仓库历史不一致，请切到「仓库模式」重新提交或先拉取最新".to_string());
+    }
+    let mut added = 0usize;
+    for msg in canvas_msgs.iter().skip(disk_msgs.len()) {
+        commit_to_repo(path, msg)?;
+        added += 1;
+    }
+    Ok(added)
+}
+
 /// 在当前分支创建一个真实的本地提交（空提交，仅用于模拟历史）。
 /// 仓库还没有提交（unborn HEAD）时也能工作：HEAD 指向的分支会被建立。
 pub fn commit_to_repo(path: &Path, message: &str) -> Result<String, String> {
@@ -714,6 +765,58 @@ mod commit_push_tests {
 
         let st = track_statuses(&local, "origin").unwrap();
         assert!(st.iter().any(|s| s.local == "main" && s.ahead == 0 && s.behind == 0));
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+
+#[cfg(test)]
+mod canvas_sync_tests {
+    use super::*;
+
+    /// 画布模式提交的 commit 只在源码里；push 前应先补写到磁盘，
+    /// 否则推空仓库、画布也不刷新。验证补写、push 与幂等。
+    #[test]
+    fn canvas_commits_sync_on_push() {
+        let root = "/tmp/markd_canvas_push_e2e";
+        let _ = std::fs::remove_dir_all(root);
+        let bare = std::path::Path::new(root).join("origin.git");
+        let local = std::path::Path::new(root).join("local");
+        let origin_repo = git2::Repository::init_bare(&bare).unwrap();
+        let _ = origin_repo.set_head("refs/heads/main");
+        init_repo(&local).unwrap();
+        add_remote(&local, "origin", bare.to_str().unwrap()).unwrap();
+
+        let source = "commit 初始化仓库\ncommit 画布提交一\ncommit 画布提交二\ncommit 画布提交三";
+        let n = sync_pending_commits(&local, source).expect("sync");
+        assert_eq!(n, 4, "应补写4个提交");
+        let repo = Repository::discover(&local).unwrap();
+        let count = repo
+            .revwalk()
+            .and_then(|mut w| {
+                w.push_head()?;
+                Ok(w.count())
+            })
+            .unwrap_or(0);
+        assert_eq!(count, 4);
+
+        push(&local, "origin").expect("push");
+        let origin_repo = Repository::open_bare(&bare).unwrap();
+        let remote_count = origin_repo
+            .find_reference("refs/heads/main")
+            .and_then(|r| r.peel_to_commit())
+            .map(|c| c.id())
+            .ok()
+            .and_then(|oid| {
+                let mut w = origin_repo.revwalk().ok()?;
+                w.push(oid).ok()?;
+                Some(w.count())
+            })
+            .unwrap_or(0);
+        assert_eq!(remote_count, 4, "远程应收到4个提交");
+
+        // 再次同步应幂等
+        assert_eq!(sync_pending_commits(&local, source).unwrap(), 0);
         let _ = std::fs::remove_dir_all(root);
     }
 }

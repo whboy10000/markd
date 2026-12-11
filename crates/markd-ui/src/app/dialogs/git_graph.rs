@@ -126,6 +126,20 @@ fn remote_ribbon(ui: &mut egui::Ui, d: &mut GitGraphDialog, theme: &Theme) {
         } else if pull_clicked {
             run_remote_op(d, |p| crate::render::pull(p, &name));
         } else {
+            // push 前先把画布上未落盘的提交补写到磁盘（画布模式画的提交），
+            // 否则推的是空/旧仓库，看起来"没反应"。
+            if !d.repo_path.trim().is_empty() {
+                let path = std::path::PathBuf::from(d.repo_path.trim());
+                let source = d.text.clone();
+                match crate::render::sync_pending_commits(&path, &source) {
+                    Ok(0) => {}
+                    Ok(n) => d.repo_hint = format!("已将画布上 {n} 个提交写入磁盘，准备 push…"),
+                    Err(err) => {
+                        d.repo_hint = err;
+                        return;
+                    }
+                }
+            }
             run_remote_op(d, |p| crate::render::push(p, &name));
         }
     }
