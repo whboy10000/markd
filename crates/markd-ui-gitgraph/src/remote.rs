@@ -341,12 +341,43 @@ pub fn add_remote(path: &Path, name: &str, url: &str) -> Result<String, String> 
     let fetch_note = match handle.fetch(&[] as &[&str], Some(&mut opts), None) {
         Ok(_) => {
             record_fetch(&repo);
+            // 本地当前分支若是 unborn（刚 init 还没提交），指向远程同名分支，
+            // 建立共同祖先。否则后续画布提交落盘会形成与远程无关的独立历史，
+            // push 时变成无共同祖先的分叉，既不能快进也看不出"落后"。
+            let adopted = adopt_remote_head(&repo, name);
             let n = remote_refs(&repo).len();
-            format!("，已拉取远程引用（{n} 个分支）")
+            let adopt_note = match adopted {
+                Some(branch) => format!("，本地 {branch} 已基于远程同名分支"),
+                None => String::new(),
+            };
+            format!("，已拉取远程引用（{n} 个分支）{adopt_note}")
         }
         Err(e) => format!("（关联成功，但拉取失败：{e}）"),
     };
     Ok(format!("已关联远程 {name} → {url}{fetch_note}"))
+}
+
+/// 本地 HEAD 分支若 unborn（refs/heads/<branch> 不存在）且远程有同名分支，
+/// 创建本地分支指向远程提交（建立共同祖先）。返回被建立的分支名。
+fn adopt_remote_head(repo: &Repository, remote: &str) -> Option<String> {
+    // unborn HEAD 时 repo.head() 会失败（没有目标 commit），
+    // 所以要直接读 HEAD 符号引用拿分支名。
+    let head_ref = repo.find_reference("HEAD").ok()?;
+    let head_target = head_ref.symbolic_target()?;
+    let branch = head_target.strip_prefix("refs/heads/")?.to_string();
+    let local_ref = format!("refs/heads/{branch}");
+    if repo.find_reference(&local_ref).is_ok() {
+        return None; // 本地分支已有提交，不动
+    }
+    let remote_ref = format!("refs/remotes/{remote}/{branch}");
+    let target = repo
+        .find_reference(&remote_ref)
+        .ok()?
+        .peel_to_commit()
+        .ok()?;
+    repo.reference(&local_ref, target.id(), false, "基于远程同名分支建立本地分支")
+        .ok()?;
+    Some(branch)
 }
 
 /// 在指定目录初始化一个真实的本地 Git 仓库（git init）。
@@ -981,6 +1012,68 @@ mod push_behind_tests {
             err.contains("落后") && err.contains("pull"),
             "应提示先 pull：{err}"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+
+
+#[cfg(test)]
+mod adopt_head_tests {
+    use super::*;
+
+    /// 用户场景：init 空仓库 → 关联远程 → 画布画提交 → push。
+    /// 关联时本地 main 是 unborn，必须指向 origin/main 建立共同祖先，
+    /// 否则画布提交落盘后与远程无共同祖先，push 永远被拒。
+    #[test]
+    fn init_addremote_canvas_push_full_flow() {
+        let root = "/tmp/markd_adopt_e2e";
+        let _ = std::fs::remove_dir_all(root);
+        let bare = std::path::Path::new(root).join("origin.git");
+        let local = std::path::Path::new(root).join("local");
+        // 造一个带 main 分支的裸仓库（隔离，不碰用户数据）
+        let seed = std::path::Path::new(root).join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        {
+            let sr = Repository::init(&seed).unwrap();
+            let sig = git2::Signature::now("t", "t@t").unwrap();
+            let tid = sr.index().map(|mut i| i.write_tree().unwrap()).unwrap();
+            let tree = sr.find_tree(tid).unwrap();
+            let c = sr.commit(Some("HEAD"), &sig, &sig, "远程基础提交", &tree, &[]).unwrap();
+            sr.branch("main", &sr.find_commit(c).unwrap(), false).unwrap();
+        }
+        std::process::Command::new("git")
+            .args(["clone", "--bare", "-q"])
+            .arg(&seed)
+            .arg(&bare)
+            .status()
+            .ok();
+        let _ = git2::Repository::open_bare(&bare)
+            .unwrap()
+            .set_head("refs/heads/main");
+
+        init_repo(&local).unwrap();
+        let msg = add_remote(&local, "origin", bare.to_str().unwrap()).unwrap();
+        assert!(
+            msg.contains("本地 main 已基于远程同名分支"),
+            "应建立共同祖先：{msg}"
+        );
+
+        let repo = Repository::discover(&local).unwrap();
+        let local_main = repo
+            .find_reference("refs/heads/main")
+            .and_then(|r| r.peel_to_commit())
+            .ok();
+        let origin_main = repo
+            .find_reference("refs/remotes/origin/main")
+            .and_then(|r| r.peel_to_commit())
+            .ok();
+        assert!(local_main.is_some());
+        assert_eq!(local_main.unwrap().id(), origin_main.unwrap().id());
+
+        let source = "commit 画布提交一\ncommit 画布提交二";
+        assert_eq!(sync_pending_commits(&local, source).unwrap(), 2);
+        assert!(push(&local, "origin").is_ok(), "有共同祖先后应能快进 push");
         let _ = std::fs::remove_dir_all(root);
     }
 }
