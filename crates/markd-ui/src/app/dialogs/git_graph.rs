@@ -649,7 +649,17 @@ fn run_remote_op(
     op: impl FnOnce(&std::path::Path) -> Result<String, String>,
 ) {
     if d.repo_path.trim().is_empty() {
-        d.repo_hint = "请先点「导入仓库」选择本地仓库目录".to_string();
+        // 画布里若还带着 origin/* 引用，说明之前关联过仓库只是路径丢了，
+        // 给出可操作的恢复提示；否则就是纯画布编辑，还没关联任何仓库。
+        let has_remote_ref = d.text.lines().any(|l| {
+            l.trim_start().starts_with("@branch origin/")
+                || l.trim_start().starts_with("branch origin/")
+        });
+        d.repo_hint = if has_remote_ref {
+            "画布数据来自已关联的仓库，但本地路径已丢失；请点「导入仓库」重新选择该本地目录后再 push".to_string()
+        } else {
+            "当前没有关联仓库：请先点「Git Init」初始化，或「关联拉取」连接远程仓库".to_string()
+        };
         return;
     }
     let path = std::path::PathBuf::from(d.repo_path.trim());

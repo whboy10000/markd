@@ -173,35 +173,87 @@ pub fn push(path: &Path, remote: &str) -> Result<String, String> {
 /// 画布模式下用户点「提交」只改源码（@commit 行），磁盘仓库没有对应提交；
 /// 在 push 前调用本函数，把这些提交真实 commit 到当前分支，push 才有内容。
 /// 返回补写的提交数；若画布与磁盘历史对不上（分叉/改写），返回错误让 UI 提示。
+/// 记录已同步到磁盘的 edit 提交消息，路径 <git_dir>/markd_synced_edits。
+/// 每行一条，按同步顺序；用消息序列而非数量对齐，容忍同名提交。
+fn synced_edits_path(repo: &Repository) -> std::path::PathBuf {
+    repo.path().join("markd_synced_edits")
+}
+
+fn read_synced_edits(repo: &Repository) -> Vec<String> {
+    std::fs::read_to_string(synced_edits_path(repo))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim_end_matches('\r').to_string())
+        .collect()
+}
+
+fn write_synced_edits(repo: &Repository, edits: &[String]) -> Result<(), String> {
+    let mut body = edits.join("\n");
+    if !body.is_empty() {
+        body.push('\n');
+    }
+    std::fs::write(synced_edits_path(repo), body)
+        .map_err(|e| format!("记录同步状态失败：{e}"))
+}
+
+/// 把画布源码里尚未落盘的提交补写到磁盘仓库。
+/// 画布模式下用户点「提交」只改源码（@commit 行），磁盘仓库没有对应提交；
+/// 在 push 前调用本函数，把这些提交真实 commit 到当前分支，push 才有内容。
+/// 返回补写的提交数。
 pub fn sync_pending_commits(path: &Path, source: &str) -> Result<usize, String> {
     let graph = crate::parse(source);
     // 只取画布手工画的提交（id = editN）。仓库真实提交（哈希 id，含远程分支的）
     // 已经在磁盘上，不能拿来对比/重复提交——否则有远程分支时整条序列对不上。
-    let pending: Vec<&str> = graph
+    let pending: Vec<String> = graph
         .commits
         .iter()
         .filter(|c| c.id.starts_with("edit"))
-        .map(|c| c.message.trim())
+        .map(|c| c.message.trim().to_string())
         .filter(|m| !m.is_empty())
         .collect();
     if pending.is_empty() {
         return Ok(0);
     }
     let repo = Repository::discover(path).map_err(|e| format!("找不到 Git 仓库：{e}"))?;
-    // 磁盘 HEAD 最新一条提交的 message：若已等于最后一个待同步提交，
-    // 说明上次已落盘（只是画布还没刷新），避免重复提交。
-    let head_msg = repo
+    // 磁盘 HEAD 链的提交数：画布 reload 后，源码里的 @commit 行数会追上它。
+    let disk_count = repo
         .head()
         .ok()
         .and_then(|h| h.peel_to_commit().ok())
-        .and_then(|c| c.message().map(|m| m.trim().to_string()));
-    if head_msg.as_deref() == Some(*pending.last().unwrap()) {
-        return Ok(0);
-    }
+        .and_then(|c| {
+            let mut w = repo.revwalk().ok()?;
+            w.push(c.id()).ok()?;
+            Some(w.count())
+        })
+        .unwrap_or(0);
+    // 源码里的真实提交（哈希 id，非 editN）条数。
+    let real_commit_lines = source
+        .lines()
+        .filter(|l| l.trim_start().starts_with("@commit "))
+        .count();
+    // 画布已 reload：真实 @commit 已覆盖磁盘全部提交，此时源码里的 editN
+    // 全是新画的，sidecar 属于上一轮、必须作废，否则同名提交会被误跳过。
+    let canvas_reloaded = real_commit_lines >= disk_count && disk_count > 0;
+
+    let synced = read_synced_edits(&repo);
+    // pending 若以 synced 为前缀，说明前 synced.len() 条已落盘，只补后面新增的。
+    // 按消息序列逐条对齐（而非只看最后一条），连续同名提交也不会误判。
+    let already = if !canvas_reloaded
+        && pending.len() >= synced.len()
+        && pending[..synced.len()] == synced[..]
+    {
+        synced.len()
+    } else {
+        // 画布已 reload，或历史对不上（用户改写过画布/换了仓库）：全量同步。
+        0
+    };
     let mut added = 0usize;
-    for msg in &pending {
+    for msg in pending.iter().skip(already) {
         commit_to_repo(path, msg)?;
         added += 1;
+    }
+    if added > 0 {
+        write_synced_edits(&repo, &pending)?;
     }
     Ok(added)
 }
@@ -1147,6 +1199,148 @@ mod init_bare_tests {
         assert_eq!(cnt, 2, "远程应收到2个提交");
 
         assert!(init_bare_repo(&bare).is_err(), "非空目录应报错");
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod dup_msg_sync_tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_messages_do_not_skip_sync() {
+        let root = "/tmp/markd_dupmsg_e2e";
+        let _ = std::fs::remove_dir_all(root);
+        let bare = std::path::Path::new(root).join("origin.git");
+        let local = std::path::Path::new(root).join("local");
+        let seed = std::path::Path::new(root).join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        {
+            let sr = Repository::init(&seed).unwrap();
+            let sig = git2::Signature::now("t", "t@t").unwrap();
+            let tid = sr.index().map(|mut i| i.write_tree().unwrap()).unwrap();
+            let tree = sr.find_tree(tid).unwrap();
+            let c = sr.commit(Some("HEAD"), &sig, &sig, "AAAA", &tree, &[]).unwrap();
+            sr.branch("main", &sr.find_commit(c).unwrap(), false).unwrap();
+        }
+        std::process::Command::new("git").args(["clone","--bare","-q"]).arg(&seed).arg(&bare).status().ok();
+        let _ = git2::Repository::open_bare(&bare).unwrap().set_head("refs/heads/main");
+        clone(bare.to_str().unwrap(), &local).unwrap();
+
+        // 磁盘 HEAD 已是 "AAAA"；画布上再画两条同名 "AAAA"
+        let source = "commit AAAA\ncommit AAAA";
+        let n = sync_pending_commits(&local, source).expect("sync");
+        let repo = Repository::discover(&local).unwrap();
+        let count = repo.revwalk().and_then(|mut w|{w.push_head()?;Ok(w.count())}).unwrap_or(0);
+        assert_eq!(n, 2, "同名提交不能被误判为已同步");
+        assert_eq!(count, 3);
+        // 幂等：同样源码再同步一次不应重复提交
+        assert_eq!(sync_pending_commits(&local, source).unwrap(), 0, "重复同步应幂等");
+        let repo2 = Repository::discover(&local).unwrap();
+        let count2 = repo2.revwalk().and_then(|mut w|{w.push_head()?;Ok(w.count())}).unwrap_or(0);
+        assert_eq!(count2, 3, "幂等后提交数不变");
+        // 追加：再加一条同名 AAAA，只同步新增的那条
+        let source2 = "commit AAAA\ncommit AAAA\ncommit AAAA";
+        assert_eq!(sync_pending_commits(&local, source2).unwrap(), 1, "只同步新增1条");
+        let repo3 = Repository::discover(&local).unwrap();
+        let count3 = repo3.revwalk().and_then(|mut w|{w.push_head()?;Ok(w.count())}).unwrap_or(0);
+        assert_eq!(count3, 4);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod sync_idempotence_tests {
+    use super::*;
+
+    #[test]
+    fn after_reload_new_duplicate_commits_are_synced() {
+        let root = "/tmp/markd_reload_dup_e2e";
+        let _ = std::fs::remove_dir_all(root);
+        let bare = std::path::Path::new(root).join("origin.git");
+        let local = std::path::Path::new(root).join("local");
+        let seed = std::path::Path::new(root).join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        {
+            let sr = Repository::init(&seed).unwrap();
+            let sig = git2::Signature::now("t", "t@t").unwrap();
+            let tid = sr.index().map(|mut i| i.write_tree().unwrap()).unwrap();
+            let tree = sr.find_tree(tid).unwrap();
+            let c = sr.commit(Some("HEAD"), &sig, &sig, "AAAA", &tree, &[]).unwrap();
+            sr.branch("main", &sr.find_commit(c).unwrap(), false).unwrap();
+        }
+        std::process::Command::new("git").args(["clone","--bare","-q"]).arg(&seed).arg(&bare).status().ok();
+        let _ = git2::Repository::open_bare(&bare).unwrap().set_head("refs/heads/main");
+        clone(bare.to_str().unwrap(), &local).unwrap();
+
+        // 第一次：画2条AAAA并同步（sidecar 记录 [AAAA,AAAA]）
+        assert_eq!(sync_pending_commits(&local, "commit AAAA\ncommit AAAA").unwrap(), 2);
+        // 模拟 reload：源码变成仓库真实提交（editN 消失，换成哈希）
+        let reloaded = crate::load_repo(&local, 200).unwrap();
+        let reloaded_src = crate::gitgraph_to_source(&reloaded);
+        // 用户在新画布上又画2条同名AAAA
+        let new_src = format!("{}\ncommit AAAA\ncommit AAAA", reloaded_src);
+        let n = sync_pending_commits(&local, &new_src).expect("sync after reload");
+        assert_eq!(n, 2, "reload 后新画的同名提交必须同步");
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod repeated_push_tests {
+    use super::*;
+
+    #[test]
+    fn repeated_push_with_canvas_edits_stays_consistent() {
+        let root = "/tmp/markd_repeat_push_e2e";
+        let _ = std::fs::remove_dir_all(root);
+        let bare = std::path::Path::new(root).join("origin.git");
+        let local = std::path::Path::new(root).join("local");
+        let seed = std::path::Path::new(root).join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        {
+            let sr = Repository::init(&seed).unwrap();
+            let sig = git2::Signature::now("t", "t@t").unwrap();
+            let tid = sr.index().map(|mut i| i.write_tree().unwrap()).unwrap();
+            let tree = sr.find_tree(tid).unwrap();
+            let c = sr.commit(Some("HEAD"), &sig, &sig, "初始提交", &tree, &[]).unwrap();
+            sr.branch("main", &sr.find_commit(c).unwrap(), false).unwrap();
+        }
+        std::process::Command::new("git").args(["clone","--bare","-q"]).arg(&seed).arg(&bare).status().ok();
+        let _ = git2::Repository::open_bare(&bare).unwrap().set_head("refs/heads/main");
+        clone(bare.to_str().unwrap(), &local).unwrap();
+        // reload 后的画布源码（含真实 @commit）
+        let base_src = crate::gitgraph_to_source(&crate::load_repo(&local, 200).unwrap());
+
+        // 场景：领先4个提交（两条同名 AAAA + 两条新提交）
+        let src4 = format!("{}\ncommit AAAA\ncommit AAAA\ncommit 新提交\ncommit 新提交", base_src);
+        assert_eq!(sync_pending_commits(&local, &src4).unwrap(), 4);
+        assert!(push(&local, "origin").is_ok());
+        let br = Repository::open_bare(&bare).unwrap();
+        let c1 = br.find_reference("refs/heads/main").and_then(|r|r.peel_to_commit()).map(|c|{
+            let mut w=br.revwalk().unwrap(); w.push(c.id()).unwrap(); w.count()
+        }).unwrap_or(0);
+        assert_eq!(c1, 5, "远程应有 1+4=5 个提交");
+
+        // 再次点 push（同源码，画布未 reload）→ 应幂等，不重复提交
+        assert_eq!(sync_pending_commits(&local, &src4).unwrap(), 0);
+        assert!(push(&local, "origin").is_ok());
+        let br = Repository::open_bare(&bare).unwrap();
+        let c2 = br.find_reference("refs/heads/main").and_then(|r|r.peel_to_commit()).map(|c|{
+            let mut w=br.revwalk().unwrap(); w.push(c.id()).unwrap(); w.count()
+        }).unwrap_or(0);
+        assert_eq!(c2, 5, "重复 push 不应增加提交");
+
+        // reload 画布，再画2个同名提交，再 push
+        let base_src2 = crate::gitgraph_to_source(&crate::load_repo(&local, 200).unwrap());
+        let src6 = format!("{}\ncommit AAAA\ncommit AAAA", base_src2);
+        assert_eq!(sync_pending_commits(&local, &src6).unwrap(), 2);
+        assert!(push(&local, "origin").is_ok());
+        let br = Repository::open_bare(&bare).unwrap();
+        let c3 = br.find_reference("refs/heads/main").and_then(|r|r.peel_to_commit()).map(|c|{
+            let mut w=br.revwalk().unwrap(); w.push(c.id()).unwrap(); w.count()
+        }).unwrap_or(0);
+        assert_eq!(c3, 7, "reload 后新画2条应推上去，共7个提交");
         let _ = std::fs::remove_dir_all(root);
     }
 }
