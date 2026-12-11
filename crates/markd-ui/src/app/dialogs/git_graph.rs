@@ -38,6 +38,41 @@ fn preferred_remote_source(d: &GitGraphDialog) -> String {
     }
 }
 
+/// 从画布源码提取本地分支名（含仓库引用 @branch、手工 branch 事件、当前分支）。
+/// 空仓库时磁盘没有真实分支引用，但画布源码里仍有 main 等信息，
+/// 弹窗必须把它们列出来，否则下拉框显示"（无分支）"。
+fn canvas_local_branches(d: &GitGraphDialog) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let graph = crate::render::parse_gitgraph(&d.text);
+    // 当前分支优先（用户最可能推它）
+    if !graph.current_branch.trim().is_empty() {
+        names.push(graph.current_branch.trim().to_string());
+    }
+    for r in &graph.refs {
+        if !r.is_remote
+            && !r.name.eq_ignore_ascii_case("head")
+            && !names.iter().any(|n| n.eq_ignore_ascii_case(&r.name))
+        {
+            names.push(r.name.clone());
+        }
+    }
+    // 手工 branch 事件（可能还没落盘成 ref）
+    for line in d.text.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("branch ")
+            && let Some(name) = rest.split_whitespace().next()
+            && !name.is_empty()
+            && !names.iter().any(|n| n.eq_ignore_ascii_case(name))
+        {
+            names.push(name.to_string());
+        }
+    }
+    if names.is_empty() {
+        names.push("main".to_string());
+    }
+    names
+}
+
 /// 点「增/联/克」按钮时预填默认路径，用户无需手抄目录。
 /// 本地仓库目录与远程临时目录自动衔接：关联拉取直接指向两端。
 pub(super) fn fill_remote_defaults(d: &mut GitGraphDialog, kind: &str) {
@@ -139,14 +174,23 @@ fn remote_ribbon(ui: &mut egui::Ui, d: &mut GitGraphDialog, theme: &Theme) {
             if ribbon_button(ui, "推", "push") {
                 // 打开推送弹窗，让用户选本地分支 → 远程分支名。
                 d.push_dialog_open = true;
-                if d.push_local_branch.trim().is_empty() && !d.repo_path.trim().is_empty() {
-                    if let Ok(branches) =
+                if d.push_local_branch.trim().is_empty() {
+                    // 合并磁盘分支与画布分支：空仓库时磁盘没有引用，
+                    // 但画布源码里有 main，必须能选到。
+                    let mut branches = if d.repo_path.trim().is_empty() {
+                        Vec::new()
+                    } else {
                         crate::render::list_local_branches(std::path::Path::new(d.repo_path.trim()))
-                    {
-                        if let Some(cur) = branches.first() {
-                            d.push_local_branch = cur.clone();
-                            d.push_remote_branch = cur.clone();
+                            .unwrap_or_default()
+                    };
+                    for b in canvas_local_branches(d) {
+                        if !branches.iter().any(|x| x.eq_ignore_ascii_case(&b)) {
+                            branches.push(b);
                         }
+                    }
+                    if let Some(cur) = branches.first() {
+                        d.push_local_branch = cur.clone();
+                        d.push_remote_branch = cur.clone();
                     }
                 }
                 if d.push_remote_name.trim().is_empty() {
@@ -572,12 +616,18 @@ fn push_dialog(ui: &egui::Context, d: &mut GitGraphDialog, theme: &Theme) {
     let mut confirm = false;
     let mut cancel = false;
 
-    let branches = if d.repo_path.trim().is_empty() {
+    // 与按钮预填同源：磁盘分支 + 画布源码分支（空仓库时磁盘无引用）。
+    let mut branches = if d.repo_path.trim().is_empty() {
         Vec::new()
     } else {
         crate::render::list_local_branches(std::path::Path::new(d.repo_path.trim()))
             .unwrap_or_default()
     };
+    for b in canvas_local_branches(d) {
+        if !branches.iter().any(|x| x.eq_ignore_ascii_case(&b)) {
+            branches.push(b);
+        }
+    }
 
     egui::Window::new("推送分支到远程")
         .id(egui::Id::unique("git_graph_push_dialog"))

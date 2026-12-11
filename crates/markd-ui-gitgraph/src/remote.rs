@@ -1497,3 +1497,29 @@ mod branch_sync_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+#[cfg(test)]
+mod empty_repo_push_tests {
+    use super::*;
+
+    #[test]
+    fn empty_repo_canvas_source_can_sync_and_push() {
+        let root = "/tmp/markd_empty_push_e2e";
+        let _ = std::fs::remove_dir_all(root);
+        let bare = std::path::Path::new(root).join("origin.git");
+        let local = std::path::Path::new(root).join("local");
+        init_repo(&local).unwrap();
+        init_bare_repo(&bare).unwrap();
+        add_remote(&local, "origin", bare.to_str().unwrap()).unwrap();
+        // 画布上的双标记空源码 + 用户新画的提交
+        let src = format!("{}\ncommit 新提交", empty_repo_source("main", "origin", "main"));
+        let n = sync_pending_commits(&local, &src).expect("sync");
+        // 磁盘 main 应已建立（含初始化仓库 + 新提交）
+        let branches = list_local_branches(&local).unwrap();
+        assert!(branches.iter().any(|b| b == "main"));
+        // push main
+        let r = push_to(&local, "origin", "main", "main");
+        assert!(r.is_ok());
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
