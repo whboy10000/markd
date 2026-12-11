@@ -401,3 +401,24 @@ mod remote_lane_tests {
         );
     }
 }
+
+
+#[cfg(test)]
+mod empty_marker_tests {
+    use super::*;
+    use crate::{empty_repo_source, parse};
+
+    /// 两个空仓库关联后，画布应显示本地与远程双标记（共用一条车道）。
+    #[test]
+    fn empty_repo_shows_both_local_and_remote_markers() {
+        let src = empty_repo_source("main", "origin", "main");
+        let g = parse(&src);
+        assert_eq!(g.commits.len(), 1, "一个虚拟初始化节点");
+        assert!(g.refs.iter().any(|r| r.name == "main" && !r.is_remote));
+        assert!(g.refs.iter().any(|r| r.name == "origin/main" && r.is_remote));
+        let layout = assign_lanes(&g);
+        let names = crate::table::lane_branch_names(&g, &layout, 0);
+        assert_eq!(names.0.as_deref(), Some("main"));
+        assert_eq!(names.1.as_deref(), Some("origin/main"));
+    }
+}

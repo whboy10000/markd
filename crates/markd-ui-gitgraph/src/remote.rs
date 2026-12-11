@@ -528,6 +528,17 @@ fn adopt_remote_head(repo: &Repository, remote: &str) -> Option<String> {
     Some(branch)
 }
 
+/// 空仓库（本地+远程都还没提交）的画布源码：
+/// 用一个虚拟的"初始化仓库"节点同时挂本地与远程标记，
+/// 让用户一眼看出两端已就位并关联。
+pub fn empty_repo_source(local_branch: &str, remote: &str, remote_branch: &str) -> String {
+    let local = if local_branch.trim().is_empty() { "main" } else { local_branch.trim() };
+    let remote_ref = format!("{remote}/{remote_branch}");
+    format!(
+        "commit 初始化仓库\n@branch {local} edit0\n@branch {remote_ref} edit0"
+    )
+}
+
 /// 在指定目录初始化一个裸仓库（git init --bare），作为远程仓库。
 /// 目录不存在则创建；已存在且非空或已是仓库则报错，避免误覆盖。
 /// HEAD 指向 main，与本地默认分支一致。

@@ -537,9 +537,18 @@ fn remote_init_dialog(ui: &egui::Context, d: &mut GitGraphDialog, theme: &Theme)
                     if !d.repo_path.trim().is_empty() {
                         let path = std::path::PathBuf::from(d.repo_path.trim());
                         d.last_fetch_label = crate::render::last_fetch_label(&path);
-                        if let Ok(graph) = crate::render::load_repo(&path, 200) {
-                            d.text = crate::render::gitgraph_to_source(&graph);
-                            d.selected_line = Some(0);
+                        match crate::render::load_repo(&path, 200) {
+                            Ok(graph) => {
+                                d.text = crate::render::gitgraph_to_source(&graph);
+                                d.selected_line = Some(0);
+                            }
+                            Err(_) => {
+                                // 本地+远程都是空仓库（还没有提交）：画一个虚拟的
+                                // "初始化仓库"节点，同时挂 main 与 origin/main 标记，
+                                // 让用户看出两端已就位并关联。
+                                d.text = crate::render::empty_repo_source("main", "origin", "main");
+                                d.selected_line = Some(0);
+                            }
                         }
                     }
                 }

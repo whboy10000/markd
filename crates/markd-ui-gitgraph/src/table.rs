@@ -39,7 +39,7 @@ pub struct CommitTableResponse {
 
 /// 某条车道上要显示的本地 / 远程分支名。
 /// 同步时远程 ref 不占独立车道，会并列显示在本地那条线上。
-fn lane_branch_names(
+pub(crate) fn lane_branch_names(
     graph: &crate::model::GitGraph,
     layout: &crate::layout::Layout,
     lane: usize,
