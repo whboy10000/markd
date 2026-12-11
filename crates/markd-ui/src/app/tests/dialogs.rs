@@ -2124,6 +2124,7 @@ fn git_graph_dialog_layout_has_canvas_and_insert_panel() {
         "取消",
         "导入仓库",
         "变基",
+        "压缩", // 提交压缩按钮
         "远端",
         "远程", // 新增的远程页签
         "模式:画布", // 提交模式开关，默认画布模式
@@ -2349,6 +2350,28 @@ fn git_graph_insert_panel_has_scroll_when_node_selected() {
         labels.contains(&"取消") && labels.contains(&"插入 Git 图"),
         "右侧栏溢出时底部按钮不能被顶出窗口"
     );
+}
+
+/// 开始选项卡的「压缩」入口：把 main 最近 3 个提交合成 1 个。
+#[test]
+fn git_graph_apply_squash_rewrites_source() {
+    use super::super::dialogs::git_graph::apply_squash;
+
+    let mut app = test_app();
+    app.open_git_graph_dialog();
+    app.git_graph_dialog.text =
+        "commit c0\ncommit c1\ncommit c2\ncommit c3".to_string();
+
+    let hint = apply_squash(&mut app.git_graph_dialog, "main", 3, "合并提交");
+    assert!(hint.contains("压缩"), "提示应说明压缩结果：{hint}");
+
+    let g = crate::render::parse_gitgraph(&app.git_graph_dialog.text);
+    // 4 个提交压缩最近 3 个 → 2 个提交
+    assert_eq!(g.commits.len(), 2, "压缩后应只剩 c0 + 新提交");
+    let tip = g.ref_commit("main").expect("main 应存在");
+    assert_eq!(g.commits[tip].message, "合并提交");
+    assert_eq!(g.commits[tip].parents.len(), 1);
+    assert_eq!(g.commits[g.commits[tip].parents[0]].message, "c0");
 }
 
 /// 开始选项卡的「变基」入口：把 feature 的提交接到 main tip 之后。

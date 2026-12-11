@@ -24,6 +24,7 @@ mod layout;
 mod model;
 mod paint;
 mod rebase;
+mod squash;
 mod remote;
 mod repo;
 mod source;
@@ -33,6 +34,7 @@ pub use layout::*;
 pub use model::*;
 pub use paint::*;
 pub use rebase::*;
+pub use squash::*;
 pub use remote::*;
 // 对外保留原名，render/app 侧不用跟着改调用点。
 pub use paint::draw_graph as draw_gitgraph;

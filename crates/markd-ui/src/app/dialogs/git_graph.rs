@@ -930,6 +930,31 @@ pub(crate) fn apply_rebase(d: &mut GitGraphDialog, source: &str, target: &str) -
     }
 }
 
+/// 压缩分支最近 N 个提交为一个，写回画布源码。
+/// 返回人类可读结果提示；失败时源码不变。
+pub(crate) fn apply_squash(
+    d: &mut GitGraphDialog,
+    branch: &str,
+    count: usize,
+    message: &str,
+) -> String {
+    let graph = crate::render::parse_gitgraph(&d.text);
+    match crate::render::squash_commits(&graph, branch, count, message) {
+        Ok(result) => {
+            d.text = crate::render::gitgraph_to_source(&result.graph);
+            d.selected_line = Some(0);
+            d.selected_commit = result.graph.ref_commit(branch);
+            d.detail_message.clear();
+            d.detail_author.clear();
+            d.detail_time.clear();
+            d.tooltip_pos = None;
+            d.tooltip_until = None;
+            format!("已把「{branch}」最近 {} 个提交压缩为 1 个", result.squashed)
+        }
+        Err(err) => err,
+    }
+}
+
 /// 把 source 分支快进合并进 target（target 已是 source 祖先时）。
 /// 返回是否成功快进。
 pub(crate) fn apply_fast_forward(d: &mut GitGraphDialog, source: &str, target: &str) -> bool {
@@ -1351,7 +1376,7 @@ impl MarkdApp {
                 // 顶部功能区：图标在上、文字在下的格子按钮，整行居中。
                 // 不能用 horizontal_centered：它会吃掉剩余高度，把下面两个面板标题挤出可视区。
                 let estimated_width = match d.ribbon_tab {
-                    0 => 13.0 * 60.0 + 12.0 * 6.0,
+                    0 => 14.0 * 60.0 + 13.0 * 6.0,
                     1 => 430.0,
                     2 => 3.0 * 60.0 + 2.0 * 6.0,
                     3 => 640.0, // 远程面板：按钮 + 输入框多行，留足避免右侧裁切
@@ -1422,6 +1447,17 @@ impl MarkdApp {
                                 };
                                 d.rebase_target = "main".to_string();
                                 d.rebase_picker_open = true;
+                            }
+                            if ribbon_button(ui, "压", "压缩") {
+                                let current = crate::render::parse_gitgraph(&d.text).current_branch;
+                                d.squash_branch = if current.is_empty() {
+                                    "main".to_string()
+                                } else {
+                                    current
+                                };
+                                d.squash_count = "2".to_string();
+                                d.squash_message.clear();
+                                d.squash_picker_open = true;
                             }
                             if ribbon_button(ui, "远", "远端") {
                                 d.ribbon_tab = 3; // 切到「远程」页签
@@ -2046,6 +2082,95 @@ impl MarkdApp {
                     }
                 }
                 d.rebase_picker_open = rebase_open;
+
+                // 压缩提交弹窗：选分支 + 数量 + 新说明，先看预览再执行。
+                let mut squash_open = d.squash_picker_open;
+                if squash_open {
+                    let mut branch = d.squash_branch.clone();
+                    let mut count = d.squash_count.clone();
+                    let mut msg = d.squash_message.clone();
+                    let mut confirm = false;
+                    let mut cancel = false;
+                    let graph = crate::render::parse_gitgraph(&d.text);
+                    let names: Vec<String> = graph
+                        .refs
+                        .iter()
+                        .filter(|r| !r.is_remote && !r.name.eq_ignore_ascii_case("head"))
+                        .map(|r| r.name.clone())
+                        .collect();
+                    let n = count.trim().parse::<usize>().unwrap_or(0);
+                    // 预览：分支 tip 沿 first-parent 最近 n 条提交说明
+                    let mut preview: Vec<String> = Vec::new();
+                    if let Some(tip) = graph.ref_commit(&branch) {
+                        let mut cur = Some(tip);
+                        while let Some(i) = cur {
+                            preview.push(graph.commits[i].message.clone());
+                            if preview.len() >= n && n > 0 {
+                                break;
+                            }
+                            cur = graph.commits[i].parents.first().copied();
+                        }
+                    }
+                    egui::Window::new("压缩提交（Squash）")
+                        .id(ui.scope_id().with("git_graph_squash_picker"))
+                        .open(&mut squash_open)
+                        .resizable(false)
+                        .collapsible(false)
+                        .show(ui.ctx(), |ui| {
+                            ui.label("要压缩哪个分支");
+                            egui::ComboBox::from_id_salt(ui.scope_id().with("squash_branch_combo"))
+                                .selected_text(branch.clone())
+                                .show_ui(ui, |ui| {
+                                    for name in &names {
+                                        ui.selectable_value(&mut branch, name.clone(), name);
+                                    }
+                                });
+                            ui.label("压缩最近几个提交（至少 2 个）");
+                            ui.text_edit_singleline(&mut count);
+                            ui.label("压缩后的提交说明（留空沿用最旧那条）");
+                            ui.text_edit_singleline(&mut msg);
+                            ui.separator();
+                            if !preview.is_empty() && n >= 2 {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "将把以下 {} 条压缩为 1 条：",
+                                        preview.len()
+                                    ))
+                                    .small(),
+                                );
+                                for (i, m) in preview.iter().enumerate() {
+                                    ui.label(
+                                        egui::RichText::new(format!("  {}. {m}", i + 1))
+                                            .small()
+                                            .color(theme.dim),
+                                    );
+                                }
+                            }
+                            ui.label(
+                                egui::RichText::new("注意：若提交被其它分支引用，那些分支会改指向压缩后的提交。")
+                                    .small()
+                                    .color(theme.dim),
+                            );
+                            ui.horizontal(|ui| {
+                                if ui.button("压缩").clicked() {
+                                    confirm = true;
+                                }
+                                if ui.button("取消").clicked() {
+                                    cancel = true;
+                                }
+                            });
+                        });
+                    d.squash_branch = branch.clone();
+                    d.squash_count = count.clone();
+                    d.squash_message = msg.clone();
+                    if confirm {
+                        d.repo_hint = apply_squash(d, &branch, n, &msg);
+                        squash_open = false;
+                    } else if cancel {
+                        squash_open = false;
+                    }
+                }
+                d.squash_picker_open = squash_open;
 
                 // Git Init 弹窗：输入目录 → 真实创建本地仓库并清空画布。
                 // 这样「关联远程并拉取」就有明确的本地仓库落点。

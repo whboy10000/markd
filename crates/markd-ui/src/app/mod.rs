@@ -417,6 +417,11 @@ struct GitGraphDialog {
     rebase_target: String,
     /// 变基后是否把 target 快进到 source（让两个分支完全一致）。
     rebase_fast_forward: bool,
+    /// 「压缩提交」弹窗：把分支最近 N 个提交合成一个。
+    squash_picker_open: bool,
+    squash_branch: String,
+    squash_count: String,
+    squash_message: String,
     remote_url: String,
     remote_name: String,
     clone_url: String,
