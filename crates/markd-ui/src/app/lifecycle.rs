@@ -142,6 +142,7 @@ impl MarkdApp {
             video_dialog: VideoDialog::default(),
             attachment_dialog: AttachmentDialog::default(),
             html_dialog: HtmlDialog::default(),
+            architecture_dialog: ArchitectureDialog::default(),
             mindmap_dialog: MindMapDialog::default(),
             git_graph_dialog: GitGraphDialog::default(),
             font_color_dialog: FontColorDialog::default(),

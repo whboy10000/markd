@@ -131,7 +131,8 @@ impl MarkdApp {
                 .unwrap_or_default();
             canvases.insert(0, (title, crate::render::with_mind_style(body, style)));
         }
-        let mut out = String::from("{\"format\":\"markd-mindmap-set\",\"version\":1,\"canvases\":[");
+        let mut out =
+            String::from("{\"format\":\"markd-mindmap-set\",\"version\":1,\"canvases\":[");
         for (i, (title, code)) in canvases.iter().enumerate() {
             if i > 0 {
                 out.push(',');
@@ -198,11 +199,7 @@ fn markdown_standard(nodes: &[crate::render::MindNode]) -> String {
 }
 
 /// 含扩展信息的 Markdown：保留标注、摘要、关联线，末尾附样式指令。
-fn markdown_extended(
-    nodes: &[crate::render::MindNode],
-    code: &str,
-    style: &MindStyle,
-) -> String {
+fn markdown_extended(nodes: &[crate::render::MindNode], code: &str, style: &MindStyle) -> String {
     let mut out = String::new();
     for (idx, node) in nodes.iter().enumerate() {
         for _ in 0..node.depth {
@@ -228,14 +225,8 @@ fn markdown_extended(
     if !style.relations.is_empty() {
         out.push_str("\n## 关联线\n\n");
         for rel in &style.relations {
-            let from = nodes
-                .get(rel.from)
-                .map(|n| n.label.as_str())
-                .unwrap_or("?");
-            let to = nodes
-                .get(rel.to)
-                .map(|n| n.label.as_str())
-                .unwrap_or("?");
+            let from = nodes.get(rel.from).map(|n| n.label.as_str()).unwrap_or("?");
+            let to = nodes.get(rel.to).map(|n| n.label.as_str()).unwrap_or("?");
             out.push_str(&format!("- {from} → {to}"));
             if !rel.label.trim().is_empty() {
                 out.push_str("：");
@@ -284,7 +275,8 @@ fn excel_csv(nodes: &[crate::render::MindNode]) -> String {
 /// FreeMind 的 .mm 格式：一层 `<node TEXT>` 套一层。
 fn freemind_xml(nodes: &[crate::render::MindNode]) -> String {
     let children = children_of(nodes);
-    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<map version=\"1.0.1\">\n");
+    let mut out =
+        String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<map version=\"1.0.1\">\n");
     for (idx, node) in nodes.iter().enumerate() {
         if node.parent.is_none() {
             write_freemind(&mut out, nodes, &children, idx, 1);
@@ -403,11 +395,7 @@ fn xml_escape(text: &str) -> String {
 }
 
 fn csv_field(text: &str) -> String {
-    if text.contains(',')
-        || text.contains('"')
-        || text.contains('\n')
-        || text.contains('\r')
-    {
+    if text.contains(',') || text.contains('"') || text.contains('\n') || text.contains('\r') {
         format!("\"{}\"", text.replace('"', "\"\""))
     } else {
         text.to_string()

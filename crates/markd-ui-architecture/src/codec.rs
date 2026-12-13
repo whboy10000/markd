@@ -1,0 +1,438 @@
+//! 架构图围栏正文的编解码。
+//!
+//! 格式刻意保持「一行一条指令」，方便 diff / 手工改：
+//!   @node n0 <x> <y> <w> <h> <shape> <text...>
+//!   @edge n0 n1 <style> <arrow> <label...>
+//!   @waypoint n0 n1 <x> <y>
+//!
+//! 文档里存顺序 id（n0/n1），不存 SlotMap 原始 key；反序列化时按行顺序重新插入节点，
+//! 再把 n0/n1 映射回新的 NodeId。这样删除节点后旧 key 不会复用到别的节点上。
+
+use crate::{
+    ArchitectureGraph, ArrowEnd, EdgeStyle, FrameKind, NodeId, NodeShape, NodeStyleOverride,
+};
+use egui::{Color32, Rect, Vec2, pos2};
+use std::collections::BTreeMap;
+
+impl NodeShape {
+    fn as_token(self) -> &'static str {
+        match self {
+            Self::Rounded => "rounded",
+            Self::Rect => "rect",
+            Self::Diamond => "diamond",
+            Self::Ellipse => "ellipse",
+            Self::Triangle => "triangle",
+            Self::RightTriangle => "right_triangle",
+            Self::Pentagon => "pentagon",
+            Self::Hexagon => "hexagon",
+            Self::Octagon => "octagon",
+            Self::Star => "star",
+            Self::Cloud => "cloud",
+            Self::Cylinder => "cylinder",
+            Self::Note => "note",
+            Self::Text => "text",
+            Self::Pyramid => "pyramid",
+            Self::Document => "document",
+            Self::Dashed => "dashed",
+            Self::Bracket => "bracket",
+            Self::Envelope => "envelope",
+            Self::DocumentMark => "document_mark",
+            Self::DocumentGear => "document_gear",
+            Self::HexagonLock => "hexagon_lock",
+            Self::Class => "class",
+            Self::Interface => "interface",
+            Self::Enum => "enum",
+            Self::Package => "package",
+            Self::Actor => "actor",
+            Self::Lifeline => "lifeline",
+            Self::Participant => "participant",
+            Self::Message => "message",
+            Self::Lane => "lane",
+            Self::Pool => "pool",
+            Self::Phase => "phase",
+            Self::Gate => "gate",
+        }
+    }
+
+    fn from_token(token: &str) -> Option<Self> {
+        match token.trim().to_ascii_lowercase().as_str() {
+            "rounded" => Some(Self::Rounded),
+            "rect" | "rectangle" => Some(Self::Rect),
+            "diamond" => Some(Self::Diamond),
+            "ellipse" | "circle" => Some(Self::Ellipse),
+            "triangle" => Some(Self::Triangle),
+            "right_triangle" | "right-triangle" => Some(Self::RightTriangle),
+            "pentagon" => Some(Self::Pentagon),
+            "hexagon" => Some(Self::Hexagon),
+            "octagon" => Some(Self::Octagon),
+            "star" => Some(Self::Star),
+            "cloud" => Some(Self::Cloud),
+            "cylinder" => Some(Self::Cylinder),
+            "note" => Some(Self::Note),
+            "text" => Some(Self::Text),
+            "pyramid" => Some(Self::Pyramid),
+            "document" => Some(Self::Document),
+            "dashed" => Some(Self::Dashed),
+            "bracket" => Some(Self::Bracket),
+            "envelope" => Some(Self::Envelope),
+            "document_mark" | "document-mark" => Some(Self::DocumentMark),
+            "document_gear" | "document-gear" => Some(Self::DocumentGear),
+            "hexagon_lock" | "hexagon-lock" => Some(Self::HexagonLock),
+            "class" => Some(Self::Class),
+            "interface" => Some(Self::Interface),
+            "enum" => Some(Self::Enum),
+            "package" => Some(Self::Package),
+            "actor" => Some(Self::Actor),
+            "lifeline" => Some(Self::Lifeline),
+            "participant" => Some(Self::Participant),
+            "message" => Some(Self::Message),
+            "lane" => Some(Self::Lane),
+            "pool" => Some(Self::Pool),
+            "phase" => Some(Self::Phase),
+            "gate" => Some(Self::Gate),
+            _ => None,
+        }
+    }
+}
+
+impl ArchitectureGraph {
+    /// 序列化成 ```architecture 围栏正文。
+    pub fn to_source(&self) -> String {
+        let mut lines = Vec::new();
+        let mut ids: BTreeMap<NodeId, String> = BTreeMap::new();
+        for (i, (id, node)) in self.nodes().enumerate() {
+            let local = format!("n{i}");
+            ids.insert(id, local.clone());
+            lines.push(format!(
+                "@node {} {} {} {} {} {} {}",
+                local,
+                fmt_f32(node.pos.x),
+                fmt_f32(node.pos.y),
+                fmt_f32(node.size.x),
+                fmt_f32(node.size.y),
+                node.shape.as_token(),
+                if node.text.trim().is_empty() {
+                    "节点"
+                } else {
+                    node.text.trim()
+                }
+            ));
+            if !node.style.is_empty() {
+                lines.push(format!(
+                    "@style {local} {} {} {} {} {}",
+                    color_token_opt(node.style.fill),
+                    color_token_opt(node.style.stroke),
+                    f32_token_opt(node.style.corner_radius),
+                    color_token_opt(node.style.shadow),
+                    f32_token_opt(node.style.font_size),
+                ));
+            }
+        }
+        for (i, (_, frame)) in self.frames().enumerate() {
+            let r = frame.rect;
+            let label = if frame.label.trim().is_empty() {
+                "-"
+            } else {
+                frame.label.trim()
+            };
+            lines.push(format!(
+                "@frame f{i} {} {} {} {} {} {label}",
+                frame.kind.token(),
+                fmt_f32(r.min.x),
+                fmt_f32(r.min.y),
+                fmt_f32(r.width()),
+                fmt_f32(r.height()),
+            ));
+        }
+        for edge in self.edges() {
+            if let (Some(a), Some(b)) = (ids.get(&edge.from), ids.get(&edge.to)) {
+                let label = if edge.label.trim().is_empty() {
+                    "-"
+                } else {
+                    edge.label.trim()
+                };
+                lines.push(format!(
+                    "@edge {a} {b} {} {} {label}",
+                    edge.style.token(),
+                    edge.arrow.token()
+                ));
+                for p in &edge.waypoints {
+                    lines.push(format!(
+                        "@waypoint {a} {b} {} {}",
+                        fmt_f32(p.x),
+                        fmt_f32(p.y)
+                    ));
+                }
+                if !edge.avoid_obstacles {
+                    lines.push(format!("@avoid {a} {b} off"));
+                }
+            }
+        }
+        for (i, (_, group)) in self.groups().enumerate() {
+            let members: Vec<&str> = group
+                .members
+                .iter()
+                .filter_map(|id| ids.get(id).map(String::as_str))
+                .collect();
+            if members.is_empty() {
+                continue;
+            }
+            let label = if group.label.trim().is_empty() {
+                "-"
+            } else {
+                group.label.trim()
+            };
+            lines.push(format!(
+                "@group g{i} {} {} {label}",
+                if group.collapsed { "collapse" } else { "open" },
+                members.join(",")
+            ));
+        }
+        lines.join("\n")
+    }
+
+    /// 从围栏正文还原图。未知指令、坏行都跳过，不因为一段手改坏掉整篇文档。
+    pub fn from_source(source: &str) -> Self {
+        let mut graph = Self::new();
+        let mut ids: BTreeMap<String, NodeId> = BTreeMap::new();
+        let mut edge_lines: Vec<(&str, &str, EdgeStyle, ArrowEnd, String)> = Vec::new();
+        let mut waypoint_lines: Vec<(&str, &str, Vec2)> = Vec::new();
+        let mut avoid_off_lines: Vec<(&str, &str)> = Vec::new();
+        let mut frame_lines: Vec<(&str, FrameKind, Vec2, Vec2, String)> = Vec::new();
+        let mut group_lines: Vec<(&str, bool, Vec<&str>, String)> = Vec::new();
+        let mut style_lines: Vec<(&str, NodeStyleOverride)> = Vec::new();
+
+        for line in source.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut parts = line.splitn(8, ' ');
+            match parts.next() {
+                Some("@node") => {
+                    let Some(local) = parts.next() else { continue };
+                    let (Some(x), Some(y), Some(w), Some(h), Some(shape), Some(text)) = (
+                        parts.next().and_then(parse_f32),
+                        parts.next().and_then(parse_f32),
+                        parts.next().and_then(parse_f32),
+                        parts.next().and_then(parse_f32),
+                        parts.next().and_then(NodeShape::from_token),
+                        parts.next(),
+                    ) else {
+                        continue;
+                    };
+                    // splitn(8) 的最后一个字段吃掉整段剩余文本，节点名里可以有空格。
+                    let id = graph.add_node_with_size(
+                        Vec2::new(x, y),
+                        Vec2::new(w.max(48.0), h.max(32.0)),
+                        text,
+                        shape,
+                    );
+                    ids.insert(local.to_string(), id);
+                }
+                Some("@style") => {
+                    let mut p = line.splitn(7, ' ');
+                    p.next();
+                    let Some(local) = p.next() else { continue };
+                    let fill = p.next().and_then(parse_color_token);
+                    let stroke = p.next().and_then(parse_color_token);
+                    let corner_radius = p.next().and_then(parse_f32);
+                    let shadow = p.next().and_then(parse_color_token);
+                    let font_size = p.next().and_then(parse_f32);
+                    style_lines.push((
+                        local,
+                        NodeStyleOverride {
+                            fill,
+                            stroke,
+                            corner_radius,
+                            shadow,
+                            font_size,
+                        },
+                    ));
+                }
+                Some("@edge") => {
+                    // 这里必须切 6 段：最后一个字段要完整吃掉带空格的标签。
+                    let mut p = line.splitn(6, ' ');
+                    p.next();
+                    let (Some(from), Some(to)) = (p.next(), p.next()) else {
+                        continue;
+                    };
+                    let style = p.next().and_then(EdgeStyle::from_token).unwrap_or_default();
+                    let arrow = p.next().and_then(ArrowEnd::from_token).unwrap_or_default();
+                    let label = p.next().unwrap_or("-");
+                    let label = if label == "-" {
+                        String::new()
+                    } else {
+                        label.to_string()
+                    };
+                    edge_lines.push((from, to, style, arrow, label));
+                }
+                Some("@frame") => {
+                    let Some(local) = parts.next() else { continue };
+                    let kind = parts
+                        .next()
+                        .and_then(FrameKind::from_token)
+                        .unwrap_or_default();
+                    let (Some(x), Some(y), Some(w), Some(h)) = (
+                        parts.next().and_then(parse_f32),
+                        parts.next().and_then(parse_f32),
+                        parts.next().and_then(parse_f32),
+                        parts.next().and_then(parse_f32),
+                    ) else {
+                        continue;
+                    };
+                    let label = parts.next().unwrap_or("-");
+                    let label = if label == "-" {
+                        String::new()
+                    } else {
+                        label.to_string()
+                    };
+                    frame_lines.push((
+                        local,
+                        kind,
+                        Vec2::new(x, y),
+                        Vec2::new(w.max(80.0), h.max(48.0)),
+                        label,
+                    ));
+                }
+                Some("@group") => {
+                    let mut p = line.splitn(6, ' ');
+                    p.next();
+                    let Some(local) = p.next() else { continue };
+                    let collapsed = p.next() == Some("collapse");
+                    let members: Vec<&str> = p
+                        .next()
+                        .unwrap_or("")
+                        .split(',')
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let label = p.next().unwrap_or("-");
+                    let label = if label == "-" {
+                        String::new()
+                    } else {
+                        label.to_string()
+                    };
+                    group_lines.push((local, collapsed, members, label));
+                }
+                Some("@avoid") => {
+                    let (Some(from), Some(to)) = (parts.next(), parts.next()) else {
+                        continue;
+                    };
+                    if parts.next() == Some("off") {
+                        avoid_off_lines.push((from, to));
+                    }
+                }
+                Some("@waypoint") => {
+                    let (Some(from), Some(to)) = (parts.next(), parts.next()) else {
+                        continue;
+                    };
+                    let (Some(x), Some(y)) = (
+                        parts.next().and_then(parse_f32),
+                        parts.next().and_then(parse_f32),
+                    ) else {
+                        continue;
+                    };
+                    waypoint_lines.push((from, to, Vec2::new(x, y)));
+                }
+                _ => {}
+            }
+        }
+        for (local, style) in style_lines {
+            if let Some(id) = ids.get(local) {
+                if let Some(node) = graph.node_mut(*id) {
+                    node.style = style;
+                }
+            }
+        }
+        for (from, to, style, arrow, label) in edge_lines {
+            if let (Some(a), Some(b)) = (ids.get(from), ids.get(to)) {
+                if graph.connect(*a, *b) {
+                    if let Some(edge) = graph.edge_mut(*a, *b) {
+                        edge.style = style;
+                        edge.arrow = arrow;
+                        edge.label = label;
+                    }
+                }
+            }
+        }
+        for (from, to, pos) in waypoint_lines {
+            if let (Some(a), Some(b)) = (ids.get(from), ids.get(to)) {
+                graph.add_waypoint(*a, *b, pos);
+            }
+        }
+        for (from, to) in avoid_off_lines {
+            if let (Some(a), Some(b)) = (ids.get(from), ids.get(to)) {
+                graph.set_edge_avoid_obstacles(*a, *b, false);
+            }
+        }
+        for (_, kind, min, size, label) in frame_lines {
+            graph.add_frame(kind, Rect::from_min_size(pos2(min.x, min.y), size), label);
+        }
+        for (_, collapsed, members, label) in group_lines {
+            let members: Vec<NodeId> = members
+                .iter()
+                .filter_map(|m| ids.get(*m).copied())
+                .collect();
+            if members.is_empty() {
+                continue;
+            }
+            let id = graph.add_group(label, &members);
+            if let Some(group) = graph.group_mut(id) {
+                group.collapsed = collapsed;
+            }
+        }
+        graph
+    }
+
+    /// 所有节点的外接矩形；文档里渲染时用它做整体缩放居中。
+    pub fn bounds(&self) -> Option<Rect> {
+        let mut it = self.nodes().map(|(_, n)| n.rect());
+        let mut out = it.next()?;
+        for r in it {
+            out = out.union(r);
+        }
+        for (_, frame) in self.frames() {
+            out = out.union(frame.rect);
+        }
+        Some(out)
+    }
+
+    /// 空图也给一个占位矩形，渲染层不用特判。
+    pub fn bounds_or_default(&self) -> Rect {
+        self.bounds()
+            .unwrap_or_else(|| Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(320.0, 180.0)))
+    }
+}
+
+fn fmt_f32(v: f32) -> String {
+    let s = format!("{v:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn f32_token_opt(v: Option<f32>) -> String {
+    v.map(fmt_f32).unwrap_or_else(|| "-".to_string())
+}
+
+fn color_token(c: Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}{:02x}", c.r(), c.g(), c.b(), c.a())
+}
+
+fn color_token_opt(v: Option<Color32>) -> String {
+    v.map(color_token).unwrap_or_else(|| "-".to_string())
+}
+
+fn parse_color_token(s: &str) -> Option<Color32> {
+    let hex = s.strip_prefix('#')?;
+    if hex.len() != 8 {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    let a = u8::from_str_radix(&hex[6..8], 16).ok()?;
+    Some(Color32::from_rgba_unmultiplied(r, g, b, a))
+}
+
+fn parse_f32(s: &str) -> Option<f32> {
+    s.parse::<f32>().ok().filter(|v| v.is_finite())
+}

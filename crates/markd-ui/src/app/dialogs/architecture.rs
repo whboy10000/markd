@@ -1,0 +1,2208 @@
+//! 架构图编辑器：顶部选项卡 + 中间自绘画布 + 右侧快捷抽屉。
+//! 画布与数据模型在 `markd-ui-architecture`，这里只负责独立窗口外壳和应用层布局。
+
+use super::*;
+
+/// 右侧抽屉宽度，与思维导图的样式面板同一量级。
+const ARCH_DRAWER_W: f32 = 220.0;
+/// 画布左侧图形库宽度；折叠后只留一条竖向入口。
+const ARCH_LIB_W: f32 = 236.0;
+/// 折叠后保留带文字的按钮，宽度要能放下「图形库」三个字。
+const ARCH_LIB_COLLAPSED_W: f32 = 84.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShapeIcon {
+    Text,
+    Note,
+    Rounded,
+    Ellipse,
+    Rect,
+    Square,
+    Triangle,
+    RightTriangle,
+    Diamond,
+    Pentagon,
+    Hexagon,
+    Octagon,
+    Star,
+    Cloud,
+    Cylinder,
+    Database,
+    Plus,
+    Braces,
+    Code,
+    Pyramid1,
+    Pyramid2,
+    Pyramid3,
+    Pyramid4,
+    Pyramid5,
+    Pyramid6,
+    Pyramid7,
+    Pyramid8,
+    Pyramid9,
+    BpmnDocument,
+    BpmnBracket,
+    BpmnDashed,
+    BpmnCylinder,
+    BpmnHexagon,
+    BpmnEnvelope,
+    BpmnDocumentMark,
+    BpmnDocumentGear,
+    BpmnHexagonLock,
+    UmlClass,
+    UmlInterface,
+    UmlEnum,
+    UmlPackage,
+    SeqActor,
+    SeqLifeline,
+    SeqParticipant,
+    SeqMessage,
+    Lane,
+    Pool,
+    Phase,
+    Gate,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ShapePreset {
+    pub(crate) label: &'static str,
+    pub(crate) text: &'static str,
+    pub(crate) icon: ShapeIcon,
+    pub(crate) shape: markd_ui_architecture::NodeShape,
+    pub(crate) size: egui::Vec2,
+    pub(crate) fill: egui::Color32,
+    pub(crate) stroke: egui::Color32,
+    pub(crate) radius: f32,
+}
+
+struct ShapeCategory {
+    name: &'static str,
+    items: Vec<ShapePreset>,
+}
+
+fn mix_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let lerp = |x: u8, y: u8| {
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    egui::Color32::from_rgb(lerp(a.r(), b.r()), lerp(a.g(), b.g()), lerp(a.b(), b.b()))
+}
+
+fn preset(
+    style: &markd_ui_architecture::ArchitectureStyle,
+    label: &'static str,
+    text: &'static str,
+    icon: ShapeIcon,
+    shape: markd_ui_architecture::NodeShape,
+    accent: egui::Color32,
+    size: egui::Vec2,
+) -> ShapePreset {
+    let base_fill = style.fill(shape);
+    let base_stroke = style.stroke(shape);
+    ShapePreset {
+        label,
+        text,
+        icon,
+        shape,
+        size,
+        fill: mix_color(base_fill, accent, 0.42),
+        stroke: mix_color(base_stroke, accent, 0.72),
+        radius: if shape == markd_ui_architecture::NodeShape::Rect {
+            2.0
+        } else {
+            style.corner_radius
+        },
+    }
+}
+
+fn preset_style(item: ShapePreset) -> markd_ui_architecture::NodeStyleOverride {
+    markd_ui_architecture::NodeStyleOverride {
+        fill: Some(item.fill),
+        stroke: Some(item.stroke),
+        corner_radius: Some(item.radius),
+        ..Default::default()
+    }
+}
+
+impl ArchitectureDialog {
+    /// 画布左侧的可折叠图形库；点击插入或拖到画布，状态写在 self.drag_preset。
+    fn draw_shape_library(
+        &mut self,
+        ui: &mut egui::Ui,
+        style: &markd_ui_architecture::ArchitectureStyle,
+    ) {
+        ui.label(
+            egui::RichText::new("点击插入，或直接拖到画布指定位置")
+                .small()
+                .weak(),
+        );
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for category in shape_library(style) {
+                    egui::CollapsingHeader::new(category.name)
+                        .default_open(
+                            category.name == "基础图形" || category.name == "Flowchart 流程图",
+                        )
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                for item in category.items {
+                                    let button = ui.add_sized(
+                                        egui::vec2(34.0, 30.0),
+                                        egui::Button::new("")
+                                            .frame(false)
+                                            .sense(egui::Sense::click_and_drag()),
+                                    );
+                                    draw_shape_icon(ui, button.rect, item.icon, item.stroke);
+                                    let button = button.on_hover_text(format!(
+                                        "{}（点击插入 / 拖到画布）",
+                                        item.label
+                                    ));
+                                    if button.clicked() {
+                                        self.canvas.add_preset_node(
+                                            &mut self.graph,
+                                            item.text,
+                                            item.shape,
+                                            item.size,
+                                            preset_style(item),
+                                        );
+                                    }
+                                    if button.drag_started() {
+                                        self.drag_preset = Some(item);
+                                    }
+                                }
+                            });
+                        });
+                }
+            });
+    }
+}
+
+fn shape_library(style: &markd_ui_architecture::ArchitectureStyle) -> Vec<ShapeCategory> {
+    use markd_ui_architecture::NodeShape as S;
+    let c = |r, g, b| egui::Color32::from_rgb(r, g, b);
+    let p = |label, text, icon, shape, accent, size| {
+        preset(style, label, text, icon, shape, accent, size)
+    };
+    let basic = vec![
+        p(
+            "文本",
+            "文本",
+            ShapeIcon::Text,
+            S::Text,
+            c(100, 116, 139),
+            egui::vec2(130.0, 48.0),
+        ),
+        p(
+            "便签",
+            "便签",
+            ShapeIcon::Note,
+            S::Note,
+            c(234, 179, 8),
+            egui::vec2(160.0, 96.0),
+        ),
+        p(
+            "圆角",
+            "圆角框",
+            ShapeIcon::Rounded,
+            S::Rounded,
+            c(96, 165, 250),
+            egui::vec2(160.0, 60.0),
+        ),
+        p(
+            "椭圆",
+            "椭圆",
+            ShapeIcon::Ellipse,
+            S::Ellipse,
+            c(20, 184, 166),
+            egui::vec2(140.0, 64.0),
+        ),
+        p(
+            "矩形",
+            "矩形",
+            ShapeIcon::Rect,
+            S::Rect,
+            c(59, 130, 246),
+            egui::vec2(168.0, 64.0),
+        ),
+        p(
+            "正方形",
+            "正方形",
+            ShapeIcon::Square,
+            S::Rect,
+            c(59, 130, 246),
+            egui::vec2(120.0, 96.0),
+        ),
+        p(
+            "三角形",
+            "三角形",
+            ShapeIcon::Triangle,
+            S::Triangle,
+            c(245, 158, 11),
+            egui::vec2(140.0, 90.0),
+        ),
+        p(
+            "直角三角形",
+            "直角三角形",
+            ShapeIcon::RightTriangle,
+            S::RightTriangle,
+            c(245, 158, 11),
+            egui::vec2(140.0, 90.0),
+        ),
+        p(
+            "菱形",
+            "菱形",
+            ShapeIcon::Diamond,
+            S::Diamond,
+            c(217, 119, 6),
+            egui::vec2(140.0, 90.0),
+        ),
+        p(
+            "五边形",
+            "五边形",
+            ShapeIcon::Pentagon,
+            S::Pentagon,
+            c(139, 92, 246),
+            egui::vec2(140.0, 90.0),
+        ),
+        p(
+            "六边形",
+            "六边形",
+            ShapeIcon::Hexagon,
+            S::Hexagon,
+            c(16, 185, 129),
+            egui::vec2(140.0, 80.0),
+        ),
+        p(
+            "八边形",
+            "八边形",
+            ShapeIcon::Octagon,
+            S::Octagon,
+            c(239, 68, 68),
+            egui::vec2(140.0, 80.0),
+        ),
+        p(
+            "星形",
+            "星形",
+            ShapeIcon::Star,
+            S::Star,
+            c(234, 179, 8),
+            egui::vec2(140.0, 90.0),
+        ),
+        p(
+            "云形",
+            "云形",
+            ShapeIcon::Cloud,
+            S::Cloud,
+            c(14, 165, 233),
+            egui::vec2(160.0, 80.0),
+        ),
+        p(
+            "柱形",
+            "柱形",
+            ShapeIcon::Cylinder,
+            S::Cylinder,
+            c(100, 116, 139),
+            egui::vec2(140.0, 84.0),
+        ),
+        p(
+            "数据库",
+            "数据库",
+            ShapeIcon::Database,
+            S::Ellipse,
+            c(5, 150, 105),
+            egui::vec2(140.0, 84.0),
+        ),
+        p(
+            "括号",
+            "代码块",
+            ShapeIcon::Braces,
+            S::Rounded,
+            c(139, 92, 246),
+            egui::vec2(150.0, 64.0),
+        ),
+        p(
+            "代码",
+            "代码",
+            ShapeIcon::Code,
+            S::Rect,
+            c(37, 99, 235),
+            egui::vec2(170.0, 64.0),
+        ),
+    ];
+    let flow = vec![
+        p(
+            "起止",
+            "开始/结束",
+            ShapeIcon::Rounded,
+            S::Rounded,
+            c(34, 163, 92),
+            egui::vec2(150.0, 56.0),
+        ),
+        p(
+            "处理",
+            "处理步骤",
+            ShapeIcon::Rect,
+            S::Rect,
+            c(59, 130, 246),
+            egui::vec2(168.0, 64.0),
+        ),
+        p(
+            "判断",
+            "条件判断",
+            ShapeIcon::Diamond,
+            S::Diamond,
+            c(217, 119, 6),
+            egui::vec2(150.0, 90.0),
+        ),
+        p(
+            "子流程",
+            "子流程",
+            ShapeIcon::Plus,
+            S::Rect,
+            c(139, 92, 246),
+            egui::vec2(176.0, 68.0),
+        ),
+        p(
+            "数据",
+            "数据",
+            ShapeIcon::Database,
+            S::Ellipse,
+            c(5, 150, 105),
+            egui::vec2(150.0, 64.0),
+        ),
+    ];
+    let uml = vec![
+        p(
+            "类",
+            "类名",
+            ShapeIcon::Rect,
+            S::Rect,
+            c(37, 99, 235),
+            egui::vec2(180.0, 78.0),
+        ),
+        p(
+            "接口",
+            "interface",
+            ShapeIcon::Rounded,
+            S::Rounded,
+            c(14, 165, 233),
+            egui::vec2(168.0, 64.0),
+        ),
+        p(
+            "组件",
+            "组件",
+            ShapeIcon::Plus,
+            S::Rect,
+            c(124, 58, 237),
+            egui::vec2(168.0, 64.0),
+        ),
+        p(
+            "用例",
+            "用例",
+            ShapeIcon::Ellipse,
+            S::Ellipse,
+            c(20, 184, 166),
+            egui::vec2(150.0, 70.0),
+        ),
+    ];
+    let er = vec![
+        p(
+            "实体",
+            "实体",
+            ShapeIcon::Rect,
+            S::Rect,
+            c(59, 130, 246),
+            egui::vec2(160.0, 64.0),
+        ),
+        p(
+            "关系",
+            "关系",
+            ShapeIcon::Diamond,
+            S::Diamond,
+            c(217, 119, 6),
+            egui::vec2(140.0, 88.0),
+        ),
+        p(
+            "属性",
+            "属性",
+            ShapeIcon::Ellipse,
+            S::Ellipse,
+            c(5, 150, 105),
+            egui::vec2(140.0, 62.0),
+        ),
+    ];
+    let network = vec![
+        p(
+            "客户端",
+            "客户端",
+            ShapeIcon::Rounded,
+            S::Rounded,
+            c(14, 165, 233),
+            egui::vec2(150.0, 58.0),
+        ),
+        p(
+            "服务器",
+            "服务器",
+            ShapeIcon::Rect,
+            S::Rect,
+            c(100, 116, 139),
+            egui::vec2(160.0, 64.0),
+        ),
+        p(
+            "路由器",
+            "路由器",
+            ShapeIcon::Diamond,
+            S::Diamond,
+            c(245, 158, 11),
+            egui::vec2(140.0, 88.0),
+        ),
+        p(
+            "防火墙",
+            "防火墙",
+            ShapeIcon::Rect,
+            S::Rect,
+            c(239, 68, 68),
+            egui::vec2(160.0, 60.0),
+        ),
+    ];
+    let cloud = vec![
+        p(
+            "AWS",
+            "AWS 云",
+            ShapeIcon::Cloud,
+            S::Rounded,
+            c(255, 153, 0),
+            egui::vec2(150.0, 58.0),
+        ),
+        p(
+            "Azure",
+            "Azure 云",
+            ShapeIcon::Cloud,
+            S::Rounded,
+            c(0, 120, 212),
+            egui::vec2(150.0, 58.0),
+        ),
+        p(
+            "GCP",
+            "GCP 云",
+            ShapeIcon::Cloud,
+            S::Rounded,
+            c(66, 133, 244),
+            egui::vec2(150.0, 58.0),
+        ),
+        p(
+            "阿里云",
+            "阿里云",
+            ShapeIcon::Cloud,
+            S::Rounded,
+            c(255, 108, 0),
+            egui::vec2(150.0, 58.0),
+        ),
+        p(
+            "对象存储",
+            "对象存储",
+            ShapeIcon::Database,
+            S::Ellipse,
+            c(5, 150, 105),
+            egui::vec2(150.0, 62.0),
+        ),
+        p(
+            "函数计算",
+            "函数计算",
+            ShapeIcon::Code,
+            S::Diamond,
+            c(139, 92, 246),
+            egui::vec2(140.0, 88.0),
+        ),
+    ];
+    let pyramid = vec![
+        p(
+            "分层",
+            "金字塔",
+            ShapeIcon::Pyramid1,
+            S::Pyramid,
+            c(239, 68, 68),
+            egui::vec2(150.0, 96.0),
+        ),
+        p(
+            "倒锥",
+            "倒金字塔",
+            ShapeIcon::Pyramid2,
+            S::Pyramid,
+            c(59, 130, 246),
+            egui::vec2(150.0, 96.0),
+        ),
+        p(
+            "层叠",
+            "层叠金字塔",
+            ShapeIcon::Pyramid3,
+            S::Pyramid,
+            c(37, 99, 235),
+            egui::vec2(150.0, 96.0),
+        ),
+        p(
+            "暖色",
+            "暖色金字塔",
+            ShapeIcon::Pyramid4,
+            S::Pyramid,
+            c(249, 115, 22),
+            egui::vec2(150.0, 96.0),
+        ),
+        p(
+            "青绿",
+            "青绿金字塔",
+            ShapeIcon::Pyramid5,
+            S::Pyramid,
+            c(16, 185, 129),
+            egui::vec2(150.0, 96.0),
+        ),
+        p(
+            "多彩",
+            "多彩金字塔",
+            ShapeIcon::Pyramid6,
+            S::Pyramid,
+            c(217, 70, 239),
+            egui::vec2(150.0, 96.0),
+        ),
+        p(
+            "渐变",
+            "渐变金字塔",
+            ShapeIcon::Pyramid7,
+            S::Pyramid,
+            c(14, 165, 233),
+            egui::vec2(150.0, 96.0),
+        ),
+        p(
+            "深蓝",
+            "深蓝金字塔",
+            ShapeIcon::Pyramid8,
+            S::Pyramid,
+            c(30, 64, 175),
+            egui::vec2(150.0, 96.0),
+        ),
+        p(
+            "阶梯",
+            "阶梯金字塔",
+            ShapeIcon::Pyramid9,
+            S::Pyramid,
+            c(139, 92, 246),
+            egui::vec2(150.0, 96.0),
+        ),
+    ];
+    let bpmn = vec![
+        p(
+            "文档",
+            "业务文档",
+            ShapeIcon::BpmnDocument,
+            S::Document,
+            c(100, 116, 139),
+            egui::vec2(150.0, 82.0),
+        ),
+        p(
+            "括号",
+            "括号边界",
+            ShapeIcon::BpmnBracket,
+            S::Bracket,
+            c(71, 85, 105),
+            egui::vec2(160.0, 72.0),
+        ),
+        p(
+            "虚线框",
+            "待定节点",
+            ShapeIcon::BpmnDashed,
+            S::Dashed,
+            c(148, 163, 184),
+            egui::vec2(160.0, 64.0),
+        ),
+        p(
+            "数据",
+            "业务数据",
+            ShapeIcon::BpmnCylinder,
+            S::Cylinder,
+            c(5, 150, 105),
+            egui::vec2(140.0, 84.0),
+        ),
+        p(
+            "任务",
+            "业务任务",
+            ShapeIcon::BpmnHexagon,
+            S::Hexagon,
+            c(37, 99, 235),
+            egui::vec2(150.0, 80.0),
+        ),
+        p(
+            "消息",
+            "消息事件",
+            ShapeIcon::BpmnEnvelope,
+            S::Envelope,
+            c(14, 165, 233),
+            egui::vec2(150.0, 78.0),
+        ),
+        p(
+            "标记文档",
+            "标记文档",
+            ShapeIcon::BpmnDocumentMark,
+            S::DocumentMark,
+            c(234, 179, 8),
+            egui::vec2(150.0, 82.0),
+        ),
+        p(
+            "配置文档",
+            "配置文档",
+            ShapeIcon::BpmnDocumentGear,
+            S::DocumentGear,
+            c(124, 58, 237),
+            egui::vec2(150.0, 82.0),
+        ),
+        p(
+            "安全任务",
+            "安全任务",
+            ShapeIcon::BpmnHexagonLock,
+            S::HexagonLock,
+            c(239, 68, 68),
+            egui::vec2(150.0, 80.0),
+        ),
+    ];
+    let class_diagram = vec![
+        p(
+            "类",
+            "类名",
+            ShapeIcon::UmlClass,
+            S::Class,
+            c(37, 99, 235),
+            egui::vec2(170.0, 96.0),
+        ),
+        p(
+            "接口",
+            "接口名",
+            ShapeIcon::UmlInterface,
+            S::Interface,
+            c(14, 165, 233),
+            egui::vec2(170.0, 96.0),
+        ),
+        p(
+            "枚举",
+            "枚举名",
+            ShapeIcon::UmlEnum,
+            S::Enum,
+            c(139, 92, 246),
+            egui::vec2(170.0, 96.0),
+        ),
+        p(
+            "包",
+            "包名",
+            ShapeIcon::UmlPackage,
+            S::Package,
+            c(5, 150, 105),
+            egui::vec2(170.0, 90.0),
+        ),
+    ];
+    let sequence = vec![
+        p(
+            "参与者",
+            "参与者",
+            ShapeIcon::SeqActor,
+            S::Actor,
+            c(100, 116, 139),
+            egui::vec2(110.0, 100.0),
+        ),
+        p(
+            "生命线",
+            "生命线",
+            ShapeIcon::SeqLifeline,
+            S::Lifeline,
+            c(71, 85, 105),
+            egui::vec2(110.0, 110.0),
+        ),
+        p(
+            "对象",
+            "对象",
+            ShapeIcon::SeqParticipant,
+            S::Participant,
+            c(37, 99, 235),
+            egui::vec2(150.0, 70.0),
+        ),
+        p(
+            "消息",
+            "消息",
+            ShapeIcon::SeqMessage,
+            S::Message,
+            c(14, 165, 233),
+            egui::vec2(170.0, 52.0),
+        ),
+    ];
+    let swimlane = vec![
+        p(
+            "泳道",
+            "泳道",
+            ShapeIcon::Lane,
+            S::Lane,
+            c(59, 130, 246),
+            egui::vec2(220.0, 86.0),
+        ),
+        p(
+            "池",
+            "池",
+            ShapeIcon::Pool,
+            S::Pool,
+            c(100, 116, 139),
+            egui::vec2(240.0, 92.0),
+        ),
+        p(
+            "阶段",
+            "阶段",
+            ShapeIcon::Phase,
+            S::Phase,
+            c(16, 185, 129),
+            egui::vec2(190.0, 74.0),
+        ),
+        p(
+            "网关",
+            "网关",
+            ShapeIcon::Gate,
+            S::Gate,
+            c(217, 119, 6),
+            egui::vec2(130.0, 86.0),
+        ),
+    ];
+    vec![
+        ShapeCategory {
+            name: "基础图形",
+            items: basic,
+        },
+        ShapeCategory {
+            name: "Flowchart 流程图",
+            items: flow,
+        },
+        ShapeCategory {
+            name: "UML",
+            items: uml,
+        },
+        ShapeCategory {
+            name: "ER 图",
+            items: er,
+        },
+        ShapeCategory {
+            name: "网络拓扑",
+            items: network,
+        },
+        ShapeCategory {
+            name: "云厂商 / 云服务",
+            items: cloud,
+        },
+        ShapeCategory {
+            name: "金字塔",
+            items: pyramid,
+        },
+        ShapeCategory {
+            name: "BPMN",
+            items: bpmn,
+        },
+        ShapeCategory {
+            name: "UML 类图",
+            items: class_diagram,
+        },
+        ShapeCategory {
+            name: "UML 时序",
+            items: sequence,
+        },
+        ShapeCategory {
+            name: "泳道 / 流程",
+            items: swimlane,
+        },
+    ]
+}
+
+fn draw_shape_icon(ui: &mut egui::Ui, rect: egui::Rect, icon: ShapeIcon, color: egui::Color32) {
+    let painter = ui.painter();
+    let r = rect.shrink(4.0);
+    let stroke = egui::Stroke::new(1.4, color);
+    let fill = egui::Color32::TRANSPARENT;
+    let line = |a, b| painter.line_segment([a, b], stroke);
+    let c = r.center();
+    match icon {
+        ShapeIcon::Text => {
+            painter.text(
+                c,
+                egui::Align2::CENTER_CENTER,
+                "T",
+                egui::FontId::proportional(15.0),
+                color,
+            );
+        }
+        ShapeIcon::Note => {
+            painter.rect_stroke(r, 2.0, stroke, egui::StrokeKind::Inside);
+            let fold = egui::pos2(r.right() - 7.0, r.top());
+            line(fold, egui::pos2(fold.x, fold.y + 7.0));
+            line(fold, egui::pos2(fold.x + 7.0, fold.y));
+        }
+        ShapeIcon::Rounded => {
+            painter.rect_stroke(r, 9.0, stroke, egui::StrokeKind::Inside);
+        }
+        ShapeIcon::Ellipse => {
+            painter.add(egui::Shape::ellipse_stroke(c, r.size() * 0.5, stroke));
+        }
+        ShapeIcon::Rect | ShapeIcon::Cylinder | ShapeIcon::Braces | ShapeIcon::Code => {
+            painter.rect_stroke(r, 1.0, stroke, egui::StrokeKind::Inside);
+            if icon == ShapeIcon::Braces {
+                painter.text(
+                    c,
+                    egui::Align2::CENTER_CENTER,
+                    "{ }",
+                    egui::FontId::proportional(12.0),
+                    color,
+                );
+            } else if icon == ShapeIcon::Code {
+                painter.text(
+                    c,
+                    egui::Align2::CENTER_CENTER,
+                    "</>",
+                    egui::FontId::proportional(10.0),
+                    color,
+                );
+            } else if icon == ShapeIcon::Cylinder {
+                line(
+                    egui::pos2(r.left(), r.top() + 6.0),
+                    egui::pos2(r.right(), r.top() + 6.0),
+                );
+                line(
+                    egui::pos2(r.left(), r.bottom() - 6.0),
+                    egui::pos2(r.right(), r.bottom() - 6.0),
+                );
+            }
+        }
+        ShapeIcon::Square => {
+            let side = r.height().min(r.width());
+            let sq = egui::Rect::from_center_size(c, egui::vec2(side, side));
+            painter.rect_stroke(sq, 1.0, stroke, egui::StrokeKind::Inside);
+        }
+        ShapeIcon::Triangle
+        | ShapeIcon::RightTriangle
+        | ShapeIcon::Diamond
+        | ShapeIcon::Pentagon
+        | ShapeIcon::Hexagon
+        | ShapeIcon::Octagon
+        | ShapeIcon::Star => {
+            let pts = match icon {
+                ShapeIcon::Triangle => vec![
+                    egui::pos2(c.x, r.top()),
+                    egui::pos2(r.right(), r.bottom()),
+                    egui::pos2(r.left(), r.bottom()),
+                ],
+                ShapeIcon::RightTriangle => vec![
+                    egui::pos2(r.left(), r.top()),
+                    egui::pos2(r.right(), r.top()),
+                    egui::pos2(r.left(), r.bottom()),
+                ],
+                ShapeIcon::Diamond => vec![
+                    egui::pos2(c.x, r.top()),
+                    egui::pos2(r.right(), c.y),
+                    egui::pos2(c.x, r.bottom()),
+                    egui::pos2(r.left(), c.y),
+                ],
+                ShapeIcon::Pentagon => regular_polygon(c, r.size() * 0.48, 5, -90.0),
+                ShapeIcon::Hexagon => regular_polygon(c, r.size() * 0.48, 6, 0.0),
+                ShapeIcon::Octagon => regular_polygon(c, r.size() * 0.48, 8, 22.5),
+                ShapeIcon::Star => star_polygon(c, r.size() * 0.48, 5),
+                _ => Vec::new(),
+            };
+            if icon == ShapeIcon::Star {
+                for (i, p) in pts.iter().enumerate() {
+                    line(*p, pts[(i + 1) % pts.len()]);
+                }
+            } else {
+                painter.add(egui::Shape::convex_polygon(pts, fill, stroke));
+            }
+        }
+        ShapeIcon::Cloud => {
+            let mut poly = regular_polygon(c + egui::vec2(0.0, 2.0), r.size() * 0.42, 8, 0.0);
+            poly.push(egui::pos2(r.left() + 3.0, r.bottom() - 3.0));
+            poly.push(egui::pos2(r.right() - 3.0, r.bottom() - 3.0));
+            painter.add(egui::Shape::convex_polygon(poly, fill, stroke));
+        }
+        ShapeIcon::Database => {
+            let top = egui::Rect::from_min_size(
+                egui::pos2(r.left(), r.top()),
+                egui::vec2(r.width(), 9.0),
+            );
+            let bottom = egui::Rect::from_min_size(
+                egui::pos2(r.left(), r.bottom() - 9.0),
+                egui::vec2(r.width(), 9.0),
+            );
+            painter.add(egui::Shape::ellipse_stroke(
+                top.center(),
+                top.size() * 0.5,
+                stroke,
+            ));
+            painter.add(egui::Shape::ellipse_stroke(
+                bottom.center(),
+                bottom.size() * 0.5,
+                stroke,
+            ));
+            line(
+                egui::pos2(r.left(), top.center().y),
+                egui::pos2(r.left(), bottom.center().y),
+            );
+            line(
+                egui::pos2(r.right(), top.center().y),
+                egui::pos2(r.right(), bottom.center().y),
+            );
+        }
+        ShapeIcon::Plus => {
+            painter.rect_stroke(r, 1.0, stroke, egui::StrokeKind::Inside);
+            line(
+                egui::pos2(c.x, r.top() + 5.0),
+                egui::pos2(c.x, r.bottom() - 5.0),
+            );
+            line(
+                egui::pos2(r.left() + 5.0, c.y),
+                egui::pos2(r.right() - 5.0, c.y),
+            );
+        }
+        ShapeIcon::Pyramid1
+        | ShapeIcon::Pyramid2
+        | ShapeIcon::Pyramid3
+        | ShapeIcon::Pyramid4
+        | ShapeIcon::Pyramid5
+        | ShapeIcon::Pyramid6
+        | ShapeIcon::Pyramid7
+        | ShapeIcon::Pyramid8
+        | ShapeIcon::Pyramid9 => {
+            let index = match icon {
+                ShapeIcon::Pyramid1 => 0,
+                ShapeIcon::Pyramid2 => 1,
+                ShapeIcon::Pyramid3 => 2,
+                ShapeIcon::Pyramid4 => 3,
+                ShapeIcon::Pyramid5 => 4,
+                ShapeIcon::Pyramid6 => 5,
+                ShapeIcon::Pyramid7 => 6,
+                ShapeIcon::Pyramid8 => 7,
+                _ => 8,
+            };
+            draw_pyramid_icon(painter, r, index, color);
+        }
+        ShapeIcon::BpmnDocument
+        | ShapeIcon::BpmnBracket
+        | ShapeIcon::BpmnDashed
+        | ShapeIcon::BpmnCylinder
+        | ShapeIcon::BpmnHexagon
+        | ShapeIcon::BpmnEnvelope
+        | ShapeIcon::BpmnDocumentMark
+        | ShapeIcon::BpmnDocumentGear
+        | ShapeIcon::BpmnHexagonLock => draw_bpmn_icon(painter, r, icon, color),
+        ShapeIcon::UmlClass
+        | ShapeIcon::UmlInterface
+        | ShapeIcon::UmlEnum
+        | ShapeIcon::UmlPackage
+        | ShapeIcon::SeqActor
+        | ShapeIcon::SeqLifeline
+        | ShapeIcon::SeqParticipant
+        | ShapeIcon::SeqMessage
+        | ShapeIcon::Lane
+        | ShapeIcon::Pool
+        | ShapeIcon::Phase
+        | ShapeIcon::Gate => draw_structure_icon(painter, r, icon, color),
+    }
+}
+
+fn draw_pyramid_icon(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    index: usize,
+    stroke_color: egui::Color32,
+) {
+    use egui::Color32;
+    let palettes: [[Color32; 3]; 9] = [
+        [
+            Color32::from_rgb(251, 191, 36),
+            Color32::from_rgb(239, 68, 68),
+            Color32::from_rgb(37, 99, 235),
+        ],
+        [
+            Color32::from_rgb(239, 68, 68),
+            Color32::from_rgb(244, 114, 182),
+            Color32::from_rgb(59, 130, 246),
+        ],
+        [
+            Color32::from_rgb(125, 211, 252),
+            Color32::from_rgb(96, 165, 250),
+            Color32::from_rgb(37, 99, 235),
+        ],
+        [
+            Color32::from_rgb(253, 224, 71),
+            Color32::from_rgb(249, 115, 22),
+            Color32::from_rgb(239, 68, 68),
+        ],
+        [
+            Color32::from_rgb(167, 243, 208),
+            Color32::from_rgb(52, 211, 153),
+            Color32::from_rgb(16, 185, 129),
+        ],
+        [
+            Color32::from_rgb(251, 146, 60),
+            Color32::from_rgb(217, 70, 239),
+            Color32::from_rgb(59, 130, 246),
+        ],
+        [
+            Color32::from_rgb(74, 222, 128),
+            Color32::from_rgb(14, 165, 233),
+            Color32::from_rgb(124, 58, 237),
+        ],
+        [
+            Color32::from_rgb(30, 64, 175),
+            Color32::from_rgb(37, 99, 235),
+            Color32::from_rgb(96, 165, 250),
+        ],
+        [
+            Color32::from_rgb(52, 211, 153),
+            Color32::from_rgb(14, 165, 233),
+            Color32::from_rgb(139, 92, 246),
+        ],
+    ];
+    let bands = markd_ui_architecture::pyramid_bands(rect);
+    for (band, color) in bands.iter().zip(palettes[index]) {
+        painter.add(egui::Shape::convex_polygon(
+            band.clone(),
+            color,
+            egui::Stroke::NONE,
+        ));
+    }
+    let mut outline = bands[2].clone();
+    outline.insert(0, bands[0][0]);
+    painter.add(egui::Shape::line(
+        outline,
+        egui::Stroke::new(1.0, stroke_color),
+    ));
+    if matches!(index, 2 | 5 | 6 | 8) {
+        painter.line_segment(
+            [
+                egui::pos2(rect.left() - 1.0, rect.bottom() + 2.0),
+                egui::pos2(rect.right() + 1.0, rect.bottom() + 2.0),
+            ],
+            egui::Stroke::new(1.0, stroke_color),
+        );
+    }
+}
+
+fn draw_bpmn_icon(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    icon: ShapeIcon,
+    color: egui::Color32,
+) {
+    let stroke = egui::Stroke::new(1.4, color);
+    let c = rect.center();
+    let line = |a, b| painter.line_segment([a, b], stroke);
+    match icon {
+        ShapeIcon::BpmnDocument | ShapeIcon::BpmnDocumentMark | ShapeIcon::BpmnDocumentGear => {
+            painter.rect_stroke(rect, 1.0, stroke, egui::StrokeKind::Inside);
+            let fold = egui::pos2(rect.right() - 7.0, rect.top());
+            line(fold, egui::pos2(fold.x, fold.y + 7.0));
+            line(fold, egui::pos2(fold.x + 7.0, fold.y));
+            if icon == ShapeIcon::BpmnDocumentMark {
+                painter.circle_filled(c + egui::vec2(0.0, 6.0), 2.5, color);
+            } else if icon == ShapeIcon::BpmnDocumentGear {
+                painter.circle_stroke(c + egui::vec2(0.0, 5.0), 3.5, stroke);
+                line(c + egui::vec2(-5.0, 5.0), c + egui::vec2(5.0, 5.0));
+                line(c + egui::vec2(0.0, 0.0), c + egui::vec2(0.0, 10.0));
+            }
+        }
+        ShapeIcon::BpmnBracket => {
+            line(egui::pos2(rect.left() + 6.0, rect.top()), rect.left_top());
+            line(
+                rect.left_top(),
+                egui::pos2(rect.left() + 6.0, rect.bottom()),
+            );
+            line(egui::pos2(rect.right() - 6.0, rect.top()), rect.right_top());
+            line(
+                rect.right_top(),
+                egui::pos2(rect.right() - 6.0, rect.bottom()),
+            );
+        }
+        ShapeIcon::BpmnDashed => {
+            for (a, b) in [
+                (rect.left_top(), rect.right_top()),
+                (rect.right_top(), rect.right_bottom()),
+                (rect.right_bottom(), rect.left_bottom()),
+                (rect.left_bottom(), rect.left_top()),
+            ] {
+                let len = (b - a).length();
+                let dir = (b - a) / len.max(1e-6);
+                let mut at = 0.0;
+                while at < len {
+                    line(a + dir * at, a + dir * (at + 5.0).min(len));
+                    at += 8.0;
+                }
+            }
+        }
+        ShapeIcon::BpmnCylinder => {
+            let top = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), 8.0));
+            let bottom = egui::Rect::from_min_size(
+                egui::pos2(rect.left(), rect.bottom() - 8.0),
+                egui::vec2(rect.width(), 8.0),
+            );
+            painter.add(egui::Shape::ellipse_stroke(
+                top.center(),
+                top.size() * 0.5,
+                stroke,
+            ));
+            painter.add(egui::Shape::ellipse_stroke(
+                bottom.center(),
+                bottom.size() * 0.5,
+                stroke,
+            ));
+            line(
+                egui::pos2(rect.left(), top.center().y),
+                egui::pos2(rect.left(), bottom.center().y),
+            );
+            line(
+                egui::pos2(rect.right(), top.center().y),
+                egui::pos2(rect.right(), bottom.center().y),
+            );
+        }
+        ShapeIcon::BpmnEnvelope => {
+            painter.rect_stroke(rect, 1.0, stroke, egui::StrokeKind::Inside);
+            line(rect.left_top(), c);
+            line(rect.right_top(), c);
+            line(rect.left_bottom(), c);
+            line(rect.right_bottom(), c);
+        }
+        ShapeIcon::BpmnHexagon | ShapeIcon::BpmnHexagonLock => {
+            let pts = regular_polygon(c, rect.size() * 0.48, 6, 0.0);
+            painter.add(egui::Shape::convex_polygon(
+                pts,
+                egui::Color32::TRANSPARENT,
+                stroke,
+            ));
+            if icon == ShapeIcon::BpmnHexagonLock {
+                painter.rect_stroke(
+                    egui::Rect::from_center_size(c + egui::vec2(0.0, 2.0), egui::vec2(9.0, 7.0)),
+                    1.5,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+                painter.add(egui::Shape::ellipse_stroke(
+                    c - egui::vec2(0.0, 3.0),
+                    egui::vec2(3.0, 3.0),
+                    stroke,
+                ));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn draw_structure_icon(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    icon: ShapeIcon,
+    color: egui::Color32,
+) {
+    let stroke = egui::Stroke::new(1.4, color);
+    let c = rect.center();
+    let line = |a, b| painter.line_segment([a, b], stroke);
+    match icon {
+        ShapeIcon::UmlClass | ShapeIcon::UmlInterface | ShapeIcon::UmlEnum => {
+            painter.rect_stroke(rect, 1.0, stroke, egui::StrokeKind::Inside);
+            for y in [
+                rect.top() + rect.height() / 3.0,
+                rect.top() + rect.height() * 2.0 / 3.0,
+            ] {
+                line(egui::pos2(rect.left(), y), egui::pos2(rect.right(), y));
+            }
+            if icon == ShapeIcon::UmlInterface {
+                painter.text(
+                    c,
+                    egui::Align2::CENTER_CENTER,
+                    "I",
+                    egui::FontId::proportional(10.0),
+                    color,
+                );
+            } else if icon == ShapeIcon::UmlEnum {
+                painter.text(
+                    c,
+                    egui::Align2::CENTER_CENTER,
+                    "E",
+                    egui::FontId::proportional(10.0),
+                    color,
+                );
+            }
+        }
+        ShapeIcon::UmlPackage => {
+            painter.rect_stroke(rect, 1.0, stroke, egui::StrokeKind::Inside);
+            let tab = egui::pos2(rect.left() + 10.0, rect.top());
+            line(rect.left_top(), tab);
+            line(tab, egui::pos2(tab.x, tab.y + 6.0));
+        }
+        ShapeIcon::SeqActor => {
+            painter.add(egui::Shape::circle_stroke(
+                c - egui::vec2(0.0, 9.0),
+                4.5,
+                stroke,
+            ));
+            line(c - egui::vec2(0.0, 4.0), c + egui::vec2(0.0, 9.0));
+            line(c + egui::vec2(-8.0, 0.0), c + egui::vec2(8.0, 0.0));
+            line(c + egui::vec2(0.0, 9.0), c + egui::vec2(-6.0, 15.0));
+            line(c + egui::vec2(0.0, 9.0), c + egui::vec2(6.0, 15.0));
+        }
+        ShapeIcon::SeqLifeline => {
+            painter.add(egui::Shape::circle_stroke(
+                egui::pos2(c.x, rect.top() + 5.0),
+                4.0,
+                stroke,
+            ));
+            let mut y = rect.top() + 12.0;
+            while y < rect.bottom() - 2.0 {
+                line(
+                    egui::pos2(c.x, y),
+                    egui::pos2(c.x, (y + 4.0).min(rect.bottom())),
+                );
+                y += 8.0;
+            }
+        }
+        ShapeIcon::SeqParticipant => {
+            painter.rect_stroke(rect, 1.0, stroke, egui::StrokeKind::Inside);
+            let y = rect.top() + 6.0;
+            line(egui::pos2(rect.left(), y), egui::pos2(rect.right(), y));
+        }
+        ShapeIcon::SeqMessage => {
+            let y = c.y;
+            line(
+                egui::pos2(rect.left() + 3.0, y),
+                egui::pos2(rect.right() - 3.0, y),
+            );
+            let tip = egui::pos2(rect.right() - 3.0, y);
+            line(tip, egui::pos2(tip.x - 6.0, tip.y - 4.0));
+            line(tip, egui::pos2(tip.x - 6.0, tip.y + 4.0));
+        }
+        ShapeIcon::Lane => {
+            painter.rect_stroke(rect, 1.0, stroke, egui::StrokeKind::Inside);
+            let x = rect.left() + rect.width() * 0.32;
+            let mut y = rect.top() + 3.0;
+            while y < rect.bottom() - 2.0 {
+                line(
+                    egui::pos2(x, y),
+                    egui::pos2(x, (y + 5.0).min(rect.bottom())),
+                );
+                y += 9.0;
+            }
+        }
+        ShapeIcon::Pool => {
+            painter.rect_stroke(rect, 1.0, stroke, egui::StrokeKind::Inside);
+            let x = rect.left() + 11.0;
+            line(egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom()));
+        }
+        ShapeIcon::Phase => {
+            painter.rect_stroke(rect, 1.0, stroke, egui::StrokeKind::Inside);
+            let y = rect.top() + 6.0;
+            line(egui::pos2(rect.left(), y), egui::pos2(rect.right(), y));
+            line(egui::pos2(c.x, y), egui::pos2(c.x - 4.0, y + 5.0));
+            line(egui::pos2(c.x, y), egui::pos2(c.x + 4.0, y + 5.0));
+        }
+        ShapeIcon::Gate => {
+            let r = 10.0;
+            let pts = vec![
+                egui::pos2(c.x, c.y - r),
+                egui::pos2(c.x + r, c.y),
+                egui::pos2(c.x, c.y + r),
+                egui::pos2(c.x - r, c.y),
+            ];
+            painter.add(egui::Shape::convex_polygon(
+                pts,
+                egui::Color32::TRANSPARENT,
+                stroke,
+            ));
+        }
+        _ => {}
+    }
+}
+
+fn regular_polygon(
+    center: egui::Pos2,
+    radius: egui::Vec2,
+    sides: usize,
+    offset_deg: f32,
+) -> Vec<egui::Pos2> {
+    (0..sides)
+        .map(|i| {
+            let angle = (offset_deg + i as f32 * 360.0 / sides as f32).to_radians();
+            egui::pos2(
+                center.x + angle.cos() * radius.x,
+                center.y + angle.sin() * radius.y,
+            )
+        })
+        .collect()
+}
+
+fn star_polygon(center: egui::Pos2, radius: egui::Vec2, points: usize) -> Vec<egui::Pos2> {
+    (0..points * 2)
+        .map(|i| {
+            let angle = (-90.0 + i as f32 * 180.0 / points as f32).to_radians();
+            let k = if i % 2 == 0 { 1.0 } else { 0.45 };
+            egui::pos2(
+                center.x + angle.cos() * radius.x * k,
+                center.y + angle.sin() * radius.y * k,
+            )
+        })
+        .collect()
+}
+
+impl MarkdApp {
+    /// 打开架构图编辑器。与思维导图 / Git 图一致，默认就是可拖出主窗口的独立窗口。
+    pub(crate) fn open_architecture_dialog(&mut self) {
+        let seq = self.architecture_dialog.open_seq.wrapping_add(1);
+        self.architecture_dialog = ArchitectureDialog {
+            open: true,
+            detached: true,
+            open_seq: seq,
+            graph: markd_ui_architecture::ArchitectureGraph::sample(),
+            canvas: markd_ui_architecture::ArchitectureCanvas::default(),
+            ribbon_tab: 0,
+            drawer_open: true,
+            target_block: None,
+            mermaid_text: markd_ui_architecture::ArchitectureGraph::sample().to_mermaid(),
+            drag_preset: None,
+            library_open: true,
+        };
+    }
+
+    /// 编辑文档里已有的 architecture 块：把 @node/@edge 还原成 SlotMap 图。
+    pub(crate) fn open_architecture_dialog_for(&mut self, idx: usize) {
+        let Some(crate::ast::Block::Diagram { kind, code, .. }) = self.doc.blocks.get(idx) else {
+            return;
+        };
+        if *kind != crate::ast::DiagramKind::Architecture {
+            return;
+        }
+        let code = code.clone();
+        let graph = markd_ui_architecture::ArchitectureGraph::from_source(&code);
+        let mermaid_text = graph.to_mermaid();
+        let seq = self.architecture_dialog.open_seq.wrapping_add(1);
+        self.architecture_dialog = ArchitectureDialog {
+            open: true,
+            detached: true,
+            open_seq: seq,
+            graph,
+            canvas: markd_ui_architecture::ArchitectureCanvas::default(),
+            ribbon_tab: 0,
+            drawer_open: true,
+            target_block: Some(idx),
+            mermaid_text,
+            drag_preset: None,
+            library_open: true,
+        };
+    }
+
+    /// 确认：把画布里的节点/边写成 ```architecture 围栏，新建块插入文档，已有块原地替换。
+    pub(crate) fn confirm_architecture_dialog(&mut self) {
+        let body = self.architecture_dialog.graph.to_source();
+        if body.trim().is_empty() {
+            self.status = "架构图至少需要一个节点".to_string();
+            return;
+        }
+        let source = format!("```architecture\n{body}\n```");
+        if let Some(idx) = self.architecture_dialog.target_block {
+            if matches!(
+                self.doc.blocks.get(idx),
+                Some(crate::ast::Block::Diagram {
+                    kind: crate::ast::DiagramKind::Architecture,
+                    ..
+                })
+            ) {
+                self.doc.record();
+                self.doc.edit_block(idx, &source);
+                self.editor.active = idx;
+                self.on_changed();
+                self.status = "架构图已更新".to_string();
+            } else {
+                editor::insert_rendered_block(&mut self.doc, &mut self.editor, &source);
+                self.on_changed();
+                self.status = "原架构图块已经不在了，改为插入新的一块".to_string();
+            }
+        } else {
+            editor::insert_rendered_block(&mut self.doc, &mut self.editor, &source);
+            self.on_changed();
+            self.status = "已插入架构图：点右上「编辑」可继续改".to_string();
+        }
+        self.architecture_dialog.open = false;
+    }
+
+    /// 绘制架构图编辑器。
+    ///
+    /// `detached` 保留为内部/测试开关：测试要看主 ctx 的形状时临时置 false，
+    /// 正常入口一律走独立 viewport，和思维导图的打开体验一致。
+    pub(crate) fn show_architecture_dialog(&mut self, ctx: &egui::Context) {
+        if !self.architecture_dialog.open {
+            return;
+        }
+        let seq = self.architecture_dialog.open_seq;
+        let detached = self.architecture_dialog.detached;
+        let mut open_flag = self.architecture_dialog.open;
+        let mut close_child = false;
+        let mut close_self = false;
+        let mut confirm_self = false;
+        let mut export_status: Option<String> = None;
+        let pdf_engine = crate::pdf::resolve_engine(&self.config.pdf_browser_path);
+        let style = markd_ui_architecture::ArchitectureStyle::from_theme(
+            self.theme.bg,
+            self.theme.panel,
+            self.theme.text,
+            self.theme.dim,
+            self.theme.accent,
+            self.theme.border,
+            self.theme.kind.is_dark(),
+        );
+        {
+            let d = &mut self.architecture_dialog;
+            let mut content = |ui: &mut egui::Ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("架构图").strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(egui::RichText::new("✕").size(15.0)).frame(false),
+                            )
+                            .on_hover_text("关闭")
+                            .clicked()
+                        {
+                            close_self = true;
+                        }
+                        let confirm_label = if d.target_block.is_some() {
+                            "更新架构图"
+                        } else {
+                            "插入架构图"
+                        };
+                        if ui.button(confirm_label).clicked() {
+                            confirm_self = true;
+                        }
+                    });
+                });
+                ui.separator();
+
+                // 先在外层量一次工作区尺寸：Horizontal 里 available_height 会被前一个子 UI 消耗，
+                // 右侧抽屉若在那里再取 available_height 会得到 0，整块都不画。
+                let workspace_w = ui.available_width().max(900.0);
+                let workspace_h = ui.available_height().max(420.0);
+                let lib_w = if d.library_open {
+                    ARCH_LIB_W
+                } else {
+                    ARCH_LIB_COLLAPSED_W
+                };
+                let left_w = (workspace_w - ARCH_DRAWER_W - lib_w - 18.0).max(360.0);
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(lib_w, workspace_h),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            if !d.library_open {
+                                if ui
+                                    .add_sized(
+                                        egui::vec2(ARCH_LIB_COLLAPSED_W - 8.0, 28.0),
+                                        egui::Button::new("图形库"),
+                                    )
+                                    .on_hover_text("展开图形库")
+                                    .clicked()
+                                {
+                                    d.library_open = true;
+                                }
+                                return;
+                            }
+                            ui.horizontal(|ui| {
+                                ui.strong("图形库");
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.small_button("收起").clicked() {
+                                            d.library_open = false;
+                                        }
+                                    },
+                                );
+                            });
+                            ui.separator();
+                            d.draw_shape_library(ui, &style);
+                        },
+                    );
+                    ui.separator();
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(left_w, workspace_h),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            // 顶部功能区选项卡：与思维导图同一套"开始 / 插入 / 样式 / 导出"节奏。
+                            ui.horizontal(|ui| {
+                                for (i, label) in
+                                    ["开始", "插入", "样式", "导出"].into_iter().enumerate()
+                                {
+                                    if ui.selectable_label(d.ribbon_tab == i, label).clicked() {
+                                        d.ribbon_tab = i;
+                                    }
+                                }
+                            });
+                            ui.separator();
+
+                            // 中间大画布：整块剩余区域交给新 crate 的 Canvas。
+                            let canvas_w = ui.available_width().max(320.0);
+                            let canvas_h = ui.available_height().max(240.0);
+                            let (canvas_rect, _) = ui.allocate_exact_size(
+                                egui::vec2(canvas_w, canvas_h),
+                                egui::Sense::hover(),
+                            );
+                            let mut canvas_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(canvas_rect)
+                                    .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                            );
+                            d.canvas.ghost = d.drag_preset.map(|item| {
+                                markd_ui_architecture::NodeGhost {
+                                    shape: item.shape,
+                                    size: item.size,
+                                    style: preset_style(item),
+                                }
+                            });
+                            let canvas_response =
+                                d.canvas.show(&mut canvas_ui, &mut d.graph, &style);
+                            if canvas_response.open_style_panel {
+                                d.ribbon_tab = 2;
+                            }
+
+                            // 底部状态条：节点/连线数量 + 缩放控制。
+                            ui.horizontal(|ui| {
+                                ui.label(format!(
+                                    "节点 {} · 连线 {}",
+                                    d.graph.node_count(),
+                                    d.graph.edge_count()
+                                ));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.button("复位").clicked() {
+                                            d.canvas.reset_view();
+                                        }
+                                        ui.label(format!("{}%", (d.canvas.zoom * 100.0) as u32));
+                                        if ui.button("+").clicked() {
+                                            d.canvas.zoom_by(1.15);
+                                        }
+                                        if ui.button("−").clicked() {
+                                            d.canvas.zoom_by(1.0 / 1.15);
+                                        }
+                                    },
+                                );
+                            });
+                        },
+                    );
+
+                    ui.separator();
+
+                    // 右侧抽屉：与思维导图右侧样式栏同款，可收起让画布占满。
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ARCH_DRAWER_W, workspace_h),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.strong("快捷功能");
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let text = if d.drawer_open { "收起" } else { "展开" };
+                                        if ui.small_button(text).clicked() {
+                                            d.drawer_open = !d.drawer_open;
+                                        }
+                                    },
+                                );
+                            });
+                            ui.separator();
+                            if !d.drawer_open {
+                                return;
+                            }
+
+                            ui.checkbox(&mut d.canvas.snap_enabled, "智能对齐吸附");
+                            ui.checkbox(&mut d.canvas.grid_snap_enabled, "网格吸附");
+                            ui.checkbox(&mut d.canvas.minimap_open, "显示小地图");
+                            ui.horizontal(|ui| {
+                                if ui.button("撤销").clicked() {
+                                    d.canvas.undo(&mut d.graph);
+                                }
+                                if ui.button("重做").clicked() {
+                                    d.canvas.redo(&mut d.graph);
+                                }
+                                if ui.button("复制").clicked() {
+                                    d.canvas.copy_selection(&d.graph);
+                                }
+                                if ui.button("粘贴").clicked() {
+                                    d.canvas.paste_at_view_center(&mut d.graph);
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                if ui.button("分组(Ctrl+G)").clicked() {
+                                    d.canvas.group_selection(&mut d.graph);
+                                }
+                                if ui.button("取消分组").clicked() {
+                                    d.canvas.ungroup_selected(&mut d.graph);
+                                }
+                                if ui.button("背景框").clicked() {
+                                    d.canvas.add_frame_at_center(
+                                        &mut d.graph,
+                                        markd_ui_architecture::FrameKind::Region,
+                                        "区域",
+                                    );
+                                }
+                                if ui.button("便签").clicked() {
+                                    d.canvas.add_frame_at_center(
+                                        &mut d.graph,
+                                        markd_ui_architecture::FrameKind::Sticky,
+                                        "便签",
+                                    );
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                if ui.button("树形布局").clicked() {
+                                    d.canvas.apply_layout(
+                                        &mut d.graph,
+                                        markd_ui_architecture::LayoutMode::Tree,
+                                    );
+                                }
+                                if ui.button("力导向布局").clicked() {
+                                    d.canvas.apply_layout(
+                                        &mut d.graph,
+                                        markd_ui_architecture::LayoutMode::Force,
+                                    );
+                                }
+                            });
+                            ui.separator();
+
+                            match d.ribbon_tab {
+                                0 => {
+                                    ui.label("添加节点");
+                                    if ui.button("打开图形库").clicked() {
+                                        d.library_open = true;
+                                    }
+                                    ui.separator();
+                                    ui.label("模板（替换当前图，可撤销）");
+                                    for template in markd_ui_architecture::TemplateKind::all() {
+                                        if ui.button(template.label()).clicked() {
+                                            d.canvas.apply_template(&mut d.graph, template);
+                                        }
+                                    }
+                                    ui.separator();
+                                    ui.label(
+                                        egui::RichText::new("连线：从节点圆点拖到另一个节点")
+                                            .small()
+                                            .weak(),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new("移动：拖节点；平移：拖空白处")
+                                            .small()
+                                            .weak(),
+                                    );
+                                }
+                                1 => {
+                                    ui.label("图形库已移到画布左侧");
+                                    if ui.button("展开左侧图形库").clicked() {
+                                        d.library_open = true;
+                                    }
+                                }
+                                2 => {
+                                    ui.label("样式面板（作用于选中节点）");
+                                    let ids: Vec<_> =
+                                        d.canvas.selected_nodes.iter().copied().collect();
+                                    let first =
+                                        ids.first().and_then(|id| d.graph.node(*id)).cloned();
+                                    if let Some(node) = first {
+                                        let old = node.style;
+                                        let mut ov = old;
+                                        let mut history_pushed = false;
+
+                                        let mut fill =
+                                            ov.fill.unwrap_or_else(|| style.fill(node.shape));
+                                        let response = ui.color_edit_button_srgba(&mut fill);
+                                        if response.clicked() {
+                                            d.canvas.push_history(&d.graph);
+                                            history_pushed = true;
+                                        }
+                                        ov.fill = Some(fill);
+
+                                        let mut stroke =
+                                            ov.stroke.unwrap_or_else(|| style.stroke(node.shape));
+                                        let response = ui.color_edit_button_srgba(&mut stroke);
+                                        if response.clicked() && !history_pushed {
+                                            d.canvas.push_history(&d.graph);
+                                            history_pushed = true;
+                                        }
+                                        ov.stroke = Some(stroke);
+
+                                        let mut radius =
+                                            ov.corner_radius.unwrap_or(style.corner_radius);
+                                        let response = ui.add(
+                                            egui::Slider::new(&mut radius, 0.0..=36.0).text("圆角"),
+                                        );
+                                        if response.drag_started() && !history_pushed {
+                                            d.canvas.push_history(&d.graph);
+                                            history_pushed = true;
+                                        }
+                                        ov.corner_radius = Some(radius);
+
+                                        let mut shadow = ov.shadow.unwrap_or(style.shadow);
+                                        let response = ui.color_edit_button_srgba(&mut shadow);
+                                        if response.clicked() && !history_pushed {
+                                            d.canvas.push_history(&d.graph);
+                                            history_pushed = true;
+                                        }
+                                        ov.shadow = Some(shadow);
+
+                                        let mut font = ov.font_size.unwrap_or(style.font_size);
+                                        let response = ui.add(
+                                            egui::Slider::new(&mut font, 10.0..=28.0).text("字号"),
+                                        );
+                                        if response.drag_started() && !history_pushed {
+                                            d.canvas.push_history(&d.graph);
+                                            history_pushed = true;
+                                        }
+                                        ov.font_size = Some(font);
+
+                                        if ov != old {
+                                            if !history_pushed {
+                                                d.canvas.push_history(&d.graph);
+                                            }
+                                            for id in ids {
+                                                if let Some(node) = d.graph.node_mut(id) {
+                                                    node.style = ov;
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "先选中节点，再调填充/描边/圆角/阴影/字号",
+                                            )
+                                            .small()
+                                            .weak(),
+                                        );
+                                    }
+
+                                    ui.separator();
+                                    ui.label("格式刷");
+                                    ui.horizontal(|ui| {
+                                        if ui.button("取样式").clicked() {
+                                            d.canvas.copy_style_from_selection(&d.graph);
+                                        }
+                                        if ui.button("刷样式").clicked() {
+                                            d.canvas.apply_style_brush(&mut d.graph);
+                                        }
+                                        if ui.button("清样式").clicked() {
+                                            d.canvas.clear_node_style(&mut d.graph);
+                                        }
+                                    });
+                                }
+                                3 => {
+                                    ui.label("文件导出");
+                                    let svg = d.graph.to_svg(&style, true);
+                                    if ui.button("导出 SVG（内嵌源码）").clicked() {
+                                        if let Some(path) = rfd::FileDialog::new()
+                                            .set_file_name("architecture.svg")
+                                            .add_filter("SVG", &["svg"])
+                                            .save_file()
+                                        {
+                                            export_status = Some(match std::fs::write(&path, svg.as_bytes()) {
+                                                Ok(()) => format!("已导出 SVG：{}", path.display()),
+                                                Err(err) => format!("导出 SVG 失败：{err}"),
+                                            });
+                                        }
+                                    }
+                                    if ui.button("导出 PNG（2x）").clicked() {
+                                        if let Some(path) = rfd::FileDialog::new()
+                                            .set_file_name("architecture.png")
+                                            .add_filter("PNG", &["png"])
+                                            .save_file()
+                                        {
+                                            let result = markd_ui_architecture::export_png(&svg, 2.0)
+                                                .and_then(|bytes| std::fs::write(&path, bytes).ok());
+                                            export_status = Some(match result {
+                                                Some(()) => format!("已导出 PNG：{}", path.display()),
+                                                None => "导出 PNG 失败：无法渲染".to_string(),
+                                            });
+                                        }
+                                    }
+                                    if ui.button("导出 PDF").clicked() {
+                                        if let Some(engine) = pdf_engine.as_ref() {
+                                            if let Some(path) = rfd::FileDialog::new()
+                                                .set_file_name("architecture.pdf")
+                                                .add_filter("PDF", &["pdf"])
+                                                .save_file()
+                                            {
+                                                let html = format!(
+                                                    "<!doctype html><meta charset=\"utf-8\"><style>body{{margin:0}}svg{{display:block}}</style>{svg}"
+                                                );
+                                                let request = crate::pdf::PdfRequest {
+                                                    source: html,
+                                                    title: "架构图".to_string(),
+                                                    target: path.clone(),
+                                                    base_dir: None,
+                                                    engine: engine.to_string_lossy().into_owned(),
+                                                };
+                                                export_status = Some(
+                                                    match crate::pdf::convert(request, || false) {
+                                                        Ok(_) => format!("已导出 PDF：{}", path.display()),
+                                                        Err(err) => format!("导出 PDF 失败：{err}"),
+                                                    },
+                                                );
+                                            }
+                                        } else {
+                                            export_status =
+                                                Some("未找到 PDF 引擎，请在设置里指定浏览器".to_string());
+                                        }
+                                    }
+                                    if ui.button("导出源码（.md）").clicked() {
+                                        if let Some(path) = rfd::FileDialog::new()
+                                            .set_file_name("architecture.md")
+                                            .add_filter("Markdown", &["md"])
+                                            .save_file()
+                                        {
+                                            let source = format!(
+                                                "```architecture\n{}\n```\n",
+                                                d.graph.to_source()
+                                            );
+                                            export_status = Some(
+                                                match std::fs::write(&path, source.as_bytes()) {
+                                                    Ok(()) => format!("已导出源码：{}", path.display()),
+                                                    Err(err) => format!("导出源码失败：{err}"),
+                                                },
+                                            );
+                                        }
+                                    }
+
+                                    ui.separator();
+                                    ui.label("Mermaid 互转");
+                                    ui.add_sized(
+                                        egui::vec2(190.0, 160.0),
+                                        egui::TextEdit::multiline(&mut d.mermaid_text)
+                                            .desired_rows(8)
+                                            .hint_text("flowchart LR ..."),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        if ui.button("从 Mermaid 导入").clicked() {
+                                            d.canvas.push_history(&d.graph);
+                                            d.graph = markd_ui_architecture::ArchitectureGraph::from_mermaid(
+                                                &d.mermaid_text,
+                                            );
+                                            d.canvas.clear_selection();
+                                        }
+                                        if ui.button("导出 Mermaid").clicked() {
+                                            d.mermaid_text = d.graph.to_mermaid();
+                                        }
+                                    });
+                                }
+                                _ => {
+                                    ui.label("未知页签");
+                                }
+                            }
+
+                            ui.separator();
+                            ui.label("选中节点");
+                            let rename_request = d.canvas.take_rename_request();
+                            if let Some(id) = d.canvas.selected {
+                                let mut gained_focus = false;
+                                if let Some(node) = d.graph.node_mut(id) {
+                                    let response = ui.text_edit_singleline(&mut node.text);
+                                    gained_focus = response.gained_focus();
+                                    if rename_request == Some(id) {
+                                        response.request_focus();
+                                    }
+                                }
+                                if gained_focus {
+                                    d.canvas.push_history(&d.graph);
+                                }
+
+                                if let Some(node) = d.graph.node(id).cloned() {
+                                    ui.label("属性面板");
+                                    let mut shape = node.shape;
+                                    egui::ComboBox::from_label("形状")
+                                        .selected_text(shape.label())
+                                        .show_ui(ui, |ui| {
+                                            for s in markd_ui_architecture::NodeShape::all() {
+                                                ui.selectable_value(&mut shape, s, s.label());
+                                            }
+                                        });
+                                    if shape != node.shape {
+                                        d.canvas.push_history(&d.graph);
+                                        if let Some(n) = d.graph.node_mut(id) {
+                                            n.shape = shape;
+                                        }
+                                    }
+
+                                    let (mut x, mut y) = (node.pos.x, node.pos.y);
+                                    let (mut w, mut h) = (node.size.x, node.size.y);
+                                    let mut drag_history = false;
+                                    ui.horizontal(|ui| {
+                                        drag_history |= ui
+                                            .add(egui::DragValue::new(&mut x).speed(1.0).prefix("X "))
+                                            .drag_started();
+                                        drag_history |= ui
+                                            .add(egui::DragValue::new(&mut y).speed(1.0).prefix("Y "))
+                                            .drag_started();
+                                    });
+                                    ui.horizontal(|ui| {
+                                        drag_history |= ui
+                                            .add(egui::DragValue::new(&mut w).speed(1.0).prefix("宽 "))
+                                            .drag_started();
+                                        drag_history |= ui
+                                            .add(egui::DragValue::new(&mut h).speed(1.0).prefix("高 "))
+                                            .drag_started();
+                                    });
+                                    if drag_history {
+                                        d.canvas.push_history(&d.graph);
+                                    }
+                                    if x != node.pos.x
+                                        || y != node.pos.y
+                                        || w != node.size.x
+                                        || h != node.size.y
+                                    {
+                                        if let Some(n) = d.graph.node_mut(id) {
+                                            n.pos = egui::vec2(x, y);
+                                            n.size = egui::vec2(w.max(48.0), h.max(32.0));
+                                        }
+                                    }
+
+                                    ui.horizontal(|ui| {
+                                        if ui.button("编辑样式").clicked() {
+                                            d.ribbon_tab = 2;
+                                        }
+                                        if ui.button("复制节点").clicked() {
+                                            d.canvas.copy_selection(&d.graph);
+                                        }
+                                    });
+                                }
+                                if ui.button("删除选中").clicked() {
+                                    d.canvas.delete_selected_node(&mut d.graph);
+                                }
+                            } else {
+                                ui.label(
+                                    egui::RichText::new("点画布上的节点后可改名或删除")
+                                        .small()
+                                        .weak(),
+                                );
+                            }
+
+                            ui.separator();
+                            ui.label("多选排版");
+                            let selected_ids: Vec<_> =
+                                d.canvas.selected_nodes.iter().copied().collect();
+                            ui.horizontal(|ui| {
+                                for (label, mode) in [
+                                    ("左对齐", markd_ui_architecture::AlignMode::Left),
+                                    ("居中对齐", markd_ui_architecture::AlignMode::CenterX),
+                                    ("右对齐", markd_ui_architecture::AlignMode::Right),
+                                    ("顶对齐", markd_ui_architecture::AlignMode::Top),
+                                    ("垂直居中", markd_ui_architecture::AlignMode::CenterY),
+                                    ("底对齐", markd_ui_architecture::AlignMode::Bottom),
+                                ] {
+                                    if ui
+                                        .add_enabled(
+                                            selected_ids.len() >= 2,
+                                            egui::Button::new(label),
+                                        )
+                                        .clicked()
+                                    {
+                                        d.canvas.push_history(&d.graph);
+                                        d.graph.align_nodes(&selected_ids, mode);
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add_enabled(
+                                        selected_ids.len() >= 3,
+                                        egui::Button::new("水平等距"),
+                                    )
+                                    .clicked()
+                                {
+                                    d.canvas.push_history(&d.graph);
+                                    d.graph.distribute_nodes(&selected_ids, true);
+                                }
+                                if ui
+                                    .add_enabled(
+                                        selected_ids.len() >= 3,
+                                        egui::Button::new("垂直等距"),
+                                    )
+                                    .clicked()
+                                {
+                                    d.canvas.push_history(&d.graph);
+                                    d.graph.distribute_nodes(&selected_ids, false);
+                                }
+                            });
+
+                            ui.separator();
+                            ui.label("选中连线");
+                            let edge_pair = d.canvas.selected_edge.as_ref().map(|e| (e.from, e.to));
+                            if let Some((from, to)) = edge_pair {
+                                if let Some(mut edge) = d
+                                    .graph
+                                    .edges()
+                                    .iter()
+                                    .find(|e| e.from == from && e.to == to)
+                                    .cloned()
+                                {
+                                    let mut style = edge.style;
+                                    egui::ComboBox::from_label("走线")
+                                        .selected_text(style.label())
+                                        .show_ui(ui, |ui| {
+                                            for s in markd_ui_architecture::EdgeStyle::all() {
+                                                ui.selectable_value(&mut style, s, s.label());
+                                            }
+                                        });
+                                    if style != edge.style {
+                                        d.canvas.push_history(&d.graph);
+                                        d.graph.set_edge_style(from, to, style);
+                                        edge.style = style;
+                                    }
+
+                                    let mut arrow = edge.arrow;
+                                    egui::ComboBox::from_label("箭头")
+                                        .selected_text(arrow.label())
+                                        .show_ui(ui, |ui| {
+                                            for a in markd_ui_architecture::ArrowEnd::all() {
+                                                ui.selectable_value(&mut arrow, a, a.label());
+                                            }
+                                        });
+                                    if arrow != edge.arrow {
+                                        d.canvas.push_history(&d.graph);
+                                        d.graph.set_edge_arrow(from, to, arrow);
+                                        edge.arrow = arrow;
+                                    }
+
+                                    let mut avoid = edge.avoid_obstacles;
+                                    if ui.checkbox(&mut avoid, "自动绕开节点").clicked() {
+                                        d.canvas.push_history(&d.graph);
+                                        d.graph.set_edge_avoid_obstacles(from, to, avoid);
+                                        edge.avoid_obstacles = avoid;
+                                    }
+
+                                    let before_label = edge.label.clone();
+                                    let mut label_gained_focus = false;
+                                    ui.horizontal(|ui| {
+                                        ui.label("标签");
+                                        label_gained_focus =
+                                            ui.text_edit_singleline(&mut edge.label).gained_focus();
+                                    });
+                                    if label_gained_focus {
+                                        d.canvas.push_history(&d.graph);
+                                    }
+                                    if edge.label != before_label {
+                                        d.graph.set_edge_label(from, to, edge.label.clone());
+                                    }
+                                }
+                                ui.horizontal(|ui| {
+                                    if ui.button("加拐点").clicked() {
+                                        d.canvas.push_history(&d.graph);
+                                        let mid = d
+                                            .graph
+                                            .edges()
+                                            .iter()
+                                            .find(|e| e.from == from && e.to == to)
+                                            .and_then(|e| {
+                                                markd_ui_architecture::edge_route(&d.graph, e)
+                                            })
+                                            .map(|r| {
+                                                markd_ui_architecture::route_midpoint(&r).to_vec2()
+                                            });
+                                        if let Some(mid) = mid {
+                                            d.graph.add_waypoint(from, to, mid);
+                                        }
+                                    }
+                                    if ui.button("清拐点").clicked() {
+                                        d.canvas.push_history(&d.graph);
+                                        d.graph.clear_waypoints(from, to);
+                                    }
+                                });
+                            } else {
+                                ui.label("点画布上的连线后可改样式、标签与拐点");
+                            }
+                            let has_edge = d.canvas.selected_edge.is_some();
+                                    if ui
+                                        .add_enabled(has_edge, egui::Button::new("删除选中连线"))
+                                        .clicked()
+                                    {
+                                        d.canvas.delete_selected_edge(&mut d.graph);
+                                    }
+                                });
+                        },
+                    );
+                });
+
+                // 图标从侧栏拖出，松手时按画布世界坐标落点；落在抽屉上则取消。
+                if let Some(item) = d.drag_preset {
+                    let released = ui.ctx().input(|i| i.pointer.primary_released());
+                    if released {
+                        let pointer = ui.ctx().input(|i| i.pointer.hover_pos());
+                        if let (Some(rect), Some(p)) = (d.canvas.last_rect, pointer) {
+                            if rect.contains(p) {
+                                let world = d.canvas.screen_to_world(rect.min, p);
+                                d.canvas.add_preset_at(
+                                    &mut d.graph,
+                                    world,
+                                    item.text,
+                                    item.shape,
+                                    item.size,
+                                    preset_style(item),
+                                );
+                            }
+                        }
+                        d.drag_preset = None;
+                        d.canvas.ghost = None;
+                    }
+                }
+            };
+
+            if detached {
+                let viewport_id = egui::ViewportId::from_hash_of("markd_architecture_viewport");
+                let builder = egui::ViewportBuilder::default()
+                    .with_title("架构图")
+                    .with_inner_size([1100.0, 680.0])
+                    .with_min_inner_size([860.0, 520.0])
+                    .with_resizable(true);
+                ctx.show_viewport_immediate(viewport_id, builder, |vctx, _| {
+                    let info = vctx.input(|i| i.viewport().clone());
+                    // 子 viewport 的关闭请求必须从 vctx 读；从主 ctx 读会把主窗口关闭误判到这里。
+                    if info.close_requested() {
+                        close_child = true;
+                        return;
+                    }
+                    // 原生子窗口默认清屏色是黑的，先铺一层底色避免边缘黑边。
+                    let bg = vctx.style().visuals.window_fill;
+                    vctx.layer_painter(egui::LayerId::background()).rect_filled(
+                        vctx.content_rect(),
+                        0.0,
+                        bg,
+                    );
+                    egui::CentralPanel::default().show(vctx, |ui| content(ui));
+                });
+            } else {
+                egui::Window::new("架构图")
+                    .id(egui::Id::NULL.with("markd_architecture").with(seq))
+                    .open(&mut open_flag)
+                    .default_size(egui::vec2(1100.0, 680.0))
+                    .min_size(egui::vec2(860.0, 520.0))
+                    .resizable(true)
+                    .collapsible(false)
+                    .show(ctx, |ui| content(ui));
+                close_self = !open_flag;
+            }
+        }
+        if let Some(msg) = export_status {
+            self.status = msg;
+        }
+        if confirm_self {
+            self.confirm_architecture_dialog();
+        }
+        if close_child || close_self {
+            self.architecture_dialog.open = false;
+            self.architecture_dialog.detached = false;
+        }
+    }
+}

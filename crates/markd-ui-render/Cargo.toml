@@ -15,6 +15,7 @@ image.workspace = true
 regex.workspace = true
 markd-core.workspace = true
 markd-platform.workspace = true
+markd-ui-architecture.workspace = true
 markd-ui-chart.workspace = true
 markd-ui-shared.workspace = true
 ratex-parser.workspace = true

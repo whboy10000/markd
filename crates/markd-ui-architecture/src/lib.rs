@@ -1,0 +1,28 @@
+//! Markd 原生架构图：用 egui 自己画，不依赖 Mermaid 渲染器。
+//!
+//! 模块边界：
+//! - `model`：SlotMap 节点 + Vec 边的数据层；
+//! - `geometry`：锚点、命中检测、二次贝塞尔控制点与箭头（纯函数）；
+//! - `style`：Mermaid / 思维导图风格的柔和卡片配色；
+//! - `canvas`：大 Response 画布、拖拽、平移缩放、从锚点拉连线。
+//!
+//! 应用外壳（顶部选项卡、右侧抽屉、独立 viewport）留在 `markd-ui`，
+//! 这样以后文档里的架构图块也能直接复用本 crate。
+
+mod canvas;
+mod codec;
+mod export;
+mod geometry;
+mod model;
+mod style;
+mod templates;
+
+pub use canvas::*;
+pub use export::*;
+pub use geometry::*;
+pub use model::*;
+pub use style::*;
+pub use templates::*;
+
+#[cfg(test)]
+mod tests;

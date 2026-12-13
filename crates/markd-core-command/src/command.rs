@@ -100,6 +100,8 @@ pub enum Command {
     InlineMath,
     Mermaid,
     Flowchart,
+    /// 打开架构图独立窗口：可视化编辑架构，确认后写回文档。
+    ArchitectureDiagram,
     /// 打开思维导图插入弹窗：可视化编辑树，确认后写回 ```mermaid mindmap 围栏。
     MindMap,
     /// 打开 Git 图插入弹窗：编辑提交 / 分支事件，确认后写回 ```mermaid gitGraph 围栏。
@@ -191,6 +193,7 @@ impl Command {
             Command::InlineMath => "行内公式",
             Command::Mermaid => "插入 Mermaid 图",
             Command::Flowchart => "插入流程图",
+            Command::ArchitectureDiagram => "架构图…",
             Command::MindMap => "插入思维导图…",
             Command::GitGraph => "插入 Git 图…",
             Command::Toc => "插入目录 [TOC]",
@@ -283,6 +286,7 @@ impl Command {
             Command::InlineMath,
             Command::Mermaid,
             Command::Flowchart,
+            Command::ArchitectureDiagram,
             Command::MindMap,
             Command::GitGraph,
             Command::Toc,

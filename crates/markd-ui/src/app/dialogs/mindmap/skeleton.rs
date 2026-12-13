@@ -4,7 +4,6 @@ use crate::render::{CircleStyle, MatrixStyle};
 /// 选中基础样式时套用的预设：方向、间距，以及各样式特有的默认。
 /// 主题配色由用户自己控制，切换骨架不应把用户选好的配色覆盖掉。
 pub(crate) fn apply_basic_style_defaults(style: &mut MindStyle, kind: BasicStyle) {
-
     style.dir = if kind.two_sided() {
         MindDir::Both
     } else {
@@ -52,7 +51,11 @@ pub(crate) const SKELETON_GROUPS: [(&str, &[(MindSkeleton, MindDir, &str)]); 11]
     (
         "基础思维导图",
         &[
-            (MindSkeleton::Basic(BasicStyle::Card), MindDir::Both, "实心卡片"),
+            (
+                MindSkeleton::Basic(BasicStyle::Card),
+                MindDir::Both,
+                "实心卡片",
+            ),
             (
                 MindSkeleton::Basic(BasicStyle::TaperLine),
                 MindDir::Both,
@@ -197,21 +200,41 @@ pub(crate) const SKELETON_GROUPS: [(&str, &[(MindSkeleton, MindDir, &str)]); 11]
     (
         "矩阵图",
         &[
-            (MindSkeleton::Matrix(MatrixStyle::Classic), MindDir::Right, "矩阵图·彩色"),
-            (MindSkeleton::Matrix(MatrixStyle::Brace), MindDir::Right, "矩阵图·花括号"),
-            (MindSkeleton::Matrix(MatrixStyle::Card), MindDir::Right, "矩阵图·方框"),
+            (
+                MindSkeleton::Matrix(MatrixStyle::Classic),
+                MindDir::Right,
+                "矩阵图·彩色",
+            ),
+            (
+                MindSkeleton::Matrix(MatrixStyle::Brace),
+                MindDir::Right,
+                "矩阵图·花括号",
+            ),
+            (
+                MindSkeleton::Matrix(MatrixStyle::Card),
+                MindDir::Right,
+                "矩阵图·方框",
+            ),
         ],
     ),
     (
         "圆形图",
         &[
-            (MindSkeleton::Circle(CircleStyle::Fan), MindDir::Both, "扇形放射"),
-            (MindSkeleton::Circle(CircleStyle::Circle), MindDir::Both, "圆形"),
-            (MindSkeleton::Circle(CircleStyle::Bubble), MindDir::Both, "气泡"),
+            (
+                MindSkeleton::Circle(CircleStyle::Fan),
+                MindDir::Both,
+                "扇形放射",
+            ),
+            (
+                MindSkeleton::Circle(CircleStyle::Circle),
+                MindDir::Both,
+                "圆形",
+            ),
+            (
+                MindSkeleton::Circle(CircleStyle::Bubble),
+                MindDir::Both,
+                "气泡",
+            ),
         ],
     ),
 ];
-
-
-
-

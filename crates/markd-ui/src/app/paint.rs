@@ -136,8 +136,14 @@ fn paint_git_merge_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color32) 
                 let t = i as f32 / 10.0;
                 let u = 1.0 - t;
                 egui::pos2(
-                    u * u * u * p0.x + 3.0 * u * u * t * p1.x + 3.0 * u * t * t * p2.x + t * t * t * p3.x,
-                    u * u * u * p0.y + 3.0 * u * u * t * p1.y + 3.0 * u * t * t * p2.y + t * t * t * p3.y,
+                    u * u * u * p0.x
+                        + 3.0 * u * u * t * p1.x
+                        + 3.0 * u * t * t * p2.x
+                        + t * t * t * p3.x,
+                    u * u * u * p0.y
+                        + 3.0 * u * u * t * p1.y
+                        + 3.0 * u * t * t * p2.y
+                        + t * t * t * p3.y,
                 )
             })
             .collect::<Vec<_>>()
@@ -148,7 +154,12 @@ fn paint_git_merge_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color32) 
     ));
     painter.line_segment([pt(10.0, 12.0), pt(14.0, 12.0)], stroke);
     painter.add(egui::Shape::line(
-        curve(pt(14.0, 12.0), pt(16.5, 12.0), pt(18.3, 13.6), pt(18.3, 15.2)),
+        curve(
+            pt(14.0, 12.0),
+            pt(16.5, 12.0),
+            pt(18.3, 13.6),
+            pt(18.3, 15.2),
+        ),
         stroke,
     ));
 }
@@ -375,10 +386,7 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
         "search" => painter_search_icon(painter, rect, Color32::TRANSPARENT, fg),
         "zoom_in" | "zoom_out" => {
             painter.circle_stroke(c + egui::vec2(-1.0, -1.0), 6.5, stroke);
-            painter.line_segment(
-                [c + egui::vec2(3.6, 3.6), c + egui::vec2(9.5, 9.5)],
-                stroke,
-            );
+            painter.line_segment([c + egui::vec2(3.6, 3.6), c + egui::vec2(9.5, 9.5)], stroke);
             painter.line_segment(
                 [c + egui::vec2(-4.5, -1.0), c + egui::vec2(2.5, -1.0)],
                 stroke,
@@ -393,14 +401,8 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
         "fit" => {
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
                 let corner = c + egui::vec2(8.0 * dx, 7.0 * dy);
-                painter.line_segment(
-                    [corner, corner + egui::vec2(-4.5 * dx, 0.0)],
-                    stroke,
-                );
-                painter.line_segment(
-                    [corner, corner + egui::vec2(0.0, -4.5 * dy)],
-                    stroke,
-                );
+                painter.line_segment([corner, corner + egui::vec2(-4.5 * dx, 0.0)], stroke);
+                painter.line_segment([corner, corner + egui::vec2(0.0, -4.5 * dy)], stroke);
             }
         }
         "paragraph" => text("P", 21.0, c),

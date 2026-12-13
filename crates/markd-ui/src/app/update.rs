@@ -23,11 +23,7 @@ impl eframe::App for MarkdApp {
         // 关闭窗口（红绿灯、Cmd+Q、菜单退出）前先拦一道：有未保存的修改就弹确认框，
         // 而不是像以前那样直接写盘或悄悄丢掉。「不保存」会把 force_quit 置位，下一帧放行。
         let close_requested = ctx.input(|i| i.viewport().close_requested());
-        if needs_exit_confirm(
-            self.force_quit,
-            close_requested,
-            self.unsaved_tabs().len(),
-        ) {
+        if needs_exit_confirm(self.force_quit, close_requested, self.unsaved_tabs().len()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.exit_dialog = true;
         } else if close_requested {
@@ -229,9 +225,8 @@ impl eframe::App for MarkdApp {
 
         // 终端或思维导图弹窗持有键盘时编辑区进入只读：避免主编辑区抢回焦点，
         // 也避免在弹窗画布上按回车被当成文档换行（光标突然跳到正文里闪烁）。
-        self.editor.read_only = self.terminal.has_focus()
-            || self.mindmap_dialog.open
-            || self.git_graph_dialog.open;
+        self.editor.read_only =
+            self.terminal.has_focus() || self.mindmap_dialog.open || self.git_graph_dialog.open;
         let show_home = self.home;
         // CentralPanel 默认填充 panel_fill（浅色 #F3F3F3），编辑区应是正文色：
         // 复现 egui 0.37 Frame::central_panel（inner_margin 8），仅把底色换成 theme.bg（浅色 #FFFFFF）。
@@ -374,6 +369,10 @@ impl eframe::App for MarkdApp {
                     // Git 图同理：打开独立事件编辑器，确认后原地替换。
                     self.open_git_graph_dialog_for(i);
                 }
+                Action::EditArchitecture(i) => {
+                    // 架构图块右上「编辑」：把 @node/@edge 还原到画布继续改。
+                    self.open_architecture_dialog_for(i);
+                }
                 Action::AskDeleteBlock(i) => {
                     // 请求删除代码块：弹确认窗，确定才真正删除（取消不删）。
                     self.code_delete_confirm = Some(i);
@@ -504,10 +503,11 @@ impl eframe::App for MarkdApp {
                         }
                         // 图表块：选回它自己的语言保持不变，选其它语言即转为普通代码块。
                         Some(crate::ast::Block::Diagram { kind, code, .. }) => {
-                            let current = if *kind == crate::ast::DiagramKind::MindMap {
-                                "mindmap"
-                            } else {
-                                "mermaid"
+                            let current = match *kind {
+                                crate::ast::DiagramKind::MindMap => "mindmap",
+                                crate::ast::DiagramKind::GitGraph => "gitgraph",
+                                crate::ast::DiagramKind::Architecture => "architecture",
+                                _ => "mermaid",
                             };
                             if lang == current {
                                 None

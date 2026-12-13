@@ -7,6 +7,7 @@ use crate::render::{
     MindSkeleton, MindTextAlign, MindThemeKind,
 };
 
+pub(crate) mod architecture;
 pub(crate) mod git_graph;
 pub(crate) mod mindmap;
 use mindmap::*;
@@ -1172,6 +1173,9 @@ impl MarkdApp {
                 self.html_dialog.open = false;
             }
         }
+
+        // 架构图编辑器：当前是可拖出主窗口的独立窗口外壳，画布功能后续再接。
+        self.show_architecture_dialog(ctx);
 
         // Git 图编辑器：独立事件列表 + 自研提交历史画布预览。
         self.show_git_graph_dialog(ctx);
@@ -4852,7 +4856,8 @@ impl MarkdApp {
                     }
                 }
                 // 跨帧状态回写：鼠标松开时清空起点，否则保留供下一帧延续框选 / 平移。
-                let pointer_down = ctx.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
+                let pointer_down =
+                    ctx.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
                 if pointer_down {
                     self.mindmap_dialog.box_start = box_start;
                     self.mindmap_dialog.pan_start = pan_start;
@@ -4901,8 +4906,9 @@ impl MarkdApp {
                             .style
                             .fill
                             .map(|c| {
-                                let lum = (c.r() as u32 * 299 + c.g() as u32 * 587 + c.b() as u32 * 114)
-                                    / 1000;
+                                let lum =
+                                    (c.r() as u32 * 299 + c.g() as u32 * 587 + c.b() as u32 * 114)
+                                        / 1000;
                                 if lum < 130 {
                                     egui::Color32::WHITE
                                 } else {
@@ -4913,10 +4919,8 @@ impl MarkdApp {
                     } else {
                         theme.text
                     };
-                    let editor_pos = egui::pos2(
-                        rect.left() + 4.0,
-                        rect.center().y - font_size * 0.62,
-                    );
+                    let editor_pos =
+                        egui::pos2(rect.left() + 4.0, rect.center().y - font_size * 0.62);
                     egui::Area::new(egui::Id::NULL.with("markd_mindmap_inline_edit"))
                         .order(egui::Order::Foreground)
                         .fixed_pos(editor_pos)

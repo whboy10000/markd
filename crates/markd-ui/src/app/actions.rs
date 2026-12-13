@@ -206,6 +206,8 @@ impl MarkdApp {
             Command::Flowchart => {
                 editor::insert_template(&mut self.doc, &mut self.editor, mermaid_template("流程图"))
             }
+            // 插入选项卡的「架构图」按钮：先打开独立窗口外壳，功能后续再接。
+            Command::ArchitectureDiagram => self.open_architecture_dialog(),
             Command::Mermaid => {
                 editor::insert_template(&mut self.doc, &mut self.editor, mermaid_template("饼图"))
             }

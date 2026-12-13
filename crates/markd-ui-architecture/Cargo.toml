@@ -1,0 +1,12 @@
+[package]
+name = "markd-ui-architecture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 原生架构图：SlotMap 数据模型、egui 自绘画布、节点拖拽与贝塞尔连线"
+
+[dependencies]
+egui.workspace = true
+slotmap.workspace = true
+image.workspace = true
+resvg = { version = "0.47.0", default-features = false, features = ["text", "system-fonts"] }

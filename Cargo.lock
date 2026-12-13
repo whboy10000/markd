@@ -2164,6 +2164,7 @@ dependencies = [
  "egui",
  "markd-core",
  "markd-platform",
+ "markd-ui-architecture",
  "markd-ui-chart",
  "markd-ui-clipboard",
  "markd-ui-editor",
@@ -2175,6 +2176,16 @@ dependencies = [
  "markd-ui-shared",
  "markd-ui-terminal",
  "rfd",
+]
+
+[[package]]
+name = "markd-ui-architecture"
+version = "2026.12.11"
+dependencies = [
+ "egui",
+ "image",
+ "resvg",
+ "slotmap",
 ]
 
 [[package]]
@@ -2273,6 +2284,7 @@ dependencies = [
  "lyon",
  "markd-core",
  "markd-platform",
+ "markd-ui-architecture",
  "markd-ui-chart",
  "markd-ui-shared",
  "ratex-font",

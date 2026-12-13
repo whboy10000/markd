@@ -104,6 +104,7 @@ pub(super) fn test_app() -> MarkdApp {
         video_dialog: Default::default(),
         attachment_dialog: Default::default(),
         html_dialog: Default::default(),
+        architecture_dialog: Default::default(),
         mindmap_dialog: Default::default(),
         git_graph_dialog: Default::default(),
         font_color_dialog: Default::default(),

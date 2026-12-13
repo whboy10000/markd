@@ -952,9 +952,9 @@ impl MarkdApp {
                                         ),
                                         (
                                             "flowchart",
-                                            "流程图",
-                                            "插入流程图模板",
-                                            Command::Flowchart,
+                                            "架构图",
+                                            "打开架构图编辑器",
+                                            Command::ArchitectureDiagram,
                                         ),
                                         (
                                             "mindmap",

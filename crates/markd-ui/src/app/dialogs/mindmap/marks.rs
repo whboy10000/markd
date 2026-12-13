@@ -332,8 +332,9 @@ fn paint_progress_mark(
     mesh.vertices.push(vertex(center));
     for i in 0..=steps {
         let angle = start + frac * std::f32::consts::TAU * i as f32 / steps as f32;
-        mesh.vertices
-            .push(vertex(center + egui::vec2(angle.cos(), angle.sin()) * radius));
+        mesh.vertices.push(vertex(
+            center + egui::vec2(angle.cos(), angle.sin()) * radius,
+        ));
     }
     for i in 0..steps as u32 {
         mesh.add_triangle(0, 1 + i, 2 + i);
@@ -400,7 +401,11 @@ pub(crate) fn mind_mark_groups(ui: &mut egui::Ui, theme: &Theme) -> Option<Strin
                 if let Some(token) = item.ri {
                     if let Some(icon) = crate::render::ri_icon(token) {
                         // 带颜色后缀的标记用面板自己的颜色，否则用图标默认色。
-                        let rgb = if item.rgb == [0, 0, 0] { icon.rgb } else { item.rgb };
+                        let rgb = if item.rgb == [0, 0, 0] {
+                            icon.rgb
+                        } else {
+                            item.rgb
+                        };
                         let color = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
                         // 浅色圆底 + 彩色矢量图标，颜色由图标自带。
                         let pale = egui::Color32::from_rgb(
@@ -413,21 +418,22 @@ pub(crate) fn mind_mark_groups(ui: &mut egui::Ui, theme: &Theme) -> Option<Strin
                         let scaled = crate::render::scale_ri(&polys, rect.center(), 17.0);
                         for poly in scaled {
                             if poly.len() >= 3 {
-                                ui.painter().add(egui::Shape::convex_polygon(poly, color, egui::Stroke::NONE));
+                                ui.painter().add(egui::Shape::convex_polygon(
+                                    poly,
+                                    color,
+                                    egui::Stroke::NONE,
+                                ));
                             }
                         }
                     }
                 } else if item.progress > 0 {
-                    let color =
-                        egui::Color32::from_rgb(item.rgb[0], item.rgb[1], item.rgb[2]);
+                    let color = egui::Color32::from_rgb(item.rgb[0], item.rgb[1], item.rgb[2]);
                     paint_progress_mark(ui.painter(), rect.center(), item.progress, color);
                 } else if item.flag {
-                    let color =
-                        egui::Color32::from_rgb(item.rgb[0], item.rgb[1], item.rgb[2]);
+                    let color = egui::Color32::from_rgb(item.rgb[0], item.rgb[1], item.rgb[2]);
                     paint_flag_mark(ui.painter(), rect.center(), color);
                 } else if item.badge {
-                    let color =
-                        egui::Color32::from_rgb(item.rgb[0], item.rgb[1], item.rgb[2]);
+                    let color = egui::Color32::from_rgb(item.rgb[0], item.rgb[1], item.rgb[2]);
                     ui.painter().circle_filled(rect.center(), 13.0, color);
                     // 字体没有 emoji / 符号型 emoji 的字形，直接画会乱码。
                     // 有字形就照常画白字，没有则用白色小圆点代替。
@@ -446,7 +452,8 @@ pub(crate) fn mind_mark_groups(ui: &mut egui::Ui, theme: &Theme) -> Option<Strin
                             egui::Color32::WHITE,
                         );
                     } else {
-                        ui.painter().circle_filled(rect.center(), 4.5, egui::Color32::WHITE);
+                        ui.painter()
+                            .circle_filled(rect.center(), 4.5, egui::Color32::WHITE);
                     }
                 } else if crate::render::symbol_has_glyph(item.symbol) {
                     ui.painter().text(
@@ -458,10 +465,10 @@ pub(crate) fn mind_mark_groups(ui: &mut egui::Ui, theme: &Theme) -> Option<Strin
                     );
                 } else {
                     // 无字形的 emoji：画成彩色圆点，避免乱码方块。
-                    let color =
-                        egui::Color32::from_rgb(item.rgb[0], item.rgb[1], item.rgb[2]);
+                    let color = egui::Color32::from_rgb(item.rgb[0], item.rgb[1], item.rgb[2]);
                     ui.painter().circle_filled(rect.center(), 11.0, color);
-                    ui.painter().circle_filled(rect.center(), 4.0, egui::Color32::WHITE);
+                    ui.painter()
+                        .circle_filled(rect.center(), 4.0, egui::Color32::WHITE);
                 }
                 if resp.hovered() {
                     ui.painter().circle_stroke(
@@ -478,7 +485,6 @@ pub(crate) fn mind_mark_groups(ui: &mut egui::Ui, theme: &Theme) -> Option<Strin
     }
     picked
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -523,7 +529,14 @@ mod tests {
             assert_eq!(colors.len(), 8, "{name} 应有 8 种颜色");
             assert_eq!(tokens.len(), 1, "{name} 应全是同一种图标");
             let token = *tokens.iter().next().unwrap();
-            assert_eq!(token, match name { "星星" => "star", "爱心" => "heart", _ => "bookmark" });
+            assert_eq!(
+                token,
+                match name {
+                    "星星" => "star",
+                    "爱心" => "heart",
+                    _ => "bookmark",
+                }
+            );
         }
     }
 }

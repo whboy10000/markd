@@ -225,7 +225,11 @@ fn remote_ribbon(ui: &mut egui::Ui, d: &mut GitGraphDialog, theme: &Theme) {
         // 状态行
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("仓库：").small());
-            ui.label(egui::RichText::new(&repo_display).small().color(theme.accent));
+            ui.label(
+                egui::RichText::new(&repo_display)
+                    .small()
+                    .color(theme.accent),
+            );
             ui.separator();
             ui.label(
                 egui::RichText::new(&d.last_fetch_label)
@@ -424,7 +428,11 @@ fn remote_view_dialog(ui: &egui::Context, d: &mut GitGraphDialog, theme: &Theme)
         .collapsible(false)
         .show(ui, |ui| {
             ui.label(egui::RichText::new("本地仓库").strong());
-            ui.label(egui::RichText::new(&repo_display).small().color(theme.accent));
+            ui.label(
+                egui::RichText::new(&repo_display)
+                    .small()
+                    .color(theme.accent),
+            );
             ui.label(egui::RichText::new(&fetch_label).small().color(theme.dim));
             ui.separator();
 
@@ -471,7 +479,10 @@ fn remote_view_dialog(ui: &egui::Context, d: &mut GitGraphDialog, theme: &Theme)
                             } else if st.behind == 0 {
                                 (format!("领先 ↑{}", st.ahead), theme.accent)
                             } else if st.ahead == 0 {
-                                (format!("落后 ↓{}", st.behind), egui::Color32::from_rgb(0xA0, 0x55, 0x9E))
+                                (
+                                    format!("落后 ↓{}", st.behind),
+                                    egui::Color32::from_rgb(0xA0, 0x55, 0x9E),
+                                )
                             } else {
                                 (
                                     format!("偏离 ↑{} ↓{}", st.ahead, st.behind),
@@ -480,12 +491,14 @@ fn remote_view_dialog(ui: &egui::Context, d: &mut GitGraphDialog, theme: &Theme)
                             };
                             ui.label(egui::RichText::new(state).small().color(color));
                             let ids = format!(
-                                "{} → {}",
-                                &st.local_oid.to_string()[..7.min(st.local_oid.to_string().len())],
-                                st.remote_oid
-                                    .map(|o| o.to_string()[..7.min(o.to_string().len())].to_string())
-                                    .unwrap_or_else(|| "无".to_string())
-                            );
+                                    "{} → {}",
+                                    &st.local_oid.to_string()
+                                        [..7.min(st.local_oid.to_string().len())],
+                                    st.remote_oid
+                                        .map(|o| o.to_string()[..7.min(o.to_string().len())]
+                                            .to_string())
+                                        .unwrap_or_else(|| "无".to_string())
+                                );
                             ui.label(egui::RichText::new(ids).small().color(theme.dim));
                             ui.end_row();
                         }
@@ -637,13 +650,14 @@ fn push_dialog(ui: &egui::Context, d: &mut GitGraphDialog, theme: &Theme) {
         .show(ui, |ui| {
             ui.label("本地分支");
             egui::ComboBox::from_id_salt("push_local_branch")
-                .selected_text(if local.is_empty() { "（无分支）" } else { &local })
+                .selected_text(if local.is_empty() {
+                    "（无分支）"
+                } else {
+                    &local
+                })
                 .show_ui(ui, |ui| {
                     for b in &branches {
-                        if ui
-                            .selectable_value(&mut local, b.clone(), b)
-                            .clicked()
-                        {
+                        if ui.selectable_value(&mut local, b.clone(), b).clicked() {
                             // 改选本地分支时，远程名跟着变（除非用户已手动改过）
                             if remote_branch == d.push_remote_branch {
                                 remote_branch = b.clone();
@@ -2076,9 +2090,8 @@ impl MarkdApp {
                         // 已合并过就不再重复插入 merge 事件：
                         // 连续点两次合并会产生重复提交，甚至触发画布渲染问题。
                         if crate::render::is_branch_ancestor(&graph, &name, &current_branch) {
-                            d.repo_hint = format!(
-                                "「{name}」已合并进「{current_branch}」，无需再次合并"
-                            );
+                            d.repo_hint =
+                                format!("「{name}」已合并进「{current_branch}」，无需再次合并");
                         } else {
                             let msg = d.add_message.clone();
                             append_merge(d, &name, &msg);
@@ -2217,9 +2230,11 @@ impl MarkdApp {
                                 }
                             }
                             ui.label(
-                                egui::RichText::new("注意：若提交被其它分支引用，那些分支会改指向压缩后的提交。")
-                                    .small()
-                                    .color(theme.dim),
+                                egui::RichText::new(
+                                    "注意：若提交被其它分支引用，那些分支会改指向压缩后的提交。",
+                                )
+                                .small()
+                                .color(theme.dim),
                             );
                             ui.horizontal(|ui| {
                                 if ui.button("压缩").clicked() {
@@ -2259,9 +2274,11 @@ impl MarkdApp {
                             ui.text_edit_singleline(&mut dir);
                             ui.separator();
                             ui.label(
-                                egui::RichText::new("初始化后该目录成为本地仓库，可用「远端」关联并拉取。")
-                                    .small()
-                                    .color(theme.dim),
+                                egui::RichText::new(
+                                    "初始化后该目录成为本地仓库，可用「远端」关联并拉取。",
+                                )
+                                .small()
+                                .color(theme.dim),
                             );
                             ui.horizontal(|ui| {
                                 if ui.button("初始化").clicked() {

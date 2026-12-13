@@ -94,7 +94,6 @@ pub(crate) fn fill_swatch(
     resp
 }
 
-
 /// 字体颜色按钮：色块本身是下拉入口，点开是与参考图一致的色板。
 pub(crate) fn mind_text_color_button(
     ui: &mut egui::Ui,
@@ -349,19 +348,17 @@ pub(crate) fn mind_style_color_picker(
         ui.label(egui::RichText::new("⌄").size(11.0).color(theme.dim));
     });
     ui.add_space(2.0);
-    egui::Grid::new(id_salt)
-        .spacing([4.0, 4.0])
-        .show(ui, |ui| {
-            for row in MIND_SYSTEM_COLORS {
-                for v in row {
-                    let c = color_of(v);
-                    if fill_swatch(ui, c, *current == Some(c), theme).clicked() {
-                        apply_style_color(current, recent, hex, c);
-                    }
+    egui::Grid::new(id_salt).spacing([4.0, 4.0]).show(ui, |ui| {
+        for row in MIND_SYSTEM_COLORS {
+            for v in row {
+                let c = color_of(v);
+                if fill_swatch(ui, c, *current == Some(c), theme).clicked() {
+                    apply_style_color(current, recent, hex, c);
                 }
-                ui.end_row();
             }
-        });
+            ui.end_row();
+        }
+    });
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         for v in MIND_STANDARD_COLORS {
@@ -498,4 +495,3 @@ pub(crate) fn no_fill_swatch(ui: &mut egui::Ui, selected: bool, theme: &Theme) -
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
-

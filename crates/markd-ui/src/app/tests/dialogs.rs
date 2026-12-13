@@ -1,6 +1,261 @@
 use super::harness::*;
 use super::*;
 
+/// 架构图入口第一步：点击后默认以独立原生窗口打开，和思维导图 / Git 图一致。
+#[test]
+fn architecture_dialog_opens_detached_by_default() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+
+    assert!(app.architecture_dialog.open);
+    assert!(app.architecture_dialog.detached, "架构图窗口应是独立窗口");
+    assert_eq!(app.architecture_dialog.open_seq, 1);
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(app.architecture_dialog.open, "独立窗口不应打断主帧");
+}
+
+/// 临时切回嵌入态检查编辑器布局：顶部选项卡、中间画布、右侧抽屉都要画出来。
+#[test]
+fn architecture_dialog_has_editor_layout() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<&str> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    for want in [
+        "架构图",
+        "开始",
+        "插入",
+        "样式",
+        "导出",
+        "快捷功能",
+        "打开图形库",
+        "智能对齐吸附",
+        "网格吸附",
+        "显示小地图",
+        "撤销",
+        "重做",
+        "复制",
+        "粘贴",
+        "分组(Ctrl+G)",
+        "背景框",
+        "便签",
+        "树形布局",
+        "力导向布局",
+        "模板（替换当前图，可撤销）",
+        "三层架构",
+        "微服务拓扑",
+        "空白画布",
+        "删除选中连线",
+    ] {
+        assert!(labels.contains(&want), "架构图窗口应含「{want}」");
+    }
+}
+
+#[test]
+fn architecture_shape_library_tab_renders_presets() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 1;
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<&str> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    for want in [
+        "图形库",
+        "点击插入，或直接拖到画布指定位置",
+        "基础图形",
+        "Flowchart 流程图",
+        "UML",
+        "云厂商 / 云服务",
+        "金字塔",
+        "BPMN",
+        "UML 类图",
+        "UML 时序",
+        "泳道 / 流程",
+    ] {
+        assert!(labels.contains(&want), "图形库应含「{want}」");
+    }
+}
+
+#[test]
+fn architecture_library_panel_can_collapse() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<&str> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.contains(&"图形库"), "折叠后应保留带文字的展开按钮");
+    assert!(!labels.contains(&"基础图形"), "折叠后不应再画图形库内容");
+}
+
+#[test]
+fn architecture_property_panel_shows_selected_node_fields() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    let id = app.architecture_dialog.graph.nodes().next().unwrap().0;
+    app.architecture_dialog.canvas.selected = Some(id);
+    app.architecture_dialog.canvas.selected_nodes.insert(id);
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<&str> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    for want in ["属性面板", "形状", "编辑样式", "复制节点"] {
+        assert!(labels.contains(&want), "属性面板应含「{want}」");
+    }
+}
+
+#[test]
+fn architecture_export_tab_renders_mermaid_controls() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 3;
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<&str> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    for want in [
+        "文件导出",
+        "导出 SVG（内嵌源码）",
+        "导出 PNG（2x）",
+        "导出 PDF",
+        "导出源码（.md）",
+        "Mermaid 互转",
+        "从 Mermaid 导入",
+        "导出 Mermaid",
+    ] {
+        assert!(labels.contains(&want), "导出页应含「{want}」");
+    }
+}
+
+#[test]
+fn architecture_dialog_writes_architecture_block() {
+    let mut app = test_app();
+    app.new_document();
+    app.open_architecture_dialog();
+    app.confirm_architecture_dialog();
+
+    let src = app.doc.source();
+    assert!(
+        src.contains("```architecture\n@node n0"),
+        "应插入原生架构图围栏：{src:?}"
+    );
+    assert!(app.doc.blocks.iter().any(|b| matches!(
+        b,
+        crate::ast::Block::Diagram {
+            kind: crate::ast::DiagramKind::Architecture,
+            ..
+        }
+    )));
+    assert!(!app.architecture_dialog.open, "确认后应关闭窗口");
+}
+
+#[test]
+fn architecture_dialog_edits_existing_block_in_place() {
+    let mut app = test_app();
+    app.new_document();
+    app.open_architecture_dialog();
+    app.confirm_architecture_dialog();
+    let before = app.doc.blocks.len();
+    let idx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| {
+            matches!(
+                b,
+                crate::ast::Block::Diagram {
+                    kind: crate::ast::DiagramKind::Architecture,
+                    ..
+                }
+            )
+        })
+        .expect("应找到架构图块");
+
+    app.open_architecture_dialog_for(idx);
+    assert_eq!(app.architecture_dialog.graph.node_count(), 5);
+    let id = app.architecture_dialog.graph.nodes().next().unwrap().0;
+    if let Some(node) = app.architecture_dialog.graph.node_mut(id) {
+        node.text = "新客户端".to_string();
+    }
+    app.confirm_architecture_dialog();
+
+    let src = app.doc.source();
+    assert!(src.contains("新客户端"), "应在原块里写回改名：{src:?}");
+    assert_eq!(app.doc.blocks.len(), before, "原地编辑不该新增块");
+}
+
 /// 大纲显隐开关：点击隐藏、再点显示，且状态可往返。
 #[test]
 fn outline_toggle_roundtrip() {
@@ -2126,7 +2381,7 @@ fn git_graph_dialog_layout_has_canvas_and_insert_panel() {
         "变基",
         "压缩", // 提交压缩按钮
         "远端",
-        "远程", // 新增的远程页签
+        "远程",      // 新增的远程页签
         "模式:画布", // 提交模式开关，默认画布模式
     ] {
         assert!(
@@ -2175,7 +2430,10 @@ fn git_graph_remote_tab_exposes_remote_actions() {
         );
     }
     // 远程页签不该再出现「远程仓库」弹窗标题
-    assert!(!labels.iter().any(|l| l == "远程仓库"), "远程操作不应再依赖弹窗");
+    assert!(
+        !labels.iter().any(|l| l == "远程仓库"),
+        "远程操作不应再依赖弹窗"
+    );
 }
 
 /// 画布模式提交应把四个字段写进源码行。
@@ -2192,7 +2450,8 @@ fn commit_action_writes_all_fields_to_source() {
     commit_action(d, "修复登录", "张三", "2026-12-11 10:30", "a1b2c3d4");
 
     assert!(
-        d.text.contains("commit 修复登录|张三|2026-12-11 10:30|a1b2c3d4"),
+        d.text
+            .contains("commit 修复登录|张三|2026-12-11 10:30|a1b2c3d4"),
         "源码应含四字段：{}",
         d.text
     );
@@ -2455,8 +2714,7 @@ fn git_graph_apply_squash_rewrites_source() {
 
     let mut app = test_app();
     app.open_git_graph_dialog();
-    app.git_graph_dialog.text =
-        "commit c0\ncommit c1\ncommit c2\ncommit c3".to_string();
+    app.git_graph_dialog.text = "commit c0\ncommit c1\ncommit c2\ncommit c3".to_string();
 
     let hint = apply_squash(&mut app.git_graph_dialog, "main", 3, "合并提交");
     assert!(hint.contains("压缩"), "提示应说明压缩结果：{hint}");

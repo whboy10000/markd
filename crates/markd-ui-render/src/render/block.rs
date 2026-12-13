@@ -1,6 +1,32 @@
 //! 块级渲染入口：按 AST 块类型分派到行内 / 表格 / 代码块 / 图表 / 图片。
 
 use super::*;
+use markd_ui_architecture::{ArchitectureCanvas, ArchitectureGraph, ArchitectureStyle};
+
+/// 文档内的架构图块：复用编辑器的自绘渲染器，但不显示锚点、不接管拖拽。
+/// 高度按图形宽高比自适应，矮图不留大片空白，宽图也不会被压扁。
+fn draw_architecture(
+    ui: &mut egui::Ui,
+    code: &str,
+    theme: &Theme,
+    max_width: f32,
+) -> egui::Response {
+    let graph = ArchitectureGraph::from_source(code);
+    let bounds = graph.bounds_or_default();
+    let width = (max_width - 24.0).max(320.0);
+    let ratio = bounds.height() / bounds.width().max(1.0);
+    let height = (width * ratio + 48.0).clamp(220.0, 420.0);
+    let style = ArchitectureStyle::from_theme(
+        theme.bg,
+        theme.panel,
+        theme.text,
+        theme.dim,
+        theme.accent,
+        theme.border,
+        theme.kind.is_dark(),
+    );
+    ArchitectureCanvas::draw_readonly(ui, &graph, &style, egui::vec2(width, height))
+}
 
 /// 代码面板的操作按钮（折叠 / 删除 / 复制），从右往左排。
 /// 普通代码块把它们画在功能栏那一行，YAML Front Matter 画在悬停浮现的悬浮条里，
@@ -1164,6 +1190,8 @@ pub fn render_block(
                 // 原生 Git 图走自研渲染器；Mermaid 围栏里的旧 gitGraph 模板仍由
                 // Mermaid 自己画，两条路径互不串线。
                 let is_gitgraph = *dkind == DiagramKind::GitGraph;
+                // 原生架构图：```architecture 围栏，正文是 @node / @edge 指令。
+                let is_architecture = *dkind == DiagramKind::Architecture;
                 let r = panel_frame(theme).show(ui, |ui| {
                     // 功能栏：左语言 + 右操作按钮（默认 mermaid，选其它语言即转为普通代码块）。
                     code_header_frame(theme).show(ui, |ui| {
@@ -1175,6 +1203,8 @@ pub fn render_block(
                                     "mindmap"
                                 } else if is_gitgraph {
                                     "gitgraph"
+                                } else if is_architecture {
+                                    "architecture"
                                 } else {
                                     "mermaid"
                                 },
@@ -1184,7 +1214,7 @@ pub fn render_block(
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if is_mindmap || is_gitgraph {
+                                    if is_mindmap || is_gitgraph || is_architecture {
                                         if ui
                                             .button(
                                                 egui::RichText::new("编辑").size(theme.body * 0.85),
@@ -1194,6 +1224,8 @@ pub fn render_block(
                                         {
                                             env.actions.push(if is_mindmap {
                                                 Action::EditMindMap(idx)
+                                            } else if is_architecture {
+                                                Action::EditArchitecture(idx)
                                             } else {
                                                 Action::EditGitGraph(idx)
                                             });
@@ -1254,6 +1286,8 @@ pub fn render_block(
                                 ui.set_opacity(openness);
                                 if is_mindmap {
                                     draw_mindmap(ui, code, theme)
+                                } else if is_architecture {
+                                    draw_architecture(ui, code, theme, env.max_width)
                                 } else if is_gitgraph {
                                     // 文档里也用竖排提交历史表：和弹窗同一套布局，
                                     // 最新在上、主干在左、分支向右展开。

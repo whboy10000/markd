@@ -66,6 +66,7 @@ impl EditKind {
                 match kind {
                     crate::ast::DiagramKind::MindMap => "mindmap",
                     crate::ast::DiagramKind::GitGraph => "gitgraph",
+                    crate::ast::DiagramKind::Architecture => "architecture",
                     _ => "mermaid",
                 }
                 .to_string(),

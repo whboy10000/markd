@@ -247,6 +247,32 @@ struct HtmlDialog {
     focus_text: bool,
 }
 
+/// 架构图编辑器弹窗：顶部选项卡 + 中间自绘画布 + 右侧快捷抽屉。
+#[derive(Default)]
+struct ArchitectureDialog {
+    open: bool,
+    /// true = 用 eframe 子 viewport 显示，可拖到主窗口之外。
+    detached: bool,
+    /// 每次打开递增；不同 Window id 保证嵌入态的 default_size 重新生效。
+    open_seq: u32,
+    /// SlotMap 节点 + Vec 连线的数据层，写回文档前只改这里。
+    graph: markd_ui_architecture::ArchitectureGraph,
+    /// 平移缩放、拖拽、连线中的画布状态。
+    canvas: markd_ui_architecture::ArchitectureCanvas,
+    /// 顶部功能区页签：0 开始 / 1 插入 / 2 样式 / 3 导出。
+    ribbon_tab: usize,
+    /// 右侧抽屉是否展开。
+    drawer_open: bool,
+    /// 新建 = None；编辑已有块 = Some(块下标)。
+    target_block: Option<usize>,
+    /// 导出页里的 Mermaid 文本框。
+    mermaid_text: String,
+    /// 从图形库拖到画布时暂存的预设。
+    drag_preset: Option<crate::app::dialogs::architecture::ShapePreset>,
+    /// 画布左侧图形库面板是否展开。
+    library_open: bool,
+}
+
 /// 插入思维导图弹窗：左边是缩进大纲，右边是实时预览。
 /// 文档里存的仍是标准 ```mermaid mindmap 围栏，这里只编辑它的正文。
 #[derive(Default)]
@@ -487,8 +513,6 @@ enum MindPrompt {
     Tags,
 }
 
-
-
 /// 「导出图片」弹窗的输出格式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum MindExportFormat {
@@ -634,6 +658,8 @@ pub struct MarkdApp {
     attachment_dialog: AttachmentDialog,
     /// 插入 HTML 内嵌弹窗（span / div / hr / br）。
     html_dialog: HtmlDialog,
+    /// 架构图编辑器弹窗（独立窗口外壳，功能待接入）。
+    architecture_dialog: ArchitectureDialog,
     /// 插入思维导图弹窗（缩进大纲 + 实时树预览）。
     mindmap_dialog: MindMapDialog,
     /// 插入 Git 图弹窗（提交事件列表 + 实时提交历史预览）。

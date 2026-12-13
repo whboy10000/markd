@@ -859,6 +859,24 @@
     }
 
     #[test]
+    fn architecture_fence_parses_as_native_diagram() {
+        let b = parse(
+            "```architecture\n@node n0 0 0 168 64 rounded 客户端\n@node n1 240 0 168 64 rect 服务\n@edge n0 n1\n```\n",
+        );
+        assert!(b.iter().any(|x| matches!(
+            x,
+            Block::Diagram {
+                kind: DiagramKind::Architecture,
+                ..
+            }
+        )));
+        assert_eq!(
+            b.first().unwrap().source(),
+            "```architecture\n@node n0 0 0 168 64 rounded 客户端\n@node n1 240 0 168 64 rect 服务\n@edge n0 n1\n```"
+        );
+    }
+
+    #[test]
     fn fenced_code_and_diagram() {
         let b = parse("```rust\nfn main() {}\n```\n\n```mermaid\ngraph LR\nA[X] --> B[Y]\n```\n");
         assert!(

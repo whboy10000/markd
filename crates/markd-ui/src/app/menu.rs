@@ -48,7 +48,6 @@ pub(super) fn table_template(rows: usize, cols: usize) -> String {
     s.trim_end().to_string()
 }
 
-
 /// 菜单栏结构对齐 Typora：文件 / 编辑 / 段落 / 格式 / 视图 / 主题 / 窗口 / 帮助。
 /// 段落 = 块级结构（标题、列表、表格、代码块、公式块…），格式 = 行内样式（加粗、斜体、链接…）。
 pub(super) fn menu_commands(k: MenuKind) -> Vec<Command> {

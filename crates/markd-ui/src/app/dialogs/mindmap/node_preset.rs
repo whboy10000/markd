@@ -212,7 +212,6 @@ pub(crate) fn mind_node_preset_grid(
         });
 }
 
-
 /// 主题间距预设：分支水平/垂直、子级水平/垂直。
 pub(crate) const SPACING_PRESETS: [(&str, [f32; 4]); 3] = [
     ("紧凑", [40.0, 18.0, 64.0, 26.0]),
@@ -239,4 +238,3 @@ pub(crate) fn spacing_preset_name(style: &crate::render::MindStyle) -> &'static 
         .map(|(name, _)| *name)
         .unwrap_or("自定义")
 }
-

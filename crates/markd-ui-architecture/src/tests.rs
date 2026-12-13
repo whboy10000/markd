@@ -1,0 +1,513 @@
+use super::*;
+use egui::{Color32, Pos2, Rect, Vec2, emath::TSTransform, pos2, vec2};
+
+#[test]
+fn graph_uses_slotmap_keys_and_keeps_edges_valid() {
+    let mut g = ArchitectureGraph::new();
+    let a = g.add_node(vec2(0.0, 0.0), "入口", NodeShape::Rounded);
+    let b = g.add_node(vec2(200.0, 0.0), "服务", NodeShape::Rect);
+
+    assert_eq!(g.node_count(), 2);
+    assert!(g.connect(a, b));
+    assert!(!g.connect(a, b), "重复边不该插入两次");
+    assert!(!g.connect(a, a), "自环不该插入");
+    assert_eq!(g.edge_count(), 1);
+
+    assert!(g.remove_node(a));
+    assert_eq!(g.node_count(), 1);
+    assert_eq!(g.edge_count(), 0, "删除节点时相关边必须一起清掉");
+    assert!(g.node(b).is_some(), "另一个节点的 id 不能失效");
+}
+
+#[test]
+fn hit_node_respects_diamond_shape() {
+    let mut g = ArchitectureGraph::new();
+    g.add_node(vec2(100.0, 100.0), "判断", NodeShape::Diamond);
+    assert!(g.hit_node(vec2(184.0, 132.0)).is_some(), "中心要命中");
+    assert!(
+        g.hit_node(vec2(106.0, 106.0)).is_none(),
+        "菱形左上角在形状外，不能像矩形一样命中"
+    );
+}
+
+#[test]
+fn hit_anchor_finds_right_side() {
+    let mut g = ArchitectureGraph::new();
+    let id = g.add_node(vec2(20.0, 40.0), "节点", NodeShape::Rounded);
+    let transform = TSTransform::IDENTITY;
+    let hit = hit_anchor(&g, pos2(188.0, 72.0), pos2(0.0, 0.0), &transform, 9.0);
+    assert_eq!(hit, Some((id, AnchorSide::Right)));
+
+    let miss = hit_anchor(&g, pos2(400.0, 400.0), pos2(0.0, 0.0), &transform, 9.0);
+    assert!(miss.is_none());
+}
+
+#[test]
+fn scroll_direction_follows_platform_convention() {
+    let scroll = vec2(12.0, -8.0);
+    assert_eq!(pan_delta_for_scroll(scroll, true), scroll);
+    assert_eq!(pan_delta_for_scroll(scroll, false), -scroll);
+}
+
+#[test]
+fn pinch_zoom_keeps_pointer_world_position() {
+    let mut canvas = ArchitectureCanvas::default();
+    let min = Pos2::ZERO;
+    let pointer = pos2(240.0, 180.0);
+    let before = canvas.screen_to_world(min, pointer);
+    assert!(canvas.zoom_at(min, pointer, 1.25));
+    let after = canvas.screen_to_world(min, pointer);
+    assert!(
+        (before - after).length() < 0.01,
+        "锚点漂移：{before:?} -> {after:?}"
+    );
+    assert!((canvas.zoom - 1.25).abs() < 0.001);
+}
+
+#[test]
+fn screen_world_roundtrip_keeps_pointer_position() {
+    let mut canvas = ArchitectureCanvas::default();
+    canvas.pan = vec2(30.0, -20.0);
+    canvas.zoom = 1.6;
+    let min = pos2(10.0, 5.0);
+    let world = vec2(120.0, 80.0);
+
+    let screen = canvas.world_to_screen(min, world);
+    let back = canvas.screen_to_world(min, screen);
+    assert!(
+        (back - world).length() < 0.01,
+        "{back:?} 应还原为 {world:?}"
+    );
+}
+
+#[test]
+fn add_node_at_center_uses_current_view() {
+    let mut graph = ArchitectureGraph::new();
+    let mut canvas = ArchitectureCanvas::default();
+    canvas.last_rect = Some(Rect::from_min_size(pos2(10.0, 20.0), vec2(800.0, 600.0)));
+
+    let id = canvas.add_node_at_center(&mut graph, "服务", NodeShape::Rect);
+    let node = graph.node(id).unwrap();
+    assert_eq!(canvas.selected, Some(id));
+    // 视口中心是 (410, 320)，减去画布 min 得世界坐标 (400, 300)，再扣半个默认尺寸。
+    assert!(
+        (node.pos - vec2(316.0, 268.0)).length() < 0.01,
+        "{:?}",
+        node.pos
+    );
+}
+
+#[test]
+fn architecture_fence_roundtrips_nodes_and_edges() {
+    let mut graph = ArchitectureGraph::sample();
+    let id = graph.add_node(vec2(40.0, 420.0), "缓存 服务", NodeShape::Ellipse);
+    let service = graph
+        .nodes()
+        .find(|(_, n)| n.text == "业务服务")
+        .map(|(id, _)| id)
+        .unwrap();
+    graph.connect(service, id);
+
+    let source = graph.to_source();
+    assert!(source.contains("@edge"), "{source}");
+    let restored = ArchitectureGraph::from_source(&source);
+    assert_eq!(restored.node_count(), graph.node_count());
+    assert_eq!(restored.edge_count(), graph.edge_count());
+    assert!(
+        restored
+            .nodes()
+            .any(|(_, n)| n.text == "缓存 服务" && n.shape == NodeShape::Ellipse)
+    );
+}
+
+#[test]
+fn hit_edge_finds_quadratic_midpoint() {
+    let mut g = ArchitectureGraph::new();
+    let a = g.add_node(vec2(0.0, 0.0), "入口", NodeShape::Rounded);
+    let b = g.add_node(vec2(300.0, 0.0), "服务", NodeShape::Rect);
+    g.connect(a, b);
+    let edge = g.edges().first().unwrap().clone();
+    let route = edge_route(&g, &edge).unwrap();
+    let mid = route_midpoint(&route);
+    let transform = TSTransform::IDENTITY;
+    assert_eq!(
+        hit_edge(&g, mid, pos2(0.0, 0.0), &transform, 6.0),
+        Some(edge)
+    );
+    assert!(hit_edge(&g, pos2(4000.0, 4000.0), pos2(0.0, 0.0), &transform, 6.0).is_none());
+}
+
+#[test]
+fn snap_node_position_aligns_centers() {
+    let mut g = ArchitectureGraph::new();
+    g.add_node(vec2(200.0, 100.0), "目标", NodeShape::Rect);
+    let moving = g.add_node(vec2(214.0, 107.0), "移动", NodeShape::Rect);
+    let (pos, guides) = snap_node_position(&g, moving, vec2(214.0, 107.0), 20.0);
+    assert!((pos - vec2(200.0, 100.0)).length() < 0.01, "{pos:?}");
+    assert_eq!(guides.len(), 2, "X/Y 各应给出一条对齐参考线");
+    assert!(guides.iter().any(|g| g.vertical));
+    assert!(guides.iter().any(|g| !g.vertical));
+}
+
+#[test]
+fn canvas_deletes_selected_edge() {
+    let mut g = ArchitectureGraph::sample();
+    let mut canvas = ArchitectureCanvas::default();
+    canvas.selected_edge = Some(g.edges().first().unwrap().clone());
+    let before = g.edge_count();
+    assert!(canvas.delete_selected_edge(&mut g));
+    assert_eq!(g.edge_count(), before - 1);
+    assert!(canvas.selected_edge.is_none());
+}
+
+#[test]
+fn style_adapts_to_dark_theme() {
+    let light = ArchitectureStyle::default();
+    let dark = ArchitectureStyle::from_theme(
+        Color32::from_rgb(20, 22, 28),
+        Color32::from_rgb(32, 35, 43),
+        Color32::from_rgb(235, 238, 245),
+        Color32::from_rgb(148, 156, 176),
+        Color32::from_rgb(96, 165, 250),
+        Color32::from_rgb(70, 76, 92),
+        true,
+    );
+    assert_ne!(light.background, dark.background);
+    assert_ne!(
+        light.fill(NodeShape::Rounded),
+        dark.fill(NodeShape::Rounded)
+    );
+    assert_ne!(light.shadow, dark.shadow);
+    assert_ne!(light.text, dark.text);
+}
+
+#[test]
+fn undo_redo_restores_graph_source() {
+    let mut graph = ArchitectureGraph::sample();
+    let mut canvas = ArchitectureCanvas::default();
+    let before = graph.to_source();
+    canvas.push_history(&graph);
+    let id = graph.nodes().next().unwrap().0;
+    graph.remove_node(id);
+    assert_ne!(graph.to_source(), before);
+    assert!(canvas.undo(&mut graph));
+    assert_eq!(graph.to_source(), before);
+    assert!(canvas.redo(&mut graph));
+    assert_ne!(graph.to_source(), before);
+}
+
+#[test]
+fn copy_paste_duplicates_nodes_and_edges() {
+    let mut graph = ArchitectureGraph::sample();
+    let mut canvas = ArchitectureCanvas::default();
+    canvas.select_all(&graph);
+    assert_eq!(canvas.selected_nodes.len(), graph.node_count());
+    assert!(canvas.copy_selection(&graph));
+    let nodes_before = graph.node_count();
+    let edges_before = graph.edge_count();
+    assert!(canvas.paste_at(&mut graph, vec2(1200.0, 900.0)));
+    assert_eq!(graph.node_count(), nodes_before * 2);
+    assert_eq!(graph.edge_count(), edges_before * 2);
+}
+
+#[test]
+fn edge_style_arrow_label_and_waypoint_roundtrip() {
+    let mut graph = ArchitectureGraph::sample();
+    let edge = graph.edges().first().unwrap().clone();
+    graph.set_edge_style(edge.from, edge.to, EdgeStyle::Orthogonal);
+    graph.set_edge_arrow(edge.from, edge.to, ArrowEnd::Both);
+    graph.set_edge_label(edge.from, edge.to, "同步 调用");
+    graph.add_waypoint(edge.from, edge.to, vec2(410.0, 230.0));
+
+    let restored = ArchitectureGraph::from_source(&graph.to_source());
+    let restored_edge = restored
+        .edges()
+        .iter()
+        .find(|e| e.from == edge.from && e.to == edge.to)
+        .unwrap();
+    assert_eq!(restored_edge.style, EdgeStyle::Orthogonal);
+    assert_eq!(restored_edge.arrow, ArrowEnd::Both);
+    assert_eq!(restored_edge.label, "同步 调用");
+    assert_eq!(restored_edge.waypoints.len(), 1);
+    assert!((restored_edge.waypoints[0] - vec2(410.0, 230.0)).length() < 0.01);
+}
+
+#[test]
+fn align_and_distribute_nodes() {
+    let mut graph = ArchitectureGraph::new();
+    let a = graph.add_node(vec2(0.0, 10.0), "A", NodeShape::Rect);
+    let b = graph.add_node(vec2(120.0, 30.0), "B", NodeShape::Rect);
+    let c = graph.add_node(vec2(300.0, 80.0), "C", NodeShape::Rect);
+    let ids = [a, b, c];
+
+    assert!(graph.align_nodes(&ids, AlignMode::Top));
+    assert!(graph.nodes().all(|(_, n)| (n.pos.y - 10.0).abs() < 0.01));
+
+    assert!(graph.distribute_nodes(&ids, true));
+    let xs: Vec<f32> = ids
+        .iter()
+        .map(|id| graph.node(*id).unwrap().pos.x)
+        .collect();
+    assert!((xs[0] - 0.0).abs() < 0.01);
+    assert!((xs[2] - 300.0).abs() < 0.01);
+    assert!((xs[1] - xs[0] - (xs[2] - xs[1])).abs() < 0.01, "{xs:?}");
+}
+
+#[test]
+fn groups_and_frames_roundtrip_through_source() {
+    let mut graph = ArchitectureGraph::sample();
+    let ids: Vec<NodeId> = graph.nodes().take(2).map(|(id, _)| id).collect();
+    let group = graph.add_group("前端层", &ids);
+    graph.toggle_group(group);
+    graph.add_frame(
+        FrameKind::Region,
+        Rect::from_min_size(pos2(20.0, 20.0), vec2(400.0, 320.0)),
+        "前端层",
+    );
+    graph.add_frame(
+        FrameKind::Sticky,
+        Rect::from_min_size(pos2(900.0, 40.0), vec2(200.0, 120.0)),
+        "备注",
+    );
+
+    let source = graph.to_source();
+    assert!(source.contains("@group"), "{source}");
+    assert!(source.contains("@frame"), "{source}");
+    let restored = ArchitectureGraph::from_source(&source);
+    assert_eq!(restored.groups().count(), 1);
+    assert_eq!(restored.frames().count(), 2);
+    assert!(restored.groups().next().unwrap().1.collapsed);
+    assert!(
+        restored
+            .frames()
+            .any(|(_, f)| f.kind == FrameKind::Sticky && f.label == "备注")
+    );
+}
+
+#[test]
+fn canvas_groups_selection_and_applies_layout() {
+    let mut graph = ArchitectureGraph::sample();
+    let mut canvas = ArchitectureCanvas::default();
+    canvas.select_all(&graph);
+    assert!(canvas.group_selection(&mut graph));
+    assert_eq!(graph.groups().count(), 1);
+
+    let before: Vec<Vec2> = graph.nodes().map(|(_, n)| n.pos).collect();
+    assert!(canvas.apply_layout(&mut graph, LayoutMode::Tree));
+    let after: Vec<Vec2> = graph.nodes().map(|(_, n)| n.pos).collect();
+    assert_ne!(before, after);
+}
+
+#[test]
+fn node_style_override_roundtrips_through_source() {
+    let mut graph = ArchitectureGraph::new();
+    let id = graph.add_node(vec2(40.0, 40.0), "定制", NodeShape::Rounded);
+    let style = NodeStyleOverride {
+        fill: Some(Color32::from_rgb(200, 30, 40)),
+        stroke: Some(Color32::from_rgb(90, 10, 20)),
+        corner_radius: Some(18.0),
+        shadow: Some(Color32::from_rgba_unmultiplied(0, 0, 0, 90)),
+        font_size: Some(20.0),
+    };
+    graph.node_mut(id).unwrap().style = style;
+
+    let source = graph.to_source();
+    assert!(source.contains("@style"), "{source}");
+    let restored = ArchitectureGraph::from_source(&source);
+    assert_eq!(restored.node(id).unwrap().style, style);
+}
+
+#[test]
+fn format_brush_copies_style_to_selection() {
+    let mut graph = ArchitectureGraph::new();
+    let source = graph.add_node(vec2(0.0, 0.0), "源", NodeShape::Rounded);
+    let style = NodeStyleOverride {
+        fill: Some(Color32::from_rgb(12, 34, 56)),
+        font_size: Some(22.0),
+        ..Default::default()
+    };
+    graph.node_mut(source).unwrap().style = style;
+    let target = graph.add_node(vec2(220.0, 0.0), "目标", NodeShape::Rect);
+
+    let mut canvas = ArchitectureCanvas::default();
+    canvas.selected_nodes.insert(source);
+    assert!(canvas.copy_style_from_selection(&graph));
+    canvas.selected_nodes.clear();
+    canvas.selected_nodes.insert(target);
+    assert!(canvas.apply_style_brush(&mut graph));
+    assert_eq!(graph.node(target).unwrap().style, style);
+}
+
+#[test]
+fn context_target_prefers_node_over_blank() {
+    let graph = ArchitectureGraph::sample();
+    let canvas = ArchitectureCanvas::default();
+    let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0));
+    let target = canvas.context_target_at(&graph, pos2(100.0, 200.0), rect);
+    assert!(matches!(target, ContextTarget::Node(_)), "{target:?}");
+    let blank = canvas.context_target_at(&graph, pos2(1100.0, 700.0), rect);
+    assert!(matches!(blank, ContextTarget::Blank), "{blank:?}");
+}
+
+#[test]
+fn edge_route_detours_around_blocking_node() {
+    let mut graph = ArchitectureGraph::new();
+    let from = graph.add_node(vec2(0.0, 0.0), "起点", NodeShape::Rect);
+    let to = graph.add_node(vec2(520.0, 0.0), "终点", NodeShape::Rect);
+    graph.add_node(vec2(220.0, 0.0), "障碍", NodeShape::Rect);
+    assert!(graph.connect(from, to));
+    let edge = graph.edges()[0].clone();
+
+    let route = edge_route(&graph, &edge).unwrap();
+    let EdgeRoute::Polyline(pts) = route else {
+        panic!("遮挡时应改成折线绕行：{route:?}");
+    };
+    let blocker = graph.nodes().nth(2).unwrap().1.rect();
+    let crosses = pts.windows(2).any(|w| {
+        let mid = w[0].lerp(w[1], 0.5);
+        blocker.contains(pos2(mid.x, mid.y))
+    });
+    assert!(!crosses, "路径不应穿过障碍节点：{pts:?}");
+    assert!(
+        pts.iter()
+            .any(|p| (p.y - blocker.top()).abs() < 20.0 || (p.y - blocker.bottom()).abs() < 20.0),
+        "应沿障碍上下绕行：{pts:?}"
+    );
+}
+
+#[test]
+fn avoid_obstacles_flag_roundtrips() {
+    let mut graph = ArchitectureGraph::sample();
+    let edge = graph.edges()[0].clone();
+    graph.set_edge_avoid_obstacles(edge.from, edge.to, false);
+    let source = graph.to_source();
+    assert!(source.contains("@avoid"), "{source}");
+    let restored = ArchitectureGraph::from_source(&source);
+    let restored_edge = restored
+        .edges()
+        .iter()
+        .find(|e| e.from == edge.from && e.to == edge.to)
+        .unwrap();
+    assert!(!restored_edge.avoid_obstacles);
+}
+
+#[test]
+fn svg_export_contains_nodes_and_embedded_source() {
+    let graph = ArchitectureGraph::sample();
+    let style = ArchitectureStyle::default();
+    let svg = graph.to_svg(&style, true);
+    assert!(svg.starts_with("<svg"), "{svg}");
+    assert!(svg.contains("客户端"), "{svg}");
+    assert!(svg.contains("markd-architecture-source"), "{svg}");
+    assert!(svg.contains("@node n0"), "{svg}");
+}
+
+#[test]
+fn extended_shapes_roundtrip_through_source() {
+    for (i, shape) in NodeShape::all().into_iter().enumerate() {
+        let mut graph = ArchitectureGraph::new();
+        let id = graph.add_node(vec2(i as f32 * 200.0, 0.0), "形状", shape);
+        let source = graph.to_source();
+        let restored = ArchitectureGraph::from_source(&source);
+        assert_eq!(
+            restored.node(id).unwrap().shape,
+            shape,
+            "{} 源码往返失败：{source}",
+            shape.label()
+        );
+    }
+}
+
+#[test]
+fn polygon_shapes_hit_by_real_outline() {
+    let mut graph = ArchitectureGraph::new();
+    let id = graph.add_node(vec2(100.0, 100.0), "三角形", NodeShape::Triangle);
+    let node = graph.node(id).unwrap();
+    assert!(node.contains(vec2(184.0, 160.0)), "底边中点应命中");
+    assert!(!node.contains(vec2(110.0, 110.0)), "左上空白处不应命中");
+}
+
+#[test]
+fn mermaid_roundtrip_keeps_nodes_and_edges() {
+    let graph = ArchitectureGraph::sample();
+    let mermaid = graph.to_mermaid();
+    assert!(mermaid.starts_with("flowchart LR"), "{mermaid}");
+    let restored = ArchitectureGraph::from_mermaid(&mermaid);
+    assert_eq!(restored.node_count(), graph.node_count());
+    assert_eq!(restored.edge_count(), graph.edge_count());
+    assert!(
+        restored
+            .nodes()
+            .any(|(_, n)| n.text == "客户端" && n.shape == NodeShape::Rounded)
+    );
+}
+
+#[test]
+fn templates_build_valid_graphs() {
+    for template in TemplateKind::all() {
+        let graph = ArchitectureGraph::from_source(template.source());
+        if template == TemplateKind::Blank {
+            assert_eq!(graph.node_count(), 0, "{}", template.label());
+        } else {
+            assert!(graph.node_count() >= 5, "{}", template.label());
+            assert!(graph.edge_count() >= 3, "{}", template.label());
+        }
+    }
+}
+
+#[test]
+fn apply_template_can_be_undone() {
+    let mut graph = ArchitectureGraph::new();
+    let mut canvas = ArchitectureCanvas::default();
+    canvas.apply_template(&mut graph, TemplateKind::Flow);
+    assert!(graph.node_count() >= 6);
+    assert!(canvas.undo(&mut graph));
+    assert_eq!(graph.node_count(), 0);
+}
+
+#[test]
+fn preset_drop_uses_world_landing_point() {
+    let mut graph = ArchitectureGraph::new();
+    let mut canvas = ArchitectureCanvas::default();
+    let size = vec2(160.0, 60.0);
+    let landing = vec2(320.0, 180.0);
+    let id = canvas.add_preset_at(
+        &mut graph,
+        landing,
+        "拖入节点",
+        NodeShape::Rounded,
+        size,
+        NodeStyleOverride::default(),
+    );
+    let node = graph.node(id).unwrap();
+    assert!((node.center() - landing).length() < 0.01);
+    assert_eq!(canvas.take_rename_request(), Some(id));
+}
+
+#[test]
+fn preset_insert_requests_rename() {
+    let mut graph = ArchitectureGraph::new();
+    let mut canvas = ArchitectureCanvas::default();
+    let id = canvas.add_preset_node(
+        &mut graph,
+        "判断",
+        NodeShape::Diamond,
+        vec2(150.0, 90.0),
+        NodeStyleOverride::default(),
+    );
+    assert_eq!(canvas.take_rename_request(), Some(id));
+    assert_eq!(canvas.take_rename_request(), None);
+}
+
+#[test]
+fn bezier_control_point_leaves_from_chosen_side() {
+    let from = pos2(100.0, 100.0);
+    let to = pos2(300.0, 100.0);
+    let pts = bezier_points(from, to, AnchorSide::Right);
+    assert_eq!(pts[0], from);
+    assert_eq!(pts[2], to);
+    assert!(pts[1].x > from.x, "从右侧锚点拉线要先向右离开节点");
+
+    let pts = bezier_points(from, to, AnchorSide::Top);
+    assert!(pts[1].y < from.y, "从顶部锚点拉线要先向上离开节点");
+}

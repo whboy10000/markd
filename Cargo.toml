@@ -38,6 +38,8 @@ winresource = "0.1.27"
 rfd = "0.18.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+# 架构图节点 id：SlotMap 保证删除后旧 key 不会复用。
+slotmap = "1.1.1"
 # 图床上传与远程图片下载（阻塞式 HTTP + rustls）。
 ureq = { version = "3.5.2", features = ["json"] }
 base64 = "0.22.1"
@@ -75,6 +77,7 @@ markd-core-pandoc = { path = "crates/markd-core-pandoc" }
 markd-core-theme = { path = "crates/markd-core-theme" }
 markd-platform = { path = "crates/markd-platform" }
 markd-ui = { path = "crates/markd-ui" }
+markd-ui-architecture = { path = "crates/markd-ui-architecture" }
 markd-ui-chart = { path = "crates/markd-ui-chart" }
 markd-ui-clipboard = { path = "crates/markd-ui-clipboard" }
 markd-ui-gitgraph = { path = "crates/markd-ui-gitgraph" }

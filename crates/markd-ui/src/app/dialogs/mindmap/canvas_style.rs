@@ -99,7 +99,9 @@ pub(crate) fn mind_canvas_picker(
             style.bg = Some(c);
             push_recent(recent, c);
         }
-        let preview = parse_hex_color(hex).or(style.bg).unwrap_or(egui::Color32::WHITE);
+        let preview = parse_hex_color(hex)
+            .or(style.bg)
+            .unwrap_or(egui::Color32::WHITE);
         fill_swatch(ui, preview, false, theme);
     });
     ui.separator();
@@ -166,14 +168,14 @@ pub(crate) fn mind_canvas_picker(
         style.bg_image = None;
     }
     let pick = !clear && r.clicked();
-    r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if had_image {
-        "点击更换画布背景图"
-    } else {
-        "选择本地图片作为画布背景"
-    });
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(if had_image {
+            "点击更换画布背景图"
+        } else {
+            "选择本地图片作为画布背景"
+        });
     pick
 }
-
 
 /// 样式面板「背景颜色」弹层：色板 → Hex / 透明度 / 取色器 → 当前风格 → 最近使用。
 /// 与参考图保持一致：点击色块或输入 Hex 都会立即修改 style.bg。
@@ -187,7 +189,10 @@ pub(crate) fn mind_background_picker(
 ) -> bool {
     ui.set_min_width(260.0);
     if hex.is_empty() {
-        *hex = style.bg.map(color_hex).unwrap_or_else(|| "FCFCFC".to_string());
+        *hex = style
+            .bg
+            .map(color_hex)
+            .unwrap_or_else(|| "FCFCFC".to_string());
     }
     // 色板：浅色到深色 + 彩色，共 5 行。
     egui::Grid::new("markd_mind_background_palette")

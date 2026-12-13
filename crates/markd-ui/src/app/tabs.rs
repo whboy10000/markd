@@ -942,9 +942,7 @@ impl MarkdApp {
     /// 新建导图时的初始样式：用户设置过默认样式就套用，否则系统默认。
     fn mindmap_style_for_new(&self) -> crate::render::MindStyle {
         match &self.config.mindmap_default_style {
-            Some(line) if !line.trim().is_empty() => {
-                crate::render::parse_mind_style(line)
-            }
+            Some(line) if !line.trim().is_empty() => crate::render::parse_mind_style(line),
             _ => crate::render::default_mindmap_style(),
         }
     }
@@ -1190,11 +1188,20 @@ impl MarkdApp {
             // 允许节点文字全部删空：用 `""` 占位保留这一行和它的层级。
             // 纯空行会被 parse_mindmap 跳过，节点会消失；`""` 经 mindmap_label
             // 解析为空串，节点仍在，布局有 min_w/min_h 保证空框可见可选。
-            let body = if label.is_empty() { "\"\"".to_string() } else { label };
+            let body = if label.is_empty() {
+                "\"\"".to_string()
+            } else {
+                label
+            };
             // 编辑框里隐藏的标记前缀原样拼回，避免编辑一次就丢图标。
             let prefix = self.mindmap_dialog.edit_mark_prefix.clone();
-            *target = format!("{}{}{}{}", " ".repeat(indent), prefix,
-                if prefix.is_empty() { "" } else { " " }, body);
+            *target = format!(
+                "{}{}{}{}",
+                " ".repeat(indent),
+                prefix,
+                if prefix.is_empty() { "" } else { " " },
+                body
+            );
         }
         self.commit_outline(lines, line);
         self.mindmap_dialog.editing_line = None;
@@ -1226,17 +1233,25 @@ impl MarkdApp {
         nodes: &[(usize, egui::Rect)],
         origin: egui::Vec2,
     ) {
-        let content = |r: egui::Rect| {
-            egui::Rect::from_center_size(r.center() - origin, r.size())
-        };
-        let root = nodes.iter().find(|(l, _)| *l == 0).map(|(_, r)| content(*r));
-        let dragged = nodes.iter().find(|(l, _)| *l == line).map(|(_, r)| content(*r));
+        let content = |r: egui::Rect| egui::Rect::from_center_size(r.center() - origin, r.size());
+        let root = nodes
+            .iter()
+            .find(|(l, _)| *l == 0)
+            .map(|(_, r)| content(*r));
+        let dragged = nodes
+            .iter()
+            .find(|(l, _)| *l == line)
+            .map(|(_, r)| content(*r));
         let (Some(root), Some(_dragged)) = (root, dragged) else {
             self.mindmap_dialog.drag = None;
             return;
         };
         let drop = (drop - origin).to_vec2();
-        let side = if drop.x < root.center().x { -1.0_f32 } else { 1.0 };
+        let side = if drop.x < root.center().x {
+            -1.0_f32
+        } else {
+            1.0
+        };
         let lines: Vec<String> = self
             .mindmap_dialog
             .text
@@ -1244,7 +1259,10 @@ impl MarkdApp {
             .map(str::to_string)
             .collect();
         // 一级分支允许任意摆放，松手就停在落点，不再吸附到兄弟槽位。
-        if lines.get(line).is_some_and(|l| Self::outline_indent(l) == 4) {
+        if lines
+            .get(line)
+            .is_some_and(|l| Self::outline_indent(l) == 4)
+        {
             self.mindmap_move_node(line, drop, half, root.center().x);
             self.mindmap_dialog.drag = None;
             return;
@@ -1253,7 +1271,12 @@ impl MarkdApp {
         let target = siblings
             .iter()
             .filter(|&&s| s != line)
-            .filter_map(|s| nodes.iter().find(|(l, _)| *l == *s).map(|(_, r)| content(*r)))
+            .filter_map(|s| {
+                nodes
+                    .iter()
+                    .find(|(l, _)| *l == *s)
+                    .map(|(_, r)| content(*r))
+            })
             .find(|r| (r.center().x - root.center().x).signum() == side);
         let style = &self.mindmap_dialog.style;
         let target_x = target.map(|r| r.center().x).unwrap_or_else(|| {
@@ -1296,7 +1319,10 @@ impl MarkdApp {
             .lines()
             .map(str::to_string)
             .collect();
-        if !lines.get(line).is_some_and(|l| Self::outline_indent(l) == 4) {
+        if !lines
+            .get(line)
+            .is_some_and(|l| Self::outline_indent(l) == 4)
+        {
             return;
         }
         let end = Self::outline_subtree_end(&lines, line);
@@ -1421,9 +1447,10 @@ impl MarkdApp {
             if from == to {
                 continue;
             }
-            if let Some(entry) = out.iter_mut().find(|r| {
-                (r.from == from && r.to == to) || (r.from == to && r.to == from)
-            }) {
+            if let Some(entry) = out
+                .iter_mut()
+                .find(|r| (r.from == from && r.to == to) || (r.from == to && r.to == from))
+            {
                 entry.label = rel.label;
             } else {
                 out.push(crate::render::MindRelation {
@@ -1970,9 +1997,7 @@ impl MarkdApp {
                 let name = rest.split_once(':').map(|(n, _)| n).unwrap_or(rest);
                 crate::render::ri_icon(name).is_some()
             });
-            let is_symbol = head
-                .chars()
-                .any(|c| !c.is_ascii() && !c.is_alphanumeric());
+            let is_symbol = head.chars().any(|c| !c.is_ascii() && !c.is_alphanumeric());
             let is_time = matches!(
                 head,
                 "Jan"

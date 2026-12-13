@@ -507,7 +507,7 @@ fn toolbar_insert_items_are_separate_boxes() {
         "分隔线",
         "内容提示",
         "Mermaid",
-        "流程图",
+        "架构图",
         "脚注",
         "目录",
         "图片",
@@ -570,7 +570,6 @@ fn toolbar_insert_items_are_separate_boxes() {
     for (label, expect) in [
         ("表格", None),
         ("分隔线", Some("---")),
-        ("流程图", Some("```mermaid")),
         ("脚注", Some("[^1]:")),
         ("目录", Some("[TOC]")),
     ] {
@@ -594,6 +593,21 @@ fn toolbar_insert_items_are_separate_boxes() {
             ),
         }
     }
+
+    // 架构图按钮现在只打开独立窗口外壳，不再直接往文档插模板。
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.new_document();
+    app.toolbar_tab = ToolbarTab::Insert;
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = label_pos(&shapes, "架构图").unwrap_or_else(|| panic!("未找到「架构图」"));
+    click(&ctx, &mut app, &mut frame, p);
+    assert!(app.architecture_dialog.open, "点「架构图」应打开架构图窗口");
+    assert!(app.architecture_dialog.detached, "架构图窗口应是独立窗口");
 }
 
 /// 七个功能区选项卡：开始/插入/高级有按钮，其余先留白；点选项卡能来回切。

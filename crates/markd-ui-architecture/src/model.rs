@@ -1,0 +1,923 @@
+//! 架构图数据层：节点用 SlotMap 管理稳定 id，边用 Vec 存 (from, to)。
+//!
+//! 这里不依赖任何窗口/画布状态，后续写回文档或做撤销时可以直接序列化这一层。
+
+use egui::{Color32, Rect, Vec2, pos2, vec2};
+use slotmap::{SlotMap, new_key_type};
+
+new_key_type! {
+    /// 架构图节点 id。SlotMap 保证删除节点后旧 id 不会复活指向别的节点。
+    pub struct NodeId;
+    /// 分组 id。分组里存节点 id 列表，折叠时整组显示成一张卡。
+    pub struct GroupId;
+    /// 背景框 / 便签 id。
+    pub struct FrameId;
+}
+
+/// 背景框类型：区域框用于分区，便签用于短注释。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrameKind {
+    #[default]
+    Region,
+    Sticky,
+}
+
+impl FrameKind {
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Region => "region",
+            Self::Sticky => "sticky",
+        }
+    }
+
+    pub fn from_token(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "region" => Some(Self::Region),
+            "sticky" | "note" => Some(Self::Sticky),
+            _ => None,
+        }
+    }
+}
+
+/// 可整体移动、可折叠的节点分组。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArchGroup {
+    pub label: String,
+    pub members: Vec<NodeId>,
+    pub collapsed: bool,
+}
+
+/// 背景框或便签。位置尺寸都是画布世界坐标。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArchFrame {
+    pub kind: FrameKind,
+    pub rect: Rect,
+    pub label: String,
+}
+
+/// 节点形状：Mermaid 四种基础卡片，加上图形库的基础形状族。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NodeShape {
+    #[default]
+    Rounded,
+    Rect,
+    Diamond,
+    Ellipse,
+    Triangle,
+    RightTriangle,
+    Pentagon,
+    Hexagon,
+    Octagon,
+    Star,
+    Cloud,
+    Cylinder,
+    Note,
+    Text,
+    Pyramid,
+    Document,
+    Dashed,
+    Bracket,
+    Envelope,
+    DocumentMark,
+    DocumentGear,
+    HexagonLock,
+    Class,
+    Interface,
+    Enum,
+    Package,
+    Actor,
+    Lifeline,
+    Participant,
+    Message,
+    Lane,
+    Pool,
+    Phase,
+    Gate,
+}
+
+impl NodeShape {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rounded => "圆角框",
+            Self::Rect => "矩形",
+            Self::Diamond => "菱形",
+            Self::Ellipse => "椭圆",
+            Self::Triangle => "三角形",
+            Self::RightTriangle => "直角三角形",
+            Self::Pentagon => "五边形",
+            Self::Hexagon => "六边形",
+            Self::Octagon => "八边形",
+            Self::Star => "星形",
+            Self::Cloud => "云形",
+            Self::Cylinder => "柱形",
+            Self::Note => "便签",
+            Self::Text => "文本",
+            Self::Pyramid => "金字塔",
+            Self::Document => "文档",
+            Self::Dashed => "虚线框",
+            Self::Bracket => "括号框",
+            Self::Envelope => "消息",
+            Self::DocumentMark => "标记文档",
+            Self::DocumentGear => "配置文档",
+            Self::HexagonLock => "安全节点",
+            Self::Class => "类",
+            Self::Interface => "接口",
+            Self::Enum => "枚举",
+            Self::Package => "包",
+            Self::Actor => "参与者",
+            Self::Lifeline => "生命线",
+            Self::Participant => "时序参与者",
+            Self::Message => "消息",
+            Self::Lane => "泳道",
+            Self::Pool => "池",
+            Self::Phase => "阶段",
+            Self::Gate => "网关",
+        }
+    }
+
+    pub fn all() -> [Self; 34] {
+        [
+            Self::Rounded,
+            Self::Rect,
+            Self::Diamond,
+            Self::Ellipse,
+            Self::Triangle,
+            Self::RightTriangle,
+            Self::Pentagon,
+            Self::Hexagon,
+            Self::Octagon,
+            Self::Star,
+            Self::Cloud,
+            Self::Cylinder,
+            Self::Note,
+            Self::Text,
+            Self::Pyramid,
+            Self::Document,
+            Self::Dashed,
+            Self::Bracket,
+            Self::Envelope,
+            Self::DocumentMark,
+            Self::DocumentGear,
+            Self::HexagonLock,
+            Self::Class,
+            Self::Interface,
+            Self::Enum,
+            Self::Package,
+            Self::Actor,
+            Self::Lifeline,
+            Self::Participant,
+            Self::Message,
+            Self::Lane,
+            Self::Pool,
+            Self::Phase,
+            Self::Gate,
+        ]
+    }
+
+    /// 是否是多边形（绘制与命中都按轮廓点处理）。
+    pub fn is_polygon(self) -> bool {
+        matches!(
+            self,
+            Self::Diamond
+                | Self::Triangle
+                | Self::RightTriangle
+                | Self::Pentagon
+                | Self::Hexagon
+                | Self::Octagon
+                | Self::Star
+                | Self::Cloud
+                | Self::Pyramid
+                | Self::HexagonLock
+        )
+    }
+}
+
+/// 节点级样式覆盖：None 表示跟随全局主题/形状默认样式。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NodeStyleOverride {
+    pub fill: Option<Color32>,
+    pub stroke: Option<Color32>,
+    pub corner_radius: Option<f32>,
+    pub shadow: Option<Color32>,
+    pub font_size: Option<f32>,
+}
+
+impl NodeStyleOverride {
+    pub fn is_empty(self) -> bool {
+        self.fill.is_none()
+            && self.stroke.is_none()
+            && self.corner_radius.is_none()
+            && self.shadow.is_none()
+            && self.font_size.is_none()
+    }
+}
+
+/// 一个架构图节点。位置是节点左上角，坐标是画布世界坐标（会经过缩放/平移）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArchNode {
+    pub pos: Vec2,
+    pub size: Vec2,
+    pub shape: NodeShape,
+    pub text: String,
+    /// 样式面板写入的覆盖值；不写就走形状默认色。
+    pub style: NodeStyleOverride,
+}
+
+impl ArchNode {
+    pub fn new(pos: Vec2, text: impl Into<String>, shape: NodeShape) -> Self {
+        Self {
+            pos,
+            size: Vec2::new(168.0, 64.0),
+            shape,
+            text: text.into(),
+            style: NodeStyleOverride::default(),
+        }
+    }
+
+    pub fn rect(&self) -> Rect {
+        Rect::from_min_size(pos2(self.pos.x, self.pos.y), self.size)
+    }
+
+    pub fn center(&self) -> Vec2 {
+        self.pos + self.size * 0.5
+    }
+
+    /// 命中检测按真实形状算：菱形/椭圆不会让四个角也能点中。
+    pub fn contains(&self, world: Vec2) -> bool {
+        let half = self.size * 0.5;
+        if half.x <= 0.0 || half.y <= 0.0 {
+            return false;
+        }
+        let dx = (world.x - self.center().x).abs();
+        let dy = (world.y - self.center().y).abs();
+        match self.shape {
+            NodeShape::Rect
+            | NodeShape::Rounded
+            | NodeShape::Cylinder
+            | NodeShape::Note
+            | NodeShape::Text
+            | NodeShape::Document
+            | NodeShape::Dashed
+            | NodeShape::Bracket
+            | NodeShape::Envelope
+            | NodeShape::DocumentMark
+            | NodeShape::DocumentGear
+            | NodeShape::Class
+            | NodeShape::Interface
+            | NodeShape::Enum
+            | NodeShape::Package
+            | NodeShape::Actor
+            | NodeShape::Lifeline
+            | NodeShape::Participant
+            | NodeShape::Message
+            | NodeShape::Lane
+            | NodeShape::Pool
+            | NodeShape::Phase
+            | NodeShape::Gate => dx <= half.x && dy <= half.y,
+            NodeShape::Ellipse => (dx / half.x).powi(2) + (dy / half.y).powi(2) <= 1.0,
+            shape if shape.is_polygon() => crate::point_in_polygon(
+                pos2(world.x, world.y),
+                &crate::shape_polygon(shape, self.rect()),
+            ),
+            _ => false,
+        }
+    }
+}
+
+/// 连线走线方式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EdgeStyle {
+    /// 二次贝塞尔曲线（默认）。
+    #[default]
+    Bezier,
+    Straight,
+    /// 正交折线：只走水平/垂直段。
+    Orthogonal,
+}
+
+impl EdgeStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bezier => "贝塞尔",
+            Self::Straight => "直线",
+            Self::Orthogonal => "正交折线",
+        }
+    }
+
+    pub fn all() -> [Self; 3] {
+        [Self::Bezier, Self::Straight, Self::Orthogonal]
+    }
+
+    pub fn from_token(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "bezier" | "curve" => Some(Self::Bezier),
+            "straight" | "line" => Some(Self::Straight),
+            "ortho" | "orthogonal" => Some(Self::Orthogonal),
+            _ => None,
+        }
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Bezier => "bezier",
+            Self::Straight => "straight",
+            Self::Orthogonal => "ortho",
+        }
+    }
+}
+
+/// 箭头朝向。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ArrowEnd {
+    None,
+    #[default]
+    End,
+    Start,
+    Both,
+}
+
+impl ArrowEnd {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "无箭头",
+            Self::End => "终点箭头",
+            Self::Start => "起点箭头",
+            Self::Both => "双向箭头",
+        }
+    }
+
+    pub fn all() -> [Self; 4] {
+        [Self::End, Self::Start, Self::Both, Self::None]
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::End => "end",
+            Self::Start => "start",
+            Self::Both => "both",
+        }
+    }
+
+    pub fn from_token(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "none" => Some(Self::None),
+            "end" => Some(Self::End),
+            "start" => Some(Self::Start),
+            "both" => Some(Self::Both),
+            _ => None,
+        }
+    }
+}
+
+/// 多选对齐方式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignMode {
+    Left,
+    CenterX,
+    Right,
+    Top,
+    CenterY,
+    Bottom,
+}
+
+/// 一条有向边。from/to 都是 SlotMap key；节点删除时相关边会被清掉。
+///
+/// `waypoints` 是用户中途加的拐点（画布世界坐标），样式与标签也直接挂在边上，
+/// 这样复制/撤销/写回文档都只处理一份数据。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArchEdge {
+    pub from: NodeId,
+    pub to: NodeId,
+    pub style: EdgeStyle,
+    pub arrow: ArrowEnd,
+    pub label: String,
+    pub waypoints: Vec<Vec2>,
+    /// 自动绕开路径上的其它节点；老文档默认视为开启。
+    pub avoid_obstacles: bool,
+}
+
+impl ArchEdge {
+    pub fn new(from: NodeId, to: NodeId) -> Self {
+        Self {
+            from,
+            to,
+            style: EdgeStyle::Bezier,
+            arrow: ArrowEnd::End,
+            label: String::new(),
+            waypoints: Vec::new(),
+            avoid_obstacles: true,
+        }
+    }
+}
+
+/// 自动布局方式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutMode {
+    Tree,
+    Force,
+}
+
+/// 架构图文档模型。只放数据，不放选中、拖拽、视口等交互状态。
+#[derive(Clone, Debug, Default)]
+pub struct ArchitectureGraph {
+    nodes: SlotMap<NodeId, ArchNode>,
+    edges: Vec<ArchEdge>,
+    groups: SlotMap<GroupId, ArchGroup>,
+    frames: SlotMap<FrameId, ArchFrame>,
+}
+
+impl ArchitectureGraph {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 开箱给一张 Mermaid 风格的小示例图，用户能立刻拖节点、拉连线。
+    pub fn sample() -> Self {
+        let mut g = Self::new();
+        let client = g.add_node(Vec2::new(60.0, 170.0), "客户端", NodeShape::Rounded);
+        let gateway = g.add_node(Vec2::new(310.0, 170.0), "API 网关", NodeShape::Rect);
+        let auth = g.add_node(Vec2::new(560.0, 60.0), "鉴权服务", NodeShape::Diamond);
+        let service = g.add_node(Vec2::new(560.0, 280.0), "业务服务", NodeShape::Rounded);
+        let db = g.add_node(Vec2::new(820.0, 280.0), "数据库", NodeShape::Ellipse);
+        g.connect(client, gateway);
+        g.connect(gateway, auth);
+        g.connect(gateway, service);
+        g.connect(service, db);
+        g
+    }
+
+    pub fn add_node(&mut self, pos: Vec2, text: impl Into<String>, shape: NodeShape) -> NodeId {
+        self.nodes.insert(ArchNode::new(pos, text, shape))
+    }
+
+    pub fn add_node_with_size(
+        &mut self,
+        pos: Vec2,
+        size: Vec2,
+        text: impl Into<String>,
+        shape: NodeShape,
+    ) -> NodeId {
+        let mut node = ArchNode::new(pos, text, shape);
+        node.size = size;
+        self.nodes.insert(node)
+    }
+
+    pub fn remove_node(&mut self, id: NodeId) -> bool {
+        if self.nodes.remove(id).is_none() {
+            return false;
+        }
+        self.edges.retain(|e| e.from != id && e.to != id);
+        true
+    }
+
+    pub fn node(&self, id: NodeId) -> Option<&ArchNode> {
+        self.nodes.get(id)
+    }
+
+    pub fn node_mut(&mut self, id: NodeId) -> Option<&mut ArchNode> {
+        self.nodes.get_mut(id)
+    }
+
+    pub fn nodes(&self) -> impl Iterator<Item = (NodeId, &ArchNode)> {
+        self.nodes.iter()
+    }
+
+    pub fn edges(&self) -> &[ArchEdge] {
+        &self.edges
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn edge_count(&self) -> usize {
+        self.edges.len()
+    }
+
+    /// 建边：不允许自环、重复边或指向不存在节点的边。
+    pub fn connect(&mut self, from: NodeId, to: NodeId) -> bool {
+        if from == to || !self.nodes.contains_key(from) || !self.nodes.contains_key(to) {
+            return false;
+        }
+        if self.edges.iter().any(|e| e.from == from && e.to == to) {
+            return false;
+        }
+        self.edges.push(ArchEdge::new(from, to));
+        true
+    }
+
+    pub fn edge_mut(&mut self, from: NodeId, to: NodeId) -> Option<&mut ArchEdge> {
+        self.edges.iter_mut().find(|e| e.from == from && e.to == to)
+    }
+
+    pub fn set_edge_style(&mut self, from: NodeId, to: NodeId, style: EdgeStyle) -> bool {
+        let Some(edge) = self.edge_mut(from, to) else {
+            return false;
+        };
+        edge.style = style;
+        true
+    }
+
+    pub fn set_edge_arrow(&mut self, from: NodeId, to: NodeId, arrow: ArrowEnd) -> bool {
+        let Some(edge) = self.edge_mut(from, to) else {
+            return false;
+        };
+        edge.arrow = arrow;
+        true
+    }
+
+    pub fn set_edge_label(&mut self, from: NodeId, to: NodeId, label: impl Into<String>) -> bool {
+        let Some(edge) = self.edge_mut(from, to) else {
+            return false;
+        };
+        edge.label = label.into();
+        true
+    }
+
+    pub fn set_edge_avoid_obstacles(&mut self, from: NodeId, to: NodeId, avoid: bool) -> bool {
+        let Some(edge) = self.edge_mut(from, to) else {
+            return false;
+        };
+        edge.avoid_obstacles = avoid;
+        true
+    }
+
+    pub fn add_waypoint(&mut self, from: NodeId, to: NodeId, pos: Vec2) -> bool {
+        let Some(edge) = self.edge_mut(from, to) else {
+            return false;
+        };
+        edge.waypoints.push(pos);
+        true
+    }
+
+    pub fn clear_waypoints(&mut self, from: NodeId, to: NodeId) -> bool {
+        let Some(edge) = self.edge_mut(from, to) else {
+            return false;
+        };
+        edge.waypoints.clear();
+        true
+    }
+
+    pub fn remove_edge(&mut self, from: NodeId, to: NodeId) -> bool {
+        let before = self.edges.len();
+        self.edges.retain(|e| !(e.from == from && e.to == to));
+        self.edges.len() != before
+    }
+
+    /// 多选对齐。少于两个节点时不做任何事。
+    pub fn align_nodes(&mut self, ids: &[NodeId], mode: AlignMode) -> bool {
+        if ids.len() < 2 {
+            return false;
+        }
+        let positions: Vec<(NodeId, Vec2, Vec2)> = ids
+            .iter()
+            .filter_map(|id| self.node(*id).map(|n| (*id, n.pos, n.size)))
+            .collect();
+        if positions.len() < 2 {
+            return false;
+        }
+        let (min_x, max_x) = positions
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(a, b), (_, p, s)| {
+                (a.min(p.x), b.max(p.x + s.x))
+            });
+        let (min_y, max_y) = positions
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(a, b), (_, p, s)| {
+                (a.min(p.y), b.max(p.y + s.y))
+            });
+        let center_x = (min_x + max_x) * 0.5;
+        let center_y = (min_y + max_y) * 0.5;
+        for (id, _, size) in positions {
+            if let Some(node) = self.node_mut(id) {
+                match mode {
+                    AlignMode::Left => node.pos.x = min_x,
+                    AlignMode::CenterX => node.pos.x = center_x - size.x * 0.5,
+                    AlignMode::Right => node.pos.x = max_x - size.x,
+                    AlignMode::Top => node.pos.y = min_y,
+                    AlignMode::CenterY => node.pos.y = center_y - size.y * 0.5,
+                    AlignMode::Bottom => node.pos.y = max_y - size.y,
+                }
+            }
+        }
+        true
+    }
+
+    /// 多选等距分布：horizontal=true 按 X 排，否则按 Y 排。
+    pub fn distribute_nodes(&mut self, ids: &[NodeId], horizontal: bool) -> bool {
+        if ids.len() < 3 {
+            return false;
+        }
+        let mut nodes: Vec<(NodeId, Vec2, Vec2)> = ids
+            .iter()
+            .filter_map(|id| self.node(*id).map(|n| (*id, n.pos, n.size)))
+            .collect();
+        nodes.sort_by_key(|(_, p, s)| {
+            let v = if horizontal {
+                p.x + s.x * 0.5
+            } else {
+                p.y + s.y * 0.5
+            };
+            v.to_bits()
+        });
+        if nodes.len() < 3 {
+            return false;
+        }
+        let first = nodes.first().unwrap().1;
+        let last = nodes.last().unwrap().1;
+        // 固定首尾节点的起点，只重排中间节点。
+        let (start, end) = if horizontal {
+            (first.x, last.x)
+        } else {
+            (first.y, last.y)
+        };
+        // 按节点起点等距分布：首尾固定，中间节点均匀插入。
+        let step = (end - start) / (nodes.len() - 1) as f32;
+        let mut cursor = start + step;
+        let len = nodes.len();
+        for (id, _, _) in nodes.into_iter().skip(1).take(len - 2) {
+            if let Some(node) = self.node_mut(id) {
+                if horizontal {
+                    node.pos.x = cursor;
+                } else {
+                    node.pos.y = cursor;
+                }
+            }
+            cursor += step;
+        }
+        true
+    }
+
+    // ---- 分组 ----
+
+    pub fn groups(&self) -> impl Iterator<Item = (GroupId, &ArchGroup)> {
+        self.groups.iter()
+    }
+
+    pub fn frames(&self) -> impl Iterator<Item = (FrameId, &ArchFrame)> {
+        self.frames.iter()
+    }
+
+    pub fn group(&self, id: GroupId) -> Option<&ArchGroup> {
+        self.groups.get(id)
+    }
+
+    pub fn group_mut(&mut self, id: GroupId) -> Option<&mut ArchGroup> {
+        self.groups.get_mut(id)
+    }
+
+    /// 建组：自动丢掉无效/重复成员。两个节点以上才有意义，但仍允许单节点组。
+    pub fn add_group(&mut self, label: impl Into<String>, members: &[NodeId]) -> GroupId {
+        let mut unique = Vec::new();
+        for id in members {
+            if self.nodes.contains_key(*id) && !unique.contains(id) {
+                unique.push(*id);
+            }
+        }
+        self.groups.insert(ArchGroup {
+            label: label.into(),
+            members: unique,
+            collapsed: false,
+        })
+    }
+
+    pub fn remove_group(&mut self, id: GroupId) -> bool {
+        self.groups.remove(id).is_some()
+    }
+
+    pub fn toggle_group(&mut self, id: GroupId) -> bool {
+        let Some(group) = self.group_mut(id) else {
+            return false;
+        };
+        group.collapsed = !group.collapsed;
+        true
+    }
+
+    pub fn move_group(&mut self, id: GroupId, delta: Vec2) -> bool {
+        let Some(group) = self.group(id) else {
+            return false;
+        };
+        let members = group.members.clone();
+        for node_id in members {
+            if let Some(node) = self.node_mut(node_id) {
+                node.pos += delta;
+            }
+        }
+        true
+    }
+
+    pub fn group_bounds(&self, id: GroupId) -> Option<Rect> {
+        let group = self.group(id)?;
+        let mut it = group
+            .members
+            .iter()
+            .filter_map(|id| self.node(*id))
+            .map(|n| n.rect());
+        let mut out = it.next()?;
+        for r in it {
+            out = out.union(r);
+        }
+        Some(out.expand(18.0))
+    }
+
+    /// 折叠组里的节点不需要单独画。
+    pub fn is_node_hidden(&self, id: NodeId) -> bool {
+        self.groups
+            .values()
+            .any(|g| g.collapsed && g.members.contains(&id))
+    }
+
+    pub fn group_at(&self, world: Vec2) -> Option<GroupId> {
+        let world_pos = pos2(world.x, world.y);
+        // 折叠组优先命中；展开组只把标签区交给组，节点仍由节点 hit 处理。
+        let mut hit = None;
+        for (id, group) in self.groups.iter() {
+            let Some(bounds) = self.group_bounds(id) else {
+                continue;
+            };
+            let region = if group.collapsed {
+                bounds
+            } else {
+                Rect::from_min_size(bounds.min, vec2(bounds.width().max(120.0), 26.0))
+            };
+            if region.contains(world_pos) {
+                hit = Some(id);
+            }
+        }
+        hit
+    }
+
+    // ---- 背景框 / 便签 ----
+
+    pub fn add_frame(&mut self, kind: FrameKind, rect: Rect, label: impl Into<String>) -> FrameId {
+        self.frames.insert(ArchFrame {
+            kind,
+            rect,
+            label: label.into(),
+        })
+    }
+
+    pub fn frame(&self, id: FrameId) -> Option<&ArchFrame> {
+        self.frames.get(id)
+    }
+
+    pub fn frame_mut(&mut self, id: FrameId) -> Option<&mut ArchFrame> {
+        self.frames.get_mut(id)
+    }
+
+    pub fn remove_frame(&mut self, id: FrameId) -> bool {
+        self.frames.remove(id).is_some()
+    }
+
+    /// 点背景框顶部标签条才算命中，避免抢画布空白拖拽。
+    pub fn frame_at_header(&self, world: Vec2) -> Option<FrameId> {
+        let mut hit = None;
+        let world_pos = pos2(world.x, world.y);
+        for (id, frame) in self.frames.iter() {
+            let header = Rect::from_min_size(frame.rect.min, vec2(frame.rect.width(), 24.0));
+            if header.contains(world_pos) {
+                hit = Some(id);
+            }
+        }
+        hit
+    }
+
+    // ---- 自动布局 ----
+
+    /// 一键整理：树形按层次铺开；力导向用确定性迭代，结果可复现。
+    pub fn auto_layout(&mut self, ids: &[NodeId], mode: LayoutMode) -> bool {
+        let selected: Vec<NodeId> = if ids.is_empty() {
+            self.nodes.keys().collect()
+        } else {
+            ids.iter()
+                .copied()
+                .filter(|id| self.nodes.contains_key(*id))
+                .collect()
+        };
+        if selected.len() < 2 {
+            return false;
+        }
+        match mode {
+            LayoutMode::Tree => self.tree_layout(&selected),
+            LayoutMode::Force => self.force_layout(&selected),
+        }
+        true
+    }
+
+    fn tree_layout(&mut self, ids: &[NodeId]) {
+        let set: std::collections::HashSet<NodeId> = ids.iter().copied().collect();
+        let mut indegree: std::collections::HashMap<NodeId, usize> =
+            ids.iter().map(|id| (*id, 0)).collect();
+        let mut outgoing: std::collections::HashMap<NodeId, Vec<NodeId>> =
+            ids.iter().map(|id| (*id, Vec::new())).collect();
+        for edge in &self.edges {
+            if set.contains(&edge.from) && set.contains(&edge.to) {
+                *indegree.entry(edge.to).or_insert(0) += 1;
+                outgoing
+                    .entry(edge.from)
+                    .or_insert_with(Vec::new)
+                    .push(edge.to);
+            }
+        }
+        let mut roots: Vec<NodeId> = ids
+            .iter()
+            .copied()
+            .filter(|id| indegree.get(id).copied().unwrap_or(0) == 0)
+            .collect();
+        if roots.is_empty() {
+            roots.push(ids[0]);
+        }
+        let origin = self
+            .node(ids[0])
+            .map(|n| n.pos)
+            .unwrap_or_else(|| Vec2::new(80.0, 80.0));
+        let mut level_counts: std::collections::HashMap<usize, usize> =
+            std::collections::HashMap::new();
+        let mut visited = std::collections::HashSet::new();
+        let mut queue: Vec<(NodeId, usize)> = roots.into_iter().map(|id| (id, 0)).collect();
+        while let Some((id, level)) = queue.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            let row = level_counts.entry(level).or_insert(0);
+            let y = origin.y + *row as f32 * 100.0;
+            *row += 1;
+            if let Some(node) = self.node_mut(id) {
+                node.pos = origin + vec2(level as f32 * 240.0, y - origin.y);
+            }
+            if let Some(next) = outgoing.get(&id) {
+                for child in next {
+                    if !visited.contains(child) {
+                        queue.push((*child, level + 1));
+                    }
+                }
+            }
+        }
+    }
+
+    fn force_layout(&mut self, ids: &[NodeId]) {
+        let mut pos: std::collections::HashMap<NodeId, Vec2> = ids
+            .iter()
+            .filter_map(|id| self.node(*id).map(|n| (*id, n.center())))
+            .collect();
+        for _ in 0..120 {
+            let mut delta: std::collections::HashMap<NodeId, Vec2> =
+                ids.iter().map(|id| (*id, Vec2::ZERO)).collect();
+            for (i, a) in ids.iter().enumerate() {
+                for b in ids.iter().skip(i + 1) {
+                    let (Some(pa), Some(pb)) = (pos.get(a), pos.get(b)) else {
+                        continue;
+                    };
+                    let diff = *pa - *pb;
+                    let dist = diff.length().max(20.0);
+                    let push = diff.normalized() * (18000.0 / (dist * dist));
+                    *delta.entry(*a).or_default() += push;
+                    *delta.entry(*b).or_default() -= push;
+                }
+            }
+            for edge in &self.edges {
+                if let (Some(pa), Some(pb)) = (pos.get(&edge.from), pos.get(&edge.to)) {
+                    let diff = *pb - *pa;
+                    let dist = diff.length().max(1.0);
+                    let pull = diff.normalized() * ((dist - 220.0) * 0.02);
+                    *delta.entry(edge.from).or_default() += pull;
+                    *delta.entry(edge.to).or_default() -= pull;
+                }
+            }
+            for (id, d) in delta {
+                if let Some(p) = pos.get_mut(&id) {
+                    let step = if d.length() > 12.0 {
+                        d.normalized() * 12.0
+                    } else {
+                        d
+                    };
+                    *p += step;
+                }
+            }
+        }
+        if let Some(origin) = pos.values().next().copied() {
+            let min = pos
+                .values()
+                .fold(origin, |acc, p| vec2(acc.x.min(p.x), acc.y.min(p.y)));
+            for id in ids {
+                if let (Some(p), Some(node)) = (pos.get(id), self.node_mut(*id)) {
+                    let target = *p - min + vec2(80.0, 80.0);
+                    node.pos = target - node.size * 0.5;
+                }
+            }
+        }
+    }
+
+    /// 世界坐标命中节点；后插入的节点在上层，所以倒序遍历。
+    pub fn hit_node(&self, world: Vec2) -> Option<NodeId> {
+        // 不依赖 Iter 是否 DoubleEnded：顺序扫一遍，后命中的覆盖先命中的。
+        let mut hit = None;
+        for (id, node) in self.nodes.iter() {
+            if node.contains(world) {
+                hit = Some(id);
+            }
+        }
+        hit
+    }
+}

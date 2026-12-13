@@ -228,4 +228,3 @@ pub(crate) fn mind_text_align_bar(
         resp.on_hover_text(align.label());
     }
 }
-

@@ -34,6 +34,38 @@ fn code_block_renders_with_copy_button() {
     });
 }
 
+#[test]
+fn architecture_block_renders_from_fence() {
+    let theme = Theme::get(ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let outline: Vec<OutlineItem> = Vec::new();
+    let code = markd_ui_architecture::ArchitectureGraph::sample().to_source();
+    let block = Block::Diagram {
+        kind: crate::ast::DiagramKind::Architecture,
+        code: code.clone(),
+        source: format!("```architecture\n{code}\n```").into(),
+    };
+    egui::__run_test_ui(|ui| {
+        let ctx = ui.ctx().clone();
+        let mut actions: Vec<Action> = Vec::new();
+        let folded: HashSet<usize> = HashSet::new();
+        let mut env = RenderEnv {
+            theme: &theme,
+            ctx: &ctx,
+            images: &mut images,
+            base_dir: None,
+            outline: &outline,
+            actions: &mut actions,
+            max_width: 800.0,
+            cross_sel: None,
+            folded: &folded,
+            group_tab: 0,
+        };
+        let _ = render_block(ui, 0, &block, &mut env, false);
+        assert!(actions.is_empty(), "未点击时不应产生 action");
+    });
+}
+
 /// 折叠态的代码块不渲染代码，只留一行提示，整体高度应明显矮于展开态。
 #[test]
 fn folded_code_block_renders_collapsed() {

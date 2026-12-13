@@ -1,15 +1,10 @@
 use super::*;
 
 /// 可折叠区块标题：三角 + 标题，点一下切换展开状态。
-pub(crate) fn mind_fold_header(
-    ui: &mut egui::Ui,
-    open: &mut bool,
-    title: &str,
-) -> egui::Response {
+pub(crate) fn mind_fold_header(ui: &mut egui::Ui, open: &mut bool, title: &str) -> egui::Response {
     let text = format!("{} {}", if *open { "▾" } else { "▸" }, title);
-    let resp = ui.add(
-        egui::Button::new(egui::RichText::new(text).size(15.0).strong()).frame(false),
-    );
+    let resp =
+        ui.add(egui::Button::new(egui::RichText::new(text).size(15.0).strong()).frame(false));
     if resp.clicked() {
         *open = !*open;
     }
@@ -39,13 +34,7 @@ pub(crate) fn mind_shape_dropdown(
         egui::pos2(rect.center().x - 8.0, rect.center().y),
         egui::vec2(44.0, 18.0),
     );
-    crate::render::paint_shape_icon(
-        ui.painter(),
-        shape,
-        icon,
-        ui.visuals().text_color(),
-        1.2,
-    );
+    crate::render::paint_shape_icon(ui.painter(), shape, icon, ui.visuals().text_color(), 1.2);
     ui.painter().text(
         egui::pos2(rect.right() - 10.0, rect.center().y),
         egui::Align2::RIGHT_CENTER,
@@ -117,12 +106,7 @@ pub(crate) fn mind_border_style_dropdown(
         egui::pos2(rect.center().x - 8.0, rect.center().y),
         egui::vec2(40.0, 18.0),
     );
-    paint_border_style_box(
-        ui.painter(),
-        kind,
-        sample,
-        ui.visuals().text_color(),
-    );
+    paint_border_style_box(ui.painter(), kind, sample, ui.visuals().text_color());
     ui.painter().text(
         egui::pos2(rect.right() - 10.0, rect.center().y),
         egui::Align2::RIGHT_CENTER,
@@ -175,7 +159,11 @@ pub(crate) fn mind_swatch_button(
 }
 
 /// 形状选择网格：三列迷你图标，点选即套用。
-pub(crate) fn mind_shape_grid(ui: &mut egui::Ui, style: &mut crate::render::MindStyle, theme: &Theme) {
+pub(crate) fn mind_shape_grid(
+    ui: &mut egui::Ui,
+    style: &mut crate::render::MindStyle,
+    theme: &Theme,
+) {
     ui.set_min_width(204.0);
     egui::Grid::new("markd_mind_shape_grid")
         .spacing([5.0, 5.0])
@@ -226,8 +214,7 @@ fn mind_width_menu(ui: &mut egui::Ui, value: &mut f32, options: &[f32], theme: &
     ui.spacing_mut().item_spacing.y = 2.0;
     for w in options {
         let selected = (*value - w).abs() < 0.01;
-        let (rect, resp) =
-            ui.allocate_exact_size(egui::vec2(150.0, 30.0), egui::Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(150.0, 30.0), egui::Sense::click());
         if resp.hovered() {
             ui.painter()
                 .rect_filled(rect, 5.0, ui.visuals().widgets.hovered.weak_bg_fill);
@@ -253,7 +240,10 @@ fn mind_width_menu(ui: &mut egui::Ui, value: &mut f32, options: &[f32], theme: &
             egui::FontId::proportional(13.0),
             ui.visuals().text_color(),
         );
-        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        if resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
             *value = *w;
             ui.close();
         }
@@ -270,12 +260,7 @@ pub(crate) fn mind_topic_width_menu(
     ui.horizontal(|ui| {
         ui.checkbox(&mut style.fixed_width, "固定主题宽度");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            spacing_spinner(
-                ui,
-                &mut style.width_px,
-                "topic_width",
-                style.fixed_width,
-            );
+            spacing_spinner(ui, &mut style.width_px, "topic_width", style.fixed_width);
         });
     });
 }
@@ -358,11 +343,7 @@ fn spacing_section(
 fn axis_toggle(ui: &mut egui::Ui, is_vertical: &mut bool, id_salt: &str, theme: &Theme) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(112.0, 26.0), egui::Sense::hover());
     let painter = ui.painter().clone();
-    painter.rect_filled(
-        rect,
-        6.0,
-        ui.visuals().widgets.inactive.weak_bg_fill,
-    );
+    painter.rect_filled(rect, 6.0, ui.visuals().widgets.inactive.weak_bg_fill);
     let half = rect.width() / 2.0;
     let sel = if *is_vertical {
         egui::Rect::from_min_max(
@@ -463,11 +444,7 @@ fn spacing_spinner(ui: &mut egui::Ui, value: &mut f32, id_salt: &str, enabled: b
         egui::Sense::hover()
     };
     let up_r = ui.interact(up, ui.scope_id().with(id_salt).with("spin_up"), sense);
-    let down_r = ui.interact(
-        down,
-        ui.scope_id().with(id_salt).with("spin_down"),
-        sense,
-    );
+    let down_r = ui.interact(down, ui.scope_id().with(id_salt).with("spin_down"), sense);
     let color = text_color;
     painter.add(egui::Shape::convex_polygon(
         vec![
@@ -509,8 +486,7 @@ pub(crate) fn mind_border_type_menu(
     ui.spacing_mut().item_spacing.y = 2.0;
     for kind in crate::render::MindBorderStyle::ALL {
         let selected = style.border_style == kind;
-        let (rect, resp) =
-            ui.allocate_exact_size(egui::vec2(200.0, 30.0), egui::Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(200.0, 30.0), egui::Sense::click());
         if resp.hovered() {
             ui.painter()
                 .rect_filled(rect, 5.0, ui.visuals().widgets.hovered.weak_bg_fill);
@@ -541,7 +517,10 @@ pub(crate) fn mind_border_type_menu(
             egui::FontId::proportional(13.0),
             ui.visuals().text_color(),
         );
-        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        if resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
             style.border_style = kind;
             style.dashed = kind.is_broken();
             ui.close();
@@ -609,7 +588,10 @@ pub(crate) fn mind_line_width_menu(
                 egui::FontId::proportional(13.0),
                 ui.visuals().text_color(),
             );
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            if resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
                 style.line_width = w;
                 style.line_taper = taper;
                 ui.close();
@@ -804,7 +786,10 @@ pub(crate) fn mind_line_style_button(
                     egui::FontId::proportional(13.0),
                     ui.visuals().text_color(),
                 );
-                if item.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if item
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
                     style.line_style = kind;
                     ui.close();
                 }
@@ -905,67 +890,48 @@ pub(crate) fn mind_numbering_row(
 ) {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("编号").size(14.0));
-        ui.with_layout(
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                let text = ui.visuals().text_color();
-                let label = style.numbering.label();
-                let resp = branch_dropdown_button(ui, 120.0, theme, |p, rect| {
-                    p.text(
-                        rect.left_center(),
-                        egui::Align2::LEFT_CENTER,
-                        label,
-                        egui::FontId::proportional(14.0),
-                        text,
-                    );
-                });
-                egui::Popup::menu(&resp).show(|ui| {
-                    ui.set_min_width(210.0);
-                    let mut chosen_style = None;
-                    for kind in crate::render::MindNumbering::ALL {
-                        if numbering_item(
-                            ui,
-                            style.numbering == kind,
-                            kind.label(),
-                            theme,
-                        ) {
-                            chosen_style = Some(kind);
-                        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let text = ui.visuals().text_color();
+            let label = style.numbering.label();
+            let resp = branch_dropdown_button(ui, 120.0, theme, |p, rect| {
+                p.text(
+                    rect.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    egui::FontId::proportional(14.0),
+                    text,
+                );
+            });
+            egui::Popup::menu(&resp).show(|ui| {
+                ui.set_min_width(210.0);
+                let mut chosen_style = None;
+                for kind in crate::render::MindNumbering::ALL {
+                    if numbering_item(ui, style.numbering == kind, kind.label(), theme) {
+                        chosen_style = Some(kind);
                     }
-                    ui.separator();
-                    let mut chosen_depth = None;
-                    for depth in crate::render::MindNumberingDepth::ALL {
-                        if numbering_item(
-                            ui,
-                            style.numbering_depth == depth,
-                            depth.label(),
-                            theme,
-                        ) {
-                            chosen_depth = Some(depth);
-                        }
+                }
+                ui.separator();
+                let mut chosen_depth = None;
+                for depth in crate::render::MindNumberingDepth::ALL {
+                    if numbering_item(ui, style.numbering_depth == depth, depth.label(), theme) {
+                        chosen_depth = Some(depth);
                     }
-                    if let Some(kind) = chosen_style {
-                        style.numbering = kind;
-                        ui.close();
-                    } else if let Some(depth) = chosen_depth {
-                        style.numbering_depth = depth;
-                        ui.close();
-                    }
-                });
-            },
-        );
+                }
+                if let Some(kind) = chosen_style {
+                    style.numbering = kind;
+                    ui.close();
+                } else if let Some(depth) = chosen_depth {
+                    style.numbering_depth = depth;
+                    ui.close();
+                }
+            });
+        });
     });
 }
 
 /// 编号弹窗里的一行：选中时左侧显示蓝色对勾。
-fn numbering_item(
-    ui: &mut egui::Ui,
-    selected: bool,
-    label: &str,
-    theme: &Theme,
-) -> bool {
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(210.0, 30.0), egui::Sense::click());
+fn numbering_item(ui: &mut egui::Ui, selected: bool, label: &str, theme: &Theme) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(210.0, 30.0), egui::Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(rect, 5.0, theme.panel);
     }
@@ -996,18 +962,21 @@ pub(crate) fn mind_rainbow_row(
     theme: &Theme,
 ) {
     ui.horizontal(|ui| {
-        let (rect, resp) =
-            ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
         let checked = style.rainbow;
         if checked {
             ui.painter()
                 .rect_filled(rect, 4.0, egui::Color32::from_rgb(0x2F, 0x6F, 0xE4));
             let c = rect.center();
             let stroke = egui::Stroke::new(2.0, egui::Color32::WHITE);
-            ui.painter()
-                .line_segment([c + egui::vec2(-4.5, 0.0), c + egui::vec2(-1.0, 3.5)], stroke);
-            ui.painter()
-                .line_segment([c + egui::vec2(-1.0, 3.5), c + egui::vec2(5.0, -4.0)], stroke);
+            ui.painter().line_segment(
+                [c + egui::vec2(-4.5, 0.0), c + egui::vec2(-1.0, 3.5)],
+                stroke,
+            );
+            ui.painter().line_segment(
+                [c + egui::vec2(-1.0, 3.5), c + egui::vec2(5.0, -4.0)],
+                stroke,
+            );
         } else {
             ui.painter().rect(
                 rect,
@@ -1025,22 +994,19 @@ pub(crate) fn mind_rainbow_row(
         }
         ui.add_space(6.0);
         ui.label(egui::RichText::new("彩虹分支").size(14.0));
-        ui.with_layout(
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                let palette = style.rainbow_palette as usize;
-                let resp = branch_dropdown_button(ui, 104.0, theme, |p, rect| {
-                    paint_rainbow_wheel(
-                        p,
-                        rect.center(),
-                        rect.height().min(rect.width()) * 0.40,
-                        palette,
-                        theme,
-                    );
-                });
-                egui::Popup::menu(&resp).show(|ui| mind_rainbow_menu(ui, style, theme));
-            },
-        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let palette = style.rainbow_palette as usize;
+            let resp = branch_dropdown_button(ui, 104.0, theme, |p, rect| {
+                paint_rainbow_wheel(
+                    p,
+                    rect.center(),
+                    rect.height().min(rect.width()) * 0.40,
+                    palette,
+                    theme,
+                );
+            });
+            egui::Popup::menu(&resp).show(|ui| mind_rainbow_menu(ui, style, theme));
+        });
     });
 }
 
@@ -1092,13 +1058,7 @@ pub(crate) fn mind_rainbow_menu(
                 } else if resp.hovered() {
                     ui.painter().rect_filled(rect, 8.0, theme.panel);
                 }
-                paint_rainbow_wheel(
-                    ui.painter(),
-                    rect.center(),
-                    19.0,
-                    i,
-                    theme,
-                );
+                paint_rainbow_wheel(ui.painter(), rect.center(), 19.0, i, theme);
                 if resp
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
@@ -1170,4 +1130,3 @@ pub(crate) fn mind_connector_grid(
             }
         });
 }
-

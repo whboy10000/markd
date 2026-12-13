@@ -70,6 +70,8 @@ pub enum DiagramKind {
     MindMap,
     /// 原生 Git 图：```gitgraph 围栏，正文是自研的提交 / 分支事件序列。
     GitGraph,
+    /// 原生架构图：```architecture 围栏，正文是 @node / @edge 指令。
+    Architecture,
 }
 
 /// 代码组里的一个语言标签：语言名 + 该标签下的代码。
@@ -2294,6 +2296,12 @@ fn parse_with_lines(
             } else if lang == "gitgraph" {
                 Block::Diagram {
                     kind: DiagramKind::GitGraph,
+                    code,
+                    source,
+                }
+            } else if lang == "architecture" || lang == "arch" {
+                Block::Diagram {
+                    kind: DiagramKind::Architecture,
                     code,
                     source,
                 }

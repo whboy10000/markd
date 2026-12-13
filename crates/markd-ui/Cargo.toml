@@ -13,6 +13,7 @@ chrono.workspace = true
 arboard.workspace = true
 markd-core.workspace = true
 markd-platform.workspace = true
+markd-ui-architecture.workspace = true
 markd-ui-chart.workspace = true
 markd-ui-clipboard.workspace = true
 markd-ui-editor.workspace = true

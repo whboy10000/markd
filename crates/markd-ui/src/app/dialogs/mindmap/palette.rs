@@ -117,8 +117,16 @@ pub(crate) fn mind_palette_preview_grid(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for &kind in kinds {
-                if mind_palette_preview_cell(ui, kind, kind == selected, theme, skeleton, card_w, card_h)
-                    .clicked()
+                if mind_palette_preview_cell(
+                    ui,
+                    kind,
+                    kind == selected,
+                    theme,
+                    skeleton,
+                    card_w,
+                    card_h,
+                )
+                .clicked()
                 {
                     picked = Some(kind);
                 }

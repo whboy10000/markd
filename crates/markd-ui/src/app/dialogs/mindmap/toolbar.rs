@@ -71,8 +71,7 @@ pub(crate) fn mind_export_format_card(
     enabled: bool,
     theme: &Theme,
 ) -> egui::Response {
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(88.0, 38.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(88.0, 38.0), egui::Sense::click());
     let painter = ui.painter();
     let fill = if selected {
         theme.accent.gamma_multiply(0.06)
@@ -93,11 +92,7 @@ pub(crate) fn mind_export_format_card(
     if selected {
         let c = rect.right_top();
         painter.add(egui::Shape::convex_polygon(
-            vec![
-                c + egui::vec2(-12.0, 0.0),
-                c,
-                c + egui::vec2(0.0, 12.0),
-            ],
+            vec![c + egui::vec2(-12.0, 0.0), c, c + egui::vec2(0.0, 12.0)],
             theme.accent,
             egui::Stroke::NONE,
         ));
@@ -123,8 +118,7 @@ pub(crate) fn mind_export_icon_button(
     tip: &str,
     theme: &Theme,
 ) -> bool {
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(26.0, 24.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 24.0), egui::Sense::click());
     let painter = ui.painter();
     if resp.hovered() {
         painter.rect_filled(rect, egui::CornerRadius::same(4), theme.panel);
@@ -153,8 +147,7 @@ pub(crate) fn mind_export_preview(
     let cached = ui.data_mut(|d| d.get_temp::<egui::TextureHandle>(id));
     let texture = cached.or_else(|| {
         let (w, h, rgba) = crate::render::rasterize_svg(svg, 1.0)?;
-        let image =
-            egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &rgba);
+        let image = egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &rgba);
         let handle = ui.ctx().load_texture(
             "mindmap-export-preview",
             image,
@@ -177,10 +170,7 @@ pub(crate) fn mind_export_preview(
     let tex_size = texture.size_vec2();
     // 先按预览区大小做一次适配缩放，zoom 再作为相对倍率叠加，
     // 否则大图默认 100% 时只能看到左上角的一小部分。
-    let inner = egui::vec2(
-        (viewport.x - 18.0).max(40.0),
-        (viewport.y - 18.0).max(40.0),
-    );
+    let inner = egui::vec2((viewport.x - 18.0).max(40.0), (viewport.y - 18.0).max(40.0));
     let fit = (inner.x / tex_size.x).min(inner.y / tex_size.y);
     let scale = (fit * zoom).clamp(0.05, 4.0);
     let size = tex_size * scale;
@@ -197,5 +187,3 @@ pub(crate) fn mind_export_preview(
         egui::Color32::WHITE,
     );
 }
-
-
