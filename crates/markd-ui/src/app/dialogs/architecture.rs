@@ -140,6 +140,7 @@ impl ArchitectureDialog {
         );
         ui.separator();
         egui::ScrollArea::vertical()
+            .id_salt("architecture_library_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for category in shape_library(style) {
@@ -1603,6 +1604,7 @@ impl MarkdApp {
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             egui::ScrollArea::vertical()
+                                .id_salt("architecture_drawer_scroll")
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
