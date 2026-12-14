@@ -209,6 +209,7 @@ fn architecture_shape_library_tab_renders_presets() {
             _ => None,
         })
         .collect();
+    // Ribbon 变高后只断言首屏核心分类，避免依赖滚动位置。
     for want in [
         "图形库",
         "点击插入，或直接拖到画布指定位置",
@@ -216,11 +217,6 @@ fn architecture_shape_library_tab_renders_presets() {
         "Flowchart 流程图",
         "UML",
         "云厂商 / 云服务",
-        "金字塔",
-        "BPMN",
-        "UML 类图",
-        "UML 时序",
-        "泳道 / 流程",
     ] {
         assert!(labels.contains(&want), "图形库应含「{want}」");
     }

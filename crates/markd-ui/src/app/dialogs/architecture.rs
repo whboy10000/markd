@@ -11,6 +11,11 @@ const ARCH_LIB_W: f32 = 236.0;
 const ARCH_EDGE_W: f32 = 24.0;
 /// 底部状态栏高度；工作区高度要扣掉它，否则会被画布吃光。
 const ARCH_STATUS_H: f32 = 28.0;
+/// Ribbon 盒子宽高：按 96dpi 估算，上区 0.8cm≈30px，下区 2cm≈76px。
+const RIBBON_BOX_W: f32 = 58.0;
+const RIBBON_ICON_H: f32 = 30.0;
+const RIBBON_TEXT_H: f32 = 76.0;
+const RIBBON_BOX_H: f32 = RIBBON_ICON_H + RIBBON_TEXT_H;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShapeIcon {
@@ -149,15 +154,278 @@ fn view_nav_button(ui: &mut egui::Ui, open: bool) -> bool {
         .clicked()
 }
 
+fn paint_dropdown_caret(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
+    let s = 4.0;
+    let stroke = egui::Stroke::new(1.2, color);
+    painter.line_segment(
+        [egui::pos2(center.x - s, center.y - s * 0.35), center],
+        stroke,
+    );
+    painter.line_segment(
+        [center, egui::pos2(center.x + s, center.y - s * 0.35)],
+        stroke,
+    );
+}
+
+/// 按 Tabler Icons 的 24x24 线性图标语义，用 egui 线段重画 Ribbon 操作图标。
+fn draw_ribbon_icon(painter: &egui::Painter, rect: egui::Rect, glyph: &str, color: egui::Color32) {
+    let s = rect.width() / 24.0;
+    let p = |x: f32, y: f32| egui::pos2(rect.left() + x * s, rect.top() + y * s);
+    let stroke = egui::Stroke::new(1.8 * s / 1.6, color);
+    let stroke_thin = egui::Stroke::new(1.4 * s / 1.6, color);
+    let line = |x1: f32, y1: f32, x2: f32, y2: f32, st: egui::Stroke| {
+        painter.line_segment([p(x1, y1), p(x2, y2)], st);
+    };
+    let path = |pts: &[(f32, f32)], st: egui::Stroke| {
+        for pair in pts.windows(2) {
+            painter.line_segment([p(pair[0].0, pair[0].1), p(pair[1].0, pair[1].1)], st);
+        }
+    };
+    let rect_stroke = |x1: f32, y1: f32, x2: f32, y2: f32, st: egui::Stroke| {
+        painter.rect_stroke(
+            egui::Rect::from_two_pos(p(x1, y1), p(x2, y2)),
+            2.0 * s,
+            st,
+            egui::StrokeKind::Inside,
+        );
+    };
+    let circle = |x: f32, y: f32, r: f32, st: egui::Stroke| {
+        painter.circle_stroke(p(x, y), r * s, st);
+    };
+
+    match glyph {
+        "↶" => {
+            path(&[(9.0, 14.0), (5.0, 10.0), (9.0, 6.0)], stroke);
+            path(&[(5.0, 10.0), (11.0, 10.0), (16.0, 10.0)], stroke);
+            path(
+                &[
+                    (16.0, 10.0),
+                    (19.0, 11.5),
+                    (19.0, 15.0),
+                    (17.0, 18.0),
+                    (13.0, 18.0),
+                ],
+                stroke,
+            );
+        }
+        "↷" => {
+            path(&[(15.0, 14.0), (19.0, 10.0), (15.0, 6.0)], stroke);
+            path(&[(19.0, 10.0), (13.0, 10.0), (8.0, 10.0)], stroke);
+            path(
+                &[
+                    (8.0, 10.0),
+                    (5.0, 11.5),
+                    (5.0, 15.0),
+                    (7.0, 18.0),
+                    (11.0, 18.0),
+                ],
+                stroke,
+            );
+        }
+        "⧉" => {
+            rect_stroke(8.0, 7.0, 21.0, 20.0, stroke);
+            path(
+                &[
+                    (4.0, 17.0),
+                    (3.0, 16.0),
+                    (3.0, 4.0),
+                    (4.0, 3.0),
+                    (15.0, 3.0),
+                    (16.0, 4.0),
+                ],
+                stroke,
+            );
+        }
+        "▣" => {
+            rect_stroke(5.0, 5.0, 19.0, 19.0, stroke);
+            circle(12.0, 12.0, 2.2, stroke_thin);
+            line(9.0, 12.0, 10.0, 12.0, stroke_thin);
+            line(14.0, 12.0, 15.0, 12.0, stroke_thin);
+        }
+        "◫" => {
+            rect_stroke(7.0, 5.0, 20.0, 17.0, stroke);
+            rect_stroke(3.0, 9.0, 16.0, 21.0, stroke);
+        }
+        "⊘" => {
+            rect_stroke(7.0, 5.0, 20.0, 17.0, stroke);
+            rect_stroke(3.0, 9.0, 16.0, 21.0, stroke);
+            line(4.0, 4.0, 20.0, 20.0, stroke);
+        }
+        "▢" => rect_stroke(4.0, 4.0, 20.0, 20.0, stroke),
+        "▤" => {
+            path(&[(13.0, 20.0), (20.0, 13.0)], stroke);
+            path(
+                &[
+                    (13.0, 20.0),
+                    (13.0, 14.0),
+                    (14.0, 13.0),
+                    (20.0, 13.0),
+                    (20.0, 6.0),
+                    (19.0, 5.0),
+                    (7.0, 5.0),
+                    (6.0, 6.0),
+                    (6.0, 18.0),
+                    (7.0, 19.0),
+                    (13.0, 19.0),
+                ],
+                stroke,
+            );
+        }
+        "树" => {
+            rect_stroke(9.0, 3.0, 15.0, 8.0, stroke);
+            rect_stroke(3.0, 17.0, 9.0, 22.0, stroke);
+            rect_stroke(15.0, 17.0, 21.0, 22.0, stroke);
+            path(&[(12.0, 8.0), (12.0, 13.0)], stroke);
+            path(
+                &[(6.0, 17.0), (6.0, 15.0), (18.0, 15.0), (18.0, 17.0)],
+                stroke,
+            );
+            line(12.0, 13.0, 12.0, 15.0, stroke);
+        }
+        "力" => {
+            rect_stroke(4.0, 4.0, 20.0, 20.0, stroke);
+            path(
+                &[
+                    (7.0, 14.0),
+                    (10.0, 11.0),
+                    (12.0, 13.0),
+                    (15.0, 10.0),
+                    (17.0, 12.0),
+                ],
+                stroke,
+            );
+            circle(7.0, 14.0, 1.1, stroke_thin);
+            circle(17.0, 12.0, 1.1, stroke_thin);
+        }
+        "▨" => {
+            rect_stroke(4.0, 4.0, 20.0, 20.0, stroke);
+            line(4.0, 10.0, 20.0, 10.0, stroke_thin);
+            line(10.0, 4.0, 10.0, 20.0, stroke_thin);
+        }
+        "✓" => path(&[(4.0, 12.0), (10.0, 18.0), (20.0, 6.0)], stroke),
+        "▦" => {
+            for x in [4.0, 9.0, 14.0, 19.0] {
+                line(x, 4.0, x, 20.0, stroke_thin);
+            }
+            for y in [4.0, 9.0, 14.0, 19.0] {
+                line(4.0, y, 20.0, y, stroke_thin);
+            }
+        }
+        "◉" => {
+            rect_stroke(4.0, 5.0, 20.0, 19.0, stroke);
+            rect_stroke(9.0, 9.0, 19.0, 17.0, stroke_thin);
+            circle(16.0, 13.0, 1.2, stroke);
+        }
+        "取" => {
+            circle(9.0, 9.0, 3.2, stroke);
+            path(
+                &[
+                    (11.5, 11.5),
+                    (19.0, 19.0),
+                    (16.0, 19.0),
+                    (16.0, 16.0),
+                    (13.0, 16.0),
+                    (13.0, 13.0),
+                ],
+                stroke,
+            );
+        }
+        "刷" => {
+            rect_stroke(5.0, 10.0, 14.0, 19.0, stroke);
+            path(
+                &[(14.0, 10.0), (18.0, 6.0), (20.0, 8.0), (16.0, 12.0)],
+                stroke,
+            );
+            line(5.0, 19.0, 14.0, 19.0, stroke_thin);
+        }
+        "清" => {
+            path(
+                &[(4.0, 15.0), (12.0, 7.0), (20.0, 15.0), (12.0, 23.0)],
+                stroke,
+            );
+            line(12.0, 7.0, 20.0, 15.0, stroke_thin);
+        }
+        "库" => {
+            rect_stroke(4.0, 4.0, 9.0, 20.0, stroke);
+            rect_stroke(10.0, 4.0, 15.0, 20.0, stroke);
+            path(
+                &[(16.0, 5.0), (20.0, 6.0), (18.0, 19.0), (15.0, 18.0)],
+                stroke,
+            );
+        }
+        "S" | "P" | "M" | "»" => {
+            path(
+                &[
+                    (6.0, 3.0),
+                    (15.0, 3.0),
+                    (18.0, 6.0),
+                    (18.0, 21.0),
+                    (6.0, 21.0),
+                    (6.0, 3.0),
+                ],
+                stroke,
+            );
+            painter.text(
+                p(12.0, 13.0),
+                egui::Align2::CENTER_CENTER,
+                glyph,
+                egui::FontId::proportional(10.0 * s),
+                color,
+            );
+        }
+        _ => circle(12.0, 12.0, 6.0, stroke),
+    }
+}
+
+fn paint_ribbon_box(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    glyph: &str,
+    label: &str,
+    enabled: bool,
+    hovered: bool,
+) {
+    let visuals = ui.visuals();
+    let mut fg = visuals.widgets.active.fg_stroke.color;
+    if !enabled {
+        fg = fg.gamma_multiply(0.45);
+    }
+    let fill = if hovered && enabled {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        visuals.widgets.inactive.bg_fill
+    };
+    let stroke = egui::Stroke::new(
+        1.0,
+        if enabled {
+            visuals.widgets.noninteractive.bg_stroke.color
+        } else {
+            fg.gamma_multiply(0.5)
+        },
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5.0, fill);
+    painter.rect_stroke(rect, 5.0, stroke, egui::StrokeKind::Inside);
+    let icon_rect = egui::Rect::from_center_size(
+        rect.center_top() + egui::vec2(0.0, RIBBON_ICON_H * 0.5),
+        egui::vec2(24.0, 24.0),
+    );
+    draw_ribbon_icon(&painter, icon_rect, glyph, fg);
+    let bottom = rect.center_bottom() - egui::vec2(0.0, RIBBON_TEXT_H * 0.5);
+    painter.text(
+        egui::pos2(rect.left() + 8.0, bottom.y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(10.0),
+        fg,
+    );
+}
+
 fn ribbon_button(ui: &mut egui::Ui, glyph: &str, label: &str, enabled: bool) -> bool {
-    let text = egui::RichText::new(format!("{glyph}\n{label}")).size(11.0);
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(text)
-            .min_size(egui::vec2(58.0, 44.0))
-            .frame(true),
-    )
-    .clicked()
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(RIBBON_BOX_W, RIBBON_BOX_H), egui::Sense::click());
+    paint_ribbon_box(ui, rect, glyph, label, enabled, response.hovered());
+    enabled && response.clicked()
 }
 
 #[derive(Clone, Copy)]
@@ -198,6 +466,7 @@ fn paint_text_style_box(
     label: &str,
     active: bool,
     hovered: bool,
+    dropdown: bool,
     accent: egui::Color32,
 ) {
     let visuals = ui.visuals();
@@ -223,121 +492,163 @@ fn paint_text_style_box(
 
     let icon_rect = egui::Rect::from_min_size(
         rect.min + egui::vec2(5.0, 2.0),
-        egui::vec2(rect.width() - 10.0, 25.0),
+        egui::vec2(rect.width() - 10.0, RIBBON_ICON_H - 4.0),
     );
-    let center = icon_rect.center();
-    let line = |y: f32, half_w: f32| {
-        painter.line_segment(
-            [
-                egui::pos2(center.x - half_w, y),
-                egui::pos2(center.x + half_w, y),
-            ],
-            egui::Stroke::new(1.6, fg),
-        );
+    let s = icon_rect.width() / 24.0;
+    let ip = |x: f32, y: f32| egui::pos2(icon_rect.left() + x * s, icon_rect.top() + y * s);
+    let istroke = egui::Stroke::new(1.8 * s / 1.6, fg);
+    let istroke_thin = egui::Stroke::new(1.4 * s / 1.6, fg);
+    let iseg = |x1: f32, y1: f32, x2: f32, y2: f32, st: egui::Stroke| {
+        painter.line_segment([ip(x1, y1), ip(x2, y2)], st);
+    };
+    let ipath = |pts: &[(f32, f32)], st: egui::Stroke| {
+        for pair in pts.windows(2) {
+            painter.line_segment([ip(pair[0].0, pair[0].1), ip(pair[1].0, pair[1].1)], st);
+        }
     };
     match icon {
         TextStyleIcon::Font => {
-            painter.text(
-                center,
-                egui::Align2::CENTER_CENTER,
-                "Aa",
-                egui::FontId::proportional(15.0),
-                fg,
+            iseg(7.0, 20.0, 7.0, 8.0, istroke);
+            ipath(
+                &[
+                    (7.0, 8.0),
+                    (9.0, 5.0),
+                    (13.0, 4.0),
+                    (17.0, 5.0),
+                    (17.0, 8.0),
+                ],
+                istroke,
             );
+            iseg(7.0, 13.0, 17.0, 13.0, istroke);
         }
         TextStyleIcon::Size => {
-            line(icon_rect.top() + 7.0, 11.0);
-            line(icon_rect.center().y, 7.0);
-            line(icon_rect.bottom() - 7.0, 13.0);
+            ipath(&[(3.0, 7.0), (3.0, 5.0), (16.0, 5.0), (16.0, 7.0)], istroke);
+            iseg(10.0, 5.0, 10.0, 19.0, istroke);
+            iseg(8.0, 19.0, 12.0, 19.0, istroke);
+            ipath(
+                &[(15.0, 14.0), (15.0, 13.0), (21.0, 13.0), (21.0, 14.0)],
+                istroke,
+            );
+            iseg(18.0, 13.0, 18.0, 20.0, istroke);
+            iseg(17.0, 20.0, 19.0, 20.0, istroke);
         }
         TextStyleIcon::Bold => {
-            painter.text(
-                center,
-                egui::Align2::CENTER_CENTER,
-                "B",
-                egui::FontId::proportional(18.0),
-                fg,
+            ipath(
+                &[
+                    (7.0, 5.0),
+                    (13.0, 5.0),
+                    (16.0, 7.0),
+                    (16.0, 10.0),
+                    (13.0, 12.0),
+                    (7.0, 12.0),
+                    (7.0, 5.0),
+                ],
+                istroke,
+            );
+            ipath(
+                &[
+                    (13.0, 12.0),
+                    (16.0, 13.0),
+                    (17.0, 16.0),
+                    (14.0, 19.0),
+                    (7.0, 19.0),
+                    (7.0, 12.0),
+                ],
+                istroke,
             );
         }
         TextStyleIcon::Italic => {
-            painter.line_segment(
-                [
-                    egui::pos2(center.x + 4.0, icon_rect.top() + 4.0),
-                    egui::pos2(center.x - 4.0, icon_rect.bottom() - 4.0),
-                ],
-                egui::Stroke::new(2.0, fg),
-            );
-            painter.text(
-                center,
-                egui::Align2::CENTER_CENTER,
-                "I",
-                egui::FontId::proportional(15.0),
-                fg,
-            );
+            iseg(11.0, 5.0, 17.0, 5.0, istroke);
+            iseg(7.0, 19.0, 13.0, 19.0, istroke);
+            iseg(14.0, 5.0, 10.0, 19.0, istroke);
         }
         TextStyleIcon::Underline => {
-            painter.text(
-                center - egui::vec2(0.0, 2.0),
-                egui::Align2::CENTER_CENTER,
-                "U",
-                egui::FontId::proportional(16.0),
-                fg,
+            ipath(
+                &[
+                    (7.0, 5.0),
+                    (7.0, 10.0),
+                    (9.0, 14.0),
+                    (12.0, 15.0),
+                    (15.0, 14.0),
+                    (17.0, 10.0),
+                    (17.0, 5.0),
+                ],
+                istroke,
             );
-            line(icon_rect.bottom() - 4.0, 9.0);
+            iseg(5.0, 19.0, 19.0, 19.0, istroke);
         }
         TextStyleIcon::Color => {
-            painter.text(
-                center - egui::vec2(0.0, 3.0),
-                egui::Align2::CENTER_CENTER,
-                "A",
-                egui::FontId::proportional(16.0),
-                fg,
+            ipath(
+                &[
+                    (12.0, 21.0),
+                    (7.0, 18.0),
+                    (4.0, 13.0),
+                    (5.0, 7.0),
+                    (10.0, 3.0),
+                    (17.0, 4.0),
+                    (21.0, 9.0),
+                    (20.0, 15.0),
+                    (17.0, 18.0),
+                    (13.0, 18.0),
+                ],
+                istroke,
             );
-            painter.rect_filled(
-                egui::Rect::from_min_size(
-                    egui::pos2(center.x - 10.0, icon_rect.bottom() - 7.0),
-                    egui::vec2(20.0, 4.0),
-                ),
-                1.0,
-                accent,
-            );
+            painter.circle_filled(ip(8.0, 11.0), 1.2 * s, accent);
+            painter.circle_filled(ip(12.0, 8.0), 1.2 * s, accent);
+            painter.circle_filled(ip(17.0, 11.0), 1.2 * s, accent);
         }
         TextStyleIcon::Direction => {
-            line(icon_rect.top() + 7.0, 11.0);
-            line(icon_rect.center().y, 11.0);
-            line(icon_rect.bottom() - 7.0, 11.0);
-            painter.line_segment(
-                [
-                    egui::pos2(center.x, icon_rect.top() + 3.0),
-                    egui::pos2(center.x, icon_rect.bottom() - 3.0),
+            iseg(5.0, 20.0, 19.0, 20.0, istroke);
+            ipath(&[(17.0, 22.0), (19.0, 20.0), (17.0, 18.0)], istroke);
+            ipath(
+                &[
+                    (16.0, 4.0),
+                    (10.0, 4.0),
+                    (9.5, 6.0),
+                    (10.0, 8.0),
+                    (14.0, 8.0),
                 ],
-                egui::Stroke::new(1.2, fg),
+                istroke,
             );
+            iseg(14.0, 15.0, 14.0, 4.0, istroke_thin);
+            iseg(10.0, 15.0, 10.0, 4.0, istroke_thin);
         }
         TextStyleIcon::Align => {
-            line(icon_rect.top() + 7.0, 12.0);
-            line(icon_rect.center().y, 8.0);
-            line(icon_rect.bottom() - 7.0, 12.0);
+            iseg(4.0, 6.0, 20.0, 6.0, istroke);
+            iseg(4.0, 12.0, 14.0, 12.0, istroke);
+            iseg(4.0, 18.0, 18.0, 18.0, istroke);
         }
         TextStyleIcon::LineHeight => {
-            line(icon_rect.top() + 6.0, 12.0);
-            line(icon_rect.bottom() - 6.0, 12.0);
-            painter.line_segment(
-                [
-                    egui::pos2(center.x, icon_rect.top() + 9.0),
-                    egui::pos2(center.x, icon_rect.bottom() - 9.0),
-                ],
-                egui::Stroke::new(1.0, fg),
-            );
+            ipath(&[(3.0, 8.0), (6.0, 5.0), (9.0, 8.0)], istroke);
+            ipath(&[(3.0, 16.0), (6.0, 19.0), (9.0, 16.0)], istroke);
+            iseg(6.0, 5.0, 6.0, 19.0, istroke);
+            iseg(13.0, 6.0, 20.0, 6.0, istroke);
+            iseg(13.0, 12.0, 20.0, 12.0, istroke);
+            iseg(13.0, 18.0, 20.0, 18.0, istroke);
         }
     }
-    painter.text(
-        rect.center_bottom() - egui::vec2(0.0, 7.0),
-        egui::Align2::CENTER_CENTER,
-        label,
-        egui::FontId::proportional(10.0),
-        fg,
-    );
+    let bottom = rect.center_bottom() - egui::vec2(0.0, RIBBON_TEXT_H * 0.5);
+    if dropdown {
+        painter.text(
+            egui::pos2(rect.left() + 8.0, bottom.y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(10.0),
+            fg,
+        );
+        paint_dropdown_caret(&painter, egui::pos2(rect.right() - 9.0, bottom.y), fg);
+    } else {
+        painter.text(
+            egui::pos2(rect.left() + 8.0, bottom.y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(10.0),
+            fg,
+        );
+        if active {
+            painter.circle_filled(egui::pos2(rect.right() - 8.0, bottom.y), 2.5, fg);
+        }
+    }
 }
 
 fn style_toggle_button(
@@ -347,8 +658,18 @@ fn style_toggle_button(
     active: bool,
     accent: egui::Color32,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(58.0, 44.0), egui::Sense::click());
-    paint_text_style_box(ui, rect, icon, label, active, response.hovered(), accent);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(RIBBON_BOX_W, RIBBON_BOX_H), egui::Sense::click());
+    paint_text_style_box(
+        ui,
+        rect,
+        icon,
+        label,
+        active,
+        response.hovered(),
+        false,
+        accent,
+    );
     response
 }
 
@@ -365,7 +686,7 @@ fn style_menu_button<R>(
         .push_id(id_salt, |ui| {
             egui::containers::menu::MenuButton::from_button(
                 egui::Button::new("")
-                    .min_size(egui::vec2(58.0, 44.0))
+                    .min_size(egui::vec2(RIBBON_BOX_W, RIBBON_BOX_H))
                     .frame(false),
             )
             .ui(ui, content)
@@ -378,6 +699,7 @@ fn style_menu_button<R>(
         label,
         active,
         response.hovered(),
+        true,
         accent,
     );
     (response, inner)
@@ -447,7 +769,7 @@ impl ArchitectureDialog {
         export_status: &mut Option<String>,
     ) {
         let button_count = match self.ribbon_tab {
-            0 => 10,
+            0 => 19,
             1 => 1 + markd_ui_architecture::TemplateKind::all().len(),
             2 => 7,
             3 => 4,
@@ -457,7 +779,7 @@ impl ArchitectureDialog {
         ui.horizontal(|ui| {
             ui.add_space((ui.available_width() - row_width).max(0.0) * 0.5);
             ui.allocate_ui_with_layout(
-                egui::vec2(row_width, 48.0),
+                egui::vec2(row_width, RIBBON_BOX_H + 4.0),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
@@ -508,6 +830,7 @@ impl ArchitectureDialog {
                                     markd_ui_architecture::LayoutMode::Force,
                                 );
                             }
+                            self.draw_text_style_controls(ui, style);
                         }
                         1 => {
                             if ribbon_button(ui, "库", "打开图形库", true) {
@@ -635,7 +958,7 @@ impl ArchitectureDialog {
     }
 
     /// 开始页的文本样式条：字体、字号、粗斜下划线、颜色、方向、对齐、行高。
-    fn draw_text_style_bar(
+    fn draw_text_style_controls(
         &mut self,
         ui: &mut egui::Ui,
         style: &markd_ui_architecture::ArchitectureStyle,
@@ -725,130 +1048,105 @@ impl ArchitectureDialog {
             .and_then(|n| n.style.underline)
             .unwrap_or(false);
 
-        let row_width = 9.0 * 58.0 + 8.0 * 4.0;
-        ui.horizontal(|ui| {
-            ui.add_space((ui.available_width() - row_width).max(0.0) * 0.5);
-            ui.allocate_ui_with_layout(
-                egui::vec2(row_width, 48.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
 
-                    style_menu_button(
-                        ui,
-                        TextStyleIcon::Font,
-                        short_font_label(&family),
-                        false,
-                        accent,
-                        "arch_font_family",
-                        |ui| {
-                            for name in fonts {
-                                ui.selectable_value(&mut family, name.to_string(), name);
-                            }
-                        },
-                    );
-                    style_menu_button(
-                        ui,
-                        TextStyleIcon::Size,
-                        &format!("{}", font_size.round() as i32),
-                        false,
-                        accent,
-                        "arch_font_size",
-                        |ui| {
-                            for size in [13.0_f32, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 36.0] {
-                                ui.selectable_value(
-                                    &mut font_size,
-                                    size,
-                                    format!("{}px", size as i32),
-                                );
-                            }
-                        },
-                    );
-                    if style_toggle_button(ui, TextStyleIcon::Bold, "加粗", bold, accent).clicked()
-                    {
-                        self.apply_text_style(|s| s.bold = Some(!bold));
-                    }
-                    if style_toggle_button(ui, TextStyleIcon::Italic, "斜体", italic, accent)
-                        .clicked()
-                    {
-                        self.apply_text_style(|s| s.italic = Some(!italic));
-                    }
-                    if style_toggle_button(
-                        ui,
-                        TextStyleIcon::Underline,
-                        "下划线",
-                        underline,
-                        accent,
-                    )
-                    .clicked()
-                    {
-                        self.apply_text_style(|s| s.underline = Some(!underline));
-                    }
-                    style_menu_button(
-                        ui,
-                        TextStyleIcon::Color,
-                        "颜色",
-                        false,
-                        color,
-                        "arch_text_color",
-                        |ui| {
-                            ui.color_edit_button_srgba(&mut color);
-                        },
-                    );
-                    style_menu_button(
-                        ui,
-                        TextStyleIcon::Direction,
-                        match direction {
-                            TextDirection::Horizontal => "横向",
-                            TextDirection::VerticalLtr => "竖→",
-                            TextDirection::VerticalRtl => "竖←",
-                        },
-                        false,
-                        accent,
-                        "arch_text_direction",
-                        |ui| {
-                            for value in TextDirection::all() {
-                                ui.selectable_value(&mut direction, value, value.label());
-                            }
-                        },
-                    );
-                    style_menu_button(
-                        ui,
-                        TextStyleIcon::Align,
-                        match align {
-                            0 => "左",
-                            1 => "居中",
-                            2 => "右",
-                            3 => "顶",
-                            4 => "垂中",
-                            _ => "底",
-                        },
-                        false,
-                        accent,
-                        "arch_text_align",
-                        |ui| {
-                            for (i, label) in align_labels.iter().enumerate() {
-                                ui.selectable_value(&mut align, i, *label);
-                            }
-                        },
-                    );
-                    style_menu_button(
-                        ui,
-                        TextStyleIcon::LineHeight,
-                        &format!("{line_height:.2}"),
-                        false,
-                        accent,
-                        "arch_line_height",
-                        |ui| {
-                            for value in [1.0_f32, 1.25, 1.5, 2.0] {
-                                ui.selectable_value(&mut line_height, value, format!("{value:.2}"));
-                            }
-                        },
-                    );
-                },
-            );
-        });
-
+        style_menu_button(
+            ui,
+            TextStyleIcon::Font,
+            short_font_label(&family),
+            false,
+            accent,
+            "arch_font_family",
+            |ui| {
+                for name in fonts {
+                    ui.selectable_value(&mut family, name.to_string(), name);
+                }
+            },
+        );
+        style_menu_button(
+            ui,
+            TextStyleIcon::Size,
+            &format!("{}", font_size.round() as i32),
+            false,
+            accent,
+            "arch_font_size",
+            |ui| {
+                for size in [13.0_f32, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 36.0] {
+                    ui.selectable_value(&mut font_size, size, format!("{}px", size as i32));
+                }
+            },
+        );
+        if style_toggle_button(ui, TextStyleIcon::Bold, "加粗", bold, accent).clicked() {
+            self.apply_text_style(|s| s.bold = Some(!bold));
+        }
+        if style_toggle_button(ui, TextStyleIcon::Italic, "斜体", italic, accent).clicked() {
+            self.apply_text_style(|s| s.italic = Some(!italic));
+        }
+        if style_toggle_button(ui, TextStyleIcon::Underline, "下划线", underline, accent).clicked()
+        {
+            self.apply_text_style(|s| s.underline = Some(!underline));
+        }
+        style_menu_button(
+            ui,
+            TextStyleIcon::Color,
+            "颜色",
+            false,
+            color,
+            "arch_text_color",
+            |ui| {
+                ui.color_edit_button_srgba(&mut color);
+            },
+        );
+        style_menu_button(
+            ui,
+            TextStyleIcon::Direction,
+            match direction {
+                TextDirection::Horizontal => "横向",
+                TextDirection::VerticalLtr => "竖→",
+                TextDirection::VerticalRtl => "竖←",
+            },
+            false,
+            accent,
+            "arch_text_direction",
+            |ui| {
+                for value in TextDirection::all() {
+                    ui.selectable_value(&mut direction, value, value.label());
+                }
+            },
+        );
+        style_menu_button(
+            ui,
+            TextStyleIcon::Align,
+            match align {
+                0 => "左",
+                1 => "居中",
+                2 => "右",
+                3 => "顶",
+                4 => "垂中",
+                _ => "底",
+            },
+            false,
+            accent,
+            "arch_text_align",
+            |ui| {
+                for (i, label) in align_labels.iter().enumerate() {
+                    ui.selectable_value(&mut align, i, *label);
+                }
+            },
+        );
+        style_menu_button(
+            ui,
+            TextStyleIcon::LineHeight,
+            &format!("{line_height:.2}"),
+            false,
+            accent,
+            "arch_line_height",
+            |ui| {
+                for value in [1.0_f32, 1.25, 1.5, 2.0] {
+                    ui.selectable_value(&mut line_height, value, format!("{value:.2}"));
+                }
+            },
+        );
         if family != family_before {
             self.apply_text_style(|s| s.font_family = Some(family));
         }
@@ -2252,10 +2550,6 @@ impl MarkdApp {
                 });
                 ui.separator();
                 d.draw_ribbon(ui, &style, &mut export_status);
-                if d.ribbon_tab == 0 {
-                    ui.separator();
-                    d.draw_text_style_bar(ui, &style);
-                }
                 ui.separator();
 
                 // 先在外层量一次工作区尺寸：Horizontal 里 available_height 会被前一个子 UI 消耗，
