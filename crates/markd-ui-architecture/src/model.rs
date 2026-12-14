@@ -193,22 +193,104 @@ impl NodeShape {
 }
 
 /// 节点级样式覆盖：None 表示跟随全局主题/形状默认样式。
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct NodeStyleOverride {
     pub fill: Option<Color32>,
     pub stroke: Option<Color32>,
     pub corner_radius: Option<f32>,
     pub shadow: Option<Color32>,
     pub font_size: Option<f32>,
+    pub font_family: Option<String>,
+    pub text_color: Option<Color32>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    pub text_direction: Option<TextDirection>,
+    pub h_align: Option<TextAlignH>,
+    pub v_align: Option<TextAlignV>,
+    pub line_height: Option<f32>,
+}
+
+/// 节点文本方向。竖向两种方向只决定字符流顺序，不旋转字形。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextDirection {
+    Horizontal,
+    VerticalLtr,
+    VerticalRtl,
+}
+
+impl TextDirection {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Horizontal => "横向文本",
+            Self::VerticalLtr => "竖向文本（左→右）",
+            Self::VerticalRtl => "竖向文本（右→左）",
+        }
+    }
+
+    pub fn all() -> [Self; 3] {
+        [Self::Horizontal, Self::VerticalLtr, Self::VerticalRtl]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAlignH {
+    Left,
+    Center,
+    Right,
+}
+
+impl TextAlignH {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Left => "左对齐",
+            Self::Center => "水平居中",
+            Self::Right => "右对齐",
+        }
+    }
+
+    pub fn all() -> [Self; 3] {
+        [Self::Left, Self::Center, Self::Right]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAlignV {
+    Top,
+    Center,
+    Bottom,
+}
+
+impl TextAlignV {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Top => "顶端对齐",
+            Self::Center => "垂直居中",
+            Self::Bottom => "底端对齐",
+        }
+    }
+
+    pub fn all() -> [Self; 3] {
+        [Self::Top, Self::Center, Self::Bottom]
+    }
 }
 
 impl NodeStyleOverride {
-    pub fn is_empty(self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.fill.is_none()
             && self.stroke.is_none()
             && self.corner_radius.is_none()
             && self.shadow.is_none()
             && self.font_size.is_none()
+            && self.font_family.is_none()
+            && self.text_color.is_none()
+            && self.bold.is_none()
+            && self.italic.is_none()
+            && self.underline.is_none()
+            && self.text_direction.is_none()
+            && self.h_align.is_none()
+            && self.v_align.is_none()
+            && self.line_height.is_none()
     }
 }
 

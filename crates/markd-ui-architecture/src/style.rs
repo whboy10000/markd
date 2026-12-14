@@ -92,7 +92,7 @@ impl ArchitectureStyle {
             shadow: alpha(Color32::BLACK, if is_dark { 80 } else { 26 }),
             shadow_offset: if is_dark { 3.0 } else { 2.5 },
             corner_radius: 10.0,
-            font_size: 15.0,
+            font_size: 13.0,
             node_padding: 14.0,
             shape_fill,
             shape_stroke,

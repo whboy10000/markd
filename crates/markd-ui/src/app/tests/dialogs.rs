@@ -26,6 +26,8 @@ fn architecture_dialog_has_editor_layout() {
     app.home = false;
     app.open_architecture_dialog();
     app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = true;
+    app.architecture_dialog.drawer_open = true;
 
     let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     for _ in 0..3 {
@@ -46,19 +48,6 @@ fn architecture_dialog_has_editor_layout() {
         "样式",
         "导出",
         "快捷功能",
-        "打开图形库",
-        "智能对齐吸附",
-        "网格吸附",
-        "显示小地图",
-        "撤销",
-        "重做",
-        "复制",
-        "粘贴",
-        "分组(Ctrl+G)",
-        "背景框",
-        "便签",
-        "树形布局",
-        "力导向布局",
         "模板（替换当前图，可撤销）",
         "三层架构",
         "微服务拓扑",
@@ -67,6 +56,133 @@ fn architecture_dialog_has_editor_layout() {
     ] {
         assert!(labels.contains(&want), "架构图窗口应含「{want}」");
     }
+    for want in ["字数：", "图形数：", "100%"] {
+        assert!(
+            labels.iter().any(|label| label.contains(want)),
+            "底部状态栏应含「{want}」"
+        );
+    }
+    for want in [
+        "撤销",
+        "重做",
+        "复制",
+        "粘贴",
+        "分组",
+        "背景框",
+        "便签",
+        "树形布局",
+        "力导向布局",
+        "思源黑",
+        "13",
+        "横向",
+        "1.25",
+    ] {
+        assert!(
+            labels.iter().any(|label| label.contains(want)),
+            "开始页 Ribbon 应含「{want}」"
+        );
+    }
+}
+
+#[test]
+fn architecture_style_ribbon_shows_canvas_toggles() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = true;
+    app.architecture_dialog.drawer_open = true;
+    app.architecture_dialog.ribbon_tab = 2;
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<&str> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    for want in [
+        "点阵背景",
+        "智能对齐吸附",
+        "网格吸附",
+        "显示小地图",
+        "取样式",
+        "刷样式",
+        "清样式",
+    ] {
+        assert!(
+            labels.iter().any(|label| label.contains(want)),
+            "样式页 Ribbon 应含「{want}」"
+        );
+    }
+}
+
+#[test]
+fn architecture_status_bar_survives_drawer_collapse() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = true;
+    app.architecture_dialog.drawer_open = true;
+    app.architecture_dialog.drawer_open = false;
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<&str> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    for want in ["字数：", "图形数：", "100%", "复位"] {
+        assert!(
+            labels.iter().any(|label| label.contains(want)),
+            "抽屉折叠后状态栏仍应含「{want}」"
+        );
+    }
+}
+
+#[test]
+fn architecture_panels_start_collapsed_as_edge_handles() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<&str> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.contains(&"›"), "左侧应保留图形库展开把手");
+    assert!(labels.contains(&"‹"), "右侧应保留快捷功能展开把手");
+    assert!(!labels.contains(&"基础图形"), "图形库默认应收起");
+    assert!(!labels.contains(&"快捷功能"), "快捷功能默认应收起");
 }
 
 #[test]
@@ -77,6 +193,8 @@ fn architecture_shape_library_tab_renders_presets() {
     app.home = false;
     app.open_architecture_dialog();
     app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = true;
+    app.architecture_dialog.drawer_open = true;
     app.architecture_dialog.ribbon_tab = 1;
 
     let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
@@ -116,6 +234,8 @@ fn architecture_library_panel_can_collapse() {
     app.home = false;
     app.open_architecture_dialog();
     app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = true;
+    app.architecture_dialog.drawer_open = true;
     app.architecture_dialog.library_open = false;
 
     let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
@@ -130,7 +250,7 @@ fn architecture_library_panel_can_collapse() {
             _ => None,
         })
         .collect();
-    assert!(labels.contains(&"图形库"), "折叠后应保留带文字的展开按钮");
+    assert!(labels.contains(&"›"), "折叠后应保留边缘展开把手");
     assert!(!labels.contains(&"基础图形"), "折叠后不应再画图形库内容");
 }
 
@@ -142,6 +262,8 @@ fn architecture_property_panel_shows_selected_node_fields() {
     app.home = false;
     app.open_architecture_dialog();
     app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = true;
+    app.architecture_dialog.drawer_open = true;
     let id = app.architecture_dialog.graph.nodes().next().unwrap().0;
     app.architecture_dialog.canvas.selected = Some(id);
     app.architecture_dialog.canvas.selected_nodes.insert(id);
@@ -171,6 +293,8 @@ fn architecture_export_tab_renders_mermaid_controls() {
     app.home = false;
     app.open_architecture_dialog();
     app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = true;
+    app.architecture_dialog.drawer_open = true;
     app.architecture_dialog.ribbon_tab = 3;
 
     let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);

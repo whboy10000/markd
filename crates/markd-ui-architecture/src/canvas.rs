@@ -126,6 +126,8 @@ pub struct ArchitectureCanvas {
     pub grid_snap_enabled: bool,
     /// 是否显示右下角小地图。
     pub minimap_open: bool,
+    /// 画布底纹。
+    pub background: CanvasBackground,
     drag: Option<DragState>,
     link: Option<LinkState>,
     editing: Option<TextEditState>,
@@ -163,6 +165,7 @@ impl Default for ArchitectureCanvas {
             snap_enabled: true,
             grid_snap_enabled: false,
             minimap_open: true,
+            background: CanvasBackground::Dots,
             drag: None,
             link: None,
             editing: None,
@@ -181,8 +184,52 @@ impl Default for ArchitectureCanvas {
     }
 }
 
+/// 画布底纹。空白与条纹是用户明确要求的两种；其余作为补充预设。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CanvasBackground {
+    /// 当前默认的点阵底纹。
+    #[default]
+    Dots,
+    /// 完全空白，只有主题底色。
+    Blank,
+    /// 细密条纹网格（参考截图的网格纸）。
+    Stripes,
+    /// 明显的方格线。
+    Grid,
+    /// 交替明暗的棋盘格。
+    Checker,
+}
+
+impl CanvasBackground {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dots => "点阵背景",
+            Self::Blank => "空白背景",
+            Self::Stripes => "条纹背景",
+            Self::Grid => "方格背景",
+            Self::Checker => "棋盘背景",
+        }
+    }
+
+    pub fn all() -> [Self; 5] {
+        [
+            Self::Dots,
+            Self::Blank,
+            Self::Stripes,
+            Self::Grid,
+            Self::Checker,
+        ]
+    }
+
+    pub fn next(self) -> Self {
+        let all = Self::all();
+        let i = all.iter().position(|v| *v == self).unwrap_or(0);
+        all[(i + 1) % all.len()]
+    }
+}
+
 /// 从侧栏拖入画布时显示的节点预览。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NodeGhost {
     pub shape: crate::NodeShape,
     pub size: Vec2,
@@ -264,13 +311,13 @@ impl ArchitectureCanvas {
         let Some(node) = id.and_then(|id| graph.node(id)) else {
             return false;
         };
-        self.style_brush = Some(node.style);
+        self.style_brush = Some(node.style.clone());
         true
     }
 
     /// 把暂存的样式刷到当前多选节点。
     pub fn apply_style_brush(&mut self, graph: &mut ArchitectureGraph) -> bool {
-        let Some(brush) = self.style_brush else {
+        let Some(brush) = self.style_brush.clone() else {
             return false;
         };
         if self.selected_nodes.is_empty() {
@@ -281,7 +328,7 @@ impl ArchitectureCanvas {
         for id in &self.selected_nodes {
             if let Some(node) = graph.node_mut(*id) {
                 if node.style != brush {
-                    node.style = brush;
+                    node.style = brush.clone();
                     changed = true;
                 }
             }
@@ -707,7 +754,14 @@ impl ArchitectureCanvas {
             ..Default::default()
         };
         let painter = ui.painter().with_clip_rect(rect);
-        Self::draw_grid(&painter, rect, style, canvas.pan, canvas.zoom);
+        Self::draw_background(
+            &painter,
+            rect,
+            style,
+            canvas.pan,
+            canvas.zoom,
+            canvas.background,
+        );
         Self::draw_frames(&painter, graph, style, &canvas);
         Self::draw_groups(&painter, graph, style, &canvas);
         Self::draw_edges(&painter, graph, style, &canvas, None);
@@ -1093,7 +1147,7 @@ impl ArchitectureCanvas {
             }
         }
 
-        Self::draw_grid(&painter, rect, style, self.pan, self.zoom);
+        Self::draw_background(&painter, rect, style, self.pan, self.zoom, self.background);
         Self::draw_frames(&painter, graph, style, self);
         Self::draw_groups(&painter, graph, style, self);
         Self::draw_guides(&painter, style, self);
@@ -1413,7 +1467,7 @@ impl ArchitectureCanvas {
         pointer: Option<Pos2>,
         canvas: &Self,
     ) {
-        let (Some(pointer), Some(ghost)) = (pointer, canvas.ghost) else {
+        let (Some(pointer), Some(ghost)) = (pointer, canvas.ghost.clone()) else {
             return;
         };
         if !canvas_rect.contains(pointer) {
@@ -1628,24 +1682,187 @@ impl ArchitectureCanvas {
         }
     }
 
-    fn draw_grid(
+    fn draw_background(
         painter: &egui::Painter,
         rect: Rect,
         style: &ArchitectureStyle,
         pan: Vec2,
         zoom: f32,
+        background: CanvasBackground,
     ) {
         painter.rect_filled(rect, 0.0, style.background);
-        // 点阵网格比实线更轻，节点和连线叠上去后不会互相抢视觉。
-        let step = (style.grid_step * zoom).max(12.0);
-        let mut x = rect.left() + pan.x.rem_euclid(step);
-        while x <= rect.right() {
-            let mut y = rect.top() + pan.y.rem_euclid(step);
-            while y <= rect.bottom() {
-                painter.circle_filled(pos2(x, y), 1.0, style.grid);
-                y += step;
+        match background {
+            CanvasBackground::Blank => {}
+            CanvasBackground::Dots => {
+                let step = (style.grid_step * zoom).max(12.0);
+                let mut x = rect.left() + pan.x.rem_euclid(step);
+                while x <= rect.right() {
+                    let mut y = rect.top() + pan.y.rem_euclid(step);
+                    while y <= rect.bottom() {
+                        painter.circle_filled(pos2(x, y), 1.0, style.grid);
+                        y += step;
+                    }
+                    x += step;
+                }
             }
-            x += step;
+            CanvasBackground::Stripes | CanvasBackground::Grid => {
+                let step = if background == CanvasBackground::Stripes {
+                    (style.grid_step * 0.5 * zoom).max(10.0)
+                } else {
+                    (style.grid_step * zoom).max(16.0)
+                };
+                let stroke = Stroke::new(1.0, style.grid);
+                let major = Stroke::new(
+                    1.0,
+                    Color32::from_rgba_unmultiplied(
+                        style.grid.r(),
+                        style.grid.g(),
+                        style.grid.b(),
+                        (style.grid.a() as f32 * 1.6).min(255.0) as u8,
+                    ),
+                );
+                let mut i = 0usize;
+                let mut x = rect.left() + pan.x.rem_euclid(step);
+                while x <= rect.right() {
+                    painter.line_segment(
+                        [pos2(x, rect.top()), pos2(x, rect.bottom())],
+                        if i % 5 == 0 { major } else { stroke },
+                    );
+                    i += 1;
+                    x += step;
+                }
+                let mut j = 0usize;
+                let mut y = rect.top() + pan.y.rem_euclid(step);
+                while y <= rect.bottom() {
+                    painter.line_segment(
+                        [pos2(rect.left(), y), pos2(rect.right(), y)],
+                        if j % 5 == 0 { major } else { stroke },
+                    );
+                    j += 1;
+                    y += step;
+                }
+            }
+            CanvasBackground::Checker => {
+                let step = (style.grid_step * zoom).max(20.0);
+                let tint = Color32::from_rgba_unmultiplied(
+                    style.grid.r(),
+                    style.grid.g(),
+                    style.grid.b(),
+                    22,
+                );
+                let start_x = rect.left() + pan.x.rem_euclid(step * 2.0) - step * 2.0;
+                let start_y = rect.top() + pan.y.rem_euclid(step * 2.0) - step * 2.0;
+                let mut row = 0isize;
+                let mut y = start_y;
+                while y < rect.bottom() {
+                    let mut col = 0isize;
+                    let mut x = start_x;
+                    while x < rect.right() {
+                        if (row + col) % 2 == 0 {
+                            painter.rect_filled(
+                                Rect::from_min_size(pos2(x, y), vec2(step, step)),
+                                0.0,
+                                tint,
+                            );
+                        }
+                        col += 1;
+                        x += step;
+                    }
+                    row += 1;
+                    y += step;
+                }
+            }
+        }
+    }
+
+    fn draw_node_text(
+        painter: &egui::Painter,
+        rect: Rect,
+        node: &crate::ArchNode,
+        style: &ArchitectureStyle,
+        zoom: f32,
+    ) {
+        use crate::{TextAlignH, TextAlignV, TextDirection};
+
+        let font_size = node
+            .style
+            .font_size
+            .unwrap_or(style.font_size)
+            .max(8.0)
+            .min(72.0)
+            * zoom.clamp(0.4, 2.4);
+        let color = node.style.text_color.unwrap_or(style.text);
+        // egui 0.37 内置只有 proportional / monospace 两族；免费商用字体名先做语义分组，
+        // 后续加载真实字体时这里直接换成 FontFamily::Name 即可。
+        let font_id = match node.style.font_family.as_deref() {
+            Some("等宽字体") | Some("思源等宽") => FontId::monospace(font_size),
+            // 当前 egui 0.37 未预置衬线族；思源宋体先走 proportional，加载真实字体后改 Name。
+            Some("衬线字体") | Some("思源宋体") | Some("霞鹜文楷") => {
+                FontId::proportional(font_size)
+            }
+            _ => FontId::proportional(font_size),
+        };
+        let direction = node
+            .style
+            .text_direction
+            .unwrap_or(TextDirection::Horizontal);
+        let h_align = node.style.h_align.unwrap_or(TextAlignH::Center);
+        let v_align = node.style.v_align.unwrap_or(TextAlignV::Center);
+        let line_height = node.style.line_height.unwrap_or(1.25).clamp(0.8, 3.0);
+
+        let raw_lines: Vec<String> = match direction {
+            TextDirection::Horizontal => node.text.lines().map(str::to_string).collect(),
+            TextDirection::VerticalLtr => node.text.chars().map(|c| c.to_string()).collect(),
+            TextDirection::VerticalRtl => node.text.chars().rev().map(|c| c.to_string()).collect(),
+        };
+        let wrap = if direction == TextDirection::Horizontal {
+            (rect.width() - style.node_padding * 2.0 * zoom).max(24.0)
+        } else {
+            f32::INFINITY
+        };
+        let mut galleys = Vec::new();
+        for line in raw_lines {
+            galleys.push(painter.layout(line, font_id.clone(), color, wrap));
+        }
+        if galleys.is_empty() {
+            return;
+        }
+
+        let extra = font_size * (line_height - 1.0);
+        let total_h: f32 = galleys.iter().map(|g| g.rect.height()).sum::<f32>()
+            + extra * (galleys.len().saturating_sub(1) as f32);
+        let pad = style.node_padding * zoom;
+        let mut y = match v_align {
+            TextAlignV::Top => rect.top() + pad,
+            TextAlignV::Center => rect.center().y - total_h * 0.5,
+            TextAlignV::Bottom => rect.bottom() - pad - total_h,
+        };
+        let bold = node.style.bold.unwrap_or(false);
+        let italic = node.style.italic.unwrap_or(false);
+        let underline = node.style.underline.unwrap_or(false);
+        let underline_stroke = Stroke::new(1.0, color);
+        for galley in galleys {
+            let x = match h_align {
+                TextAlignH::Left => rect.left() + pad,
+                TextAlignH::Center => rect.center().x - galley.rect.width() * 0.5,
+                TextAlignH::Right => rect.right() - pad - galley.rect.width(),
+            };
+            let draw_x = x + if italic { 1.0 } else { 0.0 };
+            if bold {
+                painter.galley(pos2(draw_x + 0.6, y), galley.clone(), color);
+            }
+            painter.galley(pos2(draw_x, y), galley.clone(), color);
+            if underline {
+                let bottom = y + galley.rect.height() - 1.0;
+                painter.line_segment(
+                    [
+                        pos2(draw_x, bottom),
+                        pos2(draw_x + galley.rect.width(), bottom),
+                    ],
+                    underline_stroke,
+                );
+            }
+            y += galley.rect.height() + extra;
         }
     }
 
@@ -2099,20 +2316,7 @@ impl ArchitectureCanvas {
                 _ => {}
             }
 
-            // 长节点名按卡片宽度换行；之前 layout_no_wrap 会直接画到卡片外面。
-            let font_size =
-                node.style.font_size.unwrap_or(style.font_size) * canvas.zoom.clamp(0.4, 2.4);
-            let wrap = (rect.width() - style.node_padding * 2.0 * scale).max(24.0);
-            let galley = painter.layout(
-                node.text.clone(),
-                FontId::proportional(font_size),
-                style.text,
-                wrap,
-            );
-            let text_pos = Align2::CENTER_CENTER
-                .anchor_size(rect.center(), galley.size())
-                .min;
-            painter.galley(text_pos, galley, style.text);
+            Self::draw_node_text(&painter, rect, node, style, canvas.zoom);
 
             if canvas.selected == Some(id) {
                 painter.rect_stroke(

@@ -2,6 +2,48 @@ use super::*;
 use egui::{Color32, Pos2, Rect, Vec2, emath::TSTransform, pos2, vec2};
 
 #[test]
+fn text_style_roundtrips_through_source() {
+    let mut graph = ArchitectureGraph::sample();
+    let id = graph.nodes().next().unwrap().0;
+    if let Some(node) = graph.node_mut(id) {
+        node.style.font_family = Some("思源黑体".to_string());
+        node.style.font_size = Some(13.0);
+        node.style.bold = Some(true);
+        node.style.italic = Some(true);
+        node.style.underline = Some(true);
+        node.style.text_color = Some(Color32::RED);
+        node.style.text_direction = Some(TextDirection::VerticalRtl);
+        node.style.h_align = Some(TextAlignH::Right);
+        node.style.v_align = Some(TextAlignV::Bottom);
+        node.style.line_height = Some(1.25);
+    }
+    let source = graph.to_source();
+    let parsed = ArchitectureGraph::from_source(&source);
+    let restored = parsed.nodes().next().unwrap().1.style.clone();
+    assert_eq!(restored.font_family.as_deref(), Some("思源黑体"));
+    assert_eq!(restored.font_size, Some(13.0));
+    assert_eq!(restored.bold, Some(true));
+    assert_eq!(restored.italic, Some(true));
+    assert_eq!(restored.underline, Some(true));
+    assert_eq!(restored.text_color, Some(Color32::RED));
+    assert_eq!(restored.text_direction, Some(TextDirection::VerticalRtl));
+    assert_eq!(restored.h_align, Some(TextAlignH::Right));
+    assert_eq!(restored.v_align, Some(TextAlignV::Bottom));
+    assert_eq!(restored.line_height, Some(1.25));
+}
+
+#[test]
+fn canvas_backgrounds_include_blank_and_stripes() {
+    let labels: Vec<&str> = CanvasBackground::all()
+        .into_iter()
+        .map(CanvasBackground::label)
+        .collect();
+    assert!(labels.contains(&"空白背景"));
+    assert!(labels.contains(&"条纹背景"));
+    assert_eq!(CanvasBackground::Checker.next(), CanvasBackground::Dots);
+}
+
+#[test]
 fn graph_uses_slotmap_keys_and_keeps_edges_valid() {
     let mut g = ArchitectureGraph::new();
     let a = g.add_node(vec2(0.0, 0.0), "入口", NodeShape::Rounded);
@@ -308,8 +350,9 @@ fn node_style_override_roundtrips_through_source() {
         corner_radius: Some(18.0),
         shadow: Some(Color32::from_rgba_unmultiplied(0, 0, 0, 90)),
         font_size: Some(20.0),
+        ..Default::default()
     };
-    graph.node_mut(id).unwrap().style = style;
+    graph.node_mut(id).unwrap().style = style.clone();
 
     let source = graph.to_source();
     assert!(source.contains("@style"), "{source}");
@@ -326,7 +369,7 @@ fn format_brush_copies_style_to_selection() {
         font_size: Some(22.0),
         ..Default::default()
     };
-    graph.node_mut(source).unwrap().style = style;
+    graph.node_mut(source).unwrap().style = style.clone();
     let target = graph.add_node(vec2(220.0, 0.0), "目标", NodeShape::Rect);
 
     let mut canvas = ArchitectureCanvas::default();

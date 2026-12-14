@@ -7,8 +7,10 @@ use super::*;
 const ARCH_DRAWER_W: f32 = 220.0;
 /// 画布左侧图形库宽度；折叠后只留一条竖向入口。
 const ARCH_LIB_W: f32 = 236.0;
-/// 折叠后保留带文字的按钮，宽度要能放下「图形库」三个字。
-const ARCH_LIB_COLLAPSED_W: f32 = 84.0;
+/// 两侧抽屉折叠后的边缘把手宽度。
+const ARCH_EDGE_W: f32 = 24.0;
+/// 底部状态栏高度；工作区高度要扣掉它，否则会被画布吃光。
+const ARCH_STATUS_H: f32 = 28.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShapeIcon {
@@ -126,6 +128,261 @@ fn preset_style(item: ShapePreset) -> markd_ui_architecture::NodeStyleOverride {
     }
 }
 
+/// 底部状态栏的视图导航按钮：外框 + 内框，和参考图的嵌套方框一致。
+fn view_nav_button(ui: &mut egui::Ui, open: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
+    let color = if response.hovered() || open {
+        ui.visuals().widgets.active.fg_stroke.color
+    } else {
+        ui.visuals().widgets.inactive.fg_stroke.color
+    };
+    let stroke = egui::Stroke::new(1.4, color);
+    let painter = ui.painter();
+    painter.rect_stroke(rect.shrink(1.0), 2.0, stroke, egui::StrokeKind::Inside);
+    painter.rect_stroke(rect.shrink(6.0), 1.0, stroke, egui::StrokeKind::Inside);
+    response
+        .on_hover_text(if open {
+            "关闭视图导航"
+        } else {
+            "打开视图导航"
+        })
+        .clicked()
+}
+
+fn ribbon_button(ui: &mut egui::Ui, glyph: &str, label: &str, enabled: bool) -> bool {
+    let text = egui::RichText::new(format!("{glyph}\n{label}")).size(11.0);
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(text)
+            .min_size(egui::vec2(58.0, 44.0))
+            .frame(true),
+    )
+    .clicked()
+}
+
+#[derive(Clone, Copy)]
+enum TextStyleIcon {
+    Font,
+    Size,
+    Bold,
+    Italic,
+    Underline,
+    Color,
+    Direction,
+    Align,
+    LineHeight,
+}
+
+fn short_font_label(name: &str) -> &'static str {
+    match name {
+        "思源黑体" => "思源黑",
+        "思源宋体" => "思源宋",
+        "思源等宽" | "等宽字体" => "等宽",
+        "阿里普惠体" | "阿里普惠体3" => "阿里",
+        "鸿蒙黑体" | "HarmonyOS Sans" => "鸿蒙",
+        "MiSans" => "Mi",
+        "OPPO Sans" => "OPPO",
+        "霞鹜文楷" => "文楷",
+        "站酷快乐体" => "快乐",
+        "站酷高端黑" => "高端黑",
+        "得意黑" => "得意",
+        "庞门正道标题体" => "庞门",
+        _ => "衬线",
+    }
+}
+
+fn paint_text_style_box(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    icon: TextStyleIcon,
+    label: &str,
+    active: bool,
+    hovered: bool,
+    accent: egui::Color32,
+) {
+    let visuals = ui.visuals();
+    let fg = visuals.widgets.active.fg_stroke.color;
+    let bg = if active {
+        visuals.selection.bg_fill
+    } else if hovered {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        visuals.widgets.inactive.bg_fill
+    };
+    let stroke = egui::Stroke::new(
+        1.0,
+        if active {
+            fg
+        } else {
+            visuals.widgets.noninteractive.bg_stroke.color
+        },
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5.0, bg);
+    painter.rect_stroke(rect, 5.0, stroke, egui::StrokeKind::Inside);
+
+    let icon_rect = egui::Rect::from_min_size(
+        rect.min + egui::vec2(5.0, 2.0),
+        egui::vec2(rect.width() - 10.0, 25.0),
+    );
+    let center = icon_rect.center();
+    let line = |y: f32, half_w: f32| {
+        painter.line_segment(
+            [
+                egui::pos2(center.x - half_w, y),
+                egui::pos2(center.x + half_w, y),
+            ],
+            egui::Stroke::new(1.6, fg),
+        );
+    };
+    match icon {
+        TextStyleIcon::Font => {
+            painter.text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                "Aa",
+                egui::FontId::proportional(15.0),
+                fg,
+            );
+        }
+        TextStyleIcon::Size => {
+            line(icon_rect.top() + 7.0, 11.0);
+            line(icon_rect.center().y, 7.0);
+            line(icon_rect.bottom() - 7.0, 13.0);
+        }
+        TextStyleIcon::Bold => {
+            painter.text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                "B",
+                egui::FontId::proportional(18.0),
+                fg,
+            );
+        }
+        TextStyleIcon::Italic => {
+            painter.line_segment(
+                [
+                    egui::pos2(center.x + 4.0, icon_rect.top() + 4.0),
+                    egui::pos2(center.x - 4.0, icon_rect.bottom() - 4.0),
+                ],
+                egui::Stroke::new(2.0, fg),
+            );
+            painter.text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                "I",
+                egui::FontId::proportional(15.0),
+                fg,
+            );
+        }
+        TextStyleIcon::Underline => {
+            painter.text(
+                center - egui::vec2(0.0, 2.0),
+                egui::Align2::CENTER_CENTER,
+                "U",
+                egui::FontId::proportional(16.0),
+                fg,
+            );
+            line(icon_rect.bottom() - 4.0, 9.0);
+        }
+        TextStyleIcon::Color => {
+            painter.text(
+                center - egui::vec2(0.0, 3.0),
+                egui::Align2::CENTER_CENTER,
+                "A",
+                egui::FontId::proportional(16.0),
+                fg,
+            );
+            painter.rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(center.x - 10.0, icon_rect.bottom() - 7.0),
+                    egui::vec2(20.0, 4.0),
+                ),
+                1.0,
+                accent,
+            );
+        }
+        TextStyleIcon::Direction => {
+            line(icon_rect.top() + 7.0, 11.0);
+            line(icon_rect.center().y, 11.0);
+            line(icon_rect.bottom() - 7.0, 11.0);
+            painter.line_segment(
+                [
+                    egui::pos2(center.x, icon_rect.top() + 3.0),
+                    egui::pos2(center.x, icon_rect.bottom() - 3.0),
+                ],
+                egui::Stroke::new(1.2, fg),
+            );
+        }
+        TextStyleIcon::Align => {
+            line(icon_rect.top() + 7.0, 12.0);
+            line(icon_rect.center().y, 8.0);
+            line(icon_rect.bottom() - 7.0, 12.0);
+        }
+        TextStyleIcon::LineHeight => {
+            line(icon_rect.top() + 6.0, 12.0);
+            line(icon_rect.bottom() - 6.0, 12.0);
+            painter.line_segment(
+                [
+                    egui::pos2(center.x, icon_rect.top() + 9.0),
+                    egui::pos2(center.x, icon_rect.bottom() - 9.0),
+                ],
+                egui::Stroke::new(1.0, fg),
+            );
+        }
+    }
+    painter.text(
+        rect.center_bottom() - egui::vec2(0.0, 7.0),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(10.0),
+        fg,
+    );
+}
+
+fn style_toggle_button(
+    ui: &mut egui::Ui,
+    icon: TextStyleIcon,
+    label: &str,
+    active: bool,
+    accent: egui::Color32,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(58.0, 44.0), egui::Sense::click());
+    paint_text_style_box(ui, rect, icon, label, active, response.hovered(), accent);
+    response
+}
+
+fn style_menu_button<R>(
+    ui: &mut egui::Ui,
+    icon: TextStyleIcon,
+    label: &str,
+    active: bool,
+    accent: egui::Color32,
+    id_salt: &'static str,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> (egui::Response, Option<egui::InnerResponse<R>>) {
+    let (response, inner) = ui
+        .push_id(id_salt, |ui| {
+            egui::containers::menu::MenuButton::from_button(
+                egui::Button::new("")
+                    .min_size(egui::vec2(58.0, 44.0))
+                    .frame(false),
+            )
+            .ui(ui, content)
+        })
+        .inner;
+    paint_text_style_box(
+        ui,
+        response.rect,
+        icon,
+        label,
+        active,
+        response.hovered(),
+        accent,
+    );
+    (response, inner)
+}
+
 impl ArchitectureDialog {
     /// 画布左侧的可折叠图形库；点击插入或拖到画布，状态写在 self.drag_preset。
     fn draw_shape_library(
@@ -180,6 +437,498 @@ impl ArchitectureDialog {
                         });
                 }
             });
+    }
+
+    /// 标签下方的 Ribbon 功能行：图形化按钮 + 中文标签，和主工具栏同一视觉语言。
+    fn draw_ribbon(
+        &mut self,
+        ui: &mut egui::Ui,
+        style: &markd_ui_architecture::ArchitectureStyle,
+        export_status: &mut Option<String>,
+    ) {
+        let button_count = match self.ribbon_tab {
+            0 => 10,
+            1 => 1 + markd_ui_architecture::TemplateKind::all().len(),
+            2 => 7,
+            3 => 4,
+            _ => 0,
+        };
+        let row_width = button_count as f32 * 58.0 + button_count.saturating_sub(1) as f32 * 4.0;
+        ui.horizontal(|ui| {
+            ui.add_space((ui.available_width() - row_width).max(0.0) * 0.5);
+            ui.allocate_ui_with_layout(
+                egui::vec2(row_width, 48.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                    match self.ribbon_tab {
+                        0 => {
+                            if ribbon_button(ui, "↶", "撤销", true) {
+                                self.canvas.undo(&mut self.graph);
+                            }
+                            if ribbon_button(ui, "↷", "重做", true) {
+                                self.canvas.redo(&mut self.graph);
+                            }
+                            if ribbon_button(ui, "⧉", "复制", true) {
+                                self.canvas.copy_selection(&self.graph);
+                            }
+                            if ribbon_button(ui, "▣", "粘贴", true) {
+                                self.canvas.paste_at_view_center(&mut self.graph);
+                            }
+                            let has_selection = !self.canvas.selected_nodes.is_empty();
+                            if ribbon_button(ui, "◫", "分组", has_selection) {
+                                self.canvas.group_selection(&mut self.graph);
+                            }
+                            if ribbon_button(ui, "⊘", "取消分组", true) {
+                                self.canvas.ungroup_selected(&mut self.graph);
+                            }
+                            if ribbon_button(ui, "▢", "背景框", true) {
+                                self.canvas.add_frame_at_center(
+                                    &mut self.graph,
+                                    markd_ui_architecture::FrameKind::Region,
+                                    "区域",
+                                );
+                            }
+                            if ribbon_button(ui, "▤", "便签", true) {
+                                self.canvas.add_frame_at_center(
+                                    &mut self.graph,
+                                    markd_ui_architecture::FrameKind::Sticky,
+                                    "便签",
+                                );
+                            }
+                            if ribbon_button(ui, "树", "树形布局", true) {
+                                self.canvas.apply_layout(
+                                    &mut self.graph,
+                                    markd_ui_architecture::LayoutMode::Tree,
+                                );
+                            }
+                            if ribbon_button(ui, "力", "力导向布局", true) {
+                                self.canvas.apply_layout(
+                                    &mut self.graph,
+                                    markd_ui_architecture::LayoutMode::Force,
+                                );
+                            }
+                        }
+                        1 => {
+                            if ribbon_button(ui, "库", "打开图形库", true) {
+                                self.library_open = true;
+                            }
+                            for template in markd_ui_architecture::TemplateKind::all() {
+                                if ribbon_button(ui, "▦", template.label(), true) {
+                                    self.canvas.apply_template(&mut self.graph, template);
+                                }
+                            }
+                        }
+                        2 => {
+                            if ribbon_button(ui, "▨", self.canvas.background.label(), true) {
+                                self.canvas.background = self.canvas.background.next();
+                            }
+                            if ribbon_button(ui, "✓", "智能对齐吸附", true) {
+                                self.canvas.snap_enabled = !self.canvas.snap_enabled;
+                            }
+                            if ribbon_button(ui, "▦", "网格吸附", true) {
+                                self.canvas.grid_snap_enabled = !self.canvas.grid_snap_enabled;
+                            }
+                            if ribbon_button(ui, "◉", "显示小地图", true) {
+                                self.canvas.minimap_open = !self.canvas.minimap_open;
+                            }
+                            if ribbon_button(ui, "取", "取样式", true) {
+                                self.canvas.copy_style_from_selection(&self.graph);
+                            }
+                            if ribbon_button(ui, "刷", "刷样式", true) {
+                                self.canvas.apply_style_brush(&mut self.graph);
+                            }
+                            if ribbon_button(ui, "清", "清样式", true) {
+                                self.canvas.clear_node_style(&mut self.graph);
+                            }
+                        }
+                        3 => {
+                            let svg = self.graph.to_svg(style, true);
+                            if ribbon_button(ui, "S", "导出 SVG", true) {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .set_file_name("architecture.svg")
+                                    .add_filter("SVG", &["svg"])
+                                    .save_file()
+                                {
+                                    *export_status =
+                                        Some(match std::fs::write(&path, svg.as_bytes()) {
+                                            Ok(()) => format!("已导出 SVG：{}", path.display()),
+                                            Err(err) => format!("导出 SVG 失败：{err}"),
+                                        });
+                                }
+                            }
+                            if ribbon_button(ui, "P", "导出 PNG", true) {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .set_file_name("architecture.png")
+                                    .add_filter("PNG", &["png"])
+                                    .save_file()
+                                {
+                                    let result = markd_ui_architecture::export_png(&svg, 2.0)
+                                        .and_then(|bytes| std::fs::write(&path, bytes).ok());
+                                    *export_status = Some(match result {
+                                        Some(()) => format!("已导出 PNG：{}", path.display()),
+                                        None => "导出 PNG 失败：无法渲染".to_string(),
+                                    });
+                                }
+                            }
+                            if ribbon_button(ui, "M", "导出源码", true) {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .set_file_name("architecture.md")
+                                    .add_filter("Markdown", &["md"])
+                                    .save_file()
+                                {
+                                    let source = format!(
+                                        "```architecture\n{}\n```\n",
+                                        self.graph.to_source()
+                                    );
+                                    *export_status =
+                                        Some(match std::fs::write(&path, source.as_bytes()) {
+                                            Ok(()) => format!("已导出源码：{}", path.display()),
+                                            Err(err) => format!("导出源码失败：{err}"),
+                                        });
+                                }
+                            }
+                            if ribbon_button(ui, "»", "导出 Mermaid", true) {
+                                self.mermaid_text = self.graph.to_mermaid();
+                            }
+                        }
+                        _ => {}
+                    }
+                },
+            );
+        });
+    }
+
+    fn selected_style_nodes(&self) -> Vec<markd_ui_architecture::NodeId> {
+        let mut ids: Vec<_> = self.canvas.selected_nodes.iter().copied().collect();
+        if ids.is_empty() {
+            if let Some(id) = self.canvas.selected {
+                ids.push(id);
+            }
+        }
+        ids
+    }
+
+    fn apply_text_style<F>(&mut self, mutate: F)
+    where
+        F: FnOnce(&mut markd_ui_architecture::NodeStyleOverride),
+    {
+        let ids = self.selected_style_nodes();
+        let Some(first) = ids
+            .first()
+            .and_then(|id| self.graph.node(*id))
+            .map(|node| node.style.clone())
+        else {
+            return;
+        };
+        let mut next = first.clone();
+        mutate(&mut next);
+        if next == first {
+            return;
+        }
+        self.canvas.push_history(&self.graph);
+        for id in ids {
+            if let Some(node) = self.graph.node_mut(id) {
+                node.style = next.clone();
+            }
+        }
+    }
+
+    /// 开始页的文本样式条：字体、字号、粗斜下划线、颜色、方向、对齐、行高。
+    fn draw_text_style_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        style: &markd_ui_architecture::ArchitectureStyle,
+    ) {
+        use markd_ui_architecture::{TextAlignH, TextAlignV, TextDirection};
+
+        let first = self
+            .selected_style_nodes()
+            .first()
+            .and_then(|id| self.graph.node(*id))
+            .cloned();
+        let fonts = [
+            "思源黑体",
+            "思源宋体",
+            "思源等宽",
+            "阿里普惠体",
+            "阿里普惠体3",
+            "鸿蒙黑体",
+            "MiSans",
+            "OPPO Sans",
+            "霞鹜文楷",
+            "站酷快乐体",
+            "站酷高端黑",
+            "得意黑",
+            "庞门正道标题体",
+            "等宽字体",
+            "衬线字体",
+        ];
+        let accent = style.selection;
+
+        let mut family = first
+            .as_ref()
+            .and_then(|n| n.style.font_family.clone())
+            .unwrap_or_else(|| "思源黑体".to_string());
+        let family_before = family.clone();
+
+        let mut font_size = first
+            .as_ref()
+            .and_then(|n| n.style.font_size)
+            .unwrap_or(style.font_size);
+        let size_before = font_size;
+
+        let mut color = first
+            .as_ref()
+            .and_then(|n| n.style.text_color)
+            .unwrap_or(style.text);
+        let color_before = color;
+
+        let mut direction = first
+            .as_ref()
+            .and_then(|n| n.style.text_direction)
+            .unwrap_or(TextDirection::Horizontal);
+        let direction_before = direction;
+
+        let align_labels = [
+            TextAlignH::Left.label(),
+            TextAlignH::Center.label(),
+            TextAlignH::Right.label(),
+            TextAlignV::Top.label(),
+            TextAlignV::Center.label(),
+            TextAlignV::Bottom.label(),
+        ];
+        let current_align = first.as_ref().and_then(|n| {
+            n.style
+                .h_align
+                .map(TextAlignH::label)
+                .or_else(|| n.style.v_align.map(TextAlignV::label))
+        });
+        let mut align = 0usize;
+        if let Some(current) = current_align {
+            if let Some(i) = align_labels.iter().position(|v| *v == current) {
+                align = i;
+            }
+        }
+        let align_before = align;
+
+        let mut line_height = first
+            .as_ref()
+            .and_then(|n| n.style.line_height)
+            .unwrap_or(1.25);
+        let line_before = line_height;
+
+        let bold = first.as_ref().and_then(|n| n.style.bold).unwrap_or(false);
+        let italic = first.as_ref().and_then(|n| n.style.italic).unwrap_or(false);
+        let underline = first
+            .as_ref()
+            .and_then(|n| n.style.underline)
+            .unwrap_or(false);
+
+        let row_width = 9.0 * 58.0 + 8.0 * 4.0;
+        ui.horizontal(|ui| {
+            ui.add_space((ui.available_width() - row_width).max(0.0) * 0.5);
+            ui.allocate_ui_with_layout(
+                egui::vec2(row_width, 48.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+
+                    style_menu_button(
+                        ui,
+                        TextStyleIcon::Font,
+                        short_font_label(&family),
+                        false,
+                        accent,
+                        "arch_font_family",
+                        |ui| {
+                            for name in fonts {
+                                ui.selectable_value(&mut family, name.to_string(), name);
+                            }
+                        },
+                    );
+                    style_menu_button(
+                        ui,
+                        TextStyleIcon::Size,
+                        &format!("{}", font_size.round() as i32),
+                        false,
+                        accent,
+                        "arch_font_size",
+                        |ui| {
+                            for size in [13.0_f32, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 36.0] {
+                                ui.selectable_value(
+                                    &mut font_size,
+                                    size,
+                                    format!("{}px", size as i32),
+                                );
+                            }
+                        },
+                    );
+                    if style_toggle_button(ui, TextStyleIcon::Bold, "加粗", bold, accent).clicked()
+                    {
+                        self.apply_text_style(|s| s.bold = Some(!bold));
+                    }
+                    if style_toggle_button(ui, TextStyleIcon::Italic, "斜体", italic, accent)
+                        .clicked()
+                    {
+                        self.apply_text_style(|s| s.italic = Some(!italic));
+                    }
+                    if style_toggle_button(
+                        ui,
+                        TextStyleIcon::Underline,
+                        "下划线",
+                        underline,
+                        accent,
+                    )
+                    .clicked()
+                    {
+                        self.apply_text_style(|s| s.underline = Some(!underline));
+                    }
+                    style_menu_button(
+                        ui,
+                        TextStyleIcon::Color,
+                        "颜色",
+                        false,
+                        color,
+                        "arch_text_color",
+                        |ui| {
+                            ui.color_edit_button_srgba(&mut color);
+                        },
+                    );
+                    style_menu_button(
+                        ui,
+                        TextStyleIcon::Direction,
+                        match direction {
+                            TextDirection::Horizontal => "横向",
+                            TextDirection::VerticalLtr => "竖→",
+                            TextDirection::VerticalRtl => "竖←",
+                        },
+                        false,
+                        accent,
+                        "arch_text_direction",
+                        |ui| {
+                            for value in TextDirection::all() {
+                                ui.selectable_value(&mut direction, value, value.label());
+                            }
+                        },
+                    );
+                    style_menu_button(
+                        ui,
+                        TextStyleIcon::Align,
+                        match align {
+                            0 => "左",
+                            1 => "居中",
+                            2 => "右",
+                            3 => "顶",
+                            4 => "垂中",
+                            _ => "底",
+                        },
+                        false,
+                        accent,
+                        "arch_text_align",
+                        |ui| {
+                            for (i, label) in align_labels.iter().enumerate() {
+                                ui.selectable_value(&mut align, i, *label);
+                            }
+                        },
+                    );
+                    style_menu_button(
+                        ui,
+                        TextStyleIcon::LineHeight,
+                        &format!("{line_height:.2}"),
+                        false,
+                        accent,
+                        "arch_line_height",
+                        |ui| {
+                            for value in [1.0_f32, 1.25, 1.5, 2.0] {
+                                ui.selectable_value(&mut line_height, value, format!("{value:.2}"));
+                            }
+                        },
+                    );
+                },
+            );
+        });
+
+        if family != family_before {
+            self.apply_text_style(|s| s.font_family = Some(family));
+        }
+        if font_size != size_before {
+            self.apply_text_style(|s| s.font_size = Some(font_size));
+        }
+        if color != color_before {
+            self.apply_text_style(|s| s.text_color = Some(color));
+        }
+        if direction != direction_before {
+            self.apply_text_style(|s| s.text_direction = Some(direction));
+        }
+        if align != align_before {
+            match align {
+                0 => self.apply_text_style(|s| s.h_align = Some(TextAlignH::Left)),
+                1 => self.apply_text_style(|s| s.h_align = Some(TextAlignH::Center)),
+                2 => self.apply_text_style(|s| s.h_align = Some(TextAlignH::Right)),
+                3 => self.apply_text_style(|s| s.v_align = Some(TextAlignV::Top)),
+                4 => self.apply_text_style(|s| s.v_align = Some(TextAlignV::Center)),
+                _ => self.apply_text_style(|s| s.v_align = Some(TextAlignV::Bottom)),
+            }
+        }
+        if line_height != line_before {
+            self.apply_text_style(|s| s.line_height = Some(line_height));
+        }
+    }
+
+    /// 跨整个窗口的底部状态栏：统计、视图导航、缩放。
+    fn draw_status_bar(&mut self, ui: &mut egui::Ui) {
+        let word_count: usize = self
+            .graph
+            .nodes()
+            .map(|(_, node)| node.text.chars().count())
+            .sum::<usize>()
+            + self
+                .graph
+                .edges()
+                .iter()
+                .map(|edge| edge.label.chars().count())
+                .sum::<usize>();
+        let shape_count = self.graph.node_count();
+        // 工作区 horizontal 之后 available_width 可能比 clip_rect 宽几十像素，
+        // 右对齐控件会被窗口裁掉；状态栏必须严格贴着 clip_rect。
+        let clip = ui.clip_rect();
+        let status_rect = egui::Rect::from_min_size(
+            egui::pos2(clip.left(), clip.bottom() - ARCH_STATUS_H),
+            egui::vec2(clip.width(), ARCH_STATUS_H),
+        );
+        let mut status_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(status_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        {
+            status_ui.label(format!("字数：{word_count}"));
+            status_ui.label(format!("图形数：{shape_count}"));
+            status_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("复位").clicked() {
+                    self.canvas.reset_view();
+                }
+                ui.label(format!("{}%", (self.canvas.zoom * 100.0) as u32));
+                if ui.button("+").clicked() {
+                    self.canvas.zoom_by(1.15);
+                }
+                let mut zoom = self.canvas.zoom;
+                let slider = ui.add_sized(
+                    egui::vec2(140.0, 16.0),
+                    egui::Slider::new(&mut zoom, 0.25..=2.5).show_value(false),
+                );
+                if slider.changed() {
+                    self.canvas.zoom_by(zoom / self.canvas.zoom);
+                }
+                if ui.button("−").clicked() {
+                    self.canvas.zoom_by(1.0 / 1.15);
+                }
+                if view_nav_button(ui, self.canvas.minimap_open) {
+                    self.canvas.minimap_open = !self.canvas.minimap_open;
+                }
+            });
+        }
     }
 }
 
@@ -1364,11 +2113,11 @@ impl MarkdApp {
             graph: markd_ui_architecture::ArchitectureGraph::sample(),
             canvas: markd_ui_architecture::ArchitectureCanvas::default(),
             ribbon_tab: 0,
-            drawer_open: true,
+            drawer_open: false,
             target_block: None,
             mermaid_text: markd_ui_architecture::ArchitectureGraph::sample().to_mermaid(),
             drag_preset: None,
-            library_open: true,
+            library_open: false,
         };
     }
 
@@ -1391,11 +2140,11 @@ impl MarkdApp {
             graph,
             canvas: markd_ui_architecture::ArchitectureCanvas::default(),
             ribbon_tab: 0,
-            drawer_open: true,
+            drawer_open: false,
             target_block: Some(idx),
             mermaid_text,
             drag_preset: None,
-            library_open: true,
+            library_open: false,
         };
     }
 
@@ -1485,16 +2234,45 @@ impl MarkdApp {
                 });
                 ui.separator();
 
+                // Ribbon 跨整个窗口：标签居中在上，功能按钮在下。
+                // 不用 horizontal_centered：它会吃掉整行可用高度，后面的按钮拿不到高度。
+                ui.horizontal(|ui| {
+                    let tabs_width = 4.0 * 54.0;
+                    ui.add_space((ui.available_width() - tabs_width).max(0.0) * 0.5);
+                    for (i, label) in [
+                        (0usize, "开始"),
+                        (2usize, "样式"),
+                        (1usize, "插入"),
+                        (3usize, "导出"),
+                    ] {
+                        if ui.selectable_label(d.ribbon_tab == i, label).clicked() {
+                            d.ribbon_tab = i;
+                        }
+                    }
+                });
+                ui.separator();
+                d.draw_ribbon(ui, &style, &mut export_status);
+                if d.ribbon_tab == 0 {
+                    ui.separator();
+                    d.draw_text_style_bar(ui, &style);
+                }
+                ui.separator();
+
                 // 先在外层量一次工作区尺寸：Horizontal 里 available_height 会被前一个子 UI 消耗，
                 // 右侧抽屉若在那里再取 available_height 会得到 0，整块都不画。
                 let workspace_w = ui.available_width().max(900.0);
-                let workspace_h = ui.available_height().max(420.0);
+                let workspace_h = (ui.available_height() - ARCH_STATUS_H - 6.0).max(420.0);
                 let lib_w = if d.library_open {
                     ARCH_LIB_W
                 } else {
-                    ARCH_LIB_COLLAPSED_W
+                    ARCH_EDGE_W
                 };
-                let left_w = (workspace_w - ARCH_DRAWER_W - lib_w - 18.0).max(360.0);
+                let drawer_w = if d.drawer_open {
+                    ARCH_DRAWER_W
+                } else {
+                    ARCH_EDGE_W
+                };
+                let left_w = (workspace_w - lib_w - drawer_w - 18.0).max(360.0);
                 ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(
                         egui::vec2(lib_w, workspace_h),
@@ -1503,8 +2281,8 @@ impl MarkdApp {
                             if !d.library_open {
                                 if ui
                                     .add_sized(
-                                        egui::vec2(ARCH_LIB_COLLAPSED_W - 8.0, 28.0),
-                                        egui::Button::new("图形库"),
+                                        egui::vec2(ARCH_EDGE_W - 4.0, 28.0),
+                                        egui::Button::new("›").frame(false),
                                     )
                                     .on_hover_text("展开图形库")
                                     .clicked()
@@ -1518,7 +2296,8 @@ impl MarkdApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui.small_button("收起").clicked() {
+                                        if ui.small_button("‹").on_hover_text("收起图形库").clicked()
+                                        {
                                             d.library_open = false;
                                         }
                                     },
@@ -1533,18 +2312,6 @@ impl MarkdApp {
                         egui::vec2(left_w, workspace_h),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
-                            // 顶部功能区选项卡：与思维导图同一套"开始 / 插入 / 样式 / 导出"节奏。
-                            ui.horizontal(|ui| {
-                                for (i, label) in
-                                    ["开始", "插入", "样式", "导出"].into_iter().enumerate()
-                                {
-                                    if ui.selectable_label(d.ribbon_tab == i, label).clicked() {
-                                        d.ribbon_tab = i;
-                                    }
-                                }
-                            });
-                            ui.separator();
-
                             // 中间大画布：整块剩余区域交给新 crate 的 Canvas。
                             let canvas_w = ui.available_width().max(320.0);
                             let canvas_h = ui.available_height().max(240.0);
@@ -1570,29 +2337,6 @@ impl MarkdApp {
                                 d.ribbon_tab = 2;
                             }
 
-                            // 底部状态条：节点/连线数量 + 缩放控制。
-                            ui.horizontal(|ui| {
-                                ui.label(format!(
-                                    "节点 {} · 连线 {}",
-                                    d.graph.node_count(),
-                                    d.graph.edge_count()
-                                ));
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.button("复位").clicked() {
-                                            d.canvas.reset_view();
-                                        }
-                                        ui.label(format!("{}%", (d.canvas.zoom * 100.0) as u32));
-                                        if ui.button("+").clicked() {
-                                            d.canvas.zoom_by(1.15);
-                                        }
-                                        if ui.button("−").clicked() {
-                                            d.canvas.zoom_by(1.0 / 1.15);
-                                        }
-                                    },
-                                );
-                            });
                         },
                     );
 
@@ -1600,92 +2344,45 @@ impl MarkdApp {
 
                     // 右侧抽屉：与思维导图右侧样式栏同款，可收起让画布占满。
                     ui.allocate_ui_with_layout(
-                        egui::vec2(ARCH_DRAWER_W, workspace_h),
+                        egui::vec2(drawer_w, workspace_h),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
+                            if !d.drawer_open {
+                                if ui
+                                    .add_sized(
+                                        egui::vec2(ARCH_EDGE_W - 4.0, 28.0),
+                                        egui::Button::new("‹").frame(false),
+                                    )
+                                    .on_hover_text("展开快捷功能")
+                                    .clicked()
+                                {
+                                    d.drawer_open = true;
+                                }
+                                return;
+                            }
                             egui::ScrollArea::vertical()
                                 .id_salt("architecture_drawer_scroll")
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.strong("快捷功能");
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let text = if d.drawer_open { "收起" } else { "展开" };
-                                        if ui.small_button(text).clicked() {
-                                            d.drawer_open = !d.drawer_open;
-                                        }
-                                    },
-                                );
-                            });
-                            ui.separator();
-                            if !d.drawer_open {
-                                return;
-                            }
-
-                            ui.checkbox(&mut d.canvas.snap_enabled, "智能对齐吸附");
-                            ui.checkbox(&mut d.canvas.grid_snap_enabled, "网格吸附");
-                            ui.checkbox(&mut d.canvas.minimap_open, "显示小地图");
-                            ui.horizontal(|ui| {
-                                if ui.button("撤销").clicked() {
-                                    d.canvas.undo(&mut d.graph);
-                                }
-                                if ui.button("重做").clicked() {
-                                    d.canvas.redo(&mut d.graph);
-                                }
-                                if ui.button("复制").clicked() {
-                                    d.canvas.copy_selection(&d.graph);
-                                }
-                                if ui.button("粘贴").clicked() {
-                                    d.canvas.paste_at_view_center(&mut d.graph);
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                if ui.button("分组(Ctrl+G)").clicked() {
-                                    d.canvas.group_selection(&mut d.graph);
-                                }
-                                if ui.button("取消分组").clicked() {
-                                    d.canvas.ungroup_selected(&mut d.graph);
-                                }
-                                if ui.button("背景框").clicked() {
-                                    d.canvas.add_frame_at_center(
-                                        &mut d.graph,
-                                        markd_ui_architecture::FrameKind::Region,
-                                        "区域",
-                                    );
-                                }
-                                if ui.button("便签").clicked() {
-                                    d.canvas.add_frame_at_center(
-                                        &mut d.graph,
-                                        markd_ui_architecture::FrameKind::Sticky,
-                                        "便签",
-                                    );
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                if ui.button("树形布局").clicked() {
-                                    d.canvas.apply_layout(
-                                        &mut d.graph,
-                                        markd_ui_architecture::LayoutMode::Tree,
-                                    );
-                                }
-                                if ui.button("力导向布局").clicked() {
-                                    d.canvas.apply_layout(
-                                        &mut d.graph,
-                                        markd_ui_architecture::LayoutMode::Force,
-                                    );
-                                }
-                            });
-                            ui.separator();
-
-                            match d.ribbon_tab {
-                                0 => {
-                                    ui.label("添加节点");
-                                    if ui.button("打开图形库").clicked() {
-                                        d.library_open = true;
-                                    }
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .small_button("›")
+                                                    .on_hover_text("收起快捷功能")
+                                                    .clicked()
+                                                {
+                                                    d.drawer_open = false;
+                                                }
+                                            },
+                                        );
+                                    });
                                     ui.separator();
+
+                                    match d.ribbon_tab {
+                                0 => {
                                     ui.label("模板（替换当前图，可撤销）");
                                     for template in markd_ui_architecture::TemplateKind::all() {
                                         if ui.button(template.label()).clicked() {
@@ -1718,7 +2415,7 @@ impl MarkdApp {
                                         ids.first().and_then(|id| d.graph.node(*id)).cloned();
                                     if let Some(node) = first {
                                         let old = node.style;
-                                        let mut ov = old;
+                                        let mut ov = old.clone();
                                         let mut history_pushed = false;
 
                                         let mut fill =
@@ -1774,7 +2471,7 @@ impl MarkdApp {
                                             }
                                             for id in ids {
                                                 if let Some(node) = d.graph.node_mut(id) {
-                                                    node.style = ov;
+                                                    node.style = ov.clone();
                                                 }
                                             }
                                         }
@@ -2136,6 +2833,9 @@ impl MarkdApp {
                         },
                     );
                 });
+
+                ui.separator();
+                d.draw_status_bar(ui);
 
                 // 图标从侧栏拖出，松手时按画布世界坐标落点；落在抽屉上则取消。
                 if let Some(item) = d.drag_preset {

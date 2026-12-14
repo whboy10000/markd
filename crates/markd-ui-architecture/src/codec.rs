@@ -10,6 +10,7 @@
 
 use crate::{
     ArchitectureGraph, ArrowEnd, EdgeStyle, FrameKind, NodeId, NodeShape, NodeStyleOverride,
+    TextAlignH, TextAlignV, TextDirection,
 };
 use egui::{Color32, Rect, Vec2, pos2};
 use std::collections::BTreeMap;
@@ -119,12 +120,21 @@ impl ArchitectureGraph {
             ));
             if !node.style.is_empty() {
                 lines.push(format!(
-                    "@style {local} {} {} {} {} {}",
+                    "@style {local} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
                     color_token_opt(node.style.fill),
                     color_token_opt(node.style.stroke),
                     f32_token_opt(node.style.corner_radius),
                     color_token_opt(node.style.shadow),
                     f32_token_opt(node.style.font_size),
+                    string_token_opt(node.style.font_family.as_deref()),
+                    color_token_opt(node.style.text_color),
+                    bool_token_opt(node.style.bold),
+                    bool_token_opt(node.style.italic),
+                    bool_token_opt(node.style.underline),
+                    direction_token_opt(node.style.text_direction),
+                    h_align_token_opt(node.style.h_align),
+                    v_align_token_opt(node.style.v_align),
+                    f32_token_opt(node.style.line_height),
                 ));
             }
         }
@@ -231,7 +241,7 @@ impl ArchitectureGraph {
                     ids.insert(local.to_string(), id);
                 }
                 Some("@style") => {
-                    let mut p = line.splitn(7, ' ');
+                    let mut p = line.splitn(16, ' ');
                     p.next();
                     let Some(local) = p.next() else { continue };
                     let fill = p.next().and_then(parse_color_token);
@@ -239,6 +249,15 @@ impl ArchitectureGraph {
                     let corner_radius = p.next().and_then(parse_f32);
                     let shadow = p.next().and_then(parse_color_token);
                     let font_size = p.next().and_then(parse_f32);
+                    let font_family = p.next().and_then(parse_string_token);
+                    let text_color = p.next().and_then(parse_color_token);
+                    let bold = p.next().and_then(parse_bool_token);
+                    let italic = p.next().and_then(parse_bool_token);
+                    let underline = p.next().and_then(parse_bool_token);
+                    let text_direction = p.next().and_then(parse_direction_token);
+                    let h_align = p.next().and_then(parse_h_align_token);
+                    let v_align = p.next().and_then(parse_v_align_token);
+                    let line_height = p.next().and_then(parse_f32);
                     style_lines.push((
                         local,
                         NodeStyleOverride {
@@ -247,6 +266,15 @@ impl ArchitectureGraph {
                             corner_radius,
                             shadow,
                             font_size,
+                            font_family,
+                            text_color,
+                            bold,
+                            italic,
+                            underline,
+                            text_direction,
+                            h_align,
+                            v_align,
+                            line_height,
                         },
                     ));
                 }
@@ -435,4 +463,84 @@ fn parse_color_token(s: &str) -> Option<Color32> {
 
 fn parse_f32(s: &str) -> Option<f32> {
     s.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+fn string_token_opt(v: Option<&str>) -> String {
+    v.filter(|s| !s.is_empty() && !s.contains(' '))
+        .unwrap_or("-")
+        .to_string()
+}
+
+fn parse_string_token(s: &str) -> Option<String> {
+    (s != "-").then(|| s.to_string())
+}
+
+fn bool_token_opt(v: Option<bool>) -> &'static str {
+    match v {
+        Some(true) => "1",
+        Some(false) => "0",
+        None => "-",
+    }
+}
+
+fn parse_bool_token(s: &str) -> Option<bool> {
+    match s {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn direction_token_opt(v: Option<TextDirection>) -> &'static str {
+    match v {
+        Some(TextDirection::Horizontal) => "h",
+        Some(TextDirection::VerticalLtr) => "v_ltr",
+        Some(TextDirection::VerticalRtl) => "v_rtl",
+        None => "-",
+    }
+}
+
+fn parse_direction_token(s: &str) -> Option<TextDirection> {
+    match s {
+        "h" => Some(TextDirection::Horizontal),
+        "v_ltr" => Some(TextDirection::VerticalLtr),
+        "v_rtl" => Some(TextDirection::VerticalRtl),
+        _ => None,
+    }
+}
+
+fn h_align_token_opt(v: Option<TextAlignH>) -> &'static str {
+    match v {
+        Some(TextAlignH::Left) => "l",
+        Some(TextAlignH::Center) => "c",
+        Some(TextAlignH::Right) => "r",
+        None => "-",
+    }
+}
+
+fn parse_h_align_token(s: &str) -> Option<TextAlignH> {
+    match s {
+        "l" => Some(TextAlignH::Left),
+        "c" => Some(TextAlignH::Center),
+        "r" => Some(TextAlignH::Right),
+        _ => None,
+    }
+}
+
+fn v_align_token_opt(v: Option<TextAlignV>) -> &'static str {
+    match v {
+        Some(TextAlignV::Top) => "t",
+        Some(TextAlignV::Center) => "c",
+        Some(TextAlignV::Bottom) => "b",
+        None => "-",
+    }
+}
+
+fn parse_v_align_token(s: &str) -> Option<TextAlignV> {
+    match s {
+        "t" => Some(TextAlignV::Top),
+        "c" => Some(TextAlignV::Center),
+        "b" => Some(TextAlignV::Bottom),
+        _ => None,
+    }
 }
