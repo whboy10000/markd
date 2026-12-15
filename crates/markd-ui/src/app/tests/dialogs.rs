@@ -63,19 +63,16 @@ fn architecture_dialog_has_editor_layout() {
         );
     }
     for want in [
-        "撤销",
-        "重做",
-        "复制",
-        "粘贴",
         "分组",
         "背景框",
         "便签",
         "树形布局",
         "力导向布局",
-        "思源黑",
+        "阿里巴巴普惠体",
         "13",
-        "横向",
-        "1.25",
+        "中",
+        "间距",
+        "引用",
     ] {
         assert!(
             labels.iter().any(|label| label.contains(want)),

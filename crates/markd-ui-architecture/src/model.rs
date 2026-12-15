@@ -202,13 +202,224 @@ pub struct NodeStyleOverride {
     pub font_size: Option<f32>,
     pub font_family: Option<String>,
     pub text_color: Option<Color32>,
+    pub highlight: Option<Color32>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     pub underline: Option<bool>,
+    pub strikethrough: Option<bool>,
+    pub superscript: Option<bool>,
+    pub subscript: Option<bool>,
+    pub text_warp: Option<TextWarp>,
+    pub list_style: Option<ListStyle>,
     pub text_direction: Option<TextDirection>,
     pub h_align: Option<TextAlignH>,
     pub v_align: Option<TextAlignV>,
     pub line_height: Option<f32>,
+    pub letter_spacing: Option<f32>,
+}
+
+/// 节点文本的项目符号 / 编号样式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListStyle {
+    None,
+    Bullet,
+    CircleBullet,
+    SquareBullet,
+    DecimalDot,
+    DecimalParen,
+    DecimalRightParen,
+    UpperRomanDot,
+    UpperRomanParen,
+    UpperRomanRightParen,
+    LowerRomanDot,
+    LowerRomanParen,
+    LowerRomanRightParen,
+    UpperLetterDot,
+    UpperLetterParen,
+    UpperLetterRightParen,
+    LowerLetterDot,
+    LowerLetterParen,
+    LowerLetterRightParen,
+}
+
+impl ListStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "无引用",
+            Self::Bullet => "圆点 •",
+            Self::CircleBullet => "空心圆 ○",
+            Self::SquareBullet => "方块 ■",
+            Self::DecimalDot => "1. 2. 3.",
+            Self::DecimalParen => "(1) (2) (3)",
+            Self::DecimalRightParen => "1) 2) 3)",
+            Self::UpperRomanDot => "I. II. III.",
+            Self::UpperRomanParen => "(I) (II) (III)",
+            Self::UpperRomanRightParen => "I) II) III)",
+            Self::LowerRomanDot => "i. ii. iii.",
+            Self::LowerRomanParen => "(i) (ii) (iii)",
+            Self::LowerRomanRightParen => "i) ii) iii)",
+            Self::UpperLetterDot => "A. B. C.",
+            Self::UpperLetterParen => "(A) (B) (C)",
+            Self::UpperLetterRightParen => "A) B) C)",
+            Self::LowerLetterDot => "a. b. c.",
+            Self::LowerLetterParen => "(a) (b) (c)",
+            Self::LowerLetterRightParen => "a) b) c)",
+        }
+    }
+
+    pub fn marker(self, index: usize) -> String {
+        match self {
+            Self::None => String::new(),
+            Self::Bullet => "• ".to_string(),
+            Self::CircleBullet => "○ ".to_string(),
+            Self::SquareBullet => "■ ".to_string(),
+            Self::DecimalDot => format!("{index}. "),
+            Self::DecimalParen => format!("({index}) "),
+            Self::DecimalRightParen => format!("{index}) "),
+            Self::UpperRomanDot => format!("{}. ", Self::roman(index, true)),
+            Self::UpperRomanParen => format!("({}) ", Self::roman(index, true)),
+            Self::UpperRomanRightParen => format!("{}) ", Self::roman(index, true)),
+            Self::LowerRomanDot => format!("{}. ", Self::roman(index, false)),
+            Self::LowerRomanParen => format!("({}) ", Self::roman(index, false)),
+            Self::LowerRomanRightParen => format!("{}) ", Self::roman(index, false)),
+            Self::UpperLetterDot => format!("{}. ", Self::letters(index, true)),
+            Self::UpperLetterParen => format!("({}) ", Self::letters(index, true)),
+            Self::UpperLetterRightParen => format!("{}) ", Self::letters(index, true)),
+            Self::LowerLetterDot => format!("{}. ", Self::letters(index, false)),
+            Self::LowerLetterParen => format!("({}) ", Self::letters(index, false)),
+            Self::LowerLetterRightParen => format!("{}) ", Self::letters(index, false)),
+        }
+    }
+
+    fn roman(index: usize, upper: bool) -> String {
+        let mut value = index.max(1);
+        let mut out = String::new();
+        for (v, symbol) in [
+            (1000, "M"),
+            (900, "CM"),
+            (500, "D"),
+            (400, "CD"),
+            (100, "C"),
+            (90, "XC"),
+            (50, "L"),
+            (40, "XL"),
+            (10, "X"),
+            (9, "IX"),
+            (5, "V"),
+            (4, "IV"),
+            (1, "I"),
+        ] {
+            while value >= v {
+                out.push_str(symbol);
+                value -= v;
+            }
+        }
+        if upper { out } else { out.to_lowercase() }
+    }
+
+    fn letters(index: usize, upper: bool) -> String {
+        let mut n = index.max(1) - 1;
+        let mut chars = Vec::new();
+        loop {
+            chars.push((b'a' + (n % 26) as u8) as char);
+            if n < 26 {
+                break;
+            }
+            n = n / 26 - 1;
+        }
+        chars.reverse();
+        let out: String = chars.into_iter().collect();
+        if upper { out.to_uppercase() } else { out }
+    }
+
+    pub fn all() -> [Self; 19] {
+        [
+            Self::None,
+            Self::Bullet,
+            Self::CircleBullet,
+            Self::SquareBullet,
+            Self::DecimalDot,
+            Self::DecimalParen,
+            Self::DecimalRightParen,
+            Self::UpperRomanDot,
+            Self::UpperRomanParen,
+            Self::UpperRomanRightParen,
+            Self::LowerRomanDot,
+            Self::LowerRomanParen,
+            Self::LowerRomanRightParen,
+            Self::UpperLetterDot,
+            Self::UpperLetterParen,
+            Self::UpperLetterRightParen,
+            Self::LowerLetterDot,
+            Self::LowerLetterParen,
+            Self::LowerLetterRightParen,
+        ]
+    }
+}
+
+/// 文字沿路径排版的预设形状。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextWarp {
+    None,
+    ArchUp,
+    ArchDown,
+    TentUp,
+    Line,
+    CircleCw,
+    CircleCcw,
+    CircleTopCw,
+    CircleTopCcw,
+    ArcUp,
+    ArcDown,
+    Wave,
+    QuarterUpRight,
+    QuarterUpLeft,
+    QuarterDownRight,
+    QuarterDownLeft,
+}
+
+impl TextWarp {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "无路径",
+            Self::ArchUp => "上拱形",
+            Self::ArchDown => "下拱形",
+            Self::TentUp => "山峰形",
+            Self::Line => "直线",
+            Self::CircleCw => "顺时针圆形",
+            Self::CircleCcw => "逆时针圆形",
+            Self::CircleTopCw => "顺时针顶弧",
+            Self::CircleTopCcw => "逆时针顶弧",
+            Self::ArcUp => "浅上弧",
+            Self::ArcDown => "浅下弧",
+            Self::Wave => "波浪形",
+            Self::QuarterUpRight => "右上四分之一弧",
+            Self::QuarterUpLeft => "左上四分之一弧",
+            Self::QuarterDownRight => "右下四分之一弧",
+            Self::QuarterDownLeft => "左下四分之一弧",
+        }
+    }
+
+    pub fn all() -> [Self; 16] {
+        [
+            Self::None,
+            Self::ArchUp,
+            Self::ArchDown,
+            Self::TentUp,
+            Self::Line,
+            Self::CircleCw,
+            Self::CircleCcw,
+            Self::CircleTopCw,
+            Self::CircleTopCcw,
+            Self::ArcUp,
+            Self::ArcDown,
+            Self::Wave,
+            Self::QuarterUpRight,
+            Self::QuarterUpLeft,
+            Self::QuarterDownRight,
+            Self::QuarterDownLeft,
+        ]
+    }
 }
 
 /// 节点文本方向。竖向两种方向只决定字符流顺序，不旋转字形。
@@ -284,13 +495,60 @@ impl NodeStyleOverride {
             && self.font_size.is_none()
             && self.font_family.is_none()
             && self.text_color.is_none()
+            && self.highlight.is_none()
             && self.bold.is_none()
             && self.italic.is_none()
             && self.underline.is_none()
+            && self.strikethrough.is_none()
+            && self.superscript.is_none()
+            && self.subscript.is_none()
+            && self.text_warp.is_none()
+            && self.list_style.is_none()
             && self.text_direction.is_none()
             && self.h_align.is_none()
             && self.v_align.is_none()
             && self.line_height.is_none()
+            && self.letter_spacing.is_none()
+    }
+
+    pub fn text_style_is_empty(&self) -> bool {
+        self.font_size.is_none()
+            && self.font_family.is_none()
+            && self.text_color.is_none()
+            && self.highlight.is_none()
+            && self.bold.is_none()
+            && self.italic.is_none()
+            && self.underline.is_none()
+            && self.strikethrough.is_none()
+            && self.superscript.is_none()
+            && self.subscript.is_none()
+            && self.text_warp.is_none()
+            && self.list_style.is_none()
+            && self.text_direction.is_none()
+            && self.h_align.is_none()
+            && self.v_align.is_none()
+            && self.line_height.is_none()
+            && self.letter_spacing.is_none()
+    }
+
+    pub fn clear_text_style(&mut self) {
+        self.font_size = None;
+        self.font_family = None;
+        self.text_color = None;
+        self.highlight = None;
+        self.bold = None;
+        self.italic = None;
+        self.underline = None;
+        self.strikethrough = None;
+        self.superscript = None;
+        self.subscript = None;
+        self.text_warp = None;
+        self.list_style = None;
+        self.text_direction = None;
+        self.h_align = None;
+        self.v_align = None;
+        self.line_height = None;
+        self.letter_spacing = None;
     }
 }
 

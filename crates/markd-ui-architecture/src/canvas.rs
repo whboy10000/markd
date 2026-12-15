@@ -12,9 +12,53 @@ use crate::{
 };
 use egui::{
     Align2, Color32, FontId, Key, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke,
-    StrokeKind, Vec2, emath::TSTransform, pos2, vec2,
+    StrokeKind, Vec2,
+    emath::TSTransform,
+    pos2,
+    text::{Galley, LayoutJob, TextFormat},
+    vec2,
 };
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+fn decorated_text(node: &ArchNode) -> String {
+    match node.style.list_style {
+        Some(style) if style != crate::ListStyle::None => node
+            .text
+            .lines()
+            .enumerate()
+            .map(|(i, line)| format!("{}{}", style.marker(i + 1), line))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => node.text.clone(),
+    }
+}
+
+fn layout_text(
+    painter: &egui::Painter,
+    text: String,
+    font: FontId,
+    color: Color32,
+    wrap: f32,
+    letter_spacing: f32,
+) -> Arc<Galley> {
+    if letter_spacing.abs() < 0.01 {
+        return painter.layout(text, font, color, wrap);
+    }
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap;
+    job.append(
+        &text,
+        0.0,
+        TextFormat {
+            font_id: font,
+            color,
+            extra_letter_spacing: letter_spacing,
+            ..Default::default()
+        },
+    );
+    painter.layout_job(job)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum DragState {
@@ -1783,6 +1827,135 @@ impl ArchitectureCanvas {
         }
     }
 
+    fn warp_point(kind: crate::TextWarp, rect: Rect, pad: f32, t: f32) -> Pos2 {
+        let left = rect.left() + pad;
+        let right = rect.right() - pad;
+        let top = rect.top() + pad;
+        let bottom = rect.bottom() - pad;
+        let cx = rect.center().x;
+        let cy = rect.center().y;
+        let w = right - left;
+        let h = bottom - top;
+        let t = t.clamp(0.0, 1.0);
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        match kind {
+            crate::TextWarp::None | crate::TextWarp::Line => pos2(lerp(left, right, t), cy),
+            crate::TextWarp::ArchUp => pos2(
+                lerp(left, right, t),
+                cy - (std::f32::consts::PI * t).sin() * h * 0.45,
+            ),
+            crate::TextWarp::ArchDown => pos2(
+                lerp(left, right, t),
+                cy + (std::f32::consts::PI * t).sin() * h * 0.45,
+            ),
+            crate::TextWarp::TentUp => pos2(
+                lerp(left, right, t),
+                cy - (1.0 - (2.0 * t - 1.0).abs()) * h * 0.45,
+            ),
+            crate::TextWarp::ArcUp => pos2(
+                lerp(left, right, t),
+                cy - (std::f32::consts::PI * t).sin() * h * 0.22,
+            ),
+            crate::TextWarp::ArcDown => pos2(
+                lerp(left, right, t),
+                cy + (std::f32::consts::PI * t).sin() * h * 0.22,
+            ),
+            crate::TextWarp::Wave => pos2(
+                lerp(left, right, t),
+                cy + (4.0 * std::f32::consts::PI * t).sin() * h * 0.20,
+            ),
+            crate::TextWarp::CircleCw
+            | crate::TextWarp::CircleCcw
+            | crate::TextWarp::CircleTopCw
+            | crate::TextWarp::CircleTopCcw => {
+                let r = w.min(h) * 0.42;
+                let angle = match kind {
+                    crate::TextWarp::CircleCw => {
+                        -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * t
+                    }
+                    crate::TextWarp::CircleCcw => {
+                        -std::f32::consts::FRAC_PI_2 - std::f32::consts::TAU * t
+                    }
+                    crate::TextWarp::CircleTopCw => {
+                        std::f32::consts::FRAC_PI_2 - std::f32::consts::TAU * t
+                    }
+                    crate::TextWarp::CircleTopCcw => {
+                        std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * t
+                    }
+                    _ => unreachable!(),
+                };
+                pos2(cx + r * angle.cos(), cy + r * angle.sin())
+            }
+            crate::TextWarp::QuarterUpRight => {
+                pos2(lerp(left, right, t), bottom - t.powf(0.72) * h)
+            }
+            crate::TextWarp::QuarterUpLeft => pos2(lerp(right, left, t), bottom - t.powf(0.72) * h),
+            crate::TextWarp::QuarterDownRight => pos2(lerp(left, right, t), top + t.powf(0.72) * h),
+            crate::TextWarp::QuarterDownLeft => pos2(lerp(right, left, t), top + t.powf(0.72) * h),
+        }
+    }
+
+    fn draw_warped_text(
+        painter: &egui::Painter,
+        rect: Rect,
+        node: &crate::ArchNode,
+        style: &ArchitectureStyle,
+        zoom: f32,
+        warp: crate::TextWarp,
+    ) {
+        let font_size = node
+            .style
+            .font_size
+            .unwrap_or(style.font_size)
+            .max(8.0)
+            .min(72.0)
+            * zoom.clamp(0.4, 2.4);
+        let color = node.style.text_color.unwrap_or(style.text);
+        let highlight = node.style.highlight;
+        let letter_spacing = node.style.letter_spacing.unwrap_or(0.0) * zoom;
+        let font_id = if node.style.font_family.as_deref() == Some("等宽字体") {
+            FontId::monospace(font_size)
+        } else {
+            FontId::proportional(font_size)
+        };
+        let pad = style.node_padding * zoom;
+        let text = decorated_text(node);
+        let chars: Vec<char> = text.chars().filter(|c| !c.is_control()).collect();
+        if chars.is_empty() {
+            return;
+        }
+        for (i, ch) in chars.iter().enumerate() {
+            let t = (i as f32 + 0.5) / chars.len() as f32;
+            let point = Self::warp_point(warp, rect, pad, t);
+            let ahead = Self::warp_point(warp, rect, pad, (t + 0.01).min(1.0));
+            let behind = Self::warp_point(warp, rect, pad, (t - 0.01).max(0.0));
+            let angle = (ahead.y - behind.y).atan2(ahead.x - behind.x);
+            let galley = layout_text(
+                painter,
+                ch.to_string(),
+                font_id.clone(),
+                color,
+                f32::INFINITY,
+                letter_spacing,
+            );
+            let half = galley.size() * 0.5;
+            let cos = angle.cos();
+            let sin = angle.sin();
+            let offset = vec2(half.x * cos - half.y * sin, half.x * sin + half.y * cos);
+            let text_pos = pos2(point.x - offset.x, point.y - offset.y);
+            if let Some(highlight) = highlight {
+                painter.rect_filled(
+                    Rect::from_min_size(text_pos, galley.size() + vec2(2.0, 2.0)),
+                    2.0,
+                    highlight,
+                );
+            }
+            let mut text_shape = egui::epaint::TextShape::new(text_pos, galley, color);
+            text_shape.angle = angle;
+            painter.add(Shape::Text(text_shape));
+        }
+    }
+
     fn draw_node_text(
         painter: &egui::Painter,
         rect: Rect,
@@ -1790,7 +1963,14 @@ impl ArchitectureCanvas {
         style: &ArchitectureStyle,
         zoom: f32,
     ) {
-        use crate::{TextAlignH, TextAlignV, TextDirection};
+        use crate::{TextAlignH, TextAlignV, TextDirection, TextWarp};
+
+        if let Some(warp) = node.style.text_warp
+            && warp != TextWarp::None
+        {
+            Self::draw_warped_text(painter, rect, node, style, zoom, warp);
+            return;
+        }
 
         let font_size = node
             .style
@@ -1800,15 +1980,16 @@ impl ArchitectureCanvas {
             .min(72.0)
             * zoom.clamp(0.4, 2.4);
         let color = node.style.text_color.unwrap_or(style.text);
+        let highlight = node.style.highlight;
+        let letter_spacing = node.style.letter_spacing.unwrap_or(0.0) * zoom;
         // egui 0.37 内置只有 proportional / monospace 两族；免费商用字体名先做语义分组，
         // 后续加载真实字体时这里直接换成 FontFamily::Name 即可。
-        let font_id = match node.style.font_family.as_deref() {
-            Some("等宽字体") | Some("思源等宽") => FontId::monospace(font_size),
-            // 当前 egui 0.37 未预置衬线族；思源宋体先走 proportional，加载真实字体后改 Name。
+        let font_for = |size: f32| match node.style.font_family.as_deref() {
+            Some("等宽字体") | Some("思源等宽") => FontId::monospace(size),
             Some("衬线字体") | Some("思源宋体") | Some("霞鹜文楷") => {
-                FontId::proportional(font_size)
+                FontId::proportional(size)
             }
-            _ => FontId::proportional(font_size),
+            _ => FontId::proportional(size),
         };
         let direction = node
             .style
@@ -1817,20 +1998,32 @@ impl ArchitectureCanvas {
         let h_align = node.style.h_align.unwrap_or(TextAlignH::Center);
         let v_align = node.style.v_align.unwrap_or(TextAlignV::Center);
         let line_height = node.style.line_height.unwrap_or(1.25).clamp(0.8, 3.0);
+        let strikethrough = node.style.strikethrough.unwrap_or(false);
+        let superscript = node.style.superscript.unwrap_or(false);
+        let subscript = node.style.subscript.unwrap_or(false);
 
+        let text = decorated_text(node);
         let raw_lines: Vec<String> = match direction {
-            TextDirection::Horizontal => node.text.lines().map(str::to_string).collect(),
-            TextDirection::VerticalLtr => node.text.chars().map(|c| c.to_string()).collect(),
-            TextDirection::VerticalRtl => node.text.chars().rev().map(|c| c.to_string()).collect(),
+            TextDirection::Horizontal => text.lines().map(str::to_string).collect(),
+            TextDirection::VerticalLtr => text.chars().map(|c| c.to_string()).collect(),
+            TextDirection::VerticalRtl => text.chars().rev().map(|c| c.to_string()).collect(),
         };
         let wrap = if direction == TextDirection::Horizontal {
             (rect.width() - style.node_padding * 2.0 * zoom).max(24.0)
         } else {
             f32::INFINITY
         };
+        let script_scale = if superscript || subscript { 0.72 } else { 1.0 };
         let mut galleys = Vec::new();
         for line in raw_lines {
-            galleys.push(painter.layout(line, font_id.clone(), color, wrap));
+            galleys.push(layout_text(
+                painter,
+                line,
+                font_for(font_size * script_scale),
+                color,
+                wrap,
+                letter_spacing,
+            ));
         }
         if galleys.is_empty() {
             return;
@@ -1856,16 +2049,43 @@ impl ArchitectureCanvas {
                 TextAlignH::Right => rect.right() - pad - galley.rect.width(),
             };
             let draw_x = x + if italic { 1.0 } else { 0.0 };
-            if bold {
-                painter.galley(pos2(draw_x + 0.6, y), galley.clone(), color);
+            if let Some(highlight) = highlight {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        pos2(draw_x - 2.0, y - 1.0),
+                        galley.size() + vec2(4.0, 2.0),
+                    ),
+                    2.0,
+                    highlight,
+                );
             }
-            painter.galley(pos2(draw_x, y), galley.clone(), color);
+            let draw_y = if superscript {
+                y - font_size * 0.28
+            } else if subscript {
+                y + font_size * 0.20
+            } else {
+                y
+            };
+            if bold {
+                painter.galley(pos2(draw_x + 0.6, draw_y), galley.clone(), color);
+            }
+            painter.galley(pos2(draw_x, draw_y), galley.clone(), color);
             if underline {
-                let bottom = y + galley.rect.height() - 1.0;
+                let bottom = draw_y + galley.rect.height() - 1.0;
                 painter.line_segment(
                     [
                         pos2(draw_x, bottom),
                         pos2(draw_x + galley.rect.width(), bottom),
+                    ],
+                    underline_stroke,
+                );
+            }
+            if strikethrough {
+                let middle = draw_y + galley.rect.height() * 0.52;
+                painter.line_segment(
+                    [
+                        pos2(draw_x, middle),
+                        pos2(draw_x + galley.rect.width(), middle),
                     ],
                     underline_stroke,
                 );

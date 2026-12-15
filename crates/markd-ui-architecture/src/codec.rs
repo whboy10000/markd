@@ -9,8 +9,8 @@
 //! 再把 n0/n1 映射回新的 NodeId。这样删除节点后旧 key 不会复用到别的节点上。
 
 use crate::{
-    ArchitectureGraph, ArrowEnd, EdgeStyle, FrameKind, NodeId, NodeShape, NodeStyleOverride,
-    TextAlignH, TextAlignV, TextDirection,
+    ArchitectureGraph, ArrowEnd, EdgeStyle, FrameKind, ListStyle, NodeId, NodeShape,
+    NodeStyleOverride, TextAlignH, TextAlignV, TextDirection, TextWarp,
 };
 use egui::{Color32, Rect, Vec2, pos2};
 use std::collections::BTreeMap;
@@ -120,7 +120,7 @@ impl ArchitectureGraph {
             ));
             if !node.style.is_empty() {
                 lines.push(format!(
-                    "@style {local} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                    "@style {local} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
                     color_token_opt(node.style.fill),
                     color_token_opt(node.style.stroke),
                     f32_token_opt(node.style.corner_radius),
@@ -128,13 +128,20 @@ impl ArchitectureGraph {
                     f32_token_opt(node.style.font_size),
                     string_token_opt(node.style.font_family.as_deref()),
                     color_token_opt(node.style.text_color),
+                    color_token_opt(node.style.highlight),
                     bool_token_opt(node.style.bold),
                     bool_token_opt(node.style.italic),
                     bool_token_opt(node.style.underline),
+                    bool_token_opt(node.style.strikethrough),
+                    bool_token_opt(node.style.superscript),
+                    bool_token_opt(node.style.subscript),
+                    warp_token_opt(node.style.text_warp),
+                    list_token_opt(node.style.list_style),
                     direction_token_opt(node.style.text_direction),
                     h_align_token_opt(node.style.h_align),
                     v_align_token_opt(node.style.v_align),
                     f32_token_opt(node.style.line_height),
+                    f32_token_opt(node.style.letter_spacing),
                 ));
             }
         }
@@ -241,7 +248,7 @@ impl ArchitectureGraph {
                     ids.insert(local.to_string(), id);
                 }
                 Some("@style") => {
-                    let mut p = line.splitn(16, ' ');
+                    let mut p = line.splitn(23, ' ');
                     p.next();
                     let Some(local) = p.next() else { continue };
                     let fill = p.next().and_then(parse_color_token);
@@ -251,13 +258,20 @@ impl ArchitectureGraph {
                     let font_size = p.next().and_then(parse_f32);
                     let font_family = p.next().and_then(parse_string_token);
                     let text_color = p.next().and_then(parse_color_token);
+                    let highlight = p.next().and_then(parse_color_token);
                     let bold = p.next().and_then(parse_bool_token);
                     let italic = p.next().and_then(parse_bool_token);
                     let underline = p.next().and_then(parse_bool_token);
+                    let strikethrough = p.next().and_then(parse_bool_token);
+                    let superscript = p.next().and_then(parse_bool_token);
+                    let subscript = p.next().and_then(parse_bool_token);
+                    let text_warp = p.next().and_then(parse_warp_token);
+                    let list_style = p.next().and_then(parse_list_token);
                     let text_direction = p.next().and_then(parse_direction_token);
                     let h_align = p.next().and_then(parse_h_align_token);
                     let v_align = p.next().and_then(parse_v_align_token);
                     let line_height = p.next().and_then(parse_f32);
+                    let letter_spacing = p.next().and_then(parse_f32);
                     style_lines.push((
                         local,
                         NodeStyleOverride {
@@ -268,13 +282,20 @@ impl ArchitectureGraph {
                             font_size,
                             font_family,
                             text_color,
+                            highlight,
                             bold,
                             italic,
                             underline,
+                            strikethrough,
+                            superscript,
+                            subscript,
+                            text_warp,
+                            list_style,
                             text_direction,
                             h_align,
                             v_align,
                             line_height,
+                            letter_spacing,
                         },
                     ));
                 }
@@ -489,6 +510,80 @@ fn parse_bool_token(s: &str) -> Option<bool> {
         "0" => Some(false),
         _ => None,
     }
+}
+
+fn warp_token_opt(v: Option<TextWarp>) -> &'static str {
+    match v {
+        Some(TextWarp::None) => "none",
+        Some(TextWarp::ArchUp) => "arch_up",
+        Some(TextWarp::ArchDown) => "arch_down",
+        Some(TextWarp::TentUp) => "tent_up",
+        Some(TextWarp::Line) => "line",
+        Some(TextWarp::CircleCw) => "circle_cw",
+        Some(TextWarp::CircleCcw) => "circle_ccw",
+        Some(TextWarp::CircleTopCw) => "circle_top_cw",
+        Some(TextWarp::CircleTopCcw) => "circle_top_ccw",
+        Some(TextWarp::ArcUp) => "arc_up",
+        Some(TextWarp::ArcDown) => "arc_down",
+        Some(TextWarp::Wave) => "wave",
+        Some(TextWarp::QuarterUpRight) => "quarter_ur",
+        Some(TextWarp::QuarterUpLeft) => "quarter_ul",
+        Some(TextWarp::QuarterDownRight) => "quarter_dr",
+        Some(TextWarp::QuarterDownLeft) => "quarter_dl",
+        None => "-",
+    }
+}
+
+fn parse_warp_token(s: &str) -> Option<TextWarp> {
+    match s {
+        "none" => Some(TextWarp::None),
+        "arch_up" => Some(TextWarp::ArchUp),
+        "arch_down" => Some(TextWarp::ArchDown),
+        "tent_up" => Some(TextWarp::TentUp),
+        "line" => Some(TextWarp::Line),
+        "circle_cw" => Some(TextWarp::CircleCw),
+        "circle_ccw" => Some(TextWarp::CircleCcw),
+        "circle_top_cw" => Some(TextWarp::CircleTopCw),
+        "circle_top_ccw" => Some(TextWarp::CircleTopCcw),
+        "arc_up" => Some(TextWarp::ArcUp),
+        "arc_down" => Some(TextWarp::ArcDown),
+        "wave" => Some(TextWarp::Wave),
+        "quarter_ur" => Some(TextWarp::QuarterUpRight),
+        "quarter_ul" => Some(TextWarp::QuarterUpLeft),
+        "quarter_dr" => Some(TextWarp::QuarterDownRight),
+        "quarter_dl" => Some(TextWarp::QuarterDownLeft),
+        _ => None,
+    }
+}
+
+fn list_token_opt(v: Option<ListStyle>) -> &'static str {
+    let Some(v) = v else { return "-" };
+    match v {
+        ListStyle::None => "0",
+        ListStyle::Bullet => "1",
+        ListStyle::CircleBullet => "2",
+        ListStyle::SquareBullet => "3",
+        ListStyle::DecimalDot => "4",
+        ListStyle::DecimalParen => "5",
+        ListStyle::DecimalRightParen => "6",
+        ListStyle::UpperRomanDot => "7",
+        ListStyle::UpperRomanParen => "8",
+        ListStyle::UpperRomanRightParen => "9",
+        ListStyle::LowerRomanDot => "10",
+        ListStyle::LowerRomanParen => "11",
+        ListStyle::LowerRomanRightParen => "12",
+        ListStyle::UpperLetterDot => "13",
+        ListStyle::UpperLetterParen => "14",
+        ListStyle::UpperLetterRightParen => "15",
+        ListStyle::LowerLetterDot => "16",
+        ListStyle::LowerLetterParen => "17",
+        ListStyle::LowerLetterRightParen => "18",
+    }
+}
+
+fn parse_list_token(s: &str) -> Option<ListStyle> {
+    let all = ListStyle::all();
+    s.parse::<usize>().ok().and_then(|i| all.get(i).copied())
 }
 
 fn direction_token_opt(v: Option<TextDirection>) -> &'static str {

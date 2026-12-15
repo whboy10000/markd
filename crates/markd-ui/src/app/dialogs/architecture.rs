@@ -12,10 +12,14 @@ const ARCH_EDGE_W: f32 = 24.0;
 /// 底部状态栏高度；工作区高度要扣掉它，否则会被画布吃光。
 const ARCH_STATUS_H: f32 = 28.0;
 /// Ribbon 盒子宽高：上区 0.8cm≈30px；下区实测 76px≈3cm，2cm 按比例改为 50px。
-const RIBBON_BOX_W: f32 = 58.0;
+const RIBBON_BOX_W: f32 = 50.0;
+const RIBBON_GAP: f32 = 2.0;
 const RIBBON_ICON_H: f32 = 30.0;
 const RIBBON_TEXT_H: f32 = 50.0;
 const RIBBON_BOX_H: f32 = RIBBON_ICON_H + RIBBON_TEXT_H;
+/// 字体与段落组合面板：约 10cm×2cm。
+const TYPO_BOX_W: f32 = 250.0;
+const TYPO_BOX_H: f32 = 50.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShapeIcon {
@@ -154,6 +158,7 @@ fn view_nav_button(ui: &mut egui::Ui, open: bool) -> bool {
         .clicked()
 }
 
+#[allow(dead_code)]
 fn paint_dropdown_caret(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
     let s = 4.0;
     let stroke = egui::Stroke::new(1.2, color);
@@ -195,52 +200,69 @@ fn draw_ribbon_icon(painter: &egui::Painter, rect: egui::Rect, glyph: &str, colo
 
     match glyph {
         "↶" => {
-            path(&[(9.0, 14.0), (5.0, 10.0), (9.0, 6.0)], stroke);
-            path(&[(5.0, 10.0), (11.0, 10.0), (16.0, 10.0)], stroke);
+            // RemixIcon arrow-go-back-line：左向箭头 + 回环折线。
+            path(&[(8.4, 2.5), (2.0, 6.0), (8.4, 9.5)], stroke);
+            path(&[(4.0, 7.0), (13.0, 7.0)], stroke);
             path(
                 &[
-                    (16.0, 10.0),
-                    (19.0, 11.5),
-                    (19.0, 15.0),
-                    (17.0, 18.0),
-                    (13.0, 18.0),
+                    (13.0, 7.0),
+                    (16.3, 7.0),
+                    (19.0, 9.7),
+                    (19.0, 13.0),
+                    (16.3, 16.0),
+                    (13.0, 19.0),
+                    (4.0, 19.0),
                 ],
                 stroke,
             );
         }
         "↷" => {
-            path(&[(15.0, 14.0), (19.0, 10.0), (15.0, 6.0)], stroke);
-            path(&[(19.0, 10.0), (13.0, 10.0), (8.0, 10.0)], stroke);
+            // RemixIcon arrow-go-forward-line：右向箭头 + 反向回环折线。
+            path(&[(15.6, 2.5), (22.0, 6.0), (15.6, 9.5)], stroke);
+            path(&[(20.0, 7.0), (11.0, 7.0)], stroke);
             path(
                 &[
-                    (8.0, 10.0),
-                    (5.0, 11.5),
-                    (5.0, 15.0),
-                    (7.0, 18.0),
-                    (11.0, 18.0),
+                    (11.0, 7.0),
+                    (7.7, 7.0),
+                    (5.0, 9.7),
+                    (5.0, 13.0),
+                    (7.7, 16.0),
+                    (11.0, 19.0),
+                    (20.0, 19.0),
                 ],
                 stroke,
             );
         }
         "⧉" => {
-            rect_stroke(8.0, 7.0, 21.0, 20.0, stroke);
+            // Tabler copy。
+            rect_stroke(7.0, 9.7, 20.7, 20.0, stroke);
             path(
                 &[
-                    (4.0, 17.0),
-                    (3.0, 16.0),
-                    (3.0, 4.0),
-                    (4.0, 3.0),
-                    (15.0, 3.0),
-                    (16.0, 4.0),
+                    (4.0, 16.7),
+                    (3.0, 15.7),
+                    (3.0, 6.0),
+                    (4.0, 5.0),
+                    (14.0, 5.0),
+                    (15.0, 6.0),
                 ],
                 stroke,
             );
         }
         "▣" => {
-            rect_stroke(5.0, 5.0, 19.0, 19.0, stroke);
-            circle(12.0, 12.0, 2.2, stroke_thin);
-            line(9.0, 12.0, 10.0, 12.0, stroke_thin);
-            line(14.0, 12.0, 15.0, 12.0, stroke_thin);
+            // Tabler copy-check。
+            rect_stroke(7.0, 9.7, 20.7, 20.0, stroke);
+            path(
+                &[
+                    (4.0, 16.7),
+                    (3.0, 15.7),
+                    (3.0, 6.0),
+                    (4.0, 5.0),
+                    (14.0, 5.0),
+                    (15.0, 6.0),
+                ],
+                stroke,
+            );
+            path(&[(11.0, 14.0), (13.0, 16.0), (17.0, 12.0)], stroke);
         }
         "◫" => {
             rect_stroke(7.0, 5.0, 20.0, 17.0, stroke);
@@ -377,6 +399,88 @@ fn draw_ribbon_icon(painter: &egui::Painter, rect: egui::Rect, glyph: &str, colo
     }
 }
 
+#[derive(Clone, Copy)]
+enum QuickAction {
+    Undo,
+    Redo,
+    Copy,
+    Paste,
+}
+
+impl QuickAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Undo => "撤销",
+            Self::Redo => "重做",
+            Self::Copy => "复制",
+            Self::Paste => "粘贴",
+        }
+    }
+}
+
+/// 撤销/重做/复制/粘贴的四宫格：2cm×2cm，只显示图标。
+fn history_actions_box(ui: &mut egui::Ui, accent: egui::Color32) -> Option<QuickAction> {
+    let size = RIBBON_TEXT_H;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let visuals = ui.visuals();
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5.0, visuals.widgets.inactive.bg_fill);
+    painter.rect_stroke(
+        rect,
+        5.0,
+        egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+        egui::StrokeKind::Inside,
+    );
+    let items = [
+        (QuickAction::Undo, "↶"),
+        (QuickAction::Redo, "↷"),
+        (QuickAction::Copy, "⧉"),
+        (QuickAction::Paste, "▣"),
+    ];
+    let half = size * 0.5;
+    let mut action = None;
+    for (i, (kind, glyph)) in items.iter().enumerate() {
+        let col = i % 2;
+        let row = i / 2;
+        let cell = egui::Rect::from_min_size(
+            rect.min + egui::vec2(col as f32 * half, row as f32 * half),
+            egui::vec2(half, half),
+        );
+        let response = ui.interact(cell, ui.scope_id().with(*glyph), egui::Sense::click());
+        if response.hovered() {
+            painter.rect_filled(cell.shrink(1.0), 4.0, visuals.widgets.hovered.bg_fill);
+        }
+        if response.clicked() {
+            action = Some(*kind);
+        }
+        let icon_rect = egui::Rect::from_center_size(cell.center(), egui::vec2(20.0, 20.0));
+        draw_ribbon_icon(
+            &painter,
+            icon_rect,
+            glyph,
+            visuals.widgets.active.fg_stroke.color,
+        );
+        let _ = response.on_hover_text(kind.label());
+    }
+    let mid_x = rect.left() + half;
+    let mid_y = rect.top() + half;
+    painter.line_segment(
+        [
+            egui::pos2(rect.left(), mid_y),
+            egui::pos2(rect.right(), mid_y),
+        ],
+        egui::Stroke::new(1.0, accent.gamma_multiply(0.45)),
+    );
+    painter.line_segment(
+        [
+            egui::pos2(mid_x, rect.top()),
+            egui::pos2(mid_x, rect.bottom()),
+        ],
+        egui::Stroke::new(1.0, accent.gamma_multiply(0.45)),
+    );
+    action
+}
+
 fn paint_ribbon_box(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -428,6 +532,7 @@ fn ribbon_button(ui: &mut egui::Ui, glyph: &str, label: &str, enabled: bool) -> 
     enabled && response.clicked()
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy)]
 enum TextStyleIcon {
     Font,
@@ -435,12 +540,22 @@ enum TextStyleIcon {
     Bold,
     Italic,
     Underline,
+    Strikethrough,
+    Superscript,
+    Subscript,
     Color,
     Direction,
     Align,
     LineHeight,
+    Warp,
+    List,
+    FontSmaller,
+    FontLarger,
+    ClearStyle,
+    Highlight,
 }
 
+#[allow(dead_code)]
 fn short_font_label(name: &str) -> &'static str {
     match name {
         "思源黑体" => "思源黑",
@@ -459,6 +574,7 @@ fn short_font_label(name: &str) -> &'static str {
     }
 }
 
+#[allow(dead_code)]
 fn paint_text_style_box(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -577,6 +693,54 @@ fn paint_text_style_box(
             );
             iseg(5.0, 19.0, 19.0, 19.0, istroke);
         }
+        TextStyleIcon::Strikethrough => {
+            iseg(5.0, 12.0, 19.0, 12.0, istroke);
+            ipath(
+                &[
+                    (16.0, 6.5),
+                    (12.0, 5.0),
+                    (11.0, 5.0),
+                    (7.5, 8.5),
+                    (11.0, 12.0),
+                    (13.0, 12.0),
+                    (16.5, 15.5),
+                    (13.0, 19.0),
+                    (11.5, 19.0),
+                    (7.5, 17.5),
+                ],
+                istroke,
+            );
+        }
+        TextStyleIcon::Superscript => {
+            iseg(5.0, 7.0, 13.0, 17.0, istroke);
+            iseg(13.0, 7.0, 5.0, 17.0, istroke);
+            ipath(
+                &[
+                    (17.0, 11.0),
+                    (21.0, 11.0),
+                    (20.0, 9.0),
+                    (17.5, 7.0),
+                    (17.0, 7.0),
+                    (21.0, 7.0),
+                ],
+                istroke_thin,
+            );
+        }
+        TextStyleIcon::Subscript => {
+            iseg(5.0, 7.0, 13.0, 17.0, istroke);
+            iseg(13.0, 7.0, 5.0, 17.0, istroke);
+            ipath(
+                &[
+                    (17.0, 20.0),
+                    (21.0, 20.0),
+                    (20.0, 18.0),
+                    (17.5, 16.0),
+                    (17.0, 16.0),
+                    (21.0, 16.0),
+                ],
+                istroke_thin,
+            );
+        }
         TextStyleIcon::Color => {
             ipath(
                 &[
@@ -619,12 +783,77 @@ fn paint_text_style_box(
             iseg(4.0, 18.0, 18.0, 18.0, istroke);
         }
         TextStyleIcon::LineHeight => {
-            ipath(&[(3.0, 8.0), (6.0, 5.0), (9.0, 8.0)], istroke);
-            ipath(&[(3.0, 16.0), (6.0, 19.0), (9.0, 16.0)], istroke);
-            iseg(6.0, 5.0, 6.0, 19.0, istroke);
-            iseg(13.0, 6.0, 20.0, 6.0, istroke);
-            iseg(13.0, 12.0, 20.0, 12.0, istroke);
-            iseg(13.0, 18.0, 20.0, 18.0, istroke);
+            // RemixIcon line-height：左侧上下箭头 + 右侧三条行线。
+            iseg(11.0, 5.0, 21.0, 5.0, istroke);
+            iseg(9.0, 12.0, 21.0, 12.0, istroke);
+            iseg(11.0, 19.0, 21.0, 19.0, istroke);
+            ipath(&[(1.0, 7.0), (5.0, 3.0), (9.0, 7.0)], istroke);
+            iseg(5.0, 3.0, 5.0, 11.0, istroke);
+            ipath(&[(1.0, 17.0), (5.0, 21.0), (9.0, 17.0)], istroke);
+            iseg(5.0, 13.0, 5.0, 21.0, istroke);
+        }
+        TextStyleIcon::Warp => {
+            iseg(5.0, 4.0, 15.0, 4.0, istroke);
+            iseg(10.0, 4.0, 10.0, 13.0, istroke);
+            ipath(
+                &[
+                    (4.0, 17.0),
+                    (6.0, 20.0),
+                    (10.0, 21.0),
+                    (14.0, 20.0),
+                    (17.0, 17.0),
+                ],
+                istroke_thin,
+            );
+            ipath(&[(17.0, 17.0), (17.0, 13.0), (13.0, 13.0)], istroke_thin);
+        }
+        TextStyleIcon::List => {
+            for y in [5.0, 12.0, 19.0] {
+                painter.circle_stroke(ip(4.5, y), 1.5 * s, istroke_thin);
+                iseg(9.0, y, 21.0, y, istroke_thin);
+            }
+        }
+        TextStyleIcon::FontSmaller => {
+            painter.text(
+                icon_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "A-",
+                egui::FontId::proportional(11.0),
+                fg,
+            );
+        }
+        TextStyleIcon::FontLarger => {
+            painter.text(
+                icon_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "A+",
+                egui::FontId::proportional(11.0),
+                fg,
+            );
+        }
+        TextStyleIcon::ClearStyle => {
+            painter.text(
+                icon_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "T",
+                egui::FontId::proportional(14.0),
+                fg,
+            );
+            iseg(6.0, 19.0, 18.0, 5.0, istroke);
+        }
+        TextStyleIcon::Highlight => {
+            painter.text(
+                icon_rect.center() - egui::vec2(0.0, 2.0),
+                egui::Align2::CENTER_CENTER,
+                "A",
+                egui::FontId::proportional(14.0),
+                fg,
+            );
+            painter.rect_filled(
+                egui::Rect::from_min_size(ip(4.0, 17.0), egui::vec2(16.0, 4.0)),
+                1.0,
+                accent,
+            );
         }
     }
     let bottom = rect.center_bottom() - egui::vec2(0.0, RIBBON_TEXT_H * 0.5);
@@ -651,6 +880,7 @@ fn paint_text_style_box(
     }
 }
 
+#[allow(dead_code)]
 fn style_toggle_button(
     ui: &mut egui::Ui,
     icon: TextStyleIcon,
@@ -673,6 +903,7 @@ fn style_toggle_button(
     response
 }
 
+#[allow(dead_code)]
 fn style_menu_button<R>(
     ui: &mut egui::Ui,
     icon: TextStyleIcon,
@@ -705,6 +936,138 @@ fn style_menu_button<R>(
     (response, inner)
 }
 
+fn draw_mini_style_icon(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    icon: TextStyleIcon,
+    color: egui::Color32,
+    accent: egui::Color32,
+) {
+    let font = |text: &str, size: f32| {
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            text,
+            egui::FontId::proportional(size),
+            color,
+        );
+    };
+    let line = |x1: f32, y1: f32, x2: f32, y2: f32| {
+        painter.line_segment(
+            [
+                egui::pos2(rect.left() + x1, rect.top() + y1),
+                egui::pos2(rect.left() + x2, rect.top() + y2),
+            ],
+            egui::Stroke::new(1.2, color),
+        );
+    };
+    match icon {
+        TextStyleIcon::Bold => font("B", 12.0),
+        TextStyleIcon::Italic => font("I", 12.0),
+        TextStyleIcon::Underline => {
+            font("U", 11.0);
+            line(3.0, 14.0, 13.0, 14.0);
+        }
+        TextStyleIcon::Strikethrough => {
+            font("S", 11.0);
+            line(3.0, 8.0, 13.0, 8.0);
+        }
+        TextStyleIcon::Superscript => font("x²", 10.0),
+        TextStyleIcon::Subscript => font("x₂", 10.0),
+        TextStyleIcon::ClearStyle => {
+            font("T", 12.0);
+            line(3.0, 13.0, 13.0, 3.0);
+        }
+        TextStyleIcon::Warp => font("T~", 10.0),
+        TextStyleIcon::LineHeight => {
+            line(2.0, 2.0, 14.0, 2.0);
+            line(2.0, 8.0, 14.0, 8.0);
+            line(2.0, 14.0, 14.0, 14.0);
+        }
+        TextStyleIcon::List => {
+            for y in [3.0, 8.0, 13.0] {
+                painter.circle_filled(egui::pos2(rect.left() + 2.5, rect.top() + y), 1.0, color);
+                line(5.0, y, 14.0, y);
+            }
+        }
+        TextStyleIcon::Color => {
+            font("A", 11.0);
+            painter.rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(rect.left() + 4.0, rect.bottom() - 3.0),
+                    egui::vec2(8.0, 2.0),
+                ),
+                0.0,
+                accent,
+            );
+        }
+        TextStyleIcon::Highlight => {
+            font("A", 11.0);
+            painter.rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(rect.left() + 2.0, rect.bottom() - 4.0),
+                    egui::vec2(12.0, 3.0),
+                ),
+                0.0,
+                accent,
+            );
+        }
+        TextStyleIcon::FontSmaller => font("A-", 10.0),
+        TextStyleIcon::FontLarger => font("A+", 10.0),
+        _ => font("A", 11.0),
+    }
+}
+
+fn mini_style_button(
+    ui: &mut egui::Ui,
+    icon: TextStyleIcon,
+    tooltip: &str,
+    active: bool,
+    accent: egui::Color32,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+    let visuals = ui.visuals();
+    let bg = if active {
+        visuals.selection.bg_fill
+    } else if response.hovered() {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        visuals.widgets.inactive.bg_fill
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 3.0, bg);
+    painter.rect_stroke(
+        rect,
+        3.0,
+        egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+        egui::StrokeKind::Inside,
+    );
+    draw_mini_style_icon(
+        &painter,
+        rect.shrink(2.0),
+        icon,
+        visuals.widgets.active.fg_stroke.color,
+        accent,
+    );
+    response.on_hover_text(tooltip)
+}
+
+fn mini_menu_button<R>(
+    ui: &mut egui::Ui,
+    id: &'static str,
+    label: impl Into<egui::WidgetText>,
+    size: egui::Vec2,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> (egui::Response, Option<egui::InnerResponse<R>>) {
+    ui.push_id(id, |ui| {
+        egui::containers::menu::MenuButton::from_button(
+            egui::Button::new(label).min_size(size).frame(true),
+        )
+        .ui(ui, content)
+    })
+    .inner
+}
+
 impl ArchitectureDialog {
     /// 画布左侧的可折叠图形库；点击插入或拖到画布，状态写在 self.drag_preset。
     fn draw_shape_library(
@@ -728,7 +1091,7 @@ impl ArchitectureDialog {
                             category.name == "基础图形" || category.name == "Flowchart 流程图",
                         )
                         .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                            ui.spacing_mut().item_spacing = egui::vec2(RIBBON_GAP, RIBBON_GAP);
                             ui.horizontal_wrapped(|ui| {
                                 for item in category.items {
                                     let button = ui.add_sized(
@@ -769,33 +1132,38 @@ impl ArchitectureDialog {
         export_status: &mut Option<String>,
     ) {
         let button_count = match self.ribbon_tab {
-            0 => 19,
+            0 => 8,
             1 => 1 + markd_ui_architecture::TemplateKind::all().len(),
             2 => 7,
             3 => 4,
             _ => 0,
         };
-        let row_width = button_count as f32 * 58.0 + button_count.saturating_sub(1) as f32 * 4.0;
+        let row_width =
+            button_count as f32 * RIBBON_BOX_W + button_count.saturating_sub(1) as f32 * RIBBON_GAP;
         ui.horizontal(|ui| {
             ui.add_space((ui.available_width() - row_width).max(0.0) * 0.5);
             ui.allocate_ui_with_layout(
                 egui::vec2(row_width, RIBBON_BOX_H + 4.0),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                    ui.spacing_mut().item_spacing = egui::vec2(RIBBON_GAP, RIBBON_GAP);
                     match self.ribbon_tab {
                         0 => {
-                            if ribbon_button(ui, "↶", "撤销", true) {
-                                self.canvas.undo(&mut self.graph);
-                            }
-                            if ribbon_button(ui, "↷", "重做", true) {
-                                self.canvas.redo(&mut self.graph);
-                            }
-                            if ribbon_button(ui, "⧉", "复制", true) {
-                                self.canvas.copy_selection(&self.graph);
-                            }
-                            if ribbon_button(ui, "▣", "粘贴", true) {
-                                self.canvas.paste_at_view_center(&mut self.graph);
+                            if let Some(action) = history_actions_box(ui, style.selection) {
+                                match action {
+                                    QuickAction::Undo => {
+                                        self.canvas.undo(&mut self.graph);
+                                    }
+                                    QuickAction::Redo => {
+                                        self.canvas.redo(&mut self.graph);
+                                    }
+                                    QuickAction::Copy => {
+                                        self.canvas.copy_selection(&self.graph);
+                                    }
+                                    QuickAction::Paste => {
+                                        self.canvas.paste_at_view_center(&mut self.graph);
+                                    }
+                                }
                             }
                             let has_selection = !self.canvas.selected_nodes.is_empty();
                             if ribbon_button(ui, "◫", "分组", has_selection) {
@@ -830,7 +1198,7 @@ impl ArchitectureDialog {
                                     markd_ui_architecture::LayoutMode::Force,
                                 );
                             }
-                            self.draw_text_style_controls(ui, style);
+                            self.draw_typography_box(ui, style);
                         }
                         1 => {
                             if ribbon_button(ui, "库", "打开图形库", true) {
@@ -957,13 +1325,419 @@ impl ArchitectureDialog {
         }
     }
 
+    fn clear_text_style(&mut self) {
+        let ids = self.selected_style_nodes();
+        if ids.is_empty() {
+            return;
+        }
+        let changed = ids.iter().any(|id| {
+            self.graph
+                .node(*id)
+                .map(|node| !node.style.text_style_is_empty())
+                .unwrap_or(false)
+        });
+        if !changed {
+            return;
+        }
+        self.canvas.push_history(&self.graph);
+        for id in ids {
+            if let Some(node) = self.graph.node_mut(id) {
+                node.style.clear_text_style();
+            }
+        }
+    }
+
+    /// 字体与段落组合盒子：上排基础格式，下排文本样式。
+    fn draw_typography_box(
+        &mut self,
+        ui: &mut egui::Ui,
+        style: &markd_ui_architecture::ArchitectureStyle,
+    ) {
+        use markd_ui_architecture::{ListStyle, TextAlignH, TextAlignV, TextWarp};
+
+        let first = self
+            .selected_style_nodes()
+            .first()
+            .and_then(|id| self.graph.node(*id))
+            .cloned();
+        let accent = style.selection;
+        let fonts = [
+            "阿里巴巴普惠体",
+            "思源黑体",
+            "思源宋体",
+            "思源等宽",
+            "阿里普惠体3",
+            "鸿蒙黑体",
+            "MiSans",
+            "OPPO Sans",
+            "霞鹜文楷",
+            "站酷快乐体",
+            "站酷高端黑",
+            "得意黑",
+            "庞门正道标题体",
+            "等宽字体",
+            "衬线字体",
+        ];
+        let mut family = first
+            .as_ref()
+            .and_then(|n| n.style.font_family.clone())
+            .unwrap_or_else(|| "阿里巴巴普惠体".to_string());
+        let family_before = family.clone();
+        let mut font_size = first
+            .as_ref()
+            .and_then(|n| n.style.font_size)
+            .unwrap_or(style.font_size);
+        let size_before = font_size;
+        let mut color = first
+            .as_ref()
+            .and_then(|n| n.style.text_color)
+            .unwrap_or(style.text);
+        let color_before = color;
+        let mut highlight = first
+            .as_ref()
+            .and_then(|n| n.style.highlight)
+            .unwrap_or(egui::Color32::TRANSPARENT);
+        let highlight_before = highlight;
+        let mut bold = first.as_ref().and_then(|n| n.style.bold).unwrap_or(false);
+        let bold_before = bold;
+        let mut italic = first.as_ref().and_then(|n| n.style.italic).unwrap_or(false);
+        let italic_before = italic;
+        let mut underline = first
+            .as_ref()
+            .and_then(|n| n.style.underline)
+            .unwrap_or(false);
+        let underline_before = underline;
+        let mut strike = first
+            .as_ref()
+            .and_then(|n| n.style.strikethrough)
+            .unwrap_or(false);
+        let strike_before = strike;
+        let mut sup = first
+            .as_ref()
+            .and_then(|n| n.style.superscript)
+            .unwrap_or(false);
+        let sup_before = sup;
+        let mut sub = first
+            .as_ref()
+            .and_then(|n| n.style.subscript)
+            .unwrap_or(false);
+        let sub_before = sub;
+        let mut line_height = first
+            .as_ref()
+            .and_then(|n| n.style.line_height)
+            .unwrap_or(1.25);
+        let line_before = line_height;
+        let mut letter_spacing = first
+            .as_ref()
+            .and_then(|n| n.style.letter_spacing)
+            .unwrap_or(0.0);
+        let spacing_before = letter_spacing;
+        let mut list_style = first
+            .as_ref()
+            .and_then(|n| n.style.list_style)
+            .unwrap_or(ListStyle::None);
+        let list_before = list_style;
+        let mut warp = first
+            .as_ref()
+            .and_then(|n| n.style.text_warp)
+            .unwrap_or(TextWarp::None);
+        let warp_before = warp;
+        let align_labels = [
+            TextAlignH::Left.label(),
+            TextAlignH::Center.label(),
+            TextAlignH::Right.label(),
+            TextAlignV::Top.label(),
+            TextAlignV::Center.label(),
+            TextAlignV::Bottom.label(),
+        ];
+        let current_align = first.as_ref().and_then(|n| {
+            n.style
+                .h_align
+                .map(TextAlignH::label)
+                .or_else(|| n.style.v_align.map(TextAlignV::label))
+        });
+        let mut align = 0usize;
+        if let Some(current) = current_align {
+            if let Some(i) = align_labels.iter().position(|v| *v == current) {
+                align = i;
+            }
+        }
+        let align_before = align;
+        let mut size_delta = 0i32;
+        let mut clear_requested = false;
+
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(TYPO_BOX_W, TYPO_BOX_H), egui::Sense::hover());
+        let visuals = ui.visuals();
+        let painter = ui.painter();
+        painter.rect_filled(rect, 6.0, visuals.widgets.inactive.bg_fill);
+        painter.rect_stroke(
+            rect,
+            6.0,
+            egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+            egui::StrokeKind::Inside,
+        );
+        let mut box_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        box_ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+        box_ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(3.0, 2.0);
+            mini_menu_button(
+                ui,
+                "typo_family",
+                egui::RichText::new(family.as_str()).size(10.0),
+                egui::vec2(86.0, 18.0),
+                |ui| {
+                    for name in fonts {
+                        ui.selectable_value(&mut family, name.to_string(), name);
+                    }
+                },
+            );
+            mini_menu_button(
+                ui,
+                "typo_size",
+                egui::RichText::new(format!("{}", font_size.round() as i32)).size(10.0),
+                egui::vec2(36.0, 18.0),
+                |ui| {
+                    for size in [13.0_f32, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 36.0] {
+                        ui.selectable_value(&mut font_size, size, format!("{}px", size as i32));
+                    }
+                },
+            );
+            if mini_style_button(ui, TextStyleIcon::FontSmaller, "缩小字号", false, accent)
+                .clicked()
+            {
+                size_delta -= 1;
+            }
+            if mini_style_button(ui, TextStyleIcon::FontLarger, "放大字号", false, accent).clicked()
+            {
+                size_delta += 1;
+            }
+            mini_menu_button(
+                ui,
+                "typo_align",
+                egui::RichText::new(match align {
+                    0 => "左",
+                    1 => "中",
+                    2 => "右",
+                    3 => "顶",
+                    4 => "垂中",
+                    _ => "底",
+                })
+                .size(10.0),
+                egui::vec2(28.0, 18.0),
+                |ui| {
+                    for (i, label) in align_labels.iter().enumerate() {
+                        ui.selectable_value(&mut align, i, *label);
+                    }
+                },
+            );
+        });
+        box_ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
+            if mini_style_button(ui, TextStyleIcon::Bold, "加粗", bold, accent).clicked() {
+                bold = !bold;
+            }
+            if mini_style_button(ui, TextStyleIcon::Italic, "斜体", italic, accent).clicked() {
+                italic = !italic;
+            }
+            if mini_style_button(ui, TextStyleIcon::Underline, "下划线", underline, accent)
+                .clicked()
+            {
+                underline = !underline;
+            }
+            if mini_style_button(ui, TextStyleIcon::Strikethrough, "删除线", strike, accent)
+                .clicked()
+            {
+                strike = !strike;
+            }
+            if mini_style_button(ui, TextStyleIcon::Superscript, "上标", sup, accent).clicked() {
+                sup = !sup;
+            }
+            if mini_style_button(ui, TextStyleIcon::Subscript, "下标", sub, accent).clicked() {
+                sub = !sub;
+            }
+            if mini_style_button(ui, TextStyleIcon::ClearStyle, "清除文字样式", false, accent)
+                .clicked()
+            {
+                clear_requested = true;
+            }
+            mini_menu_button(
+                ui,
+                "typo_spacing",
+                egui::RichText::new("间距").size(9.0),
+                egui::vec2(18.0, 18.0),
+                |ui| {
+                    ui.set_width(220.0);
+                    ui.label("行间距");
+                    let mut percent = line_height * 100.0;
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Slider::new(&mut percent, 80.0..=300.0).suffix("%"));
+                        ui.add(egui::DragValue::new(&mut percent).speed(1.0).suffix("%"));
+                    });
+                    line_height = (percent / 100.0).clamp(0.8, 3.0);
+                    ui.separator();
+                    ui.label("字间距");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Slider::new(&mut letter_spacing, -5.0..=20.0).suffix("px"));
+                        ui.add(
+                            egui::DragValue::new(&mut letter_spacing)
+                                .speed(0.1)
+                                .suffix("px"),
+                        );
+                    });
+                },
+            );
+            mini_menu_button(
+                ui,
+                "typo_list",
+                egui::RichText::new("引用").size(9.0),
+                egui::vec2(18.0, 18.0),
+                |ui| {
+                    ui.set_width(220.0);
+                    ui.label("形状符号");
+                    for value in [
+                        ListStyle::None,
+                        ListStyle::Bullet,
+                        ListStyle::CircleBullet,
+                        ListStyle::SquareBullet,
+                    ] {
+                        ui.selectable_value(&mut list_style, value, value.label());
+                    }
+                    ui.separator();
+                    ui.label("数字符号");
+                    for value in [
+                        ListStyle::DecimalDot,
+                        ListStyle::DecimalParen,
+                        ListStyle::DecimalRightParen,
+                        ListStyle::UpperRomanDot,
+                        ListStyle::UpperRomanParen,
+                        ListStyle::UpperRomanRightParen,
+                        ListStyle::LowerRomanDot,
+                        ListStyle::LowerRomanParen,
+                        ListStyle::LowerRomanRightParen,
+                    ] {
+                        ui.selectable_value(&mut list_style, value, value.label());
+                    }
+                    ui.separator();
+                    ui.label("字母符号");
+                    for value in [
+                        ListStyle::UpperLetterDot,
+                        ListStyle::UpperLetterParen,
+                        ListStyle::UpperLetterRightParen,
+                        ListStyle::LowerLetterDot,
+                        ListStyle::LowerLetterParen,
+                        ListStyle::LowerLetterRightParen,
+                    ] {
+                        ui.selectable_value(&mut list_style, value, value.label());
+                    }
+                },
+            );
+            mini_menu_button(
+                ui,
+                "typo_color",
+                egui::RichText::new("A").size(10.0).color(color),
+                egui::vec2(18.0, 18.0),
+                |ui| {
+                    ui.color_edit_button_srgba(&mut color);
+                },
+            );
+            mini_menu_button(
+                ui,
+                "typo_highlight",
+                egui::RichText::new("高").size(9.0),
+                egui::vec2(18.0, 18.0),
+                |ui| {
+                    ui.color_edit_button_srgba(&mut highlight);
+                },
+            );
+            mini_menu_button(
+                ui,
+                "typo_warp",
+                egui::RichText::new("T~").size(9.0),
+                egui::vec2(18.0, 18.0),
+                |ui| {
+                    ui.set_width(220.0);
+                    for value in TextWarp::all() {
+                        ui.selectable_value(&mut warp, value, value.label());
+                    }
+                },
+            );
+        });
+
+        if clear_requested {
+            self.clear_text_style();
+            return;
+        }
+        if family != family_before {
+            self.apply_text_style(|s| s.font_family = Some(family));
+        }
+        if font_size != size_before {
+            self.apply_text_style(|s| s.font_size = Some(font_size));
+        }
+        if size_delta != 0 {
+            let next = (font_size + size_delta as f32).clamp(8.0, 72.0);
+            self.apply_text_style(|s| s.font_size = Some(next));
+        }
+        if color != color_before {
+            self.apply_text_style(|s| s.text_color = Some(color));
+        }
+        if highlight != highlight_before {
+            self.apply_text_style(|s| s.highlight = Some(highlight));
+        }
+        if bold != bold_before {
+            self.apply_text_style(|s| s.bold = Some(bold));
+        }
+        if italic != italic_before {
+            self.apply_text_style(|s| s.italic = Some(italic));
+        }
+        if underline != underline_before {
+            self.apply_text_style(|s| s.underline = Some(underline));
+        }
+        if strike != strike_before {
+            self.apply_text_style(|s| s.strikethrough = Some(strike));
+        }
+        if sup != sup_before {
+            self.apply_text_style(|s| s.superscript = Some(sup));
+        }
+        if sub != sub_before {
+            self.apply_text_style(|s| s.subscript = Some(sub));
+        }
+        if line_height != line_before {
+            self.apply_text_style(|s| s.line_height = Some(line_height));
+        }
+        if letter_spacing != spacing_before {
+            self.apply_text_style(|s| s.letter_spacing = Some(letter_spacing));
+        }
+        if list_style != list_before {
+            self.apply_text_style(|s| s.list_style = Some(list_style));
+        }
+        if warp != warp_before {
+            self.apply_text_style(|s| s.text_warp = Some(warp));
+        }
+        if align != align_before {
+            match align {
+                0 => self.apply_text_style(|s| s.h_align = Some(TextAlignH::Left)),
+                1 => self.apply_text_style(|s| s.h_align = Some(TextAlignH::Center)),
+                2 => self.apply_text_style(|s| s.h_align = Some(TextAlignH::Right)),
+                3 => self.apply_text_style(|s| s.v_align = Some(TextAlignV::Top)),
+                4 => self.apply_text_style(|s| s.v_align = Some(TextAlignV::Center)),
+                _ => self.apply_text_style(|s| s.v_align = Some(TextAlignV::Bottom)),
+            }
+        }
+    }
+
     /// 开始页的文本样式条：字体、字号、粗斜下划线、颜色、方向、对齐、行高。
+    #[allow(dead_code)]
     fn draw_text_style_controls(
         &mut self,
         ui: &mut egui::Ui,
         style: &markd_ui_architecture::ArchitectureStyle,
     ) {
-        use markd_ui_architecture::{TextAlignH, TextAlignV, TextDirection};
+        use markd_ui_architecture::{ListStyle, TextAlignH, TextAlignV, TextDirection, TextWarp};
 
         let first = self
             .selected_style_nodes()
@@ -1040,6 +1814,21 @@ impl ArchitectureDialog {
             .and_then(|n| n.style.line_height)
             .unwrap_or(1.25);
         let line_before = line_height;
+        let mut letter_spacing = first
+            .as_ref()
+            .and_then(|n| n.style.letter_spacing)
+            .unwrap_or(0.0);
+        let spacing_before = letter_spacing;
+        let mut list_style = first
+            .as_ref()
+            .and_then(|n| n.style.list_style)
+            .unwrap_or(ListStyle::None);
+        let list_before = list_style;
+        let mut warp = first
+            .as_ref()
+            .and_then(|n| n.style.text_warp)
+            .unwrap_or(TextWarp::None);
+        let warp_before = warp;
 
         let bold = first.as_ref().and_then(|n| n.style.bold).unwrap_or(false);
         let italic = first.as_ref().and_then(|n| n.style.italic).unwrap_or(false);
@@ -1047,8 +1836,20 @@ impl ArchitectureDialog {
             .as_ref()
             .and_then(|n| n.style.underline)
             .unwrap_or(false);
+        let strikethrough = first
+            .as_ref()
+            .and_then(|n| n.style.strikethrough)
+            .unwrap_or(false);
+        let superscript = first
+            .as_ref()
+            .and_then(|n| n.style.superscript)
+            .unwrap_or(false);
+        let subscript = first
+            .as_ref()
+            .and_then(|n| n.style.subscript)
+            .unwrap_or(false);
 
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        ui.spacing_mut().item_spacing = egui::vec2(RIBBON_GAP, RIBBON_GAP);
 
         style_menu_button(
             ui,
@@ -1085,6 +1886,26 @@ impl ArchitectureDialog {
         if style_toggle_button(ui, TextStyleIcon::Underline, "下划线", underline, accent).clicked()
         {
             self.apply_text_style(|s| s.underline = Some(!underline));
+        }
+        if style_toggle_button(
+            ui,
+            TextStyleIcon::Strikethrough,
+            "删除线",
+            strikethrough,
+            accent,
+        )
+        .clicked()
+        {
+            self.apply_text_style(|s| s.strikethrough = Some(!strikethrough));
+        }
+        if style_toggle_button(ui, TextStyleIcon::Superscript, "上标", superscript, accent)
+            .clicked()
+        {
+            self.apply_text_style(|s| s.superscript = Some(!superscript));
+        }
+        if style_toggle_button(ui, TextStyleIcon::Subscript, "下标", subscript, accent).clicked()
+        {
+            self.apply_text_style(|s| s.subscript = Some(!subscript));
         }
         style_menu_button(
             ui,
@@ -1137,13 +1958,88 @@ impl ArchitectureDialog {
         style_menu_button(
             ui,
             TextStyleIcon::LineHeight,
-            &format!("{line_height:.2}"),
+            "间距",
             false,
             accent,
-            "arch_line_height",
+            "arch_spacing",
             |ui| {
-                for value in [1.0_f32, 1.25, 1.5, 2.0] {
-                    ui.selectable_value(&mut line_height, value, format!("{value:.2}"));
+                ui.set_width(260.0);
+                ui.label("行间距");
+                let mut percent = line_height * 100.0;
+                ui.horizontal(|ui| {
+                    ui.add(egui::Slider::new(&mut percent, 80.0..=300.0).suffix("%"));
+                    ui.add(egui::DragValue::new(&mut percent).speed(1.0).suffix("%"));
+                });
+                line_height = (percent / 100.0).clamp(0.8, 3.0);
+                ui.separator();
+                ui.label("字间距");
+                ui.horizontal(|ui| {
+                    ui.add(egui::Slider::new(&mut letter_spacing, -5.0..=20.0).suffix("px"));
+                    ui.add(
+                        egui::DragValue::new(&mut letter_spacing)
+                            .speed(0.1)
+                            .suffix("px"),
+                    );
+                });
+            },
+        );
+        style_menu_button(
+            ui,
+            TextStyleIcon::Warp,
+            "旋转",
+            false,
+            accent,
+            "arch_text_warp",
+            |ui| {
+                for value in TextWarp::all() {
+                    ui.selectable_value(&mut warp, value, value.label());
+                }
+            },
+        );
+        style_menu_button(
+            ui,
+            TextStyleIcon::List,
+            "引用",
+            false,
+            accent,
+            "arch_list_style",
+            |ui| {
+                ui.set_width(260.0);
+                ui.label("形状符号");
+                for value in [
+                    ListStyle::None,
+                    ListStyle::Bullet,
+                    ListStyle::CircleBullet,
+                    ListStyle::SquareBullet,
+                ] {
+                    ui.selectable_value(&mut list_style, value, value.label());
+                }
+                ui.separator();
+                ui.label("数字符号");
+                for value in [
+                    ListStyle::DecimalDot,
+                    ListStyle::DecimalParen,
+                    ListStyle::DecimalRightParen,
+                    ListStyle::UpperRomanDot,
+                    ListStyle::UpperRomanParen,
+                    ListStyle::UpperRomanRightParen,
+                    ListStyle::LowerRomanDot,
+                    ListStyle::LowerRomanParen,
+                    ListStyle::LowerRomanRightParen,
+                ] {
+                    ui.selectable_value(&mut list_style, value, value.label());
+                }
+                ui.separator();
+                ui.label("字母符号");
+                for value in [
+                    ListStyle::UpperLetterDot,
+                    ListStyle::UpperLetterParen,
+                    ListStyle::UpperLetterRightParen,
+                    ListStyle::LowerLetterDot,
+                    ListStyle::LowerLetterParen,
+                    ListStyle::LowerLetterRightParen,
+                ] {
+                    ui.selectable_value(&mut list_style, value, value.label());
                 }
             },
         );
@@ -1171,6 +2067,15 @@ impl ArchitectureDialog {
         }
         if line_height != line_before {
             self.apply_text_style(|s| s.line_height = Some(line_height));
+        }
+        if letter_spacing != spacing_before {
+            self.apply_text_style(|s| s.letter_spacing = Some(letter_spacing));
+        }
+        if list_style != list_before {
+            self.apply_text_style(|s| s.list_style = Some(list_style));
+        }
+        if warp != warp_before {
+            self.apply_text_style(|s| s.text_warp = Some(warp));
         }
     }
 

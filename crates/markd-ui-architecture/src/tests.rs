@@ -11,11 +11,18 @@ fn text_style_roundtrips_through_source() {
         node.style.bold = Some(true);
         node.style.italic = Some(true);
         node.style.underline = Some(true);
+        node.style.strikethrough = Some(true);
+        node.style.superscript = Some(true);
+        node.style.subscript = Some(true);
+        node.style.text_warp = Some(crate::TextWarp::QuarterUpRight);
+        node.style.list_style = Some(crate::ListStyle::UpperRomanDot);
         node.style.text_color = Some(Color32::RED);
+        node.style.highlight = Some(Color32::YELLOW);
         node.style.text_direction = Some(TextDirection::VerticalRtl);
         node.style.h_align = Some(TextAlignH::Right);
         node.style.v_align = Some(TextAlignV::Bottom);
         node.style.line_height = Some(1.25);
+        node.style.letter_spacing = Some(2.5);
     }
     let source = graph.to_source();
     let parsed = ArchitectureGraph::from_source(&source);
@@ -25,11 +32,18 @@ fn text_style_roundtrips_through_source() {
     assert_eq!(restored.bold, Some(true));
     assert_eq!(restored.italic, Some(true));
     assert_eq!(restored.underline, Some(true));
+    assert_eq!(restored.strikethrough, Some(true));
+    assert_eq!(restored.superscript, Some(true));
+    assert_eq!(restored.subscript, Some(true));
+    assert_eq!(restored.text_warp, Some(crate::TextWarp::QuarterUpRight));
+    assert_eq!(restored.list_style, Some(crate::ListStyle::UpperRomanDot));
     assert_eq!(restored.text_color, Some(Color32::RED));
+    assert_eq!(restored.highlight, Some(Color32::YELLOW));
     assert_eq!(restored.text_direction, Some(TextDirection::VerticalRtl));
     assert_eq!(restored.h_align, Some(TextAlignH::Right));
     assert_eq!(restored.v_align, Some(TextAlignV::Bottom));
     assert_eq!(restored.line_height, Some(1.25));
+    assert_eq!(restored.letter_spacing, Some(2.5));
 }
 
 #[test]
