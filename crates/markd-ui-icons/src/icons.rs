@@ -409,6 +409,9 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:line-height" => "line-height.svg",
         "arch:text-spacing" => "text-spacing.svg",
         "arch:italic" => "italic.svg",
+        "arch:brush-2-line" => "brush-2-line.svg",
+        "arch:scissors-2-line" => "scissors-2-line.svg",
+        "arch:delete-bin-4-line" => "delete-bin-4-line.svg",
     }
 }
 

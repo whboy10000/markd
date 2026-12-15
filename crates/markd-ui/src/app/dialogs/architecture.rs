@@ -20,8 +20,10 @@ const RIBBON_BOX_H: f32 = RIBBON_ICON_H + RIBBON_TEXT_H;
 /// 字体与段落组合面板：约 10cm×2cm。
 const TYPO_BOX_W: f32 = 420.0;
 const TYPO_BOX_H: f32 = 82.0;
-/// 撤销/重做/复制/粘贴四宫格边长。
-const QUICK_BOX_SIZE: f32 = 64.0;
+/// 撤销/重做/复制/粘贴/格式刷/剪切/删除快捷盒子：两排（4 + 3）。
+const QUICK_BOX_W: f32 = 136.0;
+const QUICK_BOX_ITEM: f32 = 24.0;
+const QUICK_BOX_GAP: f32 = 6.0;
 /// 字体段落面板里小按钮的底色与悬浮/激活色。
 const TYPO_TILE_BG: egui::Color32 = egui::Color32::TRANSPARENT;
 const TYPO_TILE_ACTIVE: egui::Color32 = egui::Color32::from_rgb(0xEE, 0xF0, 0xF7);
@@ -413,6 +415,9 @@ enum QuickAction {
     Redo,
     Copy,
     Paste,
+    FormatPainter,
+    Cut,
+    Delete,
 }
 
 impl QuickAction {
@@ -422,6 +427,9 @@ impl QuickAction {
             Self::Redo => "重做",
             Self::Copy => "复制",
             Self::Paste => "粘贴",
+            Self::FormatPainter => "格式刷",
+            Self::Cut => "剪切",
+            Self::Delete => "删除节点",
         }
     }
 }
@@ -429,11 +437,12 @@ impl QuickAction {
 /// 撤销/重做/复制/粘贴四宫格，只显示图标；复制/粘贴直接用架构图 SVG 资源。
 fn history_actions_box(
     ui: &mut egui::Ui,
-    accent: egui::Color32,
     cache: &mut markd_ui_icons::icons::IconCache,
 ) -> Option<QuickAction> {
-    let size = QUICK_BOX_SIZE;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(QUICK_BOX_W, TYPO_BOX_H),
+        egui::Sense::hover(),
+    );
     let visuals = ui.visuals();
     let painter = ui.painter();
     painter.rect_filled(rect, 5.0, visuals.widgets.inactive.bg_fill);
@@ -452,49 +461,57 @@ fn history_actions_box(
         ),
         (QuickAction::Copy, "copy", Some("arch:file-copy-line")),
         (QuickAction::Paste, "paste", Some("arch:clipboard-line")),
+        (
+            QuickAction::FormatPainter,
+            "format",
+            Some("arch:brush-2-line"),
+        ),
+        (QuickAction::Cut, "cut", Some("arch:scissors-2-line")),
+        (
+            QuickAction::Delete,
+            "delete",
+            Some("arch:delete-bin-4-line"),
+        ),
     ];
-    let half = size * 0.5;
     let mut action = None;
     let fg = visuals.widgets.active.fg_stroke.color;
+    let step = QUICK_BOX_ITEM + QUICK_BOX_GAP;
+    let row_y = |row: usize| rect.top() + 14.0 + row as f32 * (QUICK_BOX_ITEM + 4.0);
     for (i, (kind, glyph, svg_key)) in items.iter().enumerate() {
-        let col = i % 2;
-        let row = i / 2;
+        let row = i / 4;
+        let col = i % 4;
+        let start_x = rect.left() + 10.0;
         let cell = egui::Rect::from_min_size(
-            rect.min + egui::vec2(col as f32 * half, row as f32 * half),
-            egui::vec2(half, half),
+            egui::pos2(start_x + col as f32 * step, row_y(row)),
+            egui::vec2(QUICK_BOX_ITEM, QUICK_BOX_ITEM),
         );
         let response = ui.interact(cell, ui.scope_id().with(*glyph), egui::Sense::click());
-        if response.hovered() {
-            painter.rect_filled(cell.shrink(1.0), 4.0, visuals.widgets.hovered.bg_fill);
-        }
+        let bg = if response.hovered() || response.clicked() {
+            visuals.widgets.hovered.bg_fill
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        painter.rect_filled(cell, 4.0, bg);
+        painter.rect_stroke(
+            cell,
+            4.0,
+            egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+            egui::StrokeKind::Inside,
+        );
         if response.clicked() {
             action = Some(*kind);
         }
         if let Some(key) = svg_key {
-            cache.paint_ui(ui, cell, key, half * 0.62, fg);
+            cache.paint_ui(ui, cell, key, QUICK_BOX_ITEM * 0.7, fg);
         } else {
-            let icon_rect =
-                egui::Rect::from_center_size(cell.center(), egui::vec2(half * 0.56, half * 0.56));
+            let icon_rect = egui::Rect::from_center_size(
+                cell.center(),
+                egui::vec2(QUICK_BOX_ITEM * 0.6, QUICK_BOX_ITEM * 0.6),
+            );
             draw_ribbon_icon(&painter, icon_rect, glyph, fg);
         }
         let _ = response.on_hover_text(kind.label());
     }
-    let mid_x = rect.left() + half;
-    let mid_y = rect.top() + half;
-    painter.line_segment(
-        [
-            egui::pos2(rect.left(), mid_y),
-            egui::pos2(rect.right(), mid_y),
-        ],
-        egui::Stroke::new(1.0, accent.gamma_multiply(0.45)),
-    );
-    painter.line_segment(
-        [
-            egui::pos2(mid_x, rect.top()),
-            egui::pos2(mid_x, rect.bottom()),
-        ],
-        egui::Stroke::new(1.0, accent.gamma_multiply(0.45)),
-    );
     action
 }
 
@@ -578,15 +595,31 @@ fn short_font_label(name: &str) -> &'static str {
         "思源黑体" => "思源黑",
         "思源宋体" => "思源宋",
         "思源等宽" | "等宽字体" => "等宽",
-        "阿里普惠体" | "阿里普惠体3" => "阿里",
+        "阿里巴巴普惠体" | "阿里普惠体" | "阿里普惠体3" => "阿里",
         "鸿蒙黑体" | "HarmonyOS Sans" => "鸿蒙",
         "MiSans" => "Mi",
         "OPPO Sans" => "OPPO",
+        "钉钉进步体" => "进步",
+        "抖音美好体" => "美好",
+        "未来荧黑" => "荧黑",
         "霞鹜文楷" => "文楷",
+        "霞鹜臻楷" => "臻楷",
+        "优设标题黑" => "优黑",
+        "优设标题圆" => "优圆",
         "站酷快乐体" => "快乐",
         "站酷高端黑" => "高端黑",
+        "站酷文艺体" => "文艺",
+        "站酷庆科黄油体" => "黄油",
+        "站酷小薇LOGO体" => "小薇",
         "得意黑" => "得意",
         "庞门正道标题体" => "庞门",
+        "仓耳渔阳体" => "渔阳",
+        "荆南麦圆体" => "麦圆",
+        "阿里妈妈东方大楷" => "东楷",
+        "更纱黑体" => "更纱",
+        "一点明体" => "一点",
+        "汇文明朝体" => "汇文",
+        "朱雀仿宋" => "朱雀",
         _ => "衬线",
     }
 }
@@ -1274,7 +1307,7 @@ fn mini_font_color_button<R>(
     );
     let glyph_bar = left.shrink(3.0);
     painter.text(
-        egui::pos2(glyph_bar.center().x, rect.top() + glyph_bar.height() * 0.42),
+        egui::pos2(glyph_bar.center().x, rect.top() + 8.0),
         egui::Align2::CENTER_CENTER,
         "A",
         egui::FontId::proportional(13.0),
@@ -1282,8 +1315,8 @@ fn mini_font_color_button<R>(
     );
     painter.line_segment(
         [
-            egui::pos2(glyph_bar.left(), rect.bottom() - 3.0),
-            egui::pos2(glyph_bar.right(), rect.bottom() - 3.0),
+            egui::pos2(glyph_bar.left(), rect.top() + 16.0),
+            egui::pos2(glyph_bar.right(), rect.top() + 16.0),
         ],
         egui::Stroke::new(3.0, color),
     );
@@ -1485,7 +1518,7 @@ impl ArchitectureDialog {
             _ => 0,
         };
         let row_width = if self.ribbon_tab == 0 {
-            QUICK_BOX_SIZE
+            QUICK_BOX_W
                 + TYPO_BOX_W
                 + button_count.saturating_sub(2) as f32 * RIBBON_BOX_W
                 + button_count.saturating_sub(1) as f32 * RIBBON_GAP
@@ -1502,7 +1535,7 @@ impl ArchitectureDialog {
                     match self.ribbon_tab {
                         0 => {
                             if let Some(action) =
-                                history_actions_box(ui, style.selection, &mut self.icon_cache)
+                                history_actions_box(ui, &mut self.icon_cache)
                             {
                                 match action {
                                     QuickAction::Undo => {
@@ -1516,6 +1549,31 @@ impl ArchitectureDialog {
                                     }
                                     QuickAction::Paste => {
                                         self.canvas.paste_at_view_center(&mut self.graph);
+                                    }
+                                    QuickAction::FormatPainter => {
+                                        let ids: Vec<_> =
+                                            self.canvas.selected_nodes.iter().copied().collect();
+                                        if let Some(style) = self.format_brush.take() {
+                                            if !ids.is_empty() {
+                                                self.canvas.push_history(&self.graph);
+                                                for id in ids {
+                                                    if let Some(node) = self.graph.node_mut(id) {
+                                                        node.style = style.clone();
+                                                    }
+                                                }
+                                            }
+                                        } else if let Some(id) = ids.first() {
+                                            self.format_brush =
+                                                self.graph.node(*id).map(|node| node.style.clone());
+                                        }
+                                    }
+                                    QuickAction::Cut => {
+                                        if self.canvas.copy_selection(&self.graph) {
+                                            self.canvas.delete_selected_nodes(&mut self.graph);
+                                        }
+                                    }
+                                    QuickAction::Delete => {
+                                        self.canvas.delete_selected_nodes(&mut self.graph);
                                     }
                                 }
                             }
@@ -1708,6 +1766,23 @@ impl ArchitectureDialog {
             "站酷高端黑",
             "得意黑",
             "庞门正道标题体",
+            "HarmonyOS Sans",
+            "钉钉进步体",
+            "抖音美好体",
+            "未来荧黑",
+            "优设标题黑",
+            "优设标题圆",
+            "站酷文艺体",
+            "站酷庆科黄油体",
+            "站酷小薇LOGO体",
+            "仓耳渔阳体",
+            "荆南麦圆体",
+            "阿里妈妈东方大楷",
+            "霞鹜臻楷",
+            "更纱黑体",
+            "一点明体",
+            "汇文明朝体",
+            "朱雀仿宋",
             "等宽字体",
             "衬线字体",
         ];
@@ -1872,6 +1947,32 @@ impl ArchitectureDialog {
                     }
                 },
             );
+        });
+        box_ui.add_space(4.0);
+        box_ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
+            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Bold, "加粗", bold, accent).clicked() {
+                bold = !bold;
+            }
+            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Italic, "斜体", italic, accent).clicked() {
+                italic = !italic;
+            }
+            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Underline, "下划线", underline, accent)
+                .clicked()
+            {
+                underline = !underline;
+            }
+            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Strikethrough, "删除线", strike, accent)
+                .clicked()
+            {
+                strike = !strike;
+            }
+            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Superscript, "上标", sup, accent).clicked() {
+                sup = !sup;
+            }
+            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Subscript, "下标", sub, accent).clicked() {
+                sub = !sub;
+            }
             mini_split_icon_menu_button(
                 ui,
                 &mut self.icon_cache,
@@ -1903,32 +2004,6 @@ impl ArchitectureDialog {
                     });
                 },
             );
-        });
-        box_ui.add_space(4.0);
-        box_ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
-            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Bold, "加粗", bold, accent).clicked() {
-                bold = !bold;
-            }
-            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Italic, "斜体", italic, accent).clicked() {
-                italic = !italic;
-            }
-            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Underline, "下划线", underline, accent)
-                .clicked()
-            {
-                underline = !underline;
-            }
-            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Strikethrough, "删除线", strike, accent)
-                .clicked()
-            {
-                strike = !strike;
-            }
-            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Superscript, "上标", sup, accent).clicked() {
-                sup = !sup;
-            }
-            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Subscript, "下标", sub, accent).clicked() {
-                sub = !sub;
-            }
             mini_split_icon_menu_button(
                 ui,
                 &mut self.icon_cache,
@@ -2090,6 +2165,23 @@ impl ArchitectureDialog {
             "站酷高端黑",
             "得意黑",
             "庞门正道标题体",
+            "HarmonyOS Sans",
+            "钉钉进步体",
+            "抖音美好体",
+            "未来荧黑",
+            "优设标题黑",
+            "优设标题圆",
+            "站酷文艺体",
+            "站酷庆科黄油体",
+            "站酷小薇LOGO体",
+            "仓耳渔阳体",
+            "荆南麦圆体",
+            "阿里妈妈东方大楷",
+            "霞鹜臻楷",
+            "更纱黑体",
+            "一点明体",
+            "汇文明朝体",
+            "朱雀仿宋",
             "等宽字体",
             "衬线字体",
         ];
@@ -3643,9 +3735,11 @@ impl MarkdApp {
         let seq = self.architecture_dialog.open_seq.wrapping_add(1);
         let icon_cache = std::mem::take(&mut self.architecture_dialog.icon_cache);
         let recent_colors = std::mem::take(&mut self.architecture_dialog.recent_colors);
+        let format_brush = self.architecture_dialog.format_brush.take();
         self.architecture_dialog = ArchitectureDialog {
             icon_cache,
             recent_colors,
+            format_brush,
             open: true,
             detached: true,
             open_seq: seq,
@@ -3674,9 +3768,11 @@ impl MarkdApp {
         let seq = self.architecture_dialog.open_seq.wrapping_add(1);
         let icon_cache = std::mem::take(&mut self.architecture_dialog.icon_cache);
         let recent_colors = std::mem::take(&mut self.architecture_dialog.recent_colors);
+        let format_brush = self.architecture_dialog.format_brush.take();
         self.architecture_dialog = ArchitectureDialog {
             icon_cache,
             recent_colors,
+            format_brush,
             open: true,
             detached: true,
             open_seq: seq,

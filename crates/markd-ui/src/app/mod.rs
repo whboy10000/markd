@@ -275,6 +275,8 @@ struct ArchitectureDialog {
     icon_cache: markd_ui_icons::icons::IconCache,
     /// 字体颜色下拉里的“最近使用颜色”。
     recent_colors: Vec<egui::Color32>,
+    /// 格式刷暂存的节点样式覆盖。
+    format_brush: Option<markd_ui_architecture::NodeStyleOverride>,
 }
 
 /// 插入思维导图弹窗：左边是缩进大纲，右边是实时预览。
