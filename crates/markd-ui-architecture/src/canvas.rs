@@ -1203,7 +1203,15 @@ impl ArchitectureCanvas {
         let a = canvas.world_to_screen(min, start);
         let b = canvas.world_to_screen(min, current);
         let r = Rect::from_two_pos(a, b);
-        painter.rect_filled(r, 0.0, style.edge_halo);
+        // 框选用淡透明色；edge_halo 是不透明底衬，直接填充会把节点整块遮成白色。
+        let selection = style.selection;
+        let fill = Color32::from_rgba_premultiplied(
+            selection.r(),
+            selection.g(),
+            selection.b(),
+            (selection.a() as f32 * 0.18).round().max(16.0) as u8,
+        );
+        painter.rect_filled(r, 0.0, fill);
         painter.rect_stroke(
             r,
             0.0,

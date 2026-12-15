@@ -11,10 +11,10 @@ const ARCH_LIB_W: f32 = 236.0;
 const ARCH_EDGE_W: f32 = 24.0;
 /// 底部状态栏高度；工作区高度要扣掉它，否则会被画布吃光。
 const ARCH_STATUS_H: f32 = 28.0;
-/// Ribbon 盒子宽高：按 96dpi 估算，上区 0.8cm≈30px，下区 2cm≈76px。
+/// Ribbon 盒子宽高：上区 0.8cm≈30px；下区实测 76px≈3cm，2cm 按比例改为 50px。
 const RIBBON_BOX_W: f32 = 58.0;
 const RIBBON_ICON_H: f32 = 30.0;
-const RIBBON_TEXT_H: f32 = 76.0;
+const RIBBON_TEXT_H: f32 = 50.0;
 const RIBBON_BOX_H: f32 = RIBBON_ICON_H + RIBBON_TEXT_H;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

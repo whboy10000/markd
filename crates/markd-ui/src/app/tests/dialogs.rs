@@ -125,6 +125,56 @@ fn architecture_style_ribbon_shows_canvas_toggles() {
 }
 
 #[test]
+fn architecture_marquee_fill_is_translucent() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+
+    let (_, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let rect = app
+        .architecture_dialog
+        .canvas
+        .last_rect
+        .expect("画布应已完成首帧布局");
+    let start = rect.min + egui::vec2(40.0, 40.0);
+    let end = rect.min + egui::vec2(240.0, 260.0);
+    let press = egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    };
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(start), press],
+    );
+    let (shapes, _) = run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(end)],
+    );
+
+    let has_translucent_marquee = shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::Rect(r) => {
+            r.fill.a() < 200 && r.rect.width() > 100.0 && r.rect.height() > 100.0
+        }
+        _ => false,
+    });
+    assert!(
+        has_translucent_marquee,
+        "框选矩形必须半透明，不能遮住下面的节点"
+    );
+}
+
+#[test]
 fn architecture_status_bar_survives_drawer_collapse() {
     let ctx = egui::Context::default();
     let mut app = test_app();
