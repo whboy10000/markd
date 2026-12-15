@@ -71,7 +71,6 @@ fn architecture_dialog_has_editor_layout() {
         "阿里巴巴普惠体",
         "13",
         "中",
-        "间距",
         "引用",
     ] {
         assert!(

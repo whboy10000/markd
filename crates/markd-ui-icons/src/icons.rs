@@ -404,6 +404,9 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:arrow-go-back-line" => "arrow-go-back-line.svg",
         "arch:arrow-go-forward-line" => "arrow-go-forward-line.svg",
         "arch:arrow-down-s-line" => "arrow-down-s-line.svg",
+        "arch:align-left" => "align-left.svg",
+        "arch:list-unordered" => "list-unordered.svg",
+        "arch:line-height" => "line-height.svg",
     }
 }
 

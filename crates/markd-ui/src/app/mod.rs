@@ -273,6 +273,8 @@ struct ArchitectureDialog {
     library_open: bool,
     /// Ribbon 中复用的编译期 SVG 图标纹理缓存。
     icon_cache: markd_ui_icons::icons::IconCache,
+    /// 字体颜色下拉里的“最近使用颜色”。
+    recent_colors: Vec<egui::Color32>,
 }
 
 /// 插入思维导图弹窗：左边是缩进大纲，右边是实时预览。

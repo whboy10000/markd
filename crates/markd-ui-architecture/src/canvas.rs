@@ -787,9 +787,11 @@ impl ArchitectureCanvas {
             .clamp(0.2, 1.0);
         let used_w = bounds.width() * zoom;
         let used_h = bounds.height() * zoom;
+        // pan 是相对画布左上角的局部偏移；world_to_screen 会再加 rect.min，
+        // 这里不能再把 rect.left()/top() 算进去，否则预览图会整体右下偏移并被裁切。
         let pan = vec2(
-            rect.left() + pad + (avail_w - used_w) * 0.5 - bounds.min.x * zoom,
-            rect.top() + pad + (avail_h - used_h) * 0.5 - bounds.min.y * zoom,
+            pad + (avail_w - used_w) * 0.5 - bounds.min.x * zoom,
+            pad + (avail_h - used_h) * 0.5 - bounds.min.y * zoom,
         );
         let canvas = Self {
             pan,
