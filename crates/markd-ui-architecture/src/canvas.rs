@@ -811,7 +811,7 @@ impl ArchitectureCanvas {
         Self::draw_frames(&painter, graph, style, &canvas);
         Self::draw_groups(&painter, graph, style, &canvas);
         Self::draw_edges(&painter, graph, style, &canvas, None);
-        Self::draw_nodes(&painter, graph, style, &canvas, false);
+        Self::draw_nodes(&painter, graph, style, &canvas, None, false);
         if graph.node_count() == 0 {
             painter.text(
                 rect.center(),
@@ -1198,7 +1198,14 @@ impl ArchitectureCanvas {
         Self::draw_groups(&painter, graph, style, self);
         Self::draw_guides(&painter, style, self);
         Self::draw_edges(&painter, graph, style, self, self.selected_edge.as_ref());
-        Self::draw_nodes(&painter, graph, style, self, true);
+        Self::draw_nodes(
+            &painter,
+            graph,
+            style,
+            self,
+            self.editing.as_ref().map(|edit| edit.id),
+            true,
+        );
         Self::draw_link(&painter, graph, style, self);
         let pointer = ui.input(|i| i.pointer.hover_pos());
         Self::draw_ghost(&painter, rect, pointer, self);
@@ -1328,7 +1335,15 @@ impl ArchitectureCanvas {
             let text_color = node
                 .and_then(|node| node.style.text_color)
                 .unwrap_or(style.text);
-            let rect = Rect::from_min_size(edit.pos, size).shrink(6.0);
+            let text_align = match node
+                .and_then(|node| node.style.h_align)
+                .unwrap_or(crate::TextAlignH::Center)
+            {
+                crate::TextAlignH::Left => egui::Align2::LEFT_CENTER,
+                crate::TextAlignH::Right => egui::Align2::RIGHT_CENTER,
+                crate::TextAlignH::Center => egui::Align2::CENTER_CENTER,
+            };
+            let rect = Rect::from_min_size(edit.pos, size);
             let confirm;
             let mut editor_ui = ui.new_child(
                 egui::UiBuilder::new()
@@ -1344,7 +1359,8 @@ impl ArchitectureCanvas {
                     egui::TextEdit::singleline(&mut edit.buffer)
                         .frame(egui::Frame::new())
                         .font(FontId::proportional(font_size))
-                        .text_color(text_color),
+                        .text_color(text_color)
+                        .align(text_align),
                 );
                 response.request_focus();
                 confirm = response.lost_focus() || editor_ui.input(|i| i.key_pressed(Key::Enter));
@@ -2270,6 +2286,7 @@ impl ArchitectureCanvas {
         graph: &ArchitectureGraph,
         style: &ArchitectureStyle,
         canvas: &Self,
+        editing_id: Option<crate::NodeId>,
         show_anchors: bool,
     ) {
         let min = rect_min(canvas);
@@ -2589,7 +2606,10 @@ impl ArchitectureCanvas {
                 _ => {}
             }
 
-            Self::draw_node_text(&painter, rect, node, style, canvas.zoom);
+            // 编辑中的节点只显示 TextEdit，不再画静态文字，避免双层文字。
+            if editing_id != Some(id) {
+                Self::draw_node_text(&painter, rect, node, style, canvas.zoom);
+            }
 
             if canvas.selected == Some(id) {
                 painter.rect_stroke(

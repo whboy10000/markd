@@ -407,6 +407,8 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:align-left" => "align-left.svg",
         "arch:list-unordered" => "list-unordered.svg",
         "arch:line-height" => "line-height.svg",
+        "arch:text-spacing" => "text-spacing.svg",
+        "arch:italic" => "italic.svg",
     }
 }
 

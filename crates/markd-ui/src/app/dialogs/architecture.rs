@@ -19,7 +19,7 @@ const RIBBON_TEXT_H: f32 = 50.0;
 const RIBBON_BOX_H: f32 = RIBBON_ICON_H + RIBBON_TEXT_H;
 /// 字体与段落组合面板：约 10cm×2cm。
 const TYPO_BOX_W: f32 = 420.0;
-const TYPO_BOX_H: f32 = 76.0;
+const TYPO_BOX_H: f32 = 82.0;
 /// 撤销/重做/复制/粘贴四宫格边长。
 const QUICK_BOX_SIZE: f32 = 64.0;
 /// 字体段落面板里小按钮的底色与悬浮/激活色。
@@ -27,6 +27,7 @@ const TYPO_TILE_BG: egui::Color32 = egui::Color32::TRANSPARENT;
 const TYPO_TILE_ACTIVE: egui::Color32 = egui::Color32::from_rgb(0xEE, 0xF0, 0xF7);
 const TYPO_FAMILY_BG: egui::Color32 = egui::Color32::from_rgb(0xFC, 0xFC, 0xFC);
 const TYPO_ALIGN_ACTIVE: egui::Color32 = egui::Color32::from_rgb(0xE9, 0xE9, 0xE9);
+const TYPO_FAMILY_W: f32 = 170.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShapeIcon {
@@ -549,7 +550,7 @@ fn ribbon_button(ui: &mut egui::Ui, glyph: &str, label: &str, enabled: bool) -> 
 }
 
 #[allow(dead_code)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum TextStyleIcon {
     Font,
     Size,
@@ -779,7 +780,7 @@ fn paint_text_style_box(
         }
         TextStyleIcon::Direction => {
             iseg(5.0, 20.0, 19.0, 20.0, istroke);
-            ipath(&[(17.0, 22.0), (19.0, 20.0), (17.0, 18.0)], istroke);
+            ipath(&[(17.0, 24.0), (19.0, 20.0), (17.0, 18.0)], istroke);
             ipath(
                 &[
                     (16.0, 4.0),
@@ -1041,81 +1042,42 @@ fn draw_mini_style_icon(
 
 fn mini_style_button(
     ui: &mut egui::Ui,
+    cache: &mut markd_ui_icons::icons::IconCache,
     icon: TextStyleIcon,
     tooltip: &str,
     active: bool,
     accent: egui::Color32,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
     let visuals = ui.visuals();
     let bg = if active || response.hovered() || response.clicked() {
         TYPO_TILE_ACTIVE
     } else {
         TYPO_TILE_BG
     };
+    let fg = visuals.widgets.active.fg_stroke.color;
+    let stroke_color = visuals.widgets.noninteractive.bg_stroke.color;
+    let icon_rect = rect.shrink(2.0);
     let painter = ui.painter();
     painter.rect_filled(rect, 3.0, bg);
     painter.rect_stroke(
         rect,
         3.0,
-        egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+        egui::Stroke::new(1.0, stroke_color),
         egui::StrokeKind::Inside,
     );
-    draw_mini_style_icon(
-        &painter,
-        rect.shrink(1.0),
-        icon,
-        visuals.widgets.active.fg_stroke.color,
-        accent,
-    );
+    if icon == TextStyleIcon::Italic {
+        cache.paint_ui(
+            ui,
+            icon_rect,
+            "arch:italic",
+            icon_rect.width().min(icon_rect.height()),
+            fg,
+        );
+    } else {
+        draw_mini_style_icon(&painter, rect.shrink(1.0), icon, fg, accent);
+    }
     response.on_hover_text(tooltip)
-}
-
-fn mini_menu_button<R>(
-    ui: &mut egui::Ui,
-    cache: &mut markd_ui_icons::icons::IconCache,
-    id: &'static str,
-    label: &str,
-    size: egui::Vec2,
-    label_color: egui::Color32,
-    tile: bool,
-    content: impl FnOnce(&mut egui::Ui) -> R,
-) -> (egui::Response, Option<egui::InnerResponse<R>>) {
-    let (response, inner) = ui
-        .scope(|ui| {
-            if tile {
-                ui.visuals_mut().widgets.inactive.bg_fill = TYPO_TILE_BG;
-                ui.visuals_mut().widgets.hovered.bg_fill = TYPO_TILE_ACTIVE;
-                ui.visuals_mut().widgets.active.bg_fill = TYPO_TILE_ACTIVE;
-            }
-            ui.push_id(id, |ui| {
-                egui::containers::menu::MenuButton::from_button(
-                    egui::Button::new("").min_size(size).frame(true),
-                )
-                .ui(ui, content)
-            })
-            .inner
-        })
-        .inner;
-    let rect = response.rect;
-    let caret = (size.y * 0.5).min(10.0);
-    let text_x = rect.left() + 4.0;
-    let caret_center = egui::pos2(rect.right() - caret * 0.5 - 3.0, rect.center().y);
-    ui.painter().text(
-        egui::pos2(text_x, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::proportional(if label.chars().count() > 1 { 9.5 } else { 11.0 }),
-        label_color,
-    );
-    cache.paint_ui(
-        ui,
-        egui::Rect::from_center_size(caret_center, egui::vec2(caret, caret)),
-        "arch:arrow-down-s-line",
-        caret,
-        label_color,
-    );
-    (response, inner)
 }
 
 fn color_swatch(ui: &mut egui::Ui, color: egui::Color32, size: f32) -> bool {
@@ -1285,41 +1247,50 @@ fn mini_font_color_button<R>(
     content: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (egui::Response, Option<egui::InnerResponse<R>>) {
     let (response, inner) = ui
-        .scope(|ui| {
-            ui.visuals_mut().widgets.inactive.bg_fill = TYPO_TILE_BG;
-            ui.visuals_mut().widgets.hovered.bg_fill = TYPO_TILE_ACTIVE;
-            ui.visuals_mut().widgets.active.bg_fill = TYPO_TILE_ACTIVE;
-            ui.push_id(id, |ui| {
-                egui::containers::menu::MenuButton::from_button(
-                    egui::Button::new("").min_size(size).frame(true),
-                )
-                .ui(ui, content)
-            })
-            .inner
+        .push_id(id, |ui| {
+            egui::containers::menu::MenuButton::from_button(
+                egui::Button::new("").min_size(size).frame(false),
+            )
+            .ui(ui, content)
         })
         .inner;
     let rect = response.rect;
-    ui.painter().text(
-        egui::pos2(rect.left() + 4.0, rect.top() + 2.0),
-        egui::Align2::LEFT_TOP,
+    let split = rect.left() + rect.width() * 0.72;
+    let left = egui::Rect::from_min_max(rect.min, egui::pos2(split, rect.bottom()));
+    let right = egui::Rect::from_min_max(egui::pos2(split, rect.top()), rect.max);
+    let right_bg = if response.hovered() || response.clicked() {
+        TYPO_ALIGN_ACTIVE
+    } else {
+        TYPO_FAMILY_BG
+    };
+    let painter = ui.painter();
+    painter.rect_filled(left, 3.0, TYPO_FAMILY_BG);
+    painter.rect_filled(right, 3.0, right_bg);
+    painter.rect_stroke(
+        rect,
+        3.0,
+        egui::Stroke::new(1.0, egui::Color32::from_gray(210)),
+        egui::StrokeKind::Inside,
+    );
+    let glyph_bar = left.shrink(3.0);
+    painter.text(
+        egui::pos2(glyph_bar.center().x, rect.top() + glyph_bar.height() * 0.42),
+        egui::Align2::CENTER_CENTER,
         "A",
         egui::FontId::proportional(13.0),
         tint,
     );
-    ui.painter().line_segment(
+    painter.line_segment(
         [
-            egui::pos2(rect.left() + 3.0, rect.bottom() - 3.0),
-            egui::pos2(rect.left() + 18.0, rect.bottom() - 3.0),
+            egui::pos2(glyph_bar.left(), rect.bottom() - 3.0),
+            egui::pos2(glyph_bar.right(), rect.bottom() - 3.0),
         ],
         egui::Stroke::new(3.0, color),
     );
     let caret = 10.0;
     cache.paint_ui(
         ui,
-        egui::Rect::from_center_size(
-            egui::pos2(rect.right() - caret * 0.5 - 2.0, rect.center().y),
-            egui::vec2(caret, caret),
-        ),
+        egui::Rect::from_center_size(right.center(), egui::vec2(caret, caret)),
         "arch:arrow-down-s-line",
         caret,
         tint,
@@ -1365,7 +1336,7 @@ fn mini_split_icon_menu_button<R>(
         egui::Stroke::new(1.0, egui::Color32::from_gray(210)),
         egui::StrokeKind::Inside,
     );
-    let icon = (size.y * 0.72).min(16.0);
+    let icon = (size.y * 0.72).min(17.0);
     cache.paint_ui(
         ui,
         egui::Rect::from_center_size(
@@ -1756,11 +1727,6 @@ impl ArchitectureDialog {
             .and_then(|n| n.style.text_color)
             .unwrap_or(style.text);
         let color_before = color;
-        let mut highlight = first
-            .as_ref()
-            .and_then(|n| n.style.highlight)
-            .unwrap_or(egui::Color32::TRANSPARENT);
-        let highlight_before = highlight;
         let mut bold = first.as_ref().and_then(|n| n.style.bold).unwrap_or(false);
         let bold_before = bold;
         let mut italic = first.as_ref().and_then(|n| n.style.italic).unwrap_or(false);
@@ -1854,11 +1820,12 @@ impl ArchitectureDialog {
                 "typo_family",
                 family_label.as_str(),
                 "字体类型",
-                egui::vec2(170.0, 22.0),
+                egui::vec2(TYPO_FAMILY_W, 24.0),
                 menu_fg,
                 TYPO_FAMILY_BG,
                 12.5,
                 |ui| {
+                    ui.set_width(TYPO_FAMILY_W);
                     for name in fonts {
                         ui.selectable_value(&mut family, name.to_string(), name);
                     }
@@ -1870,7 +1837,7 @@ impl ArchitectureDialog {
                 "typo_size",
                 &format!("{}", font_size.round() as i32),
                 "字号",
-                egui::vec2(76.0, 22.0),
+                egui::vec2(76.0, 24.0),
                 menu_fg,
                 TYPO_TILE_BG,
                 11.0,
@@ -1880,12 +1847,12 @@ impl ArchitectureDialog {
                     }
                 },
             );
-            if mini_style_button(ui, TextStyleIcon::FontSmaller, "缩小字号", false, accent)
+            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::FontSmaller, "缩小字号", false, accent)
                 .clicked()
             {
                 size_delta -= 1;
             }
-            if mini_style_button(ui, TextStyleIcon::FontLarger, "放大字号", false, accent).clicked()
+            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::FontLarger, "放大字号", false, accent).clicked()
             {
                 size_delta += 1;
             }
@@ -1895,7 +1862,7 @@ impl ArchitectureDialog {
                 "typo_align",
                 "arch:align-left",
                 "对齐方式",
-                egui::vec2(36.0, 22.0),
+                egui::vec2(36.0, 24.0),
                 menu_fg,
                 TYPO_FAMILY_BG,
                 TYPO_ALIGN_ACTIVE,
@@ -1911,7 +1878,7 @@ impl ArchitectureDialog {
                 "typo_spacing",
                 "arch:line-height",
                 "间距",
-                egui::vec2(36.0, 22.0),
+                egui::vec2(36.0, 24.0),
                 menu_fg,
                 TYPO_TILE_BG,
                 TYPO_TILE_ACTIVE,
@@ -1940,26 +1907,26 @@ impl ArchitectureDialog {
         box_ui.add_space(4.0);
         box_ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
-            if mini_style_button(ui, TextStyleIcon::Bold, "加粗", bold, accent).clicked() {
+            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Bold, "加粗", bold, accent).clicked() {
                 bold = !bold;
             }
-            if mini_style_button(ui, TextStyleIcon::Italic, "斜体", italic, accent).clicked() {
+            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Italic, "斜体", italic, accent).clicked() {
                 italic = !italic;
             }
-            if mini_style_button(ui, TextStyleIcon::Underline, "下划线", underline, accent)
+            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Underline, "下划线", underline, accent)
                 .clicked()
             {
                 underline = !underline;
             }
-            if mini_style_button(ui, TextStyleIcon::Strikethrough, "删除线", strike, accent)
+            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Strikethrough, "删除线", strike, accent)
                 .clicked()
             {
                 strike = !strike;
             }
-            if mini_style_button(ui, TextStyleIcon::Superscript, "上标", sup, accent).clicked() {
+            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Superscript, "上标", sup, accent).clicked() {
                 sup = !sup;
             }
-            if mini_style_button(ui, TextStyleIcon::Subscript, "下标", sub, accent).clicked() {
+            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Subscript, "下标", sub, accent).clicked() {
                 sub = !sub;
             }
             mini_split_icon_menu_button(
@@ -1968,7 +1935,7 @@ impl ArchitectureDialog {
                 "typo_list",
                 "arch:list-unordered",
                 "引用",
-                egui::vec2(36.0, 22.0),
+                egui::vec2(36.0, 24.0),
                 menu_fg,
                 TYPO_TILE_BG,
                 TYPO_TILE_ACTIVE,
@@ -2017,30 +1984,20 @@ impl ArchitectureDialog {
                 &mut self.icon_cache,
                 "typo_color",
                 color,
-                egui::vec2(26.0, 22.0),
+                egui::vec2(32.0, 24.0),
                 menu_fg,
                 |ui| font_color_picker(ui, &mut color, &mut self.recent_colors),
             );
-            mini_menu_button(
-                ui,
-                &mut self.icon_cache,
-                "typo_highlight",
-                "高",
-                egui::vec2(26.0, 22.0),
-                menu_fg,
-                true,
-                |ui| {
-                    ui.color_edit_button_srgba(&mut highlight);
-                },
-            );
-            mini_menu_button(
+            mini_split_icon_menu_button(
                 ui,
                 &mut self.icon_cache,
                 "typo_warp",
-                "T~",
-                egui::vec2(26.0, 22.0),
+                "arch:text-spacing",
+                "文本方向",
+                egui::vec2(32.0, 24.0),
                 menu_fg,
-                true,
+                TYPO_FAMILY_BG,
+                TYPO_ALIGN_ACTIVE,
                 |ui| {
                     ui.set_width(220.0);
                     for value in TextWarp::all() {
@@ -2062,9 +2019,6 @@ impl ArchitectureDialog {
         }
         if color != color_before {
             self.apply_text_style(|s| s.text_color = Some(color));
-        }
-        if highlight != highlight_before {
-            self.apply_text_style(|s| s.highlight = Some(highlight));
         }
         if bold != bold_before {
             self.apply_text_style(|s| s.bold = Some(bold));
