@@ -209,7 +209,7 @@ impl Default for ArchitectureCanvas {
             snap_enabled: true,
             grid_snap_enabled: false,
             minimap_open: true,
-            background: CanvasBackground::Dots,
+            background: CanvasBackground::Grid,
             drag: None,
             link: None,
             editing: None,
@@ -231,14 +231,14 @@ impl Default for ArchitectureCanvas {
 /// 画布底纹。空白与条纹是用户明确要求的两种；其余作为补充预设。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CanvasBackground {
-    /// 当前默认的点阵底纹。
-    #[default]
+    /// 点阵底纹。
     Dots,
     /// 完全空白，只有主题底色。
     Blank,
     /// 细密条纹网格（参考截图的网格纸）。
     Stripes,
-    /// 明显的方格线。
+    /// 田字格：20px 细格 + 每 4 格一条粗线。
+    #[default]
     Grid,
     /// 交替明暗的棋盘格。
     Checker,
@@ -250,7 +250,7 @@ impl CanvasBackground {
             Self::Dots => "点阵背景",
             Self::Blank => "空白背景",
             Self::Stripes => "条纹背景",
-            Self::Grid => "方格背景",
+            Self::Grid => "田字格背景",
             Self::Checker => "棋盘背景",
         }
     }
@@ -1204,7 +1204,7 @@ impl ArchitectureCanvas {
         if self.minimap_open {
             Self::draw_minimap(&painter, graph, style, self, rect, minimap_rect);
         }
-        self.show_text_editor(ui, graph);
+        self.show_text_editor(ui, graph, style);
         self.show_label_editor(ui, graph);
         changed |= self.show_context_menu(ui, graph);
         let open_style_panel = self.open_style_panel_request;
@@ -1305,29 +1305,50 @@ impl ArchitectureCanvas {
         );
     }
 
-    fn show_text_editor(&mut self, ui: &mut egui::Ui, graph: &mut ArchitectureGraph) {
+    /// 双击节点后直接在节点原位编辑，不再弹出独立窗口。
+    fn show_text_editor(
+        &mut self,
+        ui: &mut egui::Ui,
+        graph: &mut ArchitectureGraph,
+        style: &ArchitectureStyle,
+    ) {
         let mut commit = None;
         let mut cancel = false;
         if let Some(edit) = self.editing.as_mut() {
-            let mut confirm = false;
-            egui::Window::new("编辑节点文本")
-                .current_pos(edit.pos + vec2(0.0, 24.0))
-                .resizable(false)
-                .collapsible(false)
-                .show(ui.ctx(), |ui| {
-                    let response = ui.text_edit_singleline(&mut edit.buffer);
-                    response.request_focus();
-                    confirm = ui.input(|i| i.key_pressed(Key::Enter));
-                    ui.horizontal(|ui| {
-                        if ui.button("确定").clicked() {
-                            confirm = true;
-                        }
-                        if ui.button("取消").clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
-            if confirm {
+            let node = graph.node(edit.id);
+            let size = node
+                .map(|node| node.size * self.zoom)
+                .unwrap_or(vec2(96.0, 48.0));
+            let font_size = node
+                .and_then(|node| node.style.font_size)
+                .unwrap_or(style.font_size)
+                * self.zoom;
+            let text_color = node
+                .and_then(|node| node.style.text_color)
+                .unwrap_or(style.text);
+            let rect = Rect::from_min_size(edit.pos, size).shrink(6.0);
+            let confirm;
+            let mut editor_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            {
+                editor_ui.style_mut().visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
+                editor_ui.style_mut().visuals.widgets.hovered.bg_fill = Color32::TRANSPARENT;
+                editor_ui.style_mut().visuals.widgets.active.bg_fill = Color32::TRANSPARENT;
+                let response = editor_ui.add_sized(
+                    rect.size(),
+                    egui::TextEdit::singleline(&mut edit.buffer)
+                        .frame(egui::Frame::new())
+                        .font(FontId::proportional(font_size))
+                        .text_color(text_color),
+                );
+                response.request_focus();
+                confirm = response.lost_focus() || editor_ui.input(|i| i.key_pressed(Key::Enter));
+                cancel = editor_ui.input(|i| i.key_pressed(Key::Escape));
+            }
+            if confirm && !cancel {
                 commit = Some((edit.id, edit.buffer.clone()));
             }
         }
@@ -1757,12 +1778,8 @@ impl ArchitectureCanvas {
                     x += step;
                 }
             }
-            CanvasBackground::Stripes | CanvasBackground::Grid => {
-                let step = if background == CanvasBackground::Stripes {
-                    (style.grid_step * 0.5 * zoom).max(10.0)
-                } else {
-                    (style.grid_step * zoom).max(16.0)
-                };
+            CanvasBackground::Stripes => {
+                let step = (style.grid_step * 0.5 * zoom).max(10.0);
                 let stroke = Stroke::new(1.0, style.grid);
                 let major = Stroke::new(
                     1.0,
@@ -1789,6 +1806,32 @@ impl ArchitectureCanvas {
                     painter.line_segment(
                         [pos2(rect.left(), y), pos2(rect.right(), y)],
                         if j % 5 == 0 { major } else { stroke },
+                    );
+                    j += 1;
+                    y += step;
+                }
+            }
+            CanvasBackground::Grid => {
+                // 田字格：细线 F2F2F2，每 4 格一条粗线 E0E0E0。
+                let step = (style.grid_step * zoom).max(8.0);
+                let minor = Stroke::new(0.7, Color32::from_rgb(0xF2, 0xF2, 0xF2));
+                let major = Stroke::new(1.3, Color32::from_rgb(0xE0, 0xE0, 0xE0));
+                let mut i = 0usize;
+                let mut x = rect.left() + pan.x.rem_euclid(step);
+                while x <= rect.right() {
+                    painter.line_segment(
+                        [pos2(x, rect.top()), pos2(x, rect.bottom())],
+                        if i % 4 == 0 { major } else { minor },
+                    );
+                    i += 1;
+                    x += step;
+                }
+                let mut j = 0usize;
+                let mut y = rect.top() + pan.y.rem_euclid(step);
+                while y <= rect.bottom() {
+                    painter.line_segment(
+                        [pos2(rect.left(), y), pos2(rect.right(), y)],
+                        if j % 4 == 0 { major } else { minor },
                     );
                     j += 1;
                     y += step;

@@ -81,7 +81,7 @@ impl ArchitectureStyle {
         Self {
             background,
             grid: mix(background, border, if is_dark { 0.22 } else { 0.38 }),
-            grid_step: 40.0,
+            grid_step: 20.0,
             text,
             line: mix(dim, text, 0.35),
             line_width: 2.0,

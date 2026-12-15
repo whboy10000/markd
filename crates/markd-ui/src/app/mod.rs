@@ -271,6 +271,8 @@ struct ArchitectureDialog {
     drag_preset: Option<crate::app::dialogs::architecture::ShapePreset>,
     /// 画布左侧图形库面板是否展开。
     library_open: bool,
+    /// Ribbon 中复用的编译期 SVG 图标纹理缓存。
+    icon_cache: markd_ui_icons::icons::IconCache,
 }
 
 /// 插入思维导图弹窗：左边是缩进大纲，右边是实时预览。

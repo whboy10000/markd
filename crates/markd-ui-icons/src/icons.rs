@@ -68,7 +68,9 @@ impl IconCache {
         let texture = match self.textures.get(key) {
             Some(t) => t.clone(),
             None => {
-                let bytes = ui_icon_bytes(key).unwrap_or_default();
+                let bytes = ui_icon_bytes(key)
+                    .or_else(|| architecture_icon_bytes(key))
+                    .unwrap_or_default();
                 let image = rasterize_canvas(bytes, PIXELS);
                 let handle = ui.ctx().load_texture(key, image, TextureOptions::LINEAR);
                 self.textures.insert(key.to_string(), handle.clone());
@@ -86,7 +88,9 @@ impl IconCache {
         if let Some(t) = self.textures.get(key) {
             return t.clone();
         }
-        let bytes = ui_icon_bytes(key).unwrap_or_default();
+        let bytes = ui_icon_bytes(key)
+            .or_else(|| architecture_icon_bytes(key))
+            .unwrap_or_default();
         let image = rasterize_canvas(bytes, PIXELS);
         let handle = ui.ctx().load_texture(key, image, TextureOptions::LINEAR);
         self.textures.insert(key.to_string(), handle.clone());
@@ -146,7 +150,11 @@ fn rasterize(bytes: &[u8], px: u32) -> ColorImage {
 /// 直接按 SVG 画布等比渲染，不做内容包围盒归一化。
 /// 用于需要保持 Codicon 原始 16×16 网格留白的 UI 图标。
 fn rasterize_canvas(bytes: &[u8], px: u32) -> ColorImage {
-    let tree = match resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()) {
+    // `currentColor` 在 resvg 里按黑色栅格化，之后 tint 无法上色；
+    // 统一换成白色，让 IconCache::paint_ui 的 tint 正常工作。
+    let svg = String::from_utf8_lossy(bytes).replace("currentColor", "#ffffff");
+    let tree = match resvg::usvg::Tree::from_data(svg.as_bytes(), &resvg::usvg::Options::default())
+    {
         Ok(t) => t,
         Err(_) => {
             return ColorImage::filled([px as usize, px as usize], egui::Color32::TRANSPARENT);
@@ -377,6 +385,25 @@ fn ui_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "ui:settings-images" => "settings-images.svg",
         "ui:settings-markdown" => "settings-markdown.svg",
         "ui:settings-export" => "settings-export.svg",
+    }
+}
+
+/// 架构图 Ribbon 使用的编译期 SVG 图标。
+fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
+    macro_rules! icons {
+        ($($name:literal => $file:literal),* $(,)?) => {
+            match key {
+                $($name => Some(include_bytes!(concat!("../../../assets/architecture-icons/", $file))),)*
+                _ => None,
+            }
+        };
+    }
+    icons! {
+        "arch:file-copy-line" => "file-copy-line.svg",
+        "arch:clipboard-line" => "clipboard-line.svg",
+        "arch:arrow-go-back-line" => "arrow-go-back-line.svg",
+        "arch:arrow-go-forward-line" => "arrow-go-forward-line.svg",
+        "arch:arrow-down-s-line" => "arrow-down-s-line.svg",
     }
 }
 

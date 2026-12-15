@@ -18,8 +18,10 @@ const RIBBON_ICON_H: f32 = 30.0;
 const RIBBON_TEXT_H: f32 = 50.0;
 const RIBBON_BOX_H: f32 = RIBBON_ICON_H + RIBBON_TEXT_H;
 /// 字体与段落组合面板：约 10cm×2cm。
-const TYPO_BOX_W: f32 = 250.0;
-const TYPO_BOX_H: f32 = 50.0;
+const TYPO_BOX_W: f32 = 320.0;
+const TYPO_BOX_H: f32 = 60.0;
+/// 撤销/重做/复制/粘贴四宫格边长。
+const QUICK_BOX_SIZE: f32 = 64.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShapeIcon {
@@ -418,9 +420,13 @@ impl QuickAction {
     }
 }
 
-/// 撤销/重做/复制/粘贴的四宫格：2cm×2cm，只显示图标。
-fn history_actions_box(ui: &mut egui::Ui, accent: egui::Color32) -> Option<QuickAction> {
-    let size = RIBBON_TEXT_H;
+/// 撤销/重做/复制/粘贴四宫格，只显示图标；复制/粘贴直接用架构图 SVG 资源。
+fn history_actions_box(
+    ui: &mut egui::Ui,
+    accent: egui::Color32,
+    cache: &mut markd_ui_icons::icons::IconCache,
+) -> Option<QuickAction> {
+    let size = QUICK_BOX_SIZE;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     let visuals = ui.visuals();
     let painter = ui.painter();
@@ -432,14 +438,23 @@ fn history_actions_box(ui: &mut egui::Ui, accent: egui::Color32) -> Option<Quick
         egui::StrokeKind::Inside,
     );
     let items = [
-        (QuickAction::Undo, "↶"),
-        (QuickAction::Redo, "↷"),
-        (QuickAction::Copy, "⧉"),
-        (QuickAction::Paste, "▣"),
+        (
+            QuickAction::Undo,
+            "undo",
+            Some("arch:arrow-go-back-line"),
+        ),
+        (
+            QuickAction::Redo,
+            "redo",
+            Some("arch:arrow-go-forward-line"),
+        ),
+        (QuickAction::Copy, "copy", Some("arch:file-copy-line")),
+        (QuickAction::Paste, "paste", Some("arch:clipboard-line")),
     ];
     let half = size * 0.5;
     let mut action = None;
-    for (i, (kind, glyph)) in items.iter().enumerate() {
+    let fg = visuals.widgets.active.fg_stroke.color;
+    for (i, (kind, glyph, svg_key)) in items.iter().enumerate() {
         let col = i % 2;
         let row = i / 2;
         let cell = egui::Rect::from_min_size(
@@ -453,13 +468,13 @@ fn history_actions_box(ui: &mut egui::Ui, accent: egui::Color32) -> Option<Quick
         if response.clicked() {
             action = Some(*kind);
         }
-        let icon_rect = egui::Rect::from_center_size(cell.center(), egui::vec2(20.0, 20.0));
-        draw_ribbon_icon(
-            &painter,
-            icon_rect,
-            glyph,
-            visuals.widgets.active.fg_stroke.color,
-        );
+        if let Some(key) = svg_key {
+            cache.paint_ui(ui, cell, key, half * 0.62, fg);
+        } else {
+            let icon_rect =
+                egui::Rect::from_center_size(cell.center(), egui::vec2(half * 0.56, half * 0.56));
+            draw_ribbon_icon(&painter, icon_rect, glyph, fg);
+        }
         let _ = response.on_hover_text(kind.label());
     }
     let mid_x = rect.left() + half;
@@ -943,42 +958,43 @@ fn draw_mini_style_icon(
     color: egui::Color32,
     accent: egui::Color32,
 ) {
+    let s = rect.width() / 16.0;
     let font = |text: &str, size: f32| {
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
             text,
-            egui::FontId::proportional(size),
+            egui::FontId::proportional(size * s),
             color,
         );
     };
     let line = |x1: f32, y1: f32, x2: f32, y2: f32| {
         painter.line_segment(
             [
-                egui::pos2(rect.left() + x1, rect.top() + y1),
-                egui::pos2(rect.left() + x2, rect.top() + y2),
+                egui::pos2(rect.left() + x1 * s, rect.top() + y1 * s),
+                egui::pos2(rect.left() + x2 * s, rect.top() + y2 * s),
             ],
-            egui::Stroke::new(1.2, color),
+            egui::Stroke::new(1.2 * s, color),
         );
     };
     match icon {
-        TextStyleIcon::Bold => font("B", 12.0),
-        TextStyleIcon::Italic => font("I", 12.0),
+        TextStyleIcon::Bold => font("B", 13.0),
+        TextStyleIcon::Italic => font("I", 13.0),
         TextStyleIcon::Underline => {
-            font("U", 11.0);
+            font("U", 12.0);
             line(3.0, 14.0, 13.0, 14.0);
         }
         TextStyleIcon::Strikethrough => {
-            font("S", 11.0);
+            font("S", 12.0);
             line(3.0, 8.0, 13.0, 8.0);
         }
-        TextStyleIcon::Superscript => font("x²", 10.0),
-        TextStyleIcon::Subscript => font("x₂", 10.0),
+        TextStyleIcon::Superscript => font("x²", 11.0),
+        TextStyleIcon::Subscript => font("x₂", 11.0),
         TextStyleIcon::ClearStyle => {
-            font("T", 12.0);
+            font("T", 13.0);
             line(3.0, 13.0, 13.0, 3.0);
         }
-        TextStyleIcon::Warp => font("T~", 10.0),
+        TextStyleIcon::Warp => font("T~", 11.0),
         TextStyleIcon::LineHeight => {
             line(2.0, 2.0, 14.0, 2.0);
             line(2.0, 8.0, 14.0, 8.0);
@@ -986,35 +1002,39 @@ fn draw_mini_style_icon(
         }
         TextStyleIcon::List => {
             for y in [3.0, 8.0, 13.0] {
-                painter.circle_filled(egui::pos2(rect.left() + 2.5, rect.top() + y), 1.0, color);
+                painter.circle_filled(
+                    egui::pos2(rect.left() + 2.5 * s, rect.top() + y * s),
+                    1.0 * s,
+                    color,
+                );
                 line(5.0, y, 14.0, y);
             }
         }
         TextStyleIcon::Color => {
-            font("A", 11.0);
+            font("A", 12.0);
             painter.rect_filled(
                 egui::Rect::from_min_size(
-                    egui::pos2(rect.left() + 4.0, rect.bottom() - 3.0),
-                    egui::vec2(8.0, 2.0),
+                    egui::pos2(rect.left() + 4.0 * s, rect.bottom() - 3.0 * s),
+                    egui::vec2(8.0 * s, 2.0 * s),
                 ),
                 0.0,
                 accent,
             );
         }
         TextStyleIcon::Highlight => {
-            font("A", 11.0);
+            font("A", 12.0);
             painter.rect_filled(
                 egui::Rect::from_min_size(
-                    egui::pos2(rect.left() + 2.0, rect.bottom() - 4.0),
-                    egui::vec2(12.0, 3.0),
+                    egui::pos2(rect.left() + 2.0 * s, rect.bottom() - 4.0 * s),
+                    egui::vec2(12.0 * s, 3.0 * s),
                 ),
                 0.0,
                 accent,
             );
         }
-        TextStyleIcon::FontSmaller => font("A-", 10.0),
-        TextStyleIcon::FontLarger => font("A+", 10.0),
-        _ => font("A", 11.0),
+        TextStyleIcon::FontSmaller => font("A-", 11.0),
+        TextStyleIcon::FontLarger => font("A+", 11.0),
+        _ => font("A", 12.0),
     }
 }
 
@@ -1025,7 +1045,7 @@ fn mini_style_button(
     active: bool,
     accent: egui::Color32,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
     let visuals = ui.visuals();
     let bg = if active {
         visuals.selection.bg_fill
@@ -1044,7 +1064,7 @@ fn mini_style_button(
     );
     draw_mini_style_icon(
         &painter,
-        rect.shrink(2.0),
+        rect.shrink(1.0),
         icon,
         visuals.widgets.active.fg_stroke.color,
         accent,
@@ -1054,18 +1074,40 @@ fn mini_style_button(
 
 fn mini_menu_button<R>(
     ui: &mut egui::Ui,
+    cache: &mut markd_ui_icons::icons::IconCache,
     id: &'static str,
-    label: impl Into<egui::WidgetText>,
+    label: &str,
     size: egui::Vec2,
+    label_color: egui::Color32,
     content: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (egui::Response, Option<egui::InnerResponse<R>>) {
-    ui.push_id(id, |ui| {
-        egui::containers::menu::MenuButton::from_button(
-            egui::Button::new(label).min_size(size).frame(true),
-        )
-        .ui(ui, content)
-    })
-    .inner
+    let (response, inner) = ui
+        .push_id(id, |ui| {
+            egui::containers::menu::MenuButton::from_button(
+                egui::Button::new("").min_size(size).frame(true),
+            )
+            .ui(ui, content)
+        })
+        .inner;
+    let rect = response.rect;
+    let caret = (size.y * 0.5).min(10.0);
+    let text_x = rect.left() + 4.0;
+    let caret_center = egui::pos2(rect.right() - caret * 0.5 - 3.0, rect.center().y);
+    ui.painter().text(
+        egui::pos2(text_x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(if label.chars().count() > 1 { 9.5 } else { 11.0 }),
+        label_color,
+    );
+    cache.paint_ui(
+        ui,
+        egui::Rect::from_center_size(caret_center, egui::vec2(caret, caret)),
+        "arch:arrow-down-s-line",
+        caret,
+        label_color,
+    );
+    (response, inner)
 }
 
 impl ArchitectureDialog {
@@ -1138,8 +1180,14 @@ impl ArchitectureDialog {
             3 => 4,
             _ => 0,
         };
-        let row_width =
-            button_count as f32 * RIBBON_BOX_W + button_count.saturating_sub(1) as f32 * RIBBON_GAP;
+        let row_width = if self.ribbon_tab == 0 {
+            QUICK_BOX_SIZE
+                + TYPO_BOX_W
+                + button_count.saturating_sub(2) as f32 * RIBBON_BOX_W
+                + button_count.saturating_sub(1) as f32 * RIBBON_GAP
+        } else {
+            button_count as f32 * RIBBON_BOX_W + button_count.saturating_sub(1) as f32 * RIBBON_GAP
+        };
         ui.horizontal(|ui| {
             ui.add_space((ui.available_width() - row_width).max(0.0) * 0.5);
             ui.allocate_ui_with_layout(
@@ -1149,7 +1197,9 @@ impl ArchitectureDialog {
                     ui.spacing_mut().item_spacing = egui::vec2(RIBBON_GAP, RIBBON_GAP);
                     match self.ribbon_tab {
                         0 => {
-                            if let Some(action) = history_actions_box(ui, style.selection) {
+                            if let Some(action) =
+                                history_actions_box(ui, style.selection, &mut self.icon_cache)
+                            {
                                 match action {
                                     QuickAction::Undo => {
                                         self.canvas.undo(&mut self.graph);
@@ -1165,6 +1215,7 @@ impl ArchitectureDialog {
                                     }
                                 }
                             }
+                            self.draw_typography_box(ui, style);
                             let has_selection = !self.canvas.selected_nodes.is_empty();
                             if ribbon_button(ui, "◫", "分组", has_selection) {
                                 self.canvas.group_selection(&mut self.graph);
@@ -1198,7 +1249,6 @@ impl ArchitectureDialog {
                                     markd_ui_architecture::LayoutMode::Force,
                                 );
                             }
-                            self.draw_typography_box(ui, style);
                         }
                         1 => {
                             if ribbon_button(ui, "库", "打开图形库", true) {
@@ -1361,6 +1411,7 @@ impl ArchitectureDialog {
             .and_then(|id| self.graph.node(*id))
             .cloned();
         let accent = style.selection;
+        let menu_fg = ui.visuals().widgets.active.fg_stroke.color;
         let fonts = [
             "阿里巴巴普惠体",
             "思源黑体",
@@ -1383,6 +1434,7 @@ impl ArchitectureDialog {
             .and_then(|n| n.style.font_family.clone())
             .unwrap_or_else(|| "阿里巴巴普惠体".to_string());
         let family_before = family.clone();
+        let family_label = family.clone();
         let mut font_size = first
             .as_ref()
             .and_then(|n| n.style.font_size)
@@ -1483,13 +1535,16 @@ impl ArchitectureDialog {
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         box_ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+        box_ui.add_space(5.0);
         box_ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(3.0, 2.0);
             mini_menu_button(
                 ui,
+                &mut self.icon_cache,
                 "typo_family",
-                egui::RichText::new(family.as_str()).size(10.0),
-                egui::vec2(86.0, 18.0),
+                family_label.as_str(),
+                egui::vec2(110.0, 20.0),
+                menu_fg,
                 |ui| {
                     for name in fonts {
                         ui.selectable_value(&mut family, name.to_string(), name);
@@ -1498,9 +1553,11 @@ impl ArchitectureDialog {
             );
             mini_menu_button(
                 ui,
+                &mut self.icon_cache,
                 "typo_size",
-                egui::RichText::new(format!("{}", font_size.round() as i32)).size(10.0),
-                egui::vec2(36.0, 18.0),
+                &format!("{}", font_size.round() as i32),
+                egui::vec2(38.0, 20.0),
+                menu_fg,
                 |ui| {
                     for size in [13.0_f32, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 36.0] {
                         ui.selectable_value(&mut font_size, size, format!("{}px", size as i32));
@@ -1518,17 +1575,18 @@ impl ArchitectureDialog {
             }
             mini_menu_button(
                 ui,
+                &mut self.icon_cache,
                 "typo_align",
-                egui::RichText::new(match align {
+                match align {
                     0 => "左",
                     1 => "中",
                     2 => "右",
                     3 => "顶",
                     4 => "垂中",
                     _ => "底",
-                })
-                .size(10.0),
-                egui::vec2(28.0, 18.0),
+                },
+                egui::vec2(30.0, 20.0),
+                menu_fg,
                 |ui| {
                     for (i, label) in align_labels.iter().enumerate() {
                         ui.selectable_value(&mut align, i, *label);
@@ -1536,6 +1594,7 @@ impl ArchitectureDialog {
                 },
             );
         });
+        box_ui.add_space(9.0);
         box_ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
             if mini_style_button(ui, TextStyleIcon::Bold, "加粗", bold, accent).clicked() {
@@ -1567,9 +1626,11 @@ impl ArchitectureDialog {
             }
             mini_menu_button(
                 ui,
+                &mut self.icon_cache,
                 "typo_spacing",
-                egui::RichText::new("间距").size(9.0),
-                egui::vec2(18.0, 18.0),
+                "间距",
+                egui::vec2(36.0, 20.0),
+                menu_fg,
                 |ui| {
                     ui.set_width(220.0);
                     ui.label("行间距");
@@ -1593,9 +1654,11 @@ impl ArchitectureDialog {
             );
             mini_menu_button(
                 ui,
+                &mut self.icon_cache,
                 "typo_list",
-                egui::RichText::new("引用").size(9.0),
-                egui::vec2(18.0, 18.0),
+                "引用",
+                egui::vec2(36.0, 20.0),
+                menu_fg,
                 |ui| {
                     ui.set_width(220.0);
                     ui.label("形状符号");
@@ -1638,27 +1701,33 @@ impl ArchitectureDialog {
             );
             mini_menu_button(
                 ui,
+                &mut self.icon_cache,
                 "typo_color",
-                egui::RichText::new("A").size(10.0).color(color),
-                egui::vec2(18.0, 18.0),
+                "A",
+                egui::vec2(26.0, 20.0),
+                color,
                 |ui| {
                     ui.color_edit_button_srgba(&mut color);
                 },
             );
             mini_menu_button(
                 ui,
+                &mut self.icon_cache,
                 "typo_highlight",
-                egui::RichText::new("高").size(9.0),
-                egui::vec2(18.0, 18.0),
+                "高",
+                egui::vec2(26.0, 20.0),
+                menu_fg,
                 |ui| {
                     ui.color_edit_button_srgba(&mut highlight);
                 },
             );
             mini_menu_button(
                 ui,
+                &mut self.icon_cache,
                 "typo_warp",
-                egui::RichText::new("T~").size(9.0),
-                egui::vec2(18.0, 18.0),
+                "T~",
+                egui::vec2(26.0, 20.0),
+                menu_fg,
                 |ui| {
                     ui.set_width(220.0);
                     for value in TextWarp::all() {
@@ -3309,7 +3378,9 @@ impl MarkdApp {
     /// 打开架构图编辑器。与思维导图 / Git 图一致，默认就是可拖出主窗口的独立窗口。
     pub(crate) fn open_architecture_dialog(&mut self) {
         let seq = self.architecture_dialog.open_seq.wrapping_add(1);
+        let icon_cache = std::mem::take(&mut self.architecture_dialog.icon_cache);
         self.architecture_dialog = ArchitectureDialog {
+            icon_cache,
             open: true,
             detached: true,
             open_seq: seq,
@@ -3336,7 +3407,9 @@ impl MarkdApp {
         let graph = markd_ui_architecture::ArchitectureGraph::from_source(&code);
         let mermaid_text = graph.to_mermaid();
         let seq = self.architecture_dialog.open_seq.wrapping_add(1);
+        let icon_cache = std::mem::take(&mut self.architecture_dialog.icon_cache);
         self.architecture_dialog = ArchitectureDialog {
+            icon_cache,
             open: true,
             detached: true,
             open_seq: seq,

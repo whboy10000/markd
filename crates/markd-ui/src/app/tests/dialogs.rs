@@ -106,7 +106,7 @@ fn architecture_style_ribbon_shows_canvas_toggles() {
         })
         .collect();
     for want in [
-        "点阵背景",
+        "田字格背景",
         "智能对齐吸附",
         "网格吸附",
         "显示小地图",

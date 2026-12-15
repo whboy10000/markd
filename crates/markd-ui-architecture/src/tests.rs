@@ -54,6 +54,8 @@ fn canvas_backgrounds_include_blank_and_stripes() {
         .collect();
     assert!(labels.contains(&"空白背景"));
     assert!(labels.contains(&"条纹背景"));
+    assert!(labels.contains(&"田字格背景"));
+    assert_eq!(CanvasBackground::default(), CanvasBackground::Grid);
     assert_eq!(CanvasBackground::Checker.next(), CanvasBackground::Dots);
 }
 
