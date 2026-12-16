@@ -412,6 +412,10 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:brush-2-line" => "brush-2-line.svg",
         "arch:scissors-2-line" => "scissors-2-line.svg",
         "arch:delete-bin-4-line" => "delete-bin-4-line.svg",
+        "arch:paint-fill" => "paint-fill.svg",
+        "arch:line-color" => "line-color.svg",
+        "arch:shadow" => "shadow.svg",
+        "arch:brush" => "brush.svg",
     }
 }
 

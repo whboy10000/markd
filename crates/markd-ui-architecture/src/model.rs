@@ -197,8 +197,15 @@ impl NodeShape {
 pub struct NodeStyleOverride {
     pub fill: Option<Color32>,
     pub stroke: Option<Color32>,
+    pub stroke_width: Option<f32>,
     pub corner_radius: Option<f32>,
     pub shadow: Option<Color32>,
+    pub shadow_offset: Option<Vec2>,
+    pub z_order: Option<i32>,
+    pub rotation: Option<f32>,
+    pub flip_h: Option<bool>,
+    pub flip_v: Option<bool>,
+    pub lock_flags: Option<u32>,
     pub font_size: Option<f32>,
     pub font_family: Option<String>,
     pub text_color: Option<Color32>,
@@ -490,8 +497,15 @@ impl NodeStyleOverride {
     pub fn is_empty(&self) -> bool {
         self.fill.is_none()
             && self.stroke.is_none()
+            && self.stroke_width.is_none()
             && self.corner_radius.is_none()
             && self.shadow.is_none()
+            && self.shadow_offset.is_none()
+            && self.z_order.is_none()
+            && self.rotation.is_none()
+            && self.flip_h.is_none()
+            && self.flip_v.is_none()
+            && self.lock_flags.is_none()
             && self.font_size.is_none()
             && self.font_family.is_none()
             && self.text_color.is_none()

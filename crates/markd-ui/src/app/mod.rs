@@ -277,6 +277,21 @@ struct ArchitectureDialog {
     recent_colors: Vec<egui::Color32>,
     /// 格式刷暂存的节点样式覆盖。
     format_brush: Option<markd_ui_architecture::NodeStyleOverride>,
+    /// Ribbon 工具下拉的当前状态。
+    shape_tool: u8,
+    connector_tool: u8,
+    auto_wrap: bool,
+    auto_avoid: bool,
+    /// 当前选中的样式预设索引。
+    style_preset: usize,
+    /// 插入选项卡当前打开的输入浮层类型。
+    insert_kind: Option<crate::app::dialogs::architecture::InsertKind>,
+    /// 插入浮层里的文本内容。
+    insert_text: String,
+    /// 模板插入浮层里选中的模板。
+    insert_template: Option<markd_ui_architecture::TemplateKind>,
+    /// 画布水印文本，空字符串表示不显示。
+    watermark: String,
 }
 
 /// 插入思维导图弹窗：左边是缩进大纲，右边是实时预览。

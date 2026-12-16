@@ -655,6 +655,212 @@ fn xml_escape(s: &str) -> String {
 }
 
 /// 把 SVG 栅格化成 PNG 字节。字体库只加载一次。
+fn json_str(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn json_num<T: std::fmt::Display>(value: Option<T>) -> String {
+    value
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "null".to_string())
+}
+
+fn json_bool(value: Option<bool>) -> String {
+    value
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "null".to_string())
+}
+
+fn json_color(value: Option<Color32>) -> String {
+    value
+        .map(|c| json_str(&hex(c)))
+        .unwrap_or_else(|| "null".to_string())
+}
+
+fn json_vec2(value: Option<egui::Vec2>) -> String {
+    value
+        .map(|v| format!("{{\"x\":{},\"y\":{}}}", v.x, v.y))
+        .unwrap_or_else(|| "null".to_string())
+}
+
+fn node_style_json(node: &crate::ArchNode) -> String {
+    use crate::{NodeStyleOverride, TextDirection};
+    let style: &NodeStyleOverride = &node.style;
+    let family = style
+        .font_family
+        .as_deref()
+        .map(json_str)
+        .unwrap_or_else(|| "null".to_string());
+    let text_warp = style
+        .text_warp
+        .map(|v| json_str(v.label()))
+        .unwrap_or_else(|| "null".to_string());
+    let list_style = style
+        .list_style
+        .map(|v| json_str(v.label()))
+        .unwrap_or_else(|| "null".to_string());
+    let text_direction = style
+        .text_direction
+        .map(|v| match v {
+            TextDirection::Horizontal => "\"horizontal\"",
+            TextDirection::VerticalLtr => "\"vertical-ltr\"",
+            TextDirection::VerticalRtl => "\"vertical-rtl\"",
+        })
+        .unwrap_or("null")
+        .to_string();
+    format!(
+        concat!(
+            "{{\"fill\":{},\"stroke\":{},\"strokeWidth\":{},",
+            "\"cornerRadius\":{},\"shadow\":{},\"shadowOffset\":{},",
+            "\"zOrder\":{},\"rotation\":{},\"flipH\":{},\"flipV\":{},",
+            "\"lockFlags\":{},\"fontSize\":{},\"fontFamily\":{},",
+            "\"textColor\":{},\"highlight\":{},\"bold\":{},",
+            "\"italic\":{},\"underline\":{},\"strikethrough\":{},",
+            "\"superscript\":{},\"subscript\":{},\"textWarp\":{},",
+            "\"listStyle\":{},\"textDirection\":{},\"hAlign\":{},",
+            "\"vAlign\":{},\"lineHeight\":{},\"letterSpacing\":{}}}"
+        ),
+        json_color(style.fill),
+        json_color(style.stroke),
+        json_num(style.stroke_width),
+        json_num(style.corner_radius),
+        json_color(style.shadow),
+        json_vec2(style.shadow_offset),
+        json_num(style.z_order),
+        json_num(style.rotation),
+        json_bool(style.flip_h),
+        json_bool(style.flip_v),
+        json_num(style.lock_flags),
+        json_num(style.font_size),
+        family,
+        json_color(style.text_color),
+        json_color(style.highlight),
+        json_bool(style.bold),
+        json_bool(style.italic),
+        json_bool(style.underline),
+        json_bool(style.strikethrough),
+        json_bool(style.superscript),
+        json_bool(style.subscript),
+        text_warp,
+        list_style,
+        text_direction,
+        json_str(&format!("{:?}", style.h_align)),
+        json_str(&format!("{:?}", style.v_align)),
+        json_num(style.line_height),
+        json_num(style.letter_spacing),
+    )
+}
+
+impl ArchitectureGraph {
+    /// 结构化 JSON 源文件：包含节点、连线、分组、背景框及节点样式 / 图层状态。
+    pub fn to_json(&self) -> String {
+        let mut node_ids: HashMap<crate::NodeId, usize> = HashMap::new();
+        let mut nodes = Vec::new();
+        for (index, (id, node)) in self.nodes().enumerate() {
+            node_ids.insert(id, index);
+            nodes.push(format!(
+                concat!(
+                    "{{\"id\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},",
+                    "\"shape\":{},\"text\":{},\"style\":{}}}"
+                ),
+                index,
+                node.pos.x,
+                node.pos.y,
+                node.size.x,
+                node.size.y,
+                json_str(node.shape.label()),
+                json_str(&node.text),
+                node_style_json(node),
+            ));
+        }
+        let edges: Vec<String> = self
+            .edges()
+            .iter()
+            .map(|edge| {
+                let from = node_ids.get(&edge.from).copied().unwrap_or(usize::MAX);
+                let to = node_ids.get(&edge.to).copied().unwrap_or(usize::MAX);
+                let waypoints: Vec<String> = edge
+                    .waypoints
+                    .iter()
+                    .map(|p| format!("{{\"x\":{},\"y\":{}}}", p.x, p.y))
+                    .collect();
+                format!(
+                    concat!(
+                        "{{\"from\":{},\"to\":{},\"style\":{},\"arrow\":{},",
+                        "\"label\":{},\"waypoints\":[{}],\"avoidObstacles\":{}}}"
+                    ),
+                    from,
+                    to,
+                    json_str(edge.style.label()),
+                    json_str(edge.arrow.label()),
+                    json_str(&edge.label),
+                    waypoints.join(","),
+                    edge.avoid_obstacles,
+                )
+            })
+            .collect();
+        let groups: Vec<String> = self
+            .groups()
+            .map(|(_, group)| {
+                let members: Vec<String> = group
+                    .members
+                    .iter()
+                    .map(|id| node_ids.get(id).copied().unwrap_or(usize::MAX).to_string())
+                    .collect();
+                format!(
+                    "{{\"label\":{},\"members\":[{}],\"collapsed\":{}}}",
+                    json_str(&group.label),
+                    members.join(","),
+                    group.collapsed,
+                )
+            })
+            .collect();
+        let frames: Vec<String> = self
+            .frames()
+            .map(|(_, frame)| {
+                format!(
+                    concat!(
+                        "{{\"kind\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"label\":{}}}"
+                    ),
+                    json_str(match frame.kind {
+                        FrameKind::Region => "region",
+                        FrameKind::Sticky => "sticky",
+                    }),
+                    frame.rect.min.x,
+                    frame.rect.min.y,
+                    frame.rect.width(),
+                    frame.rect.height(),
+                    json_str(&frame.label),
+                )
+            })
+            .collect();
+        format!(
+            concat!(
+                "{{\n  \"version\": 1,\n  \"nodes\": [{}],\n  \"edges\": [{}],\n",
+                "  \"groups\": [{}],\n  \"frames\": [{}]\n}}\n"
+            ),
+            nodes.join(",\n    "),
+            edges.join(",\n    "),
+            groups.join(",\n    "),
+            frames.join(",\n    "),
+        )
+    }
+}
+
 pub fn export_png(svg: &str, scale: f32) -> Option<Vec<u8>> {
     use std::sync::{Arc, OnceLock};
 

@@ -570,3 +570,21 @@ fn bezier_control_point_leaves_from_chosen_side() {
     let pts = bezier_points(from, to, AnchorSide::Top);
     assert!(pts[1].y < from.y, "从顶部锚点拉线要先向上离开节点");
 }
+
+#[test]
+fn json_export_includes_structure_and_layer_state() {
+    let mut graph = ArchitectureGraph::sample();
+    let id = graph.nodes().next().unwrap().0;
+    if let Some(node) = graph.node_mut(id) {
+        node.style.z_order = Some(7);
+        node.style.lock_flags = Some(1 << 11);
+    }
+    let json = graph.to_json();
+    assert!(json.contains("\"version\": 1"));
+    assert!(json.contains("\"nodes\": ["));
+    assert!(json.contains("\"edges\": ["));
+    assert!(json.contains("\"groups\": ["));
+    assert!(json.contains("\"frames\": ["));
+    assert!(json.contains("\"zOrder\":7"));
+    assert!(json.contains("\"lockFlags\":2048"));
+}

@@ -1480,7 +1480,7 @@ mod branch_sync_tests {
 
         // 画布：在 main 上建 feature 分支并切换，再提交两个
         let src = "branch feature\ncommit 功能一\ncommit 功能二";
-        let n = sync_pending_commits(&local, src).expect("sync");
+        let _n = sync_pending_commits(&local, src).expect("sync");
 
         // 磁盘上应有 feature 分支，且 HEAD 指向它
         let repo = Repository::discover(&local).unwrap();
@@ -1515,7 +1515,7 @@ mod empty_repo_push_tests {
         add_remote(&local, "origin", bare.to_str().unwrap()).unwrap();
         // 画布上的双标记空源码 + 用户新画的提交
         let src = format!("{}\ncommit 新提交", empty_repo_source("main", "origin", "main"));
-        let n = sync_pending_commits(&local, &src).expect("sync");
+        let _n = sync_pending_commits(&local, &src).expect("sync");
         // 磁盘 main 应已建立（含初始化仓库 + 新提交）
         let branches = list_local_branches(&local).unwrap();
         assert!(branches.iter().any(|b| b == "main"));

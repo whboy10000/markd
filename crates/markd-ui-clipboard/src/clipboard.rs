@@ -18,6 +18,10 @@
 
 use egui::Context;
 
+// 测试构建不会走系统剪贴板分支，这里保留一次类型引用，避免 unused_dependencies 误报。
+#[cfg(any(test, feature = "test-support"))]
+const _: Option<arboard::Clipboard> = None;
+
 /// 把 HTML 与文本备选（Markdown 源码）一起写入系统剪贴板。
 /// 返回是否成功写入富文本（false 表示已回退到纯文本）。
 pub fn copy_rich(ctx: &Context, text: &str, html: &str) -> bool {

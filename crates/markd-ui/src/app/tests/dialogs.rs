@@ -63,11 +63,6 @@ fn architecture_dialog_has_editor_layout() {
         );
     }
     for want in [
-        "分组",
-        "背景框",
-        "便签",
-        "树形布局",
-        "力导向布局",
         "阿里巴巴普惠体",
         "13",
         "中",
@@ -118,6 +113,88 @@ fn architecture_style_ribbon_shows_canvas_toggles() {
             "样式页 Ribbon 应含「{want}」"
         );
     }
+}
+
+#[test]
+fn architecture_insert_tab_has_thirteen_actions() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 1;
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<&str> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    for want in [
+        "代码块",
+        "LaTeX方程式",
+        "链接",
+        "模板",
+        "图片",
+        "Mermaid绘图",
+        "思维导图",
+        "图表",
+        "备注",
+        "数据属性",
+        "评论",
+        "水印",
+        "表格",
+    ] {
+        assert!(
+            labels.iter().any(|label| label.contains(want)),
+            "插入页 Ribbon 应含「{want}」"
+        );
+    }
+}
+
+#[test]
+fn architecture_insert_actions_change_graph_state() {
+    use crate::app::dialogs::architecture::InsertKind;
+
+    let mut app = test_app();
+    let dialog = &mut app.architecture_dialog;
+    let base_nodes = dialog.graph.node_count();
+    for kind in [
+        InsertKind::CodeBlock,
+        InsertKind::Latex,
+        InsertKind::Link,
+        InsertKind::Image,
+        InsertKind::Chart,
+        InsertKind::Data,
+        InsertKind::Comment,
+        InsertKind::Table,
+    ] {
+        dialog.apply_insert(kind, kind.default_text(), None);
+    }
+    assert_eq!(dialog.graph.node_count(), base_nodes + 8);
+
+    dialog.apply_insert(InsertKind::Note, "备注", None);
+    assert_eq!(dialog.graph.frames().count(), 1);
+
+    dialog.apply_insert(InsertKind::Mermaid, "flowchart LR\n  A --> B", None);
+    assert_eq!(dialog.graph.node_count(), 2);
+
+    dialog.apply_insert(InsertKind::MindMap, "中心\n  分支", None);
+    assert_eq!(dialog.graph.node_count(), 2);
+    assert_eq!(dialog.graph.edge_count(), 1);
+
+    dialog.apply_insert(InsertKind::Template, "", Some(markd_ui_architecture::TemplateKind::Blank));
+    assert_eq!(dialog.graph.node_count(), 0);
+
+    dialog.apply_insert(InsertKind::Watermark, "DRAFT", None);
+    assert_eq!(dialog.watermark, "DRAFT");
 }
 
 #[test]

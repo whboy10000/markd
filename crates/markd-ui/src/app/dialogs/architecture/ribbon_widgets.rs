@@ -1,0 +1,993 @@
+use super::*;
+
+pub(crate) fn tools_menu_button<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    id: &'static str,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) {
+    ui.scope(|ui| {
+        ui.visuals_mut().widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
+        ui.visuals_mut().widgets.hovered.bg_fill = TYPO_TILE_ACTIVE;
+        ui.visuals_mut().widgets.active.bg_fill = TYPO_TILE_ACTIVE;
+        let (response, _) = ui.push_id(id, |ui| {
+            egui::containers::menu::MenuButton::from_button(
+                egui::Button::new(label)
+                    .min_size(egui::vec2(TOOLS_BTN_W, TOOLS_BTN_H))
+                    .frame(false),
+            )
+            .ui(ui, content)
+        })
+        .inner;
+        let rect = response.rect;
+        ui.painter().rect_stroke(
+            rect,
+            3.0,
+            egui::Stroke::new(
+                1.0,
+                ui.visuals().widgets.noninteractive.bg_stroke.color,
+            ),
+            egui::StrokeKind::Inside,
+        );
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tools_box(
+    ui: &mut egui::Ui,
+    auto_wrap: bool,
+    auto_avoid: bool,
+    shape_tool: ShapeTool,
+    connector_tool: ConnectorTool,
+) -> Option<ToolsAction> {
+    let mut action = None;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(TOOLS_BOX_W, TYPO_BOX_H), egui::Sense::hover());
+    let visuals = ui.visuals();
+    let painter = ui.painter();
+    painter.rect_filled(rect, 6.0, visuals.widgets.inactive.bg_fill);
+    painter.rect_stroke(
+        rect,
+        6.0,
+        egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+        egui::StrokeKind::Inside,
+    );
+    let mut box_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink(10.0))
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    box_ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+    box_ui.add_space(4.0);
+    {
+        let ui = &mut box_ui;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
+                tools_menu_button(ui, "选择  ▾", "tools_select", |ui| {
+                    ui.set_width(190.0);
+                    for (label, kind) in [
+                        ("选择", ToolsAction::Select),
+                        ("套索选择", ToolsAction::LassoSelect),
+                        ("选中全部", ToolsAction::SelectAll),
+                        ("选中所有连接线", ToolsAction::SelectAllEdges),
+                        ("选中所有形状", ToolsAction::SelectAllShapes),
+                        ("选中所有文本框", ToolsAction::SelectAllText),
+                        ("更多选择", ToolsAction::MoreSelections),
+                    ] {
+                        if ui.button(label).clicked() {
+                            action = Some(kind);
+                        }
+                    }
+                });
+                tools_menu_button(ui, "形状  ▾", "tools_shape", |ui| {
+                    ui.set_width(190.0);
+                    for (label, shape) in [
+                        ("矩形工具", ShapeTool::Rect),
+                        ("椭圆工具", ShapeTool::Ellipse),
+                        ("线条工具", ShapeTool::Line),
+                        ("贝塞尔曲线工具", ShapeTool::Bezier),
+                    ] {
+                        if ui.button(label).clicked() {
+                            action = Some(ToolsAction::Shape(shape));
+                        }
+                    }
+                    ui.separator();
+                    let mut repeat = shape_tool == ShapeTool::Rect;
+                    if ui.checkbox(&mut repeat, "重复当前工具").clicked() {
+                        action = Some(ToolsAction::RepeatShape);
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
+                tools_menu_button(ui, "文本  ▾", "tools_text", |ui| {
+                    ui.set_width(210.0);
+                    if ui.button("不自动调整文本框大小").clicked() {
+                        action = Some(ToolsAction::TextNoAutoSize);
+                    }
+                    if ui.button("根据文字调整文本框大小").clicked() {
+                        action = Some(ToolsAction::TextFitToText);
+                    }
+                    ui.separator();
+                    let mut wrap = auto_wrap;
+                    if ui.checkbox(&mut wrap, "自动换行").clicked() {
+                        action = Some(ToolsAction::ToggleAutoWrap);
+                    }
+                });
+                tools_menu_button(ui, "连接线  ▾", "tools_connector", |ui| {
+                    ui.set_width(190.0);
+                    for (label, connector) in [
+                        ("连接线", ConnectorTool::Connector),
+                        ("曲线连接线", ConnectorTool::Curved),
+                        ("直线连接线", ConnectorTool::Straight),
+                        ("自由曲线连接线", ConnectorTool::Freeform),
+                    ] {
+                        if ui.button(label).clicked() {
+                            action = Some(ToolsAction::Connector(connector));
+                        }
+                    }
+                    if ui.button("连接点工具").clicked() {
+                        action = Some(ToolsAction::ConnectorPoint);
+                    }
+                    ui.separator();
+                    let mut repeat = connector_tool == ConnectorTool::Connector;
+                    if ui.checkbox(&mut repeat, "重复当前工具").clicked() {
+                        action = Some(ToolsAction::RepeatConnector);
+                    }
+                    let mut avoid = auto_avoid;
+                    if ui.checkbox(&mut avoid, "自动避障").clicked() {
+                        action = Some(ToolsAction::ToggleAutoAvoid);
+                    }
+                });
+            });
+    }
+    action
+}
+
+pub(crate) fn color_grid(
+    ui: &mut egui::Ui,
+    colors: &[egui::Color32],
+    cols: usize,
+    cell: f32,
+    mut on_pick: impl FnMut(egui::Color32),
+) {
+    for (row, chunk) in colors.chunks(cols).enumerate() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(3.0, 0.0);
+            for (col, color) in chunk.iter().enumerate() {
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(cell, cell), egui::Sense::click());
+                ui.painter().rect_filled(rect, 2.0, *color);
+                ui.painter().rect_stroke(
+                    rect,
+                    2.0,
+                    egui::Stroke::new(1.0, egui::Color32::from_gray(180)),
+                    egui::StrokeKind::Inside,
+                );
+                if response.clicked() {
+                    on_pick(*color);
+                }
+                let _ = response.on_hover_text(format!("颜色 {}", row * cols + col + 1));
+            }
+        });
+    }
+}
+
+pub(crate) fn styled_dropdown_button<R>(
+    ui: &mut egui::Ui,
+    cache: &mut markd_ui_icons::icons::IconCache,
+    id: &'static str,
+    label: &str,
+    icon_key: &'static str,
+    size: egui::Vec2,
+    bottom_color: Option<egui::Color32>,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) {
+    let (response, _) = ui
+        .push_id(id, |ui| {
+            egui::containers::menu::MenuButton::from_button(
+                egui::Button::new("").min_size(size).frame(false),
+            )
+            .ui(ui, content)
+        })
+        .inner;
+    let rect = response.rect;
+    let visuals = ui.visuals();
+    let fg = visuals.widgets.active.fg_stroke.color;
+    let bg = if response.hovered() || response.clicked() {
+        egui::Color32::from_rgb(0xE9, 0xE9, 0xE9)
+    } else {
+        egui::Color32::from_rgb(0xFC, 0xFC, 0xFC)
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 3.0, bg);
+    painter.rect_stroke(
+        rect,
+        3.0,
+        egui::Stroke::new(1.0, egui::Color32::from_gray(210)),
+        egui::StrokeKind::Inside,
+    );
+    let icon = 14.0;
+    cache.paint_ui(
+        ui,
+        egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 14.0, rect.top() + 9.0),
+            egui::vec2(icon, icon),
+        ),
+        icon_key,
+        icon,
+        fg,
+    );
+    if let Some(color) = bottom_color {
+        let strip = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 14.0, rect.bottom() - 5.0),
+            egui::vec2(20.0, 4.0),
+        );
+        painter.rect_filled(strip, 2.0, color);
+        painter.rect_stroke(
+            strip,
+            2.0,
+            egui::Stroke::new(1.0, egui::Color32::from_gray(160)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    painter.text(
+        egui::pos2(rect.left() + 30.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(12.0),
+        fg,
+    );
+    let caret = 10.0;
+    cache.paint_ui(
+        ui,
+        egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 12.0, rect.center().y),
+            egui::vec2(caret, caret),
+        ),
+        "arch:arrow-down-s-line",
+        caret,
+        fg,
+    );
+}
+
+pub(crate) fn style_box(
+    ui: &mut egui::Ui,
+    cache: &mut markd_ui_icons::icons::IconCache,
+    recent_colors: &[egui::Color32],
+    border_color: egui::Color32,
+    selected: usize,
+) -> Option<StyleAction> {
+    let presets = style_presets();
+    let theme = theme_colors();
+    let standard = standard_colors();
+    let shadows = shadow_presets();
+    let recent: Vec<_> = if recent_colors.is_empty() {
+        standard.clone()
+    } else {
+        recent_colors.to_vec()
+    };
+    let mut action = None;
+
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(STYLE_BOX_W, TYPO_BOX_H), egui::Sense::hover());
+    let visuals = ui.visuals();
+    let fill = visuals.widgets.inactive.bg_fill;
+    let stroke_color = visuals.widgets.noninteractive.bg_stroke.color;
+    let fg = visuals.widgets.active.fg_stroke.color;
+    let painter = ui.painter();
+    painter.rect_filled(rect, 6.0, fill);
+    painter.rect_stroke(
+        rect,
+        6.0,
+        egui::Stroke::new(1.0, stroke_color),
+        egui::StrokeKind::Inside,
+    );
+
+    let mut inner = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink(6.0))
+            .layout(egui::Layout::top_down(egui::Align::Center)),
+    );
+    inner.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+    inner.vertical(|ui| {
+        ui.add_space(4.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(rect.width() - 12.0, 30.0),
+            egui::Layout::top_down(egui::Align::Center),
+            |ui| {
+                let (response, _) = ui.push_id("style_presets", |ui| {
+                    egui::containers::menu::MenuButton::from_button(
+                        egui::Button::new("")
+                            .min_size(egui::vec2(rect.width() - 12.0, 30.0))
+                            .frame(false),
+                    )
+                    .ui(ui, |ui| {
+                        ui.set_width(264.0);
+                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                        for (row, chunk) in presets.chunks(8).enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
+                                for (col, preset) in chunk.iter().enumerate() {
+                                    let index = row * 8 + col;
+                                    let (cell, response) = ui.allocate_exact_size(
+                                        egui::vec2(28.0, 28.0),
+                                        egui::Sense::click(),
+                                    );
+                                    paint_style_swatch(
+                                        ui.painter(),
+                                        cell,
+                                        *preset,
+                                        index == selected,
+                                    );
+                                    if response.clicked() {
+                                        action = Some(StyleAction::Preset(index));
+                                    }
+                                }
+                            });
+                        }
+                    })
+                })
+                .inner;
+                let pr = response.rect;
+                let y = pr.top() + (pr.height() - STYLE_SWATCH_H) * 0.5;
+                let swatch_w = ((pr.width() - 24.0 - 7.0 * STYLE_SWATCH_GAP) / 8.0)
+                    .max(STYLE_SWATCH_W);
+                for col in 0..8 {
+                    let cell = egui::Rect::from_min_size(
+                        egui::pos2(
+                            pr.left() + 4.0 + col as f32 * (swatch_w + STYLE_SWATCH_GAP),
+                            y,
+                        ),
+                        egui::vec2(swatch_w, STYLE_SWATCH_H),
+                    );
+                    paint_style_swatch(ui.painter(), cell, presets[col], col == selected);
+                }
+                ui.painter().text(
+                    egui::pos2(pr.right() - 6.0, pr.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    "▾",
+                    egui::FontId::proportional(11.0),
+                    fg,
+                );
+            },
+        );
+
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(92.0, 28.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+            styled_dropdown_button(
+                ui,
+                cache,
+                "style_fill",
+                "填充",
+                "arch:paint-fill",
+                egui::vec2(92.0, 28.0),
+                None,
+                |ui| {
+                    ui.set_width(236.0);
+                    ui.label("填充颜色");
+                    color_grid(ui, &recent, 8, 18.0, |c| {
+                        action = Some(StyleAction::FillColor(c));
+                    });
+                    ui.separator();
+                    ui.label("主题颜色");
+                    color_grid(ui, &theme, 10, 16.0, |c| {
+                        action = Some(StyleAction::FillColor(c));
+                    });
+                    ui.separator();
+                    ui.label("标准颜色");
+                    color_grid(ui, &standard, 12, 16.0, |c| {
+                        action = Some(StyleAction::FillColor(c));
+                    });
+                    ui.separator();
+                    let mut more = egui::Color32::WHITE;
+                    if ui.color_edit_button_srgba(&mut more).clicked() {
+                        action = Some(StyleAction::FillColor(more));
+                    }
+                    ui.label("更多颜色");
+                    if ui.button("取色器").clicked() {
+                        action = Some(StyleAction::Eyedropper);
+                    }
+                    if ui.button("无填充").clicked() {
+                        action = Some(StyleAction::NoFill);
+                    }
+                    if ui.button("填充选项...").clicked() {
+                        action = Some(StyleAction::FillOptions);
+                    }
+                },
+            );
+            },
+        );
+        ui.allocate_ui_with_layout(
+            egui::vec2(92.0, 28.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+            styled_dropdown_button(
+                ui,
+                cache,
+                "style_line",
+                "线条",
+                "arch:brush",
+                egui::vec2(92.0, 28.0),
+                Some(border_color),
+                |ui| {
+                    ui.set_width(236.0);
+                    ui.label("线条颜色");
+                    color_grid(ui, &recent, 8, 18.0, |c| {
+                        action = Some(StyleAction::StrokeColor(c));
+                    });
+                    ui.separator();
+                    ui.label("主题颜色");
+                    color_grid(ui, &theme, 10, 16.0, |c| {
+                        action = Some(StyleAction::StrokeColor(c));
+                    });
+                    ui.separator();
+                    ui.label("标准颜色");
+                    color_grid(ui, &standard, 12, 16.0, |c| {
+                        action = Some(StyleAction::StrokeColor(c));
+                    });
+                    ui.separator();
+                    let mut more = egui::Color32::BLACK;
+                    if ui.color_edit_button_srgba(&mut more).clicked() {
+                        action = Some(StyleAction::StrokeColor(more));
+                    }
+                    ui.label("更多颜色");
+                    if ui.button("取色器").clicked() {
+                        action = Some(StyleAction::Eyedropper);
+                    }
+                    if ui.button("无边框").clicked() {
+                        action = Some(StyleAction::NoStroke);
+                    }
+                    ui.separator();
+                    ui.menu_button("粗细  ▸", |ui| {
+                        for (label, width) in [
+                            ("细", 1.0),
+                            ("中等", 2.0),
+                            ("粗", 4.0),
+                            ("特粗", 6.0),
+                        ] {
+                            if ui.button(label).clicked() {
+                                action = Some(StyleAction::StrokeWidth(width));
+                            }
+                        }
+                    });
+                    ui.menu_button("虚线  ▸", |ui| {
+                        for label in ["无", "方点", "短划线", "长划线"] {
+                            let _ = ui.button(label);
+                        }
+                    });
+                    ui.menu_button("箭头  ▸", |ui| {
+                        for label in ["无", "前端", "后端", "两端"] {
+                            let _ = ui.button(label);
+                        }
+                    });
+                    if ui.button("线条选项...").clicked() {
+                        action = Some(StyleAction::StrokeOptions);
+                    }
+                },
+            );
+            },
+        );
+        ui.allocate_ui_with_layout(
+            egui::vec2(92.0, 28.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+            styled_dropdown_button(
+                ui,
+                cache,
+                "style_shadow",
+                "阴影",
+                "arch:shadow",
+                egui::vec2(92.0, 28.0),
+                None,
+                |ui| {
+                    ui.set_width(224.0);
+                    if ui.button("无阴影").clicked() {
+                        action = Some(StyleAction::NoShadow);
+                    }
+                    for (section, label) in [(0usize, "外"), (1, "内"), (2, "透视")] {
+                        ui.separator();
+                        ui.label(label);
+                        let items: Vec<_> = shadows
+                            .iter()
+                            .filter(|(_, group)| *group == section)
+                            .map(|(preset, _)| *preset)
+                            .collect();
+                        for chunk in items.chunks(3) {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                                for preset in chunk {
+                                    let (cell, response) = ui.allocate_exact_size(
+                                        egui::vec2(30.0, 30.0),
+                                        egui::Sense::click(),
+                                    );
+                                    let icon = egui::Rect::from_center_size(
+                                        cell.center(),
+                                        egui::vec2(16.0, 16.0),
+                                    );
+                                    let painter = ui.painter();
+                                    painter.rect_filled(
+                                        icon.translate(preset.offset * 0.35),
+                                        2.0,
+                                        preset.color,
+                                    );
+                                    painter.rect_filled(icon, 2.0, rgb(0x2563EB));
+                                    painter.rect_stroke(
+                                        icon,
+                                        2.0,
+                                        egui::Stroke::new(1.0, rgb(0x1D4ED8)),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    if response.clicked() {
+                                        action = Some(StyleAction::Shadow(*preset));
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("阴影选项...").clicked() {
+                        action = Some(StyleAction::ShadowOptions);
+                    }
+                },
+            );
+            },
+        );
+    });
+});
+    action
+}
+
+/// 位置/组合/翻转/旋转/对齐/大小/锁定/替换形状排列盒子。
+pub(crate) fn arrange_menu_button<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    id: &'static str,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) {
+    ui.scope(|ui| {
+        ui.visuals_mut().widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
+        ui.visuals_mut().widgets.hovered.bg_fill = TYPO_TILE_ACTIVE;
+        ui.visuals_mut().widgets.active.bg_fill = TYPO_TILE_ACTIVE;
+        let (response, _) = ui.push_id(id, |ui| {
+            egui::containers::menu::MenuButton::from_button(
+                egui::Button::new(label)
+                    .min_size(egui::vec2(ARRANGE_BTN_W, ARRANGE_BTN_H))
+                    .frame(false),
+            )
+            .ui(ui, content)
+        })
+        .inner;
+        let rect = response.rect;
+        ui.painter().rect_stroke(
+            rect,
+            3.0,
+            egui::Stroke::new(
+                1.0,
+                ui.visuals().widgets.noninteractive.bg_stroke.color,
+            ),
+            egui::StrokeKind::Inside,
+        );
+    });
+}
+
+pub(crate) fn lock_check(
+    ui: &mut egui::Ui,
+    label: &str,
+    flags: u32,
+    bit: u32,
+    action: &mut Option<ArrangeAction>,
+) {
+    let mut checked = flags & bit != 0;
+    if ui.checkbox(&mut checked, label).clicked() {
+        *action = Some(ArrangeAction::Lock(bit, checked));
+    }
+}
+
+pub(crate) fn arrange_box(ui: &mut egui::Ui, lock_flags: u32) -> Option<ArrangeAction> {
+    use markd_ui_architecture::{AlignMode, NodeShape};
+    let mut action = None;
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ARRANGE_BOX_W, TYPO_BOX_H), egui::Sense::hover());
+    let visuals = ui.visuals();
+    let fill = visuals.widgets.inactive.bg_fill;
+    let stroke_color = visuals.widgets.noninteractive.bg_stroke.color;
+    let painter = ui.painter();
+    painter.rect_filled(rect, 6.0, fill);
+    painter.rect_stroke(
+        rect,
+        6.0,
+        egui::Stroke::new(1.0, stroke_color),
+        egui::StrokeKind::Inside,
+    );
+    let mut inner = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink(8.0))
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    inner.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+    inner.add_space(3.0);
+    for row in 0..2 {
+        inner.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+            let first = row * 4;
+            for item in first..first + 4 {
+                match item {
+                    0 => arrange_menu_button(ui, "位置 ▾", "arrange_z", |ui| {
+                        ui.set_width(150.0);
+                        for (label, value) in [
+                            ("置于顶层", 100),
+                            ("置于底层", -100),
+                            ("上移一层", 1),
+                            ("下移一层", -1),
+                        ] {
+                            if ui.button(label).clicked() {
+                                action = Some(ArrangeAction::ZOrder(value));
+                            }
+                        }
+                    }),
+                    1 => arrange_menu_button(ui, "组合 ▾", "arrange_group", |ui| {
+                        ui.set_width(140.0);
+                        if ui.button("组合").clicked() {
+                            action = Some(ArrangeAction::Group);
+                        }
+                        if ui.button("取消组合").clicked() {
+                            action = Some(ArrangeAction::Ungroup);
+                        }
+                    }),
+                    2 => arrange_menu_button(ui, "翻转 ▾", "arrange_flip", |ui| {
+                        ui.set_width(140.0);
+                        ui.label("镜像:");
+                        if ui.button("水平翻转").clicked() {
+                            action = Some(ArrangeAction::FlipH);
+                        }
+                        if ui.button("垂直翻转").clicked() {
+                            action = Some(ArrangeAction::FlipV);
+                        }
+                    }),
+                    3 => arrange_menu_button(ui, "旋转 ▾", "arrange_rotate", |ui| {
+                        ui.set_width(180.0);
+                        ui.label("旋转:");
+                        ui.horizontal(|ui| {
+                            if ui.button("↶").clicked() {
+                                action = Some(ArrangeAction::Rotate(-90.0));
+                            }
+                            if ui.button("↷").clicked() {
+                                action = Some(ArrangeAction::Rotate(90.0));
+                            }
+                            let mut angle = 0.0f32;
+                            if ui
+                                .add(egui::DragValue::new(&mut angle).speed(1.0).suffix(" deg"))
+                                .changed()
+                            {
+                                action = Some(ArrangeAction::Rotate(angle));
+                            }
+                        });
+                    }),
+                    4 => arrange_menu_button(ui, "对齐 ▾", "arrange_align", |ui| {
+                        ui.set_width(220.0);
+                        ui.label("对齐:");
+                        for (row, modes) in [
+                            [
+                                ("左", AlignMode::Left),
+                                ("水平居中", AlignMode::CenterX),
+                                ("右", AlignMode::Right),
+                            ],
+                            [
+                                ("上", AlignMode::Top),
+                                ("垂直居中", AlignMode::CenterY),
+                                ("下", AlignMode::Bottom),
+                            ],
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let _ = row;
+                            ui.horizontal(|ui| {
+                                for (label, mode) in modes {
+                                    if ui.button(label).clicked() {
+                                        action = Some(ArrangeAction::Align(mode));
+                                    }
+                                }
+                            });
+                        }
+                        ui.separator();
+                        ui.label("等距分布:");
+                        ui.horizontal(|ui| {
+                            for label in ["水平左", "水平居中", "水平右", "水平间距"] {
+                                if ui.button(label).clicked() {
+                                    action = Some(ArrangeAction::Distribute(true));
+                                }
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            for label in ["垂直上", "垂直居中", "垂直下", "垂直间距"] {
+                                if ui.button(label).clicked() {
+                                    action = Some(ArrangeAction::Distribute(false));
+                                }
+                            }
+                        });
+                        ui.separator();
+                        ui.label("间距设置:");
+                        let mut gap = 0.0f32;
+                        ui.horizontal(|ui| {
+                            if ui.add(egui::DragValue::new(&mut gap).suffix(" px")).changed() {
+                                action = Some(ArrangeAction::Spacing(gap, true));
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            if ui.add(egui::DragValue::new(&mut gap).suffix(" px")).changed() {
+                                action = Some(ArrangeAction::Spacing(gap, false));
+                            }
+                        });
+                    }),
+                    5 => arrange_menu_button(ui, "大小 ▾", "arrange_size", |ui| {
+                        ui.set_width(250.0);
+                        ui.label("大小:");
+                        let mut w = 0.0f32;
+                        let mut h = 0.0f32;
+                        ui.horizontal(|ui| {
+                            ui.label("W");
+                            if ui.add(egui::DragValue::new(&mut w).speed(1.0)).changed() {
+                                action = Some(ArrangeAction::Size(w, true));
+                            }
+                            ui.label("H");
+                            if ui.add(egui::DragValue::new(&mut h).speed(1.0)).changed() {
+                                action = Some(ArrangeAction::Size(h, false));
+                            }
+                        });
+                        ui.label("X/Y 位置:");
+                        let mut x = 0.0f32;
+                        let mut y = 0.0f32;
+                        ui.horizontal(|ui| {
+                            ui.label("X");
+                            if ui.add(egui::DragValue::new(&mut x).speed(1.0)).changed() {
+                                action = Some(ArrangeAction::Position(x, true));
+                            }
+                            ui.label("Y");
+                            if ui.add(egui::DragValue::new(&mut y).speed(1.0)).changed() {
+                                action = Some(ArrangeAction::Position(y, false));
+                            }
+                        });
+                        ui.separator();
+                        ui.label("等大小:");
+                        ui.horizontal(|ui| {
+                            for (label, mode) in [
+                                ("等宽", 0u8),
+                                ("等高", 1),
+                                ("等尺寸", 2),
+                                ("等比例", 3),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    action = Some(ArrangeAction::EqualSize(mode));
+                                }
+                            }
+                        });
+                    }),
+                    6 => arrange_menu_button(ui, "锁定 ▾", "arrange_lock", |ui| {
+                        ui.set_width(190.0);
+                        ui.label("一键锁定");
+                        lock_check(ui, "一键锁定", lock_flags, LOCK_ALL, &mut action);
+                        ui.separator();
+                        ui.label("大小");
+                        lock_check(ui, "锁定高度", lock_flags, LOCK_HEIGHT, &mut action);
+                        lock_check(ui, "锁定宽度", lock_flags, LOCK_WIDTH, &mut action);
+                        lock_check(ui, "锁定纵横比", lock_flags, LOCK_ASPECT, &mut action);
+                        ui.separator();
+                        ui.label("位置");
+                        lock_check(ui, "锁定水平位置", lock_flags, LOCK_X, &mut action);
+                        lock_check(ui, "锁定垂直位置", lock_flags, LOCK_Y, &mut action);
+                        lock_check(ui, "锁定旋转", lock_flags, LOCK_ROTATION, &mut action);
+                        lock_check(ui, "锁定起点", lock_flags, LOCK_START, &mut action);
+                        lock_check(ui, "锁定终点", lock_flags, LOCK_END, &mut action);
+                        ui.separator();
+                        ui.label("行为");
+                        lock_check(ui, "阻止取消组合", lock_flags, LOCK_UNGROUP, &mut action);
+                        lock_check(ui, "阻止编辑文本", lock_flags, LOCK_TEXT, &mut action);
+                        lock_check(ui, "阻止删除", lock_flags, LOCK_DELETE, &mut action);
+                        lock_check(ui, "阻止连接", lock_flags, LOCK_CONNECT, &mut action);
+                        lock_check(ui, "阻止边缘拾取", lock_flags, LOCK_EDGE, &mut action);
+                        ui.separator();
+                        ui.label("样式");
+                        lock_check(ui, "锁定样式", lock_flags, LOCK_STYLE, &mut action);
+                        lock_check(ui, "锁定组合样式", lock_flags, LOCK_GROUP_STYLE, &mut action);
+                        lock_check(ui, "锁定组合填充", lock_flags, LOCK_GROUP_FILL, &mut action);
+                        lock_check(ui, "锁定主题", lock_flags, LOCK_THEME, &mut action);
+                    }),
+                    _ => arrange_menu_button(ui, "替换形状 ▾", "arrange_shape", |ui| {
+                        ui.set_width(280.0);
+                        let shapes = [
+                            NodeShape::Rect,
+                            NodeShape::Rounded,
+                            NodeShape::Diamond,
+                            NodeShape::Ellipse,
+                            NodeShape::Triangle,
+                            NodeShape::RightTriangle,
+                            NodeShape::Pentagon,
+                            NodeShape::Hexagon,
+                            NodeShape::Octagon,
+                            NodeShape::Star,
+                            NodeShape::Cloud,
+                            NodeShape::Cylinder,
+                            NodeShape::Document,
+                            NodeShape::Bracket,
+                            NodeShape::Envelope,
+                            NodeShape::Pyramid,
+                            NodeShape::HexagonLock,
+                        ];
+                        ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+                        for chunk in shapes.chunks(5) {
+                            ui.horizontal(|ui| {
+                                for shape in chunk {
+                                    if ui.button(shape.label()).clicked() {
+                                        action = Some(ArrangeAction::ReplaceShape(*shape));
+                                    }
+                                }
+                            });
+                        }
+                    }),
+                }
+            }
+        });
+    }
+    action
+}
+
+/// 撤销/重做/复制/粘贴/格式刷/剪切/删除快捷盒子：两排（4 + 3）。
+/// 底部状态栏的视图导航按钮：外框 + 内框，和参考图的嵌套方框一致。
+pub(crate) fn view_nav_button(ui: &mut egui::Ui, open: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
+    let color = if response.hovered() || open {
+        ui.visuals().widgets.active.fg_stroke.color
+    } else {
+        ui.visuals().widgets.inactive.fg_stroke.color
+    };
+    let stroke = egui::Stroke::new(1.4, color);
+    let painter = ui.painter();
+    painter.rect_stroke(rect.shrink(1.0), 2.0, stroke, egui::StrokeKind::Inside);
+    painter.rect_stroke(rect.shrink(6.0), 1.0, stroke, egui::StrokeKind::Inside);
+    response
+        .on_hover_text(if open {
+            "关闭视图导航"
+        } else {
+            "打开视图导航"
+        })
+        .clicked()
+}
+
+#[allow(dead_code)]
+/// 撤销/重做/复制/粘贴四宫格，只显示图标；复制/粘贴直接用架构图 SVG 资源。
+pub(crate) fn history_actions_box(
+    ui: &mut egui::Ui,
+    cache: &mut markd_ui_icons::icons::IconCache,
+) -> Option<QuickAction> {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(QUICK_BOX_W, TYPO_BOX_H),
+        egui::Sense::hover(),
+    );
+    let visuals = ui.visuals();
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5.0, visuals.widgets.inactive.bg_fill);
+    painter.rect_stroke(
+        rect,
+        5.0,
+        egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+        egui::StrokeKind::Inside,
+    );
+    let items = [
+        (QuickAction::Undo, "undo", Some("arch:arrow-go-back-line")),
+        (
+            QuickAction::Redo,
+            "redo",
+            Some("arch:arrow-go-forward-line"),
+        ),
+        (QuickAction::Copy, "copy", Some("arch:file-copy-line")),
+        (QuickAction::Paste, "paste", Some("arch:clipboard-line")),
+        (
+            QuickAction::FormatPainter,
+            "format",
+            Some("arch:brush-2-line"),
+        ),
+        (QuickAction::Cut, "cut", Some("arch:scissors-2-line")),
+        (
+            QuickAction::Delete,
+            "delete",
+            Some("arch:delete-bin-4-line"),
+        ),
+    ];
+    let mut action = None;
+    let fg = visuals.widgets.active.fg_stroke.color;
+    let step = QUICK_BOX_ITEM + QUICK_BOX_GAP;
+    let row_y = |row: usize| rect.top() + 14.0 + row as f32 * (QUICK_BOX_ITEM + 4.0);
+    for (i, (kind, glyph, svg_key)) in items.iter().enumerate() {
+        let row = i / 4;
+        let col = i % 4;
+        let start_x = rect.left() + 10.0;
+        let cell = egui::Rect::from_min_size(
+            egui::pos2(start_x + col as f32 * step, row_y(row)),
+            egui::vec2(QUICK_BOX_ITEM, QUICK_BOX_ITEM),
+        );
+        let response = ui.interact(cell, ui.scope_id().with(*glyph), egui::Sense::click());
+        let bg = if response.hovered() || response.clicked() {
+            visuals.widgets.hovered.bg_fill
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        painter.rect_filled(cell, 4.0, bg);
+        painter.rect_stroke(
+            cell,
+            4.0,
+            egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+            egui::StrokeKind::Inside,
+        );
+        if response.clicked() {
+            action = Some(*kind);
+        }
+        if let Some(key) = svg_key {
+            cache.paint_ui(ui, cell, key, QUICK_BOX_ITEM * 0.7, fg);
+        } else {
+            let icon_rect = egui::Rect::from_center_size(
+                cell.center(),
+                egui::vec2(QUICK_BOX_ITEM * 0.6, QUICK_BOX_ITEM * 0.6),
+            );
+            draw_ribbon_icon(&painter, icon_rect, glyph, fg);
+        }
+        let _ = response.on_hover_text(kind.label());
+    }
+    action
+}
+
+pub(crate) fn paint_ribbon_box(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    glyph: &str,
+    label: &str,
+    enabled: bool,
+    hovered: bool,
+) {
+    let visuals = ui.visuals();
+    let mut fg = visuals.widgets.active.fg_stroke.color;
+    if !enabled {
+        fg = fg.gamma_multiply(0.45);
+    }
+    let fill = if hovered && enabled {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        visuals.widgets.inactive.bg_fill
+    };
+    let stroke = egui::Stroke::new(
+        1.0,
+        if enabled {
+            visuals.widgets.noninteractive.bg_stroke.color
+        } else {
+            fg.gamma_multiply(0.5)
+        },
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5.0, fill);
+    painter.rect_stroke(rect, 5.0, stroke, egui::StrokeKind::Inside);
+    let icon_rect = egui::Rect::from_center_size(
+        rect.center_top() + egui::vec2(0.0, RIBBON_ICON_H * 0.5),
+        egui::vec2(24.0, 24.0),
+    );
+    draw_ribbon_icon(&painter, icon_rect, glyph, fg);
+    let bottom = rect.center_bottom() - egui::vec2(0.0, RIBBON_TEXT_H * 0.5);
+    painter.text(
+        egui::pos2(rect.left() + 8.0, bottom.y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(10.0),
+        fg,
+    );
+}
+
+pub(crate) fn ribbon_button(ui: &mut egui::Ui, glyph: &str, label: &str, enabled: bool) -> bool {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(RIBBON_BOX_W, RIBBON_BOX_H), egui::Sense::click());
+    paint_ribbon_box(ui, rect, glyph, label, enabled, response.hovered());
+    enabled && response.clicked()
+}

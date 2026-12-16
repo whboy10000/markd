@@ -164,6 +164,10 @@ pub struct ArchitectureCanvas {
     pub selected_frame: Option<FrameId>,
     /// 多选集合：框选 / Shift 加选 / Ctrl+A 都写这里。
     pub selected_nodes: HashSet<NodeId>,
+    /// 新建连线默认样式。
+    pub default_edge_style: crate::EdgeStyle,
+    /// 新建连线是否启用自动避障（当前映射为正交折线）。
+    pub auto_avoid: bool,
     /// 拖动时是否吸附其它节点的边/中心。
     pub snap_enabled: bool,
     /// 没有智能对齐命中时，是否把节点吸附到网格。
@@ -206,6 +210,8 @@ impl Default for ArchitectureCanvas {
             selected_group: None,
             selected_frame: None,
             selected_nodes: HashSet::new(),
+            default_edge_style: crate::EdgeStyle::Bezier,
+            auto_avoid: false,
             snap_enabled: true,
             grid_snap_enabled: false,
             minimap_open: true,
@@ -1061,6 +1067,14 @@ impl ArchitectureCanvas {
                 if let Some(to) = graph.hit_node(link.current) {
                     self.push_history(graph);
                     changed |= graph.connect(link.from, to);
+                    let edge_style = if self.auto_avoid {
+                        crate::EdgeStyle::Orthogonal
+                    } else {
+                        self.default_edge_style
+                    };
+                    if edge_style != crate::EdgeStyle::Bezier {
+                        changed |= graph.set_edge_style(link.from, to, edge_style);
+                    }
                 }
             }
             if let Some(DragState::Marquee {
@@ -2290,7 +2304,9 @@ impl ArchitectureCanvas {
         show_anchors: bool,
     ) {
         let min = rect_min(canvas);
-        for (id, node) in graph.nodes() {
+        let mut nodes: Vec<_> = graph.nodes().collect();
+        nodes.sort_by_key(|(_, node)| node.style.z_order.unwrap_or(0));
+        for (id, node) in nodes {
             if graph.is_node_hidden(id) {
                 continue;
             }
@@ -2302,9 +2318,13 @@ impl ArchitectureCanvas {
                 .stroke
                 .unwrap_or_else(|| style.stroke(node.shape));
             let shadow_color = node.style.shadow.unwrap_or(style.shadow);
-            let stroke = Stroke::new(2.0, stroke_color);
+            let stroke = Stroke::new(node.style.stroke_width.unwrap_or(2.0), stroke_color);
             let scale = canvas.zoom.clamp(0.6, 1.4);
-            let shadow_shift = vec2(0.0, style.shadow_offset * scale);
+            let shadow_shift = node
+                .style
+                .shadow_offset
+                .unwrap_or_else(|| vec2(0.0, style.shadow_offset))
+                * scale;
             match node.shape {
                 crate::NodeShape::Rect
                 | crate::NodeShape::Rounded
