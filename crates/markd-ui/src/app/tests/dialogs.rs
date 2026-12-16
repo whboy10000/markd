@@ -116,7 +116,7 @@ fn architecture_style_ribbon_shows_canvas_toggles() {
 }
 
 #[test]
-fn architecture_insert_tab_has_thirteen_actions() {
+fn architecture_insert_tab_has_sixteen_actions() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -138,6 +138,7 @@ fn architecture_insert_tab_has_thirteen_actions() {
         })
         .collect();
     for want in [
+        "空白页",
         "代码块",
         "LaTeX方程式",
         "链接",
@@ -151,6 +152,8 @@ fn architecture_insert_tab_has_thirteen_actions() {
         "评论",
         "水印",
         "表格",
+        "时间线",
+        "地图",
     ] {
         assert!(
             labels.iter().any(|label| label.contains(want)),
@@ -193,8 +196,22 @@ fn architecture_insert_actions_change_graph_state() {
     dialog.apply_insert(InsertKind::Template, "", Some(markd_ui_architecture::TemplateKind::Blank));
     assert_eq!(dialog.graph.node_count(), 0);
 
+    dialog.apply_insert(InsertKind::Timeline, InsertKind::Timeline.default_text(), None);
+    assert_eq!(dialog.graph.node_count(), 3);
+    assert_eq!(dialog.graph.edge_count(), 2);
+
+    dialog.apply_insert(InsertKind::Map, InsertKind::Map.default_text(), None);
+    assert_eq!(dialog.graph.node_count(), 4);
+    assert_eq!(dialog.graph.edge_count(), 3);
+    assert_eq!(dialog.graph.frames().count(), 3);
+
     dialog.apply_insert(InsertKind::Watermark, "DRAFT", None);
     assert_eq!(dialog.watermark, "DRAFT");
+
+    dialog.apply_insert(InsertKind::BlankPage, "", None);
+    assert_eq!(dialog.graph.node_count(), 0);
+    assert_eq!(dialog.graph.frames().count(), 0);
+    assert!(dialog.watermark.is_empty());
 }
 
 #[test]

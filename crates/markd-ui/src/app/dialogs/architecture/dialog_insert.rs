@@ -71,6 +71,13 @@ impl ArchitectureDialog {
     ) {
         use markd_ui_architecture::{FrameKind, NodeShape};
         match kind {
+            InsertKind::BlankPage => {
+                self.canvas.push_history(&self.graph);
+                self.graph = markd_ui_architecture::ArchitectureGraph::from_source("");
+                self.canvas.clear_selection();
+                self.canvas.reset_view();
+                self.watermark.clear();
+            }
             InsertKind::CodeBlock => {
                 self.insert_node(text, NodeShape::Rect);
                 let id = self.selected_style_nodes().first().copied();
@@ -144,6 +151,18 @@ impl ArchitectureDialog {
                 {
                     node.style.fill = Some(egui::Color32::from_rgb(0xFF, 0xF7, 0xED));
                 }
+            }
+            InsertKind::Timeline => {
+                let next = markd_ui_architecture::ArchitectureGraph::from_source(&timeline_source(text));
+                self.canvas.push_history(&self.graph);
+                self.graph = next;
+                self.canvas.clear_selection();
+            }
+            InsertKind::Map => {
+                let next = markd_ui_architecture::ArchitectureGraph::from_source(&map_source(text));
+                self.canvas.push_history(&self.graph);
+                self.graph = next;
+                self.canvas.clear_selection();
             }
             InsertKind::Table => {
                 let table = format_table_text(text);

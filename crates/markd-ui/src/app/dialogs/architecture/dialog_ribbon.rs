@@ -9,7 +9,7 @@ impl ArchitectureDialog {
     ) {
         let button_count: usize = match self.ribbon_tab {
             0 => 8,
-            1 => 13,
+            1 => 16,
             2 => 7,
             3 => 5,
             _ => 0,
@@ -569,28 +569,90 @@ impl ArchitectureDialog {
                             });
                         }
                         1 => {
-                            for kind in InsertKind::all() {
+                            let mut clicked = Vec::new();
+                            for kind in [
+                                InsertKind::BlankPage,
+                                InsertKind::CodeBlock,
+                                InsertKind::Latex,
+                                InsertKind::Link,
+                            ] {
                                 if ribbon_button(ui, kind.glyph(), kind.label(), true) {
-                                    if kind == InsertKind::Image {
-                                        if let Some(path) = rfd::FileDialog::new()
-                                            .set_title("选择图片")
-                                            .add_filter("图片", &["png", "jpg", "jpeg", "gif", "webp", "svg"])
-                                            .pick_file()
-                                        {
-                                            let label = path
-                                                .file_name()
-                                                .map(|name| name.to_string_lossy().to_string())
-                                                .unwrap_or_else(|| "图片".to_string());
-                                            let text = format!("图片：{label}");
-                                            self.apply_insert(InsertKind::Image, &text, None);
-                                        }
-                                    } else {
-                                        self.insert_kind = Some(kind);
-                                        self.insert_text = kind.default_text().to_string();
-                                        if kind == InsertKind::Template {
-                                            self.insert_template =
-                                                Some(markd_ui_architecture::TemplateKind::Layered);
-                                        }
+                                    clicked.push(kind);
+                                }
+                            }
+
+                            let grouped = [
+                                InsertKind::Template,
+                                InsertKind::Image,
+                                InsertKind::Chart,
+                                InsertKind::Timeline,
+                                InsertKind::Map,
+                                InsertKind::Mermaid,
+                            ];
+                            let group_size = egui::vec2(
+                                grouped.len() as f32 * RIBBON_BOX_W
+                                    + (grouped.len() - 1) as f32 * RIBBON_GAP,
+                                RIBBON_BOX_H,
+                            );
+                            let padding = 4.0;
+                            let inner_size = egui::vec2(
+                                (group_size.x - padding * 2.0
+                                    - (grouped.len() - 1) as f32 * RIBBON_GAP)
+                                    / grouped.len() as f32,
+                                group_size.y - padding * 2.0,
+                            );
+                            let group_clicked = ribbon_group(ui, group_size, padding, |ui| {
+                                let mut clicked = Vec::new();
+                                for kind in grouped {
+                                    if ribbon_button_sized(
+                                        ui,
+                                        kind.glyph(),
+                                        kind.label(),
+                                        inner_size,
+                                        true,
+                                    ) {
+                                        clicked.push(kind);
+                                    }
+                                }
+                                clicked
+                            });
+                            clicked.extend(group_clicked);
+
+                            for kind in [
+                                InsertKind::MindMap,
+                                InsertKind::Note,
+                                InsertKind::Data,
+                                InsertKind::Comment,
+                                InsertKind::Watermark,
+                                InsertKind::Table,
+                            ] {
+                                if ribbon_button(ui, kind.glyph(), kind.label(), true) {
+                                    clicked.push(kind);
+                                }
+                            }
+
+                            for kind in clicked {
+                                if kind == InsertKind::BlankPage {
+                                    self.apply_insert(InsertKind::BlankPage, "", None);
+                                } else if kind == InsertKind::Image {
+                                    if let Some(path) = rfd::FileDialog::new()
+                                        .set_title("选择图片")
+                                        .add_filter("图片", &["png", "jpg", "jpeg", "gif", "webp", "svg"])
+                                        .pick_file()
+                                    {
+                                        let label = path
+                                            .file_name()
+                                            .map(|name| name.to_string_lossy().to_string())
+                                            .unwrap_or_else(|| "图片".to_string());
+                                        let text = format!("图片：{label}");
+                                        self.apply_insert(InsertKind::Image, &text, None);
+                                    }
+                                } else {
+                                    self.insert_kind = Some(kind);
+                                    self.insert_text = kind.default_text().to_string();
+                                    if kind == InsertKind::Template {
+                                        self.insert_template =
+                                            Some(markd_ui_architecture::TemplateKind::Layered);
                                     }
                                 }
                             }

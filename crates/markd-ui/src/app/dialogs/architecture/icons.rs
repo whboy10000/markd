@@ -223,7 +223,7 @@ pub(crate) fn draw_ribbon_icon(painter: &egui::Painter, rect: egui::Rect, glyph:
                 color,
             );
         }
-        "</>" | "∑" | "链" | "模" | "▧" | "≋" | "▥" | "数" | "评" | "水" => {
+        "</>" | "∑" | "链" | "模" | "▧" | "≋" | "▥" | "数" | "评" | "水" | "时" | "地" | "页" => {
             painter.text(
                 p(12.0, 12.0),
                 egui::Align2::CENTER_CENTER,

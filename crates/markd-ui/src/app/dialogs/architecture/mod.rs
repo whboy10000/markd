@@ -86,6 +86,7 @@ pub(crate) struct StyleSwatch {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InsertKind {
+    BlankPage,
     CodeBlock,
     Latex,
     Link,
@@ -99,11 +100,14 @@ pub(crate) enum InsertKind {
     Comment,
     Watermark,
     Table,
+    Timeline,
+    Map,
 }
 
 impl InsertKind {
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::BlankPage => "空白页",
             Self::CodeBlock => "代码块",
             Self::Latex => "LaTeX方程式",
             Self::Link => "链接",
@@ -117,11 +121,15 @@ impl InsertKind {
             Self::Comment => "评论",
             Self::Watermark => "水印",
             Self::Table => "表格",
+            Self::Timeline => "时间线",
+            Self::Map => "地图",
         }
     }
 
-    pub(crate) fn all() -> [Self; 13] {
+    #[allow(dead_code)]
+    pub(crate) fn all() -> [Self; 16] {
         [
+            Self::BlankPage,
             Self::CodeBlock,
             Self::Latex,
             Self::Link,
@@ -135,11 +143,14 @@ impl InsertKind {
             Self::Comment,
             Self::Watermark,
             Self::Table,
+            Self::Timeline,
+            Self::Map,
         ]
     }
 
     fn glyph(self) -> &'static str {
         match self {
+            Self::BlankPage => "页",
             Self::CodeBlock => "</>",
             Self::Latex => "∑",
             Self::Link => "链",
@@ -153,11 +164,14 @@ impl InsertKind {
             Self::Comment => "评",
             Self::Watermark => "水",
             Self::Table => "▦",
+            Self::Timeline => "时",
+            Self::Map => "地",
         }
     }
 
     pub(crate) fn default_text(self) -> &'static str {
         match self {
+            Self::BlankPage => "",
             Self::CodeBlock => "fn main() {\n    println!(\"Hello Markd\");\n}",
             Self::Latex => "$$E = mc^2$$",
             Self::Link => "https://example.com",
@@ -171,8 +185,72 @@ impl InsertKind {
             Self::Comment => "在此输入评论",
             Self::Watermark => "DRAFT",
             Self::Table => "名称 | 说明 | 状态\n架构图 | 结构化绘图 | 完成\n表格 | 行列数据 | 新增",
+            Self::Timeline => "2024 Q1 | 项目启动\n2024 Q2 | 完成架构设计\n2024 Q4 | 发布正式版",
+            Self::Map => "华北 | 北京节点\n华东 | 上海节点\n华南 | 广州节点",
         }
     }
+}
+
+fn timeline_source(text: &str) -> String {
+    let mut lines = Vec::new();
+    let entries: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
+    for (index, raw) in entries.iter().enumerate() {
+        let mut parts = raw.split('|').map(str::trim).filter(|s| !s.is_empty());
+        let date = parts.next().unwrap_or("");
+        let event = parts.next().unwrap_or("");
+        let label = if event.is_empty() {
+            date.to_string()
+        } else {
+            format!("{date}·{event}")
+        };
+        let label = label.replace(char::is_whitespace, "_");
+        let x = 100.0 + index as f32 * 190.0;
+        lines.push(format!(
+            "@node n{index} {x} 240 160 64 rounded {label}"
+        ));
+        if index > 0 {
+            lines.push(format!(
+                "@edge n{} n{index} bezier end -",
+                index - 1
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
+fn map_source(text: &str) -> String {
+    let entries: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
+    if entries.is_empty() {
+        return "@node n0 500 300 140 60 rounded 地图".to_string();
+    }
+    let mut lines = vec!["@node n0 520 320 120 60 rounded 中心".to_string()];
+    for (index, raw) in entries.iter().enumerate() {
+        let mut parts = raw.split('|').map(str::trim).filter(|s| !s.is_empty());
+        let area = parts.next().unwrap_or("区域");
+        let detail = parts.next().unwrap_or("");
+        let node_label = if detail.is_empty() {
+            area.to_string()
+        } else {
+            format!("{area}·{detail}")
+        };
+        let node_label = node_label.replace(char::is_whitespace, "_");
+        let area_label = area.replace(char::is_whitespace, "_");
+        let col = index % 3;
+        let row = index / 3;
+        let x = 120.0 + col as f32 * 260.0;
+        let y = 120.0 + row as f32 * 180.0;
+        let node_id = index + 1;
+        lines.push(format!(
+            "@node n{node_id} {} {} 150 58 rounded {node_label}",
+            x + 55.0,
+            y + 51.0
+        ));
+        lines.push(format!(
+            "@frame f{index} region {x} {y} 240 150 {area_label}"
+        ));
+        lines.push(format!("@edge n0 n{node_id} bezier end -"));
+    }
+    lines.join("\n")
 }
 
 fn format_table_text(text: &str) -> String {

@@ -991,3 +991,75 @@ pub(crate) fn ribbon_button(ui: &mut egui::Ui, glyph: &str, label: &str, enabled
     paint_ribbon_box(ui, rect, glyph, label, enabled, response.hovered());
     enabled && response.clicked()
 }
+
+/// 组合盒子里的小按钮：保持 Ribbon 视觉，但按容器可用空间缩放图标与文字。
+pub(crate) fn ribbon_button_sized(
+    ui: &mut egui::Ui,
+    glyph: &str,
+    label: &str,
+    size: egui::Vec2,
+    enabled: bool,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let visuals = ui.visuals();
+    let mut fg = visuals.widgets.active.fg_stroke.color;
+    if !enabled {
+        fg = fg.gamma_multiply(0.45);
+    }
+    let fill = if response.hovered() && enabled {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        visuals.widgets.inactive.bg_fill
+    };
+    let stroke = egui::Stroke::new(
+        1.0,
+        if enabled {
+            visuals.widgets.noninteractive.bg_stroke.color
+        } else {
+            fg.gamma_multiply(0.5)
+        },
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5.0, fill);
+    painter.rect_stroke(rect, 5.0, stroke, egui::StrokeKind::Inside);
+    let icon_size = rect.width().min(24.0) * 0.85;
+    let icon_rect = egui::Rect::from_center_size(
+        rect.center_top() + egui::vec2(0.0, icon_size * 0.5 + 3.0),
+        egui::vec2(icon_size, icon_size),
+    );
+    draw_ribbon_icon(&painter, icon_rect, glyph, fg);
+    painter.text(
+        egui::pos2(rect.left() + 4.0, rect.bottom() - 10.0),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(8.0),
+        fg,
+    );
+    enabled && response.clicked()
+}
+
+/// 固定尺寸的组合外框；内部按钮由调用方按 `size - padding` 自行分配。
+pub(crate) fn ribbon_group<R>(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    padding: f32,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let visuals = ui.visuals();
+    let painter = ui.painter();
+    painter.rect_filled(rect, 6.0, visuals.widgets.inactive.bg_fill);
+    painter.rect_stroke(
+        rect,
+        6.0,
+        egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+        egui::StrokeKind::Inside,
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink(padding))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    child.spacing_mut().item_spacing = egui::vec2(RIBBON_GAP, 0.0);
+    content(&mut child)
+}
