@@ -342,7 +342,7 @@ fn architecture_panels_start_collapsed_as_edge_handles() {
         .collect();
     assert!(labels.contains(&"›"), "左侧应保留图形库展开把手");
     assert!(labels.contains(&"‹"), "右侧应保留快捷功能展开把手");
-    assert!(!labels.contains(&"基础图形"), "图形库默认应收起");
+    assert!(!labels.contains(&"基本图形形状"), "图形库默认应收起");
     assert!(!labels.contains(&"快捷功能"), "快捷功能默认应收起");
 }
 
@@ -370,16 +370,83 @@ fn architecture_shape_library_tab_renders_presets() {
             _ => None,
         })
         .collect();
-    // Ribbon 变高后只断言首屏核心分类，避免依赖滚动位置。
+    // 基本图形形状展开后有 100+ 项，会占满首屏；这里只断言首屏可见的标题与提示，
+    // 其余分类的存在由 architecture_basic_shapes_cover_full_glyph_set 直接查数据验证。
     for want in [
         "图形库",
         "点击插入，或直接拖到画布指定位置",
-        "基础图形",
-        "Flowchart 流程图",
-        "UML",
-        "云厂商 / 云服务",
+        "基本图形形状",
     ] {
         assert!(labels.contains(&want), "图形库应含「{want}」");
+    }
+}
+
+#[test]
+fn architecture_basic_shapes_cover_full_glyph_set() {
+    let style = markd_ui_architecture::ArchitectureStyle::default();
+    let cats = crate::app::dialogs::architecture::shape_library(&style);
+    for want in [
+        "基本图形形状",
+        "基本流程图形状",
+        "UML",
+        "ER 图",
+        "网络拓扑",
+        "云厂商 / 云服务",
+    ] {
+        assert!(cats.iter().any(|c| c.name == want), "应有「{want}」分类");
+    }
+    let basic = cats
+        .iter()
+        .find(|c| c.name == "基本图形形状")
+        .expect("应有「基本图形形状」分类");
+    assert!(
+        basic.items.len() >= 100,
+        "基本图形形状应含截图全部形状，实际 {}",
+        basic.items.len()
+    );
+    let glyph_count = basic
+        .items
+        .iter()
+        .filter(|item| item.glyph.is_some())
+        .count();
+    assert!(
+        glyph_count >= 100,
+        "大部分形状应是参数化 glyph，实际 {glyph_count}"
+    );
+    // 抽查几个截图里的形状名。
+    for want in ["心形", "五角星", "齿轮", "云形", "六边形网格", "对话气泡", "月牙"] {
+        assert!(
+            basic.items.iter().any(|item| item.label == want),
+            "基本图形形状应含「{want}」"
+        );
+    }
+}
+
+#[test]
+fn architecture_flow_shapes_cover_full_glyph_set() {
+    let style = markd_ui_architecture::ArchitectureStyle::default();
+    let cats = crate::app::dialogs::architecture::shape_library(&style);
+    let flow = cats
+        .iter()
+        .find(|c| c.name == "基本流程图形状")
+        .expect("应有「基本流程图形状」分类");
+    assert!(
+        flow.items.len() >= 34,
+        "基本流程图形状应含截图全部形状，实际 {}",
+        flow.items.len()
+    );
+    // 截图里新出现的Visio形状都要能点击/拖拽插入（带 glyph）。
+    for want in [
+        "显示", "预定义处理", "子流程", "手动操作", "手动输入", "判断结果Yes",
+        "数据库", "横置数据库", "连接线", "标签", "准备双线", "页外引用",
+        "向右箭头", "文档", "弧线", "左大括号", "右大括号",
+    ] {
+        let item = flow
+            .items
+            .iter()
+            .find(|item| item.label == want)
+            .unwrap_or_else(|| panic!("基本流程图形状应含「{want}」"));
+        assert!(item.glyph.is_some(), "「{want}」应是参数化 glyph");
     }
 }
 
@@ -408,7 +475,7 @@ fn architecture_library_panel_can_collapse() {
         })
         .collect();
     assert!(labels.contains(&"›"), "折叠后应保留边缘展开把手");
-    assert!(!labels.contains(&"基础图形"), "折叠后不应再画图形库内容");
+    assert!(!labels.contains(&"基本图形形状"), "折叠后不应再画图形库内容");
 }
 
 #[test]

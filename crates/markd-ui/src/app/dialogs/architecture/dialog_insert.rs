@@ -1,6 +1,45 @@
 use super::*;
 
 impl ArchitectureDialog {
+    /// 拖入浮层：缓动跟随指针，带抬起缩放与柔和投影，跨侧栏/画布都在最上层显示。
+    pub(crate) fn draw_drag_overlay(&mut self, ctx: &egui::Context) {
+        let Some(item) = self.drag_preset else {
+            return;
+        };
+        let ptr = ctx.input(|i| i.pointer.hover_pos());
+        let pos = ptr
+            .or(self.canvas.ghost_eased_pos)
+            .unwrap_or_else(|| ctx.content_rect().center());
+        let lift = self.canvas.ghost_lift;
+        let size = item.size * (1.0 + 0.08 * lift);
+        let rect = egui::Rect::from_center_size(pos + egui::vec2(0.0, -6.0 * lift), size);
+
+        let layer = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::NULL.with("arch_drag_overlay"),
+        );
+        let painter = ctx.layer_painter(layer);
+        // 柔和投影：随抬起进度加深、下移。
+        if lift > 0.01 {
+            let shadow = egui::Rect::from_center_size(
+                rect.center() + egui::vec2(4.0 * lift, 12.0 * lift),
+                size * (0.9 + 0.05 * lift),
+            );
+            painter.rect_filled(
+                shadow,
+                5.0,
+                egui::Color32::from_rgba_unmultiplied(20, 28, 45, (40.0 * lift) as u8),
+            );
+        }
+        let ghost = markd_ui_architecture::NodeGhost {
+            shape: item.shape,
+            glyph: item.glyph,
+            size,
+            style: preset_style(item),
+        };
+        ghost.paint(&painter, rect, 0.7 + 0.25 * lift);
+    }
+
     /// 画布左侧的可折叠图形库；点击插入或拖到画布，状态写在 self.drag_preset。
     pub(crate) fn draw_shape_library(
         &mut self,
@@ -20,14 +59,14 @@ impl ArchitectureDialog {
                 for category in shape_library(style) {
                     egui::CollapsingHeader::new(category.name)
                         .default_open(
-                            category.name == "基础图形" || category.name == "Flowchart 流程图",
+                            category.name == "基本图形形状" || category.name == "基本流程图形状",
                         )
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(RIBBON_GAP, RIBBON_GAP);
                             ui.horizontal_wrapped(|ui| {
                                 for item in category.items {
                                     let button = ui.add_sized(
-                                        egui::vec2(34.0, 30.0),
+                                        egui::vec2(26.0, 24.0),
                                         egui::Button::new("")
                                             .frame(false)
                                             .sense(egui::Sense::click_and_drag()),
@@ -44,6 +83,7 @@ impl ArchitectureDialog {
                                             item.shape,
                                             item.size,
                                             preset_style(item),
+                                            item.glyph,
                                         );
                                     }
                                     if button.drag_started() {

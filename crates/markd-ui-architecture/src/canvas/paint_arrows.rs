@@ -1,0 +1,215 @@
+use super::*;
+
+impl ArchitectureCanvas {
+    pub(crate) fn free_arrow_bend_handle(arrow: &crate::ArchFreeArrow) -> Vec2 {
+        if arrow.bend_y.is_some() {
+            let points = arrow.points();
+            if points.len() >= 4 {
+                return (points[2] + points[3]) * 0.5;
+            }
+        }
+        (arrow.start + arrow.end) * 0.5
+    }
+
+    pub(crate) fn hit_free_arrow_part(
+        &self,
+        graph: &ArchitectureGraph,
+        world: Vec2,
+        tolerance: f32,
+    ) -> Option<(usize, FreeArrowPart)> {
+        for (index, arrow) in graph.free_arrows().iter().enumerate().rev() {
+            if (arrow.start - world).length() <= tolerance {
+                return Some((index, FreeArrowPart::Start));
+            }
+            if (arrow.end - world).length() <= tolerance {
+                return Some((index, FreeArrowPart::End));
+            }
+            if (Self::free_arrow_bend_handle(arrow) - world).length() <= tolerance {
+                return Some((index, FreeArrowPart::Bend));
+            }
+            if graph.hit_free_arrow(world, tolerance) == Some(index) {
+                return Some((index, FreeArrowPart::Move));
+            }
+        }
+        None
+    }
+
+    pub(crate) fn draw_free_arrows(
+        painter: &egui::Painter,
+        graph: &ArchitectureGraph,
+        style: &ArchitectureStyle,
+        canvas: &Self,
+    ) {
+        let min = rect_min(canvas);
+        let map = |p: Vec2| canvas.world_to_screen(min, p);
+        for (index, arrow) in graph.free_arrows().iter().enumerate() {
+            let points: Vec<Pos2> = arrow.points().iter().map(|p| map(*p)).collect();
+            let selected = canvas.selected_free_arrow == Some(index);
+            let color = if selected { style.selection } else { style.line };
+            let width = if selected { 3.0 } else { (2.4 * canvas.zoom).clamp(2.0, 3.6) };
+            let halo = Stroke::new(width + 3.0, style.edge_halo);
+            let main = Stroke::new(width, color);
+            for pair in points.windows(2) {
+                painter.line_segment([pair[0], pair[1]], halo);
+                painter.line_segment([pair[0], pair[1]], main);
+            }
+            if points.len() >= 2 {
+                let tip = *points.last().unwrap();
+                let prev = points[points.len() - 2];
+                let dir = (tip - prev).normalized();
+                painter.add(Shape::convex_polygon(
+                    crate::arrow_points(tip, tip - dir * 30.0, 9.0 * canvas.zoom.clamp(0.8, 1.2)).to_vec(),
+                    color,
+                    Stroke::NONE,
+                ));
+            }
+            if !selected {
+                continue;
+            }
+            for pos in [points.first().copied().unwrap(), *points.last().unwrap()] {
+                painter.circle_filled(pos, 5.0, style.selection);
+                painter.circle_filled(pos, 2.0, Color32::WHITE);
+            }
+            let bend = map(Self::free_arrow_bend_handle(arrow));
+            let d = 5.0;
+            painter.add(Shape::convex_polygon(
+                vec![
+                    pos2(bend.x, bend.y - d),
+                    pos2(bend.x + d, bend.y),
+                    pos2(bend.x, bend.y + d),
+                    pos2(bend.x - d, bend.y),
+                ],
+                Color32::WHITE,
+                Stroke::new(1.5, style.selection),
+            ));
+            if arrow.bend_y.is_some() && points.len() >= 5 {
+                for pos in [points[1], points[2], points[3], points[4]] {
+                    let rect = Rect::from_center_size(pos, vec2(6.0, 6.0));
+                    painter.rect_filled(rect, 0.0, Color32::WHITE);
+                    painter.rect_stroke(rect, 0.0, Stroke::new(1.5, style.selection), StrokeKind::Inside);
+                }
+            }
+        }
+        if let Some(DragState::FreeArrowNew { start, current }) = &canvas.drag {
+            let a = map(*start);
+            let b = map(*current);
+            let stroke = Stroke::new(2.6, style.selection);
+            painter.line_segment([a, b], stroke);
+            let dir = (b - a).normalized();
+            painter.add(Shape::convex_polygon(
+                crate::arrow_points(b, b - dir * 30.0, 9.0).to_vec(),
+                style.selection,
+                Stroke::NONE,
+            ));
+        }
+    }
+
+    pub(crate) fn draw_edges(
+        painter: &egui::Painter,
+        graph: &ArchitectureGraph,
+        style: &ArchitectureStyle,
+        canvas: &Self,
+        selected: Option<&ArchEdge>,
+    ) {
+        let min = rect_min(canvas);
+        for edge in graph.edges() {
+            if graph.node(edge.from).is_none()
+                || graph.node(edge.to).is_none()
+                || graph.is_node_hidden(edge.from)
+                || graph.is_node_hidden(edge.to)
+            {
+                continue;
+            }
+            let Some(route_world) = edge_route(graph, edge) else {
+                continue;
+            };
+            let map = |p: Pos2| canvas.world_to_screen(min, vec2(p.x, p.y));
+            let route = match &route_world {
+                EdgeRoute::Bezier(pts) => {
+                    EdgeRoute::Bezier([map(pts[0]), map(pts[1]), map(pts[2])])
+                }
+                EdgeRoute::Polyline(pts) => {
+                    EdgeRoute::Polyline(pts.iter().map(|p| map(*p)).collect())
+                }
+            };
+            let is_selected = selected == Some(edge);
+            let color = if is_selected {
+                style.selection
+            } else {
+                style.line
+            };
+            let width = if is_selected {
+                3.0
+            } else {
+                style.line_width * canvas.zoom.clamp(0.6, 1.6)
+            };
+            let halo = Stroke::new(width + 4.0, style.edge_halo);
+            let main = Stroke::new(width, color);
+            match &route {
+                EdgeRoute::Bezier(pts) => {
+                    painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
+                        *pts,
+                        false,
+                        Color32::TRANSPARENT,
+                        halo,
+                    ));
+                    painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
+                        *pts,
+                        false,
+                        Color32::TRANSPARENT,
+                        main,
+                    ));
+                }
+                EdgeRoute::Polyline(pts) => {
+                    for w in pts.windows(2) {
+                        painter.line_segment([w[0], w[1]], halo);
+                        painter.line_segment([w[0], w[1]], main);
+                    }
+                }
+            }
+
+            // 箭头：从切向反推一个虚拟前驱点，复用已有的三角形绘制。
+            let (start_p, end_p) = match &route {
+                EdgeRoute::Bezier(pts) => (pts[0], pts[2]),
+                EdgeRoute::Polyline(pts) => (*pts.first().unwrap(), *pts.last().unwrap()),
+            };
+            let (start_dir, end_dir) = route_tangents(&route);
+            let arrow_len = 30.0_f32;
+            let size = 9.0 * canvas.zoom.clamp(0.7, 1.4);
+            if matches!(edge.arrow, ArrowEnd::End | ArrowEnd::Both) {
+                painter.add(Shape::convex_polygon(
+                    crate::arrow_points(end_p, end_p - end_dir * arrow_len, size).to_vec(),
+                    color,
+                    Stroke::NONE,
+                ));
+            }
+            if matches!(edge.arrow, ArrowEnd::Start | ArrowEnd::Both) {
+                painter.add(Shape::convex_polygon(
+                    crate::arrow_points(start_p, start_p + start_dir * arrow_len, size).to_vec(),
+                    color,
+                    Stroke::NONE,
+                ));
+            }
+
+            // 连线标签：放在中点，带一个与画布同色的小底衬。
+            if !edge.label.trim().is_empty() {
+                let mid = route_midpoint(&route);
+                let font = FontId::proportional((12.0 * canvas.zoom).clamp(10.0, 18.0));
+                let galley = painter.layout(edge.label.clone(), font, style.text, f32::INFINITY);
+                let chip = Align2::CENTER_CENTER.anchor_size(mid, galley.size() + vec2(12.0, 6.0));
+                painter.rect_filled(chip, 5.0, style.edge_halo);
+                painter.rect_stroke(chip, 5.0, Stroke::new(1.0, style.grid), StrokeKind::Inside);
+                painter.galley(chip.min + vec2(6.0, 3.0), galley, style.text);
+            }
+
+            // 拐点手柄：始终可见，选中时用高亮色。
+            for w in &edge.waypoints {
+                let p = canvas.world_to_screen(min, *w);
+                let r = 4.5 * canvas.zoom.clamp(0.7, 1.3);
+                painter.circle_filled(p, r, style.anchor_fill);
+                painter.circle_stroke(p, r, Stroke::new(1.5, color));
+            }
+        }
+    }
+
+}

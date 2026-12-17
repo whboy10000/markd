@@ -7,6 +7,10 @@ pub(crate) fn draw_shape_icon(ui: &mut egui::Ui, rect: egui::Rect, icon: ShapeIc
     let fill = egui::Color32::TRANSPARENT;
     let line = |a, b| painter.line_segment([a, b], stroke);
     let c = r.center();
+    if let ShapeIcon::Glyph(glyph) = icon {
+        markd_ui_architecture::paint_glyph(&painter, r, glyph, stroke, fill);
+        return;
+    }
     match icon {
         ShapeIcon::Text => {
             painter.text(
@@ -189,6 +193,7 @@ pub(crate) fn draw_shape_icon(ui: &mut egui::Ui, rect: egui::Rect, icon: ShapeIc
         | ShapeIcon::Pool
         | ShapeIcon::Phase
         | ShapeIcon::Gate => draw_structure_icon(painter, r, icon, color),
+        ShapeIcon::Glyph(_) => {}
     }
 }
 
@@ -500,6 +505,7 @@ pub(crate) fn draw_structure_icon(
                 stroke,
             ));
         }
+        ShapeIcon::Glyph(_) => {}
         _ => {}
     }
 }

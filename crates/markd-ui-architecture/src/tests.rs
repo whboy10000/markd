@@ -2,6 +2,27 @@ use super::*;
 use egui::{Color32, Pos2, Rect, Vec2, emath::TSTransform, pos2, vec2};
 
 #[test]
+fn free_arrow_roundtrips_through_source() {
+    let mut graph = ArchitectureGraph::new();
+    let id = graph.add_free_arrow(ArchFreeArrow {
+        start: Vec2::new(10.0, 20.0),
+        end: Vec2::new(210.0, 20.0),
+        bend_y: Some(120.0),
+        inset: 36.0,
+    });
+    let parsed = ArchitectureGraph::from_source(&graph.to_source());
+    let restored = parsed.free_arrows()[id];
+    assert_eq!(restored.start, Vec2::new(10.0, 20.0));
+    assert_eq!(restored.end, Vec2::new(210.0, 20.0));
+    assert_eq!(restored.bend_y, Some(120.0));
+    assert_eq!(restored.points().len(), 6);
+    assert!(parsed
+        .to_source()
+        .lines()
+        .any(|line| line.starts_with("@arrow ")));
+}
+
+#[test]
 fn code_block_node_roundtrips_through_source() {
     let mut graph = ArchitectureGraph::new();
     let id = graph.add_node(Vec2::new(10.0, 20.0), "ignored", NodeShape::Rect);
@@ -498,12 +519,88 @@ fn extended_shapes_roundtrip_through_source() {
 }
 
 #[test]
+fn decorative_glyphs_roundtrip_through_source() {
+    use crate::ShapeGlyph as G;
+    let all = [
+        G::Rect { round: 30 },
+        G::Ellipse { ring: true, heavy: false },
+        G::Ellipse { ring: false, heavy: true },
+        G::Polygon { sides: 6, rot: 0, skew: 0 },
+        G::Polygon { sides: 4, rot: 0, skew: 1 },
+        G::Polygon { sides: 3, rot: 0, skew: 3 },
+        G::Star { points: 5, inner: 45, rot: -90 },
+        G::Gear { teeth: 12, inner: 70 },
+        G::Flower { petals: 6 },
+        G::Heart, G::Moon, G::Drop, G::Shield, G::Lightning, G::Cross, G::Plus,
+        G::Chevron, G::Crown, G::Wave, G::SWave, G::Cloud,
+        G::Callout { round: true }, G::DoubleRect { round: 10 },
+        G::Grid { kind: 1 }, G::Pie { half: true }, G::Note,
+        G::Tape, G::Predefined, G::Subprocess, G::Person, G::PersonRound,
+        G::YesOval, G::Cylinder, G::CurvedSides, G::CircleTail, G::CylinderH,
+        G::Tag, G::DoubleLine, G::PentagonDown, G::ArrowRight, G::DocLines,
+        G::Arc, G::Brace { left: true }, G::Brace { left: false },
+    ];
+    for (i, glyph) in all.into_iter().enumerate() {
+        let mut graph = ArchitectureGraph::new();
+        let id = graph.add_node(vec2(i as f32 * 200.0, 0.0), "图形", NodeShape::Rounded);
+        if let Some(node) = graph.node_mut(id) {
+            node.glyph = Some(glyph);
+        }
+        let source = graph.to_source();
+        let restored = ArchitectureGraph::from_source(&source);
+        assert_eq!(
+            restored.node(id).unwrap().glyph,
+            Some(glyph),
+            "glyph {:?} 源码往返失败：{source}",
+            glyph
+        );
+    }
+}
+
+#[test]
 fn polygon_shapes_hit_by_real_outline() {
     let mut graph = ArchitectureGraph::new();
     let id = graph.add_node(vec2(100.0, 100.0), "三角形", NodeShape::Triangle);
     let node = graph.node(id).unwrap();
     assert!(node.contains(vec2(184.0, 160.0)), "底边中点应命中");
     assert!(!node.contains(vec2(110.0, 110.0)), "左上空白处不应命中");
+}
+
+#[test]
+fn drag_ghost_animation_eases_and_lifts() {
+    use crate::ShapeGlyph;
+    let mut canvas = ArchitectureCanvas::default();
+    canvas.ghost = Some(crate::NodeGhost {
+        shape: NodeShape::Rounded,
+        glyph: Some(ShapeGlyph::Star { points: 5, inner: 45, rot: -90 }),
+        size: vec2(120.0, 84.0),
+        style: Default::default(),
+    });
+
+    // 第一帧：位置直接落在指针上，抬起从 0 开始。
+    canvas.update_ghost_anim(Some(pos2(300.0, 200.0)), 0.016, 1.0);
+    assert_eq!(canvas.ghost_eased_pos, Some(pos2(300.0, 200.0)));
+    assert!(canvas.ghost_lift > 0.0 && canvas.ghost_lift < 1.0);
+
+    // 指针跳到新位置：缓动位置应在旧值与新值之间，而不是瞬间吸附。
+    canvas.update_ghost_anim(Some(pos2(500.0, 200.0)), 0.016, 1.016);
+    let eased = canvas.ghost_eased_pos.unwrap();
+    assert!(eased.x > 300.0 && eased.x < 500.0, "位置应缓动，实际 {eased:?}");
+
+    // 足够时间后抬起进度到顶，松手清 ghost 会重置。
+    for _ in 0..30 {
+        canvas.update_ghost_anim(Some(pos2(500.0, 200.0)), 0.016, 1.1);
+    }
+    assert_eq!(canvas.ghost_lift, 1.0);
+    canvas.note_drop(pos2(500.0, 200.0), 2.0);
+    assert_eq!(canvas.drop_ripples.len(), 1);
+    canvas.ghost = None;
+    canvas.update_ghost_anim(None, 0.016, 2.1);
+    assert_eq!(canvas.ghost_eased_pos, None);
+    assert_eq!(canvas.ghost_lift, 0.0);
+    // 涟漪过期后清理。
+    canvas.update_ghost_anim(None, 0.016, 3.0);
+    assert!(canvas.drop_ripples.is_empty());
 }
 
 #[test]
@@ -557,6 +654,7 @@ fn preset_drop_uses_world_landing_point() {
         NodeShape::Rounded,
         size,
         NodeStyleOverride::default(),
+        None,
     );
     let node = graph.node(id).unwrap();
     assert!((node.center() - landing).length() < 0.01);
@@ -573,6 +671,7 @@ fn preset_insert_requests_rename() {
         NodeShape::Diamond,
         vec2(150.0, 90.0),
         NodeStyleOverride::default(),
+        None,
     );
     assert_eq!(canvas.take_rename_request(), Some(id));
     assert_eq!(canvas.take_rename_request(), None);

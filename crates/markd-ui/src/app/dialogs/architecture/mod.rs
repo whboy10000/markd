@@ -24,8 +24,13 @@ pub(crate) use shapes::*;
 
 /// 右侧抽屉宽度，与思维导图的样式面板同一量级。
 const ARCH_DRAWER_W: f32 = 220.0;
-/// 画布左侧图形库宽度；折叠后只留一条竖向入口。
+/// 画布左侧图形库默认宽度；折叠后只留一条竖向入口。
 const ARCH_LIB_W: f32 = 236.0;
+/// 图形库可拖动宽度范围。
+const ARCH_LIB_W_MIN: f32 = 160.0;
+const ARCH_LIB_W_MAX: f32 = 520.0;
+/// 图形库与画布之间的拖动分隔条宽度。
+const ARCH_LIB_SPLIT_W: f32 = 6.0;
 /// 两侧抽屉折叠后的边缘把手宽度。
 const ARCH_EDGE_W: f32 = 24.0;
 /// 底部状态栏高度；工作区高度要扣掉它，否则会被画布吃光。

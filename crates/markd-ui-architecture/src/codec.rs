@@ -9,7 +9,7 @@
 //! 再把 n0/n1 映射回新的 NodeId。这样删除节点后旧 key 不会复用到别的节点上。
 
 use crate::{
-    ArchitectureGraph, ArrowEnd, EdgeStyle, FrameKind, ListStyle, NodeId, NodeShape,
+    ArchFreeArrow, ArchitectureGraph, ArrowEnd, EdgeStyle, FrameKind, ListStyle, NodeId, NodeShape,
     NodeStyleOverride, TextAlignH, TextAlignV, TextDirection, TextWarp,
 };
 use egui::{Color32, Rect, Vec2, pos2};
@@ -129,6 +129,9 @@ impl ArchitectureGraph {
                     node.text.replace('\n', "\\n")
                 ));
             }
+            if let Some(glyph) = node.glyph {
+                lines.push(format!("@glyph {local} {}", glyph.as_token()));
+            }
             if !node.style.is_empty() {
                 lines.push(format!(
                     "@style {local} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
@@ -170,6 +173,17 @@ impl ArchitectureGraph {
                 fmt_f32(r.min.y),
                 fmt_f32(r.width()),
                 fmt_f32(r.height()),
+            ));
+        }
+        for arrow in self.free_arrows() {
+            lines.push(format!(
+                "@arrow {} {} {} {} {} {}",
+                fmt_f32(arrow.start.x),
+                fmt_f32(arrow.start.y),
+                fmt_f32(arrow.end.x),
+                fmt_f32(arrow.end.y),
+                arrow.bend_y.map(fmt_f32).unwrap_or_else(|| "-".to_string()),
+                fmt_f32(arrow.inset),
             ));
         }
         for edge in self.edges() {
@@ -230,6 +244,8 @@ impl ArchitectureGraph {
         let mut group_lines: Vec<(&str, bool, Vec<&str>, String)> = Vec::new();
         let mut style_lines: Vec<(&str, NodeStyleOverride)> = Vec::new();
         let mut code_lines: Vec<(&str, String, bool, bool, String)> = Vec::new();
+        let mut glyph_lines: Vec<(&str, crate::ShapeGlyph)> = Vec::new();
+        let mut arrow_lines: Vec<ArchFreeArrow> = Vec::new();
 
         for line in source.lines() {
             let line = line.trim();
@@ -338,6 +354,34 @@ impl ArchitectureGraph {
                         text.replace("\\n", "\n"),
                     ));
                 }
+                Some("@glyph") => {
+                    let mut p = line.splitn(3, ' ');
+                    p.next();
+                    let (Some(local), Some(token)) = (p.next(), p.next()) else {
+                        continue;
+                    };
+                    if let Some(glyph) = crate::ShapeGlyph::from_token(token) {
+                        glyph_lines.push((local, glyph));
+                    }
+                }
+                Some("@arrow") => {
+                    let (Some(x1), Some(y1), Some(x2), Some(y2), Some(bend), Some(inset)) = (
+                        parts.next().and_then(parse_f32),
+                        parts.next().and_then(parse_f32),
+                        parts.next().and_then(parse_f32),
+                        parts.next().and_then(parse_f32),
+                        parts.next(),
+                        parts.next().and_then(parse_f32),
+                    ) else {
+                        continue;
+                    };
+                    arrow_lines.push(ArchFreeArrow {
+                        start: Vec2::new(x1, y1),
+                        end: Vec2::new(x2, y2),
+                        bend_y: if bend == "-" { None } else { parse_f32(bend) },
+                        inset,
+                    });
+                }
                 Some("@edge") => {
                     // 这里必须切 6 段：最后一个字段要完整吃掉带空格的标签。
                     let mut p = line.splitn(6, ' ');
@@ -443,6 +487,16 @@ impl ArchitectureGraph {
                 }
             }
         }
+        for (local, glyph) in glyph_lines {
+            if let Some(id) = ids.get(local) {
+                if let Some(node) = graph.node_mut(*id) {
+                    node.glyph = Some(glyph);
+                }
+            }
+        }
+        for arrow in arrow_lines {
+            graph.add_free_arrow(arrow);
+        }
         for (from, to, style, arrow, label) in edge_lines {
             if let (Some(a), Some(b)) = (ids.get(from), ids.get(to)) {
                 if graph.connect(*a, *b) {
@@ -485,13 +539,20 @@ impl ArchitectureGraph {
 
     /// 所有节点的外接矩形；文档里渲染时用它做整体缩放居中。
     pub fn bounds(&self) -> Option<Rect> {
-        let mut it = self.nodes().map(|(_, n)| n.rect());
+        let mut rects: Vec<Rect> = self.nodes().map(|(_, n)| n.rect()).collect();
+        rects.extend(self.frames().map(|(_, frame)| frame.rect));
+        for arrow in self.free_arrows() {
+            for point in arrow.points() {
+                rects.push(Rect::from_center_size(
+                    pos2(point.x, point.y),
+                    Vec2::splat(1.0),
+                ));
+            }
+        }
+        let mut it = rects.into_iter();
         let mut out = it.next()?;
         for r in it {
             out = out.union(r);
-        }
-        for (_, frame) in self.frames() {
-            out = out.union(frame.rect);
         }
         Some(out)
     }

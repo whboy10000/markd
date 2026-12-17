@@ -419,6 +419,7 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:brush" => "brush.svg",
         "arch:file-3-line" => "file-3-line.svg",
         "arch:code-s-line" => "code-s-line.svg",
+        "arch:line" => "line.svg",
     }
 }
 

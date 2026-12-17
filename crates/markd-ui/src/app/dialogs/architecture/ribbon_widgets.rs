@@ -32,9 +32,87 @@ pub(crate) fn tools_menu_button<R>(
     });
 }
 
+/// 三分区工具按钮：左侧 SVG 图标、中间文字、右侧下拉三角。
+/// 按下时背景变为较深的 `#E9E9E9`。
+pub(crate) fn tools_icon_text_menu_button<R>(
+    ui: &mut egui::Ui,
+    cache: &mut markd_ui_icons::icons::IconCache,
+    id: &'static str,
+    icon_key: &'static str,
+    label: &str,
+    size: egui::Vec2,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> (egui::Response, Option<egui::InnerResponse<R>>) {
+    let (response, inner) = ui
+        .push_id(id, |ui| {
+            egui::containers::menu::MenuButton::from_button(
+                egui::Button::new("").min_size(size).frame(false),
+            )
+            .ui(ui, content)
+        })
+        .inner;
+    let rect = response.rect;
+    let pressed = response.clicked()
+        || response.is_pointer_button_down_on()
+        || response.has_focus();
+    let fill = if pressed {
+        TYPO_ALIGN_ACTIVE
+    } else if response.hovered() {
+        TYPO_TILE_ACTIVE
+    } else {
+        TYPO_TILE_BG
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 3.0, fill);
+    painter.rect_stroke(
+        rect,
+        3.0,
+        egui::Stroke::new(
+            1.0,
+            ui.visuals().widgets.noninteractive.bg_stroke.color,
+        ),
+        egui::StrokeKind::Inside,
+    );
+    let fg = ui.visuals().widgets.active.fg_stroke.color;
+    let icon = (rect.height() * 0.68).min(16.0);
+    let icon_x = rect.left() + 3.0 + icon * 0.5;
+    cache.paint_ui(
+        ui,
+        egui::Rect::from_center_size(
+            egui::pos2(icon_x, rect.center().y),
+            egui::vec2(icon, icon),
+        ),
+        icon_key,
+        icon,
+        fg,
+    );
+    let caret_w = 12.0;
+    let text_left = icon_x + icon * 0.5 + 2.0;
+    let text_right = rect.right() - caret_w;
+    painter.text(
+        egui::pos2((text_left + text_right) * 0.5, rect.center().y),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(11.0),
+        fg,
+    );
+    cache.paint_ui(
+        ui,
+        egui::Rect::from_center_size(
+            egui::pos2(rect.right() - caret_w * 0.5 - 1.0, rect.center().y),
+            egui::vec2(10.0, 10.0),
+        ),
+        "arch:arrow-down-s-line",
+        10.0,
+        fg,
+    );
+    (response.on_hover_text(format!("{label}选项")), inner)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tools_box(
     ui: &mut egui::Ui,
+    icon_cache: &mut markd_ui_icons::icons::IconCache,
     auto_wrap: bool,
     auto_avoid: bool,
     shape_tool: ShapeTool,
@@ -113,7 +191,14 @@ pub(crate) fn tools_box(
                         action = Some(ToolsAction::ToggleAutoWrap);
                     }
                 });
-                tools_menu_button(ui, "连接线  ▾", "tools_connector", |ui| {
+                tools_icon_text_menu_button(
+                    ui,
+                    icon_cache,
+                    "tools_connector",
+                    "arch:line",
+                    "连接线",
+                    egui::vec2(TOOLS_BTN_W, TOOLS_BTN_H),
+                    |ui| {
                     ui.set_width(190.0);
                     for (label, connector) in [
                         ("连接线", ConnectorTool::Connector),
@@ -137,7 +222,8 @@ pub(crate) fn tools_box(
                     if ui.checkbox(&mut avoid, "自动避障").clicked() {
                         action = Some(ToolsAction::ToggleAutoAvoid);
                     }
-                });
+                    },
+                );
             });
     }
     action

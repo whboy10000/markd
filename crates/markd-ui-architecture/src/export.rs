@@ -4,7 +4,8 @@
 
 use crate::{
     ArchitectureGraph, ArchitectureStyle, ArrowEnd, EdgeRoute, FrameKind, NodeShape, edge_route,
-    route_midpoint, shade, shape_polygon,
+    glyph_polygon, route_midpoint, shade, shape_polygon,
+    ShapeGlyph as NodeShapeGlyph,
 };
 use egui::Color32;
 use std::collections::HashMap;
@@ -76,6 +77,23 @@ impl ArchitectureGraph {
                     style.selection,
                 ));
             }
+        }
+
+        for arrow in self.free_arrows() {
+            let points = arrow.points();
+            let d = points
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let (x, y) = map(egui::pos2(p.x, p.y));
+                    format!("{} {x:.1} {y:.1}", if i == 0 { "M" } else { "L" })
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            out.push(format!(
+                "<path d=\"{d}\" fill=\"none\" stroke=\"{}\" stroke-width=\"2.4\" marker-end=\"url(#arrow)\"/>",
+                hex(style.line)
+            ));
         }
 
         for edge in self.edges() {
@@ -394,7 +412,73 @@ impl ArchitectureGraph {
                     }
                     parts
                 }
-                _ => Vec::new(),
+                _ => {
+                    if let Some(glyph) = node.glyph {
+                        let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
+                        match glyph {
+                            NodeShapeGlyph::Ellipse { ring, heavy } => {
+                                let sw = if heavy { 3.0 } else { 2.0 };
+                                let mut parts = vec![format!(
+                                    "<ellipse cx=\"{:.1}\" cy=\"{:.1}\" rx=\"{:.1}\" ry=\"{:.1}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{}\"/>",
+                                    x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0, hex(fill), hex(stroke), sw
+                                )];
+                                if ring {
+                                    parts.push(format!(
+                                        "<ellipse cx=\"{:.1}\" cy=\"{:.1}\" rx=\"{:.1}\" ry=\"{:.1}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"/>",
+                                        x + w / 2.0, y + h / 2.0, w * 0.33, h * 0.33, hex(stroke), sw
+                                    ));
+                                }
+                                parts
+                            }
+                            NodeShapeGlyph::Rect { round } | NodeShapeGlyph::DoubleRect { round } => {
+                                let r = (w.min(h) / 2.0) * (round as f32 / 100.0);
+                                let mut parts = vec![format!(
+                                    "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"{:.1}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"2\"/>",
+                                    x, y, w, h, r, hex(fill), hex(stroke)
+                                )];
+                                if matches!(glyph, NodeShapeGlyph::DoubleRect { .. }) {
+                                    let inset = w.min(h) * 0.14;
+                                    parts.push(format!(
+                                        "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"{:.1}\" fill=\"none\" stroke=\"{}\" stroke-width=\"2\"/>",
+                                        x + inset, y + inset, w - inset * 2.0, h - inset * 2.0, r * 0.6, hex(stroke)
+                                    ));
+                                }
+                                parts
+                            }
+                            NodeShapeGlyph::Flower { petals } => {
+                                let n = petals.max(3) as f32;
+                                let pr = w.min(h) / 2.0 * 0.52;
+                                let orbit = w.min(h) / 2.0 - pr;
+                                let mut parts = Vec::new();
+                                for i in 0..petals.max(3) as usize {
+                                    let a = i as f32 * std::f32::consts::TAU / n;
+                                    parts.push(format!(
+                                        "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"2\"/>",
+                                        x + w / 2.0 + orbit * a.cos(), y + h / 2.0 + orbit * a.sin(), pr, hex(fill), hex(stroke)
+                                    ));
+                                }
+                                parts
+                            }
+                            _ => {
+                                let pts = glyph_polygon(glyph, rect);
+                                if pts.is_empty() {
+                                    vec![format!(
+                                        "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"2\"/>",
+                                        x, y, w, h, hex(fill), hex(stroke)
+                                    )]
+                                } else {
+                                    let points = pts.iter().map(|p| format!("{:.1},{:.1}", p.x, p.y)).collect::<Vec<_>>().join(" ");
+                                    vec![format!(
+                                        "<polygon points=\"{points}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"2\"/>",
+                                        hex(fill), hex(stroke)
+                                    )]
+                                }
+                            }
+                        }
+                    } else {
+                        Vec::new()
+                    }
+                }
             };
             for shape in shapes {
                 out.push(shape);
@@ -772,10 +856,14 @@ impl ArchitectureGraph {
         let mut nodes = Vec::new();
         for (index, (id, node)) in self.nodes().enumerate() {
             node_ids.insert(id, index);
+            let glyph_json = node
+                .glyph
+                .map(|g| json_str(&g.as_token()))
+                .unwrap_or_else(|| "null".to_string());
             nodes.push(format!(
                 concat!(
                     "{{\"id\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},",
-                    "\"shape\":{},\"text\":{},\"style\":{}}}"
+                    "\"shape\":{},\"glyph\":{},\"text\":{},\"style\":{}}}"
                 ),
                 index,
                 node.pos.x,
@@ -783,6 +871,7 @@ impl ArchitectureGraph {
                 node.size.x,
                 node.size.y,
                 json_str(node.shape.label()),
+                glyph_json,
                 json_str(&node.text),
                 node_style_json(node),
             ));
@@ -810,6 +899,28 @@ impl ArchitectureGraph {
                     json_str(&edge.label),
                     waypoints.join(","),
                     edge.avoid_obstacles,
+                )
+            })
+            .collect();
+        let free_arrows: Vec<String> = self
+            .free_arrows()
+            .iter()
+            .map(|arrow| {
+                let bend_y = arrow
+                    .bend_y
+                    .map(|y| y.to_string())
+                    .unwrap_or_else(|| "null".to_string());
+                format!(
+                    concat!(
+                        "{{\"x1\":{},\"y1\":{},\"x2\":{},\"y2\":{},",
+                        "\"bendY\":{},\"inset\":{}}}"
+                    ),
+                    arrow.start.x,
+                    arrow.start.y,
+                    arrow.end.x,
+                    arrow.end.y,
+                    bend_y,
+                    arrow.inset,
                 )
             })
             .collect();
@@ -851,10 +962,11 @@ impl ArchitectureGraph {
         format!(
             concat!(
                 "{{\n  \"version\": 1,\n  \"nodes\": [{}],\n  \"edges\": [{}],\n",
-                "  \"groups\": [{}],\n  \"frames\": [{}]\n}}\n"
+                "  \"arrows\": [{}],\n  \"groups\": [{}],\n  \"frames\": [{}]\n}}\n"
             ),
             nodes.join(",\n    "),
             edges.join(",\n    "),
+            free_arrows.join(",\n    "),
             groups.join(",\n    "),
             frames.join(",\n    "),
         )

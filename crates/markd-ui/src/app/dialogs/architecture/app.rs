@@ -16,6 +16,14 @@ impl MarkdApp {
         let insert_text = std::mem::take(&mut self.architecture_dialog.insert_text);
         let insert_template = self.architecture_dialog.insert_template.take();
         let watermark = std::mem::take(&mut self.architecture_dialog.watermark);
+        let library_width = {
+            let w = self.architecture_dialog.library_width;
+            if w <= 0.0 {
+                ARCH_LIB_W
+            } else {
+                w.clamp(ARCH_LIB_W_MIN, ARCH_LIB_W_MAX)
+            }
+        };
         self.architecture_dialog = ArchitectureDialog {
             icon_cache,
             recent_colors,
@@ -40,6 +48,7 @@ impl MarkdApp {
             mermaid_text: markd_ui_architecture::ArchitectureGraph::sample().to_mermaid(),
             drag_preset: None,
             library_open: false,
+            library_width,
         };
     }
 
@@ -67,6 +76,14 @@ impl MarkdApp {
         let insert_text = std::mem::take(&mut self.architecture_dialog.insert_text);
         let insert_template = self.architecture_dialog.insert_template.take();
         let watermark = std::mem::take(&mut self.architecture_dialog.watermark);
+        let library_width = {
+            let w = self.architecture_dialog.library_width;
+            if w <= 0.0 {
+                ARCH_LIB_W
+            } else {
+                w.clamp(ARCH_LIB_W_MIN, ARCH_LIB_W_MAX)
+            }
+        };
         self.architecture_dialog = ArchitectureDialog {
             icon_cache,
             recent_colors,
@@ -91,6 +108,7 @@ impl MarkdApp {
             mermaid_text,
             drag_preset: None,
             library_open: false,
+            library_width,
         };
     }
 
@@ -205,7 +223,11 @@ impl MarkdApp {
                 let workspace_w = ui.available_width().max(900.0);
                 let workspace_h = (ui.available_height() - ARCH_STATUS_H - 6.0).max(420.0);
                 let lib_w = if d.library_open {
-                    ARCH_LIB_W
+                    if d.library_width <= 0.0 {
+                        ARCH_LIB_W
+                    } else {
+                        d.library_width.clamp(ARCH_LIB_W_MIN, ARCH_LIB_W_MAX)
+                    }
                 } else {
                     ARCH_EDGE_W
                 };
@@ -214,7 +236,8 @@ impl MarkdApp {
                 } else {
                     ARCH_EDGE_W
                 };
-                let left_w = (workspace_w - lib_w - drawer_w - 18.0).max(360.0);
+                let split_w = if d.library_open { ARCH_LIB_SPLIT_W } else { 0.0 };
+                let left_w = (workspace_w - lib_w - drawer_w - split_w - 18.0).max(360.0);
                 ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(
                         egui::vec2(lib_w, workspace_h),
@@ -249,7 +272,33 @@ impl MarkdApp {
                             d.draw_shape_library(ui, &style);
                         },
                     );
-                    ui.separator();
+                    // 图形库与画布之间的可拖动分隔条：左右拖动调整图形库宽度。
+                    if d.library_open {
+                        let (split_rect, split_resp) = ui.allocate_exact_size(
+                            egui::vec2(ARCH_LIB_SPLIT_W, workspace_h),
+                            egui::Sense::drag(),
+                        );
+                        let split_color = if split_resp.hovered() || split_resp.dragged() {
+                            style.selection
+                        } else {
+                            style.line
+                        };
+                        ui.painter().rect_filled(split_rect, 0.0, split_color);
+                        if split_resp.hovered() || split_resp.dragged() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                        }
+                        if split_resp.dragged() {
+                            let w = if d.library_width <= 0.0 {
+                                ARCH_LIB_W
+                            } else {
+                                d.library_width
+                            };
+                            d.library_width = (w + split_resp.drag_delta().x)
+                                .clamp(ARCH_LIB_W_MIN, ARCH_LIB_W_MAX);
+                        }
+                    } else {
+                        ui.separator();
+                    }
                     ui.allocate_ui_with_layout(
                         egui::vec2(left_w, workspace_h),
                         egui::Layout::top_down(egui::Align::LEFT),
@@ -269,6 +318,7 @@ impl MarkdApp {
                             d.canvas.ghost = d.drag_preset.map(|item| {
                                 markd_ui_architecture::NodeGhost {
                                     shape: item.shape,
+                                    glyph: item.glyph,
                                     size: item.size,
                                     style: preset_style(item),
                                 }
@@ -805,6 +855,7 @@ impl MarkdApp {
                         if let (Some(rect), Some(p)) = (d.canvas.last_rect, pointer) {
                             if rect.contains(p) {
                                 let world = d.canvas.screen_to_world(rect.min, p);
+                                d.canvas.note_drop(p, ui.ctx().input(|i| i.time));
                                 d.canvas.add_preset_at(
                                     &mut d.graph,
                                     world,
@@ -812,6 +863,7 @@ impl MarkdApp {
                                     item.shape,
                                     item.size,
                                     preset_style(item),
+                                    item.glyph,
                                 );
                             }
                         }
@@ -819,6 +871,8 @@ impl MarkdApp {
                         d.canvas.ghost = None;
                     }
                 }
+                // 拖拽浮层：跨侧栏与画布显示"拎起"的缓动预览，营造拖到画布的过程感。
+                d.draw_drag_overlay(ui.ctx());
                 d.draw_insert_modal(ui.ctx());
             };
 

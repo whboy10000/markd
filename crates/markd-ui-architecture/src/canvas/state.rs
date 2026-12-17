@@ -1,0 +1,555 @@
+use super::*;
+
+impl ArchitectureCanvas {
+    /// 每帧推进图形拖拽浮层动画：位置阻尼跟随指针，抬起进度平滑到 1，并清理过期涟漪。
+    /// `dt` 是帧间隔秒数，`now` 是 egui 全局时间。
+    pub fn update_ghost_anim(&mut self, pointer: Option<Pos2>, dt: f32, now: f64) {
+        if self.ghost.is_some() {
+            if let Some(p) = pointer {
+                match self.ghost_eased_pos {
+                    Some(cur) => {
+                        // 指数阻尼：帧率无关，约 0.08s 追上大半距离，产生柔和拖拽拖尾。
+                        let k = 1.0 - (-dt / 0.08).exp();
+                        self.ghost_eased_pos = Some(cur.lerp(p, k));
+                    }
+                    None => self.ghost_eased_pos = Some(p),
+                }
+            }
+            self.ghost_lift = (self.ghost_lift + dt / 0.14).min(1.0);
+        } else {
+            self.ghost_eased_pos = None;
+            self.ghost_lift = 0.0;
+        }
+        self.drop_ripples
+            .retain(|(_, start)| now - *start < 0.55);
+    }
+
+    /// 记录一次落点涟漪；由弹窗在松手落点调用。
+    pub fn note_drop(&mut self, pos: Pos2, now: f64) {
+        self.drop_ripples.push((pos, now));
+        // 最多保留几个，避免快速连续拖入时无限增长。
+        if self.drop_ripples.len() > 8 {
+            self.drop_ripples.remove(0);
+        }
+    }
+
+    pub fn transform(&self) -> TSTransform {
+        TSTransform::new(self.pan, self.zoom)
+    }
+
+    pub fn screen_to_world(&self, canvas_min: Pos2, screen: Pos2) -> Vec2 {
+        let local = screen - canvas_min;
+        self.transform()
+            .inverse()
+            .mul_pos(pos2(local.x, local.y))
+            .to_vec2()
+    }
+
+    pub fn world_to_screen(&self, canvas_min: Pos2, world: Vec2) -> Pos2 {
+        canvas_min + self.transform().mul_pos(pos2(world.x, world.y)).to_vec2()
+    }
+
+    pub fn reset_view(&mut self) {
+        self.pan = Vec2::ZERO;
+        self.zoom = 1.0;
+    }
+
+    /// 以指针位置为锚点缩放：捏合/触控板缩放都走这里，锚点下的世界坐标保持不动。
+    pub fn zoom_at(&mut self, canvas_min: Pos2, pointer: Pos2, factor: f32) -> bool {
+        let (factor, clamped) = if factor.is_finite() && factor > 0.0 {
+            (factor, false)
+        } else {
+            (1.0, true)
+        };
+        let world = self.screen_to_world(canvas_min, pointer);
+        let new_zoom = (self.zoom * factor).clamp(0.35, 2.5);
+        let transform = TSTransform::new(self.pan, new_zoom);
+        let new_screen = canvas_min + transform.mul_pos(pos2(world.x, world.y)).to_vec2();
+        self.pan += pointer.to_vec2() - new_screen.to_vec2();
+        self.zoom = new_zoom;
+        !clamped && (factor - 1.0).abs() > 1e-4
+    }
+
+    /// 以可视区中心为锚点缩放，避免缩放后图形跑到角落。
+    pub fn zoom_by(&mut self, factor: f32) {
+        let center = self
+            .last_rect
+            .map(|r| r.center())
+            .unwrap_or_else(|| pos2(0.0, 0.0));
+        let min = self.last_rect.map(|r| r.min).unwrap_or_default();
+        self.zoom_at(min, center, factor);
+    }
+
+    /// 格式刷：从当前选中的第一个节点取样式。
+    pub fn copy_style_from_selection(&mut self, graph: &ArchitectureGraph) -> bool {
+        let id = self.selected_nodes.iter().next().copied().or(self.selected);
+        let Some(node) = id.and_then(|id| graph.node(id)) else {
+            return false;
+        };
+        self.style_brush = Some(node.style.clone());
+        true
+    }
+
+    /// 把暂存的样式刷到当前多选节点。
+    pub fn apply_style_brush(&mut self, graph: &mut ArchitectureGraph) -> bool {
+        let Some(brush) = self.style_brush.clone() else {
+            return false;
+        };
+        if self.selected_nodes.is_empty() {
+            return false;
+        }
+        self.push_history(graph);
+        let mut changed = false;
+        for id in &self.selected_nodes {
+            if let Some(node) = graph.node_mut(*id) {
+                if node.style != brush {
+                    node.style = brush.clone();
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    pub fn clear_node_style(&mut self, graph: &mut ArchitectureGraph) -> bool {
+        if self.selected_nodes.is_empty() {
+            return false;
+        }
+        self.push_history(graph);
+        let mut changed = false;
+        for id in &self.selected_nodes {
+            if let Some(node) = graph.node_mut(*id) {
+                if !node.style.is_empty() {
+                    node.style = NodeStyleOverride::default();
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// 右键命中判定：按“框标题 → 分组 → 节点 → 连线 → 空白”的层级。
+    pub fn context_target_at(
+        &self,
+        graph: &ArchitectureGraph,
+        screen: Pos2,
+        rect: Rect,
+    ) -> ContextTarget {
+        let transform = self.transform();
+        let world = self.screen_to_world(rect.min, screen);
+        if let Some(id) = graph.frame_at_header(world) {
+            return ContextTarget::Frame(id);
+        }
+        if let Some(id) = graph.group_at(world) {
+            return ContextTarget::Group(id);
+        }
+        if let Some(id) = graph.hit_node(world) {
+            return ContextTarget::Node(id);
+        }
+        if let Some((idx, _)) = hit_waypoint(graph, screen, rect.min, &transform, 9.0) {
+            return ContextTarget::Edge(graph.edges()[idx].clone());
+        }
+        if let Some(edge) = hit_edge(graph, screen, rect.min, &transform, 8.0) {
+            return ContextTarget::Edge(edge);
+        }
+        ContextTarget::Blank
+    }
+
+    /// 应用整图模板：当前图会被替换，但可以先撤销回退。
+    pub fn apply_template(&mut self, graph: &mut ArchitectureGraph, template: crate::TemplateKind) {
+        self.push_history(graph);
+        *graph = ArchitectureGraph::from_source(template.source());
+        self.clear_selection();
+    }
+
+    pub fn take_rename_request(&mut self) -> Option<NodeId> {
+        self.rename_request.take()
+    }
+
+    /// 图形库预设：放到指定世界坐标，带尺寸和样式覆盖。
+    pub fn add_preset_at(
+        &mut self,
+        graph: &mut ArchitectureGraph,
+        world_center: Vec2,
+        text: impl Into<String>,
+        shape: crate::NodeShape,
+        size: Vec2,
+        style: NodeStyleOverride,
+        glyph: Option<crate::ShapeGlyph>,
+    ) -> NodeId {
+        let pos = world_center - size * 0.5;
+        self.push_history(graph);
+        let id = graph.add_node_with_size(pos, size, text, shape);
+        if let Some(node) = graph.node_mut(id) {
+            node.style = style;
+            node.glyph = glyph;
+        }
+        self.select_single(id);
+        self.rename_request = Some(id);
+        id
+    }
+
+    /// 图形库预设：放到视野中心附近，带尺寸和样式覆盖。
+    pub fn add_preset_node(
+        &mut self,
+        graph: &mut ArchitectureGraph,
+        text: impl Into<String>,
+        shape: crate::NodeShape,
+        size: Vec2,
+        style: NodeStyleOverride,
+        glyph: Option<crate::ShapeGlyph>,
+    ) -> NodeId {
+        let (min, center) = self
+            .last_rect
+            .map(|r| (r.min, r.center()))
+            .unwrap_or((Pos2::ZERO, pos2(500.0, 300.0)));
+        let world = self.screen_to_world(min, center);
+        // 连续插入时轻微错开，避免新预设完全盖住上一个。
+        let stagger = (graph.node_count() % 5) as f32 * 22.0;
+        self.add_preset_at(
+            graph,
+            world + vec2(stagger, stagger),
+            text,
+            shape,
+            size,
+            style,
+            glyph,
+        )
+    }
+
+    /// 右侧抽屉新增节点时放到当前视野中央。
+    pub fn add_node_at_center(
+        &mut self,
+        graph: &mut ArchitectureGraph,
+        text: impl Into<String>,
+        shape: crate::NodeShape,
+    ) -> NodeId {
+        let (min, center) = self
+            .last_rect
+            .map(|r| (r.min, r.center()))
+            .unwrap_or((Pos2::ZERO, pos2(500.0, 300.0)));
+        let world = self.screen_to_world(min, center);
+        self.push_history(graph);
+        let id = graph.add_node(world - vec2(84.0, 32.0), text, shape);
+        self.select_single(id);
+        self.rename_request = Some(id);
+        id
+    }
+
+    /// 插入代码块并立即进入原位编辑。
+    pub fn add_code_node_at_center(
+        &mut self,
+        graph: &mut ArchitectureGraph,
+        style: &ArchitectureStyle,
+    ) -> NodeId {
+        let (min, center) = self
+            .last_rect
+            .map(|r| (r.min, r.center()))
+            .unwrap_or((Pos2::ZERO, pos2(500.0, 300.0)));
+        let world = self.screen_to_world(min, center);
+        let size = vec2(320.0, 180.0);
+        self.push_history(graph);
+        let id = graph.add_node_with_size(world - size * 0.5, size, "", crate::NodeShape::Rect);
+        if let Some(node) = graph.node_mut(id) {
+            node.is_code_block = true;
+            node.code_language = "Plain Text".to_string();
+            node.code_show_line_numbers = false;
+            node.code_word_wrap = false;
+            node.style.font_family = Some("等宽字体".to_string());
+            node.style.font_size = Some(13.0);
+            node.style.fill = Some(Color32::from_rgb(0xF3, 0xF5, 0xF9));
+            node.style.text_color = Some(style.text);
+            node.style.h_align = Some(crate::TextAlignH::Left);
+            node.style.v_align = Some(crate::TextAlignV::Top);
+        }
+        self.select_single(id);
+        self.editing = None;
+        id
+    }
+
+    /// 记录一次快照；后续 undo 会回到这里。连续相同快照不重复入栈。
+    pub fn push_history(&mut self, graph: &ArchitectureGraph) {
+        let src = graph.to_source();
+        if self.history.last() == Some(&src) {
+            return;
+        }
+        self.history.push(src);
+        if self.history.len() > 100 {
+            self.history.remove(0);
+        }
+        self.future.clear();
+    }
+
+    pub fn undo(&mut self, graph: &mut ArchitectureGraph) -> bool {
+        let Some(prev) = self.history.pop() else {
+            return false;
+        };
+        self.future.push(graph.to_source());
+        *graph = ArchitectureGraph::from_source(&prev);
+        self.prune_selection(graph);
+        true
+    }
+
+    pub fn redo(&mut self, graph: &mut ArchitectureGraph) -> bool {
+        let Some(next) = self.future.pop() else {
+            return false;
+        };
+        self.history.push(graph.to_source());
+        *graph = ArchitectureGraph::from_source(&next);
+        self.prune_selection(graph);
+        true
+    }
+
+    pub(crate) fn prune_selection(&mut self, graph: &ArchitectureGraph) {
+        self.selected_nodes.retain(|id| graph.node(*id).is_some());
+        self.selected = self.selected_nodes.iter().next().copied();
+        if let Some(edge) = self.selected_edge.as_ref() {
+            if graph.node(edge.from).is_none() || graph.node(edge.to).is_none() {
+                self.selected_edge = None;
+            }
+        }
+    }
+
+    pub(crate) fn select_single(&mut self, id: NodeId) {
+        self.clear_selection();
+        self.selected = Some(id);
+        self.selected_nodes.insert(id);
+    }
+
+    pub(crate) fn toggle_selected(&mut self, id: NodeId) {
+        if !self.selected_nodes.remove(&id) {
+            self.selected_nodes.insert(id);
+        }
+        self.selected = self.selected_nodes.iter().next().copied();
+    }
+
+    /// 删除当前选中的连线，返回是否真的删掉了一条。
+    pub fn delete_selected_edge(&mut self, graph: &mut ArchitectureGraph) -> bool {
+        let Some(edge) = self.selected_edge.clone() else {
+            return false;
+        };
+        self.push_history(graph);
+        let removed = graph.remove_edge(edge.from, edge.to);
+        if removed {
+            self.selected_edge = None;
+        }
+        removed
+    }
+
+    /// 删除当前选中的节点（包含多选）；相关连线会被数据层一并清掉。
+    pub fn delete_selected_nodes(&mut self, graph: &mut ArchitectureGraph) -> bool {
+        let mut ids: Vec<NodeId> = self.selected_nodes.iter().copied().collect();
+        if ids.is_empty() {
+            ids.extend(self.selected);
+        }
+        if ids.is_empty() {
+            return false;
+        }
+        self.push_history(graph);
+        let mut removed = false;
+        for id in ids {
+            removed |= graph.remove_node(id);
+        }
+        if removed {
+            self.clear_selection();
+        }
+        removed
+    }
+
+    /// 单节点删除保留旧入口，内部走统一的多选删除。
+    pub fn delete_selected_node(&mut self, graph: &mut ArchitectureGraph) -> bool {
+        self.delete_selected_nodes(graph)
+    }
+
+    pub fn select_all(&mut self, graph: &ArchitectureGraph) {
+        self.clear_selection();
+        for (id, _) in graph.nodes() {
+            self.selected_nodes.insert(id);
+        }
+        self.selected = self.selected_nodes.iter().next().copied();
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected = None;
+        self.selected_edge = None;
+        self.selected_group = None;
+        self.selected_frame = None;
+        self.selected_nodes.clear();
+        self.selected_free_arrow = None;
+    }
+
+    /// 只清节点选择，保留当前选中的边（拖动拐点时用）。
+    pub fn clear_node_selection(&mut self) {
+        self.selected = None;
+        self.selected_nodes.clear();
+    }
+
+    pub(crate) fn selection_center(&self, graph: &ArchitectureGraph) -> Option<Vec2> {
+        let mut sum = Vec2::ZERO;
+        let mut count = 0.0;
+        for id in &self.selected_nodes {
+            if let Some(node) = graph.node(*id) {
+                sum += node.center();
+                count += 1.0;
+            }
+        }
+        if count > 0.0 {
+            Some(sum / count)
+        } else {
+            self.selected
+                .and_then(|id| graph.node(id))
+                .map(|n| n.center())
+        }
+    }
+
+    /// Ctrl+C：把选中节点（含它们之间的边）复制到内部剪贴板。
+    pub fn copy_selection(&mut self, graph: &ArchitectureGraph) -> bool {
+        let center = self.selection_center(graph).unwrap_or_default();
+        let selected: Vec<(NodeId, &ArchNode)> = graph
+            .nodes()
+            .filter(|(id, _)| self.selected_nodes.contains(id))
+            .collect();
+        if selected.is_empty() {
+            return false;
+        }
+        let mut index = HashMap::new();
+        let mut nodes = Vec::new();
+        for (i, (id, node)) in selected.into_iter().enumerate() {
+            index.insert(id, i);
+            nodes.push(ClipboardNode {
+                node: node.clone(),
+                offset: node.center() - center,
+            });
+        }
+        let mut edges = Vec::new();
+        for edge in graph.edges() {
+            if let (Some(a), Some(b)) = (index.get(&edge.from), index.get(&edge.to)) {
+                edges.push((*a, *b));
+            }
+        }
+        self.clipboard = Some(GraphClipboard { nodes, edges });
+        true
+    }
+
+    /// 选中节点的可复制文本；代码节点取代码正文，其余节点取节点文字。
+    pub fn selected_text(&self, graph: &ArchitectureGraph) -> String {
+        let ids: Vec<NodeId> = if self.selected_nodes.is_empty() {
+            self.selected.into_iter().collect()
+        } else {
+            self.selected_nodes.iter().copied().collect()
+        };
+        ids.iter()
+            .filter_map(|id| graph.node(*id))
+            .map(|node| node.text.clone())
+            .filter(|text| !text.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Ctrl+V：以指针所在世界坐标为粘贴中心。
+    pub fn paste_at(&mut self, graph: &mut ArchitectureGraph, at: Vec2) -> bool {
+        let Some(clip) = self.clipboard.clone() else {
+            return false;
+        };
+        self.push_history(graph);
+        self.clear_selection();
+        let mut ids = vec![None; clip.nodes.len()];
+        for (i, item) in clip.nodes.iter().enumerate() {
+            let pos = at + item.offset - item.node.size * 0.5;
+            let id = graph.add_node(pos, item.node.text.clone(), item.node.shape);
+            if let Some(node) = graph.node_mut(id) {
+                node.size = item.node.size;
+            }
+            ids[i] = Some(id);
+            self.selected_nodes.insert(id);
+        }
+        for (a, b) in clip.edges {
+            if let (Some(a), Some(b)) = (ids[a], ids[b]) {
+                graph.connect(a, b);
+            }
+        }
+        self.selected = self.selected_nodes.iter().next().copied();
+        true
+    }
+
+    /// 抽屉里的粘贴按钮：以当前视野中心为落点。
+    pub fn paste_at_view_center(&mut self, graph: &mut ArchitectureGraph) -> bool {
+        let (min, center) = self
+            .last_rect
+            .map(|r| (r.min, r.center()))
+            .unwrap_or((Pos2::ZERO, pos2(500.0, 300.0)));
+        let at = self.screen_to_world(min, center);
+        self.paste_at(graph, at)
+    }
+
+    /// Ctrl+D：在原位置右下角快速复制一份。
+    pub fn duplicate_selection(&mut self, graph: &mut ArchitectureGraph) -> bool {
+        if !self.copy_selection(graph) {
+            return false;
+        }
+        let center = self.selection_center(graph).unwrap_or_default() + vec2(28.0, 28.0);
+        self.paste_at(graph, center)
+    }
+
+    /// Ctrl+G：把当前多选节点打包成一个分组。
+    pub fn group_selection(&mut self, graph: &mut ArchitectureGraph) -> bool {
+        if self.selected_nodes.len() < 2 {
+            return false;
+        }
+        self.push_history(graph);
+        let ids: Vec<NodeId> = self.selected_nodes.iter().copied().collect();
+        let label = format!("分组 {}", graph.groups().count() + 1);
+        let id = graph.add_group(label, &ids);
+        self.selected_group = Some(id);
+        true
+    }
+
+    pub fn ungroup_selected(&mut self, graph: &mut ArchitectureGraph) -> bool {
+        let Some(id) = self.selected_group else {
+            return false;
+        };
+        self.push_history(graph);
+        let removed = graph.remove_group(id);
+        if removed {
+            self.selected_group = None;
+        }
+        removed
+    }
+
+    /// 在视野中央加一个背景框或便签。
+    pub fn add_frame_at_center(
+        &mut self,
+        graph: &mut ArchitectureGraph,
+        kind: FrameKind,
+        label: &str,
+    ) -> FrameId {
+        let (min, center) = self
+            .last_rect
+            .map(|r| (r.min, r.center()))
+            .unwrap_or((Pos2::ZERO, pos2(500.0, 300.0)));
+        let world = self.screen_to_world(min, center);
+        let size = if kind == FrameKind::Region {
+            vec2(360.0, 240.0)
+        } else {
+            vec2(210.0, 130.0)
+        };
+        self.push_history(graph);
+        let min = world - size * 0.5;
+        let rect = Rect::from_min_size(pos2(min.x, min.y), size);
+        let id = graph.add_frame(kind, rect, label);
+        self.selected_frame = Some(id);
+        self.clear_node_selection();
+        id
+    }
+
+    pub fn apply_layout(&mut self, graph: &mut ArchitectureGraph, mode: LayoutMode) -> bool {
+        let ids: Vec<NodeId> = if self.selected_nodes.is_empty() {
+            Vec::new()
+        } else {
+            self.selected_nodes.iter().copied().collect()
+        };
+        self.push_history(graph);
+        graph.auto_layout(&ids, mode)
+    }
+
+}

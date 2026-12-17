@@ -1,0 +1,407 @@
+//! 自绘画布：状态、交互、绘制与浮层按模块拆分。
+//!
+//! `canvas` 目录只承载交互层；纯数据模型仍在 `model`，几何计算在 `geometry`。
+
+#[allow(unused_imports)]
+pub(crate) use super::*;
+
+mod interaction;
+mod overlays;
+mod paint_arrows;
+mod paint_nodes;
+mod paint_scene;
+mod state;
+
+use crate::{
+    AlignGuide, AnchorSide, ArchEdge, ArchNode, ArchitectureGraph, ArchitectureStyle, ArrowEnd,
+    EdgeRoute, FrameId, FrameKind, GroupId, LayoutMode, NodeId, NodeStyleOverride, bezier_points,
+    edge_route, hit_anchor, hit_edge, hit_waypoint, route_midpoint, route_tangents,
+    snap_node_position,
+};
+use egui::{
+    Align2, Color32, CursorIcon, FontId, Key, PointerButton, Pos2, Rect, Response, Sense, Shape,
+    Stroke, StrokeKind, Vec2,
+    emath::TSTransform,
+    pos2,
+    text::{Galley, LayoutJob, TextFormat},
+    vec2,
+};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+/// 代码节点八向控制点的视觉尺寸与命中半径；命中区刻意放大，保证拖拽可靠。
+const RESIZE_HANDLE_SIZE: f32 = 8.0;
+const RESIZE_HANDLE_HIT_RADIUS: f32 = 14.0;
+/// 代码节点最小尺寸：宽 5cm（25px/cm），高按一行代码 + 上下留白。
+const CODE_MIN_W: f32 = 125.0;
+const CODE_MIN_H: f32 = 36.0;
+/// 复制代码到系统剪贴板；测试环境不碰 NSPasteboard，只发 egui CopyText 命令。
+pub fn copy_text_to_system(ctx: &egui::Context, text: &str) -> bool {
+    #[cfg(test)]
+    {
+        ctx.copy_text(text.to_string());
+        true
+    }
+    #[cfg(not(test))]
+    {
+        let ok = arboard::Clipboard::new()
+            .and_then(|mut clip| clip.set_text(text.to_string()))
+            .is_ok();
+        // 同时发给 egui，保证集成层也能同步剪贴板状态。
+        ctx.copy_text(text.to_string());
+        ok
+    }
+}
+
+fn decorated_text(node: &ArchNode) -> String {
+    match node.style.list_style {
+        Some(style) if style != crate::ListStyle::None => node
+            .text
+            .lines()
+            .enumerate()
+            .map(|(i, line)| format!("{}{}", style.marker(i + 1), line))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => node.text.clone(),
+    }
+}
+
+fn layout_text(
+    painter: &egui::Painter,
+    text: String,
+    font: FontId,
+    color: Color32,
+    wrap: f32,
+    letter_spacing: f32,
+) -> Arc<Galley> {
+    if letter_spacing.abs() < 0.01 {
+        return painter.layout(text, font, color, wrap);
+    }
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap;
+    job.append(
+        &text,
+        0.0,
+        TextFormat {
+            font_id: font,
+            color,
+            extra_letter_spacing: letter_spacing,
+            ..Default::default()
+        },
+    );
+    painter.layout_job(job)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResizeHandle {
+    NorthWest,
+    North,
+    NorthEast,
+    East,
+    SouthEast,
+    South,
+    SouthWest,
+    West,
+}
+
+#[derive(Clone, Debug)]
+enum DragState {
+    /// 一起拖动所有已选节点；starts 记录各节点拖拽起点，primary 用于吸附判断。
+    Node {
+        primary: NodeId,
+        starts: Vec<(NodeId, Vec2)>,
+    },
+    /// 橡皮筋框选：起点与当前点都是画布世界坐标。
+    Marquee {
+        start: Vec2,
+        current: Vec2,
+        additive: bool,
+    },
+    /// 拖动边上的拐点手柄。
+    Waypoint {
+        from: NodeId,
+        to: NodeId,
+        index: usize,
+    },
+    /// 拖动折叠组卡片，整组节点一起移动。
+    Group {
+        id: GroupId,
+        start: Vec2,
+        applied: Vec2,
+    },
+    /// 拖动背景框/便签的标题条。
+    Frame {
+        id: FrameId,
+        start: Vec2,
+        applied: Vec2,
+    },
+    /// 拖动代码节点的八向缩放手柄。
+    Resize {
+        id: NodeId,
+        handle: ResizeHandle,
+        start_rect: Rect,
+        start_pointer: Vec2,
+    },
+    FreeArrowNew {
+        start: Vec2,
+        current: Vec2,
+    },
+    FreeArrowEdit {
+        index: usize,
+        part: FreeArrowPart,
+        start_pointer: Vec2,
+        original: crate::ArchFreeArrow,
+    },
+    Pan,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FreeArrowPart {
+    Start,
+    End,
+    Bend,
+    Move,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LinkState {
+    from: NodeId,
+    side: AnchorSide,
+    /// 当前指针的画布世界坐标，跨帧保存，drag_stopped 那一帧也能拿到。
+    current: Vec2,
+}
+
+#[derive(Clone, Debug)]
+struct ClipboardNode {
+    node: ArchNode,
+    /// 相对复制区域中心的偏移，粘贴时以指针为中心重建。
+    offset: Vec2,
+}
+
+#[derive(Clone, Debug)]
+struct GraphClipboard {
+    nodes: Vec<ClipboardNode>,
+    /// 边以剪贴板节点下标表示。
+    edges: Vec<(usize, usize)>,
+}
+
+#[derive(Clone, Debug)]
+struct TextEditState {
+    id: NodeId,
+    buffer: String,
+    /// 节点左上角屏幕坐标，用来把编辑浮层贴在节点旁。
+    pos: Pos2,
+}
+
+#[derive(Clone, Debug)]
+struct LabelEditState {
+    from: NodeId,
+    to: NodeId,
+    buffer: String,
+    pos: Pos2,
+}
+
+/// 右键菜单的命中对象。
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContextTarget {
+    Node(NodeId),
+    Edge(ArchEdge),
+    Group(GroupId),
+    Frame(FrameId),
+    Blank,
+}
+
+#[derive(Clone, Debug)]
+struct ContextMenuState {
+    pos: Pos2,
+    target: ContextTarget,
+}
+
+/// 架构图画布的全部交互状态。与数据模型分离，方便撤销/重开时只重置视图。
+#[derive(Clone, Debug)]
+pub struct ArchitectureCanvas {
+    /// 屏幕像素平移量（缩放之后施加）。
+    pub pan: Vec2,
+    /// 画布缩放倍率。
+    pub zoom: f32,
+    /// 当前选中的节点，右侧抽屉用它做重命名/删除。
+    pub selected: Option<NodeId>,
+    /// 当前选中的连线；点击贝塞尔曲线即可选中，Delete 或抽屉按钮删除。
+    pub selected_edge: Option<ArchEdge>,
+    /// 当前选中的分组 / 背景框。
+    pub selected_group: Option<GroupId>,
+    pub selected_frame: Option<FrameId>,
+    /// 多选集合：框选 / Shift 加选 / Ctrl+A 都写这里。
+    pub selected_nodes: HashSet<NodeId>,
+    /// 新建连线默认样式。
+    pub default_edge_style: crate::EdgeStyle,
+    /// 连接线工具激活后，可在画布空白处拖拽绘制自由箭头。
+    pub free_arrow_mode: bool,
+    selected_free_arrow: Option<usize>,
+    /// 新建连线是否启用自动避障（当前映射为正交折线）。
+    pub auto_avoid: bool,
+    /// 拖动时是否吸附其它节点的边/中心。
+    pub snap_enabled: bool,
+    /// 没有智能对齐命中时，是否把节点吸附到网格。
+    pub grid_snap_enabled: bool,
+    /// 是否显示右下角小地图。
+    pub minimap_open: bool,
+    /// 画布底纹。
+    pub background: CanvasBackground,
+    drag: Option<DragState>,
+    link: Option<LinkState>,
+    editing: Option<TextEditState>,
+    editing_label: Option<LabelEditState>,
+    clipboard: Option<GraphClipboard>,
+    /// 格式刷暂存样式。
+    style_brush: Option<NodeStyleOverride>,
+    /// 新插入预设后，请求右侧抽屉把改名输入框聚焦一次。
+    rename_request: Option<NodeId>,
+    /// 当前打开的右键菜单。
+    context_menu: Option<ContextMenuState>,
+    /// 代码节点设置浮层是否展开。
+    code_settings_open: Option<NodeId>,
+    /// 复制成功轻提示的结束时间（egui 全局秒）。
+    copy_toast_until: Option<f64>,
+    /// 右键菜单请求切换到样式页。
+    open_style_panel_request: bool,
+    /// 侧栏拖入时的落点预览。
+    pub ghost: Option<NodeGhost>,
+    /// 拖拽浮层缓动后的屏幕位置（跟随指针，带阻尼）。
+    pub ghost_eased_pos: Option<Pos2>,
+    /// 抬起动画进度 0..1：刚按下时从 0 平滑升到 1，用于缩放与阴影。
+    pub ghost_lift: f32,
+    /// 落点涟漪：(屏幕位置, 起始时间)。
+    pub drop_ripples: Vec<(Pos2, f64)>,
+    /// 撤销/重做快照，存的是文档的 @node/@edge 源码。
+    history: Vec<String>,
+    future: Vec<String>,
+    /// 当前对齐参考线，拖动结束后清空。
+    guides: Vec<AlignGuide>,
+    /// 最近一次画布矩形；右侧抽屉新增节点时用它算视野中心。
+    pub last_rect: Option<Rect>,
+}
+
+impl Default for ArchitectureCanvas {
+    fn default() -> Self {
+        Self {
+            pan: Vec2::ZERO,
+            zoom: 1.0,
+            selected: None,
+            selected_edge: None,
+            selected_group: None,
+            selected_frame: None,
+            selected_nodes: HashSet::new(),
+            default_edge_style: crate::EdgeStyle::Bezier,
+            free_arrow_mode: false,
+            selected_free_arrow: None,
+            auto_avoid: false,
+            snap_enabled: true,
+            grid_snap_enabled: false,
+            minimap_open: false,
+            background: CanvasBackground::Grid,
+            drag: None,
+            link: None,
+            editing: None,
+            editing_label: None,
+            clipboard: None,
+            style_brush: None,
+            rename_request: None,
+            context_menu: None,
+            code_settings_open: None,
+            copy_toast_until: None,
+            open_style_panel_request: false,
+            ghost: None,
+            ghost_eased_pos: None,
+            ghost_lift: 0.0,
+            drop_ripples: Vec::new(),
+            history: Vec::new(),
+            future: Vec::new(),
+            guides: Vec::new(),
+            last_rect: None,
+        }
+    }
+}
+
+/// 画布底纹。空白与条纹是用户明确要求的两种；其余作为补充预设。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CanvasBackground {
+    /// 点阵底纹。
+    Dots,
+    /// 完全空白，只有主题底色。
+    Blank,
+    /// 细密条纹网格（参考截图的网格纸）。
+    Stripes,
+    /// 田字格：20px 细格 + 每 4 格一条粗线。
+    #[default]
+    Grid,
+    /// 交替明暗的棋盘格。
+    Checker,
+}
+
+impl CanvasBackground {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dots => "点阵背景",
+            Self::Blank => "空白背景",
+            Self::Stripes => "条纹背景",
+            Self::Grid => "田字格背景",
+            Self::Checker => "棋盘背景",
+        }
+    }
+
+    pub fn all() -> [Self; 5] {
+        [
+            Self::Dots,
+            Self::Blank,
+            Self::Stripes,
+            Self::Grid,
+            Self::Checker,
+        ]
+    }
+
+    pub fn next(self) -> Self {
+        let all = Self::all();
+        let i = all.iter().position(|v| *v == self).unwrap_or(0);
+        all[(i + 1) % all.len()]
+    }
+}
+
+/// 从侧栏拖入画布时显示的节点预览。
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeGhost {
+    pub shape: crate::NodeShape,
+    pub size: Vec2,
+    pub style: NodeStyleOverride,
+    /// 基本图形形状：拖拽预览与插入后轮廓一致。
+    pub glyph: Option<crate::ShapeGlyph>,
+}
+
+/// 一帧画布的结果。`changed` 表示节点位置或边发生了真实修改。
+pub struct CanvasResponse {
+    pub rect: Rect,
+    pub response: Response,
+    pub changed: bool,
+    /// 右键菜单请求跳到样式页。
+    pub open_style_panel: bool,
+}
+
+/// 占满剩余可用区域的大 Response；egui 0.37 兼容封装。
+pub fn allocate_large_response(ui: &mut egui::Ui, sense: Sense) -> (Rect, Response) {
+    let size = ui.available_size_before_wrap();
+    ui.allocate_exact_size(size, sense)
+}
+
+/// 滚动量 → 画布平移量。macOS 的自然滚动已经把系统方向带进 delta，
+/// 直接同向平移才符合“手指向上滑，内容向上走”；其它平台沿用反向平移。
+pub fn pan_delta_for_scroll(scroll: Vec2, natural_scroll: bool) -> Vec2 {
+    if natural_scroll { scroll } else { -scroll }
+}
+
+/// draw_* 只拿到 &Self，没有 rect；从缓存里取。首帧 show 已经写了缓存。
+fn rect_min(canvas: &ArchitectureCanvas) -> Pos2 {
+    canvas
+        .last_rect
+        .map(|r| r.min)
+        .unwrap_or_else(|| Pos2::ZERO)
+}

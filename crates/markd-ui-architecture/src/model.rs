@@ -580,6 +580,8 @@ pub struct ArchNode {
     pub code_language: String,
     pub code_show_line_numbers: bool,
     pub code_word_wrap: bool,
+    /// 基本图形形状：Some 时按参数化 glyph 绘制，None 时走 shape 默认绘制。
+    pub glyph: Option<crate::ShapeGlyph>,
 }
 
 impl ArchNode {
@@ -594,6 +596,7 @@ impl ArchNode {
             code_language: "Plain Text".to_string(),
             code_show_line_numbers: false,
             code_word_wrap: false,
+            glyph: None,
         }
     }
 
@@ -613,6 +616,18 @@ impl ArchNode {
         }
         let dx = (world.x - self.center().x).abs();
         let dy = (world.y - self.center().y).abs();
+        if let Some(glyph) = self.glyph {
+            if crate::glyph_is_polygon(glyph) {
+                let pts = crate::glyph_polygon(glyph, self.rect());
+                if !pts.is_empty() {
+                    return crate::point_in_polygon(pos2(world.x, world.y), &pts);
+                }
+            }
+            if matches!(glyph, crate::ShapeGlyph::Ellipse { .. } | crate::ShapeGlyph::Flower { .. }) {
+                return (dx / half.x).powi(2) + (dy / half.y).powi(2) <= 1.0;
+            }
+            return dx <= half.x && dy <= half.y;
+        }
         match self.shape {
             NodeShape::Rect
             | NodeShape::Rounded
@@ -774,6 +789,50 @@ impl ArchEdge {
     }
 }
 
+/// 画布上自由绘制的箭头：不依附节点，起终点可拉伸，中点可折成正交路径。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArchFreeArrow {
+    pub start: Vec2,
+    pub end: Vec2,
+    /// Some(y) 表示折线所在水平线；None 表示直线。
+    pub bend_y: Option<f32>,
+    /// 折线两侧的水平退让距离。
+    pub inset: f32,
+}
+
+impl ArchFreeArrow {
+    pub fn new(start: Vec2, end: Vec2) -> Self {
+        Self {
+            start,
+            end,
+            bend_y: None,
+            inset: 36.0,
+        }
+    }
+
+    /// 箭头实际经过的折线点；直线时只有起终点。
+    pub fn points(&self) -> Vec<Vec2> {
+        let Some(bend_y) = self.bend_y else {
+            return vec![self.start, self.end];
+        };
+        let span = (self.end.x - self.start.x).abs();
+        let inset = self.inset.clamp(8.0, (span * 0.45).max(8.0));
+        let left_x = self.start.x + inset;
+        let right_x = self.end.x - inset;
+        if right_x <= left_x {
+            return vec![self.start, vec2((self.start.x + self.end.x) * 0.5, bend_y), self.end];
+        }
+        vec![
+            self.start,
+            vec2(left_x, self.start.y),
+            vec2(left_x, bend_y),
+            vec2(right_x, bend_y),
+            vec2(right_x, self.end.y),
+            self.end,
+        ]
+    }
+}
+
 /// 自动布局方式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayoutMode {
@@ -788,6 +847,7 @@ pub struct ArchitectureGraph {
     edges: Vec<ArchEdge>,
     groups: SlotMap<GroupId, ArchGroup>,
     frames: SlotMap<FrameId, ArchFrame>,
+    free_arrows: Vec<ArchFreeArrow>,
 }
 
 impl ArchitectureGraph {
@@ -848,6 +908,28 @@ impl ArchitectureGraph {
 
     pub fn edges(&self) -> &[ArchEdge] {
         &self.edges
+    }
+
+    pub fn free_arrows(&self) -> &[ArchFreeArrow] {
+        &self.free_arrows
+    }
+
+    pub fn add_free_arrow(&mut self, arrow: ArchFreeArrow) -> usize {
+        self.free_arrows.push(arrow);
+        self.free_arrows.len() - 1
+    }
+
+    pub fn free_arrow_mut(&mut self, index: usize) -> Option<&mut ArchFreeArrow> {
+        self.free_arrows.get_mut(index)
+    }
+
+    pub fn remove_free_arrow(&mut self, index: usize) -> bool {
+        if index < self.free_arrows.len() {
+            self.free_arrows.remove(index);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn node_count(&self) -> usize {
@@ -1283,4 +1365,27 @@ impl ArchitectureGraph {
         }
         hit
     }
+
+    /// 命中自由箭头线段；容差是世界坐标距离。
+    pub fn hit_free_arrow(&self, world: Vec2, tolerance: f32) -> Option<usize> {
+        for (index, arrow) in self.free_arrows.iter().enumerate().rev() {
+            let points = arrow.points();
+            for pair in points.windows(2) {
+                if distance_to_segment(world, pair[0], pair[1]) <= tolerance {
+                    return Some(index);
+                }
+            }
+        }
+        None
+    }
+}
+
+fn distance_to_segment(point: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let ab = b - a;
+    let len2 = ab.length_sq();
+    if len2 < 1e-6 {
+        return (point - a).length();
+    }
+    let t = ((point - a).dot(ab) / len2).clamp(0.0, 1.0);
+    (point - (a + ab * t)).length()
 }

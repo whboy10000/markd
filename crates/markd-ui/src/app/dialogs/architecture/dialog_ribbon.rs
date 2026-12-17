@@ -104,6 +104,7 @@ impl ArchitectureDialog {
                             };
                             if let Some(action) = tools_box(
                                 ui,
+                                &mut self.icon_cache,
                                 self.auto_wrap,
                                 self.canvas.auto_avoid,
                                 shape_tool,
@@ -177,6 +178,7 @@ impl ArchitectureDialog {
                                             shape,
                                             size,
                                             Default::default(),
+                                            None,
                                         );
                                     }
                                     ToolsAction::RepeatShape => {
@@ -208,6 +210,7 @@ impl ArchitectureDialog {
                                             shape.1,
                                             shape.2,
                                             Default::default(),
+                                            None,
                                         );
                                     }
                                     ToolsAction::TextNoAutoSize => self.auto_wrap = false,
@@ -249,6 +252,8 @@ impl ArchitectureDialog {
                                             ConnectorTool::Straight => 2,
                                             ConnectorTool::Freeform => 3,
                                         };
+                                        self.canvas.free_arrow_mode =
+                                            tool == ConnectorTool::Connector;
                                         self.canvas.default_edge_style = match tool {
                                             ConnectorTool::Connector | ConnectorTool::Curved => {
                                                 markd_ui_architecture::EdgeStyle::Bezier
@@ -261,8 +266,13 @@ impl ArchitectureDialog {
                                             }
                                         };
                                     }
-                                    ToolsAction::ConnectorPoint => self.connector_tool = 0,
+                                    ToolsAction::ConnectorPoint => {
+                                        self.connector_tool = 0;
+                                        self.canvas.free_arrow_mode = false;
+                                    }
                                     ToolsAction::RepeatConnector => {
+                                        self.canvas.free_arrow_mode =
+                                            connector_tool == ConnectorTool::Connector;
                                         self.canvas.default_edge_style = match connector_tool {
                                             ConnectorTool::Connector | ConnectorTool::Curved => {
                                                 markd_ui_architecture::EdgeStyle::Bezier

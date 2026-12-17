@@ -1,0 +1,643 @@
+use super::*;
+
+impl ArchitectureCanvas {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        graph: &mut ArchitectureGraph,
+        style: &ArchitectureStyle,
+        icon_cache: &mut markd_ui_icons::icons::IconCache,
+    ) -> CanvasResponse {
+        let (rect, response) = allocate_large_response(ui, Sense::click_and_drag());
+        self.last_rect = Some(rect);
+        let painter = ui.painter().with_clip_rect(rect);
+        let mut changed = false;
+        // 图形拖拽浮层的缓动动画：即使指针静止也要继续推进抬起/涟漪，保证有动画感。
+        let now = ui.input(|i| i.time);
+        {
+            let (dt, ptr) = ui.input(|i| (i.stable_dt, i.pointer.hover_pos()));
+            self.update_ghost_anim(ptr, dt, now);
+            if self.ghost.is_some() || !self.drop_ripples.is_empty() {
+                ui.ctx().request_repaint();
+            }
+        }
+
+        // Ctrl/Cmd + 滚轮、触控板双指捏合都能缩放；普通滚轮/双指滑动平移画布。
+        if response.hovered() {
+            let (zoom_delta, scroll, ctrl) = ui.input(|i| {
+                (
+                    i.zoom_delta(),
+                    i.smooth_scroll_delta,
+                    i.modifiers.ctrl || i.modifiers.mac_cmd,
+                )
+            });
+            let pinching = (zoom_delta - 1.0).abs() > 1e-4;
+            if pinching {
+                let pointer = ui
+                    .input(|i| i.pointer.hover_pos())
+                    .unwrap_or_else(|| rect.center());
+                self.zoom_at(rect.min, pointer, zoom_delta);
+            } else if !ctrl && scroll != Vec2::ZERO {
+                // macOS 的自然滚动 delta 已经带系统方向，同向平移才是“所指即所动”。
+                self.pan += pan_delta_for_scroll(scroll, cfg!(target_os = "macos"));
+            }
+        }
+
+        let transform = self.transform();
+        let minimap_rect = Self::minimap_rect(rect);
+        let space_down = ui.input(|i| i.key_down(Key::Space));
+
+        if response.drag_started() && !response.double_clicked() {
+            // 任何画布拖动都先保存并退出文本编辑，避免 TextEdit 浮层停在旧位置。
+            self.commit_editing(graph);
+            let pointer = response
+                .interact_pointer_pos()
+                .or_else(|| ui.input(|i| i.pointer.hover_pos()));
+            if let Some(p) = pointer {
+                let world = self.screen_to_world(rect.min, p);
+                if self.minimap_open && minimap_rect.contains(p) {
+                    self.jump_to_minimap(graph, rect, minimap_rect, p);
+                } else if let Some((id, handle)) = self.hit_resize_handle(graph, rect.min, p, RESIZE_HANDLE_HIT_RADIUS) {
+                    if let Some(node) = graph.node(id) {
+                        self.push_history(graph);
+                        self.drag = Some(DragState::Resize {
+                            id,
+                            handle,
+                            start_rect: node.rect(),
+                            start_pointer: self.screen_to_world(rect.min, p),
+                        });
+                    }
+                } else if let Some((edge_idx, waypoint_idx)) =
+                    hit_waypoint(graph, p, rect.min, &transform, 9.0)
+                {
+                    let edge = graph.edges()[edge_idx].clone();
+                    self.selected_edge = Some(edge.clone());
+                    self.clear_node_selection();
+                    self.push_history(graph);
+                    self.drag = Some(DragState::Waypoint {
+                        from: edge.from,
+                        to: edge.to,
+                        index: waypoint_idx,
+                    });
+                } else if let Some((id, side)) = hit_anchor(graph, p, rect.min, &transform, 9.0) {
+                    let anchor = graph
+                        .node(id)
+                        .map(|n| crate::anchor_pos(n, side))
+                        .unwrap_or_default();
+                    self.selected_edge = None;
+                    self.link = Some(LinkState {
+                        from: id,
+                        side,
+                        current: anchor,
+                    });
+                } else if let Some((index, part)) =
+                    self.hit_free_arrow_part(graph, world, 10.0 / self.zoom)
+                {
+                    if let Some(arrow) = graph.free_arrows().get(index).copied() {
+                        self.selected_free_arrow = Some(index);
+                        self.clear_node_selection();
+                        self.selected_edge = None;
+                        self.push_history(graph);
+                        self.drag = Some(DragState::FreeArrowEdit {
+                            index,
+                            part,
+                            start_pointer: world,
+                            original: arrow,
+                        });
+                    }
+                } else {
+                    let middle = response.drag_started_by(PointerButton::Middle);
+                    if let Some(id) = graph.frame_at_header(world) {
+                        let start = world;
+                        self.clear_selection();
+                        self.selected_frame = Some(id);
+                        self.push_history(graph);
+                        self.drag = Some(DragState::Frame {
+                            id,
+                            start,
+                            applied: Vec2::ZERO,
+                        });
+                    } else if let Some(id) = graph.group_at(world) {
+                        let start = world;
+                        self.clear_selection();
+                        self.selected_group = Some(id);
+                        self.push_history(graph);
+                        self.drag = Some(DragState::Group {
+                            id,
+                            start,
+                            applied: Vec2::ZERO,
+                        });
+                    } else if let Some(id) = graph.hit_node(world) {
+                        let shift = ui.input(|i| i.modifiers.shift);
+                        if shift {
+                            self.toggle_selected(id);
+                        } else if !self.selected_nodes.contains(&id) {
+                            self.select_single(id);
+                        }
+                        self.selected_edge = None;
+                        let starts = self
+                            .selected_nodes
+                            .iter()
+                            .filter_map(|id| graph.node(*id).map(|n| (*id, n.pos)))
+                            .collect();
+                        self.push_history(graph);
+                        self.drag = Some(DragState::Node {
+                            primary: id,
+                            starts,
+                        });
+                    } else if self.free_arrow_mode && !space_down && !middle {
+                        self.clear_selection();
+                        self.selected_free_arrow = None;
+                        self.push_history(graph);
+                        self.drag = Some(DragState::FreeArrowNew {
+                            start: world,
+                            current: world,
+                        });
+                    } else if space_down || middle {
+                        self.clear_selection();
+                        self.drag = Some(DragState::Pan);
+                    } else {
+                        let additive = ui.input(|i| i.modifiers.shift);
+                        if !additive {
+                            self.clear_selection();
+                        }
+                        self.drag = Some(DragState::Marquee {
+                            start: world,
+                            current: world,
+                            additive,
+                        });
+                    }
+                }
+            }
+        }
+
+        if response.dragged() {
+            let delta = response.drag_delta();
+            // 先算好指针世界坐标，match 里就不能再借 self。
+            let dragged_world = response
+                .interact_pointer_pos()
+                .map(|p| self.screen_to_world(rect.min, p));
+            match self.drag {
+                Some(DragState::Node {
+                    primary,
+                    ref starts,
+                }) => {
+                    // 用总拖拽量而不是逐帧 delta，吸附才不会被上一帧偏移污染。
+                    let total = response.total_drag_delta().unwrap_or(delta);
+                    let start_primary = starts
+                        .iter()
+                        .find(|(id, _)| *id == primary)
+                        .map(|(_, p)| *p)
+                        .unwrap_or_default();
+                    let desired = start_primary + total / self.zoom;
+                    let (snapped, guides) = if self.snap_enabled {
+                        snap_node_position(graph, primary, desired, 8.0 / self.zoom)
+                    } else {
+                        (desired, Vec::new())
+                    };
+                    let mut shift = snapped - start_primary;
+                    if shift.length() < 0.01 && self.grid_snap_enabled {
+                        let grid = style.grid_step;
+                        shift = vec2(
+                            (desired.x / grid).round() * grid - start_primary.x,
+                            (desired.y / grid).round() * grid - start_primary.y,
+                        );
+                    }
+                    for (id, start) in starts.iter() {
+                        if let Some(node) = graph.node_mut(*id) {
+                            let pos = *start + shift;
+                            if (node.pos - pos).length() > 0.01 {
+                                node.pos = pos;
+                                changed = true;
+                            }
+                        }
+                    }
+                    self.guides = guides;
+                }
+                Some(DragState::Marquee {
+                    start: _,
+                    additive: _,
+                    ref mut current,
+                }) => {
+                    if let Some(world) = dragged_world {
+                        *current = world;
+                    }
+                }
+                Some(DragState::Waypoint { from, to, index }) => {
+                    if let Some(world) = dragged_world {
+                        if let Some(point) = graph
+                            .edge_mut(from, to)
+                            .and_then(|e| e.waypoints.get_mut(index))
+                        {
+                            *point = world;
+                            changed = true;
+                        }
+                    }
+                }
+                Some(DragState::Group {
+                    id,
+                    start,
+                    ref mut applied,
+                }) => {
+                    if let Some(world) = dragged_world {
+                        let target = world - start;
+                        let delta = target - *applied;
+                        changed |= graph.move_group(id, delta);
+                        *applied = target;
+                    }
+                }
+                Some(DragState::Frame {
+                    id,
+                    start,
+                    ref mut applied,
+                }) => {
+                    if let Some(world) = dragged_world {
+                        let target = world - start;
+                        let delta = target - *applied;
+                        if let Some(frame) = graph.frame_mut(id) {
+                            frame.rect = frame.rect.translate(delta);
+                            changed = true;
+                        }
+                        *applied = target;
+                    }
+                }
+                Some(DragState::Resize {
+                    id,
+                    handle,
+                    start_rect,
+                    start_pointer,
+                }) => {
+                    if let (Some(world), Some(node)) =
+                        (dragged_world, graph.node_mut(id))
+                    {
+                        let delta = world - start_pointer;
+                        let mut min = start_rect.min;
+                        let mut max = start_rect.max;
+                        use ResizeHandle::*;
+                        match handle {
+                            NorthWest | West | SouthWest => {
+                                min.x = (min.x + delta.x).min(max.x - CODE_MIN_W);
+                            }
+                            _ => {}
+                        }
+                        match handle {
+                            NorthWest | North | NorthEast => {
+                                min.y = (min.y + delta.y).min(max.y - CODE_MIN_H);
+                            }
+                            _ => {}
+                        }
+                        match handle {
+                            NorthEast | East | SouthEast => {
+                                max.x = (max.x + delta.x).max(min.x + CODE_MIN_W);
+                            }
+                            _ => {}
+                        }
+                        match handle {
+                            SouthWest | South | SouthEast => {
+                                max.y = (max.y + delta.y).max(min.y + CODE_MIN_H);
+                            }
+                            _ => {}
+                        }
+                        if max.x - min.x < CODE_MIN_W {
+                            max.x = min.x + CODE_MIN_W;
+                        }
+                        if max.y - min.y < CODE_MIN_H {
+                            max.y = min.y + CODE_MIN_H;
+                        }
+                        let new_pos = vec2(min.x, min.y);
+                        let new_size = vec2(max.x - min.x, max.y - min.y);
+                        if (node.pos - new_pos).length() > 0.01 || (node.size - new_size).length() > 0.01 {
+                            node.pos = new_pos;
+                            node.size = new_size;
+                            changed = true;
+                        }
+                    }
+                }
+                Some(DragState::FreeArrowNew {
+                    start: _,
+                    ref mut current,
+                }) => {
+                    if let Some(world) = dragged_world {
+                        *current = world;
+                    }
+                }
+                Some(DragState::FreeArrowEdit {
+                    index,
+                    part,
+                    start_pointer,
+                    original,
+                }) => {
+                    if let Some(world) = dragged_world {
+                        let delta = world - start_pointer;
+                        let next = match part {
+                            FreeArrowPart::Start => crate::ArchFreeArrow {
+                                start: original.start + delta,
+                                ..original
+                            },
+                            FreeArrowPart::End => crate::ArchFreeArrow {
+                                end: original.end + delta,
+                                ..original
+                            },
+                            FreeArrowPart::Bend => crate::ArchFreeArrow {
+                                bend_y: Some(if original.bend_y.is_some() {
+                                    original.bend_y.unwrap() + delta.y
+                                } else {
+                                    world.y
+                                }),
+                                ..original
+                            },
+                            FreeArrowPart::Move => crate::ArchFreeArrow {
+                                start: original.start + delta,
+                                end: original.end + delta,
+                                bend_y: original.bend_y.map(|y| y + delta.y),
+                                ..original
+                            },
+                        };
+                        if let Some(arrow) = graph.free_arrow_mut(index) {
+                            *arrow = next;
+                            changed = true;
+                        }
+                    }
+                }
+                Some(DragState::Pan) | None => self.pan += delta,
+            }
+            // 拖动过程中若仍处于编辑态，浮层必须跟着节点走。
+            if let Some(edit_id) = self.editing.as_ref().map(|edit| edit.id) {
+                let new_pos = graph
+                    .node(edit_id)
+                    .map(|node| self.world_to_screen(rect.min, node.pos));
+                if let (Some(edit), Some(pos)) = (self.editing.as_mut(), new_pos) {
+                    edit.pos = pos;
+                }
+            }
+            if self.link.is_some() {
+                let pointer = response
+                    .interact_pointer_pos()
+                    .or_else(|| ui.input(|i| i.pointer.hover_pos()));
+                if let Some(p) = pointer {
+                    // 先算完世界坐标再拿 &mut link，避免同时借用 self。
+                    let current = self.screen_to_world(rect.min, p);
+                    if let Some(link) = self.link.as_mut() {
+                        link.current = current;
+                    }
+                }
+            }
+        }
+
+        if response.drag_stopped() {
+            if let Some(link) = self.link.take() {
+                if let Some(to) = graph.hit_node(link.current) {
+                    self.push_history(graph);
+                    changed |= graph.connect(link.from, to);
+                    let edge_style = if self.auto_avoid {
+                        crate::EdgeStyle::Orthogonal
+                    } else {
+                        self.default_edge_style
+                    };
+                    if edge_style != crate::EdgeStyle::Bezier {
+                        changed |= graph.set_edge_style(link.from, to, edge_style);
+                    }
+                }
+            }
+            if let Some(DragState::FreeArrowNew { start, current }) = self.drag.clone() {
+                if (current - start).length() > 8.0 / self.zoom {
+                    let index = graph.add_free_arrow(crate::ArchFreeArrow::new(start, current));
+                    self.selected_free_arrow = Some(index);
+                    changed = true;
+                }
+            }
+            if let Some(DragState::Marquee {
+                start,
+                current,
+                additive,
+            }) = self.drag.take()
+            {
+                if !additive {
+                    self.clear_selection();
+                }
+                let box_rect =
+                    Rect::from_two_pos(pos2(start.x, start.y), pos2(current.x, current.y));
+                for (id, node) in graph.nodes() {
+                    if box_rect.contains(pos2(node.center().x, node.center().y)) {
+                        self.selected_nodes.insert(id);
+                        changed = true;
+                    }
+                }
+                self.selected = self.selected_nodes.iter().next().copied();
+            }
+            self.drag = None;
+            self.guides.clear();
+        }
+
+        let pointer_world = ui
+            .input(|i| i.pointer.hover_pos())
+            .map(|p| self.screen_to_world(rect.min, p))
+            .unwrap_or_default();
+        let (ctrl, shift, meta) =
+            ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift, i.modifiers.mac_cmd));
+        if response.hovered() && (ctrl || meta) {
+            if ui.input(|i| i.key_pressed(Key::G)) {
+                changed |= self.group_selection(graph);
+            } else if ui.input(|i| i.key_pressed(Key::A)) {
+                self.select_all(graph);
+            } else if ui.input(|i| i.key_pressed(Key::C)) {
+                self.copy_selection(graph);
+            } else if ui.input(|i| i.key_pressed(Key::V)) {
+                changed |= self.paste_at(graph, pointer_world);
+            } else if ui.input(|i| i.key_pressed(Key::D)) {
+                changed |= self.duplicate_selection(graph);
+            } else if ui.input(|i| i.key_pressed(Key::Z)) {
+                if shift {
+                    changed |= self.redo(graph);
+                } else {
+                    changed |= self.undo(graph);
+                }
+            } else if ui.input(|i| i.key_pressed(Key::Y)) {
+                changed |= self.redo(graph);
+            }
+        }
+        if response.hovered()
+            && ui.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
+        {
+            changed |= self.delete_selected_edge(graph);
+            changed |= self.delete_selected_nodes(graph);
+            if let Some(index) = self.selected_free_arrow {
+                self.push_history(graph);
+                changed |= graph.remove_free_arrow(index);
+                self.selected_free_arrow = None;
+            }
+            if let Some(id) = self.selected_group {
+                self.push_history(graph);
+                changed |= graph.remove_group(id);
+                self.selected_group = None;
+            }
+            if let Some(id) = self.selected_frame {
+                self.push_history(graph);
+                changed |= graph.remove_frame(id);
+                self.selected_frame = None;
+            }
+        }
+
+        if response.hovered() && ui.input(|i| i.pointer.secondary_clicked()) {
+            if let Some(p) = response
+                .interact_pointer_pos()
+                .or_else(|| ui.input(|i| i.pointer.hover_pos()))
+            {
+                let target = self.context_target_at(graph, p, rect);
+                self.context_menu = Some(ContextMenuState { pos: p, target });
+            }
+        }
+
+        if response.double_clicked() {
+            if let Some(p) = response.interact_pointer_pos() {
+                let world = self.screen_to_world(rect.min, p);
+                if let Some((index, FreeArrowPart::Bend)) =
+                    self.hit_free_arrow_part(graph, world, 12.0 / self.zoom)
+                {
+                    self.push_history(graph);
+                    if let Some(arrow) = graph.free_arrow_mut(index) {
+                        arrow.bend_y = None;
+                    }
+                    self.selected_free_arrow = Some(index);
+                } else if let Some(id) = graph.group_at(world) {
+                    self.push_history(graph);
+                    graph.toggle_group(id);
+                } else if let Some(id) = graph.hit_node(world) {
+                    if let Some(node) = graph.node(id) {
+                        self.editing = Some(TextEditState {
+                            id,
+                            buffer: node.text.clone(),
+                            pos: self.world_to_screen(rect.min, node.pos),
+                        });
+                    }
+                } else if let Some(edge) = hit_edge(graph, p, rect.min, &transform, 8.0) {
+                    self.selected_edge = Some(edge.clone());
+                    self.clear_node_selection();
+                    self.editing_label = Some(LabelEditState {
+                        from: edge.from,
+                        to: edge.to,
+                        buffer: edge.label.clone(),
+                        pos: p,
+                    });
+                }
+            }
+        }
+
+        if response.clicked() {
+            self.context_menu = None;
+            if !response.double_clicked() {
+                self.commit_editing(graph);
+            }
+            let p = response
+                .interact_pointer_pos()
+                .or_else(|| ui.input(|i| i.pointer.hover_pos()));
+            if let Some(p) = p {
+                if !(self.minimap_open && minimap_rect.contains(p)) {
+                    let world = self.screen_to_world(rect.min, p);
+                    let shift = ui.input(|i| i.modifiers.shift);
+                    if let Some(id) = graph.hit_node(world) {
+                        if shift {
+                            self.toggle_selected(id);
+                        } else {
+                            self.select_single(id);
+                        }
+                        self.selected_edge = None;
+                    } else if let Some(edge) = hit_edge(graph, p, rect.min, &transform, 8.0) {
+                        self.clear_selection();
+                        self.selected_edge = Some(edge);
+                    } else if let Some((index, _)) =
+                        self.hit_free_arrow_part(graph, world, 10.0 / self.zoom)
+                    {
+                        self.clear_selection();
+                        self.selected_free_arrow = Some(index);
+                    } else if !shift {
+                        self.clear_selection();
+                    }
+                }
+            }
+        }
+
+        // 代码节点：单击/拖动是选择状态（四向移动）；八向控制点显示对应缩放光标；双击后由 TextEdit 接管。
+        let editing_id = self.editing.as_ref().map(|edit| edit.id);
+        let resize_cursor = |handle: ResizeHandle| match handle {
+            ResizeHandle::NorthWest | ResizeHandle::SouthEast => CursorIcon::ResizeNwSe,
+            ResizeHandle::NorthEast | ResizeHandle::SouthWest => CursorIcon::ResizeNeSw,
+            ResizeHandle::North | ResizeHandle::South => CursorIcon::ResizeVertical,
+            ResizeHandle::East | ResizeHandle::West => CursorIcon::ResizeHorizontal,
+        };
+        if response.hovered() && !space_down {
+            if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
+                let world = self.screen_to_world(rect.min, p);
+                let resize_hit = self.hit_resize_handle(graph, rect.min, p, RESIZE_HANDLE_HIT_RADIUS);
+                let free_hit = self.hit_free_arrow_part(graph, world, 10.0 / self.zoom);
+                let on_code = graph.hit_node(world).is_some_and(|id| {
+                    graph.node(id).is_some_and(|node| node.is_code_block)
+                        && editing_id != Some(id)
+                });
+                if let Some((_, handle)) = resize_hit {
+                    ui.ctx().set_cursor_icon(resize_cursor(handle));
+                } else if let Some((_, part)) = free_hit {
+                    let icon = match part {
+                        FreeArrowPart::Start | FreeArrowPart::End => CursorIcon::ResizeHorizontal,
+                        FreeArrowPart::Bend => CursorIcon::ResizeVertical,
+                        FreeArrowPart::Move => CursorIcon::Move,
+                    };
+                    ui.ctx().set_cursor_icon(icon);
+                } else if self.free_arrow_mode {
+                    ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                } else if on_code {
+                    ui.ctx().set_cursor_icon(CursorIcon::Move);
+                } else if self.editing.is_some() {
+                    // 代码框外不再保留文本输入光标。
+                    ui.ctx().set_cursor_icon(CursorIcon::Default);
+                }
+            }
+        }
+        match self.drag {
+            Some(DragState::Resize { handle, .. }) => {
+                ui.ctx().set_cursor_icon(resize_cursor(handle));
+            }
+            Some(DragState::Node { .. }) => {
+                ui.ctx().set_cursor_icon(CursorIcon::Move);
+            }
+            _ => {}
+        }
+
+        Self::draw_background(&painter, rect, style, self.pan, self.zoom, self.background);
+        Self::draw_frames(&painter, graph, style, self);
+        Self::draw_groups(&painter, graph, style, self);
+        Self::draw_guides(&painter, style, self);
+        Self::draw_free_arrows(&painter, graph, style, self);
+        Self::draw_edges(&painter, graph, style, self, self.selected_edge.as_ref());
+        Self::draw_nodes(
+            &painter,
+            graph,
+            style,
+            self,
+            self.editing.as_ref().map(|edit| edit.id),
+            true,
+        );
+        Self::draw_link(&painter, graph, style, self);
+        // 拖拽预览由弹窗层的浮层统一绘制（跨侧栏/画布），画布内不再重复画 ghost。
+        Self::draw_drop_ripples(&painter, now, self);
+        Self::draw_marquee(&painter, style, self);
+        if self.minimap_open {
+            Self::draw_minimap(&painter, graph, style, self, rect, minimap_rect);
+        }
+        self.show_code_toolbar(ui, graph, icon_cache);
+        self.show_copy_toast(ui, rect);
+        self.show_text_editor(ui, graph, style);
+        self.show_label_editor(ui, graph);
+        changed |= self.show_context_menu(ui, graph);
+        let open_style_panel = self.open_style_panel_request;
+        self.open_style_panel_request = false;
+
+        CanvasResponse {
+            rect,
+            response,
+            changed,
+            open_style_panel,
+        }
+    }
+
+}

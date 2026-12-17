@@ -271,6 +271,8 @@ struct ArchitectureDialog {
     drag_preset: Option<crate::app::dialogs::architecture::ShapePreset>,
     /// 画布左侧图形库面板是否展开。
     library_open: bool,
+    /// 图形库面板宽度，可由用户拖动分隔条调整。
+    library_width: f32,
     /// Ribbon 中复用的编译期 SVG 图标纹理缓存。
     icon_cache: markd_ui_icons::icons::IconCache,
     /// 字体颜色下拉里的“最近使用颜色”。
