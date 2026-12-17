@@ -582,6 +582,9 @@ pub struct ArchNode {
     pub code_word_wrap: bool,
     /// 基本图形形状：Some 时按参数化 glyph 绘制，None 时走 shape 默认绘制。
     pub glyph: Option<crate::ShapeGlyph>,
+    /// BPMN 图标名（对应 markd-ui-icons 图集里的名字）。
+    /// Some 时在节点框内叠加预光栅化的图标；mermaid 导出时退化为普通带 label 节点。
+    pub bpmn: Option<String>,
 }
 
 impl ArchNode {
@@ -597,6 +600,7 @@ impl ArchNode {
             code_show_line_numbers: false,
             code_word_wrap: false,
             glyph: None,
+            bpmn: None,
         }
     }
 

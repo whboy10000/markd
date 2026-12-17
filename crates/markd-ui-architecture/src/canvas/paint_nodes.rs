@@ -372,6 +372,7 @@ impl ArchitectureCanvas {
         canvas: &Self,
         editing_id: Option<crate::NodeId>,
         show_anchors: bool,
+        mut bpmn_atlas: Option<&mut markd_ui_icons::bpmn::BpmnAtlas>,
     ) {
         let min = rect_min(canvas);
         let mut nodes: Vec<_> = graph.nodes().collect();
@@ -717,9 +718,36 @@ impl ArchitectureCanvas {
             }
             }
 
+            // BPMN 图标节点：在框内上半部画预光栅化图标，文字挤到下半部。
+            // 图集纹理零解析、零栅格化，tint 用节点描边色跟随主题。
+            let mut text_rect = rect;
+            if let Some(name) = node.bpmn.as_deref()
+                && let Some(atlas) = bpmn_atlas.as_deref_mut()
+            {
+                let has_text = !node.text.trim().is_empty();
+                let icon_area = if has_text {
+                    // 上 62% 画图标，下 38% 留给标签。
+                    Rect::from_min_max(
+                        rect.min,
+                        pos2(rect.max.x, rect.min.y + rect.height() * 0.64),
+                    )
+                } else {
+                    rect
+                };
+                let pad = 8.0 * canvas.zoom.clamp(0.6, 1.4);
+                let icon_rect = icon_area.shrink(pad);
+                atlas.paint_fit(painter.ctx(), &painter, icon_rect, name, stroke_color);
+                if has_text {
+                    text_rect = Rect::from_min_max(
+                        pos2(rect.min.x, rect.min.y + rect.height() * 0.60),
+                        rect.max,
+                    );
+                }
+            }
+
             // 编辑中的节点只显示 TextEdit，不再画静态文字，避免双层文字。
             if editing_id != Some(id) {
-                Self::draw_node_text(&painter, rect, node, style, canvas.zoom);
+                Self::draw_node_text(&painter, text_rect, node, style, canvas.zoom);
             }
 
             if canvas.selected == Some(id) {

@@ -172,15 +172,6 @@ pub(crate) fn draw_shape_icon(ui: &mut egui::Ui, rect: egui::Rect, icon: ShapeIc
             };
             draw_pyramid_icon(painter, r, index, color);
         }
-        ShapeIcon::BpmnDocument
-        | ShapeIcon::BpmnBracket
-        | ShapeIcon::BpmnDashed
-        | ShapeIcon::BpmnCylinder
-        | ShapeIcon::BpmnHexagon
-        | ShapeIcon::BpmnEnvelope
-        | ShapeIcon::BpmnDocumentMark
-        | ShapeIcon::BpmnDocumentGear
-        | ShapeIcon::BpmnHexagonLock => draw_bpmn_icon(painter, r, icon, color),
         ShapeIcon::UmlClass
         | ShapeIcon::UmlInterface
         | ShapeIcon::UmlEnum
@@ -193,7 +184,7 @@ pub(crate) fn draw_shape_icon(ui: &mut egui::Ui, rect: egui::Rect, icon: ShapeIc
         | ShapeIcon::Pool
         | ShapeIcon::Phase
         | ShapeIcon::Gate => draw_structure_icon(painter, r, icon, color),
-        ShapeIcon::Glyph(_) => {}
+        ShapeIcon::Glyph(_) | ShapeIcon::BpmnAtlas => {}
     }
 }
 
@@ -273,114 +264,6 @@ pub(crate) fn draw_pyramid_icon(
             ],
             egui::Stroke::new(1.0, stroke_color),
         );
-    }
-}
-
-pub(crate) fn draw_bpmn_icon(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    icon: ShapeIcon,
-    color: egui::Color32,
-) {
-    let stroke = egui::Stroke::new(1.4, color);
-    let c = rect.center();
-    let line = |a, b| painter.line_segment([a, b], stroke);
-    match icon {
-        ShapeIcon::BpmnDocument | ShapeIcon::BpmnDocumentMark | ShapeIcon::BpmnDocumentGear => {
-            painter.rect_stroke(rect, 1.0, stroke, egui::StrokeKind::Inside);
-            let fold = egui::pos2(rect.right() - 7.0, rect.top());
-            line(fold, egui::pos2(fold.x, fold.y + 7.0));
-            line(fold, egui::pos2(fold.x + 7.0, fold.y));
-            if icon == ShapeIcon::BpmnDocumentMark {
-                painter.circle_filled(c + egui::vec2(0.0, 6.0), 2.5, color);
-            } else if icon == ShapeIcon::BpmnDocumentGear {
-                painter.circle_stroke(c + egui::vec2(0.0, 5.0), 3.5, stroke);
-                line(c + egui::vec2(-5.0, 5.0), c + egui::vec2(5.0, 5.0));
-                line(c + egui::vec2(0.0, 0.0), c + egui::vec2(0.0, 10.0));
-            }
-        }
-        ShapeIcon::BpmnBracket => {
-            line(egui::pos2(rect.left() + 6.0, rect.top()), rect.left_top());
-            line(
-                rect.left_top(),
-                egui::pos2(rect.left() + 6.0, rect.bottom()),
-            );
-            line(egui::pos2(rect.right() - 6.0, rect.top()), rect.right_top());
-            line(
-                rect.right_top(),
-                egui::pos2(rect.right() - 6.0, rect.bottom()),
-            );
-        }
-        ShapeIcon::BpmnDashed => {
-            for (a, b) in [
-                (rect.left_top(), rect.right_top()),
-                (rect.right_top(), rect.right_bottom()),
-                (rect.right_bottom(), rect.left_bottom()),
-                (rect.left_bottom(), rect.left_top()),
-            ] {
-                let len = (b - a).length();
-                let dir = (b - a) / len.max(1e-6);
-                let mut at = 0.0;
-                while at < len {
-                    line(a + dir * at, a + dir * (at + 5.0).min(len));
-                    at += 8.0;
-                }
-            }
-        }
-        ShapeIcon::BpmnCylinder => {
-            let top = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), 8.0));
-            let bottom = egui::Rect::from_min_size(
-                egui::pos2(rect.left(), rect.bottom() - 8.0),
-                egui::vec2(rect.width(), 8.0),
-            );
-            painter.add(egui::Shape::ellipse_stroke(
-                top.center(),
-                top.size() * 0.5,
-                stroke,
-            ));
-            painter.add(egui::Shape::ellipse_stroke(
-                bottom.center(),
-                bottom.size() * 0.5,
-                stroke,
-            ));
-            line(
-                egui::pos2(rect.left(), top.center().y),
-                egui::pos2(rect.left(), bottom.center().y),
-            );
-            line(
-                egui::pos2(rect.right(), top.center().y),
-                egui::pos2(rect.right(), bottom.center().y),
-            );
-        }
-        ShapeIcon::BpmnEnvelope => {
-            painter.rect_stroke(rect, 1.0, stroke, egui::StrokeKind::Inside);
-            line(rect.left_top(), c);
-            line(rect.right_top(), c);
-            line(rect.left_bottom(), c);
-            line(rect.right_bottom(), c);
-        }
-        ShapeIcon::BpmnHexagon | ShapeIcon::BpmnHexagonLock => {
-            let pts = regular_polygon(c, rect.size() * 0.48, 6, 0.0);
-            painter.add(egui::Shape::convex_polygon(
-                pts,
-                egui::Color32::TRANSPARENT,
-                stroke,
-            ));
-            if icon == ShapeIcon::BpmnHexagonLock {
-                painter.rect_stroke(
-                    egui::Rect::from_center_size(c + egui::vec2(0.0, 2.0), egui::vec2(9.0, 7.0)),
-                    1.5,
-                    stroke,
-                    egui::StrokeKind::Inside,
-                );
-                painter.add(egui::Shape::ellipse_stroke(
-                    c - egui::vec2(0.0, 3.0),
-                    egui::vec2(3.0, 3.0),
-                    stroke,
-                ));
-            }
-        }
-        _ => {}
     }
 }
 
@@ -505,7 +388,7 @@ pub(crate) fn draw_structure_icon(
                 stroke,
             ));
         }
-        ShapeIcon::Glyph(_) => {}
+        ShapeIcon::Glyph(_) | ShapeIcon::BpmnAtlas => {}
         _ => {}
     }
 }

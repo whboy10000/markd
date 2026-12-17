@@ -856,15 +856,27 @@ impl MarkdApp {
                             if rect.contains(p) {
                                 let world = d.canvas.screen_to_world(rect.min, p);
                                 d.canvas.note_drop(p, ui.ctx().input(|i| i.time));
-                                d.canvas.add_preset_at(
-                                    &mut d.graph,
-                                    world,
-                                    item.text,
-                                    item.shape,
-                                    item.size,
-                                    preset_style(item),
-                                    item.glyph,
-                                );
+                                if let Some(name) = item.bpmn {
+                                    d.canvas.add_bpmn_preset_at(
+                                        &mut d.graph,
+                                        world,
+                                        item.text,
+                                        item.shape,
+                                        item.size,
+                                        preset_style(item),
+                                        name,
+                                    );
+                                } else {
+                                    d.canvas.add_preset_at(
+                                        &mut d.graph,
+                                        world,
+                                        item.text,
+                                        item.shape,
+                                        item.size,
+                                        preset_style(item),
+                                        item.glyph,
+                                    );
+                                }
                             }
                         }
                         d.drag_preset = None;

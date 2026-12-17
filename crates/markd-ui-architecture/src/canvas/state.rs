@@ -217,6 +217,51 @@ impl ArchitectureCanvas {
         )
     }
 
+    /// BPMN 图标预设：复用 add_preset_at 的插入流程，再给节点标记图标名。
+    pub fn add_bpmn_preset_at(
+        &mut self,
+        graph: &mut ArchitectureGraph,
+        world_center: Vec2,
+        text: impl Into<String>,
+        shape: crate::NodeShape,
+        size: Vec2,
+        style: NodeStyleOverride,
+        bpmn: impl Into<String>,
+    ) -> NodeId {
+        let id = self.add_preset_at(graph, world_center, text, shape, size, style, None);
+        if let Some(node) = graph.node_mut(id) {
+            node.bpmn = Some(bpmn.into());
+        }
+        id
+    }
+
+    /// BPMN 图标预设：放到视野中心附近。
+    pub fn add_bpmn_preset_node(
+        &mut self,
+        graph: &mut ArchitectureGraph,
+        text: impl Into<String>,
+        shape: crate::NodeShape,
+        size: Vec2,
+        style: NodeStyleOverride,
+        bpmn: impl Into<String>,
+    ) -> NodeId {
+        let (min, center) = self
+            .last_rect
+            .map(|r| (r.min, r.center()))
+            .unwrap_or((Pos2::ZERO, pos2(500.0, 300.0)));
+        let world = self.screen_to_world(min, center);
+        let stagger = (graph.node_count() % 5) as f32 * 22.0;
+        self.add_bpmn_preset_at(
+            graph,
+            world + vec2(stagger, stagger),
+            text,
+            shape,
+            size,
+            style,
+            bpmn,
+        )
+    }
+
     /// 右侧抽屉新增节点时放到当前视野中央。
     pub fn add_node_at_center(
         &mut self,

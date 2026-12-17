@@ -616,6 +616,7 @@ impl ArchitectureCanvas {
             self,
             self.editing.as_ref().map(|edit| edit.id),
             true,
+            Some(&mut icon_cache.bpmn),
         );
         Self::draw_link(&painter, graph, style, self);
         // 拖拽预览由弹窗层的浮层统一绘制（跨侧栏/画布），画布内不再重复画 ghost。

@@ -132,6 +132,9 @@ impl ArchitectureGraph {
             if let Some(glyph) = node.glyph {
                 lines.push(format!("@glyph {local} {}", glyph.as_token()));
             }
+            if let Some(bpmn) = &node.bpmn {
+                lines.push(format!("@bpmn {local} {bpmn}"));
+            }
             if !node.style.is_empty() {
                 lines.push(format!(
                     "@style {local} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
@@ -245,6 +248,7 @@ impl ArchitectureGraph {
         let mut style_lines: Vec<(&str, NodeStyleOverride)> = Vec::new();
         let mut code_lines: Vec<(&str, String, bool, bool, String)> = Vec::new();
         let mut glyph_lines: Vec<(&str, crate::ShapeGlyph)> = Vec::new();
+        let mut bpmn_lines: Vec<(&str, &str)> = Vec::new();
         let mut arrow_lines: Vec<ArchFreeArrow> = Vec::new();
 
         for line in source.lines() {
@@ -362,6 +366,13 @@ impl ArchitectureGraph {
                     };
                     if let Some(glyph) = crate::ShapeGlyph::from_token(token) {
                         glyph_lines.push((local, glyph));
+                    }
+                }
+                Some("@bpmn") => {
+                    let mut p = line.splitn(3, ' ');
+                    p.next();
+                    if let (Some(local), Some(name)) = (p.next(), p.next()) {
+                        bpmn_lines.push((local, name));
                     }
                 }
                 Some("@arrow") => {
@@ -491,6 +502,13 @@ impl ArchitectureGraph {
             if let Some(id) = ids.get(local) {
                 if let Some(node) = graph.node_mut(*id) {
                     node.glyph = Some(glyph);
+                }
+            }
+        }
+        for (local, name) in bpmn_lines {
+            if let Some(id) = ids.get(local) {
+                if let Some(node) = graph.node_mut(*id) {
+                    node.bpmn = Some(name.to_string());
                 }
             }
         }

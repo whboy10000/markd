@@ -31,15 +31,6 @@ pub(crate) enum ShapeIcon {
     Pyramid7,
     Pyramid8,
     Pyramid9,
-    BpmnDocument,
-    BpmnBracket,
-    BpmnDashed,
-    BpmnCylinder,
-    BpmnHexagon,
-    BpmnEnvelope,
-    BpmnDocumentMark,
-    BpmnDocumentGear,
-    BpmnHexagonLock,
     UmlClass,
     UmlInterface,
     UmlEnum,
@@ -54,6 +45,8 @@ pub(crate) enum ShapeIcon {
     Gate,
     /// 参数化基本图形形状：侧栏与画布共用 markd-ui-architecture 的绘制函数。
     Glyph(markd_ui_architecture::ShapeGlyph),
+    /// BPMN 图集图标（图标名在 ShapePreset.bpmn 里，侧栏走图集绘制）。
+    BpmnAtlas,
 }
 
 #[derive(Clone, Copy)]
@@ -62,6 +55,8 @@ pub(crate) struct ShapePreset {
     pub(crate) text: &'static str,
     pub(crate) icon: ShapeIcon,
     pub(crate) glyph: Option<markd_ui_architecture::ShapeGlyph>,
+    /// BPMN 图集图标名；Some 时侧栏画图集图标、插入走 add_bpmn_preset_*。
+    pub(crate) bpmn: Option<&'static str>,
     pub(crate) shape: markd_ui_architecture::NodeShape,
     pub(crate) size: egui::Vec2,
     pub(crate) fill: egui::Color32,
@@ -104,6 +99,7 @@ pub(crate) fn preset(
         text,
         icon,
         glyph,
+        bpmn: None,
         shape,
         size,
         fill: mix_color(base_fill, accent, 0.42),
@@ -113,6 +109,30 @@ pub(crate) fn preset(
         } else {
             style.corner_radius
         },
+    }
+}
+
+/// BPMN 图集图标预设：图标来自编译期图集，侧栏与画布共用同一份纹理。
+pub(crate) fn bpmn_preset(
+    style: &markd_ui_architecture::ArchitectureStyle,
+    name: &'static str,
+    label: &'static str,
+    accent: egui::Color32,
+) -> ShapePreset {
+    let shape = markd_ui_architecture::NodeShape::Rounded;
+    let base_fill = style.fill(shape);
+    let base_stroke = style.stroke(shape);
+    ShapePreset {
+        label,
+        text: label,
+        icon: ShapeIcon::BpmnAtlas,
+        glyph: None,
+        bpmn: Some(name),
+        shape,
+        size: egui::vec2(120.0, 96.0),
+        fill: mix_color(base_fill, accent, 0.26),
+        stroke: mix_color(base_stroke, accent, 0.68),
+        radius: style.corner_radius,
     }
 }
 
@@ -507,80 +527,6 @@ pub(crate) fn shape_library(style: &markd_ui_architecture::ArchitectureStyle) ->
             egui::vec2(150.0, 96.0),
         ),
     ];
-    let bpmn = vec![
-        p(
-            "文档",
-            "业务文档",
-            ShapeIcon::BpmnDocument,
-            S::Document,
-            c(100, 116, 139),
-            egui::vec2(150.0, 82.0),
-        ),
-        p(
-            "括号",
-            "括号边界",
-            ShapeIcon::BpmnBracket,
-            S::Bracket,
-            c(71, 85, 105),
-            egui::vec2(160.0, 72.0),
-        ),
-        p(
-            "虚线框",
-            "待定节点",
-            ShapeIcon::BpmnDashed,
-            S::Dashed,
-            c(148, 163, 184),
-            egui::vec2(160.0, 64.0),
-        ),
-        p(
-            "数据",
-            "业务数据",
-            ShapeIcon::BpmnCylinder,
-            S::Cylinder,
-            c(5, 150, 105),
-            egui::vec2(140.0, 84.0),
-        ),
-        p(
-            "任务",
-            "业务任务",
-            ShapeIcon::BpmnHexagon,
-            S::Hexagon,
-            c(37, 99, 235),
-            egui::vec2(150.0, 80.0),
-        ),
-        p(
-            "消息",
-            "消息事件",
-            ShapeIcon::BpmnEnvelope,
-            S::Envelope,
-            c(14, 165, 233),
-            egui::vec2(150.0, 78.0),
-        ),
-        p(
-            "标记文档",
-            "标记文档",
-            ShapeIcon::BpmnDocumentMark,
-            S::DocumentMark,
-            c(234, 179, 8),
-            egui::vec2(150.0, 82.0),
-        ),
-        p(
-            "配置文档",
-            "配置文档",
-            ShapeIcon::BpmnDocumentGear,
-            S::DocumentGear,
-            c(124, 58, 237),
-            egui::vec2(150.0, 82.0),
-        ),
-        p(
-            "安全任务",
-            "安全任务",
-            ShapeIcon::BpmnHexagonLock,
-            S::HexagonLock,
-            c(239, 68, 68),
-            egui::vec2(150.0, 80.0),
-        ),
-    ];
     let class_diagram = vec![
         p(
             "类",
@@ -712,9 +658,13 @@ pub(crate) fn shape_library(style: &markd_ui_architecture::ArchitectureStyle) ->
             name: "金字塔",
             items: pyramid,
         },
+        // 完整 BPMN 图标集：112 个图标来自编译期预光栅化图集，零解析/零栅格化。
         ShapeCategory {
-            name: "BPMN",
-            items: bpmn,
+            name: "BPMN 图标集",
+            items: markd_ui_icons::bpmn::BPMN_NAMES
+                .iter()
+                .map(|name| bpmn_preset(style, name, name, c(71, 85, 105)))
+                .collect(),
         },
         ShapeCategory {
             name: "UML 类图",

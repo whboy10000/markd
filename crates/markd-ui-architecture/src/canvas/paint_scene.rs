@@ -42,7 +42,7 @@ impl ArchitectureCanvas {
         Self::draw_groups(&painter, graph, style, &canvas);
         Self::draw_free_arrows(&painter, graph, style, &canvas);
         Self::draw_edges(&painter, graph, style, &canvas, None);
-        Self::draw_nodes(&painter, graph, style, &canvas, None, false);
+        Self::draw_nodes(&painter, graph, style, &canvas, None, false, None);
         if graph.node_count() == 0 {
             painter.text(
                 rect.center(),

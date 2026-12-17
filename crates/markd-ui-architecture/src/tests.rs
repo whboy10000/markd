@@ -707,3 +707,54 @@ fn json_export_includes_structure_and_layer_state() {
     assert!(json.contains("\"zOrder\":7"));
     assert!(json.contains("\"lockFlags\":2048"));
 }
+
+#[test]
+fn bpmn_icon_roundtrips_through_source() {
+    let mut graph = ArchitectureGraph::new();
+    let mut canvas = ArchitectureCanvas::default();
+    let id = canvas.add_bpmn_preset_node(
+        &mut graph,
+        "开始事件",
+        NodeShape::Rounded,
+        vec2(120.0, 96.0),
+        NodeStyleOverride::default(),
+        "start-event",
+    );
+    assert_eq!(graph.node(id).unwrap().bpmn.as_deref(), Some("start-event"));
+
+    let source = graph.to_source();
+    assert!(source.contains("@bpmn n0 start-event"), "源码应含 @bpmn 行: {source}");
+
+    let restored = ArchitectureGraph::from_source(&source);
+    let restored_node = restored.nodes().next().unwrap().1;
+    assert_eq!(restored_node.bpmn.as_deref(), Some("start-event"));
+    assert_eq!(restored_node.text, "开始事件");
+}
+
+#[test]
+fn bpmn_node_degrades_to_plain_mermaid_node() {
+    let mut graph = ArchitectureGraph::new();
+    let mut canvas = ArchitectureCanvas::default();
+    canvas.add_bpmn_preset_node(
+        &mut graph,
+        "网关",
+        NodeShape::Rounded,
+        vec2(120.0, 96.0),
+        NodeStyleOverride::default(),
+        "gateway",
+    );
+    let mermaid = graph.to_mermaid();
+    // BPMN 节点导出为普通圆角节点，label 保留；不塞图标信息。
+    assert!(mermaid.contains("网关"), "mermaid 应含标签: {mermaid}");
+    assert!(!mermaid.contains("gateway"), "mermaid 不应含图标 key: {mermaid}");
+    // 导入回来是普通节点（无 bpmn 标记），符合「兼容 mermaid 就行」。
+    let back = ArchitectureGraph::from_mermaid(&mermaid);
+    assert_eq!(back.node_count(), 1);
+    assert!(back.nodes().next().unwrap().1.bpmn.is_none());
+}
+
+#[test]
+fn node_without_bpmn_has_none_field() {
+    let graph = ArchitectureGraph::from_source("@node n0 0 0 100 40 rounded 普通节点");
+    assert!(graph.nodes().next().unwrap().1.bpmn.is_none());
+}

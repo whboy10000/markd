@@ -38,6 +38,16 @@ impl ArchitectureDialog {
             style: preset_style(item),
         };
         ghost.paint(&painter, rect, 0.7 + 0.25 * lift);
+        // BPMN 图标的拖拽预览：在图集里取同一张纹理，保持与落点后一致。
+        if let Some(name) = item.bpmn {
+            self.icon_cache.bpmn.paint_fit(
+                ctx,
+                &painter,
+                rect.shrink(10.0),
+                name,
+                item.stroke.gamma_multiply(0.7 + 0.25 * lift),
+            );
+        }
     }
 
     /// 画布左侧的可折叠图形库；点击插入或拖到画布，状态写在 self.drag_preset。
@@ -65,26 +75,58 @@ impl ArchitectureDialog {
                             ui.spacing_mut().item_spacing = egui::vec2(RIBBON_GAP, RIBBON_GAP);
                             ui.horizontal_wrapped(|ui| {
                                 for item in category.items {
+                                    // 图形库所有分类统一缩略图尺寸（与 BPMN 一致）。
                                     let button = ui.add_sized(
-                                        egui::vec2(26.0, 24.0),
+                                        egui::vec2(52.0, 48.0),
                                         egui::Button::new("")
                                             .frame(false)
                                             .sense(egui::Sense::click_and_drag()),
                                     );
-                                    draw_shape_icon(ui, button.rect, item.icon, item.stroke);
+                                    if let Some(name) = item.bpmn {
+                                        // BPMN 图标走编译期图集：一次纹理上传，之后只是 UV 采样。
+                                        // shrink(6) → 40×36 区域，paint_fit 取正方形边长 36。
+                                        let painter = ui.painter();
+                                        self.icon_cache.bpmn.paint_fit(
+                                            ui.ctx(),
+                                            painter,
+                                            button.rect.shrink(6.0),
+                                            name,
+                                            item.stroke,
+                                        );
+                                    } else {
+                                        // draw_shape_icon 内部还会 shrink(4)，这里先 shrink(2)，
+                                        // 等效 40×36 可用区域，与 BPMN 路径绘制尺寸一致。
+                                        draw_shape_icon(
+                                            ui,
+                                            button.rect.shrink(2.0),
+                                            item.icon,
+                                            item.stroke,
+                                        );
+                                    }
                                     let button = button.on_hover_text(format!(
                                         "{}（点击插入 / 拖到画布）",
                                         item.label
                                     ));
                                     if button.clicked() {
-                                        self.canvas.add_preset_node(
-                                            &mut self.graph,
-                                            item.text,
-                                            item.shape,
-                                            item.size,
-                                            preset_style(item),
-                                            item.glyph,
-                                        );
+                                        if let Some(name) = item.bpmn {
+                                            self.canvas.add_bpmn_preset_node(
+                                                &mut self.graph,
+                                                item.text,
+                                                item.shape,
+                                                item.size,
+                                                preset_style(item),
+                                                name,
+                                            );
+                                        } else {
+                                            self.canvas.add_preset_node(
+                                                &mut self.graph,
+                                                item.text,
+                                                item.shape,
+                                                item.size,
+                                                preset_style(item),
+                                                item.glyph,
+                                            );
+                                        }
                                     }
                                     if button.drag_started() {
                                         self.drag_preset = Some(item);

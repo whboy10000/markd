@@ -31,6 +31,8 @@ const FILL: f32 = 0.94;
 #[derive(Default)]
 pub struct IconCache {
     textures: HashMap<String, TextureHandle>,
+    /// BPMN 图集纹理：编译期预光栅化，惰性上传，所有 BPMN 图标共用一张纹理。
+    pub bpmn: crate::bpmn::BpmnAtlas,
 }
 
 impl IconCache {
