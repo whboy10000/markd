@@ -388,12 +388,19 @@ fn architecture_basic_shapes_cover_full_glyph_set() {
     for want in [
         "基本图形形状",
         "基本流程图形状",
-        "UML",
+        "UML 图形库",
         "ER 图",
         "网络拓扑",
         "云厂商 / 云服务",
     ] {
         assert!(cats.iter().any(|c| c.name == want), "应有「{want}」分类");
+    }
+    // 旧 UML 分类应已被统一的新库取代。
+    for gone in ["UML 类图", "UML 时序", "泳道 / 流程", "BPMN"] {
+        assert!(
+            !cats.iter().any(|c| c.name == gone),
+            "不应再有旧的「{gone}」分类"
+        );
     }
     let basic = cats
         .iter()
@@ -448,6 +455,37 @@ fn architecture_flow_shapes_cover_full_glyph_set() {
             .unwrap_or_else(|| panic!("基本流程图形状应含「{want}」"));
         assert!(item.glyph.is_some(), "「{want}」应是参数化 glyph");
     }
+}
+
+#[test]
+fn architecture_uml_library_covers_all_symbols() {
+    let style = markd_ui_architecture::ArchitectureStyle::default();
+    let cats = crate::app::dialogs::architecture::shape_library(&style);
+    let uml = cats
+        .iter()
+        .find(|c| c.name == "UML 图形库")
+        .expect("应有「UML 图形库」分类");
+    // 42 个 UML 符号（类图/关系/时序/用例/活动/泳道/状态机/鲁棒性/组件/部署）。
+    for want in [
+        "类", "接口", "枚举", "包", "组件", "节点",
+        "聚合", "组合", "泛化", "依赖",
+        "参与者", "生命线", "激活条", "消息",
+        "用例", "起始", "终止", "判断", "分叉", "泳道", "池", "注记",
+        "状态", "选择点", "历史", "深历史",
+        "边界", "控制", "实体对象", "销毁", "自调用",
+        "端口", "提供接口", "需求接口",
+        "工件", "设备", "执行环境",
+        "实例", "数据类型", "信号",
+        "对象节点", "中断",
+    ] {
+        let item = uml
+            .items
+            .iter()
+            .find(|item| item.label == want)
+            .unwrap_or_else(|| panic!("UML 图形库应含「{want}」"));
+        assert!(item.glyph.is_some(), "UML「{want}」应是参数化 glyph");
+    }
+    assert!(uml.items.len() >= 42, "UML 图形库应有 42 项，实际 {}", uml.items.len());
 }
 
 #[test]

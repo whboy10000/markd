@@ -539,6 +539,17 @@ fn decorative_glyphs_roundtrip_through_source() {
         G::YesOval, G::Cylinder, G::CurvedSides, G::CircleTail, G::CylinderH,
         G::Tag, G::DoubleLine, G::PentagonDown, G::ArrowRight, G::DocLines,
         G::Arc, G::Brace { left: true }, G::Brace { left: false },
+        // UML 图形符号
+        G::UmlClass, G::UmlInterface, G::UmlEnum, G::UmlPackage, G::UmlComponent, G::UmlNode,
+        G::UmlAggregation, G::UmlComposition, G::UmlGeneralization, G::UmlDependency,
+        G::UmlActor, G::UmlLifeline, G::UmlActivation, G::UmlMessage, G::UmlUseCase,
+        G::UmlStart, G::UmlEnd, G::UmlDecision, G::UmlFork, G::UmlNote,
+        G::UmlSwimlane, G::UmlPool,
+        G::UmlState, G::UmlChoice, G::UmlHistory, G::UmlDeepHistory,
+        G::UmlBoundary, G::UmlControl, G::UmlEntity, G::UmlDestroy, G::UmlSelfMessage,
+        G::UmlPort, G::UmlProvidedInterface, G::UmlRequiredInterface,
+        G::UmlArtifact, G::UmlDevice, G::UmlExecutionEnv,
+        G::UmlInstance, G::UmlDatatype, G::UmlSignal, G::UmlObject, G::UmlInterrupt,
     ];
     for (i, glyph) in all.into_iter().enumerate() {
         let mut graph = ArchitectureGraph::new();

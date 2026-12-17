@@ -31,18 +31,6 @@ pub(crate) enum ShapeIcon {
     Pyramid7,
     Pyramid8,
     Pyramid9,
-    UmlClass,
-    UmlInterface,
-    UmlEnum,
-    UmlPackage,
-    SeqActor,
-    SeqLifeline,
-    SeqParticipant,
-    SeqMessage,
-    Lane,
-    Pool,
-    Phase,
-    Gate,
     /// 参数化基本图形形状：侧栏与画布共用 markd-ui-architecture 的绘制函数。
     Glyph(markd_ui_architecture::ShapeGlyph),
     /// BPMN 图集图标（图标名在 ShapePreset.bpmn 里，侧栏走图集绘制）。
@@ -309,39 +297,61 @@ pub(crate) fn shape_library(style: &markd_ui_architecture::ArchitectureStyle) ->
         g("左大括号", G::Brace { left: true }),
         g("右大括号", G::Brace { left: false }),
     ];
+    // 完整 UML 图形库：全部用参数化 ShapeGlyph 代码绘制，零资源开销、跟随主题色、任意缩放无失真。
+    // 覆盖类图 / 关系 / 时序 / 用例 / 活动 / 部署 / 注记。
     let uml = vec![
-        p(
-            "类",
-            "类名",
-            ShapeIcon::Rect,
-            S::Rect,
-            c(37, 99, 235),
-            egui::vec2(180.0, 78.0),
-        ),
-        p(
-            "接口",
-            "interface",
-            ShapeIcon::Rounded,
-            S::Rounded,
-            c(14, 165, 233),
-            egui::vec2(168.0, 64.0),
-        ),
-        p(
-            "组件",
-            "组件",
-            ShapeIcon::Plus,
-            S::Rect,
-            c(124, 58, 237),
-            egui::vec2(168.0, 64.0),
-        ),
-        p(
-            "用例",
-            "用例",
-            ShapeIcon::Ellipse,
-            S::Ellipse,
-            c(20, 184, 166),
-            egui::vec2(150.0, 70.0),
-        ),
+        // —— 类图与结构 ——
+        p("类", "类名", ShapeIcon::Glyph(G::UmlClass), S::Rounded, c(37, 99, 235), egui::vec2(160.0, 104.0)),
+        p("接口", "接口", ShapeIcon::Glyph(G::UmlInterface), S::Rounded, c(14, 165, 233), egui::vec2(120.0, 100.0)),
+        p("枚举", "枚举名", ShapeIcon::Glyph(G::UmlEnum), S::Rounded, c(139, 92, 246), egui::vec2(160.0, 104.0)),
+        p("包", "包名", ShapeIcon::Glyph(G::UmlPackage), S::Rounded, c(5, 150, 105), egui::vec2(150.0, 92.0)),
+        p("组件", "组件", ShapeIcon::Glyph(G::UmlComponent), S::Rounded, c(124, 58, 237), egui::vec2(150.0, 90.0)),
+        p("节点", "部署节点", ShapeIcon::Glyph(G::UmlNode), S::Rounded, c(100, 116, 139), egui::vec2(120.0, 110.0)),
+        // —— 关系 ——
+        p("聚合", "聚合", ShapeIcon::Glyph(G::UmlAggregation), S::Diamond, c(234, 179, 8), egui::vec2(100.0, 100.0)),
+        p("组合", "组合", ShapeIcon::Glyph(G::UmlComposition), S::Diamond, c(217, 119, 6), egui::vec2(100.0, 100.0)),
+        p("泛化", "继承", ShapeIcon::Glyph(G::UmlGeneralization), S::Triangle, c(37, 99, 235), egui::vec2(100.0, 96.0)),
+        p("依赖", "依赖", ShapeIcon::Glyph(G::UmlDependency), S::Rect, c(148, 163, 184), egui::vec2(120.0, 60.0)),
+        // —— 时序 ——
+        p("参与者", "参与者", ShapeIcon::Glyph(G::UmlActor), S::Rounded, c(100, 116, 139), egui::vec2(100.0, 110.0)),
+        p("生命线", "生命线", ShapeIcon::Glyph(G::UmlLifeline), S::Rounded, c(71, 85, 105), egui::vec2(100.0, 120.0)),
+        p("激活条", "激活条", ShapeIcon::Glyph(G::UmlActivation), S::Rect, c(59, 130, 246), egui::vec2(70.0, 110.0)),
+        p("消息", "消息", ShapeIcon::Glyph(G::UmlMessage), S::Rect, c(14, 165, 233), egui::vec2(130.0, 60.0)),
+        // —— 用例与活动 ——
+        p("用例", "用例", ShapeIcon::Glyph(G::UmlUseCase), S::Ellipse, c(20, 184, 166), egui::vec2(130.0, 80.0)),
+        p("起始", "起始节点", ShapeIcon::Glyph(G::UmlStart), S::Ellipse, c(16, 185, 129), egui::vec2(80.0, 80.0)),
+        p("终止", "终止节点", ShapeIcon::Glyph(G::UmlEnd), S::Ellipse, c(239, 68, 68), egui::vec2(80.0, 80.0)),
+        p("判断", "判断", ShapeIcon::Glyph(G::UmlDecision), S::Diamond, c(234, 179, 8), egui::vec2(100.0, 100.0)),
+        p("分叉", "分叉 / 汇合", ShapeIcon::Glyph(G::UmlFork), S::Rect, c(71, 85, 105), egui::vec2(110.0, 60.0)),
+        p("泳道", "泳道", ShapeIcon::Glyph(G::UmlSwimlane), S::Rect, c(59, 130, 246), egui::vec2(200.0, 86.0)),
+        p("池", "池", ShapeIcon::Glyph(G::UmlPool), S::Rect, c(100, 116, 139), egui::vec2(220.0, 92.0)),
+        p("注记", "注释", ShapeIcon::Glyph(G::UmlNote), S::Note, c(148, 163, 184), egui::vec2(130.0, 100.0)),
+        // —— 状态机图 ——
+        p("状态", "状态", ShapeIcon::Glyph(G::UmlState), S::Rounded, c(37, 99, 235), egui::vec2(150.0, 90.0)),
+        p("选择点", "选择", ShapeIcon::Glyph(G::UmlChoice), S::Diamond, c(234, 179, 8), egui::vec2(100.0, 100.0)),
+        p("历史", "历史状态 H", ShapeIcon::Glyph(G::UmlHistory), S::Ellipse, c(139, 92, 246), egui::vec2(80.0, 80.0)),
+        p("深历史", "深历史状态 H*", ShapeIcon::Glyph(G::UmlDeepHistory), S::Ellipse, c(124, 58, 237), egui::vec2(80.0, 80.0)),
+        // —— 鲁棒性 / 对象 ——
+        p("边界", "边界对象", ShapeIcon::Glyph(G::UmlBoundary), S::Rounded, c(14, 165, 233), egui::vec2(90.0, 90.0)),
+        p("控制", "控制对象", ShapeIcon::Glyph(G::UmlControl), S::Rounded, c(5, 150, 105), egui::vec2(90.0, 90.0)),
+        p("实体对象", "实体对象", ShapeIcon::Glyph(G::UmlEntity), S::Rounded, c(100, 116, 139), egui::vec2(90.0, 90.0)),
+        p("销毁", "销毁 / 终止", ShapeIcon::Glyph(G::UmlDestroy), S::Rect, c(239, 68, 68), egui::vec2(80.0, 80.0)),
+        p("自调用", "自调用消息", ShapeIcon::Glyph(G::UmlSelfMessage), S::Rect, c(59, 130, 246), egui::vec2(110.0, 100.0)),
+        // —— 组件 ——
+        p("端口", "端口", ShapeIcon::Glyph(G::UmlPort), S::Rounded, c(71, 85, 105), egui::vec2(70.0, 70.0)),
+        p("提供接口", "提供接口", ShapeIcon::Glyph(G::UmlProvidedInterface), S::Rect, c(16, 185, 129), egui::vec2(70.0, 90.0)),
+        p("需求接口", "需求接口", ShapeIcon::Glyph(G::UmlRequiredInterface), S::Rect, c(217, 119, 6), egui::vec2(70.0, 90.0)),
+        // —— 部署 ——
+        p("工件", "工件", ShapeIcon::Glyph(G::UmlArtifact), S::Document, c(124, 58, 237), egui::vec2(130.0, 96.0)),
+        p("设备", "设备", ShapeIcon::Glyph(G::UmlDevice), S::Rounded, c(37, 99, 235), egui::vec2(110.0, 100.0)),
+        p("执行环境", "执行环境", ShapeIcon::Glyph(G::UmlExecutionEnv), S::Rounded, c(14, 165, 233), egui::vec2(120.0, 104.0)),
+        // —— 类图扩展 ——
+        p("实例", "实例", ShapeIcon::Glyph(G::UmlInstance), S::Rounded, c(100, 116, 139), egui::vec2(150.0, 88.0)),
+        p("数据类型", "数据类型", ShapeIcon::Glyph(G::UmlDatatype), S::Rounded, c(139, 92, 246), egui::vec2(150.0, 96.0)),
+        p("信号", "信号", ShapeIcon::Glyph(G::UmlSignal), S::Rounded, c(234, 179, 8), egui::vec2(150.0, 96.0)),
+        // —— 活动图扩展 ——
+        p("对象节点", "对象节点", ShapeIcon::Glyph(G::UmlObject), S::Rect, c(59, 130, 246), egui::vec2(130.0, 76.0)),
+        p("中断", "中断 / 异常", ShapeIcon::Glyph(G::UmlInterrupt), S::Rect, c(239, 68, 68), egui::vec2(90.0, 90.0)),
     ];
     let er = vec![
         p(
@@ -527,108 +537,6 @@ pub(crate) fn shape_library(style: &markd_ui_architecture::ArchitectureStyle) ->
             egui::vec2(150.0, 96.0),
         ),
     ];
-    let class_diagram = vec![
-        p(
-            "类",
-            "类名",
-            ShapeIcon::UmlClass,
-            S::Class,
-            c(37, 99, 235),
-            egui::vec2(170.0, 96.0),
-        ),
-        p(
-            "接口",
-            "接口名",
-            ShapeIcon::UmlInterface,
-            S::Interface,
-            c(14, 165, 233),
-            egui::vec2(170.0, 96.0),
-        ),
-        p(
-            "枚举",
-            "枚举名",
-            ShapeIcon::UmlEnum,
-            S::Enum,
-            c(139, 92, 246),
-            egui::vec2(170.0, 96.0),
-        ),
-        p(
-            "包",
-            "包名",
-            ShapeIcon::UmlPackage,
-            S::Package,
-            c(5, 150, 105),
-            egui::vec2(170.0, 90.0),
-        ),
-    ];
-    let sequence = vec![
-        p(
-            "参与者",
-            "参与者",
-            ShapeIcon::SeqActor,
-            S::Actor,
-            c(100, 116, 139),
-            egui::vec2(110.0, 100.0),
-        ),
-        p(
-            "生命线",
-            "生命线",
-            ShapeIcon::SeqLifeline,
-            S::Lifeline,
-            c(71, 85, 105),
-            egui::vec2(110.0, 110.0),
-        ),
-        p(
-            "对象",
-            "对象",
-            ShapeIcon::SeqParticipant,
-            S::Participant,
-            c(37, 99, 235),
-            egui::vec2(150.0, 70.0),
-        ),
-        p(
-            "消息",
-            "消息",
-            ShapeIcon::SeqMessage,
-            S::Message,
-            c(14, 165, 233),
-            egui::vec2(170.0, 52.0),
-        ),
-    ];
-    let swimlane = vec![
-        p(
-            "泳道",
-            "泳道",
-            ShapeIcon::Lane,
-            S::Lane,
-            c(59, 130, 246),
-            egui::vec2(220.0, 86.0),
-        ),
-        p(
-            "池",
-            "池",
-            ShapeIcon::Pool,
-            S::Pool,
-            c(100, 116, 139),
-            egui::vec2(240.0, 92.0),
-        ),
-        p(
-            "阶段",
-            "阶段",
-            ShapeIcon::Phase,
-            S::Phase,
-            c(16, 185, 129),
-            egui::vec2(190.0, 74.0),
-        ),
-        p(
-            "网关",
-            "网关",
-            ShapeIcon::Gate,
-            S::Gate,
-            c(217, 119, 6),
-            egui::vec2(130.0, 86.0),
-        ),
-    ];
     vec![
         ShapeCategory {
             name: "基本图形形状",
@@ -639,7 +547,7 @@ pub(crate) fn shape_library(style: &markd_ui_architecture::ArchitectureStyle) ->
             items: flow,
         },
         ShapeCategory {
-            name: "UML",
+            name: "UML 图形库",
             items: uml,
         },
         ShapeCategory {
@@ -665,18 +573,6 @@ pub(crate) fn shape_library(style: &markd_ui_architecture::ArchitectureStyle) ->
                 .iter()
                 .map(|name| bpmn_preset(style, name, name, c(71, 85, 105)))
                 .collect(),
-        },
-        ShapeCategory {
-            name: "UML 类图",
-            items: class_diagram,
-        },
-        ShapeCategory {
-            name: "UML 时序",
-            items: sequence,
-        },
-        ShapeCategory {
-            name: "泳道 / 流程",
-            items: swimlane,
         },
     ]
 }

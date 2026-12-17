@@ -9,6 +9,8 @@
 use egui::{Color32, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 use std::f32::consts::TAU;
 
+use crate::shade;
+
 /// 可序列化的参数化形状。字段都用整数，便于写进 `@glyph` 指令且可读。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShapeGlyph {
@@ -82,6 +84,92 @@ pub enum ShapeGlyph {
     Arc,
     /// 大括号：`left` 为 true 是 `{`，false 是 `}`。
     Brace { left: bool },
+    // —— UML 图形符号（代码绘制，零资源开销、跟随主题色、任意缩放无失真）——
+    /// 类框：矩形分三栏（类名 / 属性 / 操作）。
+    UmlClass,
+    /// 接口棒棒糖：小圆 + 短杆。
+    UmlInterface,
+    /// 枚举框：类框样式，顶部带 «enum» 标记条。
+    UmlEnum,
+    /// 包：文件夹式矩形 + 标签页。
+    UmlPackage,
+    /// 组件：矩形 + 左右两个小凸耳。
+    UmlComponent,
+    /// 节点（部署图）：等距立方体。
+    UmlNode,
+    /// 聚合：空心菱形。
+    UmlAggregation,
+    /// 组合：实心菱形。
+    UmlComposition,
+    /// 泛化 / 继承：空心三角箭头。
+    UmlGeneralization,
+    /// 依赖：虚线开放箭头。
+    UmlDependency,
+    /// 参与者（时序/用例）：火柴人。
+    UmlActor,
+    /// 生命线：顶部小圆 + 向下虚线。
+    UmlLifeline,
+    /// 激活条：细长填充矩形。
+    UmlActivation,
+    /// 消息：水平实线箭头。
+    UmlMessage,
+    /// 用例：椭圆。
+    UmlUseCase,
+    /// 起始节点（活动/状态）：实心圆。
+    UmlStart,
+    /// 终止节点：同心双圆。
+    UmlEnd,
+    /// 判断：菱形。
+    UmlDecision,
+    /// 分叉 / 汇合：实心横条。
+    UmlFork,
+    /// 注记（Comment）：卷角便签 + 折角。
+    UmlNote,
+    /// 泳道（活动图分区）：纵向分栏的矩形。
+    UmlSwimlane,
+    /// 池（活动图）：带左侧标题栏的大矩形。
+    UmlPool,
+    // —— UML 补充符号（按参考图整理，代码绘制，风格与上面统一）——
+    /// 状态（状态机图）：圆角矩形带一条状态名分隔栏。
+    UmlState,
+    /// 选择点（状态机/活动）：菱形内带叉。
+    UmlChoice,
+    /// 历史状态：圆内写 H。
+    UmlHistory,
+    /// 深历史状态：圆内写 H*。
+    UmlDeepHistory,
+    /// 边界对象（时序/鲁棒性）：竖线左侧带半圆。
+    UmlBoundary,
+    /// 控制对象（时序/鲁棒性）：圆内带小箭头。
+    UmlControl,
+    /// 实体对象（鲁棒性）：圆带双下划线。
+    UmlEntity,
+    /// 销毁/终止（时序）：叉号 X。
+    UmlDestroy,
+    /// 自调用消息（时序）：去而复返的回环箭头。
+    UmlSelfMessage,
+    /// 端口（组件）：小方块带一个小圆点。
+    UmlPort,
+    /// 提供接口（组件）：棒棒糖——杆 + 顶端实心圆。
+    UmlProvidedInterface,
+    /// 需求接口（组件）：插座——杆 + 半圆弧。
+    UmlRequiredInterface,
+    /// 工件（部署）：卷角文档带 «artifact» 折角标记。
+    UmlArtifact,
+    /// 设备（部署）：立体方块（等距立方体带阴影面）。
+    UmlDevice,
+    /// 执行环境（部署）：双线立方体。
+    UmlExecutionEnv,
+    /// 实例（类图）：矩形名字带下划线。
+    UmlInstance,
+    /// 数据类型（类图）：«datatype» 构造型框（顶部小标记）。
+    UmlDatatype,
+    /// 信号（类图）：«signal» 构造型框（右尖角标记）。
+    UmlSignal,
+    /// 对象节点（活动）：普通矩形（对象流节点）。
+    UmlObject,
+    /// 中断 / 异常（活动）：闪电折线。
+    UmlInterrupt,
 }
 
 impl Default for ShapeGlyph {
@@ -136,6 +224,48 @@ impl ShapeGlyph {
             Self::DocLines => "doc_lines".into(),
             Self::Arc => "arc".into(),
             Self::Brace { left } => format!("brace:{}", u8::from(left)),
+            Self::UmlClass => "uml_class".into(),
+            Self::UmlInterface => "uml_interface".into(),
+            Self::UmlEnum => "uml_enum".into(),
+            Self::UmlPackage => "uml_package".into(),
+            Self::UmlComponent => "uml_component".into(),
+            Self::UmlNode => "uml_node".into(),
+            Self::UmlAggregation => "uml_aggregation".into(),
+            Self::UmlComposition => "uml_composition".into(),
+            Self::UmlGeneralization => "uml_generalization".into(),
+            Self::UmlDependency => "uml_dependency".into(),
+            Self::UmlActor => "uml_actor".into(),
+            Self::UmlLifeline => "uml_lifeline".into(),
+            Self::UmlActivation => "uml_activation".into(),
+            Self::UmlMessage => "uml_message".into(),
+            Self::UmlUseCase => "uml_usecase".into(),
+            Self::UmlStart => "uml_start".into(),
+            Self::UmlEnd => "uml_end".into(),
+            Self::UmlDecision => "uml_decision".into(),
+            Self::UmlFork => "uml_fork".into(),
+            Self::UmlNote => "uml_note".into(),
+            Self::UmlSwimlane => "uml_swimlane".into(),
+            Self::UmlPool => "uml_pool".into(),
+            Self::UmlState => "uml_state".into(),
+            Self::UmlChoice => "uml_choice".into(),
+            Self::UmlHistory => "uml_history".into(),
+            Self::UmlDeepHistory => "uml_deep_history".into(),
+            Self::UmlBoundary => "uml_boundary".into(),
+            Self::UmlControl => "uml_control".into(),
+            Self::UmlEntity => "uml_entity".into(),
+            Self::UmlDestroy => "uml_destroy".into(),
+            Self::UmlSelfMessage => "uml_self_message".into(),
+            Self::UmlPort => "uml_port".into(),
+            Self::UmlProvidedInterface => "uml_provided_iface".into(),
+            Self::UmlRequiredInterface => "uml_required_iface".into(),
+            Self::UmlArtifact => "uml_artifact".into(),
+            Self::UmlDevice => "uml_device".into(),
+            Self::UmlExecutionEnv => "uml_exec_env".into(),
+            Self::UmlInstance => "uml_instance".into(),
+            Self::UmlDatatype => "uml_datatype".into(),
+            Self::UmlSignal => "uml_signal".into(),
+            Self::UmlObject => "uml_object".into(),
+            Self::UmlInterrupt => "uml_interrupt".into(),
         }
     }
 
@@ -208,6 +338,52 @@ impl ShapeGlyph {
             "doc_lines" | "doc-lines" => Self::DocLines,
             "arc" => Self::Arc,
             "brace" => Self::Brace { left: flagat(&p, 1)? },
+            "uml_class" | "uml-class" => Self::UmlClass,
+            "uml_interface" | "uml-interface" => Self::UmlInterface,
+            "uml_enum" | "uml-enum" => Self::UmlEnum,
+            "uml_package" | "uml-package" => Self::UmlPackage,
+            "uml_component" | "uml-component" => Self::UmlComponent,
+            "uml_node" | "uml-node" => Self::UmlNode,
+            "uml_aggregation" | "uml-aggregation" => Self::UmlAggregation,
+            "uml_composition" | "uml-composition" => Self::UmlComposition,
+            "uml_generalization" | "uml-generalization" => Self::UmlGeneralization,
+            "uml_dependency" | "uml-dependency" => Self::UmlDependency,
+            "uml_actor" | "uml-actor" => Self::UmlActor,
+            "uml_lifeline" | "uml-lifeline" => Self::UmlLifeline,
+            "uml_activation" | "uml-activation" => Self::UmlActivation,
+            "uml_message" | "uml-message" => Self::UmlMessage,
+            "uml_usecase" | "uml-usecase" | "uml_use_case" => Self::UmlUseCase,
+            "uml_start" | "uml-start" => Self::UmlStart,
+            "uml_end" | "uml-end" => Self::UmlEnd,
+            "uml_decision" | "uml-decision" => Self::UmlDecision,
+            "uml_fork" | "uml-fork" => Self::UmlFork,
+            "uml_note" | "uml-note" => Self::UmlNote,
+            "uml_swimlane" | "uml-swimlane" => Self::UmlSwimlane,
+            "uml_pool" | "uml-pool" => Self::UmlPool,
+            "uml_state" | "uml-state" => Self::UmlState,
+            "uml_choice" | "uml-choice" => Self::UmlChoice,
+            "uml_history" | "uml-history" => Self::UmlHistory,
+            "uml_deep_history" | "uml-deep-history" => Self::UmlDeepHistory,
+            "uml_boundary" | "uml-boundary" => Self::UmlBoundary,
+            "uml_control" | "uml-control" => Self::UmlControl,
+            "uml_entity" | "uml-entity" => Self::UmlEntity,
+            "uml_destroy" | "uml-destroy" => Self::UmlDestroy,
+            "uml_self_message" | "uml-self-message" => Self::UmlSelfMessage,
+            "uml_port" | "uml-port" => Self::UmlPort,
+            "uml_provided_iface" | "uml-provided-iface" | "uml_provided_interface" => {
+                Self::UmlProvidedInterface
+            }
+            "uml_required_iface" | "uml-required-iface" | "uml_required_interface" => {
+                Self::UmlRequiredInterface
+            }
+            "uml_artifact" | "uml-artifact" => Self::UmlArtifact,
+            "uml_device" | "uml-device" => Self::UmlDevice,
+            "uml_exec_env" | "uml-exec-env" | "uml_execution_env" => Self::UmlExecutionEnv,
+            "uml_instance" | "uml-instance" => Self::UmlInstance,
+            "uml_datatype" | "uml-datatype" => Self::UmlDatatype,
+            "uml_signal" | "uml-signal" => Self::UmlSignal,
+            "uml_object" | "uml-object" => Self::UmlObject,
+            "uml_interrupt" | "uml-interrupt" => Self::UmlInterrupt,
             _ => return None,
         })
     }
@@ -365,11 +541,29 @@ pub fn glyph_polygon(glyph: ShapeGlyph, rect: Rect) -> Vec<Pos2> {
         ],
         ShapeGlyph::PentagonDown => norm(rect, PENTAGON_DOWN),
         ShapeGlyph::ArrowRight => norm(rect, ARROW_RIGHT),
+        ShapeGlyph::UmlAggregation | ShapeGlyph::UmlComposition | ShapeGlyph::UmlDecision
+        | ShapeGlyph::UmlChoice => {
+            norm(rect, &[(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)])
+        }
+        ShapeGlyph::UmlGeneralization => norm(rect, &[(0.5, 0.0), (1.0, 0.9), (0.0, 0.9)]),
+        ShapeGlyph::UmlNote => vec![
+            rect.left_top(),
+            pos2(rect.right() - rect.width().min(rect.height()) * 0.24, rect.top()),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+        ],
         ShapeGlyph::Cylinder | ShapeGlyph::CylinderH | ShapeGlyph::CurvedSides
         | ShapeGlyph::CircleTail | ShapeGlyph::Tape | ShapeGlyph::Predefined
         | ShapeGlyph::Subprocess | ShapeGlyph::Person | ShapeGlyph::PersonRound
         | ShapeGlyph::YesOval | ShapeGlyph::DoubleLine | ShapeGlyph::DocLines
-        | ShapeGlyph::Arc | ShapeGlyph::Brace { .. } => Vec::new(),
+        | ShapeGlyph::Arc | ShapeGlyph::Brace { .. }
+        | ShapeGlyph::UmlClass | ShapeGlyph::UmlInterface | ShapeGlyph::UmlEnum
+        | ShapeGlyph::UmlPackage | ShapeGlyph::UmlComponent | ShapeGlyph::UmlNode
+        | ShapeGlyph::UmlDependency | ShapeGlyph::UmlActor | ShapeGlyph::UmlLifeline
+        | ShapeGlyph::UmlActivation | ShapeGlyph::UmlMessage | ShapeGlyph::UmlUseCase
+        | ShapeGlyph::UmlStart | ShapeGlyph::UmlEnd | ShapeGlyph::UmlFork
+        | ShapeGlyph::UmlSwimlane | ShapeGlyph::UmlPool => Vec::new(),
         _ => Vec::new(),
     }
 }
@@ -385,6 +579,19 @@ pub fn glyph_is_polygon(glyph: ShapeGlyph) -> bool {
             | ShapeGlyph::Grid { .. }
             | ShapeGlyph::SWave
             | ShapeGlyph::Callout { .. }
+            | ShapeGlyph::UmlClass | ShapeGlyph::UmlInterface | ShapeGlyph::UmlEnum
+            | ShapeGlyph::UmlPackage | ShapeGlyph::UmlComponent | ShapeGlyph::UmlNode
+            | ShapeGlyph::UmlDependency | ShapeGlyph::UmlActor | ShapeGlyph::UmlLifeline
+            | ShapeGlyph::UmlActivation | ShapeGlyph::UmlMessage | ShapeGlyph::UmlUseCase
+            | ShapeGlyph::UmlStart | ShapeGlyph::UmlEnd | ShapeGlyph::UmlFork
+            | ShapeGlyph::UmlSwimlane | ShapeGlyph::UmlPool
+            | ShapeGlyph::UmlState | ShapeGlyph::UmlHistory | ShapeGlyph::UmlDeepHistory
+            | ShapeGlyph::UmlBoundary | ShapeGlyph::UmlControl | ShapeGlyph::UmlEntity
+            | ShapeGlyph::UmlDestroy | ShapeGlyph::UmlSelfMessage | ShapeGlyph::UmlPort
+            | ShapeGlyph::UmlProvidedInterface | ShapeGlyph::UmlRequiredInterface
+            | ShapeGlyph::UmlArtifact | ShapeGlyph::UmlDevice | ShapeGlyph::UmlExecutionEnv
+            | ShapeGlyph::UmlInstance | ShapeGlyph::UmlDatatype | ShapeGlyph::UmlSignal
+            | ShapeGlyph::UmlObject | ShapeGlyph::UmlInterrupt
     )
 }
 
@@ -661,7 +868,446 @@ pub fn paint_glyph(painter: &egui::Painter, rect: Rect, glyph: ShapeGlyph, strok
                 stroke: stroke.into(),
             }));
         }
+        // —— UML 图形符号 ——
+        ShapeGlyph::UmlClass | ShapeGlyph::UmlEnum => {
+            // 三段框：顶部标题栏 + 属性栏 + 操作栏。
+            painter.rect_filled(rect, 2.0, fill);
+            painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
+            let h = rect.height();
+            let y1 = rect.top() + h * 0.30;
+            let y2 = rect.top() + h * 0.66;
+            line(pos2(rect.left(), y1), pos2(rect.right(), y1));
+            line(pos2(rect.left(), y2), pos2(rect.right(), y2));
+            if matches!(glyph, ShapeGlyph::UmlEnum) {
+                // «enum» 标记：顶部栏画一个小标签块示意。
+                let tag = Rect::from_min_max(
+                    pos2(rect.left() + 4.0, rect.top() + 3.0),
+                    pos2(rect.left() + rect.width() * 0.32, y1 - 2.0),
+                );
+                painter.rect_stroke(tag, 2.0, stroke, egui::StrokeKind::Inside);
+            }
+        }
+        ShapeGlyph::UmlInterface => {
+            // 棒棒糖：小圆在上、短杆向下。
+            let circle_c = pos2(c.x, c.y - rect.height() * 0.12);
+            let cr = rect.width().min(rect.height()) * 0.20;
+            painter.add(egui::Shape::circle_filled(circle_c, cr, fill));
+            painter.add(egui::Shape::circle_stroke(circle_c, cr, stroke));
+            line(pos2(c.x, circle_c.y + cr), pos2(c.x, rect.bottom() - 2.0));
+        }
+        ShapeGlyph::UmlPackage => {
+            // 包：主矩形 + 左上角标签页。
+            let body = Rect::from_min_max(
+                pos2(rect.left(), rect.top() + rect.height() * 0.22),
+                rect.max,
+            );
+            painter.rect_filled(body, 2.0, fill);
+            painter.rect_stroke(body, 2.0, stroke, egui::StrokeKind::Inside);
+            let tab = Rect::from_min_max(
+                pos2(rect.left(), rect.top()),
+                pos2(rect.left() + rect.width() * 0.42, rect.top() + rect.height() * 0.24),
+            );
+            painter.rect_filled(tab, 2.0, fill);
+            painter.rect_stroke(tab, 2.0, stroke, egui::StrokeKind::Inside);
+        }
+        ShapeGlyph::UmlComponent => {
+            // 组件：矩形 + 左侧两个小凸耳 + 右侧两个小凸耳。
+            let inset = rect.width() * 0.10;
+            let body = Rect::from_min_max(
+                pos2(rect.left() + inset, rect.top()),
+                pos2(rect.right() - inset, rect.bottom()),
+            );
+            painter.rect_filled(body, 2.0, fill);
+            painter.rect_stroke(body, 2.0, stroke, egui::StrokeKind::Inside);
+            let ear = rect.height() * 0.18;
+            let lx = rect.left() + inset;
+            let rx = rect.right() - inset;
+            for &ey in &[rect.top() + rect.height() * 0.28, rect.top() + rect.height() * 0.62] {
+                line(pos2(lx, ey), pos2(lx - ear * 0.6, ey));
+                line(pos2(lx - ear * 0.6, ey), pos2(lx - ear * 0.6, ey + ear));
+                line(pos2(lx - ear * 0.6, ey + ear), pos2(lx, ey + ear));
+                line(pos2(rx, ey), pos2(rx + ear * 0.6, ey));
+                line(pos2(rx + ear * 0.6, ey), pos2(rx + ear * 0.6, ey + ear));
+                line(pos2(rx + ear * 0.6, ey + ear), pos2(rx, ey + ear));
+            }
+        }
+        ShapeGlyph::UmlNode => {
+            // 部署节点：等距立方体（顶面菱形 + 两个侧面）。
+            let top = vec![
+                pos2(c.x, rect.top()),
+                pos2(rect.right(), rect.top() + rect.height() * 0.20),
+                pos2(c.x, rect.top() + rect.height() * 0.38),
+                pos2(rect.left(), rect.top() + rect.height() * 0.20),
+            ];
+            poly_path(painter, top, stroke, fill);
+            let body = vec![
+                pos2(rect.left(), rect.top() + rect.height() * 0.20),
+                pos2(c.x, rect.top() + rect.height() * 0.38),
+                pos2(c.x, rect.bottom()),
+                pos2(rect.left(), rect.bottom() - rect.height() * 0.20),
+            ];
+            poly_path(painter, body, stroke, fill);
+            let right = vec![
+                pos2(c.x, rect.top() + rect.height() * 0.38),
+                pos2(rect.right(), rect.top() + rect.height() * 0.20),
+                pos2(rect.right(), rect.bottom() - rect.height() * 0.20),
+                pos2(c.x, rect.bottom()),
+            ];
+            poly_path(painter, right, stroke, shade(fill, -0.12));
+        }
+        ShapeGlyph::UmlAggregation | ShapeGlyph::UmlComposition => {
+            // 菱形：聚合空心、组合实心。
+            let diamond = norm(rect, &[
+                (0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5),
+            ]);
+            if matches!(glyph, ShapeGlyph::UmlComposition) {
+                poly_path(painter, diamond, stroke, stroke.color);
+            } else {
+                poly_path(painter, diamond, stroke, fill);
+            }
+        }
+        ShapeGlyph::UmlGeneralization => {
+            // 泛化：空心三角箭头。
+            let tri = norm(rect, &[(0.5, 0.0), (1.0, 0.9), (0.0, 0.9)]);
+            poly_path(painter, tri, stroke, fill);
+        }
+        ShapeGlyph::UmlDependency => {
+            // 依赖：虚线 + 开放箭头。
+            let y = c.y;
+            let mut x = rect.left() + 2.0;
+            while x < rect.right() - 2.0 {
+                line(pos2(x, y), pos2((x + 7.0).min(rect.right() - 2.0), y));
+                x += 11.0;
+            }
+            let tip = rect.right() - 2.0;
+            line(pos2(tip, y), pos2(tip - rect.width() * 0.14, y - rect.height() * 0.14));
+            line(pos2(tip, y), pos2(tip - rect.width() * 0.14, y + rect.height() * 0.14));
+        }
+        ShapeGlyph::UmlActor => {
+            // 参与者：火柴人（头 + 身体 + 两臂 + 两腿）。
+            let head = pos2(c.x, rect.top() + rect.height() * 0.18);
+            let hr = rect.height() * 0.12;
+            painter.add(egui::Shape::circle_stroke(head, hr, stroke));
+            let body_top = head.y + hr;
+            let body_bottom = rect.top() + rect.height() * 0.66;
+            line(pos2(c.x, body_top), pos2(c.x, body_bottom));
+            line(
+                pos2(rect.left() + rect.width() * 0.18, rect.top() + rect.height() * 0.42),
+                pos2(rect.right() - rect.width() * 0.18, rect.top() + rect.height() * 0.42),
+            );
+            line(pos2(c.x, body_bottom), pos2(rect.left() + rect.width() * 0.22, rect.bottom()));
+            line(pos2(c.x, body_bottom), pos2(rect.right() - rect.width() * 0.22, rect.bottom()));
+        }
+        ShapeGlyph::UmlLifeline => {
+            // 生命线：顶部小矩形 + 向下虚线。
+            let box_r = Rect::from_center_size(
+                pos2(c.x, rect.top() + rect.height() * 0.14),
+                vec2(rect.width() * 0.52, rect.height() * 0.22),
+            );
+            painter.rect_filled(box_r, 2.0, fill);
+            painter.rect_stroke(box_r, 2.0, stroke, egui::StrokeKind::Inside);
+            let mut y = box_r.bottom() + 4.0;
+            while y < rect.bottom() - 2.0 {
+                line(pos2(c.x, y), pos2(c.x, (y + 5.0).min(rect.bottom() - 2.0)));
+                y += 10.0;
+            }
+        }
+        ShapeGlyph::UmlActivation => {
+            // 激活条：细长填充矩形。
+            let inset = rect.width() * 0.36;
+            let bar = Rect::from_min_max(
+                pos2(rect.left() + inset, rect.top()),
+                pos2(rect.right() - inset, rect.bottom()),
+            );
+            painter.rect_filled(bar, 1.0, fill);
+            painter.rect_stroke(bar, 1.0, stroke, egui::StrokeKind::Inside);
+        }
+        ShapeGlyph::UmlMessage => {
+            // 消息：水平实线 + 实心箭头。
+            let y = c.y;
+            let tip = rect.right() - 2.0;
+            line(pos2(rect.left() + 2.0, y), pos2(tip, y));
+            let pts = [
+                pos2(tip, y),
+                pos2(tip - rect.width() * 0.16, y - rect.height() * 0.18),
+                pos2(tip - rect.width() * 0.16, y + rect.height() * 0.18),
+            ];
+            painter.add(egui::Shape::convex_polygon(pts.to_vec(), stroke.color, Stroke::NONE));
+        }
+        ShapeGlyph::UmlUseCase => {
+            // 用例：椭圆。
+            painter.add(egui::Shape::ellipse_filled(c, r * 0.92, fill));
+            painter.add(egui::Shape::ellipse_stroke(c, r * 0.92, stroke));
+        }
+        ShapeGlyph::UmlStart => {
+            // 起始节点：实心圆。
+            let rr = rect.width().min(rect.height()) * 0.30;
+            painter.add(egui::Shape::circle_filled(c, rr, stroke.color));
+        }
+        ShapeGlyph::UmlEnd => {
+            // 终止节点：同心双圆。
+            let outer = rect.width().min(rect.height()) * 0.32;
+            painter.add(egui::Shape::circle_stroke(c, outer, stroke));
+            painter.add(egui::Shape::circle_filled(c, outer * 0.55, stroke.color));
+        }
+        ShapeGlyph::UmlDecision => {
+            // 判断：菱形。
+            let diamond = norm(rect, &[(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)]);
+            poly_path(painter, diamond, stroke, fill);
+        }
+        ShapeGlyph::UmlFork => {
+            // 分叉 / 汇合：实心横条。
+            let bar = Rect::from_min_max(
+                pos2(rect.left(), c.y - rect.height() * 0.09),
+                pos2(rect.right(), c.y + rect.height() * 0.09),
+            );
+            painter.rect_filled(bar, 0.0, stroke.color);
+        }
+        ShapeGlyph::UmlNote => {
+            // 注记：卷角便签。
+            let fold = rect.width().min(rect.height()) * 0.24;
+            let body = vec![
+                pos2(rect.left(), rect.top()),
+                pos2(rect.right() - fold, rect.top()),
+                pos2(rect.right(), rect.top() + fold),
+                pos2(rect.right(), rect.bottom()),
+                pos2(rect.left(), rect.bottom()),
+            ];
+            poly_path(painter, body, stroke, fill);
+            line(pos2(rect.right() - fold, rect.top()), pos2(rect.right() - fold, rect.top() + fold));
+            line(pos2(rect.right() - fold, rect.top() + fold), pos2(rect.right(), rect.top() + fold));
+        }
+        ShapeGlyph::UmlSwimlane => {
+            // 泳道：矩形 + 一条竖向分隔线（左侧为标题栏）。
+            painter.rect_filled(rect, 2.0, fill);
+            painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
+            let x = rect.left() + rect.width() * 0.26;
+            line(pos2(x, rect.top()), pos2(x, rect.bottom()));
+        }
+        ShapeGlyph::UmlPool => {
+            // 池：矩形 + 左侧窄标题栏。
+            painter.rect_filled(rect, 2.0, fill);
+            painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
+            let head = Rect::from_min_max(
+                rect.min,
+                pos2(rect.left() + rect.width() * 0.16, rect.bottom()),
+            );
+            painter.rect_stroke(head, 2.0, stroke, egui::StrokeKind::Inside);
+        }
+        // —— UML 补充符号 ——
+        ShapeGlyph::UmlState => {
+            // 状态：圆角矩形 + 顶部状态名栏。
+            painter.rect_filled(rect, 6.0, fill);
+            painter.rect_stroke(rect, 6.0, stroke, egui::StrokeKind::Inside);
+            let y = rect.top() + rect.height() * 0.30;
+            line(pos2(rect.left(), y), pos2(rect.right(), y));
+        }
+        ShapeGlyph::UmlChoice => {
+            // 选择点：菱形 + 内部叉。
+            let d = norm(rect, &[(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)]);
+            poly_path(painter, d, stroke, fill);
+            let s = rect.width().min(rect.height()) * 0.11;
+            line(pos2(c.x - s, c.y - s), pos2(c.x + s, c.y + s));
+            line(pos2(c.x + s, c.y - s), pos2(c.x - s, c.y + s));
+        }
+        ShapeGlyph::UmlHistory | ShapeGlyph::UmlDeepHistory => {
+            // 历史状态：圆 + H（深历史带 *）。
+            let rr = rect.width().min(rect.height()) * 0.34;
+            painter.add(egui::Shape::circle_filled(c, rr, fill));
+            painter.add(egui::Shape::circle_stroke(c, rr, stroke));
+            let fs = (rr * 1.15).max(7.0);
+            painter.text(c, egui::Align2::CENTER_CENTER, "H", egui::FontId::proportional(fs), stroke.color);
+            if matches!(glyph, ShapeGlyph::UmlDeepHistory) {
+                painter.text(
+                    c + vec2(rr * 0.55, -rr * 0.5),
+                    egui::Align2::CENTER_CENTER,
+                    "*",
+                    egui::FontId::proportional(fs * 0.8),
+                    stroke.color,
+                );
+            }
+        }
+        ShapeGlyph::UmlBoundary => {
+            // 边界对象：圆 + 左侧半圆弧（竖线分隔）。
+            let rr = rect.width().min(rect.height()) * 0.28;
+            let cc = c + vec2(rr * 0.3, 0.0);
+            painter.add(egui::Shape::circle_filled(cc, rr, fill));
+            painter.add(egui::Shape::circle_stroke(cc, rr, stroke));
+            line(pos2(cc.x - rr, rect.top()), pos2(cc.x - rr, rect.bottom()));
+        }
+        ShapeGlyph::UmlControl => {
+            // 控制对象：圆 + 中心小箭头。
+            let rr = rect.width().min(rect.height()) * 0.30;
+            painter.add(egui::Shape::circle_filled(c, rr, fill));
+            painter.add(egui::Shape::circle_stroke(c, rr, stroke));
+            let s = rr * 0.55;
+            let tip = c.x + s;
+            line(pos2(c.x - s, c.y), pos2(tip, c.y));
+            line(pos2(tip, c.y), pos2(tip - s * 0.5, c.y - s * 0.4));
+            line(pos2(tip, c.y), pos2(tip - s * 0.5, c.y + s * 0.4));
+        }
+        ShapeGlyph::UmlEntity => {
+            // 实体对象：圆 + 双下划线。
+            let rr = rect.width().min(rect.height()) * 0.28;
+            let cc = pos2(c.x, c.y - rect.height() * 0.06);
+            painter.add(egui::Shape::circle_filled(cc, rr, fill));
+            painter.add(egui::Shape::circle_stroke(cc, rr, stroke));
+            for dy in [0.0, 4.0] {
+                line(
+                    pos2(c.x - rr, cc.y + rr + 1.0 + dy),
+                    pos2(c.x + rr, cc.y + rr + 1.0 + dy),
+                );
+            }
+        }
+        ShapeGlyph::UmlDestroy => {
+            // 销毁 X：叉号。
+            let s = rect.width().min(rect.height()) * 0.32;
+            let thick = Stroke::new(stroke.width * 1.8, stroke.color);
+            painter.line_segment([pos2(c.x - s, c.y - s), pos2(c.x + s, c.y + s)], thick);
+            painter.line_segment([pos2(c.x + s, c.y - s), pos2(c.x - s, c.y + s)], thick);
+        }
+        ShapeGlyph::UmlSelfMessage => {
+            // 自调用消息：竖直生命线 + 右凸回环箭头。
+            let x0 = rect.left() + rect.width() * 0.30;
+            line(pos2(x0, rect.top()), pos2(x0, rect.bottom()));
+            let top = rect.top() + rect.height() * 0.24;
+            let bot = rect.top() + rect.height() * 0.66;
+            let xr = rect.right() - rect.width() * 0.12;
+            painter.add(egui::Shape::Path(egui::epaint::PathShape {
+                points: vec![pos2(x0, top), pos2(xr, top), pos2(xr, bot), pos2(x0, bot)],
+                closed: false,
+                fill: Color32::TRANSPARENT,
+                stroke: stroke.into(),
+            }));
+            line(pos2(x0, bot), pos2(x0 + 6.0, bot - 4.0));
+            line(pos2(x0, bot), pos2(x0 + 6.0, bot + 4.0));
+        }
+        ShapeGlyph::UmlPort => {
+            // 端口：小方块 + 中心圆点。
+            let box_r = rect.shrink(rect.width().min(rect.height()) * 0.18);
+            painter.rect_filled(box_r, 1.0, fill);
+            painter.rect_stroke(box_r, 1.0, stroke, egui::StrokeKind::Inside);
+            painter.add(egui::Shape::circle_filled(c, box_r.width().min(box_r.height()) * 0.18, stroke.color));
+        }
+        ShapeGlyph::UmlProvidedInterface => {
+            // 提供接口（棒棒糖）：竖杆 + 顶端圆。
+            let cr = rect.width().min(rect.height()) * 0.20;
+            let cc = pos2(c.x, rect.top() + cr + 2.0);
+            painter.add(egui::Shape::circle_filled(cc, cr, stroke.color));
+            line(pos2(c.x, cc.y + cr), pos2(c.x, rect.bottom() - 2.0));
+        }
+        ShapeGlyph::UmlRequiredInterface => {
+            // 需求接口（插座）：竖杆 + 顶端半圆弧（开口朝上）。
+            let rr = rect.width().min(rect.height()) * 0.24;
+            let arc_c = pos2(c.x, rect.top() + rr + 2.0);
+            let pts: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let a = std::f32::consts::PI * i as f32 / 16.0; // 下半圆
+                    pos2(arc_c.x + rr * a.cos(), arc_c.y + rr * a.sin())
+                })
+                .collect();
+            painter.add(egui::Shape::Path(egui::epaint::PathShape {
+                points: pts,
+                closed: false,
+                fill: Color32::TRANSPARENT,
+                stroke: stroke.into(),
+            }));
+            line(pos2(c.x, arc_c.y + rr), pos2(c.x, rect.bottom() - 2.0));
+        }
+        ShapeGlyph::UmlArtifact => {
+            // 工件：卷角文档 + 内部 «artifact» 小标记线。
+            let fold = rect.width().min(rect.height()) * 0.24;
+            let body = vec![
+                rect.left_top(),
+                pos2(rect.right() - fold, rect.top()),
+                pos2(rect.right(), rect.top() + fold),
+                rect.right_bottom(),
+                rect.left_bottom(),
+            ];
+            poly_path(painter, body, stroke, fill);
+            line(pos2(rect.right() - fold, rect.top()), pos2(rect.right() - fold, rect.top() + fold));
+            line(pos2(rect.right() - fold, rect.top() + fold), pos2(rect.right(), rect.top() + fold));
+            let ly = c.y + rect.height() * 0.12;
+            line(pos2(rect.left() + 6.0, ly), pos2(rect.right() - 6.0, ly));
+            line(pos2(rect.left() + 6.0, ly + 6.0), pos2(rect.right() - 18.0, ly + 6.0));
+        }
+        ShapeGlyph::UmlDevice => {
+            // 设备（部署）：等距立方体。
+            draw_iso_cube(painter, rect, stroke, fill);
+        }
+        ShapeGlyph::UmlExecutionEnv => {
+            // 执行环境：立方体 + 内缩双线框。
+            draw_iso_cube(painter, rect, stroke, fill);
+            let inner = rect.shrink(rect.width().min(rect.height()) * 0.16);
+            painter.rect_stroke(inner, 2.0, stroke, egui::StrokeKind::Inside);
+        }
+        ShapeGlyph::UmlInstance => {
+            // 实例：矩形 + 名字下划线（底部双线示意实例名）。
+            painter.rect_filled(rect, 2.0, fill);
+            painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
+            let uy = rect.bottom() - rect.height() * 0.22;
+            line(pos2(c.x - rect.width() * 0.24, uy), pos2(c.x + rect.width() * 0.24, uy));
+            line(pos2(c.x - rect.width() * 0.24, uy + 4.0), pos2(c.x + rect.width() * 0.24, uy + 4.0));
+        }
+        ShapeGlyph::UmlDatatype | ShapeGlyph::UmlSignal => {
+            // 构造型框（«datatype» / «signal»）：矩形 + 顶部构造型标记栏。
+            painter.rect_filled(rect, 2.0, fill);
+            painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
+            let tag_y = rect.top() + rect.height() * 0.32;
+            line(pos2(rect.left(), tag_y), pos2(rect.right(), tag_y));
+            // 顶部两个 « » 尖括号示意。
+            let ty = rect.top() + rect.height() * 0.16;
+            let lx = c.x - 10.0;
+            let rx = c.x + 10.0;
+            line(pos2(lx - 3.0, ty - 3.0), pos2(lx, ty));
+            line(pos2(lx, ty), pos2(lx - 3.0, ty + 3.0));
+            line(pos2(rx + 3.0, ty - 3.0), pos2(rx, ty));
+            line(pos2(rx, ty), pos2(rx + 3.0, ty + 3.0));
+            if matches!(glyph, ShapeGlyph::UmlSignal) {
+                // signal 右上尖角标记。
+                line(pos2(rect.right() - 12.0, rect.top()), pos2(rect.right(), rect.top()));
+                line(pos2(rect.right(), rect.top()), pos2(rect.right(), rect.top() + 12.0));
+            }
+        }
+        ShapeGlyph::UmlObject => {
+            // 对象节点（活动）：普通矩形。
+            painter.rect_filled(rect, 2.0, fill);
+            painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
+        }
+        ShapeGlyph::UmlInterrupt => {
+            // 中断 / 异常：闪电折线。
+            let pts = norm(rect, &[
+                (0.55, 0.0), (0.22, 0.55), (0.48, 0.55), (0.38, 1.0), (0.78, 0.42), (0.52, 0.42),
+            ]);
+            poly_path(painter, pts, stroke, stroke.color);
+        }
     }
+}
+
+/// 等距立方体（供 UmlDevice / UmlExecutionEnv 复用）。
+fn draw_iso_cube(painter: &egui::Painter, rect: Rect, stroke: Stroke, fill: Color32) {
+    let c = rect.center();
+    let top = vec![
+        pos2(c.x, rect.top()),
+        pos2(rect.right(), rect.top() + rect.height() * 0.18),
+        pos2(c.x, rect.top() + rect.height() * 0.36),
+        pos2(rect.left(), rect.top() + rect.height() * 0.18),
+    ];
+    poly_path(painter, top, stroke, fill);
+    let left = vec![
+        pos2(rect.left(), rect.top() + rect.height() * 0.18),
+        pos2(c.x, rect.top() + rect.height() * 0.36),
+        pos2(c.x, rect.bottom()),
+        pos2(rect.left(), rect.bottom() - rect.height() * 0.18),
+    ];
+    poly_path(painter, left, stroke, fill);
+    let right = vec![
+        pos2(c.x, rect.top() + rect.height() * 0.36),
+        pos2(rect.right(), rect.top() + rect.height() * 0.18),
+        pos2(rect.right(), rect.bottom() - rect.height() * 0.18),
+        pos2(c.x, rect.bottom()),
+    ];
+    poly_path(painter, right, stroke, shade(fill, -0.12));
 }
 
 // 归一化轮廓（0..1，左上为原点）。
