@@ -1022,17 +1022,63 @@ pub(crate) fn ribbon_button_sized(
     let painter = ui.painter();
     painter.rect_filled(rect, 5.0, fill);
     painter.rect_stroke(rect, 5.0, stroke, egui::StrokeKind::Inside);
-    let icon_size = rect.width().min(24.0) * 0.85;
     let icon_rect = egui::Rect::from_center_size(
-        rect.center_top() + egui::vec2(0.0, icon_size * 0.5 + 3.0),
-        egui::vec2(icon_size, icon_size),
+        rect.center_top() + egui::vec2(0.0, INSERT_ICON_SIZE * 0.5 + 3.0),
+        egui::vec2(INSERT_ICON_SIZE, INSERT_ICON_SIZE),
     );
     draw_ribbon_icon(&painter, icon_rect, glyph, fg);
     painter.text(
-        egui::pos2(rect.left() + 4.0, rect.bottom() - 10.0),
-        egui::Align2::LEFT_CENTER,
+        egui::pos2(rect.center().x, rect.bottom() - 12.0),
+        egui::Align2::CENTER_CENTER,
         label,
-        egui::FontId::proportional(8.0),
+        egui::FontId::proportional(INSERT_FONT_SIZE),
+        fg,
+    );
+    enabled && response.clicked()
+}
+
+/// 使用编译期嵌入 SVG 的插入页按钮：上半图标、下半文字。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn svg_ribbon_button_sized(
+    ui: &mut egui::Ui,
+    cache: &mut markd_ui_icons::icons::IconCache,
+    icon_key: &str,
+    label: &str,
+    size: egui::Vec2,
+    enabled: bool,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let visuals = ui.visuals();
+    let mut fg = visuals.widgets.active.fg_stroke.color;
+    if !enabled {
+        fg = fg.gamma_multiply(0.45);
+    }
+    let fill = if response.hovered() && enabled {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        visuals.widgets.inactive.bg_fill
+    };
+    let stroke = egui::Stroke::new(
+        1.0,
+        if enabled {
+            visuals.widgets.noninteractive.bg_stroke.color
+        } else {
+            fg.gamma_multiply(0.5)
+        },
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5.0, fill);
+    painter.rect_stroke(rect, 5.0, stroke, egui::StrokeKind::Inside);
+    let icon_rect = egui::Rect::from_center_size(
+        rect.center_top() + egui::vec2(0.0, INSERT_ICON_SIZE * 0.5 + 3.0),
+        egui::vec2(INSERT_ICON_SIZE, INSERT_ICON_SIZE),
+    );
+    cache.paint_ui(ui, icon_rect, icon_key, INSERT_ICON_SIZE, fg);
+    painter.text(
+        egui::pos2(rect.center().x, rect.bottom() - 12.0),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(INSERT_FONT_SIZE),
         fg,
     );
     enabled && response.clicked()

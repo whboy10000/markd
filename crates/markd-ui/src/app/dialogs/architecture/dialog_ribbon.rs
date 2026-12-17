@@ -14,15 +14,20 @@ impl ArchitectureDialog {
             3 => 5,
             _ => 0,
         };
+        let (box_w, box_h) = if self.ribbon_tab == 1 {
+            (INSERT_BOX_W, INSERT_BOX_H)
+        } else {
+            (RIBBON_BOX_W, RIBBON_BOX_H)
+        };
         let row_width = if self.ribbon_tab == 0 {
             ui.available_width().max(900.0)
         } else {
-            button_count as f32 * RIBBON_BOX_W + button_count.saturating_sub(1) as f32 * RIBBON_GAP
+            button_count as f32 * box_w + button_count.saturating_sub(1) as f32 * RIBBON_GAP
         };
         ui.horizontal(|ui| {
             ui.add_space((ui.available_width() - row_width).max(0.0) * 0.5);
             ui.allocate_ui_with_layout(
-                egui::vec2(row_width, RIBBON_BOX_H + 4.0),
+                egui::vec2(row_width, box_h + 4.0),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(RIBBON_GAP, RIBBON_GAP);
@@ -42,7 +47,12 @@ impl ArchitectureDialog {
                                         self.canvas.redo(&mut self.graph);
                                     }
                                     QuickAction::Copy => {
-                                        self.canvas.copy_selection(&self.graph);
+                                        if self.canvas.copy_selection(&self.graph) {
+                                            let text = self.canvas.selected_text(&self.graph);
+                                            markd_ui_architecture::copy_text_to_system(
+                                                ui.ctx(), &text,
+                                            );
+                                        }
                                     }
                                     QuickAction::Paste => {
                                         self.canvas.paste_at_view_center(&mut self.graph);
@@ -66,6 +76,10 @@ impl ArchitectureDialog {
                                     }
                                     QuickAction::Cut => {
                                         if self.canvas.copy_selection(&self.graph) {
+                                            let text = self.canvas.selected_text(&self.graph);
+                                            markd_ui_architecture::copy_text_to_system(
+                                                ui.ctx(), &text,
+                                            );
                                             self.canvas.delete_selected_nodes(&mut self.graph);
                                         }
                                     }
@@ -570,18 +584,22 @@ impl ArchitectureDialog {
                         }
                         1 => {
                             let mut clicked = Vec::new();
-                            for kind in [
-                                InsertKind::BlankPage,
-                                InsertKind::CodeBlock,
-                                InsertKind::Latex,
-                                InsertKind::Link,
-                            ] {
-                                if ribbon_button(ui, kind.glyph(), kind.label(), true) {
-                                    clicked.push(kind);
-                                }
+                            let insert_size = egui::vec2(INSERT_BOX_W, INSERT_BOX_H);
+                            if svg_ribbon_button_sized(
+                                ui,
+                                &mut self.icon_cache,
+                                "arch:file-3-line",
+                                InsertKind::BlankPage.label(),
+                                insert_size,
+                                true,
+                            ) {
+                                clicked.push(InsertKind::BlankPage);
                             }
 
                             let grouped = [
+                                InsertKind::CodeBlock,
+                                InsertKind::Latex,
+                                InsertKind::Link,
                                 InsertKind::Template,
                                 InsertKind::Image,
                                 InsertKind::Chart,
@@ -590,11 +608,11 @@ impl ArchitectureDialog {
                                 InsertKind::Mermaid,
                             ];
                             let group_size = egui::vec2(
-                                grouped.len() as f32 * RIBBON_BOX_W
+                                grouped.len() as f32 * INSERT_BOX_W
                                     + (grouped.len() - 1) as f32 * RIBBON_GAP,
-                                RIBBON_BOX_H,
+                                INSERT_BOX_H,
                             );
-                            let padding = 4.0;
+                            let padding = INSERT_GROUP_PADDING;
                             let inner_size = egui::vec2(
                                 (group_size.x - padding * 2.0
                                     - (grouped.len() - 1) as f32 * RIBBON_GAP)
@@ -604,13 +622,25 @@ impl ArchitectureDialog {
                             let group_clicked = ribbon_group(ui, group_size, padding, |ui| {
                                 let mut clicked = Vec::new();
                                 for kind in grouped {
-                                    if ribbon_button_sized(
-                                        ui,
-                                        kind.glyph(),
-                                        kind.label(),
-                                        inner_size,
-                                        true,
-                                    ) {
+                                    let clicked_button = if kind == InsertKind::CodeBlock {
+                                        svg_ribbon_button_sized(
+                                            ui,
+                                            &mut self.icon_cache,
+                                            "arch:code-s-line",
+                                            kind.label(),
+                                            inner_size,
+                                            true,
+                                        )
+                                    } else {
+                                        ribbon_button_sized(
+                                            ui,
+                                            kind.glyph(),
+                                            kind.label(),
+                                            inner_size,
+                                            true,
+                                        )
+                                    };
+                                    if clicked_button {
                                         clicked.push(kind);
                                     }
                                 }
@@ -626,7 +656,13 @@ impl ArchitectureDialog {
                                 InsertKind::Watermark,
                                 InsertKind::Table,
                             ] {
-                                if ribbon_button(ui, kind.glyph(), kind.label(), true) {
+                                if ribbon_button_sized(
+                                    ui,
+                                    kind.glyph(),
+                                    kind.label(),
+                                    insert_size,
+                                    true,
+                                ) {
                                     clicked.push(kind);
                                 }
                             }
@@ -634,6 +670,8 @@ impl ArchitectureDialog {
                             for kind in clicked {
                                 if kind == InsertKind::BlankPage {
                                     self.apply_insert(InsertKind::BlankPage, "", None);
+                                } else if kind == InsertKind::CodeBlock {
+                                    self.apply_insert(InsertKind::CodeBlock, "", None);
                                 } else if kind == InsertKind::Image {
                                     if let Some(path) = rfd::FileDialog::new()
                                         .set_title("选择图片")

@@ -400,6 +400,7 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
     }
     icons! {
         "arch:file-copy-line" => "file-copy-line.svg",
+        "arch:settings-3-line" => "settings-3-line.svg",
         "arch:clipboard-line" => "clipboard-line.svg",
         "arch:arrow-go-back-line" => "arrow-go-back-line.svg",
         "arch:arrow-go-forward-line" => "arrow-go-forward-line.svg",
@@ -416,6 +417,8 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:line-color" => "line-color.svg",
         "arch:shadow" => "shadow.svg",
         "arch:brush" => "brush.svg",
+        "arch:file-3-line" => "file-3-line.svg",
+        "arch:code-s-line" => "code-s-line.svg",
     }
 }
 

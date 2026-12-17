@@ -79,14 +79,11 @@ impl ArchitectureDialog {
                 self.watermark.clear();
             }
             InsertKind::CodeBlock => {
-                self.insert_node(text, NodeShape::Rect);
-                let id = self.selected_style_nodes().first().copied();
-                if let Some(id) = id
-                    && let Some(node) = self.graph.node_mut(id)
-                {
-                    node.style.font_family = Some("等宽字体".to_string());
-                    node.style.fill = Some(egui::Color32::from_rgb(0xF3, 0xF4, 0xF6));
-                }
+                let _ = text;
+                self.canvas.add_code_node_at_center(
+                    &mut self.graph,
+                    &markd_ui_architecture::ArchitectureStyle::default(),
+                );
             }
             InsertKind::Latex => {
                 self.insert_node(text, NodeShape::Rounded);

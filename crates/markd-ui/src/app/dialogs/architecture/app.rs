@@ -273,8 +273,12 @@ impl MarkdApp {
                                     style: preset_style(item),
                                 }
                             });
-                            let canvas_response =
-                                d.canvas.show(&mut canvas_ui, &mut d.graph, &style);
+                            let canvas_response = d.canvas.show(
+                                &mut canvas_ui,
+                                &mut d.graph,
+                                &style,
+                                &mut d.icon_cache,
+                            );
                             if canvas_response.open_style_panel {
                                 d.ribbon_tab = 2;
                             }
@@ -624,7 +628,12 @@ impl MarkdApp {
                                             d.ribbon_tab = 2;
                                         }
                                         if ui.button("复制节点").clicked() {
-                                            d.canvas.copy_selection(&d.graph);
+                                            if d.canvas.copy_selection(&d.graph) {
+                                                let text = d.canvas.selected_text(&d.graph);
+                                                markd_ui_architecture::copy_text_to_system(
+                                                    ui.ctx(), &text,
+                                                );
+                                            }
                                         }
                                     });
                                 }

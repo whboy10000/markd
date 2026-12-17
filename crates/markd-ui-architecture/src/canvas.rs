@@ -11,8 +11,8 @@ use crate::{
     snap_node_position,
 };
 use egui::{
-    Align2, Color32, FontId, Key, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke,
-    StrokeKind, Vec2,
+    Align2, Color32, CursorIcon, FontId, Key, PointerButton, Pos2, Rect, Response, Sense, Shape,
+    Stroke, StrokeKind, Vec2,
     emath::TSTransform,
     pos2,
     text::{Galley, LayoutJob, TextFormat},
@@ -20,6 +20,67 @@ use egui::{
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+/// 代码节点八向控制点的视觉尺寸与命中半径；命中区刻意放大，保证拖拽可靠。
+const RESIZE_HANDLE_SIZE: f32 = 8.0;
+const RESIZE_HANDLE_HIT_RADIUS: f32 = 14.0;
+/// 代码节点最小尺寸：宽 5cm（25px/cm），高按一行代码 + 上下留白。
+const CODE_MIN_W: f32 = 125.0;
+const CODE_MIN_H: f32 = 36.0;
+
+/// 复制代码到系统剪贴板；测试环境不碰 NSPasteboard，只发 egui CopyText 命令。
+pub fn copy_text_to_system(ctx: &egui::Context, text: &str) -> bool {
+    #[cfg(test)]
+    {
+        ctx.copy_text(text.to_string());
+        true
+    }
+    #[cfg(not(test))]
+    {
+        let ok = arboard::Clipboard::new()
+            .and_then(|mut clip| clip.set_text(text.to_string()))
+            .is_ok();
+        // 同时发给 egui，保证集成层也能同步剪贴板状态。
+        ctx.copy_text(text.to_string());
+        ok
+    }
+}
+
+/// 代码节点设置里使用的开关按钮：左侧文字，右侧胶囊开关。
+fn code_switch(ui: &mut egui::Ui, label: &str, value: &mut bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(160.0, 24.0), Sense::click());
+    let pill = Rect::from_min_size(
+        pos2(rect.right() - 38.0, rect.center().y - 9.0),
+        vec2(34.0, 18.0),
+    );
+    let track = if *value {
+        Color32::from_rgb(0x2F, 0x6F, 0xED)
+    } else {
+        Color32::from_rgb(0xE5, 0xE7, 0xEB)
+    };
+    let knob = Color32::WHITE;
+    ui.painter().rect_filled(pill, 9.0, track);
+    let knob_x = if *value {
+        pill.right() - 9.0
+    } else {
+        pill.left() + 9.0
+    };
+    ui.painter()
+        .circle_filled(pos2(knob_x, pill.center().y), 7.0, knob);
+    ui.painter().text(
+        pos2(rect.left() + 2.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.0),
+        ui.visuals().text_color(),
+    );
+    let mut response = response.on_hover_cursor(CursorIcon::PointingHand);
+    if response.clicked() {
+        *value = !*value;
+        response.mark_changed();
+    }
+    response
+}
 
 fn decorated_text(node: &ArchNode) -> String {
     match node.style.list_style {
@@ -60,6 +121,18 @@ fn layout_text(
     painter.layout_job(job)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResizeHandle {
+    NorthWest,
+    North,
+    NorthEast,
+    East,
+    SouthEast,
+    South,
+    SouthWest,
+    West,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum DragState {
     /// 一起拖动所有已选节点；starts 记录各节点拖拽起点，primary 用于吸附判断。
@@ -90,6 +163,13 @@ enum DragState {
         id: FrameId,
         start: Vec2,
         applied: Vec2,
+    },
+    /// 拖动代码节点的八向缩放手柄。
+    Resize {
+        id: NodeId,
+        handle: ResizeHandle,
+        start_rect: Rect,
+        start_pointer: Vec2,
     },
     Pan,
 }
@@ -187,6 +267,10 @@ pub struct ArchitectureCanvas {
     rename_request: Option<NodeId>,
     /// 当前打开的右键菜单。
     context_menu: Option<ContextMenuState>,
+    /// 代码节点设置浮层是否展开。
+    code_settings_open: Option<NodeId>,
+    /// 复制成功轻提示的结束时间（egui 全局秒）。
+    copy_toast_until: Option<f64>,
     /// 右键菜单请求切换到样式页。
     open_style_panel_request: bool,
     /// 侧栏拖入时的落点预览。
@@ -214,7 +298,7 @@ impl Default for ArchitectureCanvas {
             auto_avoid: false,
             snap_enabled: true,
             grid_snap_enabled: false,
-            minimap_open: true,
+            minimap_open: false,
             background: CanvasBackground::Grid,
             drag: None,
             link: None,
@@ -224,6 +308,8 @@ impl Default for ArchitectureCanvas {
             style_brush: None,
             rename_request: None,
             context_menu: None,
+            code_settings_open: None,
+            copy_toast_until: None,
             open_style_panel_request: false,
             ghost: None,
             history: Vec::new(),
@@ -507,6 +593,37 @@ impl ArchitectureCanvas {
         id
     }
 
+    /// 插入代码块并立即进入原位编辑。
+    pub fn add_code_node_at_center(
+        &mut self,
+        graph: &mut ArchitectureGraph,
+        style: &ArchitectureStyle,
+    ) -> NodeId {
+        let (min, center) = self
+            .last_rect
+            .map(|r| (r.min, r.center()))
+            .unwrap_or((Pos2::ZERO, pos2(500.0, 300.0)));
+        let world = self.screen_to_world(min, center);
+        let size = vec2(320.0, 180.0);
+        self.push_history(graph);
+        let id = graph.add_node_with_size(world - size * 0.5, size, "", crate::NodeShape::Rect);
+        if let Some(node) = graph.node_mut(id) {
+            node.is_code_block = true;
+            node.code_language = "Plain Text".to_string();
+            node.code_show_line_numbers = false;
+            node.code_word_wrap = false;
+            node.style.font_family = Some("等宽字体".to_string());
+            node.style.font_size = Some(13.0);
+            node.style.fill = Some(Color32::from_rgb(0xF3, 0xF5, 0xF9));
+            node.style.text_color = Some(style.text);
+            node.style.h_align = Some(crate::TextAlignH::Left);
+            node.style.v_align = Some(crate::TextAlignV::Top);
+        }
+        self.select_single(id);
+        self.editing = None;
+        id
+    }
+
     /// 记录一次快照；后续 undo 会回到这里。连续相同快照不重复入栈。
     pub fn push_history(&mut self, graph: &ArchitectureGraph) {
         let src = graph.to_source();
@@ -668,6 +785,21 @@ impl ArchitectureCanvas {
         }
         self.clipboard = Some(GraphClipboard { nodes, edges });
         true
+    }
+
+    /// 选中节点的可复制文本；代码节点取代码正文，其余节点取节点文字。
+    pub fn selected_text(&self, graph: &ArchitectureGraph) -> String {
+        let ids: Vec<NodeId> = if self.selected_nodes.is_empty() {
+            self.selected.into_iter().collect()
+        } else {
+            self.selected_nodes.iter().copied().collect()
+        };
+        ids.iter()
+            .filter_map(|id| graph.node(*id))
+            .map(|node| node.text.clone())
+            .filter(|text| !text.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// Ctrl+V：以指针所在世界坐标为粘贴中心。
@@ -836,6 +968,7 @@ impl ArchitectureCanvas {
         ui: &mut egui::Ui,
         graph: &mut ArchitectureGraph,
         style: &ArchitectureStyle,
+        icon_cache: &mut markd_ui_icons::icons::IconCache,
     ) -> CanvasResponse {
         let (rect, response) = allocate_large_response(ui, Sense::click_and_drag());
         self.last_rect = Some(rect);
@@ -867,13 +1000,25 @@ impl ArchitectureCanvas {
         let minimap_rect = Self::minimap_rect(rect);
         let space_down = ui.input(|i| i.key_down(Key::Space));
 
-        if response.drag_started() {
+        if response.drag_started() && !response.double_clicked() {
+            // 任何画布拖动都先保存并退出文本编辑，避免 TextEdit 浮层停在旧位置。
+            self.commit_editing(graph);
             let pointer = response
                 .interact_pointer_pos()
                 .or_else(|| ui.input(|i| i.pointer.hover_pos()));
             if let Some(p) = pointer {
                 if self.minimap_open && minimap_rect.contains(p) {
                     self.jump_to_minimap(graph, rect, minimap_rect, p);
+                } else if let Some((id, handle)) = self.hit_resize_handle(graph, rect.min, p, RESIZE_HANDLE_HIT_RADIUS) {
+                    if let Some(node) = graph.node(id) {
+                        self.push_history(graph);
+                        self.drag = Some(DragState::Resize {
+                            id,
+                            handle,
+                            start_rect: node.rect(),
+                            start_pointer: self.screen_to_world(rect.min, p),
+                        });
+                    }
                 } else if let Some((edge_idx, waypoint_idx)) =
                     hit_waypoint(graph, p, rect.min, &transform, 9.0)
                 {
@@ -1046,7 +1191,68 @@ impl ArchitectureCanvas {
                         *applied = target;
                     }
                 }
+                Some(DragState::Resize {
+                    id,
+                    handle,
+                    start_rect,
+                    start_pointer,
+                }) => {
+                    if let (Some(world), Some(node)) =
+                        (dragged_world, graph.node_mut(id))
+                    {
+                        let delta = world - start_pointer;
+                        let mut min = start_rect.min;
+                        let mut max = start_rect.max;
+                        use ResizeHandle::*;
+                        match handle {
+                            NorthWest | West | SouthWest => {
+                                min.x = (min.x + delta.x).min(max.x - CODE_MIN_W);
+                            }
+                            _ => {}
+                        }
+                        match handle {
+                            NorthWest | North | NorthEast => {
+                                min.y = (min.y + delta.y).min(max.y - CODE_MIN_H);
+                            }
+                            _ => {}
+                        }
+                        match handle {
+                            NorthEast | East | SouthEast => {
+                                max.x = (max.x + delta.x).max(min.x + CODE_MIN_W);
+                            }
+                            _ => {}
+                        }
+                        match handle {
+                            SouthWest | South | SouthEast => {
+                                max.y = (max.y + delta.y).max(min.y + CODE_MIN_H);
+                            }
+                            _ => {}
+                        }
+                        if max.x - min.x < CODE_MIN_W {
+                            max.x = min.x + CODE_MIN_W;
+                        }
+                        if max.y - min.y < CODE_MIN_H {
+                            max.y = min.y + CODE_MIN_H;
+                        }
+                        let new_pos = vec2(min.x, min.y);
+                        let new_size = vec2(max.x - min.x, max.y - min.y);
+                        if (node.pos - new_pos).length() > 0.01 || (node.size - new_size).length() > 0.01 {
+                            node.pos = new_pos;
+                            node.size = new_size;
+                            changed = true;
+                        }
+                    }
+                }
                 Some(DragState::Pan) | None => self.pan += delta,
+            }
+            // 拖动过程中若仍处于编辑态，浮层必须跟着节点走。
+            if let Some(edit_id) = self.editing.as_ref().map(|edit| edit.id) {
+                let new_pos = graph
+                    .node(edit_id)
+                    .map(|node| self.world_to_screen(rect.min, node.pos));
+                if let (Some(edit), Some(pos)) = (self.editing.as_mut(), new_pos) {
+                    edit.pos = pos;
+                }
             }
             if self.link.is_some() {
                 let pointer = response
@@ -1183,6 +1389,9 @@ impl ArchitectureCanvas {
 
         if response.clicked() {
             self.context_menu = None;
+            if !response.double_clicked() {
+                self.commit_editing(graph);
+            }
             let p = response
                 .interact_pointer_pos()
                 .or_else(|| ui.input(|i| i.pointer.hover_pos()));
@@ -1207,6 +1416,42 @@ impl ArchitectureCanvas {
             }
         }
 
+        // 代码节点：单击/拖动是选择状态（四向移动）；八向控制点显示对应缩放光标；双击后由 TextEdit 接管。
+        let editing_id = self.editing.as_ref().map(|edit| edit.id);
+        let resize_cursor = |handle: ResizeHandle| match handle {
+            ResizeHandle::NorthWest | ResizeHandle::SouthEast => CursorIcon::ResizeNwSe,
+            ResizeHandle::NorthEast | ResizeHandle::SouthWest => CursorIcon::ResizeNeSw,
+            ResizeHandle::North | ResizeHandle::South => CursorIcon::ResizeVertical,
+            ResizeHandle::East | ResizeHandle::West => CursorIcon::ResizeHorizontal,
+        };
+        if response.hovered() && !space_down {
+            if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
+                let world = self.screen_to_world(rect.min, p);
+                let resize_hit = self.hit_resize_handle(graph, rect.min, p, RESIZE_HANDLE_HIT_RADIUS);
+                let on_code = graph.hit_node(world).is_some_and(|id| {
+                    graph.node(id).is_some_and(|node| node.is_code_block)
+                        && editing_id != Some(id)
+                });
+                if let Some((_, handle)) = resize_hit {
+                    ui.ctx().set_cursor_icon(resize_cursor(handle));
+                } else if on_code {
+                    ui.ctx().set_cursor_icon(CursorIcon::Move);
+                } else if self.editing.is_some() {
+                    // 代码框外不再保留文本输入光标。
+                    ui.ctx().set_cursor_icon(CursorIcon::Default);
+                }
+            }
+        }
+        match self.drag {
+            Some(DragState::Resize { handle, .. }) => {
+                ui.ctx().set_cursor_icon(resize_cursor(handle));
+            }
+            Some(DragState::Node { .. }) => {
+                ui.ctx().set_cursor_icon(CursorIcon::Move);
+            }
+            _ => {}
+        }
+
         Self::draw_background(&painter, rect, style, self.pan, self.zoom, self.background);
         Self::draw_frames(&painter, graph, style, self);
         Self::draw_groups(&painter, graph, style, self);
@@ -1227,6 +1472,8 @@ impl ArchitectureCanvas {
         if self.minimap_open {
             Self::draw_minimap(&painter, graph, style, self, rect, minimap_rect);
         }
+        self.show_code_toolbar(ui, graph, icon_cache);
+        self.show_copy_toast(ui, rect);
         self.show_text_editor(ui, graph, style);
         self.show_label_editor(ui, graph);
         changed |= self.show_context_menu(ui, graph);
@@ -1328,6 +1575,21 @@ impl ArchitectureCanvas {
         );
     }
 
+    fn commit_editing(&mut self, graph: &mut ArchitectureGraph) {
+        let Some(edit) = self.editing.take() else {
+            return;
+        };
+        let changed = graph
+            .node(edit.id)
+            .is_some_and(|node| node.text != edit.buffer);
+        if changed {
+            self.push_history(graph);
+            if let Some(node) = graph.node_mut(edit.id) {
+                node.text = edit.buffer;
+            }
+        }
+    }
+
     /// 双击节点后直接在节点原位编辑，不再弹出独立窗口。
     fn show_text_editor(
         &mut self,
@@ -1338,47 +1600,95 @@ impl ArchitectureCanvas {
         let mut commit = None;
         let mut cancel = false;
         if let Some(edit) = self.editing.as_mut() {
-            let node = graph.node(edit.id);
-            let size = node
-                .map(|node| node.size * self.zoom)
-                .unwrap_or(vec2(96.0, 48.0));
-            let font_size = node
-                .and_then(|node| node.style.font_size)
-                .unwrap_or(style.font_size)
-                * self.zoom;
-            let text_color = node
-                .and_then(|node| node.style.text_color)
-                .unwrap_or(style.text);
-            let text_align = match node
-                .and_then(|node| node.style.h_align)
-                .unwrap_or(crate::TextAlignH::Center)
-            {
-                crate::TextAlignH::Left => egui::Align2::LEFT_CENTER,
-                crate::TextAlignH::Right => egui::Align2::RIGHT_CENTER,
-                crate::TextAlignH::Center => egui::Align2::CENTER_CENTER,
-            };
+            let info = graph.node(edit.id).map(|node| {
+                (
+                    node.is_code_block,
+                    node.size * self.zoom,
+                    node.style.font_size.unwrap_or(style.font_size) * self.zoom,
+                    node.style.text_color.unwrap_or(style.text),
+                    node.style.h_align.unwrap_or(crate::TextAlignH::Center),
+                    node.code_show_line_numbers,
+                    node.code_word_wrap,
+                )
+            });
+            let (is_code, size, font_size, text_color, text_align, show_lines, word_wrap) = info
+                .unwrap_or((
+                    false,
+                    vec2(96.0, 48.0),
+                    style.font_size * self.zoom,
+                    style.text,
+                    crate::TextAlignH::Center,
+                    false,
+                    true,
+                ));
             let rect = Rect::from_min_size(edit.pos, size);
             let confirm;
-            let mut editor_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(rect)
-                    .layout(egui::Layout::top_down(egui::Align::Min)),
-            );
-            {
+            if is_code {
+                let gutter = if show_lines { 30.0 * self.zoom } else { 8.0 * self.zoom };
+                let padding = 6.0 * self.zoom;
+                let code_rect = Rect::from_min_max(
+                    rect.min + vec2(gutter, padding),
+                    rect.max - vec2(padding, padding),
+                );
+                if show_lines {
+                    let line_h = font_size * 1.5;
+                    for (i, _) in edit.buffer.lines().enumerate() {
+                        ui.painter().text(
+                            pos2(rect.left() + padding, code_rect.top() + i as f32 * line_h),
+                            Align2::LEFT_TOP,
+                            (i + 1).to_string(),
+                            FontId::monospace(font_size * 0.85),
+                            text_color.gamma_multiply(0.5),
+                        );
+                    }
+                }
+                let mut editor_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(code_rect)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
                 editor_ui.style_mut().visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
                 editor_ui.style_mut().visuals.widgets.hovered.bg_fill = Color32::TRANSPARENT;
                 editor_ui.style_mut().visuals.widgets.active.bg_fill = Color32::TRANSPARENT;
-                let response = editor_ui.add_sized(
-                    rect.size(),
-                    egui::TextEdit::singleline(&mut edit.buffer)
-                        .frame(egui::Frame::new())
-                        .font(FontId::proportional(font_size))
-                        .text_color(text_color)
-                        .align(text_align),
-                );
+                let mut edit_box = egui::TextEdit::multiline(&mut edit.buffer)
+                    .frame(egui::Frame::new())
+                    .font(FontId::monospace(font_size))
+                    .text_color(text_color)
+                    .hint_text("在此输入代码");
+                if !word_wrap {
+                    edit_box = edit_box.clip_text(true);
+                }
+                let response = editor_ui.add_sized(code_rect.size(), edit_box);
                 response.request_focus();
-                confirm = response.lost_focus() || editor_ui.input(|i| i.key_pressed(Key::Enter));
-                cancel = editor_ui.input(|i| i.key_pressed(Key::Escape));
+                confirm = response.lost_focus();
+            } else {
+                let text_align = match text_align {
+                    crate::TextAlignH::Left => egui::Align2::LEFT_CENTER,
+                    crate::TextAlignH::Right => egui::Align2::RIGHT_CENTER,
+                    crate::TextAlignH::Center => egui::Align2::CENTER_CENTER,
+                };
+                let mut editor_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(rect)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                {
+                    editor_ui.style_mut().visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
+                    editor_ui.style_mut().visuals.widgets.hovered.bg_fill = Color32::TRANSPARENT;
+                    editor_ui.style_mut().visuals.widgets.active.bg_fill = Color32::TRANSPARENT;
+                    let response = editor_ui.add_sized(
+                        rect.size(),
+                        egui::TextEdit::singleline(&mut edit.buffer)
+                            .frame(egui::Frame::new())
+                            .font(FontId::proportional(font_size))
+                            .text_color(text_color)
+                            .align(text_align),
+                    );
+                    response.request_focus();
+                    confirm = response.lost_focus()
+                        || editor_ui.input(|i| i.key_pressed(Key::Enter));
+                    cancel = editor_ui.input(|i| i.key_pressed(Key::Escape));
+                }
             }
             if confirm && !cancel {
                 commit = Some((edit.id, edit.buffer.clone()));
@@ -1432,6 +1742,179 @@ impl ArchitectureCanvas {
         }
     }
 
+    fn show_copy_toast(&mut self, ui: &mut egui::Ui, canvas_rect: Rect) {
+        let Some(until) = self.copy_toast_until else {
+            return;
+        };
+        let now = ui.ctx().input(|i| i.time);
+        if now >= until {
+            self.copy_toast_until = None;
+            return;
+        }
+        let green = Color32::from_rgb(0x2E, 0xA3, 0x5C);
+        let bg = Color32::from_rgb(0xEC, 0xF9, 0xF0);
+        egui::Window::new("复制成功轻提示")
+            .current_pos(pos2(canvas_rect.left() + 12.0, canvas_rect.top() + 12.0))
+            .title_bar(false)
+            .resizable(false)
+            .collapsible(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(bg)
+                    .stroke(Stroke::new(1.0, green))
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(12, 6)),
+            )
+            .show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    let (icon_rect, _) =
+                        ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                    let c = icon_rect.center();
+                    ui.painter().circle_filled(c, 8.0, green);
+                    ui.painter().line_segment(
+                        [c + vec2(-3.5, 0.5), c + vec2(-1.0, 3.0)],
+                        Stroke::new(1.6, Color32::WHITE),
+                    );
+                    ui.painter().line_segment(
+                        [c + vec2(-1.0, 3.0), c + vec2(4.0, -3.0)],
+                        Stroke::new(1.6, Color32::WHITE),
+                    );
+                    ui.label(
+                        egui::RichText::new("复制成功")
+                            .color(green)
+                            .size(14.0)
+                            .strong(),
+                    );
+                });
+            });
+    }
+
+    fn show_code_toolbar(
+        &mut self,
+        ui: &mut egui::Ui,
+        graph: &mut ArchitectureGraph,
+        icon_cache: &mut markd_ui_icons::icons::IconCache,
+    ) {
+        let Some(id) = self.selected_nodes.iter().copied().chain(self.selected).find(|id| {
+            graph.node(*id).is_some_and(|node| node.is_code_block)
+        }) else {
+            self.code_settings_open = None;
+            return;
+        };
+        let Some(node) = graph.node(id) else {
+            return;
+        };
+        let min = rect_min(self);
+        let node_rect = Rect::from_min_size(
+            self.world_to_screen(min, node.pos),
+            node.size * self.zoom,
+        );
+        let toolbar_pos = pos2(node_rect.left(), node_rect.top() - 40.0);
+        let languages = [
+            "Plain Text",
+            "Rust",
+            "Python",
+            "JavaScript",
+            "TypeScript",
+            "Go",
+            "JSON",
+            "SQL",
+            "Shell",
+            "Markdown",
+        ];
+        let mut language = node.code_language.clone();
+        let mut copy = false;
+        let mut settings_clicked = false;
+        let mut settings_anchor: Option<Pos2> = None;
+        egui::Window::new("代码节点工具")
+            .current_pos(toolbar_pos)
+            .resizable(false)
+            .collapsible(false)
+            .title_bar(false)
+            .show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("architecture_code_language")
+                        .selected_text(language.clone())
+                        .width(96.0)
+                        .show_ui(ui, |ui| {
+                            for item in languages {
+                                if ui.selectable_label(language == item, item).clicked() {
+                                    language = item.to_string();
+                                }
+                            }
+                        });
+                    let fg = ui.visuals().widgets.active.fg_stroke.color;
+                    let (copy_rect, copy_response) =
+                        ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+                    icon_cache.paint_ui(
+                        ui,
+                        copy_rect,
+                        "arch:file-copy-line",
+                        16.0,
+                        fg,
+                    );
+                    if copy_response.on_hover_text("复制代码").clicked() {
+                        copy = true;
+                    }
+                    let (settings_rect, settings_response) =
+                        ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+                    icon_cache.paint_ui(
+                        ui,
+                        settings_rect,
+                        "arch:settings-3-line",
+                        16.0,
+                        fg,
+                    );
+                    settings_anchor = Some(settings_response.rect.right_top());
+                    if settings_response.on_hover_text("设置").clicked() {
+                        settings_clicked = true;
+                    }
+                });
+            });
+        if language != node.code_language {
+            self.push_history(graph);
+            if let Some(node) = graph.node_mut(id) {
+                node.code_language = language;
+            }
+        }
+        if copy {
+            let text = graph.node(id).map(|n| n.text.clone()).unwrap_or_default();
+            copy_text_to_system(ui.ctx(), &text);
+            self.copy_toast_until = Some(ui.ctx().input(|i| i.time) + 1.6);
+        }
+        if settings_clicked {
+            self.code_settings_open = if self.code_settings_open == Some(id) {
+                None
+            } else {
+                Some(id)
+            };
+        }
+        if self.code_settings_open == Some(id) {
+            let mut wrap = graph.node(id).map(|n| n.code_word_wrap).unwrap_or(false);
+            let mut numbers = graph.node(id).map(|n| n.code_show_line_numbers).unwrap_or(false);
+            let mut changed = false;
+            let settings_pos = settings_anchor
+                .map(|p| p + vec2(4.0, -2.0))
+                .unwrap_or(toolbar_pos + vec2(160.0, -2.0));
+            egui::Window::new("代码节点设置")
+                .current_pos(settings_pos)
+                .resizable(false)
+                .collapsible(false)
+                .title_bar(false)
+                .show(ui.ctx(), |ui| {
+                    changed |= code_switch(ui, "自动换行", &mut wrap).clicked();
+                    changed |= code_switch(ui, "显示行号", &mut numbers).clicked();
+                });
+            if changed {
+                self.push_history(graph);
+                if let Some(node) = graph.node_mut(id) {
+                    node.code_word_wrap = wrap;
+                    node.code_show_line_numbers = numbers;
+                }
+            }
+        }
+    }
+
     fn show_context_menu(&mut self, ui: &mut egui::Ui, graph: &mut ArchitectureGraph) -> bool {
         let Some(menu) = self.context_menu.clone() else {
             return false;
@@ -1459,7 +1942,10 @@ impl ArchitectureCanvas {
                         close = true;
                     }
                     if ui.button("复制到剪贴板").clicked() {
+                        let text = self.selected_text(graph);
                         self.copy_selection(graph);
+                        copy_text_to_system(ui.ctx(), &text);
+                        self.copy_toast_until = Some(ui.ctx().input(|i| i.time) + 1.6);
                         close = true;
                     }
                     if ui.button("编辑样式").clicked() {
@@ -1640,6 +2126,51 @@ impl ArchitectureCanvas {
             }
             _ => {}
         }
+    }
+
+    fn resize_handle_positions(rect: Rect) -> [(ResizeHandle, Pos2); 8] {
+        let left = rect.left();
+        let right = rect.right();
+        let top = rect.top();
+        let bottom = rect.bottom();
+        let cx = rect.center().x;
+        let cy = rect.center().y;
+        [
+            (ResizeHandle::NorthWest, pos2(left, top)),
+            (ResizeHandle::North, pos2(cx, top)),
+            (ResizeHandle::NorthEast, pos2(right, top)),
+            (ResizeHandle::East, pos2(right, cy)),
+            (ResizeHandle::SouthEast, pos2(right, bottom)),
+            (ResizeHandle::South, pos2(cx, bottom)),
+            (ResizeHandle::SouthWest, pos2(left, bottom)),
+            (ResizeHandle::West, pos2(left, cy)),
+        ]
+    }
+
+    fn hit_resize_handle(
+        &self,
+        graph: &ArchitectureGraph,
+        min: Pos2,
+        pointer: Pos2,
+        radius: f32,
+    ) -> Option<(NodeId, ResizeHandle)> {
+        for id in self.selected_nodes.iter().copied().chain(self.selected) {
+            let node = graph.node(id)?;
+            if !node.is_code_block {
+                continue;
+            }
+            let screen = Rect::from_min_size(
+                self.world_to_screen(min, node.pos),
+                node.size * self.zoom,
+            )
+            .expand(4.0);
+            for (handle, pos) in Self::resize_handle_positions(screen) {
+                if (pos - pointer).length() <= radius {
+                    return Some((id, handle));
+                }
+            }
+        }
+        None
     }
 
     fn draw_dashed_rect(painter: &egui::Painter, rect: Rect, stroke: Stroke) {
@@ -2031,6 +2562,53 @@ impl ArchitectureCanvas {
         }
     }
 
+    fn draw_code_text(
+        painter: &egui::Painter,
+        rect: Rect,
+        node: &crate::ArchNode,
+        style: &ArchitectureStyle,
+        zoom: f32,
+    ) {
+        let font_size = node
+            .style
+            .font_size
+            .unwrap_or(13.0)
+            .clamp(8.0, 24.0)
+            * zoom.clamp(0.5, 2.0);
+        let color = node.style.text_color.unwrap_or(style.text);
+        let font = FontId::monospace(font_size);
+        let padding = 6.0 * zoom;
+        let gutter = if node.code_show_line_numbers {
+            28.0 * zoom
+        } else {
+            padding
+        };
+        let text_left = rect.left() + gutter;
+        let wrap = if node.code_word_wrap {
+            (rect.right() - text_left - padding).max(20.0)
+        } else {
+            f32::INFINITY
+        };
+        let mut y = rect.top() + padding;
+        for (index, line) in node.text.lines().enumerate() {
+            if node.code_show_line_numbers {
+                painter.text(
+                    pos2(rect.left() + padding, y),
+                    Align2::LEFT_TOP,
+                    (index + 1).to_string(),
+                    FontId::monospace(font_size * 0.85),
+                    color.gamma_multiply(0.5),
+                );
+            }
+            let galley = layout_text(painter, line.to_string(), font.clone(), color, wrap, 0.0);
+            painter.galley(pos2(text_left, y), galley.clone(), color);
+            y += galley.size().y.max(font_size * 1.4);
+            if y > rect.bottom() - padding {
+                break;
+            }
+        }
+    }
+
     fn draw_node_text(
         painter: &egui::Painter,
         rect: Rect,
@@ -2039,6 +2617,11 @@ impl ArchitectureCanvas {
         zoom: f32,
     ) {
         use crate::{TextAlignH, TextAlignV, TextDirection, TextWarp};
+
+        if node.is_code_block {
+            Self::draw_code_text(painter, rect, node, style, zoom);
+            return;
+        }
 
         if let Some(warp) = node.style.text_warp
             && warp != TextWarp::None
@@ -2312,13 +2895,26 @@ impl ArchitectureCanvas {
             }
             let top_left = canvas.world_to_screen(min, node.pos);
             let rect = Rect::from_min_size(top_left, node.size * canvas.zoom);
-            let fill = node.style.fill.unwrap_or_else(|| style.fill(node.shape));
+            let code_fill = Color32::from_rgb(0xF3, 0xF5, 0xF9);
+            let fill = if node.is_code_block {
+                code_fill
+            } else {
+                node.style.fill.unwrap_or_else(|| style.fill(node.shape))
+            };
             let stroke_color = node
                 .style
                 .stroke
                 .unwrap_or_else(|| style.stroke(node.shape));
-            let shadow_color = node.style.shadow.unwrap_or(style.shadow);
-            let stroke = Stroke::new(node.style.stroke_width.unwrap_or(2.0), stroke_color);
+            let shadow_color = if node.is_code_block {
+                Color32::TRANSPARENT
+            } else {
+                node.style.shadow.unwrap_or(style.shadow)
+            };
+            let stroke = if node.is_code_block {
+                Stroke::NONE
+            } else {
+                Stroke::new(node.style.stroke_width.unwrap_or(2.0), stroke_color)
+            };
             let scale = canvas.zoom.clamp(0.6, 1.4);
             let shadow_shift = node
                 .style
@@ -2632,21 +3228,41 @@ impl ArchitectureCanvas {
             }
 
             if canvas.selected == Some(id) {
-                painter.rect_stroke(
-                    rect.expand(4.0),
-                    style.corner_radius + 3.0,
-                    Stroke::new(2.0, style.selection),
-                    StrokeKind::Outside,
-                );
+                if node.is_code_block {
+                    Self::draw_dashed_rect(
+                        &painter,
+                        rect.expand(4.0),
+                        Stroke::new(1.5, style.selection),
+                    );
+                } else {
+                    painter.rect_stroke(
+                        rect.expand(4.0),
+                        style.corner_radius + 3.0,
+                        Stroke::new(2.0, style.selection),
+                        StrokeKind::Outside,
+                    );
+                }
             }
 
-            if show_anchors {
+            if show_anchors && !node.is_code_block {
                 for side in AnchorSide::all() {
                     let w = crate::anchor_pos(node, side);
                     let p = canvas.world_to_screen(min, w);
                     let r = 4.0 * canvas.zoom.clamp(0.7, 1.3);
                     painter.circle_filled(p, r, style.anchor_fill);
                     painter.circle_stroke(p, r, Stroke::new(1.5, style.anchor_stroke));
+                }
+            }
+            if node.is_code_block && canvas.selected == Some(id) {
+                for (_, pos) in Self::resize_handle_positions(rect.expand(4.0)) {
+                    let handle = Rect::from_center_size(pos, vec2(RESIZE_HANDLE_SIZE, RESIZE_HANDLE_SIZE));
+                    painter.rect_filled(handle, 0.0, Color32::WHITE);
+                    painter.rect_stroke(
+                        handle,
+                        0.0,
+                        Stroke::new(1.5, style.selection),
+                        StrokeKind::Inside,
+                    );
                 }
             }
         }

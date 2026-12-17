@@ -2182,8 +2182,10 @@ dependencies = [
 name = "markd-ui-architecture"
 version = "2026.12.11"
 dependencies = [
+ "arboard",
  "egui",
  "image",
+ "markd-ui-icons",
  "resvg",
  "slotmap",
 ]

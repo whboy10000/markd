@@ -36,6 +36,12 @@ const RIBBON_GAP: f32 = 2.0;
 const RIBBON_ICON_H: f32 = 30.0;
 const RIBBON_TEXT_H: f32 = 50.0;
 const RIBBON_BOX_H: f32 = RIBBON_ICON_H + RIBBON_TEXT_H;
+/// 插入页统一按钮尺寸：2.0cm×2.2cm，沿用 Ribbon 现有的 25px/cm 比例。
+const INSERT_BOX_W: f32 = 2.0 * 25.0;
+const INSERT_BOX_H: f32 = 2.2 * 25.0;
+const INSERT_ICON_SIZE: f32 = 22.0;
+const INSERT_FONT_SIZE: f32 = 9.5;
+const INSERT_GROUP_PADDING: f32 = 3.0;
 /// 字体与段落组合面板：约 10cm×2cm。
 const TYPO_BOX_W: f32 = 356.0;
 const TYPO_BOX_H: f32 = 82.0;

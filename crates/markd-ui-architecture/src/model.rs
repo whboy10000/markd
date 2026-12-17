@@ -575,6 +575,11 @@ pub struct ArchNode {
     pub text: String,
     /// 样式面板写入的覆盖值；不写就走形状默认色。
     pub style: NodeStyleOverride,
+    /// 代码块节点：画布内直接编辑，带语言条与行号/换行设置。
+    pub is_code_block: bool,
+    pub code_language: String,
+    pub code_show_line_numbers: bool,
+    pub code_word_wrap: bool,
 }
 
 impl ArchNode {
@@ -585,6 +590,10 @@ impl ArchNode {
             shape,
             text: text.into(),
             style: NodeStyleOverride::default(),
+            is_code_block: false,
+            code_language: "Plain Text".to_string(),
+            code_show_line_numbers: false,
+            code_word_wrap: false,
         }
     }
 

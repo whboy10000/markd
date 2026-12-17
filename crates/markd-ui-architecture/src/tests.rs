@@ -2,6 +2,26 @@ use super::*;
 use egui::{Color32, Pos2, Rect, Vec2, emath::TSTransform, pos2, vec2};
 
 #[test]
+fn code_block_node_roundtrips_through_source() {
+    let mut graph = ArchitectureGraph::new();
+    let id = graph.add_node(Vec2::new(10.0, 20.0), "ignored", NodeShape::Rect);
+    if let Some(node) = graph.node_mut(id) {
+        node.is_code_block = true;
+        node.code_language = "Rust".to_string();
+        node.code_show_line_numbers = false;
+        node.code_word_wrap = true;
+        node.text = "fn main() {\n    println!(\"hi\");\n}".to_string();
+    }
+    let parsed = ArchitectureGraph::from_source(&graph.to_source());
+    let node = parsed.node(id).unwrap();
+    assert!(node.is_code_block);
+    assert_eq!(node.code_language, "Rust");
+    assert!(!node.code_show_line_numbers);
+    assert!(node.code_word_wrap);
+    assert_eq!(node.text, "fn main() {\n    println!(\"hi\");\n}");
+}
+
+#[test]
 fn text_style_roundtrips_through_source() {
     let mut graph = ArchitectureGraph::sample();
     let id = graph.nodes().next().unwrap().0;

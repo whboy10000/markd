@@ -112,12 +112,23 @@ impl ArchitectureGraph {
                 fmt_f32(node.size.x),
                 fmt_f32(node.size.y),
                 node.shape.as_token(),
-                if node.text.trim().is_empty() {
+                if node.is_code_block {
+                    "代码块"
+                } else if node.text.trim().is_empty() {
                     "节点"
                 } else {
                     node.text.trim()
                 }
             ));
+            if node.is_code_block {
+                lines.push(format!(
+                    "@code {local} {} {} {} {}",
+                    node.code_language.replace(' ', "_"),
+                    if node.code_show_line_numbers { "on" } else { "off" },
+                    if node.code_word_wrap { "on" } else { "off" },
+                    node.text.replace('\n', "\\n")
+                ));
+            }
             if !node.style.is_empty() {
                 lines.push(format!(
                     "@style {local} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
@@ -218,6 +229,7 @@ impl ArchitectureGraph {
         let mut frame_lines: Vec<(&str, FrameKind, Vec2, Vec2, String)> = Vec::new();
         let mut group_lines: Vec<(&str, bool, Vec<&str>, String)> = Vec::new();
         let mut style_lines: Vec<(&str, NodeStyleOverride)> = Vec::new();
+        let mut code_lines: Vec<(&str, String, bool, bool, String)> = Vec::new();
 
         for line in source.lines() {
             let line = line.trim();
@@ -304,6 +316,26 @@ impl ArchitectureGraph {
                             line_height,
                             letter_spacing,
                         },
+                    ));
+                }
+                Some("@code") => {
+                    let mut p = line.splitn(6, ' ');
+                    p.next();
+                    let (Some(local), Some(language), Some(numbers), Some(wrap), Some(text)) = (
+                        p.next(),
+                        p.next(),
+                        p.next(),
+                        p.next(),
+                        p.next(),
+                    ) else {
+                        continue;
+                    };
+                    code_lines.push((
+                        local,
+                        language.replace('_', " "),
+                        numbers == "on",
+                        wrap == "on",
+                        text.replace("\\n", "\n"),
                     ));
                 }
                 Some("@edge") => {
@@ -397,6 +429,17 @@ impl ArchitectureGraph {
             if let Some(id) = ids.get(local) {
                 if let Some(node) = graph.node_mut(*id) {
                     node.style = style;
+                }
+            }
+        }
+        for (local, language, numbers, wrap, text) in code_lines {
+            if let Some(id) = ids.get(local) {
+                if let Some(node) = graph.node_mut(*id) {
+                    node.is_code_block = true;
+                    node.code_language = language;
+                    node.code_show_line_numbers = numbers;
+                    node.code_word_wrap = wrap;
+                    node.text = text;
                 }
             }
         }

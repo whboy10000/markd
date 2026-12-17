@@ -163,6 +163,27 @@ fn architecture_insert_tab_has_sixteen_actions() {
 }
 
 #[test]
+fn architecture_insert_code_block_uses_canvas_editor() {
+    use crate::app::dialogs::architecture::InsertKind;
+
+    let mut app = test_app();
+    let dialog = &mut app.architecture_dialog;
+    let before = dialog.graph.node_count();
+    dialog.apply_insert(InsertKind::CodeBlock, "", None);
+    assert_eq!(dialog.graph.node_count(), before + 1);
+    assert!(dialog
+        .graph
+        .nodes()
+        .any(|(_, node)| {
+            node.is_code_block
+                && node.code_language == "Plain Text"
+                && !node.code_show_line_numbers
+                && !node.code_word_wrap
+        }));
+    assert!(dialog.insert_kind.is_none());
+}
+
+#[test]
 fn architecture_insert_actions_change_graph_state() {
     use crate::app::dialogs::architecture::InsertKind;
 
