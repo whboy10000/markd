@@ -125,9 +125,11 @@ pub enum ShapeGlyph {
     UmlFork,
     /// 注记（Comment）：卷角便签 + 折角。
     UmlNote,
-    /// 泳道（活动图分区）：纵向分栏的矩形。
+    /// 活动分区（UML 2.5.1 ActivityPartition，纵向）：纵向分栏的矩形。
     UmlSwimlane,
-    /// 池（活动图）：带左侧标题栏的大矩形。
+    /// 活动分区（UML 2.5.1 ActivityPartition）：带左侧标题栏的大矩形。
+    /// 变体名沿用历史的 UmlPool（"池"是 BPMN 术语）以兼容旧 @glyph token，
+    /// 语义按 UML 活动分区使用。
     UmlPool,
     // —— UML 补充符号（按参考图整理，代码绘制，风格与上面统一）——
     /// 状态（状态机图）：圆角矩形带一条状态名分隔栏。
@@ -144,7 +146,8 @@ pub enum ShapeGlyph {
     UmlControl,
     /// 实体对象（鲁棒性）：圆带双下划线。
     UmlEntity,
-    /// 销毁/终止（时序）：叉号 X。
+    /// 流终止节点（活动）：圆圈带 X（UML 2.5.1 FlowFinalNode，只结束当前路径）。
+    /// 变体名沿用历史的 UmlDestroy 以兼容旧 @glyph token，画法已改为标准 FlowFinal。
     UmlDestroy,
     /// 自调用消息（时序）：去而复返的回环箭头。
     UmlSelfMessage,
@@ -168,8 +171,20 @@ pub enum ShapeGlyph {
     UmlSignal,
     /// 对象节点（活动）：普通矩形（对象流节点）。
     UmlObject,
-    /// 中断 / 异常（活动）：闪电折线。
+    /// 接受时间事件（活动）：沙漏（UML 2.5.1 AcceptTimeEventAction）。
+    /// 变体名沿用历史的 UmlInterrupt 以兼容旧 @glyph token，画法已改为标准沙漏。
     UmlInterrupt,
+    // —— 补齐 UML 2.5.1 活动图标准节点 ——
+    /// 合并节点（活动）：菱形，与 Decision 同形（多入一出）。
+    UmlMerge,
+    /// 汇合节点（活动）：横条，与 Fork 同形（多入一出）。
+    UmlJoin,
+    /// 发送信号动作（活动）：凸五边形。
+    UmlSendSignal,
+    /// 接受事件动作（活动）：凹五边形。
+    UmlAcceptEvent,
+    /// 系统边界（用例）：矩形框，包裹用例与参与者。
+    UmlSystemBoundary,
 }
 
 impl Default for ShapeGlyph {
@@ -266,6 +281,11 @@ impl ShapeGlyph {
             Self::UmlSignal => "uml_signal".into(),
             Self::UmlObject => "uml_object".into(),
             Self::UmlInterrupt => "uml_interrupt".into(),
+            Self::UmlMerge => "uml_merge".into(),
+            Self::UmlJoin => "uml_join".into(),
+            Self::UmlSendSignal => "uml_send_signal".into(),
+            Self::UmlAcceptEvent => "uml_accept_event".into(),
+            Self::UmlSystemBoundary => "uml_system_boundary".into(),
         }
     }
 
@@ -384,6 +404,11 @@ impl ShapeGlyph {
             "uml_signal" | "uml-signal" => Self::UmlSignal,
             "uml_object" | "uml-object" => Self::UmlObject,
             "uml_interrupt" | "uml-interrupt" => Self::UmlInterrupt,
+            "uml_merge" | "uml-merge" => Self::UmlMerge,
+            "uml_join" | "uml-join" => Self::UmlJoin,
+            "uml_send_signal" | "uml-send-signal" => Self::UmlSendSignal,
+            "uml_accept_event" | "uml-accept-event" => Self::UmlAcceptEvent,
+            "uml_system_boundary" | "uml-system-boundary" => Self::UmlSystemBoundary,
             _ => return None,
         })
     }
@@ -542,10 +567,16 @@ pub fn glyph_polygon(glyph: ShapeGlyph, rect: Rect) -> Vec<Pos2> {
         ShapeGlyph::PentagonDown => norm(rect, PENTAGON_DOWN),
         ShapeGlyph::ArrowRight => norm(rect, ARROW_RIGHT),
         ShapeGlyph::UmlAggregation | ShapeGlyph::UmlComposition | ShapeGlyph::UmlDecision
-        | ShapeGlyph::UmlChoice => {
+        | ShapeGlyph::UmlChoice | ShapeGlyph::UmlMerge => {
             norm(rect, &[(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)])
         }
         ShapeGlyph::UmlGeneralization => norm(rect, &[(0.5, 0.0), (1.0, 0.9), (0.0, 0.9)]),
+        ShapeGlyph::UmlSendSignal => norm(rect, &[
+            (0.0, 0.0), (0.68, 0.0), (1.0, 0.5), (0.68, 1.0), (0.0, 1.0),
+        ]),
+        ShapeGlyph::UmlAcceptEvent => norm(rect, &[
+            (0.0, 0.0), (1.0, 0.0), (0.68, 0.5), (1.0, 1.0), (0.0, 1.0),
+        ]),
         ShapeGlyph::UmlNote => vec![
             rect.left_top(),
             pos2(rect.right() - rect.width().min(rect.height()) * 0.24, rect.top()),
@@ -563,7 +594,8 @@ pub fn glyph_polygon(glyph: ShapeGlyph, rect: Rect) -> Vec<Pos2> {
         | ShapeGlyph::UmlDependency | ShapeGlyph::UmlActor | ShapeGlyph::UmlLifeline
         | ShapeGlyph::UmlActivation | ShapeGlyph::UmlMessage | ShapeGlyph::UmlUseCase
         | ShapeGlyph::UmlStart | ShapeGlyph::UmlEnd | ShapeGlyph::UmlFork
-        | ShapeGlyph::UmlSwimlane | ShapeGlyph::UmlPool => Vec::new(),
+        | ShapeGlyph::UmlSwimlane | ShapeGlyph::UmlPool | ShapeGlyph::UmlJoin
+        | ShapeGlyph::UmlSystemBoundary => Vec::new(),
         _ => Vec::new(),
     }
 }
@@ -592,6 +624,7 @@ pub fn glyph_is_polygon(glyph: ShapeGlyph) -> bool {
             | ShapeGlyph::UmlArtifact | ShapeGlyph::UmlDevice | ShapeGlyph::UmlExecutionEnv
             | ShapeGlyph::UmlInstance | ShapeGlyph::UmlDatatype | ShapeGlyph::UmlSignal
             | ShapeGlyph::UmlObject | ShapeGlyph::UmlInterrupt
+            | ShapeGlyph::UmlJoin | ShapeGlyph::UmlSystemBoundary
     )
 }
 
@@ -1103,12 +1136,10 @@ pub fn paint_glyph(painter: &egui::Painter, rect: Rect, glyph: ShapeGlyph, strok
             line(pos2(rect.left(), y), pos2(rect.right(), y));
         }
         ShapeGlyph::UmlChoice => {
-            // 选择点：菱形 + 内部叉。
+            // 选择节点（ChoiceNode，UML 2.5.1 §15）：纯菱形，与 Decision 同形；
+            // 语义区别（动态选择 / 静态分支）靠标签与出边 guard，图形上不带叉。
             let d = norm(rect, &[(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)]);
             poly_path(painter, d, stroke, fill);
-            let s = rect.width().min(rect.height()) * 0.11;
-            line(pos2(c.x - s, c.y - s), pos2(c.x + s, c.y + s));
-            line(pos2(c.x + s, c.y - s), pos2(c.x - s, c.y + s));
         }
         ShapeGlyph::UmlHistory | ShapeGlyph::UmlDeepHistory => {
             // 历史状态：圆 + H（深历史带 *）。
@@ -1160,11 +1191,14 @@ pub fn paint_glyph(painter: &egui::Painter, rect: Rect, glyph: ShapeGlyph, strok
             }
         }
         ShapeGlyph::UmlDestroy => {
-            // 销毁 X：叉号。
-            let s = rect.width().min(rect.height()) * 0.32;
-            let thick = Stroke::new(stroke.width * 1.8, stroke.color);
-            painter.line_segment([pos2(c.x - s, c.y - s), pos2(c.x + s, c.y + s)], thick);
-            painter.line_segment([pos2(c.x + s, c.y - s), pos2(c.x - s, c.y + s)], thick);
+            // 流终止节点（FlowFinalNode，UML 2.5.1 §15）：圆圈内带 X，只结束当前路径。
+            // 裸 X 不是标准符号；标准画法必须有外圆。
+            let rr = rect.width().min(rect.height()) * 0.32;
+            painter.add(egui::Shape::circle_filled(c, rr, fill));
+            painter.add(egui::Shape::circle_stroke(c, rr, stroke));
+            let s = rr * 0.55;
+            painter.line_segment([pos2(c.x - s, c.y - s), pos2(c.x + s, c.y + s)], stroke);
+            painter.line_segment([pos2(c.x + s, c.y - s), pos2(c.x - s, c.y + s)], stroke);
         }
         ShapeGlyph::UmlSelfMessage => {
             // 自调用消息：竖直生命线 + 右凸回环箭头。
@@ -1275,11 +1309,49 @@ pub fn paint_glyph(painter: &egui::Painter, rect: Rect, glyph: ShapeGlyph, strok
             painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
         }
         ShapeGlyph::UmlInterrupt => {
-            // 中断 / 异常：闪电折线。
+            // 接受时间事件（AcceptTimeEventAction，UML 2.5.1 §15）：沙漏。
+            // 裸闪电不是标准节点画法；UML 里表示"等待时间点/延时"的是沙漏。
             let pts = norm(rect, &[
-                (0.55, 0.0), (0.22, 0.55), (0.48, 0.55), (0.38, 1.0), (0.78, 0.42), (0.52, 0.42),
+                (0.18, 0.08), (0.82, 0.08), (0.52, 0.5), (0.82, 0.92),
+                (0.18, 0.92), (0.48, 0.5),
             ]);
-            poly_path(painter, pts, stroke, stroke.color);
+            poly_path(painter, pts, stroke, fill);
+        }
+        ShapeGlyph::UmlMerge => {
+            // 合并节点（MergeNode）：菱形，与 Decision 同形。
+            let d = norm(rect, &[(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)]);
+            poly_path(painter, d, stroke, fill);
+        }
+        ShapeGlyph::UmlJoin => {
+            // 汇合节点（JoinNode）：横条，与 Fork 同形。
+            let bar = Rect::from_min_max(
+                pos2(rect.left(), c.y - rect.height() * 0.09),
+                pos2(rect.right(), c.y + rect.height() * 0.09),
+            );
+            painter.rect_filled(bar, 0.0, stroke.color);
+        }
+        ShapeGlyph::UmlSendSignal => {
+            // 发送信号动作（SendSignalAction）：凸五边形（右侧尖）。
+            let pts = norm(rect, &[
+                (0.0, 0.0), (0.68, 0.0), (1.0, 0.5), (0.68, 1.0), (0.0, 1.0),
+            ]);
+            poly_path(painter, pts, stroke, fill);
+        }
+        ShapeGlyph::UmlAcceptEvent => {
+            // 接受事件动作（AcceptEventAction）：凹五边形（右侧内凹）。
+            let pts = norm(rect, &[
+                (0.0, 0.0), (1.0, 0.0), (0.68, 0.5), (1.0, 1.0), (0.0, 1.0),
+            ]);
+            poly_path(painter, pts, stroke, fill);
+        }
+        ShapeGlyph::UmlSystemBoundary => {
+            // 系统边界（用例图）：矩形框 + 顶部标题栏示意。
+            painter.rect_stroke(rect, 3.0, stroke, egui::StrokeKind::Inside);
+            let head = Rect::from_min_max(
+                pos2(rect.left(), rect.top()),
+                pos2(rect.right(), rect.top() + rect.height() * 0.14),
+            );
+            line(pos2(rect.left(), head.bottom()), pos2(rect.right(), head.bottom()));
         }
     }
 }

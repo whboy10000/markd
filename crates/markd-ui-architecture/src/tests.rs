@@ -550,6 +550,7 @@ fn decorative_glyphs_roundtrip_through_source() {
         G::UmlPort, G::UmlProvidedInterface, G::UmlRequiredInterface,
         G::UmlArtifact, G::UmlDevice, G::UmlExecutionEnv,
         G::UmlInstance, G::UmlDatatype, G::UmlSignal, G::UmlObject, G::UmlInterrupt,
+        G::UmlMerge, G::UmlJoin, G::UmlSendSignal, G::UmlAcceptEvent, G::UmlSystemBoundary,
     ];
     for (i, glyph) in all.into_iter().enumerate() {
         let mut graph = ArchitectureGraph::new();

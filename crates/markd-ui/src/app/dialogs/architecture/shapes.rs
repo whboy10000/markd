@@ -323,8 +323,8 @@ pub(crate) fn shape_library(style: &markd_ui_architecture::ArchitectureStyle) ->
         p("终止", "终止节点", ShapeIcon::Glyph(G::UmlEnd), S::Ellipse, c(239, 68, 68), egui::vec2(80.0, 80.0)),
         p("判断", "判断", ShapeIcon::Glyph(G::UmlDecision), S::Diamond, c(234, 179, 8), egui::vec2(100.0, 100.0)),
         p("分叉", "分叉 / 汇合", ShapeIcon::Glyph(G::UmlFork), S::Rect, c(71, 85, 105), egui::vec2(110.0, 60.0)),
-        p("泳道", "泳道", ShapeIcon::Glyph(G::UmlSwimlane), S::Rect, c(59, 130, 246), egui::vec2(200.0, 86.0)),
-        p("池", "池", ShapeIcon::Glyph(G::UmlPool), S::Rect, c(100, 116, 139), egui::vec2(220.0, 92.0)),
+        p("活动分区", "活动分区", ShapeIcon::Glyph(G::UmlSwimlane), S::Rect, c(59, 130, 246), egui::vec2(200.0, 86.0)),
+        p("分区标题", "活动分区(带标题)", ShapeIcon::Glyph(G::UmlPool), S::Rect, c(100, 116, 139), egui::vec2(220.0, 92.0)),
         p("注记", "注释", ShapeIcon::Glyph(G::UmlNote), S::Note, c(148, 163, 184), egui::vec2(130.0, 100.0)),
         // —— 状态机图 ——
         p("状态", "状态", ShapeIcon::Glyph(G::UmlState), S::Rounded, c(37, 99, 235), egui::vec2(150.0, 90.0)),
@@ -335,7 +335,7 @@ pub(crate) fn shape_library(style: &markd_ui_architecture::ArchitectureStyle) ->
         p("边界", "边界对象", ShapeIcon::Glyph(G::UmlBoundary), S::Rounded, c(14, 165, 233), egui::vec2(90.0, 90.0)),
         p("控制", "控制对象", ShapeIcon::Glyph(G::UmlControl), S::Rounded, c(5, 150, 105), egui::vec2(90.0, 90.0)),
         p("实体对象", "实体对象", ShapeIcon::Glyph(G::UmlEntity), S::Rounded, c(100, 116, 139), egui::vec2(90.0, 90.0)),
-        p("销毁", "销毁 / 终止", ShapeIcon::Glyph(G::UmlDestroy), S::Rect, c(239, 68, 68), egui::vec2(80.0, 80.0)),
+        p("流终止", "流终止节点", ShapeIcon::Glyph(G::UmlDestroy), S::Ellipse, c(239, 68, 68), egui::vec2(80.0, 80.0)),
         p("自调用", "自调用消息", ShapeIcon::Glyph(G::UmlSelfMessage), S::Rect, c(59, 130, 246), egui::vec2(110.0, 100.0)),
         // —— 组件 ——
         p("端口", "端口", ShapeIcon::Glyph(G::UmlPort), S::Rounded, c(71, 85, 105), egui::vec2(70.0, 70.0)),
@@ -351,7 +351,13 @@ pub(crate) fn shape_library(style: &markd_ui_architecture::ArchitectureStyle) ->
         p("信号", "信号", ShapeIcon::Glyph(G::UmlSignal), S::Rounded, c(234, 179, 8), egui::vec2(150.0, 96.0)),
         // —— 活动图扩展 ——
         p("对象节点", "对象节点", ShapeIcon::Glyph(G::UmlObject), S::Rect, c(59, 130, 246), egui::vec2(130.0, 76.0)),
-        p("中断", "中断 / 异常", ShapeIcon::Glyph(G::UmlInterrupt), S::Rect, c(239, 68, 68), egui::vec2(90.0, 90.0)),
+        p("时间事件", "接受时间事件", ShapeIcon::Glyph(G::UmlInterrupt), S::Rect, c(234, 179, 8), egui::vec2(90.0, 90.0)),
+        // —— 补齐 UML 2.5.1 活动图/用例图标准节点 ——
+        p("合并", "合并节点", ShapeIcon::Glyph(G::UmlMerge), S::Diamond, c(148, 163, 184), egui::vec2(100.0, 100.0)),
+        p("汇合", "汇合节点", ShapeIcon::Glyph(G::UmlJoin), S::Rect, c(71, 85, 105), egui::vec2(110.0, 60.0)),
+        p("发送信号", "发送信号动作", ShapeIcon::Glyph(G::UmlSendSignal), S::Rect, c(14, 165, 233), egui::vec2(120.0, 76.0)),
+        p("接受事件", "接受事件动作", ShapeIcon::Glyph(G::UmlAcceptEvent), S::Rect, c(5, 150, 105), egui::vec2(120.0, 76.0)),
+        p("系统边界", "系统边界", ShapeIcon::Glyph(G::UmlSystemBoundary), S::Rect, c(100, 116, 139), egui::vec2(200.0, 130.0)),
     ];
     let er = vec![
         p(
