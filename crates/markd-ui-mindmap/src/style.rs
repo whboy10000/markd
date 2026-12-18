@@ -141,15 +141,17 @@ impl MindStyle {
     /// 画布底色：未显式设置时用统一的暖白 #FCFCFC。
     /// 显式设为 None 仍表示「无填充」（用户在画布样式里主动选的透明）。
     pub fn canvas_color(&self) -> Color32 {
-        self.bg.unwrap_or_else(|| Color32::from_rgb(0xFC, 0xFC, 0xFC))
+        self.bg
+            .unwrap_or_else(|| Color32::from_rgb(0xFC, 0xFC, 0xFC))
     }
 
     /// 切换配色时同步画布底色：深色风格用自带的深色底，
     /// 浅色风格统一用暖白 #FCFCFC，不再把已有背景清成 None（透明）。
     pub fn apply_theme_background(&mut self, kind: MindThemeKind) {
-        self.bg = Some(kind.canvas_bg().unwrap_or_else(|| {
-            Color32::from_rgb(0xFC, 0xFC, 0xFC)
-        }));
+        self.bg = Some(
+            kind.canvas_bg()
+                .unwrap_or_else(|| Color32::from_rgb(0xFC, 0xFC, 0xFC)),
+        );
     }
 
     /// 某个节点的标注文字。

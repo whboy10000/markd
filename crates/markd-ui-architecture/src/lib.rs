@@ -15,6 +15,7 @@ mod export;
 mod geometry;
 mod glyph;
 mod model;
+mod rotate;
 mod style;
 mod templates;
 
@@ -23,6 +24,7 @@ pub use export::*;
 pub use geometry::*;
 pub use glyph::*;
 pub use model::*;
+pub use rotate::{rotate_point, rotate_point_by, rotate_shape, rotate_shape_range, shape_count};
 pub use style::*;
 pub use templates::*;
 

@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="331" height="400" viewBox="7474.0 974.7 330.7 400.3"><rect x="7493.6" y="996.0" width="305.2" height="373.0" rx="2" fill="#868e96" stroke="#000000" stroke-width="1.0" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><rect x="7480.0" y="980.7" width="305.2" height="373.0" rx="2" fill="#ffffff" stroke="#000000" stroke-width="1.0" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><path d="M 7499.4 1024.1 L 7770.7 1024.1" stroke="#000000" stroke-width="1.0" fill="none" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><path d="M 7687.0 999.7 L 7687.0 1341.4" stroke="#000000" stroke-width="1.0" fill="none" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><text x="7513.9" y="1014.7" font-size="17.0" fill="#000000" opacity="1.00">EMPNO</text><text x="7598.7" y="1014.7" font-size="17.0" fill="#000000" opacity="1.00">ENAME</text><text x="7700.4" y="1014.7" font-size="17.0" fill="#000000" opacity="1.00">SAL</text><text x="7598.7" y="1048.6" font-size="17.0" fill="#000000" opacity="1.00">SMITH
+ALLEN
+WARD
+JONES
+MARTIN
+BLAKE
+CLARK
+SCOTT
+KING
+TURNER
+ADAMS
+JAMES
+FORD
+MILLER</text><text x="7700.4" y="1048.6" font-size="17.0" fill="#000000" opacity="1.00">800
+1600
+1250
+2975
+1250
+2850
+2450
+3000
+5000
+1500
+1100
+950
+3000
+1300</text><text x="7513.9" y="1048.6" font-size="17.0" fill="#000000" opacity="1.00">7369
+7499
+7521
+7566
+7654
+7698
+7782
+7788
+7839
+7844
+7876
+7900
+7902
+7934</text><path d="M 7584.6 998.7 L 7584.6 1340.4" stroke="#000000" stroke-width="1.0" fill="none" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/></svg>

@@ -585,6 +585,9 @@ pub struct ArchNode {
     /// BPMN 图标名（对应 markd-ui-icons 图集里的名字）。
     /// Some 时在节点框内叠加预光栅化的图标；mermaid 导出时退化为普通带 label 节点。
     pub bpmn: Option<String>,
+    /// 数据可视化图表名（对应 markd-ui-icons::dataviz 里的 token）。
+    /// Some 时在节点内绘制多色图表 SVG；mermaid 导出退化为普通节点。
+    pub dataviz: Option<String>,
 }
 
 impl ArchNode {
@@ -601,6 +604,7 @@ impl ArchNode {
             code_word_wrap: false,
             glyph: None,
             bpmn: None,
+            dataviz: None,
         }
     }
 
@@ -614,6 +618,19 @@ impl ArchNode {
 
     /// 命中检测按真实形状算：菱形/椭圆不会让四个角也能点中。
     pub fn contains(&self, world: Vec2) -> bool {
+        // 旋转节点：先把查询点逆旋转回节点的未旋转坐标系，再做形状命中，
+        // 使点击命中与画布上旋转后的外观一致。
+        let world = if let Some(rot) = self.style.rotation {
+            if rot.abs() > 1e-6 {
+                let c = self.center();
+                let r = egui::emath::Rot2::from_angle(-rot);
+                c + r * (world - c)
+            } else {
+                world
+            }
+        } else {
+            world
+        };
         let half = self.size * 0.5;
         if half.x <= 0.0 || half.y <= 0.0 {
             return false;
@@ -627,7 +644,15 @@ impl ArchNode {
                     return crate::point_in_polygon(pos2(world.x, world.y), &pts);
                 }
             }
-            if matches!(glyph, crate::ShapeGlyph::Ellipse { .. } | crate::ShapeGlyph::Flower { .. }) {
+            if matches!(
+                glyph,
+                crate::ShapeGlyph::Ellipse { .. }
+                    | crate::ShapeGlyph::Flower { .. }
+                    | crate::ShapeGlyph::ErAttribute
+                    | crate::ShapeGlyph::ErMultiValuedAttr
+                    | crate::ShapeGlyph::ErDerivedAttr
+                    | crate::ShapeGlyph::ErCompositeAttr
+            ) {
                 return (dx / half.x).powi(2) + (dy / half.y).powi(2) <= 1.0;
             }
             return dx <= half.x && dy <= half.y;
@@ -798,9 +823,12 @@ impl ArchEdge {
 pub struct ArchFreeArrow {
     pub start: Vec2,
     pub end: Vec2,
-    /// Some(y) 表示折线所在水平线；None 表示直线。
+    /// Some(y) 表示横向箭头的折线所在水平线；None 表示直线。
     pub bend_y: Option<f32>,
-    /// 折线两侧的水平退让距离。
+    /// Some(x) 表示竖向箭头的折线所在竖直线；None 表示直线。
+    /// 与 bend_y 对称：箭头按 |dx|>=|dy| 判定走向，只启用对应的一个。
+    pub bend_x: Option<f32>,
+    /// 折线两侧的退让距离（横向用 x 方向、竖向用 y 方向）。
     pub inset: f32,
 }
 
@@ -810,30 +838,170 @@ impl ArchFreeArrow {
             start,
             end,
             bend_y: None,
+            bend_x: None,
             inset: 36.0,
+        }
+    }
+
+    /// 箭头走向：横向(|dx|>=|dy|) 用 bend_y 折叠，竖向用 bend_x 折叠。
+    /// 与 geometry::edge_sides 的判定口径一致。
+    pub fn is_horizontal(&self) -> bool {
+        let dx = (self.end.x - self.start.x).abs();
+        let dy = (self.end.y - self.start.y).abs();
+        dx >= dy
+    }
+
+    /// start→end 直线在「折线中段中点」x 处的 y。
+    /// 拖动菱形控制点时用它作为「吸附成直线」的参照高度。
+    pub fn straight_y_at_bend(&self) -> f32 {
+        let dx = self.end.x - self.start.x;
+        if dx.abs() < 1e-3 {
+            // 竖直箭头：起终点 y 的中点作为直线参照。
+            return (self.start.y + self.end.y) * 0.5;
+        }
+        let span = dx.abs();
+        let inset = self.inset.clamp(8.0, (span * 0.45).max(8.0));
+        let left_x = self.start.x + inset;
+        let right_x = self.end.x - inset;
+        let bend_x = (left_x + right_x) * 0.5;
+        let t = ((bend_x - self.start.x) / dx).clamp(0.0, 1.0);
+        self.start.y + (self.end.y - self.start.y) * t
+    }
+
+    /// 拖动起/终点时，若移动端的 y 与参照端接近（未偏离水平线太远），吸附成水平对齐。
+    /// 返回吸附后的 y；偏离大则原样返回，允许拖成斜线。
+    pub fn snap_horizontal_y(moving: f32, reference: f32, snap_dist: f32) -> f32 {
+        if (moving - reference).abs() <= snap_dist {
+            reference
+        } else {
+            moving
+        }
+    }
+
+    /// 拖动起/终点时，若移动端的 x 与参照端接近（未偏离竖直线太远），吸附成竖直对齐。
+    pub fn snap_vertical_x(moving: f32, reference: f32, snap_dist: f32) -> f32 {
+        if (moving - reference).abs() <= snap_dist {
+            reference
+        } else {
+            moving
+        }
+    }
+
+    /// 端点拖动吸附 + 对齐参考线，一次算出两样东西，避免交互层拆两处口径。
+    /// `moving` 是未吸附的候选端点，`reference` 是另一端（吸附目标所在的线），
+    /// `horizontal` 为箭头走向，`snap_dist` 是世界坐标容差，`pad` 是参考线沿主轴两端的延伸。
+    /// 返回 (吸附后端点, 命中时的一条参考线；未命中为 None)。
+    pub fn snap_endpoint_with_guide(
+        moving: Vec2,
+        reference: Vec2,
+        horizontal: bool,
+        snap_dist: f32,
+        pad: f32,
+    ) -> (Vec2, Option<crate::AlignGuide>) {
+        if horizontal {
+            let y = Self::snap_horizontal_y(moving.y, reference.y, snap_dist);
+            let guide = (y == reference.y).then(|| crate::AlignGuide {
+                vertical: false,
+                value: reference.y,
+                from: moving.x.min(reference.x) - pad,
+                to: moving.x.max(reference.x) + pad,
+            });
+            (vec2(moving.x, y), guide)
+        } else {
+            let x = Self::snap_vertical_x(moving.x, reference.x, snap_dist);
+            let guide = (x == reference.x).then(|| crate::AlignGuide {
+                vertical: true,
+                value: reference.x,
+                from: moving.y.min(reference.y) - pad,
+                to: moving.y.max(reference.y) + pad,
+            });
+            (vec2(x, moving.y), guide)
+        }
+    }
+
+    /// start→end 直线在「折线中段中点」y 处的 x（竖向箭头吸附参照）。
+    pub fn straight_x_at_bend(&self) -> f32 {
+        let dy = self.end.y - self.start.y;
+        if dy.abs() < 1e-3 {
+            return (self.start.x + self.end.x) * 0.5;
+        }
+        let span = dy.abs();
+        let inset = self.inset.clamp(8.0, (span * 0.45).max(8.0));
+        let top_y = self.start.y + inset;
+        let bot_y = self.end.y - inset;
+        let bend_y = (top_y + bot_y) * 0.5;
+        let t = ((bend_y - self.start.y) / dy).clamp(0.0, 1.0);
+        self.start.x + (self.end.x - self.start.x) * t
+    }
+
+    /// 拖动菱形控制点后的 bend_y：距直线参照小于 snap_dist 时吸附为 None（真直线），
+    /// 否则保持折线。这样既能拖成折线，也能贴回一条直线，不会无限缩小却永远不构成直线。
+    pub fn bent_y_from_drag(&self, proposed: f32, snap_dist: f32) -> Option<f32> {
+        if (proposed - self.straight_y_at_bend()).abs() <= snap_dist {
+            None
+        } else {
+            Some(proposed)
+        }
+    }
+
+    /// 竖向箭头：拖动菱形后的 bend_x，距直线参照小于 snap_dist 吸附为 None。
+    pub fn bent_x_from_drag(&self, proposed: f32, snap_dist: f32) -> Option<f32> {
+        if (proposed - self.straight_x_at_bend()).abs() <= snap_dist {
+            None
+        } else {
+            Some(proposed)
         }
     }
 
     /// 箭头实际经过的折线点；直线时只有起终点。
     pub fn points(&self) -> Vec<Vec2> {
-        let Some(bend_y) = self.bend_y else {
-            return vec![self.start, self.end];
-        };
-        let span = (self.end.x - self.start.x).abs();
-        let inset = self.inset.clamp(8.0, (span * 0.45).max(8.0));
-        let left_x = self.start.x + inset;
-        let right_x = self.end.x - inset;
-        if right_x <= left_x {
-            return vec![self.start, vec2((self.start.x + self.end.x) * 0.5, bend_y), self.end];
+        if self.is_horizontal() {
+            let Some(bend_y) = self.bend_y else {
+                return vec![self.start, self.end];
+            };
+            let span = (self.end.x - self.start.x).abs();
+            let inset = self.inset.clamp(8.0, (span * 0.45).max(8.0));
+            let left_x = self.start.x + inset;
+            let right_x = self.end.x - inset;
+            if right_x <= left_x {
+                return vec![
+                    self.start,
+                    vec2((self.start.x + self.end.x) * 0.5, bend_y),
+                    self.end,
+                ];
+            }
+            vec![
+                self.start,
+                vec2(left_x, self.start.y),
+                vec2(left_x, bend_y),
+                vec2(right_x, bend_y),
+                vec2(right_x, self.end.y),
+                self.end,
+            ]
+        } else {
+            let Some(bend_x) = self.bend_x else {
+                return vec![self.start, self.end];
+            };
+            let span = (self.end.y - self.start.y).abs();
+            let inset = self.inset.clamp(8.0, (span * 0.45).max(8.0));
+            let top_y = self.start.y + inset;
+            let bot_y = self.end.y - inset;
+            if bot_y <= top_y {
+                return vec![
+                    self.start,
+                    vec2(bend_x, (self.start.y + self.end.y) * 0.5),
+                    self.end,
+                ];
+            }
+            vec![
+                self.start,
+                vec2(self.start.x, top_y),
+                vec2(bend_x, top_y),
+                vec2(bend_x, bot_y),
+                vec2(self.end.x, bot_y),
+                self.end,
+            ]
         }
-        vec![
-            self.start,
-            vec2(left_x, self.start.y),
-            vec2(left_x, bend_y),
-            vec2(right_x, bend_y),
-            vec2(right_x, self.end.y),
-            self.end,
-        ]
     }
 }
 

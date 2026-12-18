@@ -18,15 +18,53 @@ impl AnchorSide {
     }
 }
 
+/// 世界点是否落在给定节点集合某条锚边附近。
+/// 自由箭头从连接点（锚边中点）拖出，起点仍贴着锚边即视为「附着于该节点」，
+/// 拖动该节点时整条箭头应跟随平移；用户若把起点拖离锚边则自然不再跟随。
+pub fn point_attached_to_nodes(
+    graph: &ArchitectureGraph,
+    node_ids: &[NodeId],
+    point: Vec2,
+    tolerance: f32,
+) -> bool {
+    node_ids.iter().any(|id| {
+        graph.node(*id).is_some_and(|n| {
+            let r = n.rect();
+            AnchorSide::all().iter().any(|side| {
+                // 旋转后的锚点（未旋转节点与未旋转版重合）。
+                if (anchor_pos(n, *side) - point).length() <= tolerance {
+                    return true;
+                }
+                // 旋转前的外接矩形锚边中点：箭头起点可能在节点被旋转前就贴上了。
+                let unrotated = match side {
+                    AnchorSide::Left => vec2(r.left(), r.center().y),
+                    AnchorSide::Right => vec2(r.right(), r.center().y),
+                    AnchorSide::Top => vec2(r.center().x, r.top()),
+                    AnchorSide::Bottom => vec2(r.center().x, r.bottom()),
+                };
+                (unrotated - point).length() <= tolerance
+            })
+        })
+    })
+}
+
 /// 节点锚点的世界坐标。菱形/椭圆也用外接矩形四边中点，视觉上仍落在边缘。
 pub fn anchor_pos(node: &ArchNode, side: AnchorSide) -> Vec2 {
     let r = node.rect();
-    match side {
+    let base = match side {
         AnchorSide::Left => vec2(r.left(), r.center().y),
         AnchorSide::Right => vec2(r.right(), r.center().y),
         AnchorSide::Top => vec2(r.center().x, r.top()),
         AnchorSide::Bottom => vec2(r.center().x, r.bottom()),
+    };
+    // 旋转节点的锚点随节点一起转：连线连到旋转后的边缘。
+    if let Some(rot) = node.style.rotation
+        && rot.abs() > 1e-6
+    {
+        let c = node.center();
+        return c + egui::emath::Rot2::from_angle(rot) * (base - c);
     }
+    base
 }
 
 /// 基础形状的多边形轮廓；矩形/圆角/椭圆/便签/柱形不走这里。

@@ -124,7 +124,11 @@ impl ArchitectureGraph {
                 lines.push(format!(
                     "@code {local} {} {} {} {}",
                     node.code_language.replace(' ', "_"),
-                    if node.code_show_line_numbers { "on" } else { "off" },
+                    if node.code_show_line_numbers {
+                        "on"
+                    } else {
+                        "off"
+                    },
                     if node.code_word_wrap { "on" } else { "off" },
                     node.text.replace('\n', "\\n")
                 ));
@@ -134,6 +138,12 @@ impl ArchitectureGraph {
             }
             if let Some(bpmn) = &node.bpmn {
                 lines.push(format!("@bpmn {local} {bpmn}"));
+            }
+            if let Some(dataviz) = &node.dataviz {
+                lines.push(format!("@dataviz {local} {dataviz}"));
+            }
+            if let Some(rot) = node.style.rotation {
+                lines.push(format!("@rotate {local} {}", fmt_f32(rot)));
             }
             if !node.style.is_empty() {
                 lines.push(format!(
@@ -180,13 +190,14 @@ impl ArchitectureGraph {
         }
         for arrow in self.free_arrows() {
             lines.push(format!(
-                "@arrow {} {} {} {} {} {}",
+                "@arrow {} {} {} {} {} {} {}",
                 fmt_f32(arrow.start.x),
                 fmt_f32(arrow.start.y),
                 fmt_f32(arrow.end.x),
                 fmt_f32(arrow.end.y),
                 arrow.bend_y.map(fmt_f32).unwrap_or_else(|| "-".to_string()),
                 fmt_f32(arrow.inset),
+                arrow.bend_x.map(fmt_f32).unwrap_or_else(|| "-".to_string()),
             ));
         }
         for edge in self.edges() {
@@ -249,6 +260,8 @@ impl ArchitectureGraph {
         let mut code_lines: Vec<(&str, String, bool, bool, String)> = Vec::new();
         let mut glyph_lines: Vec<(&str, crate::ShapeGlyph)> = Vec::new();
         let mut bpmn_lines: Vec<(&str, &str)> = Vec::new();
+        let mut dataviz_lines: Vec<(&str, &str)> = Vec::new();
+        let mut rotate_lines: Vec<(&str, f32)> = Vec::new();
         let mut arrow_lines: Vec<ArchFreeArrow> = Vec::new();
 
         for line in source.lines() {
@@ -341,13 +354,9 @@ impl ArchitectureGraph {
                 Some("@code") => {
                     let mut p = line.splitn(6, ' ');
                     p.next();
-                    let (Some(local), Some(language), Some(numbers), Some(wrap), Some(text)) = (
-                        p.next(),
-                        p.next(),
-                        p.next(),
-                        p.next(),
-                        p.next(),
-                    ) else {
+                    let (Some(local), Some(language), Some(numbers), Some(wrap), Some(text)) =
+                        (p.next(), p.next(), p.next(), p.next(), p.next())
+                    else {
                         continue;
                     };
                     code_lines.push((
@@ -375,6 +384,20 @@ impl ArchitectureGraph {
                         bpmn_lines.push((local, name));
                     }
                 }
+                Some("@dataviz") => {
+                    let mut p = line.splitn(3, ' ');
+                    p.next();
+                    if let (Some(local), Some(name)) = (p.next(), p.next()) {
+                        dataviz_lines.push((local, name));
+                    }
+                }
+                Some("@rotate") => {
+                    let mut p = line.splitn(3, ' ');
+                    p.next();
+                    if let (Some(local), Some(rot)) = (p.next(), p.next().and_then(parse_f32)) {
+                        rotate_lines.push((local, rot));
+                    }
+                }
                 Some("@arrow") => {
                     let (Some(x1), Some(y1), Some(x2), Some(y2), Some(bend), Some(inset)) = (
                         parts.next().and_then(parse_f32),
@@ -386,10 +409,13 @@ impl ArchitectureGraph {
                     ) else {
                         continue;
                     };
+                    // 第 7 段 bend_x 是后加的，旧文档没有就当 None（向后兼容）。
+                    let bend_x = parts.next();
                     arrow_lines.push(ArchFreeArrow {
                         start: Vec2::new(x1, y1),
                         end: Vec2::new(x2, y2),
                         bend_y: if bend == "-" { None } else { parse_f32(bend) },
+                        bend_x: bend_x.and_then(|b| if b == "-" { None } else { parse_f32(b) }),
                         inset,
                     });
                 }
@@ -510,6 +536,20 @@ impl ArchitectureGraph {
                 if let Some(node) = graph.node_mut(*id) {
                     node.bpmn = Some(name.to_string());
                 }
+            }
+        }
+        for (local, name) in dataviz_lines {
+            if let Some(id) = ids.get(local)
+                && let Some(node) = graph.node_mut(*id)
+            {
+                node.dataviz = Some(name.to_string());
+            }
+        }
+        for (local, rot) in rotate_lines {
+            if let Some(id) = ids.get(local)
+                && let Some(node) = graph.node_mut(*id)
+            {
+                node.style.rotation = Some(rot);
             }
         }
         for arrow in arrow_lines {

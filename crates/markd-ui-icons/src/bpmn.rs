@@ -167,12 +167,7 @@ impl BpmnAtlas {
 /// 用 resvg 把原始 SVG 矢量渲染成白色掩码纹理（大尺寸兜底）。
 /// 与 build.rs 的图集渲染口径一致：currentColor→白、按内容最长边铺满画布、
 /// 输出预乘 RGBA，配合 egui tint 上色。
-fn rasterize_vector(
-    ctx: &egui::Context,
-    svg: &[u8],
-    px: u32,
-    name: &str,
-) -> Option<TextureHandle> {
+fn rasterize_vector(ctx: &egui::Context, svg: &[u8], px: u32, name: &str) -> Option<TextureHandle> {
     let text = std::str::from_utf8(svg).ok()?;
     let white = text.replace("currentColor", "#ffffff");
     let opts = resvg::usvg::Options::default();
@@ -182,8 +177,13 @@ fn rasterize_vector(
     let scale = px as f32 / size.width().max(size.height()).max(1.0);
     let ts = resvg::tiny_skia::Transform::from_scale(scale, scale);
     resvg::render(&tree, ts, &mut pixmap.as_mut());
-    let image = egui::ColorImage::from_rgba_premultiplied([px as usize, px as usize], pixmap.data());
-    Some(ctx.load_texture(format!("bpmn-vector:{name}:{px}"), image, TextureOptions::LINEAR))
+    let image =
+        egui::ColorImage::from_rgba_premultiplied([px as usize, px as usize], pixmap.data());
+    Some(ctx.load_texture(
+        format!("bpmn-vector:{name}:{px}"),
+        image,
+        TextureOptions::LINEAR,
+    ))
 }
 
 #[cfg(test)]

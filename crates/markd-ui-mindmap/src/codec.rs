@@ -1,6 +1,5 @@
-use crate::prelude::*;
 use super::*;
-
+use crate::prelude::*;
 
 // 原生思维导图的指令行：`@style key=value …`，不再使用 Mermaid 的 `%%` 注释。
 // 旧文档里的 `%% markd-*` 仍能读取，写回时统一转换成新格式。
@@ -280,9 +279,7 @@ pub fn parse_mind_style(code: &str) -> MindStyle {
                         style.rainbow_palette = p % RAINBOW_PALETTES.len() as u8;
                     }
                 }
-                "endpoint" => {
-                    style.endpoint = MindEndpoint::parse(value).unwrap_or(style.endpoint)
-                }
+                "endpoint" => style.endpoint = MindEndpoint::parse(value).unwrap_or(style.endpoint),
                 "line-style" => {
                     style.line_style = MindLineStyle::parse(value).unwrap_or(style.line_style)
                 }
@@ -401,10 +398,7 @@ pub fn with_mind_style(code: &str, style: &MindStyle) -> String {
         line.push_str(" tag-sort=1");
     }
     if style.rainbow {
-        line.push_str(&format!(
-            " rainbow=1 palette={}",
-            style.rainbow_palette
-        ));
+        line.push_str(&format!(" rainbow=1 palette={}", style.rainbow_palette));
     }
     if style.endpoint != MindEndpoint::None {
         line.push_str(&format!(" endpoint={}", style.endpoint.token()));
@@ -577,7 +571,10 @@ pub fn with_mind_style(code: &str, style: &MindStyle) -> String {
         next += 1;
     }
     for (idx, bold) in &style.node_bold {
-        lines.insert(next, format!("{NODE_BOLD_PREFIX} {idx} {}", if *bold { 1 } else { 0 }));
+        lines.insert(
+            next,
+            format!("{NODE_BOLD_PREFIX} {idx} {}", if *bold { 1 } else { 0 }),
+        );
         next += 1;
     }
     for (idx, node) in &style.node_styles {
@@ -590,8 +587,7 @@ pub fn with_mind_style(code: &str, style: &MindStyle) -> String {
                     .map(color_hex)
                     .unwrap_or_else(|| "none".to_string()),
                 node.border_width,
-                node
-                    .text_color
+                node.text_color
                     .map(color_hex)
                     .unwrap_or_else(|| "none".to_string()),
                 if node.dashed { 1 } else { 0 },

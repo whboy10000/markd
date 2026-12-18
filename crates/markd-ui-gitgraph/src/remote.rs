@@ -193,9 +193,7 @@ pub fn push_to(
     handle
         .push(&[refspec.as_str()], Some(&mut opts))
         .map_err(|e| format!("push 失败：{e}"))?;
-    Ok(format!(
-        "已 push {local_branch} → {remote}/{remote_branch}"
-    ))
+    Ok(format!("已 push {local_branch} → {remote}/{remote_branch}"))
 }
 
 /// push 当前 HEAD 分支到远程同名分支（兼容旧调用）。
@@ -327,10 +325,7 @@ pub fn create_and_checkout_branch(path: &Path, name: &str) -> Result<String, Str
         return Err("分支名不能为空".to_string());
     }
     let ref_name = format!("refs/heads/{name}");
-    let target = repo
-        .head()
-        .and_then(|h| h.peel_to_commit())
-        .ok();
+    let target = repo.head().and_then(|h| h.peel_to_commit()).ok();
     if repo.find_reference(&ref_name).is_err() {
         if let Some(commit) = target {
             repo.branch(name, &commit, false)
@@ -525,8 +520,13 @@ fn adopt_remote_head(repo: &Repository, remote: &str) -> Option<String> {
         .ok()?
         .peel_to_commit()
         .ok()?;
-    repo.reference(&local_ref, target.id(), false, "基于远程同名分支建立本地分支")
-        .ok()?;
+    repo.reference(
+        &local_ref,
+        target.id(),
+        false,
+        "基于远程同名分支建立本地分支",
+    )
+    .ok()?;
     Some(branch)
 }
 
@@ -534,11 +534,13 @@ fn adopt_remote_head(repo: &Repository, remote: &str) -> Option<String> {
 /// 用一个虚拟的"初始化仓库"节点同时挂本地与远程标记，
 /// 让用户一眼看出两端已就位并关联。
 pub fn empty_repo_source(local_branch: &str, remote: &str, remote_branch: &str) -> String {
-    let local = if local_branch.trim().is_empty() { "main" } else { local_branch.trim() };
+    let local = if local_branch.trim().is_empty() {
+        "main"
+    } else {
+        local_branch.trim()
+    };
     let remote_ref = format!("{remote}/{remote_branch}");
-    format!(
-        "commit 初始化仓库\n@branch {local} edit0\n@branch {remote_ref} edit0"
-    )
+    format!("commit 初始化仓库\n@branch {local} edit0\n@branch {remote_ref} edit0")
 }
 
 /// 在指定目录初始化一个裸仓库（git init --bare），作为远程仓库。
@@ -557,16 +559,20 @@ pub fn init_bare_repo(dir: &Path) -> Result<String, String> {
             .map(|mut d| d.next().is_none())
             .unwrap_or(false);
         if !empty {
-            return Err(format!("目录「{}」非空，不能初始化远程仓库", path.display()));
+            return Err(format!(
+                "目录「{}」非空，不能初始化远程仓库",
+                path.display()
+            ));
         }
     } else {
-        std::fs::create_dir_all(&path)
-            .map_err(|e| format!("创建目录失败：{e}"))?;
+        std::fs::create_dir_all(&path).map_err(|e| format!("创建目录失败：{e}"))?;
     }
-    let repo = Repository::init_bare(&path)
-        .map_err(|e| format!("初始化远程仓库失败：{e}"))?;
+    let repo = Repository::init_bare(&path).map_err(|e| format!("初始化远程仓库失败：{e}"))?;
     let _ = repo.set_head("refs/heads/main");
-    Ok(format!("已初始化远程仓库（裸仓库）：{}（默认分支 main）", path.display()))
+    Ok(format!(
+        "已初始化远程仓库（裸仓库）：{}（默认分支 main）",
+        path.display()
+    ))
 }
 
 /// 在指定目录初始化一个真实的本地 Git 仓库（git init）。
@@ -956,7 +962,6 @@ mod local_branch_restore_tests {
     }
 }
 
-
 #[cfg(test)]
 mod commit_push_tests {
     use super::*;
@@ -1008,11 +1013,13 @@ mod commit_push_tests {
         assert_eq!(remote_count, 3, "远程应收到3个提交");
 
         let st = track_statuses(&local, "origin").unwrap();
-        assert!(st.iter().any(|s| s.local == "main" && s.ahead == 0 && s.behind == 0));
+        assert!(
+            st.iter()
+                .any(|s| s.local == "main" && s.ahead == 0 && s.behind == 0)
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }
-
 
 #[cfg(test)]
 mod canvas_sync_tests {
@@ -1065,7 +1072,6 @@ mod canvas_sync_tests {
     }
 }
 
-
 #[cfg(test)]
 mod add_remote_tests {
     use super::*;
@@ -1108,7 +1114,6 @@ mod add_remote_tests {
     }
 }
 
-
 #[cfg(test)]
 mod mixed_sync_tests {
     use super::*;
@@ -1128,8 +1133,11 @@ mod mixed_sync_tests {
             let sig = git2::Signature::now("t", "t@t").unwrap();
             let tid = sr.index().map(|mut i| i.write_tree().unwrap()).unwrap();
             let tree = sr.find_tree(tid).unwrap();
-            let c1 = sr.commit(Some("HEAD"), &sig, &sig, "真实提交A", &tree, &[]).unwrap();
-            sr.branch("main", &sr.find_commit(c1).unwrap(), false).unwrap();
+            let c1 = sr
+                .commit(Some("HEAD"), &sig, &sig, "真实提交A", &tree, &[])
+                .unwrap();
+            sr.branch("main", &sr.find_commit(c1).unwrap(), false)
+                .unwrap();
         }
         std::process::Command::new("git")
             .args(["clone", "--bare", "-q"])
@@ -1159,7 +1167,6 @@ mod mixed_sync_tests {
     }
 }
 
-
 #[cfg(test)]
 mod push_behind_tests {
     use super::*;
@@ -1179,8 +1186,11 @@ mod push_behind_tests {
             let sig = git2::Signature::now("t", "t@t").unwrap();
             let tid = sr.index().map(|mut i| i.write_tree().unwrap()).unwrap();
             let tree = sr.find_tree(tid).unwrap();
-            let c = sr.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[]).unwrap();
-            sr.branch("main", &sr.find_commit(c).unwrap(), false).unwrap();
+            let c = sr
+                .commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
+                .unwrap();
+            sr.branch("main", &sr.find_commit(c).unwrap(), false)
+                .unwrap();
         }
         std::process::Command::new("git")
             .args(["clone", "--bare", "-q"])
@@ -1205,8 +1215,6 @@ mod push_behind_tests {
     }
 }
 
-
-
 #[cfg(test)]
 mod adopt_head_tests {
     use super::*;
@@ -1228,8 +1236,11 @@ mod adopt_head_tests {
             let sig = git2::Signature::now("t", "t@t").unwrap();
             let tid = sr.index().map(|mut i| i.write_tree().unwrap()).unwrap();
             let tree = sr.find_tree(tid).unwrap();
-            let c = sr.commit(Some("HEAD"), &sig, &sig, "远程基础提交", &tree, &[]).unwrap();
-            sr.branch("main", &sr.find_commit(c).unwrap(), false).unwrap();
+            let c = sr
+                .commit(Some("HEAD"), &sig, &sig, "远程基础提交", &tree, &[])
+                .unwrap();
+            sr.branch("main", &sr.find_commit(c).unwrap(), false)
+                .unwrap();
         }
         std::process::Command::new("git")
             .args(["clone", "--bare", "-q"])
@@ -1266,7 +1277,6 @@ mod adopt_head_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 }
-
 
 #[cfg(test)]
 mod init_bare_tests {
@@ -1329,30 +1339,66 @@ mod dup_msg_sync_tests {
             let sig = git2::Signature::now("t", "t@t").unwrap();
             let tid = sr.index().map(|mut i| i.write_tree().unwrap()).unwrap();
             let tree = sr.find_tree(tid).unwrap();
-            let c = sr.commit(Some("HEAD"), &sig, &sig, "AAAA", &tree, &[]).unwrap();
-            sr.branch("main", &sr.find_commit(c).unwrap(), false).unwrap();
+            let c = sr
+                .commit(Some("HEAD"), &sig, &sig, "AAAA", &tree, &[])
+                .unwrap();
+            sr.branch("main", &sr.find_commit(c).unwrap(), false)
+                .unwrap();
         }
-        std::process::Command::new("git").args(["clone","--bare","-q"]).arg(&seed).arg(&bare).status().ok();
-        let _ = git2::Repository::open_bare(&bare).unwrap().set_head("refs/heads/main");
+        std::process::Command::new("git")
+            .args(["clone", "--bare", "-q"])
+            .arg(&seed)
+            .arg(&bare)
+            .status()
+            .ok();
+        let _ = git2::Repository::open_bare(&bare)
+            .unwrap()
+            .set_head("refs/heads/main");
         clone(bare.to_str().unwrap(), &local).unwrap();
 
         // 磁盘 HEAD 已是 "AAAA"；画布上再画两条同名 "AAAA"
         let source = "commit AAAA\ncommit AAAA";
         let n = sync_pending_commits(&local, source).expect("sync");
         let repo = Repository::discover(&local).unwrap();
-        let count = repo.revwalk().and_then(|mut w|{w.push_head()?;Ok(w.count())}).unwrap_or(0);
+        let count = repo
+            .revwalk()
+            .and_then(|mut w| {
+                w.push_head()?;
+                Ok(w.count())
+            })
+            .unwrap_or(0);
         assert_eq!(n, 2, "同名提交不能被误判为已同步");
         assert_eq!(count, 3);
         // 幂等：同样源码再同步一次不应重复提交
-        assert_eq!(sync_pending_commits(&local, source).unwrap(), 0, "重复同步应幂等");
+        assert_eq!(
+            sync_pending_commits(&local, source).unwrap(),
+            0,
+            "重复同步应幂等"
+        );
         let repo2 = Repository::discover(&local).unwrap();
-        let count2 = repo2.revwalk().and_then(|mut w|{w.push_head()?;Ok(w.count())}).unwrap_or(0);
+        let count2 = repo2
+            .revwalk()
+            .and_then(|mut w| {
+                w.push_head()?;
+                Ok(w.count())
+            })
+            .unwrap_or(0);
         assert_eq!(count2, 3, "幂等后提交数不变");
         // 追加：再加一条同名 AAAA，只同步新增的那条
         let source2 = "commit AAAA\ncommit AAAA\ncommit AAAA";
-        assert_eq!(sync_pending_commits(&local, source2).unwrap(), 1, "只同步新增1条");
+        assert_eq!(
+            sync_pending_commits(&local, source2).unwrap(),
+            1,
+            "只同步新增1条"
+        );
         let repo3 = Repository::discover(&local).unwrap();
-        let count3 = repo3.revwalk().and_then(|mut w|{w.push_head()?;Ok(w.count())}).unwrap_or(0);
+        let count3 = repo3
+            .revwalk()
+            .and_then(|mut w| {
+                w.push_head()?;
+                Ok(w.count())
+            })
+            .unwrap_or(0);
         assert_eq!(count3, 4);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1375,15 +1421,28 @@ mod sync_idempotence_tests {
             let sig = git2::Signature::now("t", "t@t").unwrap();
             let tid = sr.index().map(|mut i| i.write_tree().unwrap()).unwrap();
             let tree = sr.find_tree(tid).unwrap();
-            let c = sr.commit(Some("HEAD"), &sig, &sig, "AAAA", &tree, &[]).unwrap();
-            sr.branch("main", &sr.find_commit(c).unwrap(), false).unwrap();
+            let c = sr
+                .commit(Some("HEAD"), &sig, &sig, "AAAA", &tree, &[])
+                .unwrap();
+            sr.branch("main", &sr.find_commit(c).unwrap(), false)
+                .unwrap();
         }
-        std::process::Command::new("git").args(["clone","--bare","-q"]).arg(&seed).arg(&bare).status().ok();
-        let _ = git2::Repository::open_bare(&bare).unwrap().set_head("refs/heads/main");
+        std::process::Command::new("git")
+            .args(["clone", "--bare", "-q"])
+            .arg(&seed)
+            .arg(&bare)
+            .status()
+            .ok();
+        let _ = git2::Repository::open_bare(&bare)
+            .unwrap()
+            .set_head("refs/heads/main");
         clone(bare.to_str().unwrap(), &local).unwrap();
 
         // 第一次：画2条AAAA并同步（sidecar 记录 [AAAA,AAAA]）
-        assert_eq!(sync_pending_commits(&local, "commit AAAA\ncommit AAAA").unwrap(), 2);
+        assert_eq!(
+            sync_pending_commits(&local, "commit AAAA\ncommit AAAA").unwrap(),
+            2
+        );
         // 模拟 reload：源码变成仓库真实提交（editN 消失，换成哈希）
         let reloaded = crate::load_repo(&local, 200).unwrap();
         let reloaded_src = crate::gitgraph_to_source(&reloaded);
@@ -1412,32 +1471,57 @@ mod repeated_push_tests {
             let sig = git2::Signature::now("t", "t@t").unwrap();
             let tid = sr.index().map(|mut i| i.write_tree().unwrap()).unwrap();
             let tree = sr.find_tree(tid).unwrap();
-            let c = sr.commit(Some("HEAD"), &sig, &sig, "初始提交", &tree, &[]).unwrap();
-            sr.branch("main", &sr.find_commit(c).unwrap(), false).unwrap();
+            let c = sr
+                .commit(Some("HEAD"), &sig, &sig, "初始提交", &tree, &[])
+                .unwrap();
+            sr.branch("main", &sr.find_commit(c).unwrap(), false)
+                .unwrap();
         }
-        std::process::Command::new("git").args(["clone","--bare","-q"]).arg(&seed).arg(&bare).status().ok();
-        let _ = git2::Repository::open_bare(&bare).unwrap().set_head("refs/heads/main");
+        std::process::Command::new("git")
+            .args(["clone", "--bare", "-q"])
+            .arg(&seed)
+            .arg(&bare)
+            .status()
+            .ok();
+        let _ = git2::Repository::open_bare(&bare)
+            .unwrap()
+            .set_head("refs/heads/main");
         clone(bare.to_str().unwrap(), &local).unwrap();
         // reload 后的画布源码（含真实 @commit）
         let base_src = crate::gitgraph_to_source(&crate::load_repo(&local, 200).unwrap());
 
         // 场景：领先4个提交（两条同名 AAAA + 两条新提交）
-        let src4 = format!("{}\ncommit AAAA\ncommit AAAA\ncommit 新提交\ncommit 新提交", base_src);
+        let src4 = format!(
+            "{}\ncommit AAAA\ncommit AAAA\ncommit 新提交\ncommit 新提交",
+            base_src
+        );
         assert_eq!(sync_pending_commits(&local, &src4).unwrap(), 4);
         assert!(push(&local, "origin").is_ok());
         let br = Repository::open_bare(&bare).unwrap();
-        let c1 = br.find_reference("refs/heads/main").and_then(|r|r.peel_to_commit()).map(|c|{
-            let mut w=br.revwalk().unwrap(); w.push(c.id()).unwrap(); w.count()
-        }).unwrap_or(0);
+        let c1 = br
+            .find_reference("refs/heads/main")
+            .and_then(|r| r.peel_to_commit())
+            .map(|c| {
+                let mut w = br.revwalk().unwrap();
+                w.push(c.id()).unwrap();
+                w.count()
+            })
+            .unwrap_or(0);
         assert_eq!(c1, 5, "远程应有 1+4=5 个提交");
 
         // 再次点 push（同源码，画布未 reload）→ 应幂等，不重复提交
         assert_eq!(sync_pending_commits(&local, &src4).unwrap(), 0);
         assert!(push(&local, "origin").is_ok());
         let br = Repository::open_bare(&bare).unwrap();
-        let c2 = br.find_reference("refs/heads/main").and_then(|r|r.peel_to_commit()).map(|c|{
-            let mut w=br.revwalk().unwrap(); w.push(c.id()).unwrap(); w.count()
-        }).unwrap_or(0);
+        let c2 = br
+            .find_reference("refs/heads/main")
+            .and_then(|r| r.peel_to_commit())
+            .map(|c| {
+                let mut w = br.revwalk().unwrap();
+                w.push(c.id()).unwrap();
+                w.count()
+            })
+            .unwrap_or(0);
         assert_eq!(c2, 5, "重复 push 不应增加提交");
 
         // reload 画布，再画2个同名提交，再 push
@@ -1446,9 +1530,15 @@ mod repeated_push_tests {
         assert_eq!(sync_pending_commits(&local, &src6).unwrap(), 2);
         assert!(push(&local, "origin").is_ok());
         let br = Repository::open_bare(&bare).unwrap();
-        let c3 = br.find_reference("refs/heads/main").and_then(|r|r.peel_to_commit()).map(|c|{
-            let mut w=br.revwalk().unwrap(); w.push(c.id()).unwrap(); w.count()
-        }).unwrap_or(0);
+        let c3 = br
+            .find_reference("refs/heads/main")
+            .and_then(|r| r.peel_to_commit())
+            .map(|c| {
+                let mut w = br.revwalk().unwrap();
+                w.push(c.id()).unwrap();
+                w.count()
+            })
+            .unwrap_or(0);
         assert_eq!(c3, 7, "reload 后新画2条应推上去，共7个提交");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1471,11 +1561,21 @@ mod branch_sync_tests {
             let sig = git2::Signature::now("t", "t@t").unwrap();
             let tid = sr.index().map(|mut i| i.write_tree().unwrap()).unwrap();
             let tree = sr.find_tree(tid).unwrap();
-            let c = sr.commit(Some("HEAD"), &sig, &sig, "基础", &tree, &[]).unwrap();
-            sr.branch("main", &sr.find_commit(c).unwrap(), false).unwrap();
+            let c = sr
+                .commit(Some("HEAD"), &sig, &sig, "基础", &tree, &[])
+                .unwrap();
+            sr.branch("main", &sr.find_commit(c).unwrap(), false)
+                .unwrap();
         }
-        std::process::Command::new("git").args(["clone","--bare","-q"]).arg(&seed).arg(&bare).status().ok();
-        let _ = git2::Repository::open_bare(&bare).unwrap().set_head("refs/heads/main");
+        std::process::Command::new("git")
+            .args(["clone", "--bare", "-q"])
+            .arg(&seed)
+            .arg(&bare)
+            .status()
+            .ok();
+        let _ = git2::Repository::open_bare(&bare)
+            .unwrap()
+            .set_head("refs/heads/main");
         clone(bare.to_str().unwrap(), &local).unwrap();
 
         // 画布：在 main 上建 feature 分支并切换，再提交两个
@@ -1485,14 +1585,20 @@ mod branch_sync_tests {
         // 磁盘上应有 feature 分支，且 HEAD 指向它
         let repo = Repository::discover(&local).unwrap();
         let branches = list_local_branches(&local).unwrap();
-        assert!(branches.iter().any(|b| b == "feature"), "feature 分支应在磁盘存在");
+        assert!(
+            branches.iter().any(|b| b == "feature"),
+            "feature 分支应在磁盘存在"
+        );
         let head = repo.head().unwrap().shorthand().unwrap().to_string();
         assert_eq!(head, "feature", "HEAD 应在 feature");
 
         // push feature 到远程
         assert!(push_to(&local, "origin", "feature", "feature").is_ok());
         let br = Repository::open_bare(&bare).unwrap();
-        assert!(br.find_reference("refs/heads/feature").is_ok(), "远程应有 feature");
+        assert!(
+            br.find_reference("refs/heads/feature").is_ok(),
+            "远程应有 feature"
+        );
 
         // 幂等：再同步一次不应重复
         assert_eq!(sync_pending_commits(&local, src).unwrap(), 0);
@@ -1514,7 +1620,10 @@ mod empty_repo_push_tests {
         init_bare_repo(&bare).unwrap();
         add_remote(&local, "origin", bare.to_str().unwrap()).unwrap();
         // 画布上的双标记空源码 + 用户新画的提交
-        let src = format!("{}\ncommit 新提交", empty_repo_source("main", "origin", "main"));
+        let src = format!(
+            "{}\ncommit 新提交",
+            empty_repo_source("main", "origin", "main")
+        );
         let _n = sync_pending_commits(&local, &src).expect("sync");
         // 磁盘 main 应已建立（含初始化仓库 + 新提交）
         let branches = list_local_branches(&local).unwrap();

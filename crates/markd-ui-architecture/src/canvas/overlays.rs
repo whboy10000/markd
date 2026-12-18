@@ -1,41 +1,41 @@
 use super::*;
 
 impl ArchitectureCanvas {
-/// 代码节点设置里使用的开关按钮：左侧文字，右侧胶囊开关。
-fn code_switch(ui: &mut egui::Ui, label: &str, value: &mut bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(160.0, 24.0), Sense::click());
-    let pill = Rect::from_min_size(
-        pos2(rect.right() - 38.0, rect.center().y - 9.0),
-        vec2(34.0, 18.0),
-    );
-    let track = if *value {
-        Color32::from_rgb(0x2F, 0x6F, 0xED)
-    } else {
-        Color32::from_rgb(0xE5, 0xE7, 0xEB)
-    };
-    let knob = Color32::WHITE;
-    ui.painter().rect_filled(pill, 9.0, track);
-    let knob_x = if *value {
-        pill.right() - 9.0
-    } else {
-        pill.left() + 9.0
-    };
-    ui.painter()
-        .circle_filled(pos2(knob_x, pill.center().y), 7.0, knob);
-    ui.painter().text(
-        pos2(rect.left() + 2.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(13.0),
-        ui.visuals().text_color(),
-    );
-    let mut response = response.on_hover_cursor(CursorIcon::PointingHand);
-    if response.clicked() {
-        *value = !*value;
-        response.mark_changed();
+    /// 代码节点设置里使用的开关按钮：左侧文字，右侧胶囊开关。
+    fn code_switch(ui: &mut egui::Ui, label: &str, value: &mut bool) -> Response {
+        let (rect, response) = ui.allocate_exact_size(vec2(160.0, 24.0), Sense::click());
+        let pill = Rect::from_min_size(
+            pos2(rect.right() - 38.0, rect.center().y - 9.0),
+            vec2(34.0, 18.0),
+        );
+        let track = if *value {
+            Color32::from_rgb(0x2F, 0x6F, 0xED)
+        } else {
+            Color32::from_rgb(0xE5, 0xE7, 0xEB)
+        };
+        let knob = Color32::WHITE;
+        ui.painter().rect_filled(pill, 9.0, track);
+        let knob_x = if *value {
+            pill.right() - 9.0
+        } else {
+            pill.left() + 9.0
+        };
+        ui.painter()
+            .circle_filled(pos2(knob_x, pill.center().y), 7.0, knob);
+        ui.painter().text(
+            pos2(rect.left() + 2.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(13.0),
+            ui.visuals().text_color(),
+        );
+        let mut response = response.on_hover_cursor(CursorIcon::PointingHand);
+        if response.clicked() {
+            *value = !*value;
+            response.mark_changed();
+        }
+        response
     }
-    response
-}
 
     pub(crate) fn commit_editing(&mut self, graph: &mut ArchitectureGraph) {
         let Some(edit) = self.editing.take() else {
@@ -86,7 +86,11 @@ fn code_switch(ui: &mut egui::Ui, label: &str, value: &mut bool) -> Response {
             let rect = Rect::from_min_size(edit.pos, size);
             let confirm;
             if is_code {
-                let gutter = if show_lines { 30.0 * self.zoom } else { 8.0 * self.zoom };
+                let gutter = if show_lines {
+                    30.0 * self.zoom
+                } else {
+                    8.0 * self.zoom
+                };
                 let padding = 6.0 * self.zoom;
                 let code_rect = Rect::from_min_max(
                     rect.min + vec2(gutter, padding),
@@ -147,8 +151,8 @@ fn code_switch(ui: &mut egui::Ui, label: &str, value: &mut bool) -> Response {
                             .align(text_align),
                     );
                     response.request_focus();
-                    confirm = response.lost_focus()
-                        || editor_ui.input(|i| i.key_pressed(Key::Enter));
+                    confirm =
+                        response.lost_focus() || editor_ui.input(|i| i.key_pressed(Key::Enter));
                     cancel = editor_ui.input(|i| i.key_pressed(Key::Escape));
                 }
             }
@@ -229,8 +233,7 @@ fn code_switch(ui: &mut egui::Ui, label: &str, value: &mut bool) -> Response {
             )
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
-                    let (icon_rect, _) =
-                        ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                    let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                     let c = icon_rect.center();
                     ui.painter().circle_filled(c, 8.0, green);
                     ui.painter().line_segment(
@@ -257,9 +260,13 @@ fn code_switch(ui: &mut egui::Ui, label: &str, value: &mut bool) -> Response {
         graph: &mut ArchitectureGraph,
         icon_cache: &mut markd_ui_icons::icons::IconCache,
     ) {
-        let Some(id) = self.selected_nodes.iter().copied().chain(self.selected).find(|id| {
-            graph.node(*id).is_some_and(|node| node.is_code_block)
-        }) else {
+        let Some(id) = self
+            .selected_nodes
+            .iter()
+            .copied()
+            .chain(self.selected)
+            .find(|id| graph.node(*id).is_some_and(|node| node.is_code_block))
+        else {
             self.code_settings_open = None;
             return;
         };
@@ -267,10 +274,8 @@ fn code_switch(ui: &mut egui::Ui, label: &str, value: &mut bool) -> Response {
             return;
         };
         let min = rect_min(self);
-        let node_rect = Rect::from_min_size(
-            self.world_to_screen(min, node.pos),
-            node.size * self.zoom,
-        );
+        let node_rect =
+            Rect::from_min_size(self.world_to_screen(min, node.pos), node.size * self.zoom);
         let toolbar_pos = pos2(node_rect.left(), node_rect.top() - 40.0);
         let languages = [
             "Plain Text",
@@ -308,25 +313,13 @@ fn code_switch(ui: &mut egui::Ui, label: &str, value: &mut bool) -> Response {
                     let fg = ui.visuals().widgets.active.fg_stroke.color;
                     let (copy_rect, copy_response) =
                         ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
-                    icon_cache.paint_ui(
-                        ui,
-                        copy_rect,
-                        "arch:file-copy-line",
-                        16.0,
-                        fg,
-                    );
+                    icon_cache.paint_ui(ui, copy_rect, "arch:file-copy-line", 16.0, fg);
                     if copy_response.on_hover_text("复制代码").clicked() {
                         copy = true;
                     }
                     let (settings_rect, settings_response) =
                         ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
-                    icon_cache.paint_ui(
-                        ui,
-                        settings_rect,
-                        "arch:settings-3-line",
-                        16.0,
-                        fg,
-                    );
+                    icon_cache.paint_ui(ui, settings_rect, "arch:settings-3-line", 16.0, fg);
                     settings_anchor = Some(settings_response.rect.right_top());
                     if settings_response.on_hover_text("设置").clicked() {
                         settings_clicked = true;
@@ -353,7 +346,10 @@ fn code_switch(ui: &mut egui::Ui, label: &str, value: &mut bool) -> Response {
         }
         if self.code_settings_open == Some(id) {
             let mut wrap = graph.node(id).map(|n| n.code_word_wrap).unwrap_or(false);
-            let mut numbers = graph.node(id).map(|n| n.code_show_line_numbers).unwrap_or(false);
+            let mut numbers = graph
+                .node(id)
+                .map(|n| n.code_show_line_numbers)
+                .unwrap_or(false);
             let mut changed = false;
             let settings_pos = settings_anchor
                 .map(|p| p + vec2(4.0, -2.0))
@@ -377,7 +373,11 @@ fn code_switch(ui: &mut egui::Ui, label: &str, value: &mut bool) -> Response {
         }
     }
 
-    pub(crate) fn show_context_menu(&mut self, ui: &mut egui::Ui, graph: &mut ArchitectureGraph) -> bool {
+    pub(crate) fn show_context_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        graph: &mut ArchitectureGraph,
+    ) -> bool {
         let Some(menu) = self.context_menu.clone() else {
             return false;
         };
@@ -514,5 +514,4 @@ fn code_switch(ui: &mut egui::Ui, label: &str, value: &mut bool) -> Response {
         }
         changed
     }
-
 }

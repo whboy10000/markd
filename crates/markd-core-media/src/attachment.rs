@@ -413,7 +413,10 @@ mod tests {
         assert!(is_attachment(url));
         // 显示名要解码才能把空格找回来
         assert_eq!(name_of(url), "季度 报告 (最终).xlsx");
-        assert_eq!(markd_core_ast::ast::inline_plain(label), "季度 报告 (最终).xlsx");
+        assert_eq!(
+            markd_core_ast::ast::inline_plain(label),
+            "季度 报告 (最终).xlsx"
+        );
         // 本地路径解析前先解码，否则带空格的文件打不开
         let p = local_path(Some(Path::new("/doc")), url).expect("本地附件应有路径");
         assert_eq!(p, PathBuf::from("/doc/files/季度 报告 (最终).xlsx"));

@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="442" height="182" viewBox="7754.0 74.0 442.0 182.0"><rect x="7770.0" y="90.0" width="420.0" height="160.0" rx="2" fill="#868e96" stroke="#000000" stroke-width="1.0" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><rect x="7760.0" y="80.0" width="420.0" height="160.0" rx="2" fill="#ffffff" stroke="#000000" stroke-width="1.0" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><text x="7914.0" y="180.5" font-size="28.0" fill="#495057" opacity="1.00">TDE Table
+Encryption Key</text><text x="7914.0" y="151.3" font-size="53.9" fill="#000000" opacity="1.00">Columns</text><rect x="7784.3" y="104.8" width="95.7" height="117.0" rx="2" fill="#868e96" stroke="#000000" stroke-width="1.0" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><rect x="7826.7" y="123.0" width="31.0" height="37.9" rx="2" fill="#868e96" stroke="#000000" stroke-width="1.0" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><rect x="7825.3" y="121.5" width="31.0" height="37.9" rx="2" fill="#ffffff" stroke="#000000" stroke-width="1.0" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><path d="M 7827.0 125.5 L 7854.6 125.5" stroke="#000000" stroke-width="1.0" fill="none" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><path d="M 7845.6 122.7 L 7845.6 157.4" stroke="#000000" stroke-width="1.0" fill="none" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><text x="7828.8" y="124.9" font-size="1.7" fill="#000000" opacity="1.00">EMPNO</text><text x="7837.4" y="124.9" font-size="1.7" fill="#000000" opacity="1.00">ENAME</text><text x="7847.7" y="124.9" font-size="1.7" fill="#000000" opacity="1.00">SAL</text><text x="7837.4" y="128.4" font-size="1.7" fill="#000000" opacity="1.00">SMITH
+ALLEN
+WARD
+JONES
+MARTIN
+BLAKE
+CLARK
+SCOTT
+KING
+TURNER
+ADAMS
+JAMES
+FORD
+MILLER</text><text x="7847.7" y="128.4" font-size="1.7" fill="#000000" opacity="1.00">800
+1600
+1250
+2975
+1250
+2850
+2450
+3000
+5000
+1500
+1100
+950
+3000
+1300</text><text x="7828.8" y="128.4" font-size="1.7" fill="#000000" opacity="1.00">7369
+7499
+7521
+7566
+7654
+7698
+7782
+7788
+7839
+7844
+7876
+7900
+7902
+7934</text><path d="M 7835.2 122.7 L 7835.2 157.4" stroke="#000000" stroke-width="1.0" fill="none" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><path d="M 7834.8 138.6 L 7850.7 138.5 L 7853.0 140.1 L 7851.8 142.1 L 7849.8 142.9 L 7849.4 142.3 L 7849.0 143.2 L 7848.3 141.9 L 7847.5 143.2 L 7846.8 142.3 L 7846.0 143.2 L 7844.9 142.3 L 7843.8 143.1 L 7842.9 142.5 L 7841.7 143.5 L 7840.9 142.0 L 7839.8 143.3 L 7834.5 143.5 L 7834.8 138.6" stroke="#000000" stroke-width="2.0" fill="none" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><ellipse cx="7834.6" cy="141.2" rx="4.6" ry="4.6" fill="#868e96" stroke="#000000" stroke-width="2.0" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><ellipse cx="7832.6" cy="141.2" rx="1.3" ry="1.3" fill="#ffffff" stroke="#000000" stroke-width="2.0" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><path d="M 7839.4 139.4 L 7849.9 139.4" stroke="#000000" stroke-width="2.0" fill="none" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><rect x="7780.0" y="100.0" width="95.7" height="117.0" rx="2" fill="#ffffff" stroke="#ffffff" stroke-width="1.0" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><rect x="7780.0" y="100.0" width="95.7" height="117.0" rx="2" fill="#fa5252" stroke="#000000" stroke-width="1.0" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><path d="M 7785.9 113.9 L 7871.0 113.9" stroke="#000000" stroke-width="1.0" fill="none" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><path d="M 7844.6 106.5 L 7844.6 213.7" stroke="#000000" stroke-width="1.0" fill="none" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><text x="7790.6" y="110.6" font-size="5.3" fill="#000000" opacity="1.00">EMPNO</text><text x="7817.2" y="110.6" font-size="5.3" fill="#000000" opacity="1.00">ENAME</text><text x="7849.1" y="110.6" font-size="5.3" fill="#000000" opacity="1.00">SAL</text><text x="7817.2" y="121.3" font-size="5.3" fill="#000000" opacity="1.00">SMITH
+ALLEN
+WARD
+JONES
+MARTIN
+BLAKE
+CLARK
+SCOTT
+KING
+TURNER
+ADAMS
+JAMES
+FORD
+MILLER</text><text x="7849.1" y="121.3" font-size="5.3" fill="#000000" opacity="1.00">800
+1600
+1250
+2975
+1250
+2850
+2450
+3000
+5000
+1500
+1100
+950
+3000
+1300</text><text x="7790.6" y="121.3" font-size="5.3" fill="#000000" opacity="1.00">7369
+7499
+7521
+7566
+7654
+7698
+7782
+7788
+7839
+7844
+7876
+7900
+7902
+7934</text><path d="M 7812.6 105.8 L 7812.6 213.0" stroke="#000000" stroke-width="1.0" fill="none" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><path d="M 7803.9 133.9 L 7852.8 133.4 L 7860.0 138.4 L 7856.5 144.5 L 7850.2 147.3 L 7848.9 145.2 L 7847.6 147.9 L 7845.5 144.0 L 7843.1 148.2 L 7840.9 145.4 L 7838.4 148.0 L 7835.0 145.2 L 7831.7 147.7 L 7828.7 145.9 L 7825.1 148.9 L 7822.8 144.4 L 7819.1 148.5 L 7802.9 149.0 L 7803.9 133.9" stroke="#000000" stroke-width="2.0" fill="none" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><ellipse cx="7803.1" cy="141.9" rx="14.3" ry="14.3" fill="#868e96" stroke="#000000" stroke-width="2.0" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><ellipse cx="7797.0" cy="141.9" rx="4.1" ry="4.1" fill="#ffffff" stroke="#000000" stroke-width="2.0" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><path d="M 7818.0 136.3 L 7850.6 136.3" stroke="#000000" stroke-width="2.0" fill="none" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><path d="M 7814.9 171.9 L 7863.8 171.4 L 7871.0 176.4 L 7867.5 182.5 L 7861.2 185.3 L 7859.9 183.2 L 7858.6 185.9 L 7856.5 182.0 L 7854.1 186.2 L 7851.9 183.4 L 7849.4 186.0 L 7846.0 183.2 L 7842.7 185.7 L 7839.7 183.9 L 7836.1 186.9 L 7833.8 182.4 L 7830.1 186.5 L 7813.9 187.0 L 7814.9 171.9" stroke="#000000" stroke-width="2.0" fill="none" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><ellipse cx="7814.1" cy="179.9" rx="14.3" ry="14.3" fill="#868e96" stroke="#000000" stroke-width="2.0" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><ellipse cx="7808.0" cy="179.9" rx="4.1" ry="4.1" fill="#ffffff" stroke="#000000" stroke-width="2.0" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/><path d="M 7829.0 174.3 L 7861.6 174.3" stroke="#000000" stroke-width="2.0" fill="none" opacity="1.00" stroke-linejoin="round" stroke-linecap="round"/></svg>

@@ -1,6 +1,5 @@
-use crate::prelude::*;
 use super::*;
-
+use crate::prelude::*;
 
 /// 鱼骨图的主刺、鱼头 / 鱼尾与多刺短刺，画在连线和节点下面。
 pub fn paint_fishbone_decor(
@@ -12,17 +11,17 @@ pub fn paint_fishbone_decor(
     hidden: &[bool],
     zoom: f32,
 ) {
-    let Some(root) = layout
-        .metas
-        .iter()
-        .position(|n| n.parent.is_none())
-    else {
+    let Some(root) = layout.metas.iter().position(|n| n.parent.is_none()) else {
         return;
     };
     if hidden.get(root).copied().unwrap_or(false) || layout.nodes[root].size.x <= 0.0 {
         return;
     }
-    let dir = if style.skeleton.fixed_left() { -1.0 } else { 1.0 };
+    let dir = if style.skeleton.fixed_left() {
+        -1.0
+    } else {
+        1.0
+    };
     let root_rect = Rect::from_center_size(
         origin + layout.nodes[root].center.to_vec2(),
         layout.nodes[root].size,
@@ -39,7 +38,10 @@ pub fn paint_fishbone_decor(
             far_x.min(node.center.x - node.size.x / 2.0)
         };
     }
-    let spine_start = Pos2::new(root_rect.center().x + dir * root_rect.width() / 2.0, spine_y);
+    let spine_start = Pos2::new(
+        root_rect.center().x + dir * root_rect.width() / 2.0,
+        spine_y,
+    );
     let spine_end = Pos2::new(far_x + dir * 42.0 * zoom, spine_y);
     let accent = theme.accent;
     let fish_fill = fishbone_fish_fill(style);
@@ -60,12 +62,7 @@ pub fn paint_fishbone_decor(
         let tail_h = (root_rect.height() * 2.8 + 24.0 * zoom).max(130.0 * zoom);
         let tail: Vec<Pos2> = FISHBONE_TAIL_REL
             .iter()
-            .map(|&(x, y)| {
-                Pos2::new(
-                    spine_end.x + dir * x * tail_w,
-                    spine_end.y + y * tail_h,
-                )
-            })
+            .map(|&(x, y)| Pos2::new(spine_end.x + dir * x * tail_w, spine_end.y + y * tail_h))
             .collect();
         paint_fish_fan(p, spine_end, &tail, fish_fill);
     }
@@ -112,10 +109,7 @@ pub fn paint_fishbone_decor(
         let color = mix(accent, theme.text, 0.2);
         let base = Pos2::new(spine_end.x - dir * 6.0 * zoom, spine_y);
         for (fwd, dy) in [(26.0_f32, -24.0_f32), (33.0, 0.0), (26.0, 24.0)] {
-            let tip = Pos2::new(
-                spine_end.x + dir * fwd * zoom,
-                spine_y + dy * zoom,
-            );
+            let tip = Pos2::new(spine_end.x + dir * fwd * zoom, spine_y + dy * zoom);
             let mid = Pos2::new(
                 spine_end.x + dir * (fwd * 0.45) * zoom,
                 spine_y + dy * 0.35 * zoom,
@@ -204,11 +198,7 @@ pub fn paint_timeline_node(
             let radius = (r.width().max(r.height()) * 0.5).max(28.0 * zoom);
             p.circle_filled(r.center(), radius, branch);
             if selected {
-                p.circle_stroke(
-                    r.center(),
-                    radius + 2.0 * zoom,
-                    selection_stroke(zoom),
-                );
+                p.circle_stroke(r.center(), radius + 2.0 * zoom, selection_stroke(zoom));
             }
             draw_text(contrast_text(branch));
         } else {
@@ -288,7 +278,12 @@ pub fn tree_branch_color(style: &MindStyle, theme: &Theme, branch: usize) -> Col
 }
 
 /// 树形图节点颜色：中心取分支 0，其余按分支取色。
-pub fn tree_node_color(style: &MindStyle, theme: &Theme, meta: &NodeMeta, branch_of: usize) -> Color32 {
+pub fn tree_node_color(
+    style: &MindStyle,
+    theme: &Theme,
+    meta: &NodeMeta,
+    branch_of: usize,
+) -> Color32 {
     let _ = meta;
     tree_branch_color(style, theme, branch_of)
 }
@@ -355,7 +350,11 @@ pub fn paint_tree_node(
                 let w = (galley.size().x * 0.9).max(28.0 * zoom);
                 let x0 = r.center().x - w / 2.0;
                 let rule_w = (2.0 * zoom).max(1.0);
-                let lines: Vec<f32> = if meta.depth == 0 { vec![0.0, 5.0 * zoom] } else { vec![0.0] };
+                let lines: Vec<f32> = if meta.depth == 0 {
+                    vec![0.0, 5.0 * zoom]
+                } else {
+                    vec![0.0]
+                };
                 for dy in lines {
                     let y = r.bottom() - 5.0 * zoom + dy;
                     p.line_segment(
@@ -402,7 +401,11 @@ pub fn paint_tree_node(
             p.rect_filled(r, radius, canvas);
             p.rect_stroke(r, radius, Stroke::new(w, color), egui::StrokeKind::Inside);
             selection(p);
-            draw_text(style.text_color.unwrap_or_else(|| mix(theme.text, color, 0.25)));
+            draw_text(
+                style
+                    .text_color
+                    .unwrap_or_else(|| mix(theme.text, color, 0.25)),
+            );
         }
         MindSkeleton::TreeBoth => {
             // 中心与一级分支实色，二级文字 + 短横线。
@@ -469,7 +472,11 @@ pub fn paint_tree_table_node(
     let pale_green = MindThemeKind::Terracotta.raw_color(4, color);
     let (fill, border, text) = if sketch {
         if meta.depth == 0 {
-            (Color32::from_rgb(18, 18, 18), Color32::BLACK, Color32::WHITE)
+            (
+                Color32::from_rgb(18, 18, 18),
+                Color32::BLACK,
+                Color32::WHITE,
+            )
         } else {
             (Color32::WHITE, Color32::BLACK, Color32::BLACK)
         }
@@ -533,7 +540,12 @@ pub fn paint_tree_table_node(
             Stroke::new(stroke_w, border),
         ));
     } else {
-        p.rect_stroke(r, 0.0, Stroke::new(stroke_w, border), egui::StrokeKind::Inside);
+        p.rect_stroke(
+            r,
+            0.0,
+            Stroke::new(stroke_w, border),
+            egui::StrokeKind::Inside,
+        );
     }
     if selected {
         p.rect_stroke(
@@ -602,7 +614,12 @@ pub fn matrix_shapes(
             .enumerate()
             .filter(|(_, n)| n.depth == 1)
             .map(|(i, _)| node_rect(i))
-            .min_by(|a, b| a.min.x.partial_cmp(&b.min.x).unwrap_or(std::cmp::Ordering::Equal));
+            .min_by(|a, b| {
+                a.min
+                    .x
+                    .partial_cmp(&b.min.x)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
         if let Some(c) = first_col {
             out.push(MatrixShape::Filled(
                 Rect::from_min_max(
@@ -623,25 +640,51 @@ pub fn matrix_shapes(
         .fold(f32::NEG_INFINITY, f32::max);
     // 外框 + 中心行下边。
     out.push(MatrixShape::Line(
-        vec![root_r.min, Pos2::new(total_right, root_r.min.y)], black, bw,
+        vec![root_r.min, Pos2::new(total_right, root_r.min.y)],
+        black,
+        bw,
     ));
     out.push(MatrixShape::Line(
-        vec![Pos2::new(root_r.min.x, root_r.bottom()), Pos2::new(total_right, root_r.bottom())], black, bw,
+        vec![
+            Pos2::new(root_r.min.x, root_r.bottom()),
+            Pos2::new(total_right, root_r.bottom()),
+        ],
+        black,
+        bw,
     ));
     out.push(MatrixShape::Line(
-        vec![Pos2::new(root_r.min.x, root_r.min.y), Pos2::new(root_r.min.x, total_bottom)], black, bw,
+        vec![
+            Pos2::new(root_r.min.x, root_r.min.y),
+            Pos2::new(root_r.min.x, total_bottom),
+        ],
+        black,
+        bw,
     ));
     out.push(MatrixShape::Line(
-        vec![Pos2::new(total_right, root_r.min.y), Pos2::new(total_right, total_bottom)], black, bw,
+        vec![
+            Pos2::new(total_right, root_r.min.y),
+            Pos2::new(total_right, total_bottom),
+        ],
+        black,
+        bw,
     ));
     out.push(MatrixShape::Line(
-        vec![Pos2::new(root_r.min.x, total_bottom), Pos2::new(total_right, total_bottom)], black, bw,
+        vec![
+            Pos2::new(root_r.min.x, total_bottom),
+            Pos2::new(total_right, total_bottom),
+        ],
+        black,
+        bw,
     ));
     // 列头/行头节点的格子边框（depth1 / depth2）。
     for (i, n) in layout.metas.iter().enumerate() {
-        if hidden[i] || n.depth > 2 || i == 0 { continue; }
+        if hidden[i] || n.depth > 2 || i == 0 {
+            continue;
+        }
         let r = node_rect(i);
-        if r.width() <= 0.0 || r.height() <= 0.0 { continue; }
+        if r.width() <= 0.0 || r.height() <= 0.0 {
+            continue;
+        }
         out.push(MatrixShape::Rect(r, black, bw));
     }
     // 数据格区域：按表头列与行头行推导每个格子的矩形边框。
@@ -650,7 +693,10 @@ pub fn matrix_shapes(
         .iter()
         .enumerate()
         .filter(|(_, n)| n.depth == 1 || n.depth == 2)
-        .map(|(i, _)| { let r = node_rect(i); (r.min.x, r.max.x) })
+        .map(|(i, _)| {
+            let r = node_rect(i);
+            (r.min.x, r.max.x)
+        })
         .filter(|(a, b)| *a > root_r.min.x + 1.0 && *b <= total_right + 1.0)
         .collect();
     cols.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -660,28 +706,39 @@ pub fn matrix_shapes(
         .iter()
         .enumerate()
         .filter(|(_, n)| n.depth == 1 || n.depth == 2)
-        .map(|(i, _)| { let r = node_rect(i); (r.min.y, r.max.y) })
+        .map(|(i, _)| {
+            let r = node_rect(i);
+            (r.min.y, r.max.y)
+        })
         .filter(|(a, b)| *a > root_r.bottom() + 1.0 && *b <= total_bottom + 1.0)
         .collect();
     rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     rows.dedup_by(|a, b| (a.0 - b.0).abs() < 1.0);
     for &(x0, x1) in &cols {
         out.push(MatrixShape::Line(
-            vec![Pos2::new(x0, root_r.bottom()), Pos2::new(x0, total_bottom)], black, bw,
+            vec![Pos2::new(x0, root_r.bottom()), Pos2::new(x0, total_bottom)],
+            black,
+            bw,
         ));
         let _ = x1;
     }
     for &(y0, y1) in &rows {
         out.push(MatrixShape::Line(
-            vec![Pos2::new(root_r.min.x, y0), Pos2::new(total_right, y0)], black, bw,
+            vec![Pos2::new(root_r.min.x, y0), Pos2::new(total_right, y0)],
+            black,
+            bw,
         ));
         let _ = y1;
     }
     // 方框树形的细分节点画红框。
     for (i, n) in layout.metas.iter().enumerate() {
-        if hidden[i] || n.depth < 3 || !kind.card_subnodes() { continue; }
+        if hidden[i] || n.depth < 3 || !kind.card_subnodes() {
+            continue;
+        }
         let r = node_rect(i);
-        if r.width() > 0.0 { out.push(MatrixShape::Rect(r, red, bw)); }
+        if r.width() > 0.0 {
+            out.push(MatrixShape::Rect(r, red, bw));
+        }
     }
     // 2) 细分连线：每个深度3的细分组，连到它的深度4叶子。
     for (i, n) in layout.metas.iter().enumerate() {
@@ -719,7 +776,10 @@ pub fn matrix_shapes(
             for &j in &leaves {
                 let jr = node_rect(j);
                 out.push(MatrixShape::Line(
-                    vec![Pos2::new(jr.center().x, mid), Pos2::new(jr.center().x, jr.top())],
+                    vec![
+                        Pos2::new(jr.center().x, mid),
+                        Pos2::new(jr.center().x, jr.top()),
+                    ],
                     red,
                     bw,
                 ));
@@ -865,12 +925,16 @@ pub fn circle_shapes(
     zoom: f32,
 ) -> Vec<CircleShape> {
     let mut out = Vec::new();
-    let Some(kind) = style.skeleton.circle_style() else { return out; };
+    let Some(kind) = style.skeleton.circle_style() else {
+        return out;
+    };
     let c = |i: usize| origin + layout.nodes[i].center.to_vec2();
     let branches: Vec<usize> = (0..layout.metas.len())
         .filter(|&i| !hidden[i] && layout.metas[i].parent == Some(0))
         .collect();
-    if branches.is_empty() { return out; }
+    if branches.is_empty() {
+        return out;
+    }
     let n = branches.len();
     match kind {
         CircleStyle::Fan => {
@@ -879,27 +943,40 @@ pub fn circle_shapes(
             let inner = outer * 0.55;
             // 中心白圆（带淡灰描边）。
             out.push(CircleShape::Disc(
-                root, inner, Color32::WHITE,
+                root,
+                inner,
+                Color32::WHITE,
                 Some((Color32::from_rgb(224, 224, 224), (1.5 * zoom).max(1.0))),
             ));
             // 每个扇区：按分支顺序顺时针均分，留 1 度白缝。
             let gap = 0.018_f32;
             for (k, &b) in branches.iter().enumerate() {
                 let a0 = -std::f32::consts::FRAC_PI_2
-                    + std::f32::consts::TAU * k as f32 / n as f32 + gap;
+                    + std::f32::consts::TAU * k as f32 / n as f32
+                    + gap;
                 let a1 = -std::f32::consts::FRAC_PI_2
-                    + std::f32::consts::TAU * (k + 1) as f32 / n as f32 - gap;
+                    + std::f32::consts::TAU * (k + 1) as f32 / n as f32
+                    - gap;
                 let steps = 10;
                 let mut pts = Vec::with_capacity(steps * 2 + 2);
                 for j in 0..=steps {
                     let a = a0 + (a1 - a0) * j as f32 / steps as f32;
-                    pts.push(Pos2::new(root.x + a.cos() * outer, root.y + a.sin() * outer));
+                    pts.push(Pos2::new(
+                        root.x + a.cos() * outer,
+                        root.y + a.sin() * outer,
+                    ));
                 }
                 for j in (0..=steps).rev() {
                     let a = a0 + (a1 - a0) * j as f32 / steps as f32;
-                    pts.push(Pos2::new(root.x + a.cos() * inner, root.y + a.sin() * inner));
+                    pts.push(Pos2::new(
+                        root.x + a.cos() * inner,
+                        root.y + a.sin() * inner,
+                    ));
                 }
-                out.push(CircleShape::Sector(pts, circle_color(style, layout.metas[b].branch)));
+                out.push(CircleShape::Sector(
+                    pts,
+                    circle_color(style, layout.metas[b].branch),
+                ));
             }
         }
         CircleStyle::Circle => {
@@ -911,13 +988,18 @@ pub fn circle_shapes(
                 max_r = max_r.max(r);
             }
             out.push(CircleShape::Ring(
-                c(0), max_r * 1.08, Color32::from_rgb(255, 0, 159), (2.0 * zoom).max(1.2),
+                c(0),
+                max_r * 1.08,
+                Color32::from_rgb(255, 0, 159),
+                (2.0 * zoom).max(1.2),
             ));
             // 各圆点：按索引取色（不受 branch 影响，保证 10 色顺序）。
             for (k, &b) in branches.iter().enumerate() {
                 out.push(CircleShape::Disc(
-                    c(b), layout.nodes[b].size.x / 2.0,
-                    circle_color(style, k + 1), None,
+                    c(b),
+                    layout.nodes[b].size.x / 2.0,
+                    circle_color(style, k + 1),
+                    None,
                 ));
             }
         }
@@ -926,7 +1008,9 @@ pub fn circle_shapes(
             let center_r = layout.nodes[0].size.x / 2.0;
             // 中心白圆 + 淡灰描边。
             out.push(CircleShape::Disc(
-                root, center_r, Color32::WHITE,
+                root,
+                center_r,
+                Color32::WHITE,
                 Some((Color32::from_rgb(225, 225, 225), (2.0 * zoom).max(1.0))),
             ));
             for (k, &b) in branches.iter().enumerate() {
@@ -964,7 +1048,9 @@ pub fn paint_circle_node(
     hide_text: bool,
     mark_w: f32,
 ) {
-    let Some(kind) = style.skeleton.circle_style() else { return; };
+    let Some(kind) = style.skeleton.circle_style() else {
+        return;
+    };
     if kind == CircleStyle::Circle && meta.depth == 0 {
         return; // 圆形图无中心节点。
     }
@@ -983,7 +1069,10 @@ pub fn paint_circle_node(
     if !hide_text {
         let g = galley.clone();
         p.galley(
-            Pos2::new(r.center().x - g.size().x / 2.0 + mark_w * 0.5, r.center().y - g.size().y / 2.0),
+            Pos2::new(
+                r.center().x - g.size().x / 2.0 + mark_w * 0.5,
+                r.center().y - g.size().y / 2.0,
+            ),
             g,
             text,
         );
@@ -995,5 +1084,7 @@ pub fn circle_font_scale(style: &MindStyle, depth: usize) -> f32 {
     let base = node_font_scale(depth);
     if style.skeleton.is_circle() {
         if depth == 0 { base } else { base * 0.86 }
-    } else { base }
+    } else {
+        base
+    }
 }

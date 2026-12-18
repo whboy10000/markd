@@ -1,6 +1,5 @@
 use crate::prelude::*;
 
-
 /// 分支朝向。双侧布局把根的第一级子节点按奇偶分到左右两边。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum MindDir {
@@ -216,8 +215,8 @@ fn alpha(mut n: usize, upper: bool) -> String {
 
 fn circled(n: usize) -> String {
     const CIRCLED: [char; 20] = [
-        '①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩', '⑪', '⑫', '⑬', '⑭', '⑮', '⑯',
-        '⑰', '⑱', '⑲', '⑳',
+        '①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩', '⑪', '⑫', '⑬', '⑭', '⑮', '⑯', '⑰', '⑱',
+        '⑲', '⑳',
     ];
     if (1..=20).contains(&n) {
         CIRCLED[n - 1].to_string()
@@ -481,4 +480,3 @@ pub struct MindRelation {
     pub to: usize,
     pub label: String,
 }
-

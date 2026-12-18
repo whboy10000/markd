@@ -1,6 +1,12 @@
 use super::*;
 
 impl ArchitectureCanvas {
+    /// 当前对齐参考线（只读）。拖动端点命中吸附时非空，松手即清空。
+    /// 主要供 UI 层拖拽回归测试断言「参考线出现→消失」用。
+    pub fn alignment_guides(&self) -> &[crate::AlignGuide] {
+        &self.guides
+    }
+
     /// 每帧推进图形拖拽浮层动画：位置阻尼跟随指针，抬起进度平滑到 1，并清理过期涟漪。
     /// `dt` 是帧间隔秒数，`now` 是 egui 全局时间。
     pub fn update_ghost_anim(&mut self, pointer: Option<Pos2>, dt: f32, now: f64) {
@@ -20,8 +26,7 @@ impl ArchitectureCanvas {
             self.ghost_eased_pos = None;
             self.ghost_lift = 0.0;
         }
-        self.drop_ripples
-            .retain(|(_, start)| now - *start < 0.55);
+        self.drop_ripples.retain(|(_, start)| now - *start < 0.55);
     }
 
     /// 记录一次落点涟漪；由弹窗在松手落点调用。
@@ -259,6 +264,52 @@ impl ArchitectureCanvas {
             size,
             style,
             bpmn,
+        )
+    }
+
+    /// 数据可视化图表预设：复用 add_preset_at，再给节点标记图表名。
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_dataviz_preset_at(
+        &mut self,
+        graph: &mut ArchitectureGraph,
+        world_center: Vec2,
+        text: impl Into<String>,
+        shape: crate::NodeShape,
+        size: Vec2,
+        style: NodeStyleOverride,
+        dataviz: impl Into<String>,
+    ) -> NodeId {
+        let id = self.add_preset_at(graph, world_center, text, shape, size, style, None);
+        if let Some(node) = graph.node_mut(id) {
+            node.dataviz = Some(dataviz.into());
+        }
+        id
+    }
+
+    /// 数据可视化图表预设：放到视野中心附近。
+    pub fn add_dataviz_preset_node(
+        &mut self,
+        graph: &mut ArchitectureGraph,
+        text: impl Into<String>,
+        shape: crate::NodeShape,
+        size: Vec2,
+        style: NodeStyleOverride,
+        dataviz: impl Into<String>,
+    ) -> NodeId {
+        let (min, center) = self
+            .last_rect
+            .map(|r| (r.min, r.center()))
+            .unwrap_or((Pos2::ZERO, pos2(500.0, 300.0)));
+        let world = self.screen_to_world(min, center);
+        let stagger = (graph.node_count() % 5) as f32 * 22.0;
+        self.add_dataviz_preset_at(
+            graph,
+            world + vec2(stagger, stagger),
+            text,
+            shape,
+            size,
+            style,
+            dataviz,
         )
     }
 
@@ -596,5 +647,4 @@ impl ArchitectureCanvas {
         self.push_history(graph);
         graph.auto_layout(&ids, mode)
     }
-
 }

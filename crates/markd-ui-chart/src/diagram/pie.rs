@@ -48,13 +48,7 @@ pub const PIE_PALETTE: [Color32; 6] = [
 
 /// 圆扇形：用「圆心 + 弧上采样点」的三角扇逼近，兼容当前 egui 版本
 /// （它没有 Shape::circle_sector）。
-pub fn pie_sector(
-    center: Pos2,
-    radius: f32,
-    start: f64,
-    end: f64,
-    color: Color32,
-) -> egui::Shape {
+pub fn pie_sector(center: Pos2, radius: f32, start: f64, end: f64, color: Color32) -> egui::Shape {
     let span = (end - start).max(0.0);
     let steps = ((span / 0.08).ceil() as usize).max(2);
     let mut pts = vec![center];

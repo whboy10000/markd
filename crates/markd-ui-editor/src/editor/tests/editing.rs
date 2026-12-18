@@ -12,7 +12,10 @@ fn mindmap_source_edit_keeps_mindmap_fence() {
     let again = crate::ast::parse(&src);
     assert!(matches!(
         &again[0],
-        Block::Diagram { kind: crate::ast::DiagramKind::MindMap, .. }
+        Block::Diagram {
+            kind: crate::ast::DiagramKind::MindMap,
+            ..
+        }
     ));
 }
 

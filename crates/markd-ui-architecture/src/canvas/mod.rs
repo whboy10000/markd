@@ -32,6 +32,32 @@ use std::sync::Arc;
 /// 代码节点八向控制点的视觉尺寸与命中半径；命中区刻意放大，保证拖拽可靠。
 const RESIZE_HANDLE_SIZE: f32 = 8.0;
 const RESIZE_HANDLE_HIT_RADIUS: f32 = 14.0;
+/// 选中框四边中点外侧的圆形连接点：从方形手柄中心向外的距离、半径与命中半径。
+/// 与方形手柄错开，避免「缩放」和「拉连线」两个手势抢同一位置。
+const CONNECTOR_OFFSET: f32 = 14.0;
+const CONNECTOR_RADIUS: f32 = 4.0;
+const CONNECTOR_HIT_RADIUS: f32 = 11.0;
+/// 自由箭头菱形控制点拖动时，距直线小于这个屏幕距离(px)就吸附成直线。
+const BEND_SNAP_PX: f32 = 10.0;
+/// 自由箭头起/终点拖动时，y 与另一端小于这个屏幕距离(px)就自动水平对齐。
+const HORIZONTAL_SNAP_PX: f32 = 8.0;
+/// 端点命中对齐时，虚拟参考线沿主轴两端各延伸的屏幕距离(px)。
+const GUIDE_PAD: f32 = 24.0;
+
+/// 把角度归一化到 (-PI, PI]，跨 ±180° 不跳变（旋转拖动的增量口径）。
+pub(crate) fn wrap_angle(a: f32) -> f32 {
+    use std::f32::consts::TAU;
+    if !a.is_finite() {
+        return 0.0;
+    }
+    let mut r = a % TAU;
+    if r <= -std::f32::consts::PI {
+        r += TAU;
+    } else if r > std::f32::consts::PI {
+        r -= TAU;
+    }
+    r
+}
 /// 代码节点最小尺寸：宽 5cm（25px/cm），高按一行代码 + 上下留白。
 const CODE_MIN_W: f32 = 125.0;
 const CODE_MIN_H: f32 = 36.0;
@@ -107,9 +133,13 @@ pub(crate) enum ResizeHandle {
 #[derive(Clone, Debug)]
 enum DragState {
     /// 一起拖动所有已选节点；starts 记录各节点拖拽起点，primary 用于吸附判断。
+    /// linked_arrows / linked_edges 保存附着在拖动节点上的连线几何快照，
+    /// 每帧按「快照 + shift」重算，让连线整条跟随节点平移（不逐帧累加）。
     Node {
         primary: NodeId,
         starts: Vec<(NodeId, Vec2)>,
+        linked_arrows: Vec<(usize, crate::ArchFreeArrow)>,
+        linked_edges: Vec<(NodeId, NodeId, Vec<Vec2>)>,
     },
     /// 橡皮筋框选：起点与当前点都是画布世界坐标。
     Marquee {
@@ -134,6 +164,14 @@ enum DragState {
         id: FrameId,
         start: Vec2,
         applied: Vec2,
+    },
+    /// 拖动节点顶部的旋转手柄。start_angle 是按下时指针相对节点中心的角度，
+    /// base_rotation 是节点已有的旋转角；拖动增量 = 当前角 - start_angle，累加到 base。
+    Rotate {
+        id: NodeId,
+        center: Vec2,
+        start_angle: f32,
+        base_rotation: f32,
     },
     /// 拖动代码节点的八向缩放手柄。
     Resize {

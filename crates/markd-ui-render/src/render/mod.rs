@@ -33,8 +33,8 @@ mod tests;
 mod video;
 
 pub use self::{attachment::*, diagram::*, frames::*, video::*};
-pub use markd_ui_shared::Action;
 pub use self::{block::*, inline::*, language::*, lists::*, math::*, media::*, syntax::*};
+pub use markd_ui_shared::Action;
 
 /// 这次指针事件是否归属当前 UI 层。
 ///

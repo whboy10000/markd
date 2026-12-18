@@ -1,6 +1,5 @@
-use crate::prelude::*;
 use crate::marks::MarkGlyph;
-
+use crate::prelude::*;
 
 /// 子树布局：条目是 (节点下标, 相对子树根中心的 y)，轮廓是每一层的上下边界。
 /// 同一指纹的子树（文字、高度、所有孩子都没变）直接复用，这就是增量布局。

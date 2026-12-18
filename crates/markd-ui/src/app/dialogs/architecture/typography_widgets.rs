@@ -1,6 +1,10 @@
 use super::*;
 
-pub(crate) fn paint_dropdown_caret(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
+pub(crate) fn paint_dropdown_caret(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    color: egui::Color32,
+) {
     let s = 4.0;
     let stroke = egui::Stroke::new(1.2, color);
     painter.line_segment(
@@ -887,4 +891,3 @@ pub(crate) fn mini_split_menu_button<R>(
     );
     (response.on_hover_text(tooltip), inner)
 }
-

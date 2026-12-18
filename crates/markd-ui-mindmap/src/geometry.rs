@@ -1,6 +1,5 @@
-use crate::prelude::*;
 use super::*;
-
+use crate::prelude::*;
 
 /// 圆角矩形轮廓采样点（顺时针，从右上角开始）。
 pub fn round_rect_points(rect: Rect, radius: f32) -> Vec<Pos2> {
@@ -175,7 +174,13 @@ pub(crate) fn connector_icon_paths(kind: MindConnector, rect: Rect) -> Vec<Vec<P
         MindConnector::Curve => {
             for y in ys {
                 let mut pts = vec![stub];
-                quad_samples(stub, Pos2::new(stub.x, y), Pos2::new(end_x, y), 18, &mut pts);
+                quad_samples(
+                    stub,
+                    Pos2::new(stub.x, y),
+                    Pos2::new(end_x, y),
+                    18,
+                    &mut pts,
+                );
                 out.push(pts);
             }
         }
@@ -221,7 +226,13 @@ pub(crate) fn connector_icon_paths(kind: MindConnector, rect: Rect) -> Vec<Vec<P
             out.push(vec![stub, fork]);
             for y in ys {
                 let mut pts = Vec::new();
-                quad_samples(fork, Pos2::new(fork.x, y), Pos2::new(end_x, y), 14, &mut pts);
+                quad_samples(
+                    fork,
+                    Pos2::new(fork.x, y),
+                    Pos2::new(end_x, y),
+                    14,
+                    &mut pts,
+                );
                 out.push(pts);
             }
         }
@@ -488,10 +499,7 @@ pub fn paint_border_style_sample(
     color: Color32,
 ) {
     let y = rect.center().y;
-    let pts = vec![
-        Pos2::new(rect.left(), y),
-        Pos2::new(rect.right(), y),
-    ];
+    let pts = vec![Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)];
     paint_border_pattern(p, &pts, false, Stroke::new(1.5, color), kind);
 }
 

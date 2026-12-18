@@ -236,7 +236,11 @@ impl MarkdApp {
                 } else {
                     ARCH_EDGE_W
                 };
-                let split_w = if d.library_open { ARCH_LIB_SPLIT_W } else { 0.0 };
+                let split_w = if d.library_open {
+                    ARCH_LIB_SPLIT_W
+                } else {
+                    0.0
+                };
                 let left_w = (workspace_w - lib_w - drawer_w - split_w - 18.0).max(360.0);
                 ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(
@@ -640,6 +644,27 @@ impl MarkdApp {
                                         }
                                     }
 
+                                    // 智能图形：按类型显示「段数/行数/层数」等数量控件。
+                                    if let Some(glyph) = node.glyph
+                                        && let Some(mut count) = glyph.smart_count()
+                                    {
+                                        let label = glyph.smart_count_label();
+                                        let changed = ui
+                                            .add(
+                                                egui::DragValue::new(&mut count)
+                                                    .range(2..=12)
+                                                    .speed(0.12)
+                                                    .prefix(label),
+                                            )
+                                            .changed();
+                                        if changed {
+                                            d.canvas.push_history(&d.graph);
+                                            if let Some(n) = d.graph.node_mut(id) {
+                                                n.glyph = Some(glyph.with_smart_count(count));
+                                            }
+                                        }
+                                    }
+
                                     let (mut x, mut y) = (node.pos.x, node.pos.y);
                                     let (mut w, mut h) = (node.size.x, node.size.y);
                                     let mut drag_history = false;
@@ -858,6 +883,16 @@ impl MarkdApp {
                                 d.canvas.note_drop(p, ui.ctx().input(|i| i.time));
                                 if let Some(name) = item.bpmn {
                                     d.canvas.add_bpmn_preset_at(
+                                        &mut d.graph,
+                                        world,
+                                        item.text,
+                                        item.shape,
+                                        item.size,
+                                        preset_style(item),
+                                        name,
+                                    );
+                                } else if let Some(name) = item.dataviz {
+                                    d.canvas.add_dataviz_preset_at(
                                         &mut d.graph,
                                         world,
                                         item.text,

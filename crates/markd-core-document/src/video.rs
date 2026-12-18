@@ -628,7 +628,9 @@ mod tests {
             md,
             "```video\nhttps://www.bilibili.com/bangumi/play/ep406221\n```"
         );
-        let markd_core_ast::ast::Block::Code { lang, code, .. } = &markd_core_ast::ast::parse(&md)[0] else {
+        let markd_core_ast::ast::Block::Code { lang, code, .. } =
+            &markd_core_ast::ast::parse(&md)[0]
+        else {
             panic!("围栏应解析为代码块：{:?}", markd_core_ast::ast::parse(&md));
         };
         assert!(is_video_lang(lang), "{lang}");

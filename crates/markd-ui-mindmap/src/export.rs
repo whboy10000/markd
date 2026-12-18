@@ -1,6 +1,5 @@
-use crate::prelude::*;
 use super::*;
-
+use crate::prelude::*;
 
 /// 旧的预览接口：只要单击行号时用得上，新编辑器直接用 `mindmap_canvas`。
 #[allow(dead_code)]
@@ -99,12 +98,7 @@ pub fn encode_jpeg(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
     }
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
-        .write_image(
-            &rgb,
-            width,
-            height,
-            image::ExtendedColorType::Rgb8,
-        )
+        .write_image(&rgb, width, height, image::ExtendedColorType::Rgb8)
         .ok()?;
     Some(out)
 }

@@ -1,6 +1,5 @@
-use crate::prelude::*;
 use super::*;
-
+use crate::prelude::*;
 
 /// 彩虹分支的 8 套配色；按分支序号循环取色。
 pub const RAINBOW_PALETTES: [[[u8; 3]; 6]; 8] = [
@@ -95,7 +94,6 @@ pub fn org_rainbow_index(skeleton: MindSkeleton, branch: usize) -> usize {
     }
 }
 
-
 /// 内置配色方案。只影响思维导图自己，不改全局主题。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum MindThemeKind {
@@ -176,7 +174,11 @@ fn xmind_tone(c: Color32, branch: usize) -> Color32 {
     } else {
         (r - g) / d + 4.0
     } / 6.0;
-    let (sat, light) = if branch == 0 { (0.56, 0.46) } else { (0.48, 0.68) };
+    let (sat, light) = if branch == 0 {
+        (0.56, 0.46)
+    } else {
+        (0.48, 0.68)
+    };
     let q = if light < 0.5 {
         light * (1.0 + sat)
     } else {

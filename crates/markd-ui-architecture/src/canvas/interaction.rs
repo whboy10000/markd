@@ -50,14 +50,48 @@ impl ArchitectureCanvas {
         if response.drag_started() && !response.double_clicked() {
             // 任何画布拖动都先保存并退出文本编辑，避免 TextEdit 浮层停在旧位置。
             self.commit_editing(graph);
-            let pointer = response
-                .interact_pointer_pos()
+            // 关键：按下点的命中必须用 press_origin()（按键真正落下的位置），不能用当前指针。
+            // drag_started() 要等指针移出 6px 才触发，那一帧指针早已离开连接点/锚点，
+            // 用当前指针去 hit 会全部落空——这就是「点连接点拖不出箭头」的根因。
+            let pointer = ui
+                .input(|i| i.pointer.press_origin())
+                .or_else(|| response.interact_pointer_pos())
                 .or_else(|| ui.input(|i| i.pointer.hover_pos()));
             if let Some(p) = pointer {
                 let world = self.screen_to_world(rect.min, p);
                 if self.minimap_open && minimap_rect.contains(p) {
                     self.jump_to_minimap(graph, rect, minimap_rect, p);
-                } else if let Some((id, handle)) = self.hit_resize_handle(graph, rect.min, p, RESIZE_HANDLE_HIT_RADIUS) {
+                } else if let Some(id) = self.hit_rotate_handle(graph, p) {
+                    // 顶部旋转手柄：记录按下角度与已有旋转角，拖动增量累加实现 360° 无限旋转。
+                    if let Some(node) = graph.node(id) {
+                        let center = node.center();
+                        let center_screen = self.world_to_screen(rect.min, center);
+                        let start_angle = (p - center_screen).angle();
+                        let base = node.style.rotation.unwrap_or(0.0);
+                        self.drag = Some(DragState::Rotate {
+                            id,
+                            center,
+                            start_angle,
+                            base_rotation: base,
+                        });
+                    }
+                } else if let Some((id, side)) =
+                    self.hit_connector(graph, rect.min, p, CONNECTOR_HIT_RADIUS)
+                {
+                    // 外侧圆形连接点：拖动即可拉出一条带箭头的连线。
+                    let anchor = graph
+                        .node(id)
+                        .map(|n| crate::anchor_pos(n, side))
+                        .unwrap_or_default();
+                    self.selected_edge = None;
+                    self.link = Some(LinkState {
+                        from: id,
+                        side,
+                        current: anchor,
+                    });
+                } else if let Some((id, handle)) =
+                    self.hit_resize_handle(graph, rect.min, p, RESIZE_HANDLE_HIT_RADIUS)
+                {
                     if let Some(node) = graph.node(id) {
                         self.push_history(graph);
                         self.drag = Some(DragState::Resize {
@@ -135,15 +169,43 @@ impl ArchitectureCanvas {
                             self.select_single(id);
                         }
                         self.selected_edge = None;
-                        let starts = self
+                        let starts: Vec<(NodeId, Vec2)> = self
                             .selected_nodes
                             .iter()
                             .filter_map(|id| graph.node(*id).map(|n| (*id, n.pos)))
+                            .collect();
+                        let dragged_ids: Vec<NodeId> = starts.iter().map(|(id, _)| *id).collect();
+                        // 快照附着在拖动节点上的自由箭头与边的拐点，拖动时用「快照+shift」整条平移。
+                        let attached_tol = 8.0 / self.zoom;
+                        let linked_arrows: Vec<(usize, crate::ArchFreeArrow)> = graph
+                            .free_arrows()
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, a)| {
+                                crate::point_attached_to_nodes(
+                                    graph,
+                                    &dragged_ids,
+                                    a.start,
+                                    attached_tol,
+                                )
+                            })
+                            .map(|(i, a)| (i, *a))
+                            .collect();
+                        let linked_edges: Vec<(NodeId, NodeId, Vec<Vec2>)> = graph
+                            .edges()
+                            .iter()
+                            .filter(|e| {
+                                dragged_ids.contains(&e.from) || dragged_ids.contains(&e.to)
+                            })
+                            .filter(|e| !e.waypoints.is_empty())
+                            .map(|e| (e.from, e.to, e.waypoints.clone()))
                             .collect();
                         self.push_history(graph);
                         self.drag = Some(DragState::Node {
                             primary: id,
                             starts,
+                            linked_arrows,
+                            linked_edges,
                         });
                     } else if self.free_arrow_mode && !space_down && !middle {
                         self.clear_selection();
@@ -181,6 +243,8 @@ impl ArchitectureCanvas {
                 Some(DragState::Node {
                     primary,
                     ref starts,
+                    ref linked_arrows,
+                    ref linked_edges,
                 }) => {
                     // 用总拖拽量而不是逐帧 delta，吸附才不会被上一帧偏移污染。
                     let total = response.total_drag_delta().unwrap_or(delta);
@@ -212,7 +276,49 @@ impl ArchitectureCanvas {
                             }
                         }
                     }
+                    // 附着在拖动节点上的连线整条跟随：用「快照 + shift」重算，
+                    // 与节点自身的 pos=start+shift 同口径，绝不逐帧累加。
+                    for (index, original) in linked_arrows.iter() {
+                        if let Some(arrow) = graph.free_arrow_mut(*index) {
+                            let moved = crate::ArchFreeArrow {
+                                start: original.start + shift,
+                                end: original.end + shift,
+                                bend_y: original.bend_y.map(|y| y + shift.y),
+                                bend_x: original.bend_x.map(|x| x + shift.x),
+                                ..*original
+                            };
+                            if moved != *arrow {
+                                *arrow = moved;
+                                changed = true;
+                            }
+                        }
+                    }
+                    for (from, to, original_waypoints) in linked_edges.iter() {
+                        if let Some(edge) = graph.edge_mut(*from, *to) {
+                            let moved: Vec<Vec2> =
+                                original_waypoints.iter().map(|w| *w + shift).collect();
+                            if moved != edge.waypoints {
+                                edge.waypoints = moved;
+                                changed = true;
+                            }
+                        }
+                    }
                     self.guides = guides;
+                }
+                Some(DragState::Rotate {
+                    id,
+                    center,
+                    start_angle,
+                    base_rotation,
+                }) => {
+                    if let (Some(world), Some(node)) = (dragged_world, graph.node_mut(id)) {
+                        // 指针相对节点中心的世界角度（y 向下，顺时针为正）。
+                        let delta_angle = (world - center).angle() - start_angle;
+                        // 归一化到 (-PI, PI]，避免跨 ±180 时角度跳变；累加基数实现无限旋转。
+                        let delta_angle = wrap_angle(delta_angle);
+                        node.style.rotation = Some(wrap_angle(base_rotation + delta_angle));
+                        changed = true;
+                    }
                 }
                 Some(DragState::Marquee {
                     start: _,
@@ -267,9 +373,7 @@ impl ArchitectureCanvas {
                     start_rect,
                     start_pointer,
                 }) => {
-                    if let (Some(world), Some(node)) =
-                        (dragged_world, graph.node_mut(id))
-                    {
+                    if let (Some(world), Some(node)) = (dragged_world, graph.node_mut(id)) {
                         let delta = world - start_pointer;
                         let mut min = start_rect.min;
                         let mut max = start_rect.max;
@@ -306,7 +410,9 @@ impl ArchitectureCanvas {
                         }
                         let new_pos = vec2(min.x, min.y);
                         let new_size = vec2(max.x - min.x, max.y - min.y);
-                        if (node.pos - new_pos).length() > 0.01 || (node.size - new_size).length() > 0.01 {
+                        if (node.pos - new_pos).length() > 0.01
+                            || (node.size - new_size).length() > 0.01
+                        {
                             node.pos = new_pos;
                             node.size = new_size;
                             changed = true;
@@ -330,26 +436,72 @@ impl ArchitectureCanvas {
                     if let Some(world) = dragged_world {
                         let delta = world - start_pointer;
                         let next = match part {
-                            FreeArrowPart::Start => crate::ArchFreeArrow {
-                                start: original.start + delta,
-                                ..original
-                            },
-                            FreeArrowPart::End => crate::ArchFreeArrow {
-                                end: original.end + delta,
-                                ..original
-                            },
-                            FreeArrowPart::Bend => crate::ArchFreeArrow {
-                                bend_y: Some(if original.bend_y.is_some() {
-                                    original.bend_y.unwrap() + delta.y
+                            FreeArrowPart::Start => {
+                                // 起点拖动：按箭头走向吸附，命中时写一条对齐参考线（松手自动清空）。
+                                let moved = original.start + delta;
+                                let snap_world = HORIZONTAL_SNAP_PX / self.zoom;
+                                let (snapped, guide) =
+                                    crate::ArchFreeArrow::snap_endpoint_with_guide(
+                                        moved,
+                                        original.end,
+                                        original.is_horizontal(),
+                                        snap_world,
+                                        GUIDE_PAD / self.zoom,
+                                    );
+                                self.guides = guide.into_iter().collect();
+                                crate::ArchFreeArrow {
+                                    start: snapped,
+                                    ..original
+                                }
+                            }
+                            FreeArrowPart::End => {
+                                // 终点拖动：按箭头走向吸附，命中时写一条对齐参考线。
+                                let moved = original.end + delta;
+                                let snap_world = HORIZONTAL_SNAP_PX / self.zoom;
+                                let (snapped, guide) =
+                                    crate::ArchFreeArrow::snap_endpoint_with_guide(
+                                        moved,
+                                        original.start,
+                                        original.is_horizontal(),
+                                        snap_world,
+                                        GUIDE_PAD / self.zoom,
+                                    );
+                                self.guides = guide.into_iter().collect();
+                                crate::ArchFreeArrow {
+                                    end: snapped,
+                                    ..original
+                                }
+                            }
+                            FreeArrowPart::Bend => {
+                                let snap_world = BEND_SNAP_PX / self.zoom;
+                                if original.is_horizontal() {
+                                    // 横向箭头：以当前折线高度（直线时取直线参照）为基准累加，
+                                    // 再按阈值吸附成真直线。
+                                    let base = original
+                                        .bend_y
+                                        .unwrap_or_else(|| original.straight_y_at_bend());
+                                    crate::ArchFreeArrow {
+                                        bend_y: original
+                                            .bent_y_from_drag(base + delta.y, snap_world),
+                                        ..original
+                                    }
                                 } else {
-                                    world.y
-                                }),
-                                ..original
-                            },
+                                    // 竖向箭头：对称地拖 bend_x。
+                                    let base = original
+                                        .bend_x
+                                        .unwrap_or_else(|| original.straight_x_at_bend());
+                                    crate::ArchFreeArrow {
+                                        bend_x: original
+                                            .bent_x_from_drag(base + delta.x, snap_world),
+                                        ..original
+                                    }
+                                }
+                            }
                             FreeArrowPart::Move => crate::ArchFreeArrow {
                                 start: original.start + delta,
                                 end: original.end + delta,
                                 bend_y: original.bend_y.map(|y| y + delta.y),
+                                bend_x: original.bend_x.map(|x| x + delta.x),
                                 ..original
                             },
                         };
@@ -359,7 +511,14 @@ impl ArchitectureCanvas {
                         }
                     }
                 }
-                Some(DragState::Pan) | None => self.pan += delta,
+                Some(DragState::Pan) => self.pan += delta,
+                // 拖连接点拉线时 self.drag 是 None（连线状态在 self.link），
+                // 这里绝不能把它当 pan——否则画布跟着指针平移，视觉上整张图在晃。
+                None => {
+                    if self.link.is_none() {
+                        self.pan += delta;
+                    }
+                }
             }
             // 拖动过程中若仍处于编辑态，浮层必须跟着节点走。
             if let Some(edit_id) = self.editing.as_ref().map(|edit| edit.id) {
@@ -387,6 +546,7 @@ impl ArchitectureCanvas {
         if response.drag_stopped() {
             if let Some(link) = self.link.take() {
                 if let Some(to) = graph.hit_node(link.current) {
+                    // 落到目标节点上：建一条带箭头的边。
                     self.push_history(graph);
                     changed |= graph.connect(link.from, to);
                     let edge_style = if self.auto_avoid {
@@ -396,6 +556,19 @@ impl ArchitectureCanvas {
                     };
                     if edge_style != crate::EdgeStyle::Bezier {
                         changed |= graph.set_edge_style(link.from, to, edge_style);
+                    }
+                } else {
+                    // 落在空白处：留下一条从连接点出发、末端悬空的自由箭头。
+                    // 原先这里什么都不做，「拖动时有箭头、松手就消失」就是这个缺口。
+                    let start = graph
+                        .node(link.from)
+                        .map(|n| crate::anchor_pos(n, link.side));
+                    if let Some(start) = start
+                        && (link.current - start).length() > 8.0 / self.zoom
+                    {
+                        self.push_history(graph);
+                        graph.add_free_arrow(crate::ArchFreeArrow::new(start, link.current));
+                        changed = true;
                     }
                 }
             }
@@ -497,6 +670,7 @@ impl ArchitectureCanvas {
                     self.push_history(graph);
                     if let Some(arrow) = graph.free_arrow_mut(index) {
                         arrow.bend_y = None;
+                        arrow.bend_x = None;
                     }
                     self.selected_free_arrow = Some(index);
                 } else if let Some(id) = graph.group_at(world) {
@@ -568,13 +742,19 @@ impl ArchitectureCanvas {
         if response.hovered() && !space_down {
             if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
                 let world = self.screen_to_world(rect.min, p);
-                let resize_hit = self.hit_resize_handle(graph, rect.min, p, RESIZE_HANDLE_HIT_RADIUS);
+                let rotate_hit = self.hit_rotate_handle(graph, p);
+                let connector_hit = self.hit_connector(graph, rect.min, p, CONNECTOR_HIT_RADIUS);
+                let resize_hit =
+                    self.hit_resize_handle(graph, rect.min, p, RESIZE_HANDLE_HIT_RADIUS);
                 let free_hit = self.hit_free_arrow_part(graph, world, 10.0 / self.zoom);
                 let on_code = graph.hit_node(world).is_some_and(|id| {
-                    graph.node(id).is_some_and(|node| node.is_code_block)
-                        && editing_id != Some(id)
+                    graph.node(id).is_some_and(|node| node.is_code_block) && editing_id != Some(id)
                 });
-                if let Some((_, handle)) = resize_hit {
+                if rotate_hit.is_some() {
+                    ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                } else if connector_hit.is_some() {
+                    ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                } else if let Some((_, handle)) = resize_hit {
                     ui.ctx().set_cursor_icon(resize_cursor(handle));
                 } else if let Some((_, part)) = free_hit {
                     let icon = match part {
@@ -593,7 +773,13 @@ impl ArchitectureCanvas {
                 }
             }
         }
+        if self.link.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        }
         match self.drag {
+            Some(DragState::Rotate { .. }) => {
+                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            }
             Some(DragState::Resize { handle, .. }) => {
                 ui.ctx().set_cursor_icon(resize_cursor(handle));
             }
@@ -609,14 +795,19 @@ impl ArchitectureCanvas {
         Self::draw_guides(&painter, style, self);
         Self::draw_free_arrows(&painter, graph, style, self);
         Self::draw_edges(&painter, graph, style, self, self.selected_edge.as_ref());
+        let hover_pos = ui.input(|i| i.pointer.hover_pos());
+        let hovered_id = hover_pos.and_then(|p| graph.hit_node(self.screen_to_world(rect.min, p)));
         Self::draw_nodes(
             &painter,
             graph,
             style,
             self,
             self.editing.as_ref().map(|edit| edit.id),
+            hovered_id,
+            hover_pos,
             true,
             Some(&mut icon_cache.bpmn),
+            Some(&mut icon_cache.dataviz),
         );
         Self::draw_link(&painter, graph, style, self);
         // 拖拽预览由弹窗层的浮层统一绘制（跨侧栏/画布），画布内不再重复画 ghost。
@@ -640,5 +831,4 @@ impl ArchitectureCanvas {
             open_style_panel,
         }
     }
-
 }

@@ -186,12 +186,27 @@ impl ArchitectureDialog {
                     }
                 },
             );
-            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::FontSmaller, "缩小字号", false, accent)
-                .clicked()
+            if mini_style_button(
+                ui,
+                &mut self.icon_cache,
+                TextStyleIcon::FontSmaller,
+                "缩小字号",
+                false,
+                accent,
+            )
+            .clicked()
             {
                 size_delta -= 1;
             }
-            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::FontLarger, "放大字号", false, accent).clicked()
+            if mini_style_button(
+                ui,
+                &mut self.icon_cache,
+                TextStyleIcon::FontLarger,
+                "放大字号",
+                false,
+                accent,
+            )
+            .clicked()
             {
                 size_delta += 1;
             }
@@ -215,26 +230,76 @@ impl ArchitectureDialog {
         box_ui.add_space(4.0);
         box_ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
-            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Bold, "加粗", bold, accent).clicked() {
+            if mini_style_button(
+                ui,
+                &mut self.icon_cache,
+                TextStyleIcon::Bold,
+                "加粗",
+                bold,
+                accent,
+            )
+            .clicked()
+            {
                 bold = !bold;
             }
-            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Italic, "斜体", italic, accent).clicked() {
+            if mini_style_button(
+                ui,
+                &mut self.icon_cache,
+                TextStyleIcon::Italic,
+                "斜体",
+                italic,
+                accent,
+            )
+            .clicked()
+            {
                 italic = !italic;
             }
-            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Underline, "下划线", underline, accent)
-                .clicked()
+            if mini_style_button(
+                ui,
+                &mut self.icon_cache,
+                TextStyleIcon::Underline,
+                "下划线",
+                underline,
+                accent,
+            )
+            .clicked()
             {
                 underline = !underline;
             }
-            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Strikethrough, "删除线", strike, accent)
-                .clicked()
+            if mini_style_button(
+                ui,
+                &mut self.icon_cache,
+                TextStyleIcon::Strikethrough,
+                "删除线",
+                strike,
+                accent,
+            )
+            .clicked()
             {
                 strike = !strike;
             }
-            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Superscript, "上标", sup, accent).clicked() {
+            if mini_style_button(
+                ui,
+                &mut self.icon_cache,
+                TextStyleIcon::Superscript,
+                "上标",
+                sup,
+                accent,
+            )
+            .clicked()
+            {
                 sup = !sup;
             }
-            if mini_style_button(ui, &mut self.icon_cache,TextStyleIcon::Subscript, "下标", sub, accent).clicked() {
+            if mini_style_button(
+                ui,
+                &mut self.icon_cache,
+                TextStyleIcon::Subscript,
+                "下标",
+                sub,
+                accent,
+            )
+            .clicked()
+            {
                 sub = !sub;
             }
             mini_split_icon_menu_button(
@@ -766,5 +831,4 @@ impl ArchitectureDialog {
             self.apply_text_style(|s| s.text_warp = Some(warp));
         }
     }
-
 }

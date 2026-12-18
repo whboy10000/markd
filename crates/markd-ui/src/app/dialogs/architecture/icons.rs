@@ -1,7 +1,12 @@
 use super::*;
 
 /// 按 Tabler Icons 的 24x24 线性图标语义，用 egui 线段重画 Ribbon 操作图标。
-pub(crate) fn draw_ribbon_icon(painter: &egui::Painter, rect: egui::Rect, glyph: &str, color: egui::Color32) {
+pub(crate) fn draw_ribbon_icon(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    glyph: &str,
+    color: egui::Color32,
+) {
     let s = rect.width() / 24.0;
     let p = |x: f32, y: f32| egui::pos2(rect.left() + x * s, rect.top() + y * s);
     let stroke = egui::Stroke::new(1.8 * s / 1.6, color);
@@ -223,7 +228,8 @@ pub(crate) fn draw_ribbon_icon(painter: &egui::Painter, rect: egui::Rect, glyph:
                 color,
             );
         }
-        "</>" | "∑" | "链" | "模" | "▧" | "≋" | "▥" | "数" | "评" | "水" | "时" | "地" | "页" => {
+        "</>" | "∑" | "链" | "模" | "▧" | "≋" | "▥" | "数" | "评" | "水" | "时" | "地" | "页" =>
+        {
             painter.text(
                 p(12.0, 12.0),
                 egui::Align2::CENTER_CENTER,
@@ -235,4 +241,3 @@ pub(crate) fn draw_ribbon_icon(painter: &egui::Painter, rect: egui::Rect, glyph:
         _ => circle(12.0, 12.0, 6.0, stroke),
     }
 }
-

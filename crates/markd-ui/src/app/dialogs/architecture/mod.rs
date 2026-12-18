@@ -16,11 +16,9 @@ mod typography_widgets;
 
 pub(crate) use icons::*;
 pub(crate) use ribbon_widgets::*;
-pub(crate) use typography_widgets::*;
 pub(crate) use shape_icons::*;
 pub(crate) use shapes::*;
-
-
+pub(crate) use typography_widgets::*;
 
 /// 右侧抽屉宽度，与思维导图的样式面板同一量级。
 const ARCH_DRAWER_W: f32 = 220.0;
@@ -204,7 +202,10 @@ impl InsertKind {
 
 fn timeline_source(text: &str) -> String {
     let mut lines = Vec::new();
-    let entries: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
+    let entries: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
     for (index, raw) in entries.iter().enumerate() {
         let mut parts = raw.split('|').map(str::trim).filter(|s| !s.is_empty());
         let date = parts.next().unwrap_or("");
@@ -216,21 +217,19 @@ fn timeline_source(text: &str) -> String {
         };
         let label = label.replace(char::is_whitespace, "_");
         let x = 100.0 + index as f32 * 190.0;
-        lines.push(format!(
-            "@node n{index} {x} 240 160 64 rounded {label}"
-        ));
+        lines.push(format!("@node n{index} {x} 240 160 64 rounded {label}"));
         if index > 0 {
-            lines.push(format!(
-                "@edge n{} n{index} bezier end -",
-                index - 1
-            ));
+            lines.push(format!("@edge n{} n{index} bezier end -", index - 1));
         }
     }
     lines.join("\n")
 }
 
 fn map_source(text: &str) -> String {
-    let entries: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
+    let entries: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
     if entries.is_empty() {
         return "@node n0 500 300 140 60 rounded 地图".to_string();
     }
@@ -323,15 +322,14 @@ fn rgba(hex: u32, alpha: u8) -> egui::Color32 {
 
 fn theme_colors() -> Vec<egui::Color32> {
     [
-        0x111827, 0x374151, 0x6B7280, 0x9CA3AF, 0xD1D5DB, 0xE5E7EB, 0xF3F4F6, 0xFFFFFF,
-        0x7F1D1D, 0x991B1B, 0xB91C1C, 0xDC2626, 0xEF4444, 0xF87171, 0xFCA5A5, 0xFEE2E2,
-        0x7C2D12, 0x9A3412, 0xC2410C, 0xEA580C, 0xF97316, 0xFB923C, 0xFDBA74, 0xFFEDD5,
-        0x78350F, 0x92400E, 0xB45309, 0xD97706, 0xF59E0B, 0xFBBF24, 0xFDE68A, 0xFEF3C7,
-        0x365314, 0x3F6212, 0x4D7C0F, 0x65A30D, 0x84CC16, 0xA3E635, 0xBEF264, 0xECFCCB,
-        0x064E3B, 0x065F46, 0x047857, 0x059669, 0x10B981, 0x34D399, 0x6EE7B7, 0xA7F3D0,
-        0x164E63, 0x155E75, 0x0E7490, 0x0891B2, 0x06B6D4, 0x22D3EE, 0x67E8F9, 0xCFFAFE,
-        0x1E3A8A, 0x1D4ED8, 0x2563EB, 0x3B82F6, 0x60A5FA, 0x93C5FD, 0xBFDBFE, 0xDBEAFE,
-        0x4C1D95, 0x5B21B6, 0x6D28D9, 0x7C3AED, 0x8B5CF6, 0xA78BFA, 0xC4B5FD, 0xEDE9FE,
+        0x111827, 0x374151, 0x6B7280, 0x9CA3AF, 0xD1D5DB, 0xE5E7EB, 0xF3F4F6, 0xFFFFFF, 0x7F1D1D,
+        0x991B1B, 0xB91C1C, 0xDC2626, 0xEF4444, 0xF87171, 0xFCA5A5, 0xFEE2E2, 0x7C2D12, 0x9A3412,
+        0xC2410C, 0xEA580C, 0xF97316, 0xFB923C, 0xFDBA74, 0xFFEDD5, 0x78350F, 0x92400E, 0xB45309,
+        0xD97706, 0xF59E0B, 0xFBBF24, 0xFDE68A, 0xFEF3C7, 0x365314, 0x3F6212, 0x4D7C0F, 0x65A30D,
+        0x84CC16, 0xA3E635, 0xBEF264, 0xECFCCB, 0x064E3B, 0x065F46, 0x047857, 0x059669, 0x10B981,
+        0x34D399, 0x6EE7B7, 0xA7F3D0, 0x164E63, 0x155E75, 0x0E7490, 0x0891B2, 0x06B6D4, 0x22D3EE,
+        0x67E8F9, 0xCFFAFE, 0x1E3A8A, 0x1D4ED8, 0x2563EB, 0x3B82F6, 0x60A5FA, 0x93C5FD, 0xBFDBFE,
+        0xDBEAFE, 0x4C1D95, 0x5B21B6, 0x6D28D9, 0x7C3AED, 0x8B5CF6, 0xA78BFA, 0xC4B5FD, 0xEDE9FE,
         0x701A75, 0x86198F, 0x9D174D, 0xBE185D, 0xDB2777, 0xEC4899, 0xF472B6, 0xFBCFE8,
     ]
     .iter()
@@ -341,8 +339,8 @@ fn theme_colors() -> Vec<egui::Color32> {
 
 fn standard_colors() -> Vec<egui::Color32> {
     [
-        0xEF4444, 0xF97316, 0xFACC15, 0x84CC16, 0x22C55E, 0x14B8A6, 0x06B6D4, 0x3B82F6,
-        0x6366F1, 0x8B5CF6, 0xA855F7, 0xEC4899,
+        0xEF4444, 0xF97316, 0xFACC15, 0x84CC16, 0x22C55E, 0x14B8A6, 0x06B6D4, 0x3B82F6, 0x6366F1,
+        0x8B5CF6, 0xA855F7, 0xEC4899,
     ]
     .iter()
     .map(|hex| rgb(*hex))
@@ -413,38 +411,166 @@ fn shadow_presets() -> Vec<(ShadowPreset, usize)> {
 
 fn style_presets() -> [StyleSwatch; 32] {
     [
-        StyleSwatch { fill: rgb(0xFFFFFF), stroke: rgb(0x9CA3AF), text: rgb(0x111827) },
-        StyleSwatch { fill: rgb(0xEEF2FF), stroke: rgb(0x6366F1), text: rgb(0x312E81) },
-        StyleSwatch { fill: rgb(0xECFEFF), stroke: rgb(0x06B6D4), text: rgb(0x164E63) },
-        StyleSwatch { fill: rgb(0xFEF2F2), stroke: rgb(0xF87171), text: rgb(0x7F1D1D) },
-        StyleSwatch { fill: rgb(0xFFFBEB), stroke: rgb(0xF59E0B), text: rgb(0x78350F) },
-        StyleSwatch { fill: rgb(0xECFDF5), stroke: rgb(0x10B981), text: rgb(0x064E3B) },
-        StyleSwatch { fill: rgb(0xFFF7ED), stroke: rgb(0xF97316), text: rgb(0x7C2D12) },
-        StyleSwatch { fill: rgb(0xF3F4F6), stroke: rgb(0x6B7280), text: rgb(0x1F2937) },
-        StyleSwatch { fill: rgb(0xF5F3FF), stroke: rgb(0x8B5CF6), text: rgb(0x4C1D95) },
-        StyleSwatch { fill: rgb(0xEFF6FF), stroke: rgb(0x3B82F6), text: rgb(0x1E3A8A) },
-        StyleSwatch { fill: rgb(0xFAE8FF), stroke: rgb(0xD946EF), text: rgb(0x86198F) },
-        StyleSwatch { fill: rgb(0xFFF1F2), stroke: rgb(0xFB7185), text: rgb(0x881337) },
-        StyleSwatch { fill: rgb(0xFEFCE8), stroke: rgb(0xEAB308), text: rgb(0x713F12) },
-        StyleSwatch { fill: rgb(0xF0FDF4), stroke: rgb(0x22C55E), text: rgb(0x14532D) },
-        StyleSwatch { fill: rgb(0xFFF1F5), stroke: rgb(0xEC4899), text: rgb(0x831843) },
-        StyleSwatch { fill: rgb(0xE2E8F0), stroke: rgb(0x475569), text: rgb(0x0F172A) },
-        StyleSwatch { fill: rgb(0xEDE9FE), stroke: rgb(0xA78BFA), text: rgb(0x5B21B6) },
-        StyleSwatch { fill: rgb(0xDBEAFE), stroke: rgb(0x2563EB), text: rgb(0x1E40AF) },
-        StyleSwatch { fill: rgb(0xCFFAFE), stroke: rgb(0x0891B2), text: rgb(0x155E75) },
-        StyleSwatch { fill: rgb(0xFECDD3), stroke: rgb(0xE11D48), text: rgb(0x881337) },
-        StyleSwatch { fill: rgb(0xFEF3C7), stroke: rgb(0xD97706), text: rgb(0x92400E) },
-        StyleSwatch { fill: rgb(0xD1FAE5), stroke: rgb(0x059669), text: rgb(0x065F46) },
-        StyleSwatch { fill: rgb(0xFED7AA), stroke: rgb(0xEA580C), text: rgb(0x9A3412) },
-        StyleSwatch { fill: rgb(0xE2E8F0), stroke: rgb(0x334155), text: rgb(0x0F172A) },
-        StyleSwatch { fill: rgb(0xFAE8FF), stroke: rgb(0xC026D3), text: rgb(0x701A75) },
-        StyleSwatch { fill: rgb(0xDBEAFE), stroke: rgb(0x1D4ED8), text: rgb(0x1E3A8A) },
-        StyleSwatch { fill: rgb(0xCCFBF1), stroke: rgb(0x0D9488), text: rgb(0x134E4A) },
-        StyleSwatch { fill: rgb(0xFFE4E6), stroke: rgb(0xE11D48), text: rgb(0x881337) },
-        StyleSwatch { fill: rgb(0xFEF9C3), stroke: rgb(0xCA8A04), text: rgb(0x713F12) },
-        StyleSwatch { fill: rgb(0xDCFCE7), stroke: rgb(0x16A34A), text: rgb(0x14532D) },
-        StyleSwatch { fill: rgb(0xFFEDD5), stroke: rgb(0xC2410C), text: rgb(0x7C2D12) },
-        StyleSwatch { fill: rgb(0xE5E7EB), stroke: rgb(0x374151), text: rgb(0x111827) },
+        StyleSwatch {
+            fill: rgb(0xFFFFFF),
+            stroke: rgb(0x9CA3AF),
+            text: rgb(0x111827),
+        },
+        StyleSwatch {
+            fill: rgb(0xEEF2FF),
+            stroke: rgb(0x6366F1),
+            text: rgb(0x312E81),
+        },
+        StyleSwatch {
+            fill: rgb(0xECFEFF),
+            stroke: rgb(0x06B6D4),
+            text: rgb(0x164E63),
+        },
+        StyleSwatch {
+            fill: rgb(0xFEF2F2),
+            stroke: rgb(0xF87171),
+            text: rgb(0x7F1D1D),
+        },
+        StyleSwatch {
+            fill: rgb(0xFFFBEB),
+            stroke: rgb(0xF59E0B),
+            text: rgb(0x78350F),
+        },
+        StyleSwatch {
+            fill: rgb(0xECFDF5),
+            stroke: rgb(0x10B981),
+            text: rgb(0x064E3B),
+        },
+        StyleSwatch {
+            fill: rgb(0xFFF7ED),
+            stroke: rgb(0xF97316),
+            text: rgb(0x7C2D12),
+        },
+        StyleSwatch {
+            fill: rgb(0xF3F4F6),
+            stroke: rgb(0x6B7280),
+            text: rgb(0x1F2937),
+        },
+        StyleSwatch {
+            fill: rgb(0xF5F3FF),
+            stroke: rgb(0x8B5CF6),
+            text: rgb(0x4C1D95),
+        },
+        StyleSwatch {
+            fill: rgb(0xEFF6FF),
+            stroke: rgb(0x3B82F6),
+            text: rgb(0x1E3A8A),
+        },
+        StyleSwatch {
+            fill: rgb(0xFAE8FF),
+            stroke: rgb(0xD946EF),
+            text: rgb(0x86198F),
+        },
+        StyleSwatch {
+            fill: rgb(0xFFF1F2),
+            stroke: rgb(0xFB7185),
+            text: rgb(0x881337),
+        },
+        StyleSwatch {
+            fill: rgb(0xFEFCE8),
+            stroke: rgb(0xEAB308),
+            text: rgb(0x713F12),
+        },
+        StyleSwatch {
+            fill: rgb(0xF0FDF4),
+            stroke: rgb(0x22C55E),
+            text: rgb(0x14532D),
+        },
+        StyleSwatch {
+            fill: rgb(0xFFF1F5),
+            stroke: rgb(0xEC4899),
+            text: rgb(0x831843),
+        },
+        StyleSwatch {
+            fill: rgb(0xE2E8F0),
+            stroke: rgb(0x475569),
+            text: rgb(0x0F172A),
+        },
+        StyleSwatch {
+            fill: rgb(0xEDE9FE),
+            stroke: rgb(0xA78BFA),
+            text: rgb(0x5B21B6),
+        },
+        StyleSwatch {
+            fill: rgb(0xDBEAFE),
+            stroke: rgb(0x2563EB),
+            text: rgb(0x1E40AF),
+        },
+        StyleSwatch {
+            fill: rgb(0xCFFAFE),
+            stroke: rgb(0x0891B2),
+            text: rgb(0x155E75),
+        },
+        StyleSwatch {
+            fill: rgb(0xFECDD3),
+            stroke: rgb(0xE11D48),
+            text: rgb(0x881337),
+        },
+        StyleSwatch {
+            fill: rgb(0xFEF3C7),
+            stroke: rgb(0xD97706),
+            text: rgb(0x92400E),
+        },
+        StyleSwatch {
+            fill: rgb(0xD1FAE5),
+            stroke: rgb(0x059669),
+            text: rgb(0x065F46),
+        },
+        StyleSwatch {
+            fill: rgb(0xFED7AA),
+            stroke: rgb(0xEA580C),
+            text: rgb(0x9A3412),
+        },
+        StyleSwatch {
+            fill: rgb(0xE2E8F0),
+            stroke: rgb(0x334155),
+            text: rgb(0x0F172A),
+        },
+        StyleSwatch {
+            fill: rgb(0xFAE8FF),
+            stroke: rgb(0xC026D3),
+            text: rgb(0x701A75),
+        },
+        StyleSwatch {
+            fill: rgb(0xDBEAFE),
+            stroke: rgb(0x1D4ED8),
+            text: rgb(0x1E3A8A),
+        },
+        StyleSwatch {
+            fill: rgb(0xCCFBF1),
+            stroke: rgb(0x0D9488),
+            text: rgb(0x134E4A),
+        },
+        StyleSwatch {
+            fill: rgb(0xFFE4E6),
+            stroke: rgb(0xE11D48),
+            text: rgb(0x881337),
+        },
+        StyleSwatch {
+            fill: rgb(0xFEF9C3),
+            stroke: rgb(0xCA8A04),
+            text: rgb(0x713F12),
+        },
+        StyleSwatch {
+            fill: rgb(0xDCFCE7),
+            stroke: rgb(0x16A34A),
+            text: rgb(0x14532D),
+        },
+        StyleSwatch {
+            fill: rgb(0xFFEDD5),
+            stroke: rgb(0xC2410C),
+            text: rgb(0x7C2D12),
+        },
+        StyleSwatch {
+            fill: rgb(0xE5E7EB),
+            stroke: rgb(0x374151),
+            text: rgb(0x111827),
+        },
     ]
 }
 
@@ -566,9 +692,7 @@ fn mindmap_source(text: &str) -> String {
         let id = format!("n{index}");
         let x = 420.0 + indent as f32 * 170.0;
         let y = 120.0 + index as f32 * 78.0;
-        lines.push(format!(
-            "@node {id} {x} {y} 160 58 rounded {label}"
-        ));
+        lines.push(format!("@node {id} {x} {y} 160 58 rounded {label}"));
         while stack.last().is_some_and(|(depth, _)| *depth >= indent) {
             stack.pop();
         }
@@ -585,4 +709,3 @@ fn remember_color(recent: &mut Vec<egui::Color32>, color: egui::Color32) {
     recent.insert(0, color);
     recent.truncate(5);
 }
-

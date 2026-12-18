@@ -231,12 +231,16 @@ mod merge_ancestor_tests {
     fn merged_branch_is_detected_as_ancestor() {
         let src = "commit c0\nbranch feature\ncommit f1\ncheckout main\ncommit c1";
         let g = parse(src);
-        assert!(!is_branch_ancestor(&g, "feature", "main"), "合并前应不是祖先");
+        assert!(
+            !is_branch_ancestor(&g, "feature", "main"),
+            "合并前应不是祖先"
+        );
     }
 
     #[test]
     fn after_merge_source_becomes_ancestor_of_current() {
-        let src = "commit c0\nbranch feature\ncommit f1\ncheckout main\ncommit c1\nmerge feature 合并";
+        let src =
+            "commit c0\nbranch feature\ncommit f1\ncheckout main\ncommit c1\nmerge feature 合并";
         let g = parse(src);
         assert!(
             is_branch_ancestor(&g, "feature", "main"),

@@ -1,6 +1,5 @@
-use crate::prelude::*;
 use super::*;
-
+use crate::prelude::*;
 
 /// 生成虚线圆角矩形的完整闭合轮廓点序列。
 /// 四个圆角按「右上→右下→左下→左上」采样，必须显式闭合（补回左上到右上的顶边），
@@ -49,7 +48,6 @@ pub fn dashed_round_rect_points(rect: Rect, radius: f32) -> Vec<Pos2> {
     }
     pts
 }
-
 
 /// 虚线圆角矩形：沿闭合轮廓采样后按 dash / gap 交替画短段。
 pub fn paint_dashed_round_rect(p: &egui::Painter, rect: Rect, radius: f32, stroke: Stroke) {
@@ -254,12 +252,7 @@ pub fn paint_endpoint_marker(
         }
         MindEndpoint::ChevronTriple => {
             for k in 0..3 {
-                chevron(
-                    p,
-                    tip - dir * s * 0.55 * k as f32,
-                    s * 0.62,
-                    s * 0.34,
-                );
+                chevron(p, tip - dir * s * 0.55 * k as f32, s * 0.62, s * 0.34);
             }
         }
         MindEndpoint::DoubleArrow => {
@@ -268,11 +261,7 @@ pub fn paint_endpoint_marker(
         }
         MindEndpoint::TriLeft => {
             p.add(egui::Shape::convex_polygon(
-                vec![
-                    tip - dir * s,
-                    tip + n * s * 0.42,
-                    tip - n * s * 0.42,
-                ],
+                vec![tip - dir * s, tip + n * s * 0.42, tip - n * s * 0.42],
                 color,
                 Stroke::NONE,
             ));

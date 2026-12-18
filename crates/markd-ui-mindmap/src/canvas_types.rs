@@ -1,6 +1,5 @@
 use crate::prelude::*;
 
-
 /// 画布返回给编辑器的命中信息：节点源码行 + 它在屏幕上的矩形。
 #[derive(Clone, Copy, Debug)]
 pub struct MindHit {

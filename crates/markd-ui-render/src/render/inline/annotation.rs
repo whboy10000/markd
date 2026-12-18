@@ -20,11 +20,7 @@ pub struct Annotation {
 /// 沿 `append_inline` 的绘制顺序累计字符数，记录每个带 `data-note` 的 span
 /// 正文区间。计数口径必须和 `collect_link_ranges` 完全一致，否则批注的下划线
 /// 和后面的链接命中会整体错位。
-pub fn collect_annotation_ranges(
-    inlines: &[Inline],
-    out: &mut Vec<Annotation>,
-    pos: &mut usize,
-) {
+pub fn collect_annotation_ranges(inlines: &[Inline], out: &mut Vec<Annotation>, pos: &mut usize) {
     for inl in inlines {
         match inl {
             Inline::Text(t) => *pos += t.chars().count(),

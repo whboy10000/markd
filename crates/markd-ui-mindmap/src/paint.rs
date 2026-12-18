@@ -1,6 +1,6 @@
-use crate::prelude::*;
-use crate::marks::{MARK_SIZE, MarkShape, mark_shapes};
 use super::*;
+use crate::marks::{MARK_SIZE, MarkShape, mark_shapes};
+use crate::prelude::*;
 
 /// 折叠徽标文字：有子节点时显示数量，空分支仍显示「+」。
 pub(crate) fn collapse_badge_label(count: usize) -> String {
@@ -21,7 +21,9 @@ fn paint_node_mark(
     zoom: f32,
     depth: usize,
 ) -> f32 {
-    let Some(glyph) = &layout.marks[i] else { return 0.0 };
+    let Some(glyph) = &layout.marks[i] else {
+        return 0.0;
+    };
     let mark_w = (MARK_SIZE + 4.0) * zoom;
     let mc = Pos2::new(
         r.left() + (node_padding(depth, zoom).0 * 0.5).max(6.0 * zoom) + MARK_SIZE * 0.5 * zoom,
@@ -99,16 +101,15 @@ pub fn paint_mindmap(
         let pad_x = (avail.x - w).max(0.0) * 0.5;
         // 布局框是以中心主题为原点对称撑开的：单侧布局时内容会整体偏在右（或左）半边。
         // 内容能完整放下时，按内容包围盒把绘制原点回正，让整张图在块里真正居中。
-        let (cx_min, cx_max) = layout
-            .nodes
-            .iter()
-            .filter(|n| n.size.x > 0.0)
-            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), n| {
+        let (cx_min, cx_max) = layout.nodes.iter().filter(|n| n.size.x > 0.0).fold(
+            (f32::INFINITY, f32::NEG_INFINITY),
+            |(lo, hi), n| {
                 (
                     (n.center.x - n.size.x / 2.0).min(lo),
                     (n.center.x + n.size.x / 2.0).max(hi),
                 )
-            });
+            },
+        );
         let tree_shift_x = if w + 0.5 >= tree_w && cx_min.is_finite() {
             (cx_min + cx_max) * 0.5 - w * 0.5
         } else {
@@ -214,8 +215,8 @@ pub fn paint_mindmap(
             paint_timeline_sketch_mark(p, origin, &layout, theme, zoom);
         }
 
-    // 连线先画：不同骨架走不同的连接方式。
-    paint_connections(p, style, theme, origin, &layout, &hidden, visible, zoom);
+        // 连线先画：不同骨架走不同的连接方式。
+        paint_connections(p, style, theme, origin, &layout, &hidden, visible, zoom);
 
         // 终点标记：再走一遍分支，在子节点边缘画圆点或箭头。
         if style.endpoint != MindEndpoint::None {
@@ -229,7 +230,10 @@ pub fn paint_mindmap(
                 let cw = layout.nodes[i].size.x / 2.0;
                 let ch = layout.nodes[i].size.y / 2.0;
                 let color = if style.rainbow {
-                    rainbow_color(style.rainbow_palette, org_rainbow_index(style.skeleton, n.branch))
+                    rainbow_color(
+                        style.rainbow_palette,
+                        org_rainbow_index(style.skeleton, n.branch),
+                    )
                 } else {
                     style.line.unwrap_or_else(|| {
                         let canvas = style.canvas_color();
@@ -249,10 +253,7 @@ pub fn paint_mindmap(
                     (b, (b - a).normalized())
                 } else {
                     (
-                        Pos2::new(
-                            if n.side >= 0 { b.x - cw } else { b.x + cw },
-                            b.y,
-                        ),
+                        Pos2::new(if n.side >= 0 { b.x - cw } else { b.x + cw }, b.y),
                         egui::vec2(if n.side >= 0 { 1.0 } else { -1.0 }, 0.0),
                     )
                 };
@@ -516,11 +517,7 @@ pub fn paint_mindmap(
                 MindTextAlign::Center => r.center().x - g.size().x / 2.0 + mark_w * 0.5,
                 MindTextAlign::Right => r.right() - inset - g.size().x,
             };
-            p.galley(
-                Pos2::new(x, r.center().y - g.size().y / 2.0),
-                g,
-                text_color,
-            );
+            p.galley(Pos2::new(x, r.center().y - g.size().y / 2.0), g, text_color);
             // 括号类形状：文字两侧直接画分隔符，节点不画背景。
             if let Some((open, close)) = style.shape.brackets() {
                 let font = FontId::new(
@@ -564,11 +561,7 @@ pub fn paint_mindmap(
             if !hover_rect.intersects(visible) {
                 continue;
             }
-            let child_count = layout
-                .metas
-                .iter()
-                .filter(|m| m.parent == Some(i))
-                .count();
+            let child_count = layout.metas.iter().filter(|m| m.parent == Some(i)).count();
             let badge_label = collapse_badge_label(child_count);
             let accent = style
                 .theme
@@ -703,11 +696,7 @@ pub fn paint_mindmap(
                     continue;
                 }
                 let radius = (5.0 * zoom).min(r.height() / 2.0);
-                p.rect_filled(
-                    r,
-                    radius,
-                    Color32::from_rgb(0xF2, 0xF2, 0xF2),
-                );
+                p.rect_filled(r, radius, Color32::from_rgb(0xF2, 0xF2, 0xF2));
                 p.rect_stroke(
                     r,
                     radius,

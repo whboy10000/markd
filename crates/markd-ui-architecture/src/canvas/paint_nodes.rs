@@ -20,6 +20,48 @@ impl ArchitectureCanvas {
         ]
     }
 
+    /// 顶部旋转手柄的屏幕坐标（与 draw_rotate_handle 的绘制位置一致：top-32）。
+    pub(crate) fn rotate_handle_pos(rect: Rect) -> Pos2 {
+        let r = rect.expand(4.0);
+        pos2(r.center().x, r.top() - 32.0)
+    }
+
+    /// 命中主选中节点的旋转手柄。
+    pub(crate) fn hit_rotate_handle(
+        &self,
+        graph: &ArchitectureGraph,
+        pointer: Pos2,
+    ) -> Option<NodeId> {
+        let id = self.selected?;
+        let node = graph.node(id)?;
+        let min = rect_min(self);
+        let rect = Rect::from_min_size(self.world_to_screen(min, node.pos), node.size * self.zoom);
+        let hp = Self::rotate_handle_pos(rect);
+        let hp = crate::rotate_point_by(hp, node.style.rotation, rect.center());
+        if (hp - pointer).length() <= 11.0 {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    /// 四边中点外侧的圆形连接点屏幕坐标（与方形手柄错开 CONNECTOR_OFFSET）。
+    pub(crate) fn connector_positions(rect: Rect) -> [(AnchorSide, Pos2); 4] {
+        let c = rect.center();
+        [
+            (
+                AnchorSide::Right,
+                pos2(rect.right() + CONNECTOR_OFFSET, c.y),
+            ),
+            (
+                AnchorSide::Bottom,
+                pos2(c.x, rect.bottom() + CONNECTOR_OFFSET),
+            ),
+            (AnchorSide::Left, pos2(rect.left() - CONNECTOR_OFFSET, c.y)),
+            (AnchorSide::Top, pos2(c.x, rect.top() - CONNECTOR_OFFSET)),
+        ]
+    }
+
     pub(crate) fn hit_resize_handle(
         &self,
         graph: &ArchitectureGraph,
@@ -29,18 +71,43 @@ impl ArchitectureCanvas {
     ) -> Option<(NodeId, ResizeHandle)> {
         for id in self.selected_nodes.iter().copied().chain(self.selected) {
             let node = graph.node(id)?;
-            if !node.is_code_block {
-                continue;
-            }
-            let screen = Rect::from_min_size(
-                self.world_to_screen(min, node.pos),
-                node.size * self.zoom,
-            )
-            .expand(4.0);
+            // 所有选中节点都可缩放（选中框四角/四边中点的方形手柄）。
+            let screen =
+                Rect::from_min_size(self.world_to_screen(min, node.pos), node.size * self.zoom)
+                    .expand(4.0);
+            let rot = node.style.rotation;
+            let center = screen.center();
             for (handle, pos) in Self::resize_handle_positions(screen) {
+                // 手柄绘制时随节点整体旋转，命中坐标也要同样旋转。
+                let pos = crate::rotate_point_by(pos, rot, center);
                 if (pos - pointer).length() <= radius {
                     return Some((id, handle));
                 }
+            }
+        }
+        None
+    }
+
+    /// 命中选中框外侧的圆形连接点，返回节点与该连接点代表的锚边。
+    /// 只在当前单选节点上查找（选中框也只画主选中节点）。
+    pub(crate) fn hit_connector(
+        &self,
+        graph: &ArchitectureGraph,
+        min: Pos2,
+        pointer: Pos2,
+        radius: f32,
+    ) -> Option<(NodeId, AnchorSide)> {
+        let id = self.selected?;
+        let node = graph.node(id)?;
+        let screen =
+            Rect::from_min_size(self.world_to_screen(min, node.pos), node.size * self.zoom)
+                .expand(4.0);
+        let rot = node.style.rotation;
+        let center = screen.center();
+        for (side, pos) in Self::connector_positions(screen) {
+            let pos = crate::rotate_point_by(pos, rot, center);
+            if (pos - pointer).length() <= radius {
+                return Some((id, side));
             }
         }
         None
@@ -182,12 +249,8 @@ impl ArchitectureCanvas {
         style: &ArchitectureStyle,
         zoom: f32,
     ) {
-        let font_size = node
-            .style
-            .font_size
-            .unwrap_or(13.0)
-            .clamp(8.0, 24.0)
-            * zoom.clamp(0.5, 2.0);
+        let font_size =
+            node.style.font_size.unwrap_or(13.0).clamp(8.0, 24.0) * zoom.clamp(0.5, 2.0);
         let color = node.style.text_color.unwrap_or(style.text);
         let font = FontId::monospace(font_size);
         let padding = 6.0 * zoom;
@@ -365,14 +428,18 @@ impl ArchitectureCanvas {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw_nodes(
         painter: &egui::Painter,
         graph: &ArchitectureGraph,
         style: &ArchitectureStyle,
         canvas: &Self,
         editing_id: Option<crate::NodeId>,
+        hovered_id: Option<crate::NodeId>,
+        hover_pos: Option<Pos2>,
         show_anchors: bool,
         mut bpmn_atlas: Option<&mut markd_ui_icons::bpmn::BpmnAtlas>,
+        mut dataviz_cache: Option<&mut markd_ui_icons::dataviz::DataVizCache>,
     ) {
         let min = rect_min(canvas);
         let mut nodes: Vec<_> = graph.nodes().collect();
@@ -383,17 +450,25 @@ impl ArchitectureCanvas {
             }
             let top_left = canvas.world_to_screen(min, node.pos);
             let rect = Rect::from_min_size(top_left, node.size * canvas.zoom);
+            // 旋转：记录本节点内容绘制的 shape 起点，画完内容后整体旋转；
+            // 选中框/手柄在这之后画，不跟着转。
+            let shape_start = crate::shape_count(painter.ctx(), painter.layer_id());
+            let node_rotation = node.style.rotation.unwrap_or(0.0);
+            let node_center_screen = rect.center();
             let code_fill = Color32::from_rgb(0xF3, 0xF5, 0xF9);
             let fill = if node.is_code_block {
                 code_fill
             } else {
-                node.style.fill.unwrap_or_else(|| style.fill(node.shape))
+                // 默认节点无背景色：只有带显式 fill 的预设节点（UML/ER/BPMN 等）才上色。
+                node.style.fill.unwrap_or(Color32::TRANSPARENT)
             };
             let stroke_color = node
                 .style
                 .stroke
-                .unwrap_or_else(|| style.stroke(node.shape));
-            let shadow_color = if node.is_code_block {
+                // 默认节点用深色线条框（跟随主题文字色，暗色主题下自动变浅）。
+                .unwrap_or(style.text);
+            let shadow_color = if node.is_code_block || node.style.fill.is_none() {
+                // 代码块与默认无色节点都不画阴影，保持「只有线条框」的干净外观。
                 Color32::TRANSPARENT
             } else {
                 node.style.shadow.unwrap_or(style.shadow)
@@ -401,7 +476,7 @@ impl ArchitectureCanvas {
             let stroke = if node.is_code_block {
                 Stroke::NONE
             } else {
-                Stroke::new(node.style.stroke_width.unwrap_or(2.0), stroke_color)
+                Stroke::new(node.style.stroke_width.unwrap_or(2.5), stroke_color)
             };
             let scale = canvas.zoom.clamp(0.6, 1.4);
             let shadow_shift = node
@@ -416,306 +491,326 @@ impl ArchitectureCanvas {
                 painter.add(Shape::rect_filled(shadow_rect, 2.0, shadow_color));
                 crate::paint_glyph(&painter, rect, glyph, stroke, fill);
             } else {
-            match node.shape {
-                crate::NodeShape::Rect
-                | crate::NodeShape::Rounded
-                | crate::NodeShape::Text
-                | crate::NodeShape::Note
-                | crate::NodeShape::Cylinder
-                | crate::NodeShape::Document
-                | crate::NodeShape::Dashed
-                | crate::NodeShape::Bracket
-                | crate::NodeShape::Envelope
-                | crate::NodeShape::DocumentMark
-                | crate::NodeShape::DocumentGear
-                | crate::NodeShape::Class
-                | crate::NodeShape::Interface
-                | crate::NodeShape::Enum
-                | crate::NodeShape::Package
-                | crate::NodeShape::Actor
-                | crate::NodeShape::Lifeline
-                | crate::NodeShape::Participant
-                | crate::NodeShape::Message
-                | crate::NodeShape::Lane
-                | crate::NodeShape::Pool
-                | crate::NodeShape::Phase
-                | crate::NodeShape::Gate => {
-                    let default_radius = match node.shape {
-                        crate::NodeShape::Rounded | crate::NodeShape::Text => style.corner_radius,
-                        _ => 2.0,
-                    };
-                    let radius = node.style.corner_radius.unwrap_or(default_radius) * scale;
-                    let shadow_rect =
-                        Rect::from_min_max(rect.min + shadow_shift, rect.max + shadow_shift);
-                    painter.add(Shape::rect_filled(shadow_rect, radius, shadow_color));
-                    painter.add(Shape::rect_filled(rect, radius, fill));
-                    if node.shape == crate::NodeShape::Dashed {
-                        Self::draw_dashed_rect(&painter, rect, stroke);
-                    } else {
-                        painter.add(Shape::rect_stroke(rect, radius, stroke, StrokeKind::Inside));
-                    }
-                    match node.shape {
-                        crate::NodeShape::Note
-                        | crate::NodeShape::Document
-                        | crate::NodeShape::DocumentMark
-                        | crate::NodeShape::DocumentGear => {
-                            let fold = pos2(rect.right() - 14.0 * scale, rect.top());
-                            painter.line_segment([fold, fold + vec2(0.0, 14.0 * scale)], stroke);
-                            painter.line_segment([fold, fold + vec2(14.0 * scale, 0.0)], stroke);
-                            if node.shape == crate::NodeShape::DocumentMark {
-                                painter.circle_filled(
-                                    rect.center() + vec2(0.0, 12.0 * scale),
-                                    3.0 * scale,
-                                    stroke_color,
+                match node.shape {
+                    crate::NodeShape::Rect
+                    | crate::NodeShape::Rounded
+                    | crate::NodeShape::Text
+                    | crate::NodeShape::Note
+                    | crate::NodeShape::Cylinder
+                    | crate::NodeShape::Document
+                    | crate::NodeShape::Dashed
+                    | crate::NodeShape::Bracket
+                    | crate::NodeShape::Envelope
+                    | crate::NodeShape::DocumentMark
+                    | crate::NodeShape::DocumentGear
+                    | crate::NodeShape::Class
+                    | crate::NodeShape::Interface
+                    | crate::NodeShape::Enum
+                    | crate::NodeShape::Package
+                    | crate::NodeShape::Actor
+                    | crate::NodeShape::Lifeline
+                    | crate::NodeShape::Participant
+                    | crate::NodeShape::Message
+                    | crate::NodeShape::Lane
+                    | crate::NodeShape::Pool
+                    | crate::NodeShape::Phase
+                    | crate::NodeShape::Gate => {
+                        let default_radius = match node.shape {
+                            crate::NodeShape::Rounded | crate::NodeShape::Text => {
+                                style.corner_radius
+                            }
+                            _ => 2.0,
+                        };
+                        let radius = node.style.corner_radius.unwrap_or(default_radius) * scale;
+                        let shadow_rect =
+                            Rect::from_min_max(rect.min + shadow_shift, rect.max + shadow_shift);
+                        painter.add(Shape::rect_filled(shadow_rect, radius, shadow_color));
+                        painter.add(Shape::rect_filled(rect, radius, fill));
+                        if node.shape == crate::NodeShape::Dashed {
+                            Self::draw_dashed_rect(&painter, rect, stroke);
+                        } else {
+                            painter.add(Shape::rect_stroke(
+                                rect,
+                                radius,
+                                stroke,
+                                StrokeKind::Inside,
+                            ));
+                        }
+                        match node.shape {
+                            crate::NodeShape::Note
+                            | crate::NodeShape::Document
+                            | crate::NodeShape::DocumentMark
+                            | crate::NodeShape::DocumentGear => {
+                                let fold = pos2(rect.right() - 14.0 * scale, rect.top());
+                                painter
+                                    .line_segment([fold, fold + vec2(0.0, 14.0 * scale)], stroke);
+                                painter
+                                    .line_segment([fold, fold + vec2(14.0 * scale, 0.0)], stroke);
+                                if node.shape == crate::NodeShape::DocumentMark {
+                                    painter.circle_filled(
+                                        rect.center() + vec2(0.0, 12.0 * scale),
+                                        3.0 * scale,
+                                        stroke_color,
+                                    );
+                                } else if node.shape == crate::NodeShape::DocumentGear {
+                                    let c = rect.center() + vec2(0.0, 12.0 * scale);
+                                    painter.circle_stroke(c, 4.0 * scale, stroke);
+                                    for i in 0..8 {
+                                        let a = i as f32 * std::f32::consts::TAU / 8.0;
+                                        let dir = vec2(a.cos(), a.sin());
+                                        painter.line_segment(
+                                            [c + dir * 4.0 * scale, c + dir * 7.0 * scale],
+                                            stroke,
+                                        );
+                                    }
+                                }
+                            }
+                            crate::NodeShape::Bracket => {
+                                let inset = 10.0 * scale;
+                                painter.line_segment(
+                                    [pos2(rect.left() + inset, rect.top()), rect.left_top()],
+                                    stroke,
                                 );
-                            } else if node.shape == crate::NodeShape::DocumentGear {
-                                let c = rect.center() + vec2(0.0, 12.0 * scale);
-                                painter.circle_stroke(c, 4.0 * scale, stroke);
-                                for i in 0..8 {
-                                    let a = i as f32 * std::f32::consts::TAU / 8.0;
-                                    let dir = vec2(a.cos(), a.sin());
+                                painter.line_segment(
+                                    [rect.left_top(), pos2(rect.left() + inset, rect.bottom())],
+                                    stroke,
+                                );
+                                painter.line_segment(
+                                    [pos2(rect.right() - inset, rect.top()), rect.right_top()],
+                                    stroke,
+                                );
+                                painter.line_segment(
+                                    [rect.right_top(), pos2(rect.right() - inset, rect.bottom())],
+                                    stroke,
+                                );
+                            }
+                            crate::NodeShape::Envelope => {
+                                painter.line_segment([rect.left_top(), rect.center()], stroke);
+                                painter.line_segment([rect.right_top(), rect.center()], stroke);
+                                painter.line_segment([rect.left_bottom(), rect.center()], stroke);
+                                painter.line_segment([rect.right_bottom(), rect.center()], stroke);
+                            }
+                            crate::NodeShape::Cylinder => {
+                                let c = rect.center();
+                                let r = rect.size() * 0.5;
+                                let top = pos2(c.x, rect.top() + 7.0 * scale);
+                                let bottom = pos2(c.x, rect.bottom() - 7.0 * scale);
+                                painter.add(Shape::ellipse_stroke(
+                                    top,
+                                    vec2(r.x, 7.0 * scale),
+                                    stroke,
+                                ));
+                                painter.add(Shape::ellipse_stroke(
+                                    bottom,
+                                    vec2(r.x, 7.0 * scale),
+                                    stroke,
+                                ));
+                            }
+                            crate::NodeShape::Class
+                            | crate::NodeShape::Interface
+                            | crate::NodeShape::Enum => {
+                                for y in [
+                                    rect.top() + rect.height() / 3.0,
+                                    rect.top() + rect.height() * 2.0 / 3.0,
+                                ] {
                                     painter.line_segment(
-                                        [c + dir * 4.0 * scale, c + dir * 7.0 * scale],
+                                        [pos2(rect.left(), y), pos2(rect.right(), y)],
                                         stroke,
                                     );
                                 }
                             }
-                        }
-                        crate::NodeShape::Bracket => {
-                            let inset = 10.0 * scale;
-                            painter.line_segment(
-                                [pos2(rect.left() + inset, rect.top()), rect.left_top()],
-                                stroke,
-                            );
-                            painter.line_segment(
-                                [rect.left_top(), pos2(rect.left() + inset, rect.bottom())],
-                                stroke,
-                            );
-                            painter.line_segment(
-                                [pos2(rect.right() - inset, rect.top()), rect.right_top()],
-                                stroke,
-                            );
-                            painter.line_segment(
-                                [rect.right_top(), pos2(rect.right() - inset, rect.bottom())],
-                                stroke,
-                            );
-                        }
-                        crate::NodeShape::Envelope => {
-                            painter.line_segment([rect.left_top(), rect.center()], stroke);
-                            painter.line_segment([rect.right_top(), rect.center()], stroke);
-                            painter.line_segment([rect.left_bottom(), rect.center()], stroke);
-                            painter.line_segment([rect.right_bottom(), rect.center()], stroke);
-                        }
-                        crate::NodeShape::Cylinder => {
-                            let c = rect.center();
-                            let r = rect.size() * 0.5;
-                            let top = pos2(c.x, rect.top() + 7.0 * scale);
-                            let bottom = pos2(c.x, rect.bottom() - 7.0 * scale);
-                            painter.add(Shape::ellipse_stroke(top, vec2(r.x, 7.0 * scale), stroke));
-                            painter.add(Shape::ellipse_stroke(
-                                bottom,
-                                vec2(r.x, 7.0 * scale),
-                                stroke,
-                            ));
-                        }
-                        crate::NodeShape::Class
-                        | crate::NodeShape::Interface
-                        | crate::NodeShape::Enum => {
-                            for y in [
-                                rect.top() + rect.height() / 3.0,
-                                rect.top() + rect.height() * 2.0 / 3.0,
-                            ] {
+                            crate::NodeShape::Package => {
+                                let tab = pos2(rect.left() + 24.0 * scale, rect.top());
+                                painter.line_segment([rect.left_top(), tab], stroke);
+                                painter.line_segment([tab, tab + vec2(0.0, 10.0 * scale)], stroke);
+                            }
+                            crate::NodeShape::Actor => {
+                                let c = rect.center();
+                                painter.add(Shape::circle_stroke(
+                                    c - vec2(0.0, 14.0 * scale),
+                                    7.0 * scale,
+                                    stroke,
+                                ));
+                                painter.line_segment(
+                                    [c - vec2(0.0, 7.0 * scale), c + vec2(0.0, 14.0 * scale)],
+                                    stroke,
+                                );
+                                painter.line_segment(
+                                    [c + vec2(-14.0 * scale, 0.0), c + vec2(14.0 * scale, 0.0)],
+                                    stroke,
+                                );
+                                painter.line_segment(
+                                    [
+                                        c + vec2(0.0, 14.0 * scale),
+                                        c + vec2(-10.0 * scale, 26.0 * scale),
+                                    ],
+                                    stroke,
+                                );
+                                painter.line_segment(
+                                    [
+                                        c + vec2(0.0, 14.0 * scale),
+                                        c + vec2(10.0 * scale, 26.0 * scale),
+                                    ],
+                                    stroke,
+                                );
+                            }
+                            crate::NodeShape::Lifeline => {
+                                let c = rect.center();
+                                painter.add(Shape::circle_stroke(
+                                    pos2(c.x, rect.top() + 10.0 * scale),
+                                    6.0 * scale,
+                                    stroke,
+                                ));
+                                let mut y = rect.top() + 22.0 * scale;
+                                while y < rect.bottom() - 4.0 * scale {
+                                    painter.line_segment(
+                                        [
+                                            pos2(c.x, y),
+                                            pos2(c.x, (y + 7.0 * scale).min(rect.bottom())),
+                                        ],
+                                        stroke,
+                                    );
+                                    y += 12.0 * scale;
+                                }
+                            }
+                            crate::NodeShape::Participant => {
+                                let y = rect.top() + 16.0 * scale;
                                 painter.line_segment(
                                     [pos2(rect.left(), y), pos2(rect.right(), y)],
                                     stroke,
                                 );
                             }
-                        }
-                        crate::NodeShape::Package => {
-                            let tab = pos2(rect.left() + 24.0 * scale, rect.top());
-                            painter.line_segment([rect.left_top(), tab], stroke);
-                            painter.line_segment([tab, tab + vec2(0.0, 10.0 * scale)], stroke);
-                        }
-                        crate::NodeShape::Actor => {
-                            let c = rect.center();
-                            painter.add(Shape::circle_stroke(
-                                c - vec2(0.0, 14.0 * scale),
-                                7.0 * scale,
-                                stroke,
-                            ));
-                            painter.line_segment(
-                                [c - vec2(0.0, 7.0 * scale), c + vec2(0.0, 14.0 * scale)],
-                                stroke,
-                            );
-                            painter.line_segment(
-                                [c + vec2(-14.0 * scale, 0.0), c + vec2(14.0 * scale, 0.0)],
-                                stroke,
-                            );
-                            painter.line_segment(
-                                [
-                                    c + vec2(0.0, 14.0 * scale),
-                                    c + vec2(-10.0 * scale, 26.0 * scale),
-                                ],
-                                stroke,
-                            );
-                            painter.line_segment(
-                                [
-                                    c + vec2(0.0, 14.0 * scale),
-                                    c + vec2(10.0 * scale, 26.0 * scale),
-                                ],
-                                stroke,
-                            );
-                        }
-                        crate::NodeShape::Lifeline => {
-                            let c = rect.center();
-                            painter.add(Shape::circle_stroke(
-                                pos2(c.x, rect.top() + 10.0 * scale),
-                                6.0 * scale,
-                                stroke,
-                            ));
-                            let mut y = rect.top() + 22.0 * scale;
-                            while y < rect.bottom() - 4.0 * scale {
+                            crate::NodeShape::Message => {
+                                let y = rect.center().y;
                                 painter.line_segment(
                                     [
-                                        pos2(c.x, y),
-                                        pos2(c.x, (y + 7.0 * scale).min(rect.bottom())),
+                                        pos2(rect.left() + 8.0 * scale, y),
+                                        pos2(rect.right() - 8.0 * scale, y),
                                     ],
                                     stroke,
                                 );
-                                y += 12.0 * scale;
-                            }
-                        }
-                        crate::NodeShape::Participant => {
-                            let y = rect.top() + 16.0 * scale;
-                            painter.line_segment(
-                                [pos2(rect.left(), y), pos2(rect.right(), y)],
-                                stroke,
-                            );
-                        }
-                        crate::NodeShape::Message => {
-                            let y = rect.center().y;
-                            painter.line_segment(
-                                [
-                                    pos2(rect.left() + 8.0 * scale, y),
-                                    pos2(rect.right() - 8.0 * scale, y),
-                                ],
-                                stroke,
-                            );
-                            let tip = pos2(rect.right() - 8.0 * scale, y);
-                            painter.line_segment(
-                                [tip, tip + vec2(-7.0 * scale, -4.0 * scale)],
-                                stroke,
-                            );
-                            painter
-                                .line_segment([tip, tip + vec2(-7.0 * scale, 4.0 * scale)], stroke);
-                        }
-                        crate::NodeShape::Lane => {
-                            let x = rect.left() + rect.width() * 0.32;
-                            let mut y = rect.top() + 4.0 * scale;
-                            while y < rect.bottom() - 4.0 * scale {
+                                let tip = pos2(rect.right() - 8.0 * scale, y);
                                 painter.line_segment(
-                                    [pos2(x, y), pos2(x, (y + 8.0 * scale).min(rect.bottom()))],
+                                    [tip, tip + vec2(-7.0 * scale, -4.0 * scale)],
                                     stroke,
                                 );
-                                y += 13.0 * scale;
+                                painter.line_segment(
+                                    [tip, tip + vec2(-7.0 * scale, 4.0 * scale)],
+                                    stroke,
+                                );
                             }
+                            crate::NodeShape::Lane => {
+                                let x = rect.left() + rect.width() * 0.32;
+                                let mut y = rect.top() + 4.0 * scale;
+                                while y < rect.bottom() - 4.0 * scale {
+                                    painter.line_segment(
+                                        [pos2(x, y), pos2(x, (y + 8.0 * scale).min(rect.bottom()))],
+                                        stroke,
+                                    );
+                                    y += 13.0 * scale;
+                                }
+                            }
+                            crate::NodeShape::Pool => {
+                                let x = rect.left() + 36.0 * scale;
+                                painter.line_segment(
+                                    [pos2(x, rect.top()), pos2(x, rect.bottom())],
+                                    stroke,
+                                );
+                            }
+                            crate::NodeShape::Phase => {
+                                let y = rect.top() + 14.0 * scale;
+                                painter.line_segment(
+                                    [pos2(rect.left(), y), pos2(rect.right(), y)],
+                                    stroke,
+                                );
+                                let c = rect.center();
+                                painter.line_segment(
+                                    [pos2(c.x, y), pos2(c.x - 5.0 * scale, y + 6.0 * scale)],
+                                    stroke,
+                                );
+                                painter.line_segment(
+                                    [pos2(c.x, y), pos2(c.x + 5.0 * scale, y + 6.0 * scale)],
+                                    stroke,
+                                );
+                            }
+                            crate::NodeShape::Gate => {
+                                let c = rect.center();
+                                let r = 9.0 * scale;
+                                let pts = vec![
+                                    pos2(c.x, c.y - r),
+                                    pos2(c.x + r, c.y),
+                                    pos2(c.x, c.y + r),
+                                    pos2(c.x - r, c.y),
+                                ];
+                                painter.add(Shape::convex_polygon(pts, fill, stroke));
+                            }
+                            _ => {}
                         }
-                        crate::NodeShape::Pool => {
-                            let x = rect.left() + 36.0 * scale;
-                            painter.line_segment(
-                                [pos2(x, rect.top()), pos2(x, rect.bottom())],
-                                stroke,
-                            );
-                        }
-                        crate::NodeShape::Phase => {
-                            let y = rect.top() + 14.0 * scale;
-                            painter.line_segment(
-                                [pos2(rect.left(), y), pos2(rect.right(), y)],
-                                stroke,
-                            );
-                            let c = rect.center();
-                            painter.line_segment(
-                                [pos2(c.x, y), pos2(c.x - 5.0 * scale, y + 6.0 * scale)],
-                                stroke,
-                            );
-                            painter.line_segment(
-                                [pos2(c.x, y), pos2(c.x + 5.0 * scale, y + 6.0 * scale)],
-                                stroke,
-                            );
-                        }
-                        crate::NodeShape::Gate => {
-                            let c = rect.center();
-                            let r = 9.0 * scale;
-                            let pts = vec![
-                                pos2(c.x, c.y - r),
-                                pos2(c.x + r, c.y),
-                                pos2(c.x, c.y + r),
-                                pos2(c.x - r, c.y),
-                            ];
+                    }
+                    crate::NodeShape::Ellipse => {
+                        let c = rect.center();
+                        let r = rect.size() * 0.5;
+                        painter.add(Shape::ellipse_filled(c + shadow_shift, r, shadow_color));
+                        painter.add(Shape::ellipse_filled(c, r, fill));
+                        painter.add(Shape::ellipse_stroke(c, r, stroke));
+                    }
+                    shape if shape.is_polygon() => {
+                        let pts = crate::shape_polygon(shape, rect);
+                        let shadow_pts = pts.iter().map(|p| *p + shadow_shift).collect();
+                        if shape == crate::NodeShape::Pyramid {
+                            painter.add(Shape::convex_polygon(
+                                shadow_pts,
+                                shadow_color,
+                                Stroke::NONE,
+                            ));
+                            let bands = crate::pyramid_bands(rect);
+                            let shades =
+                                [crate::shade(fill, 0.28), fill, crate::shade(fill, -0.14)];
+                            for (band, color) in bands.iter().zip(shades) {
+                                painter.add(Shape::convex_polygon(
+                                    band.clone(),
+                                    color,
+                                    Stroke::NONE,
+                                ));
+                            }
+                            let mut outline = pts;
+                            outline.push(outline[0]);
+                            painter.add(Shape::line(outline, stroke));
+                        } else if shape == crate::NodeShape::HexagonLock {
+                            painter.add(Shape::convex_polygon(
+                                shadow_pts,
+                                shadow_color,
+                                Stroke::NONE,
+                            ));
+                            painter.add(Shape::convex_polygon(pts, fill, stroke));
+                            Self::draw_lock(&painter, rect.center(), scale, stroke);
+                        } else if shape == crate::NodeShape::Star {
+                            let outer: Vec<Pos2> = pts
+                                .iter()
+                                .enumerate()
+                                .filter(|(i, _)| i % 2 == 0)
+                                .map(|(_, p)| *p)
+                                .collect();
+                            painter.add(Shape::convex_polygon(
+                                outer.iter().map(|p| *p + shadow_shift).collect(),
+                                shadow_color,
+                                Stroke::NONE,
+                            ));
+                            painter.add(Shape::convex_polygon(outer, fill, Stroke::NONE));
+                            let mut outline = pts;
+                            outline.push(outline[0]);
+                            painter.add(Shape::line(outline, stroke));
+                        } else {
+                            painter.add(Shape::convex_polygon(
+                                shadow_pts,
+                                shadow_color,
+                                Stroke::NONE,
+                            ));
                             painter.add(Shape::convex_polygon(pts, fill, stroke));
                         }
-                        _ => {}
                     }
+                    _ => {}
                 }
-                crate::NodeShape::Ellipse => {
-                    let c = rect.center();
-                    let r = rect.size() * 0.5;
-                    painter.add(Shape::ellipse_filled(c + shadow_shift, r, shadow_color));
-                    painter.add(Shape::ellipse_filled(c, r, fill));
-                    painter.add(Shape::ellipse_stroke(c, r, stroke));
-                }
-                shape if shape.is_polygon() => {
-                    let pts = crate::shape_polygon(shape, rect);
-                    let shadow_pts = pts.iter().map(|p| *p + shadow_shift).collect();
-                    if shape == crate::NodeShape::Pyramid {
-                        painter.add(Shape::convex_polygon(
-                            shadow_pts,
-                            shadow_color,
-                            Stroke::NONE,
-                        ));
-                        let bands = crate::pyramid_bands(rect);
-                        let shades = [crate::shade(fill, 0.28), fill, crate::shade(fill, -0.14)];
-                        for (band, color) in bands.iter().zip(shades) {
-                            painter.add(Shape::convex_polygon(band.clone(), color, Stroke::NONE));
-                        }
-                        let mut outline = pts;
-                        outline.push(outline[0]);
-                        painter.add(Shape::line(outline, stroke));
-                    } else if shape == crate::NodeShape::HexagonLock {
-                        painter.add(Shape::convex_polygon(
-                            shadow_pts,
-                            shadow_color,
-                            Stroke::NONE,
-                        ));
-                        painter.add(Shape::convex_polygon(pts, fill, stroke));
-                        Self::draw_lock(&painter, rect.center(), scale, stroke);
-                    } else if shape == crate::NodeShape::Star {
-                        let outer: Vec<Pos2> = pts
-                            .iter()
-                            .enumerate()
-                            .filter(|(i, _)| i % 2 == 0)
-                            .map(|(_, p)| *p)
-                            .collect();
-                        painter.add(Shape::convex_polygon(
-                            outer.iter().map(|p| *p + shadow_shift).collect(),
-                            shadow_color,
-                            Stroke::NONE,
-                        ));
-                        painter.add(Shape::convex_polygon(outer, fill, Stroke::NONE));
-                        let mut outline = pts;
-                        outline.push(outline[0]);
-                        painter.add(Shape::line(outline, stroke));
-                    } else {
-                        painter.add(Shape::convex_polygon(
-                            shadow_pts,
-                            shadow_color,
-                            Stroke::NONE,
-                        ));
-                        painter.add(Shape::convex_polygon(pts, fill, stroke));
-                    }
-                }
-                _ => {}
-            }
             }
 
             // BPMN 图标节点：在框内上半部画预光栅化图标，文字挤到下半部。
@@ -745,50 +840,154 @@ impl ArchitectureCanvas {
                 }
             }
 
-            // 编辑中的节点只显示 TextEdit，不再画静态文字，避免双层文字。
-            if editing_id != Some(id) {
-                Self::draw_node_text(&painter, text_rect, node, style, canvas.zoom);
-            }
-
-            if canvas.selected == Some(id) {
-                if node.is_code_block {
-                    Self::draw_dashed_rect(
-                        &painter,
-                        rect.expand(4.0),
-                        Stroke::new(1.5, style.selection),
+            // 数据可视化图表节点：多色 SVG（自带标题），铺满节点框绘制。
+            let mut dataviz_no_text = false;
+            if let Some(name) = node.dataviz.as_deref()
+                && let Some(cache) = dataviz_cache.as_deref_mut()
+            {
+                let pad = 4.0 * canvas.zoom.clamp(0.6, 1.4);
+                cache.paint_fit(painter.ctx(), &painter, rect.shrink(pad), name);
+                // 图表自带标题：用户文字压到底部一小条；没写文字就完全跳过。
+                if !node.text.trim().is_empty() {
+                    text_rect = Rect::from_min_max(
+                        pos2(rect.min.x, rect.bottom() - rect.height() * 0.22),
+                        rect.max,
                     );
                 } else {
-                    painter.rect_stroke(
-                        rect.expand(4.0),
-                        style.corner_radius + 3.0,
-                        Stroke::new(2.0, style.selection),
-                        StrokeKind::Outside,
-                    );
+                    dataviz_no_text = true;
                 }
             }
 
-            if show_anchors && !node.is_code_block {
+            // 编辑中的节点只显示 TextEdit，不再画静态文字，避免双层文字。
+            if editing_id != Some(id) && !dataviz_no_text {
+                Self::draw_node_text(&painter, text_rect, node, style, canvas.zoom);
+            }
+
+            // 双击编辑态：只画直角虚线框（不画手柄/连接点/旋转），框内是 TextEdit 光标。
+            // 单击选中态：虚线框 + 8 方形手柄 + 顶部旋转手柄 + 四边外侧圆形连接点。
+            // 旧的圆角实线蓝框（用户说的「蓝色圈圈」）已去掉，统一成标准图形编辑器样式。
+            let is_selected = canvas.selected == Some(id);
+            let is_editing = editing_id == Some(id);
+            if is_selected || is_editing {
+                let sel = rect.expand(4.0);
+                let line = Stroke::new(1.2, style.selection);
+                Self::draw_selection_dashes(&painter, sel, line);
+                if is_selected && !is_editing {
+                    // 四角 + 四边中点的方形手柄；命中逻辑对所有节点本就生效，这里只补绘制。
+                    for (_, pos) in Self::resize_handle_positions(sel) {
+                        let handle = Rect::from_center_size(
+                            pos,
+                            vec2(RESIZE_HANDLE_SIZE, RESIZE_HANDLE_SIZE),
+                        );
+                        painter.rect_filled(handle, 0.0, Color32::WHITE);
+                        painter.rect_stroke(handle, 0.0, line, StrokeKind::Inside);
+                    }
+                    // 顶部旋转手柄：短竖线 + 圆圈 + 圆内旋转箭头。
+                    Self::draw_rotate_handle(&painter, pos2(sel.center().x, sel.top()), line);
+                    // 四边中点外侧的圆形连接点：点击拖动即可拉出箭头连线。
+                    // 指针悬停的那个填成实心蓝，和 hover 态锚点口径一致。
+                    for (_, pos) in Self::connector_positions(sel) {
+                        let hit_pos =
+                            crate::rotate_point_by(pos, Some(node_rotation), sel.center());
+                        let hovered = hover_pos
+                            .map(|hp| (hp - hit_pos).length() <= CONNECTOR_HIT_RADIUS)
+                            .unwrap_or(false);
+                        if hovered {
+                            painter.circle_filled(pos, CONNECTOR_RADIUS, style.selection);
+                        } else {
+                            painter.circle_filled(pos, CONNECTOR_RADIUS, Color32::WHITE);
+                            painter.circle_stroke(pos, CONNECTOR_RADIUS, line);
+                        }
+                    }
+                }
+            }
+
+            // 把本节点画出的内容（描边/文字/glyph/图标）+ 选中框（虚线/方手柄/旋转手柄/连接点）
+            // 一起绕中心旋转，让手柄跟着节点转（用户要求「别只节点转」）。
+            // egui 0.37 无旋转变换，用 rotate_shape_range 就地旋转这一段 shape。
+            // hover 锚点圆点在下方之后画，其位置已由 anchor_pos 正旋转过，不能再转一次。
+            // 命中侧 hit_* 函数对各自手柄坐标做同样的 rotate_point，保持口径一致。
+            if node_rotation.abs() > 1e-6 {
+                let shape_end = crate::shape_count(painter.ctx(), painter.layer_id());
+                crate::rotate_shape_range(
+                    painter.ctx(),
+                    painter.layer_id(),
+                    shape_start,
+                    shape_end,
+                    node_rotation,
+                    node_center_screen,
+                );
+            }
+
+            // 锚点圆点：只在鼠标悬停该节点时显示（提示连线入口）；
+            // 鼠标离开即消失，选中/编辑态让位给方形手柄与外侧连接点。
+            if show_anchors
+                && !node.is_code_block
+                && hovered_id == Some(id)
+                && !is_selected
+                && !is_editing
+            {
                 for side in AnchorSide::all() {
                     let w = crate::anchor_pos(node, side);
                     let p = canvas.world_to_screen(min, w);
                     let r = 4.0 * canvas.zoom.clamp(0.7, 1.3);
-                    painter.circle_filled(p, r, style.anchor_fill);
-                    painter.circle_stroke(p, r, Stroke::new(1.5, style.anchor_stroke));
-                }
-            }
-            if node.is_code_block && canvas.selected == Some(id) {
-                for (_, pos) in Self::resize_handle_positions(rect.expand(4.0)) {
-                    let handle = Rect::from_center_size(pos, vec2(RESIZE_HANDLE_SIZE, RESIZE_HANDLE_SIZE));
-                    painter.rect_filled(handle, 0.0, Color32::WHITE);
-                    painter.rect_stroke(
-                        handle,
-                        0.0,
-                        Stroke::new(1.5, style.selection),
-                        StrokeKind::Inside,
-                    );
+                    // 指针停在这个锚点上：实心蓝色。半径与 hit_anchor 的命中口径(9px)一致，
+                    // 保证「看着变实心」和「真的能拖出线」是同一个范围。
+                    let hovered = hover_pos
+                        .map(|hp| (hp - p).length() <= 9.0)
+                        .unwrap_or(false);
+                    if hovered {
+                        painter.circle_filled(p, r, style.anchor_stroke);
+                    } else {
+                        painter.circle_filled(p, r, style.anchor_fill);
+                        painter.circle_stroke(p, r, Stroke::new(1.5, style.anchor_stroke));
+                    }
                 }
             }
         }
     }
 
+    /// 选中框：细密虚线（短划 4 / 间隔 3），对齐目标图的点划观感。
+    /// 内置的 `draw_dashed_rect` 划长 9 / 间隔 6 太稀，故这里单独画。
+    fn draw_selection_dashes(painter: &egui::Painter, rect: Rect, stroke: Stroke) {
+        let (dash, gap) = (4.0, 3.0);
+        let edge = |a: Pos2, b: Pos2| {
+            let len = (b - a).length();
+            let dir = (b - a) / len.max(1e-6);
+            let mut at = 0.0;
+            while at < len {
+                let end = (at + dash).min(len);
+                painter.line_segment([a + dir * at, a + dir * end], stroke);
+                at += dash + gap;
+            }
+        };
+        edge(rect.left_top(), rect.right_top());
+        edge(rect.right_top(), rect.right_bottom());
+        edge(rect.right_bottom(), rect.left_bottom());
+        edge(rect.left_bottom(), rect.left_top());
+    }
+
+    /// 选中框顶部的旋转手柄：悬浮的 ↻ 圆弧箭头（无连接线、无外圈），
+    /// 位于顶边中点正上方，用线段绘制、不依赖字体字形。
+    fn draw_rotate_handle(painter: &egui::Painter, top_center: Pos2, stroke: Stroke) {
+        // 顶部从下往上依次是：方形手柄(y=0) → 圆形连接点(y=-14) → 旋转手柄(y=-32)。
+        let center = pos2(top_center.x, top_center.y - 32.0);
+        let r = 4.5;
+        let a0 = -0.5_f32;
+        let a1 = std::f32::consts::TAU * 0.80 + a0;
+        let steps = 14;
+        let pt = |a: f32| pos2(center.x + r * a.cos(), center.y + r * a.sin());
+        for i in 0..steps {
+            let t0 = a0 + (a1 - a0) * i as f32 / steps as f32;
+            let t1 = a0 + (a1 - a0) * (i + 1) as f32 / steps as f32;
+            painter.line_segment([pt(t0), pt(t1)], stroke);
+        }
+        // 箭头头：在弧末端沿切线 forward，两翼向后张开。
+        let tip = pt(a1);
+        let tangent = vec2(-a1.sin(), a1.cos());
+        let radial = vec2(a1.cos(), a1.sin());
+        let back = tip - tangent * 3.0;
+        painter.line_segment([tip, back + radial * 1.8], stroke);
+        painter.line_segment([tip, back - radial * 1.8], stroke);
+    }
 }

@@ -2,7 +2,7 @@ use super::*;
 
 impl ArchitectureCanvas {
     pub(crate) fn free_arrow_bend_handle(arrow: &crate::ArchFreeArrow) -> Vec2 {
-        if arrow.bend_y.is_some() {
+        if arrow.bend_y.is_some() || arrow.bend_x.is_some() {
             let points = arrow.points();
             if points.len() >= 4 {
                 return (points[2] + points[3]) * 0.5;
@@ -45,10 +45,14 @@ impl ArchitectureCanvas {
         for (index, arrow) in graph.free_arrows().iter().enumerate() {
             let points: Vec<Pos2> = arrow.points().iter().map(|p| map(*p)).collect();
             let selected = canvas.selected_free_arrow == Some(index);
-            let color = if selected { style.selection } else { style.line };
-            let width = if selected { 3.0 } else { (2.4 * canvas.zoom).clamp(2.0, 3.6) };
+            // 线体始终用深色（style.line），选中也只是略粗；蓝色只留给控制点本身。
+            let width = if selected {
+                3.0
+            } else {
+                (2.4 * canvas.zoom).clamp(2.0, 3.6)
+            };
             let halo = Stroke::new(width + 3.0, style.edge_halo);
-            let main = Stroke::new(width, color);
+            let main = Stroke::new(width, style.line);
             for pair in points.windows(2) {
                 painter.line_segment([pair[0], pair[1]], halo);
                 painter.line_segment([pair[0], pair[1]], main);
@@ -58,18 +62,28 @@ impl ArchitectureCanvas {
                 let prev = points[points.len() - 2];
                 let dir = (tip - prev).normalized();
                 painter.add(Shape::convex_polygon(
-                    crate::arrow_points(tip, tip - dir * 30.0, 9.0 * canvas.zoom.clamp(0.8, 1.2)).to_vec(),
-                    color,
+                    crate::arrow_points(tip, tip - dir * 30.0, 9.0 * canvas.zoom.clamp(0.8, 1.2))
+                        .to_vec(),
+                    style.line,
                     Stroke::NONE,
                 ));
             }
             if !selected {
                 continue;
             }
-            for pos in [points.first().copied().unwrap(), *points.last().unwrap()] {
-                painter.circle_filled(pos, 5.0, style.selection);
-                painter.circle_filled(pos, 2.0, Color32::WHITE);
+            // 选中态手柄：起点=红圈+红实心方块，终点=蓝色双圈(外圈+空心内圈)。
+            if let Some(&start) = points.first() {
+                let red = Color32::from_rgb(239, 68, 68);
+                painter.circle_stroke(start, 5.0, Stroke::new(1.5, red));
+                let sq = Rect::from_center_size(start, vec2(5.0, 5.0));
+                painter.rect_filled(sq, 0.0, red);
             }
+            if let Some(&end) = points.last() {
+                let blue = style.selection;
+                painter.circle_stroke(end, 6.0, Stroke::new(1.5, blue));
+                painter.circle_stroke(end, 3.0, Stroke::new(1.5, blue));
+            }
+            // 中间控制点：空心菱形（白底 + 蓝描边）。
             let bend = map(Self::free_arrow_bend_handle(arrow));
             let d = 5.0;
             painter.add(Shape::convex_polygon(
@@ -82,11 +96,16 @@ impl ArchitectureCanvas {
                 Color32::WHITE,
                 Stroke::new(1.5, style.selection),
             ));
-            if arrow.bend_y.is_some() && points.len() >= 5 {
+            if (arrow.bend_y.is_some() || arrow.bend_x.is_some()) && points.len() >= 5 {
                 for pos in [points[1], points[2], points[3], points[4]] {
                     let rect = Rect::from_center_size(pos, vec2(6.0, 6.0));
                     painter.rect_filled(rect, 0.0, Color32::WHITE);
-                    painter.rect_stroke(rect, 0.0, Stroke::new(1.5, style.selection), StrokeKind::Inside);
+                    painter.rect_stroke(
+                        rect,
+                        0.0,
+                        Stroke::new(1.5, style.selection),
+                        StrokeKind::Inside,
+                    );
                 }
             }
         }
@@ -211,5 +230,4 @@ impl ArchitectureCanvas {
             }
         }
     }
-
 }

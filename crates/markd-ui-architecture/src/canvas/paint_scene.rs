@@ -42,7 +42,9 @@ impl ArchitectureCanvas {
         Self::draw_groups(&painter, graph, style, &canvas);
         Self::draw_free_arrows(&painter, graph, style, &canvas);
         Self::draw_edges(&painter, graph, style, &canvas, None);
-        Self::draw_nodes(&painter, graph, style, &canvas, None, false, None);
+        Self::draw_nodes(
+            &painter, graph, style, &canvas, None, None, None, false, None, None,
+        );
         if graph.node_count() == 0 {
             painter.text(
                 rect.center(),
@@ -64,7 +66,13 @@ impl ArchitectureCanvas {
         )
     }
 
-    pub(crate) fn jump_to_minimap(&mut self, graph: &ArchitectureGraph, rect: Rect, minimap: Rect, p: Pos2) {
+    pub(crate) fn jump_to_minimap(
+        &mut self,
+        graph: &ArchitectureGraph,
+        rect: Rect,
+        minimap: Rect,
+        p: Pos2,
+    ) {
         let bounds = graph.bounds_or_default().expand(40.0);
         let local = vec2(
             (p.x - minimap.left()) / minimap.width().max(1.0),
@@ -533,6 +541,13 @@ impl ArchitectureCanvas {
             false,
             Color32::TRANSPARENT,
             Stroke::new(2.0, style.selection),
+        ));
+        // 末端箭头：与最终生成的边同款，让「拖动即连线」的反馈一目了然。
+        let size = 9.0 * canvas.zoom.clamp(0.7, 1.4);
+        painter.add(egui::Shape::convex_polygon(
+            crate::arrow_points(end, points[1], size).to_vec(),
+            style.selection,
+            egui::Stroke::NONE,
         ));
     }
 }

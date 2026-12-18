@@ -175,9 +175,7 @@ fn card_branch_color(style: &MindStyle, theme: &Theme, meta: &NodeMeta) -> Color
     } else {
         LEFT[slot % LEFT.len()]
     };
-    style
-        .theme
-        .raw_color(idx, mind_palette_color(theme, idx))
+    style.theme.raw_color(idx, mind_palette_color(theme, idx))
 }
 
 /// 浅色主题下的正文墨色，与参考图的 `#332F2E` 一致。
@@ -431,12 +429,7 @@ fn shape_is_polygon(style: &MindStyle) -> bool {
         )
 }
 
-fn fill_for_border(
-    style: &MindStyle,
-    theme: &Theme,
-    kind: BasicStyle,
-    meta: &NodeMeta,
-) -> Color32 {
+fn fill_for_border(style: &MindStyle, theme: &Theme, kind: BasicStyle, meta: &NodeMeta) -> Color32 {
     if meta.depth == 0 {
         basic_root_color(style, theme)
     } else if kind == BasicStyle::Card {
@@ -647,7 +640,11 @@ pub fn emit_basic_node_svg(
         },
         BasicStyle::TaperLine => {
             if meta.depth == 0 {
-                hollow(out, basic_radius(style, 10.0 * zoom, zoom), (3.0 * zoom).max(1.6))
+                hollow(
+                    out,
+                    basic_radius(style, 10.0 * zoom, zoom),
+                    (3.0 * zoom).max(1.6),
+                )
             } else {
                 body
             }
@@ -675,7 +672,11 @@ pub fn emit_basic_node_svg(
         }
         BasicStyle::HollowCards => {
             if meta.depth == 0 {
-                hollow(out, basic_radius(style, 10.0 * zoom, zoom), (3.0 * zoom).max(1.6))
+                hollow(
+                    out,
+                    basic_radius(style, 10.0 * zoom, zoom),
+                    (3.0 * zoom).max(1.6),
+                )
             } else {
                 hollow(out, (4.0 * zoom).max(2.0), (2.0 * zoom).max(1.0))
             }
@@ -705,7 +706,11 @@ pub fn emit_basic_node_svg(
             }
         }
         BasicStyle::CardRight => match meta.depth {
-            0 => hollow(out, basic_radius(style, 10.0 * zoom, zoom), (3.0 * zoom).max(1.6)),
+            0 => hollow(
+                out,
+                basic_radius(style, 10.0 * zoom, zoom),
+                (3.0 * zoom).max(1.6),
+            ),
             1 => solid(out, branch, basic_radius(style, 10.0 * zoom, zoom)),
             _ => body,
         },
@@ -864,7 +869,10 @@ pub fn paint_basic_node(
         },
         BasicStyle::TaperLine => {
             if meta.depth == 0 {
-                hollow_card(basic_radius(style, 10.0 * zoom, zoom), (3.0 * zoom).max(1.6));
+                hollow_card(
+                    basic_radius(style, 10.0 * zoom, zoom),
+                    (3.0 * zoom).max(1.6),
+                );
             } else {
                 text(body);
             }
@@ -891,7 +899,10 @@ pub fn paint_basic_node(
         }
         BasicStyle::HollowCards => {
             if meta.depth == 0 {
-                hollow_card(basic_radius(style, 10.0 * zoom, zoom), (3.0 * zoom).max(1.6));
+                hollow_card(
+                    basic_radius(style, 10.0 * zoom, zoom),
+                    (3.0 * zoom).max(1.6),
+                );
             } else {
                 hollow_card((4.0 * zoom).max(2.0), (2.0 * zoom).max(1.0));
             }
@@ -927,7 +938,10 @@ pub fn paint_basic_node(
             }
         }
         BasicStyle::CardRight => match meta.depth {
-            0 => hollow_card(basic_radius(style, 10.0 * zoom, zoom), (3.0 * zoom).max(1.6)),
+            0 => hollow_card(
+                basic_radius(style, 10.0 * zoom, zoom),
+                (3.0 * zoom).max(1.6),
+            ),
             1 => solid_card(basic_radius(style, 10.0 * zoom, zoom), branch),
             _ => text(body),
         },
@@ -1026,10 +1040,16 @@ pub(crate) fn elixir_main_pts(
         return (pts, 1.0);
     }
     let curve_len = pts.windows(2).map(|w| (w[1] - w[0]).length()).sum::<f32>();
-    let flat_end = Pos2::new(side_edge_x(cr, side, true) + side as f32 * 16.0 * zoom, end.y);
+    let flat_end = Pos2::new(
+        side_edge_x(cr, side, true) + side as f32 * 16.0 * zoom,
+        end.y,
+    );
     let flat_len = (flat_end.x - end.x).abs();
     pts.push(flat_end);
-    (pts.clone(), (curve_len / (curve_len + flat_len).max(0.01)).clamp(0.05, 1.0))
+    (
+        pts.clone(),
+        (curve_len / (curve_len + flat_len).max(0.01)).clamp(0.05, 1.0),
+    )
 }
 
 fn basic_conn(
@@ -1085,10 +1105,7 @@ fn basic_conn(
     };
     // 连线类型控件：非曲线档直接走通用折线/直线路径，保证切换后有可见变化。
     if style.connector != MindConnector::Curve {
-        let start = Pos2::new(
-            side_edge_x(pr, side, true),
-            pr.center().y,
-        );
+        let start = Pos2::new(side_edge_x(pr, side, true), pr.center().y);
         let end = Pos2::new(side_edge_x(cr, side, false), cr.center().y);
         return conn(connector_points(style.connector, start, end, zoom), w0, w1);
     }
@@ -1097,13 +1114,13 @@ fn basic_conn(
         && !matches!(
             kind,
             BasicStyle::Card
-            | BasicStyle::TaperLine
-            | BasicStyle::SpineRight
-            | BasicStyle::RoundRule
-            | BasicStyle::SharpRule
-            | BasicStyle::HollowCards
-            | BasicStyle::LongLine
-            | BasicStyle::CapsuleRight
+                | BasicStyle::TaperLine
+                | BasicStyle::SpineRight
+                | BasicStyle::RoundRule
+                | BasicStyle::SharpRule
+                | BasicStyle::HollowCards
+                | BasicStyle::LongLine
+                | BasicStyle::CapsuleRight
         )
     {
         let (pts, _) = elixir_main_pts(pr, cr, side, layout.size.y, zoom, cr.center().y, false);
@@ -1129,15 +1146,11 @@ fn basic_conn(
             };
             if depth == 1 {
                 let end_y = line_y(kind, depth, cr, zoom);
-                let (pts, taper) =
-                    elixir_main_pts(pr, cr, side, layout.size.y, zoom, end_y, true);
+                let (pts, taper) = elixir_main_pts(pr, cr, side, layout.size.y, zoom, end_y, true);
                 let (start_w, end_w) = if style.line_taper {
                     // 粗细档位必须真正生效：起止宽度按 line_width 缩放，
                     // 不再用固定 14/3.4 把小档位全部夹成同一个值。
-                    (
-                        base_w * 4.0,
-                        (base_w * 0.9).max(1.2),
-                    )
+                    (base_w * 4.0, (base_w * 0.9).max(1.2))
                 } else {
                     (base_w, base_w)
                 };
@@ -1342,7 +1355,11 @@ fn basic_conn(
                         q.y += jitter(q.x * 0.05 + q.y * 0.03, k, 0.8 * zoom);
                     }
                 }
-                conn(pts, (style.line_width * zoom).max(0.8), (style.line_width * zoom).max(0.8))
+                conn(
+                    pts,
+                    (style.line_width * zoom).max(0.8),
+                    (style.line_width * zoom).max(0.8),
+                )
             } else {
                 let start = Pos2::new(pr.right(), pr.center().y);
                 let end = Pos2::new(cr.left(), cr.center().y);
@@ -1428,7 +1445,11 @@ fn paint_endpoint(p: &egui::Painter, pts: &[Pos2], kind: MindEndpoint, color: Co
                 end - dir * size,
                 end - normal * size * 0.7,
             ];
-            p.add(egui::epaint::PathShape::convex_polygon(pts, color, Stroke::NONE));
+            p.add(egui::epaint::PathShape::convex_polygon(
+                pts,
+                color,
+                Stroke::NONE,
+            ));
         }
         MindEndpoint::Bar => {
             p.line_segment(
@@ -1452,7 +1473,11 @@ fn paint_endpoint(p: &egui::Painter, pts: &[Pos2], kind: MindEndpoint, color: Co
                 end - dir * size * 1.4 + normal * size * 0.65,
                 end - dir * size * 1.4 - normal * size * 0.65,
             ];
-            p.add(egui::epaint::PathShape::convex_polygon(pts, color, Stroke::NONE));
+            p.add(egui::epaint::PathShape::convex_polygon(
+                pts,
+                color,
+                Stroke::NONE,
+            ));
         }
     }
 }
@@ -1631,7 +1656,12 @@ fn endpoint_svg(pts: &[Pos2], kind: MindEndpoint, color: Color32, zoom: f32) -> 
             let r = egui::Rect::from_center_size(end, egui::vec2(size, size));
             format!(
                 "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"{:.1}\" fill=\"{}\"/>",
-                r.min.x, r.min.y, r.width(), r.height(), zoom, css(color)
+                r.min.x,
+                r.min.y,
+                r.width(),
+                r.height(),
+                zoom,
+                css(color)
             )
         }
         MindEndpoint::Diamond => format!(

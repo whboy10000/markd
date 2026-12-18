@@ -833,5 +833,4 @@ impl ArchitectureDialog {
             }
         }
     }
-
 }

@@ -1,6 +1,6 @@
 use super::*;
+use crate::marks::{MARK_SIZE, MarkGlyph, split_leading_mark};
 use crate::prelude::*;
-use crate::marks::{MarkGlyph, MARK_SIZE, split_leading_mark};
 
 /// 括号图的字号比例：中心主题明显更大，子主题更小，和参考图一致。
 pub fn bracket_font_scale(depth: usize) -> f32 {
@@ -430,49 +430,49 @@ pub fn cached_layout(
     if style.skeleton.basic_style() == Some(BasicStyle::TaperLine) {
         // 自由布局时保留用户拖动的位置，不能再把一级分支均匀重排回去。
         if !style.free_layout {
-        let mut branch_of = vec![usize::MAX; nodes.len()];
-        for i in 0..nodes.len() {
-            let mut cur = Some(i);
-            while let Some(j) = cur {
-                if nodes[j].depth == 1 {
-                    branch_of[i] = j;
-                    break;
+            let mut branch_of = vec![usize::MAX; nodes.len()];
+            for i in 0..nodes.len() {
+                let mut cur = Some(i);
+                while let Some(j) = cur {
+                    if nodes[j].depth == 1 {
+                        branch_of[i] = j;
+                        break;
+                    }
+                    cur = nodes[j].parent;
                 }
-                cur = nodes[j].parent;
             }
-        }
-        let root_y = positions[root].center.y;
-        for side in [-1_i8, 1] {
-            let mut kids: Vec<usize> = (0..nodes.len())
-                .filter(|&i| !hidden[i] && nodes[i].depth == 1 && sides[i] == side)
-                .collect();
-            if kids.len() < 2 {
-                continue;
-            }
-            kids.sort_by(|&a, &b| {
-                positions[a]
-                    .center
-                    .y
-                    .partial_cmp(&positions[b].center.y)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-            let first = positions[kids[0]].center.y;
-            let last = positions[kids[kids.len() - 1]].center.y;
-            let step = (last - first) / (kids.len() - 1) as f32;
-            let mid = (kids.len() - 1) as f32 * 0.5;
-            let shifts: Vec<f32> = kids
-                .iter()
-                .enumerate()
-                .map(|(k, &b)| root_y + (k as f32 - mid) * step - positions[b].center.y)
-                .collect();
-            for (k, &b) in kids.iter().enumerate() {
-                for (i, pos) in positions.iter_mut().enumerate() {
-                    if !hidden[i] && branch_of[i] == b {
-                        pos.center.y += shifts[k];
+            let root_y = positions[root].center.y;
+            for side in [-1_i8, 1] {
+                let mut kids: Vec<usize> = (0..nodes.len())
+                    .filter(|&i| !hidden[i] && nodes[i].depth == 1 && sides[i] == side)
+                    .collect();
+                if kids.len() < 2 {
+                    continue;
+                }
+                kids.sort_by(|&a, &b| {
+                    positions[a]
+                        .center
+                        .y
+                        .partial_cmp(&positions[b].center.y)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                let first = positions[kids[0]].center.y;
+                let last = positions[kids[kids.len() - 1]].center.y;
+                let step = (last - first) / (kids.len() - 1) as f32;
+                let mid = (kids.len() - 1) as f32 * 0.5;
+                let shifts: Vec<f32> = kids
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &b)| root_y + (k as f32 - mid) * step - positions[b].center.y)
+                    .collect();
+                for (k, &b) in kids.iter().enumerate() {
+                    for (i, pos) in positions.iter_mut().enumerate() {
+                        if !hidden[i] && branch_of[i] == b {
+                            pos.center.y += shifts[k];
+                        }
                     }
                 }
             }
-        }
         }
         // 文字在线上方：把整侧节点上移「半个节点高 + 线外扩」，
         // 让中间那条分支线与中心主题中线重合。
@@ -538,12 +538,16 @@ pub fn cached_layout(
         match style.skeleton.tree_side_mode() {
             TreeSideMode::Left => {
                 for (i, n) in nodes.iter().enumerate() {
-                    if n.depth >= 1 { sides[i] = -1; }
+                    if n.depth >= 1 {
+                        sides[i] = -1;
+                    }
                 }
             }
             TreeSideMode::Right => {
                 for (i, n) in nodes.iter().enumerate() {
-                    if n.depth >= 1 { sides[i] = 1; }
+                    if n.depth >= 1 {
+                        sides[i] = 1;
+                    }
                 }
             }
             TreeSideMode::AlternateRight => {
@@ -619,7 +623,10 @@ pub fn cached_layout(
             } else {
                 (24.0 * zoom, 28.0 * zoom, 24.0 * zoom, 24.0 * zoom)
             }
-        } else if style.skeleton.is_tree_table() || style.skeleton.is_matrix() || style.skeleton.is_circle() {
+        } else if style.skeleton.is_tree_table()
+            || style.skeleton.is_matrix()
+            || style.skeleton.is_circle()
+        {
             // 表格格子必须无缝贴合，只留一圈统一外边距。
             (16.0, 16.0, 16.0, 16.0)
         } else {
@@ -766,12 +773,7 @@ pub fn cached_layout(
                         continue;
                     }
                     positions[i].center += delta;
-                    stack.extend(
-                        layout_children[i]
-                            .iter()
-                            .copied()
-                            .filter(|&c| !hidden[c]),
-                    );
+                    stack.extend(layout_children[i].iter().copied().filter(|&c| !hidden[c]));
                 }
             }
         }
@@ -782,9 +784,7 @@ pub fn cached_layout(
         for depth in 1..=max_depth {
             for side in [-1_i8, 1] {
                 let group: Vec<usize> = (0..nodes.len())
-                    .filter(|&i| {
-                        !hidden[i] && nodes[i].depth == depth && sides[i] == side
-                    })
+                    .filter(|&i| !hidden[i] && nodes[i].depth == depth && sides[i] == side)
                     .collect();
                 if group.len() < 2 {
                     continue;
@@ -943,7 +943,10 @@ pub fn cached_layout(
             let galley = ui.fonts_mut(|f| f.layout_job(job));
             let w = galley.size().x + 12.0 * zoom;
             let h = galley.size().y + 7.0 * zoom;
-            rects.push(Rect::from_min_size(Pos2::new(cursor_x, top), Vec2::new(w, h)));
+            rects.push(Rect::from_min_size(
+                Pos2::new(cursor_x, top),
+                Vec2::new(w, h),
+            ));
             galleys.push(galley);
             cursor_x += w + 4.0 * zoom;
         }

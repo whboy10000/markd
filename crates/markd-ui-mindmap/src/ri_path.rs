@@ -123,6 +123,10 @@ pub fn scale_ri(polys: &[Vec<Pos2>], center: Pos2, size: f32) -> Vec<Vec<Pos2>> 
     let off = egui::vec2(center.x - 12.0 * s, center.y - 12.0 * s);
     polys
         .iter()
-        .map(|p| p.iter().map(|q| Pos2::new(q.x * s, q.y * s) + off).collect())
+        .map(|p| {
+            p.iter()
+                .map(|q| Pos2::new(q.x * s, q.y * s) + off)
+                .collect()
+        })
         .collect()
 }

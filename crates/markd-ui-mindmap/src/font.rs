@@ -1,6 +1,5 @@
 use crate::prelude::*;
 
-
 /// 思维导图可选字体。优先选用可免费商用的字体；系统没装时回退到正文字体。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum MindFont {

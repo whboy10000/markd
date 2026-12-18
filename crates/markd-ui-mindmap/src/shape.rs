@@ -1,6 +1,5 @@
-use crate::prelude::*;
 use super::*;
-
+use crate::prelude::*;
 
 /// 节点形状：覆盖参考图里的整组形状（基础框、双层框、线、几何图形、箭头、括号等）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]

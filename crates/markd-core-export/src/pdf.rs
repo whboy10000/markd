@@ -118,7 +118,9 @@ fn build_command(req: &PdfRequest, html: &Path) -> Command {
         .arg("--generate-pdf-document-outline")
         .arg(format!("--print-to-pdf={}", req.target.display()))
         .arg(format!("--user-data-dir={}", profile.display()))
-        .arg(markd_core_media::attachment::file_href(&html.to_string_lossy()));
+        .arg(markd_core_media::attachment::file_href(
+            &html.to_string_lossy(),
+        ));
     cmd
 }
 

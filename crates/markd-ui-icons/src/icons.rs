@@ -33,6 +33,8 @@ pub struct IconCache {
     textures: HashMap<String, TextureHandle>,
     /// BPMN 图集纹理：编译期预光栅化，惰性上传，所有 BPMN 图标共用一张纹理。
     pub bpmn: crate::bpmn::BpmnAtlas,
+    /// 数据可视化图表纹理：编译期嵌入 SVG，按需栅格化并缓存。
+    pub dataviz: crate::dataviz::DataVizCache,
 }
 
 impl IconCache {

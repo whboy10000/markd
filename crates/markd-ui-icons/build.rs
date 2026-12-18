@@ -1,18 +1,27 @@
-//! 编译期把 assets/bpmn-icons/*.svg 预光栅化成一张白色 RGBA 图集。
+//! 编译期预光栅化两套图集到 OUT_DIR：
 //!
-//! 为什么这么做（性能层次见需求）：运行时零 SVG 解析、零 resvg 栅格化、零 PNG 解码——
-//! 只做一次纹理上传（首次用到时），之后每帧只有一次带 UV + tint 的 GPU 采样。
-//! 112 个图标全是纯几何 path、单色描边，位图方案的「模糊 / 丢失主题色」缺点不成立：
-//! 96px 每格在高清屏足够，白色掩码配合 egui tint 仍可跟随主题色。
+//! 1. `bpmn-atlas.rgba`：112 个纯几何图标，白色 RGBA 掩码 + 运行时 tint。
+//! 2. `colored-atlas.rgba`：aws3(293) + networks(57) 共 350 个自带配色的小图标，
+//!    保留原始 RGBA。侧栏每帧要画 383 个图标，若逐个 resvg 栅格化，拖动时会
+//!    因纹理缓存淘汰而反复重画——编译期印成一张图集后，运行时零解析、零栅格化，
+//!    只有一次纹理上传 + 每帧一次带 UV 的 GPU 采样。
 //!
-//! 输出（到 OUT_DIR）：
-//!   - bpmn-atlas.rgba  预乘 RGBA 图集原始字节
-//!   - bpmn_atlas.rs    名称表 / UV 表 / include_bytes! 胶水
+//! 输出：
+//!   - bpmn-atlas.rgba / bpmn_atlas.rs
+//!   - colored-atlas.rgba / colored_atlas.rs（名称 → UV 表）
 
-use std::{env, fs, path::PathBuf};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 const CELL: u32 = 96;
 const COLS: usize = 12;
+
+/// 彩色图集：小图标 96px 每格足够（侧栏 52×48、节点 120×112）；
+/// 20 列 × 18 行覆盖 350 个图标，纹理 1920×1728 在常见 GPU 上限内。
+const COLOR_CELL: u32 = 96;
+const COLOR_COLS: usize = 20;
 
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -27,7 +36,12 @@ fn main() {
         .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("svg"))
         .collect();
     files.sort();
-    assert_eq!(files.len(), 112, "BPMN 图标应为 112 个，实际 {}", files.len());
+    assert_eq!(
+        files.len(),
+        112,
+        "BPMN 图标应为 112 个，实际 {}",
+        files.len()
+    );
 
     let rows = files.len().div_ceil(COLS);
     let atlas_w = CELL * COLS as u32;
@@ -44,7 +58,8 @@ fn main() {
     for (i, path) in files.iter().enumerate() {
         let stem = path.file_stem().unwrap().to_str().unwrap();
         fs::copy(path, svg_out.join(format!("{stem}.svg"))).unwrap();
-        let raw = fs::read_to_string(path).unwrap_or_else(|e| panic!("读取 {:?} 失败: {}", path, e));
+        let raw =
+            fs::read_to_string(path).unwrap_or_else(|e| panic!("读取 {:?} 失败: {}", path, e));
         // tint 要生效：描边写成白色，运行时用 tint 染成主题色。
         let svg = raw.replace("currentColor", "#ffffff");
         let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &opts)
@@ -122,4 +137,118 @@ fn main() {
     }
     code.push_str("        _ => None,\n    }\n}\n");
     fs::write(out.join("bpmn_atlas.rs"), code).unwrap();
+
+    build_colored_atlas(&manifest, &out);
+}
+
+/// 把 aws3 + networks 的原色 SVG 预栅格化成一张 RGBA 图集。
+/// 渲染口径与运行时 `dataviz::rasterize` 一致：按内容包围盒等比 0.96 铺满格子。
+fn build_colored_atlas(manifest: &Path, out: &Path) {
+    let mut files: Vec<PathBuf> = ["aws3-icons", "networks-icons"]
+        .into_iter()
+        .flat_map(|dir| {
+            let src = manifest.join("../../assets").join(dir);
+            println!("cargo:rerun-if-changed={}", src.display());
+            fs::read_dir(&src)
+                .unwrap_or_else(|e| panic!("读取 {} 失败: {}", src.display(), e))
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("svg"))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    files.sort();
+    files.dedup_by(|a, b| a.file_stem() == b.file_stem());
+    assert_eq!(
+        files.len(),
+        350,
+        "aws3(293) + networks(57) 应为 350 个图标，实际 {}",
+        files.len()
+    );
+
+    let rows = files.len().div_ceil(COLOR_COLS);
+    let atlas_w = COLOR_CELL * COLOR_COLS as u32;
+    let atlas_h = COLOR_CELL * rows as u32;
+    let mut atlas = vec![0u8; (atlas_w * atlas_h * 4) as usize];
+    let opts = resvg::usvg::Options::default();
+
+    for (i, path) in files.iter().enumerate() {
+        let svg = fs::read(path).unwrap_or_else(|e| panic!("读取 {:?} 失败: {}", path, e));
+        let tree = resvg::usvg::Tree::from_data(&svg, &opts)
+            .unwrap_or_else(|e| panic!("解析 {:?} 失败: {}", path, e));
+        let bbox = tree.root().abs_bounding_box();
+        let canvas = tree.size();
+        let (bw, bh) = if bbox.width() > 0.5 && bbox.height() > 0.5 {
+            (bbox.width(), bbox.height())
+        } else {
+            (canvas.width(), canvas.height())
+        };
+        let fit = COLOR_CELL as f32 * 0.96 / bw.max(bh);
+        let cx = if bbox.width() > 0.5 {
+            bbox.x() + bw / 2.0
+        } else {
+            canvas.width() / 2.0
+        };
+        let cy = if bbox.height() > 0.5 {
+            bbox.y() + bh / 2.0
+        } else {
+            canvas.height() / 2.0
+        };
+        let ts = resvg::tiny_skia::Transform::from_scale(fit, fit).post_translate(
+            COLOR_CELL as f32 / 2.0 - cx * fit,
+            COLOR_CELL as f32 / 2.0 - cy * fit,
+        );
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(COLOR_CELL, COLOR_CELL).unwrap();
+        resvg::render(&tree, ts, &mut pixmap.as_mut());
+
+        let col = i % COLOR_COLS;
+        let row = i / COLOR_COLS;
+        let data = pixmap.data();
+        for y in 0..COLOR_CELL as usize {
+            let dst_x = col * COLOR_CELL as usize;
+            let dst_y = row * COLOR_CELL as usize + y;
+            let dst_off = (dst_y * atlas_w as usize + dst_x) * 4;
+            let src_off = y * COLOR_CELL as usize * 4;
+            atlas[dst_off..dst_off + COLOR_CELL as usize * 4]
+                .copy_from_slice(&data[src_off..src_off + COLOR_CELL as usize * 4]);
+        }
+    }
+
+    fs::write(out.join("colored-atlas.rgba"), &atlas).unwrap();
+
+    let names: Vec<String> = files
+        .iter()
+        .map(|p| p.file_stem().unwrap().to_str().unwrap().to_string())
+        .collect();
+    let mut code = String::from("// @generated by build.rs — 请勿手工编辑\n");
+    code.push_str(&format!("pub const COLORED_CELL: u32 = {COLOR_CELL};\n"));
+    code.push_str(&format!("pub const COLORED_COLS: usize = {COLOR_COLS};\n"));
+    code.push_str(&format!("pub const COLORED_ROWS: usize = {rows};\n"));
+    code.push_str(&format!("pub const COLORED_ATLAS_W: u32 = {atlas_w};\n"));
+    code.push_str(&format!("pub const COLORED_ATLAS_H: u32 = {atlas_h};\n"));
+    code.push_str(&format!(
+        "pub const COLORED_COUNT: usize = {};\n",
+        names.len()
+    ));
+    code.push_str(
+        "pub const COLORED_ATLAS_RGBA: &[u8] = \
+         include_bytes!(concat!(env!(\"OUT_DIR\"), \"/colored-atlas.rgba\"));\n",
+    );
+    code.push_str("pub fn colored_index(name: &str) -> Option<usize> {\n    match name {\n");
+    for (i, name) in names.iter().enumerate() {
+        code.push_str(&format!("        {:?} => Some({i}),\n", name));
+    }
+    code.push_str("        _ => None,\n    }\n}\n");
+    code.push_str(
+        "/// 归一化 UV（左上原点），供 `Painter::image` 采样图集单元。\n\
+         pub fn colored_uv(index: usize) -> (f32, f32, f32, f32) {\n\
+         \x20   let col = (index % COLORED_COLS) as f32;\n\
+         \x20   let row = (index / COLORED_COLS) as f32;\n\
+         \x20   (\n\
+         \x20       col / COLORED_COLS as f32,\n\
+         \x20       row / COLORED_ROWS as f32,\n\
+         \x20       (col + 1.0) / COLORED_COLS as f32,\n\
+         \x20       (row + 1.0) / COLORED_ROWS as f32,\n\
+         \x20   )\n}\n",
+    );
+    fs::write(out.join("colored_atlas.rs"), code).unwrap();
 }

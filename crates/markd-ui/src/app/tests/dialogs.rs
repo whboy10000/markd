@@ -62,12 +62,7 @@ fn architecture_dialog_has_editor_layout() {
             "底部状态栏应含「{want}」"
         );
     }
-    for want in [
-        "阿里巴巴普惠体",
-        "13",
-        "中",
-        "引用",
-    ] {
+    for want in ["阿里巴巴普惠体", "13", "中", "引用"] {
         assert!(
             labels.iter().any(|label| label.contains(want)),
             "开始页 Ribbon 应含「{want}」"
@@ -171,15 +166,12 @@ fn architecture_insert_code_block_uses_canvas_editor() {
     let before = dialog.graph.node_count();
     dialog.apply_insert(InsertKind::CodeBlock, "", None);
     assert_eq!(dialog.graph.node_count(), before + 1);
-    assert!(dialog
-        .graph
-        .nodes()
-        .any(|(_, node)| {
-            node.is_code_block
-                && node.code_language == "Plain Text"
-                && !node.code_show_line_numbers
-                && !node.code_word_wrap
-        }));
+    assert!(dialog.graph.nodes().any(|(_, node)| {
+        node.is_code_block
+            && node.code_language == "Plain Text"
+            && !node.code_show_line_numbers
+            && !node.code_word_wrap
+    }));
     assert!(dialog.insert_kind.is_none());
 }
 
@@ -214,10 +206,18 @@ fn architecture_insert_actions_change_graph_state() {
     assert_eq!(dialog.graph.node_count(), 2);
     assert_eq!(dialog.graph.edge_count(), 1);
 
-    dialog.apply_insert(InsertKind::Template, "", Some(markd_ui_architecture::TemplateKind::Blank));
+    dialog.apply_insert(
+        InsertKind::Template,
+        "",
+        Some(markd_ui_architecture::TemplateKind::Blank),
+    );
     assert_eq!(dialog.graph.node_count(), 0);
 
-    dialog.apply_insert(InsertKind::Timeline, InsertKind::Timeline.default_text(), None);
+    dialog.apply_insert(
+        InsertKind::Timeline,
+        InsertKind::Timeline.default_text(),
+        None,
+    );
     assert_eq!(dialog.graph.node_count(), 3);
     assert_eq!(dialog.graph.edge_count(), 2);
 
@@ -372,11 +372,8 @@ fn architecture_shape_library_tab_renders_presets() {
         .collect();
     // 基本图形形状展开后有 100+ 项，会占满首屏；这里只断言首屏可见的标题与提示，
     // 其余分类的存在由 architecture_basic_shapes_cover_full_glyph_set 直接查数据验证。
-    for want in [
-        "图形库",
-        "点击插入，或直接拖到画布指定位置",
-        "基本图形形状",
-    ] {
+    for want in ["图形库", "点击插入，或直接拖到画布指定位置", "基本图形形状"]
+    {
         assert!(labels.contains(&want), "图形库应含「{want}」");
     }
 }
@@ -391,10 +388,38 @@ fn architecture_basic_shapes_cover_full_glyph_set() {
         "UML 图形库",
         "ER 图",
         "网络拓扑",
-        "云厂商 / 云服务",
+        "云服务",
+        "甘特图",
     ] {
         assert!(cats.iter().any(|c| c.name == want), "应有「{want}」分类");
     }
+    assert_eq!(
+        cats.iter()
+            .find(|c| c.name == "网络拓扑")
+            .unwrap()
+            .items
+            .len(),
+        57,
+        "网络拓扑分类应含 57 个 networks 图标"
+    );
+    assert_eq!(
+        cats.iter()
+            .find(|c| c.name == "云服务")
+            .unwrap()
+            .items
+            .len(),
+        293,
+        "云服务分类应含 293 个 aws3 图标"
+    );
+    assert_eq!(
+        cats.iter()
+            .find(|c| c.name == "甘特图")
+            .unwrap()
+            .items
+            .len(),
+        1,
+        "甘特图分类应只有 1 项"
+    );
     // 旧 UML 分类应已被统一的新库取代。
     for gone in ["UML 类图", "UML 时序", "泳道 / 流程", "BPMN"] {
         assert!(
@@ -421,7 +446,15 @@ fn architecture_basic_shapes_cover_full_glyph_set() {
         "大部分形状应是参数化 glyph，实际 {glyph_count}"
     );
     // 抽查几个截图里的形状名。
-    for want in ["心形", "五角星", "齿轮", "云形", "六边形网格", "对话气泡", "月牙"] {
+    for want in [
+        "心形",
+        "五角星",
+        "齿轮",
+        "云形",
+        "六边形网格",
+        "对话气泡",
+        "月牙",
+    ] {
         assert!(
             basic.items.iter().any(|item| item.label == want),
             "基本图形形状应含「{want}」"
@@ -444,9 +477,23 @@ fn architecture_flow_shapes_cover_full_glyph_set() {
     );
     // 截图里新出现的Visio形状都要能点击/拖拽插入（带 glyph）。
     for want in [
-        "显示", "预定义处理", "子流程", "手动操作", "手动输入", "判断结果Yes",
-        "数据库", "横置数据库", "连接线", "标签", "准备双线", "页外引用",
-        "向右箭头", "文档", "弧线", "左大括号", "右大括号",
+        "显示",
+        "预定义处理",
+        "子流程",
+        "手动操作",
+        "手动输入",
+        "判断结果Yes",
+        "数据库",
+        "横置数据库",
+        "连接线",
+        "标签",
+        "准备双线",
+        "页外引用",
+        "向右箭头",
+        "文档",
+        "弧线",
+        "左大括号",
+        "右大括号",
     ] {
         let item = flow
             .items
@@ -467,17 +514,53 @@ fn architecture_uml_library_covers_all_symbols() {
         .expect("应有「UML 图形库」分类");
     // 47 个 UML 2.5.1 标准符号（类图/关系/时序/用例/活动/分区/状态机/鲁棒性/组件/部署）。
     for want in [
-        "类", "接口", "枚举", "包", "组件", "节点",
-        "聚合", "组合", "泛化", "依赖",
-        "参与者", "生命线", "激活条", "消息",
-        "用例", "起始", "终止", "判断", "分叉", "活动分区", "分区标题", "注记",
-        "状态", "选择点", "历史", "深历史",
-        "边界", "控制", "实体对象", "流终止", "自调用",
-        "端口", "提供接口", "需求接口",
-        "工件", "设备", "执行环境",
-        "实例", "数据类型", "信号",
-        "对象节点", "时间事件",
-        "合并", "汇合", "发送信号", "接受事件", "系统边界",
+        "类",
+        "接口",
+        "枚举",
+        "包",
+        "组件",
+        "节点",
+        "聚合",
+        "组合",
+        "泛化",
+        "依赖",
+        "参与者",
+        "生命线",
+        "激活条",
+        "消息",
+        "用例",
+        "起始",
+        "终止",
+        "判断",
+        "分叉",
+        "活动分区",
+        "分区标题",
+        "注记",
+        "状态",
+        "选择点",
+        "历史",
+        "深历史",
+        "边界",
+        "控制",
+        "实体对象",
+        "流终止",
+        "自调用",
+        "端口",
+        "提供接口",
+        "需求接口",
+        "工件",
+        "设备",
+        "执行环境",
+        "实例",
+        "数据类型",
+        "信号",
+        "对象节点",
+        "时间事件",
+        "合并",
+        "汇合",
+        "发送信号",
+        "接受事件",
+        "系统边界",
     ] {
         let item = uml
             .items
@@ -486,7 +569,180 @@ fn architecture_uml_library_covers_all_symbols() {
             .unwrap_or_else(|| panic!("UML 图形库应含「{want}」"));
         assert!(item.glyph.is_some(), "UML「{want}」应是参数化 glyph");
     }
-    assert!(uml.items.len() >= 47, "UML 图形库应有 47 项，实际 {}", uml.items.len());
+    assert!(
+        uml.items.len() >= 55,
+        "UML 图形库应有 55 项（47+8 补充），实际 {}",
+        uml.items.len()
+    );
+    // BjoernKW/UML-ER-library 去重后补入的 8 个符号。
+    for want in [
+        "多重性+",
+        "基数||",
+        "基数oo",
+        "基数0..1",
+        "基数1..n",
+        "基数n..m",
+        "复合连接",
+        "部件",
+    ] {
+        assert!(
+            uml.items.iter().any(|it| it.label == want),
+            "UML 图形库应含补充符号「{want}」"
+        );
+    }
+}
+
+#[test]
+fn architecture_er_library_covers_all_symbols() {
+    let style = markd_ui_architecture::ArchitectureStyle::default();
+    let cats = crate::app::dialogs::architecture::shape_library(&style);
+    let er = cats
+        .iter()
+        .find(|c| c.name == "ER 图")
+        .expect("应有「ER 图」分类");
+    // Chen 记法 9 项 + Crow's Foot 实体表 1 项 + 基数标记 4 项。
+    for want in [
+        "实体",
+        "弱实体",
+        "关系",
+        "弱关系",
+        "关联实体",
+        "属性",
+        "多值属性",
+        "派生属性",
+        "复合属性",
+        "实体表",
+        "基数 一",
+        "基数 零或一",
+        "基数 一或多",
+        "基数 零或多",
+    ] {
+        let item = er
+            .items
+            .iter()
+            .find(|item| item.label == want)
+            .unwrap_or_else(|| panic!("ER 图应含「{want}」"));
+        assert!(item.glyph.is_some(), "ER「{want}」应是参数化 glyph");
+    }
+    assert!(
+        er.items.len() >= 14,
+        "ER 图应有 14 项，实际 {}",
+        er.items.len()
+    );
+}
+
+#[test]
+fn architecture_smart_art_library_covers_all_types() {
+    let style = markd_ui_architecture::ArchitectureStyle::default();
+    let cats = crate::app::dialogs::architecture::shape_library(&style);
+    // 智能图形应紧跟在「基本流程图形状」之后。
+    let flow_pos = cats
+        .iter()
+        .position(|c| c.name == "基本流程图形状")
+        .unwrap();
+    let smart_pos = cats
+        .iter()
+        .position(|c| c.name == "智能图形")
+        .expect("应有「智能图形」分类");
+    assert_eq!(smart_pos, flow_pos + 1, "智能图形应紧跟基本流程图形状");
+    let smart = &cats[smart_pos];
+    // 圆形图 / 列表 / 金字塔 / 维恩图 / 流程步骤 / 时间线六大类全部覆盖。
+    for want in [
+        "循环图",
+        "放射图",
+        "同心圆",
+        "饼图",
+        "圆环图",
+        "垂直列表",
+        "水平列表",
+        "步进列表",
+        "分组列表",
+        "分层金字塔",
+        "倒金字塔",
+        "目标塔",
+        "二圆维恩",
+        "三圆维恩",
+        "四圆维恩",
+        "水平流程",
+        "垂直流程",
+        "阶梯流程",
+        "循环流程",
+        "水平时间线",
+        "垂直时间线",
+        "里程碑",
+    ] {
+        let item = smart
+            .items
+            .iter()
+            .find(|item| item.label == want)
+            .unwrap_or_else(|| panic!("智能图形应含「{want}」"));
+        assert!(item.glyph.is_some(), "智能图形「{want}」应是参数化 glyph");
+    }
+    // 另含 32 个 data-viz 多色图表（编译期嵌入）。
+    let dcount = smart.items.iter().filter(|it| it.dataviz.is_some()).count();
+    assert_eq!(
+        dcount, 32,
+        "智能图形应含 32 个 data-viz 图表，实际 {}",
+        dcount
+    );
+    assert!(
+        smart
+            .items
+            .iter()
+            .any(|it| it.label == "条形图" && it.dataviz == Some("bar"))
+    );
+    assert!(
+        smart
+            .items
+            .iter()
+            .any(|it| it.label == "南丁格尔玫瑰图" && it.dataviz == Some("coxcomb"))
+    );
+    assert!(
+        smart.items.len() >= 54,
+        "智能图形应有 22+32 项，实际 {}",
+        smart.items.len()
+    );
+}
+
+#[test]
+fn architecture_property_panel_shows_smart_count_control() {
+    use markd_ui_architecture::{NodeShape, ShapeGlyph};
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = true;
+
+    {
+        let d = &mut app.architecture_dialog;
+        d.graph = markd_ui_architecture::ArchitectureGraph::new();
+        let id = d
+            .graph
+            .add_node(egui::vec2(100.0, 100.0), "循环图", NodeShape::Rounded);
+        d.graph.node_mut(id).unwrap().glyph = Some(ShapeGlyph::SmartCycle { count: 4 });
+        d.canvas.selected = Some(id);
+        d.canvas.selected_nodes.insert(id);
+    }
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let labels: Vec<&str> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        labels.iter().any(|l| l.contains("段数")),
+        "选中循环图时属性面板应显示「段数」数量控件：{labels:?}"
+    );
 }
 
 #[test]
@@ -514,7 +770,10 @@ fn architecture_library_panel_can_collapse() {
         })
         .collect();
     assert!(labels.contains(&"›"), "折叠后应保留边缘展开把手");
-    assert!(!labels.contains(&"基本图形形状"), "折叠后不应再画图形库内容");
+    assert!(
+        !labels.contains(&"基本图形形状"),
+        "折叠后不应再画图形库内容"
+    );
 }
 
 #[test]
@@ -3433,5 +3692,603 @@ fn git_graph_append_tag_targets_selected_commit() {
     assert_eq!(
         graph.tags,
         vec![("bb".to_string(), "2026.12.7.1".to_string())]
+    );
+}
+
+/// 回归：从选中节点右侧连接点按下、向右拖出箭头、松手落到目标节点，应生成一条边。
+/// 关键：egui 的 drag_started 要等指针移出 6px 才触发，press 命中必须用 press_origin，
+/// 否则拖动那一帧指针已离开连接点，连线建不起来（用户反馈「拖不出箭头」）。
+#[test]
+fn architecture_drag_from_connector_creates_edge() {
+    use markd_ui_architecture::NodeShape;
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+
+    // 放两个节点：源在左、目标在右，正中间高度对齐。
+    {
+        let d = &mut app.architecture_dialog;
+        d.graph = markd_ui_architecture::ArchitectureGraph::new();
+        let a = d
+            .graph
+            .add_node(egui::vec2(100.0, 200.0), "源", NodeShape::Rect);
+        let _b = d
+            .graph
+            .add_node(egui::vec2(500.0, 200.0), "目标", NodeShape::Rect);
+        d.canvas.selected = Some(a);
+    }
+
+    // 先跑几帧让文本布局把节点尺寸撑到稳定值（节点宽会随文字增长）。
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app
+        .architecture_dialog
+        .canvas
+        .last_rect
+        .expect("画布应完成布局");
+    let min = rect.min;
+    let zoom = app.architecture_dialog.canvas.zoom;
+    let pan = app.architecture_dialog.canvas.pan;
+
+    // 源节点右侧连接点（选中态：节点框右边 + 4px expand + 14px offset）。
+    let src = app.architecture_dialog.graph.nodes().next().unwrap().1;
+    let src_size = src.size;
+    let node_right_world = src.pos.x + src_size.x;
+    let node_cy_world = src.pos.y + src_size.y / 2.0;
+    let start = egui::pos2(
+        min.x + pan.x + (node_right_world + 4.0 + 14.0) * zoom,
+        min.y + pan.y + node_cy_world * zoom,
+    );
+    // 目标节点中心。
+    let target = app.architecture_dialog.graph.nodes().nth(1).unwrap().1;
+    let target_size = target.size;
+    let end = egui::pos2(
+        min.x + pan.x + (target.pos.x + target_size.x / 2.0) * zoom,
+        min.y + pan.y + (target.pos.y + target_size.y / 2.0) * zoom,
+    );
+
+    // 按 drag_select 的成熟口径：先单独一帧移动到位，再单独一帧按下，然后分步拖动。
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(start)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(egui::pos2(
+            start.x + 30.0,
+            start.y,
+        ))],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+
+    assert_eq!(
+        app.architecture_dialog.graph.edge_count(),
+        1,
+        "从连接点拖到目标节点应生成一条带箭头的边"
+    );
+}
+
+/// 回归：从连接点拖出、松手在空白处，应留下一条末端悬空的自由箭头（不消失）。
+#[test]
+fn architecture_drag_from_connector_to_blank_keeps_arrow() {
+    use markd_ui_architecture::NodeShape;
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+
+    {
+        let d = &mut app.architecture_dialog;
+        d.graph = markd_ui_architecture::ArchitectureGraph::new();
+        let a = d
+            .graph
+            .add_node(egui::vec2(100.0, 200.0), "源", NodeShape::Rect);
+        d.canvas.selected = Some(a);
+    }
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app
+        .architecture_dialog
+        .canvas
+        .last_rect
+        .expect("画布应完成布局");
+    let min = rect.min;
+    let zoom = app.architecture_dialog.canvas.zoom;
+    let pan = app.architecture_dialog.canvas.pan;
+
+    let src = app.architecture_dialog.graph.nodes().next().unwrap().1;
+    let start = egui::pos2(
+        min.x + pan.x + (src.pos.x + src.size.x + 4.0 + 14.0) * zoom,
+        min.y + pan.y + (src.pos.y + src.size.y / 2.0) * zoom,
+    );
+    // 松手在远处空白处（远离所有节点）。
+    let end = egui::pos2(min.x + pan.x + 700.0 * zoom, min.y + pan.y + 380.0 * zoom);
+
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(start)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(egui::pos2(
+            start.x + 30.0,
+            start.y,
+        ))],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+
+    assert_eq!(
+        app.architecture_dialog.graph.free_arrows().len(),
+        1,
+        "从连接点拖到空白处松手，应留下一条自由箭头（不能消失）"
+    );
+    // 自由箭头应从连接点(右锚边)出发、到松手点结束。
+    let arrow = &app.architecture_dialog.graph.free_arrows()[0];
+    assert!(
+        arrow.end.x > arrow.start.x,
+        "向右拖出的箭头终点应在起点右侧：{arrow:?}"
+    );
+}
+
+/// 回归：拖动顶部旋转手柄能 360° 旋转节点（旋转角写入 node.style.rotation）。
+#[test]
+fn architecture_drag_rotate_handle_rotates_node() {
+    use markd_ui_architecture::NodeShape;
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+
+    {
+        let d = &mut app.architecture_dialog;
+        d.graph = markd_ui_architecture::ArchitectureGraph::new();
+        let a = d
+            .graph
+            .add_node(egui::vec2(300.0, 300.0), "圆角方块", NodeShape::Rounded);
+        d.canvas.selected = Some(a);
+    }
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+    let min = rect.min;
+    let zoom = app.architecture_dialog.canvas.zoom;
+    let pan = app.architecture_dialog.canvas.pan;
+
+    let node = app.architecture_dialog.graph.nodes().next().unwrap().1;
+    let center_w = node.center();
+    let center = egui::pos2(
+        min.x + pan.x + center_w.x * zoom,
+        min.y + pan.y + center_w.y * zoom,
+    );
+    // 旋转手柄在节点框顶边上方 32px 处（sel=rect.expand(4)）。
+    let top_w = node.pos.y - 4.0 - 32.0;
+    let handle = egui::pos2(center.x, min.y + pan.y + top_w * zoom);
+
+    // 从手柄往下拖到中心右方（约 90°）。
+    let end = egui::pos2(center.x + 60.0, center.y);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(handle)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: handle,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(egui::pos2(
+            handle.x + 20.0,
+            handle.y + 20.0,
+        ))],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+
+    let rot = app
+        .architecture_dialog
+        .graph
+        .nodes()
+        .next()
+        .unwrap()
+        .1
+        .style
+        .rotation;
+    assert!(
+        rot.is_some_and(|r| r.abs() > 0.3),
+        "拖动旋转手柄应写入旋转角: {rot:?}"
+    );
+}
+
+/// 回归：拖动自由箭头端点靠近水平对齐时，画布出现一条虚拟水平参考线；松手后参考线消失。
+/// 复用画布既有的 guides 机制：命中吸附时写入 AlignGuide，drag_stopped 时清空。
+#[test]
+fn architecture_endpoint_snap_shows_guide_and_clears_on_release() {
+    use markd_ui_architecture::{ArchFreeArrow, ArchitectureGraph};
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+
+    {
+        let d = &mut app.architecture_dialog;
+        d.graph = ArchitectureGraph::new();
+        // 水平箭头：起点(200,200)、终点(500,200)，无色无节点，端点手柄可直接命中。
+        d.graph.add_free_arrow(ArchFreeArrow::new(
+            egui::vec2(200.0, 200.0),
+            egui::vec2(500.0, 200.0),
+        ));
+    }
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+    let min = rect.min;
+    let zoom = app.architecture_dialog.canvas.zoom;
+    let pan = app.architecture_dialog.canvas.pan;
+    let to_screen =
+        |w: egui::Vec2| egui::pos2(min.x + pan.x + w.x * zoom, min.y + pan.y + w.y * zoom);
+
+    let start = to_screen(egui::vec2(200.0, 200.0)); // 起点手柄
+    let away = to_screen(egui::vec2(200.0, 232.0)); // 先甩开触发 drag_started
+    let near = to_screen(egui::vec2(200.0, 204.0)); // 再贴近参照高度(差4<8)触发吸附
+
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(start)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    // 甩开（不吸附）：此时不应有参考线。
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(away)],
+    );
+    assert!(
+        app.architecture_dialog.canvas.alignment_guides().is_empty(),
+        "端点远离参照高度时不应有参考线"
+    );
+    // 贴近水平线：应吸附并出现一条水平参考线。
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(near)],
+    );
+    let guides = app.architecture_dialog.canvas.alignment_guides();
+    assert_eq!(guides.len(), 1, "吸附命中应出现一条参考线");
+    assert!(!guides[0].vertical, "水平箭头应出现水平参考线");
+    assert!(
+        (guides[0].value - 200.0).abs() < 0.5,
+        "参考线应在另一端的高度 y=200：{:?}",
+        guides[0]
+    );
+    // 端点应被吸附回 y=200。
+    let arrow = &app.architecture_dialog.graph.free_arrows()[0];
+    assert!(
+        (arrow.start.y - 200.0).abs() < 0.01,
+        "端点应吸附到参照高度：{arrow:?}"
+    );
+
+    // 松手：参考线消失。
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: near,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(
+        app.architecture_dialog.canvas.alignment_guides().is_empty(),
+        "松手后虚拟参考线应消失"
+    );
+}
+
+/// 回归：从节点连接点拖出的悬空箭头，起点贴在节点锚边上；拖动节点时整条箭头应跟随平移。
+#[test]
+fn architecture_drag_node_moves_attached_free_arrow() {
+    use markd_ui_architecture::{AnchorSide, NodeShape};
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+
+    {
+        let d = &mut app.architecture_dialog;
+        d.graph = markd_ui_architecture::ArchitectureGraph::new();
+        let a = d
+            .graph
+            .add_node(egui::vec2(200.0, 200.0), "源", NodeShape::Rect);
+        // 起点精确放在该节点右侧锚边中点，末端悬空在右边。
+        let start = markd_ui_architecture::anchor_pos(d.graph.node(a).unwrap(), AnchorSide::Right);
+        d.graph
+            .add_free_arrow(markd_ui_architecture::ArchFreeArrow::new(
+                start,
+                egui::vec2(500.0, 200.0),
+            ));
+        d.canvas.selected = Some(a);
+        d.canvas.selected_nodes.insert(a);
+    }
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+    let min = rect.min;
+    let zoom = app.architecture_dialog.canvas.zoom;
+    let pan = app.architecture_dialog.canvas.pan;
+    let to_screen =
+        |w: egui::Vec2| egui::pos2(min.x + pan.x + w.x * zoom, min.y + pan.y + w.y * zoom);
+    let before = app.architecture_dialog.graph.free_arrows()[0];
+
+    // 从节点中心按下，拖动 +60,+40（屏幕像素 → 世界 shift = /zoom）。
+    let grab = to_screen(egui::vec2(200.0 + 50.0, 200.0 + 20.0)); // 节点内部一点
+    let moved = egui::pos2(grab.x + 60.0, grab.y + 40.0);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(grab)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: grab,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(moved)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: moved,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+
+    let after = app.architecture_dialog.graph.free_arrows()[0];
+    let expect_shift = egui::vec2(60.0 / zoom, 40.0 / zoom);
+    assert!(
+        (after.start - (before.start + expect_shift)).length() < 2.0,
+        "附着箭头起点应随节点平移 {expect_shift:?}：before={before:?} after={after:?}"
+    );
+    assert!(
+        (after.end - (before.end + expect_shift)).length() < 2.0,
+        "整条箭头末端也应跟随平移：before={before:?} after={after:?}"
+    );
+}
+
+/// 回归：拖动节点时，连到该节点、带拐点（waypoints）的连线，拐点应整体跟随平移。
+#[test]
+fn architecture_drag_node_moves_edge_waypoints() {
+    use markd_ui_architecture::NodeShape;
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+
+    {
+        let d = &mut app.architecture_dialog;
+        d.graph = markd_ui_architecture::ArchitectureGraph::new();
+        let a = d
+            .graph
+            .add_node(egui::vec2(200.0, 200.0), "A", NodeShape::Rect);
+        let b = d
+            .graph
+            .add_node(egui::vec2(500.0, 200.0), "B", NodeShape::Rect);
+        d.graph.connect(a, b);
+        d.graph.add_waypoint(a, b, egui::vec2(350.0, 300.0));
+        d.canvas.selected = Some(a);
+        d.canvas.selected_nodes.insert(a);
+    }
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+    let min = rect.min;
+    let zoom = app.architecture_dialog.canvas.zoom;
+    let pan = app.architecture_dialog.canvas.pan;
+    let to_screen =
+        |w: egui::Vec2| egui::pos2(min.x + pan.x + w.x * zoom, min.y + pan.y + w.y * zoom);
+    let before_wp = app.architecture_dialog.graph.edges()[0].waypoints[0];
+
+    let grab = to_screen(egui::vec2(250.0, 220.0));
+    let moved = egui::pos2(grab.x + 60.0, grab.y + 40.0);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(grab)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: grab,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(moved)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: moved,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+
+    let after_wp = app.architecture_dialog.graph.edges()[0].waypoints[0];
+    // 期望位移以「节点实际位移」为准（吸附可能修正 drag delta），拐点必须与节点同步。
+    let node_after = app.architecture_dialog.graph.nodes().next().unwrap().1.pos;
+    let node_shift = node_after - egui::vec2(200.0, 200.0);
+    assert!(
+        node_shift.length() > 1.0,
+        "节点应确实被拖动了：{node_shift:?}"
+    );
+    assert!(
+        (after_wp - (before_wp + node_shift)).length() < 1.0,
+        "连线拐点位移应与节点位移一致 node={node_shift:?}：before={before_wp:?} after={after_wp:?}"
     );
 }

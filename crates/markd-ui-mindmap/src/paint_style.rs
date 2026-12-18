@@ -1,6 +1,5 @@
-use crate::prelude::*;
 use super::*;
-
+use crate::prelude::*;
 
 /// 被收起节点及其全部后代在画布上隐藏。
 pub fn hidden_nodes(style: &MindStyle, metas: &[NodeMeta]) -> Vec<bool> {
@@ -23,10 +22,7 @@ pub fn paint_cover_image(p: &egui::Painter, rect: Rect, tex: &egui::TextureHandl
     let shown = size * scale;
     let du = (1.0 - rect.width() / shown.x).max(0.0) * 0.5;
     let dv = (1.0 - rect.height() / shown.y).max(0.0) * 0.5;
-    let uv = Rect::from_min_max(
-        egui::pos2(du, dv),
-        egui::pos2(1.0 - du, 1.0 - dv),
-    );
+    let uv = Rect::from_min_max(egui::pos2(du, dv), egui::pos2(1.0 - du, 1.0 - dv));
     p.image(tex.id(), rect, uv, Color32::WHITE);
 }
 

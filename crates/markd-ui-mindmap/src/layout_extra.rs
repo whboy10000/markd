@@ -1,6 +1,5 @@
-use crate::prelude::*;
 use super::*;
-
+use crate::prelude::*;
 
 /// 鱼骨图鱼头 / 鱼尾的暖红色；彩虹配色时取配色表第一段。
 pub fn fishbone_fish_fill(style: &MindStyle) -> Color32 {
@@ -58,9 +57,18 @@ pub fn tree_brush_rect(r: Rect) -> Vec<Pos2> {
             let t = k as f32 / steps as f32;
             let pt = match side {
                 0 => Pos2::new(r.left() + r.width() * t, r.top() + jitter(k, seed) * amp),
-                1 => Pos2::new(r.right() + jitter(k, seed + 7.0) * amp, r.top() + r.height() * t),
-                2 => Pos2::new(r.right() - r.width() * t, r.bottom() + jitter(k, seed + 13.0) * amp),
-                _ => Pos2::new(r.left() + jitter(k, seed + 19.0) * amp, r.bottom() - r.height() * t),
+                1 => Pos2::new(
+                    r.right() + jitter(k, seed + 7.0) * amp,
+                    r.top() + r.height() * t,
+                ),
+                2 => Pos2::new(
+                    r.right() - r.width() * t,
+                    r.bottom() + jitter(k, seed + 13.0) * amp,
+                ),
+                _ => Pos2::new(
+                    r.left() + jitter(k, seed + 19.0) * amp,
+                    r.bottom() - r.height() * t,
+                ),
             };
             pts.push(pt);
         }
@@ -85,10 +93,22 @@ pub fn tree_table_brush_rect(r: Rect) -> Vec<Pos2> {
         for k in 0..steps {
             let t = k as f32 / steps as f32;
             let pt = match side {
-                0 => Pos2::new(inner.left() + inner.width() * t, inner.top() + jitter(k, seed) * amp),
-                1 => Pos2::new(inner.right() + jitter(k, seed + 7.0) * amp, inner.top() + inner.height() * t),
-                2 => Pos2::new(inner.right() - inner.width() * t, inner.bottom() + jitter(k, seed + 13.0) * amp),
-                _ => Pos2::new(inner.left() + jitter(k, seed + 19.0) * amp, inner.bottom() - inner.height() * t),
+                0 => Pos2::new(
+                    inner.left() + inner.width() * t,
+                    inner.top() + jitter(k, seed) * amp,
+                ),
+                1 => Pos2::new(
+                    inner.right() + jitter(k, seed + 7.0) * amp,
+                    inner.top() + inner.height() * t,
+                ),
+                2 => Pos2::new(
+                    inner.right() - inner.width() * t,
+                    inner.bottom() + jitter(k, seed + 13.0) * amp,
+                ),
+                _ => Pos2::new(
+                    inner.left() + jitter(k, seed + 19.0) * amp,
+                    inner.bottom() - inner.height() * t,
+                ),
             };
             pts.push(pt);
         }
@@ -206,7 +226,11 @@ pub fn tree_positions(
             TreeSideMode::Left => -1_i8,
             TreeSideMode::Right => 1,
             TreeSideMode::AlternateRight => {
-                if k % 2 == 0 { 1 } else { -1 }
+                if k % 2 == 0 {
+                    1
+                } else {
+                    -1
+                }
             }
         };
         let sub = layout_subtree(
@@ -219,19 +243,18 @@ pub fn tree_positions(
             keys,
             cache,
         );
-        let (sub_min, sub_max) = sub.contours.iter().fold(
-            (0.0_f32, 0.0_f32),
-            |(lo, hi), &(a, b)| (lo.min(a), hi.max(b)),
-        );
+        let (sub_min, sub_max) = sub
+            .contours
+            .iter()
+            .fold((0.0_f32, 0.0_f32), |(lo, hi), &(a, b)| {
+                (lo.min(a), hi.max(b))
+            });
         // 交替左右时两侧子树错开，无需按整棵子树高度完整避让；
         // 全部挂同一侧时才用完整 span，避免相邻分支的子树叠在一起。
         let span = sub_max - sub_min;
         let avoid = if alternating { 0.42 } else { 1.0 };
         let y = next_y + sizes[child].y / 2.0;
-        next_y = y
-            + sizes[child].y / 2.0
-            + span.max(sizes[child].y) * avoid
-            + step * 0.25;
+        next_y = y + sizes[child].y / 2.0 + span.max(sizes[child].y) * avoid + step * 0.25;
         let branch_x = trunk_x + side as f32 * (branch_gap_x + sizes[child].x / 2.0);
         // 分支节点本身也要显式落位：它不在 sub.entries 的「孩子」循环里。
         positions[child].center = Pos2::new(branch_x, y);
@@ -303,15 +326,9 @@ pub fn tree_table_cells(
     assign(root, root_rect, &mut positions);
     // 一级分支纵向均分剩余区域。
     let body = if skeleton.tree_table_top() {
-        Rect::from_min_size(
-            Pos2::new(0.0, row_h),
-            Vec2::new(total_w, total_h - row_h),
-        )
+        Rect::from_min_size(Pos2::new(0.0, row_h), Vec2::new(total_w, total_h - row_h))
     } else {
-        Rect::from_min_size(
-            Pos2::new(col_w, 0.0),
-            Vec2::new(total_w - col_w, total_h),
-        )
+        Rect::from_min_size(Pos2::new(col_w, 0.0), Vec2::new(total_w - col_w, total_h))
     };
     let n = branches.len().max(1);
     for (k, &b) in branches.iter().enumerate() {
@@ -329,10 +346,7 @@ pub fn tree_table_cells(
                 let cy1 = y0 + (y1 - y0) * (j + 1) as f32 / m as f32;
                 assign(
                     c,
-                    Rect::from_min_max(
-                        Pos2::new(split, cy0),
-                        Pos2::new(body.max.x, cy1),
-                    ),
+                    Rect::from_min_max(Pos2::new(split, cy0), Pos2::new(body.max.x, cy1)),
                     &mut positions,
                 );
             }
@@ -353,10 +367,7 @@ pub fn tree_table_cells(
                 let gy1 = cr.min.y + cr.height() * (g + 1) as f32 / gm as f32;
                 assign(
                     d,
-                    Rect::from_min_max(
-                        Pos2::new(gsplit, gy0),
-                        Pos2::new(cr.max.x, gy1),
-                    ),
+                    Rect::from_min_max(Pos2::new(gsplit, gy0), Pos2::new(cr.max.x, gy1)),
                     &mut positions,
                 );
             }
@@ -380,16 +391,16 @@ pub fn tree_table_font_scale(style: &MindStyle, depth: usize) -> f32 {
 
 /// 圆形图专用的 10 色高饱和配色，按顺时针顺序取色。
 pub const CIRCLE_PALETTE: [[u8; 3]; 10] = [
-    [0, 183, 56],    // 绿
-    [23, 78, 255],   // 蓝
-    [193, 0, 255],   // 紫
-    [255, 82, 11],   // 橙红
-    [108, 182, 42],  // 草绿
-    [0, 186, 255],   // 青
-    [118, 0, 240],   // 深紫
-    [255, 0, 159],   // 粉
-    [255, 0, 33],    // 红
-    [252, 172, 0],   // 橙黄
+    [0, 183, 56],   // 绿
+    [23, 78, 255],  // 蓝
+    [193, 0, 255],  // 紫
+    [255, 82, 11],  // 橙红
+    [108, 182, 42], // 草绿
+    [0, 186, 255],  // 青
+    [118, 0, 240],  // 深紫
+    [255, 0, 159],  // 粉
+    [255, 0, 33],   // 红
+    [252, 172, 0],  // 橙黄
 ];
 
 /// 圆形图节点颜色：中心为白/灰，分支按 CIRCLE_PALETTE 循环取色。
@@ -411,10 +422,15 @@ pub fn circle_positions(
     zoom: f32,
 ) -> Vec<LayoutNode> {
     let mut positions = vec![
-        LayoutNode { center: Pos2::ZERO, size: Vec2::ZERO };
+        LayoutNode {
+            center: Pos2::ZERO,
+            size: Vec2::ZERO
+        };
         nodes.len()
     ];
-    let Some(kind) = skeleton.circle_style() else { return positions; };
+    let Some(kind) = skeleton.circle_style() else {
+        return positions;
+    };
     let branches: Vec<usize> = children[root].clone();
     let n = branches.len().max(1);
     match kind {
@@ -424,8 +440,7 @@ pub fn circle_positions(
             positions[root].center = Pos2::ZERO;
             positions[root].size = Vec2::splat(outer * 1.05);
             for (k, &b) in branches.iter().enumerate() {
-                let a = -std::f32::consts::FRAC_PI_2
-                    + std::f32::consts::TAU * k as f32 / n as f32;
+                let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * k as f32 / n as f32;
                 let rad = outer * 0.72;
                 positions[b].center = Pos2::new(a.cos() * rad, a.sin() * rad);
                 // 扇区文字框：贴合环中点，尺寸随分支数收窄。
@@ -464,8 +479,7 @@ pub fn circle_positions(
             positions[root].center = Pos2::ZERO;
             positions[root].size = Vec2::splat(center_r * 2.0);
             for (k, &b) in branches.iter().enumerate() {
-                let a = -std::f32::consts::FRAC_PI_2
-                    + std::f32::consts::TAU * k as f32 / n as f32;
+                let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * k as f32 / n as f32;
                 positions[b].center = Pos2::new(a.cos() * ring, a.sin() * ring);
                 positions[b].size = Vec2::splat(bubble_r * 2.0);
             }
@@ -473,7 +487,9 @@ pub fn circle_positions(
     }
     // 更深层的节点贴在父节点附近，避免重叠到画布外。
     for (i, node) in nodes.iter().enumerate() {
-        if node.depth < 2 || positions[i].size.x > 0.0 { continue; }
+        if node.depth < 2 || positions[i].size.x > 0.0 {
+            continue;
+        }
         if let Some(p) = node.parent {
             positions[i].center = positions[p].center + egui::vec2(0.0, 14.0 * zoom);
             positions[i].size = Vec2::splat(24.0 * zoom);
@@ -494,10 +510,15 @@ pub fn matrix_cells(
     zoom: f32,
 ) -> Vec<LayoutNode> {
     let mut positions = vec![
-        LayoutNode { center: Pos2::ZERO, size: Vec2::ZERO };
+        LayoutNode {
+            center: Pos2::ZERO,
+            size: Vec2::ZERO
+        };
         nodes.len()
     ];
-    let Some(kind) = skeleton.matrix_style() else { return positions; };
+    let Some(kind) = skeleton.matrix_style() else {
+        return positions;
+    };
     let assign = |i: usize, rect: Rect, positions: &mut Vec<LayoutNode>| {
         positions[i].center = rect.center();
         positions[i].size = rect.size();
@@ -508,8 +529,16 @@ pub fn matrix_cells(
         .first()
         .map(|&b| children[b].clone())
         .unwrap_or_default();
-    let col_n = if kind.transposed() { branches.len().max(1) } else { labels.len().max(1) };
-    let row_n = if kind.transposed() { labels.len().max(1) } else { branches.len().max(1) };
+    let col_n = if kind.transposed() {
+        branches.len().max(1)
+    } else {
+        labels.len().max(1)
+    };
+    let row_n = if kind.transposed() {
+        labels.len().max(1)
+    } else {
+        branches.len().max(1)
+    };
     let head = (76.0 * zoom).max(52.0);
     let cell_w = (120.0 * zoom).max(92.0);
     let cell_h = (82.0 * zoom).max(66.0);
@@ -518,25 +547,58 @@ pub fn matrix_cells(
     let total_w = head + cell_w * col_n as f32;
     let _total_h = root_h + header_h + cell_h * row_n as f32;
     // 中心跨整行。
-    assign(0, Rect::from_min_size(Pos2::ZERO, Vec2::new(total_w, root_h)), &mut positions);
+    assign(
+        0,
+        Rect::from_min_size(Pos2::ZERO, Vec2::new(total_w, root_h)),
+        &mut positions,
+    );
     // 列头 / 行头（按转置决定谁作列）。
-    let col_heads: Vec<usize> = if kind.transposed() { branches.clone() } else { labels.clone() };
-    let row_heads: Vec<usize> = if kind.transposed() { labels.clone() } else { branches.clone() };
+    let col_heads: Vec<usize> = if kind.transposed() {
+        branches.clone()
+    } else {
+        labels.clone()
+    };
+    let row_heads: Vec<usize> = if kind.transposed() {
+        labels.clone()
+    } else {
+        branches.clone()
+    };
     for (c, &h) in col_heads.iter().enumerate() {
-        assign(h, Rect::from_min_size(Pos2::new(head + cell_w * c as f32, root_h), Vec2::new(cell_w, header_h)), &mut positions);
+        assign(
+            h,
+            Rect::from_min_size(
+                Pos2::new(head + cell_w * c as f32, root_h),
+                Vec2::new(cell_w, header_h),
+            ),
+            &mut positions,
+        );
     }
     for (r, &h) in row_heads.iter().enumerate() {
-        assign(h, Rect::from_min_size(Pos2::new(0.0, root_h + header_h + cell_h * r as f32), Vec2::new(head, cell_h)), &mut positions);
+        assign(
+            h,
+            Rect::from_min_size(
+                Pos2::new(0.0, root_h + header_h + cell_h * r as f32),
+                Vec2::new(head, cell_h),
+            ),
+            &mut positions,
+        );
     }
     // 数据格：按位置索引取 (分支, 标签) 对应的细分组，再取其孩子作叶子。
     for (r, &rh) in row_heads.iter().enumerate() {
         for (c, &ch) in col_heads.iter().enumerate() {
             let (b, l_pos) = if kind.transposed() { (ch, r) } else { (rh, c) };
             // 分支 → 标签 → 细分组(depth3)：取第一个孩子作为该格的细分组。
-            let Some(&label_node) = children[b].get(l_pos) else { continue };
-            let Some(&group) = children[label_node].first() else { continue };
+            let Some(&label_node) = children[b].get(l_pos) else {
+                continue;
+            };
+            let Some(&group) = children[label_node].first() else {
+                continue;
+            };
             let rect = Rect::from_min_size(
-                Pos2::new(head + cell_w * c as f32, root_h + header_h + cell_h * r as f32),
+                Pos2::new(
+                    head + cell_w * c as f32,
+                    root_h + header_h + cell_h * r as f32,
+                ),
                 Vec2::new(cell_w, cell_h),
             );
             // 细分组：占格子左侧 40%，居中。
@@ -565,7 +627,11 @@ pub fn matrix_cells(
     // 兜底：未分配节点塞到中心（避免越界）。
     for (i, n) in nodes.iter().enumerate() {
         if positions[i].size.x <= 0.0 && i != root {
-            assign(i, Rect::from_center_size(positions[root].center, Vec2::new(6.0, 6.0)), &mut positions);
+            assign(
+                i,
+                Rect::from_center_size(positions[root].center, Vec2::new(6.0, 6.0)),
+                &mut positions,
+            );
             let _ = n;
         }
     }
@@ -626,10 +692,7 @@ pub fn tree_segments(
     };
     let width = (style.line_width * 1.15 * zoom).max(0.8);
     let mut branches: Vec<usize> = (0..layout.metas.len())
-        .filter(|&i| {
-            !hidden[i]
-                && layout.metas[i].parent == Some(root)
-        })
+        .filter(|&i| !hidden[i] && layout.metas[i].parent == Some(root))
         .collect();
     if branches.is_empty() {
         return out;
@@ -655,7 +718,9 @@ pub fn tree_segments(
                 Pos2::new(root_r.center().x, start_y),
                 Pos2::new(root_r.center().x, end_y),
             ],
-            color: style.line.unwrap_or_else(|| tree_branch_color(style, theme, 3)),
+            color: style
+                .line
+                .unwrap_or_else(|| tree_branch_color(style, theme, 3)),
             width,
         });
     }
@@ -709,16 +774,7 @@ pub fn tree_segments(
                 width,
             });
             // 更深层：递归用同样的「竖线 + 水平」折法。
-            emit_tree_children(
-                &mut out,
-                k,
-                side,
-                origin,
-                layout,
-                hidden,
-                color_of,
-                width,
-            );
+            emit_tree_children(&mut out, k, side, origin, layout, hidden, color_of, width);
         }
     }
     out
@@ -857,10 +913,12 @@ pub fn fishbone_positions(
             keys,
             cache,
         );
-        let (mut sub_min, mut sub_max) = sub.contours.iter().fold(
-            (0.0_f32, 0.0_f32),
-            |(lo, hi), &(a, b)| (lo.min(a), hi.max(b)),
-        );
+        let (mut sub_min, mut sub_max) = sub
+            .contours
+            .iter()
+            .fold((0.0_f32, 0.0_f32), |(lo, hi), &(a, b)| {
+                (lo.min(a), hi.max(b))
+            });
         // 鱼骨主刺只需要包住节点中心附近，不用把整棵子树的轮廓都算进间距。
         sub_min *= 0.15;
         sub_max *= 0.15;
@@ -873,10 +931,7 @@ pub fn fishbone_positions(
         let collapse = |y: f32| (-y * 0.4).clamp(-18.0 * zoom, 18.0 * zoom);
         let spread = |y: f32| -> (f32, f32) {
             let shift = collapse(y);
-            (
-                sub_min.min(sub_min + shift),
-                sub_max.max(sub_max + shift),
-            )
+            (sub_min.min(sub_min + shift), sub_max.max(sub_max + shift))
         };
         let y0 = if upper {
             upper_edge - gap - sub_max
@@ -960,10 +1015,12 @@ pub fn timeline_positions(
             keys,
             cache,
         );
-        let (sub_min, sub_max) = sub.contours.iter().fold(
-            (0.0_f32, 0.0_f32),
-            |(lo, hi), &(a, b)| (lo.min(a), hi.max(b)),
-        );
+        let (sub_min, sub_max) = sub
+            .contours
+            .iter()
+            .fold((0.0_f32, 0.0_f32), |(lo, hi), &(a, b)| {
+                (lo.min(a), hi.max(b))
+            });
         let upper = k % 2 == 0;
         let shift = if upper {
             -sub_gap - sub_max

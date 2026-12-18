@@ -1,6 +1,6 @@
 use super::*;
-use crate::prelude::*;
 use crate::marks::{MarkShape, mark_from_symbol, mark_shapes, split_leading_mark};
+use crate::prelude::*;
 
 #[test]
 fn fishbone_layout_stays_compact() {
@@ -600,8 +600,14 @@ fn line_width_and_taper_options_change_rendered_strokes() {
     let thin = render(1.0, false);
     let thick = render(5.0, false);
     let tapered = render(3.0, true);
-    assert!(thin.contains("stroke-width=\"1.0\""), "极细档未生效：{thin}");
-    assert!(thick.contains("stroke-width=\"5.0\""), "极粗档未生效：{thick}");
+    assert!(
+        thin.contains("stroke-width=\"1.0\""),
+        "极细档未生效：{thin}"
+    );
+    assert!(
+        thick.contains("stroke-width=\"5.0\""),
+        "极粗档未生效：{thick}"
+    );
     assert!(
         tapered.contains("<polygon points="),
         "线条渐细档应导出变宽多边形：{tapered}"
@@ -630,10 +636,7 @@ fn branch_style_controls_affect_rendered_connections() {
     let normal = render(&base);
     let mut sharp = base.clone();
     sharp.shape = MindShape::Line;
-    assert!(
-        render(&sharp).contains("rx=\"0.0\""),
-        "形状控件未生效"
-    );
+    assert!(render(&sharp).contains("rx=\"0.0\""), "形状控件未生效");
 
     let mut dashed = base.clone();
     dashed.line_style = MindLineStyle::Dashed;
@@ -647,10 +650,7 @@ fn branch_style_controls_affect_rendered_connections() {
 
     let mut dot = base.clone();
     dot.endpoint = MindEndpoint::Dot;
-    assert!(
-        render(&dot).contains("<circle "),
-        "末端圆点未生效"
-    );
+    assert!(render(&dot).contains("<circle "), "末端圆点未生效");
     let mut arrow = base.clone();
     arrow.endpoint = MindEndpoint::ArrowFilled;
     assert_ne!(render(&arrow), normal, "末端箭头未生效");
@@ -952,13 +952,13 @@ fn default_style_uses_curve_connector() {
 
 #[test]
 fn dragging_a_node_enables_free_layout() {
-        let mut style = default_mindmap_style();
-        style.free_layout = false;
-        assert!(!style.free_layout);
-        style.set_position(3, Vec2::new(120.0, 80.0));
-        assert!(style.free_layout, "拖动后必须按手动坐标渲染");
-        assert_eq!(style.position_of(3), Some(Vec2::new(120.0, 80.0)));
-    }
+    let mut style = default_mindmap_style();
+    style.free_layout = false;
+    assert!(!style.free_layout);
+    style.set_position(3, Vec2::new(120.0, 80.0));
+    assert!(style.free_layout, "拖动后必须按手动坐标渲染");
+    assert_eq!(style.position_of(3), Some(Vec2::new(120.0, 80.0)));
+}
 
 #[test]
 fn taper_line_free_layout_keeps_manual_branch_positions() {
@@ -1118,7 +1118,11 @@ fn hollow_cards_connector_is_curve_to_child_box_edge() {
         let layout = cached_layout(ui, code, &theme, &style, 1.0);
         let child = Rect::from_center_size(layout.nodes[1].center, layout.nodes[1].size);
         let side = layout.metas[1].side;
-        end_x = if side >= 0 { child.left() } else { child.right() };
+        end_x = if side >= 0 {
+            child.left()
+        } else {
+            child.right()
+        };
         end_y = child.center().y;
         svg = mindmap_svg_with(ui, code, &theme, &style, 1.0, false);
     });
@@ -1223,7 +1227,7 @@ fn capsule_right_uses_curves_at_node_centers() {
 }
 
 #[test]
-    fn card_style_has_filled_boxes_and_child_brackets() {
+fn card_style_has_filled_boxes_and_child_brackets() {
     let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
     let style = MindStyle {
         skeleton: MindSkeleton::Basic(BasicStyle::Card),
@@ -1372,37 +1376,39 @@ fn audit_all_skeletons_for_deep_tree_overlaps() {
     for skeleton in all {
         for dir in [MindDir::Both, MindDir::Right, MindDir::Left] {
             for align in [false, true] {
-                for (compact, balance) in [(false, true), (false, false), (true, true), (true, false)] {
-                let style = MindStyle {
-                    skeleton,
-                    dir,
-                    align_siblings: align,
-                    compact,
-                    auto_balance_layout: balance,
-                    ..default_mindmap_style()
-                };
-                egui::__run_test_ui(|ui| {
-                    let layout = cached_layout(ui, code, &theme, &style, 1.0);
-                    for i in 0..layout.nodes.len() {
-                        for j in (i + 1)..layout.nodes.len() {
-                            let a = egui::Rect::from_center_size(
-                                layout.nodes[i].center,
-                                layout.nodes[i].size,
-                            );
-                            let b = egui::Rect::from_center_size(
-                                layout.nodes[j].center,
-                                layout.nodes[j].size,
-                            );
-                            if skeleton.is_tree_table() {
-                                continue; // 格子无缝贴合，边界相交是设计使然
+                for (compact, balance) in
+                    [(false, true), (false, false), (true, true), (true, false)]
+                {
+                    let style = MindStyle {
+                        skeleton,
+                        dir,
+                        align_siblings: align,
+                        compact,
+                        auto_balance_layout: balance,
+                        ..default_mindmap_style()
+                    };
+                    egui::__run_test_ui(|ui| {
+                        let layout = cached_layout(ui, code, &theme, &style, 1.0);
+                        for i in 0..layout.nodes.len() {
+                            for j in (i + 1)..layout.nodes.len() {
+                                let a = egui::Rect::from_center_size(
+                                    layout.nodes[i].center,
+                                    layout.nodes[i].size,
+                                );
+                                let b = egui::Rect::from_center_size(
+                                    layout.nodes[j].center,
+                                    layout.nodes[j].size,
+                                );
+                                if skeleton.is_tree_table() {
+                                    continue; // 格子无缝贴合，边界相交是设计使然
+                                }
+                                assert!(
+                                    !a.intersects(b),
+                                    "{skeleton:?} dir={dir:?} align={align} compact={compact} balance={balance} 节点 {i}/{j} 重叠：{a:?} vs {b:?}"
+                                );
                             }
-                            assert!(
-                                !a.intersects(b),
-                                "{skeleton:?} dir={dir:?} align={align} compact={compact} balance={balance} 节点 {i}/{j} 重叠：{a:?} vs {b:?}"
-                            );
                         }
-                    }
-                });
+                    });
                 }
             }
         }
@@ -1462,8 +1468,6 @@ fn selection_frame_is_blue_and_visible() {
     assert_eq!(selection_halo().a(), 34);
 }
 
-
-
 #[test]
 fn tree_skeletons_use_vertical_trunk_layout() {
     let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
@@ -1487,10 +1491,7 @@ fn tree_skeletons_use_vertical_trunk_layout() {
             let b2 = layout.nodes[4].center;
             assert!(b1.y > root.y + 20.0, "{sk:?} 第一个分支应在中心下方");
             assert!(b2.y > b1.y + 20.0, "{sk:?} 第二个分支应继续沿主干向下");
-            assert!(
-                layout.nodes[2].center.y > b1.y,
-                "{sk:?} 子节点应在分支下方"
-            );
+            assert!(layout.nodes[2].center.y > b1.y, "{sk:?} 子节点应在分支下方");
         });
     }
 }
@@ -1517,10 +1518,7 @@ fn tree_skeletons_connections_are_all_straight_lines() {
         });
         assert!(!svg.contains('C'), "{sk:?} 不应有三次贝塞尔曲线：{svg}");
         assert!(!svg.contains('Q'), "{sk:?} 不应有二次贝塞尔曲线：{svg}");
-        assert!(
-            svg.contains("<path d=\"M "),
-            "{sk:?} 应有折线路径：{svg}"
-        );
+        assert!(svg.contains("<path d=\"M "), "{sk:?} 应有折线路径：{svg}");
     }
 }
 
@@ -1543,16 +1541,22 @@ fn tree_skeletons_use_fixed_terracotta_colors() {
 
 #[test]
 fn tree_skeletons_branch_side_modes_follow_reference() {
-    assert_eq!(MindSkeleton::TreeRight.tree_side_mode(), TreeSideMode::AlternateRight);
-    assert_eq!(MindSkeleton::TreeLeft.tree_side_mode(), TreeSideMode::AlternateRight);
-    assert_eq!(MindSkeleton::TreeFan.tree_side_mode(), TreeSideMode::AlternateRight);
+    assert_eq!(
+        MindSkeleton::TreeRight.tree_side_mode(),
+        TreeSideMode::AlternateRight
+    );
+    assert_eq!(
+        MindSkeleton::TreeLeft.tree_side_mode(),
+        TreeSideMode::AlternateRight
+    );
+    assert_eq!(
+        MindSkeleton::TreeFan.tree_side_mode(),
+        TreeSideMode::AlternateRight
+    );
     assert_eq!(MindSkeleton::TreeDown.tree_side_mode(), TreeSideMode::Left);
     assert_eq!(MindSkeleton::TreeUp.tree_side_mode(), TreeSideMode::Right);
     assert_eq!(MindSkeleton::TreeBoth.tree_side_mode(), TreeSideMode::Right);
 }
-
-
-
 
 #[test]
 fn tree_table_cells_tile_without_gaps() {
@@ -1585,10 +1589,7 @@ fn tree_table_cells_tile_without_gaps() {
             }
             // 细分主题格与分支 1 横向并列、纵向同高。
             let sub = Rect::from_center_size(layout.nodes[2].center, layout.nodes[2].size);
-            assert!(
-                sub.min.x >= b1.max.x - 0.5,
-                "{sk:?} 细分主题应在分支格右侧"
-            );
+            assert!(sub.min.x >= b1.max.x - 0.5, "{sk:?} 细分主题应在分支格右侧");
             // 三个细分格纵向均分分支行：每格高度约为分支行的 1/3。
             let sub2 = Rect::from_center_size(layout.nodes[3].center, layout.nodes[3].size);
             let sub3 = Rect::from_center_size(layout.nodes[4].center, layout.nodes[4].size);
@@ -1634,14 +1635,10 @@ fn tree_table_sketch_token_roundtrip() {
         MindSkeleton::parse("tree-table-sketch"),
         Some(MindSkeleton::TreeTableSketch)
     );
-    assert_eq!(
-        MindSkeleton::TreeTableSketch.token(),
-        "tree-table-sketch"
-    );
+    assert_eq!(MindSkeleton::TreeTableSketch.token(), "tree-table-sketch");
     assert!(MindSkeleton::TreeTableSketch.tree_table_sketch());
     assert!(MindSkeleton::TreeTableSketch.tree_table_top());
 }
-
 
 #[test]
 fn matrix_skeletons_token_roundtrip() {
@@ -1669,7 +1666,10 @@ fn matrix_skeletons_place_center_and_headers() {
             for i in 1..layout.nodes.len() {
                 let r = Rect::from_center_size(layout.nodes[i].center, layout.nodes[i].size);
                 assert!(root.width() >= r.width(), "{kind:?} 中心应跨整行");
-                assert!(r.top() >= root.bottom() - 0.5, "{kind:?} 其它节点应在中心下方");
+                assert!(
+                    r.top() >= root.bottom() - 0.5,
+                    "{kind:?} 其它节点应在中心下方"
+                );
             }
             // 细分叶子不应挤在中心位置。
             let leaf = layout.nodes[4].center;
@@ -1726,15 +1726,15 @@ fn dashed_frame_rect_is_closed_and_covers_top_edge() {
         top_pts.len()
     );
     let min_x = top_pts.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
-    let max_x = top_pts.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+    let max_x = top_pts
+        .iter()
+        .map(|p| p.x)
+        .fold(f32::NEG_INFINITY, f32::max);
     assert!(
         max_x - min_x > r.width() * 0.5,
         "顶边应横跨矩形大半宽度：{min_x}..{max_x}"
     );
 }
-
-
-
 
 #[test]
 fn circle_skeletons_token_roundtrip() {
@@ -1816,7 +1816,6 @@ fn empty_placeholder_label_keeps_node_in_layout() {
     });
 }
 
-
 #[test]
 fn mindmap_canvas_defaults_to_fcfcfc() {
     let style = MindStyle::default();
@@ -1824,7 +1823,10 @@ fn mindmap_canvas_defaults_to_fcfcfc() {
     // 显式 None（用户选的无填充）仍保留透明语义，但取色兜底是 FCFCFC。
     let mut transparent = MindStyle::default();
     transparent.bg = None;
-    assert_eq!(transparent.canvas_color(), Color32::from_rgb(0xFC, 0xFC, 0xFC));
+    assert_eq!(
+        transparent.canvas_color(),
+        Color32::from_rgb(0xFC, 0xFC, 0xFC)
+    );
 }
 
 #[test]
@@ -1859,7 +1861,6 @@ fn svg_export_uses_fcfcfc_background() {
     );
 }
 
-
 #[test]
 fn mind_tags_codec_roundtrip() {
     let mut style = MindStyle::default();
@@ -1867,10 +1868,19 @@ fn mind_tags_codec_roundtrip() {
     style.set_tags(5, vec!["重要".into()]);
     let code = "中心\n    分支一\n    分支二";
     let written = with_mind_style(code, &style);
-    assert!(written.contains("@tag 2 标签 2,标签 3"), "写入应按字典序：{written}");
-    assert!(written.contains("@tag 5 重要"), "第二个标签行应写入：{written}");
+    assert!(
+        written.contains("@tag 2 标签 2,标签 3"),
+        "写入应按字典序：{written}"
+    );
+    assert!(
+        written.contains("@tag 5 重要"),
+        "第二个标签行应写入：{written}"
+    );
     let parsed = parse_mind_style(&written);
-    assert_eq!(parsed.tags_of(2), &["标签 2".to_string(), "标签 3".to_string()]);
+    assert_eq!(
+        parsed.tags_of(2),
+        &["标签 2".to_string(), "标签 3".to_string()]
+    );
     assert_eq!(parsed.tags_of(5), &["重要".to_string()]);
 }
 
@@ -1879,10 +1889,18 @@ fn mind_tags_auto_sort_toggle() {
     let mut style = MindStyle::default();
     style.auto_sort_tags = false;
     style.set_tags(1, vec!["标签 3".into(), "标签 2".into()]);
-    assert_eq!(style.tags_of(1), &["标签 3".to_string(), "标签 2".to_string()], "默认不排序");
+    assert_eq!(
+        style.tags_of(1),
+        &["标签 3".to_string(), "标签 2".to_string()],
+        "默认不排序"
+    );
     style.auto_sort_tags = true;
     style.resort_tags();
-    assert_eq!(style.tags_of(1), &["标签 2".to_string(), "标签 3".to_string()], "开启后应排序");
+    assert_eq!(
+        style.tags_of(1),
+        &["标签 2".to_string(), "标签 3".to_string()],
+        "开启后应排序"
+    );
 }
 
 #[test]
@@ -1896,11 +1914,11 @@ fn mind_tags_render_as_chips_in_svg() {
         svg = mindmap_svg_with(ui, code, &theme, &style, 1.0, false);
     });
     assert!(svg.contains("fill=\"#f2f2f2\""), "应有灰色 chip 底：{svg}");
-    assert!(svg.contains("标签 2") && svg.contains("标签 3"), "chip 文字应输出：{svg}");
+    assert!(
+        svg.contains("标签 2") && svg.contains("标签 3"),
+        "chip 文字应输出：{svg}"
+    );
 }
-
-
-
 
 #[test]
 fn mark_prefix_is_split_from_label() {
@@ -1930,8 +1948,10 @@ fn emoji_marks_render_as_shapes_not_font() {
         svg = mindmap_svg_with(ui, code, &theme, &MindStyle::default(), 1.0, false);
     });
     // 标记走自绘圆点：应有三个彩色 <circle>；文字里不应再含 emoji。
-    assert!(!svg.contains("📌") && !svg.contains("✅") && !svg.contains("💡"),
-        "emoji 不应出现在 SVG 文字里：{svg}");
+    assert!(
+        !svg.contains("📌") && !svg.contains("✅") && !svg.contains("💡"),
+        "emoji 不应出现在 SVG 文字里：{svg}"
+    );
     assert!(
         svg.matches("<circle").count() >= 3,
         "三个 emoji 标记应画成彩色圆点：{svg}"
@@ -1942,13 +1962,22 @@ fn emoji_marks_render_as_shapes_not_font() {
 fn mark_shapes_badge_uses_disc_and_white_text() {
     let glyph = mark_from_symbol("①").unwrap();
     let shapes = mark_shapes(&glyph, Pos2::ZERO, 1.0);
-    assert!(matches!(shapes.first(), Some(MarkShape::Disc(..))), "徽章应有彩圆底");
-    assert!(shapes.iter().any(|s| matches!(s, MarkShape::Text(_, t, ..) if t == "①")),
-        "① 应画白字");
+    assert!(
+        matches!(shapes.first(), Some(MarkShape::Disc(..))),
+        "徽章应有彩圆底"
+    );
+    assert!(
+        shapes
+            .iter()
+            .any(|s| matches!(s, MarkShape::Text(_, t, ..) if t == "①")),
+        "① 应画白字"
+    );
     let emoji = mark_from_symbol("💡").unwrap();
     let shapes = mark_shapes(&emoji, Pos2::ZERO, 1.0);
-    assert!(!shapes.iter().any(|s| matches!(s, MarkShape::Text(..))),
-        "emoji 标记不应输出文字（字体无字形）");
+    assert!(
+        !shapes.iter().any(|s| matches!(s, MarkShape::Text(..))),
+        "emoji 标记不应输出文字（字体无字形）"
+    );
 }
 
 #[test]
@@ -1956,21 +1985,21 @@ fn all_panel_marks_are_recognized() {
     // 标记面板里的全部符号都必须被 mark_from_symbol 识别，
     // 否则写进节点后会当普通文字渲染，emoji 变乱码方块。
     const PANEL: &[&str] = &[
-        "⅛","¼","⅜","½","⅝","¾","⅞","✓","⚑",
-        "①","②","③","④","⑤","⑥","⑦","⑧","⑨","⑩","⑪","⑫","⑬","⑭","⑮","⑯",
-        "○","◔","◑","◕","●","✔",
-        "★","↑","→","↓","←","↗","↘","↙","↖",
-        "📋","🕓","⚠","ℹ","❓","💡","👥","🔒","🔓","✉","📎","⚙","👤","📱","📲",
-        "👍","👎","🔑","❤","🛡","💼","✏","📠","📉","📈",
-        "Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec",
-        "Sun","Mon","Tue","Wed","Thu","Fri","Sat",
-        "✅","❌","📅","🕐","⚠️","ℹ️","⁉️","🔔","🧭","🏠","✉️","🔗","⚙️","📄","📌",
+        "⅛", "¼", "⅜", "½", "⅝", "¾", "⅞", "✓", "⚑", "①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨",
+        "⑩", "⑪", "⑫", "⑬", "⑭", "⑮", "⑯", "○", "◔", "◑", "◕", "●", "✔", "★", "↑", "→", "↓", "←",
+        "↗", "↘", "↙", "↖", "📋", "🕓", "⚠", "ℹ", "❓", "💡", "👥", "🔒", "🔓", "✉", "📎", "⚙",
+        "👤", "📱", "📲", "👍", "👎", "🔑", "❤", "🛡", "💼", "✏", "📠", "📉", "📈", "Jan", "Feb",
+        "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Sun", "Mon", "Tue",
+        "Wed", "Thu", "Fri", "Sat", "✅", "❌", "📅", "🕐", "⚠️", "ℹ️", "⁉️", "🔔", "🧭", "🏠",
+        "✉️", "🔗", "⚙️", "📄", "📌",
     ];
     for s in PANEL {
-        assert!(mark_from_symbol(s).is_some(), "面板符号 {s:?} 未被识别，写进节点会乱码");
+        assert!(
+            mark_from_symbol(s).is_some(),
+            "面板符号 {s:?} 未被识别，写进节点会乱码"
+        );
     }
 }
-
 
 #[test]
 fn ri_icon_tokens_are_lookupable() {
@@ -2003,8 +2032,10 @@ fn ri_mark_renders_colored_polygon_in_svg() {
         svg = mindmap_svg_with(ui, code, &theme, &MindStyle::default(), 1.0, false);
     });
     // 图标走彩色多边形，不应出现 token 文字。
-    assert!(!svg.contains("ri:pushpin") && !svg.contains("ri:check"),
-        "token 不应出现在 SVG 文字里：{svg}");
+    assert!(
+        !svg.contains("ri:pushpin") && !svg.contains("ri:check"),
+        "token 不应出现在 SVG 文字里：{svg}"
+    );
     // 红色图钉 (#e12d4a) 和绿色对勾 (#1ba850) 的彩色 polygon。
     let red = "fill=\"#e12d4a\"";
     let green = "fill=\"#1ba850\"";
@@ -2017,13 +2048,48 @@ fn ri_mark_renders_colored_polygon_in_svg() {
 fn all_ri_tokens_render_without_leaking_source() {
     // 面板用到的每个 token 都必须能查表，否则节点里会显示 `ri:xxx` 源码。
     const TOKENS: &[&str] = &[
-        "circle", "checkbox", "checkbox-circle", "dot", "check", "close",
-        "flag", "star", "heart", "bookmark", "pushpin", "alert", "question",
-        "info", "lightbulb", "rocket", "mail", "lock", "unlock", "settings",
-        "user", "users", "smartphone", "thumb-up", "thumb-down", "key", "shield",
-        "briefcase", "pencil", "file-copy", "image", "calendar", "time",
-        "trending-up", "trending-down", "arrow-up", "arrow-down", "arrow-left",
-        "arrow-right", "arrow-up-right", "arrow-down-right", "arrow-down-left",
+        "circle",
+        "checkbox",
+        "checkbox-circle",
+        "dot",
+        "check",
+        "close",
+        "flag",
+        "star",
+        "heart",
+        "bookmark",
+        "pushpin",
+        "alert",
+        "question",
+        "info",
+        "lightbulb",
+        "rocket",
+        "mail",
+        "lock",
+        "unlock",
+        "settings",
+        "user",
+        "users",
+        "smartphone",
+        "thumb-up",
+        "thumb-down",
+        "key",
+        "shield",
+        "briefcase",
+        "pencil",
+        "file-copy",
+        "image",
+        "calendar",
+        "time",
+        "trending-up",
+        "trending-down",
+        "arrow-up",
+        "arrow-down",
+        "arrow-left",
+        "arrow-right",
+        "arrow-up-right",
+        "arrow-down-right",
+        "arrow-down-left",
         "arrow-up-left",
     ];
     for &t in TOKENS {
@@ -2047,11 +2113,16 @@ fn ri_circle_renders_as_icon_not_source_text() {
     assert!(svg.contains("分支主题1"), "文字部分应保留");
 }
 
-
 #[test]
 fn ri_color_suffix_overrides_icon_color() {
     let glyph = mark_from_symbol("ri:flag:f33c53").unwrap();
-    assert_eq!(glyph, MarkGlyph::Ri { token: "flag".to_string(), rgb: [0xF3, 0x3C, 0x53] });
+    assert_eq!(
+        glyph,
+        MarkGlyph::Ri {
+            token: "flag".to_string(),
+            rgb: [0xF3, 0x3C, 0x53]
+        }
+    );
     // 不带颜色后缀时用图标默认色。
     let default = mark_from_symbol("ri:flag").unwrap();
     assert!(matches!(default, MarkGlyph::Ri { rgb, .. } if rgb != [0xF3, 0x3C, 0x53]));

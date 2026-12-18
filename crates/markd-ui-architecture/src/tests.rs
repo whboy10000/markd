@@ -8,6 +8,7 @@ fn free_arrow_roundtrips_through_source() {
         start: Vec2::new(10.0, 20.0),
         end: Vec2::new(210.0, 20.0),
         bend_y: Some(120.0),
+        bend_x: None,
         inset: 36.0,
     });
     let parsed = ArchitectureGraph::from_source(&graph.to_source());
@@ -16,10 +17,12 @@ fn free_arrow_roundtrips_through_source() {
     assert_eq!(restored.end, Vec2::new(210.0, 20.0));
     assert_eq!(restored.bend_y, Some(120.0));
     assert_eq!(restored.points().len(), 6);
-    assert!(parsed
-        .to_source()
-        .lines()
-        .any(|line| line.starts_with("@arrow ")));
+    assert!(
+        parsed
+            .to_source()
+            .lines()
+            .any(|line| line.starts_with("@arrow "))
+    );
 }
 
 #[test]
@@ -130,6 +133,206 @@ fn hit_node_respects_diamond_shape() {
 }
 
 #[test]
+fn free_arrow_bend_snaps_to_straight_near_line() {
+    // 水平箭头：start.y = end.y = 100，直线参照也是 100。
+    let arrow = crate::ArchFreeArrow::new(vec2(0.0, 100.0), vec2(300.0, 100.0));
+    assert!((arrow.straight_y_at_bend() - 100.0).abs() < 0.01);
+    let snap = 10.0;
+    // 拖到离直线 8px：吸附成直线(None)。
+    assert_eq!(arrow.bent_y_from_drag(108.0, snap), None);
+    assert_eq!(arrow.bent_y_from_drag(92.0, snap), None);
+    // 离得远：保持折线(Some)。
+    assert_eq!(arrow.bent_y_from_drag(130.0, snap), Some(130.0));
+    assert_eq!(arrow.bent_y_from_drag(70.0, snap), Some(70.0));
+    // 边界外一点点就不吸附。
+    assert_eq!(arrow.bent_y_from_drag(111.0, snap), Some(111.0));
+    // 吸附成直线后 points 只有两个点（真直线），不再有中间拐点。
+    let straight = crate::ArchFreeArrow {
+        bend_y: None,
+        ..arrow
+    };
+    assert_eq!(straight.points().len(), 2);
+}
+
+#[test]
+fn vertical_free_arrow_bends_and_roundtrips() {
+    // 竖直线（|dy|>|dx|）：bend_x 生效，画出竖向折线（6 点）。
+    let arrow = ArchFreeArrow {
+        start: Vec2::new(100.0, 20.0),
+        end: Vec2::new(100.0, 260.0),
+        bend_y: None,
+        bend_x: Some(180.0),
+        inset: 36.0,
+    };
+    assert!(!arrow.is_horizontal(), "应是竖向箭头");
+    let pts = arrow.points();
+    assert_eq!(pts.len(), 6, "竖向折线应有 6 个点");
+    // 中间竖直线段在 bend_x 上。
+    assert!((pts[2].x - 180.0).abs() < 0.01 && (pts[3].x - 180.0).abs() < 0.01);
+    // 编解码往返保住 bend_x。
+    let mut graph = ArchitectureGraph::new();
+    let id = graph.add_free_arrow(arrow);
+    let restored = ArchitectureGraph::from_source(&graph.to_source());
+    assert_eq!(restored.free_arrows()[id].bend_x, Some(180.0));
+    assert_eq!(restored.free_arrows()[id].points().len(), 6);
+}
+
+#[test]
+fn vertical_free_arrow_bend_snaps_to_straight() {
+    // 竖直箭头 start.x=end.x=100，直线参照 x=100。
+    let arrow = ArchFreeArrow::new(vec2(100.0, 0.0), vec2(100.0, 200.0));
+    assert!((arrow.straight_x_at_bend() - 100.0).abs() < 0.01);
+    assert_eq!(arrow.bent_x_from_drag(107.0, 10.0), None); // 吸附成直线
+    assert_eq!(arrow.bent_x_from_drag(130.0, 10.0), Some(130.0)); // 保持折线
+    // 竖向端点吸附：x 接近另一端就对齐。
+    assert_eq!(ArchFreeArrow::snap_vertical_x(104.0, 100.0, 8.0), 100.0);
+    assert_eq!(ArchFreeArrow::snap_vertical_x(120.0, 100.0, 8.0), 120.0);
+}
+
+#[test]
+fn endpoint_snapping_follows_arrow_orientation() {
+    // 横向箭头吸 y 不吸 x；竖向箭头吸 x 不吸 y。
+    let horizontal = ArchFreeArrow::new(vec2(0.0, 100.0), vec2(200.0, 100.0));
+    assert!(horizontal.is_horizontal());
+    // 横向：y 接近会吸附（y 是移动端），x 不参与吸附。
+    assert_eq!(ArchFreeArrow::snap_horizontal_y(104.0, 100.0, 8.0), 100.0);
+
+    let vertical = ArchFreeArrow::new(vec2(100.0, 0.0), vec2(100.0, 200.0));
+    assert!(!vertical.is_horizontal());
+    assert_eq!(ArchFreeArrow::snap_vertical_x(105.0, 100.0, 8.0), 100.0);
+}
+
+#[test]
+fn free_arrow_endpoint_snaps_horizontal_near_level() {
+    use crate::ArchFreeArrow as A;
+    // 终点 y=100，拖起点 y 到 104（差 4 < 阈值 8）→ 吸附成 100，水平对齐。
+    assert_eq!(A::snap_horizontal_y(104.0, 100.0, 8.0), 100.0);
+    assert_eq!(A::snap_horizontal_y(95.0, 100.0, 8.0), 100.0);
+    // 偏离大（差 20）→ 保持自由拖动，允许斜线。
+    assert_eq!(A::snap_horizontal_y(120.0, 100.0, 8.0), 120.0);
+    assert_eq!(A::snap_horizontal_y(80.0, 100.0, 8.0), 80.0);
+    // 边界外一点点不吸附。
+    assert_eq!(A::snap_horizontal_y(109.0, 100.0, 8.0), 109.0);
+}
+
+#[test]
+fn free_arrow_endpoint_snap_emits_alignment_guide() {
+    use crate::ArchFreeArrow as A;
+    // 横向箭头：终点(200,100)作参照，拖起点到 (0,104) 差 4<8 → 吸附 + 一条水平参考线。
+    let (snapped, guide) =
+        A::snap_endpoint_with_guide(vec2(0.0, 104.0), vec2(200.0, 100.0), true, 8.0, 24.0);
+    assert!(
+        (snapped.y - 100.0).abs() < 1e-6,
+        "应吸附到参照 y: {snapped:?}"
+    );
+    let g = guide.expect("命中应给出参考线");
+    assert!(!g.vertical, "横向箭头应给出水平参考线");
+    assert!((g.value - 100.0).abs() < 1e-6, "参考线在参照 y 上");
+    assert!(
+        (g.from - (-24.0)).abs() < 1e-6 && (g.to - 224.0).abs() < 1e-6,
+        "参考线沿主轴延伸 pad: {g:?}"
+    );
+
+    // 未命中（差 20）→ 端点不动、无参考线。
+    let (snapped, guide) =
+        A::snap_endpoint_with_guide(vec2(0.0, 120.0), vec2(200.0, 100.0), true, 8.0, 24.0);
+    assert!((snapped.y - 120.0).abs() < 1e-6, "未命中保持自由位置");
+    assert!(guide.is_none(), "未命中不应给参考线");
+
+    // 竖向箭头：终点(100,200)作参照，拖起点 x 到 104 → 吸附 + 一条竖直参考线。
+    let (snapped, guide) =
+        A::snap_endpoint_with_guide(vec2(104.0, 0.0), vec2(100.0, 200.0), false, 8.0, 24.0);
+    assert!(
+        (snapped.x - 100.0).abs() < 1e-6,
+        "应吸附到参照 x: {snapped:?}"
+    );
+    let g = guide.expect("竖向命中应给出参考线");
+    assert!(g.vertical, "竖向箭头应给出竖直参考线");
+    assert!((g.value - 100.0).abs() < 1e-6, "参考线在参照 x 上");
+    assert!(
+        (g.from - (-24.0)).abs() < 1e-6 && (g.to - 224.0).abs() < 1e-6,
+        "竖直参考线沿 y 延伸 pad: {g:?}"
+    );
+}
+
+#[test]
+fn free_arrow_bend_snap_follows_diagonal_reference() {
+    // 斜箭头：直线参照应落在 start→end 直线上，不是固定的 start.y。
+    let arrow = crate::ArchFreeArrow::new(vec2(0.0, 0.0), vec2(200.0, 100.0));
+    let y_ref = arrow.straight_y_at_bend();
+    // 参照点应在 0..100 之间（中点附近）。
+    assert!(y_ref > 0.0 && y_ref < 100.0, "直线参照 y={y_ref}");
+    assert_eq!(arrow.bent_y_from_drag(y_ref + 5.0, 10.0), None);
+    assert_eq!(
+        arrow.bent_y_from_drag(y_ref + 40.0, 10.0),
+        Some(y_ref + 40.0)
+    );
+}
+
+#[test]
+fn node_rotation_roundtrips_and_exports() {
+    let mut graph = ArchitectureGraph::new();
+    let id = graph.add_node(vec2(100.0, 100.0), "圆角方块", NodeShape::Rounded);
+    graph.node_mut(id).unwrap().style.rotation = Some(1.2);
+    let source = graph.to_source();
+    assert!(
+        source.lines().any(|l| l.starts_with("@rotate ")),
+        "@rotate 应写入源码"
+    );
+    let restored = ArchitectureGraph::from_source(&source);
+    let rot = restored.node(id).unwrap().style.rotation;
+    assert!(
+        rot.is_some_and(|r| (r - 1.2).abs() < 0.01),
+        "旋转角应往返: {rot:?}"
+    );
+
+    let svg = graph.to_svg(&ArchitectureStyle::default(), false);
+    assert!(
+        svg.contains("rotate(68.755") || svg.contains("rotate(68.7"),
+        "SVG 应带 rotate 变换: {svg}"
+    );
+}
+
+#[test]
+fn rotated_node_hit_and_anchor_follow_rotation() {
+    use std::f32::consts::FRAC_PI_2;
+    let mut g = ArchitectureGraph::new();
+    let id = g.add_node(vec2(0.0, 0.0), "节点", NodeShape::Rect);
+    g.node_mut(id).unwrap().style.rotation = Some(FRAC_PI_2); // 转 90°（i64 精度无所谓）
+
+    // 未旋转时 Right 锚点在右边缘中点；转 90°（顺时针）后应落到中心正下方，
+    // 距离是原水平半宽 size.x/2（不是半高）。
+    let anchor = anchor_pos(g.node(id).unwrap(), AnchorSide::Right);
+    let size = g.node(id).unwrap().size;
+    let c = g.node(id).unwrap().center();
+    assert!(
+        (anchor.x - c.x).abs() < 1.0 && (anchor.y - (c.y + size.x * 0.5)).abs() < 1.0,
+        "旋转 90° 后 Right 锚点应到中心下方 size.x/2: {anchor:?} (center {c:?} size {size:?})"
+    );
+
+    // 命中：旋转 90° 后，原本上下方向变长/宽互换；正上方远端（旋转后落在左侧）应不命中，
+    // 而Rotation 后的宽高范围内仍可命中。这里断言「旋转后锚点位置可被 contains 命中」。
+    assert!(
+        g.node(id).unwrap().contains(anchor + vec2(0.0, -1.0)),
+        "旋转后的锚点附近应能命中节点"
+    );
+}
+
+#[test]
+fn wrap_angle_handles_full_turns_and_wraparound() {
+    use crate::canvas::wrap_angle;
+    use std::f32::consts::{PI, TAU};
+    assert!((wrap_angle(0.0)).abs() < 1e-6);
+    // 整圈回到 0（360° 无限旋转不累积数值）。
+    assert!(wrap_angle(TAU).abs() < 1e-5);
+    assert!(wrap_angle(2.0 * TAU).abs() < 1e-5);
+    // 跨 ±180 不跳变：190° 归一到 -170°。
+    let r = wrap_angle(190.0_f32.to_radians());
+    assert!((r - (-170.0_f32.to_radians())).abs() < 1e-5, "r={r}");
+    assert!(wrap_angle(-190.0_f32.to_radians()).abs() < PI);
+}
+
+#[test]
 fn hit_anchor_finds_right_side() {
     let mut g = ArchitectureGraph::new();
     let id = g.add_node(vec2(20.0, 40.0), "节点", NodeShape::Rounded);
@@ -139,6 +342,112 @@ fn hit_anchor_finds_right_side() {
 
     let miss = hit_anchor(&g, pos2(400.0, 400.0), pos2(0.0, 0.0), &transform, 9.0);
     assert!(miss.is_none());
+}
+
+#[test]
+fn point_attached_to_nodes_matches_anchor_and_unrotated_edge() {
+    use crate::point_attached_to_nodes as attached;
+    let mut g = ArchitectureGraph::new();
+    let id = g.add_node(vec2(20.0, 40.0), "节点", NodeShape::Rounded);
+    let ids = vec![id];
+    // 右侧锚边中点应判定为附着。
+    let right = crate::anchor_pos(g.node(id).unwrap(), AnchorSide::Right);
+    assert!(attached(&g, &ids, right, 6.0), "锚边中点应判定为附着");
+    // 远离节点的点不附着。
+    assert!(!attached(&g, &ids, vec2(400.0, 400.0), 6.0));
+    // 节点旋转后，未旋转前贴上的起点（外接矩形锚边中点）仍能判定为附着。
+    let r = g.node(id).unwrap().rect();
+    let unrotated_right = vec2(r.right(), r.center().y);
+    g.node_mut(id).unwrap().style.rotation = Some(std::f32::consts::FRAC_PI_4);
+    assert!(
+        attached(&g, &ids, unrotated_right, 6.0),
+        "旋转前的锚边中点也应判定为附着，这样才能跟随平移"
+    );
+}
+
+#[test]
+fn connector_positions_are_outside_resize_handles() {
+    // 圆形连接点必须在方形手柄外侧、且四个方向各一个，避免与缩放抢同一位置。
+    use crate::canvas::ArchitectureCanvas as C;
+    let rect = Rect::from_min_size(pos2(100.0, 100.0), vec2(200.0, 120.0));
+    let connectors = C::connector_positions(rect);
+    let handles = C::resize_handle_positions(rect);
+    assert_eq!(connectors.len(), 4);
+    for (side, cp) in connectors {
+        // 找到一个同方向的方形手柄中心，连接点应在其更外侧。
+        let hp = handles
+            .iter()
+            .find(|(h, _)| {
+                matches!(
+                    (side, h),
+                    (AnchorSide::Right, crate::canvas::ResizeHandle::East)
+                        | (AnchorSide::Left, crate::canvas::ResizeHandle::West)
+                        | (AnchorSide::Top, crate::canvas::ResizeHandle::North)
+                        | (AnchorSide::Bottom, crate::canvas::ResizeHandle::South)
+                )
+            })
+            .map(|(_, p)| *p)
+            .unwrap();
+        assert!(
+            (cp - hp).length() >= 10.0,
+            "{side:?} 连接点 {cp:?} 应远离方形手柄 {hp:?}"
+        );
+    }
+}
+
+#[test]
+fn hit_connector_only_on_selected_node() {
+    let mut graph = ArchitectureGraph::new();
+    let id = graph.add_node(vec2(100.0, 100.0), "服务", NodeShape::Rect);
+    let mut canvas = ArchitectureCanvas::default();
+    let min = pos2(0.0, 0.0);
+    let node = graph.node(id).unwrap();
+    let screen = Rect::from_min_size(
+        canvas.world_to_screen(min, node.pos),
+        node.size * canvas.zoom,
+    )
+    .expand(4.0);
+    let (_, right_connector) = ArchitectureCanvas::connector_positions(screen)[0];
+
+    // 未选中时不命中连接点。
+    assert!(
+        canvas
+            .hit_connector(&graph, min, right_connector, 11.0)
+            .is_none()
+    );
+    // 选中后四个方向的连接点都能命中，且各自返回对应的锚边。
+    canvas.selected = Some(id);
+    for (side, pos) in ArchitectureCanvas::connector_positions(screen) {
+        assert_eq!(
+            canvas.hit_connector(&graph, min, pos, 11.0),
+            Some((id, side)),
+            "{side:?} 连接点应命中并返回对应锚边"
+        );
+    }
+}
+
+#[test]
+fn bezier_points_bend_outward_for_all_four_sides() {
+    // 四个方向拖动连线时，控制点都应沿该侧法线向外弯出（向上拖不会拐到下面去）。
+    use crate::geometry::bezier_points;
+    let from = pos2(100.0, 100.0);
+    let to = pos2(300.0, 100.0);
+    for side in [
+        AnchorSide::Right,
+        AnchorSide::Left,
+        AnchorSide::Top,
+        AnchorSide::Bottom,
+    ] {
+        let pts = bezier_points(from, to, side);
+        let control = pts[1];
+        let outward = match side {
+            AnchorSide::Right => control.x - from.x,
+            AnchorSide::Left => from.x - control.x,
+            AnchorSide::Top => from.y - control.y,
+            AnchorSide::Bottom => control.y - from.y,
+        };
+        assert!(outward > 0.0, "{side:?} 控制点应向外弯，实际 {control:?}");
+    }
 }
 
 #[test]
@@ -193,6 +502,77 @@ fn add_node_at_center_uses_current_view() {
         (node.pos - vec2(316.0, 268.0)).length() < 0.01,
         "{:?}",
         node.pos
+    );
+}
+
+#[test]
+fn selected_normal_node_hits_resize_handles() {
+    // 选中框四角/四边中点画了方形手柄，任何节点（不止代码块）都应能命中缩放。
+    let mut graph = ArchitectureGraph::new();
+    let id = graph.add_node(vec2(100.0, 100.0), "服务", NodeShape::Rect);
+    let mut canvas = ArchitectureCanvas::default();
+    canvas.selected = Some(id);
+    let min = pos2(0.0, 0.0);
+    // 节点世界坐标 (100,100)，默认尺寸约 168×104；右上角在屏幕坐标 (268,100) 附近，expand 4。
+    let screen = Rect::from_min_size(
+        canvas.world_to_screen(min, graph.node(id).unwrap().pos),
+        graph.node(id).unwrap().size * canvas.zoom,
+    )
+    .expand(4.0);
+    let corner = screen.right_top();
+    assert!(
+        canvas
+            .hit_resize_handle(&graph, min, corner, 14.0)
+            .is_some(),
+        "选中的普通节点右上角应命中缩放手柄"
+    );
+    // 未选中时不应命中。
+    canvas.selected = None;
+    assert!(
+        canvas
+            .hit_resize_handle(&graph, min, corner, 14.0)
+            .is_none()
+    );
+}
+
+#[test]
+fn rotated_node_handles_hit_at_rotated_positions() {
+    // 旋转 90° 后，手柄跟着节点转：原来右上角的手柄转到右下角附近，
+    // 命中应发生在旋转后的位置，而不是原来的位置。
+    let mut graph = ArchitectureGraph::new();
+    let id = graph.add_node(vec2(100.0, 100.0), "服务", NodeShape::Rect);
+    graph.node_mut(id).unwrap().style.rotation = Some(std::f32::consts::FRAC_PI_2);
+    let mut canvas = ArchitectureCanvas::default();
+    canvas.selected = Some(id);
+    let min = pos2(0.0, 0.0);
+
+    let screen = Rect::from_min_size(
+        canvas.world_to_screen(min, graph.node(id).unwrap().pos),
+        graph.node(id).unwrap().size * canvas.zoom,
+    )
+    .expand(4.0);
+    let center = screen.center();
+    let old_corner = screen.right_top();
+    let rotated_corner = rotate_point(old_corner, std::f32::consts::FRAC_PI_2, center);
+
+    // 旋转后的手柄位置命中。
+    assert!(
+        canvas
+            .hit_resize_handle(&graph, min, rotated_corner, 14.0)
+            .is_some(),
+        "旋转 90° 后应在旋转后的手柄位置命中"
+    );
+    // 原位置（转前的右上角）不应再命中缩放手柄（可能与其它手柄接近，取一个远的点）。
+    let far = screen.left_bottom();
+    let far_rot = rotate_point(far, std::f32::consts::FRAC_PI_2, center);
+    assert!(
+        (far_rot - old_corner).length() > 40.0,
+        "测试前提：选一个离旧位置足够远的点"
+    );
+    assert!(
+        canvas
+            .hit_resize_handle(&graph, min, old_corner, 8.0)
+            .is_none()
     );
 }
 
@@ -503,6 +883,65 @@ fn svg_export_contains_nodes_and_embedded_source() {
 }
 
 #[test]
+fn default_node_exports_transparent_with_dark_stroke() {
+    // 默认节点（无显式 fill/stroke）：无背景色 + 深色线条框，画布与导出口径一致。
+    let mut graph = ArchitectureGraph::new();
+    graph.add_node(vec2(0.0, 0.0), "默认", NodeShape::Rect);
+    let style = ArchitectureStyle::default();
+    let svg = graph.to_svg(&style, false);
+    let text_hex = {
+        let c = style.text;
+        format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+    };
+    // 透明填充写成 SVG 的 none，而不是旧的带 tint 实色、也不能是黑块。
+    assert!(svg.contains("fill=\"none\""), "默认节点应透明填充：{svg}");
+    // 深色描边跟随主题文字色。
+    assert!(
+        svg.contains(&format!("stroke=\"{text_hex}\"")),
+        "默认节点应深色描边：{svg}"
+    );
+}
+
+#[test]
+fn er_glyphs_export_faithfully_to_svg() {
+    // ER 符号导出必须与画布 paint_glyph 一致：关系菱形、弱实体双框、派生属性虚线、
+    // 基数鸦爪都要出现在 SVG 里，不能退化成普通矩形。
+    let cases: [(crate::ShapeGlyph, &str); 14] = [
+        (crate::ShapeGlyph::ErEntity, "<rect"),
+        (crate::ShapeGlyph::ErWeakEntity, "<rect"), // 双线矩形：两个 rect
+        (crate::ShapeGlyph::ErRelationship, "<polygon"),
+        (crate::ShapeGlyph::ErWeakRelationship, "<polygon"),
+        (crate::ShapeGlyph::ErAssociativeEntity, "<polygon"),
+        (crate::ShapeGlyph::ErAttribute, "<ellipse"),
+        (crate::ShapeGlyph::ErMultiValuedAttr, "<ellipse"),
+        (crate::ShapeGlyph::ErDerivedAttr, "stroke-dasharray"),
+        (crate::ShapeGlyph::ErCompositeAttr, "<ellipse"),
+        (crate::ShapeGlyph::ErTable, "<line"),
+        (crate::ShapeGlyph::ErCardOne, "<line"),
+        (crate::ShapeGlyph::ErCardZeroOrOne, "<circle"),
+        (crate::ShapeGlyph::ErCardOneOrMore, "<line"),
+        (crate::ShapeGlyph::ErCardZeroOrMore, "<circle"),
+    ];
+    let style = ArchitectureStyle::default();
+    for (i, (glyph, needle)) in cases.into_iter().enumerate() {
+        let mut graph = ArchitectureGraph::new();
+        let id = graph.add_node(vec2(i as f32 * 60.0, 0.0), "ER", NodeShape::Rounded);
+        graph.node_mut(id).unwrap().glyph = Some(glyph);
+        let svg = graph.to_svg(&style, false);
+        assert!(svg.contains(needle), "ER glyph {glyph:?} 导出应含 {needle}");
+        // 关键：不能退化成单个圆角矩形默认轮廓（rx=10 是 Rounded 的默认导出）。
+        assert!(
+            !svg.contains("rx=\"10.0\""),
+            "ER glyph {glyph:?} 导出退化成默认圆角矩形"
+        );
+        assert!(
+            !svg.contains("fill=\"none\" fill"),
+            "导出出现重复 fill 属性"
+        );
+    }
+}
+
+#[test]
 fn extended_shapes_roundtrip_through_source() {
     for (i, shape) in NodeShape::all().into_iter().enumerate() {
         let mut graph = ArchitectureGraph::new();
@@ -519,38 +958,218 @@ fn extended_shapes_roundtrip_through_source() {
 }
 
 #[test]
+fn smart_glyph_count_helpers_and_roundtrip() {
+    use crate::ShapeGlyph as G;
+    // 智能图形返回 count，非智能图形返回 None。
+    assert_eq!(G::SmartCycle { count: 5 }.smart_count(), Some(5));
+    assert_eq!(G::SmartPie { count: 3 }.smart_count(), Some(3));
+    assert_eq!(G::Rect { round: 30 }.smart_count(), None);
+    assert_eq!(G::SmartVenn3.smart_count(), None); // 维恩图是固定变体
+    // 改 count 只影响数量、保留图形类型；clamp 到 2..=12。
+    assert_eq!(
+        G::SmartCycle { count: 5 }.with_smart_count(8),
+        G::SmartCycle { count: 8 }
+    );
+    assert_eq!(
+        G::SmartPie { count: 5 }.with_smart_count(99),
+        G::SmartPie { count: 12 }
+    );
+    assert_eq!(
+        G::Rect { round: 30 }.with_smart_count(7),
+        G::Rect { round: 30 }
+    );
+    // 数量控件标签按图形类型变化。
+    assert_eq!(G::SmartCycle { count: 4 }.smart_count_label(), "段数");
+    assert_eq!(
+        G::SmartListVertical { count: 4 }.smart_count_label(),
+        "行数"
+    );
+    assert_eq!(G::SmartPyramid { count: 4 }.smart_count_label(), "层数");
+    // 旧 token（无 count）向后兼容默认值。
+    assert_eq!(
+        G::from_token("smart_cycle"),
+        Some(G::SmartCycle { count: 4 })
+    );
+    assert_eq!(
+        G::from_token("smart_radial"),
+        Some(G::SmartRadial { count: 6 })
+    );
+    // 新 token 带 count。
+    assert_eq!(
+        G::from_token("smart_cycle:7"),
+        Some(G::SmartCycle { count: 7 })
+    );
+    assert_eq!(G::SmartCycle { count: 7 }.as_token(), "smart_cycle:7");
+}
+
+#[test]
 fn decorative_glyphs_roundtrip_through_source() {
     use crate::ShapeGlyph as G;
     let all = [
         G::Rect { round: 30 },
-        G::Ellipse { ring: true, heavy: false },
-        G::Ellipse { ring: false, heavy: true },
-        G::Polygon { sides: 6, rot: 0, skew: 0 },
-        G::Polygon { sides: 4, rot: 0, skew: 1 },
-        G::Polygon { sides: 3, rot: 0, skew: 3 },
-        G::Star { points: 5, inner: 45, rot: -90 },
-        G::Gear { teeth: 12, inner: 70 },
+        G::Ellipse {
+            ring: true,
+            heavy: false,
+        },
+        G::Ellipse {
+            ring: false,
+            heavy: true,
+        },
+        G::Polygon {
+            sides: 6,
+            rot: 0,
+            skew: 0,
+        },
+        G::Polygon {
+            sides: 4,
+            rot: 0,
+            skew: 1,
+        },
+        G::Polygon {
+            sides: 3,
+            rot: 0,
+            skew: 3,
+        },
+        G::Star {
+            points: 5,
+            inner: 45,
+            rot: -90,
+        },
+        G::Gear {
+            teeth: 12,
+            inner: 70,
+        },
         G::Flower { petals: 6 },
-        G::Heart, G::Moon, G::Drop, G::Shield, G::Lightning, G::Cross, G::Plus,
-        G::Chevron, G::Crown, G::Wave, G::SWave, G::Cloud,
-        G::Callout { round: true }, G::DoubleRect { round: 10 },
-        G::Grid { kind: 1 }, G::Pie { half: true }, G::Note,
-        G::Tape, G::Predefined, G::Subprocess, G::Person, G::PersonRound,
-        G::YesOval, G::Cylinder, G::CurvedSides, G::CircleTail, G::CylinderH,
-        G::Tag, G::DoubleLine, G::PentagonDown, G::ArrowRight, G::DocLines,
-        G::Arc, G::Brace { left: true }, G::Brace { left: false },
+        G::Heart,
+        G::Moon,
+        G::Drop,
+        G::Shield,
+        G::Lightning,
+        G::Cross,
+        G::Plus,
+        G::Chevron,
+        G::Crown,
+        G::Wave,
+        G::SWave,
+        G::Cloud,
+        G::Callout { round: true },
+        G::DoubleRect { round: 10 },
+        G::Grid { kind: 1 },
+        G::Pie { half: true },
+        G::Note,
+        G::Tape,
+        G::Predefined,
+        G::Subprocess,
+        G::Person,
+        G::PersonRound,
+        G::YesOval,
+        G::Cylinder,
+        G::CurvedSides,
+        G::CircleTail,
+        G::CylinderH,
+        G::Tag,
+        G::DoubleLine,
+        G::PentagonDown,
+        G::ArrowRight,
+        G::DocLines,
+        G::Arc,
+        G::Brace { left: true },
+        G::Brace { left: false },
         // UML 图形符号
-        G::UmlClass, G::UmlInterface, G::UmlEnum, G::UmlPackage, G::UmlComponent, G::UmlNode,
-        G::UmlAggregation, G::UmlComposition, G::UmlGeneralization, G::UmlDependency,
-        G::UmlActor, G::UmlLifeline, G::UmlActivation, G::UmlMessage, G::UmlUseCase,
-        G::UmlStart, G::UmlEnd, G::UmlDecision, G::UmlFork, G::UmlNote,
-        G::UmlSwimlane, G::UmlPool,
-        G::UmlState, G::UmlChoice, G::UmlHistory, G::UmlDeepHistory,
-        G::UmlBoundary, G::UmlControl, G::UmlEntity, G::UmlDestroy, G::UmlSelfMessage,
-        G::UmlPort, G::UmlProvidedInterface, G::UmlRequiredInterface,
-        G::UmlArtifact, G::UmlDevice, G::UmlExecutionEnv,
-        G::UmlInstance, G::UmlDatatype, G::UmlSignal, G::UmlObject, G::UmlInterrupt,
-        G::UmlMerge, G::UmlJoin, G::UmlSendSignal, G::UmlAcceptEvent, G::UmlSystemBoundary,
+        G::UmlClass,
+        G::UmlInterface,
+        G::UmlEnum,
+        G::UmlPackage,
+        G::UmlComponent,
+        G::UmlNode,
+        G::UmlAggregation,
+        G::UmlComposition,
+        G::UmlGeneralization,
+        G::UmlDependency,
+        G::UmlActor,
+        G::UmlLifeline,
+        G::UmlActivation,
+        G::UmlMessage,
+        G::UmlUseCase,
+        G::UmlStart,
+        G::UmlEnd,
+        G::UmlDecision,
+        G::UmlFork,
+        G::UmlNote,
+        G::UmlSwimlane,
+        G::UmlPool,
+        G::UmlState,
+        G::UmlChoice,
+        G::UmlHistory,
+        G::UmlDeepHistory,
+        G::UmlBoundary,
+        G::UmlControl,
+        G::UmlEntity,
+        G::UmlDestroy,
+        G::UmlSelfMessage,
+        G::UmlPort,
+        G::UmlProvidedInterface,
+        G::UmlRequiredInterface,
+        G::UmlArtifact,
+        G::UmlDevice,
+        G::UmlExecutionEnv,
+        G::UmlInstance,
+        G::UmlDatatype,
+        G::UmlSignal,
+        G::UmlObject,
+        G::UmlInterrupt,
+        G::UmlMerge,
+        G::UmlJoin,
+        G::UmlSendSignal,
+        G::UmlAcceptEvent,
+        G::UmlSystemBoundary,
+        // ER 图形符号（Chen + Crow's Foot）
+        G::ErEntity,
+        G::ErWeakEntity,
+        G::ErAssociativeEntity,
+        G::ErRelationship,
+        G::ErWeakRelationship,
+        G::ErAttribute,
+        G::ErMultiValuedAttr,
+        G::ErDerivedAttr,
+        G::ErCompositeAttr,
+        G::ErTable,
+        G::ErCardOne,
+        G::ErCardZeroOrOne,
+        G::ErCardOneOrMore,
+        G::ErCardZeroOrMore,
+        // 智能图形（SmartArt）：用非默认 count 验证数量随源码往返。
+        G::SmartCycle { count: 5 },
+        G::SmartRadial { count: 8 },
+        G::SmartConcentric { count: 4 },
+        G::SmartPie { count: 6 },
+        G::SmartDonut { count: 3 },
+        G::SmartListVertical { count: 6 },
+        G::SmartListHorizontal { count: 5 },
+        G::SmartListStep { count: 7 },
+        G::SmartListGrouped { count: 3 },
+        G::SmartPyramid { count: 6 },
+        G::SmartPyramidInverted { count: 5 },
+        G::SmartPyramidGoal { count: 7 },
+        G::SmartVenn2,
+        G::SmartVenn3,
+        G::SmartVenn4,
+        G::SmartProcessHorizontal { count: 4 },
+        G::SmartProcessVertical { count: 5 },
+        G::SmartProcessStair { count: 6 },
+        G::SmartProcessLoop { count: 5 },
+        G::SmartTimelineHorizontal { count: 6 },
+        G::SmartTimelineVertical { count: 5 },
+        G::SmartMilestone { count: 4 },
+        // UML/ER 图库补充符号
+        G::UmlMultiplicityPlus,
+        G::ErCardOneAndOnlyOne,
+        G::ErCardZeroOrZero,
+        G::ErTextZeroOrOne,
+        G::ErTextOneToMany,
+        G::ErTextManyToMany,
+        G::ErCompositeLink,
+        G::UmlPart,
     ];
     for (i, glyph) in all.into_iter().enumerate() {
         let mut graph = ArchitectureGraph::new();
@@ -584,7 +1203,11 @@ fn drag_ghost_animation_eases_and_lifts() {
     let mut canvas = ArchitectureCanvas::default();
     canvas.ghost = Some(crate::NodeGhost {
         shape: NodeShape::Rounded,
-        glyph: Some(ShapeGlyph::Star { points: 5, inner: 45, rot: -90 }),
+        glyph: Some(ShapeGlyph::Star {
+            points: 5,
+            inner: 45,
+            rot: -90,
+        }),
         size: vec2(120.0, 84.0),
         style: Default::default(),
     });
@@ -597,7 +1220,10 @@ fn drag_ghost_animation_eases_and_lifts() {
     // 指针跳到新位置：缓动位置应在旧值与新值之间，而不是瞬间吸附。
     canvas.update_ghost_anim(Some(pos2(500.0, 200.0)), 0.016, 1.016);
     let eased = canvas.ghost_eased_pos.unwrap();
-    assert!(eased.x > 300.0 && eased.x < 500.0, "位置应缓动，实际 {eased:?}");
+    assert!(
+        eased.x > 300.0 && eased.x < 500.0,
+        "位置应缓动，实际 {eased:?}"
+    );
 
     // 足够时间后抬起进度到顶，松手清 ghost 会重置。
     for _ in 0..30 {
@@ -735,7 +1361,10 @@ fn bpmn_icon_roundtrips_through_source() {
     assert_eq!(graph.node(id).unwrap().bpmn.as_deref(), Some("start-event"));
 
     let source = graph.to_source();
-    assert!(source.contains("@bpmn n0 start-event"), "源码应含 @bpmn 行: {source}");
+    assert!(
+        source.contains("@bpmn n0 start-event"),
+        "源码应含 @bpmn 行: {source}"
+    );
 
     let restored = ArchitectureGraph::from_source(&source);
     let restored_node = restored.nodes().next().unwrap().1;
@@ -758,7 +1387,10 @@ fn bpmn_node_degrades_to_plain_mermaid_node() {
     let mermaid = graph.to_mermaid();
     // BPMN 节点导出为普通圆角节点，label 保留；不塞图标信息。
     assert!(mermaid.contains("网关"), "mermaid 应含标签: {mermaid}");
-    assert!(!mermaid.contains("gateway"), "mermaid 不应含图标 key: {mermaid}");
+    assert!(
+        !mermaid.contains("gateway"),
+        "mermaid 不应含图标 key: {mermaid}"
+    );
     // 导入回来是普通节点（无 bpmn 标记），符合「兼容 mermaid 就行」。
     let back = ArchitectureGraph::from_mermaid(&mermaid);
     assert_eq!(back.node_count(), 1);
@@ -769,4 +1401,38 @@ fn bpmn_node_degrades_to_plain_mermaid_node() {
 fn node_without_bpmn_has_none_field() {
     let graph = ArchitectureGraph::from_source("@node n0 0 0 100 40 rounded 普通节点");
     assert!(graph.nodes().next().unwrap().1.bpmn.is_none());
+}
+
+#[test]
+fn dataviz_node_roundtrips_through_source_and_export() {
+    let mut graph = ArchitectureGraph::new();
+    let id = graph.add_node(vec2(10.0, 20.0), "条形图", NodeShape::Rounded);
+    graph.node_mut(id).unwrap().dataviz = Some("bar".to_string());
+    let source = graph.to_source();
+    assert!(
+        source.contains("@dataviz n0 bar"),
+        "源码应含 @dataviz 行: {source}"
+    );
+    let restored = ArchitectureGraph::from_source(&source);
+    assert_eq!(
+        restored.node(id).unwrap().dataviz.as_deref(),
+        Some("bar"),
+        "dataviz 应随源码往返"
+    );
+    // JSON 导出带 dataviz 字段。
+    let json = graph.to_json();
+    assert!(
+        json.contains("\"dataviz\":\"bar\""),
+        "JSON 应含 dataviz: {json}"
+    );
+    // Mermaid 退化为普通节点，不塞图表 key。
+    let mermaid = graph.to_mermaid();
+    assert!(mermaid.contains("条形图"), "mermaid 应含标签: {mermaid}");
+    assert!(
+        !mermaid.contains("bar"),
+        "mermaid 不应含图表 key: {mermaid}"
+    );
+    // 无 dataviz 的节点字段为 None。
+    let plain = ArchitectureGraph::from_source("@node n0 0 0 100 40 rounded 普通");
+    assert!(plain.nodes().next().unwrap().1.dataviz.is_none());
 }

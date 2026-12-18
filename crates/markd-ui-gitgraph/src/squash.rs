@@ -152,8 +152,10 @@ pub fn squash_commits(
         }
     }
     // 重写 tags：tag 存的是提交 id，被压缩的 id 换成新 id。
-    let compressed_ids: std::collections::HashSet<&str> =
-        group.iter().map(|&i| graph.commits[i].id.as_str()).collect();
+    let compressed_ids: std::collections::HashSet<&str> = group
+        .iter()
+        .map(|&i| graph.commits[i].id.as_str())
+        .collect();
     let mut out_tags = graph.tags.clone();
     for (id, _) in &mut out_tags {
         if compressed_ids.contains(id.as_str()) {
@@ -246,6 +248,9 @@ mod tests {
         let r = squash_commits(&g, "main", 2, "root squash").unwrap();
         let tip = r.graph.ref_commit("main").unwrap();
         assert_eq!(r.graph.commits[tip].message, "root squash");
-        assert!(r.graph.commits[tip].parents.is_empty(), "压缩根提交后不应有父");
+        assert!(
+            r.graph.commits[tip].parents.is_empty(),
+            "压缩根提交后不应有父"
+        );
     }
 }

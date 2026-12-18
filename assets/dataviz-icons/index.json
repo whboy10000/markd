@@ -1,0 +1,162 @@
+[
+ {
+  "key": "bar",
+  "cn": "条形图",
+  "file": "bar.svg"
+ },
+ {
+  "key": "stacked-bar",
+  "cn": "堆叠条形图",
+  "file": "stacked-bar.svg"
+ },
+ {
+  "key": "stacked-bar-100",
+  "cn": "百分比堆叠条形图",
+  "file": "stacked-bar-100.svg"
+ },
+ {
+  "key": "grouped-bar",
+  "cn": "分组条形图",
+  "file": "grouped-bar.svg"
+ },
+ {
+  "key": "column",
+  "cn": "柱状图",
+  "file": "column.svg"
+ },
+ {
+  "key": "stacked-column",
+  "cn": "堆叠柱状图",
+  "file": "stacked-column.svg"
+ },
+ {
+  "key": "stacked-column-100",
+  "cn": "百分比堆叠柱状图",
+  "file": "stacked-column-100.svg"
+ },
+ {
+  "key": "grouped-column",
+  "cn": "分组柱状图",
+  "file": "grouped-column.svg"
+ },
+ {
+  "key": "line",
+  "cn": "折线图",
+  "file": "line.svg"
+ },
+ {
+  "key": "line-2",
+  "cn": "多系列折线图",
+  "file": "line-2.svg"
+ },
+ {
+  "key": "area",
+  "cn": "面积图",
+  "file": "area.svg"
+ },
+ {
+  "key": "stacked-area",
+  "cn": "堆叠面积图",
+  "file": "stacked-area.svg"
+ },
+ {
+  "key": "stacked-area-100",
+  "cn": "百分比堆叠面积图",
+  "file": "stacked-area-100.svg"
+ },
+ {
+  "key": "theme-river",
+  "cn": "主题河流图",
+  "file": "theme-river.svg"
+ },
+ {
+  "key": "scatter",
+  "cn": "散点图",
+  "file": "scatter.svg"
+ },
+ {
+  "key": "bubble",
+  "cn": "气泡图",
+  "file": "bubble.svg"
+ },
+ {
+  "key": "heatmap",
+  "cn": "矩阵热力图",
+  "file": "heatmap.svg"
+ },
+ {
+  "key": "calendar-heatmap",
+  "cn": "日历热力图",
+  "file": "calendar-heatmap.svg"
+ },
+ {
+  "key": "treemap",
+  "cn": "树状图",
+  "file": "treemap.svg"
+ },
+ {
+  "key": "waterfall",
+  "cn": "瀑布图",
+  "file": "waterfall.svg"
+ },
+ {
+  "key": "dot-plot",
+  "cn": "点图",
+  "file": "dot-plot.svg"
+ },
+ {
+  "key": "dot-plot-multi",
+  "cn": "多列点图",
+  "file": "dot-plot-multi.svg"
+ },
+ {
+  "key": "dot-plot-jitter",
+  "cn": "抖动点图",
+  "file": "dot-plot-jitter.svg"
+ },
+ {
+  "key": "histogram",
+  "cn": "直方图",
+  "file": "histogram.svg"
+ },
+ {
+  "key": "population-pyramid",
+  "cn": "人口金字塔",
+  "file": "population-pyramid.svg"
+ },
+ {
+  "key": "density",
+  "cn": "密度图",
+  "file": "density.svg"
+ },
+ {
+  "key": "box-whisker",
+  "cn": "箱线图",
+  "file": "box-whisker.svg"
+ },
+ {
+  "key": "violin",
+  "cn": "小提琴图",
+  "file": "violin.svg"
+ },
+ {
+  "key": "pie",
+  "cn": "饼图",
+  "file": "pie.svg"
+ },
+ {
+  "key": "donut",
+  "cn": "圆环图",
+  "file": "donut.svg"
+ },
+ {
+  "key": "coxcomb",
+  "cn": "南丁格尔玫瑰图",
+  "file": "coxcomb.svg"
+ },
+ {
+  "key": "radar",
+  "cn": "雷达图",
+  "file": "radar.svg"
+ }
+]

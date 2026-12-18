@@ -48,6 +48,12 @@ impl ArchitectureDialog {
                 item.stroke.gamma_multiply(0.7 + 0.25 * lift),
             );
         }
+        // 数据可视化图表的拖拽预览：多色 SVG。
+        if let Some(name) = item.dataviz {
+            self.icon_cache
+                .dataviz
+                .paint_fit(ctx, &painter, rect.shrink(10.0), name);
+        }
     }
 
     /// 画布左侧的可折叠图形库；点击插入或拖到画布，状态写在 self.drag_preset。
@@ -93,6 +99,15 @@ impl ArchitectureDialog {
                                             name,
                                             item.stroke,
                                         );
+                                    } else if let Some(name) = item.dataviz {
+                                        // 数据可视化图表：多色 SVG，按内容铺满小格。
+                                        let painter = ui.painter();
+                                        self.icon_cache.dataviz.paint_fit(
+                                            ui.ctx(),
+                                            painter,
+                                            button.rect.shrink(3.0),
+                                            name,
+                                        );
                                     } else {
                                         // draw_shape_icon 内部还会 shrink(4)，这里先 shrink(2)，
                                         // 等效 40×36 可用区域，与 BPMN 路径绘制尺寸一致。
@@ -110,6 +125,15 @@ impl ArchitectureDialog {
                                     if button.clicked() {
                                         if let Some(name) = item.bpmn {
                                             self.canvas.add_bpmn_preset_node(
+                                                &mut self.graph,
+                                                item.text,
+                                                item.shape,
+                                                item.size,
+                                                preset_style(item),
+                                                name,
+                                            );
+                                        } else if let Some(name) = item.dataviz {
+                                            self.canvas.add_dataviz_preset_node(
                                                 &mut self.graph,
                                                 item.text,
                                                 item.shape,
@@ -141,8 +165,7 @@ impl ArchitectureDialog {
     /// 标签下方的 Ribbon 功能行：图形化按钮 + 中文标签，和主工具栏同一视觉语言。
     pub(crate) fn insert_node(&mut self, text: &str, shape: markd_ui_architecture::NodeShape) {
         let line = text.trim().replace('\n', " ↵ ");
-        self.canvas
-            .add_node_at_center(&mut self.graph, line, shape);
+        self.canvas.add_node_at_center(&mut self.graph, line, shape);
     }
 
     pub(crate) fn apply_insert(
@@ -232,7 +255,8 @@ impl ArchitectureDialog {
                 }
             }
             InsertKind::Timeline => {
-                let next = markd_ui_architecture::ArchitectureGraph::from_source(&timeline_source(text));
+                let next =
+                    markd_ui_architecture::ArchitectureGraph::from_source(&timeline_source(text));
                 self.canvas.push_history(&self.graph);
                 self.graph = next;
                 self.canvas.clear_selection();
@@ -280,7 +304,9 @@ impl ArchitectureDialog {
         let mut close_window = false;
         let mut confirm = false;
         let mut text = self.insert_text.clone();
-        let mut template = self.insert_template.unwrap_or(markd_ui_architecture::TemplateKind::Layered);
+        let mut template = self
+            .insert_template
+            .unwrap_or(markd_ui_architecture::TemplateKind::Layered);
         egui::Window::new(format!("插入{}", kind.label()))
             .id(egui::Id::NULL.with("markd_architecture_insert"))
             .open(&mut window_open)

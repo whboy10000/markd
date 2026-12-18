@@ -1,6 +1,6 @@
-use crate::prelude::*;
-use crate::marks::{MARK_SIZE, MarkShape, mark_shapes};
 use super::*;
+use crate::marks::{MARK_SIZE, MarkShape, mark_shapes};
+use crate::prelude::*;
 
 /// 导出 SVG：复用同一套布局，把节点/连线/水印写成矢量文本。
 /// 不依赖屏幕截图，因此导出图和编辑器里看到的版式完全一致。
@@ -56,9 +56,12 @@ pub fn mindmap_svg_with(
     if style.skeleton.is_fishbone()
         && let Some(root) = layout.metas.iter().position(|n| n.parent.is_none())
     {
-        let dir = if style.skeleton.fixed_left() { -1.0 } else { 1.0 };
-        let root_rect =
-            Rect::from_center_size(layout.nodes[root].center, layout.nodes[root].size);
+        let dir = if style.skeleton.fixed_left() {
+            -1.0
+        } else {
+            1.0
+        };
+        let root_rect = Rect::from_center_size(layout.nodes[root].center, layout.nodes[root].size);
         let spine_y = root_rect.center().y;
         let mut far_x = root_rect.center().x;
         let hidden = hidden_nodes(style, &layout.metas);
@@ -72,7 +75,10 @@ pub fn mindmap_svg_with(
                 far_x.min(node.center.x - node.size.x / 2.0)
             };
         }
-        let start = Pos2::new(root_rect.center().x + dir * root_rect.width() / 2.0, spine_y);
+        let start = Pos2::new(
+            root_rect.center().x + dir * root_rect.width() / 2.0,
+            spine_y,
+        );
         let end = Pos2::new(far_x + dir * 42.0 * zoom, spine_y);
         if style.skeleton.fishbone_fish() {
             let head_w = (root_rect.width() * 1.35 + 70.0 * zoom).max(150.0 * zoom);
@@ -81,13 +87,7 @@ pub fn mindmap_svg_with(
             let fish_fill = css(fishbone_fish_fill(style));
             let pts: Vec<String> = FISHBONE_HEAD_REL
                 .iter()
-                .map(|&(x, y)| {
-                    format!(
-                        "{:.1},{:.1}",
-                        c.x + dir * x * head_w,
-                        c.y + y * head_h
-                    )
-                })
+                .map(|&(x, y)| format!("{:.1},{:.1}", c.x + dir * x * head_w, c.y + y * head_h))
                 .collect();
             out.push_str(&format!(
                 "<polygon points=\"{}\" fill=\"{fish_fill}\"/>",
@@ -97,13 +97,7 @@ pub fn mindmap_svg_with(
             let tail_h = (root_rect.height() * 2.8 + 24.0 * zoom).max(130.0 * zoom);
             let tail: Vec<String> = FISHBONE_TAIL_REL
                 .iter()
-                .map(|&(x, y)| {
-                    format!(
-                        "{:.1},{:.1}",
-                        end.x + dir * x * tail_w,
-                        end.y + y * tail_h
-                    )
-                })
+                .map(|&(x, y)| format!("{:.1},{:.1}", end.x + dir * x * tail_w, end.y + y * tail_h))
                 .collect();
             out.push_str(&format!(
                 "<polygon points=\"{}\" fill=\"{fish_fill}\"/>",
@@ -125,11 +119,7 @@ pub fn mindmap_svg_with(
         if style.skeleton.fishbone_rib() {
             let bone = css(mix(spine_color, theme.text, 0.25));
             for (i, node) in layout.nodes.iter().enumerate() {
-                if i == root
-                    || hidden[i]
-                    || node.size.x <= 0.0
-                    || layout.metas[i].depth != 1
-                {
+                if i == root || hidden[i] || node.size.x <= 0.0 || layout.metas[i].depth != 1 {
                     continue;
                 }
                 let dy = (node.center.y - spine_y).abs();
@@ -211,10 +201,8 @@ pub fn mindmap_svg_with(
         {
             continue;
         }
-        let from = Rect::from_center_size(
-            layout.nodes[rel.from].center,
-            layout.nodes[rel.from].size,
-        );
+        let from =
+            Rect::from_center_size(layout.nodes[rel.from].center, layout.nodes[rel.from].size);
         let to = Rect::from_center_size(layout.nodes[rel.to].center, layout.nodes[rel.to].size);
         let (ctrl, end, pts) = relation_curve(from, to, zoom);
         out.push_str(&format!(
@@ -274,7 +262,11 @@ pub fn mindmap_svg_with(
         if style.skeleton.is_circle() {
             let skip = style.skeleton.circle_style() == Some(CircleStyle::Circle) && n.depth == 0;
             if !skip {
-                let tc = if n.depth == 0 { Color32::from_rgb(60, 60, 60) } else { Color32::WHITE };
+                let tc = if n.depth == 0 {
+                    Color32::from_rgb(60, 60, 60)
+                } else {
+                    Color32::WHITE
+                };
                 out.push_str(&format!(
                     "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{:.1}\" font-family=\"{}\" fill=\"{}\"{}>{}</text>",
                     r.center().x, r.center().y,
@@ -432,45 +424,44 @@ pub fn mindmap_svg_with(
         let bw = (visual.border_width * zoom).max(0.4);
         let dash = match visual.border_style {
             MindBorderStyle::Solid | MindBorderStyle::SolidSketch => "",
-            MindBorderStyle::Dashed | MindBorderStyle::DashedSketch => {
-                " stroke-dasharray=\"6 4\""
-            }
+            MindBorderStyle::Dashed | MindBorderStyle::DashedSketch => " stroke-dasharray=\"6 4\"",
             MindBorderStyle::Dotted => " stroke-dasharray=\"1 3\" stroke-linecap=\"round\"",
         };
         if basic_text.is_some() {
             // 形状已在 emit_basic_node_svg 里画好，这里只补文字。
         } else {
-        match shape.kind() {
-            ShapeKind::Brackets => {
-                if let Some((open, close)) = shape.brackets() {
-                    let font = style.font_size as f32 * node_font_scale(n.depth) * zoom * 1.05;
-                    let color = css(text_fill);
-                    out.push_str(&format!(
+            match shape.kind() {
+                ShapeKind::Brackets => {
+                    if let Some((open, close)) = shape.brackets() {
+                        let font = style.font_size as f32 * node_font_scale(n.depth) * zoom * 1.05;
+                        let color = css(text_fill);
+                        out.push_str(&format!(
                         "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"start\" dominant-baseline=\"central\" font-size=\"{font:.1}\" fill=\"{color}\">{}</text>",
                         r.left() + 4.0 * zoom,
                         r.center().y,
                         esc(open)
                     ));
-                    out.push_str(&format!(
+                        out.push_str(&format!(
                         "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"end\" dominant-baseline=\"central\" font-size=\"{font:.1}\" fill=\"{color}\">{}</text>",
                         r.right() - 4.0 * zoom,
                         r.center().y,
                         esc(close)
                     ));
+                    }
                 }
-            }
-            ShapeKind::Lines => {
-                for seg in shape.line_segments(r, zoom) {
-                    out.push_str(&format!(
+                ShapeKind::Lines => {
+                    for seg in shape.line_segments(r, zoom) {
+                        out.push_str(&format!(
                         "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"{border}\" stroke-width=\"{bw:.1}\" />",
                         seg[0].x, seg[0].y, seg[1].x, seg[1].y
                     ));
+                    }
                 }
-            }
-            ShapeKind::Stack => {
-                let back = Rect::from_min_max(r.min + egui::vec2(4.0 * zoom, -4.0 * zoom), r.max);
-                for rr in [back, r] {
-                    out.push_str(&format!(
+                ShapeKind::Stack => {
+                    let back =
+                        Rect::from_min_max(r.min + egui::vec2(4.0 * zoom, -4.0 * zoom), r.max);
+                    for rr in [back, r] {
+                        out.push_str(&format!(
                         "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"{:.1}\" fill=\"{fill}\" stroke=\"{border}\" stroke-width=\"{bw:.1}\"{dash} />",
                         rr.min.x,
                         rr.min.y,
@@ -478,32 +469,32 @@ pub fn mindmap_svg_with(
                         rr.height(),
                         3.0 * zoom
                     ));
+                    }
                 }
-            }
-            ShapeKind::Closed => {
-                let pts = shape.points(r, zoom, n.depth);
-                let attr = pts
-                    .iter()
-                    .map(|q| format!("{:.1},{:.1}", q.x, q.y))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                out.push_str(&format!(
-                    "<polygon points=\"{attr}\" fill=\"{fill}\" stroke=\"{border}\" stroke-width=\"{bw:.1}\"{dash} />"
-                ));
-                if shape.is_double() {
-                    let inner = shape.points(r.shrink((4.0 * zoom).max(2.0)), zoom, n.depth);
-                    let iattr = inner
+                ShapeKind::Closed => {
+                    let pts = shape.points(r, zoom, n.depth);
+                    let attr = pts
                         .iter()
                         .map(|q| format!("{:.1},{:.1}", q.x, q.y))
                         .collect::<Vec<_>>()
                         .join(" ");
                     out.push_str(&format!(
+                    "<polygon points=\"{attr}\" fill=\"{fill}\" stroke=\"{border}\" stroke-width=\"{bw:.1}\"{dash} />"
+                ));
+                    if shape.is_double() {
+                        let inner = shape.points(r.shrink((4.0 * zoom).max(2.0)), zoom, n.depth);
+                        let iattr = inner
+                            .iter()
+                            .map(|q| format!("{:.1},{:.1}", q.x, q.y))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        out.push_str(&format!(
                         "<polygon points=\"{iattr}\" fill=\"none\" stroke=\"{border}\" stroke-width=\"{:.1}\" />",
                         (1.0 * zoom).max(0.6)
                     ));
+                    }
                 }
             }
-        }
         }
         // 标记：自绘图形，emoji 不经过字体渲染。
         let mark_w = if layout.marks[i].is_some() {
@@ -513,7 +504,8 @@ pub fn mindmap_svg_with(
         };
         if let Some(glyph) = &layout.marks[i] {
             let mc = Pos2::new(
-                r.left() + (node_padding(n.depth, zoom).0 * 0.5).max(6.0 * zoom)
+                r.left()
+                    + (node_padding(n.depth, zoom).0 * 0.5).max(6.0 * zoom)
                     + MARK_SIZE * 0.5 * zoom,
                 r.center().y,
             );
@@ -813,9 +805,15 @@ fn emit_tree_node_svg(
             }
         }
         MindSkeleton::TreeUp => {
-            let w = if n.depth == 0 { (1.8 * zoom).max(1.0) } else { (1.4 * zoom).max(1.0) };
+            let w = if n.depth == 0 {
+                (1.8 * zoom).max(1.0)
+            } else {
+                (1.4 * zoom).max(1.0)
+            };
             rect(out, canvas, Some((color, w)));
-            style.text_color.unwrap_or_else(|| mix(theme.text, color, 0.25))
+            style
+                .text_color
+                .unwrap_or_else(|| mix(theme.text, color, 0.25))
         }
         MindSkeleton::TreeBoth => {
             if n.depth <= 1 {
@@ -870,7 +868,11 @@ fn emit_tree_table_node_svg(
     let pale = MindThemeKind::Terracotta.raw_color(4, base);
     let (fill, border, text) = if sketch {
         if n.depth == 0 {
-            (Color32::from_rgb(18, 18, 18), Color32::BLACK, Color32::WHITE)
+            (
+                Color32::from_rgb(18, 18, 18),
+                Color32::BLACK,
+                Color32::WHITE,
+            )
         } else {
             (Color32::WHITE, Color32::BLACK, Color32::BLACK)
         }
@@ -895,7 +897,11 @@ fn emit_tree_table_node_svg(
     };
     out.push_str(&format!(
         "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"{}\" />",
-        r.min.x, r.min.y, r.width(), r.height(), css(fill)
+        r.min.x,
+        r.min.y,
+        r.width(),
+        r.height(),
+        css(fill)
     ));
     if sketch && n.depth == 0 {
         // 黑板横纹留白。
@@ -913,12 +919,18 @@ fn emit_tree_table_node_svg(
         let pts = tree_table_brush_rect(r);
         let mut d = String::new();
         for (k, q) in pts.iter().enumerate() {
-            d.push_str(&format!("{} {:.1} {:.1}", if k == 0 { "M" } else { "L" }, q.x, q.y));
+            d.push_str(&format!(
+                "{} {:.1} {:.1}",
+                if k == 0 { "M" } else { "L" },
+                q.x,
+                q.y
+            ));
         }
         d.push_str(" Z");
         out.push_str(&format!(
             "<path d=\"{d}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{:.1}\"/>",
-            css(border), (1.2 * zoom).max(1.0)
+            css(border),
+            (1.2 * zoom).max(1.0)
         ));
     } else {
         out.push_str(&format!(
@@ -974,7 +986,11 @@ fn emit_matrix_node_svg(
     };
     out.push_str(&format!(
         "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"{}\" />",
-        r.min.x, r.min.y, r.width(), r.height(), css(fill)
+        r.min.x,
+        r.min.y,
+        r.width(),
+        r.height(),
+        css(fill)
     ));
     text
 }

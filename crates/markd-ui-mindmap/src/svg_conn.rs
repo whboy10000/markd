@@ -1,5 +1,5 @@
-use crate::prelude::*;
 use super::*;
+use crate::prelude::*;
 
 /// 把父子节点之间的连线写成 SVG path。
 pub fn svg_connections(
@@ -30,7 +30,10 @@ pub fn svg_connections(
                 CircleShape::Disc(center, r, fill, stroke) => {
                     out.push_str(&format!(
                         "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{:.1}\" fill=\"{}\" />",
-                        center.x, center.y, r, css(fill)
+                        center.x,
+                        center.y,
+                        r,
+                        css(fill)
                     ));
                     if let Some((c, w)) = stroke {
                         out.push_str(&format!(
@@ -46,8 +49,15 @@ pub fn svg_connections(
                     ));
                 }
                 CircleShape::Sector(pts, fill) => {
-                    let attr = pts.iter().map(|q| format!("{:.1},{:.1}", q.x, q.y)).collect::<Vec<_>>().join(" ");
-                    out.push_str(&format!("<polygon points=\"{attr}\" fill=\"{}\" />", css(fill)));
+                    let attr = pts
+                        .iter()
+                        .map(|q| format!("{:.1},{:.1}", q.x, q.y))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    out.push_str(&format!(
+                        "<polygon points=\"{attr}\" fill=\"{}\" />",
+                        css(fill)
+                    ));
                 }
                 CircleShape::Line(a, b, color, w) => {
                     out.push_str(&format!(
@@ -81,7 +91,9 @@ pub fn svg_connections(
                     ));
                 }
                 MatrixShape::Line(pts, color, w) => {
-                    if pts.len() < 2 { continue; }
+                    if pts.len() < 2 {
+                        continue;
+                    }
                     let mut d = format!("M {:.1} {:.1}", pts[0].x, pts[0].y);
                     for q in &pts[1..] {
                         d.push_str(&format!(" L {:.1} {:.1}", q.x, q.y));
@@ -150,7 +162,10 @@ pub fn svg_connections(
             let mid = (pr.bottom() + top) / 2.0;
             let color_of = |branch: usize| {
                 if style.rainbow {
-                    rainbow_color(style.rainbow_palette, org_rainbow_index(style.skeleton, branch))
+                    rainbow_color(
+                        style.rainbow_palette,
+                        org_rainbow_index(style.skeleton, branch),
+                    )
                 } else {
                     style.line.unwrap_or_else(|| {
                         let canvas = style.canvas_color();
@@ -181,10 +196,7 @@ pub fn svg_connections(
                     color_of(layout.metas[parent].branch),
                     bus_w,
                 );
-                let xs: Vec<f32> = kids
-                    .iter()
-                    .map(|&k| layout.nodes[k].center.x)
-                    .collect();
+                let xs: Vec<f32> = kids.iter().map(|&k| layout.nodes[k].center.x).collect();
                 let r = (10.0 * zoom).min((xs[xs.len() - 1] - xs[0]).abs() * 0.15);
                 for k in 0..xs.len() - 1 {
                     let x0 = if k == 0 { xs[0] + r } else { xs[k] };
@@ -218,7 +230,11 @@ pub fn svg_connections(
                 }
                 for (idx, &k) in kids.iter().enumerate() {
                     let kt = layout.nodes[k].center.y - layout.nodes[k].size.y / 2.0;
-                    let start = if idx == 0 || idx == last { mid + r } else { mid };
+                    let start = if idx == 0 || idx == last {
+                        mid + r
+                    } else {
+                        mid
+                    };
                     if kt > start {
                         push(
                             format!("M {:.1} {start:.1} L {:.1} {kt:.1}", xs[idx], xs[idx]),
@@ -235,11 +251,16 @@ pub fn svg_connections(
         let pw = layout.nodes[parent].size.x / 2.0;
         let cw = layout.nodes[i].size.x / 2.0;
         let color = if style.skeleton.is_basic() {
-            style
-                .line
-                .unwrap_or_else(|| style.theme.color(n.branch, mind_palette_color(theme, n.branch)))
+            style.line.unwrap_or_else(|| {
+                style
+                    .theme
+                    .color(n.branch, mind_palette_color(theme, n.branch))
+            })
         } else if style.rainbow {
-            rainbow_color(style.rainbow_palette, org_rainbow_index(style.skeleton, n.branch))
+            rainbow_color(
+                style.rainbow_palette,
+                org_rainbow_index(style.skeleton, n.branch),
+            )
         } else {
             style.line.unwrap_or_else(|| {
                 let canvas = style.canvas_color();
@@ -249,7 +270,11 @@ pub fn svg_connections(
         // 导出与画布共用同一套骨架走线，避免 SVG 里组织结构图被画成逻辑图。
         let stroke_scale = 1.0_f32;
         let d = if style.skeleton.is_fishbone() && n.depth == 1 {
-            let dir = if style.skeleton.fixed_left() { -1.0 } else { 1.0 };
+            let dir = if style.skeleton.fixed_left() {
+                -1.0
+            } else {
+                1.0
+            };
             let dy = (b.y - a.y).abs();
             let anchor = Pos2::new(b.x - dir * dy * 0.55, a.y);
             let ch = layout.nodes[i].size.y / 2.0;
@@ -260,7 +285,11 @@ pub fn svg_connections(
             )
         } else if style.skeleton.is_fishbone() && n.depth == 2 {
             // 二级主题挂在主刺上：从主刺上的对应高度横向连到节点。
-            let dir = if style.skeleton.fixed_left() { -1.0 } else { 1.0 };
+            let dir = if style.skeleton.fixed_left() {
+                -1.0
+            } else {
+                1.0
+            };
             let spine_y = layout
                 .metas
                 .iter()
@@ -345,13 +374,7 @@ pub fn svg_connections(
         } else if style.skeleton.is_timeline() {
             // 时间轴：轴线直连，一级主题的子树上下折出，更深层用横向折线。
             if n.depth == 1 {
-                format!(
-                    "M {:.1} {:.1} L {:.1} {:.1}",
-                    a.x + pw,
-                    a.y,
-                    b.x - cw,
-                    b.y
-                )
+                format!("M {:.1} {:.1} L {:.1} {:.1}", a.x + pw, a.y, b.x - cw, b.y)
             } else if n.depth == 2 {
                 let ph = layout.nodes[parent].size.y / 2.0;
                 let sy = if b.y > a.y { a.y + ph } else { a.y - ph };

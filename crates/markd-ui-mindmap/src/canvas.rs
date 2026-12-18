@@ -1,6 +1,5 @@
-use crate::prelude::*;
 use super::*;
-
+use crate::prelude::*;
 
 pub fn draw_mindmap(ui: &mut egui::Ui, code: &str, theme: &Theme) -> egui::Response {
     // 正文预览同样使用自动布局，忽略历史版本留下的手动坐标，避免节点重叠。

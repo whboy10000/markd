@@ -59,7 +59,8 @@ pub fn parse(code: &str) -> GitGraph {
     let mut manual_count = 0usize;
     // 被手工 commit/checkout/merge 推进过 tip 的分支名：这些分支需要重算
     // 相对远程同名分支的 ahead/behind，否则画布仍显示"同步"。
-    let mut advanced_by_manual: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut advanced_by_manual: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
 
     for raw in code.lines() {
         let line = raw.trim();
@@ -324,8 +325,16 @@ fn recompute_manual_deltas(graph: &mut GitGraph, advanced: &std::collections::Ha
     for local_name in local_names {
         let remote_name = format!("origin/{local_name}");
         let (local_tip, remote_tip) = {
-            let l = graph.refs.iter().find(|r| r.name == local_name).map(|r| r.commit);
-            let r = graph.refs.iter().find(|r| r.name == remote_name).map(|r| r.commit);
+            let l = graph
+                .refs
+                .iter()
+                .find(|r| r.name == local_name)
+                .map(|r| r.commit);
+            let r = graph
+                .refs
+                .iter()
+                .find(|r| r.name == remote_name)
+                .map(|r| r.commit);
             match (l, r) {
                 (Some(l), Some(r)) => (l, r),
                 _ => continue,
@@ -434,15 +443,34 @@ mod canvas_ahead_tests {
         let g = parse(src);
         let main = g.refs.iter().find(|r| r.name == "main").unwrap();
         let remote = g.refs.iter().find(|r| r.name == "origin/main").unwrap();
-        eprintln!("CANVAS main commit={} ahead={} behind={}", main.commit, main.ahead, main.behind);
-        eprintln!("CANVAS remote commit={} ahead={} behind={}", remote.commit, remote.ahead, remote.behind);
-        eprintln!("CANVAS commits={:?}", g.commits.iter().map(|c|(&c.id,&c.message)).collect::<Vec<_>>());
+        eprintln!(
+            "CANVAS main commit={} ahead={} behind={}",
+            main.commit, main.ahead, main.behind
+        );
+        eprintln!(
+            "CANVAS remote commit={} ahead={} behind={}",
+            remote.commit, remote.ahead, remote.behind
+        );
+        eprintln!(
+            "CANVAS commits={:?}",
+            g.commits
+                .iter()
+                .map(|c| (&c.id, &c.message))
+                .collect::<Vec<_>>()
+        );
         // main 的 tip 应被手工提交推进到最后一个 edit，且领先远程 2
         assert_ne!(main.commit, remote.commit, "main tip 应前进");
         assert_eq!(main.ahead, 2, "本地应领先远程2个手工提交");
-        assert_eq!(remote.ahead, 2, "远程 ref 的 ahead 也应同步（repo.rs 惯例双方都写）");
+        assert_eq!(
+            remote.ahead, 2,
+            "远程 ref 的 ahead 也应同步（repo.rs 惯例双方都写）"
+        );
         let layout = crate::assign_lanes(&g);
-        assert!(layout.lane_count >= 2, "本地领先时应分裂双车道，实际 lane_count={}", layout.lane_count);
+        assert!(
+            layout.lane_count >= 2,
+            "本地领先时应分裂双车道，实际 lane_count={}",
+            layout.lane_count
+        );
         // 源码往返后 ahead 不能丢
         let src2 = to_source(&g);
         let g2 = parse(&src2);

@@ -1,6 +1,5 @@
-use crate::prelude::*;
 use super::*;
-
+use crate::prelude::*;
 
 /// 括号图：三种基本样式（卡片 / 文字 / 手绘）的节点与花括号连线。
 ///
@@ -14,13 +13,9 @@ pub fn bracket_root_rule_color(style: &MindStyle, theme: &Theme) -> Color32 {
 /// 括号图中心主题的填充色。浅色中心（部分主题的 0 号色接近白）时改用 1 号色，
 /// 避免实心卡片在画布上看不见。
 pub fn bracket_root_color(style: &MindStyle, theme: &Theme) -> Color32 {
-    let c = style
-        .theme
-        .color(0, mind_palette_color(theme, 0));
+    let c = style.theme.color(0, mind_palette_color(theme, 0));
     if luminance(c) > 0.88 {
-        style
-            .theme
-            .color(1, mind_palette_color(theme, 1))
+        style.theme.color(1, mind_palette_color(theme, 1))
     } else {
         c
     }
@@ -28,9 +23,7 @@ pub fn bracket_root_color(style: &MindStyle, theme: &Theme) -> Color32 {
 
 /// 括号图某个分支的颜色。
 pub fn bracket_branch_color(style: &MindStyle, theme: &Theme, branch: usize) -> Color32 {
-    style
-        .theme
-        .color(branch, mind_palette_color(theme, branch))
+    style.theme.color(branch, mind_palette_color(theme, branch))
 }
 
 /// 子主题浅色胶囊：和参考图一样取 18% 的分支色。
@@ -61,19 +54,32 @@ pub fn bracket_round_rect_points(rect: Rect, radius: f32, sketch: bool, seed: u6
         .max(0.0);
     let mut pts = Vec::new();
     let corners = [
-        (egui::pos2(rect.right() - r, rect.top() + r), -std::f32::consts::FRAC_PI_2, 0.0),
-        (egui::pos2(rect.right() - r, rect.bottom() - r), 0.0, std::f32::consts::FRAC_PI_2),
-        (egui::pos2(rect.left() + r, rect.bottom() - r), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
-        (egui::pos2(rect.left() + r, rect.top() + r), std::f32::consts::PI, 1.5 * std::f32::consts::PI),
+        (
+            egui::pos2(rect.right() - r, rect.top() + r),
+            -std::f32::consts::FRAC_PI_2,
+            0.0,
+        ),
+        (
+            egui::pos2(rect.right() - r, rect.bottom() - r),
+            0.0,
+            std::f32::consts::FRAC_PI_2,
+        ),
+        (
+            egui::pos2(rect.left() + r, rect.bottom() - r),
+            std::f32::consts::FRAC_PI_2,
+            std::f32::consts::PI,
+        ),
+        (
+            egui::pos2(rect.left() + r, rect.top() + r),
+            std::f32::consts::PI,
+            1.5 * std::f32::consts::PI,
+        ),
     ];
     for (center, a0, a1) in corners {
         let n = (((a1 - a0) * r / 5.0).ceil() as usize).max(2);
         for i in 0..=n {
             let t = a0 + (a1 - a0) * i as f32 / n as f32;
-            pts.push(egui::pos2(
-                center.x + r * t.cos(),
-                center.y + r * t.sin(),
-            ));
+            pts.push(egui::pos2(center.x + r * t.cos(), center.y + r * t.sin()));
         }
     }
     if sketch {
@@ -169,8 +175,14 @@ pub fn bracket_brace_points(
                 let t = i as f32 / n as f32;
                 let u = 1.0 - t;
                 egui::pos2(
-                    u * u * u * a.x + 3.0 * u * u * t * b.x + 3.0 * u * t * t * c.x + t * t * t * d.x,
-                    u * u * u * a.y + 3.0 * u * u * t * b.y + 3.0 * u * t * t * c.y + t * t * t * d.y,
+                    u * u * u * a.x
+                        + 3.0 * u * u * t * b.x
+                        + 3.0 * u * t * t * c.x
+                        + t * t * t * d.x,
+                    u * u * u * a.y
+                        + 3.0 * u * u * t * b.y
+                        + 3.0 * u * t * t * c.y
+                        + t * t * t * d.y,
                 )
             })
             .collect()
@@ -260,14 +272,13 @@ pub fn paint_bracket_connections(
     visible: Rect,
     zoom: f32,
 ) {
-    let sketch = style
-        .skeleton
-        .bracket_style()
-        .is_some_and(|b| b.sketch());
+    let sketch = style.skeleton.bracket_style().is_some_and(|b| b.sketch());
     let width = (2.3 * zoom).max(1.4);
     for (parent, kids) in bracket_kid_groups(layout, hidden) {
-        let parent_rect =
-            Rect::from_center_size(origin + layout.nodes[parent].center.to_vec2(), layout.nodes[parent].size);
+        let parent_rect = Rect::from_center_size(
+            origin + layout.nodes[parent].center.to_vec2(),
+            layout.nodes[parent].size,
+        );
         let side = layout.metas[kids[0]].side.signum();
         let dir = if side >= 0 { 1.0 } else { -1.0 };
         let parent_edge = parent_rect.center().x + side as f32 * parent_rect.width() / 2.0;
@@ -281,7 +292,11 @@ pub fn paint_bracket_connections(
                 r.center().x - dir * r.width() / 2.0
             })
             .fold(
-                if dir > 0.0 { f32::INFINITY } else { f32::NEG_INFINITY },
+                if dir > 0.0 {
+                    f32::INFINITY
+                } else {
+                    f32::NEG_INFINITY
+                },
                 |m, x| if dir > 0.0 { m.min(x) } else { m.max(x) },
             );
         let spine = (parent_edge + kid_edge) / 2.0;
@@ -303,8 +318,7 @@ pub fn paint_bracket_connections(
         {
             continue;
         }
-        let (upper, lower) =
-            bracket_brace_points(spine, dir, top, cusp, bottom, zoom);
+        let (upper, lower) = bracket_brace_points(spine, dir, top, cusp, bottom, zoom);
         let top_branch = layout.metas[kids[0]].branch;
         let bottom_branch = layout.metas[*kids.last().unwrap()].branch;
         let top_color = style
@@ -428,10 +442,7 @@ pub fn paint_bracket_node(
                 let pts = bracket_circle_points(r, true, seed);
                 p.add(egui::Shape::convex_polygon(pts, fill, Stroke::NONE));
                 for seg in bracket_hatch_segments(r, true, zoom) {
-                    p.line_segment(
-                        seg,
-                        Stroke::new(2.0 * zoom, Color32::from_white_alpha(215)),
-                    );
+                    p.line_segment(seg, Stroke::new(2.0 * zoom, Color32::from_white_alpha(215)));
                 }
                 text_center(style.text_color.unwrap_or_else(|| contrast_text(fill)));
             } else if meta.depth == 1 {
@@ -439,10 +450,7 @@ pub fn paint_bracket_node(
                 let pts = bracket_round_rect_points(r.shrink(1.0 * zoom), 8.0 * zoom, true, seed);
                 p.add(egui::Shape::convex_polygon(pts, fill, Stroke::NONE));
                 for seg in bracket_hatch_segments(r, false, zoom) {
-                    p.line_segment(
-                        seg,
-                        Stroke::new(1.8 * zoom, Color32::from_white_alpha(215)),
-                    );
+                    p.line_segment(seg, Stroke::new(1.8 * zoom, Color32::from_white_alpha(215)));
                 }
                 text_center(style.text_color.unwrap_or_else(|| contrast_text(fill)));
             } else {
@@ -569,7 +577,9 @@ pub fn emit_bracket_node_svg(
                     ));
                 }
                 if canvas.r() > 200 && canvas.g() > 200 && canvas.b() > 200 {
-                    style.text_color.unwrap_or(Color32::from_rgb(0x24, 0x26, 0x2B))
+                    style
+                        .text_color
+                        .unwrap_or(Color32::from_rgb(0x24, 0x26, 0x2B))
                 } else {
                     style.text_color.unwrap_or(Color32::WHITE)
                 }
@@ -633,7 +643,11 @@ pub fn emit_bracket_connections_svg(
                 r.center().x - dir * r.width() / 2.0
             })
             .fold(
-                if dir > 0.0 { f32::INFINITY } else { f32::NEG_INFINITY },
+                if dir > 0.0 {
+                    f32::INFINITY
+                } else {
+                    f32::NEG_INFINITY
+                },
                 |m, x| if dir > 0.0 { m.min(x) } else { m.max(x) },
             );
         let spine = (parent_edge + kid_edge) / 2.0;

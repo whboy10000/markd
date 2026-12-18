@@ -150,13 +150,7 @@ pub fn parse_sequence(code: &str) -> (Vec<SeqParticipant>, Vec<SeqItem>, String)
 }
 
 /// 虚线：egui 的 Stroke 不支持 dash，手动画短段。
-pub fn paint_dashed_line(
-    p: &egui::Painter,
-    from: Pos2,
-    to: Pos2,
-    color: Color32,
-    width: f32,
-) {
+pub fn paint_dashed_line(p: &egui::Painter, from: Pos2, to: Pos2, color: Color32, width: f32) {
     let dash = 5.0;
     let gap = 3.0;
     let len = (to - from).length();

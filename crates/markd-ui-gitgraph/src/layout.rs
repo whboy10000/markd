@@ -402,7 +402,6 @@ mod remote_lane_tests {
     }
 }
 
-
 #[cfg(test)]
 mod empty_marker_tests {
     use super::*;
@@ -415,7 +414,11 @@ mod empty_marker_tests {
         let g = parse(&src);
         assert_eq!(g.commits.len(), 1, "一个虚拟初始化节点");
         assert!(g.refs.iter().any(|r| r.name == "main" && !r.is_remote));
-        assert!(g.refs.iter().any(|r| r.name == "origin/main" && r.is_remote));
+        assert!(
+            g.refs
+                .iter()
+                .any(|r| r.name == "origin/main" && r.is_remote)
+        );
         let layout = assign_lanes(&g);
         let names = crate::table::lane_branch_names(&g, &layout, 0);
         assert_eq!(names.0.as_deref(), Some("main"));

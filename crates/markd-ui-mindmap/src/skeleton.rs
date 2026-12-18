@@ -1,6 +1,5 @@
-use crate::prelude::*;
 use super::*;
-
+use crate::prelude::*;
 
 /// 基础思维导图的 12 种预设样式，顺序与参考图 4×3 网格一致。
 /// 前 6 种双侧展开，后 6 种固定向右展开。
@@ -589,15 +588,12 @@ impl MindSkeleton {
 
     /// 是否左右双侧展开。
     pub fn both_sides(self, dir: MindDir) -> bool {
-        matches!(
-            self,
-            Self::TreeBoth | Self::CenterMap
-        ) || matches!(
-            self,
-            Self::Basic(b) if b.two_sided()
-        ) || (matches!(
-            self,
-            Self::Logic | Self::LogicLine | Self::ArcFan
-        ) && dir == MindDir::Both)
+        matches!(self, Self::TreeBoth | Self::CenterMap)
+            || matches!(
+                self,
+                Self::Basic(b) if b.two_sided()
+            )
+            || (matches!(self, Self::Logic | Self::LogicLine | Self::ArcFan)
+                && dir == MindDir::Both)
     }
 }

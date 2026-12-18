@@ -1,6 +1,11 @@
 use super::*;
 
-pub(crate) fn draw_shape_icon(ui: &mut egui::Ui, rect: egui::Rect, icon: ShapeIcon, color: egui::Color32) {
+pub(crate) fn draw_shape_icon(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    icon: ShapeIcon,
+    color: egui::Color32,
+) {
     let painter = ui.painter();
     let r = rect.shrink(4.0);
     let stroke = egui::Stroke::new(1.4, color);
@@ -172,7 +177,8 @@ pub(crate) fn draw_shape_icon(ui: &mut egui::Ui, rect: egui::Rect, icon: ShapeIc
             };
             draw_pyramid_icon(painter, r, index, color);
         }
-        ShapeIcon::Glyph(_) | ShapeIcon::BpmnAtlas => {}
+        // DatavizAtlas 走 dialog_insert 的专用多色 SVG 分支，不经此函数。
+        ShapeIcon::Glyph(_) | ShapeIcon::BpmnAtlas | ShapeIcon::DatavizAtlas => {}
     }
 }
 
@@ -272,7 +278,11 @@ pub(crate) fn regular_polygon(
         .collect()
 }
 
-pub(crate) fn star_polygon(center: egui::Pos2, radius: egui::Vec2, points: usize) -> Vec<egui::Pos2> {
+pub(crate) fn star_polygon(
+    center: egui::Pos2,
+    radius: egui::Vec2,
+    points: usize,
+) -> Vec<egui::Pos2> {
     (0..points * 2)
         .map(|i| {
             let angle = (-90.0 + i as f32 * 180.0 / points as f32).to_radians();
@@ -284,4 +294,3 @@ pub(crate) fn star_polygon(center: egui::Pos2, radius: egui::Vec2, points: usize
         })
         .collect()
 }
-
