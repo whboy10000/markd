@@ -4672,3 +4672,450 @@ fn architecture_active_tool_survives_dialog_roundtrip() {
         );
     }
 }
+
+/// 回归：选择工具下在画布空白处拖拽应框选多个节点（不画矩形）。
+/// 画矩形已移到“形状”按钮，选择按钮只做框选。
+#[test]
+fn architecture_select_tool_marquee_selects_multiple_nodes() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    {
+        let d = &mut app.architecture_dialog;
+        d.graph = markd_ui_architecture::ArchitectureGraph::new();
+        d.graph.add_node(
+            egui::vec2(120.0, 120.0),
+            "A",
+            markd_ui_architecture::NodeShape::Rect,
+        );
+        d.graph.add_node(
+            egui::vec2(320.0, 120.0),
+            "B",
+            markd_ui_architecture::NodeShape::Rect,
+        );
+        d.canvas.selected = None;
+    }
+    assert_eq!(
+        app.architecture_dialog.active_tool,
+        crate::app::dialogs::architecture::ActiveTool::Select,
+        "默认应激活选择工具"
+    );
+    assert!(
+        !app.architecture_dialog.canvas.shape_draw_mode,
+        "选择工具下不应画矩形，空白处拖拽用于框选"
+    );
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+    let min = rect.min;
+    let zoom = app.architecture_dialog.canvas.zoom;
+    let pan = app.architecture_dialog.canvas.pan;
+    // 框选范围包住两个节点（世界坐标 100..400, 90..200）。
+    let p0 = egui::pos2(min.x + pan.x + 80.0 * zoom, min.y + pan.y + 80.0 * zoom);
+    let p1 = egui::pos2(min.x + pan.x + 420.0 * zoom, min.y + pan.y + 220.0 * zoom);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p0)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: p0,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p1)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: p1,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(
+        app.architecture_dialog.graph.node_count(),
+        2,
+        "框选不应新增节点"
+    );
+    assert_eq!(
+        app.architecture_dialog.canvas.selected_nodes.len(),
+        2,
+        "空白处拖拽应同时选中两个节点"
+    );
+}
+
+/// 回归：节点文字编辑时，中文输入法组合输入（Preedit→空格选词→Commit）
+/// 不应让文字消失。根因是 lost_focus() 在 IME 焦点抖动时误判为提交。
+#[test]
+fn architecture_ime_chinese_input_keeps_text() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    let id = {
+        let d = &mut app.architecture_dialog;
+        d.graph = markd_ui_architecture::ArchitectureGraph::new();
+        let id = d.graph.add_node(
+            egui::vec2(100.0, 100.0),
+            "",
+            markd_ui_architecture::NodeShape::Rect,
+        );
+        d.canvas.selected = Some(id);
+        id
+    };
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    // 进入编辑态（模拟双击后的状态）。
+    app.architecture_dialog
+        .canvas
+        .start_editing(&app.architecture_dialog.graph, id);
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    // 模拟中文输入法多帧拼音组合（每帧 preedit），这是真实 IME 的行为。
+    // 如果每帧 request_focus() 打断 IME，这些 preedit 会被清空。
+    for preedit_text in ["c", "ce", "ces", "cesh", "ceshi"] {
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+                text: preedit_text.into(),
+                active_range_chars: Some(0..preedit_text.len()),
+            })],
+        );
+    }
+    // 按空格选词 → IME Commit 最终文字。
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Ime(egui::ImeEvent::Commit("测试".into()))],
+    );
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    // 按 Enter 提交编辑，验证节点文字保留了中文（没被空格/IME 抖动清空）。
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let text = app
+        .architecture_dialog
+        .graph
+        .node(id)
+        .map(|n| n.text.clone())
+        .unwrap_or_default();
+    assert!(
+        text.contains("测试"),
+        "中文文字应保留在节点上，不能因空格/IME 抖动消失：{text:?}"
+    );
+}
+
+/// 回归：套索选择工具下自由圈选，应选中多边形内的多个节点。
+#[test]
+fn architecture_lasso_selects_nodes_inside_trail() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    {
+        let d = &mut app.architecture_dialog;
+        d.graph = markd_ui_architecture::ArchitectureGraph::new();
+        d.graph.add_node(
+            egui::vec2(120.0, 120.0),
+            "A",
+            markd_ui_architecture::NodeShape::Rect,
+        );
+        d.graph.add_node(
+            egui::vec2(320.0, 120.0),
+            "B",
+            markd_ui_architecture::NodeShape::Rect,
+        );
+        d.graph.add_node(
+            egui::vec2(700.0, 120.0),
+            "圈外",
+            markd_ui_architecture::NodeShape::Rect,
+        );
+        d.canvas.clear_selection();
+        d.canvas.lasso_mode = true;
+    }
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+    let min = rect.min;
+    let zoom = app.architecture_dialog.canvas.zoom;
+    let pan = app.architecture_dialog.canvas.pan;
+    // 世界坐标里画一个包住 A、B 但不包含"圈外"的矩形轨迹。
+    let w2s = |x: f32, y: f32| egui::pos2(min.x + pan.x + x * zoom, min.y + pan.y + y * zoom);
+    let trail = [
+        w2s(80.0, 80.0),
+        w2s(300.0, 80.0),
+        w2s(500.0, 80.0),
+        w2s(500.0, 200.0),
+        w2s(300.0, 200.0),
+        w2s(80.0, 200.0),
+        w2s(80.0, 80.0),
+    ];
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(trail[0])],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: trail[0],
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    for p in trail.iter().skip(1) {
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(*p)],
+        );
+    }
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: *trail.last().unwrap(),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(
+        app.architecture_dialog.canvas.selected_nodes.len(),
+        2,
+        "套索应选中圈内的两个节点，实际 {:?}",
+        app.architecture_dialog.canvas.selected_nodes.len()
+    );
+}
+
+/// 回归：文本菜单三个功能真正作用于选中节点。
+/// 1) 根据文字调整尺寸：调用后节点尺寸随长文字增大；
+/// 2) 不自动调整尺寸：只切策略、保留当前尺寸；
+/// 3) 自动换行：切换后节点 text_wrap 改变。
+#[test]
+fn architecture_text_menu_three_options_take_effect() {
+    use markd_ui_architecture::NodeShape;
+
+    let mut app = test_app();
+    app.home = false;
+    app.open_architecture_dialog();
+    let id = {
+        let d = &mut app.architecture_dialog;
+        d.graph = markd_ui_architecture::ArchitectureGraph::new();
+        let id = d
+            .graph
+            .add_node(egui::vec2(0.0, 0.0), "短", NodeShape::Text);
+        d.canvas.selected_nodes.insert(id);
+        id
+    };
+    let style = markd_ui_architecture::ArchitectureStyle::default();
+
+    // 1) 根据文字调整：设为长文字后应用，尺寸应增大。
+    if let Some(node) = app.architecture_dialog.graph.node_mut(id) {
+        node.text = "很长很长的一段文本内容用于验证文本框自动适应内容".to_string();
+    }
+    app.architecture_dialog.apply_text_size_mode(true, &style);
+    let fitted = app.architecture_dialog.graph.node(id).unwrap().size;
+    assert!(fitted.x > 100.0, "贴合文字后宽度应增大：{fitted:?}");
+    assert!(
+        app.architecture_dialog
+            .graph
+            .node(id)
+            .unwrap()
+            .text_auto_size,
+        "尺寸策略应为贴合"
+    );
+
+    // 2) 不自动调整：再改更长文字，切到固定策略后尺寸保持贴合后的值。
+    if let Some(node) = app.architecture_dialog.graph.node_mut(id) {
+        node.text = "更加更加更加长的内容不应该改变已经固定的尺寸".to_string();
+    }
+    app.architecture_dialog.apply_text_size_mode(false, &style);
+    let fixed = app.architecture_dialog.graph.node(id).unwrap().size;
+    assert_eq!(fixed, fitted, "固定尺寸策略不应改变节点尺寸");
+    assert!(
+        !app.architecture_dialog
+            .graph
+            .node(id)
+            .unwrap()
+            .text_auto_size,
+        "尺寸策略应为固定"
+    );
+
+    // 3) 自动换行：apply(true) 后节点换行开启，apply(false) 后关闭。
+    app.architecture_dialog.apply_text_wrap(true);
+    assert!(
+        app.architecture_dialog.graph.node(id).unwrap().text_wrap,
+        "自动换行应开启"
+    );
+    app.architecture_dialog.apply_text_wrap(false);
+    assert!(
+        !app.architecture_dialog.graph.node(id).unwrap().text_wrap,
+        "自动换行应关闭"
+    );
+}
+
+/// 回归：新建画布（未改过文本菜单）时插入文本节点，默认应换行+贴合文字，
+/// 与 ArchNode 自身默认一致；checkbox 默认也应显示勾选。
+#[test]
+fn architecture_text_menu_defaults_match_node_defaults() {
+    use markd_ui_architecture::NodeShape;
+
+    let mut app = test_app();
+    app.home = false;
+    app.open_architecture_dialog();
+    assert!(app.architecture_dialog.auto_wrap.is_none());
+    assert!(app.architecture_dialog.text_auto_size.is_none());
+
+    let d = &mut app.architecture_dialog;
+    d.graph = markd_ui_architecture::ArchitectureGraph::new();
+    let id = d
+        .canvas
+        .add_node_at_center(&mut d.graph, "", NodeShape::Text);
+    if let Some(node) = d.graph.node_mut(id) {
+        node.text_auto_size = d.text_auto_size.unwrap_or(true);
+        node.text_wrap = d.auto_wrap.unwrap_or(true);
+    }
+    let node = app.architecture_dialog.graph.node(id).unwrap();
+    assert!(node.text_auto_size, "新节点默认贴合文字");
+    assert!(node.text_wrap, "新节点默认自动换行");
+}
+
+/// 回归：形状工具下在画布空白处拖拽应画出对应形状的节点（默认圆角矩形），
+/// 尺寸跟随拖拽范围；重复工具关闭时画完退出绘制模式，开启时保持。
+#[test]
+fn architecture_shape_tool_draws_shapes_by_drag() {
+    use markd_ui_architecture::NodeShape;
+
+    // 辅助：在给定 shape_kind 下拖一个矩形，返回画出的节点形状与尺寸。
+    fn draw_one(
+        app: &mut crate::app::MarkdApp,
+        ctx: &egui::Context,
+        frame: &mut eframe::Frame,
+        kind: NodeShape,
+        repeat: bool,
+    ) -> (NodeShape, egui::Vec2, bool) {
+        app.home = false;
+        app.open_architecture_dialog();
+        app.architecture_dialog.detached = false;
+        app.architecture_dialog.library_open = false;
+        app.architecture_dialog.drawer_open = false;
+        app.architecture_dialog.graph = markd_ui_architecture::ArchitectureGraph::new();
+        app.architecture_dialog.canvas.shape_draw_mode = true;
+        app.architecture_dialog.canvas.shape_draw_kind = kind;
+        app.architecture_dialog.canvas.repeat_shape = repeat;
+        for _ in 0..4 {
+            run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        }
+        let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+        let min = rect.min;
+        let p0 = egui::pos2(min.x + 80.0, min.y + 80.0);
+        let p1 = egui::pos2(min.x + 220.0, min.y + 160.0);
+        run_real_frame_stable_ext(ctx, app, frame, vec![egui::Event::PointerMoved(p0)]);
+        run_real_frame_stable_ext(
+            ctx,
+            app,
+            frame,
+            vec![egui::Event::PointerButton {
+                pos: p0,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run_real_frame_stable_ext(ctx, app, frame, vec![egui::Event::PointerMoved(p1)]);
+        run_real_frame_stable_ext(
+            ctx,
+            app,
+            frame,
+            vec![egui::Event::PointerButton {
+                pos: p1,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let nodes: Vec<_> = app.architecture_dialog.graph.nodes().collect();
+        let (shape, size) = nodes
+            .first()
+            .map(|(_, n)| (n.shape, n.size))
+            .unwrap_or((NodeShape::Rounded, egui::Vec2::ZERO));
+        (shape, size, app.architecture_dialog.canvas.shape_draw_mode)
+    }
+
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+
+    // 四种形状各自正确生成。
+    let mut app = test_app();
+    let (shape, size, _) = draw_one(&mut app, &ctx, &mut frame, NodeShape::Rounded, true);
+    assert_eq!(shape, NodeShape::Rounded, "矩形工具应画圆角矩形");
+    assert!(size.x > 80.0 && size.y > 40.0, "尺寸应跟随拖拽：{size:?}");
+
+    let mut app = test_app();
+    let (shape, _, _) = draw_one(&mut app, &ctx, &mut frame, NodeShape::Ellipse, true);
+    assert_eq!(shape, NodeShape::Ellipse, "椭圆工具应画椭圆");
+
+    let mut app = test_app();
+    let (shape, _, _) = draw_one(&mut app, &ctx, &mut frame, NodeShape::Rect, true);
+    assert_eq!(shape, NodeShape::Rect, "线条/曲线工具应画 Rect 形状");
+
+    // 重复工具关闭 → 画完退出；开启 → 保持。
+    let mut app = test_app();
+    let (_, _, mode) = draw_one(&mut app, &ctx, &mut frame, NodeShape::Rounded, false);
+    assert!(!mode, "关闭重复工具后画完应退出绘制模式");
+    let mut app = test_app();
+    let (_, _, mode) = draw_one(&mut app, &ctx, &mut frame, NodeShape::Rounded, true);
+    assert!(mode, "开启重复工具后画完应保持绘制模式");
+}

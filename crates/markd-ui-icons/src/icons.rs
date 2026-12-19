@@ -430,6 +430,9 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:vector-bezier-circle" => "vector-bezier-circle.svg",
         "arch:text" => "text.svg",
         "arch:infinity-2" => "infinity-2.svg",
+        "arch:pointer-2" => "pointer-2.svg",
+        "arch:taosuo-line" => "taosuo-line.svg",
+        "arch:shape-roundrect" => "shape-roundrect.svg",
     }
 }
 

@@ -30,6 +30,36 @@ pub(crate) fn draw_ribbon_icon(
     let circle = |x: f32, y: f32, r: f32, st: egui::Stroke| {
         painter.circle_stroke(p(x, y), r * s, st);
     };
+    // 虚线矩形（选择类图标基底）：四边按短划分段画，角点始终保留。
+    let dashed_rect = |x1: f32, y1: f32, x2: f32, y2: f32, st: egui::Stroke| {
+        let seg = |ax: f32, ay: f32, bx: f32, by: f32| {
+            let len = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt();
+            let steps = (len / 4.0).ceil() as i32;
+            for i in 0..steps {
+                let t0 = i as f32 / steps as f32;
+                let t1 = ((i as f32 + 0.6) / steps as f32).min(1.0);
+                painter.line_segment(
+                    [
+                        p(ax + (bx - ax) * t0, ay + (by - ay) * t0),
+                        p(ax + (bx - ax) * t1, ay + (by - ay) * t1),
+                    ],
+                    st,
+                );
+            }
+        };
+        seg(x1, y1, x2, y1);
+        seg(x2, y1, x2, y2);
+        seg(x2, y2, x1, y2);
+        seg(x1, y2, x1, y1);
+    };
+    // 内部点阵：模拟截图里的方格点。
+    let dots = |st: egui::Stroke| {
+        for gx in [8.0_f32, 12.0, 16.0] {
+            for gy in [8.0_f32, 12.0, 16.0] {
+                painter.circle_filled(p(gx, gy), 0.9 * s, st.color);
+            }
+        }
+    };
 
     match glyph {
         "↶" => {
@@ -100,6 +130,70 @@ pub(crate) fn draw_ribbon_icon(
         "◫" => {
             rect_stroke(7.0, 5.0, 20.0, 17.0, stroke);
             rect_stroke(3.0, 9.0, 16.0, 21.0, stroke);
+        }
+        // 选择菜单图标：统一「虚线框 + 内部语义」风格，对齐参考图。
+        "选全部" => {
+            dashed_rect(5.0, 4.0, 19.0, 20.0, stroke_thin);
+            dots(stroke);
+        }
+        "选连线" => {
+            dashed_rect(5.0, 4.0, 19.0, 20.0, stroke_thin);
+            path(&[(7.0, 15.0), (12.0, 9.0), (17.0, 15.0)], stroke);
+            line(7.0, 15.0, 17.0, 15.0, stroke_thin);
+        }
+        "选形状" => {
+            dashed_rect(5.0, 4.0, 19.0, 20.0, stroke_thin);
+            rect_stroke(9.0, 9.0, 15.0, 15.0, stroke);
+        }
+        "选文本" => {
+            dashed_rect(5.0, 4.0, 19.0, 20.0, stroke_thin);
+            line(8.0, 9.0, 16.0, 9.0, stroke);
+            line(12.0, 9.0, 12.0, 16.0, stroke);
+            line(10.0, 16.0, 14.0, 16.0, stroke_thin);
+        }
+        // 形状菜单图标：对齐截图里的 24x24 线性图标。
+        "形矩形" => {
+            rect_stroke(6.0, 5.0, 18.0, 19.0, stroke);
+        }
+        "形椭圆" => {
+            circle(12.0, 12.0, 7.0, stroke);
+        }
+        "形线条" => {
+            path(&[(6.0, 18.0), (18.0, 6.0)], stroke);
+            circle(6.0, 18.0, 1.2, stroke_thin);
+            circle(18.0, 6.0, 1.2, stroke_thin);
+        }
+        "形贝塞尔" => {
+            path(
+                &[(5.0, 18.0), (9.0, 7.0), (15.0, 17.0), (19.0, 6.0)],
+                stroke,
+            );
+            circle(5.0, 18.0, 1.4, stroke_thin);
+            circle(19.0, 6.0, 1.4, stroke_thin);
+        }
+        // 文本菜单图标：虚线框 + 尺寸语义。
+        // 固定尺寸：虚线框右下角保留一个实心调节手柄（框不随文字变）。
+        "文本固定" => {
+            dashed_rect(4.0, 4.0, 18.0, 18.0, stroke_thin);
+            line(7.0, 9.0, 15.0, 9.0, stroke);
+            line(7.0, 12.0, 13.0, 12.0, stroke);
+            painter.rect_filled(
+                egui::Rect::from_center_size(p(18.0, 18.0), egui::vec2(3.6 * s, 3.6 * s)),
+                0.0,
+                color,
+            );
+        }
+        // 适应文字：虚线框 + 四边向内的收缩箭头（框贴合文字内容）。
+        "文本适应" => {
+            dashed_rect(3.0, 3.0, 21.0, 21.0, stroke_thin);
+            path(&[(12.0, 6.0), (12.0, 10.0)], stroke);
+            path(&[(10.0, 8.0), (12.0, 6.0), (14.0, 8.0)], stroke);
+            path(&[(12.0, 18.0), (12.0, 14.0)], stroke);
+            path(&[(10.0, 16.0), (12.0, 18.0), (14.0, 16.0)], stroke);
+            path(&[(6.0, 12.0), (10.0, 12.0)], stroke);
+            path(&[(8.0, 10.0), (6.0, 12.0), (8.0, 14.0)], stroke);
+            path(&[(18.0, 12.0), (14.0, 12.0)], stroke);
+            path(&[(16.0, 10.0), (18.0, 12.0), (16.0, 14.0)], stroke);
         }
         "⊘" => {
             rect_stroke(7.0, 5.0, 20.0, 17.0, stroke);

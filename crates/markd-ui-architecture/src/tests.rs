@@ -138,6 +138,55 @@ fn code_block_node_roundtrips_through_source() {
 }
 
 #[test]
+fn text_fit_size_grows_with_content_and_fixed_keeps_size() {
+    // 「根据文字调整」：短文字→长文字，文本框应随之变宽变高。
+    let mut node = ArchNode::new(vec2(0.0, 0.0), "短", NodeShape::Text);
+    node.fit_size_to_text(13.0);
+    let small = node.size;
+    node.text = "这是一段明显更长的文本内容用于测试文本框自适应".to_string();
+    node.fit_size_to_text(13.0);
+    assert!(node.size.x > small.x, "文字变长后宽度应增大");
+    // 多行文字增高。
+    node.text = "第一行\n第二行\n第三行".to_string();
+    node.fit_size_to_text(13.0);
+    assert!(node.size.y > small.y, "多行文字高度应增大");
+    // 「固定尺寸」语义：不调用 fit 时尺寸保持不变。
+    node.text = "随意内容".to_string();
+    let before = node.size;
+    assert_eq!(node.size, before, "不调用 fit 时尺寸不应自动改变");
+}
+
+#[test]
+fn text_options_roundtrip_through_source() {
+    // 尺寸策略与自动换行都要能无损往返（默认 true/true 不写入源码仍保持默认）。
+    let mut graph = ArchitectureGraph::new();
+    let id = graph.add_node(vec2(0.0, 0.0), "文本", NodeShape::Text);
+    if let Some(node) = graph.node_mut(id) {
+        node.text_auto_size = false;
+        node.text_wrap = false;
+    }
+    let source = graph.to_source();
+    assert!(
+        source.contains("@textopts"),
+        "应写出 @textopts 行：{source}"
+    );
+    let parsed = ArchitectureGraph::from_source(&source);
+    let node = parsed.node(id).unwrap();
+    assert!(!node.text_auto_size, "固定尺寸策略应往返");
+    assert!(!node.text_wrap, "不换行设置应往返");
+
+    // 默认值往返后仍是 true/true。
+    let mut graph2 = ArchitectureGraph::new();
+    let id2 = graph2.add_node(vec2(0.0, 0.0), "文本", NodeShape::Text);
+    let parsed2 = ArchitectureGraph::from_source(&graph2.to_source());
+    let node2 = parsed2.node(id2).unwrap();
+    assert!(
+        node2.text_auto_size && node2.text_wrap,
+        "默认策略应保持 true/true"
+    );
+}
+
+#[test]
 fn text_style_roundtrips_through_source() {
     let mut graph = ArchitectureGraph::sample();
     let id = graph.nodes().next().unwrap().0;

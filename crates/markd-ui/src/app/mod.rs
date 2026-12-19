@@ -284,7 +284,10 @@ struct ArchitectureDialog {
     connector_tool: u8,
     /// 四个工具按钮的单选激活态（持久高亮）。
     active_tool: crate::app::dialogs::architecture::ActiveTool,
-    auto_wrap: bool,
+    /// 自动换行开关；None=尚未设置，按默认开启（与文本节点默认 text_wrap=true 一致）。
+    auto_wrap: Option<bool>,
+    /// 新插入文本节点的默认尺寸策略；None=按默认贴合文字（与 ArchNode 默认一致）。
+    text_auto_size: Option<bool>,
     /// 当前选中的样式预设索引。
     style_preset: usize,
     /// 插入选项卡当前打开的输入浮层类型。

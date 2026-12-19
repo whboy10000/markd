@@ -47,8 +47,9 @@ impl ArchitectureCanvas {
         let minimap_rect = Self::minimap_rect(rect);
         let space_down = ui.input(|i| i.key_down(Key::Space));
 
-        if response.drag_started() && !response.double_clicked() {
-            // 任何画布拖动都先保存并退出文本编辑，避免 TextEdit 浮层停在旧位置。
+        // 编辑态下不处理画布拖动：中文 IME 组合时事件可能穿透到画布，
+        // 提前提交会把尚未 commit 的 preedit 状态写回节点导致文字消失。
+        if self.editing.is_none() && response.drag_started() && !response.double_clicked() {
             self.commit_editing(graph);
             // 关键：按下点的命中必须用 press_origin()（按键真正落下的位置），不能用当前指针。
             // drag_started() 要等指针移出 6px 才触发，那一帧指针早已离开连接点/锚点，
@@ -59,7 +60,15 @@ impl ArchitectureCanvas {
                 .or_else(|| ui.input(|i| i.pointer.hover_pos()));
             if let Some(p) = pointer {
                 let world = self.screen_to_world(rect.min, p);
-                if self.freehand_mode
+                if self.lasso_mode
+                    && !space_down
+                    && !response.drag_started_by(PointerButton::Middle)
+                {
+                    // 套索选择：自由圈选，不命中节点/锚点，逐点记录轨迹。
+                    self.drag = Some(DragState::Lasso {
+                        points: vec![world],
+                    });
+                } else if self.freehand_mode
                     && !space_down
                     && !response.drag_started_by(PointerButton::Middle)
                 {
@@ -77,6 +86,27 @@ impl ArchitectureCanvas {
                     self.clear_node_selection();
                     self.selected_edge = None;
                     self.drag = Some(DragState::CurveNew {
+                        start: world,
+                        current: world,
+                    });
+                } else if self.shape_draw_mode
+                    && !space_down
+                    && !response.drag_started_by(PointerButton::Middle)
+                    && graph.hit_node(world).is_none()
+                    && graph.hit_free_arrow(world, 10.0 / self.zoom).is_none()
+                    && self
+                        .hit_connector(graph, rect.min, p, CONNECTOR_HIT_RADIUS)
+                        .is_none()
+                    && self.hit_rotate_handle(graph, p).is_none()
+                    && self
+                        .hit_resize_handle(graph, rect.min, p, RESIZE_HANDLE_HIT_RADIUS)
+                        .is_none()
+                    && hit_edge(graph, p, rect.min, &transform, 8.0).is_none()
+                {
+                    // 选择工具：仅在空白处按下才画矩形；命中节点/手柄/箭头时仍走下方正常交互。
+                    self.clear_node_selection();
+                    self.selected_edge = None;
+                    self.drag = Some(DragState::ShapeDraw {
                         start: world,
                         current: world,
                     });
@@ -292,6 +322,24 @@ impl ArchitectureCanvas {
                 }) => {
                     if let Some(world) = dragged_world {
                         *current = world;
+                    }
+                }
+                Some(DragState::ShapeDraw {
+                    ref mut current, ..
+                }) => {
+                    if let Some(world) = dragged_world {
+                        *current = world;
+                    }
+                }
+                Some(DragState::Lasso { ref mut points }) => {
+                    if let Some(world) = dragged_world {
+                        let min_step = 3.0 / self.zoom;
+                        if points
+                            .last()
+                            .is_none_or(|last| (*last - world).length() >= min_step)
+                        {
+                            points.push(world);
+                        }
                     }
                 }
                 Some(DragState::Sketch { ref mut points }) => {
@@ -633,12 +681,45 @@ impl ArchitectureCanvas {
         }
 
         if response.drag_stopped() {
+            // 套索收尾：选中轨迹多边形内的所有节点，Shift 累加。
+            if let Some(DragState::Lasso { points }) = self.drag.clone() {
+                if points.len() >= 3 {
+                    let additive = ui.input(|i| i.modifiers.shift);
+                    if !additive {
+                        self.clear_selection();
+                    }
+                    let poly: Vec<Pos2> = points.iter().map(|p| pos2(p.x, p.y)).collect();
+                    for (id, node) in graph.nodes() {
+                        let center = node.center();
+                        if crate::point_in_polygon(pos2(center.x, center.y), &poly) {
+                            self.selected_nodes.insert(id);
+                            changed = true;
+                        }
+                    }
+                    self.selected = self.selected_nodes.iter().next().copied();
+                }
+            }
             // 曲线连接线收尾：起终点距离足够才生成 S 形曲线。
             if let Some(DragState::CurveNew { start, current }) = self.drag.clone() {
                 if (current - start).length() > 8.0 / self.zoom {
                     self.push_history(graph);
                     graph.add_curve(ArchCurve::from_drag(start, current));
                     changed = true;
+                }
+            }
+            // 形状工具拖拽收尾：按拖拽范围生成对应形状的节点。
+            if let Some(DragState::ShapeDraw { start, current }) = self.drag.clone() {
+                let min = egui::vec2(start.x.min(current.x), start.y.min(current.y));
+                let size = egui::vec2((start.x - current.x).abs(), (start.y - current.y).abs());
+                if size.x > 6.0 / self.zoom && size.y > 6.0 / self.zoom {
+                    self.push_history(graph);
+                    let id = graph.add_node_with_size(min, size, "", self.shape_draw_kind);
+                    self.select_single(id);
+                    changed = true;
+                    // 重复当前工具关闭时，画完退出形状绘制模式。
+                    if !self.repeat_shape {
+                        self.shape_draw_mode = false;
+                    }
                 }
             }
             // 手绘轨迹收尾：至少两个点才成线，忽略误触单击。
@@ -721,7 +802,8 @@ impl ArchitectureCanvas {
             .unwrap_or_default();
         let (ctrl, shift, meta) =
             ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift, i.modifiers.mac_cmd));
-        if response.hovered() && (ctrl || meta) {
+        // 文字编辑中：快捷键交给 TextEdit 处理（Ctrl+A/C/V 等），画布不拦截。
+        if response.hovered() && (ctrl || meta) && self.editing.is_none() {
             if ui.input(|i| i.key_pressed(Key::G)) {
                 changed |= self.group_selection(graph);
             } else if ui.input(|i| i.key_pressed(Key::A)) {
@@ -743,6 +825,8 @@ impl ArchitectureCanvas {
             }
         }
         if response.hovered()
+            && self.editing.is_none()
+            && self.editing_label.is_none()
             && ui.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
         {
             changed |= self.delete_selected_edge(graph);
@@ -822,6 +906,8 @@ impl ArchitectureCanvas {
 
         if response.clicked() {
             self.context_menu = None;
+            // 点击画布别处提交编辑（IME 已完成组合；Space 选词不会走这里，
+            // 因为 TextEdit 会消费该按键）。
             if !response.double_clicked() {
                 self.commit_editing(graph);
             }
@@ -933,6 +1019,23 @@ impl ArchitectureCanvas {
         };
         Self::draw_curves(&painter, graph, style, self, active_curve);
         Self::draw_sketches(&painter, graph, style, self, active);
+        // 套索轨迹预览：虚线路径 + 半透明填充。
+        if let Some(DragState::Lasso { points }) = &self.drag {
+            let screen: Vec<Pos2> = points
+                .iter()
+                .map(|p| self.world_to_screen(rect.min, *p))
+                .collect();
+            for pair in screen.windows(2) {
+                painter.line_segment([pair[0], pair[1]], Stroke::new(1.5, style.selection));
+            }
+            if screen.len() >= 3 {
+                painter.add(Shape::convex_polygon(
+                    screen.clone(),
+                    style.selection.gamma_multiply(0.08),
+                    Stroke::NONE,
+                ));
+            }
+        }
         Self::draw_free_arrows(&painter, graph, style, self);
         Self::draw_edges(&painter, graph, style, self, self.selected_edge.as_ref());
         let hover_pos = ui.input(|i| i.pointer.hover_pos());
@@ -950,6 +1053,23 @@ impl ArchitectureCanvas {
             Some(&mut icon_cache.dataviz),
         );
         Self::draw_link(&painter, graph, style, self);
+        // 形状工具拖拽时的实时预览：按当前形状画对应的轮廓。
+        if let Some(DragState::ShapeDraw { start, current }) = &self.drag {
+            let a = self.world_to_screen(rect.min, *start);
+            let b = self.world_to_screen(rect.min, *current);
+            let preview = egui::Rect::from_two_pos(a, b);
+            let stroke = egui::Stroke::new(1.5, style.selection);
+            let radius = 4.0 * self.zoom.clamp(0.7, 1.3);
+            if self.shape_draw_kind == crate::NodeShape::Ellipse {
+                painter.add(Shape::ellipse_stroke(
+                    preview.center(),
+                    preview.size() * 0.5,
+                    stroke,
+                ));
+            } else {
+                painter.rect_stroke(preview, radius, stroke, egui::StrokeKind::Inside);
+            }
+        }
         // 拖拽预览由弹窗层的浮层统一绘制（跨侧栏/画布），画布内不再重复画 ghost。
         Self::draw_drop_ripples(&painter, now, self);
         Self::draw_marquee(&painter, style, self);

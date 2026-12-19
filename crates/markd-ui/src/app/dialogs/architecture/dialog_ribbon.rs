@@ -1,6 +1,48 @@
 use super::*;
 
 impl ArchitectureDialog {
+    /// 应用文本框尺寸策略到当前选中的普通文本节点，并更新新节点默认值。
+    /// `auto_size=true` 时立即按现有文字贴合尺寸；false 只切策略、保留用户尺寸。
+    pub(crate) fn apply_text_size_mode(
+        &mut self,
+        auto_size: bool,
+        style: &markd_ui_architecture::ArchitectureStyle,
+    ) {
+        self.text_auto_size = Some(auto_size);
+        let ids: Vec<_> = self.canvas.selected_nodes.iter().copied().collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.canvas.push_history(&self.graph);
+        for id in ids {
+            if let Some(node) = self.graph.node_mut(id)
+                && !node.is_code_block
+            {
+                node.text_auto_size = auto_size;
+                if auto_size {
+                    node.fit_size_to_text(style.font_size);
+                }
+            }
+        }
+    }
+
+    /// 应用自动换行开关到选中的普通文本节点，并更新新节点默认值。
+    pub(crate) fn apply_text_wrap(&mut self, wrap: bool) {
+        self.auto_wrap = Some(wrap);
+        let ids: Vec<_> = self.canvas.selected_nodes.iter().copied().collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.canvas.push_history(&self.graph);
+        for id in ids {
+            if let Some(node) = self.graph.node_mut(id)
+                && !node.is_code_block
+            {
+                node.text_wrap = wrap;
+            }
+        }
+    }
+
     pub(crate) fn draw_ribbon(
         &mut self,
         ui: &mut egui::Ui,
@@ -103,32 +145,37 @@ impl ArchitectureDialog {
                                     }
                                     self.draw_typography_box(ui, style);
 
-                                    let shape_tool = match self.shape_tool {
-                                        1 => ShapeTool::Ellipse,
-                                        2 => ShapeTool::Line,
-                                        3 => ShapeTool::Bezier,
-                                        _ => ShapeTool::Rect,
-                                    };
                                     if let Some(action) = tools_box(
                                         ui,
                                         &mut self.icon_cache,
-                                        self.auto_wrap,
+                                        self.auto_wrap.unwrap_or(true),
                                         self.canvas.auto_avoid,
                                         self.canvas.repeat_connector,
-                                        shape_tool,
+                                        self.canvas.repeat_shape,
                                         self.active_tool,
                                     ) {
                                         match action {
                                             ToolsAction::SetActiveTool(tool) => {
                                                 self.active_tool = tool;
+                                                // 选择工具：空白处拖拽用于框选多个节点，不画矩形。
+                                                self.canvas.shape_draw_mode = false;
+                                                self.canvas.lasso_mode = false;
                                             }
-                                            ToolsAction::Select | ToolsAction::LassoSelect => {
+                                            ToolsAction::Select => {
                                                 self.canvas.clear_selection();
+                                                self.canvas.lasso_mode = false;
+                                            }
+                                            ToolsAction::LassoSelect => {
+                                                // 套索选择：画布上自由圈选多个节点。
+                                                self.canvas.clear_selection();
+                                                self.canvas.lasso_mode = true;
                                             }
                                             ToolsAction::SelectAll => {
+                                                self.canvas.lasso_mode = false;
                                                 self.canvas.select_all(&self.graph)
                                             }
                                             ToolsAction::SelectAllEdges => {
+                                                self.canvas.lasso_mode = false;
                                                 self.canvas.clear_selection();
                                                 self.canvas.selected_edge =
                                                     self.graph.edges().first().cloned();
@@ -165,130 +212,72 @@ impl ArchitectureDialog {
                                                     .next()
                                                     .copied();
                                             }
-                                            ToolsAction::MoreSelections => {}
                                             ToolsAction::Shape(tool) => {
+                                                // 激活形状工具并进入画布绘制模式：在空白处拖拽即可画出对应形状。
+                                                self.active_tool = ActiveTool::Shape;
+                                                self.canvas.shape_draw_mode = true;
+                                                self.canvas.lasso_mode = false;
+                                                self.canvas.free_arrow_mode = false;
+                                                self.canvas.freehand_mode = false;
+                                                self.canvas.curve_mode = false;
                                                 self.shape_tool = match tool {
                                                     ShapeTool::Rect => 0,
                                                     ShapeTool::Ellipse => 1,
                                                     ShapeTool::Line => 2,
                                                     ShapeTool::Bezier => 3,
                                                 };
-                                                let (text, shape, size) = match tool {
-                                                    ShapeTool::Rect => (
-                                                        "矩形",
-                                                        markd_ui_architecture::NodeShape::Rect,
-                                                        egui::vec2(140.0, 60.0),
-                                                    ),
-                                                    ShapeTool::Ellipse => (
-                                                        "椭圆",
-                                                        markd_ui_architecture::NodeShape::Ellipse,
-                                                        egui::vec2(100.0, 100.0),
-                                                    ),
-                                                    ShapeTool::Line => (
-                                                        "线条",
-                                                        markd_ui_architecture::NodeShape::Rect,
-                                                        egui::vec2(120.0, 8.0),
-                                                    ),
-                                                    ShapeTool::Bezier => (
-                                                        "曲线",
-                                                        markd_ui_architecture::NodeShape::Rect,
-                                                        egui::vec2(140.0, 12.0),
-                                                    ),
+                                                self.canvas.shape_draw_kind = match tool {
+                                                    ShapeTool::Rect => {
+                                                        markd_ui_architecture::NodeShape::Rounded
+                                                    }
+                                                    ShapeTool::Ellipse => {
+                                                        markd_ui_architecture::NodeShape::Ellipse
+                                                    }
+                                                    ShapeTool::Line | ShapeTool::Bezier => {
+                                                        markd_ui_architecture::NodeShape::Rect
+                                                    }
                                                 };
-                                                self.canvas.add_preset_node(
-                                                    &mut self.graph,
-                                                    text,
-                                                    shape,
-                                                    size,
-                                                    Default::default(),
-                                                    None,
-                                                );
                                             }
                                             ToolsAction::RepeatShape => {
-                                                let shape = match shape_tool {
-                                                    ShapeTool::Ellipse => (
-                                                        "椭圆",
-                                                        markd_ui_architecture::NodeShape::Ellipse,
-                                                        egui::vec2(100.0, 100.0),
-                                                    ),
-                                                    ShapeTool::Line => (
-                                                        "线条",
-                                                        markd_ui_architecture::NodeShape::Rect,
-                                                        egui::vec2(120.0, 8.0),
-                                                    ),
-                                                    ShapeTool::Bezier => (
-                                                        "曲线",
-                                                        markd_ui_architecture::NodeShape::Rect,
-                                                        egui::vec2(140.0, 12.0),
-                                                    ),
-                                                    ShapeTool::Rect => (
-                                                        "矩形",
-                                                        markd_ui_architecture::NodeShape::Rect,
-                                                        egui::vec2(140.0, 60.0),
-                                                    ),
-                                                };
-                                                self.canvas.add_preset_node(
-                                                    &mut self.graph,
-                                                    shape.0,
-                                                    shape.1,
-                                                    shape.2,
-                                                    Default::default(),
-                                                    None,
-                                                );
+                                                // 切换"重复当前工具"：勾开画完保持绘制模式，关闭则画完退出。
+                                                self.canvas.repeat_shape =
+                                                    !self.canvas.repeat_shape;
                                             }
                                             ToolsAction::InsertText => {
                                                 // 激活文本工具并插入纯文本节点、立即进入画布内联编辑。
                                                 self.active_tool = ActiveTool::Text;
+                                                self.canvas.shape_draw_mode = false;
+                                                self.canvas.lasso_mode = false;
                                                 let id = self.canvas.add_node_at_center(
                                                     &mut self.graph,
                                                     "",
                                                     markd_ui_architecture::NodeShape::Text,
                                                 );
+                                                // 套用文本菜单当前的尺寸/换行策略作为新节点默认值。
+                                                if let Some(node) = self.graph.node_mut(id) {
+                                                    node.text_auto_size =
+                                                        self.text_auto_size.unwrap_or(true);
+                                                    node.text_wrap = self.auto_wrap.unwrap_or(true);
+                                                }
                                                 self.canvas.start_editing(&self.graph, id);
                                             }
-                                            ToolsAction::TextNoAutoSize => self.auto_wrap = false,
+                                            ToolsAction::TextNoAutoSize => {
+                                                // 固定尺寸：切策略但保留用户设定的尺寸。
+                                                self.apply_text_size_mode(false, style);
+                                            }
                                             ToolsAction::TextFitToText => {
-                                                let ids: Vec<_> = self
-                                                    .canvas
-                                                    .selected_nodes
-                                                    .iter()
-                                                    .copied()
-                                                    .collect();
-                                                if !ids.is_empty() {
-                                                    self.canvas.push_history(&self.graph);
-                                                    for id in ids {
-                                                        if let Some(node) = self.graph.node_mut(id)
-                                                        {
-                                                            let font = node
-                                                                .style
-                                                                .font_size
-                                                                .unwrap_or(style.font_size)
-                                                                .clamp(8.0, 72.0);
-                                                            let cols = node
-                                                                .text
-                                                                .lines()
-                                                                .map(|line| line.chars().count())
-                                                                .max()
-                                                                .unwrap_or(1)
-                                                                .max(1)
-                                                                as f32;
-                                                            let rows =
-                                                                node.text.lines().count().max(1)
-                                                                    as f32;
-                                                            node.size = egui::vec2(
-                                                                (cols * font * 0.95 + 24.0)
-                                                                    .clamp(60.0, 480.0),
-                                                                (rows * font * 1.5 + 16.0)
-                                                                    .clamp(32.0, 320.0),
-                                                            );
-                                                        }
-                                                    }
-                                                }
+                                                // 贴合文字：切策略并立即按内容调整尺寸。
+                                                self.apply_text_size_mode(true, style);
                                             }
                                             ToolsAction::ToggleAutoWrap => {
-                                                self.auto_wrap = !self.auto_wrap;
+                                                // 自动换行：切换并应用到已选文本节点。
+                                                let wrap = !self.auto_wrap.unwrap_or(true);
+                                                self.apply_text_wrap(wrap);
                                             }
                                             ToolsAction::Connector(tool) => {
+                                                self.active_tool = ActiveTool::Connector;
+                                                self.canvas.shape_draw_mode = false;
+                                                self.canvas.lasso_mode = false;
                                                 self.connector_tool = match tool {
                                                     ConnectorTool::Connector => 0,
                                                     ConnectorTool::Curved => 1,

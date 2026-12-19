@@ -125,8 +125,14 @@ impl ArchitectureCanvas {
                     edit_box = edit_box.clip_text(true);
                 }
                 let response = editor_ui.add_sized(code_rect.size(), edit_box);
-                response.request_focus();
-                confirm = response.lost_focus();
+                // 关键：request_focus() 内部会 interrupt_ime()（egui 0.37）。
+                // 每帧无条件调用会不断打断中文输入法的拼音组合，按空格选词时
+                // preedit 被清空 → buffer 变空 → 文字消失。只在尚未聚焦时请求一次。
+                if !response.has_focus() {
+                    response.request_focus();
+                }
+                confirm = editor_ui.input(|i| i.key_pressed(Key::Enter));
+                cancel = editor_ui.input(|i| i.key_pressed(Key::Escape));
             } else {
                 let text_align = match text_align {
                     crate::TextAlignH::Left => egui::Align2::LEFT_CENTER,
@@ -150,9 +156,14 @@ impl ArchitectureCanvas {
                             .text_color(text_color)
                             .align(text_align),
                     );
-                    response.request_focus();
-                    confirm =
-                        response.lost_focus() || editor_ui.input(|i| i.key_pressed(Key::Enter));
+                    // 关键：request_focus() 会 interrupt_ime()（egui 0.37）。
+                    // 每帧无条件调用会打断中文输入法组合，按空格选词时 preedit 被清空，
+                    // 文字消失。只在未聚焦时请求一次，让 IME 组合得以完整进行。
+                    if !response.has_focus() {
+                        response.request_focus();
+                    }
+                    // 提交只认显式 Enter；点击画布别处由 interaction 的 commit_editing 处理。
+                    confirm = editor_ui.input(|i| i.key_pressed(Key::Enter));
                     cancel = editor_ui.input(|i| i.key_pressed(Key::Escape));
                 }
             }
@@ -167,6 +178,11 @@ impl ArchitectureCanvas {
             self.push_history(graph);
             if let Some(node) = graph.node_mut(id) {
                 node.text = text;
+                // 贴合文字策略：提交时按内容自动调整文本框尺寸；
+                // 固定尺寸策略则保留用户设定尺寸，只更新文字。
+                if node.text_auto_size && !node.is_code_block {
+                    node.fit_size_to_text(style.font_size);
+                }
             }
             self.editing = None;
         }

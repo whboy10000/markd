@@ -133,6 +133,14 @@ impl ArchitectureGraph {
                     node.text.replace('\n', "\\n")
                 ));
             }
+            // 文本节点尺寸/换行策略：与默认值不同的才写，保持老文档兼容。
+            if !node.is_code_block && (!node.text_auto_size || !node.text_wrap) {
+                lines.push(format!(
+                    "@textopts {local} {} {}",
+                    if node.text_auto_size { "fit" } else { "fixed" },
+                    if node.text_wrap { "on" } else { "off" },
+                ));
+            }
             if let Some(glyph) = node.glyph {
                 lines.push(format!("@glyph {local} {}", glyph.as_token()));
             }
@@ -282,6 +290,7 @@ impl ArchitectureGraph {
         let mut group_lines: Vec<(&str, bool, Vec<&str>, String)> = Vec::new();
         let mut style_lines: Vec<(&str, NodeStyleOverride)> = Vec::new();
         let mut code_lines: Vec<(&str, String, bool, bool, String)> = Vec::new();
+        let mut textopts_lines: Vec<(&str, bool, bool)> = Vec::new();
         let mut glyph_lines: Vec<(&str, crate::ShapeGlyph)> = Vec::new();
         let mut bpmn_lines: Vec<(&str, &str)> = Vec::new();
         let mut dataviz_lines: Vec<(&str, &str)> = Vec::new();
@@ -425,6 +434,15 @@ impl ArchitectureGraph {
                         wrap == "on",
                         text.replace("\\n", "\n"),
                     ));
+                }
+                Some("@textopts") => {
+                    let mut p = line.splitn(4, ' ');
+                    p.next();
+                    let (Some(local), Some(size_mode), Some(wrap)) = (p.next(), p.next(), p.next())
+                    else {
+                        continue;
+                    };
+                    textopts_lines.push((local, size_mode == "fit", wrap == "on"));
                 }
                 Some("@glyph") => {
                     let mut p = line.splitn(3, ' ');
@@ -581,6 +599,14 @@ impl ArchitectureGraph {
                     node.code_word_wrap = wrap;
                     node.text = text;
                 }
+            }
+        }
+        for (local, auto_size, wrap) in textopts_lines {
+            if let Some(id) = ids.get(local)
+                && let Some(node) = graph.node_mut(*id)
+            {
+                node.text_auto_size = auto_size;
+                node.text_wrap = wrap;
             }
         }
         for (local, glyph) in glyph_lines {

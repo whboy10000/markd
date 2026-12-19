@@ -580,6 +580,11 @@ pub struct ArchNode {
     pub code_language: String,
     pub code_show_line_numbers: bool,
     pub code_word_wrap: bool,
+    /// 文本节点尺寸策略：true=根据文字自动调整文本框大小，false=固定尺寸不自动调整。
+    /// 仅影响普通文本节点的编辑提交与换行绘制；代码块走 code_word_wrap。
+    pub text_auto_size: bool,
+    /// 文本节点自动换行：true=按文本框宽度折行，false=不换行（可横向溢出）。
+    pub text_wrap: bool,
     /// 基本图形形状：Some 时按参数化 glyph 绘制，None 时走 shape 默认绘制。
     pub glyph: Option<crate::ShapeGlyph>,
     /// BPMN 图标名（对应 markd-ui-icons 图集里的名字）。
@@ -602,6 +607,8 @@ impl ArchNode {
             code_language: "Plain Text".to_string(),
             code_show_line_numbers: false,
             code_word_wrap: false,
+            text_auto_size: true,
+            text_wrap: true,
             glyph: None,
             bpmn: None,
             dataviz: None,
@@ -614,6 +621,26 @@ impl ArchNode {
 
     pub fn center(&self) -> Vec2 {
         self.pos + self.size * 0.5
+    }
+
+    /// 根据当前文字把文本框调整到贴合内容的尺寸（"根据文字自动调整文本框大小"）。
+    /// `base_font` 是主题默认字号；节点可用 style.font_size 覆盖。
+    /// 返回调整后的尺寸，便于测试与调用方判断。
+    pub fn fit_size_to_text(&mut self, base_font: f32) -> Vec2 {
+        let font = self.style.font_size.unwrap_or(base_font).clamp(8.0, 72.0);
+        let cols = self
+            .text
+            .lines()
+            .map(|line| line.chars().count())
+            .max()
+            .unwrap_or(1)
+            .max(1) as f32;
+        let rows = self.text.lines().count().max(1) as f32;
+        self.size = egui::vec2(
+            (cols * font * 0.95 + 24.0).clamp(60.0, 480.0),
+            (rows * font * 1.5 + 16.0).clamp(32.0, 320.0),
+        );
+        self.size
     }
 
     /// 命中检测按真实形状算：菱形/椭圆不会让四个角也能点中。

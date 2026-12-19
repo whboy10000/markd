@@ -17,42 +17,23 @@ fn menu_icon_item(
 
 /// 纯文字下拉工具按钮；`active=true` 时无论悬浮与否都持久高亮（`TYPO_TILE_ACTIVE`）。
 /// 返回按钮响应，供调用方检测点击以切换单选工具。
-pub(crate) fn tools_menu_button<R>(
-    ui: &mut egui::Ui,
-    label: &str,
-    id: &'static str,
-    active: bool,
-    content: impl FnOnce(&mut egui::Ui) -> R,
-) -> egui::Response {
-    let response = ui.scope(|ui| {
-        // 选中态：inactive 也着色，鼠标离开后仍保持高亮。
-        ui.visuals_mut().widgets.inactive.bg_fill = if active {
-            TYPO_TILE_ACTIVE
-        } else {
-            egui::Color32::TRANSPARENT
-        };
-        ui.visuals_mut().widgets.hovered.bg_fill = TYPO_TILE_ACTIVE;
-        ui.visuals_mut().widgets.active.bg_fill = TYPO_TILE_ACTIVE;
-        let (response, _) = ui
-            .push_id(id, |ui| {
-                egui::containers::menu::MenuButton::from_button(
-                    egui::Button::new(label)
-                        .min_size(egui::vec2(TOOLS_BTN_W, TOOLS_BTN_H))
-                        .frame(false),
-                )
-                .ui(ui, content)
-            })
-            .inner;
-        let rect = response.rect;
-        ui.painter().rect_stroke(
-            rect,
-            3.0,
-            egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
-            egui::StrokeKind::Inside,
-        );
-        response
-    });
-    response.inner
+/// 下拉菜单里的「手绘图标 + 文字」条目；图标由 draw_ribbon_icon 即时绘制。
+fn menu_drawn_item(ui: &mut egui::Ui, glyph: &str, label: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(180.0, 22.0), egui::Sense::click());
+    let icon_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 11.0, rect.center().y),
+        egui::vec2(16.0, 16.0),
+    );
+    let fg = ui.visuals().widgets.active.fg_stroke.color;
+    draw_ribbon_icon(ui.painter(), icon_rect, glyph, fg);
+    ui.painter().text(
+        egui::pos2(rect.left() + 26.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(12.0),
+        fg,
+    );
+    response.clicked()
 }
 
 /// 三分区工具按钮：左侧 SVG 图标 + 中间文字是主按钮（点击触发动作），
@@ -148,7 +129,7 @@ pub(crate) fn tools_icon_text_menu_button<R>(
         fg,
     );
     (
-        main_resp.on_hover_text(format!("{label}")),
+        main_resp.on_hover_text(label.to_string()),
         menu_resp.on_hover_text(format!("{label}选项")),
         inner,
     )
@@ -161,7 +142,7 @@ pub(crate) fn tools_box(
     auto_wrap: bool,
     auto_avoid: bool,
     repeat_connector: bool,
-    shape_tool: ShapeTool,
+    repeat_shape: bool,
     active_tool: ActiveTool,
 ) -> Option<ToolsAction> {
     let mut action = None;
@@ -187,57 +168,70 @@ pub(crate) fn tools_box(
         let ui = &mut box_ui;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
-            let select_resp = tools_menu_button(
+            let (select_main, _select_menu, _) = tools_icon_text_menu_button(
                 ui,
-                "选择  ▾",
+                icon_cache,
                 "tools_select",
+                "arch:pointer-2",
+                "选择",
+                egui::vec2(TOOLS_BTN_W, TOOLS_BTN_H),
                 active_tool == ActiveTool::Select,
-                |ui| {
+                |ui, icon_cache| {
                     ui.set_width(190.0);
-                    for (label, kind) in [
-                        ("选择", ToolsAction::Select),
-                        ("套索选择", ToolsAction::LassoSelect),
-                        ("选中全部", ToolsAction::SelectAll),
-                        ("选中所有连接线", ToolsAction::SelectAllEdges),
-                        ("选中所有形状", ToolsAction::SelectAllShapes),
-                        ("选中所有文本框", ToolsAction::SelectAllText),
-                        ("更多选择", ToolsAction::MoreSelections),
+                    // 前两项用编译期嵌入的 SVG；后三项手绘虚线框图标。
+                    if menu_icon_item(ui, icon_cache, "arch:pointer-2", "选择") {
+                        action = Some(ToolsAction::Select);
+                    }
+                    if menu_icon_item(ui, icon_cache, "arch:taosuo-line", "套索选择") {
+                        action = Some(ToolsAction::LassoSelect);
+                    }
+                    for (label, glyph, kind) in [
+                        ("选中全部", "选全部", ToolsAction::SelectAll),
+                        ("选中所有连接线", "选连线", ToolsAction::SelectAllEdges),
+                        ("选中所有形状", "选形状", ToolsAction::SelectAllShapes),
+                        ("选中所有文本框", "选文本", ToolsAction::SelectAllText),
                     ] {
-                        if ui.button(label).clicked() {
+                        if menu_drawn_item(ui, glyph, label) {
                             action = Some(kind);
                         }
                     }
+                    // “更多选择”暂不需要，已移除。
                 },
             );
-            if select_resp.clicked() {
+            // 选择按钮主体点击 = 激活选择工具（进入拖拽画圆角矩形模式）。
+            if select_main.clicked() {
                 action = Some(ToolsAction::SetActiveTool(ActiveTool::Select));
             }
-            let shape_resp = tools_menu_button(
+            let (shape_main, _shape_menu, _) = tools_icon_text_menu_button(
                 ui,
-                "形状  ▾",
+                icon_cache,
                 "tools_shape",
+                "arch:shape-roundrect",
+                "形状",
+                egui::vec2(TOOLS_BTN_W, TOOLS_BTN_H),
                 active_tool == ActiveTool::Shape,
-                |ui| {
+                |ui, _icon_cache| {
                     ui.set_width(190.0);
-                    for (label, shape) in [
-                        ("矩形工具", ShapeTool::Rect),
-                        ("椭圆工具", ShapeTool::Ellipse),
-                        ("线条工具", ShapeTool::Line),
-                        ("贝塞尔曲线工具", ShapeTool::Bezier),
+                    for (glyph, label, shape) in [
+                        ("形矩形", "矩形工具", ShapeTool::Rect),
+                        ("形椭圆", "椭圆工具", ShapeTool::Ellipse),
+                        ("形线条", "线条工具", ShapeTool::Line),
+                        ("形贝塞尔", "贝塞尔曲线工具", ShapeTool::Bezier),
                     ] {
-                        if ui.button(label).clicked() {
+                        if menu_drawn_item(ui, glyph, label) {
                             action = Some(ToolsAction::Shape(shape));
                         }
                     }
                     ui.separator();
-                    let mut repeat = shape_tool == ShapeTool::Rect;
+                    let mut repeat = repeat_shape;
                     if ui.checkbox(&mut repeat, "重复当前工具").clicked() {
                         action = Some(ToolsAction::RepeatShape);
                     }
                 },
             );
-            if shape_resp.clicked() {
-                action = Some(ToolsAction::SetActiveTool(ActiveTool::Shape));
+            // 形状按钮主体点击 = 激活形状工具并进入绘制模式（默认圆角矩形）。
+            if shape_main.clicked() {
+                action = Some(ToolsAction::Shape(ShapeTool::Rect));
             }
         });
         ui.horizontal(|ui| {
@@ -252,10 +246,10 @@ pub(crate) fn tools_box(
                 active_tool == ActiveTool::Text,
                 |ui, _icon_cache| {
                     ui.set_width(210.0);
-                    if ui.button("不自动调整文本框大小").clicked() {
+                    if menu_drawn_item(ui, "文本固定", "不自动调整文本框大小") {
                         action = Some(ToolsAction::TextNoAutoSize);
                     }
-                    if ui.button("根据文字调整文本框大小").clicked() {
+                    if menu_drawn_item(ui, "文本适应", "根据文字调整文本框大小") {
                         action = Some(ToolsAction::TextFitToText);
                     }
                     ui.separator();

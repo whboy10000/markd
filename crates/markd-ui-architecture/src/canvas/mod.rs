@@ -167,6 +167,15 @@ enum DragState {
         start: Vec2,
         current: Vec2,
     },
+    /// 选择工具下拖拽画圆角矩形：起点固定，终点随指针，实时预览。
+    ShapeDraw {
+        start: Vec2,
+        current: Vec2,
+    },
+    /// 套索选择中：逐点记录自由轨迹，松手后按多边形选中节点。
+    Lasso {
+        points: Vec<Vec2>,
+    },
     /// 拖动折叠组卡片，整组节点一起移动。
     Group {
         id: GroupId,
@@ -293,6 +302,14 @@ pub struct ArchitectureCanvas {
     pub freehand_mode: bool,
     /// 曲线连接线工具：在画布空白处一拉即成平滑 S 形曲线。
     pub curve_mode: bool,
+    /// 形状工具：在画布空白处拖拽绘制形状。
+    pub shape_draw_mode: bool,
+    /// 当前绘制的形状类型（矩形工具=圆角矩形，椭圆/线条/曲线各有对应形态）。
+    pub shape_draw_kind: crate::NodeShape,
+    /// 形状工具画完一个后是否保持激活（"重复当前工具"）。
+    pub repeat_shape: bool,
+    /// 套索选择：自由圈选节点，松手后选中多边形内的所有节点。
+    pub lasso_mode: bool,
     selected_free_arrow: Option<usize>,
     /// 当前选中的手绘草图下标。
     selected_sketch: Option<usize>,
@@ -358,6 +375,11 @@ impl Default for ArchitectureCanvas {
             free_arrow_mode: false,
             freehand_mode: false,
             curve_mode: false,
+            // 默认关闭：选择工具下空白处拖拽用于框选多个节点（经典编辑器行为）。
+            shape_draw_mode: false,
+            shape_draw_kind: crate::NodeShape::Rounded,
+            repeat_shape: true,
+            lasso_mode: false,
             selected_free_arrow: None,
             selected_sketch: None,
             selected_curve: None,

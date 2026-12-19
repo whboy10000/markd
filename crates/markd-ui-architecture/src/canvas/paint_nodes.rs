@@ -346,7 +346,9 @@ impl ArchitectureCanvas {
             TextDirection::VerticalLtr => text.chars().map(|c| c.to_string()).collect(),
             TextDirection::VerticalRtl => text.chars().rev().map(|c| c.to_string()).collect(),
         };
-        let wrap = if direction == TextDirection::Horizontal {
+        // 自动换行：关闭时不限制行宽（`layout_text` 得到 INFINITY 即单行不折行）。
+        // 代码块走自己的 code_word_wrap 分支，这里只处理普通节点。
+        let wrap = if direction == TextDirection::Horizontal && node.text_wrap {
             (rect.width() - style.node_padding * 2.0 * zoom).max(24.0)
         } else {
             f32::INFINITY

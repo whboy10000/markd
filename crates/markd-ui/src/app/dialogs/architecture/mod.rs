@@ -84,7 +84,6 @@ pub(crate) enum ToolsAction {
     SelectAllEdges,
     SelectAllShapes,
     SelectAllText,
-    MoreSelections,
     Shape(ShapeTool),
     RepeatShape,
     InsertText,
