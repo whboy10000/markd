@@ -15,14 +15,22 @@ fn menu_icon_item(
         .clicked()
 }
 
+/// 纯文字下拉工具按钮；`active=true` 时无论悬浮与否都持久高亮（`TYPO_TILE_ACTIVE`）。
+/// 返回按钮响应，供调用方检测点击以切换单选工具。
 pub(crate) fn tools_menu_button<R>(
     ui: &mut egui::Ui,
     label: &str,
     id: &'static str,
+    active: bool,
     content: impl FnOnce(&mut egui::Ui) -> R,
-) {
-    ui.scope(|ui| {
-        ui.visuals_mut().widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
+) -> egui::Response {
+    let response = ui.scope(|ui| {
+        // 选中态：inactive 也着色，鼠标离开后仍保持高亮。
+        ui.visuals_mut().widgets.inactive.bg_fill = if active {
+            TYPO_TILE_ACTIVE
+        } else {
+            egui::Color32::TRANSPARENT
+        };
         ui.visuals_mut().widgets.hovered.bg_fill = TYPO_TILE_ACTIVE;
         ui.visuals_mut().widgets.active.bg_fill = TYPO_TILE_ACTIVE;
         let (response, _) = ui
@@ -42,11 +50,14 @@ pub(crate) fn tools_menu_button<R>(
             egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
             egui::StrokeKind::Inside,
         );
+        response
     });
+    response.inner
 }
 
-/// 三分区工具按钮：左侧 SVG 图标、中间文字、右侧下拉三角。
-/// `dark_active=true` 时悬浮/点击走深色背景 + 反白前景；否则用浅色激活态。
+/// 三分区工具按钮：左侧 SVG 图标 + 中间文字是主按钮（点击触发动作），
+/// 右侧倒三角是独立的菜单按钮（点击展开下拉）。返回 (主按钮响应, 菜单响应, 菜单内容)。
+/// `active=true` 时无论悬浮与否都持久高亮 `TYPO_TILE_ACTIVE`（四按钮统一）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tools_icon_text_menu_button<R>(
     ui: &mut egui::Ui,
@@ -55,30 +66,45 @@ pub(crate) fn tools_icon_text_menu_button<R>(
     icon_key: &'static str,
     label: &str,
     size: egui::Vec2,
-    dark_active: bool,
+    active: bool,
     content: impl FnOnce(&mut egui::Ui, &mut markd_ui_icons::icons::IconCache) -> R,
-) -> (egui::Response, Option<egui::InnerResponse<R>>) {
-    let (response, inner) = ui
+) -> (
+    egui::Response,
+    egui::Response,
+    Option<egui::InnerResponse<R>>,
+) {
+    let caret_w = 14.0;
+    // 两个交互区：左侧主按钮占满剩余宽度，右侧窄条是菜单按钮。
+    let (main_resp, menu_resp, inner) = ui
         .push_id(id, |ui| {
-            egui::containers::menu::MenuButton::from_button(
-                egui::Button::new("").min_size(size).frame(false),
-            )
-            .ui(ui, |ui| content(ui, cache))
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                let main = ui.add_sized(
+                    egui::vec2(size.x - caret_w, size.y),
+                    egui::Button::new("").frame(false),
+                );
+                let (menu, inner) = egui::containers::menu::MenuButton::from_button(
+                    egui::Button::new("")
+                        .min_size(egui::vec2(caret_w, size.y))
+                        .frame(false),
+                )
+                .ui(ui, |ui| content(ui, cache));
+                (main, menu, inner)
+            })
+            .inner
         })
         .inner;
-    let rect = response.rect;
-    let pressed =
-        response.clicked() || response.is_pointer_button_down_on() || response.has_focus();
-    let active = dark_active && (pressed || response.hovered());
-    let fill = if dark_active {
-        if active {
-            TOOL_BTN_DARK_ACTIVE
-        } else {
-            TYPO_TILE_BG
-        }
-    } else if pressed {
-        TYPO_ALIGN_ACTIVE
-    } else if response.hovered() {
+
+    // 整个控件用一块背景 + 边框包起来，视觉上仍是一个按钮。
+    let rect = egui::Rect::from_min_size(
+        main_resp.rect.min,
+        egui::vec2(main_resp.rect.width() + menu_resp.rect.width(), size.y),
+    );
+    let any_hover = main_resp.hovered() || menu_resp.hovered();
+    let any_pressed =
+        main_resp.is_pointer_button_down_on() || menu_resp.is_pointer_button_down_on();
+    // 选中：始终高亮；未选中：悬浮/按下才高亮，离开恢复透明。
+    let fill = if active || any_hover || any_pressed {
         TYPO_TILE_ACTIVE
     } else {
         TYPO_TILE_BG
@@ -91,11 +117,8 @@ pub(crate) fn tools_icon_text_menu_button<R>(
         egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
         egui::StrokeKind::Inside,
     );
-    let fg = if active {
-        TOOL_BTN_DARK_FG
-    } else {
-        ui.visuals().widgets.active.fg_stroke.color
-    };
+    // 激活背景是浅色，前景保持默认深色即可。
+    let fg = ui.visuals().widgets.active.fg_stroke.color;
     let icon = (rect.height() * 0.68).min(16.0);
     let icon_x = rect.left() + 3.0 + icon * 0.5;
     cache.paint_ui(
@@ -105,7 +128,6 @@ pub(crate) fn tools_icon_text_menu_button<R>(
         icon,
         fg,
     );
-    let caret_w = 12.0;
     let text_left = icon_x + icon * 0.5 + 2.0;
     let text_right = rect.right() - caret_w;
     painter.text(
@@ -125,7 +147,11 @@ pub(crate) fn tools_icon_text_menu_button<R>(
         10.0,
         fg,
     );
-    (response.on_hover_text(format!("{label}选项")), inner)
+    (
+        main_resp.on_hover_text(format!("{label}")),
+        menu_resp.on_hover_text(format!("{label}选项")),
+        inner,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -136,6 +162,7 @@ pub(crate) fn tools_box(
     auto_avoid: bool,
     repeat_connector: bool,
     shape_tool: ShapeTool,
+    active_tool: ActiveTool,
 ) -> Option<ToolsAction> {
     let mut action = None;
     let (rect, _) =
@@ -160,51 +187,69 @@ pub(crate) fn tools_box(
         let ui = &mut box_ui;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
-            tools_menu_button(ui, "选择  ▾", "tools_select", |ui| {
-                ui.set_width(190.0);
-                for (label, kind) in [
-                    ("选择", ToolsAction::Select),
-                    ("套索选择", ToolsAction::LassoSelect),
-                    ("选中全部", ToolsAction::SelectAll),
-                    ("选中所有连接线", ToolsAction::SelectAllEdges),
-                    ("选中所有形状", ToolsAction::SelectAllShapes),
-                    ("选中所有文本框", ToolsAction::SelectAllText),
-                    ("更多选择", ToolsAction::MoreSelections),
-                ] {
-                    if ui.button(label).clicked() {
-                        action = Some(kind);
+            let select_resp = tools_menu_button(
+                ui,
+                "选择  ▾",
+                "tools_select",
+                active_tool == ActiveTool::Select,
+                |ui| {
+                    ui.set_width(190.0);
+                    for (label, kind) in [
+                        ("选择", ToolsAction::Select),
+                        ("套索选择", ToolsAction::LassoSelect),
+                        ("选中全部", ToolsAction::SelectAll),
+                        ("选中所有连接线", ToolsAction::SelectAllEdges),
+                        ("选中所有形状", ToolsAction::SelectAllShapes),
+                        ("选中所有文本框", ToolsAction::SelectAllText),
+                        ("更多选择", ToolsAction::MoreSelections),
+                    ] {
+                        if ui.button(label).clicked() {
+                            action = Some(kind);
+                        }
                     }
-                }
-            });
-            tools_menu_button(ui, "形状  ▾", "tools_shape", |ui| {
-                ui.set_width(190.0);
-                for (label, shape) in [
-                    ("矩形工具", ShapeTool::Rect),
-                    ("椭圆工具", ShapeTool::Ellipse),
-                    ("线条工具", ShapeTool::Line),
-                    ("贝塞尔曲线工具", ShapeTool::Bezier),
-                ] {
-                    if ui.button(label).clicked() {
-                        action = Some(ToolsAction::Shape(shape));
+                },
+            );
+            if select_resp.clicked() {
+                action = Some(ToolsAction::SetActiveTool(ActiveTool::Select));
+            }
+            let shape_resp = tools_menu_button(
+                ui,
+                "形状  ▾",
+                "tools_shape",
+                active_tool == ActiveTool::Shape,
+                |ui| {
+                    ui.set_width(190.0);
+                    for (label, shape) in [
+                        ("矩形工具", ShapeTool::Rect),
+                        ("椭圆工具", ShapeTool::Ellipse),
+                        ("线条工具", ShapeTool::Line),
+                        ("贝塞尔曲线工具", ShapeTool::Bezier),
+                    ] {
+                        if ui.button(label).clicked() {
+                            action = Some(ToolsAction::Shape(shape));
+                        }
                     }
-                }
-                ui.separator();
-                let mut repeat = shape_tool == ShapeTool::Rect;
-                if ui.checkbox(&mut repeat, "重复当前工具").clicked() {
-                    action = Some(ToolsAction::RepeatShape);
-                }
-            });
+                    ui.separator();
+                    let mut repeat = shape_tool == ShapeTool::Rect;
+                    if ui.checkbox(&mut repeat, "重复当前工具").clicked() {
+                        action = Some(ToolsAction::RepeatShape);
+                    }
+                },
+            );
+            if shape_resp.clicked() {
+                action = Some(ToolsAction::SetActiveTool(ActiveTool::Shape));
+            }
         });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
-            tools_icon_text_menu_button(
+            let (text_main, _text_menu, _) = tools_icon_text_menu_button(
                 ui,
                 icon_cache,
                 "tools_text",
                 "arch:text",
                 "文本",
                 egui::vec2(TOOLS_BTN_W, TOOLS_BTN_H),
-                true, // 悬浮/点击变深色
+                active_tool == ActiveTool::Text,
                 |ui, _icon_cache| {
                     ui.set_width(210.0);
                     if ui.button("不自动调整文本框大小").clicked() {
@@ -220,14 +265,18 @@ pub(crate) fn tools_box(
                     }
                 },
             );
-            tools_icon_text_menu_button(
+            // 左侧主体点击 = 激活文本工具并插入纯文本节点；右侧三角仍展开菜单。
+            if text_main.clicked() {
+                action = Some(ToolsAction::InsertText);
+            }
+            let (conn_main, _conn_menu, _) = tools_icon_text_menu_button(
                 ui,
                 icon_cache,
                 "tools_connector",
                 "arch:line",
                 "连接线",
                 egui::vec2(TOOLS_BTN_W, TOOLS_BTN_H),
-                false, // 连接线按钮保持原浅色激活态
+                active_tool == ActiveTool::Connector,
                 |ui, icon_cache| {
                     ui.set_width(190.0);
                     // 图标均为编译期嵌入的 SVG（见 markd-ui-icons 的 architecture_icon_bytes）。
@@ -235,7 +284,7 @@ pub(crate) fn tools_box(
                     for (label, icon, connector) in [
                         ("连接线", "arch:line", ConnectorTool::Connector),
                         ("曲线连接线", "arch:vector-spline", ConnectorTool::Curved),
-                        ("自由连接线", "arch:stroke-dynamic", ConnectorTool::Freeform),
+                        ("自由连接线", "arch:infinity-2", ConnectorTool::Freeform),
                     ] {
                         if menu_icon_item(ui, icon_cache, icon, label) {
                             action = Some(ToolsAction::Connector(connector));
@@ -256,6 +305,10 @@ pub(crate) fn tools_box(
                     }
                 },
             );
+            // 连接线按钮主体点击 = 激活连接线工具。
+            if conn_main.clicked() {
+                action = Some(ToolsAction::SetActiveTool(ActiveTool::Connector));
+            }
         });
     }
     action

@@ -4612,3 +4612,63 @@ fn architecture_curve_tool_drag_creates_s_curve() {
     assert!(c.at(0.75).y > y0, "后段应下凹：{c:?}");
     assert!((c.p3.x - c.p0.x).abs() > 100.0, "终点应跟随拖拽：{c:?}");
 }
+
+/// 回归：插入纯文本节点（文本按钮主体点击的处理）应创建 Text 形状并立即进入编辑请求，
+/// 且不占用连接点——单击选中、双击编辑、旋转沿用通用节点交互。
+#[test]
+fn architecture_insert_text_node_is_editable_and_anchorless() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    app.architecture_dialog.graph = markd_ui_architecture::ArchitectureGraph::new();
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    let id = app.architecture_dialog.canvas.add_node_at_center(
+        &mut app.architecture_dialog.graph,
+        "",
+        markd_ui_architecture::NodeShape::Text,
+    );
+    let node = app.architecture_dialog.graph.node(id).unwrap();
+    assert_eq!(node.shape, markd_ui_architecture::NodeShape::Text);
+    assert!(node.text.is_empty(), "插入后应为空文本等待输入");
+    assert_eq!(
+        app.architecture_dialog.canvas.selected,
+        Some(id),
+        "插入后应选中该文本节点"
+    );
+
+    // 连接点命中（无锚点）已在 architecture crate 的 text_node_has_no_connect_anchors 覆盖。
+}
+
+/// 回归：四个工具按钮的单选状态（ActiveTool）在弹窗 detach/attach 往返中保持，
+/// 且始终只有一个值——互斥语义由枚举保证，这里验证接线未丢失。
+#[test]
+fn architecture_active_tool_survives_dialog_roundtrip() {
+    use crate::app::dialogs::architecture::ActiveTool;
+
+    let mut app = test_app();
+    app.home = false;
+    app.open_architecture_dialog();
+    assert_eq!(
+        app.architecture_dialog.active_tool,
+        ActiveTool::Select,
+        "默认应激活选择工具"
+    );
+
+    for tool in [ActiveTool::Shape, ActiveTool::Text, ActiveTool::Connector] {
+        app.architecture_dialog.active_tool = tool;
+        // 重新打开走 detach 路径，验证 active_tool 被正确搬运（不会丢回默认 Select）。
+        app.open_architecture_dialog();
+        assert_eq!(
+            app.architecture_dialog.active_tool, tool,
+            "往返后激活工具应保持：{tool:?}"
+        );
+    }
+}

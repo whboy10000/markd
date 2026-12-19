@@ -99,6 +99,10 @@ impl ArchitectureCanvas {
     ) -> Option<(NodeId, AnchorSide)> {
         let id = self.selected?;
         let node = graph.node(id)?;
+        // 纯文本节点不提供连接点：点它只会选中文字，不会拉出连线。
+        if node.shape == crate::NodeShape::Text {
+            return None;
+        }
         let screen =
             Rect::from_min_size(self.world_to_screen(min, node.pos), node.size * self.zoom)
                 .expand(4.0);
@@ -492,9 +496,10 @@ impl ArchitectureCanvas {
                 crate::paint_glyph(&painter, rect, glyph, stroke, fill);
             } else {
                 match node.shape {
+                    // 纯文本节点：不画背景/边框/阴影，只留下方统一绘制的文字。
+                    crate::NodeShape::Text => {}
                     crate::NodeShape::Rect
                     | crate::NodeShape::Rounded
-                    | crate::NodeShape::Text
                     | crate::NodeShape::Note
                     | crate::NodeShape::Cylinder
                     | crate::NodeShape::Document
@@ -516,9 +521,7 @@ impl ArchitectureCanvas {
                     | crate::NodeShape::Phase
                     | crate::NodeShape::Gate => {
                         let default_radius = match node.shape {
-                            crate::NodeShape::Rounded | crate::NodeShape::Text => {
-                                style.corner_radius
-                            }
+                            crate::NodeShape::Rounded => style.corner_radius,
                             _ => 2.0,
                         };
                         let radius = node.style.corner_radius.unwrap_or(default_radius) * scale;
@@ -885,18 +888,20 @@ impl ArchitectureCanvas {
                     // 顶部旋转手柄：短竖线 + 圆圈 + 圆内旋转箭头。
                     Self::draw_rotate_handle(&painter, pos2(sel.center().x, sel.top()), line);
                     // 四边中点外侧的圆形连接点：点击拖动即可拉出箭头连线。
-                    // 指针悬停的那个填成实心蓝，和 hover 态锚点口径一致。
-                    for (_, pos) in Self::connector_positions(sel) {
-                        let hit_pos =
-                            crate::rotate_point_by(pos, Some(node_rotation), sel.center());
-                        let hovered = hover_pos
-                            .map(|hp| (hp - hit_pos).length() <= CONNECTOR_HIT_RADIUS)
-                            .unwrap_or(false);
-                        if hovered {
-                            painter.circle_filled(pos, CONNECTOR_RADIUS, style.selection);
-                        } else {
-                            painter.circle_filled(pos, CONNECTOR_RADIUS, Color32::WHITE);
-                            painter.circle_stroke(pos, CONNECTOR_RADIUS, line);
+                    // 纯文本节点不提供连接点（用户要求"无需连接点按钮"）。
+                    if node.shape != crate::NodeShape::Text {
+                        for (_, pos) in Self::connector_positions(sel) {
+                            let hit_pos =
+                                crate::rotate_point_by(pos, Some(node_rotation), sel.center());
+                            let hovered = hover_pos
+                                .map(|hp| (hp - hit_pos).length() <= CONNECTOR_HIT_RADIUS)
+                                .unwrap_or(false);
+                            if hovered {
+                                painter.circle_filled(pos, CONNECTOR_RADIUS, style.selection);
+                            } else {
+                                painter.circle_filled(pos, CONNECTOR_RADIUS, Color32::WHITE);
+                                painter.circle_stroke(pos, CONNECTOR_RADIUS, line);
+                            }
                         }
                     }
                 }
@@ -923,6 +928,7 @@ impl ArchitectureCanvas {
             // 鼠标离开即消失，选中/编辑态让位给方形手柄与外侧连接点。
             if show_anchors
                 && !node.is_code_block
+                && node.shape != crate::NodeShape::Text
                 && hovered_id == Some(id)
                 && !is_selected
                 && !is_editing

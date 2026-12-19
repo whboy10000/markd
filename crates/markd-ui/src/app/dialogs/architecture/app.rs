@@ -9,6 +9,7 @@ impl MarkdApp {
         let format_brush = self.architecture_dialog.format_brush.take();
         let shape_tool = self.architecture_dialog.shape_tool;
         let connector_tool = self.architecture_dialog.connector_tool;
+        let active_tool = self.architecture_dialog.active_tool;
         let auto_wrap = self.architecture_dialog.auto_wrap;
         let style_preset = self.architecture_dialog.style_preset;
         let insert_kind = self.architecture_dialog.insert_kind.take();
@@ -29,6 +30,7 @@ impl MarkdApp {
             format_brush,
             shape_tool,
             connector_tool,
+            active_tool,
             auto_wrap,
             style_preset,
             insert_kind,
@@ -67,6 +69,7 @@ impl MarkdApp {
         let format_brush = self.architecture_dialog.format_brush.take();
         let shape_tool = self.architecture_dialog.shape_tool;
         let connector_tool = self.architecture_dialog.connector_tool;
+        let active_tool = self.architecture_dialog.active_tool;
         let auto_wrap = self.architecture_dialog.auto_wrap;
         let style_preset = self.architecture_dialog.style_preset;
         let insert_kind = self.architecture_dialog.insert_kind.take();
@@ -87,6 +90,7 @@ impl MarkdApp {
             format_brush,
             shape_tool,
             connector_tool,
+            active_tool,
             auto_wrap,
             style_preset,
             insert_kind,

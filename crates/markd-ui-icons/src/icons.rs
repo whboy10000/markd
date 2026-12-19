@@ -429,6 +429,7 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:stroke-dynamic" => "stroke-dynamic.svg",
         "arch:vector-bezier-circle" => "vector-bezier-circle.svg",
         "arch:text" => "text.svg",
+        "arch:infinity-2" => "infinity-2.svg",
     }
 }
 

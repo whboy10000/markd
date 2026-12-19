@@ -425,6 +425,37 @@ fn wrap_angle_handles_full_turns_and_wraparound() {
 }
 
 #[test]
+fn text_node_has_no_connect_anchors() {
+    let mut g = ArchitectureGraph::new();
+    let text = g.add_node(vec2(20.0, 40.0), "纯文本", NodeShape::Text);
+    let transform = TSTransform::IDENTITY;
+    // Text 节点四边锚点都不响应命中（点它不会拉出连线）。
+    for side in AnchorSide::all() {
+        let node = g.node(text).unwrap();
+        let anchor = anchor_pos(node, side);
+        let hit = hit_anchor(
+            &g,
+            pos2(anchor.x, anchor.y),
+            pos2(0.0, 0.0),
+            &transform,
+            9.0,
+        );
+        assert!(hit.is_none(), "Text 节点不应有连接锚点：{side:?}");
+    }
+    // 对照：普通节点仍有锚点。
+    let rect = g.add_node(vec2(300.0, 40.0), "矩形", NodeShape::Rect);
+    let anchor = anchor_pos(g.node(rect).unwrap(), AnchorSide::Right);
+    let hit = hit_anchor(
+        &g,
+        pos2(anchor.x, anchor.y),
+        pos2(0.0, 0.0),
+        &transform,
+        9.0,
+    );
+    assert_eq!(hit, Some((rect, AnchorSide::Right)));
+}
+
+#[test]
 fn hit_anchor_finds_right_side() {
     let mut g = ArchitectureGraph::new();
     let id = g.add_node(vec2(20.0, 40.0), "节点", NodeShape::Rounded);

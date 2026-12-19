@@ -116,8 +116,12 @@ impl ArchitectureDialog {
                                         self.canvas.auto_avoid,
                                         self.canvas.repeat_connector,
                                         shape_tool,
+                                        self.active_tool,
                                     ) {
                                         match action {
+                                            ToolsAction::SetActiveTool(tool) => {
+                                                self.active_tool = tool;
+                                            }
                                             ToolsAction::Select | ToolsAction::LassoSelect => {
                                                 self.canvas.clear_selection();
                                             }
@@ -231,6 +235,16 @@ impl ArchitectureDialog {
                                                     Default::default(),
                                                     None,
                                                 );
+                                            }
+                                            ToolsAction::InsertText => {
+                                                // 激活文本工具并插入纯文本节点、立即进入画布内联编辑。
+                                                self.active_tool = ActiveTool::Text;
+                                                let id = self.canvas.add_node_at_center(
+                                                    &mut self.graph,
+                                                    "",
+                                                    markd_ui_architecture::NodeShape::Text,
+                                                );
+                                                self.canvas.start_editing(&self.graph, id);
                                             }
                                             ToolsAction::TextNoAutoSize => self.auto_wrap = false,
                                             ToolsAction::TextFitToText => {

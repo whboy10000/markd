@@ -171,6 +171,21 @@ impl ArchitectureCanvas {
         self.rename_request.take()
     }
 
+    /// 让节点立即进入画布内联文字编辑（插入纯文本后直接可输入）。
+    pub fn start_editing(&mut self, graph: &ArchitectureGraph, id: NodeId) -> bool {
+        let Some(node) = graph.node(id) else {
+            return false;
+        };
+        let min = self.last_rect.map(|r| r.min).unwrap_or(egui::Pos2::ZERO);
+        self.editing = Some(super::TextEditState {
+            id,
+            buffer: node.text.clone(),
+            pos: self.world_to_screen(min, node.pos),
+        });
+        self.selected = Some(id);
+        true
+    }
+
     /// 图形库预设：放到指定世界坐标，带尺寸和样式覆盖。
     pub fn add_preset_at(
         &mut self,

@@ -192,6 +192,10 @@ pub fn hit_anchor(
     radius: f32,
 ) -> Option<(NodeId, AnchorSide)> {
     for (id, node) in graph.nodes() {
+        // 纯文本节点不提供连接锚点，点它不会拉出连线。
+        if node.shape == crate::NodeShape::Text {
+            continue;
+        }
         for side in AnchorSide::all() {
             let anchor = anchor_pos(node, side);
             let p = canvas_min + transform.mul_pos(pos2(anchor.x, anchor.y)).to_vec2();

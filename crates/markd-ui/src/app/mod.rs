@@ -282,6 +282,8 @@ struct ArchitectureDialog {
     /// Ribbon 工具下拉的当前状态。
     shape_tool: u8,
     connector_tool: u8,
+    /// 四个工具按钮的单选激活态（持久高亮）。
+    active_tool: crate::app::dialogs::architecture::ActiveTool,
     auto_wrap: bool,
     /// 当前选中的样式预设索引。
     style_preset: usize,
