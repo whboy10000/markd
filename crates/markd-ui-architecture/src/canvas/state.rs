@@ -7,6 +7,11 @@ impl ArchitectureCanvas {
         &self.guides
     }
 
+    /// 当前选中的平滑曲线下标（只读，供测试/上层判断）。
+    pub fn selected_curve_index(&self) -> Option<usize> {
+        self.selected_curve
+    }
+
     /// 每帧推进图形拖拽浮层动画：位置阻尼跟随指针，抬起进度平滑到 1，并清理过期涟漪。
     /// `dt` 是帧间隔秒数，`now` 是 egui 全局时间。
     pub fn update_ghost_anim(&mut self, pointer: Option<Pos2>, dt: f32, now: f64) {
@@ -487,6 +492,8 @@ impl ArchitectureCanvas {
         self.selected_frame = None;
         self.selected_nodes.clear();
         self.selected_free_arrow = None;
+        self.selected_sketch = None;
+        self.selected_curve = None;
     }
 
     /// 只清节点选择，保留当前选中的边（拖动拐点时用）。

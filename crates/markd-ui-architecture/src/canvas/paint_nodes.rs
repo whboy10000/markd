@@ -871,13 +871,16 @@ impl ArchitectureCanvas {
             // 双击编辑态：只画直角虚线框（不画手柄/连接点/旋转），框内是 TextEdit 光标。
             // 单击选中态：虚线框 + 8 方形手柄 + 顶部旋转手柄 + 四边外侧圆形连接点。
             // 旧的圆角实线蓝框（用户说的「蓝色圈圈」）已去掉，统一成标准图形编辑器样式。
-            let is_selected = canvas.selected == Some(id);
+            // 所有选中节点都画虚线选中框（多选可见），但手柄/旋转/连接点只画在主选中节点上，
+            // 避免多选时每节点都冒出手柄互相干扰。
+            let is_selected = canvas.selected_nodes.contains(&id) || canvas.selected == Some(id);
+            let is_primary = canvas.selected == Some(id);
             let is_editing = editing_id == Some(id);
             if is_selected || is_editing {
                 let sel = rect.expand(4.0);
                 let line = Stroke::new(1.2, style.selection);
                 Self::draw_selection_dashes(&painter, sel, line);
-                if is_selected && !is_editing {
+                if is_primary && is_selected && !is_editing {
                     // 四角 + 四边中点的方形手柄；命中逻辑对所有节点本就生效，这里只补绘制。
                     for (_, pos) in Self::resize_handle_positions(sel) {
                         let handle = Rect::from_center_size(

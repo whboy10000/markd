@@ -5119,3 +5119,244 @@ fn architecture_shape_tool_draws_shapes_by_drag() {
     let (_, _, mode) = draw_one(&mut app, &ctx, &mut frame, NodeShape::Rounded, true);
     assert!(mode, "开启重复工具后画完应保持绘制模式");
 }
+
+/// 回归：全选/套索/框选后，selected_nodes 必须包含全部目标节点（多选生效）。
+/// 此前选中框只画在主选中节点，用户误以为"只选中一个"；绘制已改为遍历 selected_nodes。
+#[test]
+fn architecture_multi_select_populates_all_selected_nodes() {
+    use markd_ui_architecture::NodeShape;
+
+    let mut app = test_app();
+    app.home = false;
+    app.open_architecture_dialog();
+    {
+        let d = &mut app.architecture_dialog;
+        d.graph = markd_ui_architecture::ArchitectureGraph::new();
+        d.graph.add_node(egui::vec2(0.0, 0.0), "A", NodeShape::Rect);
+        d.graph
+            .add_node(egui::vec2(200.0, 0.0), "B", NodeShape::Rect);
+        d.graph
+            .add_node(egui::vec2(400.0, 0.0), "C", NodeShape::Rect);
+    }
+    let total = app.architecture_dialog.graph.node_count();
+
+    // 全选 action：选中全部节点。
+    app.architecture_dialog
+        .canvas
+        .select_all(&app.architecture_dialog.graph);
+    assert_eq!(
+        app.architecture_dialog.canvas.selected_nodes.len(),
+        total,
+        "全选应选中全部 {total} 个节点"
+    );
+    assert!(
+        app.architecture_dialog.canvas.selected.is_some(),
+        "应有一个主选中节点用于手柄"
+    );
+
+    // 套索收尾的多选状态：直接验证 selected_nodes 可容纳多个且主节点是其中之一。
+    app.architecture_dialog.canvas.clear_selection();
+    let ids: Vec<_> = app
+        .architecture_dialog
+        .graph
+        .nodes()
+        .map(|(id, _)| id)
+        .collect();
+    for id in &ids {
+        app.architecture_dialog.canvas.selected_nodes.insert(*id);
+    }
+    app.architecture_dialog.canvas.selected = ids.first().copied();
+    assert_eq!(app.architecture_dialog.canvas.selected_nodes.len(), total);
+    assert!(ids.contains(&app.architecture_dialog.canvas.selected.unwrap()));
+}
+
+/// 回归：曲线连接线工具激活时，画完一条曲线后点击曲线本身应能选中并按 Delete 删除。
+/// 此前 curve_mode 分支拦截所有画布点击，永远进不到 hit_curve，导致选不中也删不掉。
+#[test]
+fn architecture_curve_can_be_selected_and_deleted_while_tool_active() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    app.architecture_dialog.graph = markd_ui_architecture::ArchitectureGraph::new();
+    // 曲线工具保持激活（模拟用户画完一条后工具仍开着）。
+    app.architecture_dialog.canvas.curve_mode = true;
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+    let min = rect.min;
+    let zoom = app.architecture_dialog.canvas.zoom;
+    let pan = app.architecture_dialog.canvas.pan;
+    let p0 = egui::pos2(min.x + 80.0, min.y + 150.0);
+    let p1 = egui::pos2(min.x + 320.0, min.y + 150.0);
+    // 画一条曲线。
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p0)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: p0,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p1)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: p1,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(app.architecture_dialog.graph.curves().len(), 1);
+
+    // 点曲线中点（曲线上的真实点，S 形中点仍在 y0 附近）以选中。
+    let mid_world = app.architecture_dialog.graph.curves()[0].at(0.5);
+    let mid_screen = egui::pos2(
+        min.x + pan.x + mid_world.x * zoom,
+        min.y + pan.y + mid_world.y * zoom,
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(mid_screen)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: mid_screen,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: mid_screen,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    // 点击曲线不应再新建一条曲线（应仍是 1 条），且应被选中。
+    assert_eq!(
+        app.architecture_dialog.graph.curves().len(),
+        1,
+        "点击已有曲线不应新建曲线"
+    );
+
+    // 点击曲线后应处于选中态。
+    assert!(
+        app.architecture_dialog
+            .canvas
+            .selected_curve_index()
+            .is_some(),
+        "点击曲线应选中它"
+    );
+    // 按 Delete 删除选中的曲线：先单独一帧保持 hover，再发按键。
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(mid_screen)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Key {
+            key: egui::Key::Delete,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(
+        app.architecture_dialog.graph.curves().len(),
+        0,
+        "选中曲线后按 Delete 应删除"
+    );
+}
+
+/// 回归：四个工具按钮互斥——切换按钮时 active_tool 与画布绘制模式必须同步切换，
+/// 不能出现"高亮变了但画布行为还是上一个工具"（此前 SetActiveTool 只改高亮不切模式）。
+#[test]
+fn architecture_four_tools_switch_modes_exclusively() {
+    use crate::app::dialogs::architecture::ActiveTool;
+
+    let mut app = test_app();
+    app.home = false;
+    app.open_architecture_dialog();
+    // 模拟曲线工具激活（用户画过曲线）。
+    app.architecture_dialog.active_tool = ActiveTool::Connector;
+    app.architecture_dialog.canvas.curve_mode = true;
+    assert!(app.architecture_dialog.canvas.curve_mode);
+
+    // 切到"选择"：所有绘制模式都要关闭。
+    app.architecture_dialog.activate_tool(ActiveTool::Select);
+    {
+        let c = &app.architecture_dialog.canvas;
+        assert_eq!(app.architecture_dialog.active_tool, ActiveTool::Select);
+        assert!(!c.curve_mode, "切到选择后曲线模式应关闭");
+        assert!(!c.shape_draw_mode && !c.lasso_mode && !c.freehand_mode && !c.free_arrow_mode);
+    }
+
+    // 切到"形状"：shape_draw_mode 开启，其余关闭。
+    app.architecture_dialog.activate_tool(ActiveTool::Shape);
+    {
+        let c = &app.architecture_dialog.canvas;
+        assert_eq!(app.architecture_dialog.active_tool, ActiveTool::Shape);
+        assert!(c.shape_draw_mode, "形状工具应开启绘制模式");
+        assert!(!c.curve_mode && !c.lasso_mode && !c.freehand_mode && !c.free_arrow_mode);
+    }
+
+    // 切到"文本"：所有绘制模式关闭（文本是点主体插入）。
+    app.architecture_dialog.activate_tool(ActiveTool::Text);
+    {
+        let c = &app.architecture_dialog.canvas;
+        assert!(
+            !c.shape_draw_mode
+                && !c.curve_mode
+                && !c.lasso_mode
+                && !c.freehand_mode
+                && !c.free_arrow_mode
+        );
+    }
+
+    // 切到"连接线"：free_arrow_mode 开启，其余关闭。
+    app.architecture_dialog.activate_tool(ActiveTool::Connector);
+    {
+        let c = &app.architecture_dialog.canvas;
+        assert!(c.free_arrow_mode, "连接线工具应开启自由箭头模式");
+        assert!(!c.shape_draw_mode && !c.curve_mode && !c.lasso_mode && !c.freehand_mode);
+    }
+}

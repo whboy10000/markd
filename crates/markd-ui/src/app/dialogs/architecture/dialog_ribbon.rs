@@ -43,6 +43,30 @@ impl ArchitectureDialog {
         }
     }
 
+    /// 切换工具时完整同步 active_tool 与画布的所有绘制模式，保证四个按钮真正互斥。
+    /// 之前 SetActiveTool 只改高亮、不切模式，导致"高亮变了但画布行为没变"。
+    pub(crate) fn activate_tool(&mut self, tool: ActiveTool) {
+        self.active_tool = tool;
+        let c = &mut self.canvas;
+        // 先全部关闭，再按目标工具开启，避免模式残留。
+        c.shape_draw_mode = false;
+        c.lasso_mode = false;
+        c.curve_mode = false;
+        c.freehand_mode = false;
+        c.free_arrow_mode = false;
+        match tool {
+            ActiveTool::Select => {}
+            ActiveTool::Shape => {
+                c.shape_draw_mode = true;
+                c.shape_draw_kind = markd_ui_architecture::NodeShape::Rounded;
+            }
+            ActiveTool::Text => {}
+            ActiveTool::Connector => {
+                c.free_arrow_mode = true;
+            }
+        }
+    }
+
     pub(crate) fn draw_ribbon(
         &mut self,
         ui: &mut egui::Ui,
@@ -156,10 +180,7 @@ impl ArchitectureDialog {
                                     ) {
                                         match action {
                                             ToolsAction::SetActiveTool(tool) => {
-                                                self.active_tool = tool;
-                                                // 选择工具：空白处拖拽用于框选多个节点，不画矩形。
-                                                self.canvas.shape_draw_mode = false;
-                                                self.canvas.lasso_mode = false;
+                                                self.activate_tool(tool);
                                             }
                                             ToolsAction::Select => {
                                                 self.canvas.clear_selection();
@@ -214,12 +235,7 @@ impl ArchitectureDialog {
                                             }
                                             ToolsAction::Shape(tool) => {
                                                 // 激活形状工具并进入画布绘制模式：在空白处拖拽即可画出对应形状。
-                                                self.active_tool = ActiveTool::Shape;
-                                                self.canvas.shape_draw_mode = true;
-                                                self.canvas.lasso_mode = false;
-                                                self.canvas.free_arrow_mode = false;
-                                                self.canvas.freehand_mode = false;
-                                                self.canvas.curve_mode = false;
+                                                self.activate_tool(ActiveTool::Shape);
                                                 self.shape_tool = match tool {
                                                     ShapeTool::Rect => 0,
                                                     ShapeTool::Ellipse => 1,
@@ -245,9 +261,7 @@ impl ArchitectureDialog {
                                             }
                                             ToolsAction::InsertText => {
                                                 // 激活文本工具并插入纯文本节点、立即进入画布内联编辑。
-                                                self.active_tool = ActiveTool::Text;
-                                                self.canvas.shape_draw_mode = false;
-                                                self.canvas.lasso_mode = false;
+                                                self.activate_tool(ActiveTool::Text);
                                                 let id = self.canvas.add_node_at_center(
                                                     &mut self.graph,
                                                     "",

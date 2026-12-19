@@ -81,8 +81,10 @@ impl ArchitectureCanvas {
                 } else if self.curve_mode
                     && !space_down
                     && !response.drag_started_by(PointerButton::Middle)
+                    && graph.hit_curve(world, 8.0 / self.zoom).is_none()
                 {
-                    // 曲线连接线：画布上按下即定起点，拖动到终点松手生成 S 形曲线。
+                    // 曲线连接线：画布空白处按下即定起点，拖动到终点松手生成 S 形曲线。
+                    // 若命中已有曲线则跳过新建，交给下方 hit_curve 分支选中（可选中/删除）。
                     self.clear_node_selection();
                     self.selected_edge = None;
                     self.drag = Some(DragState::CurveNew {
@@ -933,6 +935,14 @@ impl ArchitectureCanvas {
                     {
                         self.clear_selection();
                         self.selected_free_arrow = Some(index);
+                    } else if let Some(index) = graph.hit_curve(world, 8.0 / self.zoom) {
+                        // 单击平滑曲线：选中（drag_started 分支不处理单击，必须在这里命中）。
+                        self.clear_selection();
+                        self.selected_curve = Some(index);
+                    } else if let Some(index) = graph.hit_sketch(world, 8.0 / self.zoom) {
+                        // 单击手绘草图：选中。
+                        self.clear_selection();
+                        self.selected_sketch = Some(index);
                     } else if !shift {
                         self.clear_selection();
                     }
