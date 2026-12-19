@@ -231,19 +231,11 @@ pub(crate) fn tools_box(
                 |ui, icon_cache| {
                     ui.set_width(190.0);
                     // 图标均为编译期嵌入的 SVG（见 markd-ui-icons 的 architecture_icon_bytes）。
+                    // 直线连接线已移除：与默认“连接线”重复。
                     for (label, icon, connector) in [
                         ("连接线", "arch:line", ConnectorTool::Connector),
                         ("曲线连接线", "arch:vector-spline", ConnectorTool::Curved),
-                        (
-                            "直线连接线",
-                            "arch:stroke-straight",
-                            ConnectorTool::Straight,
-                        ),
-                        (
-                            "自由曲线连接线",
-                            "arch:stroke-dynamic",
-                            ConnectorTool::Freeform,
-                        ),
+                        ("自由连接线", "arch:stroke-dynamic", ConnectorTool::Freeform),
                     ] {
                         if menu_icon_item(ui, icon_cache, icon, label) {
                             action = Some(ToolsAction::Connector(connector));

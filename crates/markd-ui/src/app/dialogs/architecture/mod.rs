@@ -62,7 +62,6 @@ pub(crate) enum ConnectorTool {
     #[default]
     Connector,
     Curved,
-    Straight,
     Freeform,
 }
 

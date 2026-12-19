@@ -4391,3 +4391,224 @@ fn architecture_drag_node_moves_edge_waypoints() {
         "连线拐点位移应与节点位移一致 node={node_shift:?}：before={before_wp:?} after={after_wp:?}"
     );
 }
+
+/// 回归：自由连接线工具下按住画布拖出折线轨迹，应生成一条手绘草图；
+/// 末端方向不被纠正成水平/垂直（"不改变方向"）。
+#[test]
+fn architecture_freehand_sketch_follows_pointer_trail() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    app.architecture_dialog.graph = markd_ui_architecture::ArchitectureGraph::new();
+    app.architecture_dialog.canvas.freehand_mode = true;
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+    let min = rect.min;
+    // 画布中部的三段折线轨迹（斜向，非正交）。
+    let p0 = egui::pos2(min.x + 120.0, min.y + 120.0);
+    let p1 = egui::pos2(min.x + 220.0, min.y + 190.0);
+    let p2 = egui::pos2(min.x + 340.0, min.y + 150.0);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p0)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: p0,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p1)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p2)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: p2,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    let sketches = app.architecture_dialog.graph.sketches();
+    assert_eq!(sketches.len(), 1, "应生成一条手绘草图");
+    let pts = &sketches[0].points;
+    assert!(pts.len() >= 3, "轨迹应记录多个点：{pts:?}");
+    // 首末点方向保持斜向：dx/dy 都不为 0，说明没有被纠正成正交。
+    let dx = (pts.last().unwrap().x - pts[0].x).abs();
+    let dy = (pts.last().unwrap().y - pts[0].y).abs();
+    assert!(dx > 1.0 && dy > 1.0, "手绘方向不应被纠正：{pts:?}");
+}
+
+/// 回归：选中节点间的连线后拖动中部折叠手柄，应生成直角折线的 waypoint。
+#[test]
+fn architecture_edge_fold_handle_creates_waypoints() {
+    use markd_ui_architecture::NodeShape;
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    {
+        let d = &mut app.architecture_dialog;
+        d.graph = markd_ui_architecture::ArchitectureGraph::new();
+        let a = d
+            .graph
+            .add_node(egui::vec2(100.0, 200.0), "源", NodeShape::Rect);
+        let b = d
+            .graph
+            .add_node(egui::vec2(600.0, 200.0), "目标", NodeShape::Rect);
+        d.graph.connect(a, b);
+        let edge = d.graph.edges()[0].clone();
+        d.canvas.selected_edge = Some(edge);
+    }
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+    let min = rect.min;
+    let zoom = app.architecture_dialog.canvas.zoom;
+    let pan = app.architecture_dialog.canvas.pan;
+    let edge = app.architecture_dialog.graph.edges()[0].clone();
+    let handle = markd_ui_architecture::edge_fold_handle(&app.architecture_dialog.graph, &edge)
+        .expect("应能算出折叠手柄");
+    let handle_screen = egui::pos2(
+        min.x + pan.x + handle.x * zoom,
+        min.y + pan.y + handle.y * zoom,
+    );
+    // 拖到手柄下方 90px，制造竖直折线。
+    let target = egui::pos2(handle_screen.x, handle_screen.y + 90.0);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(handle_screen)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: handle_screen,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(target)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: target,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    let wps = &app.architecture_dialog.graph.edges()[0].waypoints;
+    assert_eq!(wps.len(), 2, "折叠应生成两个拐点：{wps:?}");
+    assert!(
+        (wps[0].x - wps[1].x).abs() < 0.01,
+        "两个拐点应共用同一竖直折线 x：{wps:?}"
+    );
+}
+
+/// 回归：选中曲线连接线工具后，在画布空白处一拉即生成平滑 S 形曲线。
+/// 之前 Curved 只映射到边的 Bezier 样式，画布空白处拖拽什么都不做（用户反馈"搞不了"）。
+#[test]
+fn architecture_curve_tool_drag_creates_s_curve() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    app.architecture_dialog.graph = markd_ui_architecture::ArchitectureGraph::new();
+    app.architecture_dialog.canvas.curve_mode = true;
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+    let min = rect.min;
+    let p0 = egui::pos2(min.x + 80.0, min.y + 150.0);
+    let p1 = egui::pos2(min.x + 320.0, min.y + 150.0);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p0)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: p0,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p1)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: p1,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    let curves = app.architecture_dialog.graph.curves();
+    assert_eq!(curves.len(), 1, "一拉应生成一条平滑曲线：{curves:?}");
+    let c = curves[0];
+    let y0 = c.p0.y;
+    assert!(c.at(0.25).y < y0, "前段应上凸：{c:?}");
+    assert!(c.at(0.75).y > y0, "后段应下凹：{c:?}");
+    assert!((c.p3.x - c.p0.x).abs() > 100.0, "终点应跟随拖拽：{c:?}");
+}

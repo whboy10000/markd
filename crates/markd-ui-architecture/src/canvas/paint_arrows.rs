@@ -34,6 +34,82 @@ impl ArchitectureCanvas {
         None
     }
 
+    /// 平滑 S 形曲线：一拉即成，末端带箭头；选中时加粗。
+    pub(crate) fn draw_curves(
+        painter: &egui::Painter,
+        graph: &ArchitectureGraph,
+        style: &ArchitectureStyle,
+        canvas: &Self,
+        active: Option<crate::ArchCurve>,
+    ) {
+        let min = rect_min(canvas);
+        let map = |p: Vec2| canvas.world_to_screen(min, p);
+        let width = (2.4 * canvas.zoom).clamp(2.0, 3.6);
+        let selected_width = (3.2 * canvas.zoom).clamp(2.6, 4.6);
+        let draw = |curve: &crate::ArchCurve, w: f32| {
+            let pts: Vec<Pos2> = curve.sample(32).iter().map(|p| map(*p)).collect();
+            for pair in pts.windows(2) {
+                painter.line_segment([pair[0], pair[1]], Stroke::new(w + 3.0, style.edge_halo));
+                painter.line_segment([pair[0], pair[1]], Stroke::new(w, style.line));
+            }
+            // 末端箭头：方向取最后一段的切线。
+            if pts.len() >= 2 {
+                let tip = *pts.last().unwrap();
+                let prev = pts[pts.len() - 2];
+                let dir = (tip - prev).normalized();
+                painter.add(Shape::convex_polygon(
+                    crate::arrow_points(tip, tip - dir * 30.0, 9.0 * canvas.zoom.clamp(0.8, 1.2))
+                        .to_vec(),
+                    style.line,
+                    Stroke::NONE,
+                ));
+            }
+        };
+        for (i, curve) in graph.curves().iter().enumerate() {
+            let w = if canvas.selected_curve == Some(i) {
+                selected_width
+            } else {
+                width
+            };
+            draw(curve, w);
+        }
+        if let Some(curve) = active {
+            draw(&curve, width);
+        }
+    }
+
+    /// 手绘自由连接线：按记录的轨迹逐段绘制，不做任何吸附或方向纠正。
+    pub(crate) fn draw_sketches(
+        painter: &egui::Painter,
+        graph: &ArchitectureGraph,
+        style: &ArchitectureStyle,
+        canvas: &Self,
+        active: Option<&[Vec2]>,
+    ) {
+        let min = rect_min(canvas);
+        let map = |p: Vec2| canvas.world_to_screen(min, p);
+        let width = (2.4 * canvas.zoom).clamp(2.0, 3.6);
+        let selected_width = (3.2 * canvas.zoom).clamp(2.6, 4.6);
+        let draw = |points: &[Vec2], w: f32| {
+            let mapped: Vec<Pos2> = points.iter().map(|p| map(*p)).collect();
+            for pair in mapped.windows(2) {
+                painter.line_segment([pair[0], pair[1]], Stroke::new(w + 3.0, style.edge_halo));
+                painter.line_segment([pair[0], pair[1]], Stroke::new(w, style.line));
+            }
+        };
+        for (i, sketch) in graph.sketches().iter().enumerate() {
+            let w = if canvas.selected_sketch == Some(i) {
+                selected_width
+            } else {
+                width
+            };
+            draw(&sketch.points, w);
+        }
+        if let Some(points) = active {
+            draw(points, width);
+        }
+    }
+
     pub(crate) fn draw_free_arrows(
         painter: &egui::Painter,
         graph: &ArchitectureGraph,
@@ -227,6 +303,26 @@ impl ArchitectureCanvas {
                 let r = 4.5 * canvas.zoom.clamp(0.7, 1.3);
                 painter.circle_filled(p, r, style.anchor_fill);
                 painter.circle_stroke(p, r, Stroke::new(1.5, color));
+            }
+            // 选中边的中部折叠手柄：拖动可把边折成直角折线。
+            // 有拐点时手柄就是第一个拐点（上方圆点已画），这里只处理无拐点情形。
+            if is_selected
+                && edge.waypoints.is_empty()
+                && let Some(handle) = crate::edge_fold_handle(graph, edge)
+            {
+                let p = canvas.world_to_screen(min, handle.to_vec2());
+                let r = 6.0 * canvas.zoom.clamp(0.7, 1.3);
+                let diamond = [
+                    pos2(p.x, p.y - r),
+                    pos2(p.x + r, p.y),
+                    pos2(p.x, p.y + r),
+                    pos2(p.x - r, p.y),
+                ];
+                painter.add(Shape::convex_polygon(
+                    diamond.to_vec(),
+                    style.anchor_fill,
+                    Stroke::new(1.5, style.selection),
+                ));
             }
         }
     }

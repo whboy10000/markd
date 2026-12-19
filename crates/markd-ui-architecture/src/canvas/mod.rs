@@ -15,8 +15,8 @@ mod state;
 use crate::{
     AlignGuide, AnchorSide, ArchEdge, ArchNode, ArchitectureGraph, ArchitectureStyle, ArrowEnd,
     EdgeRoute, FrameId, FrameKind, GroupId, LayoutMode, NodeId, NodeStyleOverride, bezier_points,
-    edge_route, hit_anchor, hit_edge, hit_waypoint, route_midpoint, route_tangents,
-    snap_node_position,
+    edge_fold_handle, edge_route, fold_waypoints, hit_anchor, hit_edge, hit_waypoint,
+    route_midpoint, route_tangents, snap_node_position,
 };
 use egui::{
     Align2, Color32, CursorIcon, FontId, Key, PointerButton, Pos2, Rect, Response, Sense, Shape,
@@ -153,6 +153,20 @@ enum DragState {
         to: NodeId,
         index: usize,
     },
+    /// 拖动选中边的中部折叠手柄：把边折成直角折线（生成两个 waypoint）。
+    EdgeFold {
+        from: NodeId,
+        to: NodeId,
+    },
+    /// 自由连接线手绘中：逐点记录世界坐标轨迹。
+    Sketch {
+        points: Vec<Vec2>,
+    },
+    /// 曲线连接线拖拽中：起点固定，终点随指针，实时预览 S 形曲线。
+    CurveNew {
+        start: Vec2,
+        current: Vec2,
+    },
     /// 拖动折叠组卡片，整组节点一起移动。
     Group {
         id: GroupId,
@@ -275,7 +289,15 @@ pub struct ArchitectureCanvas {
     pub default_edge_style: crate::EdgeStyle,
     /// 连接线工具激活后，可在画布空白处拖拽绘制自由箭头。
     pub free_arrow_mode: bool,
+    /// 自由连接线工具：按住鼠标按指针轨迹手绘，不吸附节点、不纠正方向。
+    pub freehand_mode: bool,
+    /// 曲线连接线工具：在画布空白处一拉即成平滑 S 形曲线。
+    pub curve_mode: bool,
     selected_free_arrow: Option<usize>,
+    /// 当前选中的手绘草图下标。
+    selected_sketch: Option<usize>,
+    /// 当前选中的平滑曲线下标。
+    selected_curve: Option<usize>,
     /// 新建连线是否启用自动避障：连线不得穿过中间节点，必须绕行。
     pub auto_avoid: bool,
     /// 重复当前工具：画完一条线后保持工具激活可连续画；关闭则退回选择模式。
@@ -334,7 +356,11 @@ impl Default for ArchitectureCanvas {
             selected_nodes: HashSet::new(),
             default_edge_style: crate::EdgeStyle::Bezier,
             free_arrow_mode: false,
+            freehand_mode: false,
+            curve_mode: false,
             selected_free_arrow: None,
+            selected_sketch: None,
+            selected_curve: None,
             auto_avoid: true,
             repeat_connector: true,
             snap_enabled: true,

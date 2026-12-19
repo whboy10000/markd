@@ -59,7 +59,28 @@ impl ArchitectureCanvas {
                 .or_else(|| ui.input(|i| i.pointer.hover_pos()));
             if let Some(p) = pointer {
                 let world = self.screen_to_world(rect.min, p);
-                if self.minimap_open && minimap_rect.contains(p) {
+                if self.freehand_mode
+                    && !space_down
+                    && !response.drag_started_by(PointerButton::Middle)
+                {
+                    // 自由连接线：不命中任何节点/锚点，直接从按下点开始记录手绘轨迹。
+                    self.clear_node_selection();
+                    self.selected_edge = None;
+                    self.drag = Some(DragState::Sketch {
+                        points: vec![world],
+                    });
+                } else if self.curve_mode
+                    && !space_down
+                    && !response.drag_started_by(PointerButton::Middle)
+                {
+                    // 曲线连接线：画布上按下即定起点，拖动到终点松手生成 S 形曲线。
+                    self.clear_node_selection();
+                    self.selected_edge = None;
+                    self.drag = Some(DragState::CurveNew {
+                        start: world,
+                        current: world,
+                    });
+                } else if self.minimap_open && minimap_rect.contains(p) {
                     self.jump_to_minimap(graph, rect, minimap_rect, p);
                 } else if let Some(id) = self.hit_rotate_handle(graph, p) {
                     // 顶部旋转手柄：记录按下角度与已有旋转角，拖动增量累加实现 360° 无限旋转。
@@ -113,6 +134,18 @@ impl ArchitectureCanvas {
                         to: edge.to,
                         index: waypoint_idx,
                     });
+                } else if let Some((from, to)) = self.selected_edge.as_ref().and_then(|sel| {
+                    let edge = graph
+                        .edges()
+                        .iter()
+                        .find(|e| e.from == sel.from && e.to == sel.to)?;
+                    let handle = edge_fold_handle(graph, edge)?;
+                    let screen = rect.min + transform.mul_pos(handle).to_vec2();
+                    (screen.distance(p) <= 9.0).then_some((sel.from, sel.to))
+                }) {
+                    // 选中边的中部折叠手柄：命中则进入折叠拖动。
+                    self.push_history(graph);
+                    self.drag = Some(DragState::EdgeFold { from, to });
                 } else if let Some((id, side)) = hit_anchor(graph, p, rect.min, &transform, 9.0) {
                     let anchor = graph
                         .node(id)
@@ -139,6 +172,20 @@ impl ArchitectureCanvas {
                             original: arrow,
                         });
                     }
+                } else if let Some(index) = graph.hit_curve(world, 8.0 / self.zoom) {
+                    // 平滑曲线：点击选中，可按 Delete 删除。
+                    self.selected_curve = Some(index);
+                    self.selected_sketch = None;
+                    self.selected_free_arrow = None;
+                    self.selected_edge = None;
+                    self.clear_node_selection();
+                } else if let Some(index) = graph.hit_sketch(world, 8.0 / self.zoom) {
+                    // 手绘草图：点击选中，可按 Delete 删除（不做拖动以避免误改轨迹）。
+                    self.selected_sketch = Some(index);
+                    self.selected_curve = None;
+                    self.selected_free_arrow = None;
+                    self.selected_edge = None;
+                    self.clear_node_selection();
                 } else {
                     let middle = response.drag_started_by(PointerButton::Middle);
                     if let Some(id) = graph.frame_at_header(world) {
@@ -240,6 +287,25 @@ impl ArchitectureCanvas {
                 .interact_pointer_pos()
                 .map(|p| self.screen_to_world(rect.min, p));
             match self.drag {
+                Some(DragState::CurveNew {
+                    ref mut current, ..
+                }) => {
+                    if let Some(world) = dragged_world {
+                        *current = world;
+                    }
+                }
+                Some(DragState::Sketch { ref mut points }) => {
+                    if let Some(world) = dragged_world {
+                        // 最小间距过滤：避免指针微动产生过密的点，同时保留手绘细节。
+                        let min_step = 2.0 / self.zoom;
+                        if points
+                            .last()
+                            .is_none_or(|last| (*last - world).length() >= min_step)
+                        {
+                            points.push(world);
+                        }
+                    }
+                }
                 Some(DragState::Node {
                     primary,
                     ref starts,
@@ -336,6 +402,29 @@ impl ArchitectureCanvas {
                             .and_then(|e| e.waypoints.get_mut(index))
                         {
                             *point = world;
+                            changed = true;
+                        }
+                    }
+                }
+                Some(DragState::EdgeFold { from, to }) => {
+                    if let Some(world) = dragged_world {
+                        // 用当前路由的首尾点作折线基准；折叠后路线的锚点不变。
+                        let endpoints = graph
+                            .edges()
+                            .iter()
+                            .find(|e| e.from == from && e.to == to)
+                            .and_then(|e| edge_route(graph, e))
+                            .map(|r| match r {
+                                EdgeRoute::Bezier(p) => (p[0], p[2]),
+                                EdgeRoute::Polyline(p) => (
+                                    p.first().copied().unwrap_or_default(),
+                                    p.last().copied().unwrap_or_default(),
+                                ),
+                            });
+                        if let (Some((start, end)), Some(edge)) =
+                            (endpoints, graph.edge_mut(from, to))
+                        {
+                            edge.waypoints = fold_waypoints(start, end, world);
                             changed = true;
                         }
                     }
@@ -544,6 +633,22 @@ impl ArchitectureCanvas {
         }
 
         if response.drag_stopped() {
+            // 曲线连接线收尾：起终点距离足够才生成 S 形曲线。
+            if let Some(DragState::CurveNew { start, current }) = self.drag.clone() {
+                if (current - start).length() > 8.0 / self.zoom {
+                    self.push_history(graph);
+                    graph.add_curve(ArchCurve::from_drag(start, current));
+                    changed = true;
+                }
+            }
+            // 手绘轨迹收尾：至少两个点才成线，忽略误触单击。
+            if let Some(DragState::Sketch { points }) = self.drag.clone() {
+                if points.len() >= 2 {
+                    self.push_history(graph);
+                    graph.add_sketch(crate::ArchSketch { points });
+                    changed = true;
+                }
+            }
             // 本次松手是否完成了一条连接线；用于「重复当前工具」关闭时退回选择。
             let mut drew_connector = false;
             if let Some(link) = self.link.take() {
@@ -646,6 +751,16 @@ impl ArchitectureCanvas {
                 self.push_history(graph);
                 changed |= graph.remove_free_arrow(index);
                 self.selected_free_arrow = None;
+            }
+            if let Some(index) = self.selected_sketch {
+                self.push_history(graph);
+                changed |= graph.remove_sketch(index);
+                self.selected_sketch = None;
+            }
+            if let Some(index) = self.selected_curve {
+                self.push_history(graph);
+                changed |= graph.remove_curve(index);
+                self.selected_curve = None;
             }
             if let Some(id) = self.selected_group {
                 self.push_history(graph);
@@ -771,6 +886,9 @@ impl ArchitectureCanvas {
                         FreeArrowPart::Move => CursorIcon::Move,
                     };
                     ui.ctx().set_cursor_icon(icon);
+                } else if self.freehand_mode || self.curve_mode {
+                    // 手绘 / 曲线连接线：画笔光标，提示可在画布任意处拖动。
+                    ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
                 } else if self.free_arrow_mode {
                     ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
                 } else if on_code {
@@ -801,6 +919,20 @@ impl ArchitectureCanvas {
         Self::draw_frames(&painter, graph, style, self);
         Self::draw_groups(&painter, graph, style, self);
         Self::draw_guides(&painter, style, self);
+        // 正在手绘中的轨迹：从 DragState::Sketch 取实时点，松手前就能看到线。
+        let active = match &self.drag {
+            Some(DragState::Sketch { points }) => Some(points.as_slice()),
+            _ => None,
+        };
+        // 曲线连接线拖拽中的实时预览。
+        let active_curve = match &self.drag {
+            Some(DragState::CurveNew { start, current }) => {
+                Some(ArchCurve::from_drag(*start, *current))
+            }
+            _ => None,
+        };
+        Self::draw_curves(&painter, graph, style, self, active_curve);
+        Self::draw_sketches(&painter, graph, style, self, active);
         Self::draw_free_arrows(&painter, graph, style, self);
         Self::draw_edges(&painter, graph, style, self, self.selected_edge.as_ref());
         let hover_pos = ui.input(|i| i.pointer.hover_pos());

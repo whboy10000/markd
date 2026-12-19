@@ -571,6 +571,29 @@ pub fn route_midpoint(route: &EdgeRoute) -> Pos2 {
     }
 }
 
+/// 选中边的「折叠手柄」位置：无拐点时取路径中点，有拐点时取第一个拐点。
+/// 拖动它会把边折成直角折线（见 `fold_waypoints`）。
+pub fn edge_fold_handle(graph: &ArchitectureGraph, edge: &ArchEdge) -> Option<Pos2> {
+    if let Some(w) = edge.waypoints.first() {
+        return Some(pos2(w.x, w.y));
+    }
+    edge_route(graph, edge).map(|r| route_midpoint(&r))
+}
+
+/// 按折叠手柄的拖动位置生成直角折线的两个拐点。
+/// 走向与 `edge_sides` 一致：横向为主用竖直折线（x 固定），竖向为主用水平折线（y 固定）。
+/// 这样 start→w1→w2→end 连起来就是标准直角折线，且能继续被 waypoint 拖动微调。
+pub fn fold_waypoints(start: Pos2, end: Pos2, handle: Vec2) -> Vec<Vec2> {
+    let horizontal = (end.x - start.x).abs() >= (end.y - start.y).abs();
+    if horizontal {
+        let x = handle.x.clamp(start.x.min(end.x), start.x.max(end.x));
+        vec![vec2(x, start.y), vec2(x, end.y)]
+    } else {
+        let y = handle.y.clamp(start.y.min(end.y), start.y.max(end.y));
+        vec![vec2(start.x, y), vec2(end.x, y)]
+    }
+}
+
 /// 起点/终点的单位切向，用来画双向箭头。
 pub fn route_tangents(route: &EdgeRoute) -> (Vec2, Vec2) {
     match route {

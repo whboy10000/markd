@@ -200,6 +200,30 @@ impl ArchitectureGraph {
                 arrow.bend_x.map(fmt_f32).unwrap_or_else(|| "-".to_string()),
             ));
         }
+        for curve in self.curves() {
+            lines.push(format!(
+                "@curve {} {} {} {} {} {} {} {}",
+                fmt_f32(curve.p0.x),
+                fmt_f32(curve.p0.y),
+                fmt_f32(curve.p1.x),
+                fmt_f32(curve.p1.y),
+                fmt_f32(curve.p2.x),
+                fmt_f32(curve.p2.y),
+                fmt_f32(curve.p3.x),
+                fmt_f32(curve.p3.y),
+            ));
+        }
+        for sketch in self.sketches() {
+            if sketch.points.len() < 2 {
+                continue;
+            }
+            let pts: Vec<String> = sketch
+                .points
+                .iter()
+                .flat_map(|p| [fmt_f32(p.x), fmt_f32(p.y)])
+                .collect();
+            lines.push(format!("@sketch {}", pts.join(" ")));
+        }
         for edge in self.edges() {
             if let (Some(a), Some(b)) = (ids.get(&edge.from), ids.get(&edge.to)) {
                 let label = if edge.label.trim().is_empty() {
@@ -263,6 +287,41 @@ impl ArchitectureGraph {
         let mut dataviz_lines: Vec<(&str, &str)> = Vec::new();
         let mut rotate_lines: Vec<(&str, f32)> = Vec::new();
         let mut arrow_lines: Vec<ArchFreeArrow> = Vec::new();
+
+        // @curve 固定 8 个数、@sketch 点数不固定，都先单独扫一遍（主循环 splitn(8) 容不下）。
+        let curve_lines: Vec<crate::ArchCurve> = source
+            .lines()
+            .filter(|line| line.trim_start().starts_with("@curve "))
+            .filter_map(|line| {
+                let nums: Vec<f32> = line.trim_start()[7..]
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if nums.len() < 8 {
+                    return None;
+                }
+                Some(crate::ArchCurve {
+                    p0: egui::vec2(nums[0], nums[1]),
+                    p1: egui::vec2(nums[2], nums[3]),
+                    p2: egui::vec2(nums[4], nums[5]),
+                    p3: egui::vec2(nums[6], nums[7]),
+                })
+            })
+            .collect();
+        let sketch_lines: Vec<crate::ArchSketch> = source
+            .lines()
+            .filter(|line| line.trim_start().starts_with("@sketch "))
+            .filter_map(|line| {
+                let mut nums = line.trim_start()[8..].split_whitespace();
+                let mut points = Vec::new();
+                while let (Some(x), Some(y)) = (nums.next(), nums.next()) {
+                    if let (Ok(x), Ok(y)) = (x.parse::<f32>(), y.parse::<f32>()) {
+                        points.push(egui::vec2(x, y));
+                    }
+                }
+                (points.len() >= 2).then_some(crate::ArchSketch { points })
+            })
+            .collect();
 
         for line in source.lines() {
             let line = line.trim();
@@ -554,6 +613,12 @@ impl ArchitectureGraph {
         }
         for arrow in arrow_lines {
             graph.add_free_arrow(arrow);
+        }
+        for sketch in sketch_lines {
+            graph.add_sketch(sketch);
+        }
+        for curve in curve_lines {
+            graph.add_curve(curve);
         }
         for (from, to, style, arrow, label) in edge_lines {
             if let (Some(a), Some(b)) = (ids.get(from), ids.get(to)) {

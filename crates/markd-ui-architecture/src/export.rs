@@ -804,6 +804,39 @@ impl ArchitectureGraph {
             }
         }
 
+        for curve in self.curves() {
+            let (x0, y0) = map(egui::pos2(curve.p0.x, curve.p0.y));
+            let (x1, y1) = map(egui::pos2(curve.p1.x, curve.p1.y));
+            let (x2, y2) = map(egui::pos2(curve.p2.x, curve.p2.y));
+            let (x3, y3) = map(egui::pos2(curve.p3.x, curve.p3.y));
+            let d =
+                format!("M {x0:.1} {y0:.1} C {x1:.1} {y1:.1}, {x2:.1} {y2:.1}, {x3:.1} {y3:.1}");
+            out.push(format!(
+                "<path d=\"{d}\" fill=\"none\" stroke=\"{}\" stroke-width=\"2.4\" stroke-linecap=\"round\" marker-end=\"url(#arrow)\"/>",
+                hex(style.line)
+            ));
+        }
+
+        for sketch in self.sketches() {
+            if sketch.points.len() < 2 {
+                continue;
+            }
+            let d = sketch
+                .points
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let (x, y) = map(egui::pos2(p.x, p.y));
+                    format!("{} {x:.1} {y:.1}", if i == 0 { "M" } else { "L" })
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            out.push(format!(
+                "<path d=\"{d}\" fill=\"none\" stroke=\"{}\" stroke-width=\"2.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+                hex(style.line)
+            ));
+        }
+
         for arrow in self.free_arrows() {
             let points = arrow.points();
             let d = points
@@ -1773,14 +1806,41 @@ impl ArchitectureGraph {
                 )
             })
             .collect();
+        let sketches: Vec<String> = self
+            .sketches()
+            .iter()
+            .map(|s| {
+                let pts: Vec<String> = s
+                    .points
+                    .iter()
+                    .map(|p| format!("[{},{}]", p.x, p.y))
+                    .collect();
+                format!("{{\"points\":[{}]}}", pts.join(","))
+            })
+            .collect();
+        let curves: Vec<String> = self
+            .curves()
+            .iter()
+            .map(|c| {
+                let pts = [c.p0, c.p1, c.p2, c.p3]
+                    .iter()
+                    .map(|p| format!("[{},{}]", p.x, p.y))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("{{\"points\":[{}]}}", pts)
+            })
+            .collect();
         format!(
             concat!(
                 "{{\n  \"version\": 1,\n  \"nodes\": [{}],\n  \"edges\": [{}],\n",
-                "  \"arrows\": [{}],\n  \"groups\": [{}],\n  \"frames\": [{}]\n}}\n"
+                "  \"arrows\": [{}],\n  \"curves\": [{}],\n  \"sketches\": [{}],\n",
+                "  \"groups\": [{}],\n  \"frames\": [{}]\n}}\n"
             ),
             nodes.join(",\n    "),
             edges.join(",\n    "),
             free_arrows.join(",\n    "),
+            curves.join(",\n    "),
+            sketches.join(",\n    "),
             groups.join(",\n    "),
             frames.join(",\n    "),
         )

@@ -818,6 +818,76 @@ impl ArchEdge {
     }
 }
 
+/// 平滑 S 形曲线：曲线连接线工具下鼠标一拉即成（起点→上凸→下凹→终点，末端带箭头）。
+/// 用三次贝塞尔表示：`p0` 起点、`p1`/`p2` 两个控制点、`p3` 终点，均为世界坐标。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArchCurve {
+    pub p0: Vec2,
+    pub p1: Vec2,
+    pub p2: Vec2,
+    pub p3: Vec2,
+}
+
+impl ArchCurve {
+    /// 按起终点生成 S 形控制点。方向随起终点走向自适应：
+    /// 横向为主时控制点上下错开形成 S；竖向为主时左右错开。
+    pub fn from_drag(start: Vec2, end: Vec2) -> Self {
+        let dx = end.x - start.x;
+        let dy = end.y - start.y;
+        let span = dx.abs().max(dy.abs()).max(20.0);
+        let bend = (span * 0.35).clamp(24.0, 160.0);
+        let (p1, p2) = if dx.abs() >= dy.abs() {
+            // 横向：S 形沿 y 方向起伏。
+            (
+                vec2(start.x + dx * 0.33, start.y - bend),
+                vec2(start.x + dx * 0.67, end.y + bend),
+            )
+        } else {
+            // 竖向：S 形沿 x 方向起伏。
+            (
+                vec2(start.x - bend, start.y + dy * 0.33),
+                vec2(end.x + bend, start.y + dy * 0.67),
+            )
+        };
+        Self {
+            p0: start,
+            p1,
+            p2,
+            p3: end,
+        }
+    }
+
+    /// 按参数 t 采样三次贝塞尔上的点。
+    pub fn at(&self, t: f32) -> Vec2 {
+        let u = 1.0 - t;
+        let a = u * u * u;
+        let b = 3.0 * u * u * t;
+        let c = 3.0 * u * t * t;
+        let d = t * t * t;
+        self.p0 * a + self.p1 * b + self.p2 * c + self.p3 * d
+    }
+
+    /// 采样成折线，供绘制与命中检测共用。
+    pub fn sample(&self, steps: usize) -> Vec<Vec2> {
+        (0..=steps)
+            .map(|i| self.at(i as f32 / steps as f32))
+            .collect()
+    }
+}
+
+/// 手绘草图：自由连接线工具下按指针轨迹逐点记录，不吸附节点、不纠正方向。
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ArchSketch {
+    /// 世界坐标下的轨迹点，按绘制顺序排列。
+    pub points: Vec<Vec2>,
+}
+
+impl ArchSketch {
+    pub fn new() -> Self {
+        Self { points: Vec::new() }
+    }
+}
+
 /// 画布上自由绘制的箭头：不依附节点，起终点可拉伸，中点可折成正交路径。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ArchFreeArrow {
@@ -1020,6 +1090,8 @@ pub struct ArchitectureGraph {
     groups: SlotMap<GroupId, ArchGroup>,
     frames: SlotMap<FrameId, ArchFrame>,
     free_arrows: Vec<ArchFreeArrow>,
+    sketches: Vec<ArchSketch>,
+    curves: Vec<ArchCurve>,
 }
 
 impl ArchitectureGraph {
@@ -1084,6 +1156,33 @@ impl ArchitectureGraph {
 
     pub fn free_arrows(&self) -> &[ArchFreeArrow] {
         &self.free_arrows
+    }
+
+    pub fn sketches(&self) -> &[ArchSketch] {
+        &self.sketches
+    }
+
+    pub fn curves(&self) -> &[ArchCurve] {
+        &self.curves
+    }
+
+    pub fn add_curve(&mut self, curve: ArchCurve) -> usize {
+        self.curves.push(curve);
+        self.curves.len() - 1
+    }
+
+    pub fn remove_curve(&mut self, index: usize) -> bool {
+        if index < self.curves.len() {
+            self.curves.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn add_sketch(&mut self, sketch: ArchSketch) -> usize {
+        self.sketches.push(sketch);
+        self.sketches.len() - 1
     }
 
     pub fn add_free_arrow(&mut self, arrow: ArchFreeArrow) -> usize {
@@ -1543,6 +1642,40 @@ impl ArchitectureGraph {
         for (index, arrow) in self.free_arrows.iter().enumerate().rev() {
             let points = arrow.points();
             for pair in points.windows(2) {
+                if distance_to_segment(world, pair[0], pair[1]) <= tolerance {
+                    return Some(index);
+                }
+            }
+        }
+        None
+    }
+
+    /// 命中手绘草图的任一段，返回草图下标（后画的优先）。
+    pub fn hit_sketch(&self, world: Vec2, tolerance: f32) -> Option<usize> {
+        for (index, sketch) in self.sketches.iter().enumerate().rev() {
+            for pair in sketch.points.windows(2) {
+                if distance_to_segment(world, pair[0], pair[1]) <= tolerance {
+                    return Some(index);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn remove_sketch(&mut self, index: usize) -> bool {
+        if index < self.sketches.len() {
+            self.sketches.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 命中平滑曲线的任一段，返回曲线下标（后画的优先）。
+    pub fn hit_curve(&self, world: Vec2, tolerance: f32) -> Option<usize> {
+        for (index, curve) in self.curves.iter().enumerate().rev() {
+            let pts = curve.sample(24);
+            for pair in pts.windows(2) {
                 if distance_to_segment(world, pair[0], pair[1]) <= tolerance {
                     return Some(index);
                 }

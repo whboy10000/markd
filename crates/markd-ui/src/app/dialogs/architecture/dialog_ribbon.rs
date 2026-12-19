@@ -278,27 +278,34 @@ impl ArchitectureDialog {
                                                 self.connector_tool = match tool {
                                                     ConnectorTool::Connector => 0,
                                                     ConnectorTool::Curved => 1,
-                                                    ConnectorTool::Straight => 2,
-                                                    ConnectorTool::Freeform => 3,
+                                                    ConnectorTool::Freeform => 2,
                                                 };
+                                                // 三种工具互斥：直线（可折叠）/ 曲线（一拉成 S）/ 手绘。
+                                                self.canvas.freehand_mode =
+                                                    tool == ConnectorTool::Freeform;
+                                                self.canvas.curve_mode =
+                                                    tool == ConnectorTool::Curved;
                                                 self.canvas.free_arrow_mode =
                                                     tool == ConnectorTool::Connector;
                                                 self.canvas.default_edge_style = match tool {
-                                                    ConnectorTool::Connector
-                                                    | ConnectorTool::Curved => {
-                                                        markd_ui_architecture::EdgeStyle::Bezier
-                                                    }
-                                                    ConnectorTool::Straight => {
+                                                    // 连接线：直线（中部可拖成直角折线）。
+                                                    ConnectorTool::Connector => {
                                                         markd_ui_architecture::EdgeStyle::Straight
                                                     }
+                                                    // 曲线连接线：贝塞尔曲线。
+                                                    ConnectorTool::Curved => {
+                                                        markd_ui_architecture::EdgeStyle::Bezier
+                                                    }
                                                     ConnectorTool::Freeform => {
-                                                        markd_ui_architecture::EdgeStyle::Orthogonal
+                                                        markd_ui_architecture::EdgeStyle::Straight
                                                     }
                                                 };
                                             }
                                             ToolsAction::ConnectorPoint => {
                                                 self.connector_tool = 0;
                                                 self.canvas.free_arrow_mode = false;
+                                                self.canvas.freehand_mode = false;
+                                                self.canvas.curve_mode = false;
                                             }
                                             ToolsAction::ToggleRepeatConnector => {
                                                 self.canvas.repeat_connector =

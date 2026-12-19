@@ -2,6 +2,98 @@ use super::*;
 use egui::{Color32, Pos2, Rect, Vec2, emath::TSTransform, pos2, vec2};
 
 #[test]
+fn fold_waypoints_form_right_angle() {
+    // 横向为主：折叠手柄决定竖直折线的 x，两个拐点分别在起/终点的 y 上，
+    // start→(x,start.y)→(x,end.y)→end 连起来就是直角折线。
+    let wps = fold_waypoints(pos2(0.0, 0.0), pos2(200.0, 60.0), vec2(120.0, 90.0));
+    assert_eq!(wps, vec![vec2(120.0, 0.0), vec2(120.0, 60.0)]);
+    // 竖向为主：折叠手柄决定水平折线的 y。
+    let wps = fold_waypoints(pos2(0.0, 0.0), pos2(60.0, 200.0), vec2(90.0, 120.0));
+    assert_eq!(wps, vec![vec2(0.0, 120.0), vec2(60.0, 120.0)]);
+    // 手柄超出端点范围时被夹住，避免折线跑出两端之间。
+    let wps = fold_waypoints(pos2(0.0, 0.0), pos2(200.0, 60.0), vec2(999.0, 0.0));
+    assert!(wps.iter().all(|w| w.x <= 200.0));
+}
+
+#[test]
+fn curve_from_drag_forms_s_shape_and_roundtrips() {
+    let curve = ArchCurve::from_drag(vec2(20.0, 90.0), vec2(310.0, 90.0));
+    // 起终点保持用户拖拽位置。
+    assert_eq!(curve.p0, vec2(20.0, 90.0));
+    assert_eq!(curve.p3, vec2(310.0, 90.0));
+    // S 形：前半段上凸（y 小于起终点），后半段下凹（y 大于起终点）。
+    let early = curve.at(0.25);
+    let late = curve.at(0.75);
+    assert!(early.y < 90.0, "前段应上凸：{early:?}");
+    assert!(late.y > 90.0, "后段应下凹：{late:?}");
+
+    let mut graph = ArchitectureGraph::new();
+    graph.add_curve(curve);
+    let source = graph.to_source();
+    assert!(source.lines().any(|l| l.starts_with("@curve ")), "{source}");
+    let restored = ArchitectureGraph::from_source(&source);
+    assert_eq!(restored.curves().len(), 1);
+    let back = restored.curves()[0];
+    // 源码用 fmt_f32 截断，按容差比较四个控制点。
+    for (a, b) in [
+        (curve.p0, back.p0),
+        (curve.p1, back.p1),
+        (curve.p2, back.p2),
+        (curve.p3, back.p3),
+    ] {
+        assert!((a - b).length() < 0.01, "控制点往返失真：{a:?} -> {b:?}");
+    }
+    let json = restored.to_json();
+    assert!(json.contains("\"curves\""), "{json}");
+    let svg = restored.to_svg(&ArchitectureStyle::default(), false);
+    assert!(svg.contains('C'), "SVG 应含三次贝塞尔命令：{svg}");
+}
+
+#[test]
+fn hit_curve_finds_drawn_stroke() {
+    let mut graph = ArchitectureGraph::new();
+    graph.add_curve(ArchCurve::from_drag(vec2(0.0, 100.0), vec2(200.0, 100.0)));
+    let curve = graph.curves()[0];
+    let mid = curve.at(0.5);
+    assert_eq!(graph.hit_curve(mid, 6.0), Some(0));
+    assert_eq!(graph.hit_curve(vec2(100.0, 400.0), 6.0), None);
+}
+
+#[test]
+fn sketch_roundtrips_through_source_and_export() {
+    let mut graph = ArchitectureGraph::new();
+    graph.add_sketch(ArchSketch {
+        points: vec![vec2(10.0, 20.0), vec2(30.0, 40.0), vec2(50.0, 20.0)],
+    });
+    let source = graph.to_source();
+    assert!(
+        source.lines().any(|l| l.starts_with("@sketch ")),
+        "{source}"
+    );
+
+    let restored = ArchitectureGraph::from_source(&source);
+    assert_eq!(restored.sketches().len(), 1);
+    assert_eq!(
+        restored.sketches()[0].points,
+        vec![vec2(10.0, 20.0), vec2(30.0, 40.0), vec2(50.0, 20.0)]
+    );
+
+    let json = restored.to_json();
+    assert!(json.contains("\"sketches\""), "{json}");
+    assert!(json.contains("[10,20]"), "{json}");
+}
+
+#[test]
+fn hit_sketch_finds_drawn_stroke() {
+    let mut graph = ArchitectureGraph::new();
+    graph.add_sketch(ArchSketch {
+        points: vec![vec2(0.0, 0.0), vec2(100.0, 0.0)],
+    });
+    assert_eq!(graph.hit_sketch(vec2(50.0, 2.0), 5.0), Some(0));
+    assert_eq!(graph.hit_sketch(vec2(50.0, 50.0), 5.0), None);
+}
+
+#[test]
 fn free_arrow_roundtrips_through_source() {
     let mut graph = ArchitectureGraph::new();
     let id = graph.add_free_arrow(ArchFreeArrow {

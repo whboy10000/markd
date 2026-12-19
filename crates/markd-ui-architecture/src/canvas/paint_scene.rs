@@ -40,6 +40,8 @@ impl ArchitectureCanvas {
         );
         Self::draw_frames(&painter, graph, style, &canvas);
         Self::draw_groups(&painter, graph, style, &canvas);
+        Self::draw_curves(&painter, graph, style, &canvas, None);
+        Self::draw_sketches(&painter, graph, style, &canvas, None);
         Self::draw_free_arrows(&painter, graph, style, &canvas);
         Self::draw_edges(&painter, graph, style, &canvas, None);
         Self::draw_nodes(
