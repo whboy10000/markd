@@ -1679,3 +1679,31 @@ fn curve_control_points_move_shape() {
     let after = curve.at(0.5);
     assert!((after - before).length() > 1.0, "移动控制点应改变曲线形状");
 }
+
+#[test]
+fn select_all_includes_free_shapes_and_batch_delete() {
+    let mut graph = ArchitectureGraph::new();
+    graph.add_node(vec2(0.0, 0.0), "节点", NodeShape::Rect);
+    graph.add_curve(ArchCurve::from_drag(vec2(0.0, 100.0), vec2(200.0, 100.0)));
+    graph.add_sketch(ArchSketch {
+        points: vec![vec2(0.0, 200.0), vec2(100.0, 220.0), vec2(200.0, 200.0)],
+        text: String::new(),
+    });
+    graph.add_free_arrow(ArchFreeArrow::new(vec2(0.0, 300.0), vec2(200.0, 300.0)));
+    let mut canvas = ArchitectureCanvas::default();
+
+    // 全选应覆盖节点与三类自由图元。
+    canvas.select_all(&graph);
+    assert_eq!(canvas.selected_nodes.len(), 1);
+    assert_eq!(canvas.selected_curves.len(), 1);
+    assert_eq!(canvas.selected_sketches.len(), 1);
+    assert_eq!(canvas.selected_free_arrows.len(), 1);
+
+    // 批量删除应清掉全部四类。
+    assert!(canvas.delete_selected_free_shapes(&mut graph));
+    assert!(canvas.delete_selected_nodes(&mut graph));
+    assert_eq!(graph.node_count(), 0);
+    assert_eq!(graph.curves().len(), 0);
+    assert_eq!(graph.sketches().len(), 0);
+    assert_eq!(graph.free_arrows().len(), 0);
+}

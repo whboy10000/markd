@@ -534,6 +534,29 @@ impl ArchitectureCanvas {
             self.selected_nodes.insert(id);
         }
         self.selected = self.selected_nodes.iter().next().copied();
+        // 自由图元也一并全选：曲线、手绘草图、自由箭头。
+        for i in 0..graph.curves().len() {
+            self.selected_curves.insert(i);
+        }
+        for i in 0..graph.sketches().len() {
+            self.selected_sketches.insert(i);
+        }
+        for i in 0..graph.free_arrows().len() {
+            self.selected_free_arrows.insert(i);
+        }
+        // 主选中项供控制点/手柄显示用；没有节点时也指向第一个自由图元。
+        self.selected_curve = graph.curves().first().map(|_| 0);
+        self.selected_sketch = if self.selected_curve.is_none() {
+            graph.sketches().first().map(|_| 0)
+        } else {
+            None
+        };
+        self.selected_free_arrow =
+            if self.selected_curve.is_none() && self.selected_sketch.is_none() {
+                graph.free_arrows().first().map(|_| 0)
+            } else {
+                None
+            };
     }
 
     pub fn clear_selection(&mut self) {
@@ -545,6 +568,119 @@ impl ArchitectureCanvas {
         self.selected_free_arrow = None;
         self.selected_sketch = None;
         self.selected_curve = None;
+        self.selected_free_arrows.clear();
+        self.selected_sketches.clear();
+        self.selected_curves.clear();
+    }
+
+    /// 把与矩形相交的自由图元（曲线/草图/自由箭头）加入多选集合。
+    /// 采样点落入框内即视为选中，符合"框选"直觉。
+    pub(crate) fn select_free_shapes_in_rect(
+        &mut self,
+        graph: &ArchitectureGraph,
+        rect: egui::Rect,
+    ) -> bool {
+        let mut changed = false;
+        let contains = |p: egui::Vec2| rect.contains(egui::pos2(p.x, p.y));
+        for (i, curve) in graph.curves().iter().enumerate() {
+            if curve.sample(24).iter().any(|p| contains(*p)) {
+                changed |= self.selected_curves.insert(i);
+            }
+        }
+        for (i, sketch) in graph.sketches().iter().enumerate() {
+            if sketch.points.iter().any(|p| contains(*p)) {
+                changed |= self.selected_sketches.insert(i);
+            }
+        }
+        for (i, arrow) in graph.free_arrows().iter().enumerate() {
+            if arrow.points().iter().any(|p| contains(*p)) {
+                changed |= self.selected_free_arrows.insert(i);
+            }
+        }
+        changed
+    }
+
+    /// 只选中一个自由图元：清空其它自由图元的单选与多选集合。
+    pub(crate) fn select_only_free(&mut self, kind: crate::canvas::FreeTextTarget, index: usize) {
+        self.selected_free_arrow = None;
+        self.selected_sketch = None;
+        self.selected_curve = None;
+        self.selected_free_arrows.clear();
+        self.selected_sketches.clear();
+        self.selected_curves.clear();
+        match kind {
+            crate::canvas::FreeTextTarget::Curve => self.selected_curve = Some(index),
+            crate::canvas::FreeTextTarget::Sketch => self.selected_sketch = Some(index),
+            crate::canvas::FreeTextTarget::Arrow => self.selected_free_arrow = Some(index),
+        }
+    }
+
+    /// 批量删除所有选中的自由图元（曲线/草图/箭头），合并单选与多选集合。
+    /// 按索引降序删除，避免删除后索引错位。
+    pub(crate) fn delete_selected_free_shapes(&mut self, graph: &mut ArchitectureGraph) -> bool {
+        let mut changed = false;
+        let mut arrows: Vec<usize> = self.selected_free_arrows.iter().copied().collect();
+        if let Some(i) = self.selected_free_arrow {
+            arrows.push(i);
+        }
+        arrows.sort_unstable();
+        arrows.dedup();
+        for i in arrows.into_iter().rev() {
+            changed |= graph.remove_free_arrow(i);
+        }
+        self.selected_free_arrows.clear();
+        self.selected_free_arrow = None;
+
+        let mut sketches: Vec<usize> = self.selected_sketches.iter().copied().collect();
+        if let Some(i) = self.selected_sketch {
+            sketches.push(i);
+        }
+        sketches.sort_unstable();
+        sketches.dedup();
+        for i in sketches.into_iter().rev() {
+            changed |= graph.remove_sketch(i);
+        }
+        self.selected_sketches.clear();
+        self.selected_sketch = None;
+
+        let mut curves: Vec<usize> = self.selected_curves.iter().copied().collect();
+        if let Some(i) = self.selected_curve {
+            curves.push(i);
+        }
+        curves.sort_unstable();
+        curves.dedup();
+        for i in curves.into_iter().rev() {
+            changed |= graph.remove_curve(i);
+        }
+        self.selected_curves.clear();
+        self.selected_curve = None;
+        changed
+    }
+
+    /// 把落在套索多边形内的自由图元加入多选集合。
+    pub(crate) fn select_free_shapes_in_poly(
+        &mut self,
+        graph: &ArchitectureGraph,
+        poly: &[egui::Pos2],
+    ) -> bool {
+        let mut changed = false;
+        let inside = |p: egui::Vec2| crate::point_in_polygon(egui::pos2(p.x, p.y), poly);
+        for (i, curve) in graph.curves().iter().enumerate() {
+            if curve.sample(24).iter().any(|p| inside(*p)) {
+                changed |= self.selected_curves.insert(i);
+            }
+        }
+        for (i, sketch) in graph.sketches().iter().enumerate() {
+            if sketch.points.iter().any(|p| inside(*p)) {
+                changed |= self.selected_sketches.insert(i);
+            }
+        }
+        for (i, arrow) in graph.free_arrows().iter().enumerate() {
+            if arrow.points().iter().any(|p| inside(*p)) {
+                changed |= self.selected_free_arrows.insert(i);
+            }
+        }
+        changed
     }
 
     /// 只清节点选择，保留当前选中的边（拖动拐点时用）。

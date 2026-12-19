@@ -5705,3 +5705,212 @@ fn architecture_command_a_selects_all_nodes() {
         "Command+A 应选中全部 2 个节点"
     );
 }
+
+/// 回归：Ctrl+A 全选 + Delete 应同时删除节点与曲线/草图/箭头。
+/// 此前全选只覆盖节点，曲线和手绘线选不中也删不掉。
+#[test]
+fn architecture_ctrl_a_delete_removes_free_shapes() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    {
+        let d = &mut app.architecture_dialog;
+        d.graph = markd_ui_architecture::ArchitectureGraph::new();
+        d.graph.add_node(
+            egui::vec2(50.0, 50.0),
+            "节点",
+            markd_ui_architecture::NodeShape::Rect,
+        );
+        d.graph
+            .add_curve(markd_ui_architecture::ArchCurve::from_drag(
+                egui::vec2(0.0, 150.0),
+                egui::vec2(250.0, 150.0),
+            ));
+        d.graph.add_sketch(markd_ui_architecture::ArchSketch {
+            points: vec![
+                egui::vec2(0.0, 250.0),
+                egui::vec2(120.0, 270.0),
+                egui::vec2(250.0, 250.0),
+            ],
+            text: String::new(),
+        });
+        d.graph
+            .add_free_arrow(markd_ui_architecture::ArchFreeArrow::new(
+                egui::vec2(0.0, 350.0),
+                egui::vec2(250.0, 350.0),
+            ));
+    }
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+    let hover = egui::pos2(
+        rect.min.x + rect.width() * 0.5,
+        rect.min.y + rect.height() * 0.5,
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(hover)],
+    );
+
+    // Ctrl+A 全选。
+    let ctrl = egui::Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::ModifiersChanged(ctrl)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: ctrl,
+        }],
+    );
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.architecture_dialog.canvas.selected_curves.len(), 1);
+    assert_eq!(app.architecture_dialog.canvas.selected_sketches.len(), 1);
+    assert_eq!(app.architecture_dialog.canvas.selected_free_arrows.len(), 1);
+
+    // Delete 删除全部：先清空修饰键并保持 hover。
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            egui::Event::PointerMoved(hover),
+        ],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Key {
+            key: egui::Key::Delete,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.architecture_dialog.graph.node_count(), 0, "节点应删除");
+    assert_eq!(
+        app.architecture_dialog.graph.curves().len(),
+        0,
+        "曲线应删除"
+    );
+    assert_eq!(
+        app.architecture_dialog.graph.sketches().len(),
+        0,
+        "草图应删除"
+    );
+    assert_eq!(
+        app.architecture_dialog.graph.free_arrows().len(),
+        0,
+        "箭头应删除"
+    );
+}
+
+/// 回归：框选（空白处拖拽）应同时选中框内的曲线/草图/箭头，不只是节点。
+#[test]
+fn architecture_marquee_selects_free_shapes() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    {
+        let d = &mut app.architecture_dialog;
+        d.graph = markd_ui_architecture::ArchitectureGraph::new();
+        d.graph
+            .add_curve(markd_ui_architecture::ArchCurve::from_drag(
+                egui::vec2(120.0, 120.0),
+                egui::vec2(300.0, 120.0),
+            ));
+        d.graph.add_sketch(markd_ui_architecture::ArchSketch {
+            points: vec![
+                egui::vec2(120.0, 180.0),
+                egui::vec2(200.0, 190.0),
+                egui::vec2(300.0, 180.0),
+            ],
+            text: String::new(),
+        });
+        d.canvas.clear_selection();
+    }
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+    let min = rect.min;
+    let zoom = app.architecture_dialog.canvas.zoom;
+    let pan = app.architecture_dialog.canvas.pan;
+    let w2s = |x: f32, y: f32| egui::pos2(min.x + pan.x + x * zoom, min.y + pan.y + y * zoom);
+    // 框住曲线和草图（世界 100..330, 90..220）。
+    let p0 = w2s(80.0, 80.0);
+    let p1 = w2s(340.0, 220.0);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p0)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: p0,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p1)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: p1,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(
+        app.architecture_dialog.canvas.selected_curves.len(),
+        1,
+        "框选应选中曲线"
+    );
+    assert_eq!(
+        app.architecture_dialog.canvas.selected_sketches.len(),
+        1,
+        "框选应选中草图"
+    );
+}

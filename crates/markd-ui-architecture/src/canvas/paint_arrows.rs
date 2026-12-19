@@ -66,11 +66,11 @@ impl ArchitectureCanvas {
             }
         };
         for (i, curve) in graph.curves().iter().enumerate() {
-            let selected = canvas.selected_curve == Some(i);
+            let selected = canvas.selected_curve == Some(i) || canvas.selected_curves.contains(&i);
             let w = if selected { selected_width } else { width };
             draw(curve, w);
-            // 选中态：画 4 个贝塞尔控制点（起点/两控制点/终点），与截图一致。
-            if selected {
+            // 只有主选中项画控制点手柄；多选集合里的曲线只加粗高亮。
+            if canvas.selected_curve == Some(i) {
                 let blue = egui::Color32::from_rgb(0x2F, 0x8B, 0xF6);
                 for (j, p) in [curve.p0, curve.p1, curve.p2, curve.p3].iter().enumerate() {
                     let pos = map(*p);
@@ -132,11 +132,12 @@ impl ArchitectureCanvas {
             }
         };
         for (i, sketch) in graph.sketches().iter().enumerate() {
-            let selected = canvas.selected_sketch == Some(i);
+            let selected =
+                canvas.selected_sketch == Some(i) || canvas.selected_sketches.contains(&i);
             let w = if selected { selected_width } else { width };
             draw(&sketch.points, w);
-            if selected {
-                // 选中态：首、中、尾三个控制点。
+            if canvas.selected_sketch == Some(i) {
+                // 只有主选中项画控制点；多选只加粗。
                 let blue = egui::Color32::from_rgb(0x2F, 0x8B, 0xF6);
                 let picks = [
                     0usize,
@@ -181,7 +182,8 @@ impl ArchitectureCanvas {
         let map = |p: Vec2| canvas.world_to_screen(min, p);
         for (index, arrow) in graph.free_arrows().iter().enumerate() {
             let points: Vec<Pos2> = arrow.points().iter().map(|p| map(*p)).collect();
-            let selected = canvas.selected_free_arrow == Some(index);
+            let selected = canvas.selected_free_arrow == Some(index)
+                || canvas.selected_free_arrows.contains(&index);
             // 线体始终用深色（style.line），选中也只是略粗；蓝色只留给控制点本身。
             let width = if selected {
                 3.0
@@ -221,7 +223,8 @@ impl ArchitectureCanvas {
                     style.text,
                 );
             }
-            if !selected {
+            if canvas.selected_free_arrow != Some(index) {
+                // 多选只加粗，不画手柄；只有主选中项显示手柄。
                 continue;
             }
             // 选中态手柄：起点=红圈+红实心方块，终点=蓝色双圈(外圈+空心内圈)。

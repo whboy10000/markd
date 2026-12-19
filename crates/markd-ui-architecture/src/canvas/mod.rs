@@ -342,6 +342,10 @@ pub struct ArchitectureCanvas {
     selected_sketch: Option<usize>,
     /// 当前选中的平滑曲线下标。
     selected_curve: Option<usize>,
+    /// 多选的自由图元下标（全选/框选/套索批量选中，用于批量删除与高亮）。
+    pub selected_free_arrows: HashSet<usize>,
+    pub selected_sketches: HashSet<usize>,
+    pub selected_curves: HashSet<usize>,
     /// 新建连线是否启用自动避障：连线不得穿过中间节点，必须绕行。
     pub auto_avoid: bool,
     /// 重复当前工具：画完一条线后保持工具激活可连续画；关闭则退回选择模式。
@@ -411,6 +415,9 @@ impl Default for ArchitectureCanvas {
             selected_free_arrow: None,
             selected_sketch: None,
             selected_curve: None,
+            selected_free_arrows: HashSet::new(),
+            selected_sketches: HashSet::new(),
+            selected_curves: HashSet::new(),
             auto_avoid: true,
             repeat_connector: true,
             snap_enabled: true,

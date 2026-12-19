@@ -193,7 +193,7 @@ impl ArchitectureCanvas {
                     self.hit_free_arrow_part(graph, world, 10.0 / self.zoom)
                 {
                     if let Some(arrow) = graph.free_arrows().get(index).cloned() {
-                        self.selected_free_arrow = Some(index);
+                        self.select_only_free(crate::canvas::FreeTextTarget::Arrow, index);
                         self.clear_node_selection();
                         self.selected_edge = None;
                         self.push_history(graph);
@@ -220,16 +220,12 @@ impl ArchitectureCanvas {
                     });
                 } else if let Some(index) = graph.hit_curve(world, 8.0 / self.zoom) {
                     // 平滑曲线：点击选中，可按 Delete 删除。
-                    self.selected_curve = Some(index);
-                    self.selected_sketch = None;
-                    self.selected_free_arrow = None;
+                    self.select_only_free(crate::canvas::FreeTextTarget::Curve, index);
                     self.selected_edge = None;
                     self.clear_node_selection();
                 } else if let Some(index) = graph.hit_sketch(world, 8.0 / self.zoom) {
                     // 手绘草图：点击选中，可按 Delete 删除（不做拖动以避免误改轨迹）。
-                    self.selected_sketch = Some(index);
-                    self.selected_curve = None;
-                    self.selected_free_arrow = None;
+                    self.select_only_free(crate::canvas::FreeTextTarget::Sketch, index);
                     self.selected_edge = None;
                     self.clear_node_selection();
                 } else {
@@ -735,7 +731,14 @@ impl ArchitectureCanvas {
                             changed = true;
                         }
                     }
+                    // 套索也要覆盖自由图元。
+                    changed |= self.select_free_shapes_in_poly(graph, &poly);
                     self.selected = self.selected_nodes.iter().next().copied();
+                    if self.selected.is_none() {
+                        self.selected_curve = self.selected_curves.iter().next().copied();
+                        self.selected_sketch = self.selected_sketches.iter().next().copied();
+                        self.selected_free_arrow = self.selected_free_arrows.iter().next().copied();
+                    }
                 }
             }
             // 曲线连接线收尾：起终点距离足够才生成 S 形曲线。
@@ -807,7 +810,7 @@ impl ArchitectureCanvas {
                 && (current - start).length() > 8.0 / self.zoom
             {
                 let index = graph.add_free_arrow(crate::ArchFreeArrow::new(start, current));
-                self.selected_free_arrow = Some(index);
+                self.select_only_free(crate::canvas::FreeTextTarget::Arrow, index);
                 changed = true;
                 drew_connector = true;
             }
@@ -832,7 +835,15 @@ impl ArchitectureCanvas {
                         changed = true;
                     }
                 }
+                // 框选也要覆盖曲线/草图/自由箭头。
+                changed |= self.select_free_shapes_in_rect(graph, box_rect);
                 self.selected = self.selected_nodes.iter().next().copied();
+                // 主选中项：没有节点时让自由图元也显示手柄。
+                if self.selected.is_none() {
+                    self.selected_curve = self.selected_curves.iter().next().copied();
+                    self.selected_sketch = self.selected_sketches.iter().next().copied();
+                    self.selected_free_arrow = self.selected_free_arrows.iter().next().copied();
+                }
             }
             self.drag = None;
             self.guides.clear();
@@ -876,33 +887,31 @@ impl ArchitectureCanvas {
             && self.editing_free_text.is_none()
             && ui.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
         {
-            changed |= self.delete_selected_edge(graph);
-            changed |= self.delete_selected_nodes(graph);
-            if let Some(index) = self.selected_free_arrow {
+            // 顺序关键：delete_selected_nodes 成功后会 clear_selection()，
+            // 它会清掉自由图元/组/框的选中集合。所以先删这些，最后删节点。
+            let had_free = !self.selected_free_arrows.is_empty()
+                || !self.selected_sketches.is_empty()
+                || !self.selected_curves.is_empty()
+                || self.selected_free_arrow.is_some()
+                || self.selected_sketch.is_some()
+                || self.selected_curve.is_some();
+            if had_free {
                 self.push_history(graph);
-                changed |= graph.remove_free_arrow(index);
-                self.selected_free_arrow = None;
+                changed |= self.delete_selected_free_shapes(graph);
             }
-            if let Some(index) = self.selected_sketch {
-                self.push_history(graph);
-                changed |= graph.remove_sketch(index);
-                self.selected_sketch = None;
-            }
-            if let Some(index) = self.selected_curve {
-                self.push_history(graph);
-                changed |= graph.remove_curve(index);
-                self.selected_curve = None;
-            }
-            if let Some(id) = self.selected_group {
+            let group = self.selected_group;
+            if let Some(id) = group {
                 self.push_history(graph);
                 changed |= graph.remove_group(id);
-                self.selected_group = None;
             }
-            if let Some(id) = self.selected_frame {
+            let frame = self.selected_frame;
+            if let Some(id) = frame {
                 self.push_history(graph);
                 changed |= graph.remove_frame(id);
-                self.selected_frame = None;
             }
+            changed |= self.delete_selected_edge(graph);
+            // 节点最后删：它内部的 clear_selection 会清掉所有选中状态，正好收尾。
+            changed |= self.delete_selected_nodes(graph);
         }
 
         if response.hovered() && ui.input(|i| i.pointer.secondary_clicked()) {
@@ -926,7 +935,7 @@ impl ArchitectureCanvas {
                         arrow.bend_y = None;
                         arrow.bend_x = None;
                     }
-                    self.selected_free_arrow = Some(index);
+                    self.select_only_free(crate::canvas::FreeTextTarget::Arrow, index);
                 } else if let Some(id) = graph.group_at(world) {
                     self.push_history(graph);
                     graph.toggle_group(id);
@@ -951,7 +960,7 @@ impl ArchitectureCanvas {
                     // 双击曲线：编辑曲线上的文字。
                     let text = graph.curves()[index].text.clone();
                     let mid = self.world_to_screen(rect.min, graph.curves()[index].at(0.5));
-                    self.selected_curve = Some(index);
+                    self.select_only_free(crate::canvas::FreeTextTarget::Curve, index);
                     self.editing_free_text = Some(FreeTextEditState {
                         target: FreeTextTarget::Curve,
                         index,
@@ -962,7 +971,7 @@ impl ArchitectureCanvas {
                     // 双击手绘线：编辑文字。
                     let text = graph.sketches()[index].text.clone();
                     let mid = self.world_to_screen(rect.min, graph.sketches()[index].midpoint());
-                    self.selected_sketch = Some(index);
+                    self.select_only_free(crate::canvas::FreeTextTarget::Sketch, index);
                     self.editing_free_text = Some(FreeTextEditState {
                         target: FreeTextTarget::Sketch,
                         index,
@@ -973,7 +982,7 @@ impl ArchitectureCanvas {
                     // 双击自由箭头：编辑文字。
                     let text = graph.free_arrows()[index].text.clone();
                     let mid = self.world_to_screen(rect.min, graph.free_arrows()[index].start);
-                    self.selected_free_arrow = Some(index);
+                    self.select_only_free(crate::canvas::FreeTextTarget::Arrow, index);
                     self.editing_free_text = Some(FreeTextEditState {
                         target: FreeTextTarget::Arrow,
                         index,
@@ -1012,15 +1021,15 @@ impl ArchitectureCanvas {
                         self.hit_free_arrow_part(graph, world, 10.0 / self.zoom)
                     {
                         self.clear_selection();
-                        self.selected_free_arrow = Some(index);
+                        self.select_only_free(crate::canvas::FreeTextTarget::Arrow, index);
                     } else if let Some(index) = graph.hit_curve(world, 8.0 / self.zoom) {
                         // 单击平滑曲线：选中（drag_started 分支不处理单击，必须在这里命中）。
                         self.clear_selection();
-                        self.selected_curve = Some(index);
+                        self.select_only_free(crate::canvas::FreeTextTarget::Curve, index);
                     } else if let Some(index) = graph.hit_sketch(world, 8.0 / self.zoom) {
                         // 单击手绘草图：选中。
                         self.clear_selection();
-                        self.selected_sketch = Some(index);
+                        self.select_only_free(crate::canvas::FreeTextTarget::Sketch, index);
                     } else if !shift {
                         self.clear_selection();
                     }
