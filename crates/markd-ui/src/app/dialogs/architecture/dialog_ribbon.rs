@@ -33,564 +33,619 @@ impl ArchitectureDialog {
                     ui.spacing_mut().item_spacing = egui::vec2(RIBBON_GAP, RIBBON_GAP);
                     match self.ribbon_tab {
                         0 => {
-                          egui::ScrollArea::horizontal()
-                            .id_salt("architecture_start_ribbon")
-                            .show(ui, |ui| {
-                            if let Some(action) =
-                                history_actions_box(ui, &mut self.icon_cache)
-                            {
-                                match action {
-                                    QuickAction::Undo => {
-                                        self.canvas.undo(&mut self.graph);
-                                    }
-                                    QuickAction::Redo => {
-                                        self.canvas.redo(&mut self.graph);
-                                    }
-                                    QuickAction::Copy => {
-                                        if self.canvas.copy_selection(&self.graph) {
-                                            let text = self.canvas.selected_text(&self.graph);
-                                            markd_ui_architecture::copy_text_to_system(
-                                                ui.ctx(), &text,
-                                            );
-                                        }
-                                    }
-                                    QuickAction::Paste => {
-                                        self.canvas.paste_at_view_center(&mut self.graph);
-                                    }
-                                    QuickAction::FormatPainter => {
-                                        let ids: Vec<_> =
-                                            self.canvas.selected_nodes.iter().copied().collect();
-                                        if let Some(style) = self.format_brush.take() {
-                                            if !ids.is_empty() {
-                                                self.canvas.push_history(&self.graph);
-                                                for id in ids {
-                                                    if let Some(node) = self.graph.node_mut(id) {
-                                                        node.style = style.clone();
-                                                    }
-                                                }
+                            egui::ScrollArea::horizontal()
+                                .id_salt("architecture_start_ribbon")
+                                .show(ui, |ui| {
+                                    if let Some(action) =
+                                        history_actions_box(ui, &mut self.icon_cache)
+                                    {
+                                        match action {
+                                            QuickAction::Undo => {
+                                                self.canvas.undo(&mut self.graph);
                                             }
-                                        } else if let Some(id) = ids.first() {
-                                            self.format_brush =
-                                                self.graph.node(*id).map(|node| node.style.clone());
-                                        }
-                                    }
-                                    QuickAction::Cut => {
-                                        if self.canvas.copy_selection(&self.graph) {
-                                            let text = self.canvas.selected_text(&self.graph);
-                                            markd_ui_architecture::copy_text_to_system(
-                                                ui.ctx(), &text,
-                                            );
-                                            self.canvas.delete_selected_nodes(&mut self.graph);
-                                        }
-                                    }
-                                    QuickAction::Delete => {
-                                        self.canvas.delete_selected_nodes(&mut self.graph);
-                                    }
-                                }
-                            }
-                            self.draw_typography_box(ui, style);
-
-                            let shape_tool = match self.shape_tool {
-                                1 => ShapeTool::Ellipse,
-                                2 => ShapeTool::Line,
-                                3 => ShapeTool::Bezier,
-                                _ => ShapeTool::Rect,
-                            };
-                            let connector_tool = match self.connector_tool {
-                                1 => ConnectorTool::Curved,
-                                2 => ConnectorTool::Straight,
-                                3 => ConnectorTool::Freeform,
-                                _ => ConnectorTool::Connector,
-                            };
-                            if let Some(action) = tools_box(
-                                ui,
-                                &mut self.icon_cache,
-                                self.auto_wrap,
-                                self.canvas.auto_avoid,
-                                shape_tool,
-                                connector_tool,
-                            ) {
-                                match action {
-                                    ToolsAction::Select | ToolsAction::LassoSelect => {
-                                        self.canvas.clear_selection();
-                                    }
-                                    ToolsAction::SelectAll => self.canvas.select_all(&self.graph),
-                                    ToolsAction::SelectAllEdges => {
-                                        self.canvas.clear_selection();
-                                        self.canvas.selected_edge =
-                                            self.graph.edges().first().cloned();
-                                    }
-                                    ToolsAction::SelectAllShapes => {
-                                        self.canvas.clear_selection();
-                                        for (id, node) in self.graph.nodes() {
-                                            if node.shape != markd_ui_architecture::NodeShape::Text
-                                            {
-                                                self.canvas.selected_nodes.insert(id);
+                                            QuickAction::Redo => {
+                                                self.canvas.redo(&mut self.graph);
                                             }
-                                        }
-                                        self.canvas.selected =
-                                            self.canvas.selected_nodes.iter().next().copied();
-                                    }
-                                    ToolsAction::SelectAllText => {
-                                        self.canvas.clear_selection();
-                                        for (id, node) in self.graph.nodes() {
-                                            if node.shape == markd_ui_architecture::NodeShape::Text
-                                            {
-                                                self.canvas.selected_nodes.insert(id);
-                                            }
-                                        }
-                                        self.canvas.selected =
-                                            self.canvas.selected_nodes.iter().next().copied();
-                                    }
-                                    ToolsAction::MoreSelections => {}
-                                    ToolsAction::Shape(tool) => {
-                                        self.shape_tool = match tool {
-                                            ShapeTool::Rect => 0,
-                                            ShapeTool::Ellipse => 1,
-                                            ShapeTool::Line => 2,
-                                            ShapeTool::Bezier => 3,
-                                        };
-                                        let (text, shape, size) = match tool {
-                                            ShapeTool::Rect => (
-                                                "矩形",
-                                                markd_ui_architecture::NodeShape::Rect,
-                                                egui::vec2(140.0, 60.0),
-                                            ),
-                                            ShapeTool::Ellipse => (
-                                                "椭圆",
-                                                markd_ui_architecture::NodeShape::Ellipse,
-                                                egui::vec2(100.0, 100.0),
-                                            ),
-                                            ShapeTool::Line => (
-                                                "线条",
-                                                markd_ui_architecture::NodeShape::Rect,
-                                                egui::vec2(120.0, 8.0),
-                                            ),
-                                            ShapeTool::Bezier => (
-                                                "曲线",
-                                                markd_ui_architecture::NodeShape::Rect,
-                                                egui::vec2(140.0, 12.0),
-                                            ),
-                                        };
-                                        self.canvas.add_preset_node(
-                                            &mut self.graph,
-                                            text,
-                                            shape,
-                                            size,
-                                            Default::default(),
-                                            None,
-                                        );
-                                    }
-                                    ToolsAction::RepeatShape => {
-                                        let shape = match shape_tool {
-                                            ShapeTool::Ellipse => (
-                                                "椭圆",
-                                                markd_ui_architecture::NodeShape::Ellipse,
-                                                egui::vec2(100.0, 100.0),
-                                            ),
-                                            ShapeTool::Line => (
-                                                "线条",
-                                                markd_ui_architecture::NodeShape::Rect,
-                                                egui::vec2(120.0, 8.0),
-                                            ),
-                                            ShapeTool::Bezier => (
-                                                "曲线",
-                                                markd_ui_architecture::NodeShape::Rect,
-                                                egui::vec2(140.0, 12.0),
-                                            ),
-                                            ShapeTool::Rect => (
-                                                "矩形",
-                                                markd_ui_architecture::NodeShape::Rect,
-                                                egui::vec2(140.0, 60.0),
-                                            ),
-                                        };
-                                        self.canvas.add_preset_node(
-                                            &mut self.graph,
-                                            shape.0,
-                                            shape.1,
-                                            shape.2,
-                                            Default::default(),
-                                            None,
-                                        );
-                                    }
-                                    ToolsAction::TextNoAutoSize => self.auto_wrap = false,
-                                    ToolsAction::TextFitToText => {
-                                        let ids: Vec<_> =
-                                            self.canvas.selected_nodes.iter().copied().collect();
-                                        if !ids.is_empty() {
-                                            self.canvas.push_history(&self.graph);
-                                            for id in ids {
-                                                if let Some(node) = self.graph.node_mut(id) {
-                                                    let font = node
-                                                        .style
-                                                        .font_size
-                                                        .unwrap_or(style.font_size)
-                                                        .clamp(8.0, 72.0);
-                                                    let cols = node
-                                                        .text
-                                                        .lines()
-                                                        .map(|line| line.chars().count())
-                                                        .max()
-                                                        .unwrap_or(1)
-                                                        .max(1) as f32;
-                                                    let rows = node.text.lines().count().max(1) as f32;
-                                                    node.size = egui::vec2(
-                                                        (cols * font * 0.95 + 24.0).clamp(60.0, 480.0),
-                                                        (rows * font * 1.5 + 16.0).clamp(32.0, 320.0),
+                                            QuickAction::Copy => {
+                                                if self.canvas.copy_selection(&self.graph) {
+                                                    let text =
+                                                        self.canvas.selected_text(&self.graph);
+                                                    markd_ui_architecture::copy_text_to_system(
+                                                        ui.ctx(),
+                                                        &text,
                                                     );
                                                 }
                                             }
+                                            QuickAction::Paste => {
+                                                self.canvas.paste_at_view_center(&mut self.graph);
+                                            }
+                                            QuickAction::FormatPainter => {
+                                                let ids: Vec<_> = self
+                                                    .canvas
+                                                    .selected_nodes
+                                                    .iter()
+                                                    .copied()
+                                                    .collect();
+                                                if let Some(style) = self.format_brush.take() {
+                                                    if !ids.is_empty() {
+                                                        self.canvas.push_history(&self.graph);
+                                                        for id in ids {
+                                                            if let Some(node) =
+                                                                self.graph.node_mut(id)
+                                                            {
+                                                                node.style = style.clone();
+                                                            }
+                                                        }
+                                                    }
+                                                } else if let Some(id) = ids.first() {
+                                                    self.format_brush = self
+                                                        .graph
+                                                        .node(*id)
+                                                        .map(|node| node.style.clone());
+                                                }
+                                            }
+                                            QuickAction::Cut => {
+                                                if self.canvas.copy_selection(&self.graph) {
+                                                    let text =
+                                                        self.canvas.selected_text(&self.graph);
+                                                    markd_ui_architecture::copy_text_to_system(
+                                                        ui.ctx(),
+                                                        &text,
+                                                    );
+                                                    self.canvas
+                                                        .delete_selected_nodes(&mut self.graph);
+                                                }
+                                            }
+                                            QuickAction::Delete => {
+                                                self.canvas.delete_selected_nodes(&mut self.graph);
+                                            }
                                         }
                                     }
-                                    ToolsAction::ToggleAutoWrap => {
-                                        self.auto_wrap = !self.auto_wrap;
-                                    }
-                                    ToolsAction::Connector(tool) => {
-                                        self.connector_tool = match tool {
-                                            ConnectorTool::Connector => 0,
-                                            ConnectorTool::Curved => 1,
-                                            ConnectorTool::Straight => 2,
-                                            ConnectorTool::Freeform => 3,
-                                        };
-                                        self.canvas.free_arrow_mode =
-                                            tool == ConnectorTool::Connector;
-                                        self.canvas.default_edge_style = match tool {
-                                            ConnectorTool::Connector | ConnectorTool::Curved => {
-                                                markd_ui_architecture::EdgeStyle::Bezier
-                                            }
-                                            ConnectorTool::Straight => {
-                                                markd_ui_architecture::EdgeStyle::Straight
-                                            }
-                                            ConnectorTool::Freeform => {
-                                                markd_ui_architecture::EdgeStyle::Orthogonal
-                                            }
-                                        };
-                                    }
-                                    ToolsAction::ConnectorPoint => {
-                                        self.connector_tool = 0;
-                                        self.canvas.free_arrow_mode = false;
-                                    }
-                                    ToolsAction::RepeatConnector => {
-                                        self.canvas.free_arrow_mode =
-                                            connector_tool == ConnectorTool::Connector;
-                                        self.canvas.default_edge_style = match connector_tool {
-                                            ConnectorTool::Connector | ConnectorTool::Curved => {
-                                                markd_ui_architecture::EdgeStyle::Bezier
-                                            }
-                                            ConnectorTool::Straight => {
-                                                markd_ui_architecture::EdgeStyle::Straight
-                                            }
-                                            ConnectorTool::Freeform => {
-                                                markd_ui_architecture::EdgeStyle::Orthogonal
-                                            }
-                                        };
-                                    }
-                                    ToolsAction::ToggleAutoAvoid => {
-                                        self.canvas.auto_avoid = !self.canvas.auto_avoid;
-                                    }
-                                }
-                            }
+                                    self.draw_typography_box(ui, style);
 
-                            let border_color = self
-                                .selected_style_nodes()
-                                .first()
-                                .and_then(|id| self.graph.node(*id))
-                                .map(|node| {
-                                    node.style
-                                        .stroke
-                                        .unwrap_or_else(|| style.stroke(node.shape))
-                                })
-                                .unwrap_or_else(|| {
-                                    style.stroke(markd_ui_architecture::NodeShape::Rounded)
-                                });
-                            if let Some(action) =
-                                style_box(
-                                    ui,
-                                    &mut self.icon_cache,
-                                    &self.recent_colors,
-                                    border_color,
-                                    self.style_preset,
-                                )
-                            {
-                                let mut ids: Vec<_> =
-                                    self.canvas.selected_nodes.iter().copied().collect();
-                                if ids.is_empty()
-                                    && let Some(id) = self.canvas.selected
-                                {
-                                    ids.push(id);
-                                }
-                                if let StyleAction::FillColor(color)
-                                | StyleAction::StrokeColor(color) = action
-                                {
-                                    remember_color(&mut self.recent_colors, color);
-                                }
-                                if !ids.is_empty() {
-                                    match action {
-                                        StyleAction::Preset(index) => {
-                                            self.style_preset = index;
-                                            let preset = style_presets()[index];
-                                            self.canvas.push_history(&self.graph);
-                                            for id in ids {
-                                                if let Some(node) = self.graph.node_mut(id) {
-                                                    node.style.fill = Some(preset.fill);
-                                                    node.style.stroke = Some(preset.stroke);
-                                                    node.style.text_color = Some(preset.text);
+                                    let shape_tool = match self.shape_tool {
+                                        1 => ShapeTool::Ellipse,
+                                        2 => ShapeTool::Line,
+                                        3 => ShapeTool::Bezier,
+                                        _ => ShapeTool::Rect,
+                                    };
+                                    if let Some(action) = tools_box(
+                                        ui,
+                                        &mut self.icon_cache,
+                                        self.auto_wrap,
+                                        self.canvas.auto_avoid,
+                                        self.canvas.repeat_connector,
+                                        shape_tool,
+                                    ) {
+                                        match action {
+                                            ToolsAction::Select | ToolsAction::LassoSelect => {
+                                                self.canvas.clear_selection();
+                                            }
+                                            ToolsAction::SelectAll => {
+                                                self.canvas.select_all(&self.graph)
+                                            }
+                                            ToolsAction::SelectAllEdges => {
+                                                self.canvas.clear_selection();
+                                                self.canvas.selected_edge =
+                                                    self.graph.edges().first().cloned();
+                                            }
+                                            ToolsAction::SelectAllShapes => {
+                                                self.canvas.clear_selection();
+                                                for (id, node) in self.graph.nodes() {
+                                                    if node.shape
+                                                        != markd_ui_architecture::NodeShape::Text
+                                                    {
+                                                        self.canvas.selected_nodes.insert(id);
+                                                    }
+                                                }
+                                                self.canvas.selected = self
+                                                    .canvas
+                                                    .selected_nodes
+                                                    .iter()
+                                                    .next()
+                                                    .copied();
+                                            }
+                                            ToolsAction::SelectAllText => {
+                                                self.canvas.clear_selection();
+                                                for (id, node) in self.graph.nodes() {
+                                                    if node.shape
+                                                        == markd_ui_architecture::NodeShape::Text
+                                                    {
+                                                        self.canvas.selected_nodes.insert(id);
+                                                    }
+                                                }
+                                                self.canvas.selected = self
+                                                    .canvas
+                                                    .selected_nodes
+                                                    .iter()
+                                                    .next()
+                                                    .copied();
+                                            }
+                                            ToolsAction::MoreSelections => {}
+                                            ToolsAction::Shape(tool) => {
+                                                self.shape_tool = match tool {
+                                                    ShapeTool::Rect => 0,
+                                                    ShapeTool::Ellipse => 1,
+                                                    ShapeTool::Line => 2,
+                                                    ShapeTool::Bezier => 3,
+                                                };
+                                                let (text, shape, size) = match tool {
+                                                    ShapeTool::Rect => (
+                                                        "矩形",
+                                                        markd_ui_architecture::NodeShape::Rect,
+                                                        egui::vec2(140.0, 60.0),
+                                                    ),
+                                                    ShapeTool::Ellipse => (
+                                                        "椭圆",
+                                                        markd_ui_architecture::NodeShape::Ellipse,
+                                                        egui::vec2(100.0, 100.0),
+                                                    ),
+                                                    ShapeTool::Line => (
+                                                        "线条",
+                                                        markd_ui_architecture::NodeShape::Rect,
+                                                        egui::vec2(120.0, 8.0),
+                                                    ),
+                                                    ShapeTool::Bezier => (
+                                                        "曲线",
+                                                        markd_ui_architecture::NodeShape::Rect,
+                                                        egui::vec2(140.0, 12.0),
+                                                    ),
+                                                };
+                                                self.canvas.add_preset_node(
+                                                    &mut self.graph,
+                                                    text,
+                                                    shape,
+                                                    size,
+                                                    Default::default(),
+                                                    None,
+                                                );
+                                            }
+                                            ToolsAction::RepeatShape => {
+                                                let shape = match shape_tool {
+                                                    ShapeTool::Ellipse => (
+                                                        "椭圆",
+                                                        markd_ui_architecture::NodeShape::Ellipse,
+                                                        egui::vec2(100.0, 100.0),
+                                                    ),
+                                                    ShapeTool::Line => (
+                                                        "线条",
+                                                        markd_ui_architecture::NodeShape::Rect,
+                                                        egui::vec2(120.0, 8.0),
+                                                    ),
+                                                    ShapeTool::Bezier => (
+                                                        "曲线",
+                                                        markd_ui_architecture::NodeShape::Rect,
+                                                        egui::vec2(140.0, 12.0),
+                                                    ),
+                                                    ShapeTool::Rect => (
+                                                        "矩形",
+                                                        markd_ui_architecture::NodeShape::Rect,
+                                                        egui::vec2(140.0, 60.0),
+                                                    ),
+                                                };
+                                                self.canvas.add_preset_node(
+                                                    &mut self.graph,
+                                                    shape.0,
+                                                    shape.1,
+                                                    shape.2,
+                                                    Default::default(),
+                                                    None,
+                                                );
+                                            }
+                                            ToolsAction::TextNoAutoSize => self.auto_wrap = false,
+                                            ToolsAction::TextFitToText => {
+                                                let ids: Vec<_> = self
+                                                    .canvas
+                                                    .selected_nodes
+                                                    .iter()
+                                                    .copied()
+                                                    .collect();
+                                                if !ids.is_empty() {
+                                                    self.canvas.push_history(&self.graph);
+                                                    for id in ids {
+                                                        if let Some(node) = self.graph.node_mut(id)
+                                                        {
+                                                            let font = node
+                                                                .style
+                                                                .font_size
+                                                                .unwrap_or(style.font_size)
+                                                                .clamp(8.0, 72.0);
+                                                            let cols = node
+                                                                .text
+                                                                .lines()
+                                                                .map(|line| line.chars().count())
+                                                                .max()
+                                                                .unwrap_or(1)
+                                                                .max(1)
+                                                                as f32;
+                                                            let rows =
+                                                                node.text.lines().count().max(1)
+                                                                    as f32;
+                                                            node.size = egui::vec2(
+                                                                (cols * font * 0.95 + 24.0)
+                                                                    .clamp(60.0, 480.0),
+                                                                (rows * font * 1.5 + 16.0)
+                                                                    .clamp(32.0, 320.0),
+                                                            );
+                                                        }
+                                                    }
                                                 }
                                             }
-                                        }
-                                        StyleAction::FillColor(color) => {
-                                            self.canvas.push_history(&self.graph);
-                                            for id in ids {
-                                                if let Some(node) = self.graph.node_mut(id) {
-                                                    node.style.fill = Some(color);
-                                                }
+                                            ToolsAction::ToggleAutoWrap => {
+                                                self.auto_wrap = !self.auto_wrap;
+                                            }
+                                            ToolsAction::Connector(tool) => {
+                                                self.connector_tool = match tool {
+                                                    ConnectorTool::Connector => 0,
+                                                    ConnectorTool::Curved => 1,
+                                                    ConnectorTool::Straight => 2,
+                                                    ConnectorTool::Freeform => 3,
+                                                };
+                                                self.canvas.free_arrow_mode =
+                                                    tool == ConnectorTool::Connector;
+                                                self.canvas.default_edge_style = match tool {
+                                                    ConnectorTool::Connector
+                                                    | ConnectorTool::Curved => {
+                                                        markd_ui_architecture::EdgeStyle::Bezier
+                                                    }
+                                                    ConnectorTool::Straight => {
+                                                        markd_ui_architecture::EdgeStyle::Straight
+                                                    }
+                                                    ConnectorTool::Freeform => {
+                                                        markd_ui_architecture::EdgeStyle::Orthogonal
+                                                    }
+                                                };
+                                            }
+                                            ToolsAction::ConnectorPoint => {
+                                                self.connector_tool = 0;
+                                                self.canvas.free_arrow_mode = false;
+                                            }
+                                            ToolsAction::ToggleRepeatConnector => {
+                                                self.canvas.repeat_connector =
+                                                    !self.canvas.repeat_connector;
+                                            }
+                                            ToolsAction::ToggleAutoAvoid => {
+                                                self.canvas.auto_avoid = !self.canvas.auto_avoid;
                                             }
                                         }
-                                        StyleAction::NoFill => {
-                                            self.canvas.push_history(&self.graph);
-                                            for id in ids {
-                                                if let Some(node) = self.graph.node_mut(id) {
-                                                    node.style.fill = Some(egui::Color32::TRANSPARENT);
-                                                }
-                                            }
-                                        }
-                                        StyleAction::StrokeColor(color) => {
-                                            self.canvas.push_history(&self.graph);
-                                            for id in ids {
-                                                if let Some(node) = self.graph.node_mut(id) {
-                                                    node.style.stroke = Some(color);
-                                                }
-                                            }
-                                        }
-                                        StyleAction::NoStroke => {
-                                            self.canvas.push_history(&self.graph);
-                                            for id in ids {
-                                                if let Some(node) = self.graph.node_mut(id) {
-                                                    node.style.stroke =
-                                                        Some(egui::Color32::TRANSPARENT);
-                                                }
-                                            }
-                                        }
-                                        StyleAction::StrokeWidth(width) => {
-                                            self.canvas.push_history(&self.graph);
-                                            for id in ids {
-                                                if let Some(node) = self.graph.node_mut(id) {
-                                                    node.style.stroke_width = Some(width);
-                                                }
-                                            }
-                                        }
-                                        StyleAction::Shadow(preset) => {
-                                            self.canvas.push_history(&self.graph);
-                                            for id in ids {
-                                                if let Some(node) = self.graph.node_mut(id) {
-                                                    node.style.shadow = Some(preset.color);
-                                                    node.style.shadow_offset = Some(preset.offset);
-                                                }
-                                            }
-                                        }
-                                        StyleAction::NoShadow => {
-                                            self.canvas.push_history(&self.graph);
-                                            for id in ids {
-                                                if let Some(node) = self.graph.node_mut(id) {
-                                                    node.style.shadow =
-                                                        Some(egui::Color32::TRANSPARENT);
-                                                    node.style.shadow_offset = Some(egui::Vec2::ZERO);
-                                                }
-                                            }
-                                        }
-                                        StyleAction::Eyedropper
-                                        | StyleAction::FillOptions
-                                        | StyleAction::StrokeOptions
-                                        | StyleAction::ShadowOptions => {}
                                     }
-                                }
-                            }
 
-                            let arrange_ids = self.selected_style_nodes();
-                            let lock_flags = arrange_ids
-                                .first()
-                                .and_then(|id| self.graph.node(*id))
-                                .and_then(|node| node.style.lock_flags)
-                                .unwrap_or(0);
-                            if let Some(action) = arrange_box(ui, lock_flags) {
-                                let ids = self.selected_style_nodes();
-                                match action {
-                                    ArrangeAction::ZOrder(value) => {
-                                        if !ids.is_empty() {
-                                            self.canvas.push_history(&self.graph);
-                                            let zs: Vec<i32> = ids
-                                                .iter()
-                                                .filter_map(|id| self.graph.node(*id))
-                                                .map(|n| n.style.z_order.unwrap_or(0))
-                                                .collect();
-                                            let (min, max) = zs
-                                                .iter()
-                                                .copied()
-                                                .fold((i32::MAX, i32::MIN), |(a, b), v| {
-                                                    (a.min(v), b.max(v))
-                                                });
-                                            let target = match value {
-                                                100 => max + 1,
-                                                -100 => min - 1,
-                                                1 => max + 1,
-                                                _ => min - 1,
-                                            };
-                                            for id in ids {
-                                                if let Some(node) = self.graph.node_mut(id) {
-                                                    node.style.z_order = Some(target);
-                                                }
-                                            }
-                                        }
-                                    }
-                                    ArrangeAction::Group => {
-                                        self.canvas.group_selection(&mut self.graph);
-                                    }
-                                    ArrangeAction::Ungroup => {
-                                        self.canvas.ungroup_selected(&mut self.graph);
-                                    }
-                                    ArrangeAction::FlipH | ArrangeAction::FlipV => {
-                                        self.canvas.push_history(&self.graph);
-                                        let h = matches!(action, ArrangeAction::FlipH);
-                                        for id in ids {
-                                            if let Some(node) = self.graph.node_mut(id) {
-                                                if h {
-                                                    node.style.flip_h =
-                                                        Some(!node.style.flip_h.unwrap_or(false));
-                                                } else {
-                                                    node.style.flip_v =
-                                                        Some(!node.style.flip_v.unwrap_or(false));
-                                                }
-                                            }
-                                        }
-                                    }
-                                    ArrangeAction::Rotate(delta) => {
-                                        self.canvas.push_history(&self.graph);
-                                        for id in ids {
-                                            if let Some(node) = self.graph.node_mut(id) {
-                                                let current = node.style.rotation.unwrap_or(0.0);
-                                                node.style.rotation = Some(if delta.abs() <= 180.0
-                                                    && (delta - 90.0).abs() > 0.1
-                                                    && (delta + 90.0).abs() > 0.1
-                                                {
-                                                    delta
-                                                } else {
-                                                    (current + delta).rem_euclid(360.0)
-                                                });
-                                            }
-                                        }
-                                    }
-                                    ArrangeAction::Align(mode) => {
-                                        if ids.len() >= 2 {
-                                            self.canvas.push_history(&self.graph);
-                                            self.graph.align_nodes(&ids, mode);
-                                        }
-                                    }
-                                    ArrangeAction::Distribute(horizontal) => {
-                                        if ids.len() >= 3 {
-                                            self.canvas.push_history(&self.graph);
-                                            self.graph.distribute_nodes(&ids, horizontal);
-                                        }
-                                    }
-                                    ArrangeAction::Spacing(gap, horizontal) => {
-                                        let mut nodes: Vec<_> = ids
-                                            .iter()
-                                            .filter_map(|id| self.graph.node(*id).map(|n| (*id, n.pos, n.size)))
-                                            .collect();
-                                        nodes.sort_by(|a, b| {
-                                            a.1.x.partial_cmp(&b.1.x).unwrap()
-                                                .then(a.1.y.partial_cmp(&b.1.y).unwrap())
+                                    let border_color = self
+                                        .selected_style_nodes()
+                                        .first()
+                                        .and_then(|id| self.graph.node(*id))
+                                        .map(|node| {
+                                            node.style
+                                                .stroke
+                                                .unwrap_or_else(|| style.stroke(node.shape))
+                                        })
+                                        .unwrap_or_else(|| {
+                                            style.stroke(markd_ui_architecture::NodeShape::Rounded)
                                         });
-                                        self.canvas.push_history(&self.graph);
-                                        let mut cursor = if horizontal {
-                                            nodes.first().map(|(_, p, _)| p.x).unwrap_or(0.0)
-                                        } else {
-                                            nodes.first().map(|(_, p, _)| p.y).unwrap_or(0.0)
-                                        };
-                                        for (id, _pos, size) in nodes {
-                                            if let Some(node) = self.graph.node_mut(id) {
-                                                if horizontal {
-                                                    node.pos.x = cursor;
-                                                    cursor += size.x + gap;
-                                                } else {
-                                                    node.pos.y = cursor;
-                                                    cursor += size.y + gap;
+                                    if let Some(action) = style_box(
+                                        ui,
+                                        &mut self.icon_cache,
+                                        &self.recent_colors,
+                                        border_color,
+                                        self.style_preset,
+                                    ) {
+                                        let mut ids: Vec<_> =
+                                            self.canvas.selected_nodes.iter().copied().collect();
+                                        if ids.is_empty()
+                                            && let Some(id) = self.canvas.selected
+                                        {
+                                            ids.push(id);
+                                        }
+                                        if let StyleAction::FillColor(color)
+                                        | StyleAction::StrokeColor(color) = action
+                                        {
+                                            remember_color(&mut self.recent_colors, color);
+                                        }
+                                        if !ids.is_empty() {
+                                            match action {
+                                                StyleAction::Preset(index) => {
+                                                    self.style_preset = index;
+                                                    let preset = style_presets()[index];
+                                                    self.canvas.push_history(&self.graph);
+                                                    for id in ids {
+                                                        if let Some(node) = self.graph.node_mut(id)
+                                                        {
+                                                            node.style.fill = Some(preset.fill);
+                                                            node.style.stroke = Some(preset.stroke);
+                                                            node.style.text_color =
+                                                                Some(preset.text);
+                                                        }
+                                                    }
                                                 }
+                                                StyleAction::FillColor(color) => {
+                                                    self.canvas.push_history(&self.graph);
+                                                    for id in ids {
+                                                        if let Some(node) = self.graph.node_mut(id)
+                                                        {
+                                                            node.style.fill = Some(color);
+                                                        }
+                                                    }
+                                                }
+                                                StyleAction::NoFill => {
+                                                    self.canvas.push_history(&self.graph);
+                                                    for id in ids {
+                                                        if let Some(node) = self.graph.node_mut(id)
+                                                        {
+                                                            node.style.fill =
+                                                                Some(egui::Color32::TRANSPARENT);
+                                                        }
+                                                    }
+                                                }
+                                                StyleAction::StrokeColor(color) => {
+                                                    self.canvas.push_history(&self.graph);
+                                                    for id in ids {
+                                                        if let Some(node) = self.graph.node_mut(id)
+                                                        {
+                                                            node.style.stroke = Some(color);
+                                                        }
+                                                    }
+                                                }
+                                                StyleAction::NoStroke => {
+                                                    self.canvas.push_history(&self.graph);
+                                                    for id in ids {
+                                                        if let Some(node) = self.graph.node_mut(id)
+                                                        {
+                                                            node.style.stroke =
+                                                                Some(egui::Color32::TRANSPARENT);
+                                                        }
+                                                    }
+                                                }
+                                                StyleAction::StrokeWidth(width) => {
+                                                    self.canvas.push_history(&self.graph);
+                                                    for id in ids {
+                                                        if let Some(node) = self.graph.node_mut(id)
+                                                        {
+                                                            node.style.stroke_width = Some(width);
+                                                        }
+                                                    }
+                                                }
+                                                StyleAction::Shadow(preset) => {
+                                                    self.canvas.push_history(&self.graph);
+                                                    for id in ids {
+                                                        if let Some(node) = self.graph.node_mut(id)
+                                                        {
+                                                            node.style.shadow = Some(preset.color);
+                                                            node.style.shadow_offset =
+                                                                Some(preset.offset);
+                                                        }
+                                                    }
+                                                }
+                                                StyleAction::NoShadow => {
+                                                    self.canvas.push_history(&self.graph);
+                                                    for id in ids {
+                                                        if let Some(node) = self.graph.node_mut(id)
+                                                        {
+                                                            node.style.shadow =
+                                                                Some(egui::Color32::TRANSPARENT);
+                                                            node.style.shadow_offset =
+                                                                Some(egui::Vec2::ZERO);
+                                                        }
+                                                    }
+                                                }
+                                                StyleAction::Eyedropper
+                                                | StyleAction::FillOptions
+                                                | StyleAction::StrokeOptions
+                                                | StyleAction::ShadowOptions => {}
                                             }
                                         }
                                     }
-                                    ArrangeAction::Size(value, is_width) => {
-                                        self.canvas.push_history(&self.graph);
-                                        for id in ids {
-                                            if let Some(node) = self.graph.node_mut(id) {
-                                                if is_width {
-                                                    node.size.x = value.max(8.0);
-                                                } else {
-                                                    node.size.y = value.max(8.0);
+
+                                    let arrange_ids = self.selected_style_nodes();
+                                    let lock_flags = arrange_ids
+                                        .first()
+                                        .and_then(|id| self.graph.node(*id))
+                                        .and_then(|node| node.style.lock_flags)
+                                        .unwrap_or(0);
+                                    if let Some(action) = arrange_box(ui, lock_flags) {
+                                        let ids = self.selected_style_nodes();
+                                        match action {
+                                            ArrangeAction::ZOrder(value) => {
+                                                if !ids.is_empty() {
+                                                    self.canvas.push_history(&self.graph);
+                                                    let zs: Vec<i32> = ids
+                                                        .iter()
+                                                        .filter_map(|id| self.graph.node(*id))
+                                                        .map(|n| n.style.z_order.unwrap_or(0))
+                                                        .collect();
+                                                    let (min, max) =
+                                                        zs.iter().copied().fold(
+                                                            (i32::MAX, i32::MIN),
+                                                            |(a, b), v| (a.min(v), b.max(v)),
+                                                        );
+                                                    let target = match value {
+                                                        100 => max + 1,
+                                                        -100 => min - 1,
+                                                        1 => max + 1,
+                                                        _ => min - 1,
+                                                    };
+                                                    for id in ids {
+                                                        if let Some(node) = self.graph.node_mut(id)
+                                                        {
+                                                            node.style.z_order = Some(target);
+                                                        }
+                                                    }
                                                 }
                                             }
-                                        }
-                                    }
-                                    ArrangeAction::Position(value, is_x) => {
-                                        self.canvas.push_history(&self.graph);
-                                        for id in ids {
-                                            if let Some(node) = self.graph.node_mut(id) {
-                                                if is_x {
-                                                    node.pos.x = value;
-                                                } else {
-                                                    node.pos.y = value;
+                                            ArrangeAction::Group => {
+                                                self.canvas.group_selection(&mut self.graph);
+                                            }
+                                            ArrangeAction::Ungroup => {
+                                                self.canvas.ungroup_selected(&mut self.graph);
+                                            }
+                                            ArrangeAction::FlipH | ArrangeAction::FlipV => {
+                                                self.canvas.push_history(&self.graph);
+                                                let h = matches!(action, ArrangeAction::FlipH);
+                                                for id in ids {
+                                                    if let Some(node) = self.graph.node_mut(id) {
+                                                        if h {
+                                                            node.style.flip_h = Some(
+                                                                !node.style.flip_h.unwrap_or(false),
+                                                            );
+                                                        } else {
+                                                            node.style.flip_v = Some(
+                                                                !node.style.flip_v.unwrap_or(false),
+                                                            );
+                                                        }
+                                                    }
                                                 }
                                             }
-                                        }
-                                    }
-                                    ArrangeAction::EqualSize(mode) => {
-                                        let sizes: Vec<_> = ids
-                                            .iter()
-                                            .filter_map(|id| self.graph.node(*id).map(|n| n.size))
-                                            .collect();
-                                        let w = sizes.iter().map(|s| s.x).fold(0.0f32, f32::max);
-                                        let h = sizes.iter().map(|s| s.y).fold(0.0f32, f32::max);
-                                        self.canvas.push_history(&self.graph);
-                                        for id in ids {
-                                            if let Some(node) = self.graph.node_mut(id) {
-                                                match mode {
-                                                    0 => node.size.x = w,
-                                                    1 => node.size.y = h,
-                                                    2 => node.size = egui::vec2(w, h),
-                                                    _ => {
-                                                        let ratio = node.size.y / node.size.x.max(1.0);
-                                                        node.size = egui::vec2(w, w * ratio);
+                                            ArrangeAction::Rotate(delta) => {
+                                                self.canvas.push_history(&self.graph);
+                                                for id in ids {
+                                                    if let Some(node) = self.graph.node_mut(id) {
+                                                        let current =
+                                                            node.style.rotation.unwrap_or(0.0);
+                                                        node.style.rotation = Some(
+                                                            if delta.abs() <= 180.0
+                                                                && (delta - 90.0).abs() > 0.1
+                                                                && (delta + 90.0).abs() > 0.1
+                                                            {
+                                                                delta
+                                                            } else {
+                                                                (current + delta).rem_euclid(360.0)
+                                                            },
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                            ArrangeAction::Align(mode) => {
+                                                if ids.len() >= 2 {
+                                                    self.canvas.push_history(&self.graph);
+                                                    self.graph.align_nodes(&ids, mode);
+                                                }
+                                            }
+                                            ArrangeAction::Distribute(horizontal) => {
+                                                if ids.len() >= 3 {
+                                                    self.canvas.push_history(&self.graph);
+                                                    self.graph.distribute_nodes(&ids, horizontal);
+                                                }
+                                            }
+                                            ArrangeAction::Spacing(gap, horizontal) => {
+                                                let mut nodes: Vec<_> = ids
+                                                    .iter()
+                                                    .filter_map(|id| {
+                                                        self.graph
+                                                            .node(*id)
+                                                            .map(|n| (*id, n.pos, n.size))
+                                                    })
+                                                    .collect();
+                                                nodes.sort_by(|a, b| {
+                                                    a.1.x
+                                                        .partial_cmp(&b.1.x)
+                                                        .unwrap()
+                                                        .then(a.1.y.partial_cmp(&b.1.y).unwrap())
+                                                });
+                                                self.canvas.push_history(&self.graph);
+                                                let mut cursor = if horizontal {
+                                                    nodes
+                                                        .first()
+                                                        .map(|(_, p, _)| p.x)
+                                                        .unwrap_or(0.0)
+                                                } else {
+                                                    nodes
+                                                        .first()
+                                                        .map(|(_, p, _)| p.y)
+                                                        .unwrap_or(0.0)
+                                                };
+                                                for (id, _pos, size) in nodes {
+                                                    if let Some(node) = self.graph.node_mut(id) {
+                                                        if horizontal {
+                                                            node.pos.x = cursor;
+                                                            cursor += size.x + gap;
+                                                        } else {
+                                                            node.pos.y = cursor;
+                                                            cursor += size.y + gap;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            ArrangeAction::Size(value, is_width) => {
+                                                self.canvas.push_history(&self.graph);
+                                                for id in ids {
+                                                    if let Some(node) = self.graph.node_mut(id) {
+                                                        if is_width {
+                                                            node.size.x = value.max(8.0);
+                                                        } else {
+                                                            node.size.y = value.max(8.0);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            ArrangeAction::Position(value, is_x) => {
+                                                self.canvas.push_history(&self.graph);
+                                                for id in ids {
+                                                    if let Some(node) = self.graph.node_mut(id) {
+                                                        if is_x {
+                                                            node.pos.x = value;
+                                                        } else {
+                                                            node.pos.y = value;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            ArrangeAction::EqualSize(mode) => {
+                                                let sizes: Vec<_> = ids
+                                                    .iter()
+                                                    .filter_map(|id| {
+                                                        self.graph.node(*id).map(|n| n.size)
+                                                    })
+                                                    .collect();
+                                                let w = sizes
+                                                    .iter()
+                                                    .map(|s| s.x)
+                                                    .fold(0.0f32, f32::max);
+                                                let h = sizes
+                                                    .iter()
+                                                    .map(|s| s.y)
+                                                    .fold(0.0f32, f32::max);
+                                                self.canvas.push_history(&self.graph);
+                                                for id in ids {
+                                                    if let Some(node) = self.graph.node_mut(id) {
+                                                        match mode {
+                                                            0 => node.size.x = w,
+                                                            1 => node.size.y = h,
+                                                            2 => node.size = egui::vec2(w, h),
+                                                            _ => {
+                                                                let ratio = node.size.y
+                                                                    / node.size.x.max(1.0);
+                                                                node.size =
+                                                                    egui::vec2(w, w * ratio);
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            ArrangeAction::Lock(bit, enabled) => {
+                                                self.canvas.push_history(&self.graph);
+                                                for id in ids {
+                                                    if let Some(node) = self.graph.node_mut(id) {
+                                                        let mut flags =
+                                                            node.style.lock_flags.unwrap_or(0);
+                                                        if enabled {
+                                                            flags |= bit;
+                                                        } else {
+                                                            flags &= !bit;
+                                                        }
+                                                        node.style.lock_flags = Some(flags);
+                                                    }
+                                                }
+                                            }
+                                            ArrangeAction::ReplaceShape(shape) => {
+                                                self.canvas.push_history(&self.graph);
+                                                for id in ids {
+                                                    if let Some(node) = self.graph.node_mut(id) {
+                                                        node.shape = shape;
                                                     }
                                                 }
                                             }
                                         }
                                     }
-                                    ArrangeAction::Lock(bit, enabled) => {
-                                        self.canvas.push_history(&self.graph);
-                                        for id in ids {
-                                            if let Some(node) = self.graph.node_mut(id) {
-                                                let mut flags =
-                                                    node.style.lock_flags.unwrap_or(0);
-                                                if enabled {
-                                                    flags |= bit;
-                                                } else {
-                                                    flags &= !bit;
-                                                }
-                                                node.style.lock_flags = Some(flags);
-                                            }
-                                        }
-                                    }
-                                    ArrangeAction::ReplaceShape(shape) => {
-                                        self.canvas.push_history(&self.graph);
-                                        for id in ids {
-                                            if let Some(node) = self.graph.node_mut(id) {
-                                                node.shape = shape;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            });
+                                });
                         }
                         1 => {
                             let mut clicked = Vec::new();
@@ -624,7 +679,8 @@ impl ArchitectureDialog {
                             );
                             let padding = INSERT_GROUP_PADDING;
                             let inner_size = egui::vec2(
-                                (group_size.x - padding * 2.0
+                                (group_size.x
+                                    - padding * 2.0
                                     - (grouped.len() - 1) as f32 * RIBBON_GAP)
                                     / grouped.len() as f32,
                                 group_size.y - padding * 2.0,
@@ -685,7 +741,10 @@ impl ArchitectureDialog {
                                 } else if kind == InsertKind::Image {
                                     if let Some(path) = rfd::FileDialog::new()
                                         .set_title("选择图片")
-                                        .add_filter("图片", &["png", "jpg", "jpeg", "gif", "webp", "svg"])
+                                        .add_filter(
+                                            "图片",
+                                            &["png", "jpg", "jpeg", "gif", "webp", "svg"],
+                                        )
                                         .pick_file()
                                     {
                                         let label = path
@@ -796,7 +855,7 @@ impl ArchitectureDialog {
                     }
                 },
             );
-            });
+        });
     }
 
     pub(crate) fn selected_style_nodes(&self) -> Vec<markd_ui_architecture::NodeId> {

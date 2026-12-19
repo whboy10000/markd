@@ -283,7 +283,6 @@ struct ArchitectureDialog {
     shape_tool: u8,
     connector_tool: u8,
     auto_wrap: bool,
-    auto_avoid: bool,
     /// 当前选中的样式预设索引。
     style_preset: usize,
     /// 插入选项卡当前打开的输入浮层类型。

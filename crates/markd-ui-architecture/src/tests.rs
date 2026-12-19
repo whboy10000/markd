@@ -856,6 +856,39 @@ fn edge_route_detours_around_blocking_node() {
 }
 
 #[test]
+fn edge_route_respects_avoid_obstacles_flag() {
+    // 语义：开启时连线不得穿过中间节点，必须绕行；关闭时允许直连穿过。
+    let mut graph = ArchitectureGraph::new();
+    let from = graph.add_node(vec2(0.0, 0.0), "起点", NodeShape::Rect);
+    let to = graph.add_node(vec2(520.0, 0.0), "终点", NodeShape::Rect);
+    graph.add_node(vec2(220.0, 0.0), "障碍", NodeShape::Rect);
+    assert!(graph.connect(from, to));
+    let blocker = graph.nodes().nth(2).unwrap().1.rect();
+
+    // 默认开启：绕行，路径不穿过障碍。
+    let edge = graph.edges()[0].clone();
+    assert!(edge.avoid_obstacles);
+    let route = edge_route(&graph, &edge).unwrap();
+    let pts = match route {
+        EdgeRoute::Polyline(pts) => pts,
+        EdgeRoute::Bezier(_) => panic!("有遮挡时应绕行成折线"),
+    };
+    assert!(!pts.windows(2).any(|w| {
+        let mid = w[0].lerp(w[1], 0.5);
+        blocker.contains(pos2(mid.x, mid.y))
+    }));
+
+    // 关闭避障：恢复 Bezier 直连，允许穿过障碍。
+    assert!(graph.set_edge_avoid_obstacles(from, to, false));
+    let edge = graph.edges()[0].clone();
+    let route = edge_route(&graph, &edge).unwrap();
+    assert!(
+        matches!(route, EdgeRoute::Bezier(_)),
+        "关闭避障后应直连：{route:?}"
+    );
+}
+
+#[test]
 fn avoid_obstacles_flag_roundtrips() {
     let mut graph = ArchitectureGraph::sample();
     let edge = graph.edges()[0].clone();

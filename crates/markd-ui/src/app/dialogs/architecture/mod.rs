@@ -82,7 +82,7 @@ pub(crate) enum ToolsAction {
     ToggleAutoWrap,
     Connector(ConnectorTool),
     ConnectorPoint,
-    RepeatConnector,
+    ToggleRepeatConnector,
     ToggleAutoAvoid,
 }
 
@@ -653,6 +653,9 @@ const TYPO_TILE_BG: egui::Color32 = egui::Color32::TRANSPARENT;
 const TYPO_TILE_ACTIVE: egui::Color32 = egui::Color32::from_rgb(0xEE, 0xF0, 0xF7);
 const TYPO_FAMILY_BG: egui::Color32 = egui::Color32::from_rgb(0xFC, 0xFC, 0xFC);
 const TYPO_ALIGN_ACTIVE: egui::Color32 = egui::Color32::from_rgb(0xE9, 0xE9, 0xE9);
+/// 三分区工具按钮的深色激活态：悬浮/点击时背景变深，前景反白保证可读。
+const TOOL_BTN_DARK_ACTIVE: egui::Color32 = egui::Color32::from_rgb(0x33, 0x37, 0x3F);
+const TOOL_BTN_DARK_FG: egui::Color32 = egui::Color32::from_rgb(0xF8, 0xFA, 0xFC);
 const TYPO_FAMILY_W: f32 = 148.0;
 #[derive(Clone, Copy)]
 pub(crate) enum QuickAction {

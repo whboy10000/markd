@@ -276,8 +276,10 @@ pub struct ArchitectureCanvas {
     /// 连接线工具激活后，可在画布空白处拖拽绘制自由箭头。
     pub free_arrow_mode: bool,
     selected_free_arrow: Option<usize>,
-    /// 新建连线是否启用自动避障（当前映射为正交折线）。
+    /// 新建连线是否启用自动避障：连线不得穿过中间节点，必须绕行。
     pub auto_avoid: bool,
+    /// 重复当前工具：画完一条线后保持工具激活可连续画；关闭则退回选择模式。
+    pub repeat_connector: bool,
     /// 拖动时是否吸附其它节点的边/中心。
     pub snap_enabled: bool,
     /// 没有智能对齐命中时，是否把节点吸附到网格。
@@ -333,7 +335,8 @@ impl Default for ArchitectureCanvas {
             default_edge_style: crate::EdgeStyle::Bezier,
             free_arrow_mode: false,
             selected_free_arrow: None,
-            auto_avoid: false,
+            auto_avoid: true,
+            repeat_connector: true,
             snap_enabled: true,
             grid_snap_enabled: false,
             minimap_open: false,

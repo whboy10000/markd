@@ -1,5 +1,20 @@
 use super::*;
 
+/// 下拉菜单里的「图标 + 文字」条目；图标来自编译期嵌入的 SVG（IconCache）。
+fn menu_icon_item(
+    ui: &mut egui::Ui,
+    cache: &mut markd_ui_icons::icons::IconCache,
+    icon_key: &str,
+    label: &str,
+) -> bool {
+    let texture = cache.ui_texture(ui, icon_key);
+    let image = egui::Image::new(&texture)
+        .fit_to_exact_size(egui::vec2(16.0, 16.0))
+        .tint(ui.visuals().widgets.active.fg_stroke.color);
+    ui.add(egui::Button::image_and_text(image, label).frame(false))
+        .clicked()
+}
+
 pub(crate) fn tools_menu_button<R>(
     ui: &mut egui::Ui,
     label: &str,
@@ -31,7 +46,8 @@ pub(crate) fn tools_menu_button<R>(
 }
 
 /// 三分区工具按钮：左侧 SVG 图标、中间文字、右侧下拉三角。
-/// 按下时背景变为较深的 `#E9E9E9`。
+/// `dark_active=true` 时悬浮/点击走深色背景 + 反白前景；否则用浅色激活态。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn tools_icon_text_menu_button<R>(
     ui: &mut egui::Ui,
     cache: &mut markd_ui_icons::icons::IconCache,
@@ -39,20 +55,28 @@ pub(crate) fn tools_icon_text_menu_button<R>(
     icon_key: &'static str,
     label: &str,
     size: egui::Vec2,
-    content: impl FnOnce(&mut egui::Ui) -> R,
+    dark_active: bool,
+    content: impl FnOnce(&mut egui::Ui, &mut markd_ui_icons::icons::IconCache) -> R,
 ) -> (egui::Response, Option<egui::InnerResponse<R>>) {
     let (response, inner) = ui
         .push_id(id, |ui| {
             egui::containers::menu::MenuButton::from_button(
                 egui::Button::new("").min_size(size).frame(false),
             )
-            .ui(ui, content)
+            .ui(ui, |ui| content(ui, cache))
         })
         .inner;
     let rect = response.rect;
     let pressed =
         response.clicked() || response.is_pointer_button_down_on() || response.has_focus();
-    let fill = if pressed {
+    let active = dark_active && (pressed || response.hovered());
+    let fill = if dark_active {
+        if active {
+            TOOL_BTN_DARK_ACTIVE
+        } else {
+            TYPO_TILE_BG
+        }
+    } else if pressed {
         TYPO_ALIGN_ACTIVE
     } else if response.hovered() {
         TYPO_TILE_ACTIVE
@@ -67,7 +91,11 @@ pub(crate) fn tools_icon_text_menu_button<R>(
         egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
         egui::StrokeKind::Inside,
     );
-    let fg = ui.visuals().widgets.active.fg_stroke.color;
+    let fg = if active {
+        TOOL_BTN_DARK_FG
+    } else {
+        ui.visuals().widgets.active.fg_stroke.color
+    };
     let icon = (rect.height() * 0.68).min(16.0);
     let icon_x = rect.left() + 3.0 + icon * 0.5;
     cache.paint_ui(
@@ -106,8 +134,8 @@ pub(crate) fn tools_box(
     icon_cache: &mut markd_ui_icons::icons::IconCache,
     auto_wrap: bool,
     auto_avoid: bool,
+    repeat_connector: bool,
     shape_tool: ShapeTool,
-    connector_tool: ConnectorTool,
 ) -> Option<ToolsAction> {
     let mut action = None;
     let (rect, _) =
@@ -169,20 +197,29 @@ pub(crate) fn tools_box(
         });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
-            tools_menu_button(ui, "文本  ▾", "tools_text", |ui| {
-                ui.set_width(210.0);
-                if ui.button("不自动调整文本框大小").clicked() {
-                    action = Some(ToolsAction::TextNoAutoSize);
-                }
-                if ui.button("根据文字调整文本框大小").clicked() {
-                    action = Some(ToolsAction::TextFitToText);
-                }
-                ui.separator();
-                let mut wrap = auto_wrap;
-                if ui.checkbox(&mut wrap, "自动换行").clicked() {
-                    action = Some(ToolsAction::ToggleAutoWrap);
-                }
-            });
+            tools_icon_text_menu_button(
+                ui,
+                icon_cache,
+                "tools_text",
+                "arch:text",
+                "文本",
+                egui::vec2(TOOLS_BTN_W, TOOLS_BTN_H),
+                true, // 悬浮/点击变深色
+                |ui, _icon_cache| {
+                    ui.set_width(210.0);
+                    if ui.button("不自动调整文本框大小").clicked() {
+                        action = Some(ToolsAction::TextNoAutoSize);
+                    }
+                    if ui.button("根据文字调整文本框大小").clicked() {
+                        action = Some(ToolsAction::TextFitToText);
+                    }
+                    ui.separator();
+                    let mut wrap = auto_wrap;
+                    if ui.checkbox(&mut wrap, "自动换行").clicked() {
+                        action = Some(ToolsAction::ToggleAutoWrap);
+                    }
+                },
+            );
             tools_icon_text_menu_button(
                 ui,
                 icon_cache,
@@ -190,25 +227,36 @@ pub(crate) fn tools_box(
                 "arch:line",
                 "连接线",
                 egui::vec2(TOOLS_BTN_W, TOOLS_BTN_H),
-                |ui| {
+                false, // 连接线按钮保持原浅色激活态
+                |ui, icon_cache| {
                     ui.set_width(190.0);
-                    for (label, connector) in [
-                        ("连接线", ConnectorTool::Connector),
-                        ("曲线连接线", ConnectorTool::Curved),
-                        ("直线连接线", ConnectorTool::Straight),
-                        ("自由曲线连接线", ConnectorTool::Freeform),
+                    // 图标均为编译期嵌入的 SVG（见 markd-ui-icons 的 architecture_icon_bytes）。
+                    for (label, icon, connector) in [
+                        ("连接线", "arch:line", ConnectorTool::Connector),
+                        ("曲线连接线", "arch:vector-spline", ConnectorTool::Curved),
+                        (
+                            "直线连接线",
+                            "arch:stroke-straight",
+                            ConnectorTool::Straight,
+                        ),
+                        (
+                            "自由曲线连接线",
+                            "arch:stroke-dynamic",
+                            ConnectorTool::Freeform,
+                        ),
                     ] {
-                        if ui.button(label).clicked() {
+                        if menu_icon_item(ui, icon_cache, icon, label) {
                             action = Some(ToolsAction::Connector(connector));
                         }
                     }
-                    if ui.button("连接点工具").clicked() {
+                    if menu_icon_item(ui, icon_cache, "arch:vector-bezier-circle", "连接点工具")
+                    {
                         action = Some(ToolsAction::ConnectorPoint);
                     }
                     ui.separator();
-                    let mut repeat = connector_tool == ConnectorTool::Connector;
+                    let mut repeat = repeat_connector;
                     if ui.checkbox(&mut repeat, "重复当前工具").clicked() {
-                        action = Some(ToolsAction::RepeatConnector);
+                        action = Some(ToolsAction::ToggleRepeatConnector);
                     }
                     let mut avoid = auto_avoid;
                     if ui.checkbox(&mut avoid, "自动避障").clicked() {

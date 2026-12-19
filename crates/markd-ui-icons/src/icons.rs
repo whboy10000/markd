@@ -424,6 +424,11 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:file-3-line" => "file-3-line.svg",
         "arch:code-s-line" => "code-s-line.svg",
         "arch:line" => "line.svg",
+        "arch:stroke-straight" => "stroke-straight.svg",
+        "arch:vector-spline" => "vector-spline.svg",
+        "arch:stroke-dynamic" => "stroke-dynamic.svg",
+        "arch:vector-bezier-circle" => "vector-bezier-circle.svg",
+        "arch:text" => "text.svg",
     }
 }
 

@@ -544,19 +544,21 @@ impl ArchitectureCanvas {
         }
 
         if response.drag_stopped() {
+            // 本次松手是否完成了一条连接线；用于「重复当前工具」关闭时退回选择。
+            let mut drew_connector = false;
             if let Some(link) = self.link.take() {
                 if let Some(to) = graph.hit_node(link.current) {
                     // 落到目标节点上：建一条带箭头的边。
                     self.push_history(graph);
                     changed |= graph.connect(link.from, to);
-                    let edge_style = if self.auto_avoid {
-                        crate::EdgeStyle::Orthogonal
-                    } else {
-                        self.default_edge_style
-                    };
+                    // 样式由连接线工具决定；自动避障独立控制「是否绕过中间节点」，
+                    // 不再借「强制正交折线」来间接表达（Bezier 路由本身也支持绕行）。
+                    let edge_style = self.default_edge_style;
                     if edge_style != crate::EdgeStyle::Bezier {
                         changed |= graph.set_edge_style(link.from, to, edge_style);
                     }
+                    changed |= graph.set_edge_avoid_obstacles(link.from, to, self.auto_avoid);
+                    drew_connector = true;
                 } else {
                     // 落在空白处：留下一条从连接点出发、末端悬空的自由箭头。
                     // 原先这里什么都不做，「拖动时有箭头、松手就消失」就是这个缺口。
@@ -569,15 +571,21 @@ impl ArchitectureCanvas {
                         self.push_history(graph);
                         graph.add_free_arrow(crate::ArchFreeArrow::new(start, link.current));
                         changed = true;
+                        drew_connector = true;
                     }
                 }
             }
-            if let Some(DragState::FreeArrowNew { start, current }) = self.drag.clone() {
-                if (current - start).length() > 8.0 / self.zoom {
-                    let index = graph.add_free_arrow(crate::ArchFreeArrow::new(start, current));
-                    self.selected_free_arrow = Some(index);
-                    changed = true;
-                }
+            if let Some(DragState::FreeArrowNew { start, current }) = self.drag.clone()
+                && (current - start).length() > 8.0 / self.zoom
+            {
+                let index = graph.add_free_arrow(crate::ArchFreeArrow::new(start, current));
+                self.selected_free_arrow = Some(index);
+                changed = true;
+                drew_connector = true;
+            }
+            // 重复当前工具关闭时，画完一条线就退回选择模式（取消自由箭头工具）。
+            if drew_connector && !self.repeat_connector {
+                self.free_arrow_mode = false;
             }
             if let Some(DragState::Marquee {
                 start,

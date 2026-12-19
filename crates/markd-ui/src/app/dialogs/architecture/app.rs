@@ -10,7 +10,6 @@ impl MarkdApp {
         let shape_tool = self.architecture_dialog.shape_tool;
         let connector_tool = self.architecture_dialog.connector_tool;
         let auto_wrap = self.architecture_dialog.auto_wrap;
-        let auto_avoid = self.architecture_dialog.auto_avoid;
         let style_preset = self.architecture_dialog.style_preset;
         let insert_kind = self.architecture_dialog.insert_kind.take();
         let insert_text = std::mem::take(&mut self.architecture_dialog.insert_text);
@@ -31,7 +30,6 @@ impl MarkdApp {
             shape_tool,
             connector_tool,
             auto_wrap,
-            auto_avoid,
             style_preset,
             insert_kind,
             insert_text,
@@ -70,7 +68,6 @@ impl MarkdApp {
         let shape_tool = self.architecture_dialog.shape_tool;
         let connector_tool = self.architecture_dialog.connector_tool;
         let auto_wrap = self.architecture_dialog.auto_wrap;
-        let auto_avoid = self.architecture_dialog.auto_avoid;
         let style_preset = self.architecture_dialog.style_preset;
         let insert_kind = self.architecture_dialog.insert_kind.take();
         let insert_text = std::mem::take(&mut self.architecture_dialog.insert_text);
@@ -91,7 +88,6 @@ impl MarkdApp {
             shape_tool,
             connector_tool,
             auto_wrap,
-            auto_avoid,
             style_preset,
             insert_kind,
             insert_text,

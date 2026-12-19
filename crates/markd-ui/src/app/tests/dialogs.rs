@@ -3905,6 +3905,105 @@ fn architecture_drag_from_connector_to_blank_keeps_arrow() {
     );
 }
 
+/// 回归：「重复当前工具」关闭时，画完一条线后应退回选择模式（自由箭头工具关闭）；
+/// 开启时保持激活，可连续画。
+#[test]
+fn architecture_repeat_connector_controls_tool_persistence() {
+    use markd_ui_architecture::NodeShape;
+
+    fn draw_one_arrow(repeat: bool) -> bool {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let mut frame = eframe::Frame::_new_kittest();
+        app.home = false;
+        app.open_architecture_dialog();
+        app.architecture_dialog.detached = false;
+        app.architecture_dialog.library_open = false;
+        app.architecture_dialog.drawer_open = false;
+        {
+            let d = &mut app.architecture_dialog;
+            d.graph = markd_ui_architecture::ArchitectureGraph::new();
+            let a = d
+                .graph
+                .add_node(egui::vec2(100.0, 200.0), "源", NodeShape::Rect);
+            d.canvas.selected = Some(a);
+            d.canvas.free_arrow_mode = true;
+            d.canvas.repeat_connector = repeat;
+        }
+        for _ in 0..4 {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+        let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+        let min = rect.min;
+        let zoom = app.architecture_dialog.canvas.zoom;
+        let pan = app.architecture_dialog.canvas.pan;
+        let src = app.architecture_dialog.graph.nodes().next().unwrap().1;
+        let start = egui::pos2(
+            min.x + pan.x + (src.pos.x + src.size.x + 4.0 + 14.0) * zoom,
+            min.y + pan.y + (src.pos.y + src.size.y / 2.0) * zoom,
+        );
+        let end = egui::pos2(min.x + pan.x + 700.0 * zoom, min.y + pan.y + 380.0 * zoom);
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(start)],
+        );
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(egui::pos2(
+                start.x + 30.0,
+                start.y,
+            ))],
+        );
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(end)],
+        );
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerButton {
+                pos: end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(
+            app.architecture_dialog.graph.free_arrows().len(),
+            1,
+            "应画出一条自由箭头"
+        );
+        app.architecture_dialog.canvas.free_arrow_mode
+    }
+
+    assert!(
+        !draw_one_arrow(false),
+        "关闭重复工具：画完一条线后应退出自由箭头模式"
+    );
+    assert!(
+        draw_one_arrow(true),
+        "开启重复工具：画完一条线后应保持自由箭头模式可连续画"
+    );
+}
+
 /// 回归：拖动顶部旋转手柄能 360° 旋转节点（旋转角写入 node.style.rotation）。
 #[test]
 fn architecture_drag_rotate_handle_rotates_node() {
