@@ -4250,7 +4250,7 @@ fn architecture_drag_node_moves_attached_free_arrow() {
     let pan = app.architecture_dialog.canvas.pan;
     let to_screen =
         |w: egui::Vec2| egui::pos2(min.x + pan.x + w.x * zoom, min.y + pan.y + w.y * zoom);
-    let before = app.architecture_dialog.graph.free_arrows()[0];
+    let before = app.architecture_dialog.graph.free_arrows()[0].clone();
 
     // 从节点中心按下，拖动 +60,+40（屏幕像素 → 世界 shift = /zoom）。
     let grab = to_screen(egui::vec2(200.0 + 50.0, 200.0 + 20.0)); // 节点内部一点
@@ -4290,7 +4290,7 @@ fn architecture_drag_node_moves_attached_free_arrow() {
         }],
     );
 
-    let after = app.architecture_dialog.graph.free_arrows()[0];
+    let after = app.architecture_dialog.graph.free_arrows()[0].clone();
     let expect_shift = egui::vec2(60.0 / zoom, 40.0 / zoom);
     assert!(
         (after.start - (before.start + expect_shift)).length() < 2.0,
@@ -4606,7 +4606,7 @@ fn architecture_curve_tool_drag_creates_s_curve() {
     );
     let curves = app.architecture_dialog.graph.curves();
     assert_eq!(curves.len(), 1, "一拉应生成一条平滑曲线：{curves:?}");
-    let c = curves[0];
+    let c = curves[0].clone();
     let y0 = c.p0.y;
     assert!(c.at(0.25).y < y0, "前段应上凸：{c:?}");
     assert!(c.at(0.75).y > y0, "后段应下凹：{c:?}");
@@ -5010,25 +5010,20 @@ fn architecture_text_menu_three_options_take_effect() {
 /// 与 ArchNode 自身默认一致；checkbox 默认也应显示勾选。
 #[test]
 fn architecture_text_menu_defaults_match_node_defaults() {
-    use markd_ui_architecture::NodeShape;
-
     let mut app = test_app();
     app.home = false;
     app.open_architecture_dialog();
     assert!(app.architecture_dialog.auto_wrap.is_none());
     assert!(app.architecture_dialog.text_auto_size.is_none());
 
-    let d = &mut app.architecture_dialog;
-    d.graph = markd_ui_architecture::ArchitectureGraph::new();
-    let id = d
-        .canvas
-        .add_node_at_center(&mut d.graph, "", NodeShape::Text);
-    if let Some(node) = d.graph.node_mut(id) {
-        node.text_auto_size = d.text_auto_size.unwrap_or(true);
-        node.text_wrap = d.auto_wrap.unwrap_or(true);
-    }
+    app.architecture_dialog.graph = markd_ui_architecture::ArchitectureGraph::new();
+    // 走真实"文本按钮插入"路径。
+    let id = app.architecture_dialog.insert_text_node();
     let node = app.architecture_dialog.graph.node(id).unwrap();
-    assert!(node.text_auto_size, "新节点默认贴合文字");
+    assert!(
+        !node.text_auto_size,
+        "文本按钮插入默认不自动调整大小（下拉第一项）"
+    );
     assert!(node.text_wrap, "新节点默认自动换行");
 }
 
@@ -5359,4 +5354,354 @@ fn architecture_four_tools_switch_modes_exclusively() {
         assert!(c.free_arrow_mode, "连接线工具应开启自由箭头模式");
         assert!(!c.shape_draw_mode && !c.curve_mode && !c.lasso_mode && !c.freehand_mode);
     }
+}
+
+/// 回归：双击曲线连接线应进入文字编辑态（可在曲线上输入文字）。
+#[test]
+fn architecture_double_click_curve_opens_text_editor() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    app.architecture_dialog.graph = markd_ui_architecture::ArchitectureGraph::new();
+    app.architecture_dialog.canvas.curve_mode = true;
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+    let min = rect.min;
+    let zoom = app.architecture_dialog.canvas.zoom;
+    let pan = app.architecture_dialog.canvas.pan;
+    let p0 = egui::pos2(min.x + 80.0, min.y + 150.0);
+    let p1 = egui::pos2(min.x + 300.0, min.y + 150.0);
+
+    // 画一条曲线。
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p0)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: p0,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p1)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: p1,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(app.architecture_dialog.graph.curves().len(), 1);
+
+    // 双击曲线中点：两次完整的按下+松开。
+    let mid_world = app.architecture_dialog.graph.curves()[0].at(0.5);
+    let mid = egui::pos2(
+        min.x + pan.x + mid_world.x * zoom,
+        min.y + pan.y + mid_world.y * zoom,
+    );
+    for _ in 0..2 {
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(mid)],
+        );
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerButton {
+                pos: mid,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerButton {
+                pos: mid,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+    let info = app.architecture_dialog.canvas.editing_free_text_info();
+    assert!(info.is_some(), "双击曲线应进入文字编辑态，实际 {info:?}");
+    assert_eq!(
+        info.unwrap().0,
+        markd_ui_architecture::FreeTextTarget::Curve
+    );
+}
+
+/// 回归：画布上选中/旋转一个节点后，按 Ctrl/Command+A 应选中画布上所有节点。
+#[test]
+fn architecture_ctrl_a_selects_all_nodes() {
+    use markd_ui_architecture::NodeShape;
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    {
+        let d = &mut app.architecture_dialog;
+        d.graph = markd_ui_architecture::ArchitectureGraph::new();
+        d.graph
+            .add_node(egui::vec2(100.0, 100.0), "A", NodeShape::Rect);
+        d.graph
+            .add_node(egui::vec2(300.0, 100.0), "B", NodeShape::Rect);
+        d.graph
+            .add_node(egui::vec2(500.0, 100.0), "C", NodeShape::Rect);
+        let first = d.graph.nodes().next().unwrap().0;
+        d.canvas.selected_nodes.insert(first);
+        d.canvas.selected = Some(first);
+    }
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+    let hover = egui::pos2(
+        rect.min.x + rect.width() * 0.5,
+        rect.min.y + rect.height() * 0.5,
+    );
+
+    // 鼠标移到画布上（满足 hover 前提），按 Ctrl+A。
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(hover)],
+    );
+    let mods = egui::Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![
+            egui::Event::ModifiersChanged(mods),
+            egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: mods,
+            },
+        ],
+    );
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(
+        app.architecture_dialog.canvas.selected_nodes.len(),
+        3,
+        "Ctrl+A 应选中画布上全部 3 个节点"
+    );
+}
+
+/// 回归：旋转一个节点后（选中态、鼠标仍在画布上），Ctrl+A 应全选所有节点。
+#[test]
+fn architecture_ctrl_a_after_rotate_selects_all() {
+    use markd_ui_architecture::NodeShape;
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    {
+        let d = &mut app.architecture_dialog;
+        d.graph = markd_ui_architecture::ArchitectureGraph::new();
+        d.graph
+            .add_node(egui::vec2(100.0, 100.0), "A", NodeShape::Rounded);
+        d.graph
+            .add_node(egui::vec2(300.0, 100.0), "B", NodeShape::Rounded);
+        let first = d.graph.nodes().next().unwrap().0;
+        d.canvas.selected = Some(first);
+        d.canvas.selected_nodes.insert(first);
+    }
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+    let min = rect.min;
+    let zoom = app.architecture_dialog.canvas.zoom;
+    let pan = app.architecture_dialog.canvas.pan;
+    let node = app.architecture_dialog.graph.nodes().next().unwrap().1;
+    let center_w = node.center();
+    let center = egui::pos2(
+        min.x + pan.x + center_w.x * zoom,
+        min.y + pan.y + center_w.y * zoom,
+    );
+    let handle = egui::pos2(center.x, min.y + pan.y + (node.pos.y - 4.0 - 32.0) * zoom);
+
+    // 模拟旋转：按下手柄→拖动→松开。
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(handle)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: handle,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(egui::pos2(
+            handle.x + 40.0,
+            center.y,
+        ))],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: egui::pos2(handle.x + 40.0, center.y),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    // 旋转后按 Ctrl+A。
+    let mods = egui::Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::ModifiersChanged(mods)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: mods,
+        }],
+    );
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(
+        app.architecture_dialog.canvas.selected_nodes.len(),
+        2,
+        "旋转节点后 Ctrl+A 应全选全部 2 个节点"
+    );
+}
+
+/// 回归：macOS 的 Command+A 同样应全选画布上所有节点。
+#[test]
+fn architecture_command_a_selects_all_nodes() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    {
+        let d = &mut app.architecture_dialog;
+        d.graph = markd_ui_architecture::ArchitectureGraph::new();
+        d.graph.add_node(
+            egui::vec2(100.0, 100.0),
+            "A",
+            markd_ui_architecture::NodeShape::Rect,
+        );
+        d.graph.add_node(
+            egui::vec2(300.0, 100.0),
+            "B",
+            markd_ui_architecture::NodeShape::Rect,
+        );
+    }
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+    let hover = egui::pos2(
+        rect.min.x + rect.width() * 0.5,
+        rect.min.y + rect.height() * 0.5,
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(hover)],
+    );
+    let mods = egui::Modifiers {
+        mac_cmd: true,
+        ..Default::default()
+    };
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::ModifiersChanged(mods)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: mods,
+        }],
+    );
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(
+        app.architecture_dialog.canvas.selected_nodes.len(),
+        2,
+        "Command+A 应选中全部 2 个节点"
+    );
 }

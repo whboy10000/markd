@@ -1,6 +1,23 @@
 use super::*;
 
 impl ArchitectureDialog {
+    /// 插入一个纯文本节点并立即进入内联编辑（文本按钮主体点击的处理）。
+    /// 应用文本菜单当前策略作为默认值：尺寸默认"不自动调整"（下拉第一项），换行默认开启。
+    pub(crate) fn insert_text_node(&mut self) -> markd_ui_architecture::NodeId {
+        self.activate_tool(ActiveTool::Text);
+        let id = self.canvas.add_node_at_center(
+            &mut self.graph,
+            "",
+            markd_ui_architecture::NodeShape::Text,
+        );
+        if let Some(node) = self.graph.node_mut(id) {
+            node.text_auto_size = self.text_auto_size.unwrap_or(false);
+            node.text_wrap = self.auto_wrap.unwrap_or(true);
+        }
+        self.canvas.start_editing(&self.graph, id);
+        id
+    }
+
     /// 应用文本框尺寸策略到当前选中的普通文本节点，并更新新节点默认值。
     /// `auto_size=true` 时立即按现有文字贴合尺寸；false 只切策略、保留用户尺寸。
     pub(crate) fn apply_text_size_mode(
@@ -179,12 +196,10 @@ impl ArchitectureDialog {
                                         self.active_tool,
                                     ) {
                                         match action {
-                                            ToolsAction::SetActiveTool(tool) => {
-                                                self.activate_tool(tool);
-                                            }
                                             ToolsAction::Select => {
+                                                // 下拉第一项"选择"：激活选择工具并清空选择。
+                                                self.activate_tool(ActiveTool::Select);
                                                 self.canvas.clear_selection();
-                                                self.canvas.lasso_mode = false;
                                             }
                                             ToolsAction::LassoSelect => {
                                                 // 套索选择：画布上自由圈选多个节点。
@@ -260,20 +275,7 @@ impl ArchitectureDialog {
                                                     !self.canvas.repeat_shape;
                                             }
                                             ToolsAction::InsertText => {
-                                                // 激活文本工具并插入纯文本节点、立即进入画布内联编辑。
-                                                self.activate_tool(ActiveTool::Text);
-                                                let id = self.canvas.add_node_at_center(
-                                                    &mut self.graph,
-                                                    "",
-                                                    markd_ui_architecture::NodeShape::Text,
-                                                );
-                                                // 套用文本菜单当前的尺寸/换行策略作为新节点默认值。
-                                                if let Some(node) = self.graph.node_mut(id) {
-                                                    node.text_auto_size =
-                                                        self.text_auto_size.unwrap_or(true);
-                                                    node.text_wrap = self.auto_wrap.unwrap_or(true);
-                                                }
-                                                self.canvas.start_editing(&self.graph, id);
+                                                self.insert_text_node();
                                             }
                                             ToolsAction::TextNoAutoSize => {
                                                 // 固定尺寸：切策略但保留用户设定的尺寸。

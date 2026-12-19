@@ -12,6 +12,57 @@ impl ArchitectureCanvas {
         self.selected_curve
     }
 
+    /// 当前自由图元文字编辑态的目标/下标/缓冲（只读，供测试断言双击进入编辑）。
+    pub fn editing_free_text_info(&self) -> Option<(crate::canvas::FreeTextTarget, usize, &str)> {
+        self.editing_free_text
+            .as_ref()
+            .map(|e| (e.target, e.index, e.buffer.as_str()))
+    }
+
+    /// 命中选中曲线的贝塞尔控制点，返回 (曲线下标, 点下标 0..4)。
+    pub(crate) fn hit_curve_control(
+        &self,
+        graph: &ArchitectureGraph,
+        min: egui::Pos2,
+        pointer: egui::Pos2,
+    ) -> Option<(usize, usize)> {
+        let index = self.selected_curve?;
+        let curve = graph.curves().get(index)?;
+        let radius = 11.0;
+        for (j, p) in [curve.p0, curve.p1, curve.p2, curve.p3].iter().enumerate() {
+            let screen = self.world_to_screen(min, *p);
+            if (screen - pointer).length() <= radius {
+                return Some((index, j));
+            }
+        }
+        None
+    }
+
+    /// 命中选中草图的控制点（首/中/尾），返回 (草图下标, 点下标)。
+    pub(crate) fn hit_sketch_control(
+        &self,
+        graph: &ArchitectureGraph,
+        min: egui::Pos2,
+        pointer: egui::Pos2,
+    ) -> Option<(usize, usize)> {
+        let index = self.selected_sketch?;
+        let sketch = graph.sketches().get(index)?;
+        let radius = 11.0;
+        for pi in [
+            0usize,
+            sketch.points.len() / 2,
+            sketch.points.len().saturating_sub(1),
+        ] {
+            if let Some(p) = sketch.points.get(pi) {
+                let screen = self.world_to_screen(min, *p);
+                if (screen - pointer).length() <= radius {
+                    return Some((index, pi));
+                }
+            }
+        }
+        None
+    }
+
     /// 每帧推进图形拖拽浮层动画：位置阻尼跟随指针，抬起进度平滑到 1，并清理过期涟漪。
     /// `dt` 是帧间隔秒数，`now` 是 egui 全局时间。
     pub fn update_ghost_anim(&mut self, pointer: Option<Pos2>, dt: f32, now: f64) {

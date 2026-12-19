@@ -196,7 +196,7 @@ impl ArchitectureGraph {
                 fmt_f32(r.height()),
             ));
         }
-        for arrow in self.free_arrows() {
+        for (arrow_index, arrow) in self.free_arrows().iter().enumerate() {
             lines.push(format!(
                 "@arrow {} {} {} {} {} {} {}",
                 fmt_f32(arrow.start.x),
@@ -207,8 +207,11 @@ impl ArchitectureGraph {
                 fmt_f32(arrow.inset),
                 arrow.bend_x.map(fmt_f32).unwrap_or_else(|| "-".to_string()),
             ));
+            if !arrow.text.is_empty() {
+                lines.push(format!("@arrowtext {arrow_index} {}", arrow.text));
+            }
         }
-        for curve in self.curves() {
+        for (curve_index, curve) in self.curves().iter().enumerate() {
             lines.push(format!(
                 "@curve {} {} {} {} {} {} {} {}",
                 fmt_f32(curve.p0.x),
@@ -220,8 +223,11 @@ impl ArchitectureGraph {
                 fmt_f32(curve.p3.x),
                 fmt_f32(curve.p3.y),
             ));
+            if !curve.text.is_empty() {
+                lines.push(format!("@curvetext {curve_index} {}", curve.text));
+            }
         }
-        for sketch in self.sketches() {
+        for (sketch_index, sketch) in self.sketches().iter().enumerate() {
             if sketch.points.len() < 2 {
                 continue;
             }
@@ -231,6 +237,9 @@ impl ArchitectureGraph {
                 .flat_map(|p| [fmt_f32(p.x), fmt_f32(p.y)])
                 .collect();
             lines.push(format!("@sketch {}", pts.join(" ")));
+            if !sketch.text.is_empty() {
+                lines.push(format!("@sketchtext {sketch_index} {}", sketch.text));
+            }
         }
         for edge in self.edges() {
             if let (Some(a), Some(b)) = (ids.get(&edge.from), ids.get(&edge.to)) {
@@ -296,6 +305,10 @@ impl ArchitectureGraph {
         let mut dataviz_lines: Vec<(&str, &str)> = Vec::new();
         let mut rotate_lines: Vec<(&str, f32)> = Vec::new();
         let mut arrow_lines: Vec<ArchFreeArrow> = Vec::new();
+        // 三类自由图元的文字：@xxxtext {index} {text}，独立行以支持含空格的文本。
+        let mut curve_texts: Vec<(usize, String)> = Vec::new();
+        let mut sketch_texts: Vec<(usize, String)> = Vec::new();
+        let mut arrow_texts: Vec<(usize, String)> = Vec::new();
 
         // @curve 固定 8 个数、@sketch 点数不固定，都先单独扫一遍（主循环 splitn(8) 容不下）。
         let curve_lines: Vec<crate::ArchCurve> = source
@@ -314,6 +327,7 @@ impl ArchitectureGraph {
                     p1: egui::vec2(nums[2], nums[3]),
                     p2: egui::vec2(nums[4], nums[5]),
                     p3: egui::vec2(nums[6], nums[7]),
+                    text: String::new(),
                 })
             })
             .collect();
@@ -328,7 +342,10 @@ impl ArchitectureGraph {
                         points.push(egui::vec2(x, y));
                     }
                 }
-                (points.len() >= 2).then_some(crate::ArchSketch { points })
+                (points.len() >= 2).then_some(crate::ArchSketch {
+                    points,
+                    text: String::new(),
+                })
             })
             .collect();
 
@@ -419,6 +436,22 @@ impl ArchitectureGraph {
                         },
                     ));
                 }
+                Some("@curvetext") | Some("@sketchtext") | Some("@arrowtext") => {
+                    // splitn(3)：第一段指令、第二段索引、第三段整段文字（可含空格）。
+                    let mut p = line.splitn(3, ' ');
+                    let kind = p.next().unwrap_or("");
+                    let (Some(index), Some(text)) = (p.next(), p.next()) else {
+                        continue;
+                    };
+                    if let Ok(index) = index.parse::<usize>() {
+                        let entry = (index, text.to_string());
+                        match kind {
+                            "@curvetext" => curve_texts.push(entry),
+                            "@sketchtext" => sketch_texts.push(entry),
+                            _ => arrow_texts.push(entry),
+                        }
+                    }
+                }
                 Some("@code") => {
                     let mut p = line.splitn(6, ' ');
                     p.next();
@@ -494,6 +527,7 @@ impl ArchitectureGraph {
                         bend_y: if bend == "-" { None } else { parse_f32(bend) },
                         bend_x: bend_x.and_then(|b| if b == "-" { None } else { parse_f32(b) }),
                         inset,
+                        text: String::new(),
                     });
                 }
                 Some("@edge") => {
@@ -645,6 +679,21 @@ impl ArchitectureGraph {
         }
         for curve in curve_lines {
             graph.add_curve(curve);
+        }
+        for (index, text) in arrow_texts {
+            if let Some(arrow) = graph.free_arrow_mut(index) {
+                arrow.text = text;
+            }
+        }
+        for (index, text) in sketch_texts {
+            if let Some(sketch) = graph.sketch_mut(index) {
+                sketch.text = text;
+            }
+        }
+        for (index, text) in curve_texts {
+            if let Some(curve) = graph.curve_mut(index) {
+                curve.text = text;
+            }
         }
         for (from, to, style, arrow, label) in edge_lines {
             if let (Some(a), Some(b)) = (ids.get(from), ids.get(to)) {

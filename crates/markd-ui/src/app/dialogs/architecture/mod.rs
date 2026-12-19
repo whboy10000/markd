@@ -77,7 +77,6 @@ pub(crate) enum ActiveTool {
 
 #[derive(Clone, Copy)]
 pub(crate) enum ToolsAction {
-    SetActiveTool(ActiveTool),
     Select,
     LassoSelect,
     SelectAll,

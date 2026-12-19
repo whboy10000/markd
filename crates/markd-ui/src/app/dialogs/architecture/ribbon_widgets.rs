@@ -200,7 +200,8 @@ pub(crate) fn tools_box(
             );
             // 选择按钮主体点击 = 激活选择工具（进入拖拽画圆角矩形模式）。
             if select_main.clicked() {
-                action = Some(ToolsAction::SetActiveTool(ActiveTool::Select));
+                // 主体点击 = 下拉第一项"选择"。
+                action = Some(ToolsAction::Select);
             }
             let (shape_main, _shape_menu, _) = tools_icon_text_menu_button(
                 ui,
@@ -301,7 +302,8 @@ pub(crate) fn tools_box(
             );
             // 连接线按钮主体点击 = 激活连接线工具。
             if conn_main.clicked() {
-                action = Some(ToolsAction::SetActiveTool(ActiveTool::Connector));
+                // 主体点击 = 下拉第一项"连接线"。
+                action = Some(ToolsAction::Connector(ConnectorTool::Connector));
             }
         });
     }

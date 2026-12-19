@@ -167,6 +167,16 @@ enum DragState {
         start: Vec2,
         current: Vec2,
     },
+    /// 拖动贝塞尔曲线的控制点（0=p0 起点,1=p1,2=p2,3=p3 终点）。
+    CurveControl {
+        curve: usize,
+        point: usize,
+    },
+    /// 拖动自由草图轨迹上的某个控制点。
+    SketchControl {
+        sketch: usize,
+        point: usize,
+    },
     /// 选择工具下拖拽画圆角矩形：起点固定，终点随指针，实时预览。
     ShapeDraw {
         start: Vec2,
@@ -254,6 +264,23 @@ struct TextEditState {
     pos: Pos2,
 }
 
+/// 自由图元（曲线/草图/箭头）的文字编辑目标。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FreeTextTarget {
+    Curve,
+    Sketch,
+    Arrow,
+}
+
+#[derive(Clone, Debug)]
+struct FreeTextEditState {
+    target: FreeTextTarget,
+    index: usize,
+    buffer: String,
+    /// 编辑框屏幕坐标（图元中点上方）。
+    pos: Pos2,
+}
+
 #[derive(Clone, Debug)]
 struct LabelEditState {
     from: NodeId,
@@ -331,6 +358,7 @@ pub struct ArchitectureCanvas {
     link: Option<LinkState>,
     editing: Option<TextEditState>,
     editing_label: Option<LabelEditState>,
+    editing_free_text: Option<FreeTextEditState>,
     clipboard: Option<GraphClipboard>,
     /// 格式刷暂存样式。
     style_brush: Option<NodeStyleOverride>,
@@ -393,6 +421,7 @@ impl Default for ArchitectureCanvas {
             link: None,
             editing: None,
             editing_label: None,
+            editing_free_text: None,
             clipboard: None,
             style_brush: None,
             rename_request: None,

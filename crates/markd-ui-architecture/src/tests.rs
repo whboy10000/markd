@@ -28,12 +28,12 @@ fn curve_from_drag_forms_s_shape_and_roundtrips() {
     assert!(late.y > 90.0, "后段应下凹：{late:?}");
 
     let mut graph = ArchitectureGraph::new();
-    graph.add_curve(curve);
+    graph.add_curve(curve.clone());
     let source = graph.to_source();
     assert!(source.lines().any(|l| l.starts_with("@curve ")), "{source}");
     let restored = ArchitectureGraph::from_source(&source);
     assert_eq!(restored.curves().len(), 1);
-    let back = restored.curves()[0];
+    let back = restored.curves()[0].clone();
     // 源码用 fmt_f32 截断，按容差比较四个控制点。
     for (a, b) in [
         (curve.p0, back.p0),
@@ -53,7 +53,7 @@ fn curve_from_drag_forms_s_shape_and_roundtrips() {
 fn hit_curve_finds_drawn_stroke() {
     let mut graph = ArchitectureGraph::new();
     graph.add_curve(ArchCurve::from_drag(vec2(0.0, 100.0), vec2(200.0, 100.0)));
-    let curve = graph.curves()[0];
+    let curve = graph.curves()[0].clone();
     let mid = curve.at(0.5);
     assert_eq!(graph.hit_curve(mid, 6.0), Some(0));
     assert_eq!(graph.hit_curve(vec2(100.0, 400.0), 6.0), None);
@@ -64,6 +64,7 @@ fn sketch_roundtrips_through_source_and_export() {
     let mut graph = ArchitectureGraph::new();
     graph.add_sketch(ArchSketch {
         points: vec![vec2(10.0, 20.0), vec2(30.0, 40.0), vec2(50.0, 20.0)],
+        text: String::new(),
     });
     let source = graph.to_source();
     assert!(
@@ -88,6 +89,7 @@ fn hit_sketch_finds_drawn_stroke() {
     let mut graph = ArchitectureGraph::new();
     graph.add_sketch(ArchSketch {
         points: vec![vec2(0.0, 0.0), vec2(100.0, 0.0)],
+        text: String::new(),
     });
     assert_eq!(graph.hit_sketch(vec2(50.0, 2.0), 5.0), Some(0));
     assert_eq!(graph.hit_sketch(vec2(50.0, 50.0), 5.0), None);
@@ -102,9 +104,10 @@ fn free_arrow_roundtrips_through_source() {
         bend_y: Some(120.0),
         bend_x: None,
         inset: 36.0,
+        text: String::new(),
     });
     let parsed = ArchitectureGraph::from_source(&graph.to_source());
-    let restored = parsed.free_arrows()[id];
+    let restored = parsed.free_arrows()[id].clone();
     assert_eq!(restored.start, Vec2::new(10.0, 20.0));
     assert_eq!(restored.end, Vec2::new(210.0, 20.0));
     assert_eq!(restored.bend_y, Some(120.0));
@@ -304,6 +307,7 @@ fn vertical_free_arrow_bends_and_roundtrips() {
         bend_y: None,
         bend_x: Some(180.0),
         inset: 36.0,
+        text: String::new(),
     };
     assert!(!arrow.is_horizontal(), "应是竖向箭头");
     let pts = arrow.points();
@@ -1640,4 +1644,38 @@ fn dataviz_node_roundtrips_through_source_and_export() {
     // 无 dataviz 的节点字段为 None。
     let plain = ArchitectureGraph::from_source("@node n0 0 0 100 40 rounded 普通");
     assert!(plain.nodes().next().unwrap().1.dataviz.is_none());
+}
+
+#[test]
+fn free_shapes_text_roundtrips_through_source() {
+    let mut graph = ArchitectureGraph::new();
+    let mut curve = ArchCurve::from_drag(vec2(0.0, 0.0), vec2(200.0, 0.0));
+    curve.text = "曲线文字".to_string();
+    graph.add_curve(curve);
+    graph.add_sketch(ArchSketch {
+        points: vec![vec2(0.0, 50.0), vec2(100.0, 60.0), vec2(200.0, 50.0)],
+        text: "手绘文字".to_string(),
+    });
+    let mut arrow = ArchFreeArrow::new(vec2(0.0, 100.0), vec2(200.0, 100.0));
+    arrow.text = "箭头文字".to_string();
+    graph.add_free_arrow(arrow);
+
+    let source = graph.to_source();
+    assert!(source.contains("@curvetext"));
+    assert!(source.contains("@sketchtext"));
+    assert!(source.contains("@arrowtext"));
+
+    let restored = ArchitectureGraph::from_source(&source);
+    assert_eq!(restored.curves()[0].text, "曲线文字");
+    assert_eq!(restored.sketches()[0].text, "手绘文字");
+    assert_eq!(restored.free_arrows()[0].text, "箭头文字");
+}
+
+#[test]
+fn curve_control_points_move_shape() {
+    let mut curve = ArchCurve::from_drag(vec2(0.0, 0.0), vec2(200.0, 0.0));
+    let before = curve.at(0.5);
+    curve.p1 = vec2(80.0, -100.0);
+    let after = curve.at(0.5);
+    assert!((after - before).length() > 1.0, "移动控制点应改变曲线形状");
 }

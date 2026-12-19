@@ -224,6 +224,67 @@ impl ArchitectureCanvas {
         }
     }
 
+    /// 自由图元（曲线/草图/箭头）的文字编辑浮层。
+    pub(crate) fn show_free_text_editor(
+        &mut self,
+        ui: &mut egui::Ui,
+        graph: &mut ArchitectureGraph,
+    ) {
+        let mut commit = None;
+        let mut cancel = false;
+        if let Some(edit) = self.editing_free_text.as_mut() {
+            let mut confirm = false;
+            let (target, index, pos) = (edit.target, edit.index, edit.pos);
+            egui::Window::new("编辑文字")
+                .current_pos(pos + vec2(0.0, 12.0))
+                .resizable(false)
+                .collapsible(false)
+                .show(ui.ctx(), |ui| {
+                    let response = ui.text_edit_singleline(&mut edit.buffer);
+                    // 只在未聚焦时请求一次，避免每帧 request_focus 打断中文 IME。
+                    if !response.has_focus() {
+                        response.request_focus();
+                    }
+                    confirm = ui.input(|i| i.key_pressed(Key::Enter));
+                    ui.horizontal(|ui| {
+                        if ui.button("确定").clicked() {
+                            confirm = true;
+                        }
+                        if ui.button("取消").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if confirm {
+                commit = Some((target, index, edit.buffer.clone()));
+            }
+        }
+        if cancel {
+            self.editing_free_text = None;
+        }
+        if let Some((target, index, text)) = commit {
+            self.push_history(graph);
+            match target {
+                FreeTextTarget::Curve => {
+                    if let Some(c) = graph.curve_mut(index) {
+                        c.text = text;
+                    }
+                }
+                FreeTextTarget::Sketch => {
+                    if let Some(s) = graph.sketch_mut(index) {
+                        s.text = text;
+                    }
+                }
+                FreeTextTarget::Arrow => {
+                    if let Some(a) = graph.free_arrow_mut(index) {
+                        a.text = text;
+                    }
+                }
+            }
+            self.editing_free_text = None;
+        }
+    }
+
     pub(crate) fn show_copy_toast(&mut self, ui: &mut egui::Ui, canvas_rect: Rect) {
         let Some(until) = self.copy_toast_until else {
             return;

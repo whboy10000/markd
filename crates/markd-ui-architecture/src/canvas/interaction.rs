@@ -192,7 +192,7 @@ impl ArchitectureCanvas {
                 } else if let Some((index, part)) =
                     self.hit_free_arrow_part(graph, world, 10.0 / self.zoom)
                 {
-                    if let Some(arrow) = graph.free_arrows().get(index).copied() {
+                    if let Some(arrow) = graph.free_arrows().get(index).cloned() {
                         self.selected_free_arrow = Some(index);
                         self.clear_node_selection();
                         self.selected_edge = None;
@@ -204,6 +204,20 @@ impl ArchitectureCanvas {
                             original: arrow,
                         });
                     }
+                } else if let Some((index, point)) = self.hit_curve_control(graph, rect.min, p) {
+                    // 选中曲线的贝塞尔控制点：拖动调整曲线形状。
+                    self.push_history(graph);
+                    self.drag = Some(DragState::CurveControl {
+                        curve: index,
+                        point,
+                    });
+                } else if let Some((index, point)) = self.hit_sketch_control(graph, rect.min, p) {
+                    // 选中草图的控制点：拖动调整轨迹。
+                    self.push_history(graph);
+                    self.drag = Some(DragState::SketchControl {
+                        sketch: index,
+                        point,
+                    });
                 } else if let Some(index) = graph.hit_curve(world, 8.0 / self.zoom) {
                     // 平滑曲线：点击选中，可按 Delete 删除。
                     self.selected_curve = Some(index);
@@ -268,7 +282,7 @@ impl ArchitectureCanvas {
                                     attached_tol,
                                 )
                             })
-                            .map(|(i, a)| (i, *a))
+                            .map(|(i, a)| (i, a.clone()))
                             .collect();
                         let linked_edges: Vec<(NodeId, NodeId, Vec<Vec2>)> = graph
                             .edges()
@@ -401,7 +415,7 @@ impl ArchitectureCanvas {
                                 end: original.end + shift,
                                 bend_y: original.bend_y.map(|y| y + shift.y),
                                 bend_x: original.bend_x.map(|x| x + shift.x),
-                                ..*original
+                                ..original.clone()
                             };
                             if moved != *arrow {
                                 *arrow = moved;
@@ -443,6 +457,29 @@ impl ArchitectureCanvas {
                 }) => {
                     if let Some(world) = dragged_world {
                         *current = world;
+                    }
+                }
+                Some(DragState::CurveControl { curve, point }) => {
+                    if let Some(world) = dragged_world
+                        && let Some(c) = graph.curve_mut(curve)
+                    {
+                        match point {
+                            0 => c.p0 = world,
+                            1 => c.p1 = world,
+                            2 => c.p2 = world,
+                            3 => c.p3 = world,
+                            _ => {}
+                        }
+                        changed = true;
+                    }
+                }
+                Some(DragState::SketchControl { sketch, point }) => {
+                    if let Some(world) = dragged_world
+                        && let Some(s) = graph.sketch_mut(sketch)
+                        && let Some(p) = s.points.get_mut(point)
+                    {
+                        *p = world;
+                        changed = true;
                     }
                 }
                 Some(DragState::Waypoint { from, to, index }) => {
@@ -570,7 +607,7 @@ impl ArchitectureCanvas {
                     index,
                     part,
                     start_pointer,
-                    original,
+                    ref original,
                 }) => {
                     if let Some(world) = dragged_world {
                         let delta = world - start_pointer;
@@ -590,7 +627,7 @@ impl ArchitectureCanvas {
                                 self.guides = guide.into_iter().collect();
                                 crate::ArchFreeArrow {
                                     start: snapped,
-                                    ..original
+                                    ..original.clone()
                                 }
                             }
                             FreeArrowPart::End => {
@@ -608,7 +645,7 @@ impl ArchitectureCanvas {
                                 self.guides = guide.into_iter().collect();
                                 crate::ArchFreeArrow {
                                     end: snapped,
-                                    ..original
+                                    ..original.clone()
                                 }
                             }
                             FreeArrowPart::Bend => {
@@ -622,7 +659,7 @@ impl ArchitectureCanvas {
                                     crate::ArchFreeArrow {
                                         bend_y: original
                                             .bent_y_from_drag(base + delta.y, snap_world),
-                                        ..original
+                                        ..original.clone()
                                     }
                                 } else {
                                     // 竖向箭头：对称地拖 bend_x。
@@ -632,7 +669,7 @@ impl ArchitectureCanvas {
                                     crate::ArchFreeArrow {
                                         bend_x: original
                                             .bent_x_from_drag(base + delta.x, snap_world),
-                                        ..original
+                                        ..original.clone()
                                     }
                                 }
                             }
@@ -641,7 +678,7 @@ impl ArchitectureCanvas {
                                 end: original.end + delta,
                                 bend_y: original.bend_y.map(|y| y + delta.y),
                                 bend_x: original.bend_x.map(|x| x + delta.x),
-                                ..original
+                                ..original.clone()
                             },
                         };
                         if let Some(arrow) = graph.free_arrow_mut(index) {
@@ -728,7 +765,10 @@ impl ArchitectureCanvas {
             if let Some(DragState::Sketch { points }) = self.drag.clone() {
                 if points.len() >= 2 {
                     self.push_history(graph);
-                    graph.add_sketch(crate::ArchSketch { points });
+                    graph.add_sketch(crate::ArchSketch {
+                        points,
+                        text: String::new(),
+                    });
                     changed = true;
                 }
             }
@@ -805,7 +845,11 @@ impl ArchitectureCanvas {
         let (ctrl, shift, meta) =
             ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift, i.modifiers.mac_cmd));
         // 文字编辑中：快捷键交给 TextEdit 处理（Ctrl+A/C/V 等），画布不拦截。
-        if response.hovered() && (ctrl || meta) && self.editing.is_none() {
+        if response.hovered()
+            && (ctrl || meta)
+            && self.editing.is_none()
+            && self.editing_free_text.is_none()
+        {
             if ui.input(|i| i.key_pressed(Key::G)) {
                 changed |= self.group_selection(graph);
             } else if ui.input(|i| i.key_pressed(Key::A)) {
@@ -829,6 +873,7 @@ impl ArchitectureCanvas {
         if response.hovered()
             && self.editing.is_none()
             && self.editing_label.is_none()
+            && self.editing_free_text.is_none()
             && ui.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
         {
             changed |= self.delete_selected_edge(graph);
@@ -901,6 +946,39 @@ impl ArchitectureCanvas {
                         to: edge.to,
                         buffer: edge.label.clone(),
                         pos: p,
+                    });
+                } else if let Some(index) = graph.hit_curve(world, 10.0 / self.zoom) {
+                    // 双击曲线：编辑曲线上的文字。
+                    let text = graph.curves()[index].text.clone();
+                    let mid = self.world_to_screen(rect.min, graph.curves()[index].at(0.5));
+                    self.selected_curve = Some(index);
+                    self.editing_free_text = Some(FreeTextEditState {
+                        target: FreeTextTarget::Curve,
+                        index,
+                        buffer: text,
+                        pos: mid,
+                    });
+                } else if let Some(index) = graph.hit_sketch(world, 10.0 / self.zoom) {
+                    // 双击手绘线：编辑文字。
+                    let text = graph.sketches()[index].text.clone();
+                    let mid = self.world_to_screen(rect.min, graph.sketches()[index].midpoint());
+                    self.selected_sketch = Some(index);
+                    self.editing_free_text = Some(FreeTextEditState {
+                        target: FreeTextTarget::Sketch,
+                        index,
+                        buffer: text,
+                        pos: mid,
+                    });
+                } else if let Some(index) = graph.hit_free_arrow(world, 10.0 / self.zoom) {
+                    // 双击自由箭头：编辑文字。
+                    let text = graph.free_arrows()[index].text.clone();
+                    let mid = self.world_to_screen(rect.min, graph.free_arrows()[index].start);
+                    self.selected_free_arrow = Some(index);
+                    self.editing_free_text = Some(FreeTextEditState {
+                        target: FreeTextTarget::Arrow,
+                        index,
+                        buffer: text,
+                        pos: mid,
                     });
                 }
             }
@@ -1090,6 +1168,7 @@ impl ArchitectureCanvas {
         self.show_copy_toast(ui, rect);
         self.show_text_editor(ui, graph, style);
         self.show_label_editor(ui, graph);
+        self.show_free_text_editor(ui, graph);
         changed |= self.show_context_menu(ui, graph);
         let open_style_panel = self.open_style_panel_request;
         self.open_style_panel_request = false;

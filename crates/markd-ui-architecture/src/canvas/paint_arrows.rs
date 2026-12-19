@@ -66,12 +66,46 @@ impl ArchitectureCanvas {
             }
         };
         for (i, curve) in graph.curves().iter().enumerate() {
-            let w = if canvas.selected_curve == Some(i) {
-                selected_width
-            } else {
-                width
-            };
+            let selected = canvas.selected_curve == Some(i);
+            let w = if selected { selected_width } else { width };
             draw(curve, w);
+            // 选中态：画 4 个贝塞尔控制点（起点/两控制点/终点），与截图一致。
+            if selected {
+                let blue = egui::Color32::from_rgb(0x2F, 0x8B, 0xF6);
+                for (j, p) in [curve.p0, curve.p1, curve.p2, curve.p3].iter().enumerate() {
+                    let pos = map(*p);
+                    let r = 5.0 * canvas.zoom.clamp(0.8, 1.3);
+                    if j == 0 || j == 3 {
+                        // 端点：实心 + 白边
+                        painter.circle_filled(pos, r, blue);
+                        painter.circle_stroke(pos, r, Stroke::new(1.5, egui::Color32::WHITE));
+                    } else {
+                        // 控制点：白心 + 蓝边
+                        painter.circle_filled(pos, r, egui::Color32::WHITE);
+                        painter.circle_stroke(pos, r, Stroke::new(2.0, blue));
+                    }
+                }
+                // 控制点连线（p0→p1, p2→p3）虚线提示。
+                painter.line_segment(
+                    [map(curve.p0), map(curve.p1)],
+                    Stroke::new(1.0, blue.gamma_multiply(0.5)),
+                );
+                painter.line_segment(
+                    [map(curve.p2), map(curve.p3)],
+                    Stroke::new(1.0, blue.gamma_multiply(0.5)),
+                );
+            }
+            // 曲线文字：绘制在曲线中点上方。
+            if !curve.text.is_empty() {
+                let mid = map(curve.at(0.5)) + vec2(0.0, -14.0 * canvas.zoom);
+                painter.text(
+                    mid,
+                    egui::Align2::CENTER_CENTER,
+                    &curve.text,
+                    egui::FontId::proportional(13.0 * canvas.zoom.clamp(0.7, 2.0)),
+                    style.text,
+                );
+            }
         }
         if let Some(curve) = active {
             draw(&curve, width);
@@ -98,12 +132,39 @@ impl ArchitectureCanvas {
             }
         };
         for (i, sketch) in graph.sketches().iter().enumerate() {
-            let w = if canvas.selected_sketch == Some(i) {
-                selected_width
-            } else {
-                width
-            };
+            let selected = canvas.selected_sketch == Some(i);
+            let w = if selected { selected_width } else { width };
             draw(&sketch.points, w);
+            if selected {
+                // 选中态：首、中、尾三个控制点。
+                let blue = egui::Color32::from_rgb(0x2F, 0x8B, 0xF6);
+                let picks = [
+                    0usize,
+                    sketch.points.len() / 2,
+                    sketch.points.len().saturating_sub(1),
+                ];
+                for pi in picks {
+                    if let Some(p) = sketch.points.get(pi) {
+                        let pos = map(*p);
+                        painter.circle_filled(pos, 5.0 * canvas.zoom.clamp(0.8, 1.3), blue);
+                        painter.circle_stroke(
+                            pos,
+                            5.0 * canvas.zoom.clamp(0.8, 1.3),
+                            Stroke::new(1.5, egui::Color32::WHITE),
+                        );
+                    }
+                }
+            }
+            if !sketch.text.is_empty() {
+                let mid = map(sketch.midpoint()) + vec2(0.0, -14.0 * canvas.zoom);
+                painter.text(
+                    mid,
+                    egui::Align2::CENTER_CENTER,
+                    &sketch.text,
+                    egui::FontId::proportional(13.0 * canvas.zoom.clamp(0.7, 2.0)),
+                    style.text,
+                );
+            }
         }
         if let Some(points) = active {
             draw(points, width);
@@ -143,6 +204,22 @@ impl ArchitectureCanvas {
                     style.line,
                     Stroke::NONE,
                 ));
+            }
+            // 箭头文字：绘制在箭头中点上方。
+            if !arrow.text.is_empty() {
+                let mid_world = arrow.points();
+                let mid = if mid_world.len() >= 2 {
+                    map((mid_world[0] + mid_world[mid_world.len() - 1]) * 0.5)
+                } else {
+                    map(arrow.start)
+                } + vec2(0.0, -14.0 * canvas.zoom);
+                painter.text(
+                    mid,
+                    egui::Align2::CENTER_CENTER,
+                    &arrow.text,
+                    egui::FontId::proportional(13.0 * canvas.zoom.clamp(0.7, 2.0)),
+                    style.text,
+                );
             }
             if !selected {
                 continue;

@@ -847,12 +847,14 @@ impl ArchEdge {
 
 /// 平滑 S 形曲线：曲线连接线工具下鼠标一拉即成（起点→上凸→下凹→终点，末端带箭头）。
 /// 用三次贝塞尔表示：`p0` 起点、`p1`/`p2` 两个控制点、`p3` 终点，均为世界坐标。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ArchCurve {
     pub p0: Vec2,
     pub p1: Vec2,
     pub p2: Vec2,
     pub p3: Vec2,
+    /// 曲线上附着的文字（双击曲线编辑），绘制在曲线中点上方。
+    pub text: String,
 }
 
 impl ArchCurve {
@@ -881,6 +883,7 @@ impl ArchCurve {
             p1,
             p2,
             p3: end,
+            text: String::new(),
         }
     }
 
@@ -907,16 +910,46 @@ impl ArchCurve {
 pub struct ArchSketch {
     /// 世界坐标下的轨迹点，按绘制顺序排列。
     pub points: Vec<Vec2>,
+    /// 手绘线上附着的文字（双击编辑），绘制在轨迹中点上方。
+    pub text: String,
 }
 
 impl ArchSketch {
     pub fn new() -> Self {
-        Self { points: Vec::new() }
+        Self {
+            points: Vec::new(),
+            text: String::new(),
+        }
+    }
+
+    /// 轨迹中点（按点序列的累计长度取中点），用于文字定位。
+    pub fn midpoint(&self) -> Vec2 {
+        if self.points.is_empty() {
+            return Vec2::ZERO;
+        }
+        if self.points.len() == 1 {
+            return self.points[0];
+        }
+        let total: f32 = self.points.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+        let mut acc = 0.0;
+        for w in self.points.windows(2) {
+            let seg = (w[1] - w[0]).length();
+            if acc + seg >= total * 0.5 {
+                let t = if seg > 0.0 {
+                    (total * 0.5 - acc) / seg
+                } else {
+                    0.0
+                };
+                return w[0] + (w[1] - w[0]) * t;
+            }
+            acc += seg;
+        }
+        *self.points.last().unwrap()
     }
 }
 
 /// 画布上自由绘制的箭头：不依附节点，起终点可拉伸，中点可折成正交路径。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ArchFreeArrow {
     pub start: Vec2,
     pub end: Vec2,
@@ -927,6 +960,8 @@ pub struct ArchFreeArrow {
     pub bend_x: Option<f32>,
     /// 折线两侧的退让距离（横向用 x 方向、竖向用 y 方向）。
     pub inset: f32,
+    /// 箭头上附着的文字（双击编辑），绘制在箭头中点上方。
+    pub text: String,
 }
 
 impl ArchFreeArrow {
@@ -937,6 +972,7 @@ impl ArchFreeArrow {
             bend_y: None,
             bend_x: None,
             inset: 36.0,
+            text: String::new(),
         }
     }
 
@@ -1198,6 +1234,10 @@ impl ArchitectureGraph {
         self.curves.len() - 1
     }
 
+    pub fn curve_mut(&mut self, index: usize) -> Option<&mut ArchCurve> {
+        self.curves.get_mut(index)
+    }
+
     pub fn remove_curve(&mut self, index: usize) -> bool {
         if index < self.curves.len() {
             self.curves.remove(index);
@@ -1210,6 +1250,10 @@ impl ArchitectureGraph {
     pub fn add_sketch(&mut self, sketch: ArchSketch) -> usize {
         self.sketches.push(sketch);
         self.sketches.len() - 1
+    }
+
+    pub fn sketch_mut(&mut self, index: usize) -> Option<&mut ArchSketch> {
+        self.sketches.get_mut(index)
     }
 
     pub fn add_free_arrow(&mut self, arrow: ArchFreeArrow) -> usize {
