@@ -5914,3 +5914,198 @@ fn architecture_marquee_selects_free_shapes() {
         "框选应选中草图"
     );
 }
+
+/// 回归：形状工具的线条/贝塞尔工具在画布拖拽应生成对应图元；
+/// 单击选中、双击进入文字编辑；全选+Delete 能删除它们。
+#[test]
+fn architecture_line_and_bezier_tools_full_lifecycle() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    app.architecture_dialog.graph = markd_ui_architecture::ArchitectureGraph::new();
+
+    // 辅助：在给定绘制模式下拖一条线。
+    fn draw_one(app: &mut crate::app::MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        for _ in 0..3 {
+            run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        }
+        let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+        let min = rect.min;
+        let p0 = egui::pos2(min.x + 80.0, min.y + 150.0);
+        let p1 = egui::pos2(min.x + 300.0, min.y + 150.0);
+        run_real_frame_stable_ext(ctx, app, frame, vec![egui::Event::PointerMoved(p0)]);
+        run_real_frame_stable_ext(
+            ctx,
+            app,
+            frame,
+            vec![egui::Event::PointerButton {
+                pos: p0,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run_real_frame_stable_ext(ctx, app, frame, vec![egui::Event::PointerMoved(p1)]);
+        run_real_frame_stable_ext(
+            ctx,
+            app,
+            frame,
+            vec![egui::Event::PointerButton {
+                pos: p1,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+
+    // 线条工具：无箭头直线。
+    app.architecture_dialog.canvas.line_draw_mode = true;
+    draw_one(&mut app, &ctx, &mut frame);
+    assert_eq!(
+        app.architecture_dialog.graph.lines().len(),
+        1,
+        "应画出一条直线"
+    );
+    assert_eq!(app.architecture_dialog.graph.beziers().len(), 0);
+    assert!(
+        app.architecture_dialog
+            .canvas
+            .selected_line_index()
+            .is_some(),
+        "画完应选中直线"
+    );
+
+    // 贝塞尔工具：拱形曲线。
+    app.architecture_dialog.canvas.line_draw_mode = false;
+    app.architecture_dialog.canvas.bezier_draw_mode = true;
+    draw_one(&mut app, &ctx, &mut frame);
+    assert_eq!(
+        app.architecture_dialog.graph.beziers().len(),
+        1,
+        "应画出一条贝塞尔曲线"
+    );
+    assert!(
+        app.architecture_dialog
+            .canvas
+            .selected_bezier_index()
+            .is_some(),
+        "画完应选中曲线"
+    );
+
+    // 双击贝塞尔曲线中点 → 进入文字编辑。
+    let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+    let min = rect.min;
+    let zoom = app.architecture_dialog.canvas.zoom;
+    let pan = app.architecture_dialog.canvas.pan;
+    let mid_w = app.architecture_dialog.graph.beziers()[0].at(0.5);
+    let mid = egui::pos2(
+        min.x + pan.x + mid_w.x * zoom,
+        min.y + pan.y + mid_w.y * zoom,
+    );
+    for _ in 0..2 {
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(mid)],
+        );
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerButton {
+                pos: mid,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerButton {
+                pos: mid,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+    let info = app.architecture_dialog.canvas.editing_free_text_info();
+    assert!(info.is_some(), "双击贝塞尔应进入文字编辑：{info:?}");
+    assert_eq!(
+        info.unwrap().0,
+        markd_ui_architecture::FreeTextTarget::Bezier
+    );
+
+    // 全选 + Delete 应删掉直线和贝塞尔。
+    app.architecture_dialog.canvas.cancel_free_text_edit();
+    let hover = egui::pos2(min.x + rect.width() * 0.5, min.y + rect.height() * 0.5);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(hover)],
+    );
+    let ctrl = egui::Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::ModifiersChanged(ctrl)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: ctrl,
+        }],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            egui::Event::PointerMoved(hover),
+        ],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Key {
+            key: egui::Key::Delete,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(
+        app.architecture_dialog.graph.lines().len(),
+        0,
+        "直线应被删除"
+    );
+    assert_eq!(
+        app.architecture_dialog.graph.beziers().len(),
+        0,
+        "贝塞尔应被删除"
+    );
+}

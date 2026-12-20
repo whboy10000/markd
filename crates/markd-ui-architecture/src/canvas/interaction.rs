@@ -91,6 +91,32 @@ impl ArchitectureCanvas {
                         start: world,
                         current: world,
                     });
+                } else if self.line_draw_mode
+                    && !space_down
+                    && !response.drag_started_by(PointerButton::Middle)
+                    && graph.hit_line(world, 8.0 / self.zoom).is_none()
+                    && graph.hit_node(world).is_none()
+                {
+                    // 线条工具：空白处按下定起点，拖动到终点松手生成无箭头直线。
+                    self.clear_node_selection();
+                    self.selected_edge = None;
+                    self.drag = Some(DragState::LineNew {
+                        start: world,
+                        current: world,
+                    });
+                } else if self.bezier_draw_mode
+                    && !space_down
+                    && !response.drag_started_by(PointerButton::Middle)
+                    && graph.hit_bezier(world, 8.0 / self.zoom).is_none()
+                    && graph.hit_node(world).is_none()
+                {
+                    // 贝塞尔工具：空白处按下定起点，拖动到终点松手生成拱形曲线。
+                    self.clear_node_selection();
+                    self.selected_edge = None;
+                    self.drag = Some(DragState::BezierNew {
+                        start: world,
+                        current: world,
+                    });
                 } else if self.shape_draw_mode
                     && !space_down
                     && !response.drag_started_by(PointerButton::Middle)
@@ -204,6 +230,17 @@ impl ArchitectureCanvas {
                             original: arrow,
                         });
                     }
+                } else if let Some((index, point)) = self.hit_line_control(graph, rect.min, p) {
+                    // 选中直线的端点：拖动调整。
+                    self.push_history(graph);
+                    self.drag = Some(DragState::LineControl { line: index, point });
+                } else if let Some((index, point)) = self.hit_bezier_control(graph, rect.min, p) {
+                    // 选中贝塞尔的控制点：拖动调整。
+                    self.push_history(graph);
+                    self.drag = Some(DragState::BezierControl {
+                        bezier: index,
+                        point,
+                    });
                 } else if let Some((index, point)) = self.hit_curve_control(graph, rect.min, p) {
                     // 选中曲线的贝塞尔控制点：拖动调整曲线形状。
                     self.push_history(graph);
@@ -226,6 +263,16 @@ impl ArchitectureCanvas {
                 } else if let Some(index) = graph.hit_sketch(world, 8.0 / self.zoom) {
                     // 手绘草图：点击选中，可按 Delete 删除（不做拖动以避免误改轨迹）。
                     self.select_only_free(crate::canvas::FreeTextTarget::Sketch, index);
+                    self.selected_edge = None;
+                    self.clear_node_selection();
+                } else if let Some(index) = graph.hit_line(world, 8.0 / self.zoom) {
+                    // 无箭头直线：点击选中。
+                    self.select_only_free(crate::canvas::FreeTextTarget::Line, index);
+                    self.selected_edge = None;
+                    self.clear_node_selection();
+                } else if let Some(index) = graph.hit_bezier(world, 8.0 / self.zoom) {
+                    // 拱形贝塞尔：点击选中。
+                    self.select_only_free(crate::canvas::FreeTextTarget::Bezier, index);
                     self.selected_edge = None;
                     self.clear_node_selection();
                 } else {
@@ -330,6 +377,12 @@ impl ArchitectureCanvas {
                 .map(|p| self.screen_to_world(rect.min, p));
             match self.drag {
                 Some(DragState::CurveNew {
+                    ref mut current, ..
+                })
+                | Some(DragState::LineNew {
+                    ref mut current, ..
+                })
+                | Some(DragState::BezierNew {
                     ref mut current, ..
                 }) => {
                     if let Some(world) = dragged_world {
@@ -464,6 +517,32 @@ impl ArchitectureCanvas {
                             1 => c.p1 = world,
                             2 => c.p2 = world,
                             3 => c.p3 = world,
+                            _ => {}
+                        }
+                        changed = true;
+                    }
+                }
+                Some(DragState::LineControl { line, point }) => {
+                    if let Some(world) = dragged_world
+                        && let Some(l) = graph.line_mut(line)
+                    {
+                        match point {
+                            0 => l.start = world,
+                            1 => l.end = world,
+                            _ => {}
+                        }
+                        changed = true;
+                    }
+                }
+                Some(DragState::BezierControl { bezier, point }) => {
+                    if let Some(world) = dragged_world
+                        && let Some(b) = graph.bezier_mut(bezier)
+                    {
+                        match point {
+                            0 => b.p0 = world,
+                            1 => b.p1 = world,
+                            2 => b.p2 = world,
+                            3 => b.p3 = world,
                             _ => {}
                         }
                         changed = true;
@@ -738,6 +817,8 @@ impl ArchitectureCanvas {
                         self.selected_curve = self.selected_curves.iter().next().copied();
                         self.selected_sketch = self.selected_sketches.iter().next().copied();
                         self.selected_free_arrow = self.selected_free_arrows.iter().next().copied();
+                        self.selected_line = self.selected_lines.iter().next().copied();
+                        self.selected_bezier = self.selected_beziers.iter().next().copied();
                     }
                 }
             }
@@ -746,6 +827,24 @@ impl ArchitectureCanvas {
                 if (current - start).length() > 8.0 / self.zoom {
                     self.push_history(graph);
                     graph.add_curve(ArchCurve::from_drag(start, current));
+                    changed = true;
+                }
+            }
+            // 线条工具收尾：生成无箭头直线并选中。
+            if let Some(DragState::LineNew { start, current }) = self.drag.clone() {
+                if (current - start).length() > 8.0 / self.zoom {
+                    self.push_history(graph);
+                    let index = graph.add_line(ArchLine::new(start, current));
+                    self.select_only_free(crate::canvas::FreeTextTarget::Line, index);
+                    changed = true;
+                }
+            }
+            // 贝塞尔工具收尾：生成拱形曲线并选中。
+            if let Some(DragState::BezierNew { start, current }) = self.drag.clone() {
+                if (current - start).length() > 8.0 / self.zoom {
+                    self.push_history(graph);
+                    let index = graph.add_bezier(ArchBezier::from_drag(start, current));
+                    self.select_only_free(crate::canvas::FreeTextTarget::Bezier, index);
                     changed = true;
                 }
             }
@@ -843,6 +942,8 @@ impl ArchitectureCanvas {
                     self.selected_curve = self.selected_curves.iter().next().copied();
                     self.selected_sketch = self.selected_sketches.iter().next().copied();
                     self.selected_free_arrow = self.selected_free_arrows.iter().next().copied();
+                    self.selected_line = self.selected_lines.iter().next().copied();
+                    self.selected_bezier = self.selected_beziers.iter().next().copied();
                 }
             }
             self.drag = None;
@@ -892,9 +993,13 @@ impl ArchitectureCanvas {
             let had_free = !self.selected_free_arrows.is_empty()
                 || !self.selected_sketches.is_empty()
                 || !self.selected_curves.is_empty()
+                || !self.selected_lines.is_empty()
+                || !self.selected_beziers.is_empty()
                 || self.selected_free_arrow.is_some()
                 || self.selected_sketch.is_some()
-                || self.selected_curve.is_some();
+                || self.selected_curve.is_some()
+                || self.selected_line.is_some()
+                || self.selected_bezier.is_some();
             if had_free {
                 self.push_history(graph);
                 changed |= self.delete_selected_free_shapes(graph);
@@ -989,6 +1094,28 @@ impl ArchitectureCanvas {
                         buffer: text,
                         pos: mid,
                     });
+                } else if let Some(index) = graph.hit_line(world, 10.0 / self.zoom) {
+                    // 双击无箭头直线：编辑文字。
+                    let text = graph.lines()[index].text.clone();
+                    let mid = self.world_to_screen(rect.min, graph.lines()[index].midpoint());
+                    self.select_only_free(crate::canvas::FreeTextTarget::Line, index);
+                    self.editing_free_text = Some(FreeTextEditState {
+                        target: FreeTextTarget::Line,
+                        index,
+                        buffer: text,
+                        pos: mid,
+                    });
+                } else if let Some(index) = graph.hit_bezier(world, 10.0 / self.zoom) {
+                    // 双击拱形贝塞尔：编辑文字。
+                    let text = graph.beziers()[index].text.clone();
+                    let mid = self.world_to_screen(rect.min, graph.beziers()[index].at(0.5));
+                    self.select_only_free(crate::canvas::FreeTextTarget::Bezier, index);
+                    self.editing_free_text = Some(FreeTextEditState {
+                        target: FreeTextTarget::Bezier,
+                        index,
+                        buffer: text,
+                        pos: mid,
+                    });
                 }
             }
         }
@@ -1030,6 +1157,14 @@ impl ArchitectureCanvas {
                         // 单击手绘草图：选中。
                         self.clear_selection();
                         self.select_only_free(crate::canvas::FreeTextTarget::Sketch, index);
+                    } else if let Some(index) = graph.hit_line(world, 8.0 / self.zoom) {
+                        // 单击无箭头直线：选中。
+                        self.clear_selection();
+                        self.select_only_free(crate::canvas::FreeTextTarget::Line, index);
+                    } else if let Some(index) = graph.hit_bezier(world, 8.0 / self.zoom) {
+                        // 单击拱形贝塞尔：选中。
+                        self.clear_selection();
+                        self.select_only_free(crate::canvas::FreeTextTarget::Bezier, index);
                     } else if !shift {
                         self.clear_selection();
                     }
@@ -1115,6 +1250,19 @@ impl ArchitectureCanvas {
             _ => None,
         };
         Self::draw_curves(&painter, graph, style, self, active_curve);
+        // 线条/贝塞尔工具拖拽中的实时预览。
+        let active_line = match &self.drag {
+            Some(DragState::LineNew { start, current }) => Some((*start, *current)),
+            _ => None,
+        };
+        let active_bezier = match &self.drag {
+            Some(DragState::BezierNew { start, current }) => {
+                Some(ArchBezier::from_drag(*start, *current))
+            }
+            _ => None,
+        };
+        Self::draw_lines(&painter, graph, style, self, active_line);
+        Self::draw_beziers(&painter, graph, style, self, active_bezier);
         Self::draw_sketches(&painter, graph, style, self, active);
         // 套索轨迹预览：虚线路径 + 半透明填充。
         if let Some(DragState::Lasso { points }) = &self.drag {

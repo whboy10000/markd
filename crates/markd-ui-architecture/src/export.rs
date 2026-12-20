@@ -817,6 +817,45 @@ impl ArchitectureGraph {
             ));
         }
 
+        for line in self.lines() {
+            let (x0, y0) = map(egui::pos2(line.start.x, line.start.y));
+            let (x1, y1) = map(egui::pos2(line.end.x, line.end.y));
+            out.push(format!(
+                "<path d=\"M {x0:.1} {y0:.1} L {x1:.1} {y1:.1}\" fill=\"none\" stroke=\"{}\" stroke-width=\"2.4\" stroke-linecap=\"round\"/>",
+                hex(style.line)
+            ));
+            if !line.text.is_empty() {
+                let mid = line.midpoint();
+                let (mx, my) = map(egui::pos2(mid.x, mid.y));
+                out.push(format!(
+                    "<text x=\"{mx:.1}\" y=\"{my:.1}\" text-anchor=\"middle\" fill=\"{}\" font-size=\"13\">{}</text>",
+                    hex(style.text),
+                    xml_escape(&line.text)
+                ));
+            }
+        }
+        for bezier in self.beziers() {
+            let (x0, y0) = map(egui::pos2(bezier.p0.x, bezier.p0.y));
+            let (x1, y1) = map(egui::pos2(bezier.p1.x, bezier.p1.y));
+            let (x2, y2) = map(egui::pos2(bezier.p2.x, bezier.p2.y));
+            let (x3, y3) = map(egui::pos2(bezier.p3.x, bezier.p3.y));
+            let d =
+                format!("M {x0:.1} {y0:.1} C {x1:.1} {y1:.1}, {x2:.1} {y2:.1}, {x3:.1} {y3:.1}");
+            out.push(format!(
+                "<path d=\"{d}\" fill=\"none\" stroke=\"{}\" stroke-width=\"2.4\" stroke-linecap=\"round\" marker-end=\"url(#arrow)\"/>",
+                hex(style.line)
+            ));
+            if !bezier.text.is_empty() {
+                let mid = bezier.at(0.5);
+                let (mx, my) = map(egui::pos2(mid.x, mid.y));
+                out.push(format!(
+                    "<text x=\"{mx:.1}\" y=\"{my:.1}\" text-anchor=\"middle\" fill=\"{}\" font-size=\"13\">{}</text>",
+                    hex(style.text),
+                    xml_escape(&bezier.text)
+                ));
+            }
+        }
+
         for sketch in self.sketches() {
             if sketch.points.len() < 2 {
                 continue;
@@ -1830,10 +1869,37 @@ impl ArchitectureGraph {
                 format!("{{\"points\":[{}]}}", pts)
             })
             .collect();
+        let lines: Vec<String> = self
+            .lines()
+            .iter()
+            .map(|l| {
+                format!(
+                    "{{\"start\":[{},{}],\"end\":[{},{}],\"text\":{}}}",
+                    l.start.x,
+                    l.start.y,
+                    l.end.x,
+                    l.end.y,
+                    json_str(&l.text)
+                )
+            })
+            .collect();
+        let beziers: Vec<String> = self
+            .beziers()
+            .iter()
+            .map(|b| {
+                let pts = [b.p0, b.p1, b.p2, b.p3]
+                    .iter()
+                    .map(|p| format!("[{},{}]", p.x, p.y))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("{{\"points\":[{}],\"text\":{}}}", pts, json_str(&b.text))
+            })
+            .collect();
         format!(
             concat!(
                 "{{\n  \"version\": 1,\n  \"nodes\": [{}],\n  \"edges\": [{}],\n",
                 "  \"arrows\": [{}],\n  \"curves\": [{}],\n  \"sketches\": [{}],\n",
+                "  \"lines\": [{}],\n  \"beziers\": [{}],\n",
                 "  \"groups\": [{}],\n  \"frames\": [{}]\n}}\n"
             ),
             nodes.join(",\n    "),
@@ -1841,6 +1907,8 @@ impl ArchitectureGraph {
             free_arrows.join(",\n    "),
             curves.join(",\n    "),
             sketches.join(",\n    "),
+            lines.join(",\n    "),
+            beziers.join(",\n    "),
             groups.join(",\n    "),
             frames.join(",\n    "),
         )

@@ -227,6 +227,34 @@ impl ArchitectureGraph {
                 lines.push(format!("@curvetext {curve_index} {}", curve.text));
             }
         }
+        for (i, line) in self.lines().iter().enumerate() {
+            lines.push(format!(
+                "@line {} {} {} {}",
+                fmt_f32(line.start.x),
+                fmt_f32(line.start.y),
+                fmt_f32(line.end.x),
+                fmt_f32(line.end.y),
+            ));
+            if !line.text.is_empty() {
+                lines.push(format!("@linetext {i} {}", line.text));
+            }
+        }
+        for (i, bezier) in self.beziers().iter().enumerate() {
+            lines.push(format!(
+                "@bezier {} {} {} {} {} {} {} {}",
+                fmt_f32(bezier.p0.x),
+                fmt_f32(bezier.p0.y),
+                fmt_f32(bezier.p1.x),
+                fmt_f32(bezier.p1.y),
+                fmt_f32(bezier.p2.x),
+                fmt_f32(bezier.p2.y),
+                fmt_f32(bezier.p3.x),
+                fmt_f32(bezier.p3.y),
+            ));
+            if !bezier.text.is_empty() {
+                lines.push(format!("@beziertext {i} {}", bezier.text));
+            }
+        }
         for (sketch_index, sketch) in self.sketches().iter().enumerate() {
             if sketch.points.len() < 2 {
                 continue;
@@ -305,10 +333,12 @@ impl ArchitectureGraph {
         let mut dataviz_lines: Vec<(&str, &str)> = Vec::new();
         let mut rotate_lines: Vec<(&str, f32)> = Vec::new();
         let mut arrow_lines: Vec<ArchFreeArrow> = Vec::new();
-        // 三类自由图元的文字：@xxxtext {index} {text}，独立行以支持含空格的文本。
+        // 自由图元的文字：@xxxtext {index} {text}，独立行以支持含空格的文本。
         let mut curve_texts: Vec<(usize, String)> = Vec::new();
         let mut sketch_texts: Vec<(usize, String)> = Vec::new();
         let mut arrow_texts: Vec<(usize, String)> = Vec::new();
+        let mut line_texts: Vec<(usize, String)> = Vec::new();
+        let mut bezier_texts: Vec<(usize, String)> = Vec::new();
 
         // @curve 固定 8 个数、@sketch 点数不固定，都先单独扫一遍（主循环 splitn(8) 容不下）。
         let curve_lines: Vec<crate::ArchCurve> = source
@@ -323,6 +353,44 @@ impl ArchitectureGraph {
                     return None;
                 }
                 Some(crate::ArchCurve {
+                    p0: egui::vec2(nums[0], nums[1]),
+                    p1: egui::vec2(nums[2], nums[3]),
+                    p2: egui::vec2(nums[4], nums[5]),
+                    p3: egui::vec2(nums[6], nums[7]),
+                    text: String::new(),
+                })
+            })
+            .collect();
+        let line_lines: Vec<crate::ArchLine> = source
+            .lines()
+            .filter(|line| line.trim_start().starts_with("@line "))
+            .filter_map(|line| {
+                let nums: Vec<f32> = line.trim_start()[6..]
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if nums.len() < 4 {
+                    return None;
+                }
+                Some(crate::ArchLine {
+                    start: egui::vec2(nums[0], nums[1]),
+                    end: egui::vec2(nums[2], nums[3]),
+                    text: String::new(),
+                })
+            })
+            .collect();
+        let bezier_lines: Vec<crate::ArchBezier> = source
+            .lines()
+            .filter(|line| line.trim_start().starts_with("@bezier "))
+            .filter_map(|line| {
+                let nums: Vec<f32> = line.trim_start()[8..]
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<f32>().ok())
+                    .collect();
+                if nums.len() < 8 {
+                    return None;
+                }
+                Some(crate::ArchBezier {
                     p0: egui::vec2(nums[0], nums[1]),
                     p1: egui::vec2(nums[2], nums[3]),
                     p2: egui::vec2(nums[4], nums[5]),
@@ -436,7 +504,8 @@ impl ArchitectureGraph {
                         },
                     ));
                 }
-                Some("@curvetext") | Some("@sketchtext") | Some("@arrowtext") => {
+                Some("@curvetext") | Some("@sketchtext") | Some("@arrowtext")
+                | Some("@linetext") | Some("@beziertext") => {
                     // splitn(3)：第一段指令、第二段索引、第三段整段文字（可含空格）。
                     let mut p = line.splitn(3, ' ');
                     let kind = p.next().unwrap_or("");
@@ -448,6 +517,8 @@ impl ArchitectureGraph {
                         match kind {
                             "@curvetext" => curve_texts.push(entry),
                             "@sketchtext" => sketch_texts.push(entry),
+                            "@linetext" => line_texts.push(entry),
+                            "@beziertext" => bezier_texts.push(entry),
                             _ => arrow_texts.push(entry),
                         }
                     }
@@ -680,6 +751,12 @@ impl ArchitectureGraph {
         for curve in curve_lines {
             graph.add_curve(curve);
         }
+        for line in line_lines {
+            graph.add_line(line);
+        }
+        for bezier in bezier_lines {
+            graph.add_bezier(bezier);
+        }
         for (index, text) in arrow_texts {
             if let Some(arrow) = graph.free_arrow_mut(index) {
                 arrow.text = text;
@@ -693,6 +770,16 @@ impl ArchitectureGraph {
         for (index, text) in curve_texts {
             if let Some(curve) = graph.curve_mut(index) {
                 curve.text = text;
+            }
+        }
+        for (index, text) in line_texts {
+            if let Some(line) = graph.line_mut(index) {
+                line.text = text;
+            }
+        }
+        for (index, text) in bezier_texts {
+            if let Some(bezier) = graph.bezier_mut(index) {
+                bezier.text = text;
             }
         }
         for (from, to, style, arrow, label) in edge_lines {

@@ -280,6 +280,16 @@ impl ArchitectureCanvas {
                         a.text = text;
                     }
                 }
+                FreeTextTarget::Line => {
+                    if let Some(l) = graph.line_mut(index) {
+                        l.text = text;
+                    }
+                }
+                FreeTextTarget::Bezier => {
+                    if let Some(b) = graph.bezier_mut(index) {
+                        b.text = text;
+                    }
+                }
             }
             self.editing_free_text = None;
         }

@@ -905,6 +905,90 @@ impl ArchCurve {
     }
 }
 
+/// 无箭头直线：形状工具"线条工具"下鼠标一拉即成，两端可拖动、双击编辑文字。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArchLine {
+    pub start: Vec2,
+    pub end: Vec2,
+    pub text: String,
+}
+
+impl ArchLine {
+    pub fn new(start: Vec2, end: Vec2) -> Self {
+        Self {
+            start,
+            end,
+            text: String::new(),
+        }
+    }
+
+    /// 采样成折线（只有首末两点），供绘制与命中共用。
+    pub fn sample(&self) -> Vec<Vec2> {
+        vec![self.start, self.end]
+    }
+
+    pub fn midpoint(&self) -> Vec2 {
+        (self.start + self.end) * 0.5
+    }
+}
+
+/// 拱形贝塞尔曲线：形状工具"贝塞尔曲线工具"下鼠标一拉即成（单峰拱形，末端带箭头）。
+/// 与 ArchCurve 的 S 形不同：两个控制点都在起终点连线的同一侧，形成单峰。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArchBezier {
+    pub p0: Vec2,
+    pub p1: Vec2,
+    pub p2: Vec2,
+    pub p3: Vec2,
+    pub text: String,
+}
+
+impl ArchBezier {
+    /// 按起终点生成拱形控制点：控制点在起终点连线的上方（屏幕 y 减小方向）。
+    pub fn from_drag(start: Vec2, end: Vec2) -> Self {
+        let dx = end.x - start.x;
+        let dy = end.y - start.y;
+        let span = dx.abs().max(dy.abs()).max(20.0);
+        let rise = (span * 0.42).clamp(24.0, 180.0);
+        let (p1, p2) = if dx.abs() >= dy.abs() {
+            // 横向：控制点上移形成拱形。
+            (
+                vec2(start.x + dx * 0.3, start.y - rise),
+                vec2(start.x + dx * 0.7, end.y - rise),
+            )
+        } else {
+            // 竖向：控制点右移形成拱形。
+            (
+                vec2(start.x + rise, start.y + dy * 0.3),
+                vec2(end.x + rise, start.y + dy * 0.7),
+            )
+        };
+        Self {
+            p0: start,
+            p1,
+            p2,
+            p3: end,
+            text: String::new(),
+        }
+    }
+
+    /// 按参数 t 采样三次贝塞尔上的点。
+    pub fn at(&self, t: f32) -> Vec2 {
+        let u = 1.0 - t;
+        let a = u * u * u;
+        let b = 3.0 * u * u * t;
+        let c = 3.0 * u * t * t;
+        let d = t * t * t;
+        self.p0 * a + self.p1 * b + self.p2 * c + self.p3 * d
+    }
+
+    pub fn sample(&self, steps: usize) -> Vec<Vec2> {
+        (0..=steps)
+            .map(|i| self.at(i as f32 / steps as f32))
+            .collect()
+    }
+}
+
 /// 手绘草图：自由连接线工具下按指针轨迹逐点记录，不吸附节点、不纠正方向。
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct ArchSketch {
@@ -1155,6 +1239,8 @@ pub struct ArchitectureGraph {
     free_arrows: Vec<ArchFreeArrow>,
     sketches: Vec<ArchSketch>,
     curves: Vec<ArchCurve>,
+    lines: Vec<ArchLine>,
+    beziers: Vec<ArchBezier>,
 }
 
 impl ArchitectureGraph {
@@ -1241,6 +1327,52 @@ impl ArchitectureGraph {
     pub fn remove_curve(&mut self, index: usize) -> bool {
         if index < self.curves.len() {
             self.curves.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
+    // ---- 无箭头直线 ----
+    pub fn lines(&self) -> &[ArchLine] {
+        &self.lines
+    }
+
+    pub fn add_line(&mut self, line: ArchLine) -> usize {
+        self.lines.push(line);
+        self.lines.len() - 1
+    }
+
+    pub fn line_mut(&mut self, index: usize) -> Option<&mut ArchLine> {
+        self.lines.get_mut(index)
+    }
+
+    pub fn remove_line(&mut self, index: usize) -> bool {
+        if index < self.lines.len() {
+            self.lines.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
+    // ---- 拱形贝塞尔曲线 ----
+    pub fn beziers(&self) -> &[ArchBezier] {
+        &self.beziers
+    }
+
+    pub fn add_bezier(&mut self, bezier: ArchBezier) -> usize {
+        self.beziers.push(bezier);
+        self.beziers.len() - 1
+    }
+
+    pub fn bezier_mut(&mut self, index: usize) -> Option<&mut ArchBezier> {
+        self.beziers.get_mut(index)
+    }
+
+    pub fn remove_bezier(&mut self, index: usize) -> bool {
+        if index < self.beziers.len() {
+            self.beziers.remove(index);
             true
         } else {
             false
@@ -1746,6 +1878,29 @@ impl ArchitectureGraph {
     pub fn hit_curve(&self, world: Vec2, tolerance: f32) -> Option<usize> {
         for (index, curve) in self.curves.iter().enumerate().rev() {
             let pts = curve.sample(24);
+            for pair in pts.windows(2) {
+                if distance_to_segment(world, pair[0], pair[1]) <= tolerance {
+                    return Some(index);
+                }
+            }
+        }
+        None
+    }
+
+    /// 命中无箭头直线（后画的优先）。
+    pub fn hit_line(&self, world: Vec2, tolerance: f32) -> Option<usize> {
+        for (index, line) in self.lines.iter().enumerate().rev() {
+            if distance_to_segment(world, line.start, line.end) <= tolerance {
+                return Some(index);
+            }
+        }
+        None
+    }
+
+    /// 命中拱形贝塞尔曲线（后画的优先）。
+    pub fn hit_bezier(&self, world: Vec2, tolerance: f32) -> Option<usize> {
+        for (index, bezier) in self.beziers.iter().enumerate().rev() {
+            let pts = bezier.sample(24);
             for pair in pts.windows(2) {
                 if distance_to_segment(world, pair[0], pair[1]) <= tolerance {
                     return Some(index);

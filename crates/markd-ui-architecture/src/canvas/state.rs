@@ -12,11 +12,62 @@ impl ArchitectureCanvas {
         self.selected_curve
     }
 
+    /// 当前主选中的无箭头直线下标（只读）。
+    pub fn selected_line_index(&self) -> Option<usize> {
+        self.selected_line
+    }
+
+    /// 当前主选中的拱形贝塞尔下标（只读）。
+    pub fn selected_bezier_index(&self) -> Option<usize> {
+        self.selected_bezier
+    }
+
+    /// 取消自由图元文字编辑（不提交）。
+    pub fn cancel_free_text_edit(&mut self) {
+        self.editing_free_text = None;
+    }
+
     /// 当前自由图元文字编辑态的目标/下标/缓冲（只读，供测试断言双击进入编辑）。
     pub fn editing_free_text_info(&self) -> Option<(crate::canvas::FreeTextTarget, usize, &str)> {
         self.editing_free_text
             .as_ref()
             .map(|e| (e.target, e.index, e.buffer.as_str()))
+    }
+
+    /// 命中选中直线的端点，返回 (直线下标, 点下标 0=start/1=end)。
+    pub(crate) fn hit_line_control(
+        &self,
+        graph: &ArchitectureGraph,
+        min: egui::Pos2,
+        pointer: egui::Pos2,
+    ) -> Option<(usize, usize)> {
+        let index = self.selected_line?;
+        let line = graph.lines().get(index)?;
+        let radius = 11.0;
+        for (j, p) in [line.start, line.end].iter().enumerate() {
+            if (self.world_to_screen(min, *p) - pointer).length() <= radius {
+                return Some((index, j));
+            }
+        }
+        None
+    }
+
+    /// 命中选中贝塞尔的控制点，返回 (曲线下标, 点下标 0..4)。
+    pub(crate) fn hit_bezier_control(
+        &self,
+        graph: &ArchitectureGraph,
+        min: egui::Pos2,
+        pointer: egui::Pos2,
+    ) -> Option<(usize, usize)> {
+        let index = self.selected_bezier?;
+        let b = graph.beziers().get(index)?;
+        let radius = 11.0;
+        for (j, p) in [b.p0, b.p1, b.p2, b.p3].iter().enumerate() {
+            if (self.world_to_screen(min, *p) - pointer).length() <= radius {
+                return Some((index, j));
+            }
+        }
+        None
     }
 
     /// 命中选中曲线的贝塞尔控制点，返回 (曲线下标, 点下标 0..4)。
@@ -544,6 +595,12 @@ impl ArchitectureCanvas {
         for i in 0..graph.free_arrows().len() {
             self.selected_free_arrows.insert(i);
         }
+        for i in 0..graph.lines().len() {
+            self.selected_lines.insert(i);
+        }
+        for i in 0..graph.beziers().len() {
+            self.selected_beziers.insert(i);
+        }
         // 主选中项供控制点/手柄显示用；没有节点时也指向第一个自由图元。
         self.selected_curve = graph.curves().first().map(|_| 0);
         self.selected_sketch = if self.selected_curve.is_none() {
@@ -568,9 +625,13 @@ impl ArchitectureCanvas {
         self.selected_free_arrow = None;
         self.selected_sketch = None;
         self.selected_curve = None;
+        self.selected_line = None;
+        self.selected_bezier = None;
         self.selected_free_arrows.clear();
         self.selected_sketches.clear();
         self.selected_curves.clear();
+        self.selected_lines.clear();
+        self.selected_beziers.clear();
     }
 
     /// 把与矩形相交的自由图元（曲线/草图/自由箭头）加入多选集合。
@@ -597,6 +658,16 @@ impl ArchitectureCanvas {
                 changed |= self.selected_free_arrows.insert(i);
             }
         }
+        for (i, line) in graph.lines().iter().enumerate() {
+            if line.sample().iter().any(|p| contains(*p)) {
+                changed |= self.selected_lines.insert(i);
+            }
+        }
+        for (i, b) in graph.beziers().iter().enumerate() {
+            if b.sample(24).iter().any(|p| contains(*p)) {
+                changed |= self.selected_beziers.insert(i);
+            }
+        }
         changed
     }
 
@@ -605,13 +676,19 @@ impl ArchitectureCanvas {
         self.selected_free_arrow = None;
         self.selected_sketch = None;
         self.selected_curve = None;
+        self.selected_line = None;
+        self.selected_bezier = None;
         self.selected_free_arrows.clear();
         self.selected_sketches.clear();
         self.selected_curves.clear();
+        self.selected_lines.clear();
+        self.selected_beziers.clear();
         match kind {
             crate::canvas::FreeTextTarget::Curve => self.selected_curve = Some(index),
             crate::canvas::FreeTextTarget::Sketch => self.selected_sketch = Some(index),
             crate::canvas::FreeTextTarget::Arrow => self.selected_free_arrow = Some(index),
+            crate::canvas::FreeTextTarget::Line => self.selected_line = Some(index),
+            crate::canvas::FreeTextTarget::Bezier => self.selected_bezier = Some(index),
         }
     }
 
@@ -654,6 +731,30 @@ impl ArchitectureCanvas {
         }
         self.selected_curves.clear();
         self.selected_curve = None;
+
+        let mut lines: Vec<usize> = self.selected_lines.iter().copied().collect();
+        if let Some(i) = self.selected_line {
+            lines.push(i);
+        }
+        lines.sort_unstable();
+        lines.dedup();
+        for i in lines.into_iter().rev() {
+            changed |= graph.remove_line(i);
+        }
+        self.selected_lines.clear();
+        self.selected_line = None;
+
+        let mut beziers: Vec<usize> = self.selected_beziers.iter().copied().collect();
+        if let Some(i) = self.selected_bezier {
+            beziers.push(i);
+        }
+        beziers.sort_unstable();
+        beziers.dedup();
+        for i in beziers.into_iter().rev() {
+            changed |= graph.remove_bezier(i);
+        }
+        self.selected_beziers.clear();
+        self.selected_bezier = None;
         changed
     }
 
@@ -678,6 +779,16 @@ impl ArchitectureCanvas {
         for (i, arrow) in graph.free_arrows().iter().enumerate() {
             if arrow.points().iter().any(|p| inside(*p)) {
                 changed |= self.selected_free_arrows.insert(i);
+            }
+        }
+        for (i, line) in graph.lines().iter().enumerate() {
+            if line.sample().iter().any(|p| inside(*p)) {
+                changed |= self.selected_lines.insert(i);
+            }
+        }
+        for (i, b) in graph.beziers().iter().enumerate() {
+            if b.sample(24).iter().any(|p| inside(*p)) {
+                changed |= self.selected_beziers.insert(i);
             }
         }
         changed

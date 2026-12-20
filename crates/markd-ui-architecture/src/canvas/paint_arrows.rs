@@ -112,6 +112,153 @@ impl ArchitectureCanvas {
         }
     }
 
+    /// 形状工具"线条工具"：无箭头直线，选中时两端显示蓝色圆点。
+    pub(crate) fn draw_lines(
+        painter: &egui::Painter,
+        graph: &ArchitectureGraph,
+        style: &ArchitectureStyle,
+        canvas: &Self,
+        active: Option<(Vec2, Vec2)>,
+    ) {
+        let min = rect_min(canvas);
+        let map = |p: Vec2| canvas.world_to_screen(min, p);
+        let width = (2.4 * canvas.zoom).clamp(2.0, 3.6);
+        let selected_width = (3.2 * canvas.zoom).clamp(2.6, 4.6);
+        let blue = egui::Color32::from_rgb(0x2F, 0x8B, 0xF6);
+        let draw = |a: Vec2, b: Vec2, w: f32| {
+            let (sa, sb) = (map(a), map(b));
+            painter.line_segment([sa, sb], Stroke::new(w + 3.0, style.edge_halo));
+            painter.line_segment([sa, sb], Stroke::new(w, style.line));
+        };
+        for (i, line) in graph.lines().iter().enumerate() {
+            let primary = canvas.selected_line == Some(i);
+            let multi = canvas.selected_lines.contains(&i);
+            draw(
+                line.start,
+                line.end,
+                if primary || multi {
+                    selected_width
+                } else {
+                    width
+                },
+            );
+            if primary {
+                // 两端蓝色圆点（外白边 + 蓝心）。
+                for p in [line.start, line.end] {
+                    let sp = map(p);
+                    let r = 5.5 * canvas.zoom.clamp(0.8, 1.3);
+                    painter.circle_filled(sp, r, blue);
+                    painter.circle_stroke(sp, r, Stroke::new(1.5, egui::Color32::WHITE));
+                }
+            }
+            if !line.text.is_empty() {
+                let mid = map(line.midpoint()) + vec2(0.0, -14.0 * canvas.zoom);
+                painter.text(
+                    mid,
+                    egui::Align2::CENTER_CENTER,
+                    &line.text,
+                    egui::FontId::proportional(13.0 * canvas.zoom.clamp(0.7, 2.0)),
+                    style.text,
+                );
+            }
+        }
+        if let Some((a, b)) = active {
+            draw(a, b, width);
+        }
+    }
+
+    /// 形状工具"贝塞尔曲线工具"：单峰拱形曲线，末端带箭头；
+    /// 选中显示两个菱形控制点（p1/p2）与两个圆形端点（p0/p3）。
+    pub(crate) fn draw_beziers(
+        painter: &egui::Painter,
+        graph: &ArchitectureGraph,
+        style: &ArchitectureStyle,
+        canvas: &Self,
+        active: Option<crate::ArchBezier>,
+    ) {
+        let min = rect_min(canvas);
+        let map = |p: Vec2| canvas.world_to_screen(min, p);
+        let width = (2.4 * canvas.zoom).clamp(2.0, 3.6);
+        let selected_width = (3.2 * canvas.zoom).clamp(2.6, 4.6);
+        let blue = egui::Color32::from_rgb(0x2F, 0x8B, 0xF6);
+        let draw = |b: &crate::ArchBezier, w: f32| {
+            let pts: Vec<Pos2> = b.sample(32).iter().map(|p| map(*p)).collect();
+            for pair in pts.windows(2) {
+                painter.line_segment([pair[0], pair[1]], Stroke::new(w + 3.0, style.edge_halo));
+                painter.line_segment([pair[0], pair[1]], Stroke::new(w, style.line));
+            }
+            if pts.len() >= 2 {
+                let tip = *pts.last().unwrap();
+                let prev = pts[pts.len() - 2];
+                let dir = (tip - prev).normalized();
+                painter.add(Shape::convex_polygon(
+                    crate::arrow_points(tip, tip - dir * 30.0, 9.0 * canvas.zoom.clamp(0.8, 1.2))
+                        .to_vec(),
+                    style.line,
+                    Stroke::NONE,
+                ));
+            }
+        };
+        for (i, b) in graph.beziers().iter().enumerate() {
+            let primary = canvas.selected_bezier == Some(i);
+            let multi = canvas.selected_beziers.contains(&i);
+            draw(
+                b,
+                if primary || multi {
+                    selected_width
+                } else {
+                    width
+                },
+            );
+            if primary {
+                // 控制点连线（虚线提示）。
+                painter.line_segment(
+                    [map(b.p0), map(b.p1)],
+                    Stroke::new(1.0, blue.gamma_multiply(0.5)),
+                );
+                painter.line_segment(
+                    [map(b.p2), map(b.p3)],
+                    Stroke::new(1.0, blue.gamma_multiply(0.5)),
+                );
+                // p1/p2 菱形控制点。
+                for p in [b.p1, b.p2] {
+                    let c = map(p);
+                    let d = 5.5 * canvas.zoom.clamp(0.8, 1.3);
+                    painter.add(Shape::convex_polygon(
+                        vec![
+                            pos2(c.x, c.y - d),
+                            pos2(c.x + d, c.y),
+                            pos2(c.x, c.y + d),
+                            pos2(c.x - d, c.y),
+                        ],
+                        blue,
+                        Stroke::NONE,
+                    ));
+                }
+                // p0/p3 圆形端点。
+                for p in [b.p0, b.p3] {
+                    let sp = map(p);
+                    let r = 5.5 * canvas.zoom.clamp(0.8, 1.3);
+                    painter.circle_filled(sp, r, blue);
+                    painter.circle_stroke(sp, r, Stroke::new(1.5, egui::Color32::WHITE));
+                }
+            }
+            if !b.text.is_empty() {
+                let mid = map(b.at(0.5)) + vec2(0.0, -14.0 * canvas.zoom);
+                painter.text(
+                    mid,
+                    egui::Align2::CENTER_CENTER,
+                    &b.text,
+                    egui::FontId::proportional(13.0 * canvas.zoom.clamp(0.7, 2.0)),
+                    style.text,
+                );
+            }
+        }
+        if let Some(b) = active {
+            draw(&b, width);
+        }
+    }
+
     /// 手绘自由连接线：按记录的轨迹逐段绘制，不做任何吸附或方向纠正。
     pub(crate) fn draw_sketches(
         painter: &egui::Painter,

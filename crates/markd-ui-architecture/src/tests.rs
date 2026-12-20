@@ -1707,3 +1707,58 @@ fn select_all_includes_free_shapes_and_batch_delete() {
     assert_eq!(graph.sketches().len(), 0);
     assert_eq!(graph.free_arrows().len(), 0);
 }
+
+#[test]
+fn line_and_bezier_roundtrip_through_source() {
+    let mut graph = ArchitectureGraph::new();
+    let mut line = ArchLine::new(vec2(0.0, 0.0), vec2(200.0, 0.0));
+    line.text = "直线文字".to_string();
+    graph.add_line(line);
+    let mut bezier = ArchBezier::from_drag(vec2(0.0, 100.0), vec2(200.0, 100.0));
+    bezier.text = "曲线文字".to_string();
+    graph.add_bezier(bezier);
+
+    let source = graph.to_source();
+    assert!(source.contains("@line "), "{source}");
+    assert!(source.contains("@bezier "), "{source}");
+    assert!(source.contains("@linetext"));
+    assert!(source.contains("@beziertext"));
+
+    let restored = ArchitectureGraph::from_source(&source);
+    assert_eq!(restored.lines().len(), 1);
+    assert_eq!(restored.lines()[0].text, "直线文字");
+    assert_eq!(restored.beziers().len(), 1);
+    assert_eq!(restored.beziers()[0].text, "曲线文字");
+}
+
+#[test]
+fn bezier_from_drag_forms_single_arch() {
+    let b = ArchBezier::from_drag(vec2(0.0, 100.0), vec2(200.0, 100.0));
+    // 拱形：中点应高于（y 小于）端点连线，且只有一个峰。
+    let mid = b.at(0.5);
+    assert!(mid.y < 90.0, "拱形中点应上凸：{mid:?}");
+    let q1 = b.at(0.25);
+    let q3 = b.at(0.75);
+    assert!(
+        q1.y < 100.0 && q3.y < 100.0,
+        "两侧都应在端点上方：{q1:?} {q3:?}"
+    );
+    assert!((q1.y - q3.y).abs() < 1.0, "拱形应左右对称：{q1:?} {q3:?}");
+}
+
+#[test]
+fn line_and_bezier_export_to_svg_and_json() {
+    let mut graph = ArchitectureGraph::new();
+    let mut line = ArchLine::new(vec2(0.0, 0.0), vec2(200.0, 0.0));
+    line.text = "线".to_string();
+    graph.add_line(line);
+    let mut bezier = ArchBezier::from_drag(vec2(0.0, 100.0), vec2(200.0, 100.0));
+    bezier.text = "曲线".to_string();
+    graph.add_bezier(bezier);
+
+    let svg = graph.to_svg(&ArchitectureStyle::default(), false);
+    assert!(svg.contains("marker-end"), "贝塞尔导出应带箭头：{svg}");
+    let json = graph.to_json();
+    assert!(json.contains("\"lines\""), "JSON 应含 lines：{json}");
+    assert!(json.contains("\"beziers\""), "JSON 应含 beziers：{json}");
+}

@@ -167,6 +167,26 @@ enum DragState {
         start: Vec2,
         current: Vec2,
     },
+    /// 形状工具"线条工具"拖拽中：无箭头直线，两端随指针。
+    LineNew {
+        start: Vec2,
+        current: Vec2,
+    },
+    /// 形状工具"贝塞尔曲线工具"拖拽中：拱形曲线，两端随指针。
+    BezierNew {
+        start: Vec2,
+        current: Vec2,
+    },
+    /// 拖动无箭头直线的端点（0=start,1=end）。
+    LineControl {
+        line: usize,
+        point: usize,
+    },
+    /// 拖动拱形贝塞尔的控制点（0=p0,1=p1,2=p2,3=p3）。
+    BezierControl {
+        bezier: usize,
+        point: usize,
+    },
     /// 拖动贝塞尔曲线的控制点（0=p0 起点,1=p1,2=p2,3=p3 终点）。
     CurveControl {
         curve: usize,
@@ -270,6 +290,8 @@ pub enum FreeTextTarget {
     Curve,
     Sketch,
     Arrow,
+    Line,
+    Bezier,
 }
 
 #[derive(Clone, Debug)]
@@ -331,6 +353,10 @@ pub struct ArchitectureCanvas {
     pub curve_mode: bool,
     /// 形状工具：在画布空白处拖拽绘制形状。
     pub shape_draw_mode: bool,
+    /// 线条工具：在画布空白处拖拽画无箭头直线。
+    pub line_draw_mode: bool,
+    /// 贝塞尔曲线工具：在画布空白处拖拽画拱形曲线。
+    pub bezier_draw_mode: bool,
     /// 当前绘制的形状类型（矩形工具=圆角矩形，椭圆/线条/曲线各有对应形态）。
     pub shape_draw_kind: crate::NodeShape,
     /// 形状工具画完一个后是否保持激活（"重复当前工具"）。
@@ -342,10 +368,16 @@ pub struct ArchitectureCanvas {
     selected_sketch: Option<usize>,
     /// 当前选中的平滑曲线下标。
     selected_curve: Option<usize>,
+    /// 当前选中的无箭头直线下标。
+    selected_line: Option<usize>,
+    /// 当前选中的拱形贝塞尔曲线下标。
+    selected_bezier: Option<usize>,
     /// 多选的自由图元下标（全选/框选/套索批量选中，用于批量删除与高亮）。
     pub selected_free_arrows: HashSet<usize>,
     pub selected_sketches: HashSet<usize>,
     pub selected_curves: HashSet<usize>,
+    pub selected_lines: HashSet<usize>,
+    pub selected_beziers: HashSet<usize>,
     /// 新建连线是否启用自动避障：连线不得穿过中间节点，必须绕行。
     pub auto_avoid: bool,
     /// 重复当前工具：画完一条线后保持工具激活可连续画；关闭则退回选择模式。
@@ -409,15 +441,21 @@ impl Default for ArchitectureCanvas {
             curve_mode: false,
             // 默认关闭：选择工具下空白处拖拽用于框选多个节点（经典编辑器行为）。
             shape_draw_mode: false,
+            line_draw_mode: false,
+            bezier_draw_mode: false,
             shape_draw_kind: crate::NodeShape::Rounded,
             repeat_shape: true,
             lasso_mode: false,
             selected_free_arrow: None,
             selected_sketch: None,
             selected_curve: None,
+            selected_line: None,
+            selected_bezier: None,
             selected_free_arrows: HashSet::new(),
             selected_sketches: HashSet::new(),
             selected_curves: HashSet::new(),
+            selected_lines: HashSet::new(),
+            selected_beziers: HashSet::new(),
             auto_avoid: true,
             repeat_connector: true,
             snap_enabled: true,

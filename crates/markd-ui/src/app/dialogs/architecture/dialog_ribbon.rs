@@ -67,6 +67,8 @@ impl ArchitectureDialog {
         let c = &mut self.canvas;
         // 先全部关闭，再按目标工具开启，避免模式残留。
         c.shape_draw_mode = false;
+        c.line_draw_mode = false;
+        c.bezier_draw_mode = false;
         c.lasso_mode = false;
         c.curve_mode = false;
         c.freehand_mode = false;
@@ -268,6 +270,15 @@ impl ArchitectureDialog {
                                                         markd_ui_architecture::NodeShape::Rect
                                                     }
                                                 };
+                                                // 线条/贝塞尔是独立图元，不再是扁 Rect 节点。
+                                                self.canvas.shape_draw_mode = !matches!(
+                                                    tool,
+                                                    ShapeTool::Line | ShapeTool::Bezier
+                                                );
+                                                self.canvas.line_draw_mode =
+                                                    tool == ShapeTool::Line;
+                                                self.canvas.bezier_draw_mode =
+                                                    tool == ShapeTool::Bezier;
                                             }
                                             ToolsAction::RepeatShape => {
                                                 // 切换"重复当前工具"：勾开画完保持绘制模式，关闭则画完退出。
