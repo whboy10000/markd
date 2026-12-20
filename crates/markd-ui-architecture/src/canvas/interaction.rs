@@ -1046,11 +1046,32 @@ impl ArchitectureCanvas {
                     graph.toggle_group(id);
                 } else if let Some(id) = graph.hit_node(world) {
                     if let Some(node) = graph.node(id) {
-                        self.editing = Some(TextEditState {
-                            id,
-                            buffer: node.text.clone(),
-                            pos: self.world_to_screen(rect.min, node.pos),
-                        });
+                        if let Some(table) = &node.table {
+                            // 表格：按点击点在节点内的比例算出单元格，浮层贴在该格左上角。
+                            let rel = world - node.pos;
+                            let cw = node.size.x / table.cols as f32;
+                            let ch = node.size.y / table.rows as f32;
+                            let col =
+                                (rel.x / cw).floor().clamp(0.0, table.cols as f32 - 1.0) as usize;
+                            let row =
+                                (rel.y / ch).floor().clamp(0.0, table.rows as f32 - 1.0) as usize;
+                            let cell_world = node.pos + vec2(cw * col as f32, ch * row as f32);
+                            let cell_pos = self.world_to_screen(rect.min, cell_world);
+                            let buffer = table.cell(row, col).to_string();
+                            self.editing = Some(TextEditState {
+                                id,
+                                buffer,
+                                pos: cell_pos,
+                                cell: Some((row, col)),
+                            });
+                        } else {
+                            self.editing = Some(TextEditState {
+                                id,
+                                buffer: node.text.clone(),
+                                pos: self.world_to_screen(rect.min, node.pos),
+                                cell: None,
+                            });
+                        }
                     }
                 } else if let Some(edge) = hit_edge(graph, p, rect.min, &transform, 8.0) {
                     self.selected_edge = Some(edge.clone());

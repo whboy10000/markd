@@ -133,6 +133,20 @@ impl ArchitectureGraph {
                     node.text.replace('\n', "\\n")
                 ));
             }
+            if let Some(table) = &node.table {
+                lines.push(format!("@table {local} {} {}", table.rows, table.cols));
+                for (i, text) in table.cells.iter().enumerate() {
+                    if !text.is_empty() {
+                        // @cell {local} {row} {col} {text}：仅非空格写行，文本含空格用 splitn 保留。
+                        lines.push(format!(
+                            "@cell {local} {} {} {}",
+                            i / table.cols,
+                            i % table.cols,
+                            text.replace('\n', "\\n")
+                        ));
+                    }
+                }
+            }
             // 文本节点尺寸/换行策略：与默认值不同的才写，保持老文档兼容。
             if !node.is_code_block && (!node.text_auto_size || !node.text_wrap) {
                 lines.push(format!(
@@ -327,6 +341,8 @@ impl ArchitectureGraph {
         let mut group_lines: Vec<(&str, bool, Vec<&str>, String)> = Vec::new();
         let mut style_lines: Vec<(&str, NodeStyleOverride)> = Vec::new();
         let mut code_lines: Vec<(&str, String, bool, bool, String)> = Vec::new();
+        let mut table_lines: Vec<(&str, usize, usize)> = Vec::new();
+        let mut cell_lines: Vec<(&str, usize, usize, String)> = Vec::new();
         let mut textopts_lines: Vec<(&str, bool, bool)> = Vec::new();
         let mut glyph_lines: Vec<(&str, crate::ShapeGlyph)> = Vec::new();
         let mut bpmn_lines: Vec<(&str, &str)> = Vec::new();
@@ -539,6 +555,29 @@ impl ArchitectureGraph {
                         text.replace("\\n", "\n"),
                     ));
                 }
+                Some("@table") => {
+                    let mut p = line.splitn(4, ' ');
+                    p.next();
+                    let (Some(local), Some(rows), Some(cols)) = (p.next(), p.next(), p.next())
+                    else {
+                        continue;
+                    };
+                    if let (Ok(rows), Ok(cols)) = (rows.parse(), cols.parse()) {
+                        table_lines.push((local, rows, cols));
+                    }
+                }
+                Some("@cell") => {
+                    let mut p = line.splitn(5, ' ');
+                    p.next();
+                    let (Some(local), Some(row), Some(col), Some(text)) =
+                        (p.next(), p.next(), p.next(), p.next())
+                    else {
+                        continue;
+                    };
+                    if let (Ok(row), Ok(col)) = (row.parse(), col.parse()) {
+                        cell_lines.push((local, row, col, text.replace("\\n", "\n")));
+                    }
+                }
                 Some("@textopts") => {
                     let mut p = line.splitn(4, ' ');
                     p.next();
@@ -704,6 +743,21 @@ impl ArchitectureGraph {
                     node.code_word_wrap = wrap;
                     node.text = text;
                 }
+            }
+        }
+        for (local, rows, cols) in table_lines {
+            if let Some(id) = ids.get(local)
+                && let Some(node) = graph.node_mut(*id)
+            {
+                node.table = Some(crate::ArchTable::new(rows, cols));
+            }
+        }
+        for (local, row, col, text) in cell_lines {
+            if let Some(id) = ids.get(local)
+                && let Some(node) = graph.node_mut(*id)
+                && let Some(table) = node.table.as_mut()
+            {
+                table.set_cell(row, col, text);
             }
         }
         for (local, auto_size, wrap) in textopts_lines {

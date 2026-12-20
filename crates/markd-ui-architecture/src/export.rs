@@ -939,6 +939,51 @@ impl ArchitectureGraph {
             // 与画布 paint_nodes 一致：默认节点无背景色、深色线条框；预设节点用自己的配色。
             let fill = node.style.fill.unwrap_or(Color32::TRANSPARENT);
             let stroke = node.style.stroke.unwrap_or(style.text);
+            // 表格节点：画外框 + 网格线 + 单元格文字，与画布 draw_table 一致。
+            if let Some(table) = &node.table {
+                let cw = w / table.cols as f32;
+                let ch = h / table.rows as f32;
+                let grid = hex(Color32::from_gray(170));
+                out.push(format!(
+                    "<rect x=\"{x:.1}\" y=\"{y:.1}\" width=\"{w:.1}\" height=\"{h:.1}\" fill=\"{}\" stroke=\"{grid}\" stroke-width=\"1\"/>",
+                    hex(fill)
+                ));
+                for col in 1..table.cols {
+                    let gx = x + cw * col as f32;
+                    out.push(format!(
+                        "<line x1=\"{gx:.1}\" y1=\"{y:.1}\" x2=\"{gx:.1}\" y2=\"{:.1}\" stroke=\"{grid}\" stroke-width=\"1\"/>",
+                        y + h
+                    ));
+                }
+                for row in 1..table.rows {
+                    let gy = y + ch * row as f32;
+                    out.push(format!(
+                        "<line x1=\"{x:.1}\" y1=\"{gy:.1}\" x2=\"{:.1}\" y2=\"{gy:.1}\" stroke=\"{grid}\" stroke-width=\"1\"/>",
+                        x + w
+                    ));
+                }
+                let font_size = node.style.font_size.unwrap_or(style.font_size);
+                for row in 0..table.rows {
+                    for col in 0..table.cols {
+                        let text = table.cell(row, col);
+                        if text.trim().is_empty() {
+                            continue;
+                        }
+                        let cx = x + cw * (col as f32 + 0.5);
+                        let cy = y + ch * (row as f32 + 0.5) + font_size * 0.35;
+                        out.push(text_svg(cx, cy, text, font_size, style.text));
+                    }
+                }
+                wrap_svg_rotation(
+                    &mut out,
+                    node_svg_start,
+                    rotation_deg,
+                    x + w / 2.0,
+                    y + h / 2.0,
+                );
+                continue;
+            }
+
             // ER / 智能图形优先走专用 SVG 路径，保证导出与画布 paint_glyph 一致。
             let special_svg = node
                 .glyph
@@ -1742,10 +1787,23 @@ impl ArchitectureGraph {
                 .as_deref()
                 .map(json_str)
                 .unwrap_or_else(|| "null".to_string());
+            let table_json = node
+                .table
+                .as_ref()
+                .map(|t| {
+                    let cells: Vec<String> = t.cells.iter().map(|c| json_str(c)).collect();
+                    format!(
+                        "{{\"rows\":{},\"cols\":{},\"cells\":[{}]}}",
+                        t.rows,
+                        t.cols,
+                        cells.join(",")
+                    )
+                })
+                .unwrap_or_else(|| "null".to_string());
             nodes.push(format!(
                 concat!(
                     "{{\"id\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},",
-                    "\"shape\":{},\"glyph\":{},\"dataviz\":{},\"text\":{},\"style\":{}}}"
+                    "\"shape\":{},\"glyph\":{},\"dataviz\":{},\"text\":{},\"table\":{},\"style\":{}}}"
                 ),
                 index,
                 node.pos.x,
@@ -1756,6 +1814,7 @@ impl ArchitectureGraph {
                 glyph_json,
                 dataviz_json,
                 json_str(&node.text),
+                table_json,
                 node_style_json(node),
             ));
         }

@@ -34,6 +34,13 @@ impl ArchitectureCanvas {
             .map(|e| (e.target, e.index, e.buffer.as_str()))
     }
 
+    /// 当前表格单元格编辑态：(节点 id, 行, 列, 缓冲)。供测试断言双击命中了正确单元格。
+    pub fn editing_cell_info(&self) -> Option<(crate::NodeId, usize, usize, &str)> {
+        self.editing
+            .as_ref()
+            .and_then(|e| e.cell.map(|(row, col)| (e.id, row, col, e.buffer.as_str())))
+    }
+
     /// 命中选中直线的端点，返回 (直线下标, 点下标 0=start/1=end)。
     pub(crate) fn hit_line_control(
         &self,
@@ -288,6 +295,7 @@ impl ArchitectureCanvas {
             id,
             buffer: node.text.clone(),
             pos: self.world_to_screen(min, node.pos),
+            cell: None,
         });
         self.selected = Some(id);
         true
@@ -451,6 +459,26 @@ impl ArchitectureCanvas {
         let id = graph.add_node(world - vec2(84.0, 32.0), text, shape);
         self.select_single(id);
         self.rename_request = Some(id);
+        id
+    }
+
+    /// 在视图中心插入表格节点并选中（不触发重命名）。
+    pub fn add_table_at_center(
+        &mut self,
+        graph: &mut ArchitectureGraph,
+        rows: usize,
+        cols: usize,
+    ) -> NodeId {
+        let (min, center) = self
+            .last_rect
+            .map(|r| (r.min, r.center()))
+            .unwrap_or((Pos2::ZERO, pos2(500.0, 300.0)));
+        let world = self.screen_to_world(min, center);
+        let cols_f = cols as f32;
+        let rows_f = rows as f32;
+        self.push_history(graph);
+        let id = graph.add_table(world - vec2(cols_f * 65.0, rows_f * 22.0), rows, cols);
+        self.select_single(id);
         id
     }
 

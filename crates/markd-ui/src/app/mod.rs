@@ -277,6 +277,9 @@ struct ArchitectureDialog {
     icon_cache: markd_ui_icons::icons::IconCache,
     /// 字体颜色下拉里的“最近使用颜色”。
     recent_colors: Vec<egui::Color32>,
+    /// 字体类型下拉里的“最近使用字体”：存 node.style.font_family 的原值
+    /// （含系统字体的 "sys:" 前缀），选中时去重置顶，上限 8 个。
+    recent_fonts: Vec<String>,
     /// 格式刷暂存的节点样式覆盖。
     format_brush: Option<markd_ui_architecture::NodeStyleOverride>,
     /// Ribbon 工具下拉的当前状态。
@@ -298,6 +301,10 @@ struct ArchitectureDialog {
     insert_template: Option<markd_ui_architecture::TemplateKind>,
     /// 画布水印文本，空字符串表示不显示。
     watermark: String,
+    /// 插入表格弹窗：None=未打开；Some 存当前输入的行列数。
+    table_dialog: Option<crate::app::dialogs::architecture::TableDialogState>,
+    /// 模板按钮弹窗：暂时占位，业务后续补充。
+    template_dialog: bool,
 }
 
 /// 插入思维导图弹窗：左边是缩进大纲，右边是实时预览。

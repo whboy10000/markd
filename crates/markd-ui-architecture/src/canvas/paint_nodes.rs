@@ -203,11 +203,10 @@ impl ArchitectureCanvas {
         let color = node.style.text_color.unwrap_or(style.text);
         let highlight = node.style.highlight;
         let letter_spacing = node.style.letter_spacing.unwrap_or(0.0) * zoom;
-        let font_id = if node.style.font_family.as_deref() == Some("等宽字体") {
-            FontId::monospace(font_size)
-        } else {
-            FontId::proportional(font_size)
-        };
+        let font_id = FontId::new(
+            font_size,
+            arch_font_family(node.style.font_family.as_deref()),
+        );
         let pad = style.node_padding * zoom;
         let text = decorated_text(node);
         let chars: Vec<char> = text.chars().filter(|c| !c.is_control()).collect();
@@ -289,6 +288,68 @@ impl ArchitectureCanvas {
         }
     }
 
+    /// 表格节点：画内部网格线与逐格文字（外框由节点绘制流程负责）。
+    /// 网格线用浅灰细线；单元格文字居中，字号随节点样式与缩放。
+    pub(crate) fn draw_table(
+        painter: &egui::Painter,
+        rect: Rect,
+        node: &crate::ArchNode,
+        table: &crate::ArchTable,
+        style: &ArchitectureStyle,
+        zoom: f32,
+    ) {
+        if table.rows == 0 || table.cols == 0 {
+            return;
+        }
+        let cw = rect.width() / table.cols as f32;
+        let ch = rect.height() / table.rows as f32;
+        let grid = Color32::from_gray(170).gamma_multiply(0.9);
+        let stroke = egui::Stroke::new(1.0, grid);
+
+        // 内部竖线（不含最左/最右外框）。
+        for col in 1..table.cols {
+            let x = rect.left() + cw * col as f32;
+            painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], stroke);
+        }
+        // 内部横线（不含最上/最下外框）。
+        for row in 1..table.rows {
+            let y = rect.top() + ch * row as f32;
+            painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], stroke);
+        }
+
+        let font_size = node
+            .style
+            .font_size
+            .unwrap_or(style.font_size)
+            .max(8.0)
+            .min(72.0)
+            * zoom.clamp(0.4, 2.4);
+        let color = node.style.text_color.unwrap_or(style.text);
+        for row in 0..table.rows {
+            for col in 0..table.cols {
+                let text = table.cell(row, col);
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let cell = Rect::from_min_size(
+                    pos2(rect.left() + cw * col as f32, rect.top() + ch * row as f32),
+                    vec2(cw, ch),
+                );
+                let font = arch_font_family(node.style.font_family.as_deref());
+                let galley = layout_text(
+                    painter,
+                    text.to_string(),
+                    FontId::new(font_size, font),
+                    color,
+                    (cw - 8.0).max(8.0),
+                    0.0,
+                );
+                let text_pos = cell.center() - galley.size() * 0.5;
+                painter.galley(text_pos, galley, color);
+            }
+        }
+    }
+
     pub(crate) fn draw_node_text(
         painter: &egui::Painter,
         rect: Rect,
@@ -300,6 +361,11 @@ impl ArchitectureCanvas {
 
         if node.is_code_block {
             Self::draw_code_text(painter, rect, node, style, zoom);
+            return;
+        }
+
+        if let Some(table) = &node.table {
+            Self::draw_table(painter, rect, node, table, style, zoom);
             return;
         }
 
@@ -320,15 +386,10 @@ impl ArchitectureCanvas {
         let color = node.style.text_color.unwrap_or(style.text);
         let highlight = node.style.highlight;
         let letter_spacing = node.style.letter_spacing.unwrap_or(0.0) * zoom;
-        // egui 0.37 内置只有 proportional / monospace 两族；免费商用字体名先做语义分组，
-        // 后续加载真实字体时这里直接换成 FontFamily::Name 即可。
-        let font_for = |size: f32| match node.style.font_family.as_deref() {
-            Some("等宽字体") | Some("思源等宽") => FontId::monospace(size),
-            Some("衬线字体") | Some("思源宋体") | Some("霞鹜文楷") => {
-                FontId::proportional(size)
-            }
-            _ => FontId::proportional(size),
-        };
+        // 字体名 → 真实 egui 族：已注册族选中即换字体；默认/普惠体走 Proportional
+        // 的完整兜底链（普惠体没装自动退回系统字体）。见 canvas/font.rs。
+        let font_for =
+            |size: f32| FontId::new(size, arch_font_family(node.style.font_family.as_deref()));
         let direction = node
             .style
             .text_direction
@@ -863,8 +924,10 @@ impl ArchitectureCanvas {
                 }
             }
 
-            // 编辑中的节点只显示 TextEdit，不再画静态文字，避免双层文字。
-            if editing_id != Some(id) && !dataviz_no_text {
+            // 编辑中的节点只显示 TextEdit，不再画静态文字，避免双层文字；
+            // 表格例外：编辑单个单元格时其它格仍要画（正在编辑的那格会被浮层盖住）。
+            let is_table = node.table.is_some();
+            if (editing_id != Some(id) || is_table) && !dataviz_no_text {
                 Self::draw_node_text(&painter, text_rect, node, style, canvas.zoom);
             }
 

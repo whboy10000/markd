@@ -1762,3 +1762,59 @@ fn line_and_bezier_export_to_svg_and_json() {
     assert!(json.contains("\"lines\""), "JSON 应含 lines：{json}");
     assert!(json.contains("\"beziers\""), "JSON 应含 beziers：{json}");
 }
+
+#[test]
+fn table_model_cells_and_bounds() {
+    let mut t = ArchTable::new(2, 3);
+    assert_eq!(t.cells.len(), 6);
+    assert_eq!(t.cell(0, 0), "");
+    t.set_cell(0, 1, "标题".to_string());
+    assert_eq!(t.cell(0, 1), "标题");
+    // 越界读写不 panic。
+    assert_eq!(t.cell(99, 99), "");
+    t.set_cell(99, 99, "越界".to_string());
+    assert_eq!(t.cells.len(), 6);
+    // 行列被夹在 1..=40。
+    let huge = ArchTable::new(1000, 0);
+    assert_eq!(huge.rows, 40);
+    assert_eq!(huge.cols, 1);
+}
+
+#[test]
+fn table_roundtrips_through_source_and_export() {
+    let mut g = ArchitectureGraph::new();
+    let id = g.add_table(vec2(20.0, 30.0), 2, 3);
+    if let Some(n) = g.node_mut(id)
+        && let Some(t) = n.table.as_mut()
+    {
+        t.set_cell(0, 0, "姓名".to_string());
+        t.set_cell(1, 2, "含 空格 的文本".to_string());
+    }
+    let src = g.to_source();
+    assert!(src.contains("@table"), "源码应含 @table 指令：{src}");
+    assert!(src.contains("@cell"), "源码应含 @cell 指令：{src}");
+
+    let back = ArchitectureGraph::from_source(&src);
+    let node = back
+        .nodes()
+        .find(|(id, _)| *id == back.nodes().next().unwrap().0)
+        .unwrap()
+        .1;
+    let t = node.table.as_ref().expect("往返后应保留表格");
+    assert_eq!((t.rows, t.cols), (2, 3));
+    assert_eq!(t.cell(0, 0), "姓名");
+    assert_eq!(t.cell(1, 2), "含 空格 的文本");
+
+    let svg = back.to_svg(&ArchitectureStyle::default(), false);
+    assert!(svg.contains("<line"), "表格 SVG 应含网格线");
+    assert!(svg.contains("姓名"), "表格 SVG 应含单元格文字");
+    assert!(
+        svg.contains("含 空格 的文本"),
+        "表格 SVG 应含含空格单元格文字"
+    );
+
+    let json = back.to_json();
+    assert!(json.contains("\"table\""), "JSON 应含 table 字段");
+    assert!(json.contains("\"rows\":2"), "JSON table 应含行数");
+    assert!(json.contains("姓名"), "JSON 应含单元格文字");
+}

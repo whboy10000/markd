@@ -1034,7 +1034,7 @@ pub(crate) fn view_nav_button(ui: &mut egui::Ui, open: bool) -> bool {
 }
 
 #[allow(dead_code)]
-/// 撤销/重做/复制/粘贴四宫格，只显示图标；复制/粘贴直接用架构图 SVG 资源。
+/// 撤销/重做/复制/粘贴 + 格式刷/剪切/删除/空白页的 2×4 宫格，只显示图标；图标直接用架构图 SVG 资源。
 pub(crate) fn history_actions_box(
     ui: &mut egui::Ui,
     cache: &mut markd_ui_icons::icons::IconCache,
@@ -1069,6 +1069,11 @@ pub(crate) fn history_actions_box(
             QuickAction::Delete,
             "delete",
             Some("arch:delete-bin-4-line"),
+        ),
+        (
+            QuickAction::BlankPage,
+            "blank-page",
+            Some("arch:file-3-line"),
         ),
     ];
     let mut action = None;
@@ -1254,30 +1259,4 @@ pub(crate) fn svg_ribbon_button_sized(
         fg,
     );
     enabled && response.clicked()
-}
-
-/// 固定尺寸的组合外框；内部按钮由调用方按 `size - padding` 自行分配。
-pub(crate) fn ribbon_group<R>(
-    ui: &mut egui::Ui,
-    size: egui::Vec2,
-    padding: f32,
-    content: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let visuals = ui.visuals();
-    let painter = ui.painter();
-    painter.rect_filled(rect, 6.0, visuals.widgets.inactive.bg_fill);
-    painter.rect_stroke(
-        rect,
-        6.0,
-        egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
-        egui::StrokeKind::Inside,
-    );
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect.shrink(padding))
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    child.spacing_mut().item_spacing = egui::vec2(RIBBON_GAP, 0.0);
-    content(&mut child)
 }

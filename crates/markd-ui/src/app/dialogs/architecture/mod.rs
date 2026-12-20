@@ -14,6 +14,8 @@ mod shape_icons;
 mod shapes;
 mod typography_widgets;
 
+#[allow(unused_imports)]
+pub(crate) use dialog_ribbon::lighten_scrollbar_bg;
 pub(crate) use icons::*;
 pub(crate) use ribbon_widgets::*;
 pub(crate) use shape_icons::*;
@@ -44,7 +46,6 @@ const INSERT_BOX_W: f32 = 2.0 * 25.0;
 const INSERT_BOX_H: f32 = 2.2 * 25.0;
 const INSERT_ICON_SIZE: f32 = 22.0;
 const INSERT_FONT_SIZE: f32 = 9.5;
-const INSERT_GROUP_PADDING: f32 = 3.0;
 /// 字体与段落组合面板：约 10cm×2cm。
 const TYPO_BOX_W: f32 = 356.0;
 const TYPO_BOX_H: f32 = 82.0;
@@ -93,6 +94,19 @@ pub(crate) enum ToolsAction {
     ConnectorPoint,
     ToggleRepeatConnector,
     ToggleAutoAvoid,
+}
+
+/// 插入表格弹窗的状态：用户待确认的行列数。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TableDialogState {
+    pub rows: usize,
+    pub cols: usize,
+}
+
+impl Default for TableDialogState {
+    fn default() -> Self {
+        Self { rows: 5, cols: 3 }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -672,6 +686,7 @@ pub(crate) enum QuickAction {
     FormatPainter,
     Cut,
     Delete,
+    BlankPage,
 }
 
 impl QuickAction {
@@ -684,6 +699,7 @@ impl QuickAction {
             Self::FormatPainter => "格式刷",
             Self::Cut => "剪切",
             Self::Delete => "删除节点",
+            Self::BlankPage => "空白页",
         }
     }
 }

@@ -57,6 +57,159 @@ pub const MIND_FONT_FAMILIES: &[(&str, &[&str])] = &[
     ("markd-mm-zcool", &["zcoolkuaile"]),
 ];
 
+/// 架构图字体下拉的显示名 → 系统字体文件名关键字（用于 UI 标注「未安装」）。
+/// 与 architecture 的 `ARCH_FONT_NAMES` 清单按显示名对齐；能在本机找到字体文件的
+/// 才标为可用，其余（如站酷/优设等未安装字体）提示用户安装后即可生效。
+/// 关键字与 `MIND_FONT_FAMILIES` 保持一致，避免同一字体两处判定不一致。
+pub const ARCH_FONT_KEYS: &[(&str, &[&str])] = &[
+    (
+        "思源黑体",
+        &[
+            "sourcehansanssc",
+            "sourcehansans",
+            "notosanssc",
+            "notosanscjk",
+            "notosanshans",
+        ],
+    ),
+    (
+        "思源宋体",
+        &[
+            "sourcehanserifsc",
+            "sourcehanserif",
+            "notoserifsc",
+            "notoserifcjk",
+        ],
+    ),
+    (
+        "衬线字体",
+        &["sourcehanserifsc", "sourcehanserif", "stsong", "songti"],
+    ),
+    ("思源等宽", &["sourcehanmono", "sarasa", "notosansmono"]),
+    ("霞鹜文楷", &["lxgwwenkai", "lxgw"]),
+    ("站酷快乐体", &["zcoolkuaile"]),
+    ("得意黑", &["smileysans"]),
+    ("未来荧黑", &["glowsans"]),
+    ("仓耳渔阳体", &["cangeryumo", "cangermoyu"]),
+];
+
+/// 常用系统字体：架构图/思维导图字体下拉的「系统字体」分组。
+/// 只列跨平台常见的一小撮，避免把 408 个系统字体文件全塞进菜单。
+/// `family` 是稳定的族名 id，绘制层用 `FontFamily::Name` 引用；
+/// `keys` 用于在本机定位字体文件，找不到则该项不显示。
+pub struct SystemFont {
+    pub label: &'static str,
+    pub family: &'static str,
+    pub keys: &'static [&'static str],
+}
+
+pub const SYSTEM_FONTS: &[SystemFont] = &[
+    SystemFont {
+        label: "微软雅黑",
+        family: "markd-sys-yahei",
+        keys: &["msyh"],
+    },
+    SystemFont {
+        label: "微软雅黑 UI",
+        family: "markd-sys-yaheiui",
+        keys: &["msyhui", "msyh"],
+    },
+    SystemFont {
+        label: "苹方",
+        family: "markd-sys-pingfang",
+        keys: &["pingfang"],
+    },
+    SystemFont {
+        label: "宋体",
+        family: "markd-sys-simsum",
+        keys: &["simsun", "songti"],
+    },
+    SystemFont {
+        label: "黑体",
+        family: "markd-sys-simhei",
+        keys: &["simhei", "heiti"],
+    },
+    SystemFont {
+        label: "冬青黑体",
+        family: "markd-sys-hiragino",
+        keys: &["hiraginosansgb", "hiraginosans"],
+    },
+    SystemFont {
+        label: "Arial",
+        family: "markd-sys-arial",
+        keys: &["arial"],
+    },
+    SystemFont {
+        label: "Georgia",
+        family: "markd-sys-georgia",
+        keys: &["georgia"],
+    },
+    SystemFont {
+        label: "Times New Roman",
+        family: "markd-sys-times",
+        keys: &["timesnewroman", "times"],
+    },
+    SystemFont {
+        label: "Courier New",
+        family: "markd-sys-courier",
+        keys: &["courier"],
+    },
+];
+
+/// 取某系统字体的字节，供 UI 层 `egui::Context::add_font` 动态加载。
+/// family 为 SYSTEM_FONTS 里的稳定 id；找不到本机字体文件返回 None。
+pub fn system_font_bytes(family: &str) -> Option<Vec<u8>> {
+    use std::sync::OnceLock;
+    static FILES: OnceLock<Vec<(usize, PathBuf)>> = OnceLock::new();
+    let files = FILES.get_or_init(all_font_files);
+    SYSTEM_FONTS
+        .iter()
+        .find(|f| f.family == family)
+        .and_then(|f| find_font(files, f.keys))
+}
+
+/// 某系统字体在本机是否可用。判定结果缓存，避免下拉菜单每次打开都读字体文件。
+pub fn system_font_available(family: &str) -> bool {
+    use std::collections::HashSet;
+    use std::sync::OnceLock;
+    static AVAILABLE: OnceLock<HashSet<String>> = OnceLock::new();
+    AVAILABLE
+        .get_or_init(|| {
+            use std::sync::OnceLock as OL;
+            static FILES: OnceLock<Vec<(usize, PathBuf)>> = OL::new();
+            let files = FILES.get_or_init(all_font_files);
+            SYSTEM_FONTS
+                .iter()
+                .filter(|f| find_font(files, f.keys).is_some())
+                .map(|f| f.family.to_string())
+                .collect()
+        })
+        .contains(family)
+}
+
+/// 架构图字体下拉某显示名在本机是否可用（用户字体目录 → 系统字体目录）。
+/// 未列出的字体名一律视为未安装。扫描结果按调用频率缓存，避免每次绘制都遍历磁盘。
+pub fn font_available(display_name: &str) -> bool {
+    // 这些字体有可靠兜底，不算「未安装」：
+    // - 普惠体：Proportional 族链 普惠体→苹方→思源→雅黑→系统，没装也能显示；
+    // - 等宽字体/思源等宽：内置 JetBrains Mono + 系统等宽兜底；
+    // - 衬线字体：回退到已注册的思源宋体族。
+    if matches!(
+        display_name,
+        "阿里巴巴普惠体" | "阿里普惠体3" | "等宽字体" | "思源等宽" | "衬线字体"
+    ) {
+        return true;
+    }
+    use std::sync::OnceLock;
+    static FILES: OnceLock<Vec<(usize, PathBuf)>> = OnceLock::new();
+    let files = FILES.get_or_init(all_font_files);
+    ARCH_FONT_KEYS
+        .iter()
+        .find(|(name, _)| *name == display_name)
+        .and_then(|(_, keys)| find_font(files, keys))
+        .is_some()
+}
+
 fn dirs() -> Vec<PathBuf> {
     let mut out = Vec::new();
     // Windows 没有 HOME 环境变量，用户目录是 USERPROFILE
@@ -415,6 +568,22 @@ mod tests {
             Some("markd_jetbrains_mono_bold")
         );
         assert!(defs.font_data.contains_key("markd_jetbrains_mono_bold"));
+    }
+
+    /// 架构图字体「未安装」标注：有兜底链的字体恒为可用，不误导用户。
+    #[test]
+    fn arch_font_available_treats_fallback_fonts_as_available() {
+        for name in [
+            "阿里巴巴普惠体",
+            "阿里普惠体3",
+            "等宽字体",
+            "思源等宽",
+            "衬线字体",
+        ] {
+            assert!(font_available(name), "「{name}」有兜底链，不应标注未安装");
+        }
+        // 未列出的装饰字体一律视为未安装。
+        assert!(!font_available("优设标题圆"));
     }
 
     /// 普惠体查找必须锁定 3.0：同时装了 2.0 时不能按字母序误选旧版。

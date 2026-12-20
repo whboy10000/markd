@@ -41,13 +41,25 @@ impl ArchitectureCanvas {
         let Some(edit) = self.editing.take() else {
             return;
         };
-        let changed = graph
-            .node(edit.id)
-            .is_some_and(|node| node.text != edit.buffer);
+        let changed = graph.node(edit.id).is_some_and(|node| {
+            if let Some((row, col)) = edit.cell {
+                node.table
+                    .as_ref()
+                    .is_some_and(|t| t.cell(row, col) != edit.buffer)
+            } else {
+                node.text != edit.buffer
+            }
+        });
         if changed {
             self.push_history(graph);
             if let Some(node) = graph.node_mut(edit.id) {
-                node.text = edit.buffer;
+                if let Some((row, col)) = edit.cell {
+                    if let Some(table) = node.table.as_mut() {
+                        table.set_cell(row, col, edit.buffer);
+                    }
+                } else {
+                    node.text = edit.buffer;
+                }
             }
         }
     }
@@ -63,9 +75,18 @@ impl ArchitectureCanvas {
         let mut cancel = false;
         if let Some(edit) = self.editing.as_mut() {
             let info = graph.node(edit.id).map(|node| {
+                // 表格单元格编辑：浮层只占该格大小，而不是整张表。
+                let size = if let (Some((_, _)), Some(table)) = (edit.cell, &node.table) {
+                    vec2(
+                        node.size.x / table.cols as f32,
+                        node.size.y / table.rows as f32,
+                    ) * self.zoom
+                } else {
+                    node.size * self.zoom
+                };
                 (
                     node.is_code_block,
-                    node.size * self.zoom,
+                    size,
                     node.style.font_size.unwrap_or(style.font_size) * self.zoom,
                     node.style.text_color.unwrap_or(style.text),
                     node.style.h_align.unwrap_or(crate::TextAlignH::Center),
@@ -168,20 +189,26 @@ impl ArchitectureCanvas {
                 }
             }
             if confirm && !cancel {
-                commit = Some((edit.id, edit.buffer.clone()));
+                commit = Some((edit.id, edit.buffer.clone(), edit.cell));
             }
         }
         if cancel {
             self.editing = None;
         }
-        if let Some((id, text)) = commit {
+        if let Some((id, text, cell)) = commit {
             self.push_history(graph);
             if let Some(node) = graph.node_mut(id) {
-                node.text = text;
-                // 贴合文字策略：提交时按内容自动调整文本框尺寸；
-                // 固定尺寸策略则保留用户设定尺寸，只更新文字。
-                if node.text_auto_size && !node.is_code_block {
-                    node.fit_size_to_text(style.font_size);
+                if let Some((row, col)) = cell {
+                    if let Some(table) = node.table.as_mut() {
+                        table.set_cell(row, col, text);
+                    }
+                } else {
+                    node.text = text;
+                    // 贴合文字策略：提交时按内容自动调整文本框尺寸；
+                    // 固定尺寸策略则保留用户设定尺寸，只更新文字。表格尺寸固定不参与。
+                    if node.text_auto_size && !node.is_code_block {
+                        node.fit_size_to_text(style.font_size);
+                    }
                 }
             }
             self.editing = None;

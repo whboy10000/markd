@@ -566,6 +566,48 @@ impl NodeStyleOverride {
     }
 }
 
+/// 表格数据：行列数与逐格文字（行优先，长度恒为 rows*cols）。
+/// 挂在 ArchNode 上，让表格复用节点的拖拽/缩放/选中/删除机制。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArchTable {
+    pub rows: usize,
+    pub cols: usize,
+    pub cells: Vec<String>,
+}
+
+impl ArchTable {
+    pub fn new(rows: usize, cols: usize) -> Self {
+        let rows = rows.clamp(1, 40);
+        let cols = cols.clamp(1, 40);
+        Self {
+            rows,
+            cols,
+            cells: vec![String::new(); rows * cols],
+        }
+    }
+
+    /// 读某格文字；越界返回空串，避免绘制/编辑时越界 panic。
+    pub fn cell(&self, row: usize, col: usize) -> &str {
+        if row < self.rows && col < self.cols {
+            self.cells
+                .get(row * self.cols + col)
+                .map(String::as_str)
+                .unwrap_or("")
+        } else {
+            ""
+        }
+    }
+
+    pub fn set_cell(&mut self, row: usize, col: usize, text: String) {
+        if row < self.rows
+            && col < self.cols
+            && let Some(slot) = self.cells.get_mut(row * self.cols + col)
+        {
+            *slot = text;
+        }
+    }
+}
+
 /// 一个架构图节点。位置是节点左上角，坐标是画布世界坐标（会经过缩放/平移）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArchNode {
@@ -593,6 +635,8 @@ pub struct ArchNode {
     /// 数据可视化图表名（对应 markd-ui-icons::dataviz 里的 token）。
     /// Some 时在节点内绘制多色图表 SVG；mermaid 导出退化为普通节点。
     pub dataviz: Option<String>,
+    /// 表格数据：Some 时节点按表格网格绘制，双击单元格进入编辑。
+    pub table: Option<ArchTable>,
 }
 
 impl ArchNode {
@@ -612,6 +656,7 @@ impl ArchNode {
             glyph: None,
             bpmn: None,
             dataviz: None,
+            table: None,
         }
     }
 
@@ -1276,6 +1321,18 @@ impl ArchitectureGraph {
     ) -> NodeId {
         let mut node = ArchNode::new(pos, text, shape);
         node.size = size;
+        self.nodes.insert(node)
+    }
+
+    /// 插入表格节点：初始尺寸随行列数增长，单元格都为空。
+    pub fn add_table(&mut self, pos: Vec2, rows: usize, cols: usize) -> NodeId {
+        let table = ArchTable::new(rows, cols);
+        let mut node = ArchNode::new(pos, "", NodeShape::Rect);
+        node.size = vec2(
+            (cols as f32 * 130.0).clamp(180.0, 900.0),
+            (rows as f32 * 44.0).clamp(120.0, 700.0),
+        );
+        node.table = Some(table);
         self.nodes.insert(node)
     }
 

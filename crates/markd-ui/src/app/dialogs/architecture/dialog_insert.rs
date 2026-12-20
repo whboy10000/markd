@@ -268,25 +268,26 @@ impl ArchitectureDialog {
                 self.canvas.clear_selection();
             }
             InsertKind::Table => {
+                // 兼容旧调用路径（弹窗按钮已走专用 table_dialog）：从文本推算行列，
+                // 创建真正的表格节点；空文本用默认 5×3。
                 let table = format_table_text(text);
-                let line_count = table.lines().count();
-                let col_count = table
+                let rows = table.lines().count().clamp(1, 40);
+                let cols = table
                     .lines()
                     .next()
-                    .map(|line| line.split('|').count())
-                    .unwrap_or(1);
-                self.insert_node(&table, NodeShape::Rect);
-                let id = self.selected_style_nodes().first().copied();
-                if let Some(id) = id
+                    .map(|line| line.split('|').count().clamp(1, 40))
+                    .unwrap_or(3);
+                let id = self.canvas.add_table_at_center(&mut self.graph, rows, cols);
+                // 若文本有内容，按 | 与换行填入对应单元格。
+                if !table.trim().is_empty()
                     && let Some(node) = self.graph.node_mut(id)
+                    && let Some(t) = node.table.as_mut()
                 {
-                    node.size = egui::vec2(
-                        (col_count as f32 * 76.0).max(168.0),
-                        (line_count as f32 * 20.0 + 24.0).max(64.0),
-                    );
-                    node.style.font_family = Some("等宽字体".to_string());
-                    node.style.font_size = Some(12.0);
-                    node.style.fill = Some(egui::Color32::from_rgb(0xFF, 0xFF, 0xFF));
+                    for (r, line) in table.lines().enumerate() {
+                        for (c, cell) in line.split('|').enumerate() {
+                            t.set_cell(r, c, cell.trim().to_string());
+                        }
+                    }
                 }
             }
             InsertKind::Watermark => {
@@ -294,6 +295,83 @@ impl ArchitectureDialog {
             }
         }
         self.insert_kind = None;
+    }
+
+    /// 模板按钮弹窗：暂时占位，业务后续补充。
+    pub(crate) fn draw_template_modal(&mut self, ctx: &egui::Context) {
+        if !self.template_dialog {
+            return;
+        }
+        let mut window_open = true;
+        let mut close = false;
+        egui::Window::new("模板")
+            .id(egui::Id::NULL.with("markd_architecture_template"))
+            .open(&mut window_open)
+            .collapsible(false)
+            .resizable(false)
+            .default_size(egui::vec2(300.0, 160.0))
+            .show(ctx, |ui| {
+                ui.label("模板功能开发中，敬请期待。");
+                ui.separator();
+                if ui.button("关闭").clicked() {
+                    close = true;
+                }
+            });
+        if close || !window_open {
+            self.template_dialog = false;
+        }
+    }
+
+    /// 插入表格弹窗：输入行列数，确定后在视图中心创建表格节点。
+    pub(crate) fn draw_table_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.table_dialog else {
+            return;
+        };
+        let mut window_open = true;
+        let mut confirm = false;
+        let mut cancel = false;
+        egui::Window::new("插入表格")
+            .id(egui::Id::NULL.with("markd_architecture_table"))
+            .open(&mut window_open)
+            .collapsible(false)
+            .resizable(false)
+            .default_size(egui::vec2(260.0, 140.0))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("行：");
+                    ui.add(
+                        egui::DragValue::new(&mut state.rows)
+                            .range(1..=40)
+                            .speed(0.2),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("列：");
+                    ui.add(
+                        egui::DragValue::new(&mut state.cols)
+                            .range(1..=40)
+                            .speed(0.2),
+                    );
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("取消").clicked() {
+                        cancel = true;
+                    }
+                    if ui.button("确定").clicked() {
+                        confirm = true;
+                    }
+                });
+            });
+        if confirm {
+            self.canvas
+                .add_table_at_center(&mut self.graph, state.rows, state.cols);
+            self.table_dialog = None;
+        } else if cancel || !window_open {
+            self.table_dialog = None;
+        } else {
+            self.table_dialog = Some(state);
+        }
     }
 
     pub(crate) fn draw_insert_modal(&mut self, ctx: &egui::Context) {

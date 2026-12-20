@@ -28,6 +28,7 @@ impl MarkdApp {
         self.architecture_dialog = ArchitectureDialog {
             icon_cache,
             recent_colors,
+            recent_fonts: Vec::new(),
             format_brush,
             shape_tool,
             connector_tool,
@@ -39,6 +40,8 @@ impl MarkdApp {
             insert_text,
             insert_template,
             watermark,
+            table_dialog: None,
+            template_dialog: false,
             open: true,
             detached: true,
             open_seq: seq,
@@ -90,6 +93,7 @@ impl MarkdApp {
         self.architecture_dialog = ArchitectureDialog {
             icon_cache,
             recent_colors,
+            recent_fonts: Vec::new(),
             format_brush,
             shape_tool,
             connector_tool,
@@ -101,6 +105,8 @@ impl MarkdApp {
             insert_text,
             insert_template,
             watermark,
+            table_dialog: None,
+            template_dialog: false,
             open: true,
             detached: true,
             open_seq: seq,
@@ -925,6 +931,8 @@ impl MarkdApp {
                 // 拖拽浮层：跨侧栏与画布显示"拎起"的缓动预览，营造拖到画布的过程感。
                 d.draw_drag_overlay(ui.ctx());
                 d.draw_insert_modal(ui.ctx());
+                d.draw_table_modal(ui.ctx());
+                d.draw_template_modal(ui.ctx());
             };
 
             if detached {

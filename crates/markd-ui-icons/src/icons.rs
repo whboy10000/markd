@@ -433,6 +433,9 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:pointer-2" => "pointer-2.svg",
         "arch:taosuo-line" => "taosuo-line.svg",
         "arch:shape-roundrect" => "shape-roundrect.svg",
+        "arch:layout-2-line" => "layout-2-line.svg",
+        "arch:layout-grid-2-line" => "layout-grid-2-line.svg",
+        "arch:code-s-slash-line" => "code-s-slash-line.svg",
     }
 }
 
@@ -675,6 +678,23 @@ fn icon_bytes(key: &str) -> Option<&'static [u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 插入页签用的矢量图必须编译期嵌入且是有效 SVG。
+    #[test]
+    fn insert_ribbon_icons_are_embedded() {
+        for key in [
+            "arch:layout-2-line",      // 模板
+            "arch:layout-grid-2-line", // 表格
+            "arch:code-s-slash-line",  // 代码块
+        ] {
+            let bytes =
+                architecture_icon_bytes(key).unwrap_or_else(|| panic!("{key} 应编译期嵌入"));
+            let text = std::str::from_utf8(bytes).expect("SVG 应为 UTF-8");
+            assert!(text.contains("<svg"), "{key} 嵌入内容应是 SVG");
+            assert!(text.contains("viewBox"), "{key} SVG 应有 viewBox");
+        }
+        assert!(architecture_icon_bytes("arch:not-exist").is_none());
+    }
 
     /// 设置导航的 9 个图标都要真的嵌入且能栅格化出可见内容，
     /// 防止文件名写错时运行时变空白图标。

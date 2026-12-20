@@ -40,6 +40,147 @@ pub(crate) enum TextStyleIcon {
     Highlight,
 }
 
+/// 把字体存储值转成下拉/按钮里的显示名。
+/// 系统字体存的是 "sys:markd-sys-xxx"，显示为清单里的 label。
+pub(crate) fn font_display_name(value: &str) -> &str {
+    if let Some(family) = value.strip_prefix("sys:") {
+        markd_platform::fonts::SYSTEM_FONTS
+            .iter()
+            .find(|f| f.family == family)
+            .map(|f| f.label)
+            .unwrap_or(value)
+    } else {
+        value
+    }
+}
+
+/// 字体下拉项的显示文本：本机未安装且无兜底的字体追加「（未安装）」提示，
+/// 避免用户选了却看到回退字体而困惑。有兜底链的字体由 `font_available` 判为可用。
+/// 系统字体（`sys:` 前缀）本机有文件才显示，否则标注未安装。
+#[allow(dead_code)]
+pub(crate) fn font_menu_label(value: &str) -> String {
+    let display = font_display_name(value);
+    if let Some(family) = value.strip_prefix("sys:") {
+        return if markd_platform::fonts::system_font_available(family) {
+            display.to_string()
+        } else {
+            format!("{display}（未安装）")
+        };
+    }
+    if markd_platform::fonts::font_available(display) {
+        display.to_string()
+    } else {
+        format!("{display}（未安装）")
+    }
+}
+
+/// 选中一个字体：把值写回 `family`，更新最近使用列表，
+/// 系统字体则即时用 `ctx.add_font` 动态注册到 egui，保证选中即生效。
+pub(crate) fn select_font(
+    ctx: &egui::Context,
+    family: &mut String,
+    recent: &mut Vec<String>,
+    value: &str,
+) {
+    if let Some(sys_family) = value.strip_prefix("sys:") {
+        if let Some(bytes) = markd_platform::fonts::system_font_bytes(sys_family) {
+            let data = egui::FontData::from_owned(bytes);
+            let insert = egui::FontInsert::new(
+                sys_family,
+                data,
+                vec![egui::InsertFontFamily {
+                    family: egui::FontFamily::Name(sys_family.into()),
+                    priority: egui::FontPriority::Highest,
+                }],
+            );
+            ctx.add_font(insert);
+        }
+    }
+    *family = value.to_string();
+    recent.retain(|f| f != value);
+    recent.insert(0, value.to_string());
+    recent.truncate(8);
+}
+
+/// 字体下拉的最大高度：超过就滚动，避免 32+ 项撑出屏幕无法访问。
+const FONT_MENU_MAX_HEIGHT: f32 = 420.0;
+/// 分组标题字号：比字体项（约 13pt）大，浅灰色，与字体项明显区分。
+const FONT_GROUP_TITLE_SIZE: f32 = 14.0;
+
+/// 画一个字体分组标题：大字号 + 浅灰，下方留白与字体项分隔。
+fn font_group_title(ui: &mut egui::Ui, text: &str) {
+    let color = ui
+        .visuals()
+        .widgets
+        .noninteractive
+        .fg_stroke
+        .color
+        .gamma_multiply(0.62);
+    ui.add(egui::Label::new(
+        egui::RichText::new(text)
+            .size(FONT_GROUP_TITLE_SIZE)
+            .color(color),
+    ));
+    ui.add_space(3.0);
+}
+
+/// 字体下拉的三组内容：最近使用 / 免费商用 / 系统字体，组间横线分隔。
+/// 内容放进可滚动区域并限高，浅灰细滚动条；供 Ribbon 与抽屉两处下拉复用。
+pub(crate) fn font_dropdown_items(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    family: &mut String,
+    recent: &mut Vec<String>,
+    width: f32,
+) {
+    ui.set_width(width);
+
+    ui.scope(|ui| {
+        // 滚动条调浅、调细，与之前 Ribbon 滚动条同一观感。
+        ui.spacing_mut().scroll.bar_width = 7.0;
+        let base = ui.visuals().extreme_bg_color;
+        ui.visuals_mut().extreme_bg_color =
+            crate::app::dialogs::architecture::lighten_scrollbar_bg(base);
+
+        egui::ScrollArea::vertical()
+            .id_salt("font_dropdown_scroll")
+            .max_height(FONT_MENU_MAX_HEIGHT)
+            .show(ui, |ui| {
+                if !recent.is_empty() {
+                    font_group_title(ui, "最近使用字体");
+                    for value in recent.clone() {
+                        let label = font_menu_label(&value);
+                        if ui.selectable_value(family, value.clone(), label).clicked() {
+                            select_font(ctx, family, recent, &value);
+                        }
+                    }
+                    ui.separator();
+                }
+
+                font_group_title(ui, "免费商用字体");
+                for name in markd_ui_architecture::ARCH_FONT_NAMES {
+                    let label = font_menu_label(name);
+                    if ui
+                        .selectable_value(family, (*name).to_string(), label)
+                        .clicked()
+                    {
+                        select_font(ctx, family, recent, name);
+                    }
+                }
+
+                ui.separator();
+                font_group_title(ui, "系统字体");
+                for sys in markd_platform::fonts::SYSTEM_FONTS {
+                    let value = format!("sys:{}", sys.family);
+                    let label = font_menu_label(&value);
+                    if ui.selectable_value(family, value.clone(), label).clicked() {
+                        select_font(ctx, family, recent, &value);
+                    }
+                }
+            });
+    });
+}
+
 #[allow(dead_code)]
 pub(crate) fn short_font_label(name: &str) -> &'static str {
     match name {
@@ -71,6 +212,15 @@ pub(crate) fn short_font_label(name: &str) -> &'static str {
         "一点明体" => "一点",
         "汇文明朝体" => "汇文",
         "朱雀仿宋" => "朱雀",
+        "微软雅黑" | "微软雅黑 UI" => "雅黑",
+        "苹方" => "苹方",
+        "宋体" => "宋体",
+        "黑体" => "黑体",
+        "冬青黑体" => "冬青",
+        "Arial" => "Arial",
+        "Georgia" => "Geo",
+        "Times New Roman" => "Times",
+        "Courier New" => "Courier",
         _ => "衬线",
     }
 }

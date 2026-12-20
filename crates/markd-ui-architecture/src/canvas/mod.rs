@@ -5,12 +5,16 @@
 #[allow(unused_imports)]
 pub(crate) use super::*;
 
+mod font;
 mod interaction;
 mod overlays;
 mod paint_arrows;
 mod paint_nodes;
 mod paint_scene;
 mod state;
+
+pub use font::ARCH_FONT_NAMES;
+pub(crate) use font::arch_font_family;
 
 use crate::{
     AlignGuide, AnchorSide, ArchEdge, ArchNode, ArchitectureGraph, ArchitectureStyle, ArrowEnd,
@@ -282,6 +286,8 @@ struct TextEditState {
     buffer: String,
     /// 节点左上角屏幕坐标，用来把编辑浮层贴在节点旁。
     pos: Pos2,
+    /// 表格单元格编辑目标：Some((row, col)) 时提交写回对应单元格而非 node.text。
+    cell: Option<(usize, usize)>,
 }
 
 /// 自由图元（曲线/草图/箭头）的文字编辑目标。

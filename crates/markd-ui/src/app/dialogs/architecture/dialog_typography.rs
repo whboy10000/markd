@@ -16,46 +16,12 @@ impl ArchitectureDialog {
             .cloned();
         let accent = style.selection;
         let menu_fg = ui.visuals().widgets.active.fg_stroke.color;
-        let fonts = [
-            "阿里巴巴普惠体",
-            "思源黑体",
-            "思源宋体",
-            "思源等宽",
-            "阿里普惠体3",
-            "鸿蒙黑体",
-            "MiSans",
-            "OPPO Sans",
-            "霞鹜文楷",
-            "站酷快乐体",
-            "站酷高端黑",
-            "得意黑",
-            "庞门正道标题体",
-            "HarmonyOS Sans",
-            "钉钉进步体",
-            "抖音美好体",
-            "未来荧黑",
-            "优设标题黑",
-            "优设标题圆",
-            "站酷文艺体",
-            "站酷庆科黄油体",
-            "站酷小薇LOGO体",
-            "仓耳渔阳体",
-            "荆南麦圆体",
-            "阿里妈妈东方大楷",
-            "霞鹜臻楷",
-            "更纱黑体",
-            "一点明体",
-            "汇文明朝体",
-            "朱雀仿宋",
-            "等宽字体",
-            "衬线字体",
-        ];
         let mut family = first
             .as_ref()
             .and_then(|n| n.style.font_family.clone())
             .unwrap_or_else(|| "阿里巴巴普惠体".to_string());
         let family_before = family.clone();
-        let family_label = family.clone();
+        let family_label = font_display_name(&family).to_string();
         let mut font_size = first
             .as_ref()
             .and_then(|n| n.style.font_size)
@@ -164,10 +130,14 @@ impl ArchitectureDialog {
                 TYPO_FAMILY_BG,
                 12.5,
                 |ui| {
-                    ui.set_width(TYPO_FAMILY_W);
-                    for name in fonts {
-                        ui.selectable_value(&mut family, name.to_string(), name);
-                    }
+                    let ctx = ui.ctx().clone();
+                    font_dropdown_items(
+                        ui,
+                        &ctx,
+                        &mut family,
+                        &mut self.recent_fonts,
+                        TYPO_FAMILY_W,
+                    );
                 },
             );
             mini_split_menu_button(
@@ -480,40 +450,6 @@ impl ArchitectureDialog {
             .first()
             .and_then(|id| self.graph.node(*id))
             .cloned();
-        let fonts = [
-            "思源黑体",
-            "思源宋体",
-            "思源等宽",
-            "阿里普惠体",
-            "阿里普惠体3",
-            "鸿蒙黑体",
-            "MiSans",
-            "OPPO Sans",
-            "霞鹜文楷",
-            "站酷快乐体",
-            "站酷高端黑",
-            "得意黑",
-            "庞门正道标题体",
-            "HarmonyOS Sans",
-            "钉钉进步体",
-            "抖音美好体",
-            "未来荧黑",
-            "优设标题黑",
-            "优设标题圆",
-            "站酷文艺体",
-            "站酷庆科黄油体",
-            "站酷小薇LOGO体",
-            "仓耳渔阳体",
-            "荆南麦圆体",
-            "阿里妈妈东方大楷",
-            "霞鹜臻楷",
-            "更纱黑体",
-            "一点明体",
-            "汇文明朝体",
-            "朱雀仿宋",
-            "等宽字体",
-            "衬线字体",
-        ];
         let accent = style.selection;
 
         let mut family = first
@@ -607,14 +543,13 @@ impl ArchitectureDialog {
         style_menu_button(
             ui,
             TextStyleIcon::Font,
-            short_font_label(&family),
+            short_font_label(font_display_name(&family)),
             false,
             accent,
             "arch_font_family",
             |ui| {
-                for name in fonts {
-                    ui.selectable_value(&mut family, name.to_string(), name);
-                }
+                let ctx = ui.ctx().clone();
+                font_dropdown_items(ui, &ctx, &mut family, &mut self.recent_fonts, TYPO_FAMILY_W);
             },
         );
         style_menu_button(

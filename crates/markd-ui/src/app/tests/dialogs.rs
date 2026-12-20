@@ -111,7 +111,7 @@ fn architecture_style_ribbon_shows_canvas_toggles() {
 }
 
 #[test]
-fn architecture_insert_tab_has_sixteen_actions() {
+fn architecture_insert_tab_has_fifteen_actions() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -133,7 +133,6 @@ fn architecture_insert_tab_has_sixteen_actions() {
         })
         .collect();
     for want in [
-        "空白页",
         "代码块",
         "LaTeX方程式",
         "链接",
@@ -155,6 +154,10 @@ fn architecture_insert_tab_has_sixteen_actions() {
             "插入页 Ribbon 应含「{want}」"
         );
     }
+    assert!(
+        !labels.iter().any(|label| label.contains("空白页")),
+        "空白页按钮已搬到开始页签，插入页不应再出现"
+    );
 }
 
 #[test]
@@ -6108,4 +6111,566 @@ fn architecture_line_and_bezier_tools_full_lifecycle() {
         0,
         "贝塞尔应被删除"
     );
+}
+
+/// 字体下拉：有兜底的字体不标注，未安装的装饰字体标注「（未安装）」，
+/// 避免用户选了却看到回退字体而困惑。
+#[test]
+fn architecture_font_menu_marks_uninstalled_fonts() {
+    use crate::app::dialogs::architecture::font_menu_label;
+
+    // 默认/兜底字体不应被标为未安装。
+    for name in [
+        "阿里巴巴普惠体",
+        "阿里普惠体3",
+        "等宽字体",
+        "思源等宽",
+        "衬线字体",
+    ] {
+        assert_eq!(
+            font_menu_label(name),
+            name,
+            "「{name}」有兜底链，不应标注未安装"
+        );
+    }
+    // 未安装/不存在的字体应标注（用虚构名保证跨平台确定性）。
+    for name in ["不存在字体甲乙丙"] {
+        let label = font_menu_label(name);
+        assert!(
+            label.contains("未安装"),
+            "未安装字体「{name}」的下拉项应标注未安装，实际「{label}」"
+        );
+    }
+}
+
+/// 字体下拉三组：系统字体的存储值带 sys: 前缀，显示名要还原成清单 label。
+#[test]
+fn architecture_font_display_name_strips_sys_prefix() {
+    use crate::app::dialogs::architecture::font_display_name;
+
+    assert_eq!(font_display_name("思源黑体"), "思源黑体");
+    assert_eq!(font_display_name("sys:markd-sys-yahei"), "微软雅黑");
+    assert_eq!(font_display_name("sys:markd-sys-pingfang"), "苹方");
+    // 未知 sys 族原样返回，不 panic。
+    assert_eq!(
+        font_display_name("sys:markd-sys-unknown"),
+        "sys:markd-sys-unknown"
+    );
+}
+
+/// 选中字体：去重置顶、上限 8 个（最近使用列表的行为）。
+#[test]
+fn architecture_select_font_updates_recent_list() {
+    use crate::app::dialogs::architecture::select_font;
+
+    let ctx = egui::Context::default();
+    let mut family = "阿里巴巴普惠体".to_string();
+    let mut recent: Vec<String> = Vec::new();
+
+    select_font(&ctx, &mut family, &mut recent, "思源黑体");
+    assert_eq!(family, "思源黑体");
+    assert_eq!(recent.first().map(String::as_str), Some("思源黑体"));
+
+    // 再选一次：去重置顶，不出现重复。
+    select_font(&ctx, &mut family, &mut recent, "阿里巴巴普惠体");
+    select_font(&ctx, &mut family, &mut recent, "思源黑体");
+    assert_eq!(recent.first().map(String::as_str), Some("思源黑体"));
+    assert_eq!(recent.iter().filter(|f| *f == "思源黑体").count(), 1);
+
+    // 上限 8。
+    for i in 0..12 {
+        select_font(&ctx, &mut family, &mut recent, &format!("字体{i}"));
+    }
+    assert_eq!(recent.len(), 8);
+}
+
+/// 系统字体清单：族名稳定、无重复；本机查不到的字体返回 None（不 panic）。
+#[test]
+fn architecture_system_font_list_is_stable() {
+    let mut families = std::collections::HashSet::new();
+    for f in markd_platform::fonts::SYSTEM_FONTS {
+        assert!(families.insert(f.family), "系统字体族名重复：{}", f.family);
+        assert!(!f.keys.is_empty(), "{} 缺少文件关键字", f.label);
+    }
+    assert!(markd_platform::fonts::system_font_bytes("markd-sys-nonexistent").is_none());
+}
+
+/// 回归：空白页按钮已搬到开始页签「快捷操作」2×4 宫格的第 8 格（第 2 行第 4 列）。
+/// 点击它应清空画布（等价于原插入页签的 apply_insert(BlankPage)）。
+#[test]
+fn architecture_start_tab_blank_page_button_clears_graph() {
+    use crate::app::dialogs::architecture::InsertKind;
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 0;
+
+    // 先造一个节点，确保「清空」是可观测的状态变化。
+    app.architecture_dialog
+        .apply_insert(InsertKind::CodeBlock, "", None);
+    assert!(app.architecture_dialog.graph.node_count() > 0);
+
+    // 跑几帧让布局稳定，收集 history_actions_box 的 24×24 格子中心。
+    let mut centers: Vec<egui::Pos2> = Vec::new();
+    for _ in 0..4 {
+        let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        centers.clear();
+        for cs in &shapes {
+            if let egui::Shape::Rect(r) = &cs.shape {
+                let s = r.rect.size();
+                if (s.x - 24.0).abs() < 0.5 && (s.y - 24.0).abs() < 0.5 {
+                    let c = r.rect.center();
+                    if !centers.contains(&c) {
+                        centers.push(c);
+                    }
+                }
+            }
+        }
+    }
+    // 快捷宫格在最左侧（x≈45/75/105/135），tools 盒子的格子从 x≈183 起。
+    // 先按 x < 180 圈出宫格，再取第 2 行（y≈176）x 最大者 = 第 8 格。
+    let quick: Vec<egui::Pos2> = centers.into_iter().filter(|c| c.x < 180.0).collect();
+    assert!(
+        quick.len() >= 8,
+        "开始页签快捷宫格应有 8 个格子，实际 {}",
+        quick.len()
+    );
+    let blank = quick
+        .iter()
+        .filter(|c| c.y > 160.0)
+        .max_by(|a, b| a.x.partial_cmp(&b.x).unwrap())
+        .copied()
+        .unwrap();
+    assert!(
+        (blank.x - 135.0).abs() < 1.0 && (blank.y - 176.0).abs() < 1.0,
+        "第 8 格中心应约在 [135,176]，实际 {blank:?}"
+    );
+
+    // 按下并松开第 8 格。
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(blank)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(blank, true)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(blank, false)],
+    );
+
+    assert_eq!(
+        app.architecture_dialog.graph.node_count(),
+        0,
+        "点击开始页签第 8 格空白页应清空画布"
+    );
+}
+
+/// 开始页 Ribbon 横向滚动条：背景轨调浅、高度调低。
+/// 用纯函数验证颜色混合，避免依赖滚动条是否出现（窄窗口才显示）。
+#[test]
+fn architecture_ribbon_scrollbar_is_light_and_thin() {
+    use crate::app::dialogs::architecture::lighten_scrollbar_bg;
+
+    // 截图里的黑色轨（0,0,0）应变成浅灰而非纯黑。
+    let black = egui::Color32::BLACK;
+    let lighter = lighten_scrollbar_bg(black);
+    assert!(
+        lighter.r() > 180 && lighter.g() > 180 && lighter.b() > 180,
+        "黑色滚动条轨应调浅为浅灰，实际 {lighter:?}"
+    );
+    // 中等深灰也应变浅。
+    let gray = egui::Color32::from_gray(60);
+    let lighter = lighten_scrollbar_bg(gray);
+    assert!(
+        lighter.r() > gray.r(),
+        "深灰滚动条轨应调浅：{} -> {}",
+        gray.r(),
+        lighter.r()
+    );
+    // 高度常量应低于 egui 默认的 10。
+    // 通过 scope 内设置生效，这里只验证混合函数本身可独立调用、不 panic。
+}
+
+/// 字体下拉：打开后内容应放进可滚动区域，分组标题仍在，且列表高度受限（不撑出屏幕）。
+#[test]
+fn architecture_font_dropdown_scrolls_and_shows_groups() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 0;
+    // 让「最近使用字体」组有内容，才能验证三组标题。
+    app.architecture_dialog.recent_fonts = vec!["思源黑体".to_string()];
+
+    // 跑几帧稳定布局，找到字体按钮标签中心。
+    let mut shapes = Vec::new();
+    for _ in 0..4 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let btn = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "阿里巴巴普惠体" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("应找到字体按钮标签");
+
+    // 点击打开下拉。
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(btn, true)]);
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(btn, false)]);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    let texts: Vec<&str> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    // 前两组标题应在首屏可见；系统字体在滚动区底部，需滚动才可见（见下方滚动条断言）。
+    for group in ["最近使用字体", "免费商用字体"] {
+        assert!(
+            texts.iter().any(|t| t.contains(group)),
+            "字体下拉应含分组「{group}」"
+        );
+    }
+    // 内容超出一屏时应出现竖向滚动条（细高矩形）。
+    let has_scrollbar = shapes.iter().any(|cs| {
+        if let egui::Shape::Rect(r) = &cs.shape {
+            let s = r.rect.size();
+            s.x < 25.0 && s.y > 300.0
+        } else {
+            false
+        }
+    });
+    assert!(has_scrollbar, "字体下拉内容超出一屏时应出现竖向滚动条");
+}
+
+/// 插入页：9 个功能按钮已从大盒子拆成独立小盒子，
+/// 每个都是标准 INSERT_BOX_W×H（50×55），不再有包住 9 项的大外框。
+#[test]
+fn architecture_insert_buttons_are_ungrouped_boxes() {
+    // INSERT_BOX_W=2.0*25=50, INSERT_BOX_H=2.2*25=55（mod.rs 私有常量）。
+    const BOX_W: f32 = 50.0;
+    const BOX_H: f32 = 55.0;
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 1;
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let sizes: Vec<egui::Vec2> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) => Some(r.rect.size()),
+            _ => None,
+        })
+        .collect();
+    let box_count = sizes
+        .iter()
+        .filter(|s| (s.x - BOX_W).abs() < 1.0 && (s.y - BOX_H).abs() < 1.0)
+        .count();
+    assert!(
+        box_count >= 15,
+        "插入页应有至少 15 个独立标准盒子（50×55），实际 {box_count}"
+    );
+    // 9 项大外框宽度 ≈ 9*50 + 8*gap，若仍成组会残留这个尺寸的矩形。
+    let big_group_w = 9.0 * BOX_W + 8.0 * 4.0;
+    let has_big_group = sizes
+        .iter()
+        .any(|s| (s.x - big_group_w).abs() < 2.0 && (s.y - BOX_H).abs() < 2.0);
+    assert!(!has_big_group, "插入页不应再有包住 9 项的大盒子外框");
+}
+
+/// 插入页签：表格按钮应排在最前面（x 坐标最小）。
+#[test]
+fn architecture_insert_table_button_is_first() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 1;
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+
+    // 收集插入页第一排各按钮标签的 x 坐标。
+    let pos_of = |label: &str| -> Option<f32> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.x),
+            _ => None,
+        })
+    };
+    let table_x = pos_of("表格").expect("应渲染「表格」按钮");
+    for other in ["代码块", "LaTeX方程式", "链接", "思维导图", "水印"] {
+        let x = pos_of(other).unwrap_or_else(|| panic!("应渲染「{other}」按钮"));
+        assert!(
+            table_x < x,
+            "「表格」应排在「{other}」前面：{table_x} vs {x}"
+        );
+    }
+}
+
+/// 插入表格：点击「表格」按钮应弹出行列输入框，确定后生成表格节点。
+#[test]
+fn architecture_insert_table_via_dialog() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 1;
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    // 找到「表格」按钮标签中心并点击。
+    let table_btn = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "表格" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("应找到表格按钮");
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(table_btn, true)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(table_btn, false)],
+    );
+    assert!(
+        app.architecture_dialog.table_dialog.is_some(),
+        "点击表格按钮应打开输入行列弹窗"
+    );
+
+    // 弹窗默认 5 行 3 列；跑几帧让窗口渲染，点击「确定」。
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..2 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let confirm_btn = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "确定" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("弹窗应有「确定」按钮");
+    let before = app.architecture_dialog.graph.nodes().count();
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(confirm_btn, true)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(confirm_btn, false)],
+    );
+
+    assert!(
+        app.architecture_dialog.table_dialog.is_none(),
+        "确定后弹窗应关闭"
+    );
+    assert_eq!(
+        app.architecture_dialog.graph.nodes().count(),
+        before + 1,
+        "确定后应新增一个表格节点"
+    );
+    let has_table = app
+        .architecture_dialog
+        .graph
+        .nodes()
+        .any(|(_, n)| n.table.is_some());
+    assert!(has_table, "新增节点应是表格");
+    let table = app
+        .architecture_dialog
+        .graph
+        .nodes()
+        .find_map(|(_, n)| n.table.clone())
+        .unwrap();
+    assert_eq!((table.rows, table.cols), (5, 3));
+}
+
+/// 双击表格单元格应进入该格编辑态，提交后写回对应单元格（而非节点文本）。
+#[test]
+fn architecture_double_click_table_cell_edits_and_commits() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    {
+        let d = &mut app.architecture_dialog;
+        d.graph = markd_ui_architecture::ArchitectureGraph::new();
+        d.graph.add_table(egui::vec2(100.0, 100.0), 5, 3);
+    }
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app.architecture_dialog.canvas.last_rect.unwrap();
+    let min = rect.min;
+    let zoom = app.architecture_dialog.canvas.zoom;
+    let pan = app.architecture_dialog.canvas.pan;
+
+    // 表格节点：pos=(100,100) size=(390,220)，5 行 3 列 → 每格 130×44。
+    // 双击第 0 行第 1 列中心：world=(100+130*1.5, 100+22)=(295,122)。
+    let cell_world = egui::vec2(295.0, 122.0);
+    let target = egui::pos2(
+        min.x + pan.x + cell_world.x * zoom,
+        min.y + pan.y + cell_world.y * zoom,
+    );
+    for _ in 0..2 {
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(target)],
+        );
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![pointer_button(target, true)],
+        );
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![pointer_button(target, false)],
+        );
+    }
+
+    let info = app.architecture_dialog.canvas.editing_cell_info();
+    assert!(info.is_some(), "双击表格单元格应进入单元格编辑态");
+    let (_, row, col, _) = info.unwrap();
+    assert_eq!((row, col), (0, 1), "应命中第 0 行第 1 列");
+
+    // 输入文字并提交（Enter）。
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("表头".to_string())],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+
+    let table = app
+        .architecture_dialog
+        .graph
+        .nodes()
+        .find_map(|(_, n)| n.table.clone())
+        .unwrap();
+    assert_eq!(table.cell(0, 1), "表头", "文字应写回对应单元格");
+    assert_eq!(table.cell(0, 0), "", "其它单元格不应受影响");
+}
+
+/// 模板按钮：用 layout-2-line 矢量图（上半图标下半文字），点击弹占位窗。
+#[test]
+fn architecture_template_button_opens_placeholder_dialog() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 1;
+
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let template_btn = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "模板" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("应找到模板按钮");
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(template_btn, true)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(template_btn, false)],
+    );
+
+    assert!(
+        app.architecture_dialog.template_dialog,
+        "点击模板按钮应打开占位弹窗"
+    );
+    // 占位弹窗渲染出提示文字。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let has_hint = shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::Text(t) => t.galley.text().contains("模板功能开发中"),
+        _ => false,
+    });
+    assert!(has_hint, "占位弹窗应显示开发中提示");
 }
