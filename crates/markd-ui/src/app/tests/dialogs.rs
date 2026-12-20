@@ -7221,3 +7221,53 @@ fn architecture_font_shows_selection_without_node() {
         .any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == "思源宋体"));
     println!("NO_SELECTION 按钮显示思源宋体: {has_song}");
 }
+
+/// 思维导图图片按钮：点击弹出双来源菜单，网络图片推荐在前，与架构图交互一致。
+#[test]
+fn mindmap_image_menu_shows_two_source_options() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_mindmap_dialog();
+    app.mindmap_dialog.detached = false;
+    // 直接置菜单打开（工具栏按钮在窄视口会被裁剪，测菜单本身更稳定）。
+    app.mindmap_dialog.image_menu_open = true;
+
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let texts: Vec<&str> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|t| t.contains("上传网络图片（推荐）")),
+        "菜单应推荐网络图片"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("上传本地图片")),
+        "菜单应有本地图片选项"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("推荐：上传到图床")),
+        "菜单应有引导语"
+    );
+    let y_of = |needle: &str| -> Option<f32> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains(needle) => Some(t.pos.y),
+            _ => None,
+        })
+    };
+    let net_y = y_of("上传网络图片（推荐）").expect("网络图片选项");
+    let local_y = y_of("上传本地图片").expect("本地图片选项");
+    assert!(
+        net_y < local_y,
+        "网络图片应排在本地图片前面：{net_y} vs {local_y}"
+    );
+}

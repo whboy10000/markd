@@ -258,6 +258,32 @@ pub fn mindmap_svg_with(
         }
         let node = &layout.nodes[i];
         let r = Rect::from_center_size(node.center, node.size);
+        // 图片节点：白底卡片 + 内嵌图片 + 底部说明画在节点框内。
+        // 本地图片是 data URI，直接内联；网络图片是图床 URL，href 引用（需联网）。
+        if let Some(source) = style.node_style_of(i).and_then(|s| s.image.as_ref()) {
+            let img_h = (r.height() - 22.0 * zoom).max(1.0);
+            let img_rect = Rect::from_min_max(r.min, egui::pos2(r.right(), r.top() + img_h));
+            out.push_str(&format!(
+                "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"{:.1}\" fill=\"#ffffff\" stroke=\"{}\" stroke-width=\"1\"/>",
+                r.min.x, r.min.y, r.width(), r.height(), 6.0 * zoom, css(mix(bg, theme.text, 0.16))
+            ));
+            // URL 里的 & 在 XML 属性中必须转义。
+            let href = esc(source);
+            out.push_str(&format!(
+                "<image x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" preserveAspectRatio=\"xMidYMid meet\" href=\"{href}\"/>",
+                img_rect.min.x, img_rect.min.y, img_rect.width(), img_rect.height()
+            ));
+            out.push_str(&format!(
+                "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{:.1}\" font-family=\"{}\" fill=\"{}\">{}</text>",
+                r.center().x,
+                r.bottom() - 11.0 * zoom,
+                12.0 * zoom,
+                if style.mono { "monospace" } else if style.font_family == MindFont::System { "sans-serif" } else { style.font_family.label() },
+                css(theme.text),
+                esc(layout.galleys[i].text()),
+            ));
+            continue;
+        }
         // 圆形图：圆/扇区/连线由 svg_conn 统一画，这里只输出文字。
         if style.skeleton.is_circle() {
             let skip = style.skeleton.circle_style() == Some(CircleStyle::Circle) && n.depth == 0;

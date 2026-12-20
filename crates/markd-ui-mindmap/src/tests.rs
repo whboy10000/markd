@@ -193,6 +193,7 @@ fn style_comment_roundtrips_and_ignores_bad_values() {
             border_width: 1.6,
             text_color: None,
             dashed: true,
+            image: None,
         },
     );
     // 单节点加粗也只影响指定节点。
@@ -2141,4 +2142,82 @@ fn ri_color_suffix_renders_custom_color_in_svg() {
     });
     assert!(svg.contains("fill=\"#f33c53\""), "应渲染自定义红色：{svg}");
     assert!(!svg.contains("ri:flag"), "不应露出 token 源码：{svg}");
+}
+
+/// 节点图片来源（本地 data URI / 图床 URL）必须能随 @node 指令往返。
+#[test]
+fn node_image_roundtrips_through_style_codec() {
+    for source in [
+        "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=",
+        "https://cdn.example.com/pic.png?x=1",
+    ] {
+        let code = "中心主题\n  子节点";
+        let mut style = MindStyle::default();
+        style.set_node_style(
+            1,
+            MindNodeStyle {
+                fill: Color32::WHITE,
+                border: None,
+                border_width: 0.0,
+                text_color: None,
+                dashed: false,
+                image: Some(source.to_string()),
+            },
+        );
+        let styled = crate::codec::with_mind_style(code, &style);
+        assert!(styled.contains("@node 1 "), "应写回 @node：{styled}");
+        assert!(styled.contains(source), "应写回图片来源：{styled}");
+
+        let back = crate::codec::parse_mind_style(&styled);
+        let img = back
+            .node_style_of(1)
+            .and_then(|s| s.image.as_ref())
+            .expect("往返后应保留图片来源");
+        assert_eq!(img, source);
+        assert!(
+            back.node_style_of(0)
+                .and_then(|s| s.image.as_ref())
+                .is_none()
+        );
+    }
+}
+
+/// 导出 SVG 必须带上图片节点：本地 data URI 内联、网络 URL 作为 href 引用。
+#[test]
+fn svg_export_includes_node_images() {
+    let theme = Theme::get(markd_core_theme::theme::ThemeKind::Light);
+    let code = "中心主题\n    分支主题";
+    let local =
+        "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=";
+    let remote = "https://cdn.example.com/pic.png?x=1&y=2";
+
+    for source in [local, remote] {
+        let mut style = MindStyle {
+            skeleton: MindSkeleton::Basic(BasicStyle::Card),
+            fill: None,
+            ..default_mindmap_style()
+        };
+        style.set_node_style(
+            1,
+            MindNodeStyle {
+                fill: Color32::WHITE,
+                border: None,
+                border_width: 0.0,
+                text_color: None,
+                dashed: false,
+                image: Some(source.to_string()),
+            },
+        );
+        let mut svg = String::new();
+        egui::__run_test_ui(|ui| {
+            svg = mindmap_svg_with(ui, code, &theme, &style, 1.0, false);
+        });
+        // 图片节点的 <image> 应带对应来源；URL 的 & 必须转义为 &amp;。
+        let href = source.replace('&', "&amp;");
+        assert!(
+            svg.contains(&format!("href=\"{href}\"")),
+            "导出 SVG 应含图片来源：{svg}"
+        );
+        assert!(svg.contains("<image"), "导出 SVG 应含 <image> 元素");
+    }
 }

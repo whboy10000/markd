@@ -1019,6 +1019,10 @@ impl MarkdApp {
             export_transparent: false,
             export_selected_only: true,
             export_preview_zoom: 1.0,
+            image_menu_open: false,
+            image_task: None,
+            image_upload_task: None,
+            image_notice: None,
         };
     }
 
@@ -1132,6 +1136,10 @@ impl MarkdApp {
             export_transparent: false,
             export_selected_only: true,
             export_preview_zoom: 1.0,
+            image_menu_open: false,
+            image_task: None,
+            image_upload_task: None,
+            image_notice: None,
         };
     }
 
@@ -1522,7 +1530,7 @@ impl MarkdApp {
         sub.node_styles = style
             .node_styles
             .iter()
-            .filter_map(|(i, s)| remap(*i).map(|n| (n, *s)))
+            .filter_map(|(i, s)| remap(*i).map(|n| (n, s.clone())))
             .collect();
         sub.node_bold = style
             .node_bold
@@ -1794,6 +1802,13 @@ impl MarkdApp {
         self.mindmap_remap_summaries(&old);
         self.mindmap_remap_frames(&old);
         self.mindmap_remap_annotations(&old);
+        // 节点样式（含图片）也要按文字重新锚定，否则插入节点后旧样式会挂错。
+        if !self.mindmap_dialog.style.node_styles.is_empty() {
+            let old_nodes = crate::render::parse_mindmap(&old);
+            let new_nodes = crate::render::parse_mindmap(&self.mindmap_dialog.text);
+            let items = std::mem::take(&mut self.mindmap_dialog.style.node_styles);
+            self.mindmap_dialog.style.node_styles = remap_node_items(&old_nodes, &new_nodes, items);
+        }
         self.mindmap_dialog.selected_line = Some(selected.min(lines.len().saturating_sub(1)));
     }
 
@@ -1971,6 +1986,24 @@ impl MarkdApp {
         };
         lines.insert(at + 1, format!("{}{label}", " ".repeat(indent)));
         self.commit_outline(lines, at + 1);
+    }
+
+    /// 插入图片节点：文字作为图片说明，图片来源（data URI / 图床 URL）挂在节点样式上。
+    /// 与架构图插入图片同款交互——这里只负责落到思维导图的数据模型。
+    pub(super) fn mindmap_insert_image_node(&mut self, source: &str, caption: &str) {
+        self.mindmap_insert_child_label("🖼 ", caption);
+        let idx = self.mindmap_selected_index();
+        self.mindmap_dialog.style.set_node_style(
+            idx,
+            crate::render::MindNodeStyle {
+                fill: egui::Color32::WHITE,
+                border: None,
+                border_width: 0.0,
+                text_color: None,
+                dashed: false,
+                image: Some(source.to_string()),
+            },
+        );
     }
 
     /// 图标：去掉已有 emoji 前缀后换成新的；空串 = 清除图标。

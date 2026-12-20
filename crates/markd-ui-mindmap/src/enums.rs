@@ -462,14 +462,20 @@ impl MindBorderStyle {
     }
 }
 
+/// 图片节点默认显示区（逻辑像素，未乘 zoom）。
+pub const MIND_NODE_IMAGE_W: f32 = 180.0;
+pub const MIND_NODE_IMAGE_H: f32 = 130.0;
+
 /// 单个节点的样式覆盖：在节点样式里点选预设后只作用在选中的节点上。
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// `image` 是节点内嵌图片来源：本地 `data:image/...;base64,...` 或图床 `http(s)://`。
+#[derive(Clone, Debug, PartialEq)]
 pub struct MindNodeStyle {
     pub fill: Color32,
     pub border: Option<Color32>,
     pub border_width: f32,
     pub text_color: Option<Color32>,
     pub dashed: bool,
+    pub image: Option<String>,
 }
 
 /// 两个节点之间的关联线：虚线曲线箭头，可带说明文字。

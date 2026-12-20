@@ -195,11 +195,21 @@ pub fn cached_layout(
             } else {
                 0.0
             };
-            Vec2::new(
+            let mut size = Vec2::new(
                 ((text_size.x + mark_w + pad_x) * sx + style.shape.bracket_extra() * zoom)
                     .max(min_w),
                 ((text_size.y + pad_y) * sy).max(min_h),
-            )
+            );
+            // 图片节点：给图片留固定显示区（缩放比不变，布局按此排布）。
+            if style
+                .node_style_of(idx)
+                .and_then(|s| s.image.as_ref())
+                .is_some()
+            {
+                size.x = size.x.max(MIND_NODE_IMAGE_W * zoom);
+                size.y = size.y.max((MIND_NODE_IMAGE_H + 22.0) * zoom); // 22px 留给底部说明文字
+            }
+            size
         })
         .collect();
     if style.fixed_width {

@@ -506,6 +506,12 @@ pub fn paint_mindmap(
                 visual.text
             };
             paint_node_shape(p, style, theme, &visual, r, n.depth, zoom, selected);
+            // 图片节点：框内画图片 + 底部说明，跳过普通文字绘制。
+            if let Some(image) = style.node_style_of(i).and_then(|s| s.image.as_ref()) {
+                let caption = layout.galleys[i].text();
+                paint_node_image(p.ctx(), p, r.shrink(4.0 * zoom), image, caption, zoom);
+                continue;
+            }
             if hide_text {
                 continue;
             }
@@ -809,4 +815,121 @@ fn raw_code(ui: &mut egui::Ui, code: &str, theme: &Theme) -> egui::Response {
         }
     });
     r.response.interact(Sense::click())
+}
+
+/// 解码节点图片来源为 egui ColorImage：本地 data URI（WebP/PNG/SVG）或图床 URL。
+fn decode_node_image(source: &str) -> Option<egui::ColorImage> {
+    use base64::Engine as _;
+    if let Some(b64) = source.strip_prefix("data:image/svg+xml;base64,") {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+        let svg = String::from_utf8(bytes).ok()?;
+        let tree =
+            resvg::usvg::Tree::from_data(svg.as_bytes(), &resvg::usvg::Options::default()).ok()?;
+        let size = tree.size();
+        let scale = (1024.0_f32 / size.width().max(size.height()).max(1.0)).min(2.0);
+        let w = (size.width() * scale).round().max(1.0) as u32;
+        let h = (size.height() * scale).round().max(1.0) as u32;
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_scale(scale, scale),
+            &mut pixmap.as_mut(),
+        );
+        return Some(egui::ColorImage::from_rgba_premultiplied(
+            [w as usize, h as usize],
+            pixmap.data(),
+        ));
+    }
+    if let Some(rest) = source.strip_prefix("data:image/") {
+        let b64 = rest.split_once(";base64,").map(|(_, b)| b)?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+        let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+        return Some(egui::ColorImage::from_rgba_unmultiplied(
+            [img.width() as usize, img.height() as usize],
+            img.as_raw(),
+        ));
+    }
+    if source.starts_with("http://") || source.starts_with("https://") {
+        return markd_core_media::image_host::fetch_remote_image(source);
+    }
+    None
+}
+
+/// 在节点框内画图片 + 底部说明文字。纹理按来源缓存，避免每帧重新解码。
+/// 关键：先只读查缓存 → 闭包外解码/load_texture → 再写回，避免在 ctx.data_mut 里
+/// 调 load_texture 造成重入死锁（架构图踩过这个坑）。
+pub(crate) fn paint_node_image(
+    ctx: &egui::Context,
+    p: &egui::Painter,
+    rect: egui::Rect,
+    source: &str,
+    caption: &str,
+    zoom: f32,
+) {
+    const CACHE_ID: &str = "markd_mindmap_node_images";
+    let id = egui::Id::unique(CACHE_ID);
+    let cached = ctx.data(|d| {
+        d.get_temp::<std::collections::HashMap<String, egui::TextureHandle>>(id)
+            .and_then(|m| m.get(source).cloned())
+    });
+    let tex = if let Some(h) = cached {
+        Some(h)
+    } else {
+        let color = decode_node_image(source);
+        color.map(|color| {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            source.hash(&mut hasher);
+            let handle = ctx.load_texture(
+                format!("mm_node_img_{:x}", hasher.finish()),
+                color,
+                egui::TextureOptions::LINEAR,
+            );
+            ctx.data_mut(|d| {
+                let map = d
+                    .get_temp_mut_or_default::<std::collections::HashMap<String, egui::TextureHandle>>(
+                        id,
+                    );
+                map.insert(source.to_string(), handle.clone());
+            });
+            handle
+        })
+    };
+
+    let caption_h = if caption.trim().is_empty() {
+        0.0
+    } else {
+        22.0 * zoom
+    };
+    let img_rect = egui::Rect::from_min_max(
+        rect.min,
+        egui::pos2(rect.right(), rect.bottom() - caption_h),
+    );
+    if let Some(tex) = tex {
+        // 保持图片的宽高比，居中放进 img_rect（letterbox）。
+        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        let tex_size = tex.size_vec2();
+        let fit = (img_rect.width() / tex_size.x).min(img_rect.height() / tex_size.y);
+        let drawn = egui::Vec2::new(tex_size.x * fit, tex_size.y * fit);
+        let centered = egui::Rect::from_center_size(img_rect.center(), drawn);
+        p.image(tex.id(), centered, uv, egui::Color32::WHITE);
+    } else {
+        p.rect_filled(img_rect, 4.0, egui::Color32::from_gray(230));
+        p.text(
+            img_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "图片加载失败",
+            egui::FontId::proportional(12.0),
+            egui::Color32::from_gray(120),
+        );
+    }
+    if caption_h > 0.0 {
+        p.text(
+            egui::pos2(rect.center().x, rect.bottom() - caption_h * 0.5),
+            egui::Align2::CENTER_CENTER,
+            caption,
+            egui::FontId::proportional(12.0 * zoom),
+            egui::Color32::from_gray(60),
+        );
+    }
 }

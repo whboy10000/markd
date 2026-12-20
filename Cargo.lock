@@ -2328,6 +2328,7 @@ dependencies = [
  "base64 0.22.1",
  "egui",
  "image",
+ "markd-core-media",
  "markd-core-theme",
  "resvg",
 ]

@@ -1232,7 +1232,6 @@ impl MarkdApp {
                 let mut export_kind: Option<MindExportKind> = None;
                 let mut ai_expand = false;
                 let mut icon_pick: Option<String> = None;
-                let mut pick_image = false;
                 let mut canvas_rect = egui::Rect::NOTHING;
                 let mut context_edit = false;
                 let mut canvas_hovered = false;
@@ -2263,10 +2262,10 @@ impl MarkdApp {
                                 ui,
                                 "image",
                                 "图片",
-                                "选择本地图片，插入一个图片子节点",
+                                "插入图片节点：本地转 SVG 或上传到图床",
                             );
                             if r.clicked() {
-                                pick_image = true;
+                                self.mindmap_dialog.image_menu_open = true;
                             }
                             let r = super::paint::toolbar_box(
                                 ui,
@@ -5040,23 +5039,166 @@ impl MarkdApp {
                     }
                 }
                 let pre_op_text = self.mindmap_dialog.text.clone();
-                if op.is_some() || icon_pick.is_some() || ai_expand || pick_image {
+                // 图片双来源菜单：与架构图同款交互（网络图片推荐在前）。
+                let mut pick_local = false;
+                let mut pick_network = false;
+                if self.mindmap_dialog.image_menu_open {
+                    let mut open = self.mindmap_dialog.image_menu_open;
+                    egui::Window::new("插入图片")
+                        .id(egui::Id::NULL.with("mindmap_image_menu"))
+                        .open(&mut open)
+                        .collapsible(false)
+                        .resizable(false)
+                        .default_size(egui::vec2(360.0, 160.0))
+                        .show(ctx, |ui| {
+                            ui.label(
+                                egui::RichText::new("推荐：上传到图床，画质不失真、单文件分享更轻")
+                                    .size(theme.body * 0.9)
+                                    .color(theme.dim),
+                            );
+                            ui.add_space(6.0);
+                            if ui
+                                .add_sized(
+                                    egui::vec2(340.0, 30.0),
+                                    egui::Button::new(
+                                        egui::RichText::new("上传网络图片（推荐）")
+                                            .size(theme.body),
+                                    ),
+                                )
+                                .clicked()
+                            {
+                                pick_network = true;
+                            }
+                            ui.add_space(4.0);
+                            if ui
+                                .add_sized(
+                                    egui::vec2(340.0, 30.0),
+                                    egui::Button::new(
+                                        egui::RichText::new("上传本地图片").size(theme.body * 0.9),
+                                    ),
+                                )
+                                .clicked()
+                            {
+                                pick_local = true;
+                            }
+                            ui.label(
+                                egui::RichText::new("本地图片会转成 SVG，照片类可能失真、体积变大")
+                                    .size(theme.body * 0.82)
+                                    .color(theme.dim),
+                            );
+                        });
+                    self.mindmap_dialog.image_menu_open = open;
+                }
+                if pick_local {
+                    self.mindmap_dialog.image_menu_open = false;
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_title("选择本地图片")
+                        .add_filter("图片", &["png", "jpg", "jpeg", "gif", "webp"])
+                        .pick_file()
+                    {
+                        match std::fs::read(&path) {
+                            Ok(bytes) => {
+                                self.mindmap_dialog.image_task =
+                                    Some(markd_ui_architecture::start_svg_convert(bytes));
+                                self.mindmap_dialog.image_notice = None;
+                            }
+                            Err(e) => {
+                                self.mindmap_dialog.image_notice =
+                                    Some(format!("读取图片失败：{e}"));
+                            }
+                        }
+                    }
+                }
+                if pick_network {
+                    self.mindmap_dialog.image_menu_open = false;
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_title("选择要上传到图床的图片")
+                        .add_filter("图片", &["png", "jpg", "jpeg", "gif", "webp"])
+                        .pick_file()
+                    {
+                        // 与架构图同款：校验图床配置 → 后台上传 → 轮询结果。
+                        match architecture::validate_network_host(&self.config) {
+                            Ok(host_cfg) => {
+                                let name = path
+                                    .file_name()
+                                    .map(|s| s.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| "image.png".to_string());
+                                match std::fs::read(&path) {
+                                    Ok(bytes) => {
+                                        let job = architecture::ImageUploadJob {
+                                            busy: std::sync::Arc::new(
+                                                std::sync::atomic::AtomicBool::new(true),
+                                            ),
+                                            result: std::sync::Arc::new(std::sync::Mutex::new(
+                                                None,
+                                            )),
+                                        };
+                                        let busy = job.busy.clone();
+                                        let result = job.result.clone();
+                                        std::thread::spawn(move || {
+                                            let outcome =
+                                                crate::image_host::upload(&host_cfg, &name, &bytes);
+                                            if let Ok(mut slot) = result.lock() {
+                                                *slot = Some(outcome);
+                                            }
+                                            busy.store(false, std::sync::atomic::Ordering::Relaxed);
+                                        });
+                                        self.mindmap_dialog.image_upload_task = Some(job);
+                                        self.mindmap_dialog.image_notice = None;
+                                    }
+                                    Err(e) => {
+                                        self.mindmap_dialog.image_notice =
+                                            Some(format!("读取图片失败：{e}"));
+                                    }
+                                }
+                            }
+                            Err(msg) => self.mindmap_dialog.image_notice = Some(msg),
+                        }
+                    }
+                }
+
+                // 后台任务轮询：本地矢量化 / 网络上传完成即插入图片节点。
+                let task = self.mindmap_dialog.image_task.take();
+                if let Some(task) = task {
+                    match task.take_result() {
+                        Some(Ok((svg, _aspect))) => {
+                            let uri = markd_ui_architecture::svg_to_data_uri(&svg);
+                            self.mindmap_insert_image_node(&uri, "本地图片");
+                            self.mindmap_dialog.image_notice = None;
+                        }
+                        Some(Err(err)) => self.mindmap_dialog.image_notice = Some(err),
+                        None => {
+                            let pct = (task.progress() * 100.0) as u32;
+                            self.status = format!("图片矢量化中… {pct}%");
+                            ctx.request_repaint();
+                            self.mindmap_dialog.image_task = Some(task);
+                        }
+                    }
+                }
+                let upload = self.mindmap_dialog.image_upload_task.take();
+                if let Some(upload) = upload {
+                    match upload.take_result() {
+                        Some(Ok(url)) => {
+                            self.mindmap_insert_image_node(&url, "网络图片");
+                            self.mindmap_dialog.image_notice = None;
+                        }
+                        Some(Err(err)) => self.mindmap_dialog.image_notice = Some(err),
+                        None => {
+                            self.status = "正在上传图片到图床…".to_string();
+                            ctx.request_repaint();
+                            self.mindmap_dialog.image_upload_task = Some(upload);
+                        }
+                    }
+                }
+                if let Some(notice) = &self.mindmap_dialog.image_notice {
+                    self.status = notice.clone();
+                }
+
+                if op.is_some() || icon_pick.is_some() || ai_expand {
                     self.mindmap_dialog.select_all = false;
                 }
                 if let Some(icon) = icon_pick {
                     self.mindmap_apply_icon(&icon);
-                }
-                if pick_image
-                    && let Some(path) = rfd::FileDialog::new()
-                        .set_title("选择图片")
-                        .add_filter("图片", &["png", "jpg", "jpeg", "gif", "webp", "svg"])
-                        .pick_file()
-                {
-                    let name = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| "图片".to_string());
-                    self.mindmap_insert_child_label("🖼 ", &name);
                 }
                 if ai_expand {
                     self.mindmap_ai_expand();

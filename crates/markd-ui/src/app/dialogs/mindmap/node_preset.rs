@@ -150,6 +150,7 @@ pub(crate) fn apply_node_preset(
             border_width: p.border_width,
             text_color: p.text.map(color_of),
             dashed: p.dashed,
+            image: None,
         },
     );
 }

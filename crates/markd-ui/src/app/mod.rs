@@ -437,6 +437,14 @@ struct MindMapDialog {
     export_transparent: bool,
     export_selected_only: bool,
     export_preview_zoom: f32,
+    /// 图片按钮的双来源菜单：点击后弹「网络图片（推荐）/ 本地图片」。
+    image_menu_open: bool,
+    /// 本地图片后台矢量化任务（与架构图同款 vtracer 异步逻辑）。
+    image_task: Option<markd_ui_architecture::SvgConvertJob>,
+    /// 网络图片后台图床上传任务（与架构图同款校验+上传逻辑）。
+    image_upload_task: Option<crate::app::dialogs::architecture::ImageUploadJob>,
+    /// 图片操作提示（上传/解码错误），显示在画布工具栏下方。
+    image_notice: Option<String>,
 }
 
 /// 插入 Git 图弹窗：事件列表 + 实时预览，源码就是标准 Mermaid gitGraph。

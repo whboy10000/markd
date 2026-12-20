@@ -128,6 +128,7 @@ pub fn parse_mind_style(code: &str) -> MindStyle {
                 border_width: 0.0,
                 text_color: None,
                 dashed: false,
+                image: None,
             };
             let mut has_fill = false;
             for part in parts {
@@ -149,10 +150,18 @@ pub fn parse_mind_style(code: &str) -> MindStyle {
                     }
                     "color" => node.text_color = hex_color(value),
                     "dashed" => node.dashed = value != "0",
+                    // 图片来源：data:image/... 内嵌 或 http(s) 图床 URL。整段无空格。
+                    "image"
+                        if value.starts_with("data:image/")
+                            || value.starts_with("http://")
+                            || value.starts_with("https://") =>
+                    {
+                        node.image = Some(value.to_string());
+                    }
                     _ => {}
                 }
             }
-            if has_fill {
+            if has_fill || node.image.is_some() {
                 style.set_node_style(idx, node);
             }
             continue;
@@ -578,21 +587,23 @@ pub fn with_mind_style(code: &str, style: &MindStyle) -> String {
         next += 1;
     }
     for (idx, node) in &style.node_styles {
-        lines.insert(
-            next,
-            format!(
-                "{NODE_PREFIX} {idx} fill={} border={} bw={:.1} color={} dashed={}",
-                color_hex(node.fill),
-                node.border
-                    .map(color_hex)
-                    .unwrap_or_else(|| "none".to_string()),
-                node.border_width,
-                node.text_color
-                    .map(color_hex)
-                    .unwrap_or_else(|| "none".to_string()),
-                if node.dashed { 1 } else { 0 },
-            ),
+        let mut line = format!(
+            "{NODE_PREFIX} {idx} fill={} border={} bw={:.1} color={} dashed={}",
+            color_hex(node.fill),
+            node.border
+                .map(color_hex)
+                .unwrap_or_else(|| "none".to_string()),
+            node.border_width,
+            node.text_color
+                .map(color_hex)
+                .unwrap_or_else(|| "none".to_string()),
+            if node.dashed { 1 } else { 0 },
         );
+        // 图片来源整段无空格，直接追加；data URI / URL 都不会被 split_whitespace 截断。
+        if let Some(image) = &node.image {
+            line.push_str(&format!(" image={image}"));
+        }
+        lines.insert(next, line);
         next += 1;
     }
     lines.join("\n")
