@@ -566,6 +566,31 @@ impl NodeStyleOverride {
     }
 }
 
+/// 图片数据：图片来源。两种：
+/// - 本地图片（异步转 SVG 后内嵌）：`data:image/svg+xml;base64,...` / `data:image/webp;base64,...`
+/// - 网络图片（本地文件上传到图床后的 URL）：`https://cdn.example.com/a.png`
+/// 挂在 ArchNode 上，图片下方文字复用 node.text。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArchImage {
+    pub url: String,
+}
+
+impl ArchImage {
+    pub fn new(url: impl Into<String>) -> Self {
+        Self { url: url.into() }
+    }
+
+    /// 是否是可加载的网络图片地址（图床 URL）。
+    pub fn is_remote_url(&self) -> bool {
+        self.url.starts_with("http://") || self.url.starts_with("https://")
+    }
+
+    /// 是否是内嵌的 data URI（本地转 SVG/WebP）。
+    pub fn is_data_uri(&self) -> bool {
+        self.url.starts_with("data:image/")
+    }
+}
+
 /// 表格数据：行列数与逐格文字（行优先，长度恒为 rows*cols）。
 /// 挂在 ArchNode 上，让表格复用节点的拖拽/缩放/选中/删除机制。
 #[derive(Clone, Debug, PartialEq)]
@@ -637,6 +662,8 @@ pub struct ArchNode {
     pub dataviz: Option<String>,
     /// 表格数据：Some 时节点按表格网格绘制，双击单元格进入编辑。
     pub table: Option<ArchTable>,
+    /// 图片数据：Some 时节点按图片绘制（内嵌 Base64，单文件分发）。
+    pub image: Option<ArchImage>,
 }
 
 impl ArchNode {
@@ -657,6 +684,7 @@ impl ArchNode {
             bpmn: None,
             dataviz: None,
             table: None,
+            image: None,
         }
     }
 
@@ -1333,6 +1361,17 @@ impl ArchitectureGraph {
             (rows as f32 * 44.0).clamp(120.0, 700.0),
         );
         node.table = Some(table);
+        self.nodes.insert(node)
+    }
+
+    /// 插入图片节点：`aspect` 为高/宽比（下载后可得，初始给默认值即可），
+    /// 底部预留 26px 放可编辑文字。图片是图床网络 URL。
+    pub fn add_image(&mut self, pos: Vec2, url: impl Into<String>, aspect: f32) -> NodeId {
+        let mut node = ArchNode::new(pos, "", NodeShape::Rect);
+        let w = 260.0_f32;
+        let h = (w * aspect).clamp(60.0, 520.0) + 26.0;
+        node.size = vec2(w, h);
+        node.image = Some(ArchImage::new(url));
         self.nodes.insert(node)
     }
 

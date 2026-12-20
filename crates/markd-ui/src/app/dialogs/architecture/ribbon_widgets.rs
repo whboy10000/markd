@@ -1223,6 +1223,7 @@ pub(crate) fn svg_ribbon_button_sized(
     label: &str,
     size: egui::Vec2,
     enabled: bool,
+    font_size: f32,
 ) -> bool {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let visuals = ui.visuals();
@@ -1255,7 +1256,7 @@ pub(crate) fn svg_ribbon_button_sized(
         egui::pos2(rect.center().x, rect.bottom() - 12.0),
         egui::Align2::CENTER_CENTER,
         label,
-        egui::FontId::proportional(INSERT_FONT_SIZE),
+        egui::FontId::proportional(font_size),
         fg,
     );
     enabled && response.clicked()

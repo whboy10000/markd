@@ -939,6 +939,40 @@ impl ArchitectureGraph {
             // 与画布 paint_nodes 一致：默认节点无背景色、深色线条框；预设节点用自己的配色。
             let fill = node.style.fill.unwrap_or(Color32::TRANSPARENT);
             let stroke = node.style.stroke.unwrap_or(style.text);
+            // 图片节点：内嵌 data URI（本地）或图床 URL（网络），底部文字复用 node.text。
+            if let Some(image) = &node.image {
+                if image.is_remote_url() || image.is_data_uri() {
+                    let caption_h = if node.text.trim().is_empty() {
+                        0.0
+                    } else {
+                        26.0
+                    };
+                    let img_h = h - caption_h;
+                    // SVG 属性里的 & 必须转义，图床 URL 常带签名查询串。
+                    let href = image.url.replace('&', "&amp;").replace('"', "&quot;");
+                    out.push(format!(
+                        "<image x=\"{x:.1}\" y=\"{y:.1}\" width=\"{w:.1}\" height=\"{img_h:.1}\" href=\"{href}\" preserveAspectRatio=\"xMidYMid meet\"/>"
+                    ));
+                    if !node.text.trim().is_empty() {
+                        out.push(text_svg(
+                            x + w / 2.0,
+                            y + img_h + 18.0,
+                            &node.text,
+                            node.style.font_size.unwrap_or(style.font_size),
+                            style.text,
+                        ));
+                    }
+                }
+                wrap_svg_rotation(
+                    &mut out,
+                    node_svg_start,
+                    rotation_deg,
+                    x + w / 2.0,
+                    y + h / 2.0,
+                );
+                continue;
+            }
+
             // 表格节点：画外框 + 网格线 + 单元格文字，与画布 draw_table 一致。
             if let Some(table) = &node.table {
                 let cw = w / table.cols as f32;
@@ -1800,10 +1834,15 @@ impl ArchitectureGraph {
                     )
                 })
                 .unwrap_or_else(|| "null".to_string());
+            let image_json = node
+                .image
+                .as_ref()
+                .map(|im| format!("{{\"url\":{}}}", json_str(&im.url)))
+                .unwrap_or_else(|| "null".to_string());
             nodes.push(format!(
                 concat!(
                     "{{\"id\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},",
-                    "\"shape\":{},\"glyph\":{},\"dataviz\":{},\"text\":{},\"table\":{},\"style\":{}}}"
+                    "\"shape\":{},\"glyph\":{},\"dataviz\":{},\"text\":{},\"table\":{},\"image\":{},\"style\":{}}}"
                 ),
                 index,
                 node.pos.x,
@@ -1815,6 +1854,7 @@ impl ArchitectureGraph {
                 dataviz_json,
                 json_str(&node.text),
                 table_json,
+                image_json,
                 node_style_json(node),
             ));
         }

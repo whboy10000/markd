@@ -81,6 +81,9 @@ impl ArchitectureCanvas {
                         node.size.x / table.cols as f32,
                         node.size.y / table.rows as f32,
                     ) * self.zoom
+                } else if node.image.is_some() {
+                    // 图片节点：编辑浮层只占底部文字条，不覆盖整张图。
+                    vec2(node.size.x, 26.0) * self.zoom
                 } else {
                     node.size * self.zoom
                 };

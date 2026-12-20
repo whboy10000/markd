@@ -297,6 +297,128 @@ impl ArchitectureDialog {
         self.insert_kind = None;
     }
 
+    /// 链接弹窗：输入链接地址，确定后插入为文本节点。
+    pub(crate) fn draw_link_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut link) = self.link_dialog.take() else {
+            return;
+        };
+        let mut window_open = true;
+        let mut confirm = false;
+        let mut cancel = false;
+        egui::Window::new("插入链接")
+            .id(egui::Id::NULL.with("markd_architecture_link"))
+            .open(&mut window_open)
+            .collapsible(false)
+            .resizable(false)
+            .default_size(egui::vec2(420.0, 120.0))
+            .show(ctx, |ui| {
+                ui.label("链接地址：");
+                ui.add_sized(
+                    egui::vec2(ui.available_width(), 24.0),
+                    egui::TextEdit::singleline(&mut link).hint_text("https://example.com"),
+                );
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("取消").clicked() {
+                        cancel = true;
+                    }
+                    if ui.button("确定").clicked() {
+                        confirm = true;
+                    }
+                });
+            });
+        if confirm {
+            self.apply_insert(InsertKind::Link, &link, None);
+        } else if !cancel && window_open {
+            self.link_dialog = Some(link);
+        }
+    }
+
+    /// 公式弹窗：上面输入 LaTeX 源码，下面实时预览渲染结果，底部插入到画布。
+    pub(crate) fn draw_latex_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.latex_dialog.take() else {
+            return;
+        };
+        let mut window_open = true;
+        let mut confirm = false;
+        let mut cancel = false;
+        let mut source = state.source.clone();
+
+        egui::Window::new("公式")
+            .id(egui::Id::NULL.with("markd_architecture_latex"))
+            .open(&mut window_open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size(egui::vec2(560.0, 480.0))
+            .show(ctx, |ui| {
+                ui.label("LaTeX 源码：");
+                ui.add_sized(
+                    egui::vec2(ui.available_width(), 160.0),
+                    egui::TextEdit::multiline(&mut source)
+                        .desired_rows(6)
+                        .hint_text("输入 LaTeX 公式，如 E = mc^2"),
+                );
+                ui.separator();
+                ui.label("预览：");
+                let preview = egui::Frame::new()
+                    .fill(ui.visuals().extreme_bg_color)
+                    .corner_radius(4.0)
+                    .inner_margin(8.0)
+                    .show(ui, |ui| {
+                        ui.set_min_size(egui::vec2(ui.available_width(), 140.0));
+                        let tex = source.trim();
+                        if tex.is_empty() {
+                            ui.label("（在上方输入 LaTeX 源码）");
+                            return;
+                        }
+                        match markd_ui_render::render::render_formula(
+                            tex,
+                            24.0,
+                            markd_ui_render::render::MathDisplay::Display,
+                        ) {
+                            Some(rendered) => {
+                                let ppp = ui.ctx().pixels_per_point();
+                                let origin = ui.cursor().left_top() + egui::vec2(8.0, 8.0);
+                                let shapes = markd_ui_render::render::transform_shapes(
+                                    &rendered.shapes,
+                                    origin,
+                                    1.0,
+                                    ui.visuals().text_color(),
+                                    ppp,
+                                );
+                                ui.painter().add(shapes);
+                                ui.allocate_space(
+                                    egui::vec2(rendered.size.x.max(8.0), rendered.size.y.max(8.0))
+                                        + egui::vec2(16.0, 16.0),
+                                );
+                            }
+                            None => {
+                                ui.label("公式解析失败，请检查 LaTeX 源码");
+                            }
+                        }
+                    });
+                let _ = preview;
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("取消").clicked() {
+                        cancel = true;
+                    }
+                    if ui.button("插入到画布").clicked() {
+                        confirm = true;
+                    }
+                });
+            });
+
+        if confirm {
+            // 插入时包装成 $$...$$，复用现有 Latex 插入逻辑（衬线字体文本节点）。
+            let wrapped = format!("$${}$$", source.trim());
+            self.apply_insert(InsertKind::Latex, &wrapped, None);
+        } else if !cancel && window_open {
+            state.source = source;
+            self.latex_dialog = Some(state);
+        }
+    }
+
     /// 模板按钮弹窗：暂时占位，业务后续补充。
     pub(crate) fn draw_template_modal(&mut self, ctx: &egui::Context) {
         if !self.template_dialog {

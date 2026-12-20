@@ -1818,3 +1818,38 @@ fn table_roundtrips_through_source_and_export() {
     assert!(json.contains("\"rows\":2"), "JSON table 应含行数");
     assert!(json.contains("姓名"), "JSON 应含单元格文字");
 }
+
+#[test]
+fn image_roundtrips_through_source_and_export() {
+    // 两种来源都要能往返：本地 data URI（转 SVG）与网络图床 URL。
+    for source in [
+        "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=",
+        "https://cdn.example.com/abc.png?x=1&y=2",
+    ] {
+        let mut g = ArchitectureGraph::new();
+        let id = g.add_image(vec2(10.0, 20.0), source, 0.5);
+        if let Some(n) = g.node_mut(id) {
+            n.text = "图片说明".to_string();
+        }
+        let src = g.to_source();
+        assert!(src.contains("@image"), "源码应含 @image：{src}");
+        assert!(src.contains(source));
+
+        let back = ArchitectureGraph::from_source(&src);
+        let (_, node) = back.nodes().next().expect("往返后应有节点");
+        let im = node.image.as_ref().expect("往返后应保留图片");
+        assert_eq!(im.url, source);
+        assert_eq!(node.text, "图片说明");
+
+        let svg = back.to_svg(&ArchitectureStyle::default(), false);
+        assert!(svg.contains("<image"), "SVG 应含图片");
+        // URL 里的 & 在 SVG 属性中转义为 &amp;。
+        let href = source.replace('&', "&amp;");
+        assert!(svg.contains(&href), "SVG 应含图片来源：{svg}");
+        assert!(svg.contains("图片说明"));
+
+        let json = back.to_json();
+        assert!(json.contains("\"image\""), "JSON 应含 image 字段");
+        assert!(json.contains(source));
+    }
+}

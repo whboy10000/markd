@@ -19,7 +19,7 @@ impl ArchitectureDialog {
         let mut family = first
             .as_ref()
             .and_then(|n| n.style.font_family.clone())
-            .unwrap_or_else(|| "阿里巴巴普惠体".to_string());
+            .unwrap_or_else(|| self.default_font_family.clone());
         let family_before = family.clone();
         let family_label = font_display_name(&family).to_string();
         let mut font_size = first
@@ -382,6 +382,8 @@ impl ArchitectureDialog {
         });
 
         if family != family_before {
+            // 无选中节点时也要记住选择，否则下一帧按钮会回退到默认字体。
+            self.default_font_family = family.clone();
             self.apply_text_style(|s| s.font_family = Some(family));
         }
         if font_size != size_before {
@@ -455,7 +457,7 @@ impl ArchitectureDialog {
         let mut family = first
             .as_ref()
             .and_then(|n| n.style.font_family.clone())
-            .unwrap_or_else(|| "思源黑体".to_string());
+            .unwrap_or_else(|| self.default_font_family.clone());
         let family_before = family.clone();
 
         let mut font_size = first
@@ -732,6 +734,8 @@ impl ArchitectureDialog {
             },
         );
         if family != family_before {
+            // 无选中节点时也要记住选择，否则下一帧按钮会回退到默认字体。
+            self.default_font_family = family.clone();
             self.apply_text_style(|s| s.font_family = Some(family));
         }
         if font_size != size_before {

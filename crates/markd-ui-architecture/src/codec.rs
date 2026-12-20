@@ -147,6 +147,10 @@ impl ArchitectureGraph {
                     }
                 }
             }
+            if let Some(image) = &node.image {
+                // 图床 URL 是一整行，splitn 保留全部内容。
+                lines.push(format!("@image {local} {}", image.url));
+            }
             // 文本节点尺寸/换行策略：与默认值不同的才写，保持老文档兼容。
             if !node.is_code_block && (!node.text_auto_size || !node.text_wrap) {
                 lines.push(format!(
@@ -343,6 +347,7 @@ impl ArchitectureGraph {
         let mut code_lines: Vec<(&str, String, bool, bool, String)> = Vec::new();
         let mut table_lines: Vec<(&str, usize, usize)> = Vec::new();
         let mut cell_lines: Vec<(&str, usize, usize, String)> = Vec::new();
+        let mut image_lines: Vec<(&str, String)> = Vec::new();
         let mut textopts_lines: Vec<(&str, bool, bool)> = Vec::new();
         let mut glyph_lines: Vec<(&str, crate::ShapeGlyph)> = Vec::new();
         let mut bpmn_lines: Vec<(&str, &str)> = Vec::new();
@@ -566,6 +571,20 @@ impl ArchitectureGraph {
                         table_lines.push((local, rows, cols));
                     }
                 }
+                Some("@image") => {
+                    let mut p = line.splitn(3, ' ');
+                    p.next();
+                    let (Some(local), Some(uri)) = (p.next(), p.next()) else {
+                        continue;
+                    };
+                    // 接受内嵌 data URI（本地）或 http(s) 图床地址（网络），避免把任意文本当图片。
+                    if uri.starts_with("data:image/")
+                        || uri.starts_with("http://")
+                        || uri.starts_with("https://")
+                    {
+                        image_lines.push((local, uri.to_string()));
+                    }
+                }
                 Some("@cell") => {
                     let mut p = line.splitn(5, ' ');
                     p.next();
@@ -743,6 +762,13 @@ impl ArchitectureGraph {
                     node.code_word_wrap = wrap;
                     node.text = text;
                 }
+            }
+        }
+        for (local, uri) in image_lines {
+            if let Some(id) = ids.get(local)
+                && let Some(node) = graph.node_mut(*id)
+            {
+                node.image = Some(crate::ArchImage::new(uri));
             }
         }
         for (local, rows, cols) in table_lines {

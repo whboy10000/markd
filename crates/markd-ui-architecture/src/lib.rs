@@ -14,6 +14,7 @@ mod codec;
 mod export;
 mod geometry;
 mod glyph;
+mod image_codec;
 mod model;
 mod rotate;
 mod style;
@@ -23,6 +24,10 @@ pub use canvas::*;
 pub use export::*;
 pub use geometry::*;
 pub use glyph::*;
+pub use image_codec::{
+    MAX_WIDTH, ProcessedImage, SvgConvertJob, decode_image_uri, process_image, raster_to_svg,
+    start_svg_convert, svg_to_data_uri,
+};
 pub use model::*;
 pub use rotate::{rotate_point, rotate_point_by, rotate_shape, rotate_shape_range, shape_count};
 pub use style::*;

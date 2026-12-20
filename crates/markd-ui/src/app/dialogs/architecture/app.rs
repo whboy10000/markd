@@ -29,6 +29,7 @@ impl MarkdApp {
             icon_cache,
             recent_colors,
             recent_fonts: Vec::new(),
+            default_font_family: "阿里巴巴普惠体".to_string(),
             format_brush,
             shape_tool,
             connector_tool,
@@ -42,6 +43,12 @@ impl MarkdApp {
             watermark,
             table_dialog: None,
             template_dialog: false,
+            latex_dialog: None,
+            link_dialog: None,
+            image_notice: None,
+            image_menu_open: false,
+            image_task: None,
+            image_upload_task: None,
             open: true,
             detached: true,
             open_seq: seq,
@@ -94,6 +101,7 @@ impl MarkdApp {
             icon_cache,
             recent_colors,
             recent_fonts: Vec::new(),
+            default_font_family: "阿里巴巴普惠体".to_string(),
             format_brush,
             shape_tool,
             connector_tool,
@@ -107,6 +115,12 @@ impl MarkdApp {
             watermark,
             table_dialog: None,
             template_dialog: false,
+            latex_dialog: None,
+            link_dialog: None,
+            image_notice: None,
+            image_menu_open: false,
+            image_task: None,
+            image_upload_task: None,
             open: true,
             detached: true,
             open_seq: seq,
@@ -225,7 +239,7 @@ impl MarkdApp {
                     }
                 });
                 ui.separator();
-                d.draw_ribbon(ui, &style, &mut export_status);
+                d.draw_ribbon(ui, &style, &mut export_status, &self.config);
                 ui.separator();
 
                 // 先在外层量一次工作区尺寸：Horizontal 里 available_height 会被前一个子 UI 消耗，
@@ -933,6 +947,8 @@ impl MarkdApp {
                 d.draw_insert_modal(ui.ctx());
                 d.draw_table_modal(ui.ctx());
                 d.draw_template_modal(ui.ctx());
+                d.draw_latex_modal(ui.ctx());
+                d.draw_link_modal(ui.ctx());
             };
 
             if detached {

@@ -2,6 +2,7 @@
 //! 展示态给每行末尾补 `\n`，让区块底部多一行留白、看得更像代码框。
 
 use super::*;
+use egui::text::{ByteIndex, LayoutSection};
 
 /// 语言专属关键字表。配色族的通用表在这些语言上会漏色（Lua 的 `end`）
 /// 或误色（Dockerfile 的大写指令、LaTeX 正文里的 if/in/is），所以先按语言查，查不到再回落到族表。
@@ -887,4 +888,124 @@ pub(super) fn code_job_impl(
         job.append(" ", 0.0, theme.mono_fmt());
     }
     job
+}
+
+/// 部分源码模式（代码块编辑态）下，把超长内嵌数据行（架构图本地图片的
+/// `data:image/svg+xml;base64,...`，可达几千行）视觉折叠成一行摘要。
+///
+/// 关键约束：`LayoutJob::text` 必须与 TextEdit 缓冲区逐字节一致，否则光标/
+/// 选中会按下标错位。所以这里**不改动 text 的任何字符**，只把超长行中间段的
+/// section 用极小字号 + 负字距渲染：字符还在、位置仍对，但视觉上压成一条细线。
+/// 首尾各保留一段可读内容，形成 `@image n1 data:...base64,` + 细线 + `...尾`。
+const FOLD_LINE_THRESHOLD: usize = 240;
+const FOLD_KEEP_HEAD: usize = 42;
+const FOLD_KEEP_TAIL: usize = 16;
+/// 折叠段字号与字距：探测确认 0.1pt + -2.0 能把 6000 字符压成 1 行（13pt 时是 79 行）。
+const FOLD_FONT_SIZE: f32 = 0.1;
+const FOLD_LETTER_SPACING: f32 = -2.0;
+
+/// 找出每个超长 data URI 行里需要折叠的字节区间 `[head_end, tail_start)`。
+fn fold_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut line_byte = 0usize;
+    for line in text.split('\n') {
+        let chars: Vec<char> = line.chars().collect();
+        if chars.len() > FOLD_LINE_THRESHOLD
+            && (line.contains("data:image/") || line.contains(";base64,"))
+        {
+            let head_bytes: usize = chars[..FOLD_KEEP_HEAD.min(chars.len())]
+                .iter()
+                .map(|c| c.len_utf8())
+                .sum();
+            let tail_bytes: usize = chars[chars.len().saturating_sub(FOLD_KEEP_TAIL)..]
+                .iter()
+                .map(|c| c.len_utf8())
+                .sum();
+            let start = line_byte + head_bytes;
+            let end = line_byte + line.len() - tail_bytes;
+            if end > start {
+                ranges.push((start, end));
+            }
+        }
+        line_byte += line.len() + 1; // + '\n'
+    }
+    ranges
+}
+
+/// 在 `code_job_edit` 基础上折叠超长 data URI 行。文本不变，只改渲染格式。
+pub fn code_job_edit_folded(code: &str, lang: &str, theme: &Theme) -> LayoutJob {
+    let job = code_job_edit(code, lang, theme);
+    let ranges = fold_ranges(&job.text);
+    if ranges.is_empty() {
+        return job;
+    }
+
+    let mut folded_fmt = theme.mono_fmt();
+    folded_fmt.font_id.size = FOLD_FONT_SIZE;
+    folded_fmt.extra_letter_spacing = FOLD_LETTER_SPACING;
+    folded_fmt.color = theme.dim;
+
+    // 把每个 section 按折叠区间切成 [正常|折叠|正常|...]，逐字节覆盖原 text。
+    let mut sections = Vec::with_capacity(job.sections.len() + ranges.len() * 2);
+    for section in &job.sections {
+        let s = section.byte_range.start.0;
+        let e = section.byte_range.end.0;
+        let mut cursor = s;
+        for &(fs, fe) in &ranges {
+            if fe <= cursor || fs >= e {
+                continue;
+            }
+            let normal_end = fs.min(e);
+            if normal_end > cursor {
+                sections.push(LayoutSection {
+                    leading_space: if cursor == s {
+                        section.leading_space
+                    } else {
+                        0.0
+                    },
+                    byte_range: ByteIndex(cursor)..ByteIndex(normal_end),
+                    format: section.format.clone(),
+                });
+            }
+            let fold_start = fs.max(cursor);
+            let fold_end = fe.min(e);
+            if fold_end > fold_start {
+                sections.push(LayoutSection {
+                    leading_space: 0.0,
+                    byte_range: ByteIndex(fold_start)..ByteIndex(fold_end),
+                    format: folded_fmt.clone(),
+                });
+            }
+            cursor = fold_end;
+        }
+        if cursor < e {
+            sections.push(LayoutSection {
+                leading_space: 0.0,
+                byte_range: ByteIndex(cursor)..ByteIndex(e),
+                format: section.format.clone(),
+            });
+        }
+    }
+
+    let mut folded = job;
+    folded.sections = sections;
+    folded
+}
+
+/// 找出源码里被折叠的超长 data URI 行信息，供 UI 层在 galley 上叠加提示文字。
+/// 返回 `(行号, 该行 base64 字节数)`。行号按 `\n` 切分，与折叠后的 galley row 一一对应。
+pub fn fold_hint_lines(code: &str) -> Vec<(usize, usize)> {
+    let mut hints = Vec::new();
+    for (n, line) in code.split('\n').enumerate() {
+        let chars: Vec<char> = line.chars().collect();
+        if chars.len() > FOLD_LINE_THRESHOLD
+            && (line.contains("data:image/") || line.contains(";base64,"))
+        {
+            // 估算 base64 数据字节数（≈ 字符数 × 3/4），用于显示「128KB」。
+            let payload = line.split_once("base64,").map(|(_, b)| b).unwrap_or("");
+            let bytes = payload.len() * 3 / 4;
+            hints.push((n, bytes));
+        }
+    }
+    hints
 }

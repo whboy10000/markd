@@ -290,6 +290,99 @@ impl ArchitectureCanvas {
 
     /// 表格节点：画内部网格线与逐格文字（外框由节点绘制流程负责）。
     /// 网格线用浅灰细线；单元格文字居中，字号随节点样式与缩放。
+    /// 图片节点：把 data URI 解码成纹理（按 URI 缓存），画图片 + 底部可编辑文字。
+    /// 用 egui 的 ctx.data 做全局缓存，避免每帧重复解码 Base64/WebP。
+    pub(crate) fn draw_image(
+        painter: &egui::Painter,
+        rect: Rect,
+        node: &crate::ArchNode,
+        image: &crate::ArchImage,
+        style: &ArchitectureStyle,
+        zoom: f32,
+    ) {
+        const CACHE_ID: &str = "markd_architecture_image_textures";
+        let ctx = painter.ctx();
+
+        let caption_h = if node.text.trim().is_empty() {
+            0.0
+        } else {
+            26.0 * zoom
+        };
+        let img_rect = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - caption_h));
+
+        // 纹理缓存：key 用网络 URL。必须先只读查、再在闭包外加载+load_texture、
+        // 最后才写回——在 data_mut 闭包里调 load_texture 会重入 ctx 锁导致死锁。
+        let uri = image.url.clone();
+        let cache_id = egui::Id::unique(CACHE_ID);
+        let cached = ctx.data(|d| {
+            d.get_temp::<HashMap<String, egui::TextureHandle>>(cache_id)
+                .and_then(|m| m.get(&uri).cloned())
+        });
+        let tex = if let Some(h) = cached {
+            Some(h)
+        } else {
+            let decoded = if uri.starts_with("data:image/") {
+                crate::decode_image_uri(&uri)
+            } else {
+                markd_core_media::image_host::fetch_remote_image(&uri)
+            };
+            match decoded {
+                Some(color) => {
+                    let handle = ctx.load_texture(
+                        format!("arch_img_{:x}", {
+                            use std::hash::{Hash, Hasher};
+                            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                            uri.hash(&mut hasher);
+                            hasher.finish()
+                        }),
+                        color,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    ctx.data_mut(|d| {
+                        let map = d
+                            .get_temp_mut_or_default::<HashMap<String, egui::TextureHandle>>(
+                                cache_id,
+                            );
+                        map.insert(uri, handle.clone());
+                    });
+                    Some(handle)
+                }
+                None => None,
+            }
+        };
+
+        if let Some(tex) = tex {
+            let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            painter.image(tex.id(), img_rect, uv, egui::Color32::WHITE);
+        } else {
+            // 解码失败：画占位提示。
+            painter.rect_filled(img_rect, 4.0, Color32::from_gray(230));
+            painter.text(
+                img_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "图片解码失败",
+                FontId::proportional(13.0),
+                Color32::from_gray(120),
+            );
+        }
+
+        // 底部文字：复用 node.text，双击可编辑。
+        if caption_h > 0.0 {
+            let text = node.text.trim();
+            let color = node.style.text_color.unwrap_or(style.text);
+            let font = FontId::new(
+                node.style.font_size.unwrap_or(style.font_size).max(8.0) * zoom,
+                arch_font_family(node.style.font_family.as_deref()),
+            );
+            let galley = painter.layout(text.to_string(), font, color, img_rect.width());
+            let pos = pos2(
+                rect.center().x - galley.size().x * 0.5,
+                rect.bottom() - caption_h + 2.0,
+            );
+            painter.galley(pos, galley, color);
+        }
+    }
+
     pub(crate) fn draw_table(
         painter: &egui::Painter,
         rect: Rect,
@@ -366,6 +459,11 @@ impl ArchitectureCanvas {
 
         if let Some(table) = &node.table {
             Self::draw_table(painter, rect, node, table, style, zoom);
+            return;
+        }
+
+        if let Some(image) = &node.image {
+            Self::draw_image(painter, rect, node, image, style, zoom);
             return;
         }
 
@@ -925,9 +1023,9 @@ impl ArchitectureCanvas {
             }
 
             // 编辑中的节点只显示 TextEdit，不再画静态文字，避免双层文字；
-            // 表格例外：编辑单个单元格时其它格仍要画（正在编辑的那格会被浮层盖住）。
-            let is_table = node.table.is_some();
-            if (editing_id != Some(id) || is_table) && !dataviz_no_text {
+            // 表格/图片例外：编辑单元格或底部文字时，表格/图片本身仍要画。
+            let is_table_or_image = node.table.is_some() || node.image.is_some();
+            if (editing_id != Some(id) || is_table_or_image) && !dataviz_no_text {
                 Self::draw_node_text(&painter, text_rect, node, style, canvas.zoom);
             }
 

@@ -436,6 +436,9 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:layout-2-line" => "layout-2-line.svg",
         "arch:layout-grid-2-line" => "layout-grid-2-line.svg",
         "arch:code-s-slash-line" => "code-s-slash-line.svg",
+        "arch:tex" => "tex.svg",
+        "arch:link-m" => "link-m.svg",
+        "arch:image-line" => "image-line.svg",
     }
 }
 
@@ -686,6 +689,9 @@ mod tests {
             "arch:layout-2-line",      // 模板
             "arch:layout-grid-2-line", // 表格
             "arch:code-s-slash-line",  // 代码块
+            "arch:tex",                // 公式
+            "arch:link-m",             // 链接
+            "arch:image-line",         // 图片
         ] {
             let bytes =
                 architecture_icon_bytes(key).unwrap_or_else(|| panic!("{key} 应编译期嵌入"));

@@ -1065,10 +1065,16 @@ impl ArchitectureCanvas {
                                 cell: Some((row, col)),
                             });
                         } else {
+                            // 图片节点：文字在底部，编辑浮层贴到底部区域。
+                            let edit_pos = if node.image.is_some() {
+                                vec2(node.pos.x, node.pos.y + node.size.y - 26.0)
+                            } else {
+                                node.pos
+                            };
                             self.editing = Some(TextEditState {
                                 id,
                                 buffer: node.text.clone(),
-                                pos: self.world_to_screen(rect.min, node.pos),
+                                pos: self.world_to_screen(rect.min, edit_pos),
                                 cell: None,
                             });
                         }

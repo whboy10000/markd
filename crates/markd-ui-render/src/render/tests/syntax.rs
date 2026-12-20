@@ -223,3 +223,100 @@ fn code_job_keeps_raw_text_and_colors_keywords() {
     // 展示态：末尾多补一个换行，当作代码框的底部留白
     assert_eq!(code_job(src, "rust", &theme).text, format!("{src}\n"));
 }
+
+/// 回归：部分源码模式下超长 data URI 折叠。
+/// ① 折叠后 galley 行数大幅下降（几千行→约 1 行）；② 文本逐字节不变（光标不错位）。
+#[test]
+fn folded_data_uri_is_one_row_with_identical_text() {
+    let theme = Theme::get(ThemeKind::Dark);
+    let ctx = egui::Context::default();
+    let base64: String = std::iter::repeat_n('A', 6000).collect();
+    let src = format!(
+        "@node n0 100 200 260 180 rect 节点\n@image n0 data:image/svg+xml;base64,{base64}\n@edge n0 n1"
+    );
+
+    let result = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let result2 = result.clone();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 900.0),
+        )),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |ui| {
+        let normal = super::code_job_edit(&src, "architecture", &theme);
+        let folded = super::code_job_edit_folded(&src, "architecture", &theme);
+        let mut njob = normal.clone();
+        njob.wrap.max_width = 700.0;
+        let mut fjob = folded.clone();
+        fjob.wrap.max_width = 700.0;
+        let nrows = ui.fonts_mut(|f| f.layout_job(njob)).rows.len();
+        let frows = ui.fonts_mut(|f| f.layout_job(fjob)).rows.len();
+        *result2.lock().unwrap() = Some((nrows, frows, folded.text));
+    });
+    out.textures_delta.clear();
+
+    let (nrows, frows, folded_text) = result.lock().unwrap().clone().unwrap();
+    println!("折叠前 {nrows} 行 → 折叠后 {frows} 行");
+    assert!(nrows > 40, "未折叠应铺很多行，实际 {nrows}");
+    assert!(frows <= 5, "折叠后应压成几行，实际 {frows}");
+    assert_eq!(folded_text, src, "折叠不能改文本，否则光标错位");
+}
+
+/// 折叠段的 section 必须用极小字号，且首尾保留可读字号；文本分段仍完整覆盖原文。
+#[test]
+fn folded_sections_keep_text_and_shrink_only_middle() {
+    let theme = Theme::get(ThemeKind::Dark);
+    let base64: String = std::iter::repeat_n('B', 3000).collect();
+    let line = format!("@image n0 data:image/svg+xml;base64,{base64}");
+    let job = super::code_job_edit_folded(&line, "architecture", &theme);
+
+    // 分段拼起来必须等于原文本（逐字节覆盖，无重叠无遗漏）。
+    let mut rebuilt = String::new();
+    for sec in &job.sections {
+        rebuilt.push_str(&job.text[sec.byte_range.start.0..sec.byte_range.end.0]);
+    }
+    assert_eq!(rebuilt, line, "折叠 section 必须完整覆盖原文");
+
+    // 必须有一个极小字号的折叠段，且其字节数远大于首尾保留段。
+    let tiny: Vec<_> = job
+        .sections
+        .iter()
+        .filter(|s| s.format.font_id.size < 1.0)
+        .collect();
+    assert!(!tiny.is_empty(), "应有极小字号的折叠段");
+    let tiny_bytes: usize = tiny
+        .iter()
+        .map(|s| s.byte_range.end.0 - s.byte_range.start.0)
+        .sum();
+    assert!(
+        tiny_bytes > 2000,
+        "折叠段应覆盖中间几千字符，实际 {tiny_bytes}"
+    );
+    // 开头前缀仍是正常字号（可读）。
+    let head = job.sections.first().unwrap();
+    assert!(
+        head.format.font_id.size > 8.0,
+        "开头前缀应保持可读字号，实际 {}",
+        head.format.font_id.size
+    );
+}
+
+/// 折叠提示信息：给出超长 data URI 的行号和估算字节数，供 UI 叠加「内嵌图片 N KB」。
+#[test]
+fn fold_hint_lines_reports_line_and_size() {
+    let base64: String = std::iter::repeat_n('A', 4096).collect();
+    let src = format!(
+        "@node n0 100 200 260 180 rect 节点\n@image n0 data:image/svg+xml;base64,{base64}\n@edge n0 n1"
+    );
+    let hints = super::fold_hint_lines(&src);
+    assert_eq!(hints.len(), 1, "应只识别一行超长 data URI");
+    let (line, bytes) = hints[0];
+    assert_eq!(line, 1, "超长行是第 2 行（0-based 1）");
+    assert!(bytes > 2000, "base64 4096 字符应约 3072 字节，实际 {bytes}");
+
+    // 短行不应被识别。
+    let short = "@image n0 data:image/svg+xml;base64,QUJD";
+    assert!(super::fold_hint_lines(short).is_empty());
+}

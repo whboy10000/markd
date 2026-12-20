@@ -1292,6 +1292,19 @@ pub fn show_editor(
                                     job.wrap.max_width = wrap;
                                     ui.fonts_mut(|f| f.layout_job(job))
                                 };
+                            // 图表（architecture）的部分源码模式：本地图片是几千行的
+                            // data:image/svg+xml;base64 单行，按视口宽度软换行会铺满屏幕。
+                            // 折叠版把它压成一行摘要；text 与缓冲区逐字节一致，光标不错位。
+                            let mut diagram_layouter =
+                                |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                                    let mut job = render::code_job_edit_folded(
+                                        buf.as_str(),
+                                        code_lang,
+                                        theme,
+                                    );
+                                    job.wrap.max_width = wrap;
+                                    ui.fonts_mut(|f| f.layout_job(job))
+                                };
                             let mut heading_marker: Option<(String, egui::FontId)> = None;
                             let mut te = TextEdit::multiline(&mut active_buf)
                                 .id(id)
@@ -1354,7 +1367,7 @@ pub fn show_editor(
                                         egui::FontFamily::Monospace,
                                     ))
                                     .text_color(theme.text)
-                                    .layouter(&mut code_layouter)
+                                    .layouter(&mut diagram_layouter)
                                     .frame(
                                         egui::Frame::NONE
                                             .fill(theme.code_bg)
@@ -2134,6 +2147,33 @@ pub fn show_editor(
                                 }
                                 (out, row)
                             };
+
+                            // 图表部分源码模式：折叠后的超长 data URI 行右侧叠加一个
+                            // 提示标签「[内嵌图片 128KB]」，让用户知道这里藏了图片、多大。
+                            // 提示只画在 painter 上，不进缓冲区 → 光标/文本完全不受影响。
+                            if matches!(edit_kind, EditKind::Diagram(_)) {
+                                for (line, bytes) in render::fold_hint_lines(&active_buf) {
+                                    if let Some(placed) = out.galley.rows.get(line) {
+                                        let kb = bytes / 1024;
+                                        let label = if kb > 0 {
+                                            format!("[内嵌图片 {kb} KB]")
+                                        } else {
+                                            "[内嵌图片]".to_string()
+                                        };
+                                        let x = out.galley_pos.x + placed.row.size.x + 10.0;
+                                        let y = out.galley_pos.y + placed.pos.y
+                                            + placed.row.size.y * 0.5;
+                                        ui.painter().text(
+                                            egui::pos2(x, y),
+                                            egui::Align2::LEFT_CENTER,
+                                            label,
+                                            egui::FontId::proportional(theme.body * 0.85),
+                                            theme.accent,
+                                        );
+                                    }
+                                }
+                            }
+
                             // 编辑态里 Cmd/Ctrl+单击链接才打开；普通点击只把光标
                             // 放进链接，并露出 `[标签](地址)` 源码供修改。
                             if out.response.response.clicked()

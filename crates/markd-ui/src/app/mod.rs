@@ -280,6 +280,8 @@ struct ArchitectureDialog {
     /// 字体类型下拉里的“最近使用字体”：存 node.style.font_family 的原值
     /// （含系统字体的 "sys:" 前缀），选中时去重置顶，上限 8 个。
     recent_fonts: Vec<String>,
+    /// 无选中节点时字体栏显示的默认字体；选中字体时同步更新，新建节点沿用。
+    default_font_family: String,
     /// 格式刷暂存的节点样式覆盖。
     format_brush: Option<markd_ui_architecture::NodeStyleOverride>,
     /// Ribbon 工具下拉的当前状态。
@@ -305,6 +307,18 @@ struct ArchitectureDialog {
     table_dialog: Option<crate::app::dialogs::architecture::TableDialogState>,
     /// 模板按钮弹窗：暂时占位，业务后续补充。
     template_dialog: bool,
+    /// 公式弹窗：None=未打开；Some 存当前 LaTeX 源码。
+    latex_dialog: Option<crate::app::dialogs::architecture::LatexDialogState>,
+    /// 链接弹窗：None=未打开；Some 存当前输入的链接。
+    link_dialog: Option<String>,
+    /// 图片操作提示（上传/解码错误），显示在 Ribbon 下方。
+    image_notice: Option<String>,
+    /// 图片菜单：点击图片按钮后弹出「上传本地图片 / 上传网络图片」两个选项。
+    image_menu_open: bool,
+    /// 后台 SVG 矢量化任务：None=空闲；Some 时 UI 显示进度并轮询结果（本地图片）。
+    image_task: Option<markd_ui_architecture::SvgConvertJob>,
+    /// 后台图床上传任务：None=空闲；Some 时 UI 显示进度并轮询结果（网络图片）。
+    image_upload_task: Option<crate::app::dialogs::architecture::ImageUploadJob>,
 }
 
 /// 插入思维导图弹窗：左边是缩进大纲，右边是实时预览。

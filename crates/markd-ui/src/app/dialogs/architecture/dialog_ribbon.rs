@@ -16,6 +16,23 @@ pub(crate) fn lighten_scrollbar_bg(base: egui::Color32) -> egui::Color32 {
     egui::Color32::from_rgb(mix(base.r()), mix(base.g()), mix(base.b()))
 }
 
+/// 校验「上传网络图片」所需的图床配置：未选择平台 / 字段不全都给出可操作的提示。
+pub(crate) fn validate_network_host(
+    config: &crate::workspace::Config,
+) -> Result<crate::image_host::ImageHostConfig, String> {
+    use crate::image_host;
+    if !config.image_host.is_enabled() {
+        return Err("请先在「设置 → 图像 → 平台」配置图床，才能上传网络图片。".to_string());
+    }
+    let cfg = image_host::ImageHostConfig::from_config(config);
+    if let Err(e) = cfg.validate() {
+        return Err(format!(
+            "图床配置不完整：{e}（请到「设置 → 图像 → 平台」补全）"
+        ));
+    }
+    Ok(cfg)
+}
+
 impl ArchitectureDialog {
     /// 插入一个纯文本节点并立即进入内联编辑（文本按钮主体点击的处理）。
     /// 应用文本菜单当前策略作为默认值：尺寸默认"不自动调整"（下拉第一项），换行默认开启。
@@ -107,6 +124,7 @@ impl ArchitectureDialog {
         ui: &mut egui::Ui,
         style: &markd_ui_architecture::ArchitectureStyle,
         export_status: &mut Option<String>,
+        config: &crate::workspace::Config,
     ) {
         let button_count: usize = match self.ribbon_tab {
             0 => 8,
@@ -791,17 +809,39 @@ impl ArchitectureDialog {
                                 } else if kind == InsertKind::Template {
                                     // 模板用 layout-2-line 矢量图（上半图标下半文字）。
                                     Some("arch:layout-2-line")
+                                } else if kind == InsertKind::Latex {
+                                    // 公式用 tex.svg 矢量图（上半图标下半文字）。
+                                    Some("arch:tex")
+                                } else if kind == InsertKind::Link {
+                                    // 链接用 link-m.svg 矢量图（上半图标下半文字）。
+                                    Some("arch:link-m")
+                                } else if kind == InsertKind::Image {
+                                    // 图片用 image-line.svg 矢量图（上半图标下半文字）。
+                                    Some("arch:image-line")
                                 } else {
                                     None
                                 };
                                 let clicked_button = if let Some(icon) = svg_icon {
+                                    let label = if kind == InsertKind::Latex {
+                                        "公式"
+                                    } else {
+                                        kind.label()
+                                    };
+                                    // 链接/图片按钮文字稍大一些（之前字形太小）。
+                                    let font_size =
+                                        if matches!(kind, InsertKind::Link | InsertKind::Image) {
+                                            13.0
+                                        } else {
+                                            INSERT_FONT_SIZE
+                                        };
                                     svg_ribbon_button_sized(
                                         ui,
                                         &mut self.icon_cache,
                                         icon,
-                                        kind.label(),
+                                        label,
                                         insert_size,
                                         true,
+                                        font_size,
                                     )
                                 } else {
                                     ribbon_button_sized(
@@ -842,24 +882,18 @@ impl ArchitectureDialog {
                                 } else if kind == InsertKind::Template {
                                     // 模板按钮弹占位窗，业务后续补充。
                                     self.template_dialog = true;
+                                } else if kind == InsertKind::Latex {
+                                    // 公式按钮弹源码+预览窗。
+                                    self.latex_dialog = Some(Default::default());
+                                } else if kind == InsertKind::Link {
+                                    // 链接按钮弹链接输入窗。
+                                    self.link_dialog = Some(String::new());
                                 } else if kind == InsertKind::CodeBlock {
                                     self.apply_insert(InsertKind::CodeBlock, "", None);
                                 } else if kind == InsertKind::Image {
-                                    if let Some(path) = rfd::FileDialog::new()
-                                        .set_title("选择图片")
-                                        .add_filter(
-                                            "图片",
-                                            &["png", "jpg", "jpeg", "gif", "webp", "svg"],
-                                        )
-                                        .pick_file()
-                                    {
-                                        let label = path
-                                            .file_name()
-                                            .map(|name| name.to_string_lossy().to_string())
-                                            .unwrap_or_else(|| "图片".to_string());
-                                        let text = format!("图片：{label}");
-                                        self.apply_insert(InsertKind::Image, &text, None);
-                                    }
+                                    // 弹出两个选项：上传本地图片（转 SVG 内嵌）/ 上传网络图片（图床）。
+                                    self.image_menu_open = true;
+                                    self.image_notice = None;
                                 } else {
                                     self.insert_kind = Some(kind);
                                     self.insert_text = kind.default_text().to_string();
@@ -962,6 +996,178 @@ impl ArchitectureDialog {
                 },
             );
         });
+        // 图片菜单：点击图片按钮后弹出两个选项。
+        // 用局部变量收集选择，避免闭包内借用 self。
+        let mut pick_local = false;
+        let mut pick_network = false;
+        if self.image_menu_open {
+            let mut open = self.image_menu_open;
+            egui::Window::new("插入图片")
+                .id(egui::Id::NULL.with("arch_image_menu"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_size(egui::vec2(360.0, 160.0))
+                .show(ui.ctx(), |ui| {
+                    // 引导用户优先用图床：本地转 SVG 对照片失真严重、体积也大。
+                    ui.label(
+                        egui::RichText::new("推荐：上传到图床，画质不失真、单文件分享更轻")
+                            .size(style.font_size * 0.95)
+                            .color(style.text.gamma_multiply(0.7)),
+                    );
+                    ui.add_space(6.0);
+                    if ui
+                        .add_sized(
+                            egui::vec2(340.0, 30.0),
+                            egui::Button::new(
+                                egui::RichText::new("上传网络图片（推荐）").size(style.font_size),
+                            ),
+                        )
+                        .clicked()
+                    {
+                        pick_network = true;
+                    }
+                    ui.add_space(4.0);
+                    if ui
+                        .add_sized(
+                            egui::vec2(340.0, 30.0),
+                            egui::Button::new(
+                                egui::RichText::new("上传本地图片").size(style.font_size * 0.95),
+                            ),
+                        )
+                        .clicked()
+                    {
+                        pick_local = true;
+                    }
+                    ui.label(
+                        egui::RichText::new("本地图片会转成 SVG，照片类可能失真、体积变大")
+                            .size(style.font_size * 0.85)
+                            .color(style.text.gamma_multiply(0.7)),
+                    );
+                });
+            self.image_menu_open = open;
+        }
+        if pick_local {
+            self.image_menu_open = false;
+            if let Some(path) = rfd::FileDialog::new()
+                .set_title("选择本地图片")
+                .add_filter("图片", &["png", "jpg", "jpeg", "gif", "webp"])
+                .pick_file()
+            {
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        self.image_task = Some(markd_ui_architecture::start_svg_convert(bytes));
+                        self.image_notice = None;
+                    }
+                    Err(err) => self.image_notice = Some(format!("读取图片失败：{err}")),
+                }
+            }
+        }
+        if pick_network {
+            self.image_menu_open = false;
+            if let Some(path) = rfd::FileDialog::new()
+                .set_title("选择要上传到图床的图片")
+                .add_filter("图片", &["png", "jpg", "jpeg", "gif", "webp"])
+                .pick_file()
+            {
+                self.start_network_image_upload(&path, config);
+            }
+        }
+
+        // 后台 SVG 矢量化（本地图片）：每帧轮询，完成即插入节点。
+        let task = self.image_task.take();
+        if let Some(task) = task {
+            match task.take_result() {
+                Some(Ok((svg, aspect))) => {
+                    let uri = markd_ui_architecture::svg_to_data_uri(&svg);
+                    self.canvas
+                        .add_image_at_center(&mut self.graph, uri, aspect);
+                    self.image_notice = None;
+                }
+                Some(Err(err)) => self.image_notice = Some(err),
+                None => {
+                    let p = task.progress();
+                    ui.horizontal(|ui| {
+                        ui.label("图片矢量化中…");
+                        ui.add(
+                            egui::ProgressBar::new(p)
+                                .show_percentage()
+                                .desired_width(180.0),
+                        );
+                    });
+                    ui.ctx().request_repaint();
+                    self.image_task = Some(task);
+                }
+            }
+        }
+
+        // 后台图床上传（网络图片）：每帧轮询，完成即插入网络图片节点。
+        let upload = self.image_upload_task.take();
+        if let Some(upload) = upload {
+            match upload.take_result() {
+                Some(Ok(url)) => {
+                    // 图床 URL 不含宽高比信息，给默认比例；渲染时按图片实际比例显示。
+                    self.canvas
+                        .add_image_at_center(&mut self.graph, url.clone(), 0.6);
+                    self.image_notice = None;
+                }
+                Some(Err(err)) => self.image_notice = Some(err),
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("正在上传图片到图床…");
+                    });
+                    ui.ctx().request_repaint();
+                    self.image_upload_task = Some(upload);
+                }
+            }
+        }
+
+        if let Some(notice) = &self.image_notice {
+            ui.colored_label(egui::Color32::RED, notice);
+        }
+    }
+
+    /// 启动后台图床上传（网络图片选项）：先检查配置，未配置则提示去设置。
+    fn start_network_image_upload(
+        &mut self,
+        path: &std::path::Path,
+        config: &crate::workspace::Config,
+    ) {
+        use crate::image_host;
+        let host_cfg = match validate_network_host(config) {
+            Ok(cfg) => cfg,
+            Err(msg) => {
+                self.image_notice = Some(msg);
+                return;
+            }
+        };
+        let name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "image.png".to_string());
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.image_notice = Some(format!("读取图片失败：{e}"));
+                return;
+            }
+        };
+        let job = ImageUploadJob {
+            busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            result: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        };
+        let busy = job.busy.clone();
+        let result = job.result.clone();
+        std::thread::spawn(move || {
+            let outcome = image_host::upload(&host_cfg, &name, &bytes);
+            if let Ok(mut slot) = result.lock() {
+                *slot = Some(outcome);
+            }
+            busy.store(false, std::sync::atomic::Ordering::Relaxed);
+        });
+        self.image_upload_task = Some(job);
+        self.image_notice = None;
     }
 
     pub(crate) fn selected_style_nodes(&self) -> Vec<markd_ui_architecture::NodeId> {

@@ -15,7 +15,7 @@ mod shapes;
 mod typography_widgets;
 
 #[allow(unused_imports)]
-pub(crate) use dialog_ribbon::lighten_scrollbar_bg;
+pub(crate) use dialog_ribbon::{lighten_scrollbar_bg, validate_network_host};
 pub(crate) use icons::*;
 pub(crate) use ribbon_widgets::*;
 pub(crate) use shape_icons::*;
@@ -94,6 +94,33 @@ pub(crate) enum ToolsAction {
     ConnectorPoint,
     ToggleRepeatConnector,
     ToggleAutoAvoid,
+}
+
+/// 后台图床上传任务：主线程轮询 progress/result，完成后插入网络图片节点。
+#[derive(Clone, Debug)]
+pub(crate) struct ImageUploadJob {
+    pub busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub result: std::sync::Arc<std::sync::Mutex<Option<Result<String, String>>>>,
+}
+
+impl ImageUploadJob {
+    pub fn take_result(&self) -> Option<Result<String, String>> {
+        self.result.lock().ok()?.take()
+    }
+}
+
+/// 公式弹窗的状态：当前 LaTeX 源码。
+#[derive(Clone, Debug)]
+pub(crate) struct LatexDialogState {
+    pub source: String,
+}
+
+impl Default for LatexDialogState {
+    fn default() -> Self {
+        Self {
+            source: "$$E = mc^2$$".to_string(),
+        }
+    }
 }
 
 /// 插入表格弹窗的状态：用户待确认的行列数。

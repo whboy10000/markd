@@ -34,6 +34,14 @@ impl ArchitectureCanvas {
             .map(|e| (e.target, e.index, e.buffer.as_str()))
     }
 
+    /// 当前普通/图片文字编辑态：(节点 id, 缓冲)。供测试断言双击进入编辑。
+    pub fn editing_text_info(&self) -> Option<(crate::NodeId, &str)> {
+        self.editing
+            .as_ref()
+            .filter(|e| e.cell.is_none())
+            .map(|e| (e.id, e.buffer.as_str()))
+    }
+
     /// 当前表格单元格编辑态：(节点 id, 行, 列, 缓冲)。供测试断言双击命中了正确单元格。
     pub fn editing_cell_info(&self) -> Option<(crate::NodeId, usize, usize, &str)> {
         self.editing
@@ -478,6 +486,25 @@ impl ArchitectureCanvas {
         let rows_f = rows as f32;
         self.push_history(graph);
         let id = graph.add_table(world - vec2(cols_f * 65.0, rows_f * 22.0), rows, cols);
+        self.select_single(id);
+        id
+    }
+
+    /// 在视图中心插入图片节点（内嵌 data URI）。aspect 为高/宽比。
+    pub fn add_image_at_center(
+        &mut self,
+        graph: &mut ArchitectureGraph,
+        data_uri: impl Into<String>,
+        aspect: f32,
+    ) -> NodeId {
+        let (min, center) = self
+            .last_rect
+            .map(|r| (r.min, r.center()))
+            .unwrap_or((Pos2::ZERO, pos2(500.0, 300.0)));
+        let world = self.screen_to_world(min, center);
+        let h = (260.0 * aspect).clamp(60.0, 520.0) + 26.0;
+        self.push_history(graph);
+        let id = graph.add_image(world - vec2(130.0, h * 0.5), data_uri, aspect);
         self.select_single(id);
         id
     }
