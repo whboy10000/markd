@@ -4,7 +4,9 @@
 pub(crate) use super::*;
 
 mod app;
+mod dialog_chart;
 mod dialog_insert;
+mod dialog_map;
 mod dialog_ribbon;
 mod dialog_status;
 mod dialog_typography;
@@ -109,17 +111,103 @@ impl ImageUploadJob {
     }
 }
 
-/// 公式弹窗的状态：当前 LaTeX 源码。
+/// 公式弹窗的状态：当前 LaTeX 源码；编辑已有公式节点时带节点 id。
 #[derive(Clone, Debug)]
 pub(crate) struct LatexDialogState {
     pub source: String,
+    pub node: Option<markd_ui_architecture::NodeId>,
 }
 
 impl Default for LatexDialogState {
     fn default() -> Self {
         Self {
-            source: "$$E = mc^2$$".to_string(),
+            source: "E = mc^2".to_string(),
+            node: None,
         }
+    }
+}
+
+/// 图表弹窗状态：新建（node=None）或编辑已有节点。
+#[derive(Clone, Debug)]
+pub(crate) struct ChartDialogState {
+    pub node: Option<markd_ui_architecture::NodeId>,
+    pub kind: markd_ui_architecture::ChartKind,
+    pub title: String,
+    pub data: String,
+}
+
+impl ChartDialogState {
+    pub fn new(kind: markd_ui_architecture::ChartKind) -> Self {
+        Self {
+            node: None,
+            kind,
+            title: kind.default_title().to_string(),
+            data: kind.default_data().to_string(),
+        }
+    }
+
+    pub fn from_node(
+        node: markd_ui_architecture::NodeId,
+        chart: &markd_ui_architecture::ArchChart,
+    ) -> Self {
+        Self {
+            node: Some(node),
+            kind: chart.kind,
+            title: chart.title.clone(),
+            data: chart.data.clone(),
+        }
+    }
+
+    pub fn to_chart(&self) -> markd_ui_architecture::ArchChart {
+        markd_ui_architecture::ArchChart {
+            kind: self.kind,
+            title: self.title.clone(),
+            data: self.data.clone(),
+        }
+    }
+}
+/// 地图选择弹窗状态：新建（node=None）或更换已有地图节点。
+#[derive(Clone, Debug)]
+pub(crate) struct MapDialogState {
+    pub node: Option<markd_ui_architecture::NodeId>,
+    pub category: markd_ui_architecture::MapCategory,
+    pub selected: Option<String>,
+}
+
+impl MapDialogState {
+    pub fn new() -> Self {
+        Self {
+            node: None,
+            category: markd_ui_architecture::MapCategory::World,
+            selected: Some("world".to_string()),
+        }
+    }
+
+    pub fn from_node(
+        node: markd_ui_architecture::NodeId,
+        map: &markd_ui_architecture::ArchMap,
+    ) -> Self {
+        let mut category = markd_ui_architecture::MapCategory::World;
+        for c in markd_ui_architecture::MapCategory::ALL {
+            if markd_ui_architecture::map_catalog(c)
+                .iter()
+                .any(|e| e.id == map.map_id)
+            {
+                category = c;
+                break;
+            }
+        }
+        Self {
+            node: Some(node),
+            category,
+            selected: Some(map.map_id.clone()),
+        }
+    }
+}
+
+impl Default for MapDialogState {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -151,8 +239,6 @@ pub(crate) enum InsertKind {
     Link,
     Template,
     Image,
-    Mermaid,
-    MindMap,
     Chart,
     Note,
     Data,
@@ -172,8 +258,6 @@ impl InsertKind {
             Self::Link => "链接",
             Self::Template => "模板",
             Self::Image => "图片",
-            Self::Mermaid => "Mermaid绘图",
-            Self::MindMap => "思维导图",
             Self::Chart => "图表",
             Self::Note => "备注",
             Self::Data => "数据属性",
@@ -186,7 +270,7 @@ impl InsertKind {
     }
 
     #[allow(dead_code)]
-    pub(crate) fn all() -> [Self; 16] {
+    pub(crate) fn all() -> [Self; 14] {
         [
             Self::BlankPage,
             Self::CodeBlock,
@@ -194,8 +278,6 @@ impl InsertKind {
             Self::Link,
             Self::Template,
             Self::Image,
-            Self::Mermaid,
-            Self::MindMap,
             Self::Chart,
             Self::Note,
             Self::Data,
@@ -215,8 +297,6 @@ impl InsertKind {
             Self::Link => "链",
             Self::Template => "模",
             Self::Image => "▧",
-            Self::Mermaid => "≋",
-            Self::MindMap => "树",
             Self::Chart => "▥",
             Self::Note => "▤",
             Self::Data => "数",
@@ -236,8 +316,6 @@ impl InsertKind {
             Self::Link => "https://example.com",
             Self::Template => "",
             Self::Image => "",
-            Self::Mermaid => "flowchart LR\n  A[客户端] --> B[网关] --> C[服务]",
-            Self::MindMap => "中心主题\n  分支一\n    子节点\n  分支二",
             Self::Chart => "季度营收\nQ1 120\nQ2 180\nQ3 240",
             Self::Note => "在此输入备注内容",
             Self::Data => "owner: team\nenv: prod\nversion: 1",
@@ -670,7 +748,7 @@ const LOCK_THEME: u32 = 1 << 17;
 
 #[derive(Clone, Copy)]
 pub(crate) enum ArrangeAction {
-    ZOrder(i32),
+    ZOrder(markd_ui_architecture::ZOrderMove),
     Group,
     Ungroup,
     FlipH,
@@ -729,31 +807,6 @@ impl QuickAction {
             Self::BlankPage => "空白页",
         }
     }
-}
-
-fn mindmap_source(text: &str) -> String {
-    let mut lines = Vec::new();
-    let mut stack: Vec<(usize, String)> = Vec::new();
-    for (index, raw) in text
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| !line.trim().is_empty())
-    {
-        let indent = raw.len() - raw.trim_start().len();
-        let label = raw.trim().replace(char::is_whitespace, "_");
-        let id = format!("n{index}");
-        let x = 420.0 + indent as f32 * 170.0;
-        let y = 120.0 + index as f32 * 78.0;
-        lines.push(format!("@node {id} {x} {y} 160 58 rounded {label}"));
-        while stack.last().is_some_and(|(depth, _)| *depth >= indent) {
-            stack.pop();
-        }
-        if let Some((_, parent)) = stack.last() {
-            lines.push(format!("@edge {parent} {id} bezier end -"));
-        }
-        stack.push((indent, id));
-    }
-    lines.join("\n")
 }
 
 fn remember_color(recent: &mut Vec<egui::Color32>, color: egui::Color32) {

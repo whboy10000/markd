@@ -374,10 +374,16 @@ pub(crate) fn styled_dropdown_button<R>(
         egui::StrokeKind::Inside,
     );
     let icon = 14.0;
+    // 无底部色条的按钮让图标在按钮内垂直居中；带色条时图标位于色条上方的剩余空间里。
+    let icon_y = if bottom_color.is_some() {
+        rect.top() + 9.0
+    } else {
+        rect.center().y
+    };
     cache.paint_ui(
         ui,
         egui::Rect::from_center_size(
-            egui::pos2(rect.left() + 14.0, rect.top() + 9.0),
+            egui::pos2(rect.left() + 14.0, icon_y),
             egui::vec2(icon, icon),
         ),
         icon_key,
@@ -751,8 +757,50 @@ pub(crate) fn lock_check(
     }
 }
 
-pub(crate) fn arrange_box(ui: &mut egui::Ui, lock_flags: u32) -> Option<ArrangeAction> {
-    use markd_ui_architecture::{AlignMode, NodeShape};
+/// 位置下拉菜单条目：左侧手绘层级图标 + 文字；禁用时置灰且不可点。
+fn z_menu_item(ui: &mut egui::Ui, glyph: &str, label: &str, enabled: bool) -> bool {
+    let width = ui.available_width().max(140.0);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 28.0), sense);
+    let visuals = ui.visuals();
+    let mut fg = visuals.widgets.active.fg_stroke.color;
+    if !enabled {
+        fg = fg.gamma_multiply(0.38);
+    }
+    let painter = ui.painter();
+    if enabled && response.hovered() {
+        painter.rect_filled(
+            rect.shrink2(egui::vec2(3.0, 1.0)),
+            3.0,
+            visuals.widgets.hovered.bg_fill,
+        );
+    }
+    let icon_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 19.0, rect.center().y),
+        egui::vec2(16.0, 16.0),
+    );
+    draw_ribbon_icon(painter, icon_rect, glyph, fg);
+    painter.text(
+        egui::pos2(rect.left() + 36.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(12.5),
+        fg,
+    );
+    enabled && response.clicked()
+}
+
+pub(crate) fn arrange_box(
+    ui: &mut egui::Ui,
+    lock_flags: u32,
+    can_front: bool,
+    can_back: bool,
+) -> Option<ArrangeAction> {
+    use markd_ui_architecture::{AlignMode, NodeShape, ZOrderMove};
     let mut action = None;
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ARRANGE_BOX_W, TYPO_BOX_H), egui::Sense::hover());
@@ -780,19 +828,100 @@ pub(crate) fn arrange_box(ui: &mut egui::Ui, lock_flags: u32) -> Option<ArrangeA
             let first = row * 4;
             for item in first..first + 4 {
                 match item {
-                    0 => arrange_menu_button(ui, "位置 ▾", "arrange_z", |ui| {
-                        ui.set_width(150.0);
-                        for (label, value) in [
-                            ("置于顶层", 100),
-                            ("置于底层", -100),
-                            ("上移一层", 1),
-                            ("下移一层", -1),
-                        ] {
-                            if ui.button(label).clicked() {
-                                action = Some(ArrangeAction::ZOrder(value));
-                            }
-                        }
-                    }),
+                    0 => {
+                        // 位置按钮：左图标（手绘层级图标）+ 中文字「位置」+ 右倒三角下拉按钮。
+                        let (response, _) = ui
+                            .push_id("arrange_z", |ui| {
+                                egui::containers::menu::MenuButton::from_button(
+                                    egui::Button::new("")
+                                        .min_size(egui::vec2(ARRANGE_BTN_W, ARRANGE_BTN_H))
+                                        .frame(false),
+                                )
+                                .ui(ui, |ui| {
+                                    ui.set_width(150.0);
+                                    let (header_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), 26.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    let fg = ui.visuals().widgets.active.fg_stroke.color;
+                                    let painter = ui.painter();
+                                    painter.text(
+                                        egui::pos2(
+                                            header_rect.left() + 6.0,
+                                            header_rect.center().y,
+                                        ),
+                                        egui::Align2::LEFT_CENTER,
+                                        "位置",
+                                        egui::FontId::proportional(13.0),
+                                        fg,
+                                    );
+                                    let pin_rect = egui::Rect::from_center_size(
+                                        egui::pos2(
+                                            header_rect.right() - 12.0,
+                                            header_rect.center().y,
+                                        ),
+                                        egui::vec2(14.0, 14.0),
+                                    );
+                                    draw_ribbon_icon(painter, pin_rect, "图钉", fg);
+                                    ui.separator();
+                                    for (glyph, label, enabled, mv) in [
+                                        ("置于顶层", "置于顶层", can_front, ZOrderMove::Front),
+                                        ("置于底层", "置于底层", can_back, ZOrderMove::Back),
+                                        ("上移一层", "上移一层", can_front, ZOrderMove::Forward),
+                                        ("下移一层", "下移一层", can_back, ZOrderMove::Backward),
+                                    ] {
+                                        if z_menu_item(ui, glyph, label, enabled) {
+                                            action = Some(ArrangeAction::ZOrder(mv));
+                                            ui.close();
+                                        }
+                                    }
+                                })
+                            })
+                            .inner;
+                        let rect = response.rect;
+                        let visuals = ui.visuals();
+                        let fill = if response.hovered() || response.clicked() {
+                            TYPO_TILE_ACTIVE
+                        } else {
+                            TYPO_TILE_BG
+                        };
+                        let painter = ui.painter();
+                        painter.rect_filled(rect, 3.0, fill);
+                        painter.rect_stroke(
+                            rect,
+                            3.0,
+                            egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color),
+                            egui::StrokeKind::Inside,
+                        );
+                        let fg = visuals.widgets.active.fg_stroke.color;
+                        let icon_rect = egui::Rect::from_center_size(
+                            egui::pos2(rect.left() + 9.0, rect.center().y),
+                            egui::vec2(14.0, 14.0),
+                        );
+                        draw_ribbon_icon(painter, icon_rect, "位置", fg);
+                        let caret_w = 13.0;
+                        let text_left = icon_rect.right() + 0.5;
+                        let text_right = rect.right() - caret_w;
+                        painter.text(
+                            egui::pos2((text_left + text_right) * 0.5, rect.center().y),
+                            egui::Align2::CENTER_CENTER,
+                            "位置",
+                            egui::FontId::proportional(11.0),
+                            fg,
+                        );
+                        // 右侧倒三角下拉箭头。
+                        let cx = rect.right() - 7.0;
+                        let cy = rect.center().y;
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![
+                                egui::pos2(cx - 3.2, cy - 1.8),
+                                egui::pos2(cx + 3.2, cy - 1.8),
+                                egui::pos2(cx, cy + 2.3),
+                            ],
+                            fg,
+                            egui::Stroke::NONE,
+                        ));
+                    }
                     1 => arrange_menu_button(ui, "组合 ▾", "arrange_group", |ui| {
                         ui.set_width(140.0);
                         if ui.button("组合").clicked() {
@@ -1260,4 +1389,168 @@ pub(crate) fn svg_ribbon_button_sized(
         fg,
     );
     enabled && response.clicked()
+}
+
+/// 图表下拉菜单里的两个选项：基础图示图表与金融级常用图表模板。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChartChoice {
+    Diagram,
+    Financial,
+}
+
+/// 菜单行左侧的小图标：图示图表是蓝底白柱状图，金融图表是深色底红绿 K 线。
+fn paint_chart_menu_icon(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    kind: ChartChoice,
+    bg: egui::Color32,
+) {
+    match kind {
+        ChartChoice::Diagram => {
+            painter.rect_filled(rect, 5.0, egui::Color32::from_rgb(0x3B, 0x9C, 0xF5));
+            let w = rect.width();
+            let white = egui::Color32::WHITE;
+            let bar_w = (w * 0.10).max(1.6);
+            let base_y = rect.bottom() - w * 0.24;
+            for (i, h) in [0.24f32, 0.46, 0.34].into_iter().enumerate() {
+                let x = rect.left() + w * (0.28 + i as f32 * 0.20);
+                painter.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(x - bar_w * 0.5, base_y - w * h),
+                        egui::pos2(x + bar_w * 0.5, base_y),
+                    ),
+                    1.0,
+                    white,
+                );
+            }
+            painter.line_segment(
+                [
+                    egui::pos2(rect.left() + w * 0.20, base_y + 1.0),
+                    egui::pos2(rect.right() - w * 0.18, base_y + 1.0),
+                ],
+                egui::Stroke::new(1.4, white),
+            );
+        }
+        ChartChoice::Financial => {
+            // 金融级常用图表：深色圆角底 + 红绿蜡烛线（K 线）。
+            let _ = bg;
+            let w = rect.width();
+            painter.rect_filled(rect, 5.0, egui::Color32::from_rgb(0x1E, 0x29, 0x3B));
+            let red = egui::Color32::from_rgb(0xF0, 0x4A, 0x4A);
+            let green = egui::Color32::from_rgb(0x2E, 0xA6, 0x6A);
+            let base_y = rect.bottom() - w * 0.18;
+            let body_w = (w * 0.16).max(2.0);
+            // (中心 x 比例, 实体上沿, 实体下沿, 最高, 最低, 颜色)
+            let candles = [
+                (0.28, 0.48, 0.72, 0.38, 0.80, green),
+                (0.50, 0.26, 0.52, 0.18, 0.62, red),
+                (0.72, 0.38, 0.64, 0.28, 0.74, green),
+            ];
+            for (xr, top, bot, high, low, color) in candles {
+                let cx = rect.left() + w * xr;
+                let y_top = rect.top() + w * top;
+                let y_bot = rect.top() + w * bot;
+                let y_high = rect.top() + w * high;
+                let y_low = rect.top() + w * low;
+                let _ = base_y;
+                painter.line_segment(
+                    [egui::pos2(cx, y_high), egui::pos2(cx, y_low)],
+                    egui::Stroke::new((w * 0.045).max(1.0), color),
+                );
+                painter.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(cx - body_w * 0.5, y_top),
+                        egui::pos2(cx + body_w * 0.5, y_bot),
+                    ),
+                    1.0,
+                    color,
+                );
+            }
+        }
+    }
+}
+
+/// 插入页「图表」下拉按钮：上半为编译期嵌入的 line-chart-line.svg 图标、
+/// 下半为文字「图表」；点击展开「图示图表 / 金融图表」两个选项。
+pub(crate) fn chart_dropdown_button(
+    ui: &mut egui::Ui,
+    cache: &mut markd_ui_icons::icons::IconCache,
+    size: egui::Vec2,
+) -> Option<ChartChoice> {
+    let mut choice = None;
+    let (response, _) = ui
+        .push_id("arch_insert_chart_dropdown", |ui| {
+            egui::containers::menu::MenuButton::from_button(
+                egui::Button::new("").min_size(size).frame(false),
+            )
+            .ui(ui, |ui| {
+                ui.set_width(176.0);
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 2.0);
+                for (item, label) in [
+                    (ChartChoice::Diagram, "图示图表"),
+                    (ChartChoice::Financial, "金融图表"),
+                ] {
+                    let (cell, resp) =
+                        ui.allocate_exact_size(egui::vec2(176.0, 34.0), egui::Sense::click());
+                    let visuals = ui.visuals().clone();
+                    let painter = ui.painter();
+                    if resp.hovered() {
+                        painter.rect_filled(cell, 4.0, visuals.widgets.hovered.bg_fill);
+                    }
+                    let icon_rect = egui::Rect::from_center_size(
+                        egui::pos2(cell.left() + 16.0, cell.center().y),
+                        egui::vec2(22.0, 22.0),
+                    );
+                    paint_chart_menu_icon(painter, icon_rect, item, visuals.window_fill);
+                    painter.text(
+                        egui::pos2(cell.left() + 34.0, cell.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        label,
+                        egui::FontId::proportional(13.0),
+                        visuals.widgets.active.fg_stroke.color,
+                    );
+                    if resp.clicked() {
+                        choice = Some(item);
+                        ui.close();
+                    }
+                }
+            })
+        })
+        .inner;
+    let rect = response.rect;
+    let visuals = ui.visuals();
+    let fg = visuals.widgets.active.fg_stroke.color;
+    let fill = if response.hovered() || response.is_pointer_button_down_on() {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        visuals.widgets.inactive.bg_fill
+    };
+    let stroke = egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color);
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5.0, fill);
+    painter.rect_stroke(rect, 5.0, stroke, egui::StrokeKind::Inside);
+    let icon_rect = egui::Rect::from_center_size(
+        rect.center_top() + egui::vec2(0.0, INSERT_ICON_SIZE * 0.5 + 3.0),
+        egui::vec2(INSERT_ICON_SIZE, INSERT_ICON_SIZE),
+    );
+    cache.paint_ui(ui, icon_rect, "arch:line-chart-line", INSERT_ICON_SIZE, fg);
+    painter.text(
+        egui::pos2(rect.center().x, rect.bottom() - 12.0),
+        egui::Align2::CENTER_CENTER,
+        "图表",
+        egui::FontId::proportional(INSERT_FONT_SIZE),
+        fg,
+    );
+    // 右下角小三角提示这是下拉按钮。
+    let caret_c = egui::pos2(rect.right() - 7.0, rect.bottom() - 9.0);
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            caret_c + egui::vec2(-3.0, -1.6),
+            caret_c + egui::vec2(3.0, -1.6),
+            caret_c + egui::vec2(0.0, 1.8),
+        ],
+        fg,
+        egui::Stroke::NONE,
+    ));
+    choice
 }

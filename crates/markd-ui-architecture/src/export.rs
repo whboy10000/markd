@@ -939,6 +939,81 @@ impl ArchitectureGraph {
             // 与画布 paint_nodes 一致：默认节点无背景色、深色线条框；预设节点用自己的配色。
             let fill = node.style.fill.unwrap_or(Color32::TRANSPARENT);
             let stroke = node.style.stroke.unwrap_or(style.text);
+            // 公式节点：外框 + RaTeX 公式三角网格转 SVG 矢量路径。
+            if let Some(source) = node.formula_source() {
+                let radius = node
+                    .style
+                    .corner_radius
+                    .unwrap_or(style.corner_radius)
+                    .min(w.min(h) * 0.5);
+                let surface = if fill.a() == 0 {
+                    style.background
+                } else {
+                    fill
+                };
+                out.push(format!(
+                    "<rect x=\"{x:.1}\" y=\"{y:.1}\" width=\"{w:.1}\" height=\"{h:.1}\" rx=\"{radius:.1}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"2.5\"/>",
+                    hex(surface),
+                    hex(stroke)
+                ));
+                let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
+                out.push(crate::formula::formula_svg(source, rect, node, style));
+                wrap_svg_rotation(
+                    &mut out,
+                    node_svg_start,
+                    rotation_deg,
+                    x + w / 2.0,
+                    y + h / 2.0,
+                );
+                continue;
+            }
+
+            // 地图节点：直接导出矢量轮廓路径（与画布 map_shapes 共用归一化几何），不画卡片外框。
+            if let Some(map) = &node.map {
+                let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
+                out.push(crate::map::map_svg(&map.map_id, rect, style));
+                wrap_svg_rotation(
+                    &mut out,
+                    node_svg_start,
+                    rotation_deg,
+                    x + w / 2.0,
+                    y + h / 2.0,
+                );
+                continue;
+            }
+
+            // 图表节点：纯原生图元转 SVG（与画布 chart_shapes 共用同一份绘制描述）。
+            if let Some(chart) = &node.chart {
+                let chart_fill = fill;
+                let radius = node
+                    .style
+                    .corner_radius
+                    .unwrap_or(style.corner_radius)
+                    .min(w.min(h) * 0.5);
+                let surface = if chart_fill.a() == 0 {
+                    crate::chart_surface(style)
+                } else {
+                    chart_fill
+                };
+                out.push(format!(
+                    "<rect x=\"{x:.1}\" y=\"{y:.1}\" width=\"{w:.1}\" height=\"{h:.1}\" rx=\"{radius:.1}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"2.5\"/>",
+                    hex(surface),
+                    hex(stroke)
+                ));
+                let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
+                for shape in crate::chart_shapes(chart, rect, style, 1.0) {
+                    out.push(chart_shape_svg(&shape));
+                }
+                wrap_svg_rotation(
+                    &mut out,
+                    node_svg_start,
+                    rotation_deg,
+                    x + w / 2.0,
+                    y + h / 2.0,
+                );
+                continue;
+            }
+
             // 图片节点：内嵌 data URI（本地）或图床 URL（网络），底部文字复用 node.text。
             if let Some(image) = &node.image {
                 if image.is_remote_url() || image.is_data_uri() {
@@ -1656,6 +1731,110 @@ fn escape_mermaid(s: &str) -> String {
 
 /// 把一个节点已经生成的 SVG 元素（out[start..]）包进 <g transform="rotate(...)">，
 /// 让导出图与画布上旋转后的节点一致。deg 为 None 或 0 时不动。
+fn chart_paint_attrs(fill: Option<egui::Color32>, stroke: Option<(f32, egui::Color32)>) -> String {
+    let mut attrs = String::new();
+    match fill {
+        Some(c) if c.a() > 0 => {
+            attrs.push_str(&format!(" fill=\"{}\"", hex(c)));
+            if c.a() < 255 {
+                attrs.push_str(&format!(" fill-opacity=\"{:.3}\"", c.a() as f32 / 255.0));
+            }
+        }
+        _ => attrs.push_str(" fill=\"none\""),
+    }
+    if let Some((w, c)) = stroke
+        && c.a() > 0
+    {
+        attrs.push_str(&format!(" stroke=\"{}\" stroke-width=\"{w:.2}\"", hex(c)));
+        if c.a() < 255 {
+            attrs.push_str(&format!(" stroke-opacity=\"{:.3}\"", c.a() as f32 / 255.0));
+        }
+    }
+    attrs
+}
+
+fn chart_points(points: &[egui::Pos2]) -> String {
+    points
+        .iter()
+        .map(|p| format!("{:.2},{:.2}", p.x, p.y))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 单个图表图元转 SVG 元素（导出与画布 chart_shapes 一一对应）。
+fn chart_shape_svg(shape: &crate::ChartShape) -> String {
+    use crate::ChartShape as S;
+    match shape {
+        S::Rect {
+            rect,
+            radius,
+            fill,
+            stroke,
+        } => format!(
+            "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" rx=\"{:.2}\"{}/>",
+            rect.min.x,
+            rect.min.y,
+            rect.width(),
+            rect.height(),
+            radius.min(rect.width().min(rect.height()) * 0.5),
+            chart_paint_attrs(*fill, *stroke)
+        ),
+        S::Polygon {
+            points,
+            fill,
+            stroke,
+        } => format!(
+            "<polygon points=\"{}\"{}/>",
+            chart_points(points),
+            chart_paint_attrs(Some(*fill), *stroke)
+        ),
+        S::Polyline { points, stroke } => format!(
+            "<polyline points=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{:.2}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+            chart_points(points),
+            hex(stroke.1),
+            stroke.0
+        ),
+        S::Circle {
+            center,
+            radius,
+            fill,
+            stroke,
+        } => format!(
+            "<circle cx=\"{:.2}\" cy=\"{:.2}\" r=\"{:.2}\"{}/>",
+            center.x,
+            center.y,
+            radius,
+            chart_paint_attrs(*fill, *stroke)
+        ),
+        S::Text {
+            pos,
+            text,
+            size,
+            color,
+            align,
+        } => {
+            let (anchor, dx) = match align.x() {
+                egui::Align::Min => ("start", 0.0),
+                egui::Align::Center => ("middle", 0.0),
+                egui::Align::Max => ("end", 0.0),
+            };
+            let baseline = match align.y() {
+                egui::Align::Min => pos.y + *size * 0.82,
+                egui::Align::Center => pos.y + *size * 0.35,
+                egui::Align::Max => pos.y,
+            };
+            format!(
+                "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"{anchor}\" font-family=\"sans-serif\" font-size=\"{:.2}\"{}/>",
+                pos.x + dx,
+                baseline,
+                size,
+                chart_paint_attrs(Some(*color), None)
+            )
+            .replace("/>", &format!(">{}</text>", xml_escape(text)))
+        }
+    }
+}
+
 fn wrap_svg_rotation(out: &mut Vec<String>, start: usize, deg: Option<f32>, cx: f32, cy: f32) {
     let Some(deg) = deg else {
         return;
@@ -1839,10 +2018,37 @@ impl ArchitectureGraph {
                 .as_ref()
                 .map(|im| format!("{{\"url\":{}}}", json_str(&im.url)))
                 .unwrap_or_else(|| "null".to_string());
+            let link_json = node
+                .link
+                .as_deref()
+                .map(json_str)
+                .unwrap_or_else(|| "null".to_string());
+            let chart_json = node
+                .chart
+                .as_ref()
+                .map(|c| {
+                    format!(
+                        "{{\"kind\":{},\"title\":{},\"data\":{}}}",
+                        json_str(c.kind.token()),
+                        json_str(&c.title),
+                        json_str(&c.data)
+                    )
+                })
+                .unwrap_or_else(|| "null".to_string());
+            let map_json = node
+                .map
+                .as_ref()
+                .map(|m| format!("{{\"id\":{}}}", json_str(&m.map_id)))
+                .unwrap_or_else(|| "null".to_string());
+            let formula_json = node
+                .formula
+                .as_deref()
+                .map(json_str)
+                .unwrap_or_else(|| "null".to_string());
             nodes.push(format!(
                 concat!(
                     "{{\"id\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},",
-                    "\"shape\":{},\"glyph\":{},\"dataviz\":{},\"text\":{},\"table\":{},\"image\":{},\"style\":{}}}"
+                    "\"shape\":{},\"glyph\":{},\"dataviz\":{},\"text\":{},\"table\":{},\"image\":{},\"link\":{},\"chart\":{},\"map\":{},\"formula\":{},\"style\":{}}}"
                 ),
                 index,
                 node.pos.x,
@@ -1855,6 +2061,10 @@ impl ArchitectureGraph {
                 json_str(&node.text),
                 table_json,
                 image_json,
+                link_json,
+                chart_json,
+                map_json,
+                formula_json,
                 node_style_json(node),
             ));
         }

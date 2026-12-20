@@ -1133,7 +1133,7 @@ pub fn render_block(
                                 let draw_size = m.size * scale;
                                 let (rect, _) = ui.allocate_exact_size(draw_size, Sense::hover());
                                 let painter = ui.painter().clone();
-                                for shape in crate::render::math::transform_shapes(
+                                for shape in markd_ui_shared::math::transform_shapes(
                                     &m.shapes,
                                     rect.min,
                                     scale,

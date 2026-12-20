@@ -414,6 +414,14 @@ pub struct ArchitectureCanvas {
     copy_toast_until: Option<f64>,
     /// 右键菜单请求切换到样式页。
     open_style_panel_request: bool,
+    /// 单击超链接节点 / 右键「在浏览器中打开链接」请求打开的地址。
+    open_url_request: Option<String>,
+    /// 双击图表节点 / 右键「编辑图表」请求打开图表编辑弹窗。
+    chart_edit_request: Option<NodeId>,
+    /// 双击地图节点 / 右键「更换地图」请求打开地图选择弹窗。
+    map_edit_request: Option<NodeId>,
+    /// 双击公式节点 / 右键「编辑公式」请求打开公式编辑弹窗。
+    formula_edit_request: Option<NodeId>,
     /// 侧栏拖入时的落点预览。
     pub ghost: Option<NodeGhost>,
     /// 拖拽浮层缓动后的屏幕位置（跟随指针，带阻尼）。
@@ -480,6 +488,10 @@ impl Default for ArchitectureCanvas {
             code_settings_open: None,
             copy_toast_until: None,
             open_style_panel_request: false,
+            open_url_request: None,
+            chart_edit_request: None,
+            map_edit_request: None,
+            formula_edit_request: None,
             ghost: None,
             ghost_eased_pos: None,
             ghost_lift: 0.0,
@@ -553,6 +565,8 @@ pub struct CanvasResponse {
     pub changed: bool,
     /// 右键菜单请求跳到样式页。
     pub open_style_panel: bool,
+    /// 本帧用户单击了超链接节点（或右键菜单选了打开链接），应用层负责用系统浏览器打开。
+    pub open_url: Option<String>,
 }
 
 /// 占满剩余可用区域的大 Response；egui 0.37 兼容封装。

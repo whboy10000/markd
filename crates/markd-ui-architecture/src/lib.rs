@@ -10,24 +10,30 @@
 //! 这样以后文档里的架构图块也能直接复用本 crate。
 
 mod canvas;
+mod chart;
 mod codec;
 mod export;
+mod formula;
 mod geometry;
 mod glyph;
 mod image_codec;
+mod map;
 mod model;
 mod rotate;
 mod style;
 mod templates;
 
 pub use canvas::*;
+pub use chart::*;
 pub use export::*;
+pub use formula::*;
 pub use geometry::*;
 pub use glyph::*;
 pub use image_codec::{
     MAX_WIDTH, ProcessedImage, SvgConvertJob, decode_image_uri, process_image, raster_to_svg,
     start_svg_convert, svg_to_data_uri,
 };
+pub use map::*;
 pub use model::*;
 pub use rotate::{rotate_point, rotate_point_by, rotate_shape, rotate_shape_range, shape_count};
 pub use style::*;

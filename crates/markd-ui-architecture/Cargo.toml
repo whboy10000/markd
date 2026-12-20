@@ -9,6 +9,7 @@ description = "Markd 原生架构图：SlotMap 数据模型、egui 自绘画布�
 egui.workspace = true
 arboard.workspace = true
 markd-ui-icons.workspace = true
+markd-ui-shared.workspace = true
 slotmap.workspace = true
 image.workspace = true
 base64.workspace = true

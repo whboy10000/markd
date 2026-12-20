@@ -559,34 +559,24 @@ impl ArchitectureDialog {
                                             .and_then(|id| self.graph.node(*id))
                                             .and_then(|node| node.style.lock_flags)
                                             .unwrap_or(0);
-                                        if let Some(action) = arrange_box(ui, lock_flags) {
+                                        let (can_front, can_back) =
+                                            self.graph.z_order_availability(&arrange_ids);
+                                        if let Some(action) =
+                                            arrange_box(ui, lock_flags, can_front, can_back)
+                                        {
                                             let ids = self.selected_style_nodes();
                                             match action {
-                                                ArrangeAction::ZOrder(value) => {
-                                                    if !ids.is_empty() {
-                                                        self.canvas.push_history(&self.graph);
-                                                        let zs: Vec<i32> = ids
-                                                            .iter()
-                                                            .filter_map(|id| self.graph.node(*id))
-                                                            .map(|n| n.style.z_order.unwrap_or(0))
-                                                            .collect();
-                                                        let (min, max) = zs.iter().copied().fold(
-                                                            (i32::MAX, i32::MIN),
-                                                            |(a, b), v| (a.min(v), b.max(v)),
-                                                        );
-                                                        let target = match value {
-                                                            100 => max + 1,
-                                                            -100 => min - 1,
-                                                            1 => max + 1,
-                                                            _ => min - 1,
-                                                        };
-                                                        for id in ids {
-                                                            if let Some(node) =
-                                                                self.graph.node_mut(id)
-                                                            {
-                                                                node.style.z_order = Some(target);
-                                                            }
+                                                ArrangeAction::ZOrder(mv) => {
+                                                    let can_move = match mv {
+                                                        markd_ui_architecture::ZOrderMove::Front
+                                                        | markd_ui_architecture::ZOrderMove::Forward => {
+                                                            can_front
                                                         }
+                                                        _ => can_back,
+                                                    };
+                                                    if can_move && !ids.is_empty() {
+                                                        self.canvas.push_history(&self.graph);
+                                                        self.graph.apply_z_order(&ids, mv);
                                                     }
                                                 }
                                                 ArrangeAction::Group => {
@@ -798,8 +788,26 @@ impl ArchitectureDialog {
                                 InsertKind::Chart,
                                 InsertKind::Timeline,
                                 InsertKind::Map,
-                                InsertKind::Mermaid,
                             ] {
+                                if kind == InsertKind::Chart {
+                                    // 图表是下拉按钮：上半 line-chart-line 图标、下半「图表」，
+                                    // 展开「图示图表 / 金融图表」两个选项。
+                                    if let Some(choice) =
+                                        chart_dropdown_button(ui, &mut self.icon_cache, insert_size)
+                                    {
+                                        match choice {
+                                            ChartChoice::Diagram => {
+                                                self.chart_dialog = Some(ChartDialogState::new(
+                                                    markd_ui_architecture::ChartKind::Line,
+                                                ));
+                                            }
+                                            ChartChoice::Financial => {
+                                                self.finance_dialog = true;
+                                            }
+                                        }
+                                    }
+                                    continue;
+                                }
                                 let svg_icon = if kind == InsertKind::CodeBlock {
                                     // 代码块用 code-s-slash-line 矢量图（上半图标下半文字）。
                                     Some("arch:code-s-slash-line")
@@ -818,6 +826,9 @@ impl ArchitectureDialog {
                                 } else if kind == InsertKind::Image {
                                     // 图片用 image-line.svg 矢量图（上半图标下半文字）。
                                     Some("arch:image-line")
+                                } else if kind == InsertKind::Map {
+                                    // 地图用 map-pin.svg 矢量图（上半图标下半文字）。
+                                    Some("arch:map-pin")
                                 } else {
                                     None
                                 };
@@ -858,7 +869,6 @@ impl ArchitectureDialog {
                             }
 
                             for kind in [
-                                InsertKind::MindMap,
                                 InsertKind::Note,
                                 InsertKind::Data,
                                 InsertKind::Comment,
@@ -894,6 +904,9 @@ impl ArchitectureDialog {
                                     // 弹出两个选项：上传本地图片（转 SVG 内嵌）/ 上传网络图片（图床）。
                                     self.image_menu_open = true;
                                     self.image_notice = None;
+                                } else if kind == InsertKind::Map {
+                                    // 地图按钮弹地图选择窗：世界 / 国家 / 中国省份 / 中国城市。
+                                    self.map_dialog = Some(MapDialogState::new());
                                 } else {
                                     self.insert_kind = Some(kind);
                                     self.insert_text = kind.default_text().to_string();

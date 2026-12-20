@@ -45,6 +45,9 @@ impl MarkdApp {
             template_dialog: false,
             latex_dialog: None,
             link_dialog: None,
+            chart_dialog: None,
+            finance_dialog: false,
+            map_dialog: None,
             image_notice: None,
             image_menu_open: false,
             image_task: None,
@@ -117,6 +120,9 @@ impl MarkdApp {
             template_dialog: false,
             latex_dialog: None,
             link_dialog: None,
+            chart_dialog: None,
+            finance_dialog: false,
+            map_dialog: None,
             image_notice: None,
             image_menu_open: false,
             image_task: None,
@@ -185,6 +191,7 @@ impl MarkdApp {
         let mut close_self = false;
         let mut confirm_self = false;
         let mut export_status: Option<String> = None;
+        let mut open_url: Option<String> = None;
         let pdf_engine = crate::pdf::resolve_engine(&self.config.pdf_browser_path);
         let style = markd_ui_architecture::ArchitectureStyle::from_theme(
             self.theme.bg,
@@ -359,6 +366,9 @@ impl MarkdApp {
                             );
                             if canvas_response.open_style_panel {
                                 d.ribbon_tab = 2;
+                            }
+                            if let Some(url) = canvas_response.open_url {
+                                open_url = Some(url);
                             }
                             if !d.watermark.trim().is_empty() {
                                 canvas_ui.painter().text(
@@ -668,6 +678,40 @@ impl MarkdApp {
                                         }
                                     }
 
+                                    // 超链接节点：可在此修改跳转地址（单击画布上的节点即打开）。
+                                    if let Some(mut link) = node.link.clone() {
+                                        ui.label("链接地址");
+                                        let resp = ui.text_edit_singleline(&mut link);
+                                        if resp.gained_focus() {
+                                            d.canvas.push_history(&d.graph);
+                                        }
+                                        if resp.changed() {
+                                            if let Some(n) = d.graph.node_mut(id) {
+                                                n.link = Some(link);
+                                            }
+                                        }
+                                        if ui.button("在浏览器中打开").clicked() {
+                                            let url =
+                                                markd_ui_architecture::normalize_link_url(
+                                                    node.link.as_deref().unwrap_or(""),
+                                                );
+                                            if !url.is_empty() {
+                                                open_url = Some(url);
+                                            }
+                                        }
+                                    }
+
+                                    // 图表节点：显示类型并提供编辑弹窗入口（双击节点同样打开）。
+                                    if let Some(chart) = &node.chart {
+                                        ui.label("图表");
+                                        ui.label(format!("类型：{}", chart.kind.label()));
+                                        if ui.button("编辑图表…").clicked() {
+                                            d.chart_dialog = Some(
+                                                ChartDialogState::from_node(id, chart),
+                                            );
+                                        }
+                                    }
+
                                     // 智能图形：按类型显示「段数/行数/层数」等数量控件。
                                     if let Some(glyph) = node.glyph
                                         && let Some(mut count) = glyph.smart_count()
@@ -947,8 +991,20 @@ impl MarkdApp {
                 d.draw_insert_modal(ui.ctx());
                 d.draw_table_modal(ui.ctx());
                 d.draw_template_modal(ui.ctx());
+                if let Some(id) = d.canvas.take_formula_edit_request() {
+                    d.open_formula_editor(id);
+                }
                 d.draw_latex_modal(ui.ctx());
                 d.draw_link_modal(ui.ctx());
+                if let Some(id) = d.canvas.take_chart_edit_request() {
+                    d.open_chart_editor(id);
+                }
+                d.draw_chart_modal(ui.ctx(), &style);
+                d.draw_finance_modal(ui.ctx(), &style);
+                if let Some(id) = d.canvas.take_map_edit_request() {
+                    d.open_map_editor(id);
+                }
+                d.draw_map_modal(ui.ctx(), &style);
             };
 
             if detached {
@@ -985,6 +1041,10 @@ impl MarkdApp {
                     .show(ctx, |ui| content(ui));
                 close_self = !open_flag;
             }
+        }
+        if let Some(url) = open_url {
+            // 与正文里的链接同口径：http(s)/mailto 交给系统默认浏览器，状态栏给出反馈。
+            self.open_link(&url);
         }
         if let Some(msg) = export_status {
             self.status = msg;

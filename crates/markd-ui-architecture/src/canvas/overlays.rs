@@ -516,9 +516,38 @@ impl ArchitectureCanvas {
                 ContextTarget::Node(id) => {
                     self.select_single(*id);
                     self.selected_edge = None;
-                    if ui.button("重命名").clicked() {
+                    if graph.node(*id).is_some_and(|n| n.chart.is_some())
+                        && ui.button("编辑图表").clicked()
+                    {
+                        self.chart_edit_request = Some(*id);
+                        close = true;
+                    }
+                    if graph.node(*id).is_some_and(|n| n.map.is_some())
+                        && ui.button("更换地图").clicked()
+                    {
+                        self.map_edit_request = Some(*id);
+                        close = true;
+                    }
+                    if graph.node(*id).is_some_and(|n| n.is_formula())
+                        && ui.button("编辑公式").clicked()
+                    {
+                        self.formula_edit_request = Some(*id);
+                        close = true;
+                    }
+                    if !graph.node(*id).is_some_and(|n| n.is_formula())
+                        && ui.button("重命名").clicked()
+                    {
                         self.rename_request = Some(*id);
                         close = true;
+                    }
+                    if let Some(url) = graph.node(*id).and_then(|n| n.link.clone()) {
+                        if ui.button("在浏览器中打开链接").clicked() {
+                            let url = crate::normalize_link_url(&url);
+                            if !url.is_empty() {
+                                self.open_url_request = Some(url);
+                            }
+                            close = true;
+                        }
                     }
                     if ui.button("复制到剪贴板").clicked() {
                         let text = self.selected_text(graph);

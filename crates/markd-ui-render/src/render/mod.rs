@@ -25,7 +25,6 @@ pub use markd_ui_chart::{diagram, frames};
 mod inline;
 mod language;
 mod lists;
-mod math;
 mod media;
 mod syntax;
 #[cfg(test)]
@@ -33,8 +32,9 @@ mod tests;
 mod video;
 
 pub use self::{attachment::*, diagram::*, frames::*, video::*};
-pub use self::{block::*, inline::*, language::*, lists::*, math::*, media::*, syntax::*};
+pub use self::{block::*, inline::*, language::*, lists::*, media::*, syntax::*};
 pub use markd_ui_shared::Action;
+pub use markd_ui_shared::math::*;
 
 /// 这次指针事件是否归属当前 UI 层。
 ///

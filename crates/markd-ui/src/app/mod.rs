@@ -311,6 +311,12 @@ struct ArchitectureDialog {
     latex_dialog: Option<crate::app::dialogs::architecture::LatexDialogState>,
     /// 链接弹窗：None=未打开；Some 存当前输入的链接。
     link_dialog: Option<String>,
+    /// 图表弹窗：None=未打开；Some 存当前编辑的图表类型、标题与数据。
+    chart_dialog: Option<crate::app::dialogs::architecture::ChartDialogState>,
+    /// 金融图表模板选择弹窗是否打开。
+    finance_dialog: bool,
+    /// 地图选择弹窗：None=未打开；Some 存当前分类、选中地图与（编辑时）节点。
+    map_dialog: Option<crate::app::dialogs::architecture::MapDialogState>,
     /// 图片操作提示（上传/解码错误），显示在 Ribbon 下方。
     image_notice: Option<String>,
     /// 图片菜单：点击图片按钮后弹出「上传本地图片 / 上传网络图片」两个选项。

@@ -23,8 +23,6 @@ ratex-render.workspace = true
 ratex-types.workspace = true
 ratex-font.workspace = true
 ratex-font-loader.workspace = true
-ab_glyph.workspace = true
-lyon.workspace = true
 
 [dev-dependencies]
 markd-platform.workspace = true

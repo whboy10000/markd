@@ -96,6 +96,40 @@ impl NodeShape {
     }
 }
 
+fn escape_formula_text(source: &str) -> String {
+    let mut out = String::with_capacity(source.len() + 4);
+    for ch in source.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn unescape_formula_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 impl ArchitectureGraph {
     /// 序列化成 ```architecture 围栏正文。
     pub fn to_source(&self) -> String {
@@ -150,6 +184,34 @@ impl ArchitectureGraph {
             if let Some(image) = &node.image {
                 // 图床 URL 是一整行，splitn 保留全部内容。
                 lines.push(format!("@image {local} {}", image.url));
+            }
+            if let Some(link) = &node.link {
+                // 链接地址是一整行，splitn 保留全部内容。
+                lines.push(format!("@link {local} {link}"));
+            }
+            if let Some(formula) = &node.formula {
+                lines.push(format!("@formula {local} {}", escape_formula_text(formula)));
+            }
+            if let Some(map) = &node.map {
+                lines.push(format!("@map {local} {}", map.map_id));
+            }
+            if let Some(chart) = &node.chart {
+                lines.push(format!("@chart {local} {}", chart.kind.token()));
+                if !chart.title.is_empty() {
+                    lines.push(format!(
+                        "@charttitle {local} {}",
+                        chart.title.replace('\\', "\\\\").replace('\n', "\\n")
+                    ));
+                }
+                for row in chart.data.lines() {
+                    if row.trim().is_empty() {
+                        continue;
+                    }
+                    lines.push(format!(
+                        "@chartrow {local} {}",
+                        row.replace('\\', "\\\\").replace('\n', "\\n")
+                    ));
+                }
             }
             // 文本节点尺寸/换行策略：与默认值不同的才写，保持老文档兼容。
             if !node.is_code_block && (!node.text_auto_size || !node.text_wrap) {
@@ -348,6 +410,12 @@ impl ArchitectureGraph {
         let mut table_lines: Vec<(&str, usize, usize)> = Vec::new();
         let mut cell_lines: Vec<(&str, usize, usize, String)> = Vec::new();
         let mut image_lines: Vec<(&str, String)> = Vec::new();
+        let mut link_lines: Vec<(&str, String)> = Vec::new();
+        let mut chart_lines: Vec<(&str, crate::ChartKind)> = Vec::new();
+        let mut chart_title_lines: Vec<(&str, String)> = Vec::new();
+        let mut chart_row_lines: Vec<(&str, String)> = Vec::new();
+        let mut map_lines: Vec<(&str, String)> = Vec::new();
+        let mut formula_lines: Vec<(&str, String)> = Vec::new();
         let mut textopts_lines: Vec<(&str, bool, bool)> = Vec::new();
         let mut glyph_lines: Vec<(&str, crate::ShapeGlyph)> = Vec::new();
         let mut bpmn_lines: Vec<(&str, &str)> = Vec::new();
@@ -585,6 +653,63 @@ impl ArchitectureGraph {
                         image_lines.push((local, uri.to_string()));
                     }
                 }
+                Some("@link") => {
+                    let mut p = line.splitn(3, ' ');
+                    p.next();
+                    let (Some(local), Some(url)) = (p.next(), p.next()) else {
+                        continue;
+                    };
+                    let url = url.trim();
+                    if !url.is_empty() {
+                        link_lines.push((local, url.to_string()));
+                    }
+                }
+                Some("@formula") => {
+                    let mut p = line.splitn(3, ' ');
+                    p.next();
+                    let (Some(local), Some(formula)) = (p.next(), p.next()) else {
+                        continue;
+                    };
+                    formula_lines.push((local, unescape_formula_text(formula)));
+                }
+                Some("@map") => {
+                    let mut p = line.splitn(3, ' ');
+                    p.next();
+                    let (Some(local), Some(map_id)) = (p.next(), p.next()) else {
+                        continue;
+                    };
+                    let map_id = map_id.trim();
+                    if !map_id.is_empty() {
+                        map_lines.push((local, map_id.to_string()));
+                    }
+                }
+                Some("@chart") => {
+                    let mut p = line.splitn(3, ' ');
+                    p.next();
+                    let (Some(local), Some(token)) = (p.next(), p.next()) else {
+                        continue;
+                    };
+                    if let Some(kind) = crate::ChartKind::from_token(token.trim()) {
+                        chart_lines.push((local, kind));
+                    }
+                }
+                Some("@charttitle") => {
+                    let mut p = line.splitn(3, ' ');
+                    p.next();
+                    let (Some(local), Some(title)) = (p.next(), p.next()) else {
+                        continue;
+                    };
+                    chart_title_lines
+                        .push((local, title.replace("\\n", "\n").replace("\\\\", "\\")));
+                }
+                Some("@chartrow") => {
+                    let mut p = line.splitn(3, ' ');
+                    p.next();
+                    let (Some(local), Some(row)) = (p.next(), p.next()) else {
+                        continue;
+                    };
+                    chart_row_lines.push((local, row.replace("\\n", "\n").replace("\\\\", "\\")));
+                }
                 Some("@cell") => {
                     let mut p = line.splitn(5, ' ');
                     p.next();
@@ -769,6 +894,58 @@ impl ArchitectureGraph {
                 && let Some(node) = graph.node_mut(*id)
             {
                 node.image = Some(crate::ArchImage::new(uri));
+            }
+        }
+        for (local, url) in link_lines {
+            if let Some(id) = ids.get(local)
+                && let Some(node) = graph.node_mut(*id)
+            {
+                node.link = Some(url);
+            }
+        }
+        for (local, formula) in formula_lines {
+            if let Some(id) = ids.get(local)
+                && let Some(node) = graph.node_mut(*id)
+            {
+                node.formula = Some(crate::clean_latex_source(&formula));
+                node.text.clear();
+            }
+        }
+        for (local, map_id) in map_lines {
+            if let Some(id) = ids.get(local)
+                && let Some(node) = graph.node_mut(*id)
+            {
+                node.map = Some(crate::ArchMap::new(map_id));
+            }
+        }
+        for (local, kind) in chart_lines {
+            if let Some(id) = ids.get(local)
+                && let Some(node) = graph.node_mut(*id)
+            {
+                node.chart = Some(crate::ArchChart {
+                    kind,
+                    title: String::new(),
+                    data: String::new(),
+                });
+            }
+        }
+        for (local, title) in chart_title_lines {
+            if let Some(id) = ids.get(local)
+                && let Some(node) = graph.node_mut(*id)
+                && let Some(chart) = node.chart.as_mut()
+            {
+                chart.title = title;
+            }
+        }
+        for (local, row) in chart_row_lines {
+            if let Some(id) = ids.get(local)
+                && let Some(node) = graph.node_mut(*id)
+                && let Some(chart) = node.chart.as_mut()
+            {
+                if !chart.data.is_empty() {
+                    chart.data.push('\n');
+                }
+                chart.data.push_str(&row);
             }
         }
         for (local, rows, cols) in table_lines {

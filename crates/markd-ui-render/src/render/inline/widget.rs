@@ -211,9 +211,13 @@ pub fn math_image_shapes(
                 row_top + glyph.pos.y - run.baseline
             };
             let top_left = Pos2::new(x, top);
-            for s in
-                crate::render::math::transform_shapes(&math.shapes, top_left, run.scale, tint, ppp)
-            {
+            for s in markd_ui_shared::math::transform_shapes(
+                &math.shapes,
+                top_left,
+                run.scale,
+                tint,
+                ppp,
+            ) {
                 shapes.push(s);
             }
             break 'rows;

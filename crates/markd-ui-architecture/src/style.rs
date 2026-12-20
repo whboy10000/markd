@@ -16,6 +16,8 @@ pub struct ArchitectureStyle {
     pub line_width: f32,
     /// 连线底衬：把曲线从网格和交叉线里托起来。
     pub edge_halo: Color32,
+    /// 超链接节点的文字颜色（浅色深蓝、深色亮蓝，保证两种主题下都清晰）。
+    pub link: Color32,
     pub anchor_fill: Color32,
     pub anchor_stroke: Color32,
     pub selection: Color32,
@@ -86,6 +88,11 @@ impl ArchitectureStyle {
             line: mix(dim, text, 0.35),
             line_width: 2.0,
             edge_halo: alpha(bg, if is_dark { 150 } else { 220 }),
+            link: if is_dark {
+                Color32::from_rgb(0x60, 0xA5, 0xFA)
+            } else {
+                Color32::from_rgb(0x25, 0x63, 0xEB)
+            },
             anchor_fill: background,
             anchor_stroke: accent,
             selection: accent,

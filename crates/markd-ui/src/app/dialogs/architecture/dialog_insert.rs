@@ -191,16 +191,26 @@ impl ArchitectureDialog {
                 );
             }
             InsertKind::Latex => {
-                self.insert_node(text, NodeShape::Rounded);
-                let id = self.selected_style_nodes().first().copied();
-                if let Some(id) = id
-                    && let Some(node) = self.graph.node_mut(id)
-                {
-                    node.style.font_family = Some("衬线字体".to_string());
-                    node.style.font_size = Some(18.0);
+                // 公式节点：源码存入 formula 字段，由画布用 RaTeX 原生渲染，不再显示 $$...$$ 源码。
+                let source = markd_ui_architecture::clean_latex_source(text);
+                if !source.is_empty() {
+                    self.canvas.add_formula_at_center(&mut self.graph, &source);
                 }
             }
-            InsertKind::Link => self.insert_node(text, NodeShape::Rounded),
+            InsertKind::Link => {
+                // 插入为带链接元数据的超链接节点：单击画布上的节点即用浏览器打开。
+                let url = markd_ui_architecture::normalize_link_url(text);
+                if !url.is_empty() {
+                    self.insert_node(&url, NodeShape::Rounded);
+                    // insert_node 会把新节点选中，取当前选中 id 补上链接元数据并贴合文字宽度。
+                    if let Some(id) = self.canvas.selected
+                        && let Some(node) = self.graph.node_mut(id)
+                    {
+                        node.link = Some(url);
+                        node.fit_size_to_text(13.0);
+                    }
+                }
+            }
             InsertKind::Template => {
                 if let Some(template) = template {
                     self.canvas.apply_template(&mut self.graph, template);
@@ -214,19 +224,6 @@ impl ArchitectureDialog {
                 {
                     node.style.fill = Some(egui::Color32::from_rgb(0xEE, 0xF2, 0xFF));
                 }
-            }
-            InsertKind::Mermaid => {
-                let next = markd_ui_architecture::ArchitectureGraph::from_mermaid(text.trim());
-                self.canvas.push_history(&self.graph);
-                self.graph = next;
-                self.canvas.clear_selection();
-            }
-            InsertKind::MindMap => {
-                let source = mindmap_source(text);
-                let next = markd_ui_architecture::ArchitectureGraph::from_source(&source);
-                self.canvas.push_history(&self.graph);
-                self.graph = next;
-                self.canvas.clear_selection();
             }
             InsertKind::Chart => {
                 self.insert_node(text, NodeShape::Cylinder);
@@ -297,7 +294,7 @@ impl ArchitectureDialog {
         self.insert_kind = None;
     }
 
-    /// 链接弹窗：输入链接地址，确定后插入为文本节点。
+    /// 链接弹窗：输入链接地址，确定后插入为超链接节点（单击可在浏览器打开）。
     pub(crate) fn draw_link_modal(&mut self, ctx: &egui::Context) {
         let Some(mut link) = self.link_dialog.take() else {
             return;
@@ -313,10 +310,14 @@ impl ArchitectureDialog {
             .default_size(egui::vec2(420.0, 120.0))
             .show(ctx, |ui| {
                 ui.label("链接地址：");
-                ui.add_sized(
+                let input = ui.add_sized(
                     egui::vec2(ui.available_width(), 24.0),
                     egui::TextEdit::singleline(&mut link).hint_text("https://example.com"),
                 );
+                // 打开弹窗后直接聚焦输入框，用户不用再点一下才能输入。
+                if !input.has_focus() {
+                    input.request_focus();
+                }
                 ui.separator();
                 ui.horizontal(|ui| {
                     if ui.button("取消").clicked() {
@@ -328,10 +329,31 @@ impl ArchitectureDialog {
                 });
             });
         if confirm {
-            self.apply_insert(InsertKind::Link, &link, None);
+            // 空地址直接关闭弹窗，不插入空白节点。
+            if !link.trim().is_empty() {
+                self.apply_insert(InsertKind::Link, &link, None);
+            }
         } else if !cancel && window_open {
             self.link_dialog = Some(link);
         }
+    }
+
+    /// 打开已有公式节点的编辑弹窗（双击公式节点 / 右键「编辑公式」）。
+    pub(crate) fn open_formula_editor(&mut self, id: markd_ui_architecture::NodeId) {
+        let Some(source) = self
+            .graph
+            .node(id)
+            .and_then(|node| node.formula_source())
+            .map(str::to_string)
+        else {
+            return;
+        };
+        self.canvas.clear_selection();
+        self.canvas.selected = Some(id);
+        self.latex_dialog = Some(LatexDialogState {
+            source,
+            node: Some(id),
+        });
     }
 
     /// 公式弹窗：上面输入 LaTeX 源码，下面实时预览渲染结果，底部插入到画布。
@@ -343,8 +365,9 @@ impl ArchitectureDialog {
         let mut confirm = false;
         let mut cancel = false;
         let mut source = state.source.clone();
+        let editing = state.node.is_some();
 
-        egui::Window::new("公式")
+        egui::Window::new(if editing { "编辑公式" } else { "公式" })
             .id(egui::Id::NULL.with("markd_architecture_latex"))
             .open(&mut window_open)
             .collapsible(false)
@@ -366,13 +389,13 @@ impl ArchitectureDialog {
                     .inner_margin(8.0)
                     .show(ui, |ui| {
                         ui.set_min_size(egui::vec2(ui.available_width(), 140.0));
-                        let tex = source.trim();
+                        let tex = markd_ui_architecture::clean_latex_source(&source);
                         if tex.is_empty() {
                             ui.label("（在上方输入 LaTeX 源码）");
                             return;
                         }
                         match markd_ui_render::render::render_formula(
-                            tex,
+                            &tex,
                             24.0,
                             markd_ui_render::render::MathDisplay::Display,
                         ) {
@@ -403,16 +426,30 @@ impl ArchitectureDialog {
                     if ui.button("取消").clicked() {
                         cancel = true;
                     }
-                    if ui.button("插入到画布").clicked() {
+                    let confirm_label = if editing { "确定" } else { "插入到画布" };
+                    if ui.button(confirm_label).clicked() {
                         confirm = true;
                     }
                 });
             });
 
         if confirm {
-            // 插入时包装成 $$...$$，复用现有 Latex 插入逻辑（衬线字体文本节点）。
-            let wrapped = format!("$${}$$", source.trim());
-            self.apply_insert(InsertKind::Latex, &wrapped, None);
+            let tex = markd_ui_architecture::clean_latex_source(&source);
+            if !tex.is_empty() {
+                match state.node {
+                    Some(id) => {
+                        if self.graph.node(id).is_some() {
+                            self.canvas.push_history(&self.graph);
+                            if let Some(node) = self.graph.node_mut(id) {
+                                node.set_formula(&tex);
+                            }
+                        }
+                    }
+                    None => {
+                        self.canvas.add_formula_at_center(&mut self.graph, &tex);
+                    }
+                }
+            }
         } else if !cancel && window_open {
             state.source = source;
             self.latex_dialog = Some(state);

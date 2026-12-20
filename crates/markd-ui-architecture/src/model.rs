@@ -633,6 +633,25 @@ impl ArchTable {
     }
 }
 
+/// 规范化外部链接：去掉首尾空白；没有写协议头的（如 `example.com/page`）
+/// 自动补 `https://`，这样用户只敲域名也能直接跳转。
+pub fn normalize_link_url(raw: &str) -> String {
+    let text = raw.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+        || lower.contains("://")
+    {
+        text.to_string()
+    } else {
+        format!("https://{text}")
+    }
+}
+
 /// 一个架构图节点。位置是节点左上角，坐标是画布世界坐标（会经过缩放/平移）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArchNode {
@@ -664,6 +683,14 @@ pub struct ArchNode {
     pub table: Option<ArchTable>,
     /// 图片数据：Some 时节点按图片绘制（内嵌 Base64，单文件分发）。
     pub image: Option<ArchImage>,
+    /// 外部链接地址：Some 时节点按超链接绘制，单击会交给系统浏览器打开。
+    pub link: Option<String>,
+    /// 原生图表数据：Some 时节点按图表绘制，双击打开图表编辑弹窗。
+    pub chart: Option<crate::ArchChart>,
+    /// 原生矢量地图：Some 时节点按地图轮廓绘制，双击可重新选择地图。
+    pub map: Option<crate::ArchMap>,
+    /// LaTeX 公式源码：Some 时节点按原生公式渲染，双击打开公式编辑弹窗。
+    pub formula: Option<String>,
 }
 
 impl ArchNode {
@@ -685,6 +712,10 @@ impl ArchNode {
             dataviz: None,
             table: None,
             image: None,
+            link: None,
+            chart: None,
+            map: None,
+            formula: None,
         }
     }
 
@@ -694,6 +725,40 @@ impl ArchNode {
 
     pub fn center(&self) -> Vec2 {
         self.pos + self.size * 0.5
+    }
+
+    /// 公式源码：优先取 `formula` 字段；兼容旧文档里直接写成 `$$...$$` 的文本节点。
+    pub fn formula_source(&self) -> Option<&str> {
+        if let Some(source) = self.formula.as_deref() {
+            let trimmed = source.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+        let trimmed = self.text.trim();
+        if trimmed.len() > 4 && trimmed.starts_with("$$") && trimmed.ends_with("$$") {
+            let inner = trimmed[2..trimmed.len() - 2].trim();
+            if !inner.is_empty() {
+                return Some(inner);
+            }
+        }
+        None
+    }
+
+    pub fn is_formula(&self) -> bool {
+        self.formula_source().is_some()
+    }
+
+    /// 写入公式源码并按公式尺寸居中调整节点大小。
+    pub fn set_formula(&mut self, source: &str) {
+        let source = crate::clean_latex_source(source);
+        let font_size = self.style.font_size.unwrap_or(crate::FORMULA_FONT_SIZE);
+        let (w, h) = crate::formula_node_size(&source, font_size);
+        let center = self.center();
+        self.size = vec2(w, h);
+        self.pos = center - self.size * 0.5;
+        self.formula = Some(source);
+        self.text.clear();
     }
 
     /// 根据当前文字把文本框调整到贴合内容的尺寸（"根据文字自动调整文本框大小"）。
@@ -1302,6 +1367,15 @@ pub enum LayoutMode {
     Force,
 }
 
+/// 层级调整动作：置顶/置底/上移一层/下移一层。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZOrderMove {
+    Front,
+    Back,
+    Forward,
+    Backward,
+}
+
 /// 架构图文档模型。只放数据，不放选中、拖拽、视口等交互状态。
 #[derive(Clone, Debug, Default)]
 pub struct ArchitectureGraph {
@@ -1372,6 +1446,120 @@ impl ArchitectureGraph {
         let h = (w * aspect).clamp(60.0, 520.0) + 26.0;
         node.size = vec2(w, h);
         node.image = Some(ArchImage::new(url));
+        self.nodes.insert(node)
+    }
+
+    /// 插入图表节点：默认 380×260 的圆角卡片，挂在节点上复用拖拽/缩放/选中/删除。
+    pub fn add_chart(&mut self, pos: Vec2, chart: crate::ArchChart) -> NodeId {
+        let mut node = ArchNode::new(pos, "", NodeShape::Rounded);
+        node.size = vec2(380.0, 260.0);
+        node.chart = Some(chart);
+        self.nodes.insert(node)
+    }
+
+    /// 按画布实际绘制顺序（z_order 升序，稳定保留同层先后）返回全部节点 id。
+    pub fn ordered_node_ids(&self) -> Vec<NodeId> {
+        let mut order: Vec<(NodeId, i32)> = self
+            .nodes()
+            .map(|(id, node)| (id, node.style.z_order.unwrap_or(0)))
+            .collect();
+        order.sort_by_key(|(_, z)| *z);
+        order.into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// 选中节点还能否向上/向下调整层级：返回 `(还能上移/置顶, 还能下移/置底)`。
+    pub fn z_order_availability(&self, selected: &[NodeId]) -> (bool, bool) {
+        if selected.is_empty() {
+            return (false, false);
+        }
+        let order = self.ordered_node_ids();
+        let len = order.len();
+        let mut min_pos = usize::MAX;
+        let mut max_pos = 0usize;
+        let mut any = false;
+        for (pos, id) in order.iter().enumerate() {
+            if selected.contains(id) {
+                any = true;
+                min_pos = min_pos.min(pos);
+                max_pos = max_pos.max(pos);
+            }
+        }
+        if !any {
+            return (false, false);
+        }
+        (max_pos < len.saturating_sub(1), min_pos > 0)
+    }
+
+    /// 调整选中节点的绘制层级（置于顶层/底层、上移/下移一层）。
+    /// 操作后把全部节点重新编号为连续的 z_order，保证与画布绘制顺序一致。
+    /// 返回 false 表示没有发生任何变化（例如已经处于最顶层/最底层）。
+    pub fn apply_z_order(&mut self, selected: &[NodeId], mv: ZOrderMove) -> bool {
+        if selected.is_empty() {
+            return false;
+        }
+        let original = self.ordered_node_ids();
+        let mut order = original.clone();
+        let is_selected = |id: &NodeId| selected.contains(id);
+        match mv {
+            ZOrderMove::Front => {
+                let (sel, mut rest): (Vec<NodeId>, Vec<NodeId>) =
+                    order.into_iter().partition(|id| is_selected(id));
+                rest.extend(sel);
+                order = rest;
+            }
+            ZOrderMove::Back => {
+                let (mut sel, rest): (Vec<NodeId>, Vec<NodeId>) =
+                    order.into_iter().partition(|id| is_selected(id));
+                sel.extend(rest);
+                order = sel;
+            }
+            ZOrderMove::Forward => {
+                for i in (0..order.len().saturating_sub(1)).rev() {
+                    if is_selected(&order[i]) && !is_selected(&order[i + 1]) {
+                        order.swap(i, i + 1);
+                    }
+                }
+            }
+            ZOrderMove::Backward => {
+                for i in 1..order.len() {
+                    if is_selected(&order[i]) && !is_selected(&order[i - 1]) {
+                        order.swap(i, i - 1);
+                    }
+                }
+            }
+        }
+        if order == original {
+            return false;
+        }
+        for (index, id) in order.iter().enumerate() {
+            if let Some(node) = self.nodes.get_mut(*id) {
+                node.style.z_order = Some(index as i32);
+            }
+        }
+        true
+    }
+
+    /// 插入公式节点：按公式排版尺寸定节点大小，源码存 `formula` 字段。
+    pub fn add_formula(&mut self, pos: Vec2, source: impl Into<String>) -> NodeId {
+        let source = crate::clean_latex_source(&source.into());
+        let mut node = ArchNode::new(pos, "", NodeShape::Rounded);
+        node.style.font_size = Some(crate::FORMULA_FONT_SIZE);
+        node.formula = Some(source);
+        let (w, h) = crate::formula_node_size(
+            node.formula.as_deref().unwrap_or(""),
+            crate::FORMULA_FONT_SIZE,
+        );
+        node.size = vec2(w, h);
+        self.nodes.insert(node)
+    }
+
+    /// 插入地图节点：按轮廓宽高比确定初始尺寸，无卡片底色/外框。
+    pub fn add_map(&mut self, pos: Vec2, map_id: impl Into<String>) -> NodeId {
+        let map_id = map_id.into();
+        let (w, h) = crate::map_node_size(&map_id);
+        let mut node = ArchNode::new(pos, "", NodeShape::Rect);
+        node.size = vec2(w, h);
+        node.map = Some(crate::ArchMap::new(map_id));
         self.nodes.insert(node)
     }
 

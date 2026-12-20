@@ -60,7 +60,7 @@ ratex-render = { version = "0.1.16", default-features = false, features = ["embe
 ratex-types = "0.1.16"
 # 原生显示列表渲染需要直接访问字体与字形轮廓。
 ratex-font = "0.1.16"
-ratex-font-loader = "0.1.16"
+ratex-font-loader = { version = "0.1.16", features = ["embed-fonts"] }
 ab_glyph = "0.2.32"
 # 把 RaTeX 的显示列表（字形轮廓、路径）细分成三角形网格，再交给 egui 的
 # Mesh 直接上 GPU 绘制，避免 PNG 栅格化与纹理上传。

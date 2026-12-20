@@ -2335,14 +2335,7 @@ impl MarkdApp {
     pub(super) fn open_link(&mut self, url: &str) {
         let url = url.trim();
         if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
-            #[cfg(target_os = "macos")]
-            let _ = std::process::Command::new("open").arg(url).spawn();
-            #[cfg(target_os = "linux")]
-            let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-            #[cfg(target_os = "windows")]
-            let _ = std::process::Command::new("cmd")
-                .args(["/C", "start", url])
-                .spawn();
+            open_external_url(url);
             self.status = format!("已打开链接 {url}");
             return;
         }
@@ -2385,6 +2378,22 @@ impl MarkdApp {
             self.status = format!("已用系统默认程序打开 {}", p.display());
         }
     }
+}
+
+/// 把外部链接交给系统默认浏览器打开。测试环境只记录不拉起浏览器，
+/// 避免跑界面测试时真的弹出网页窗口。
+pub(crate) fn open_external_url(url: &str) {
+    if cfg!(test) {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", "start", url])
+        .spawn();
 }
 
 /// 用系统默认程序打开一个本地文件（PDF 交给预览、Office 文档交给对应套件）。

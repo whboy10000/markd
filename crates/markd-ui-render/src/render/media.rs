@@ -212,7 +212,7 @@ impl ImageCache {
         if let Some(v) = self.math_native.get(&key) {
             return v.clone();
         }
-        let rendered = crate::render::math::render_formula(tex, font_size, display);
+        let rendered = markd_ui_shared::math::render_formula(tex, font_size, display);
         self.math_native.insert(key, rendered.clone());
         rendered
     }

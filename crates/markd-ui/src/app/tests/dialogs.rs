@@ -111,7 +111,7 @@ fn architecture_style_ribbon_shows_canvas_toggles() {
 }
 
 #[test]
-fn architecture_insert_tab_has_fifteen_actions() {
+fn architecture_insert_tab_has_thirteen_actions() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -138,8 +138,6 @@ fn architecture_insert_tab_has_fifteen_actions() {
         "链接",
         "模板",
         "图片",
-        "Mermaid绘图",
-        "思维导图",
         "图表",
         "备注",
         "数据属性",
@@ -158,6 +156,12 @@ fn architecture_insert_tab_has_fifteen_actions() {
         !labels.iter().any(|label| label.contains("空白页")),
         "空白页按钮已搬到开始页签，插入页不应再出现"
     );
+    for gone in ["Mermaid绘图", "思维导图"] {
+        assert!(
+            !labels.iter().any(|label| label.contains(gone)),
+            "「{gone}」功能已移除，插入页不应再出现"
+        );
+    }
 }
 
 #[test]
@@ -201,13 +205,6 @@ fn architecture_insert_actions_change_graph_state() {
 
     dialog.apply_insert(InsertKind::Note, "备注", None);
     assert_eq!(dialog.graph.frames().count(), 1);
-
-    dialog.apply_insert(InsertKind::Mermaid, "flowchart LR\n  A --> B", None);
-    assert_eq!(dialog.graph.node_count(), 2);
-
-    dialog.apply_insert(InsertKind::MindMap, "中心\n  分支", None);
-    assert_eq!(dialog.graph.node_count(), 2);
-    assert_eq!(dialog.graph.edge_count(), 1);
 
     dialog.apply_insert(
         InsertKind::Template,
@@ -6396,8 +6393,8 @@ fn architecture_insert_buttons_are_ungrouped_boxes() {
         .filter(|s| (s.x - BOX_W).abs() < 1.0 && (s.y - BOX_H).abs() < 1.0)
         .count();
     assert!(
-        box_count >= 15,
-        "插入页应有至少 15 个独立标准盒子（50×55），实际 {box_count}"
+        box_count >= 13,
+        "插入页应有至少 13 个独立标准盒子（50×55），实际 {box_count}"
     );
     // 9 项大外框宽度 ≈ 9*50 + 8*gap，若仍成组会残留这个尺寸的矩形。
     let big_group_w = 9.0 * BOX_W + 8.0 * 4.0;
@@ -6432,7 +6429,7 @@ fn architecture_insert_table_button_is_first() {
         })
     };
     let table_x = pos_of("表格").expect("应渲染「表格」按钮");
-    for other in ["代码块", "公式", "链接", "思维导图", "水印"] {
+    for other in ["代码块", "公式", "链接", "备注", "水印"] {
         let x = pos_of(other).unwrap_or_else(|| panic!("应渲染「{other}」按钮"));
         assert!(
             table_x < x,
@@ -6772,6 +6769,46 @@ fn architecture_formula_button_opens_source_preview_dialog() {
         before + 1,
         "插入后应新增一个公式节点"
     );
+    let (formula_id, formula_node) = app
+        .architecture_dialog
+        .graph
+        .nodes()
+        .last()
+        .expect("应有公式节点");
+    assert!(
+        formula_node.is_formula(),
+        "新节点应是公式节点而不是普通文本"
+    );
+    assert_eq!(
+        formula_node.formula_source(),
+        Some("E = mc^2"),
+        "公式源码不应带 $$ 定界符"
+    );
+    assert!(
+        formula_node.text.is_empty(),
+        "公式节点的 text 不应再保存 $$...$$ 源码"
+    );
+    assert!(
+        !formula_node.formula_source().unwrap().contains("$$"),
+        "画布不应露出 $$ 源码"
+    );
+
+    // 画布帧里应出现公式排版出来的网格图元（RaTeX 字形轮廓），而不是只画文字源码。
+    let (canvas_shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let has_mesh = canvas_shapes
+        .iter()
+        .any(|cs| matches!(cs.shape, egui::Shape::Mesh(_)));
+    assert!(has_mesh, "画布应把公式渲染成矢量网格图元");
+
+    // 重新打开公式节点：弹窗应带出源码并进入「编辑公式」模式，不再手动加 $$。
+    app.architecture_dialog.open_formula_editor(formula_id);
+    let state = app
+        .architecture_dialog
+        .latex_dialog
+        .clone()
+        .expect("应能打开已有公式节点");
+    assert_eq!(state.node, Some(formula_id));
+    assert_eq!(state.source, "E = mc^2");
 }
 
 /// 链接按钮：用 link-m.svg 上下布局，点击弹链接输入窗，插入生成文本节点。
@@ -6897,6 +6934,12 @@ fn architecture_link_dialog_inserts_current_input() {
         .nodes()
         .any(|(_, n)| n.text == "https://example.org/doc");
     assert!(has, "确定后应把输入的链接插入为新节点文字");
+    let has_link = app
+        .architecture_dialog
+        .graph
+        .nodes()
+        .any(|(_, n)| n.link.as_deref() == Some("https://example.org/doc"));
+    assert!(has_link, "插入的链接节点应带上可跳转的 link 元数据");
 }
 
 /// 图片节点：双击底部文字区应进入编辑，提交写回 node.text；图片本身保留。
@@ -7270,4 +7313,598 @@ fn mindmap_image_menu_shows_two_source_options() {
         net_y < local_y,
         "网络图片应排在本地图片前面：{net_y} vs {local_y}"
     );
+}
+
+/// 需求：架构图里插入的链接节点，单击后应交给浏览器打开。
+/// 点击节点中心（按下 + 松开，无拖动）后状态栏反馈「已打开链接」，且节点链接字段不变。
+#[test]
+fn architecture_click_link_node_opens_in_browser() {
+    use markd_ui_architecture::NodeShape;
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+
+    {
+        let d = &mut app.architecture_dialog;
+        d.graph = markd_ui_architecture::ArchitectureGraph::new();
+        let id = d.graph.add_node(
+            egui::vec2(120.0, 160.0),
+            "https://example.com/click",
+            NodeShape::Rounded,
+        );
+        if let Some(n) = d.graph.node_mut(id) {
+            n.link = Some("https://example.com/click".to_string());
+        }
+    }
+
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let rect = app
+        .architecture_dialog
+        .canvas
+        .last_rect
+        .expect("画布应完成布局");
+    let min = rect.min;
+    let zoom = app.architecture_dialog.canvas.zoom;
+    let pan = app.architecture_dialog.canvas.pan;
+    let node = app.architecture_dialog.graph.nodes().next().unwrap().1;
+    let center = egui::pos2(
+        min.x + pan.x + (node.pos.x + node.size.x / 2.0) * zoom,
+        min.y + pan.y + (node.pos.y + node.size.y / 2.0) * zoom,
+    );
+
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(center)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(center, true)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(center, false)],
+    );
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    assert!(
+        app.status.contains("已打开链接 https://example.com/click"),
+        "单击链接节点应请求浏览器打开：{}",
+        app.status
+    );
+}
+
+/// 插入页的「图表」按钮是下拉按钮：点击后展开「图示图表」与「金融图表」两个选项，
+/// 点击按钮本身不应改变画布内容。
+#[test]
+fn architecture_chart_button_opens_dropdown_with_two_options() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 1;
+    let base_nodes = app.architecture_dialog.graph.node_count();
+
+    let mut shapes = Vec::new();
+    for _ in 0..4 {
+        let (s, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = s;
+    }
+    let chart_pos = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "图表" => {
+                Some(t.galley.rect.center() + t.pos.to_vec2())
+            }
+            _ => None,
+        })
+        .expect("插入页应渲染「图表」按钮文字");
+
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(chart_pos)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(chart_pos, true)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(chart_pos, false)],
+    );
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..2 {
+        let (s, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = s;
+    }
+    let labels: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        labels.iter().any(|l| l == "图示图表"),
+        "下拉菜单应含「图示图表」：{labels:?}"
+    );
+    assert!(
+        labels.iter().any(|l| l == "金融图表"),
+        "下拉菜单应含「金融图表」：{labels:?}"
+    );
+    assert_eq!(
+        app.architecture_dialog.graph.node_count(),
+        base_nodes,
+        "点击图表按钮本身不应插入节点"
+    );
+}
+
+/// 点击「图表 → 图示图表」打开图表弹窗，点「确定」后画布新增一个原生图表节点。
+#[test]
+fn architecture_chart_diagram_dialog_inserts_chart_node() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 1;
+    let base_nodes = app.architecture_dialog.graph.node_count();
+
+    let mut shapes = Vec::new();
+    for _ in 0..4 {
+        let (s, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = s;
+    }
+    let text_pos = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.galley.rect.center() + t.pos.to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let chart_pos = text_pos(&shapes, "图表").expect("插入页应渲染「图表」按钮文字");
+    let click = |app: &mut MarkdApp, frame: &mut eframe::Frame, pos: egui::Pos2| {
+        run_real_frame_stable_ext(&ctx, app, frame, vec![egui::Event::PointerMoved(pos)]);
+        run_real_frame_stable_ext(&ctx, app, frame, vec![pointer_button(pos, true)]);
+        run_real_frame_stable_ext(&ctx, app, frame, vec![pointer_button(pos, false)]);
+    };
+    click(&mut app, &mut frame, chart_pos);
+    for _ in 0..3 {
+        let (s, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = s;
+    }
+    let diagram_pos = text_pos(&shapes, "图示图表").expect("下拉菜单应出现「图示图表」");
+    click(&mut app, &mut frame, diagram_pos);
+    for _ in 0..3 {
+        let (s, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = s;
+    }
+    assert!(
+        app.architecture_dialog.chart_dialog.is_some(),
+        "点击图示图表应打开图表弹窗"
+    );
+    assert!(
+        app.architecture_dialog
+            .chart_dialog
+            .as_ref()
+            .is_some_and(|d| d.node.is_none()),
+        "弹窗应为新建图表状态"
+    );
+    let ok_pos = text_pos(&shapes, "确定").expect("图表弹窗应有「确定」按钮");
+    click(&mut app, &mut frame, ok_pos);
+    for _ in 0..3 {
+        let (s, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = s;
+    }
+    assert!(
+        app.architecture_dialog.chart_dialog.is_none(),
+        "确定后应关闭图表弹窗"
+    );
+    assert_eq!(
+        app.architecture_dialog.graph.node_count(),
+        base_nodes + 1,
+        "确定后画布应新增一个图表节点"
+    );
+    assert!(
+        app.architecture_dialog
+            .graph
+            .nodes()
+            .any(|(_, n)| n.chart.is_some()),
+        "新增节点应带 chart 数据"
+    );
+    let _ = shapes;
+}
+
+/// 点击「图表 → 金融图表」打开模板列表，选择 Renko 模板后进入图表弹窗并预填该类型。
+#[test]
+fn architecture_finance_chart_template_opens_prefilled_dialog() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 1;
+
+    let mut shapes = Vec::new();
+    for _ in 0..4 {
+        let (s, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = s;
+    }
+    let find_text = |shapes: &[egui::epaint::ClippedShape], needle: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+                Some(t.galley.rect.center() + t.pos.to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let click = |app: &mut MarkdApp, frame: &mut eframe::Frame, pos: egui::Pos2| {
+        run_real_frame_stable_ext(&ctx, app, frame, vec![egui::Event::PointerMoved(pos)]);
+        run_real_frame_stable_ext(&ctx, app, frame, vec![pointer_button(pos, true)]);
+        run_real_frame_stable_ext(&ctx, app, frame, vec![pointer_button(pos, false)]);
+    };
+    let chart_pos = find_text(&shapes, "图表").expect("插入页应渲染「图表」按钮文字");
+    // 找到的可能是「图表」按钮或其它含"图表"的文字，优先精确匹配按钮。
+    let exact_chart = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "图表" => {
+                Some(t.galley.rect.center() + t.pos.to_vec2())
+            }
+            _ => None,
+        })
+        .unwrap_or(chart_pos);
+    click(&mut app, &mut frame, exact_chart);
+    for _ in 0..3 {
+        let (s, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = s;
+    }
+    let finance_pos = find_text(&shapes, "金融图表").expect("下拉菜单应出现「金融图表」");
+    click(&mut app, &mut frame, finance_pos);
+    for _ in 0..3 {
+        let (s, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = s;
+    }
+    assert!(
+        app.architecture_dialog.finance_dialog,
+        "点击金融图表应打开模板弹窗"
+    );
+    let labels: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        labels.iter().any(|l| l.contains("金融图表模板")),
+        "模板弹窗标题应出现：{labels:?}"
+    );
+    let renko_pos = find_text(&shapes, "Renko 砖形图").expect("模板列表应含 Renko 砖形图");
+    click(&mut app, &mut frame, renko_pos);
+    for _ in 0..3 {
+        let (s, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = s;
+    }
+    assert!(
+        !app.architecture_dialog.finance_dialog,
+        "选模板后应关闭模板弹窗"
+    );
+    let dialog = app
+        .architecture_dialog
+        .chart_dialog
+        .as_ref()
+        .expect("选模板后应打开图表弹窗");
+    assert_eq!(dialog.kind, markd_ui_architecture::ChartKind::Renko);
+    assert!(dialog.node.is_none(), "模板应为新建图表");
+    assert!(!dialog.data.is_empty(), "模板应预填示例数据");
+    let _ = shapes;
+}
+
+/// 点击 Ribbon「地图」按钮打开地图选择弹窗，切换分类后点「插入」生成原生矢量地图节点。
+#[test]
+fn architecture_map_button_opens_dialog_and_inserts_map_node() {
+    use markd_ui_architecture::MapCategory;
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 1;
+    let base_nodes = app.architecture_dialog.graph.node_count();
+
+    let mut shapes = Vec::new();
+    for _ in 0..4 {
+        let (s, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = s;
+    }
+    let find_text = |shapes: &[egui::epaint::ClippedShape], needle: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == needle => {
+                Some(t.galley.rect.center() + t.pos.to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let click = |app: &mut MarkdApp, frame: &mut eframe::Frame, pos: egui::Pos2| {
+        run_real_frame_stable_ext(&ctx, app, frame, vec![egui::Event::PointerMoved(pos)]);
+        run_real_frame_stable_ext(&ctx, app, frame, vec![pointer_button(pos, true)]);
+        run_real_frame_stable_ext(&ctx, app, frame, vec![pointer_button(pos, false)]);
+    };
+    let map_pos = find_text(&shapes, "地图").expect("插入页应渲染「地图」按钮文字");
+    click(&mut app, &mut frame, map_pos);
+    for _ in 0..3 {
+        let (s, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = s;
+    }
+    assert!(
+        app.architecture_dialog.map_dialog.is_some(),
+        "点击地图按钮应打开地图选择弹窗"
+    );
+    for cat in MapCategory::ALL {
+        assert!(
+            find_text(&shapes, cat.label()).is_some(),
+            "地图弹窗左侧应有「{}」分类",
+            cat.label()
+        );
+    }
+    let city_pos = find_text(&shapes, "中国城市").expect("应有中国城市分类");
+    click(&mut app, &mut frame, city_pos);
+    for _ in 0..3 {
+        let (s, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = s;
+    }
+    assert_eq!(
+        app.architecture_dialog
+            .map_dialog
+            .as_ref()
+            .map(|d| d.category),
+        Some(MapCategory::ChinaCity)
+    );
+    // 「插入」同时是 Ribbon 页签名，弹窗在更上层（后绘制），取最后一个匹配。
+    let insert_pos = shapes
+        .iter()
+        .rev()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "插入" => {
+                Some(t.galley.rect.center() + t.pos.to_vec2())
+            }
+            _ => None,
+        })
+        .expect("地图弹窗应有插入按钮");
+    click(&mut app, &mut frame, insert_pos);
+    for _ in 0..3 {
+        let (s, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = s;
+    }
+    assert!(
+        app.architecture_dialog.map_dialog.is_none(),
+        "插入后应关闭地图弹窗"
+    );
+    assert_eq!(
+        app.architecture_dialog.graph.node_count(),
+        base_nodes + 1,
+        "插入后画布应新增一个地图节点"
+    );
+    assert!(
+        app.architecture_dialog
+            .graph
+            .nodes()
+            .any(|(_, n)| n.map.is_some()),
+        "新增节点应带 map 数据"
+    );
+    let _ = shapes;
+}
+
+/// 开始页「位置」按钮：左侧手绘图标 + 中间「位置」+ 右侧倒三角；
+/// 点击展开菜单，按选中节点当前层级启用/禁用四个层级动作。
+#[test]
+fn architecture_position_dropdown_adjusts_z_order() {
+    use markd_ui_architecture::{ArchitectureGraph, NodeShape, ZOrderMove};
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 0;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+
+    let mut graph = ArchitectureGraph::new();
+    let a = graph.add_node(egui::vec2(40.0, 40.0), "A", NodeShape::Rounded);
+    let b = graph.add_node(egui::vec2(60.0, 50.0), "B", NodeShape::Rounded);
+    let c = graph.add_node(egui::vec2(80.0, 60.0), "C", NodeShape::Rounded);
+    if let Some(node) = graph.node_mut(a) {
+        node.style.z_order = Some(0);
+    }
+    if let Some(node) = graph.node_mut(b) {
+        node.style.z_order = Some(1);
+    }
+    if let Some(node) = graph.node_mut(c) {
+        node.style.z_order = Some(2);
+    }
+    app.architecture_dialog.graph = graph;
+    app.architecture_dialog.canvas.selected = Some(c);
+    app.architecture_dialog.canvas.selected_nodes.clear();
+    app.architecture_dialog.canvas.selected_nodes.insert(c);
+
+    let find_text = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+
+    // 等布局稳定后找到「位置」按钮（文字在按钮中间偏左，点它即可展开菜单）。
+    let mut position_btn = None;
+    for _ in 0..4 {
+        let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        if let Some(p) = find_text(&shapes, "位置") {
+            // 排除菜单弹窗里的标题：菜单关闭时只会命中按钮上的文字。
+            position_btn = Some(p);
+        }
+    }
+    let position_btn = position_btn.expect("开始页应渲染「位置」按钮");
+
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(position_btn)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(position_btn, true)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(position_btn, false)],
+    );
+
+    // 菜单展开后应包含四个层级动作。
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for label in ["置于顶层", "置于底层", "上移一层", "下移一层"] {
+        if find_text(&shapes, label).is_none() {
+            let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+            shapes = next;
+            assert!(
+                find_text(&shapes, label).is_some(),
+                "位置下拉菜单应含「{label}」"
+            );
+        }
+    }
+    // 当前选中的是最顶层 C：置顶/上移禁用，置底/下移可用。
+    assert_eq!(
+        app.architecture_dialog.graph.z_order_availability(&[c]),
+        (false, true)
+    );
+    let bottom_item = find_text(&shapes, "置于底层").expect("应找到「置于底层」");
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(bottom_item)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(bottom_item, true)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(bottom_item, false)],
+    );
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(
+        app.architecture_dialog.graph.ordered_node_ids(),
+        vec![c, a, b],
+        "点击「置于底层」应把选中节点移到最底层"
+    );
+
+    // 菜单关闭后再操作一次：C 已在底层，置顶应可用。
+    let mut position_btn2 = None;
+    for _ in 0..3 {
+        let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        if find_text(&shapes, "置于顶层").is_none() {
+            position_btn2 = find_text(&shapes, "位置");
+        }
+    }
+    let position_btn2 = position_btn2.expect("菜单关闭后应只剩按钮上的「位置」");
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(position_btn2)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(position_btn2, true)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(position_btn2, false)],
+    );
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let mut top_item = find_text(&shapes, "置于顶层");
+    if top_item.is_none() {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+        top_item = find_text(&shapes, "置于顶层");
+    }
+    let top_item = top_item.expect("再次展开应找到「置于顶层」");
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(top_item)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(top_item, true)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(top_item, false)],
+    );
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(
+        app.architecture_dialog.graph.ordered_node_ids(),
+        vec![a, b, c],
+        "点击「置于顶层」应把选中节点移到最顶层"
+    );
+
+    // 连续操作：上移一层 / 下移一层使用同一套层级重排。
+    let mut g = app.architecture_dialog.graph.clone();
+    assert!(g.apply_z_order(&[a], ZOrderMove::Forward));
+    assert_eq!(g.ordered_node_ids(), vec![b, a, c]);
+    // b 已在最底层，下移是空操作。
+    assert!(!g.apply_z_order(&[b], ZOrderMove::Backward));
+    // a 下移一层回到 b 下方。
+    assert!(g.apply_z_order(&[a], ZOrderMove::Backward));
+    assert_eq!(g.ordered_node_ids(), vec![a, b, c]);
 }

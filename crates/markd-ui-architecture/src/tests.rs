@@ -1853,3 +1853,291 @@ fn image_roundtrips_through_source_and_export() {
         assert!(json.contains(source));
     }
 }
+
+#[test]
+fn link_node_roundtrips_through_source() {
+    let mut g = ArchitectureGraph::new();
+    let id = g.add_node(
+        vec2(10.0, 20.0),
+        "https://example.com/docs?q=1",
+        NodeShape::Rounded,
+    );
+    if let Some(n) = g.node_mut(id) {
+        n.link = Some("https://example.com/docs?q=1".to_string());
+    }
+    let src = g.to_source();
+    assert!(
+        src.lines().any(|l| l.starts_with("@link n0 ")),
+        "源码应含 @link 指令：{src}"
+    );
+    let back = ArchitectureGraph::from_source(&src);
+    let (_, node) = back.nodes().next().expect("往返后应有节点");
+    assert_eq!(node.link.as_deref(), Some("https://example.com/docs?q=1"));
+    assert_eq!(node.text, "https://example.com/docs?q=1");
+    // 普通节点不能被误标成链接。
+    let plain = ArchitectureGraph::from_source("@node n0 0 0 100 40 rounded 普通节点");
+    assert!(plain.nodes().next().unwrap().1.link.is_none());
+}
+
+#[test]
+fn normalize_link_url_adds_missing_scheme() {
+    assert_eq!(
+        normalize_link_url(" example.com/a "),
+        "https://example.com/a"
+    );
+    assert_eq!(normalize_link_url("http://a.com"), "http://a.com");
+    assert_eq!(normalize_link_url("https://a.com"), "https://a.com");
+    assert_eq!(normalize_link_url("mailto:a@b.com"), "mailto:a@b.com");
+    assert_eq!(normalize_link_url("   "), "");
+}
+
+#[test]
+fn chart_roundtrips_through_source_svg_and_json() {
+    let mut g = ArchitectureGraph::new();
+    let id = g.add_chart(
+        vec2(40.0, 60.0),
+        ArchChart::with_data(ChartKind::Bar, "季度营收", "Q1, 120, 80\nQ2, 180, 95"),
+    );
+    let node = g.node(id).unwrap();
+    assert_eq!(node.chart.as_ref().unwrap().kind, ChartKind::Bar);
+    assert_eq!(node.chart.as_ref().unwrap().title, "季度营收");
+
+    let src = g.to_source();
+    assert!(src.contains("@chart n0 bar"), "源码应含 @chart 指令：{src}");
+    assert!(
+        src.contains("@charttitle n0 季度营收"),
+        "源码应含图表标题：{src}"
+    );
+    assert!(
+        src.contains("@chartrow n0 Q1, 120, 80"),
+        "源码应含数据行：{src}"
+    );
+
+    let back = ArchitectureGraph::from_source(&src);
+    let node = back.nodes().next().unwrap().1;
+    let chart = node.chart.as_ref().expect("往返后应保留图表");
+    assert_eq!(chart.kind, ChartKind::Bar);
+    assert_eq!(chart.title, "季度营收");
+    assert_eq!(chart.data.lines().count(), 2);
+    assert!(chart.data.contains("Q2, 180, 95"));
+
+    let svg = back.to_svg(&ArchitectureStyle::default(), false);
+    assert!(svg.contains("季度营收"), "SVG 应含图表标题");
+    assert!(svg.contains("<rect"), "SVG 应含柱状图矩形");
+    assert!(svg.contains("<text"), "SVG 应含图表文字");
+
+    let json = back.to_json();
+    assert!(
+        json.contains("\"chart\":{\"kind\":\"bar\""),
+        "JSON 应含 chart 字段：{json}"
+    );
+    assert!(json.contains("季度营收"), "JSON 应含图表标题");
+}
+
+#[test]
+fn all_chart_kinds_export_svg() {
+    for kind in ChartKind::ALL {
+        let mut g = ArchitectureGraph::new();
+        g.add_chart(vec2(0.0, 0.0), ArchChart::new(kind));
+        let svg = g.to_svg(&ArchitectureStyle::default(), false);
+        assert!(
+            svg.contains(kind.default_title()),
+            "{} 的 SVG 应包含标题",
+            kind.label()
+        );
+        assert!(svg.len() > 500, "{} 的 SVG 应有实际图元", kind.label());
+    }
+}
+
+#[test]
+fn map_catalog_covers_four_categories_and_prepares_geometry() {
+    use crate::{MapCategory, map_catalog, map_display_name, map_node_size, map_shapes};
+    let world = map_catalog(MapCategory::World);
+    assert_eq!(world.len(), 8, "世界分类应有 世界 + 7 大洲");
+    assert_eq!(world[0].id, "world");
+    let countries = map_catalog(MapCategory::Country);
+    assert!(countries.len() > 150, "国家分类应覆盖主要国家");
+    let provinces = map_catalog(MapCategory::ChinaProvince);
+    assert!(
+        provinces.len() >= 35,
+        "中国省份分类应含中国 + 34 个省级行政区"
+    );
+    let cities = map_catalog(MapCategory::ChinaCity);
+    assert!(cities.len() >= 30, "中国城市分类应覆盖各省地级市地图");
+    assert_eq!(map_display_name("cities:610000"), "陕西省（各市）");
+
+    let style = ArchitectureStyle::default();
+    for id in [
+        "world",
+        "continent:asia",
+        "country:CHN",
+        "china",
+        "province:610000",
+        "cities:610000",
+    ] {
+        let (w, h) = map_node_size(id);
+        assert!(
+            w >= 190.0 && h >= 190.0 && w <= 420.0 && h <= 420.0,
+            "{id} 尺寸异常: {w}x{h}"
+        );
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
+        let shapes = map_shapes(id, rect, &style, 1.0);
+        assert!(shapes.len() > 5, "{id} 应生成多边形与边界线");
+        let polygons = shapes
+            .iter()
+            .filter(|s| matches!(s, crate::ChartShape::Polygon { .. }))
+            .count();
+        assert!(polygons > 0, "{id} 应有填充三角面");
+    }
+}
+
+#[test]
+fn map_roundtrips_through_source_svg_and_json() {
+    let mut g = ArchitectureGraph::new();
+    let id = g.add_map(vec2(40.0, 60.0), "cities:610000");
+    let node = g.node(id).unwrap();
+    assert_eq!(node.map.as_ref().unwrap().map_id, "cities:610000");
+
+    let src = g.to_source();
+    assert!(
+        src.contains("@map n0 cities:610000"),
+        "源码应含 @map 指令：{src}"
+    );
+    let back = ArchitectureGraph::from_source(&src);
+    let node = back.nodes().next().unwrap().1;
+    assert_eq!(
+        node.map.as_ref().expect("往返后应保留地图").map_id,
+        "cities:610000"
+    );
+
+    let svg = back.to_svg(&ArchitectureStyle::default(), false);
+    assert!(svg.contains("<path"), "SVG 应含地图轮廓路径");
+    assert!(
+        svg.contains(">高<") && svg.contains(">低<"),
+        "SVG 应含高/低图例"
+    );
+
+    let json = back.to_json();
+    assert!(
+        json.contains("\"map\":{\"id\":\"cities:610000\"}"),
+        "JSON 应含 map 字段：{json}"
+    );
+}
+
+#[test]
+fn formula_roundtrips_through_source_svg_and_json() {
+    let mut g = ArchitectureGraph::new();
+    let id = g.add_formula(vec2(40.0, 60.0), "$$\\frac{a + b}{c} \\cdot x$$");
+    let node = g.node(id).unwrap();
+    assert_eq!(
+        node.formula_source(),
+        Some("\\frac{a + b}{c} \\cdot x"),
+        "应剥离 $$ 定界符并保留 LaTeX 反斜杠"
+    );
+    assert!(node.text.is_empty());
+    assert!(node.size.x >= 120.0 && node.size.y >= 56.0);
+
+    let src = g.to_source();
+    assert!(
+        src.contains("@formula n0 \\\\frac{a + b}{c} \\\\cdot x"),
+        "源码应含 @formula 指令并转义反斜杠：{src}"
+    );
+    let back = ArchitectureGraph::from_source(&src);
+    let node = back.nodes().next().unwrap().1;
+    assert_eq!(
+        node.formula_source(),
+        Some("\\frac{a + b}{c} \\cdot x"),
+        "往返后公式源码必须原样保留"
+    );
+    assert!(node.text.is_empty());
+
+    // 多行公式（含反斜杠 \n 与真实换行）也不能被转义误伤
+    let mut g2 = ArchitectureGraph::new();
+    g2.add_formula(vec2(0.0, 0.0), "a \\\\ b\n+ c \\cdot d");
+    let back2 = ArchitectureGraph::from_source(&g2.to_source());
+    assert_eq!(
+        back2.nodes().next().unwrap().1.formula_source(),
+        Some("a \\\\ b\n+ c \\cdot d")
+    );
+
+    let svg = back.to_svg(&ArchitectureStyle::default(), false);
+    assert!(svg.contains("<path"), "SVG 应含公式矢量路径");
+    assert!(!svg.contains("$$"), "SVG 不应露出 $$ 源码");
+
+    let json = back.to_json();
+    assert!(
+        json.contains("\"formula\":\"\\\\frac{a + b}{c} \\\\cdot x\""),
+        "JSON 应含 formula 字段：{json}"
+    );
+}
+
+#[test]
+fn legacy_dollar_text_node_renders_as_formula() {
+    let mut g = ArchitectureGraph::new();
+    let id = g.add_node(vec2(20.0, 20.0), "$$E = mc^2$$", NodeShape::Rounded);
+    let node = g.node(id).unwrap();
+    assert!(node.is_formula());
+    assert_eq!(node.formula_source(), Some("E = mc^2"));
+    let svg = g.to_svg(&ArchitectureStyle::default(), false);
+    assert!(
+        svg.contains("<path"),
+        "旧文档的 $$...$$ 文本节点也应渲染为公式"
+    );
+    assert!(!svg.contains("$$E = mc^2$$"));
+}
+
+#[test]
+fn formula_edit_updates_size_and_center() {
+    let mut g = ArchitectureGraph::new();
+    let id = g.add_formula(vec2(100.0, 100.0), "x");
+    let before = g.node(id).unwrap().center();
+    g.node_mut(id).unwrap().set_formula("\\sum_{i=1}^{n} i^2");
+    let node = g.node(id).unwrap();
+    assert_eq!(node.formula_source(), Some("\\sum_{i=1}^{n} i^2"));
+    let after = node.center();
+    assert!((before.x - after.x).abs() < 0.01 && (before.y - after.y).abs() < 0.01);
+}
+
+#[test]
+fn z_order_moves_selected_nodes_relative_to_all_nodes() {
+    let mut g = ArchitectureGraph::new();
+    let a = g.add_node(vec2(0.0, 0.0), "A", NodeShape::Rounded);
+    let b = g.add_node(vec2(0.0, 0.0), "B", NodeShape::Rounded);
+    let c = g.add_node(vec2(0.0, 0.0), "C", NodeShape::Rounded);
+    let d = g.add_node(vec2(0.0, 0.0), "D", NodeShape::Rounded);
+    assert_eq!(g.ordered_node_ids(), vec![a, b, c, d]);
+    // 最底层只能往上，最顶层只能往下。
+    assert_eq!(g.z_order_availability(&[a]), (true, false));
+    assert_eq!(g.z_order_availability(&[d]), (false, true));
+    assert_eq!(g.z_order_availability(&[b]), (true, true));
+    assert_eq!(g.z_order_availability(&[]), (false, false));
+
+    // 上移一层：B 只越过 C。
+    assert!(g.apply_z_order(&[b], ZOrderMove::Forward));
+    assert_eq!(g.ordered_node_ids(), vec![a, c, b, d]);
+    // 置于顶层：C 直接到最顶。
+    assert!(g.apply_z_order(&[c], ZOrderMove::Front));
+    assert_eq!(g.ordered_node_ids(), vec![a, b, d, c]);
+    assert_eq!(g.z_order_availability(&[c]), (false, true));
+    // 已在顶层时置顶/上移应是空操作。
+    assert!(!g.apply_z_order(&[c], ZOrderMove::Front));
+    assert!(!g.apply_z_order(&[c], ZOrderMove::Forward));
+    // 置于底层。
+    assert!(g.apply_z_order(&[c], ZOrderMove::Back));
+    assert_eq!(g.ordered_node_ids(), vec![c, a, b, d]);
+    assert_eq!(g.z_order_availability(&[c]), (true, false));
+    assert!(!g.apply_z_order(&[c], ZOrderMove::Backward));
+    // 下移一层：B 只越过 A。
+    assert!(g.apply_z_order(&[b], ZOrderMove::Backward));
+    assert_eq!(g.ordered_node_ids(), vec![c, b, a, d]);
+    // 多选时保持选中节点内部顺序，整体移动到最顶。
+    assert!(g.apply_z_order(&[b, c], ZOrderMove::Front));
+    assert_eq!(g.ordered_node_ids(), vec![a, d, c, b]);
+    // 操作后 z_order 被重新编号为连续值，与绘制顺序一致。
+    let zs: Vec<i32> = g
+        .ordered_node_ids()
+        .iter()
+        .map(|id| g.node(*id).unwrap().style.z_order.unwrap())
+        .collect();
+    assert_eq!(zs, vec![0, 1, 2, 3]);
+}

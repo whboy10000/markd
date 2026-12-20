@@ -443,6 +443,30 @@ impl ArchitectureCanvas {
         }
     }
 
+    pub(crate) fn draw_map(
+        painter: &egui::Painter,
+        rect: Rect,
+        map: &crate::ArchMap,
+        style: &ArchitectureStyle,
+        zoom: f32,
+    ) {
+        for shape in crate::map_shapes(&map.map_id, rect, style, zoom) {
+            shape.paint(painter);
+        }
+    }
+
+    pub(crate) fn draw_chart(
+        painter: &egui::Painter,
+        rect: Rect,
+        chart: &crate::ArchChart,
+        style: &ArchitectureStyle,
+        zoom: f32,
+    ) {
+        for shape in crate::chart_shapes(chart, rect, style, zoom) {
+            shape.paint(painter);
+        }
+    }
+
     pub(crate) fn draw_node_text(
         painter: &egui::Painter,
         rect: Rect,
@@ -457,6 +481,11 @@ impl ArchitectureCanvas {
             return;
         }
 
+        if let Some(source) = node.formula_source() {
+            crate::formula::draw_formula(painter, rect, source, node, style, zoom);
+            return;
+        }
+
         if let Some(table) = &node.table {
             Self::draw_table(painter, rect, node, table, style, zoom);
             return;
@@ -464,6 +493,16 @@ impl ArchitectureCanvas {
 
         if let Some(image) = &node.image {
             Self::draw_image(painter, rect, node, image, style, zoom);
+            return;
+        }
+
+        if let Some(map) = &node.map {
+            Self::draw_map(painter, rect, map, style, zoom);
+            return;
+        }
+
+        if let Some(chart) = &node.chart {
+            Self::draw_chart(painter, rect, chart, style, zoom);
             return;
         }
 
@@ -481,7 +520,11 @@ impl ArchitectureCanvas {
             .max(8.0)
             .min(72.0)
             * zoom.clamp(0.4, 2.4);
-        let color = node.style.text_color.unwrap_or(style.text);
+        let is_link = node.link.is_some();
+        let color = node
+            .style
+            .text_color
+            .unwrap_or(if is_link { style.link } else { style.text });
         let highlight = node.style.highlight;
         let letter_spacing = node.style.letter_spacing.unwrap_or(0.0) * zoom;
         // 字体名 → 真实 egui 族：已注册族选中即换字体；默认/普惠体走 Proportional
@@ -539,7 +582,7 @@ impl ArchitectureCanvas {
         };
         let bold = node.style.bold.unwrap_or(false);
         let italic = node.style.italic.unwrap_or(false);
-        let underline = node.style.underline.unwrap_or(false);
+        let underline = node.style.underline.unwrap_or(is_link);
         let underline_stroke = Stroke::new(1.0, color);
         for galley in galleys {
             let x = match h_align {
@@ -624,20 +667,28 @@ impl ArchitectureCanvas {
             let fill = if node.is_code_block {
                 code_fill
             } else {
-                // 默认节点无背景色：只有带显式 fill 的预设节点（UML/ER/BPMN 等）才上色。
-                node.style.fill.unwrap_or(Color32::TRANSPARENT)
+                // 默认节点无背景色：只有带显式 fill 的预设节点（UML/ER/BPMN 等）才上色；
+                // 图表节点自带随主题变化的卡片底色。
+                node.style.fill.unwrap_or_else(|| {
+                    if node.chart.is_some() {
+                        crate::chart_surface(style)
+                    } else {
+                        Color32::TRANSPARENT
+                    }
+                })
             };
             let stroke_color = node
                 .style
                 .stroke
                 // 默认节点用深色线条框（跟随主题文字色，暗色主题下自动变浅）。
                 .unwrap_or(style.text);
-            let shadow_color = if node.is_code_block || node.style.fill.is_none() {
-                // 代码块与默认无色节点都不画阴影，保持「只有线条框」的干净外观。
-                Color32::TRANSPARENT
-            } else {
-                node.style.shadow.unwrap_or(style.shadow)
-            };
+            let shadow_color =
+                if node.is_code_block || (node.style.fill.is_none() && node.chart.is_none()) {
+                    // 代码块与默认无色节点都不画阴影，保持「只有线条框」的干净外观。
+                    Color32::TRANSPARENT
+                } else {
+                    node.style.shadow.unwrap_or(style.shadow)
+                };
             let stroke = if node.is_code_block {
                 Stroke::NONE
             } else {
@@ -649,7 +700,9 @@ impl ArchitectureCanvas {
                 .shadow_offset
                 .unwrap_or_else(|| vec2(0.0, style.shadow_offset))
                 * scale;
-            if let Some(glyph) = node.glyph {
+            if node.map.is_some() {
+                // 地图节点：不画卡片底色/外框/阴影，只画地图轮廓。
+            } else if let Some(glyph) = node.glyph {
                 // 基本图形形状：阴影按外接矩形，轮廓走参数化绘制，文字沿用下方统一逻辑。
                 let shadow_rect =
                     Rect::from_min_max(rect.min + shadow_shift, rect.max + shadow_shift);
@@ -1024,7 +1077,10 @@ impl ArchitectureCanvas {
 
             // 编辑中的节点只显示 TextEdit，不再画静态文字，避免双层文字；
             // 表格/图片例外：编辑单元格或底部文字时，表格/图片本身仍要画。
-            let is_table_or_image = node.table.is_some() || node.image.is_some();
+            let is_table_or_image = node.table.is_some()
+                || node.image.is_some()
+                || node.chart.is_some()
+                || node.map.is_some();
             if (editing_id != Some(id) || is_table_or_image) && !dataviz_no_text {
                 Self::draw_node_text(&painter, text_rect, node, style, canvas.zoom);
             }

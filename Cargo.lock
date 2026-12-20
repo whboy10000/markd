@@ -2241,6 +2241,7 @@ dependencies = [
  "image",
  "markd-core-media",
  "markd-ui-icons",
+ "markd-ui-shared",
  "resvg",
  "slotmap",
  "vtracer",
@@ -2337,10 +2338,8 @@ dependencies = [
 name = "markd-ui-render"
 version = "2026.12.11"
 dependencies = [
- "ab_glyph",
  "egui",
  "image",
- "lyon",
  "markd-core",
  "markd-platform",
  "markd-ui-architecture",
@@ -2370,8 +2369,15 @@ dependencies = [
 name = "markd-ui-shared"
 version = "2026.12.11"
 dependencies = [
+ "ab_glyph",
  "egui",
+ "lyon",
  "markd-core-ast",
+ "ratex-font",
+ "ratex-font-loader",
+ "ratex-layout",
+ "ratex-parser",
+ "ratex-types",
 ]
 
 [[package]]

@@ -106,3 +106,6 @@ pub enum Action {
     /// 点开附件卡片：本地文件直接交给系统程序，远程文件先下到本机再打开。
     PreviewFile(String),
 }
+
+/// RaTeX 公式原生渲染（egui 图元），渲染层与架构图画布共用。
+pub mod math;

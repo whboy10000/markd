@@ -8,3 +8,10 @@ description = "Markd UI 渲染层与编辑器共享的事件与表格类型"
 [dependencies]
 egui.workspace = true
 markd-core-ast.workspace = true
+ratex-parser.workspace = true
+ratex-layout.workspace = true
+ratex-types.workspace = true
+ratex-font.workspace = true
+ratex-font-loader.workspace = true
+ab_glyph.workspace = true
+lyon.workspace = true

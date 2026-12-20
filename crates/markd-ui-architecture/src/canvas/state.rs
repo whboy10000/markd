@@ -293,11 +293,42 @@ impl ArchitectureCanvas {
         self.rename_request.take()
     }
 
+    pub fn take_chart_edit_request(&mut self) -> Option<NodeId> {
+        self.chart_edit_request.take()
+    }
+
+    pub fn take_map_edit_request(&mut self) -> Option<NodeId> {
+        self.map_edit_request.take()
+    }
+
+    pub fn take_formula_edit_request(&mut self) -> Option<NodeId> {
+        self.formula_edit_request.take()
+    }
+
+    /// 在视图中心插入公式节点（按排版尺寸定大小）并选中。
+    pub fn add_formula_at_center(&mut self, graph: &mut ArchitectureGraph, source: &str) -> NodeId {
+        let (min, center) = self
+            .last_rect
+            .map(|r| (r.min, r.center()))
+            .unwrap_or((Pos2::ZERO, pos2(500.0, 300.0)));
+        let world = self.screen_to_world(min, center);
+        let source = crate::clean_latex_source(source);
+        let (w, h) = crate::formula_node_size(&source, crate::FORMULA_FONT_SIZE);
+        self.push_history(graph);
+        let id = graph.add_formula(world - vec2(w * 0.5, h * 0.5), source);
+        self.select_single(id);
+        id
+    }
+
     /// 让节点立即进入画布内联文字编辑（插入纯文本后直接可输入）。
     pub fn start_editing(&mut self, graph: &ArchitectureGraph, id: NodeId) -> bool {
         let Some(node) = graph.node(id) else {
             return false;
         };
+        // 公式节点只能通过公式弹窗编辑，不能进入普通文本内联编辑。
+        if node.is_formula() {
+            return false;
+        }
         let min = self.last_rect.map(|r| r.min).unwrap_or(egui::Pos2::ZERO);
         self.editing = Some(super::TextEditState {
             id,
@@ -505,6 +536,38 @@ impl ArchitectureCanvas {
         let h = (260.0 * aspect).clamp(60.0, 520.0) + 26.0;
         self.push_history(graph);
         let id = graph.add_image(world - vec2(130.0, h * 0.5), data_uri, aspect);
+        self.select_single(id);
+        id
+    }
+
+    /// 在视图中心插入图表节点并选中。
+    pub fn add_chart_at_center(
+        &mut self,
+        graph: &mut ArchitectureGraph,
+        chart: crate::ArchChart,
+    ) -> NodeId {
+        let (min, center) = self
+            .last_rect
+            .map(|r| (r.min, r.center()))
+            .unwrap_or((Pos2::ZERO, pos2(500.0, 300.0)));
+        let world = self.screen_to_world(min, center);
+        self.push_history(graph);
+        let id = graph.add_chart(world - vec2(190.0, 130.0), chart);
+        self.select_single(id);
+        self.chart_edit_request = Some(id);
+        id
+    }
+
+    /// 在视图中心插入地图节点（按轮廓宽高比定尺寸）并选中。
+    pub fn add_map_at_center(&mut self, graph: &mut ArchitectureGraph, map_id: &str) -> NodeId {
+        let (min, center) = self
+            .last_rect
+            .map(|r| (r.min, r.center()))
+            .unwrap_or((Pos2::ZERO, pos2(500.0, 300.0)));
+        let world = self.screen_to_world(min, center);
+        let (w, h) = crate::map_node_size(map_id);
+        self.push_history(graph);
+        let id = graph.add_map(world - vec2(w * 0.5, h * 0.5), map_id);
         self.select_single(id);
         id
     }

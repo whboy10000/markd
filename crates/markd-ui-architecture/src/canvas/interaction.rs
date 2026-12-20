@@ -1046,7 +1046,16 @@ impl ArchitectureCanvas {
                     graph.toggle_group(id);
                 } else if let Some(id) = graph.hit_node(world) {
                     if let Some(node) = graph.node(id) {
-                        if let Some(table) = &node.table {
+                        if node.chart.is_some() {
+                            // 图表节点：双击打开图表编辑弹窗，不进入行内文本编辑。
+                            self.chart_edit_request = Some(id);
+                        } else if node.map.is_some() {
+                            // 地图节点：双击打开地图选择弹窗（更换地图），不进入行内文本编辑。
+                            self.map_edit_request = Some(id);
+                        } else if node.is_formula() {
+                            // 公式节点：双击打开公式编辑弹窗，实时预览并更新节点。
+                            self.formula_edit_request = Some(id);
+                        } else if let Some(table) = &node.table {
                             // 表格：按点击点在节点内的比例算出单元格，浮层贴在该格左上角。
                             let rel = world - node.pos;
                             let cw = node.size.x / table.cols as f32;
@@ -1168,6 +1177,23 @@ impl ArchitectureCanvas {
                             self.select_single(id);
                         }
                         self.selected_edge = None;
+                        // 单击超链接节点：直接请求应用层用系统浏览器打开。
+                        // 拖动节点仍然走 drag_started（不会触发 clicked），所以移动不受影响；
+                        // 绘制类工具激活时不抢工具，避免选形状时误开网页。
+                        let tool_mode = self.lasso_mode
+                            || self.freehand_mode
+                            || self.curve_mode
+                            || self.line_draw_mode
+                            || self.bezier_draw_mode
+                            || self.shape_draw_mode;
+                        if !shift && !tool_mode {
+                            if let Some(url) = graph.node(id).and_then(|n| n.link.clone()) {
+                                let url = crate::normalize_link_url(&url);
+                                if !url.is_empty() {
+                                    self.open_url_request = Some(url);
+                                }
+                            }
+                        }
                     } else if let Some(edge) = hit_edge(graph, p, rect.min, &transform, 8.0) {
                         self.clear_selection();
                         self.selected_edge = Some(edge);
@@ -1218,6 +1244,9 @@ impl ArchitectureCanvas {
                 let on_code = graph.hit_node(world).is_some_and(|id| {
                     graph.node(id).is_some_and(|node| node.is_code_block) && editing_id != Some(id)
                 });
+                let on_link = graph
+                    .hit_node(world)
+                    .is_some_and(|id| graph.node(id).is_some_and(|node| node.link.is_some()));
                 if rotate_hit.is_some() {
                     ui.ctx().set_cursor_icon(CursorIcon::Grab);
                 } else if connector_hit.is_some() {
@@ -1236,6 +1265,9 @@ impl ArchitectureCanvas {
                     ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
                 } else if self.free_arrow_mode {
                     ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                } else if on_link {
+                    // 超链接节点：手型光标提示可点击跳转。
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 } else if on_code {
                     ui.ctx().set_cursor_icon(CursorIcon::Move);
                 } else if self.editing.is_some() {
@@ -1356,12 +1388,14 @@ impl ArchitectureCanvas {
         changed |= self.show_context_menu(ui, graph);
         let open_style_panel = self.open_style_panel_request;
         self.open_style_panel_request = false;
+        let open_url = self.open_url_request.take();
 
         CanvasResponse {
             rect,
             response,
             changed,
             open_style_panel,
+            open_url,
         }
     }
 }
