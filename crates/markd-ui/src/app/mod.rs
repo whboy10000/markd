@@ -123,7 +123,7 @@ const NEW_TAB_BUTTON_WIDTH: f32 = 40.0;
 const TAB_CHIP_WIDTH: f32 = 148.0;
 /// 标签之间的间隔。egui 默认 item_spacing.x 是 8pt，浏览器式标签条里显得太松；
 /// 标签循环内单独把它压到 3pt（用 ui.scope 隔离，不影响菜单栏其它按钮间距）。
-const TAB_CHIP_GAP: f32 = 3.0;
+const TAB_CHIP_GAP: f32 = 6.0;
 
 /// 格式工具条总高度约 2.75 cm ≈ 104 pt；上 0.7 cm（≈26.5 pt）留白备用，
 /// 下 ~2 cm 放按钮。盒子高 64.3 pt，底部只留约 13 pt 呼吸空间——之前 121 pt

@@ -148,28 +148,66 @@ impl MarkdApp {
                             ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::click());
                         if active {
                             // 浏览器式一体化（Chrome 新标签页那种「连成一块」）：
-                            // 活动标签不用悬空灰药丸，而是直接用下方内容区的底色
-                            // （theme.bg）填充，并向下延伸到标题栏底缘——页签看上去
-                            // 是从页面里「长出来」的，而不是贴在标题栏上的一块贴纸。
-                            // 四个角都留圆角：顶角圆，底角略大一点（sw/se），让页签
-                            // 两侧柔和地收进页面。底边恰好止于 TITLEBAR_HEIGHT
-                            // （不能再探入页面）：圆角挖出的部分必须露出标题栏底色
-                            // theme.panel 才看得见；若探进页面，四周同为 theme.bg，
-                            // 圆角就完全隐形了。底边与页面顶边同色，依然无缝。
+                            // 活动标签用下方工具条/内容区的底色（theme.bg）填充，
+                            // 顶部两角圆角，底边平直贴到标题栏底缘；
+                            // 底部左右再各补一块向外鼓出的凹弧过渡（外扩半径
+                            // 与标签间隔相同），把标签侧边平滑地接到下方同色
+                            // 功能栏上，而不是悬空的圆角药丸或直角方盒。
                             let strip = egui::Rect::from_min_max(
                                 egui::pos2(rect.left(), rect.top() - 2.0),
                                 egui::pos2(rect.right(), TITLEBAR_HEIGHT),
                             );
+                            let bg = self.theme.bg;
                             ui.painter().rect_filled(
                                 strip,
                                 egui::CornerRadius {
-                                    nw: 7,
-                                    ne: 7,
-                                    sw: 8,
-                                    se: 8,
+                                    nw: 8,
+                                    ne: 8,
+                                    sw: 0,
+                                    se: 0,
                                 },
-                                self.theme.bg,
+                                bg,
                             );
+                            let f = TAB_CHIP_GAP;
+                            let bottom = strip.bottom();
+                            let painter = ui.painter();
+                            // 左下外鼓圆角：圆心在标签左外侧、底边上方 f 处。
+                            let left_center =
+                                egui::pos2(strip.left() - f, bottom - f);
+                            let mut left_pts = Vec::with_capacity(10);
+                            for k in 0..=8 {
+                                let a = std::f32::consts::FRAC_PI_2
+                                    * (k as f32 / 8.0);
+                                left_pts.push(egui::pos2(
+                                    left_center.x + f * a.cos(),
+                                    left_center.y + f * a.sin(),
+                                ));
+                            }
+                            left_pts.push(egui::pos2(strip.left(), bottom));
+                            painter.add(egui::Shape::convex_polygon(
+                                left_pts,
+                                bg,
+                                egui::Stroke::NONE,
+                            ));
+                            // 右下外鼓圆角：与左侧镜像。
+                            let right_center =
+                                egui::pos2(strip.right() + f, bottom - f);
+                            let mut right_pts = Vec::with_capacity(10);
+                            for k in 0..=8 {
+                                let a = std::f32::consts::PI
+                                    - std::f32::consts::FRAC_PI_2
+                                        * (k as f32 / 8.0);
+                                right_pts.push(egui::pos2(
+                                    right_center.x + f * a.cos(),
+                                    right_center.y + f * a.sin(),
+                                ));
+                            }
+                            right_pts.push(egui::pos2(strip.right(), bottom));
+                            painter.add(egui::Shape::convex_polygon(
+                                right_pts,
+                                bg,
+                                egui::Stroke::NONE,
+                            ));
                         } else {
                             ui.painter().rect_filled(
                                 rect,

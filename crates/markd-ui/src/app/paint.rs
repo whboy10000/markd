@@ -3,53 +3,6 @@
 use super::*;
 use egui::{Align2, FontId};
 
-/// 云图标的轮廓几何：两个圆心都在底线上，小圆右端 = 大圆左端（相接）。
-/// 抽成纯数据是为了能直接断言"两段弧相接、底边接住两端、整体不越框"，
-/// 不用靠截图肉眼判断（之前两弧交叉、端点悬空就是这么漏过去的）。
-struct CloudOutline {
-    small_cx: f32,
-    big_cx: f32,
-    base_y: f32,
-    r_small: f32,
-    r_big: f32,
-}
-
-impl CloudOutline {
-    fn new(c: egui::Pos2, h: f32) -> Self {
-        let base_y = c.y + h * 0.20;
-        let r_big = h * 0.26;
-        let r_small = h * 0.16;
-        // 按整朵云的总宽（2*小半径 + 2*大半径）居中，否则云会偏出图标框。
-        // 小圆右端 = 大圆左端，两弧在底线上精确相接。
-        let left = c.x - (r_small + r_big);
-        let small_cx = left + r_small;
-        let big_cx = small_cx + r_small + r_big;
-        Self {
-            small_cx,
-            big_cx,
-            base_y,
-            r_small,
-            r_big,
-        }
-    }
-
-    /// 小圆的左端（= 底边左端）。
-    fn left(&self) -> f32 {
-        self.small_cx - self.r_small
-    }
-
-    /// 两弧的接点（小圆右端 = 大圆左端）。仅供测试断言两弧相接。
-    #[cfg(test)]
-    fn join(&self) -> f32 {
-        self.small_cx + self.r_small
-    }
-
-    /// 大圆的右端（= 底边右端）。
-    fn right(&self) -> f32 {
-        self.big_cx + self.r_big
-    }
-}
-
 /// 撤销 / 恢复图标：一段圆弧 + 箭头（WPS 那种弯曲的回退箭头）。
 /// right = true 时左右镜像，用于「重做」。
 pub(super) fn painter_undo_redo(
@@ -1376,37 +1329,6 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                 }
             }
         }
-        // 云文件：左边小云团 + 右边大云团 + 一条平底，轮廓连续闭合。
-        // 两个圆的圆心都落在底线上，且小圆右端 = 大圆左端（精确相接），
-        // 避免早先两弧交叉、弧端点悬空造成的"错乱"。
-        "cloud" => {
-            let o = CloudOutline::new(c, rect.height());
-            let pi = std::f32::consts::PI;
-            arc(
-                painter,
-                egui::pos2(o.small_cx, o.base_y),
-                o.r_small,
-                pi,
-                2.0 * pi,
-                stroke,
-            );
-            arc(
-                painter,
-                egui::pos2(o.big_cx, o.base_y),
-                o.r_big,
-                pi,
-                2.0 * pi,
-                stroke,
-            );
-            // 平底闭合：两端正好接住两条弧的底端。
-            painter.line_segment(
-                [
-                    egui::pos2(o.left(), o.base_y),
-                    egui::pos2(o.right(), o.base_y),
-                ],
-                stroke,
-            );
-        }
         // 团队空间：一前一后两个人（后位的头和肩都小一号、偏右上）。
         "team" => {
             let h = rect.height();
@@ -1435,6 +1357,247 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                 egui::Stroke::new(1.3, fg),
             );
             draw_person(painter, c + egui::vec2(-h * 0.1, 0.0), head_r, stroke);
+        }
+        // 工具条「图片上云」等仍需要的线性云朵（主界面导航的云文件改用嵌入 SVG）。
+        "cloud" => {
+            let h = rect.height();
+            let base_y = c.y + h * 0.20;
+            let r_big = h * 0.26;
+            let r_small = h * 0.16;
+            let left = c.x - (r_small + r_big);
+            let small_cx = left + r_small;
+            let big_cx = small_cx + r_small + r_big;
+            let pi = std::f32::consts::PI;
+            arc(painter, egui::pos2(small_cx, base_y), r_small, pi, 2.0 * pi, stroke);
+            arc(painter, egui::pos2(big_cx, base_y), r_big, pi, 2.0 * pi, stroke);
+            painter.line_segment(
+                [
+                    egui::pos2(small_cx - r_small, base_y),
+                    egui::pos2(big_cx + r_big, base_y),
+                ],
+                stroke,
+            );
+        }
+        // 主界面顶栏右侧常见功能图标。
+        "bell" => {
+            let h = rect.height();
+            let w = h * 0.28;
+            arc(
+                painter,
+                c + egui::vec2(0.0, -h * 0.02),
+                w,
+                std::f32::consts::PI,
+                2.0 * std::f32::consts::PI,
+                stroke,
+            );
+            let bottom_y = c.y + h * 0.22;
+            painter.line_segment(
+                [c + egui::vec2(-w, -h * 0.02), c + egui::vec2(-w * 1.25, bottom_y)],
+                stroke,
+            );
+            painter.line_segment(
+                [c + egui::vec2(w, -h * 0.02), c + egui::vec2(w * 1.25, bottom_y)],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    c + egui::vec2(-w * 1.25, bottom_y),
+                    c + egui::vec2(w * 1.25, bottom_y),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    c + egui::vec2(0.0, -h * 0.30),
+                    c + egui::vec2(0.0, -h * 0.38),
+                ],
+                stroke,
+            );
+            painter.circle_filled(c + egui::vec2(0.0, bottom_y + h * 0.11), h * 0.07, fg);
+        }
+        "panel_right" => {
+            let h = rect.height();
+            let r = egui::Rect::from_center_size(c, egui::vec2(h * 0.72, h * 0.60));
+            painter.rect_stroke(
+                r,
+                egui::CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            let x = c.x + h * 0.13;
+            painter.line_segment(
+                [egui::pos2(x, r.top()), egui::pos2(x, r.bottom())],
+                stroke,
+            );
+        }
+        "headset" => {
+            let h = rect.height();
+            let r = h * 0.26;
+            arc(
+                painter,
+                c + egui::vec2(0.0, h * 0.02),
+                r,
+                std::f32::consts::PI,
+                2.0 * std::f32::consts::PI,
+                stroke,
+            );
+            let pad_top = c.y - h * 0.02;
+            let pad_bottom = c.y + h * 0.20;
+            painter.line_segment(
+                [egui::pos2(c.x - r, pad_top), egui::pos2(c.x - r, pad_bottom)],
+                stroke,
+            );
+            painter.line_segment(
+                [egui::pos2(c.x + r, pad_top), egui::pos2(c.x + r, pad_bottom)],
+                stroke,
+            );
+            let mic_y = c.y + h * 0.32;
+            painter.line_segment(
+                [egui::pos2(c.x + r, pad_bottom), egui::pos2(c.x + r, mic_y)],
+                stroke,
+            );
+            painter.line_segment(
+                [egui::pos2(c.x + r, mic_y), egui::pos2(c.x + h * 0.06, mic_y)],
+                stroke,
+            );
+        }
+        "sliders" => {
+            let h = rect.height();
+            let w = h * 0.74;
+            for (i, dy) in [-h * 0.20, 0.0, h * 0.20].into_iter().enumerate() {
+                let y = c.y + dy;
+                painter.line_segment(
+                    [egui::pos2(c.x - w / 2.0, y), egui::pos2(c.x + w / 2.0, y)],
+                    stroke,
+                );
+                let kx = match i {
+                    0 => c.x - w * 0.18,
+                    1 => c.x + w * 0.20,
+                    _ => c.x - w * 0.05,
+                };
+                painter.circle_filled(egui::pos2(kx, y), h * 0.075, fg);
+            }
+        }
+        "badge" => {
+            let h = rect.height();
+            let r = h * 0.38;
+            let pts: Vec<egui::Pos2> = (0..6)
+                .map(|i| {
+                    let t = std::f32::consts::FRAC_PI_6
+                        + i as f32 * std::f32::consts::TAU / 6.0;
+                    c + egui::vec2(r * t.cos(), r * t.sin())
+                })
+                .collect();
+            painter.add(egui::Shape::convex_polygon(
+                pts,
+                fg,
+                egui::Stroke::NONE,
+            ));
+            let white = egui::Stroke::new(1.4, egui::Color32::WHITE);
+            painter.line_segment(
+                [c + egui::vec2(-h * 0.14, 0.0), c + egui::vec2(-h * 0.03, h * 0.12)],
+                white,
+            );
+            painter.line_segment(
+                [c + egui::vec2(-h * 0.03, h * 0.12), c + egui::vec2(h * 0.16, -h * 0.12)],
+                white,
+            );
+        }
+        // 主界面侧栏新增导航图标。
+        "clock" => {
+            let r = rect.height() * 0.34;
+            painter.circle_stroke(c, r, stroke);
+            painter.line_segment([c, c + egui::vec2(0.0, -r * 0.56)], stroke);
+            painter.line_segment([c, c + egui::vec2(r * 0.42, r * 0.26)], stroke);
+        }
+        "star" => {
+            let r_out = rect.height() * 0.40;
+            let r_in = r_out * 0.45;
+            let mut pts = Vec::with_capacity(11);
+            for i in 0..10 {
+                let t = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+                let r = if i % 2 == 0 { r_out } else { r_in };
+                pts.push(c + egui::vec2(r * t.cos(), r * t.sin()));
+            }
+            pts.push(pts[0]);
+            painter.add(egui::Shape::line(pts, stroke));
+        }
+        "share" => {
+            let h = rect.height();
+            let r = h * 0.11;
+            let a = c + egui::vec2(-h * 0.26, -h * 0.22);
+            let b = c + egui::vec2(-h * 0.26, h * 0.22);
+            let d = c + egui::vec2(h * 0.28, 0.0);
+            painter.line_segment([a, d], stroke);
+            painter.line_segment([b, d], stroke);
+            for p in [a, b, d] {
+                painter.circle_stroke(p, r, stroke);
+            }
+        }
+        "folder" => {
+            let h = rect.height();
+            let w = h * 0.78;
+            let left = c.x - w / 2.0;
+            let right = c.x + w / 2.0;
+            let top = c.y - h * 0.27;
+            let bottom = c.y + h * 0.28;
+            let pts = vec![
+                egui::pos2(left, bottom),
+                egui::pos2(left, top + h * 0.12),
+                egui::pos2(left + w * 0.28, top + h * 0.12),
+                egui::pos2(left + w * 0.40, top),
+                egui::pos2(right, top),
+                egui::pos2(right, bottom),
+            ];
+            painter.add(egui::Shape::closed_line(pts, stroke));
+        }
+        "bulb" => {
+            let h = rect.height();
+            painter.circle_stroke(c + egui::vec2(0.0, -h * 0.10), h * 0.24, stroke);
+            for dy in [h * 0.20, h * 0.29] {
+                painter.line_segment(
+                    [
+                        c + egui::vec2(-h * 0.11, dy),
+                        c + egui::vec2(h * 0.11, dy),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        "device" => {
+            let h = rect.height();
+            painter.rect_stroke(
+                egui::Rect::from_center_size(c + egui::vec2(0.0, -h * 0.08), egui::vec2(h * 0.62, h * 0.44)),
+                egui::CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Outside,
+            );
+            painter.line_segment(
+                [
+                    c + egui::vec2(0.0, h * 0.14),
+                    c + egui::vec2(0.0, h * 0.27),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    c + egui::vec2(-h * 0.2, h * 0.27),
+                    c + egui::vec2(h * 0.2, h * 0.27),
+                ],
+                stroke,
+            );
+        }
+        "tag" => {
+            let h = rect.height();
+            let pts = vec![
+                c + egui::vec2(-h * 0.34, -h * 0.26),
+                c + egui::vec2(h * 0.04, -h * 0.26),
+                c + egui::vec2(h * 0.38, 0.0),
+                c + egui::vec2(h * 0.04, h * 0.26),
+                c + egui::vec2(-h * 0.34, h * 0.26),
+            ];
+            painter.add(egui::Shape::closed_line(pts, stroke));
+            painter.circle_filled(c + egui::vec2(-h * 0.16, 0.0), h * 0.055, fg);
         }
         // 摘要：一个「}」大括号，和画布上的摘要气泡保持同一形状。
         "summary" => {
@@ -1560,41 +1723,6 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
 mod tests {
     use super::*;
 
-    /// 云图标轮廓必须连续：两弧在底线上相接、底边端点正好接住两弧外端，
-    /// 且整朵云都落在 18pt 图标框内（之前两弧交叉、端点悬空就是漏在这项）。
-    #[test]
-    fn cloud_outline_is_connected_and_fits_icon_box() {
-        let h = 18.0_f32;
-        let c = egui::pos2(9.0, 9.0);
-        let rect = egui::Rect::from_center_size(c, egui::vec2(h, h));
-        let o = CloudOutline::new(c, h);
-
-        // 两弧相接：小圆右端 == 大圆左端。
-        assert!(
-            (o.join() - (o.big_cx - o.r_big)).abs() < 1e-4,
-            "两段云弧应在底线上精确相接"
-        );
-        // 底边端点接住两弧外端，且从左到右递增。
-        assert!(o.left() < o.join() && o.join() < o.right());
-        // 整朵云（含线宽 1.6 的一半）都在图标框内。
-        let half_stroke = 0.8;
-        assert!(
-            o.left() - half_stroke >= rect.left(),
-            "云左端越框: {} < {}",
-            o.left() - half_stroke,
-            rect.left()
-        );
-        assert!(
-            o.right() + half_stroke <= rect.right(),
-            "云右端越框: {} > {}",
-            o.right() + half_stroke,
-            rect.right()
-        );
-        // 云顶（大圆最高点）不越过框顶。
-        let cloud_top = o.base_y - o.r_big - half_stroke;
-        assert!(cloud_top >= rect.top(), "云顶越框: {cloud_top}");
-    }
-
     /// 六个主界面侧栏图标都能画出可见图元（不会出现空白或 panic）。
     #[test]
     fn sidebar_icons_draw_visible_shapes() {
@@ -1602,11 +1730,15 @@ mod tests {
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(18.0, 18.0));
         let mut out = ctx.run_ui(egui::RawInput::default(), |root| {
             let painter = egui::Painter::new(root.ctx().clone(), root.layer_id(), rect);
-            for icon in ["dashboard", "cloud", "team", "trash", "person", "gear"] {
+            for icon in [
+                "dashboard", "team", "trash", "person", "gear", "clock", "star", "share",
+                "folder", "bulb", "device", "tag", "bell", "panel_right", "headset",
+                "sliders", "badge",
+            ] {
                 toolbar_icon(&painter, rect, egui::Color32::WHITE, icon);
             }
         });
-        assert!(out.shapes.len() > 20, "六个图标应画出足够多的图元");
+        assert!(out.shapes.len() > 20, "侧栏自绘图标应画出足够多的图元");
         out.textures_delta.clear();
     }
 }

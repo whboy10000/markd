@@ -129,19 +129,54 @@ fn active_tab_chip_merges_with_content_below() {
         "活动标签应有延伸到标题栏底缘的 theme.bg 填充（一体化画法）"
     );
 
-    // 底缘圆角：页签四个角都圆，尤其底部两角要把 fill 柔和地收进页面，
-    // 不能再退回上一版的「顶圆底直角」硬切。
-    let has_rounded_bottom = shapes.iter().any(|cs| match &cs.shape {
+    // Chrome 式底角过渡：主体顶角圆、底边平直贴住标题栏底缘（sw/se = 0），
+    // 底部两侧另用外鼓的凹弧补片延伸出标签宽度，与下方同色功能栏连成一体。
+    let chip = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) => {
+                (r.fill == app.theme.bg
+                    && r.rect.min.x <= label
+                    && r.rect.max.x >= label
+                    && r.rect.min.y < 20.0
+                    && r.rect.max.y >= TITLEBAR_HEIGHT - 0.5)
+                    .then_some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("活动标签主体应贴到标题栏底缘");
+    let has_top_rounded = shapes.iter().any(|cs| match &cs.shape {
         egui::Shape::Rect(r) => {
             r.fill == app.theme.bg
-                && r.rect.min.x <= label
-                && r.rect.max.x >= label
-                && r.corner_radius.sw > 0
-                && r.corner_radius.se > 0
+                && r.rect == chip
+                && r.corner_radius.nw > 0
+                && r.corner_radius.ne > 0
         }
         _ => false,
     });
-    assert!(has_rounded_bottom, "活动标签底缘两角应有圆角，柔和收进页面");
+    assert!(has_top_rounded, "活动标签顶角应为圆角");
+    let fillets: Vec<&egui::epaint::PathShape> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Path(p)
+                if p.fill == app.theme.bg
+                    && p.points
+                        .iter()
+                        .any(|pt| (pt.y - TITLEBAR_HEIGHT).abs() < 0.5)
+                    && p.points.iter().any(|pt| pt.x < chip.left() - 1.0 || pt.x > chip.right() + 1.0) =>
+            {
+                Some(p)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fillets.len(),
+        2,
+        "活动标签底部左右应各有一块外鼓圆角过渡补片，与下方功能栏无缝相接"
+    );
+    assert!(fillets.iter().any(|p| p.points.iter().any(|pt| pt.x < chip.left() - 1.0)));
+    assert!(fillets.iter().any(|p| p.points.iter().any(|pt| pt.x > chip.right() + 1.0)));
 }
 
 /// Front Matter 必须落在文档第一行：它只有在文件开头才会被解析成元数据。

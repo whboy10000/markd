@@ -440,6 +440,8 @@ fn home_view_only_has_actions_search_and_recent_table() {
     for text in [
         "＋   新建",
         "打开",
+        // 顶栏左侧品牌：WPS 位置换成 Markd。
+        "Markd",
         "搜索文件、模板…",
         "最近文档",
         "来源",
@@ -447,11 +449,22 @@ fn home_view_only_has_actions_search_and_recent_table() {
         "文件大小",
         "本地文件",
         "Cargo.toml",
-        // 侧栏占位导航（照参考图加回）：工作台/云文件/团队空间/回收站 + 底部两项。
+        // 侧栏功能栏：保留原有分组并补上参考图里的导航项。
         "工作台",
         "云文件",
         "团队空间",
+        "最近",
+        "星标",
+        "共享",
+        "云盘",
+        "我的云文档",
+        "知识库",
+        "我的设备",
+        "标签",
         "回收站",
+        "本地",
+        "桌面",
+        "文稿",
         "个人中心",
         "选项",
     ] {
@@ -459,6 +472,33 @@ fn home_view_only_has_actions_search_and_recent_table() {
     }
     for text in ["开始", "推荐", "空白文档", "插入"] {
         assert!(!has(text), "主界面不应渲染「{text}」");
+    }
+}
+
+/// 主界面隐藏底部状态栏；新建标签页（打开文档）后才显示。
+#[test]
+fn statusbar_is_hidden_on_home_and_shown_after_new_tab() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let has = |shapes: &[egui::epaint::ClippedShape], text: &str| {
+        shapes.iter().any(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Text(t)
+                    if t.galley.text() == text && t.pos.y > TITLEBAR_HEIGHT
+            )
+        })
+    };
+    for text in ["源码", "专注", "打字机"] {
+        assert!(!has(&shapes, text), "主界面不应显示底部状态栏「{text}」");
+    }
+    app.new_document();
+    assert!(!app.home);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    for text in ["源码", "专注", "打字机"] {
+        assert!(has(&shapes, text), "新建标签页后应显示底部状态栏「{text}」");
     }
 }
 

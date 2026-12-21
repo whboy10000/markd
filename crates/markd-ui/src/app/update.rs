@@ -107,6 +107,8 @@ impl eframe::App for MarkdApp {
         let menu_bg = self.theme.panel;
         let menubar = egui::Panel::top("menubar")
             .exact_size(TITLEBAR_HEIGHT)
+            // 去掉标题栏底部的横贯分隔线：活动标签要向下与功能区连成一体。
+            .show_separator_line(false)
             .frame(egui::Frame::NONE.fill(menu_bg).inner_margin(4.0))
             .show(&mut *root_ui, |ui| self.menubar(ui, &ctx2));
         // 自定义标题栏：让系统红绿灯垂直居中于菜单栏这一行（非 macOS 为空操作）。
@@ -121,13 +123,20 @@ impl eframe::App for MarkdApp {
             } else {
                 TOOLBAR_HEIGHT
             };
+            // 工具条底色与活动标签/正文一致（theme.bg），活动标签才能与其无缝相接。
+            let toolbar_frame =
+                egui::Frame::side_top_panel(&root_ui.style()).fill(self.theme.bg);
             egui::Panel::top("toolbar")
                 .exact_size(toolbar_h)
+                .frame(toolbar_frame)
                 .show(&mut *root_ui, |ui| self.toolbar(ui, &ctx2));
         }
         // bottom 必须先于 left 声明：bottom 只收窄父 Ui 的 y 轴，此时 x 仍是整窗宽度，
         // 状态栏才能横跨整个窗口；若放在 left 之后，x 起点会被推到侧栏右缘而只剩中央区域。
-        egui::Panel::bottom("statusbar").show(&mut *root_ui, |ui| self.statusbar(ui, &ctx2));
+        // 主界面不显示底部状态栏，只有打开文档/新建标签页后才出现。
+        if !self.home {
+            egui::Panel::bottom("statusbar").show(&mut *root_ui, |ui| self.statusbar(ui, &ctx2));
+        }
         // 终端面板：位于状态栏上方、横跨整窗；高度同样由自己维护并可拖动上边缘调整。
         if self.terminal.open {
             let h = self.terminal.height.clamp(120.0, 600.0);
