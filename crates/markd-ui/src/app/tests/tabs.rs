@@ -134,14 +134,12 @@ fn active_tab_chip_merges_with_content_below() {
     let chip = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
-            egui::Shape::Rect(r) => {
-                (r.fill == app.theme.bg
-                    && r.rect.min.x <= label
-                    && r.rect.max.x >= label
-                    && r.rect.min.y < 20.0
-                    && r.rect.max.y >= TITLEBAR_HEIGHT - 0.5)
-                    .then_some(r.rect)
-            }
+            egui::Shape::Rect(r) => (r.fill == app.theme.bg
+                && r.rect.min.x <= label
+                && r.rect.max.x >= label
+                && r.rect.min.y < 20.0
+                && r.rect.max.y >= TITLEBAR_HEIGHT - 0.5)
+                .then_some(r.rect),
             _ => None,
         })
         .expect("活动标签主体应贴到标题栏底缘");
@@ -163,7 +161,9 @@ fn active_tab_chip_merges_with_content_below() {
                     && p.points
                         .iter()
                         .any(|pt| (pt.y - TITLEBAR_HEIGHT).abs() < 0.5)
-                    && p.points.iter().any(|pt| pt.x < chip.left() - 1.0 || pt.x > chip.right() + 1.0) =>
+                    && p.points
+                        .iter()
+                        .any(|pt| pt.x < chip.left() - 1.0 || pt.x > chip.right() + 1.0) =>
             {
                 Some(p)
             }
@@ -175,8 +175,16 @@ fn active_tab_chip_merges_with_content_below() {
         2,
         "活动标签底部左右应各有一块外鼓圆角过渡补片，与下方功能栏无缝相接"
     );
-    assert!(fillets.iter().any(|p| p.points.iter().any(|pt| pt.x < chip.left() - 1.0)));
-    assert!(fillets.iter().any(|p| p.points.iter().any(|pt| pt.x > chip.right() + 1.0)));
+    assert!(
+        fillets
+            .iter()
+            .any(|p| p.points.iter().any(|pt| pt.x < chip.left() - 1.0))
+    );
+    assert!(
+        fillets
+            .iter()
+            .any(|p| p.points.iter().any(|pt| pt.x > chip.right() + 1.0))
+    );
 }
 
 /// Front Matter 必须落在文档第一行：它只有在文件开头才会被解析成元数据。

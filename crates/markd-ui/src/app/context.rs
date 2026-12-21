@@ -32,6 +32,80 @@ enum ContextAction {
 }
 
 impl MarkdApp {
+    /// 大纲面板右键菜单：一键展开 / 折叠所有小节。
+    pub(super) fn outline_context_menu(&mut self, ctx: &egui::Context) {
+        if self.home
+            || !self.config.show_sidebar
+            || self.side_tab != SideTab::Outline
+            || !self.config.show_outline
+        {
+            self.outline_ctx_menu = None;
+            return;
+        }
+        let Some(pos) = self.outline_ctx_menu else {
+            return;
+        };
+        let theme = self.theme.clone();
+        let foldable = foldable_outline_indices(&self.outline);
+        let can_expand = !self.outline_folded.is_empty();
+        let can_collapse = foldable.iter().any(|i| !self.outline_folded.contains(i));
+        let mut chosen: Option<bool> = None; // Some(true) = 展开，Some(false) = 折叠
+        let area = egui::Area::new(egui::Id::unique("outline_ctx_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .constrain(true)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(theme.panel)
+                    .stroke(egui::Stroke::new(1.0, theme.border))
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(148.0);
+                        ui.style_mut().interaction.selectable_labels = false;
+                        ui.spacing_mut().item_spacing = egui::vec2(0.0, 2.0);
+                        let row = |ui: &mut egui::Ui, text: &str, enabled: bool| -> bool {
+                            let color = if enabled {
+                                theme.text
+                            } else {
+                                theme.dim.gamma_multiply(0.6)
+                            };
+                            ui.add_enabled(
+                                enabled,
+                                egui::Button::new(RichText::new(text).size(14.0).color(color))
+                                    .frame(false)
+                                    .min_size(egui::vec2(140.0, 26.0)),
+                            )
+                            .clicked()
+                        };
+                        if row(ui, "展开所有小节", can_expand) {
+                            chosen = Some(true);
+                        }
+                        if row(ui, "折叠所有小节", can_collapse) {
+                            chosen = Some(false);
+                        }
+                    });
+            });
+        let clicked_outside = ctx.input(|i| i.pointer.primary_clicked())
+            && !area
+                .response
+                .rect
+                .contains(ctx.input(|i| i.pointer.interact_pos().unwrap_or(egui::Pos2::ZERO)));
+        let escaped = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if chosen.is_some() || clicked_outside || escaped {
+            self.outline_ctx_menu = None;
+        }
+        match chosen {
+            Some(true) => self.outline_folded.clear(),
+            Some(false) => {
+                for i in foldable {
+                    self.outline_folded.insert(i);
+                }
+            }
+            None => {}
+        }
+    }
+
     /// 绘制右键菜单；位置来自编辑器本帧记录的空白右键。
     pub(super) fn editor_context_menu(&mut self, ctx: &egui::Context) {
         if self.home {

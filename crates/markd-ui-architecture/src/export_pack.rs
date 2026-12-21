@@ -112,16 +112,14 @@ pub fn svg_dimensions(svg: &str) -> (f32, f32) {
         let end = svg[start..].find('"')? + start;
         svg[start..end].trim().parse::<f32>().ok()
     };
-    (attr("width").unwrap_or(320.0), attr("height").unwrap_or(200.0))
+    (
+        attr("width").unwrap_or(320.0),
+        attr("height").unwrap_or(200.0),
+    )
 }
 
 /// 用 resvg 把 SVG 栅格化并按格式编码。
-pub fn rasterize_image(
-    svg: &str,
-    format: ImageFormat,
-    scale: f32,
-    quality: u8,
-) -> Option<Vec<u8>> {
+pub fn rasterize_image(svg: &str, format: ImageFormat, scale: f32, quality: u8) -> Option<Vec<u8>> {
     use std::sync::{Arc, OnceLock};
     static FONTDB: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
     let fontdb = FONTDB

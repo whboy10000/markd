@@ -355,9 +355,7 @@ fn run_export(
         }
         ExportKind::Pdf => {
             let Some(engine) = pdf_engine else {
-                return Some(Err(
-                    "未找到 PDF 引擎，请在设置里指定浏览器".to_string()
-                ));
+                return Some(Err("未找到 PDF 引擎，请在设置里指定浏览器".to_string()));
             };
             let svg = graph.to_svg_with(
                 style,
@@ -414,12 +412,14 @@ fn run_export(
         }
     };
 
-    Some(match build.and_then(|bytes| {
-        std::fs::write(&path, bytes).map_err(|err| format!("写入失败：{err}"))
-    }) {
-        Ok(()) => Ok(format!("已导出 {}：{}", kind.label(), path.display())),
-        Err(err) => Err(err),
-    })
+    Some(
+        match build.and_then(|bytes| {
+            std::fs::write(&path, bytes).map_err(|err| format!("写入失败：{err}"))
+        }) {
+            Ok(()) => Ok(format!("已导出 {}：{}", kind.label(), path.display())),
+            Err(err) => Err(err),
+        },
+    )
 }
 
 impl ArchitectureDialog {
@@ -721,13 +721,7 @@ impl ArchitectureDialog {
             state.padding = state.padding.clamp(0.0, 200.0);
             state.margin_mm = state.margin_mm.clamp(0.0, 40.0);
             state.scale = state.scale.clamp(1.0, 4.0);
-            match run_export(
-                &state,
-                &self.graph,
-                style,
-                &self.canvas,
-                pdf_engine,
-            ) {
+            match run_export(&state, &self.graph, style, &self.canvas, pdf_engine) {
                 Some(Ok(msg)) => {
                     *export_status = Some(msg.clone());
                     self.image_notice = Some(msg);

@@ -547,7 +547,10 @@ impl ArchitectureCanvas {
             let p0 = canvas.world_to_screen(min, vec2(0.0, 0.0));
             let p1 = canvas.world_to_screen(min, vec2(page_w, page_h));
             let page = Rect::from_two_pos(p0, p1);
-            let dark = (style.background.r() as u32 + style.background.g() as u32 + style.background.b() as u32) < 380;
+            let dark = (style.background.r() as u32
+                + style.background.g() as u32
+                + style.background.b() as u32)
+                < 380;
             let dim = if dark {
                 Color32::from_rgba_unmultiplied(0, 0, 0, 70)
             } else {

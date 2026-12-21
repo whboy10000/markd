@@ -1358,6 +1358,18 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
             );
             draw_person(painter, c + egui::vec2(-h * 0.1, 0.0), head_r, stroke);
         }
+        // 消息抽屉标题栏的置顶图钉。
+        "pin" => {
+            let h = rect.height();
+            painter.circle_stroke(c + egui::vec2(h * 0.12, -h * 0.12), h * 0.17, stroke);
+            painter.line_segment(
+                [
+                    c + egui::vec2(h * 0.02, -h * 0.02),
+                    c + egui::vec2(-h * 0.24, h * 0.26),
+                ],
+                stroke,
+            );
+        }
         // 工具条「图片上云」等仍需要的线性云朵（主界面导航的云文件改用嵌入 SVG）。
         "cloud" => {
             let h = rect.height();
@@ -1368,8 +1380,22 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
             let small_cx = left + r_small;
             let big_cx = small_cx + r_small + r_big;
             let pi = std::f32::consts::PI;
-            arc(painter, egui::pos2(small_cx, base_y), r_small, pi, 2.0 * pi, stroke);
-            arc(painter, egui::pos2(big_cx, base_y), r_big, pi, 2.0 * pi, stroke);
+            arc(
+                painter,
+                egui::pos2(small_cx, base_y),
+                r_small,
+                pi,
+                2.0 * pi,
+                stroke,
+            );
+            arc(
+                painter,
+                egui::pos2(big_cx, base_y),
+                r_big,
+                pi,
+                2.0 * pi,
+                stroke,
+            );
             painter.line_segment(
                 [
                     egui::pos2(small_cx - r_small, base_y),
@@ -1392,11 +1418,17 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
             );
             let bottom_y = c.y + h * 0.22;
             painter.line_segment(
-                [c + egui::vec2(-w, -h * 0.02), c + egui::vec2(-w * 1.25, bottom_y)],
+                [
+                    c + egui::vec2(-w, -h * 0.02),
+                    c + egui::vec2(-w * 1.25, bottom_y),
+                ],
                 stroke,
             );
             painter.line_segment(
-                [c + egui::vec2(w, -h * 0.02), c + egui::vec2(w * 1.25, bottom_y)],
+                [
+                    c + egui::vec2(w, -h * 0.02),
+                    c + egui::vec2(w * 1.25, bottom_y),
+                ],
                 stroke,
             );
             painter.line_segment(
@@ -1425,10 +1457,7 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                 egui::StrokeKind::Inside,
             );
             let x = c.x + h * 0.13;
-            painter.line_segment(
-                [egui::pos2(x, r.top()), egui::pos2(x, r.bottom())],
-                stroke,
-            );
+            painter.line_segment([egui::pos2(x, r.top()), egui::pos2(x, r.bottom())], stroke);
         }
         "headset" => {
             let h = rect.height();
@@ -1444,11 +1473,17 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
             let pad_top = c.y - h * 0.02;
             let pad_bottom = c.y + h * 0.20;
             painter.line_segment(
-                [egui::pos2(c.x - r, pad_top), egui::pos2(c.x - r, pad_bottom)],
+                [
+                    egui::pos2(c.x - r, pad_top),
+                    egui::pos2(c.x - r, pad_bottom),
+                ],
                 stroke,
             );
             painter.line_segment(
-                [egui::pos2(c.x + r, pad_top), egui::pos2(c.x + r, pad_bottom)],
+                [
+                    egui::pos2(c.x + r, pad_top),
+                    egui::pos2(c.x + r, pad_bottom),
+                ],
                 stroke,
             );
             let mic_y = c.y + h * 0.32;
@@ -1457,7 +1492,10 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                 stroke,
             );
             painter.line_segment(
-                [egui::pos2(c.x + r, mic_y), egui::pos2(c.x + h * 0.06, mic_y)],
+                [
+                    egui::pos2(c.x + r, mic_y),
+                    egui::pos2(c.x + h * 0.06, mic_y),
+                ],
                 stroke,
             );
         }
@@ -1483,23 +1521,24 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
             let r = h * 0.38;
             let pts: Vec<egui::Pos2> = (0..6)
                 .map(|i| {
-                    let t = std::f32::consts::FRAC_PI_6
-                        + i as f32 * std::f32::consts::TAU / 6.0;
+                    let t = std::f32::consts::FRAC_PI_6 + i as f32 * std::f32::consts::TAU / 6.0;
                     c + egui::vec2(r * t.cos(), r * t.sin())
                 })
                 .collect();
-            painter.add(egui::Shape::convex_polygon(
-                pts,
-                fg,
-                egui::Stroke::NONE,
-            ));
+            painter.add(egui::Shape::convex_polygon(pts, fg, egui::Stroke::NONE));
             let white = egui::Stroke::new(1.4, egui::Color32::WHITE);
             painter.line_segment(
-                [c + egui::vec2(-h * 0.14, 0.0), c + egui::vec2(-h * 0.03, h * 0.12)],
+                [
+                    c + egui::vec2(-h * 0.14, 0.0),
+                    c + egui::vec2(-h * 0.03, h * 0.12),
+                ],
                 white,
             );
             painter.line_segment(
-                [c + egui::vec2(-h * 0.03, h * 0.12), c + egui::vec2(h * 0.16, -h * 0.12)],
+                [
+                    c + egui::vec2(-h * 0.03, h * 0.12),
+                    c + egui::vec2(h * 0.16, -h * 0.12),
+                ],
                 white,
             );
         }
@@ -1556,10 +1595,7 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
             painter.circle_stroke(c + egui::vec2(0.0, -h * 0.10), h * 0.24, stroke);
             for dy in [h * 0.20, h * 0.29] {
                 painter.line_segment(
-                    [
-                        c + egui::vec2(-h * 0.11, dy),
-                        c + egui::vec2(h * 0.11, dy),
-                    ],
+                    [c + egui::vec2(-h * 0.11, dy), c + egui::vec2(h * 0.11, dy)],
                     stroke,
                 );
             }
@@ -1567,16 +1603,16 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
         "device" => {
             let h = rect.height();
             painter.rect_stroke(
-                egui::Rect::from_center_size(c + egui::vec2(0.0, -h * 0.08), egui::vec2(h * 0.62, h * 0.44)),
+                egui::Rect::from_center_size(
+                    c + egui::vec2(0.0, -h * 0.08),
+                    egui::vec2(h * 0.62, h * 0.44),
+                ),
                 egui::CornerRadius::same(2),
                 stroke,
                 egui::StrokeKind::Outside,
             );
             painter.line_segment(
-                [
-                    c + egui::vec2(0.0, h * 0.14),
-                    c + egui::vec2(0.0, h * 0.27),
-                ],
+                [c + egui::vec2(0.0, h * 0.14), c + egui::vec2(0.0, h * 0.27)],
                 stroke,
             );
             painter.line_segment(
@@ -1731,9 +1767,23 @@ mod tests {
         let mut out = ctx.run_ui(egui::RawInput::default(), |root| {
             let painter = egui::Painter::new(root.ctx().clone(), root.layer_id(), rect);
             for icon in [
-                "dashboard", "team", "trash", "person", "gear", "clock", "star", "share",
-                "folder", "bulb", "device", "tag", "bell", "panel_right", "headset",
-                "sliders", "badge",
+                "dashboard",
+                "team",
+                "trash",
+                "person",
+                "gear",
+                "clock",
+                "star",
+                "share",
+                "folder",
+                "bulb",
+                "device",
+                "tag",
+                "bell",
+                "panel_right",
+                "headset",
+                "sliders",
+                "badge",
             ] {
                 toolbar_icon(&painter, rect, egui::Color32::WHITE, icon);
             }

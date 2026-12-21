@@ -1785,6 +1785,108 @@ fn outline_header_uses_single_fold_toggle_icon() {
     assert!(app.outline_folded.is_empty(), "再点同一图标应取消收起");
 }
 
+/// 大纲面板右键弹出「展开所有小节 / 折叠所有小节」：一键折叠、一键展开。
+#[test]
+fn outline_right_click_menu_expands_and_collapses_all() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("# 甲\n## 甲一\n### 甲一之细\n# 乙\n## 乙一", None);
+    app.outline = app.doc.outline();
+    app.config.show_sidebar = true;
+    app.side_tab = SideTab::Outline;
+    app.config.show_outline = true;
+    app.config.show_sidebar_header = true;
+    app.outline_folded.clear();
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let find_outline_text =
+        |shapes: &[egui::epaint::ClippedShape], text: &str| -> Option<egui::Pos2> {
+            shapes.iter().find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    let p = t.pos + t.galley.rect.center().to_vec2();
+                    (p.x < 240.0).then_some(p)
+                }
+                _ => None,
+            })
+        };
+    let has_text = |shapes: &[egui::epaint::ClippedShape], text: &str| {
+        shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) => t.galley.text() == text,
+            _ => false,
+        })
+    };
+    let right_click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            run_real_frame(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
+            run_real_frame(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Secondary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                }],
+            );
+            run_real_frame(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Secondary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                }],
+            );
+            run_real_frame(ctx, app, frame, vec![]);
+        };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            run_real_frame(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, true)]);
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
+            run_real_frame(ctx, app, frame, vec![]);
+        };
+
+    // 先在面板空白处右键：空白区域也要能弹出菜单。
+    right_click(&ctx, &mut app, &mut frame, egui::pos2(100.0, 400.0));
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        has_text(&shapes, "展开所有小节"),
+        "右键菜单应显示「展开所有小节」"
+    );
+    assert!(
+        has_text(&shapes, "折叠所有小节"),
+        "右键菜单应显示「折叠所有小节」"
+    );
+
+    let collapse_pos =
+        find_outline_text(&shapes, "折叠所有小节").expect("「折叠所有小节」应在右键菜单里");
+    click(&ctx, &mut app, &mut frame, collapse_pos);
+    assert_eq!(
+        app.outline_folded,
+        [0usize, 1, 3].into_iter().collect::<HashSet<_>>(),
+        "点「折叠所有小节」应收起所有含下级的标题"
+    );
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(!has_text(&shapes, "折叠所有小节"), "点完菜单项后菜单应关闭");
+
+    let target = find_outline_text(&shapes, "甲").expect("折叠后「甲」仍应显示");
+    right_click(&ctx, &mut app, &mut frame, target);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let expand_pos = find_outline_text(&shapes, "展开所有小节").expect("应显示「展开所有小节」");
+    click(&ctx, &mut app, &mut frame, expand_pos);
+    assert!(
+        app.outline_folded.is_empty(),
+        "点「展开所有小节」应全部展开"
+    );
+}
+
 #[test]
 fn insert_tab_mindmap_dialog_writes_mermaid_block() {
     fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
@@ -7285,10 +7387,12 @@ fn architecture_font_button_updates_after_selecting_font() {
     run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(btn, false)]);
     let (menu_shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     // 找到「思源宋体」菜单项。
+    // 本机未装该字体时菜单会显示「思源宋体（未安装）」，测试只关心项存在、可点击，
+    // 用前缀匹配避免把「本机字体安装情况」耦合进 UI 交互断言（CI runner 没装中文字体）。
     let item = menu_shapes
         .iter()
         .find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == "思源宋体" => {
+            egui::Shape::Text(t) if t.galley.text().starts_with("思源宋体") => {
                 Some(t.pos + t.galley.rect.center().to_vec2())
             }
             _ => None,
@@ -7358,10 +7462,12 @@ fn architecture_font_shows_selection_without_node() {
     run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(btn, true)]);
     run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(btn, false)]);
     let (ms, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    // 未安装字体的菜单项会带「（未安装）」后缀（CI runner 通常没装中文字体），
+    // 这里只需定位菜单项，故用前缀匹配而非精确相等。
     let item = ms
         .iter()
         .find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == "思源宋体" => {
+            egui::Shape::Text(t) if t.galley.text().starts_with("思源宋体") => {
                 Some(t.pos + t.galley.rect.center().to_vec2())
             }
             _ => None,
@@ -10278,13 +10384,11 @@ fn architecture_canvas_tab_renders_eight_buttons_and_actions() {
             _ => None,
         })
     };
-    let click = |ctx: &egui::Context,
-                 app: &mut MarkdApp,
-                 frame: &mut eframe::Frame,
-                 pos: egui::Pos2| {
-        run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(pos, true)]);
-        run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(pos, false)]);
-    };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, pos: egui::Pos2| {
+            run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(pos, true)]);
+            run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(pos, false)]);
+        };
 
     let mut shapes = Vec::new();
     for _ in 0..4 {
@@ -10312,12 +10416,18 @@ fn architecture_canvas_tab_renders_eight_buttons_and_actions() {
     click(&ctx, &mut app, &mut frame, grid_pos);
     let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     shapes = next;
-    assert!(!app.architecture_dialog.canvas.show_grid, "点击应关闭显示网格");
+    assert!(
+        !app.architecture_dialog.canvas.show_grid,
+        "点击应关闭显示网格"
+    );
     let grid_pos = text_pos(&shapes, "显示网格").expect("显示网格按钮");
     click(&ctx, &mut app, &mut frame, grid_pos);
     let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     shapes = next;
-    assert!(app.architecture_dialog.canvas.show_grid, "再次点击应恢复显示网格");
+    assert!(
+        app.architecture_dialog.canvas.show_grid,
+        "再次点击应恢复显示网格"
+    );
 
     // 显示打印分隔线：开关同步到画布状态。
     let print_pos = text_pos(&shapes, "显示打印分隔线").expect("打印分隔线按钮");
@@ -10347,7 +10457,10 @@ fn architecture_canvas_tab_renders_eight_buttons_and_actions() {
     shapes = next;
     let size_pos = text_pos(&shapes, "画布大小").expect("画布大小按钮");
     click(&ctx, &mut app, &mut frame, size_pos);
-    assert!(app.architecture_dialog.canvas_size_dialog, "应打开画布大小弹窗");
+    assert!(
+        app.architecture_dialog.canvas_size_dialog,
+        "应打开画布大小弹窗"
+    );
     let mut modal_shapes = Vec::new();
     for _ in 0..3 {
         let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
@@ -10402,13 +10515,11 @@ fn architecture_export_tab_buttons_open_config_modal() {
             _ => None,
         })
     };
-    let click = |ctx: &egui::Context,
-                 app: &mut MarkdApp,
-                 frame: &mut eframe::Frame,
-                 pos: egui::Pos2| {
-        run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(pos, true)]);
-        run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(pos, false)]);
-    };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, pos: egui::Pos2| {
+            run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(pos, true)]);
+            run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(pos, false)]);
+        };
 
     let mut shapes = Vec::new();
     for _ in 0..4 {
@@ -10470,10 +10581,10 @@ fn architecture_export_tab_buttons_open_config_modal() {
     app.architecture_dialog.export_dialog = None;
 
     // 选中节点后，「导出所选图形」可打开弹窗并显示选中数量。
-    let id = app
-        .architecture_dialog
-        .graph
-        .add_node(egui::vec2(40.0, 40.0), "节点", NodeShape::Rounded);
+    let id =
+        app.architecture_dialog
+            .graph
+            .add_node(egui::vec2(40.0, 40.0), "节点", NodeShape::Rounded);
     app.architecture_dialog.canvas.selected_nodes.insert(id);
     let mut shapes = Vec::new();
     for _ in 0..3 {

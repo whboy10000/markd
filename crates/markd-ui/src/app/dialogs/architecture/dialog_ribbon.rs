@@ -1573,7 +1573,6 @@ impl ArchitectureDialog {
                 }
             }
         }
-
     }
 
     /// 架构图轻提示：右下/底部居中的深色胶囊浮层，停留 1.5 秒后自动淡出消失。
@@ -1633,7 +1632,10 @@ impl ArchitectureDialog {
         painter.rect_stroke(
             rect,
             egui::CornerRadius::same(8),
-            egui::Stroke::new(1.0, fade(egui::Color32::from_rgba_unmultiplied(255, 255, 255, 28))),
+            egui::Stroke::new(
+                1.0,
+                fade(egui::Color32::from_rgba_unmultiplied(255, 255, 255, 28)),
+            ),
             egui::StrokeKind::Inside,
         );
         painter.galley(rect.left_top() + pad, galley, text_color);

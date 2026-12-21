@@ -1641,7 +1641,11 @@ impl ArchitectureGraph {
     }
 
     /// 按选中的节点/连线构造只含所选内容的子图，供「导出所选图形」使用。
-    pub fn selection_subgraph(&self, nodes: &[NodeId], edge: Option<&ArchEdge>) -> ArchitectureGraph {
+    pub fn selection_subgraph(
+        &self,
+        nodes: &[NodeId],
+        edge: Option<&ArchEdge>,
+    ) -> ArchitectureGraph {
         let mut keep: std::collections::HashSet<NodeId> = nodes
             .iter()
             .copied()
@@ -1685,14 +1689,14 @@ impl ArchitectureGraph {
             && keep.contains(&e.from)
             && keep.contains(&e.to)
         {
-            if !sub
-                .edges
-                .iter()
-                .any(|x| x.from == e.from && x.to == e.to)
-            {
+            if !sub.edges.iter().any(|x| x.from == e.from && x.to == e.to) {
                 sub.connect(e.from, e.to);
             }
-            if let Some(me) = sub.edges.iter_mut().find(|x| x.from == e.from && x.to == e.to) {
+            if let Some(me) = sub
+                .edges
+                .iter_mut()
+                .find(|x| x.from == e.from && x.to == e.to)
+            {
                 *me = e.clone();
             }
         }

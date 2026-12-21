@@ -738,6 +738,10 @@ pub struct MarkdApp {
     home_sort: u8,
     /// 首页侧栏选中的导航项下标（HOME_NAV 顺序）。目前只是高亮占位，业务后续再接。
     home_nav: usize,
+    /// 主界面左侧功能栏宽度（拖拽分隔条调整）；0 表示使用默认物理宽度。
+    home_rail_width: f32,
+    /// 主界面右侧消息抽屉是否展开（点击顶栏通知按钮切换）。
+    message_drawer_open: bool,
     palette: Palette,
     search: SearchPanel,
     /// 文档内查找/替换弹窗（Cmd/Ctrl+F、Ctrl+H）。
@@ -833,6 +837,8 @@ pub struct MarkdApp {
     frame_count: u64,
     /// 文件树右键菜单：显示位置 + 目标路径。
     ctx_menu: Option<(PathBuf, egui::Pos2)>,
+    /// 大纲右键菜单的显示位置（展开 / 折叠所有小节）。
+    outline_ctx_menu: Option<egui::Pos2>,
     /// 图片右键菜单：图片 URL + 显示位置；与通用编辑区菜单互斥。
     image_ctx_menu: Option<(String, egui::Pos2)>,
     /// 文件剪贴板：(路径, 是否剪切)。剪切在粘贴成功后才会删除源文件。

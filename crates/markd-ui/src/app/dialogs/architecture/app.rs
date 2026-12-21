@@ -1125,12 +1125,7 @@ impl MarkdApp {
                 d.draw_replace_color_modal(ui.ctx(), &style);
                 d.draw_canvas_size_modal(ui.ctx());
                 d.draw_canvas_watermark_modal(ui.ctx());
-                d.draw_export_modal(
-                    ui.ctx(),
-                    &style,
-                    pdf_engine.as_deref(),
-                    &mut export_status,
-                );
+                d.draw_export_modal(ui.ctx(), &style, pdf_engine.as_deref(), &mut export_status);
                 // 模板应用、导出完成、快捷操作等提示统一走底部轻提示，1.5 秒自动消失。
                 d.draw_notice_toast(ui.ctx(), dialog_rect);
             };

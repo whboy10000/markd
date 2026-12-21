@@ -76,11 +76,7 @@ pub(crate) fn canvas_background_button(
                     let visuals = ui.visuals().clone();
                     let painter = ui.painter();
                     if resp.hovered() {
-                        painter.rect_filled(
-                            rect.expand(2.0),
-                            5.0,
-                            visuals.widgets.hovered.bg_fill,
-                        );
+                        painter.rect_filled(rect.expand(2.0), 5.0, visuals.widgets.hovered.bg_fill);
                     }
                     painter.rect_filled(rect.shrink(3.0), 4.0, color);
                     painter.rect_stroke(
@@ -231,9 +227,11 @@ impl ArchitectureDialog {
                 });
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new("确定后会在画布上显示页面边框，并作为打印分隔线的分页尺寸。")
-                        .small()
-                        .weak(),
+                    egui::RichText::new(
+                        "确定后会在画布上显示页面边框，并作为打印分隔线的分页尺寸。",
+                    )
+                    .small()
+                    .weak(),
                 );
                 ui.add_space(8.0);
                 ui.separator();
@@ -379,13 +377,11 @@ impl ArchitectureDialog {
                 self.canvas.watermark = draft.clone();
                 self.canvas_watermark_draft = draft;
                 self.canvas_watermark_dialog = false;
-                self.image_notice = Some(
-                    if self.canvas.watermark.enabled {
-                        format!("已设置水印：{}", self.canvas.watermark.text.trim())
-                    } else {
-                        "已关闭水印".to_string()
-                    },
-                );
+                self.image_notice = Some(if self.canvas.watermark.enabled {
+                    format!("已设置水印：{}", self.canvas.watermark.text.trim())
+                } else {
+                    "已关闭水印".to_string()
+                });
             }
         } else if clear {
             self.canvas.watermark.enabled = false;

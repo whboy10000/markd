@@ -124,8 +124,7 @@ impl eframe::App for MarkdApp {
                 TOOLBAR_HEIGHT
             };
             // 工具条底色与活动标签/正文一致（theme.bg），活动标签才能与其无缝相接。
-            let toolbar_frame =
-                egui::Frame::side_top_panel(&root_ui.style()).fill(self.theme.bg);
+            let toolbar_frame = egui::Frame::side_top_panel(&root_ui.style()).fill(self.theme.bg);
             egui::Panel::top("toolbar")
                 .exact_size(toolbar_h)
                 .frame(toolbar_frame)
@@ -160,7 +159,8 @@ impl eframe::App for MarkdApp {
                 self.terminal.height = (h - drag.drag_delta().y).clamp(120.0, 600.0);
             }
         }
-        if self.config.show_sidebar {
+        // 主界面自带左侧功能栏，文档大纲/文件树不应再占一列；切回文档时按原设置恢复。
+        if self.config.show_sidebar && !self.home {
             // 文件树与大纲分开记宽度：长标题需要更宽的一档，不该把文件栏一起撑大。
             // 0.37 的 `PanelState` 不会持久化尺寸，每帧传 `default_size` 会把拖动结果
             // 弹回去，所以这里关掉内置 resizable，改用 `exact_size` + 自绘分隔条。

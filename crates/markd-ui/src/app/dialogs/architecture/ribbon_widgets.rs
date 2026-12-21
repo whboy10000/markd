@@ -1908,15 +1908,7 @@ pub(crate) fn ribbon_toggle_button(
 ) -> bool {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(RIBBON_BOX_W, RIBBON_BOX_H), egui::Sense::click());
-    paint_ribbon_box(
-        ui,
-        rect,
-        glyph,
-        label,
-        enabled,
-        response.hovered(),
-        active,
-    );
+    paint_ribbon_box(ui, rect, glyph, label, enabled, response.hovered(), active);
     enabled && response.clicked()
 }
 
@@ -1949,10 +1941,7 @@ pub(crate) fn menu_ribbon_button<R>(
     } else {
         visuals.widgets.inactive.bg_fill
     };
-    let stroke = egui::Stroke::new(
-        1.0,
-        visuals.widgets.noninteractive.bg_stroke.color,
-    );
+    let stroke = egui::Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color);
     let painter = ui.painter();
     painter.rect_filled(rect, 5.0, fill);
     painter.rect_stroke(rect, 5.0, stroke, egui::StrokeKind::Inside);

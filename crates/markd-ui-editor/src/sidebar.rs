@@ -16,6 +16,8 @@ pub enum SideAction {
     Jump(usize),
     /// 右键某行：请求显示上下文菜单（同时把侧栏切回文件列表页签）。
     Context(PathBuf),
+    /// 右键大纲面板：请求显示「展开 / 折叠所有小节」菜单。
+    OutlineContext,
 }
 
 pub fn file_tree(
@@ -175,6 +177,13 @@ pub fn outline_panel(
     // 几千个布尔值的扫描是微秒级，比排版一行都便宜。
     let vis = outline_visibility(outline, folded);
     let rows: Vec<usize> = (0..outline.len()).filter(|&i| vis[i]).collect();
+    // 空白处右键也弹菜单；有条目的位置由行内控件自己上报，避免被 ScrollArea 吃掉。
+    let bg_resp = ui.interact(
+        ui.available_rect_before_wrap(),
+        ui.scope_id().with("outline_bg_ctx"),
+        Sense::click(),
+    );
+    let mut bg_ctx = false;
     let arrow_box = (theme.body + 4.0).max(20.0);
     // 行高取「正文字体行高」「箭头盒」「正文字号」里最大的那个：标题不换行，行里
     // 再没别的东西，这个值就是各行自然排版的高度，等步长定位因此不会累积错位。
@@ -228,6 +237,9 @@ pub fn outline_panel(
                     if a.clicked() {
                         fold_toggles.push(i);
                     }
+                    if a.secondary_clicked() {
+                        actions.push(SideAction::OutlineContext);
+                    }
                 } else {
                     ui.add_space(arrow_box);
                 }
@@ -251,9 +263,18 @@ pub fn outline_panel(
                 if lr.clicked() {
                     actions.push(SideAction::Jump(item.block));
                 }
+                if lr.secondary_clicked() {
+                    actions.push(SideAction::OutlineContext);
+                }
             }
         }
     });
+    if bg_resp.secondary_clicked() {
+        bg_ctx = true;
+    }
+    if bg_ctx {
+        actions.push(SideAction::OutlineContext);
+    }
 }
 
 #[cfg(test)]

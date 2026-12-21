@@ -9,6 +9,60 @@ pub(super) fn edge_handle_pos(bounds: egui::Rect, scroll_width: f32) -> egui::Po
     egui::pos2(bounds.max.x - SIZE.x - scroll_width.max(0.0), bounds.min.y)
 }
 
+/// 画一个 Chrome 式活动标签外形：顶部两角圆角、底边平直贴到标题栏底缘，
+/// 底部左右各补一块向外鼓出的凹弧过渡，使标签与下方同色区域连成一体。
+/// `strip` 的底边必须落在下方同色区域的顶边上。
+pub(super) fn paint_active_tab_shape(
+    painter: &egui::Painter,
+    strip: egui::Rect,
+    bg: egui::Color32,
+    fillet: f32,
+) {
+    painter.rect_filled(
+        strip,
+        egui::CornerRadius {
+            nw: 8,
+            ne: 8,
+            sw: 0,
+            se: 0,
+        },
+        bg,
+    );
+    let bottom = strip.bottom();
+    // 左下外鼓圆角：圆心在标签左外侧、底边上方 fillet 处。
+    let left_center = egui::pos2(strip.left() - fillet, bottom - fillet);
+    let mut left_pts = Vec::with_capacity(10);
+    for k in 0..=8 {
+        let a = std::f32::consts::FRAC_PI_2 * (k as f32 / 8.0);
+        left_pts.push(egui::pos2(
+            left_center.x + fillet * a.cos(),
+            left_center.y + fillet * a.sin(),
+        ));
+    }
+    left_pts.push(egui::pos2(strip.left(), bottom));
+    painter.add(egui::Shape::convex_polygon(
+        left_pts,
+        bg,
+        egui::Stroke::NONE,
+    ));
+    // 右下外鼓圆角：与左侧镜像。
+    let right_center = egui::pos2(strip.right() + fillet, bottom - fillet);
+    let mut right_pts = Vec::with_capacity(10);
+    for k in 0..=8 {
+        let a = std::f32::consts::PI - std::f32::consts::FRAC_PI_2 * (k as f32 / 8.0);
+        right_pts.push(egui::pos2(
+            right_center.x + fillet * a.cos(),
+            right_center.y + fillet * a.sin(),
+        ));
+    }
+    right_pts.push(egui::pos2(strip.right(), bottom));
+    painter.add(egui::Shape::convex_polygon(
+        right_pts,
+        bg,
+        egui::Stroke::NONE,
+    ));
+}
+
 impl MarkdApp {
     /// 固定在窗口最顶部的单行菜单栏（VS Code 风格）。
     /// macOS 下这一行同时充当标题栏：系统红绿灯浮在左端，快捷按钮紧跟其右侧。
@@ -71,21 +125,17 @@ impl MarkdApp {
             );
             // 自己画底色和文字，不再用 Button：Button 放进 33.5pt 的 put 里会
             // 把整行交叉高度撑大，旁边的标签反而被挤下去，两块盒子又不对齐。
-            let home_fill = if self.home {
-                self.theme.bg
+            if self.home {
+                // 主界面激活时与活动标签同一套 Chrome 式外形：底部凹弧过渡
+                // 与下方同色区域融为一体。
+                paint_active_tab_shape(ui.painter(), home_rect, self.theme.bg, TAB_CHIP_GAP);
             } else {
-                self.theme.border.gamma_multiply(0.25)
-            };
-            ui.painter().rect_filled(
-                home_rect,
-                egui::CornerRadius {
-                    nw: 7,
-                    ne: 7,
-                    sw: 8,
-                    se: 8,
-                },
-                home_fill,
-            );
+                ui.painter().rect_filled(
+                    home_rect,
+                    egui::CornerRadius::same(7),
+                    self.theme.border.gamma_multiply(0.25),
+                );
+            }
             let home_color = if self.home {
                 self.theme.accent
             } else {
@@ -157,57 +207,12 @@ impl MarkdApp {
                                 egui::pos2(rect.left(), rect.top() - 2.0),
                                 egui::pos2(rect.right(), TITLEBAR_HEIGHT),
                             );
-                            let bg = self.theme.bg;
-                            ui.painter().rect_filled(
+                            paint_active_tab_shape(
+                                ui.painter(),
                                 strip,
-                                egui::CornerRadius {
-                                    nw: 8,
-                                    ne: 8,
-                                    sw: 0,
-                                    se: 0,
-                                },
-                                bg,
+                                self.theme.bg,
+                                TAB_CHIP_GAP,
                             );
-                            let f = TAB_CHIP_GAP;
-                            let bottom = strip.bottom();
-                            let painter = ui.painter();
-                            // 左下外鼓圆角：圆心在标签左外侧、底边上方 f 处。
-                            let left_center =
-                                egui::pos2(strip.left() - f, bottom - f);
-                            let mut left_pts = Vec::with_capacity(10);
-                            for k in 0..=8 {
-                                let a = std::f32::consts::FRAC_PI_2
-                                    * (k as f32 / 8.0);
-                                left_pts.push(egui::pos2(
-                                    left_center.x + f * a.cos(),
-                                    left_center.y + f * a.sin(),
-                                ));
-                            }
-                            left_pts.push(egui::pos2(strip.left(), bottom));
-                            painter.add(egui::Shape::convex_polygon(
-                                left_pts,
-                                bg,
-                                egui::Stroke::NONE,
-                            ));
-                            // 右下外鼓圆角：与左侧镜像。
-                            let right_center =
-                                egui::pos2(strip.right() + f, bottom - f);
-                            let mut right_pts = Vec::with_capacity(10);
-                            for k in 0..=8 {
-                                let a = std::f32::consts::PI
-                                    - std::f32::consts::FRAC_PI_2
-                                        * (k as f32 / 8.0);
-                                right_pts.push(egui::pos2(
-                                    right_center.x + f * a.cos(),
-                                    right_center.y + f * a.sin(),
-                                ));
-                            }
-                            right_pts.push(egui::pos2(strip.right(), bottom));
-                            painter.add(egui::Shape::convex_polygon(
-                                right_pts,
-                                bg,
-                                egui::Stroke::NONE,
-                            ));
                         } else {
                             ui.painter().rect_filled(
                                 rect,
@@ -373,7 +378,7 @@ impl MarkdApp {
     ///
     /// 工具条点击后用前后对比判断：这次点击如果打开了这类界面，就让它们保留
     /// 焦点；否则把焦点还给编辑区，光标才能继续闪烁。
-    fn focus_surfaces(&self) -> [bool; 27] {
+    fn focus_surfaces(&self) -> [bool; 28] {
         [
             self.find.open,
             self.palette.open,
@@ -397,6 +402,7 @@ impl MarkdApp {
             self.code_delete_confirm.is_some(),
             self.table_delete_confirm.is_some(),
             self.ctx_menu.is_some(),
+            self.outline_ctx_menu.is_some(),
             self.rename_dialog.is_some(),
             self.delete_confirm.is_some(),
             self.new_dialog.is_some(),
@@ -411,7 +417,7 @@ impl MarkdApp {
     /// 而且 `view.rs` 在拿不到 `cursor_range` 时会把行尾误当成新光标写回。
     /// 只要这次点击没有打开会抢焦点的弹窗、也没有命令自己指定新焦点，
     /// 就通过 `focus_req` 让下一帧的活动块 TextEdit 重新拿到焦点。
-    fn restore_editor_focus(&mut self, clicked: bool, surfaces_before: [bool; 27]) {
+    fn restore_editor_focus(&mut self, clicked: bool, surfaces_before: [bool; 28]) {
         if clicked && self.focus_surfaces() == surfaces_before && self.editor.focus_req.is_none() {
             self.editor.focus_req = Some(self.editor.active);
         }
@@ -1276,14 +1282,8 @@ impl MarkdApp {
                             if any_folded {
                                 self.outline_folded.clear();
                             } else {
-                                for (i, item) in self.outline.iter().enumerate() {
-                                    if self
-                                        .outline
-                                        .get(i + 1)
-                                        .is_some_and(|n| n.level > item.level)
-                                    {
-                                        self.outline_folded.insert(i);
-                                    }
+                                for i in foldable_outline_indices(&self.outline) {
+                                    self.outline_folded.insert(i);
                                 }
                             }
                         }
@@ -1378,8 +1378,20 @@ impl MarkdApp {
                     self.ctx_menu = Some((p, pos));
                     ui.ctx().request_repaint();
                 }
+                SideAction::OutlineContext => {
+                    let pos = ui
+                        .ctx()
+                        .input(|i| i.pointer.interact_pos())
+                        .unwrap_or(egui::Pos2::ZERO);
+                    self.outline_ctx_menu = Some(pos);
+                    self.ctx_menu = None;
+                    self.image_ctx_menu = None;
+                    self.editor.context_menu = None;
+                    ui.ctx().request_repaint();
+                }
             }
         }
+        self.outline_context_menu(ui.ctx());
     }
 
     pub(super) fn statusbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {

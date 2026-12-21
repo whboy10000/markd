@@ -243,6 +243,54 @@ fn titlebar_main_view_button_returns_home() {
     assert_eq!(app.tabs.len(), 1, "回首页不应关掉已有标签");
 }
 
+/// 文档打开且大纲侧栏展开时切回主界面：大纲必须跟着隐藏，不能留在主界面左侧。
+#[test]
+fn sidebar_outline_hides_when_switching_to_home() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("# 第一章标题\n\n正文\n\n## 第二章标题\n\n正文", None);
+    app.outline = app.doc.outline();
+    app.home = false;
+    app.config.show_sidebar = true;
+    app.side_tab = SideTab::Outline;
+    app.config.show_outline = true;
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::Shape::Text(t) if t.galley.text() == "第一章标题"
+        )),
+        "切回主界面前，大纲应处于显示状态"
+    );
+
+    let home_pos = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "主界面" && t.pos.y < TITLEBAR_HEIGHT => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("标题栏应有「主界面」按钮");
+    for ev in [
+        vec![egui::Event::PointerMoved(home_pos)],
+        vec![pointer_button(home_pos, true)],
+        vec![pointer_button(home_pos, false)],
+    ] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(app.home, "应已切回主界面");
+    assert!(
+        !shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::Shape::Text(t) if t.galley.text() == "第一章标题"
+        )),
+        "主界面不应继续显示文档大纲"
+    );
+}
+
 /// 主界面按钮仍是 3 cm 定宽，标签条末尾的 + 是 40 pt 小方块；文档名不占标题栏。
 #[test]
 fn titlebar_main_view_width_and_plus_button() {
@@ -473,6 +521,72 @@ fn home_view_only_has_actions_search_and_recent_table() {
     for text in ["开始", "推荐", "空白文档", "插入"] {
         assert!(!has(text), "主界面不应渲染「{text}」");
     }
+}
+
+/// 点击顶栏通知按钮后，右侧消息抽屉滑出；点抽屉里的关闭按钮再收回。
+#[test]
+fn home_notification_opens_message_drawer() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let has_msg = |shapes: &[egui::epaint::ClippedShape]| {
+        shapes.iter().any(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Text(t)
+                    if t.galley.text() == "消息" && t.pos.y > TITLEBAR_HEIGHT
+            )
+        })
+    };
+    assert!(!has_msg(&shapes), "抽屉未打开时不应渲染「消息」面板");
+
+    app.message_drawer_open = true;
+    let mut shapes = shapes;
+    for _ in 0..30 {
+        let (s, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = s;
+    }
+    assert!(has_msg(&shapes), "打开后应滑出「消息」抽屉");
+
+    let close = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "×" && t.pos.y > TITLEBAR_HEIGHT => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("抽屉标题栏应有 × 关闭按钮");
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: close,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        }],
+    );
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: close,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
+    );
+    assert!(!app.message_drawer_open, "点 × 应关闭消息抽屉");
+    let mut shapes = shapes;
+    for _ in 0..30 {
+        let (s, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = s;
+    }
+    assert!(!has_msg(&shapes), "关闭后抽屉应滑回隐藏");
 }
 
 /// 主界面隐藏底部状态栏；新建标签页（打开文档）后才显示。

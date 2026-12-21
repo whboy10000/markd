@@ -4,6 +4,20 @@ use super::*;
 
 pub(crate) use markd_ui_chart::MERMAID_TEMPLATES;
 
+/// 大纲里所有「含下级标题」的条目下标：折叠这些条目即可收起全部小节。
+pub(super) fn foldable_outline_indices(outline: &[OutlineItem]) -> Vec<usize> {
+    outline
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            outline
+                .get(i + 1)
+                .is_some_and(|n| n.level > item.level)
+                .then_some(i)
+        })
+        .collect()
+}
+
 /// 大纲显隐开关的状态转移：返回 (新的 show_outline, 新的侧栏页签)。
 pub(super) fn outline_toggle(showing: bool) -> (bool, SideTab) {
     if showing {

@@ -2510,7 +2510,9 @@ fn export_pack_formats_produce_expected_files() {
     )
     .expect("png");
     assert_eq!(&png1[..8], b"\x89PNG\r\n\x1a\n");
-    let dims1 = image::load_from_memory(&png1).expect("decode png").to_rgba8();
+    let dims1 = image::load_from_memory(&png1)
+        .expect("decode png")
+        .to_rgba8();
     let png2 = export_image(
         &graph,
         &style,
@@ -2523,7 +2525,9 @@ fn export_pack_formats_produce_expected_files() {
         },
     )
     .expect("png2");
-    let dims2 = image::load_from_memory(&png2).expect("decode png2").to_rgba8();
+    let dims2 = image::load_from_memory(&png2)
+        .expect("decode png2")
+        .to_rgba8();
     assert!(dims2.width() > dims1.width(), "2x 宽度应大于 1x");
     assert!(
         dims2.pixels().any(|p| p[3] == 0),
@@ -2554,7 +2558,10 @@ fn export_pack_formats_produce_expected_files() {
             transparent: true,
         },
     );
-    assert!(svg_transparent.contains("fill=\"none\""), "{svg_transparent}");
+    assert!(
+        svg_transparent.contains("fill=\"none\""),
+        "{svg_transparent}"
+    );
     assert!(!svg_transparent.contains("<metadata"), "关闭内嵌时不写源码");
     let (w0, _) = svg_dimensions(&svg_transparent);
     let svg_padded = graph.to_svg_with(

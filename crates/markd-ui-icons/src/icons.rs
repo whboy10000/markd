@@ -444,6 +444,8 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:message-3-line" => "message-3-line.svg",
         // 主界面侧栏「云文件」导航图标。
         "arch:cloud" => "cloud.svg",
+        // 主界面顶栏「通知」按钮图标。
+        "arch:mail-unread-line" => "mail-unread-line.svg",
     }
 }
 
@@ -701,6 +703,7 @@ mod tests {
             "arch:map-pin",            // 地图
             "arch:message-3-line",     // 评论
             "arch:cloud",              // 主界面「云文件」导航
+            "arch:mail-unread-line",   // 主界面「通知」按钮
         ] {
             let bytes =
                 architecture_icon_bytes(key).unwrap_or_else(|| panic!("{key} 应编译期嵌入"));
