@@ -154,10 +154,16 @@ impl ArchitectureCanvas {
                             base_rotation: base,
                         });
                     }
-                } else if let Some((id, side)) =
-                    self.hit_connector(graph, rect.min, p, CONNECTOR_HIT_RADIUS)
+                } else if let Some((id, side)) = self
+                    .hit_connector(graph, rect.min, p, CONNECTOR_HIT_RADIUS)
+                    .filter(|(id, _)| {
+                        graph
+                            .node(*id)
+                            .map(|n| n.style.lock_flags.unwrap_or(0) & crate::LOCK_START == 0)
+                            .unwrap_or(true)
+                    })
                 {
-                    // 外侧圆形连接点：拖动即可拉出一条带箭头的连线。
+                    // 外侧圆形连接点：拖动即可拉出一条带箭头的连线（锁定起点时不响应）。
                     let anchor = graph
                         .node(id)
                         .map(|n| crate::anchor_pos(n, side))
@@ -204,7 +210,14 @@ impl ArchitectureCanvas {
                     // 选中边的中部折叠手柄：命中则进入折叠拖动。
                     self.push_history(graph);
                     self.drag = Some(DragState::EdgeFold { from, to });
-                } else if let Some((id, side)) = hit_anchor(graph, p, rect.min, &transform, 9.0) {
+                } else if let Some((id, side)) = hit_anchor(graph, p, rect.min, &transform, 9.0)
+                    .filter(|(id, _)| {
+                        graph
+                            .node(*id)
+                            .map(|n| n.style.lock_flags.unwrap_or(0) & crate::LOCK_START == 0)
+                            .unwrap_or(true)
+                    })
+                {
                     let anchor = graph
                         .node(id)
                         .map(|n| crate::anchor_pos(n, side))
@@ -446,9 +459,27 @@ impl ArchitectureCanvas {
                             (desired.y / grid).round() * grid - start_primary.y,
                         );
                     }
+                    // 锁定水平/垂直位置：主选中节点锁住某个轴时，整体拖拽（含附着箭头）也不动该轴。
+                    let primary_flags = graph
+                        .node(primary)
+                        .and_then(|n| n.style.lock_flags)
+                        .unwrap_or(0);
+                    if primary_flags & crate::LOCK_X != 0 {
+                        shift.x = 0.0;
+                    }
+                    if primary_flags & crate::LOCK_Y != 0 {
+                        shift.y = 0.0;
+                    }
                     for (id, start) in starts.iter() {
                         if let Some(node) = graph.node_mut(*id) {
-                            let pos = *start + shift;
+                            let flags = node.style.lock_flags.unwrap_or(0);
+                            let mut pos = *start + shift;
+                            if flags & crate::LOCK_X != 0 {
+                                pos.x = start.x;
+                            }
+                            if flags & crate::LOCK_Y != 0 {
+                                pos.y = start.y;
+                            }
                             if (node.pos - pos).length() > 0.01 {
                                 node.pos = pos;
                                 changed = true;
@@ -625,48 +656,94 @@ impl ArchitectureCanvas {
                     start_pointer,
                 }) => {
                     if let (Some(world), Some(node)) = (dragged_world, graph.node_mut(id)) {
-                        let delta = world - start_pointer;
-                        let mut min = start_rect.min;
-                        let mut max = start_rect.max;
-                        use ResizeHandle::*;
-                        match handle {
-                            NorthWest | West | SouthWest => {
+                        let flags = node.style.lock_flags.unwrap_or(0);
+                        let lock_w = flags & crate::LOCK_WIDTH != 0;
+                        let lock_h = flags & crate::LOCK_HEIGHT != 0;
+                        let lock_aspect = flags & crate::LOCK_ASPECT != 0;
+                        if !(lock_w && lock_h) {
+                            let delta = world - start_pointer;
+                            let mut min = start_rect.min;
+                            let mut max = start_rect.max;
+                            use ResizeHandle::*;
+                            let west = matches!(handle, NorthWest | West | SouthWest);
+                            let east = matches!(handle, NorthEast | East | SouthEast);
+                            let north = matches!(handle, NorthWest | North | NorthEast);
+                            let south = matches!(handle, SouthWest | South | SouthEast);
+                            if west && !lock_w {
                                 min.x = (min.x + delta.x).min(max.x - CODE_MIN_W);
                             }
-                            _ => {}
-                        }
-                        match handle {
-                            NorthWest | North | NorthEast => {
-                                min.y = (min.y + delta.y).min(max.y - CODE_MIN_H);
-                            }
-                            _ => {}
-                        }
-                        match handle {
-                            NorthEast | East | SouthEast => {
+                            if east && !lock_w {
                                 max.x = (max.x + delta.x).max(min.x + CODE_MIN_W);
                             }
-                            _ => {}
-                        }
-                        match handle {
-                            SouthWest | South | SouthEast => {
+                            if north && !lock_h {
+                                min.y = (min.y + delta.y).min(max.y - CODE_MIN_H);
+                            }
+                            if south && !lock_h {
                                 max.y = (max.y + delta.y).max(min.y + CODE_MIN_H);
                             }
-                            _ => {}
-                        }
-                        if max.x - min.x < CODE_MIN_W {
-                            max.x = min.x + CODE_MIN_W;
-                        }
-                        if max.y - min.y < CODE_MIN_H {
-                            max.y = min.y + CODE_MIN_H;
-                        }
-                        let new_pos = vec2(min.x, min.y);
-                        let new_size = vec2(max.x - min.x, max.y - min.y);
-                        if (node.pos - new_pos).length() > 0.01
-                            || (node.size - new_size).length() > 0.01
-                        {
-                            node.pos = new_pos;
-                            node.size = new_size;
-                            changed = true;
+                            let old_w = start_rect.width().max(1.0);
+                            let old_h = start_rect.height().max(1.0);
+                            let mut new_w = (max.x - min.x).max(CODE_MIN_W);
+                            let mut new_h = (max.y - min.y).max(CODE_MIN_H);
+                            if lock_aspect {
+                                // 锁定纵横比：按变化更明显的一轴等比缩放；若宽或高单独锁定，
+                                // 等比约束下另一维也保持原状。
+                                if lock_w || lock_h {
+                                    new_w = old_w;
+                                    new_h = old_h;
+                                } else {
+                                    let sx = new_w / old_w;
+                                    let sy = new_h / old_h;
+                                    let scale = if (sx - 1.0).abs() >= (sy - 1.0).abs() {
+                                        sx
+                                    } else {
+                                        sy
+                                    };
+                                    new_w = (old_w * scale).max(CODE_MIN_W);
+                                    new_h = (old_h * scale).max(CODE_MIN_H);
+                                }
+                                // 以拖动的反方向为锚点重新摆正 min/max。
+                                if west {
+                                    max.x = start_rect.max.x;
+                                    min.x = max.x - new_w;
+                                } else if east {
+                                    min.x = start_rect.min.x;
+                                    max.x = min.x + new_w;
+                                } else {
+                                    let cx = start_rect.center().x;
+                                    min.x = cx - new_w * 0.5;
+                                    max.x = cx + new_w * 0.5;
+                                }
+                                if north {
+                                    max.y = start_rect.max.y;
+                                    min.y = max.y - new_h;
+                                } else if south {
+                                    min.y = start_rect.min.y;
+                                    max.y = min.y + new_h;
+                                } else {
+                                    let cy = start_rect.center().y;
+                                    min.y = cy - new_h * 0.5;
+                                    max.y = cy + new_h * 0.5;
+                                }
+                            } else {
+                                if lock_w {
+                                    min.x = start_rect.min.x;
+                                    max.x = start_rect.max.x;
+                                }
+                                if lock_h {
+                                    min.y = start_rect.min.y;
+                                    max.y = start_rect.max.y;
+                                }
+                            }
+                            let new_pos = vec2(min.x, min.y);
+                            let new_size = vec2(max.x - min.x, max.y - min.y);
+                            if (node.pos - new_pos).length() > 0.01
+                                || (node.size - new_size).length() > 0.01
+                            {
+                                node.pos = new_pos;
+                                node.size = new_size;
+                                changed = true;
+                            }
                         }
                     }
                 }
@@ -878,17 +955,24 @@ impl ArchitectureCanvas {
             let mut drew_connector = false;
             if let Some(link) = self.link.take() {
                 if let Some(to) = graph.hit_node(link.current) {
-                    // 落到目标节点上：建一条带箭头的边。
-                    self.push_history(graph);
-                    changed |= graph.connect(link.from, to);
-                    // 样式由连接线工具决定；自动避障独立控制「是否绕过中间节点」，
-                    // 不再借「强制正交折线」来间接表达（Bezier 路由本身也支持绕行）。
-                    let edge_style = self.default_edge_style;
-                    if edge_style != crate::EdgeStyle::Bezier {
-                        changed |= graph.set_edge_style(link.from, to, edge_style);
+                    // 锁定终点的节点拒绝作为连线目标。
+                    let end_locked = graph
+                        .node(to)
+                        .map(|n| n.style.lock_flags.unwrap_or(0) & crate::LOCK_END != 0)
+                        .unwrap_or(false);
+                    if !end_locked {
+                        // 落到目标节点上：建一条带箭头的边。
+                        self.push_history(graph);
+                        changed |= graph.connect(link.from, to);
+                        // 样式由连接线工具决定；自动避障独立控制「是否绕过中间节点」，
+                        // 不再借「强制正交折线」来间接表达（Bezier 路由本身也支持绕行）。
+                        let edge_style = self.default_edge_style;
+                        if edge_style != crate::EdgeStyle::Bezier {
+                            changed |= graph.set_edge_style(link.from, to, edge_style);
+                        }
+                        changed |= graph.set_edge_avoid_obstacles(link.from, to, self.auto_avoid);
+                        drew_connector = true;
                     }
-                    changed |= graph.set_edge_avoid_obstacles(link.from, to, self.auto_avoid);
-                    drew_connector = true;
                 } else {
                     // 落在空白处：留下一条从连接点出发、末端悬空的自由箭头。
                     // 原先这里什么都不做，「拖动时有箭头、松手就消失」就是这个缺口。

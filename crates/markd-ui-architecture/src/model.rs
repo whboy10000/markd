@@ -192,6 +192,26 @@ impl NodeShape {
     }
 }
 
+// 节点锁定标记位（与 markd-ui 的 ArrangeAction::Lock 共用同一套 bit 定义）。
+pub const LOCK_ALL: u32 = 1 << 0;
+pub const LOCK_HEIGHT: u32 = 1 << 1;
+pub const LOCK_WIDTH: u32 = 1 << 2;
+pub const LOCK_ASPECT: u32 = 1 << 3;
+pub const LOCK_X: u32 = 1 << 4;
+pub const LOCK_Y: u32 = 1 << 5;
+pub const LOCK_ROTATION: u32 = 1 << 6;
+pub const LOCK_START: u32 = 1 << 7;
+pub const LOCK_END: u32 = 1 << 8;
+/// 「一键锁定」覆盖的全部锁定项（大小 + 位置）。
+pub const LOCK_BASIC_MASK: u32 = LOCK_HEIGHT
+    | LOCK_WIDTH
+    | LOCK_ASPECT
+    | LOCK_X
+    | LOCK_Y
+    | LOCK_ROTATION
+    | LOCK_START
+    | LOCK_END;
+
 /// 节点级样式覆盖：None 表示跟随全局主题/形状默认样式。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NodeStyleOverride {
@@ -951,6 +971,19 @@ pub enum AlignMode {
     Top,
     CenterY,
     Bottom,
+}
+
+/// 多选等距分布方式（始终沿一条轴计算，首尾节点保持不动）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DistributeMode {
+    /// 对象之间的间隙相等。
+    Gap,
+    /// 起始边（水平方向为左边、垂直方向为上边）等距。
+    Start,
+    /// 中心线等距。
+    Center,
+    /// 结束边（水平方向为右边、垂直方向为下边）等距。
+    End,
 }
 
 /// 一条有向边。from/to 都是 SlotMap key；节点删除时相关边会被清掉。
@@ -1808,7 +1841,18 @@ impl ArchitectureGraph {
     }
 
     /// 多选等距分布：horizontal=true 按 X 排，否则按 Y 排。
+    /// 兼容旧调用：按起始边等距分布（固定首尾节点的起点）。
     pub fn distribute_nodes(&mut self, ids: &[NodeId], horizontal: bool) -> bool {
+        self.distribute_nodes_with(ids, horizontal, DistributeMode::Start)
+    }
+
+    /// 多选等距分布：按指定基准（间隙/起始边/中心/结束边）沿轴重排，首尾节点保持不动。
+    pub fn distribute_nodes_with(
+        &mut self,
+        ids: &[NodeId],
+        horizontal: bool,
+        mode: DistributeMode,
+    ) -> bool {
         if ids.len() < 3 {
             return false;
         }
@@ -1816,38 +1860,88 @@ impl ArchitectureGraph {
             .iter()
             .filter_map(|id| self.node(*id).map(|n| (*id, n.pos, n.size)))
             .collect();
-        nodes.sort_by_key(|(_, p, s)| {
-            let v = if horizontal {
-                p.x + s.x * 0.5
+        nodes.sort_by(|a, b| {
+            let ca = if horizontal {
+                a.1.x + a.2.x * 0.5
             } else {
-                p.y + s.y * 0.5
+                a.1.y + a.2.y * 0.5
             };
-            v.to_bits()
+            let cb = if horizontal {
+                b.1.x + b.2.x * 0.5
+            } else {
+                b.1.y + b.2.y * 0.5
+            };
+            ca.partial_cmp(&cb)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    let oa = if horizontal { a.1.y } else { a.1.x };
+                    let ob = if horizontal { b.1.y } else { b.1.x };
+                    oa.partial_cmp(&ob).unwrap_or(std::cmp::Ordering::Equal)
+                })
         });
         if nodes.len() < 3 {
             return false;
         }
-        let first = nodes.first().unwrap().1;
-        let last = nodes.last().unwrap().1;
-        // 固定首尾节点的起点，只重排中间节点。
-        let (start, end) = if horizontal {
-            (first.x, last.x)
-        } else {
-            (first.y, last.y)
+        let axis = |p: Vec2, s: Vec2| if horizontal { (p.x, s.x) } else { (p.y, s.y) };
+        let set_axis = |node: &mut ArchNode, v: f32| {
+            if horizontal {
+                node.pos.x = v;
+            } else {
+                node.pos.y = v;
+            }
         };
-        // 按节点起点等距分布：首尾固定，中间节点均匀插入。
-        let step = (end - start) / (nodes.len() - 1) as f32;
-        let mut cursor = start + step;
-        let len = nodes.len();
-        for (id, _, _) in nodes.into_iter().skip(1).take(len - 2) {
-            if let Some(node) = self.node_mut(id) {
-                if horizontal {
-                    node.pos.x = cursor;
-                } else {
-                    node.pos.y = cursor;
+        let (first_pos, first_size) = axis(nodes[0].1, nodes[0].2);
+        let (last_pos, last_size) = axis(nodes[nodes.len() - 1].1, nodes[nodes.len() - 1].2);
+        let n = nodes.len();
+        let denom = (n - 1) as f32;
+        let start = first_pos;
+        let start_end = first_pos + first_size;
+        let last_end = last_pos + last_size;
+
+        // 先把每个节点的目标位置算好，再统一写入，避免借用冲突。
+        let mut targets: Vec<(NodeId, f32)> = Vec::with_capacity(n);
+        match mode {
+            DistributeMode::Gap => {
+                let total_sizes: f32 = nodes.iter().map(|(_, _, s)| axis(Vec2::ZERO, *s).1).sum();
+                let gap = ((last_end - start - total_sizes) / denom).max(0.0);
+                let mut cursor = start + first_size + gap;
+                targets.push((nodes[0].0, start));
+                for &(id, _, s) in nodes.iter().take(n - 1).skip(1) {
+                    targets.push((id, cursor));
+                    cursor += axis(Vec2::ZERO, s).1 + gap;
+                }
+                targets.push((nodes[n - 1].0, last_pos));
+            }
+            DistributeMode::Start => {
+                // 首尾不动，只重排中间节点的起始边。
+                for &(id, _, _) in nodes.iter().take(n - 1).skip(1) {
+                    let idx = targets.len() + 1;
+                    targets.push((id, start + (last_pos - start) * idx as f32 / denom));
                 }
             }
-            cursor += step;
+            DistributeMode::Center => {
+                let c0 = first_pos + first_size * 0.5;
+                let c1 = last_pos + last_size * 0.5;
+                for &(id, _, s) in nodes.iter().take(n - 1).skip(1) {
+                    let idx = targets.len() + 1;
+                    let c = c0 + (c1 - c0) * idx as f32 / denom;
+                    let sz = axis(Vec2::ZERO, s).1;
+                    targets.push((id, c - sz * 0.5));
+                }
+            }
+            DistributeMode::End => {
+                for &(id, _, s) in nodes.iter().take(n - 1).skip(1) {
+                    let idx = targets.len() + 1;
+                    let end = start_end + (last_end - start_end) * idx as f32 / denom;
+                    let sz = axis(Vec2::ZERO, s).1;
+                    targets.push((id, end - sz));
+                }
+            }
+        }
+        for (id, v) in targets {
+            if let Some(node) = self.node_mut(id) {
+                set_axis(node, v);
+            }
         }
         true
     }

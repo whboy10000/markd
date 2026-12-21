@@ -5,6 +5,54 @@ const RIBBON_SCROLLBAR_WIDTH: f32 = 6.0;
 /// 滚动条背景轨与白色的混合比例：0.78 表示 78% 白，把深色轨调浅。
 const RIBBON_SCROLLBAR_LIGHTEN: f32 = 0.78;
 
+/// 取节点旋转角（归一化到 0~360 度）。
+fn node_rotation_deg(node: &markd_ui_architecture::ArchNode) -> f32 {
+    node.style
+        .rotation
+        .unwrap_or(0.0)
+        .to_degrees()
+        .rem_euclid(360.0)
+}
+
+/// 按度设置节点旋转角；接近 0° 时清空，保持未旋转节点源码干净。
+fn set_node_rotation_deg(node: &mut markd_ui_architecture::ArchNode, deg: f32) {
+    let d = deg.rem_euclid(360.0);
+    node.style.rotation = if d < 0.01 || 360.0 - d < 0.01 {
+        None
+    } else {
+        Some(d.to_radians())
+    };
+}
+
+/// 回显选中节点在指定轴上的当前间距（取排序后前两个节点的间隙，单位毫米）。
+fn selection_gap_mm(
+    graph: &markd_ui_architecture::ArchitectureGraph,
+    ids: &[markd_ui_architecture::NodeId],
+    horizontal: bool,
+) -> f32 {
+    let mut nodes: Vec<(f32, f32)> = ids
+        .iter()
+        .filter_map(|id| graph.node(*id))
+        .map(|n| {
+            if horizontal {
+                (n.pos.x, n.size.x)
+            } else {
+                (n.pos.y, n.size.y)
+            }
+        })
+        .collect();
+    if nodes.len() < 2 {
+        return 0.0;
+    }
+    nodes.sort_by(|a, b| {
+        (a.0 + a.1 * 0.5)
+            .partial_cmp(&(b.0 + b.1 * 0.5))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let gap = (nodes[1].0 - (nodes[0].0 + nodes[0].1)).max(0.0) / ARCH_PX_PER_MM;
+    (gap * 10.0).round() / 10.0
+}
+
 /// 把 egui 滚动条背景轨颜色调浅：与白色按 `RIBBON_SCROLLBAR_LIGHTEN` 混合。
 /// 与主题无关——深色轨变浅灰，浅色轨更接近白，都不再是扎眼的大黑条。
 pub(crate) fn lighten_scrollbar_bg(base: egui::Color32) -> egui::Color32 {
@@ -561,9 +609,49 @@ impl ArchitectureDialog {
                                             .unwrap_or(0);
                                         let (can_front, can_back) =
                                             self.graph.z_order_availability(&arrange_ids);
-                                        if let Some(action) =
-                                            arrange_box(ui, lock_flags, can_front, can_back)
-                                        {
+                                        let can_group = arrange_ids.len() >= 2;
+                                        let can_ungroup = self.canvas.selected_group.is_some();
+                                        let rotation_deg = self
+                                            .canvas
+                                            .selected
+                                            .or_else(|| {
+                                                self.canvas.selected_nodes.iter().next().copied()
+                                            })
+                                            .and_then(|id| self.graph.node(id))
+                                            .map(node_rotation_deg)
+                                            .unwrap_or(0.0);
+                                        let gap_x_mm =
+                                            selection_gap_mm(&self.graph, &arrange_ids, true);
+                                        let gap_y_mm =
+                                            selection_gap_mm(&self.graph, &arrange_ids, false);
+                                        let (size_px, pos_px) = arrange_ids
+                                            .first()
+                                            .and_then(|id| self.graph.node(*id))
+                                            .map(|n| (n.size, n.pos))
+                                            .unwrap_or((egui::Vec2::ZERO, egui::Vec2::ZERO));
+                                        let can_equal_size = arrange_ids.len() >= 2;
+                                        let size_view_unit = self.size_view_unit;
+                                        let size_view_precision = self.size_view_precision;
+                                        let size_remember = self.size_remember;
+                                        let size_lock_aspect = self.size_lock_aspect;
+                                        if let Some(action) = arrange_box(
+                                            ui,
+                                            lock_flags,
+                                            can_front,
+                                            can_back,
+                                            can_group,
+                                            can_ungroup,
+                                            rotation_deg,
+                                            gap_x_mm,
+                                            gap_y_mm,
+                                            size_px,
+                                            pos_px,
+                                            size_view_unit,
+                                            size_view_precision,
+                                            size_remember,
+                                            size_lock_aspect,
+                                            can_equal_size,
+                                        ) {
                                             let ids = self.selected_style_nodes();
                                             match action {
                                                 ArrangeAction::ZOrder(mv) => {
@@ -586,47 +674,109 @@ impl ArchitectureDialog {
                                                     self.canvas.ungroup_selected(&mut self.graph);
                                                 }
                                                 ArrangeAction::FlipH | ArrangeAction::FlipV => {
-                                                    self.canvas.push_history(&self.graph);
-                                                    let h = matches!(action, ArrangeAction::FlipH);
-                                                    for id in ids {
-                                                        if let Some(node) = self.graph.node_mut(id)
-                                                        {
-                                                            if h {
-                                                                node.style.flip_h = Some(
-                                                                    !node
-                                                                        .style
-                                                                        .flip_h
-                                                                        .unwrap_or(false),
-                                                                );
-                                                            } else {
-                                                                node.style.flip_v = Some(
-                                                                    !node
-                                                                        .style
-                                                                        .flip_v
-                                                                        .unwrap_or(false),
-                                                                );
+                                                    if !ids.is_empty() {
+                                                        self.canvas.push_history(&self.graph);
+                                                        let h = matches!(action, ArrangeAction::FlipH);
+                                                        for id in ids {
+                                                            if let Some(node) =
+                                                                self.graph.node_mut(id)
+                                                            {
+                                                                if h {
+                                                                    node.style.flip_h = Some(
+                                                                        !node
+                                                                            .style
+                                                                            .flip_h
+                                                                            .unwrap_or(false),
+                                                                    );
+                                                                } else {
+                                                                    node.style.flip_v = Some(
+                                                                        !node
+                                                                            .style
+                                                                            .flip_v
+                                                                            .unwrap_or(false),
+                                                                    );
+                                                                }
                                                             }
                                                         }
                                                     }
                                                 }
-                                                ArrangeAction::Rotate(delta) => {
-                                                    self.canvas.push_history(&self.graph);
-                                                    for id in ids {
-                                                        if let Some(node) = self.graph.node_mut(id)
-                                                        {
-                                                            let current =
-                                                                node.style.rotation.unwrap_or(0.0);
-                                                            node.style.rotation = Some(
-                                                                if delta.abs() <= 180.0
-                                                                    && (delta - 90.0).abs() > 0.1
-                                                                    && (delta + 90.0).abs() > 0.1
+                                                ArrangeAction::Rotate(delta)
+                                                | ArrangeAction::RotateTo(delta) => {
+                                                    if !ids.is_empty() {
+                                                        self.canvas.push_history(&self.graph);
+                                                        let absolute =
+                                                            matches!(action, ArrangeAction::RotateTo(_));
+                                                        for id in ids {
+                                                            if let Some(node) =
+                                                                self.graph.node_mut(id)
+                                                            {
+                                                                if node
+                                                                    .style
+                                                                    .lock_flags
+                                                                    .unwrap_or(0)
+                                                                    & LOCK_ROTATION
+                                                                    != 0
                                                                 {
+                                                                    continue;
+                                                                }
+                                                                let current =
+                                                                    node_rotation_deg(node);
+                                                                let next = if absolute {
                                                                     delta
                                                                 } else {
-                                                                    (current + delta)
-                                                                        .rem_euclid(360.0)
-                                                                },
-                                                            );
+                                                                    current + delta
+                                                                };
+                                                                set_node_rotation_deg(node, next);
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                ArrangeAction::RotateReset => {
+                                                    if !ids.is_empty() {
+                                                        self.canvas.push_history(&self.graph);
+                                                        for id in ids {
+                                                            if let Some(node) =
+                                                                self.graph.node_mut(id)
+                                                            {
+                                                                if node
+                                                                    .style
+                                                                    .lock_flags
+                                                                    .unwrap_or(0)
+                                                                    & LOCK_ROTATION
+                                                                    == 0
+                                                                {
+                                                                    node.style.rotation = None;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                ArrangeAction::RotateAuto => {
+                                                    if !ids.is_empty() {
+                                                        self.canvas.push_history(&self.graph);
+                                                        for id in ids {
+                                                            if let Some(node) =
+                                                                self.graph.node_mut(id)
+                                                            {
+                                                                if node
+                                                                    .style
+                                                                    .lock_flags
+                                                                    .unwrap_or(0)
+                                                                    & LOCK_ROTATION
+                                                                    != 0
+                                                                {
+                                                                    continue;
+                                                                }
+                                                                let current =
+                                                                    node_rotation_deg(node);
+                                                                let snapped =
+                                                                    ((current / 90.0).round()
+                                                                        as i32
+                                                                        * 90)
+                                                                        .rem_euclid(360)
+                                                                        as f32;
+                                                                set_node_rotation_deg(node, snapped);
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -636,110 +786,226 @@ impl ArchitectureDialog {
                                                         self.graph.align_nodes(&ids, mode);
                                                     }
                                                 }
-                                                ArrangeAction::Distribute(horizontal) => {
+                                                ArrangeAction::Distribute(mode, horizontal) => {
                                                     if ids.len() >= 3 {
                                                         self.canvas.push_history(&self.graph);
-                                                        self.graph
-                                                            .distribute_nodes(&ids, horizontal);
+                                                        self.graph.distribute_nodes_with(
+                                                            &ids,
+                                                            horizontal,
+                                                            mode,
+                                                        );
                                                     }
                                                 }
-                                                ArrangeAction::Spacing(gap, horizontal) => {
-                                                    let mut nodes: Vec<_> = ids
-                                                        .iter()
-                                                        .filter_map(|id| {
-                                                            self.graph
-                                                                .node(*id)
-                                                                .map(|n| (*id, n.pos, n.size))
-                                                        })
-                                                        .collect();
-                                                    nodes.sort_by(|a, b| {
-                                                        a.1.x.partial_cmp(&b.1.x).unwrap().then(
-                                                            a.1.y.partial_cmp(&b.1.y).unwrap(),
-                                                        )
-                                                    });
-                                                    self.canvas.push_history(&self.graph);
-                                                    let mut cursor = if horizontal {
-                                                        nodes
-                                                            .first()
-                                                            .map(|(_, p, _)| p.x)
-                                                            .unwrap_or(0.0)
-                                                    } else {
-                                                        nodes
-                                                            .first()
-                                                            .map(|(_, p, _)| p.y)
-                                                            .unwrap_or(0.0)
-                                                    };
-                                                    for (id, _pos, size) in nodes {
-                                                        if let Some(node) = self.graph.node_mut(id)
-                                                        {
+                                                ArrangeAction::Spacing(gap_mm, horizontal) => {
+                                                    if ids.len() >= 2 {
+                                                        let gap = gap_mm.max(0.0) * ARCH_PX_PER_MM;
+                                                        let mut nodes: Vec<_> = ids
+                                                            .iter()
+                                                            .filter_map(|id| {
+                                                                self.graph
+                                                                    .node(*id)
+                                                                    .map(|n| {
+                                                                        (*id, n.pos, n.size)
+                                                                    })
+                                                            })
+                                                            .collect();
+                                                        nodes.sort_by(|a, b| {
                                                             if horizontal {
-                                                                node.pos.x = cursor;
-                                                                cursor += size.x + gap;
+                                                                a.1.x
+                                                                    .partial_cmp(&b.1.x)
+                                                                    .unwrap_or(std::cmp::Ordering::Equal)
+                                                                    .then(
+                                                                        a.1.y
+                                                                            .partial_cmp(&b.1.y)
+                                                                            .unwrap_or(
+                                                                                std::cmp::Ordering::Equal,
+                                                                            ),
+                                                                    )
                                                             } else {
-                                                                node.pos.y = cursor;
-                                                                cursor += size.y + gap;
+                                                                a.1.y
+                                                                    .partial_cmp(&b.1.y)
+                                                                    .unwrap_or(std::cmp::Ordering::Equal)
+                                                                    .then(
+                                                                        a.1.x
+                                                                            .partial_cmp(&b.1.x)
+                                                                            .unwrap_or(
+                                                                                std::cmp::Ordering::Equal,
+                                                                            ),
+                                                                    )
+                                                            }
+                                                        });
+                                                        self.canvas.push_history(&self.graph);
+                                                        let mut cursor = if horizontal {
+                                                            nodes
+                                                                .first()
+                                                                .map(|(_, p, _)| p.x)
+                                                                .unwrap_or(0.0)
+                                                        } else {
+                                                            nodes
+                                                                .first()
+                                                                .map(|(_, p, _)| p.y)
+                                                                .unwrap_or(0.0)
+                                                        };
+                                                        for (id, _pos, size) in nodes {
+                                                            if let Some(node) =
+                                                                self.graph.node_mut(id)
+                                                            {
+                                                                if horizontal {
+                                                                    node.pos.x = cursor;
+                                                                    cursor += size.x + gap;
+                                                                } else {
+                                                                    node.pos.y = cursor;
+                                                                    cursor += size.y + gap;
+                                                                }
                                                             }
                                                         }
                                                     }
                                                 }
-                                                ArrangeAction::Size(value, is_width) => {
-                                                    self.canvas.push_history(&self.graph);
-                                                    for id in ids {
-                                                        if let Some(node) = self.graph.node_mut(id)
-                                                        {
-                                                            if is_width {
-                                                                node.size.x = value.max(8.0);
-                                                            } else {
-                                                                node.size.y = value.max(8.0);
+                                                ArrangeAction::Size(
+                                                    value,
+                                                    is_width,
+                                                    keep_aspect,
+                                                ) => {
+                                                    if !ids.is_empty() {
+                                                        self.canvas.push_history(&self.graph);
+                                                        let v = value.max(8.0);
+                                                        for id in ids {
+                                                            if let Some(node) =
+                                                                self.graph.node_mut(id)
+                                                            {
+                                                                let flags = node
+                                                                    .style
+                                                                    .lock_flags
+                                                                    .unwrap_or(0);
+                                                                let lock_w =
+                                                                    flags & LOCK_WIDTH != 0;
+                                                                let lock_h =
+                                                                    flags & LOCK_HEIGHT != 0;
+                                                                let keep = keep_aspect
+                                                                    || flags & LOCK_ASPECT != 0;
+                                                                let old = node.size;
+                                                                if is_width {
+                                                                    if !lock_w {
+                                                                        node.size.x = v;
+                                                                        if keep
+                                                                            && old.x > 0.0
+                                                                        {
+                                                                            node.size.y = (old.y
+                                                                                * v
+                                                                                / old.x)
+                                                                                .max(8.0);
+                                                                        }
+                                                                    }
+                                                                } else if !lock_h {
+                                                                    node.size.y = v;
+                                                                    if keep && old.y > 0.0 {
+                                                                        node.size.x = (old.x * v
+                                                                            / old.y)
+                                                                            .max(8.0);
+                                                                    }
+                                                                }
+                                                                // 锁定某一维时，等比约束下另一维也不能变。
+                                                                if keep && (lock_w || lock_h) {
+                                                                    node.size = old;
+                                                                }
                                                             }
                                                         }
                                                     }
                                                 }
                                                 ArrangeAction::Position(value, is_x) => {
-                                                    self.canvas.push_history(&self.graph);
-                                                    for id in ids {
-                                                        if let Some(node) = self.graph.node_mut(id)
-                                                        {
-                                                            if is_x {
-                                                                node.pos.x = value;
-                                                            } else {
-                                                                node.pos.y = value;
+                                                    if !ids.is_empty() {
+                                                        self.canvas.push_history(&self.graph);
+                                                        for id in ids {
+                                                            if let Some(node) =
+                                                                self.graph.node_mut(id)
+                                                            {
+                                                                let flags = node
+                                                                    .style
+                                                                    .lock_flags
+                                                                    .unwrap_or(0);
+                                                                if is_x {
+                                                                    if flags & LOCK_X == 0 {
+                                                                        node.pos.x = value;
+                                                                    }
+                                                                } else if flags & LOCK_Y == 0 {
+                                                                    node.pos.y = value;
+                                                                }
                                                             }
                                                         }
                                                     }
                                                 }
                                                 ArrangeAction::EqualSize(mode) => {
-                                                    let sizes: Vec<_> = ids
-                                                        .iter()
-                                                        .filter_map(|id| {
-                                                            self.graph.node(*id).map(|n| n.size)
-                                                        })
-                                                        .collect();
-                                                    let w = sizes
-                                                        .iter()
-                                                        .map(|s| s.x)
-                                                        .fold(0.0f32, f32::max);
-                                                    let h = sizes
-                                                        .iter()
-                                                        .map(|s| s.y)
-                                                        .fold(0.0f32, f32::max);
-                                                    self.canvas.push_history(&self.graph);
-                                                    for id in ids {
-                                                        if let Some(node) = self.graph.node_mut(id)
-                                                        {
-                                                            match mode {
-                                                                0 => node.size.x = w,
-                                                                1 => node.size.y = h,
-                                                                2 => node.size = egui::vec2(w, h),
-                                                                _ => {
-                                                                    let ratio = node.size.y
-                                                                        / node.size.x.max(1.0);
-                                                                    node.size =
-                                                                        egui::vec2(w, w * ratio);
+                                                    if ids.len() >= 2 {
+                                                        let sizes: Vec<_> = ids
+                                                            .iter()
+                                                            .filter_map(|id| {
+                                                                self.graph.node(*id).map(|n| n.size)
+                                                            })
+                                                            .collect();
+                                                        let w = sizes
+                                                            .iter()
+                                                            .map(|s| s.x)
+                                                            .fold(0.0f32, f32::max);
+                                                        let h = sizes
+                                                            .iter()
+                                                            .map(|s| s.y)
+                                                            .fold(0.0f32, f32::max);
+                                                        // 等角度：以主选中（ids 第一个）节点的旋转角为基准。
+                                                        let rotation = ids.first().and_then(|id| {
+                                                            self.graph.node(*id).map(|n| n.style.rotation)
+                                                        });
+                                                        self.canvas.push_history(&self.graph);
+                                                        for id in ids {
+                                                            if let Some(node) =
+                                                                self.graph.node_mut(id)
+                                                            {
+                                                                let flags = node
+                                                                    .style
+                                                                    .lock_flags
+                                                                    .unwrap_or(0);
+                                                                match mode {
+                                                                    0 => {
+                                                                        if flags & LOCK_WIDTH == 0 {
+                                                                            node.size.x = w;
+                                                                        }
+                                                                    }
+                                                                    1 => {
+                                                                        if flags & LOCK_HEIGHT == 0 {
+                                                                            node.size.y = h;
+                                                                        }
+                                                                    }
+                                                                    2 => {
+                                                                        if flags & LOCK_WIDTH == 0 {
+                                                                            node.size.x = w;
+                                                                        }
+                                                                        if flags & LOCK_HEIGHT == 0 {
+                                                                            node.size.y = h;
+                                                                        }
+                                                                    }
+                                                                    _ => {
+                                                                        if flags & LOCK_ROTATION
+                                                                            == 0
+                                                                        {
+                                                                            node.style.rotation =
+                                                                                rotation.flatten();
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                         }
                                                     }
+                                                }
+                                                ArrangeAction::SetSizeViewUnit(unit) => {
+                                                    self.size_view_unit = unit.min(2);
+                                                }
+                                                ArrangeAction::SetSizeViewPrecision(prec) => {
+                                                    self.size_view_precision = prec.min(2);
+                                                }
+                                                ArrangeAction::SetSizeRemember(remember) => {
+                                                    self.size_remember = remember;
+                                                }
+                                                ArrangeAction::ToggleSizeAspect => {
+                                                    self.size_lock_aspect = !self.size_lock_aspect;
                                                 }
                                                 ArrangeAction::Lock(bit, enabled) => {
                                                     self.canvas.push_history(&self.graph);
@@ -748,21 +1014,46 @@ impl ArchitectureDialog {
                                                         {
                                                             let mut flags =
                                                                 node.style.lock_flags.unwrap_or(0);
-                                                            if enabled {
+                                                            if bit == LOCK_ALL {
+                                                                if enabled {
+                                                                    flags |= LOCK_ALL
+                                                                        | LOCK_BASIC_MASK;
+                                                                } else {
+                                                                    flags &= !(LOCK_ALL
+                                                                        | LOCK_BASIC_MASK);
+                                                                }
+                                                            } else if enabled {
                                                                 flags |= bit;
                                                             } else {
                                                                 flags &= !bit;
+                                                                flags &= !LOCK_ALL;
                                                             }
                                                             node.style.lock_flags = Some(flags);
                                                         }
                                                     }
                                                 }
-                                                ArrangeAction::ReplaceShape(shape) => {
+                                                ArrangeAction::ReplaceShape {
+                                                    shape,
+                                                    glyph,
+                                                    corner_radius,
+                                                    square,
+                                                } => {
                                                     self.canvas.push_history(&self.graph);
                                                     for id in ids {
                                                         if let Some(node) = self.graph.node_mut(id)
                                                         {
                                                             node.shape = shape;
+                                                            // 参数化图形会覆盖 shape 绘制，替换时按选择重设。
+                                                            node.glyph = glyph;
+                                                            node.style.corner_radius =
+                                                                corner_radius;
+                                                            if square {
+                                                                let side = node
+                                                                    .size
+                                                                    .x
+                                                                    .min(node.size.y);
+                                                                node.size = egui::vec2(side, side);
+                                                            }
                                                         }
                                                     }
                                                 }

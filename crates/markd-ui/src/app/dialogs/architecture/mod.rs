@@ -736,15 +736,45 @@ const LOCK_Y: u32 = 1 << 5;
 const LOCK_ROTATION: u32 = 1 << 6;
 const LOCK_START: u32 = 1 << 7;
 const LOCK_END: u32 = 1 << 8;
-const LOCK_UNGROUP: u32 = 1 << 9;
-const LOCK_TEXT: u32 = 1 << 10;
-const LOCK_DELETE: u32 = 1 << 11;
-const LOCK_CONNECT: u32 = 1 << 12;
-const LOCK_EDGE: u32 = 1 << 13;
-const LOCK_STYLE: u32 = 1 << 14;
-const LOCK_GROUP_STYLE: u32 = 1 << 15;
-const LOCK_GROUP_FILL: u32 = 1 << 16;
-const LOCK_THEME: u32 = 1 << 17;
+/// 「一键锁定」覆盖的全部锁定项（大小 + 位置）。
+const LOCK_BASIC_MASK: u32 = LOCK_HEIGHT
+    | LOCK_WIDTH
+    | LOCK_ASPECT
+    | LOCK_X
+    | LOCK_Y
+    | LOCK_ROTATION
+    | LOCK_START
+    | LOCK_END;
+
+/// 架构图世界坐标换算：沿用 25px/cm（代码节点 5cm = 125px）的约定，即 2.5px/mm。
+pub(crate) const ARCH_PX_PER_MM: f32 = 2.5;
+
+/// 世界坐标（px）换算成「大小」菜单当前显示单位。
+pub(crate) fn arch_px_to_unit(px: f32, unit: u8) -> f32 {
+    match unit {
+        0 => px / ARCH_PX_PER_MM,
+        1 => px / (ARCH_PX_PER_MM * 10.0),
+        _ => px,
+    }
+}
+
+/// 「大小」菜单当前单位换算回世界坐标（px）。
+pub(crate) fn arch_unit_to_px(value: f32, unit: u8) -> f32 {
+    match unit {
+        0 => value * ARCH_PX_PER_MM,
+        1 => value * ARCH_PX_PER_MM * 10.0,
+        _ => value,
+    }
+}
+
+/// 「大小」菜单数值框的单位后缀。
+pub(crate) fn arch_unit_suffix(unit: u8) -> &'static str {
+    match unit {
+        0 => " mm",
+        1 => " cm",
+        _ => " px",
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum ArrangeAction {
@@ -753,15 +783,40 @@ pub(crate) enum ArrangeAction {
     Ungroup,
     FlipH,
     FlipV,
+    /// 按角度增量旋转（单位：度，顺时针为正）。
     Rotate(f32),
+    /// 旋转到指定绝对角度（单位：度，0~360）。
+    RotateTo(f32),
+    /// 回正到 0°。
+    RotateReset,
+    /// 自动吸附到最近的 90°（0/90/180/270）。
+    RotateAuto,
     Align(markd_ui_architecture::AlignMode),
-    Distribute(bool),
+    Distribute(markd_ui_architecture::DistributeMode, bool),
+    /// 设定选中节点间距：数值单位为毫米，bool=true 表示沿 X 轴（水平间距）。
     Spacing(f32, bool),
-    Size(f32, bool),
+    /// 设置宽/高（px）：(数值, 是否改宽, 是否锁定纵横比)。
+    Size(f32, bool, bool),
+    /// 设置 X/Y 位置（px）：(数值, 是否改 X)。
     Position(f32, bool),
     EqualSize(u8),
+    /// 切换「大小」视图单位（0 毫米 / 1 厘米 / 2 像素）。
+    SetSizeViewUnit(u8),
+    /// 切换「大小」精确度（0 / 0.0 / 0.00）。
+    SetSizeViewPrecision(u8),
+    /// 设置是否记住视图选择。
+    SetSizeRemember(bool),
+    /// 切换宽高纵横比锁定。
+    ToggleSizeAspect,
     Lock(u32, bool),
-    ReplaceShape(markd_ui_architecture::NodeShape),
+    /// 替换为基本图形：形状 + 可选参数化图形（平行四边形/梯形/双线框/圆环等）
+    /// + 可选圆角半径 + 是否把节点调整为正方形（正方形/圆形/圆角正方形）。
+    ReplaceShape {
+        shape: markd_ui_architecture::NodeShape,
+        glyph: Option<markd_ui_architecture::ShapeGlyph>,
+        corner_radius: Option<f32>,
+        square: bool,
+    },
 }
 
 const QUICK_BOX_W: f32 = 136.0;

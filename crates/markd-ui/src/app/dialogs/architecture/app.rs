@@ -17,6 +17,17 @@ impl MarkdApp {
         let insert_text = std::mem::take(&mut self.architecture_dialog.insert_text);
         let insert_template = self.architecture_dialog.insert_template.take();
         let watermark = std::mem::take(&mut self.architecture_dialog.watermark);
+        let (size_view_unit, size_view_precision, size_remember) =
+            if self.architecture_dialog.size_remember {
+                (
+                    self.architecture_dialog.size_view_unit,
+                    self.architecture_dialog.size_view_precision,
+                    true,
+                )
+            } else {
+                (0, 1, false)
+            };
+        let size_lock_aspect = self.architecture_dialog.size_lock_aspect;
         let library_width = {
             let w = self.architecture_dialog.library_width;
             if w <= 0.0 {
@@ -52,6 +63,10 @@ impl MarkdApp {
             image_menu_open: false,
             image_task: None,
             image_upload_task: None,
+            size_view_unit,
+            size_view_precision,
+            size_remember,
+            size_lock_aspect,
             open: true,
             detached: true,
             open_seq: seq,
@@ -92,6 +107,17 @@ impl MarkdApp {
         let insert_text = std::mem::take(&mut self.architecture_dialog.insert_text);
         let insert_template = self.architecture_dialog.insert_template.take();
         let watermark = std::mem::take(&mut self.architecture_dialog.watermark);
+        let (size_view_unit, size_view_precision, size_remember) =
+            if self.architecture_dialog.size_remember {
+                (
+                    self.architecture_dialog.size_view_unit,
+                    self.architecture_dialog.size_view_precision,
+                    true,
+                )
+            } else {
+                (0, 1, false)
+            };
+        let size_lock_aspect = self.architecture_dialog.size_lock_aspect;
         let library_width = {
             let w = self.architecture_dialog.library_width;
             if w <= 0.0 {
@@ -127,6 +153,10 @@ impl MarkdApp {
             image_menu_open: false,
             image_task: None,
             image_upload_task: None,
+            size_view_unit,
+            size_view_precision,
+            size_remember,
+            size_lock_aspect,
             open: true,
             detached: true,
             open_seq: seq,

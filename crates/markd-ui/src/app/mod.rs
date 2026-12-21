@@ -325,6 +325,14 @@ struct ArchitectureDialog {
     image_task: Option<markd_ui_architecture::SvgConvertJob>,
     /// 后台图床上传任务：None=空闲；Some 时 UI 显示进度并轮询结果（网络图片）。
     image_upload_task: Option<crate::app::dialogs::architecture::ImageUploadJob>,
+    /// 「大小」菜单里的视图单位：0 = 毫米，1 = 厘米，2 = 像素。
+    size_view_unit: u8,
+    /// 「大小」菜单里的精确度：0 = 0，1 = 0.0，2 = 0.00。
+    size_view_precision: u8,
+    /// 是否记住视图单位/精确度选择（下次打开架构图时沿用）。
+    size_remember: bool,
+    /// 修改宽高时是否锁定纵横比（链环按钮）。
+    size_lock_aspect: bool,
 }
 
 /// 插入思维导图弹窗：左边是缩进大纲，右边是实时预览。

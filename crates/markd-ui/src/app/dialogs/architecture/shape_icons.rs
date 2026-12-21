@@ -294,3 +294,116 @@ pub(crate) fn star_polygon(
         })
         .collect()
 }
+
+/// 「替换形状」下拉里 24 个基本图形的手绘图标（24×24 坐标，纯线段/圆弧/椭圆）。
+pub(crate) fn draw_basic_shape_icon(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    icon: &str,
+    color: egui::Color32,
+) {
+    use std::f32::consts::PI;
+    let s = rect.width() / 24.0;
+    let p = |x: f32, y: f32| egui::pos2(rect.left() + x * s, rect.top() + y * s);
+    let stroke = egui::Stroke::new(1.4 * s / 1.6 * 1.25, color);
+    let line = |a: (f32, f32), b: (f32, f32)| {
+        painter.line_segment([p(a.0, a.1), p(b.0, b.1)], stroke);
+    };
+    let poly = |pts: &[(f32, f32)]| {
+        if pts.is_empty() {
+            return;
+        }
+        let pts: Vec<egui::Pos2> = pts.iter().map(|(x, y)| p(*x, *y)).collect();
+        painter.add(egui::Shape::closed_line(pts, stroke));
+    };
+    let ellipse = |cx: f32, cy: f32, rx: f32, ry: f32| {
+        painter.add(egui::Shape::ellipse_stroke(
+            p(cx, cy),
+            egui::vec2(rx * s, ry * s),
+            stroke,
+        ));
+    };
+    let round_rect = |x1: f32, y1: f32, x2: f32, y2: f32, radius: f32| {
+        painter.rect_stroke(
+            egui::Rect::from_two_pos(p(x1, y1), p(x2, y2)),
+            radius * s,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+    };
+    // 平滑圆弧采样：角度为度，0° 在右，顺时针为正。
+    let arc = |cx: f32, cy: f32, r: f32, a0: f32, a1: f32, steps: usize| -> Vec<(f32, f32)> {
+        (0..=steps)
+            .map(|i| {
+                let t = a0 + (a1 - a0) * (i as f32 / steps as f32);
+                let rad = t * PI / 180.0;
+                (cx + r * rad.cos(), cy + r * rad.sin())
+            })
+            .collect()
+    };
+    let regular = |sides: usize, rot_deg: f32, radius: f32| -> Vec<(f32, f32)> {
+        let start = (rot_deg - 90.0) * PI / 180.0;
+        (0..sides)
+            .map(|i| {
+                let a = start + i as f32 * 2.0 * PI / sides as f32;
+                (12.0 + radius * a.cos(), 12.0 + radius * a.sin())
+            })
+            .collect()
+    };
+    match icon {
+        "正方形" => round_rect(5.0, 5.0, 19.0, 19.0, 0.0),
+        "矩形" => round_rect(3.5, 7.0, 20.5, 17.0, 0.0),
+        "圆形" => ellipse(12.0, 12.0, 8.0, 8.0),
+        "椭圆" | "椭圆形" => ellipse(12.0, 12.0, 9.0, 6.4),
+        "圆角正方形" => round_rect(5.0, 5.0, 19.0, 19.0, 4.0),
+        "圆角矩形" => round_rect(3.5, 7.0, 20.5, 17.0, 3.6),
+        "小圆角矩形" => round_rect(3.5, 8.2, 20.5, 15.8, 2.2),
+        "单角圆角矩形" => {
+            // 右上角为圆角，其余为直角。
+            let mut pts = vec![(3.5, 17.0), (3.5, 7.0), (16.4, 7.0)];
+            pts.extend(arc(16.4, 11.0, 4.0, -90.0, 0.0, 6));
+            pts.push((20.5, 17.0));
+            poly(&pts);
+        }
+        "顶部圆角矩形" => {
+            // 上方两角为圆角，底部平直。
+            let mut pts = vec![(3.5, 17.0), (3.5, 11.6)];
+            pts.extend(arc(7.5, 11.6, 4.0, 180.0, 270.0, 6));
+            pts.extend(arc(16.5, 11.6, 4.0, 270.0, 360.0, 6));
+            pts.push((20.5, 17.0));
+            poly(&pts);
+        }
+        "对角圆角矩形" => {
+            // 左上、右下为圆角，另两角为直角。
+            let mut pts = vec![(3.5, 13.0)];
+            pts.extend(arc(7.5, 13.0, 4.0, 180.0, 270.0, 6));
+            pts.push((16.5, 7.0));
+            pts.extend(arc(16.5, 11.0, 4.0, -90.0, 0.0, 6));
+            pts.push((20.5, 17.0));
+            poly(&pts);
+        }
+        "双线矩形" => {
+            round_rect(3.5, 5.5, 20.5, 18.5, 0.0);
+            round_rect(6.8, 8.8, 17.2, 15.2, 0.0);
+        }
+        "三角形" | "等腰三角形" | "圆角三角形" => {
+            poly(&[(12.0, 5.0), (20.5, 19.5), (3.5, 19.5)]);
+        }
+        "锐角三角形" => poly(&[(4.0, 19.5), (15.8, 5.0), (20.0, 19.5)]),
+        "八边形" => poly(&regular(8, 22.5, 8.6)),
+        "五边形" => poly(&regular(5, 0.0, 8.8)),
+        "菱形" => poly(&[(12.0, 4.0), (20.0, 12.0), (12.0, 20.0), (4.0, 12.0)]),
+        "圆环" => {
+            ellipse(12.0, 12.0, 8.5, 8.5);
+            ellipse(12.0, 12.0, 3.2, 3.2);
+        }
+        "同心圆" => {
+            ellipse(12.0, 12.0, 8.5, 8.5);
+            ellipse(12.0, 12.0, 6.6, 6.6);
+        }
+        "平行四边形" => poly(&[(4.0, 18.0), (9.5, 6.0), (20.0, 6.0), (14.5, 18.0)]),
+        "梯形" => poly(&[(6.0, 18.0), (9.0, 6.0), (15.0, 6.0), (18.0, 18.0)]),
+        "直角三角形" => poly(&[(5.0, 5.0), (19.5, 19.5), (5.0, 19.5)]),
+        _ => line((5.0, 5.0), (19.0, 19.0)),
+    }
+}

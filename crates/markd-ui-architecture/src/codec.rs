@@ -235,7 +235,7 @@ impl ArchitectureGraph {
             }
             if !node.style.is_empty() {
                 lines.push(format!(
-                    "@style {local} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                    "@style {local} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
                     color_token_opt(node.style.fill),
                     color_token_opt(node.style.stroke),
                     f32_token_opt(node.style.corner_radius),
@@ -257,6 +257,8 @@ impl ArchitectureGraph {
                     v_align_token_opt(node.style.v_align),
                     f32_token_opt(node.style.line_height),
                     f32_token_opt(node.style.letter_spacing),
+                    bool_token_opt(node.style.flip_h),
+                    bool_token_opt(node.style.flip_v),
                 ));
             }
         }
@@ -535,7 +537,7 @@ impl ArchitectureGraph {
                     ids.insert(local.to_string(), id);
                 }
                 Some("@style") => {
-                    let mut p = line.splitn(23, ' ');
+                    let mut p = line.splitn(25, ' ');
                     p.next();
                     let Some(local) = p.next() else { continue };
                     let fill = p.next().and_then(parse_color_token);
@@ -559,6 +561,8 @@ impl ArchitectureGraph {
                     let v_align = p.next().and_then(parse_v_align_token);
                     let line_height = p.next().and_then(parse_f32);
                     let letter_spacing = p.next().and_then(parse_f32);
+                    let flip_h = p.next().and_then(parse_bool_token);
+                    let flip_v = p.next().and_then(parse_bool_token);
                     style_lines.push((
                         local,
                         NodeStyleOverride {
@@ -570,8 +574,8 @@ impl ArchitectureGraph {
                             shadow_offset: None,
                             z_order: None,
                             rotation: None,
-                            flip_h: None,
-                            flip_v: None,
+                            flip_h,
+                            flip_v,
                             lock_flags: None,
                             font_size,
                             font_family,

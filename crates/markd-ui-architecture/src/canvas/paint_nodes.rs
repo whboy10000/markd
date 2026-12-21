@@ -34,6 +34,10 @@ impl ArchitectureCanvas {
     ) -> Option<NodeId> {
         let id = self.selected?;
         let node = graph.node(id)?;
+        // 锁定旋转后不再响应旋转手柄。
+        if node.style.lock_flags.unwrap_or(0) & crate::LOCK_ROTATION != 0 {
+            return None;
+        }
         let min = rect_min(self);
         let rect = Rect::from_min_size(self.world_to_screen(min, node.pos), node.size * self.zoom);
         let hp = Self::rotate_handle_pos(rect);
@@ -1085,6 +1089,23 @@ impl ArchitectureCanvas {
                 Self::draw_node_text(&painter, text_rect, node, style, canvas.zoom);
             }
 
+            // 镜像：节点内容绘制完成、选中框之前，按水平/垂直翻转标记镜像已画出的内容。
+            // 文字在 flip_shape 里原样保留，保持可读；选中框/手柄不跟着镜像。
+            let node_flip_h = node.style.flip_h.unwrap_or(false);
+            let node_flip_v = node.style.flip_v.unwrap_or(false);
+            if node_flip_h || node_flip_v {
+                let content_end = crate::shape_count(painter.ctx(), painter.layer_id());
+                crate::flip_shape_range(
+                    painter.ctx(),
+                    painter.layer_id(),
+                    shape_start,
+                    content_end,
+                    node_center_screen,
+                    node_flip_h,
+                    node_flip_v,
+                );
+            }
+
             // 双击编辑态：只画直角虚线框（不画手柄/连接点/旋转），框内是 TextEdit 光标。
             // 单击选中态：虚线框 + 8 方形手柄 + 顶部旋转手柄 + 四边外侧圆形连接点。
             // 旧的圆角实线蓝框（用户说的「蓝色圈圈」）已去掉，统一成标准图形编辑器样式。
@@ -1107,8 +1128,10 @@ impl ArchitectureCanvas {
                         painter.rect_filled(handle, 0.0, Color32::WHITE);
                         painter.rect_stroke(handle, 0.0, line, StrokeKind::Inside);
                     }
-                    // 顶部旋转手柄：短竖线 + 圆圈 + 圆内旋转箭头。
-                    Self::draw_rotate_handle(&painter, pos2(sel.center().x, sel.top()), line);
+                    // 顶部旋转手柄：短竖线 + 圆圈 + 圆内旋转箭头（锁定旋转时隐藏）。
+                    if node.style.lock_flags.unwrap_or(0) & crate::LOCK_ROTATION == 0 {
+                        Self::draw_rotate_handle(&painter, pos2(sel.center().x, sel.top()), line);
+                    }
                     // 四边中点外侧的圆形连接点：点击拖动即可拉出箭头连线。
                     // 纯文本节点不提供连接点（用户要求"无需连接点按钮"）。
                     if node.shape != crate::NodeShape::Text {

@@ -35,7 +35,10 @@ pub use image_codec::{
 };
 pub use map::*;
 pub use model::*;
-pub use rotate::{rotate_point, rotate_point_by, rotate_shape, rotate_shape_range, shape_count};
+pub use rotate::{
+    flip_shape, flip_shape_range, rotate_point, rotate_point_by, rotate_shape, rotate_shape_range,
+    shape_count,
+};
 pub use style::*;
 pub use templates::*;
 

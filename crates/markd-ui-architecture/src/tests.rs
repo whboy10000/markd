@@ -909,6 +909,36 @@ fn align_and_distribute_nodes() {
 }
 
 #[test]
+fn distribute_nodes_supports_four_modes() {
+    let mut graph = ArchitectureGraph::new();
+    let a = graph.add_node(vec2(0.0, 0.0), "A", NodeShape::Rect);
+    let b = graph.add_node(vec2(90.0, 0.0), "B", NodeShape::Rect);
+    let c = graph.add_node(vec2(300.0, 0.0), "C", NodeShape::Rect);
+    graph.node_mut(a).unwrap().size = vec2(40.0, 20.0);
+    graph.node_mut(b).unwrap().size = vec2(20.0, 20.0);
+    graph.node_mut(c).unwrap().size = vec2(60.0, 20.0);
+    let ids = [a, b, c];
+    for (mode, expected_b_x) in [
+        (DistributeMode::Start, 150.0),
+        (DistributeMode::Center, 165.0),
+        (DistributeMode::End, 180.0),
+        (DistributeMode::Gap, 160.0),
+    ] {
+        graph.node_mut(b).unwrap().pos.x = 90.0;
+        assert!(graph.distribute_nodes_with(&ids, true, mode));
+        let ax = graph.node(a).unwrap().pos.x;
+        let bx = graph.node(b).unwrap().pos.x;
+        let cx = graph.node(c).unwrap().pos.x;
+        assert!((ax - 0.0).abs() < 0.01, "{mode:?}: ax={ax}");
+        assert!((cx - 300.0).abs() < 0.01, "{mode:?}: cx={cx}");
+        assert!(
+            (bx - expected_b_x).abs() < 0.01,
+            "{mode:?}: bx={bx}, expected {expected_b_x}"
+        );
+    }
+}
+
+#[test]
 fn groups_and_frames_roundtrip_through_source() {
     let mut graph = ArchitectureGraph::sample();
     let ids: Vec<NodeId> = graph.nodes().take(2).map(|(id, _)| id).collect();
@@ -2140,4 +2170,76 @@ fn z_order_moves_selected_nodes_relative_to_all_nodes() {
         .map(|id| g.node(*id).unwrap().style.z_order.unwrap())
         .collect();
     assert_eq!(zs, vec![0, 1, 2, 3]);
+}
+
+#[test]
+fn flip_shape_mirrors_geometry_around_pivot() {
+    use egui::epaint::{PathShape, Shape};
+    use egui::{Color32, Stroke};
+
+    let pivot = pos2(100.0, 100.0);
+    let path = Shape::Path(PathShape::line(
+        vec![pos2(80.0, 70.0), pos2(120.0, 110.0)],
+        Stroke::new(1.0, Color32::BLACK),
+    ));
+    match crate::flip_shape(path, pivot, true, false) {
+        Shape::Path(p) => {
+            assert!((p.points[0].x - 120.0).abs() < 0.01);
+            assert!((p.points[0].y - 70.0).abs() < 0.01);
+            assert!((p.points[1].x - 80.0).abs() < 0.01);
+        }
+        other => panic!("expected Path, got {other:?}"),
+    }
+
+    let rect = egui::epaint::RectShape::filled(
+        egui::Rect::from_min_max(pos2(80.0, 80.0), pos2(100.0, 110.0)),
+        0.0,
+        Color32::BLACK,
+    )
+    .with_angle(0.3);
+    match crate::flip_shape(Shape::Rect(rect), pivot, true, false) {
+        Shape::Rect(r) => {
+            assert!((r.rect.min.x - 100.0).abs() < 0.01);
+            assert!((r.rect.max.x - 120.0).abs() < 0.01);
+            assert!((r.angle + 0.3).abs() < 0.01, "单轴镜像应反转旋转方向");
+        }
+        other => panic!("expected Rect, got {other:?}"),
+    }
+}
+
+#[test]
+fn flip_flags_roundtrip_through_source_and_svg() {
+    let mut g = ArchitectureGraph::new();
+    let id = g.add_node(vec2(20.0, 20.0), "箭头", NodeShape::RightTriangle);
+    {
+        let node = g.node_mut(id).unwrap();
+        node.style.flip_h = Some(true);
+        node.style.flip_v = Some(true);
+    }
+    let src = g.to_source();
+    let back = ArchitectureGraph::from_source(&src);
+    let node = back.nodes().next().unwrap().1;
+    assert_eq!(
+        node.style.flip_h,
+        Some(true),
+        "源码应保留水平镜像标记：{src}"
+    );
+    assert_eq!(
+        node.style.flip_v,
+        Some(true),
+        "源码应保留垂直镜像标记：{src}"
+    );
+
+    let svg = back.to_svg(&ArchitectureStyle::default(), false);
+    assert!(
+        svg.contains("scale(-1 -1)"),
+        "SVG 导出应应用镜像变换：{svg}"
+    );
+
+    let mut g2 = ArchitectureGraph::new();
+    let id2 = g2.add_node(vec2(20.0, 20.0), "箭头", NodeShape::RightTriangle);
+    g2.node_mut(id2).unwrap().style.flip_h = Some(true);
+    let svg2 = g2.to_svg(&ArchitectureStyle::default(), false);
+    assert!(svg2.contains("scale(-1 1)"), "水平镜像应只翻转 X 轴");
+    assert!(!svg2.contains("scale(1 -1)"));
 }

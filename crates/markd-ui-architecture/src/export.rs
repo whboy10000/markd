@@ -962,6 +962,8 @@ impl ArchitectureGraph {
                     &mut out,
                     node_svg_start,
                     rotation_deg,
+                    node.style.flip_h.unwrap_or(false),
+                    node.style.flip_v.unwrap_or(false),
                     x + w / 2.0,
                     y + h / 2.0,
                 );
@@ -976,6 +978,8 @@ impl ArchitectureGraph {
                     &mut out,
                     node_svg_start,
                     rotation_deg,
+                    node.style.flip_h.unwrap_or(false),
+                    node.style.flip_v.unwrap_or(false),
                     x + w / 2.0,
                     y + h / 2.0,
                 );
@@ -1008,6 +1012,8 @@ impl ArchitectureGraph {
                     &mut out,
                     node_svg_start,
                     rotation_deg,
+                    node.style.flip_h.unwrap_or(false),
+                    node.style.flip_v.unwrap_or(false),
                     x + w / 2.0,
                     y + h / 2.0,
                 );
@@ -1042,6 +1048,8 @@ impl ArchitectureGraph {
                     &mut out,
                     node_svg_start,
                     rotation_deg,
+                    node.style.flip_h.unwrap_or(false),
+                    node.style.flip_v.unwrap_or(false),
                     x + w / 2.0,
                     y + h / 2.0,
                 );
@@ -1087,6 +1095,8 @@ impl ArchitectureGraph {
                     &mut out,
                     node_svg_start,
                     rotation_deg,
+                    node.style.flip_h.unwrap_or(false),
+                    node.style.flip_v.unwrap_or(false),
                     x + w / 2.0,
                     y + h / 2.0,
                 );
@@ -1116,6 +1126,8 @@ impl ArchitectureGraph {
                     &mut out,
                     node_svg_start,
                     rotation_deg,
+                    node.style.flip_h.unwrap_or(false),
+                    node.style.flip_v.unwrap_or(false),
                     x + w / 2.0,
                     y + h / 2.0,
                 );
@@ -1497,6 +1509,8 @@ impl ArchitectureGraph {
                 &mut out,
                 node_svg_start,
                 rotation_deg,
+                node.style.flip_h.unwrap_or(false),
+                node.style.flip_v.unwrap_or(false),
                 x + w / 2.0,
                 y + h / 2.0,
             );
@@ -1835,17 +1849,38 @@ fn chart_shape_svg(shape: &crate::ChartShape) -> String {
     }
 }
 
-fn wrap_svg_rotation(out: &mut Vec<String>, start: usize, deg: Option<f32>, cx: f32, cy: f32) {
-    let Some(deg) = deg else {
-        return;
-    };
-    if deg.abs() < 1e-6 || start >= out.len() {
+fn wrap_svg_rotation(
+    out: &mut Vec<String>,
+    start: usize,
+    deg: Option<f32>,
+    flip_h: bool,
+    flip_v: bool,
+    cx: f32,
+    cy: f32,
+) {
+    let deg = deg.unwrap_or(0.0);
+    let has_rot = deg.abs() > 1e-6;
+    let has_flip = flip_h || flip_v;
+    if (!has_rot && !has_flip) || start >= out.len() {
         return;
     }
+    let mut tf = String::new();
+    if has_rot {
+        tf.push_str(&format!("rotate({deg:.3} {cx:.1} {cy:.1})"));
+    }
+    if has_flip {
+        if !tf.is_empty() {
+            tf.push(' ');
+        }
+        let sx = if flip_h { -1.0 } else { 1.0 };
+        let sy = if flip_v { -1.0 } else { 1.0 };
+        tf.push_str(&format!(
+            "translate({cx:.1} {cy:.1}) scale({sx:.0} {sy:.0}) translate({:.1} {:.1})",
+            -cx, -cy
+        ));
+    }
     let tail: Vec<String> = out.drain(start..).collect();
-    out.push(format!(
-        "<g transform=\"rotate({deg:.3} {cx:.1} {cy:.1})\">"
-    ));
+    out.push(format!("<g transform=\"{tf}\">"));
     out.extend(tail);
     out.push("</g>".to_string());
 }

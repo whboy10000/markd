@@ -138,3 +138,131 @@ pub fn rotate_shape_range(
 pub fn shape_count(ctx: &egui::Context, layer_id: egui::LayerId) -> usize {
     ctx.graphics(|g| g.get(layer_id).map(|l| l.next_idx().0).unwrap_or(0))
 }
+
+fn mirror_pos(p: Pos2, pivot: Pos2, flip_x: bool, flip_y: bool) -> Pos2 {
+    let mut out = p;
+    if flip_x {
+        out.x = 2.0 * pivot.x - p.x;
+    }
+    if flip_y {
+        out.y = 2.0 * pivot.y - p.y;
+    }
+    out
+}
+
+fn mirror_rect(rect: egui::Rect, pivot: Pos2, flip_x: bool, flip_y: bool) -> egui::Rect {
+    let a = mirror_pos(rect.min, pivot, flip_x, flip_y);
+    let b = mirror_pos(rect.max, pivot, flip_x, flip_y);
+    egui::Rect::from_two_pos(a, b)
+}
+
+/// 把一个 Shape（含嵌套 Vec）绕 pivot 做水平/垂直镜像。
+/// 文字保持正向可读，不参与镜像。
+pub fn flip_shape(shape: Shape, pivot: Pos2, flip_x: bool, flip_y: bool) -> Shape {
+    if !flip_x && !flip_y {
+        return shape;
+    }
+    let negate_angle = flip_x ^ flip_y;
+    let flip = |s: Shape| flip_shape(s, pivot, flip_x, flip_y);
+    match shape {
+        Shape::Noop => Shape::Noop,
+        Shape::Vec(shapes) => Shape::Vec(shapes.into_iter().map(flip).collect()),
+        Shape::Rect(mut r) => {
+            r.rect = mirror_rect(r.rect, pivot, flip_x, flip_y);
+            if negate_angle {
+                r.angle = -r.angle;
+            }
+            Shape::Rect(r)
+        }
+        Shape::Ellipse(mut e) => {
+            e.center = mirror_pos(e.center, pivot, flip_x, flip_y);
+            if negate_angle {
+                e.angle = -e.angle;
+            }
+            Shape::Ellipse(e)
+        }
+        Shape::Band(mut b) => {
+            for pt in &mut b.points {
+                if flip_x {
+                    pt.x = 2.0 * pivot.x - pt.x;
+                }
+                if flip_y {
+                    let min = pt.y.min;
+                    let max = pt.y.max;
+                    pt.y = egui::Rangef::new(2.0 * pivot.y - max, 2.0 * pivot.y - min);
+                }
+            }
+            if negate_angle {
+                b.angle = -b.angle;
+            }
+            Shape::Band(b)
+        }
+        Shape::Text(t) => Shape::Text(t),
+        Shape::Circle(mut c) => {
+            c.center = mirror_pos(c.center, pivot, flip_x, flip_y);
+            Shape::Circle(c)
+        }
+        Shape::LineSegment { mut points, stroke } => {
+            for p in &mut points {
+                *p = mirror_pos(*p, pivot, flip_x, flip_y);
+            }
+            Shape::LineSegment { points, stroke }
+        }
+        Shape::Path(mut p) => {
+            for v in &mut p.points {
+                *v = mirror_pos(*v, pivot, flip_x, flip_y);
+            }
+            Shape::Path(p)
+        }
+        Shape::QuadraticBezier(mut b) => {
+            for v in &mut b.points {
+                *v = mirror_pos(*v, pivot, flip_x, flip_y);
+            }
+            Shape::QuadraticBezier(b)
+        }
+        Shape::CubicBezier(mut b) => {
+            for v in &mut b.points {
+                *v = mirror_pos(*v, pivot, flip_x, flip_y);
+            }
+            Shape::CubicBezier(b)
+        }
+        Shape::Mesh(mesh) => {
+            let mut m = (*mesh).clone();
+            for v in &mut m.vertices {
+                v.pos = mirror_pos(v.pos, pivot, flip_x, flip_y);
+            }
+            Shape::Mesh(std::sync::Arc::new(m))
+        }
+        Shape::Callback(mut cb) => {
+            cb.rect = mirror_rect(cb.rect, pivot, flip_x, flip_y);
+            Shape::Callback(cb)
+        }
+    }
+}
+
+/// 把 painter 当前 layer 中 [start, end) 区间的 shape 全部绕 pivot 镜像。
+/// 用于节点绘制完成后、选择框之前镜像其已画出的形状。
+pub fn flip_shape_range(
+    ctx: &egui::Context,
+    layer_id: egui::LayerId,
+    start: usize,
+    end: usize,
+    pivot: Pos2,
+    flip_x: bool,
+    flip_y: bool,
+) {
+    if (!flip_x && !flip_y) || end <= start {
+        return;
+    }
+    ctx.graphics_mut(|g| {
+        let Some(list) = g.get_mut(layer_id) else {
+            return;
+        };
+        for i in start..end {
+            list.mutate_shape(egui::layers::ShapeIdx(i), |clipped| {
+                let old = std::mem::replace(&mut clipped.shape, egui::epaint::Shape::Noop);
+                clipped.shape = flip_shape(old, pivot, flip_x, flip_y);
+            });
+        }
+    });
+}
