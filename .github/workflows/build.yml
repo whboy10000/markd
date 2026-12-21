@@ -18,7 +18,12 @@ jobs:
     name: Test (ubuntu)
     runs-on: ubuntu-26.04
     steps:
+      # 拉全分支/标签引用：gitgraph 的 load_repo 测试读取工作区自身仓库，
+      # 断言能看到 origin/* 远程跟踪分支。tag push 下 checkout 默认只取 tag
+      # 对象（detached HEAD），没有 refs/remotes/origin/*，会导致该测试误报失败。
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
