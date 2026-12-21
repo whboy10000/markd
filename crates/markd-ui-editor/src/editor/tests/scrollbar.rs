@@ -49,7 +49,7 @@ fn track(shapes: &[egui::epaint::ClippedShape]) -> Option<egui::Rect> {
         .find(|r| (r.width() - 18.9).abs() < 0.01 && r.right() > 780.0)
 }
 
-/// 这条带子里画出来的矩形（几何、底色、圆角）：贯穿全高的是轨道，矮一截的是滑块。
+/// 这条带子里画出来的矩形（几何、底色、圆角）：满宽的是轨道，收窄的是滑块。
 fn strip_paint(
     shapes: &[egui::epaint::ClippedShape],
 ) -> Vec<(egui::Rect, egui::Color32, egui::CornerRadius)> {
@@ -58,8 +58,10 @@ fn strip_paint(
         .filter_map(|c| match &c.shape {
             egui::Shape::Rect(r)
                 if r.stroke.width == 0.0
-                    && (r.rect.width() - 18.9).abs() < 0.05
-                    && r.rect.right() > 780.0 =>
+                    && r.rect.width() >= 8.0
+                    && r.rect.width() <= 19.0
+                    && r.rect.right() > 780.0
+                    && r.rect.left() > 760.0 =>
             {
                 Some((r.rect, r.fill, r.corner_radius))
             }
@@ -75,11 +77,11 @@ struct Strip {
     track: egui::Color32,
     /// 滑块见得到的底色
     thumb: egui::Color32,
-    /// 真正见得到的那张滑块
+    /// 轨道矩形
+    track_rect: egui::Rect,
+    /// 真正见得到的那张滑块（收窄后的胶囊）
     thumb_rect: egui::Rect,
     thumb_radius: egui::CornerRadius,
-    /// 垫在它下面、egui 自己画的那张（文档不满一屏时只有一层，就没有这一项）
-    under: Option<(egui::Rect, egui::CornerRadius)>,
 }
 
 /// 从本帧的绘制顺序里还原这条带子。
@@ -89,33 +91,22 @@ fn strip(shapes: &[egui::epaint::ClippedShape]) -> Strip {
         !layers.is_empty(),
         "这条带子里一个矩形都没画出来（轨道与滑块都不见）"
     );
-    let h = |r: &(egui::Rect, egui::Color32, egui::CornerRadius)| r.0.height();
-    let tallest = layers.iter().map(h).fold(f32::MIN, f32::max);
-    let shortest = layers.iter().map(h).fold(f32::MAX, f32::min);
-    let top = layers
+    let track = layers
         .iter()
         .rev()
-        .find(|l| (h(l) - shortest).abs() < 0.01)
-        .expect("按高度取滑块层");
-    let under = if (tallest - shortest).abs() < 0.01 {
-        None
-    } else {
-        layers
-            .iter()
-            .find(|l| (h(l) - shortest).abs() < 0.01)
-            .map(|l| (l.0, l.2))
-    };
+        .find(|l| (l.0.width() - 18.9).abs() < 0.05)
+        .expect("找不到满宽轨道层");
+    let thumb = layers
+        .iter()
+        .rev()
+        .find(|l| (l.0.width() - (18.9 - 2.0 * SCROLLBAR_THUMB_INSET)).abs() < 0.05)
+        .expect("找不到收窄后的滑块层");
     Strip {
-        track: layers
-            .iter()
-            .rev()
-            .find(|l| (h(l) - tallest).abs() < 0.01)
-            .expect("按高度取轨道层")
-            .1,
-        thumb: top.1,
-        thumb_rect: top.0,
-        thumb_radius: top.2,
-        under,
+        track: track.1,
+        thumb: thumb.1,
+        track_rect: track.0,
+        thumb_rect: thumb.0,
+        thumb_radius: thumb.2,
     }
 }
 
@@ -125,14 +116,6 @@ fn channel_delta(a: egui::Color32, b: egui::Color32) -> i16 {
     let (br, bg, bb, _) = b.to_tuple();
     let d = |x: u8, y: u8| (x as i16 - y as i16).abs();
     d(ar, br).max(d(ag, bg)).max(d(ab, bb))
-}
-
-/// 两张矩形是否严丝合缝（0.01 pt 内）。
-fn same_rect(a: egui::Rect, b: egui::Rect) -> bool {
-    (a.min.x - b.min.x).abs() < 0.01
-        && (a.min.y - b.min.y).abs() < 0.01
-        && (a.max.x - b.max.x).abs() < 0.01
-        && (a.max.y - b.max.y).abs() < 0.01
 }
 
 /// 分隔线：贴着轨道左缘的那条竖线。
@@ -418,7 +401,10 @@ fn source_mode_has_the_same_track_and_marker() {
     let s = strip(&b.shapes);
     assert_eq!(
         (s.track, s.thumb),
-        (b.theme.panel, b.theme.dim),
+        (
+            b.theme.bg,
+            scrollbar_thumb_color(&b.theme, false, false)
+        ),
         "源码模式共用同一套主题配色"
     );
     assert!(m.a.y - t.top() < 12.0, "光标在第一行，标记 y={}", m.a.y);
@@ -562,8 +548,12 @@ fn strip_paint_follows_the_theme() {
     light.idle(3);
     let s = strip(&light.shapes);
     let (track_l, thumb_l) = (s.track, s.thumb);
-    assert_eq!(track_l, light.theme.panel, "轨道应用面板色");
-    assert_eq!(thumb_l, light.theme.dim, "滑块应用次要文字色");
+    assert_eq!(track_l, light.theme.bg, "轨道应融入编辑区底色");
+    assert_eq!(
+        thumb_l,
+        scrollbar_thumb_color(&light.theme, false, false),
+        "静止滑块应由主题色向背景淡出"
+    );
     assert_ne!(
         track_l,
         egui::Color32::from_gray(10),
@@ -574,8 +564,8 @@ fn strip_paint_follows_the_theme() {
     dark.idle(3);
     let s = strip(&dark.shapes);
     let (track_d, thumb_d) = (s.track, s.thumb);
-    assert_eq!(track_d, dark.theme.panel, "深色主题的轨道也应是主题色");
-    assert_eq!(thumb_d, dark.theme.dim);
+    assert_eq!(track_d, dark.theme.bg, "深色主题的轨道也应是编辑区底色");
+    assert_eq!(thumb_d, scrollbar_thumb_color(&dark.theme, false, false));
 
     assert!(
         channel_delta(track_l, track_d) > 120,
@@ -594,15 +584,21 @@ fn strip_paint_follows_the_theme() {
 fn thumb_recolors_when_hovered() {
     let mut b = Bar::new(&list_doc(400), 55);
     let before = strip(&b.shapes);
-    assert_eq!(before.thumb, b.theme.dim, "前提：静止滑块是 dim 色");
+    assert_eq!(
+        before.thumb,
+        scrollbar_thumb_color(&b.theme, false, false),
+        "前提：静止滑块是淡出的主题色"
+    );
     let pos = before.thumb_rect.center();
     b.frame(vec![egui::Event::PointerMoved(pos)]);
     let now = strip(&b.shapes);
     assert_eq!(
-        now.thumb, b.theme.text,
-        "指针停在滑块上（{pos:?}）滑块应换成正文色"
+        now.thumb,
+        scrollbar_thumb_color(&b.theme, true, false),
+        "指针停在滑块上（{pos:?}）滑块应换成悬停色"
     );
-    assert_eq!(now.track, b.theme.panel, "悬停不该改轨道底色");
+    assert_ne!(now.thumb, before.thumb, "悬停色必须与静止色可区分");
+    assert_eq!(now.track, b.theme.bg, "悬停不该改轨道底色");
 }
 
 /// 短横线在实际画出来的两种底色上都要分得开：核心压轨道、核心压滑块、光晕压滑块。
@@ -645,28 +641,24 @@ fn marker_stays_visible_over_track_and_thumb() {
     }
 }
 
-/// 滑块是产品代码盖上去的，必须与 egui 自己那张逐像素重合（几何 + 圆角）：
-/// 差一点，边上就露出一圈 egui 的浅灰，主题色滑块变成带毛边的方块。
-/// 静止与滚动之后各量一次——滚动后两者的位置都由 offset 算出，才是真正会算错的情形。
+/// 滑块收窄成轨道中央的圆润胶囊：左右各留 `SCROLLBAR_THUMB_INSET`，并且拖动后仍保持居中。
 #[test]
-fn painted_thumb_matches_eguis_geometry() {
+fn thumb_is_an_inset_pill_inside_track() {
     let mut b = Bar::new(&list_doc(400), 55);
     let s = strip(&b.shapes);
-    let (under_rect, under_radius) = s.under.expect("长文档的滑块下面应有 egui 自己画的那张");
+    let expect_w = 18.9 - 2.0 * SCROLLBAR_THUMB_INSET;
     assert!(
-        same_rect(s.thumb_rect, under_rect),
-        "盖上去的滑块 {:?} 与 egui 的滑块 {:?} 没重合",
-        s.thumb_rect,
-        under_rect
+        (s.thumb_rect.width() - expect_w).abs() < 0.05,
+        "滑块宽 {}, 应为 {expect_w}",
+        s.thumb_rect.width()
     );
-    assert_eq!(
-        s.thumb_radius, under_radius,
-        "圆角不同（{:?} vs {:?}）会在四角露出底色",
-        s.thumb_radius, under_radius
+    assert!(
+        (s.thumb_rect.center().x - s.track_rect.center().x).abs() < 0.01,
+        "滑块应居中于轨道"
     );
+    assert_eq!(s.thumb_radius, egui::CornerRadius::same(SCROLLBAR_THUMB_RADIUS));
 
-    // 滚一段再量：这时两条式子的输入都变了，几何仍然要严丝合缝。
-    // 只能往下拖——静止时本就在顶端，往上滚不动。
+    // 滚一段再量：这时位置变了，左右留白仍然一致。
     let t = track(&b.shapes).expect("轨道");
     let from = t.center();
     b.frame(vec![egui::Event::PointerMoved(from)]);
@@ -689,17 +681,11 @@ fn painted_thumb_matches_eguis_geometry() {
         s.thumb_rect.top(),
         moved.thumb_rect.top()
     );
-    let (scrolled_rect, scrolled_radius) = moved
-        .under
-        .expect("滚动之后滑块下面仍有 egui 那张（两层都还在）");
     assert!(
-        same_rect(moved.thumb_rect, scrolled_rect),
-        "滚动后盖的滑块 {th:#?} 与 egui 的 {un:#?} 错位 {d:.3} pt",
-        th = moved.thumb_rect,
-        un = scrolled_rect,
-        d = (moved.thumb_rect.top() - scrolled_rect.top()).abs()
+        (moved.thumb_rect.center().x - moved.track_rect.center().x).abs() < 0.01,
+        "滚动后滑块仍应居中于轨道"
     );
-    assert_eq!(moved.thumb_radius, scrolled_radius);
+    assert!((moved.thumb_rect.width() - expect_w).abs() < 0.05);
 }
 
 /// 滑块的颜色借道 `widgets.*.bg_fill` 时，任务列表的复选框内芯会跟着一起变（A/B 实测：
@@ -731,7 +717,7 @@ fn checkbox_interior_keeps_eguis_own_color() {
     }
     // 同一条带子里滑块确实是主题色，证明「没漏色」不是自绘没生效。
     let s = strip(&b.shapes);
-    assert_eq!(s.thumb, b.theme.dim);
+    assert_eq!(s.thumb, scrollbar_thumb_color(&b.theme, false, false));
 }
 
 /// 超长文档里 egui 会把滑块夹到最短长度（`handle_min_length`）：自绘那张要是漏了这个
@@ -747,14 +733,11 @@ fn thumb_respects_eguis_min_length_on_long_docs() {
         "10000 条的文档里滑块该被夹到 egui 的下限 {min}，实测 {}",
         s.thumb_rect.height()
     );
-    let (under_rect, under_radius) = s.under.expect("滑块下面应有 egui 自己画的那张");
-    assert!(
-        same_rect(s.thumb_rect, under_rect),
-        "夹到下限后两层没对齐：盖的 {:?} vs egui {:?}",
-        s.thumb_rect,
-        under_rect
+    assert_eq!(
+        s.thumb_radius,
+        egui::CornerRadius::same(SCROLLBAR_THUMB_RADIUS),
+        "滑块被夹到下限后仍应是胶囊圆角"
     );
-    assert_eq!(s.thumb_radius, under_radius);
 }
 
 /// 分隔线要盖住带子与正文之间的缝隙：轨道矩形左缘就是分隔线的 x，两者上下端齐平。
@@ -790,18 +773,14 @@ fn divider_is_flush_with_the_strip() {
 }
 
 /// 横向滚动条那条窄带：贴视口底边、高约 18.9pt（被窗口底部裁到实际高度）、
-/// x 覆盖内容宽度。从本帧形状里还原：轨道（满宽）、egui 默认滑块、主题色滑块。
+/// x 覆盖内容宽度。从本帧形状里还原：满宽轨道与主题色胶囊滑块。
 #[derive(Debug)]
 struct HStrip {
     track: egui::Rect,
-    /// egui 自己画的那张滑块（默认色）
-    under: egui::Rect,
-    /// 产品代码盖上去的那张（主题色）
+    /// 产品代码盖上去的收窄滑块
     thumb: egui::Rect,
     thumb_fill: egui::Color32,
-    /// 主题色滑块的圆角：必须与 egui 那张一致，否则四角露出默认灰。
     thumb_radius: egui::CornerRadius,
-    under_radius: egui::CornerRadius,
 }
 
 fn hstrip(shapes: &[egui::epaint::ClippedShape], theme: &Theme) -> Option<HStrip> {
@@ -820,37 +799,31 @@ fn hstrip(shapes: &[egui::epaint::ClippedShape], theme: &Theme) -> Option<HStrip
             _ => None,
         })
         .collect();
-    if layers.len() < 3 {
-        return None;
-    }
-    // 满宽的是轨道；两条短的是滑块——主题色那条按 theme.dim/text 认。
     let track = layers
         .iter()
-        .max_by(|a, b| a.0.width().partial_cmp(&b.0.width()).unwrap())
-        .unwrap()
+        .rev()
+        .find(|l| l.1 == theme.bg)
+        .or_else(|| {
+            layers
+                .iter()
+                .max_by(|a, b| a.0.width().partial_cmp(&b.0.width()).unwrap())
+        })?
         .0;
-    let themed = layers
+    let thumb = layers
         .iter()
-        .find(|l| l.1 == theme.dim || l.1 == theme.text)?;
-    let egui_thumb = layers
-        .iter()
-        .find(|l| same_rect(l.0, themed.0) && l.1 != theme.dim && l.1 != theme.text)?;
+        .rev()
+        .find(|l| l.1 == scrollbar_thumb_color(theme, false, false))?;
     Some(HStrip {
         track,
-        under: egui_thumb.0,
-        thumb: themed.0,
-        thumb_fill: themed.1,
-        thumb_radius: themed.2,
-        under_radius: egui_thumb.2,
+        thumb: thumb.0,
+        thumb_fill: thumb.1,
+        thumb_radius: thumb.2,
     })
 }
 
 /// 回归用户反馈：源码模式横向滚动条滑块是 egui 默认灰，与主题不平衡。
 ///
-/// 竖向滑块由 `paint_scrollbar_marks` 自绘覆盖成主题色，横向此前没人管，
-/// 露出 egui 的 `widgets.*.bg_fill`（浅色 #D7D7D7）。修复后横向滑块也要：
-/// 1) 颜色 = theme.dim（与竖向一致）；2) 几何、圆角与 egui 那张逐像素重合，
-/// 否则边上露出一圈默认灰；3) 短文档（无横向滚动）不画多余的覆盖块。
+/// 修复后横向滑块与竖向一致：由主题色推导、上下收窄成胶囊，且不再露出一圈 egui 默认灰。
 #[test]
 fn horizontal_scrollbar_thumb_uses_theme_color_and_matches_egui_geometry() {
     let long = format!("{} tail", "x".repeat(300));
@@ -861,31 +834,29 @@ fn horizontal_scrollbar_thumb_uses_theme_color_and_matches_egui_geometry() {
         let mut b = Bar::themed(&long, 0, true, kind);
         b.idle(3);
         let h = hstrip(&b.shapes, &b.theme).unwrap_or_else(|| {
-            panic!("{kind:?}：应画出横向条三层（轨道 / egui 滑块 / 主题色滑块）")
+            panic!("{kind:?}：应画出横向轨道与收窄的主题色滑块")
         });
         assert_eq!(
-            h.thumb_fill, b.theme.dim,
-            "{kind:?}：横向滑块应是主题色 {:?}，实测 {:?}",
-            b.theme.dim, h.thumb_fill
+            h.thumb_fill,
+            scrollbar_thumb_color(&b.theme, false, false),
+            "{kind:?}：横向滑块应由主题色向背景淡出"
         );
+        let expect_radius = (h.thumb.height() * 0.5)
+            .floor()
+            .clamp(1.0, SCROLLBAR_THUMB_RADIUS as f32) as u8;
+        assert_eq!(h.thumb_radius, egui::CornerRadius::same(expect_radius));
         assert!(
-            same_rect(h.thumb, h.under),
-            "{kind:?}：主题色滑块 {:?} 与 egui 滑块 {:?} 没重合，边上会露默认灰",
+            h.thumb.top() > h.track.top() + 0.5 && h.thumb.bottom() < h.track.bottom() - 0.5,
+            "{kind:?}：收窄后的滑块应落在横向条中央，实测 {:?} / {:?}",
             h.thumb,
-            h.under
-        );
-        assert_eq!(
-            h.thumb_radius, h.under_radius,
-            "{kind:?}：主题色滑块圆角 {:?} 与 egui {:?} 不同，四角会露底",
-            h.thumb_radius, h.under_radius
+            h.track
         );
         assert!(
-            h.thumb.top() >= h.track.top() - 0.5,
-            "{kind:?}：滑块应落在横向条内"
+            (h.thumb.center().y - h.track.center().y).abs() < 0.6,
+            "{kind:?}：横向滑块应上下居中"
         );
 
-        // 横向滚动后几何仍要严丝合缝：offset 变了，两条式子的输入同时变。
-        // 用 shift+滚轮触发横向滚动（源码模式的 ScrollArea::both 认 shift）。
+        // 横向滚动后滑块位置跟着变。
         let before = h.thumb.left();
         for _ in 0..8 {
             b.frame(vec![
@@ -900,19 +871,16 @@ fn horizontal_scrollbar_thumb_uses_theme_color_and_matches_egui_geometry() {
             ]);
         }
         let moved = hstrip(&b.shapes, &b.theme)
-            .unwrap_or_else(|| panic!("{kind:?}：滚动后仍应有横向条三层"));
+            .unwrap_or_else(|| panic!("{kind:?}：滚动后仍应有横向轨道与滑块"));
         assert!(
             moved.thumb.left() > before + 1.0,
             "{kind:?}：横向滚动后滑块应右移，实测 {before:.1} → {:.1}",
             moved.thumb.left()
         );
-        assert!(
-            same_rect(moved.thumb, moved.under),
-            "{kind:?}：滚动后主题色滑块 {:?} 与 egui {:?} 错位",
-            moved.thumb,
-            moved.under
+        assert_eq!(
+            moved.thumb_fill,
+            scrollbar_thumb_color(&b.theme, false, false)
         );
-        assert_eq!(moved.thumb_fill, b.theme.dim);
     }
 }
 
@@ -929,7 +897,7 @@ fn short_document_has_no_horizontal_thumb_overlay() {
                 r.stroke.width == 0.0
                     && r.rect.top() > 700.0
                     && r.rect.height() < 30.0
-                    && (r.fill == b.theme.dim || r.fill == b.theme.text)
+                    && r.fill == scrollbar_thumb_color(&b.theme, false, false)
             }
             _ => false,
         })

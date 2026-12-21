@@ -130,6 +130,12 @@ pub(super) const SCROLLBAR_WIDTH: f32 = 0.5 * 37.8;
 /// 正文与滚动条之间的分隔线宽度。
 pub(super) const SCROLLBAR_DIVIDER: f32 = 1.0;
 
+/// 滑块在轨道内的左右留白：常显轨道仍占 0.5 cm 作为可拖区域，滑块本身收窄成圆润的细条。
+pub(super) const SCROLLBAR_THUMB_INSET: f32 = 5.0;
+
+/// 滑块在轨道里的圆角半径（收窄后正好是半圆胶囊的两端）。
+pub(super) const SCROLLBAR_THUMB_RADIUS: u8 = 4;
+
 /// 光标位置标记的线宽（横穿轨道的一条短横线）。
 pub(super) const SCROLLBAR_MARKER: f32 = 2.0;
 
@@ -149,13 +155,26 @@ pub(super) fn apply_scrollbar_style(ui: &mut egui::Ui, theme: &Theme) {
 
     // 本 app 从不设 `Visuals`（只设 `clear_color`），所以 egui 的滚动条永远是深色那套：
     // 轨道走 `extreme_bg_color`（实测深色为 `#0A0A0A`），浅色主题下就是一根黑条，很突兀。
-    // 轨道改成面板色：编辑区子树里读 `extreme_bg_color` 的只有滚动条——段落的 TextEdit 用
+    // 轨道改成编辑区底色：整条滚动条带子融进正文，只留下收窄的胶囊滑块与很浅的分隔线。
+    // 编辑区子树里读 `extreme_bg_color` 的只有滚动条——段落的 TextEdit 用
     // `Frame::NONE` 或自带 `fill`，没有进度条，也没有 `Frame::canvas`。
     //
     // 滑块**不能**这样改：它的颜色在 `widgets.{inactive,hovered,active}.bg_fill`，而任务列表
     // 的复选框内芯读同一个字段（A/B 实测：改之前 `#3C3C3C`，改之后跟着变成主题色）。
     // 所以滑块留给 `paint_scrollbar_marks` 自己盖。
-    ui.visuals_mut().extreme_bg_color = theme.panel;
+    ui.visuals_mut().extreme_bg_color = theme.bg;
+}
+
+/// 滑块颜色：静止时把次要文字色向背景淡出一档，悬停清晰一点，按下再深一点；
+/// 浅色/深色都由主题色推导，不会出现纯黑/纯白那种扎眼的滑块。
+pub(super) fn scrollbar_thumb_color(theme: &Theme, hovered: bool, active: bool) -> egui::Color32 {
+    if active {
+        theme.dim.lerp_to_gamma(theme.text, 0.28)
+    } else if hovered {
+        theme.dim.lerp_to_gamma(theme.bg, 0.1)
+    } else {
+        theme.dim.lerp_to_gamma(theme.bg, 0.45)
+    }
 }
 
 /// 在滚动条那条窄带上画三样东西：滑块的主题色、与正文之间的分隔线、光标在整篇文档里的位置。
@@ -172,22 +191,20 @@ pub(super) fn paint_scrollbar_marks(
 ) {
     let left = inner.right();
     let right = left + ui.spacing().scroll.bar_width;
+    // 轨道底色与编辑区一致；先整条盖掉 egui 默认滑块（共享字段不能改），再画收窄胶囊。
+    let strip = egui::Rect::from_min_max(
+        egui::pos2(left, inner.top()),
+        egui::pos2(right, inner.bottom()),
+    );
+    ui.painter().rect_filled(strip, 0, theme.bg);
     ui.painter().line_segment(
         [
             egui::pos2(left, inner.top()),
             egui::pos2(left, inner.bottom()),
         ],
-        egui::Stroke::new(SCROLLBAR_DIVIDER, theme.dim),
+        egui::Stroke::new(SCROLLBAR_DIVIDER, theme.border),
     );
 
-    // 滑块：egui 已经按它自己的颜色画了一遍（那个颜色字段不能动，见
-    // `apply_scrollbar_style`），这里按同一几何再盖一层主题色。几何照 egui
-    // `calculate_handle_rect` 的式子来，`scrollbar::painted_thumb_matches_eguis_geometry`
-    // 逐帧比对两者，差一点就红——差一点就会在边上露出一圈 egui 的浅灰。
-    let strip = egui::Rect::from_min_max(
-        egui::pos2(left, inner.top()),
-        egui::pos2(right, inner.bottom()),
-    );
     let from_content = |c: f32| egui::remap_clamp(c, 0.0..=total_h, strip.top()..=strip.bottom());
     let max_off = (total_h - inner.height()).max(0.0);
     let len = (from_content(offset_y + inner.height()) - from_content(offset_y))
@@ -198,15 +215,17 @@ pub(super) fn paint_scrollbar_marks(
         strip.top()..=(strip.bottom() - len),
     );
     let thumb = egui::Rect::from_min_max(
-        egui::pos2(strip.left(), start),
-        egui::pos2(strip.right(), start + len),
+        egui::pos2(strip.left() + SCROLLBAR_THUMB_INSET, start),
+        egui::pos2(strip.right() - SCROLLBAR_THUMB_INSET, start + len),
     );
-    // 圆角取 egui 用的同一个值（实测深色主题三态都是 6，与状态无关），否则角上会露底。
-    let radius = ui.visuals().widgets.inactive.corner_radius;
     let pressed = ui.input(|i| i.pointer.any_down());
-    let hover = ui.rect_contains_pointer(thumb) || (pressed && ui.rect_contains_pointer(strip));
-    ui.painter()
-        .rect_filled(thumb, radius, if hover { theme.text } else { theme.dim });
+    let dragging = pressed && ui.rect_contains_pointer(strip);
+    let hover = ui.rect_contains_pointer(thumb) || dragging;
+    ui.painter().rect_filled(
+        thumb,
+        egui::CornerRadius::same(SCROLLBAR_THUMB_RADIUS),
+        scrollbar_thumb_color(theme, hover, dragging),
+    );
 
     // 标记的 y 与 egui 算滑块用的映射一致：内容 0..总高 线性映到轨道 y 区间。
     // 分母取下限「一屏高」：文档不满一屏时内容坐标就等于屏幕坐标，
@@ -251,6 +270,8 @@ pub(super) fn paint_hscrollbar_thumb(
         egui::pos2(inner.left(), inner.bottom()),
         egui::pos2(inner.right(), bar_bottom),
     );
+    // 与竖向条同一套：先用编辑区底色盖掉 egui 默认滑块，再画居中的胶囊。
+    ui.painter().rect_filled(strip, 0, theme.bg);
     // 滑块长度：一屏宽 / 内容宽 × 轨道长，egui 会夹到最小长度。
     let from_content = |c: f32| egui::remap_clamp(c, 0.0..=content_w, strip.left()..=strip.right());
     let len = (from_content(offset_x + inner.width()) - from_content(offset_x))
@@ -261,16 +282,23 @@ pub(super) fn paint_hscrollbar_thumb(
         0.0..=max_off,
         strip.left()..=(strip.right() - len),
     );
+    // 横向条到达窗口底部时会被裁矮，上下留白按实际条高收一点，避免倒置成负高度。
+    let inset = (strip.height() * 0.25).min(SCROLLBAR_THUMB_INSET);
     let thumb = egui::Rect::from_min_max(
-        egui::pos2(start, strip.top()),
-        egui::pos2(start + len, strip.bottom()),
+        egui::pos2(start, strip.top() + inset),
+        egui::pos2(start + len, strip.bottom() - inset),
     );
-    // 圆角与悬停态跟 egui 一致，否则四角露出默认灰、或悬停时盖色不跟着变。
-    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let radius = (thumb.height() * 0.5)
+        .floor()
+        .clamp(1.0, SCROLLBAR_THUMB_RADIUS as f32) as u8;
     let pressed = ui.input(|i| i.pointer.any_down());
-    let hover = ui.rect_contains_pointer(thumb) || (pressed && ui.rect_contains_pointer(strip));
-    ui.painter()
-        .rect_filled(thumb, radius, if hover { theme.text } else { theme.dim });
+    let dragging = pressed && ui.rect_contains_pointer(strip);
+    let hover = ui.rect_contains_pointer(thumb) || dragging;
+    ui.painter().rect_filled(
+        thumb,
+        egui::CornerRadius::same(radius),
+        scrollbar_thumb_color(theme, hover, dragging),
+    );
 }
 
 /// 滚动条所在的那条窄带：点这里应该交给滚动条，不能当成空白点击。

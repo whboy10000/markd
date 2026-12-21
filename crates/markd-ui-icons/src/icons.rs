@@ -1,15 +1,13 @@
-//! 侧边栏文件树图标。
+//! 侧边栏 / 首页目录树文件图标。
 //!
-//! 图标来自 `assets/file-icons`（Material Icon Theme 风格的 16×16 SVG，只保留
-//! 下面 `icons!` 清单实际用到的子集）。编译期用
-//! `include_bytes!` 嵌入，运行时用 resvg 栅格化成 egui 纹理并缓存，所以发布包
-//! 不需要额外携带图标目录，也不依赖工作区里是否存在 assets。
+//! 图标来自 `assets/file-icons`（VS Code Material Icon Theme 的彩色矢量 SVG，
+//! 已收录 900+ 个常用文件、文件夹、编程语言、构建工具与可执行文件类型）。
+//! `build.rs` 扫描素材目录生成编译期字节表，运行时用 resvg 栅格化成 egui 纹理
+//! 并缓存，发布包不需要额外携带图标目录，也不依赖工作区 assets。
 //!
-//! 文件夹按名字猜类型（src / node_modules / .git …），文件按后缀和特殊文件名
-//! （README、Cargo.toml、Dockerfile …）映射到不同图标。
-//!
-//! 新增图标类型时，从本地完整素材库 `assets/icons/`（未入库）复制对应 SVG 到
-//! `assets/file-icons/`，再在下方 `icons!` 清单里登记即可。
+//! 文件名 / 扩展名 / 文件夹名映射由 `scripts/generate_material_icons.py` 从
+//! `assets/vscode-material-icon-theme-main` 的官方规则生成到 `material_map.rs`。
+//! 新增素材只要把 SVG 放进 `assets/file-icons/`，再重新生成映射表即可。
 
 use egui::{ColorImage, TextureHandle, TextureOptions, Ui};
 use std::collections::HashMap;
@@ -42,9 +40,8 @@ impl IconCache {
     pub fn show(&mut self, ui: &mut Ui, key: &str, size: f32) -> egui::Response {
         let ctx = ui.ctx().clone();
         if !self.textures.contains_key(key) {
-            let bytes = icon_bytes(key)
-                .or_else(|| icon_bytes("file"))
-                .unwrap_or_default();
+            let resolved = resolve_icon_key(key);
+            let bytes = icon_bytes(resolved).unwrap_or_default();
             let image = rasterize(bytes, PIXELS);
             let handle = ctx.load_texture(key, image, TextureOptions::LINEAR);
             self.textures.insert(key.to_string(), handle);
@@ -85,6 +82,26 @@ impl IconCache {
         egui::Image::new(&texture).tint(tint).paint_at(ui, r);
     }
 
+    /// 按原始配色绘制一个图标（不做单色 tint），用于需要保留品牌色的标签图标。
+    pub fn paint_color_icon(&mut self, ui: &Ui, rect: egui::Rect, key: &str) {
+        let cache_key = format!("color:{key}");
+        let texture = match self.textures.get(&cache_key) {
+            Some(t) => t.clone(),
+            None => {
+                let bytes = ui_icon_bytes(key)
+                    .or_else(|| architecture_icon_bytes(key))
+                    .unwrap_or_default();
+                let image = rasterize(bytes, PIXELS);
+                let handle = ui
+                    .ctx()
+                    .load_texture(&cache_key, image, TextureOptions::LINEAR);
+                self.textures.insert(cache_key, handle.clone());
+                handle
+            }
+        };
+        egui::Image::new(&texture).paint_at(ui, rect);
+    }
+
     /// 取单色 UI 图标的纹理句柄，供 `egui::Image` 之类的控件内嵌使用
     /// （例如设置导航里「图标 + 文字」的 selectable 按钮）。
     /// 首次使用时栅格化并缓存，与 `paint_ui` 共用同一份纹理。
@@ -100,6 +117,23 @@ impl IconCache {
         self.textures.insert(key.to_string(), handle.clone());
         handle
     }
+}
+
+/// 找不到精确图标时的兜底：新文件夹若没有独立的展开态素材，就退回同一图标的
+/// 闭合态；文件夹仍找不到就用通用文件夹，文件才退回通用文件图标。
+fn resolve_icon_key(key: &str) -> &str {
+    if icon_bytes(key).is_some() {
+        return key;
+    }
+    if let Some(base) = key.strip_suffix("-open") {
+        if icon_bytes(base).is_some() {
+            return base;
+        }
+    }
+    if key.starts_with("folder") {
+        return "folder";
+    }
+    "file"
 }
 
 /// SVG → egui 图像。resvg 输出预乘 RGBA，正好对应 `from_rgba_premultiplied`。
@@ -121,7 +155,8 @@ fn rasterize(bytes: &[u8], px: u32) -> ColorImage {
     };
 
     // 内容包围盒；退化素材（空路径）退回整块画布，避免除零。
-    let bbox = tree.root().abs_bounding_box();
+    // 含描边的包围盒：Material 图标常用粗描边，只按几何外框归一化会让描边被画布裁掉。
+    let bbox = tree.root().abs_stroke_bounding_box();
     let canvas = tree.size();
     let (bw, bh) = if bbox.width() > 0.5 && bbox.height() > 0.5 {
         (bbox.width(), bbox.height())
@@ -246,116 +281,59 @@ pub fn folder_icon(name: &str, expanded: bool) -> String {
         "vscode" | ".vscode" => "folder-vscode",
         "theme" | "themes" => "folder-theme",
         "react" => "folder-react-components",
-        _ => "folder",
+        _ => {
+            let trimmed = lower.trim_start_matches('.');
+            crate::material_map::folder_name_icon(trimmed)
+                .or_else(|| crate::material_map::folder_name_icon(&lower))
+                .unwrap_or("folder")
+        }
     };
     if expanded {
-        format!("{base}-open")
+        let open = format!("{base}-open");
+        if icon_bytes(&open).is_some() {
+            open
+        } else {
+            base.to_string()
+        }
     } else {
         base.to_string()
     }
 }
 
-/// 文件名 → 图标 key。先看完整文件名（README、Cargo.toml…），再看后缀。
+/// 文件名 → 图标 key。优先走 Material Icon Theme 官方映射：完整文件名 →
+/// 复合扩展名（如 `d.ts`、`component.ts`）→ 普通扩展名；未知类型退回通用文件图标。
 pub fn file_icon(name: &str) -> &'static str {
     let lower = name.to_ascii_lowercase();
+
+    // Cargo 工程文件优先用 Rust 图标，官方表里只按 .toml 归到通用 toml。
     match lower.as_str() {
-        "readme" | "readme.md" | "readme.markdown" | "readme.txt" => return "readme",
-        "license" | "licence" | "license.md" | "licence.md" | "copying" => return "license",
-        "changelog" | "changelog.md" | "changes" => return "changelog",
-        "authors" | "contributors" => return "authors",
-        "contributing" | "contributing.md" => return "contributing",
-        "makefile" | "gnumakefile" => return "makefile",
-        "cmakelists.txt" => return "cmake",
-        "dockerfile" | "docker-compose.yml" | "docker-compose.yaml" => return "docker",
-        ".gitignore" | ".gitattributes" | ".gitmodules" | ".gitconfig" => return "git",
-        ".editorconfig" => return "editorconfig",
-        ".eslintrc" | ".eslintrc.js" | ".eslintrc.cjs" | ".eslintrc.json" => return "eslint",
-        "cargo.toml" | "cargo.lock" | "rust-toolchain.toml" => return "rust",
-        "package.json" | "package-lock.json" => return "npm",
-        "pnpm-lock.yaml" | "pnpm-workspace.yaml" => return "pnpm",
-        "yarn.lock" => return "yarn",
-        "go.mod" | "go.sum" => return "go",
-        "pyproject.toml" | "requirements.txt" | "pipfile" | "pipfile.lock" => return "python",
-        "gemfile" | "gemfile.lock" | "rakefile" => return "ruby",
-        "composer.json" | "composer.lock" => return "php",
-        "pom.xml" => return "maven",
-        "build.gradle" | "build.gradle.kts" | "settings.gradle" => return "gradle",
-        "pubspec.yaml" | "pubspec.lock" => return "dart",
-        "mix.exs" | "mix.lock" => return "elixir",
-        "vite.config.js" | "vite.config.ts" | "vite.config.mjs" => return "vite",
-        "next.config.js" | "next.config.mjs" | "next.config.ts" => return "next",
-        "nuxt.config.js" | "nuxt.config.ts" => return "nuxt",
-        "tailwind.config.js" | "tailwind.config.ts" | "tailwind.config.cjs" => return "tailwindcss",
-        "tsconfig.json" => return "tsconfig",
-        ".env" | ".env.local" | ".env.development" | ".env.production" => return "settings",
+        "cargo.toml" | "cargo.lock" | "rust-toolchain.toml" | "rust-toolchain" => return "rust",
         _ => {}
     }
 
+    if let Some(icon) = crate::material_map::file_name_icon(&lower) {
+        return icon;
+    }
+    let mut rest = lower.as_str();
+    while let Some(pos) = rest.find('.') {
+        rest = &rest[pos + 1..];
+        if rest.is_empty() {
+            break;
+        }
+        if let Some(icon) = crate::material_map::compound_ext_icon(rest) {
+            return icon;
+        }
+    }
     let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    if let Some(icon) = crate::material_map::file_ext_icon(ext) {
+        return icon;
+    }
+
+    // 少量官方表没有的兜底类型。
     match ext {
-        "md" | "markdown" | "mdown" | "mkd" | "mdx" => "markdown",
-        "txt" | "rtf" | "nfo" => "document",
-        "pdf" => "pdf",
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff" => "image",
-        "svg" => "svg",
-        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" => "audio",
-        "mp4" | "mov" | "avi" | "mkv" | "webm" | "flv" | "wmv" => "video",
-        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "zst" => "zip",
-        "woff" | "woff2" | "ttf" | "otf" | "eot" => "font",
-        "html" | "htm" | "xhtml" => "html",
-        "css" => "css",
-        "scss" => "sass",
-        "sass" => "sass",
-        "less" => "less",
-        "js" | "mjs" | "cjs" => "javascript",
-        "jsx" => "react",
-        "ts" => "typescript",
-        "tsx" => "react_ts",
-        "vue" => "vue",
-        "svelte" => "svelte",
-        "json" | "jsonc" | "json5" => "json",
-        "yml" | "yaml" => "yaml",
-        "toml" => "toml",
-        "ini" | "cfg" | "conf" | "properties" => "settings",
-        "xml" | "xsl" | "xslt" | "plist" => "xml",
-        "csv" | "tsv" | "xls" | "xlsx" => "table",
-        "sql" | "sqlite" | "db" => "database",
-        "py" | "pyi" | "pyw" => "python",
-        "ipynb" => "jupyter",
-        "rs" => "rust",
-        "go" => "go",
-        "java" => "java",
-        "class" | "jar" => "jar",
-        "kt" | "kts" => "kotlin",
-        "swift" => "swift",
-        "c" | "h" => "c",
-        "cpp" | "cc" | "cxx" | "hpp" | "hxx" | "hh" => "cpp",
-        "cs" => "csharp",
-        "php" => "php",
-        "rb" | "rake" => "ruby",
-        "sh" | "bash" | "zsh" | "fish" | "ksh" => "console",
-        "ps1" | "psm1" | "psd1" => "powershell",
-        "lua" => "lua",
-        "r" => "r",
-        "dart" => "dart",
-        "scala" | "sc" => "scala",
-        "ex" | "exs" => "elixir",
-        "erl" | "hrl" => "erlang",
-        "hs" | "lhs" => "haskell",
-        "clj" | "cljs" | "cljc" => "clojure",
-        "ml" | "mli" => "ocaml",
-        "pl" | "pm" => "perl",
-        "proto" => "proto",
-        "graphql" | "gql" => "graphql",
-        "tf" | "tfvars" | "hcl" => "terraform",
-        "tex" | "sty" | "cls" => "document",
-        "epub" | "mobi" | "azw3" => "epub",
-        "doc" | "docx" => "word",
-        "ppt" | "pptx" => "powerpoint",
-        "mermaid" | "mmd" => "mermaid",
-        "lock" => "lock",
+        "nfo" => "document",
+        "mobi" | "azw3" => "epub",
         "node" | "nodejs" => "nodejs",
-        "wasm" => "webassembly",
         _ => "file",
     }
 }
@@ -371,8 +349,6 @@ fn ui_icon_bytes(key: &str) -> Option<&'static [u8]> {
         };
     }
     icons! {
-        "ui:panel" => "panel.svg",
-        "ui:panel-close" => "panel-close.svg",
         "ui:split-horizontal" => "split-horizontal.svg",
         "ui:split-vertical" => "split-vertical.svg",
         "ui:add" => "add.svg",
@@ -450,244 +426,15 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:folder-4-line" => "folder-4-line.svg",
         // 主界面侧栏「工作空间」导航图标。
         "arch:home-3-line" => "home-3-line.svg",
+        // 标题栏右上角的终端按钮。
+        "arch:terminal-fill" => "terminal-fill.svg",
+        // 标题栏文档标签左侧的 Markdown 文件图标。
+        "arch:markdown" => "markdown.svg",
     }
 }
 
-/// 编译期嵌入的图标。只收录常用类型，避免把 1200 多个 SVG 全塞进二进制。
-fn icon_bytes(key: &str) -> Option<&'static [u8]> {
-    macro_rules! icons {
-        ($($name:literal => $file:literal),* $(,)?) => {
-            match key {
-                $($name => Some(include_bytes!(concat!("../../../assets/file-icons/", $file))),)*
-                _ => None,
-            }
-        };
-    }
-    icons! {
-        "folder" => "folder.svg",
-        "folder-open" => "folder-open.svg",
-        "folder-src" => "folder-src.svg",
-        "folder-src-open" => "folder-src-open.svg",
-        "folder-lib" => "folder-lib.svg",
-        "folder-lib-open" => "folder-lib-open.svg",
-        "folder-node" => "folder-node.svg",
-        "folder-node-open" => "folder-node-open.svg",
-        "folder-git" => "folder-git.svg",
-        "folder-git-open" => "folder-git-open.svg",
-        "folder-github" => "folder-github.svg",
-        "folder-github-open" => "folder-github-open.svg",
-        "folder-gitlab" => "folder-gitlab.svg",
-        "folder-gitlab-open" => "folder-gitlab-open.svg",
-        "folder-mercurial" => "folder-mercurial.svg",
-        "folder-mercurial-open" => "folder-mercurial-open.svg",
-        "folder-docs" => "folder-docs.svg",
-        "folder-docs-open" => "folder-docs-open.svg",
-        "folder-test" => "folder-test.svg",
-        "folder-test-open" => "folder-test-open.svg",
-        "folder-config" => "folder-config.svg",
-        "folder-config-open" => "folder-config-open.svg",
-        "folder-public" => "folder-public.svg",
-        "folder-public-open" => "folder-public-open.svg",
-        "folder-dist" => "folder-dist.svg",
-        "folder-dist-open" => "folder-dist-open.svg",
-        "folder-target" => "folder-target.svg",
-        "folder-target-open" => "folder-target-open.svg",
-        "folder-scripts" => "folder-scripts.svg",
-        "folder-scripts-open" => "folder-scripts-open.svg",
-        "folder-css" => "folder-css.svg",
-        "folder-css-open" => "folder-css-open.svg",
-        "folder-sass" => "folder-sass.svg",
-        "folder-sass-open" => "folder-sass-open.svg",
-        "folder-less" => "folder-less.svg",
-        "folder-less-open" => "folder-less-open.svg",
-        "folder-components" => "folder-components.svg",
-        "folder-components-open" => "folder-components-open.svg",
-        "folder-views" => "folder-views.svg",
-        "folder-views-open" => "folder-views-open.svg",
-        "folder-routes" => "folder-routes.svg",
-        "folder-routes-open" => "folder-routes-open.svg",
-        "folder-api" => "folder-api.svg",
-        "folder-api-open" => "folder-api-open.svg",
-        "folder-server" => "folder-server.svg",
-        "folder-server-open" => "folder-server-open.svg",
-        "folder-client" => "folder-client.svg",
-        "folder-client-open" => "folder-client-open.svg",
-        "folder-database" => "folder-database.svg",
-        "folder-database-open" => "folder-database-open.svg",
-        "folder-migrations" => "folder-migrations.svg",
-        "folder-migrations-open" => "folder-migrations-open.svg",
-        "folder-docker" => "folder-docker.svg",
-        "folder-docker-open" => "folder-docker-open.svg",
-        "folder-kubernetes" => "folder-kubernetes.svg",
-        "folder-kubernetes-open" => "folder-kubernetes-open.svg",
-        "folder-terraform" => "folder-terraform.svg",
-        "folder-terraform-open" => "folder-terraform-open.svg",
-        "folder-python" => "folder-python.svg",
-        "folder-python-open" => "folder-python-open.svg",
-        "folder-rust" => "folder-rust.svg",
-        "folder-rust-open" => "folder-rust-open.svg",
-        "folder-go" => "folder-go.svg",
-        "folder-go-open" => "folder-go-open.svg",
-        "folder-java" => "folder-java.svg",
-        "folder-java-open" => "folder-java-open.svg",
-        "folder-javascript" => "folder-javascript.svg",
-        "folder-javascript-open" => "folder-javascript-open.svg",
-        "folder-typescript" => "folder-typescript.svg",
-        "folder-typescript-open" => "folder-typescript-open.svg",
-        "folder-vue" => "folder-vue.svg",
-        "folder-vue-open" => "folder-vue-open.svg",
-        "folder-svelte" => "folder-svelte.svg",
-        "folder-svelte-open" => "folder-svelte-open.svg",
-        "folder-angular" => "folder-angular.svg",
-        "folder-angular-open" => "folder-angular-open.svg",
-        "folder-next" => "folder-next.svg",
-        "folder-next-open" => "folder-next-open.svg",
-        "folder-nuxt" => "folder-nuxt.svg",
-        "folder-nuxt-open" => "folder-nuxt-open.svg",
-        "folder-android" => "folder-android.svg",
-        "folder-android-open" => "folder-android-open.svg",
-        "folder-ios" => "folder-ios.svg",
-        "folder-ios-open" => "folder-ios-open.svg",
-        "folder-macos" => "folder-macos.svg",
-        "folder-macos-open" => "folder-macos-open.svg",
-        "folder-linux" => "folder-linux.svg",
-        "folder-linux-open" => "folder-linux-open.svg",
-        "folder-windows" => "folder-windows.svg",
-        "folder-windows-open" => "folder-windows-open.svg",
-        "folder-font" => "folder-font.svg",
-        "folder-font-open" => "folder-font-open.svg",
-        "folder-audio" => "folder-audio.svg",
-        "folder-audio-open" => "folder-audio-open.svg",
-        "folder-video" => "folder-video.svg",
-        "folder-video-open" => "folder-video-open.svg",
-        "folder-log" => "folder-log.svg",
-        "folder-log-open" => "folder-log-open.svg",
-        "folder-backup" => "folder-backup.svg",
-        "folder-backup-open" => "folder-backup-open.svg",
-        "folder-temp" => "folder-temp.svg",
-        "folder-temp-open" => "folder-temp-open.svg",
-        "folder-examples" => "folder-examples.svg",
-        "folder-examples-open" => "folder-examples-open.svg",
-        "folder-template" => "folder-template.svg",
-        "folder-template-open" => "folder-template-open.svg",
-        "folder-utils" => "folder-utils.svg",
-        "folder-utils-open" => "folder-utils-open.svg",
-        "folder-hook" => "folder-hook.svg",
-        "folder-hook-open" => "folder-hook-open.svg",
-        "folder-middleware" => "folder-middleware.svg",
-        "folder-middleware-open" => "folder-middleware-open.svg",
-        "folder-store" => "folder-store.svg",
-        "folder-store-open" => "folder-store-open.svg",
-        "folder-coverage" => "folder-coverage.svg",
-        "folder-coverage-open" => "folder-coverage-open.svg",
-        "folder-packages" => "folder-packages.svg",
-        "folder-packages-open" => "folder-packages-open.svg",
-        "folder-tools" => "folder-tools.svg",
-        "folder-tools-open" => "folder-tools-open.svg",
-        "folder-resource" => "folder-resource.svg",
-        "folder-resource-open" => "folder-resource-open.svg",
-        "folder-command" => "folder-command.svg",
-        "folder-command-open" => "folder-command-open.svg",
-        "folder-markdown" => "folder-markdown.svg",
-        "folder-markdown-open" => "folder-markdown-open.svg",
-        "folder-images" => "folder-images.svg",
-        "folder-images-open" => "folder-images-open.svg",
-        "folder-json" => "folder-json.svg",
-        "folder-json-open" => "folder-json-open.svg",
-        "folder-storybook" => "folder-storybook.svg",
-        "folder-storybook-open" => "folder-storybook-open.svg",
-        "folder-vscode" => "folder-vscode.svg",
-        "folder-vscode-open" => "folder-vscode-open.svg",
-        "folder-theme" => "folder-theme.svg",
-        "folder-theme-open" => "folder-theme-open.svg",
-        "folder-react-components" => "folder-react-components.svg",
-        "folder-react-components-open" => "folder-react-components-open.svg",
-
-        "file" => "file.svg",
-        "document" => "document.svg",
-        "markdown" => "markdown.svg",
-        "readme" => "readme.svg",
-        "license" => "license.svg",
-        "changelog" => "changelog.svg",
-        "authors" => "authors.svg",
-        "contributing" => "contributing.svg",
-        "makefile" => "makefile.svg",
-        "cmake" => "cmake.svg",
-        "docker" => "docker.svg",
-        "git" => "git.svg",
-        "editorconfig" => "editorconfig.svg",
-        "eslint" => "eslint.svg",
-        "rust" => "rust.svg",
-        "npm" => "npm.svg",
-        "pnpm" => "pnpm.svg",
-        "yarn" => "yarn.svg",
-        "go" => "go.svg",
-        "python" => "python.svg",
-        "ruby" => "ruby.svg",
-        "php" => "php.svg",
-        "maven" => "maven.svg",
-        "gradle" => "gradle.svg",
-        "dart" => "dart.svg",
-        "elixir" => "elixir.svg",
-        "vite" => "vite.svg",
-        "next" => "next.svg",
-        "nuxt" => "nuxt.svg",
-        "tailwindcss" => "tailwindcss.svg",
-        "tsconfig" => "tsconfig.svg",
-        "settings" => "settings.svg",
-        "image" => "image.svg",
-        "svg" => "svg.svg",
-        "pdf" => "pdf.svg",
-        "zip" => "zip.svg",
-        "audio" => "audio.svg",
-        "video" => "video.svg",
-        "font" => "font.svg",
-        "html" => "html.svg",
-        "css" => "css.svg",
-        "sass" => "sass.svg",
-        "less" => "less.svg",
-        "javascript" => "javascript.svg",
-        "react" => "react.svg",
-        "react_ts" => "react_ts.svg",
-        "typescript" => "typescript.svg",
-        "vue" => "vue.svg",
-        "svelte" => "svelte.svg",
-        "json" => "json.svg",
-        "yaml" => "yaml.svg",
-        "toml" => "toml.svg",
-        "xml" => "xml.svg",
-        "table" => "table.svg",
-        "database" => "database.svg",
-        "jupyter" => "jupyter.svg",
-        "java" => "java.svg",
-        "jar" => "jar.svg",
-        "kotlin" => "kotlin.svg",
-        "swift" => "swift.svg",
-        "c" => "c.svg",
-        "cpp" => "cpp.svg",
-        "csharp" => "csharp.svg",
-        "console" => "console.svg",
-        "powershell" => "powershell.svg",
-        "lua" => "lua.svg",
-        "r" => "r.svg",
-        "scala" => "scala.svg",
-        "erlang" => "erlang.svg",
-        "haskell" => "haskell.svg",
-        "clojure" => "clojure.svg",
-        "ocaml" => "ocaml.svg",
-        "perl" => "perl.svg",
-        "proto" => "proto.svg",
-        "graphql" => "graphql.svg",
-        "terraform" => "terraform.svg",
-        "epub" => "epub.svg",
-        "word" => "word.svg",
-        "powerpoint" => "powerpoint.svg",
-        "mermaid" => "mermaid.svg",
-        "lock" => "lock.svg",
-        "nodejs" => "nodejs.svg",
-        "webassembly" => "webassembly.svg",
-    }
-}
+// 由 build.rs 扫描 assets/file-icons 生成，新增 SVG 无需手工登记。
+include!(concat!(env!("OUT_DIR"), "/file_icons.rs"));
 
 #[cfg(test)]
 mod tests {
@@ -710,11 +457,19 @@ mod tests {
             "arch:mail-unread-line",   // 主界面「通知」按钮
             "arch:folder-4-line",      // 主界面「打开」按钮
             "arch:home-3-line",        // 主界面「工作空间」导航
+            "arch:terminal-fill",      // 标题栏右上角的终端按钮
+            "arch:markdown",           // 标题栏文档标签的 Markdown 图标
         ] {
             let bytes =
                 architecture_icon_bytes(key).unwrap_or_else(|| panic!("{key} 应编译期嵌入"));
             let text = std::str::from_utf8(bytes).expect("SVG 应为 UTF-8");
             assert!(text.contains("<svg"), "{key} 嵌入内容应是 SVG");
+            if key == "arch:markdown" {
+                assert!(
+                    text.contains("#42a5f5") && text.contains("m14 10"),
+                    "标题栏标签应使用 Material Icon Theme 的 markdown.svg"
+                );
+            }
             assert!(text.contains("viewBox"), "{key} SVG 应有 viewBox");
         }
         assert!(architecture_icon_bytes("arch:not-exist").is_none());
@@ -933,6 +688,51 @@ mod tests {
         ] {
             let key = file_icon(name);
             assert!(icon_bytes(key).is_some(), "缺少图标: {name} -> {key}");
+        }
+    }
+
+    /// 常用开发文件、特殊文件、可执行文件以及常见文件夹都要命中各自图标，
+    /// 而且不能因为缺少展开态素材而退化成通用文件图标。
+    #[test]
+    fn material_mappings_cover_common_dev_and_special_files() {
+        for (name, want) in [
+            ("Main.java", "java"),
+            ("Main.class", "javaclass"),
+            ("app.jar", "jar"),
+            ("pom.xml", "maven"),
+            ("build.gradle", "gradle"),
+            ("app.exe", "exe"),
+            ("lib.dll", "dll"),
+            ("installer.dmg", "disc"),
+            ("app.apk", "android"),
+            ("script.sh", "console"),
+            ("app.ts", "typescript"),
+            ("index.d.ts", "typescript-def"),
+            ("foo.test.ts", "test-ts"),
+            ("Dockerfile", "docker"),
+            ("CMakeLists.txt", "cmake"),
+            ("package.json", "nodejs"),
+            ("Cargo.toml", "rust"),
+            ("a.unknownext", "file"),
+        ] {
+            let key = file_icon(name);
+            assert_eq!(key, want, "{name} 的图标映射变了");
+            assert!(icon_bytes(key).is_some(), "缺少图标: {name} -> {key}");
+        }
+        for (name, want) in [
+            (".git", "folder-git"),
+            ("java", "folder-java"),
+            ("node_modules", "folder-node"),
+            ("resources", "folder-resource"),
+            ("downloads", "folder-download"),
+            ("mystery", "folder"),
+        ] {
+            let closed = folder_icon(name, false);
+            let opened = folder_icon(name, true);
+            assert_eq!(closed, want, "{name} 的文件夹图标映射变了");
+            assert!(icon_bytes(&closed).is_some(), "缺少图标: {name} -> {closed}");
+            assert!(icon_bytes(&opened).is_some(), "缺少展开图标: {name} -> {opened}");
+            assert!(opened.starts_with(&want), "展开态不应退化成别的图标: {name} -> {opened}");
         }
     }
 

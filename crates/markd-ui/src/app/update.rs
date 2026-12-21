@@ -297,6 +297,35 @@ impl eframe::App for MarkdApp {
                     }
                     self.refresh_tree();
                 }
+                HomeAction::ClearRecent => {
+                    self.config.recent.clear();
+                    self.config.save();
+                    self.status = "已清空最近打开记录".to_string();
+                }
+                HomeAction::OpenLocalFolder(nav) => self.activate_home_local_folder(nav),
+                HomeAction::RefreshLocalFolder => {
+                    self.activate_home_local_folder(self.home_nav);
+                }
+                HomeAction::ToggleStar(path) => {
+                    let s = path.to_string_lossy().to_string();
+                    if let Some(i) = self.config.starred.iter().position(|x| x == &s) {
+                        self.config.starred.remove(i);
+                        self.status = "已取消星标".to_string();
+                    } else {
+                        self.config.starred.retain(|x| x != &s);
+                        self.config.starred.insert(0, s);
+                        self.status = "已加星标".to_string();
+                    }
+                    self.config.save();
+                }
+                HomeAction::OpenTagDialog(path) => {
+                    self.tag_dialog_path = Some(path);
+                    self.tag_input.clear();
+                }
+                HomeAction::NewTag => {
+                    self.new_tag_dialog = true;
+                    self.new_tag_input.clear();
+                }
             }
         }
 

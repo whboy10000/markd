@@ -412,6 +412,7 @@ impl MarkdApp {
             }
         }
         self.root = Some(path.clone());
+        self.home_tree_root = Some(path.clone());
         self.expanded.insert(path.clone());
         self.config.workspace = Some(path.to_string_lossy().to_string());
         self.config.save();
@@ -432,11 +433,31 @@ impl MarkdApp {
             }
         }
         self.root = Some(path.clone());
+        self.home_tree_root = Some(path.clone());
         self.expanded.insert(path.clone());
         self.workspace_input = path.to_string_lossy().to_string();
         self.terminal.set_cwd(path.clone());
         self.refresh_tree();
         self.status = format!("工作空间: {}", path.display());
+    }
+
+    /// 主界面点击「桌面」或「文稿」：扫描对应的系统标准目录并显示内容。
+    /// 不改动已配置的工作空间，只切换首页目录浏览的根。
+    pub(super) fn activate_home_local_folder(&mut self, nav: usize) {
+        let (label, path) = match nav {
+            super::home::HOME_NAV_DESKTOP => ("桌面", workspace::desktop_dir()),
+            super::home::HOME_NAV_DOCUMENTS => ("文稿", workspace::documents_dir()),
+            _ => return,
+        };
+        self.home_tree_root = Some(path.clone());
+        if path.is_dir() {
+            self.expanded.insert(path.clone());
+            self.home_tree = workspace::scan_explorer_tree(&path, &self.expanded);
+            self.status = format!("{label}: {}", path.display());
+        } else {
+            self.home_tree.clear();
+            self.status = format!("未找到{label}文件夹: {}", path.display());
+        }
     }
 
     /// 打开工作空间设置对话框：输入框预填当前生效的工作空间路径。

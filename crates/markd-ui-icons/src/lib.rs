@@ -7,4 +7,5 @@ pub mod bpmn;
 pub mod colored_atlas;
 pub mod dataviz;
 pub mod icons;
+mod material_map;
 pub mod networks;

@@ -382,6 +382,35 @@ fn titlebar_tab_strip_creates_switches_and_closes() {
     assert_eq!(app.active, 0);
 }
 
+/// 长标题标签不画省略号，而是把完整文字裁进标签并用右侧渐变弱化。
+#[test]
+fn titlebar_long_tab_title_fades_at_right_edge() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.new_document();
+    let long = "1-如何搭建自己的模型工具与流程实践指南-长标题测试文本继续延伸";
+    app.tabs[0].path = Some(std::path::PathBuf::from(format!("/tmp/{long}.md")));
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let title = shapes.iter().find_map(|cs| match &cs.shape {
+        egui::Shape::Text(t) if t.galley.text().starts_with("1-如何") && t.pos.y < TITLEBAR_HEIGHT => {
+            Some(t.galley.text().to_string())
+        }
+        _ => None,
+    });
+    assert_eq!(title.as_deref(), Some(long), "标签应保留完整标题并靠裁剪/渐变收尾，不加省略号");
+    let has_fade = shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::Mesh(m) => {
+            m.vertices.len() >= 4
+                && m.vertices.iter().any(|v| v.color.a() == 0)
+                && m.vertices.iter().any(|v| v.color == app.theme.bg)
+                && m.vertices.iter().all(|v| v.pos.y <= TITLEBAR_HEIGHT + 1.0)
+        }
+        _ => false,
+    });
+    assert!(has_fade, "长标题右缘应画一层渐变弱化");
+}
+
 /// 标签之间的间隔要紧凑（浏览器式），不是 egui 默认的 8pt：
 /// 两个同宽标签的文字中心间距应恰为 TAB_CHIP_WIDTH + TAB_CHIP_GAP。
 #[test]
@@ -411,6 +440,54 @@ fn titlebar_tabs_use_a_tight_gap() {
         (measured - expected).abs() < 1.5,
         "标签中心间距 {measured} 应约等于 标签宽 {TAB_CHIP_WIDTH} + 间隔 {TAB_CHIP_GAP} = {expected}"
     );
+}
+
+/// 标签页多到放不下时，所有标签等宽收缩、全部显示，而不是把后面的标签折成「…」。
+#[test]
+fn titlebar_tabs_shrink_evenly_instead_of_hiding_with_ellipsis() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    for _ in 0..8 {
+        app.new_document();
+    }
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1280.0);
+    let xs: Vec<f32> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t)
+                if t.galley.text().starts_with("新建标签页") && t.pos.y < TITLEBAR_HEIGHT =>
+            {
+                Some(t.pos.x)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(xs.len(), 8, "8 个标签都应显示出来");
+    assert!(
+        !shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::Shape::Text(t) if t.galley.text() == "…" && t.pos.y < TITLEBAR_HEIGHT
+        )),
+        "标签页很多时应等宽收缩，而不是出现省略号"
+    );
+    let steps: Vec<f32> = xs.windows(2).map(|w| w[1] - w[0]).collect();
+    let step = steps[0];
+    assert!(
+        step < TAB_CHIP_WIDTH,
+        "标签应比固定宽度更窄，实测 {step}"
+    );
+    assert!(
+        step - TAB_CHIP_GAP >= TAB_CHIP_MIN_WIDTH - 0.1,
+        "收缩后也不能低于最小可用宽度，实测标签宽 {}",
+        step - TAB_CHIP_GAP
+    );
+    for (k, s) in steps.iter().enumerate() {
+        assert!(
+            (*s - step).abs() < 0.5,
+            "第 {k} 段标签间距 {s} 应与其它标签一样等宽（基准 {step}）",
+        );
+    }
 }
 
 /// 拖入的 .md 文件应用即时渲染模式（Hybrid View）打开，而不是继承全局的源码模式。
@@ -492,10 +569,16 @@ fn home_view_only_has_actions_search_and_recent_table() {
         "Markd",
         "搜索文件、模板…",
         "最近文档",
-        "来源",
-        "打开时间排序",
-        "文件大小",
+        "隐藏最近",
+        "清空最近",
+        "文件名字",
+        "文件类型",
+        "文件位置",
+        "文件创建者",
+        "最近编辑时间",
         "本地文件",
+        "☆",
+        "＋ 标签",
         "Cargo.toml",
         // 侧栏功能栏：保留原有分组并补上参考图里的导航项。
         "工作空间",
@@ -511,9 +594,10 @@ fn home_view_only_has_actions_search_and_recent_table() {
         "知识库",
         "我的设备",
         "标签",
-        "回收站",
-        "本地",
-        "桌面",
+        "红色",
+        "橙色",
+        "黄色",
+        "绿色",
     ] {
         assert!(has_in(&shapes, text), "主界面应渲染「{text}」");
     }
@@ -537,13 +621,74 @@ fn home_view_only_has_actions_search_and_recent_table() {
         );
         shapes = next;
     }
-    assert!(has_in(&shapes, "文稿"), "滚动后应渲染最后一个导航项「文稿」");
+    for text in ["蓝色", "灰色", "本地", "桌面", "回收站", "文稿"] {
+        assert!(
+            has_in(&shapes, text),
+            "滚动后应渲染当前视口外的导航项或默认标签「{text}」"
+        );
+    }
     for text in ["个人中心", "选项"] {
         assert!(!has_in(&shapes, text), "侧栏底部不应再显示「{text}」");
     }
     for text in ["开始", "推荐", "空白文档", "插入"] {
         assert!(!has_in(&shapes, text), "主界面不应渲染「{text}」");
     }
+}
+
+/// 标签页标题行右侧的加号：点击打开「新建标签」小弹窗，创建后标签保留在「所有标签」与侧栏。
+#[test]
+fn home_tags_plus_opens_new_tag_dialog_and_saves_tag() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home_nav = 9; // 标签
+    let mut frame = eframe::Frame::_new_kittest();
+    let text_pos = |shapes: &[egui::epaint::ClippedShape], text: &str| {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == text && t.pos.y > TITLEBAR_HEIGHT => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let plus = text_pos(&shapes, "＋").expect("标签页标题行应有新建标签加号");
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(plus, true)],
+    );
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(plus, false)],
+    );
+    assert!(app.new_tag_dialog, "点击加号应打开新建标签弹窗");
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(text_pos(&shapes, "新建标签").is_some());
+    app.new_tag_input = "工作".to_string();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let create = text_pos(&shapes, "创建").expect("弹窗应有创建按钮");
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(create, true)],
+    );
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(create, false)],
+    );
+    assert!(
+        app.config.custom_tags.iter().any(|t| t == "工作"),
+        "创建后应保存到自定义标签"
+    );
+    assert!(!app.new_tag_dialog, "创建后弹窗应关闭");
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(text_pos(&shapes, "工作").is_some(), "新建的标签应显示在标签列表");
 }
 
 /// 点击顶栏通知按钮后，右侧消息抽屉滑出；点抽屉里的关闭按钮再收回。
@@ -752,8 +897,20 @@ fn home_workspace_click_creates_dir_and_lists_files() {
             )
         })
     };
-    for text in ["工作空间", "note.md", "pic.png", "notes"] {
+    for text in [
+        "工作空间",
+        "文件名称",
+        "修改日期",
+        "文件大小",
+        "文件种类",
+        "note.md",
+        "pic.png",
+        "notes",
+    ] {
         assert!(has(text), "工作空间右侧应显示「{text}」");
+    }
+    for text in ["文件夹", "Markdown 文件", "图片"] {
+        assert!(has(text), "目录列表应显示文件种类「{text}」");
     }
     assert!(!has("inside.txt"), "未展开的文件夹不应显示子文件");
 
@@ -767,7 +924,7 @@ fn home_workspace_click_creates_dir_and_lists_files() {
     let _ = std::fs::remove_dir_all(&ws);
 }
 
-/// 点击「星标」「共享」时右侧显示占位提示，不再沿用最近文档列表。
+/// 点击「共享」时仍显示占位提示；「星标」「标签」已是真实页面，云盘其余项继续占位。
 #[test]
 fn home_star_and_share_show_placeholder() {
     let ctx = egui::Context::default();
@@ -781,10 +938,31 @@ fn home_star_and_share_show_placeholder() {
             )
         })
     };
-    for nav in [1usize, 2] {
+    app.home_nav = 2; // 共享
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(has(&shapes, "功能开发中，请稍后"), "共享页应显示占位提示");
+    assert!(!has(&shapes, "最近文档"), "占位页不应显示最近文档");
+    let doc = format!("{}/Cargo.toml", env!("CARGO_MANIFEST_DIR"));
+    app.config.starred = vec![doc.clone()];
+    app.config
+        .file_tags
+        .insert(doc.clone(), vec!["DS".to_string()]);
+    for nav in [1usize, 9] {
         app.home_nav = nav;
         let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-        assert!(has(&shapes, "功能开发中，请稍后"), "第 {nav} 项应显示占位提示");
+        let want = if nav == 1 { "星标" } else { "所有标签" };
+        assert!(has(&shapes, want), "第 {nav} 项应显示对应页面");
+        assert!(has(&shapes, "Cargo.toml"), "星标/标签页应列出已收藏的文件");
+        if nav == 9 {
+            assert!(has(&shapes, "DS"), "标签页应显示用户添加的标签");
+        }
+        assert!(!has(&shapes, "最近文档"), "星标/标签页不应显示最近文档");
+    }
+    for nav in [4usize, 5, 6, 7, 8, 10] {
+        // 云文件 / 团队空间 / 云盘分组五项
+        app.home_nav = nav;
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        assert!(has(&shapes, "正在开发中，请稍后"), "第 {nav} 项应显示占位提示");
         assert!(!has(&shapes, "最近文档"), "占位页不应显示最近文档");
     }
 }
@@ -925,7 +1103,8 @@ fn titlebar_tabs_draw_no_status_dot() {
         .collect();
     assert!(dots.is_empty(), "标签页不该再画状态小圆点，实际 {dots:?}");
 
-    // 活动标签的页签底色（theme.bg）就是它的矩形：文字左缘应贴到 left + 12。
+    // 活动标签的页签底色（theme.bg）就是它的矩形：图标从 left + 12 开始，
+    // 文字紧跟在 16pt 图标和 6pt 间距之后，即 left + 34。
     let chip = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
@@ -939,7 +1118,7 @@ fn titlebar_tabs_draw_no_status_dot() {
             _ => None,
         })
         .expect("活动标签应有页签底色");
-    // 活动标签的文字（落在该页签矩形内的那一条）：左缘应贴到 left + 12。
+    // 活动标签的文字（落在该页签矩形内的那一条）：左缘应贴到 left + 34。
     let text = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
@@ -955,8 +1134,8 @@ fn titlebar_tabs_draw_no_status_dot() {
         })
         .expect("活动标签应有文字");
     assert!(
-        (text.x - (chip.left() + 12.0)).abs() < 1.5,
-        "标签文字应从页签左缘 12pt 开始（不再给圆点留位）：文字 x={} 页签 left={}",
+        (text.x - (chip.left() + 34.0)).abs() < 1.5,
+        "标签文字应从页签左缘 34pt 开始（12 + 16 图标 + 6 间距）：文字 x={} 页签 left={}",
         text.x,
         chip.left()
     );

@@ -4,7 +4,7 @@
 
 use markd_core_theme::theme::{ColorOverrides, ThemeKind};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -151,6 +151,15 @@ pub struct Config {
     /// 首页「最近打开」列表，最新的排在最前面。
     #[serde(default)]
     pub recent: Vec<String>,
+    /// 首页里加星标的文件路径（最近加星的在前面）。
+    #[serde(default)]
+    pub starred: Vec<String>,
+    /// 首页里给文件打的标签：文件路径 -> 标签列表。
+    #[serde(default)]
+    pub file_tags: BTreeMap<String, Vec<String>>,
+    /// 用户在「新建标签」里创建的独立标签（即使还没有绑定文档也要保留）。
+    #[serde(default)]
+    pub custom_tags: Vec<String>,
     #[serde(default = "default_ui_scale")]
     pub ui_scale: f32,
     #[serde(default = "default_true")]
@@ -372,6 +381,9 @@ impl Default for Config {
             restore_last_file: true,
             last_file: None,
             recent: Vec::new(),
+            starred: Vec::new(),
+            file_tags: BTreeMap::new(),
+            custom_tags: Vec::new(),
             ui_scale: 1.0,
             insert_image_to_assets: true,
             image_assets_dir: "imgs".to_string(),
@@ -559,11 +571,102 @@ pub fn resolve_workspace(configured: Option<&str>) -> PathBuf {
         .unwrap_or_else(default_workspace)
 }
 
+/// 解析 XDG `user-dirs.dirs` 里某个键（如 `XDG_DESKTOP_DIR`）对应的目录。
+/// 支持 `$HOME` 展开和双引号；找不到或不是绝对路径时返回 `None`。
+#[cfg(any(target_os = "linux", test))]
+fn parse_xdg_dir_value(content: &str, key: &str, home: &Path) -> Option<PathBuf> {
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line).trim();
+        let Some((k, value)) = line.split_once('=') else {
+            continue;
+        };
+        if k.trim() != key {
+            continue;
+        }
+        let value = value.trim().trim_matches('"').trim();
+        let expanded = if let Some(rest) = value.strip_prefix("$HOME") {
+            home.join(rest.trim_start_matches('/'))
+        } else if let Some(rest) = value.strip_prefix("${HOME}") {
+            home.join(rest.trim_start_matches('/'))
+        } else {
+            PathBuf::from(value)
+        };
+        if expanded.is_absolute() {
+            return Some(expanded);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn xdg_user_dir(key: &str, fallback_name: &str, home: &Path) -> PathBuf {
+    let config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"));
+    if let Ok(content) = fs::read_to_string(config_home.join("user-dirs.dirs"))
+        && let Some(dir) = parse_xdg_dir_value(&content, key, home)
+        && dir.is_dir()
+    {
+        return dir;
+    }
+    home.join(fallback_name)
+}
+
+fn platform_user_dir(kind: &str) -> PathBuf {
+    let home = home_dir().unwrap_or_else(|| PathBuf::from("."));
+    #[cfg(target_os = "linux")]
+    {
+        match kind {
+            "desktop" => return xdg_user_dir("XDG_DESKTOP_DIR", "Desktop", &home),
+            _ => return xdg_user_dir("XDG_DOCUMENTS_DIR", "Documents", &home),
+        }
+    }
+    #[cfg(windows)]
+    {
+        let sub = if kind == "desktop" { "Desktop" } else { "Documents" };
+        let mut candidates = vec![home.clone()];
+        for key in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
+            if let Some(v) = std::env::var_os(key).filter(|v| !v.is_empty()) {
+                candidates.push(PathBuf::from(v));
+            }
+        }
+        for base in candidates {
+            let candidate = base.join(sub);
+            if candidate.is_dir() {
+                return candidate;
+            }
+        }
+        return home.join(sub);
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let sub = if kind == "desktop" { "Desktop" } else { "Documents" };
+        home.join(sub)
+    }
+}
+
+/// 当前用户的「桌面」目录（macOS/Windows 用系统标准路径，Linux 优先读 XDG 配置）。
+pub fn desktop_dir() -> PathBuf {
+    platform_user_dir("desktop")
+}
+
+/// 当前用户的「文稿 / 文档」目录（macOS/Windows 用系统标准路径，Linux 优先读 XDG 配置）。
+pub fn documents_dir() -> PathBuf {
+    platform_user_dir("documents")
+}
+
 #[derive(Clone, Debug)]
 pub struct FileNode {
     pub name: String,
     pub path: PathBuf,
     pub is_dir: bool,
+    /// 符号链接 / 目录联接 / Windows `.lnk` 快捷方式：界面上叠加小箭头角标。
+    pub is_shortcut: bool,
     pub children: Vec<FileNode>,
     pub expanded: bool,
 }
@@ -575,6 +678,84 @@ fn hidden(name: &str) -> bool {
 fn is_md(name: &str) -> bool {
     let l = name.to_lowercase();
     l.ends_with(".md") || l.ends_with(".markdown")
+}
+
+/// Windows `.lnk` 快捷方式是否指向文件夹。
+///
+/// 先看 Shell Link 头里的目标属性位 `FILE_ATTRIBUTE_DIRECTORY (0x10)`；没写属性时
+/// 再尝试读 `LinkInfo.LocalBasePath` 看本地路径是不是目录。解析失败按文件快捷方式处理。
+fn lnk_target_is_dir(path: &Path) -> bool {
+    fs::read(path)
+        .map(|bytes| lnk_bytes_target_is_dir(&bytes, path))
+        .unwrap_or(false)
+}
+
+fn lnk_bytes_target_is_dir(bytes: &[u8], link_path: &Path) -> bool {
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    if bytes.len() < 0x4c || u32::from_le_bytes(bytes[0..4].try_into().unwrap()) != 0x4c {
+        return false;
+    }
+    let attrs = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
+    if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        return true;
+    }
+    let flags = u32::from_le_bytes(bytes[20..24].try_into().unwrap());
+    let mut off = 0x4cusize;
+    if flags & 0x1 != 0 {
+        if bytes.len() < off + 2 {
+            return false;
+        }
+        let id_size = u16::from_le_bytes([bytes[off], bytes[off + 1]]) as usize;
+        off = match off.checked_add(2).and_then(|v| v.checked_add(id_size)) {
+            Some(v) => v,
+            None => return false,
+        };
+    }
+    if flags & 0x2 == 0 || bytes.len() < off + 0x1c {
+        return false;
+    }
+    let info_flags = u32::from_le_bytes(bytes[off + 8..off + 12].try_into().unwrap());
+    if info_flags & 0x1 == 0 {
+        return false;
+    }
+    let header_size = u32::from_le_bytes(bytes[off + 4..off + 8].try_into().unwrap());
+    let mut candidates: Vec<String> = Vec::new();
+    if header_size >= 0x24 && bytes.len() >= off + 0x20 {
+        let uni_off = u32::from_le_bytes(bytes[off + 28..off + 32].try_into().unwrap()) as usize;
+        if uni_off != 0 && off + uni_off < bytes.len() {
+            let tail = &bytes[off + uni_off..];
+            let units: Vec<u16> = tail
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .take_while(|u| *u != 0)
+                .collect();
+            if !units.is_empty() {
+                candidates.push(String::from_utf16_lossy(&units));
+            }
+        }
+    }
+    let ansi_off = u32::from_le_bytes(bytes[off + 16..off + 20].try_into().unwrap()) as usize;
+    if ansi_off != 0 && off + ansi_off < bytes.len() {
+        let tail = &bytes[off + ansi_off..];
+        let end = tail.iter().position(|b| *b == 0).unwrap_or(tail.len());
+        if end > 0 {
+            candidates.push(String::from_utf8_lossy(&tail[..end]).to_string());
+        }
+    }
+    candidates.iter().any(|candidate| {
+        let expanded = candidate
+            .replace("%USERPROFILE%", &std::env::var("USERPROFILE").unwrap_or_default())
+            .replace("%SystemRoot%", &std::env::var("SystemRoot").unwrap_or_default());
+        let target = Path::new(&expanded);
+        if target.is_dir() {
+            return true;
+        }
+        // 相对路径按快捷方式所在目录解析。
+        link_path
+            .parent()
+            .map(|dir| dir.join(target).is_dir())
+            .unwrap_or(false)
+    })
 }
 
 pub fn scan_tree(root: &Path, expanded: &HashSet<PathBuf>) -> Vec<FileNode> {
@@ -606,20 +787,42 @@ fn scan_tree_inner(
             Err(_) => return Vec::new(),
         };
         entries.sort_by(|a, b| {
-            let ad = a.file_type().map(|t| t.is_dir()).unwrap_or(false);
-            let bd = b.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            let ad = fs::metadata(a.path())
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
+                || a.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            let bd = fs::metadata(b.path())
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
+                || b.file_type().map(|t| t.is_dir()).unwrap_or(false);
             bd.cmp(&ad).then_with(|| a.file_name().cmp(&b.file_name()))
         });
         let mut out = Vec::new();
         for e in entries {
-            let name = e.file_name().to_string_lossy().to_string();
-            if hidden(&name) {
+            let raw_name = e.file_name().to_string_lossy().to_string();
+            if hidden(&raw_name) {
                 continue;
             }
             let path = e.path();
-            let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            let ft = e.file_type().ok();
+            let is_symlink = ft.map(|t| t.is_symlink()).unwrap_or(false)
+                || fs::symlink_metadata(&path)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false);
+            let is_lnk = raw_name.to_ascii_lowercase().ends_with(".lnk");
+            // fs::metadata 会跟随符号链接/目录联接，这样指向目录的快捷方式也能当文件夹展开。
+            let metadata = fs::metadata(&path).ok();
+            let link_dir = is_lnk && lnk_target_is_dir(&path);
+            let is_dir = metadata.as_ref().map(|m| m.is_dir()).unwrap_or(false) || link_dir;
+            let is_shortcut = is_symlink || is_lnk;
+            // Windows 资源管理器默认隐藏 .lnk 后缀，界面上也只显示快捷方式名称。
+            let name = if is_lnk {
+                raw_name[..raw_name.len() - 4].to_string()
+            } else {
+                raw_name
+            };
             if is_dir {
-                let is_open = expanded.contains(&path);
+                let is_open = expanded.contains(&path) && !is_lnk;
                 let children = if is_open {
                     walk(&path, depth + 1, expanded, all_files)
                 } else {
@@ -629,6 +832,7 @@ fn scan_tree_inner(
                     name,
                     path,
                     is_dir: true,
+                    is_shortcut,
                     children,
                     expanded: is_open,
                 });
@@ -637,6 +841,7 @@ fn scan_tree_inner(
                     name,
                     path,
                     is_dir: false,
+                    is_shortcut,
                     children: Vec::new(),
                     expanded: false,
                 });
@@ -822,6 +1027,55 @@ mod tests {
         let tree = scan_explorer_tree(&root, &expanded);
         let notes = tree.iter().find(|n| n.name == "notes").unwrap();
         assert!(notes.children.iter().any(|n| n.name == "b.txt"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn explorer_tree_marks_lnk_folder_shortcut() {
+        let root = std::env::temp_dir().join(format!(
+            "markd-lnk-shortcut-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        // 最小 Shell Link 头：FileAttributes 带 FILE_ATTRIBUTE_DIRECTORY (0x10)。
+        let mut lnk = vec![0u8; 0x4c];
+        lnk[0..4].copy_from_slice(&0x4cu32.to_le_bytes());
+        lnk[24..28].copy_from_slice(&0x10u32.to_le_bytes());
+        fs::write(root.join("civil_servant.lnk"), &lnk).unwrap();
+        let tree = scan_explorer_tree(&root, &HashSet::new());
+        let node = tree.iter().find(|n| n.name == "civil_servant").unwrap();
+        assert!(node.is_dir, "指向目录的快捷方式应显示为文件夹");
+        assert!(node.is_shortcut, "快捷方式需要带角标");
+        assert_eq!(node.path, root.join("civil_servant.lnk"));
+        assert!(lnk_bytes_target_is_dir(&lnk, &root.join("civil_servant.lnk")));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn explorer_tree_marks_symlink_folder_as_shortcut_dir() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!(
+            "markd-symlink-shortcut-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("real")).unwrap();
+        fs::write(root.join("real").join("a.md"), "# A").unwrap();
+        symlink(root.join("real"), root.join("civil_servant")).unwrap();
+        let tree = scan_explorer_tree(&root, &HashSet::new());
+        let node = tree.iter().find(|n| n.name == "civil_servant").unwrap();
+        assert!(node.is_dir, "目录符号链接应按文件夹展示");
+        assert!(node.is_shortcut, "目录符号链接需要快捷方式角标");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1344,4 +1598,30 @@ mod tests {
         let old: Config = serde_json::from_str(r#"{"theme":"Light"}"#).unwrap();
         assert_eq!(old.git_graph_window_pos, None);
     }
+
+    #[test]
+    fn parse_xdg_user_dirs_expands_home_and_ignores_comments() {
+        let home = PathBuf::from("/home/alice");
+        let content = r#"
+# comment
+XDG_DESKTOP_DIR="$HOME/桌面"
+XDG_DOCUMENTS_DIR="${HOME}/文档"
+"#;
+        assert_eq!(
+            parse_xdg_dir_value(content, "XDG_DESKTOP_DIR", &home),
+            Some(PathBuf::from("/home/alice/桌面"))
+        );
+        assert_eq!(
+            parse_xdg_dir_value(content, "XDG_DOCUMENTS_DIR", &home),
+            Some(PathBuf::from("/home/alice/文档"))
+        );
+        assert_eq!(parse_xdg_dir_value(content, "XDG_MISSING", &home), None);
+    }
+
+    #[test]
+    fn desktop_and_documents_dirs_are_non_empty() {
+        assert!(!desktop_dir().as_os_str().is_empty());
+        assert!(!documents_dir().as_os_str().is_empty());
+    }
+
 }

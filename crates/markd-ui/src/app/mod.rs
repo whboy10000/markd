@@ -119,8 +119,13 @@ const HOME_BUTTON_WIDTH: f32 = 113.4;
 const TITLEBAR_HOME_GAP: f32 = 2.0;
 /// 标题栏「+ 新建」按钮宽度：标签条末尾的小方块，约 40 pt。
 const NEW_TAB_BUTTON_WIDTH: f32 = 40.0;
-/// 标题栏标签宽度：所有标签同宽的圆角胶囊。148 pt 放得下 14pt 字号的长文档名。
-const TAB_CHIP_WIDTH: f32 = 148.0;
+/// 标题栏标签宽度：所有标签同宽的圆角胶囊，默认物理宽度 6.5 cm
+/// （6.5 / 2.54 × 96 ≈ 245.7 pt）。
+const TAB_CHIP_WIDTH: f32 = 245.7;
+
+/// 标签页很多时允许收缩到的最小宽度：仍留得下图标与激活标签的关闭 ×，
+/// 再窄才退化成省略号兜底（正常窗口能放下的标签都会按比例收缩、全部显示）。
+const TAB_CHIP_MIN_WIDTH: f32 = 40.0;
 /// 标签之间的间隔。egui 默认 item_spacing.x 是 8pt，浏览器式标签条里显得太松；
 /// 标签循环内单独把它压到 3pt（用 ui.scope 隔离，不影响菜单栏其它按钮间距）。
 const TAB_CHIP_GAP: f32 = 6.0;
@@ -722,7 +727,9 @@ pub struct MarkdApp {
     icons: crate::icons::IconCache,
     root: Option<PathBuf>,
     tree: Vec<FileNode>,
-    /// 主界面「工作空间」页的目录树（含所有文件，不只 Markdown）。
+    /// 主界面目录浏览页（工作空间 / 桌面 / 文稿）的当前根目录。
+    home_tree_root: Option<PathBuf>,
+    /// 主界面目录浏览页的目录树（含所有文件，不只 Markdown）。
     home_tree: Vec<FileNode>,
     expanded: HashSet<PathBuf>,
     outline: Vec<OutlineItem>,
@@ -736,8 +743,24 @@ pub struct MarkdApp {
     workspace_input: String,
     /// 首页搜索框内容。
     home_search: String,
-    /// 首页「最近文档」排序：0 按打开时间、1 按名称、2 按大小。
+    /// 首页「最近文档」排序：0 按最近编辑时间倒序（默认）、1 按名称、2 按大小。
     home_sort: u8,
+    /// 首页「最近文档」文件类型筛选：0 全部、1 本地文件、2 云盘文件、3 其他文件。
+    home_type_filter: u8,
+    /// 首页「最近文档」列表是否被一键隐藏（仅本次会话，按钮可再显示）。
+    home_recent_hidden: bool,
+    /// 首页「添加标签」小弹窗当前操作的文件路径。
+    tag_dialog_path: Option<PathBuf>,
+    /// 首页「添加标签」弹窗里的输入草稿。
+    tag_input: String,
+    /// 首页「新建标签」小弹窗是否打开。
+    new_tag_dialog: bool,
+    /// 首页「新建标签」弹窗里的输入草稿。
+    new_tag_input: String,
+    /// 首页侧栏「标签」折叠分组是否展开，默认展开。
+    home_tags_expanded: bool,
+    /// 首页当前选中的标签筛选项（如「红色」）；None 表示查看所有标签。
+    home_tag_filter: Option<String>,
     /// 首页侧栏选中的导航项下标（HOME_NAV 顺序）。目前只是高亮占位，业务后续再接。
     home_nav: usize,
     /// 主界面左侧功能栏宽度（拖拽分隔条调整）；0 表示使用默认物理宽度。
@@ -866,6 +889,18 @@ enum HomeAction {
     OpenExternal(PathBuf),
     /// 在右侧工作空间目录树里展开/收起一个文件夹。
     ToggleWorkspaceDir(PathBuf),
+    /// 清空首页「最近打开」记录。
+    ClearRecent,
+    /// 在首页打开本地标准文件夹（HOME_NAV_DESKTOP / HOME_NAV_DOCUMENTS）。
+    OpenLocalFolder(usize),
+    /// 刷新首页当前打开的本地标准文件夹。
+    RefreshLocalFolder,
+    /// 切换某个文件的星标状态。
+    ToggleStar(PathBuf),
+    /// 打开给某个文件新增标签的小弹窗。
+    OpenTagDialog(PathBuf),
+    /// 打开「新建标签」小弹窗。
+    NewTag,
 }
 
 /// 后台上传图片的结果：是否替换链接在发起上传时按模式与设置固定下来。

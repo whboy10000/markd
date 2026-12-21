@@ -4,6 +4,17 @@ use super::*;
 
 /// 编辑区右上角把手的位置。必须让开垂直滚动条的完整占用宽度
 /// （条宽 + 内外边距），否则折叠按钮会盖在滚动条上，两者都点不中。
+/// 浏览器式标签宽度：标签少时保持固定宽度，超出可用空间后所有标签等宽收缩，
+/// 直到 [`TAB_CHIP_MIN_WIDTH`]；只有连最小宽度都放不下时才由调用方退回省略号。
+pub(super) fn tab_chip_width(available: f32, count: usize) -> f32 {
+    if count == 0 {
+        return TAB_CHIP_WIDTH;
+    }
+    let gaps = TAB_CHIP_GAP * count.saturating_sub(1) as f32;
+    let fit = ((available - gaps) / count as f32).max(0.0);
+    fit.min(TAB_CHIP_WIDTH).max(TAB_CHIP_MIN_WIDTH)
+}
+
 pub(super) fn edge_handle_pos(bounds: egui::Rect, scroll_width: f32) -> egui::Pos2 {
     const SIZE: egui::Vec2 = egui::vec2(25.0, 46.0);
     egui::pos2(bounds.max.x - SIZE.x - scroll_width.max(0.0), bounds.min.y)
@@ -61,6 +72,27 @@ pub(super) fn paint_active_tab_shape(
         bg,
         egui::Stroke::NONE,
     ));
+}
+
+/// 在 `rect` 上画一层从左透明过渡到 `bg` 的横向渐变，用于长标题右缘弱化。
+fn paint_right_fade(painter: &egui::Painter, rect: egui::Rect, bg: egui::Color32) {
+    let mut mesh = egui::Mesh::default();
+    let transparent = egui::Color32::from_rgba_premultiplied(0, 0, 0, 0);
+    for (pos, color) in [
+        (rect.left_top(), transparent),
+        (rect.right_top(), bg),
+        (rect.left_bottom(), transparent),
+        (rect.right_bottom(), bg),
+    ] {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv: egui::epaint::WHITE_UV,
+            color,
+        });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 impl MarkdApp {
@@ -169,31 +201,29 @@ impl MarkdApp {
             if !self.tabs.is_empty() {
                 let mut to_switch: Option<usize> = None;
                 let mut to_close: Option<usize> = None;
-                // 给右侧的「+ 新建」和终端图标留够位置，放不下的标签用省略号收口。
+                // 给右侧的「+ 新建」和终端图标留够位置；标签多时等宽收缩而不是直接隐藏。
                 let budget = (ui.available_width() - NEW_TAB_BUTTON_WIDTH - 60.0).max(0.0);
-                let mut used = 0.0;
+                let count = self.tabs.len();
+                let min_needed =
+                    count as f32 * (TAB_CHIP_MIN_WIDTH + TAB_CHIP_GAP) - TAB_CHIP_GAP;
+                // 极端情况下连最小宽度都放不下：可见标签数按最小宽度算，剩余仍用省略号兜底。
+                let visible = if min_needed <= budget {
+                    count
+                } else {
+                    ((budget + TAB_CHIP_GAP) / (TAB_CHIP_MIN_WIDTH + TAB_CHIP_GAP))
+                        .floor()
+                        .max(0.0) as usize
+                };
+                let chip_w = tab_chip_width(budget, visible.max(1));
                 // 标签之间用更紧的间隔（浏览器标签条观感），仅在这一段生效：
                 // egui 的 item_spacing 是「加在 widget 之后」的，必须在添加标签
                 // 之前改。用 scope 隔离，菜单栏其它按钮仍用全局默认 8pt。
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.x = TAB_CHIP_GAP;
-                    for i in 0..self.tabs.len() {
+                    for i in 0..visible {
                         let active = !self.home && i == self.active;
                         let label = self.tab_display_label(i);
-                        let w = TAB_CHIP_WIDTH;
-                        if used + w > budget {
-                            let (r, _) = ui
-                                .allocate_exact_size(egui::vec2(28.0, 24.0), egui::Sense::hover());
-                            ui.painter().text(
-                                r.center(),
-                                Align2::CENTER_CENTER,
-                                "…",
-                                FontId::proportional(14.0),
-                                self.theme.dim,
-                            );
-                            break;
-                        }
-                        used += w + TAB_CHIP_GAP;
+                        let w = chip_w;
                         let (rect, resp) =
                             ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::click());
                         if active {
@@ -225,28 +255,72 @@ impl MarkdApp {
                         } else {
                             self.theme.dim
                         };
-                        // 不再画标签左侧的小圆点：活动/非活动已经由「从页面里长出来的
-                        // 白底页签」和文字颜色区分，多一个点只是重复表达，新建标签时
-                        // 那颗蓝点尤其显眼。文字因此左移到页签内边距（12pt）。
-                        let text_w = w - if active { 36.0 } else { 20.0 };
-                        // 14pt 中文字符宽约 8.2pt（粗略估计，用于截断计数）。
-                        let mut shown: String =
-                            label.chars().take((text_w / 8.2) as usize).collect();
-                        if shown.chars().count() < label.chars().count() {
-                            shown.pop();
-                            shown.push('…');
-                        }
-                        ui.painter().text(
-                            egui::pos2(rect.left() + 12.0, rect.center().y),
-                            Align2::LEFT_CENTER,
-                            shown,
-                            FontId::proportional(14.0),
-                            text_color,
+                        // 标签左侧放编译期嵌入的 Material Markdown 彩色图标；文字紧跟在图标右侧。
+                        // 标签被压窄时同步收紧左右留白，窄到放不下文字时就只留图标。
+                        let compact = w < 92.0;
+                        let icon_size = if w < 52.0 { 14.0 } else { 16.0 };
+                        let pad_left = if compact { 6.0 } else { 12.0 };
+                        let icon_rect = egui::Rect::from_center_size(
+                            egui::pos2(
+                                rect.left() + pad_left + icon_size * 0.5,
+                                rect.center().y,
+                            ),
+                            egui::vec2(icon_size, icon_size),
                         );
+                        self.icons
+                            .paint_color_icon(ui, icon_rect, "arch:markdown");
+                        let show_text = w >= 52.0;
+                        let text_x =
+                            rect.left() + pad_left + icon_size + if compact { 4.0 } else { 6.0 };
+                        let reserve_right = if active {
+                            if compact { 20.0 } else { 24.0 }
+                        } else if compact {
+                            4.0
+                        } else {
+                            10.0
+                        };
+                        let text_w = (rect.right() - reserve_right - text_x).max(0.0);
+                        if show_text {
+                            let text_right = text_x + text_w;
+                            let galley = ui.painter().layout_no_wrap(
+                                label,
+                                FontId::proportional(14.0),
+                                text_color,
+                            );
+                            let text_clip = egui::Rect::from_min_max(
+                                egui::pos2(text_x, rect.top()),
+                                egui::pos2(text_right, rect.bottom()),
+                            );
+                            let text_painter = ui.painter().with_clip_rect(text_clip);
+                            text_painter.galley(
+                                egui::pos2(text_x, rect.center().y - galley.size().y * 0.5),
+                                galley.clone(),
+                                text_color,
+                            );
+                            // 标题过长时不加省略号，而是在标签右缘用渐变弱化收尾，
+                            // 让文字看起来延伸到标签外；鼠标悬停仍可看到完整标题。
+                            if galley.size().x > text_w && text_w > 0.5 {
+                                let tab_bg = if active {
+                                    self.theme.bg
+                                } else {
+                                    self.theme.panel.lerp_to_gamma(self.theme.border, 0.25)
+                                };
+                                let fade_w = 26.0_f32.min(text_w * 0.5);
+                                let fade_rect = egui::Rect::from_min_max(
+                                    egui::pos2(text_right - fade_w, rect.top()),
+                                    egui::pos2(text_right, rect.bottom()),
+                                );
+                                paint_right_fade(ui.painter(), fade_rect, tab_bg);
+                            }
+                        }
                         if active {
-                            let xr = egui::Rect::from_min_size(
-                                egui::pos2(rect.right() - 18.0, rect.center().y - 7.0),
-                                egui::vec2(14.0, 14.0),
+                            let close_size = if compact { 14.0 } else { 16.0 };
+                            let xr = egui::Rect::from_center_size(
+                                egui::pos2(
+                                    rect.right() - if compact { 10.0 } else { 12.0 },
+                                    rect.center().y,
+                                ),
+                                egui::vec2(close_size, close_size),
                             );
                             let id = ui.scope_id().with(("tab_close", self.tabs[i].uid));
                             let xresp = ui.interact(xr, id, egui::Sense::click());
@@ -261,7 +335,7 @@ impl MarkdApp {
                                 xr.center(),
                                 Align2::CENTER_CENTER,
                                 "×",
-                                FontId::proportional(14.0),
+                                FontId::proportional(16.0),
                                 if xresp.hovered() {
                                     self.theme.text
                                 } else {
@@ -280,6 +354,17 @@ impl MarkdApp {
                         let hover = self.tab_label(i);
                         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
                             .on_hover_text(hover);
+                    }
+                    if visible < count {
+                        let (r, _) = ui
+                            .allocate_exact_size(egui::vec2(28.0, 24.0), egui::Sense::hover());
+                        ui.painter().text(
+                            r.center(),
+                            Align2::CENTER_CENTER,
+                            "…",
+                            FontId::proportional(14.0),
+                            self.theme.dim,
+                        );
                     }
                 }); // scope 结束：item_spacing 自动恢复，不影响菜单栏其它按钮
                 if let Some(i) = to_close {
@@ -326,9 +411,8 @@ impl MarkdApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(8.0);
                 // 保存按钮已移除，保存仍可通过菜单 / Cmd+S 触发。
-                // 终端开关：Codicon 线性图标。面板收起时显示 panel（底部停靠），
-                // 展开时显示 panel-close（面板 + ×），16px、无背景无边框，
-                // 悬停只把前景色调亮。
+                // 终端开关：编译期嵌入的 terminal-fill.svg（Prompt 符号），
+                // 16px、无背景无边框，悬停只把前景色调亮。
                 let (icon_rect, icon_resp) =
                     ui.allocate_exact_size(egui::vec2(22.0, 18.0), egui::Sense::click());
                 let icon_tint = if icon_resp.hovered() {
@@ -336,13 +420,13 @@ impl MarkdApp {
                 } else {
                     self.theme.text
                 };
-                let icon_key = if self.terminal.open {
-                    "ui:panel-close"
-                } else {
-                    "ui:panel"
-                };
-                self.icons
-                    .paint_ui(ui, icon_rect, icon_key, 16.0, icon_tint);
+                self.icons.paint_ui(
+                    ui,
+                    icon_rect,
+                    "arch:terminal-fill",
+                    16.0,
+                    icon_tint,
+                );
                 if icon_resp.on_hover_text("终端 (Cmd/Ctrl+J)").clicked() {
                     self.terminal.toggle();
                     clicked = true;
@@ -378,7 +462,7 @@ impl MarkdApp {
     ///
     /// 工具条点击后用前后对比判断：这次点击如果打开了这类界面，就让它们保留
     /// 焦点；否则把焦点还给编辑区，光标才能继续闪烁。
-    fn focus_surfaces(&self) -> [bool; 28] {
+    fn focus_surfaces(&self) -> [bool; 30] {
         [
             self.find.open,
             self.palette.open,
@@ -398,6 +482,8 @@ impl MarkdApp {
             self.terminal.open,
             self.settings.open,
             self.workspace_dialog,
+            self.tag_dialog_path.is_some(),
+            self.new_tag_dialog,
             self.exit_dialog,
             self.code_delete_confirm.is_some(),
             self.table_delete_confirm.is_some(),
@@ -417,7 +503,7 @@ impl MarkdApp {
     /// 而且 `view.rs` 在拿不到 `cursor_range` 时会把行尾误当成新光标写回。
     /// 只要这次点击没有打开会抢焦点的弹窗、也没有命令自己指定新焦点，
     /// 就通过 `focus_req` 让下一帧的活动块 TextEdit 重新拿到焦点。
-    fn restore_editor_focus(&mut self, clicked: bool, surfaces_before: [bool; 28]) {
+    fn restore_editor_focus(&mut self, clicked: bool, surfaces_before: [bool; 30]) {
         if clicked && self.focus_surfaces() == surfaces_before && self.editor.focus_req.is_none() {
             self.editor.focus_req = Some(self.editor.active);
         }
@@ -1266,9 +1352,10 @@ impl MarkdApp {
 
     pub(super) fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.style_mut().interaction.selectable_labels = false;
-        if self.config.show_sidebar_header {
-            // 页头不再写「文件 / 大纲」，也不放「收起」按钮：
-            // 一键折叠/展开统一走大纲右键菜单。
+        // 页头不再写「文件 / 大纲」，也不放「收起」按钮：
+        // 一键折叠/展开统一走大纲右键菜单。大纲紧接工具条下缘，工具条已有底部分隔线，
+        // 这里再画一条会让顶部出现两条挨得很近的横线，大纲模式不再重复绘制。
+        if self.config.show_sidebar_header && self.side_tab != SideTab::Outline {
             ui.separator();
         }
         let mut set_ws: Option<PathBuf> = None;
