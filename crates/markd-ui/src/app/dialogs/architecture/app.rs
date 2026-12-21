@@ -52,14 +52,31 @@ impl MarkdApp {
             insert_text,
             insert_template,
             watermark,
+            timeline_dialog: None,
+            comment_dialog: None,
+            annotation_dialog: None,
+            vertical_text_dialog: None,
+            replace_color_dialog: None,
+            theme_category: 0,
+            vector_text_dialog: None,
+            library_force_smart_open: false,
             table_dialog: None,
             template_dialog: false,
+            template_state: Default::default(),
+            export_dialog: None,
+            canvas_size_dialog: false,
+            canvas_size_w: 1123.0,
+            canvas_size_h: 794.0,
+            canvas_watermark_dialog: false,
+            canvas_watermark_draft: markd_ui_architecture::CanvasWatermark::default(),
             latex_dialog: None,
             link_dialog: None,
             chart_dialog: None,
             finance_dialog: false,
             map_dialog: None,
             image_notice: None,
+            notice_seen: None,
+            notice_at: None,
             image_menu_open: false,
             image_task: None,
             image_upload_task: None,
@@ -70,12 +87,12 @@ impl MarkdApp {
             open: true,
             detached: true,
             open_seq: seq,
-            graph: markd_ui_architecture::ArchitectureGraph::sample(),
+            graph: markd_ui_architecture::ArchitectureGraph::new(),
             canvas: markd_ui_architecture::ArchitectureCanvas::default(),
             ribbon_tab: 0,
             drawer_open: false,
             target_block: None,
-            mermaid_text: markd_ui_architecture::ArchitectureGraph::sample().to_mermaid(),
+            mermaid_text: String::new(),
             drag_preset: None,
             library_open: false,
             library_width,
@@ -142,14 +159,31 @@ impl MarkdApp {
             insert_text,
             insert_template,
             watermark,
+            timeline_dialog: None,
+            comment_dialog: None,
+            annotation_dialog: None,
+            vertical_text_dialog: None,
+            replace_color_dialog: None,
+            theme_category: 0,
+            vector_text_dialog: None,
+            library_force_smart_open: false,
             table_dialog: None,
             template_dialog: false,
+            template_state: Default::default(),
+            export_dialog: None,
+            canvas_size_dialog: false,
+            canvas_size_w: 1123.0,
+            canvas_size_h: 794.0,
+            canvas_watermark_dialog: false,
+            canvas_watermark_draft: markd_ui_architecture::CanvasWatermark::default(),
             latex_dialog: None,
             link_dialog: None,
             chart_dialog: None,
             finance_dialog: false,
             map_dialog: None,
             image_notice: None,
+            notice_seen: None,
+            notice_at: None,
             image_menu_open: false,
             image_task: None,
             image_upload_task: None,
@@ -223,7 +257,7 @@ impl MarkdApp {
         let mut export_status: Option<String> = None;
         let mut open_url: Option<String> = None;
         let pdf_engine = crate::pdf::resolve_engine(&self.config.pdf_browser_path);
-        let style = markd_ui_architecture::ArchitectureStyle::from_theme(
+        let mut style = markd_ui_architecture::ArchitectureStyle::from_theme(
             self.theme.bg,
             self.theme.panel,
             self.theme.text,
@@ -232,9 +266,18 @@ impl MarkdApp {
             self.theme.border,
             self.theme.kind.is_dark(),
         );
+        if let Some(theme) = self
+            .architecture_dialog
+            .graph
+            .theme_id()
+            .and_then(markd_ui_architecture::arch_theme_by_id)
+        {
+            style.apply_theme(theme);
+        }
         {
             let d = &mut self.architecture_dialog;
             let mut content = |ui: &mut egui::Ui| {
+                let dialog_rect = ui.max_rect();
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("架构图").strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -262,13 +305,14 @@ impl MarkdApp {
                 // Ribbon 跨整个窗口：标签居中在上，功能按钮在下。
                 // 不用 horizontal_centered：它会吃掉整行可用高度，后面的按钮拿不到高度。
                 ui.horizontal(|ui| {
-                    let tabs_width = 4.0 * 54.0;
+                    let tabs_width = 5.0 * 54.0;
                     ui.add_space((ui.available_width() - tabs_width).max(0.0) * 0.5);
                     for (i, label) in [
                         (0usize, "开始"),
                         (1usize, "插入"),
                         (2usize, "样式"),
-                        (3usize, "导出"),
+                        (3usize, "画布"),
+                        (4usize, "导出"),
                     ] {
                         if ui.selectable_label(d.ribbon_tab == i, label).clicked() {
                             d.ribbon_tab = i;
@@ -573,6 +617,44 @@ impl MarkdApp {
                                     });
                                 }
                                 3 => {
+                                    ui.label("画布设置");
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "画布大小 / 背景颜色 / 显示网格 / 网格大小 / 显示跨线 / 显示打印分隔线 / 水印设置 / 风格配色",
+                                        )
+                                        .small()
+                                        .weak(),
+                                    );
+                                    ui.separator();
+                                    if ui.button("画布大小…").clicked() {
+                                        d.open_canvas_size_dialog();
+                                    }
+                                    let mut show_grid = d.canvas.show_grid;
+                                    if ui.checkbox(&mut show_grid, "显示网格").changed() {
+                                        d.canvas.show_grid = show_grid;
+                                    }
+                                    let cross_on = !matches!(
+                                        d.graph.jump_logic(),
+                                        markd_ui_architecture::JumpLogic::None
+                                    );
+                                    let mut show_cross = cross_on;
+                                    if ui.checkbox(&mut show_cross, "显示跨线").changed() {
+                                        d.canvas.push_history(&d.graph);
+                                        d.graph.set_jump_logic(if show_cross {
+                                            markd_ui_architecture::JumpLogic::Earlier
+                                        } else {
+                                            markd_ui_architecture::JumpLogic::None
+                                        });
+                                    }
+                                    let mut show_breaks = d.canvas.show_print_breaks;
+                                    if ui.checkbox(&mut show_breaks, "显示打印分隔线").changed() {
+                                        d.canvas.show_print_breaks = show_breaks;
+                                    }
+                                    if ui.button("水印设置…").clicked() {
+                                        d.open_canvas_watermark_dialog();
+                                    }
+                                }
+                                4 => {
                                     ui.label("文件导出");
                                     let svg = d.graph.to_svg(&style, true);
                                     if ui.button("导出 SVG（内嵌源码）").clicked() {
@@ -1035,6 +1117,22 @@ impl MarkdApp {
                     d.open_map_editor(id);
                 }
                 d.draw_map_modal(ui.ctx(), &style);
+                d.draw_timeline_modal(ui.ctx());
+                d.draw_vector_text_modal(ui.ctx());
+                d.draw_comment_modal(ui.ctx());
+                d.draw_annotation_modal(ui.ctx());
+                d.draw_vertical_text_modal(ui.ctx());
+                d.draw_replace_color_modal(ui.ctx(), &style);
+                d.draw_canvas_size_modal(ui.ctx());
+                d.draw_canvas_watermark_modal(ui.ctx());
+                d.draw_export_modal(
+                    ui.ctx(),
+                    &style,
+                    pdf_engine.as_deref(),
+                    &mut export_status,
+                );
+                // 模板应用、导出完成、快捷操作等提示统一走底部轻提示，1.5 秒自动消失。
+                d.draw_notice_toast(ui.ctx(), dialog_rect);
             };
 
             if detached {

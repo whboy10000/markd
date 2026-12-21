@@ -4,12 +4,23 @@
 pub(crate) use super::*;
 
 mod app;
+mod dialog_annotation;
+mod dialog_beautify;
+mod dialog_canvas;
 mod dialog_chart;
+mod dialog_comment;
+mod dialog_export;
 mod dialog_insert;
+mod dialog_jump;
 mod dialog_map;
 mod dialog_ribbon;
 mod dialog_status;
+mod dialog_templates;
+mod dialog_theme;
+mod dialog_timeline;
 mod dialog_typography;
+mod dialog_vector_text;
+mod dialog_vertical_text;
 mod icons;
 mod ribbon_widgets;
 mod shape_icons;
@@ -17,7 +28,18 @@ mod shapes;
 mod typography_widgets;
 
 #[allow(unused_imports)]
+pub(crate) use dialog_annotation::*;
+pub(crate) use dialog_beautify::*;
+pub(crate) use dialog_canvas::*;
+pub(crate) use dialog_comment::*;
+pub(crate) use dialog_export::*;
+pub(crate) use dialog_jump::*;
 pub(crate) use dialog_ribbon::{lighten_scrollbar_bg, validate_network_host};
+pub(crate) use dialog_templates::*;
+pub(crate) use dialog_theme::*;
+pub(crate) use dialog_timeline::*;
+pub(crate) use dialog_vector_text::*;
+pub(crate) use dialog_vertical_text::*;
 pub(crate) use icons::*;
 pub(crate) use ribbon_widgets::*;
 pub(crate) use shape_icons::*;
@@ -247,6 +269,9 @@ pub(crate) enum InsertKind {
     Table,
     Timeline,
     Map,
+    VectorText,
+    Annotation,
+    VerticalText,
 }
 
 impl InsertKind {
@@ -266,11 +291,14 @@ impl InsertKind {
             Self::Table => "表格",
             Self::Timeline => "时间线",
             Self::Map => "地图",
+            Self::VectorText => "矢量文本",
+            Self::Annotation => "注释",
+            Self::VerticalText => "竖排文本",
         }
     }
 
     #[allow(dead_code)]
-    pub(crate) fn all() -> [Self; 14] {
+    pub(crate) fn all() -> [Self; 17] {
         [
             Self::BlankPage,
             Self::CodeBlock,
@@ -286,6 +314,9 @@ impl InsertKind {
             Self::Table,
             Self::Timeline,
             Self::Map,
+            Self::VectorText,
+            Self::Annotation,
+            Self::VerticalText,
         ]
     }
 
@@ -303,8 +334,11 @@ impl InsertKind {
             Self::Comment => "评",
             Self::Watermark => "水",
             Self::Table => "▦",
-            Self::Timeline => "时",
+            Self::Timeline => "timeline",
             Self::Map => "地",
+            Self::VectorText => "vector-text",
+            Self::Annotation => "annotation",
+            Self::VerticalText => "vertical-text",
         }
     }
 
@@ -324,6 +358,9 @@ impl InsertKind {
             Self::Table => "名称 | 说明 | 状态\n架构图 | 结构化绘图 | 完成\n表格 | 行列数据 | 新增",
             Self::Timeline => "2024 Q1 | 项目启动\n2024 Q2 | 完成架构设计\n2024 Q4 | 发布正式版",
             Self::Map => "华北 | 北京节点\n华东 | 上海节点\n华南 | 广州节点",
+            Self::VectorText => "",
+            Self::Annotation => "",
+            Self::VerticalText => "",
         }
     }
 }

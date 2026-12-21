@@ -441,6 +441,7 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:image-line" => "image-line.svg",
         "arch:line-chart-line" => "line-chart-line.svg",
         "arch:map-pin" => "map-pin.svg",
+        "arch:message-3-line" => "message-3-line.svg",
     }
 }
 
@@ -696,6 +697,7 @@ mod tests {
             "arch:image-line",         // 图片
             "arch:line-chart-line",    // 图表
             "arch:map-pin",            // 地图
+            "arch:message-3-line",     // 评论
         ] {
             let bytes =
                 architecture_icon_bytes(key).unwrap_or_else(|| panic!("{key} 应编译期嵌入"));

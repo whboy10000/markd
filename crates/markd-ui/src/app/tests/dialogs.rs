@@ -786,7 +786,11 @@ fn architecture_property_panel_shows_selected_node_fields() {
     app.architecture_dialog.detached = false;
     app.architecture_dialog.library_open = true;
     app.architecture_dialog.drawer_open = true;
-    let id = app.architecture_dialog.graph.nodes().next().unwrap().0;
+    let id = app.architecture_dialog.graph.add_node(
+        egui::vec2(120.0, 120.0),
+        "节点",
+        markd_ui_architecture::NodeShape::Rounded,
+    );
     app.architecture_dialog.canvas.selected = Some(id);
     app.architecture_dialog.canvas.selected_nodes.insert(id);
 
@@ -817,7 +821,7 @@ fn architecture_export_tab_renders_mermaid_controls() {
     app.architecture_dialog.detached = false;
     app.architecture_dialog.library_open = true;
     app.architecture_dialog.drawer_open = true;
-    app.architecture_dialog.ribbon_tab = 3;
+    app.architecture_dialog.ribbon_tab = 4;
 
     let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     for _ in 0..3 {
@@ -846,10 +850,40 @@ fn architecture_export_tab_renders_mermaid_controls() {
 }
 
 #[test]
+fn architecture_dialog_opens_with_blank_canvas_by_default() {
+    let mut app = test_app();
+    app.new_document();
+    app.open_architecture_dialog();
+    assert_eq!(
+        app.architecture_dialog.graph.node_count(),
+        0,
+        "新建架构图默认画布应为空"
+    );
+    assert_eq!(app.architecture_dialog.graph.edge_count(), 0);
+    assert!(
+        app.architecture_dialog.mermaid_text.is_empty(),
+        "新建架构图不应预填 Mermaid 示例"
+    );
+    // 空图直接确认不会写入空块，并给出提示。
+    app.confirm_architecture_dialog();
+    assert!(
+        app.doc.source().trim().is_empty(),
+        "空画布不应插入空架构图块"
+    );
+    assert!(app.status.contains("至少需要一个节点"), "{}", app.status);
+    assert!(app.architecture_dialog.open, "确认失败时窗口应保持打开");
+}
+
+#[test]
 fn architecture_dialog_writes_architecture_block() {
     let mut app = test_app();
     app.new_document();
     app.open_architecture_dialog();
+    app.architecture_dialog.graph.add_node(
+        egui::vec2(120.0, 120.0),
+        "节点",
+        markd_ui_architecture::NodeShape::Rounded,
+    );
     app.confirm_architecture_dialog();
 
     let src = app.doc.source();
@@ -872,6 +906,11 @@ fn architecture_dialog_edits_existing_block_in_place() {
     let mut app = test_app();
     app.new_document();
     app.open_architecture_dialog();
+    app.architecture_dialog.graph.add_node(
+        egui::vec2(120.0, 120.0),
+        "节点",
+        markd_ui_architecture::NodeShape::Rounded,
+    );
     app.confirm_architecture_dialog();
     let before = app.doc.blocks.len();
     let idx = app
@@ -890,7 +929,7 @@ fn architecture_dialog_edits_existing_block_in_place() {
         .expect("应找到架构图块");
 
     app.open_architecture_dialog_for(idx);
-    assert_eq!(app.architecture_dialog.graph.node_count(), 5);
+    assert_eq!(app.architecture_dialog.graph.node_count(), 1);
     let id = app.architecture_dialog.graph.nodes().next().unwrap().0;
     if let Some(node) = app.architecture_dialog.graph.node_mut(id) {
         node.text = "新客户端".to_string();
@@ -6623,7 +6662,7 @@ fn architecture_double_click_table_cell_edits_and_commits() {
 
 /// 模板按钮：用 layout-2-line 矢量图（上半图标下半文字），点击弹占位窗。
 #[test]
-fn architecture_template_button_opens_placeholder_dialog() {
+fn architecture_template_button_opens_browser_dialog() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -6661,15 +6700,92 @@ fn architecture_template_button_opens_placeholder_dialog() {
 
     assert!(
         app.architecture_dialog.template_dialog,
-        "点击模板按钮应打开占位弹窗"
+        "点击模板按钮应打开模板选择弹窗"
     );
-    // 占位弹窗渲染出提示文字。
-    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let has_hint = shapes.iter().any(|cs| match &cs.shape {
-        egui::Shape::Text(t) => t.galley.text().contains("模板功能开发中"),
-        _ => false,
-    });
-    assert!(has_hint, "占位弹窗应显示开发中提示");
+    let has_text = |shapes: &[egui::epaint::ClippedShape], needle: &str| {
+        shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) => t.galley.text().contains(needle),
+            _ => false,
+        })
+    };
+    let find_text = |shapes: &[egui::epaint::ClippedShape], needle: &str| {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == needle => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..2 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    assert!(has_text(&shapes, "插入模板"), "弹窗应显示标题");
+    assert!(has_text(&shapes, "推荐模板"), "左栏应有分类");
+    assert!(has_text(&shapes, "社区精选"), "左栏应有社区精选");
+    assert!(
+        has_text(&shapes, "业务战略执行模型BEM"),
+        "默认分类应展示示例卡片"
+    );
+
+    // 点击左栏「通用」展开并切到「流程图」。
+    let general = find_text(&shapes, "通用").expect("应找到通用分类");
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(general, true)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(general, false)],
+    );
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..2 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    assert!(has_text(&shapes, "流程图"), "点击通用应展开子分类");
+    assert!(
+        has_text(&shapes, "审批流程图"),
+        "点击分类后应显示该分类的示例"
+    );
+
+    // 点击示例卡片：替换画布并关闭弹窗。
+    let card = find_text(&shapes, "审批流程图").expect("应找到示例卡片标题");
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(card, true)]);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(card, false)],
+    );
+    assert!(
+        !app.architecture_dialog.template_dialog,
+        "选中模板后应关闭弹窗"
+    );
+    assert!(
+        app.architecture_dialog.graph.node_count() >= 4,
+        "应把模板节点写入画布"
+    );
+    assert!(
+        app.architecture_dialog.image_notice.is_some(),
+        "应提示已应用模板"
+    );
+}
+
+#[test]
+fn architecture_template_catalog_is_complete_and_parseable() {
+    for cat in crate::app::dialogs::architecture::template_debug_categories() {
+        assert!(!cat.1.is_empty(), "分类 {} 至少应有一个示例", cat.0);
+        for (title, source) in cat.1 {
+            let g = markd_ui_architecture::ArchitectureGraph::from_source(source);
+            assert!(g.node_count() >= 2, "示例「{title}」应能解析出节点");
+        }
+    }
 }
 
 /// 公式按钮：用 tex.svg 上下布局，标签「公式」，点击弹源码+预览窗，插入生成公式节点。
@@ -8789,7 +8905,7 @@ fn architecture_lock_dropdown_has_three_groups_and_one_click_lock() {
     );
 }
 
-/// 替换形状按钮：左图标 + 「替换形状」+ 倒三角；下拉为 4 列基本图形网格，
+/// 替换形状按钮：左图标 + 「替换」+ 倒三角；下拉为 4 列基本图形网格，
 /// 点击图形应替换选中节点的形状（正方形会同步调整为正圆/正方尺寸）。
 #[test]
 fn architecture_replace_shape_dropdown_applies_basic_shape() {
@@ -8851,11 +8967,11 @@ fn architecture_replace_shape_dropdown_applies_basic_shape() {
     for _ in 0..10 {
         let (shapes, _) =
             run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
-        if let Some(r) = text_rect(&shapes, "替换形状") {
+        if let Some(r) = text_rect(&shapes, "替换") {
             btn = Some(r);
         }
     }
-    let btn = btn.expect("应能找到「替换形状」按钮");
+    let btn = btn.expect("应能找到「替换」按钮");
     click_at(&ctx, &mut app, &mut frame, btn.center());
     let (shapes, _) =
         run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
@@ -8877,4 +8993,1539 @@ fn architecture_replace_shape_dropdown_applies_basic_shape() {
         "正方形应同步为正方形尺寸"
     );
     let _ = shapes;
+}
+
+#[test]
+fn architecture_timeline_button_opens_template_dialog_and_inserts_vertical_template() {
+    use markd_ui_architecture::ArchitectureGraph;
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 1;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    app.architecture_dialog.graph = ArchitectureGraph::new();
+
+    let text_rect = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<egui::Rect> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(egui::Rect::from_min_size(
+                t.pos + t.galley.rect.min.to_vec2(),
+                t.galley.rect.size(),
+            )),
+            _ => None,
+        })
+    };
+    let click_at =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, pos: egui::Pos2| {
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerMoved(pos)],
+                1600.0,
+            );
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![pointer_button(pos, true)],
+                1600.0,
+            );
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![pointer_button(pos, false)],
+                1600.0,
+            );
+        };
+
+    let mut btn = None;
+    for _ in 0..10 {
+        let (shapes, _) =
+            run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+        if let Some(r) = text_rect(&shapes, "时间线") {
+            btn = Some(r);
+        }
+    }
+    let btn = btn.expect("插入页应能找到「时间线」按钮");
+    click_at(&ctx, &mut app, &mut frame, btn.center());
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    assert!(
+        app.architecture_dialog.timeline_dialog.is_some(),
+        "点击时间线应打开模板弹窗"
+    );
+    assert!(text_rect(&shapes, "插入时间线").is_some());
+    assert!(text_rect(&shapes, "水平时间线").is_some());
+    assert!(text_rect(&shapes, "垂直时间线").is_some());
+    assert!(text_rect(&shapes, "同时打开时间线相关图库").is_some());
+
+    // 点击「垂直时间线」第一张卡片（标题下方 8px 间距 + 半张卡片高度）。
+    let v_heading = text_rect(&shapes, "垂直时间线").expect("应有垂直时间线分组标题");
+    let card = egui::pos2(v_heading.left() + 151.0, v_heading.bottom() + 8.0 + 64.0);
+    click_at(&ctx, &mut app, &mut frame, card);
+    assert_eq!(
+        app.architecture_dialog
+            .timeline_dialog
+            .as_ref()
+            .map(|s| s.selected),
+        Some(crate::app::dialogs::architecture::TimelineTemplate::VerticalPlain),
+        "点击垂直时间线第一张卡片应选中经典垂直时间线"
+    );
+
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    let ok = text_rect(&shapes, "确定").expect("应有确定按钮");
+    click_at(&ctx, &mut app, &mut frame, ok.center());
+    assert!(
+        app.architecture_dialog.timeline_dialog.is_none(),
+        "确定后应关闭弹窗"
+    );
+    let graph = &app.architecture_dialog.graph;
+    assert!(
+        graph.node_count() >= 7,
+        "垂直时间线应插入轴点、日期与说明节点"
+    );
+    assert!(graph.edge_count() >= 2, "垂直时间线轴点之间应有连接线");
+    assert!(
+        graph.nodes().any(|(_, n)| n.text == "2024"),
+        "应插入垂直时间线模板的年份内容"
+    );
+    assert!(
+        app.architecture_dialog.library_open,
+        "默认勾选时应打开时间线相关图库"
+    );
+}
+
+#[test]
+fn architecture_timeline_templates_survive_source_roundtrip() {
+    use markd_ui_architecture::ArchitectureGraph;
+    for template in crate::app::dialogs::architecture::TimelineTemplate::ALL_HORIZONTAL
+        .into_iter()
+        .chain(crate::app::dialogs::architecture::TimelineTemplate::ALL_VERTICAL)
+    {
+        let graph = template.build_graph();
+        assert!(
+            graph.node_count() >= 8,
+            "{:?} 应包含多个排好版的节点",
+            template
+        );
+        assert!(graph.edge_count() >= 2, "{:?} 应包含连接线", template);
+        let source = graph.to_source();
+        let parsed = ArchitectureGraph::from_source(&source);
+        assert_eq!(
+            parsed.node_count(),
+            graph.node_count(),
+            "{:?} 节点往返丢失",
+            template
+        );
+        assert_eq!(
+            parsed.edge_count(),
+            graph.edge_count(),
+            "{:?} 连线往返丢失",
+            template
+        );
+    }
+}
+
+#[test]
+fn architecture_vector_text_button_opens_dialog_and_inserts_styled_text() {
+    use markd_ui_architecture::{ArchitectureGraph, NodeShape};
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 1;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    app.architecture_dialog.graph = ArchitectureGraph::new();
+
+    let text_rect = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<egui::Rect> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(egui::Rect::from_min_size(
+                t.pos + t.galley.rect.min.to_vec2(),
+                t.galley.rect.size(),
+            )),
+            _ => None,
+        })
+    };
+    let click_at =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, pos: egui::Pos2| {
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerMoved(pos)],
+                1600.0,
+            );
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![pointer_button(pos, true)],
+                1600.0,
+            );
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![pointer_button(pos, false)],
+                1600.0,
+            );
+        };
+
+    let mut btn = None;
+    for _ in 0..10 {
+        let (shapes, _) =
+            run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+        if let Some(r) = text_rect(&shapes, "矢量文本") {
+            btn = Some(r);
+        }
+    }
+    let btn = btn.expect("插入页应能找到「矢量文本」按钮");
+    click_at(&ctx, &mut app, &mut frame, btn.center());
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    assert!(
+        app.architecture_dialog.vector_text_dialog.is_some(),
+        "点击矢量文本应打开弹窗"
+    );
+    assert!(text_rect(&shapes, "添加矢量文本").is_some());
+    assert!(text_rect(&shapes, "添加文本").is_some());
+    for label in ["B", "I", "U", "X²", "X₂", "取消", "确定"] {
+        assert!(
+            text_rect(&shapes, label).is_some(),
+            "矢量文本弹窗应显示「{label}」控件"
+        );
+    }
+
+    // 输入框打开后自动聚焦，直接输入文字。
+    run_real_frame_stable_ext_with_width(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("矢量文本测试".to_string())],
+        1600.0,
+    );
+    run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    assert_eq!(
+        app.architecture_dialog
+            .vector_text_dialog
+            .as_ref()
+            .map(|s| s.text.as_str()),
+        Some("矢量文本测试"),
+        "输入框应接收键入的文字"
+    );
+
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    let modal_text_rect = |shapes: &[egui::epaint::ClippedShape], label: &str| -> egui::Rect {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(egui::Rect::from_min_size(
+                        t.pos + t.galley.rect.min.to_vec2(),
+                        t.galley.rect.size(),
+                    ))
+                }
+                _ => None,
+            })
+            .find(|r| r.center().y > 300.0)
+            .unwrap_or_else(|| panic!("弹窗内应能找到「{label}」"))
+    };
+    for label in ["B", "U", "X²"] {
+        let r = modal_text_rect(&shapes, label);
+        click_at(&ctx, &mut app, &mut frame, r.center());
+    }
+    let state = app
+        .architecture_dialog
+        .vector_text_dialog
+        .as_ref()
+        .expect("点击字形按钮后弹窗仍打开");
+    assert!(state.bold && state.underline && state.superscript && !state.subscript);
+
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    let ok = text_rect(&shapes, "确定").expect("应有确定按钮");
+    click_at(&ctx, &mut app, &mut frame, ok.center());
+    assert!(
+        app.architecture_dialog.vector_text_dialog.is_none(),
+        "确定后应关闭弹窗"
+    );
+    let (_, node) = app
+        .architecture_dialog
+        .graph
+        .nodes()
+        .next()
+        .expect("确定后应插入一个矢量文本节点");
+    assert_eq!(node.text, "矢量文本测试");
+    assert_eq!(node.shape, NodeShape::Text);
+    assert_eq!(node.style.font_size, Some(36.0));
+    assert!(
+        node.style
+            .font_family
+            .as_deref()
+            .unwrap_or("")
+            .contains("arial")
+    );
+    assert_eq!(node.style.bold, Some(true));
+    assert_eq!(node.style.underline, Some(true));
+    assert_eq!(node.style.superscript, Some(true));
+    assert_eq!(node.style.subscript, Some(false));
+    assert_eq!(
+        node.style.vector_text,
+        Some(true),
+        "矢量文本应标记为轮廓描边绘制"
+    );
+}
+
+#[test]
+fn architecture_comment_button_opens_dialog_and_attaches_comment_to_selected_node() {
+    use markd_ui_architecture::{ArchitectureGraph, NodeShape};
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 1;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    let mut graph = ArchitectureGraph::new();
+    let a = graph.add_node(egui::vec2(180.0, 140.0), "节点A", NodeShape::Rect);
+    graph.node_mut(a).unwrap().size = egui::vec2(160.0, 100.0);
+    app.architecture_dialog.graph = graph;
+    app.architecture_dialog.canvas.clear_selection();
+
+    let text_rect = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<egui::Rect> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(egui::Rect::from_min_size(
+                t.pos + t.galley.rect.min.to_vec2(),
+                t.galley.rect.size(),
+            )),
+            _ => None,
+        })
+    };
+    let click_at =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, pos: egui::Pos2| {
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerMoved(pos)],
+                1600.0,
+            );
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![pointer_button(pos, true)],
+                1600.0,
+            );
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![pointer_button(pos, false)],
+                1600.0,
+            );
+        };
+
+    // 未选中节点时点击评论：不打开弹窗，给出提示。
+    let mut btn = None;
+    for _ in 0..10 {
+        let (shapes, _) =
+            run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+        if let Some(r) = text_rect(&shapes, "评论") {
+            btn = Some(r);
+        }
+    }
+    let btn = btn.expect("插入页应能找到「评论」按钮");
+    click_at(&ctx, &mut app, &mut frame, btn.center());
+    run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    assert!(app.architecture_dialog.comment_dialog.is_none());
+    assert_eq!(
+        app.architecture_dialog.image_notice.as_deref(),
+        Some("请先选中要评论的节点")
+    );
+
+    // 选中节点后再点击评论：弹出「插入评论」输入窗。
+    app.architecture_dialog.canvas.clear_selection();
+    app.architecture_dialog.canvas.selected = Some(a);
+    app.architecture_dialog.canvas.selected_nodes.insert(a);
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    let btn = text_rect(&shapes, "评论").expect("插入页仍应能找到评论按钮");
+    click_at(&ctx, &mut app, &mut frame, btn.center());
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    assert!(
+        app.architecture_dialog.comment_dialog.is_some(),
+        "应打开插入评论弹窗"
+    );
+    assert!(text_rect(&shapes, "插入评论").is_some());
+    assert!(text_rect(&shapes, "发送").is_some());
+
+    run_real_frame_stable_ext_with_width(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("请补充接口说明".to_string())],
+        1600.0,
+    );
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    let send = text_rect(&shapes, "发送").expect("应有发送按钮");
+    click_at(&ctx, &mut app, &mut frame, send.center());
+    assert!(
+        app.architecture_dialog.comment_dialog.is_none(),
+        "发送后应关闭弹窗"
+    );
+    assert_eq!(
+        app.architecture_dialog
+            .graph
+            .node(a)
+            .unwrap()
+            .comment
+            .as_deref(),
+        Some("请补充接口说明")
+    );
+    // 评论应写入源码并在重新解析后保留。
+    let source = app.architecture_dialog.graph.to_source();
+    assert!(source.contains("@comment n0 请补充接口说明"));
+    let parsed = ArchitectureGraph::from_source(&source);
+    assert_eq!(
+        parsed.nodes().next().unwrap().1.comment.as_deref(),
+        Some("请补充接口说明")
+    );
+}
+
+#[test]
+fn architecture_annotation_button_opens_rich_dialog_and_attaches_annotation() {
+    use markd_ui_architecture::{ArchitectureGraph, NodeShape};
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 1;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    let mut graph = ArchitectureGraph::new();
+    let a = graph.add_node(egui::vec2(180.0, 140.0), "节点A", NodeShape::Rect);
+    graph.node_mut(a).unwrap().size = egui::vec2(160.0, 100.0);
+    app.architecture_dialog.graph = graph;
+    app.architecture_dialog.canvas.clear_selection();
+    app.architecture_dialog.canvas.selected = Some(a);
+    app.architecture_dialog.canvas.selected_nodes.insert(a);
+
+    let text_rect = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<egui::Rect> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(egui::Rect::from_min_size(
+                t.pos + t.galley.rect.min.to_vec2(),
+                t.galley.rect.size(),
+            )),
+            _ => None,
+        })
+    };
+    let modal_text_rect = |shapes: &[egui::epaint::ClippedShape], label: &str| -> egui::Rect {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(egui::Rect::from_min_size(
+                        t.pos + t.galley.rect.min.to_vec2(),
+                        t.galley.rect.size(),
+                    ))
+                }
+                _ => None,
+            })
+            .find(|r| r.center().y > 140.0)
+            .unwrap_or_else(|| panic!("弹窗内应能找到「{label}」"))
+    };
+    let click_at =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, pos: egui::Pos2| {
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerMoved(pos)],
+                1600.0,
+            );
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![pointer_button(pos, true)],
+                1600.0,
+            );
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![pointer_button(pos, false)],
+                1600.0,
+            );
+        };
+
+    let mut btn = None;
+    for _ in 0..10 {
+        let (shapes, _) =
+            run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+        if let Some(r) = text_rect(&shapes, "注释") {
+            btn = Some(r);
+        }
+    }
+    let btn = btn.expect("插入页应能找到「注释」按钮");
+    click_at(&ctx, &mut app, &mut frame, btn.center());
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    assert!(
+        app.architecture_dialog.annotation_dialog.is_some(),
+        "应打开插入注释弹窗"
+    );
+    assert!(text_rect(&shapes, "插入注释").is_some());
+    for label in ["B", "I", "U", "S", "取消", "确定"] {
+        let _ = modal_text_rect(&shapes, label);
+    }
+
+    // 输入框默认聚焦，直接输入注释内容。
+    run_real_frame_stable_ext_with_width(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("这是注释".to_string())],
+        1600.0,
+    );
+    run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    assert_eq!(
+        app.architecture_dialog
+            .annotation_dialog
+            .as_ref()
+            .map(|s| s.text.as_str()),
+        Some("这是注释")
+    );
+
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    for label in ["B", "U"] {
+        let r = modal_text_rect(&shapes, label);
+        click_at(&ctx, &mut app, &mut frame, r.center());
+    }
+    let state = app
+        .architecture_dialog
+        .annotation_dialog
+        .as_ref()
+        .expect("弹窗应保持打开");
+    assert!(state.bold && state.underline);
+    // 工具栏输入变化应进入撤销栈，点撤销可回到输入前的内容。
+    assert!(!state.undo.is_empty(), "输入后应有撤销记录");
+
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    let ok = modal_text_rect(&shapes, "确定");
+    click_at(&ctx, &mut app, &mut frame, ok.center());
+    assert!(app.architecture_dialog.annotation_dialog.is_none());
+    let annot = app
+        .architecture_dialog
+        .graph
+        .node(a)
+        .unwrap()
+        .annotation
+        .clone()
+        .expect("节点应挂上注释");
+    assert_eq!(annot.text, "这是注释");
+    assert!(annot.bold && annot.underline);
+    assert_eq!(annot.font_size, Some(10.0));
+
+    // 注释数据写入架构图源码并在重新解析后完整保留。
+    let source = app.architecture_dialog.graph.to_source();
+    assert!(source.contains("@annotation n0 "), "{source}");
+    let parsed = ArchitectureGraph::from_source(&source);
+    let round = parsed
+        .nodes()
+        .next()
+        .unwrap()
+        .1
+        .annotation
+        .clone()
+        .expect("源码应保留注释");
+    assert_eq!(round.text, "这是注释");
+    assert!(round.bold && round.underline);
+    assert_eq!(round.font_size, Some(10.0));
+}
+
+#[test]
+fn architecture_vertical_text_button_opens_dialog_and_inserts_stacked_text() {
+    use markd_ui_architecture::{ArchitectureGraph, NodeShape, TextAlignH, TextDirection};
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 1;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    app.architecture_dialog.graph = ArchitectureGraph::new();
+
+    let text_rect = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<egui::Rect> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(egui::Rect::from_min_size(
+                t.pos + t.galley.rect.min.to_vec2(),
+                t.galley.rect.size(),
+            )),
+            _ => None,
+        })
+    };
+    let modal_text_rect = |shapes: &[egui::epaint::ClippedShape], label: &str| -> egui::Rect {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(egui::Rect::from_min_size(
+                        t.pos + t.galley.rect.min.to_vec2(),
+                        t.galley.rect.size(),
+                    ))
+                }
+                _ => None,
+            })
+            .find(|r| r.center().y > 140.0)
+            .unwrap_or_else(|| panic!("弹窗内应能找到「{label}」"))
+    };
+    let click_at =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, pos: egui::Pos2| {
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerMoved(pos)],
+                1600.0,
+            );
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![pointer_button(pos, true)],
+                1600.0,
+            );
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![pointer_button(pos, false)],
+                1600.0,
+            );
+        };
+
+    let mut btn = None;
+    for _ in 0..10 {
+        let (shapes, _) =
+            run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+        if let Some(r) = text_rect(&shapes, "竖排文本") {
+            btn = Some(r);
+        }
+    }
+    let btn = btn.expect("插入页应能找到「竖排文本」按钮");
+    click_at(&ctx, &mut app, &mut frame, btn.center());
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    assert!(
+        app.architecture_dialog.vertical_text_dialog.is_some(),
+        "应打开添加竖排文本弹窗"
+    );
+    assert!(text_rect(&shapes, "添加竖排文本").is_some());
+
+    run_real_frame_stable_ext_with_width(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("我是竖排".to_string())],
+        1600.0,
+    );
+    run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    let state = app
+        .architecture_dialog
+        .vertical_text_dialog
+        .as_ref()
+        .expect("弹窗应保持打开");
+    assert_eq!(state.text, "我是竖排");
+    assert_eq!(state.align, TextAlignH::Center);
+
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    let b = modal_text_rect(&shapes, "B");
+    click_at(&ctx, &mut app, &mut frame, b.center());
+    assert!(
+        app.architecture_dialog
+            .vertical_text_dialog
+            .as_ref()
+            .unwrap()
+            .bold
+    );
+
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    let ok = modal_text_rect(&shapes, "确定");
+    click_at(&ctx, &mut app, &mut frame, ok.center());
+    assert!(app.architecture_dialog.vertical_text_dialog.is_none());
+    let (id, node) = app
+        .architecture_dialog
+        .graph
+        .nodes()
+        .next()
+        .expect("应插入一个竖排文本节点");
+    assert_eq!(node.shape, NodeShape::Text);
+    assert_eq!(node.text, "我是竖排");
+    assert_eq!(node.style.text_direction, Some(TextDirection::VerticalLtr));
+    assert_eq!(node.style.bold, Some(true));
+    assert_eq!(node.style.h_align, Some(TextAlignH::Center));
+    assert_eq!(node.style.font_size, Some(36.0));
+    assert!(
+        !node.text_auto_size,
+        "竖排文本应固定尺寸，不按一行文字自动撑宽"
+    );
+    assert!(node.size.y > node.size.x * 2.0, "竖排节点应为竖长条");
+    let _ = id;
+
+    // 竖排方向写入架构图源码，重新解析后依然保留。
+    let source = app.architecture_dialog.graph.to_source();
+    assert!(source.contains(" v_ltr "), "{source}");
+    let parsed = ArchitectureGraph::from_source(&source);
+    let restored = parsed.nodes().next().unwrap().1;
+    assert_eq!(restored.text, "我是竖排");
+    assert_eq!(
+        restored.style.text_direction,
+        Some(TextDirection::VerticalLtr)
+    );
+    assert_eq!(restored.style.bold, Some(true));
+}
+
+#[test]
+fn architecture_jump_style_dropdown_updates_logic_and_style() {
+    use markd_ui_architecture::{ArchitectureGraph, JumpLogic, JumpStyle};
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 2;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+
+    assert_eq!(
+        app.architecture_dialog.graph.jump_logic(),
+        JumpLogic::Earlier
+    );
+    assert_eq!(app.architecture_dialog.graph.jump_style(), JumpStyle::Gap);
+
+    let find_text = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<egui::Rect> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t)
+                if t.galley
+                    .text()
+                    .trim_start_matches(|c: char| c == '✓' || c == ' ')
+                    == label =>
+            {
+                Some(t.visual_bounding_rect())
+            }
+            _ => None,
+        })
+    };
+    let click_at =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, pos: egui::Pos2| {
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerMoved(pos)],
+                1600.0,
+            );
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![pointer_button(pos, true)],
+                1600.0,
+            );
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![pointer_button(pos, false)],
+                1600.0,
+            );
+        };
+    let frame_shapes = |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame| {
+        run_real_frame_stable_ext_with_width(ctx, app, frame, vec![], 1600.0).0
+    };
+
+    let mut shapes = Vec::new();
+    for _ in 0..10 {
+        shapes = frame_shapes(&ctx, &mut app, &mut frame);
+    }
+    let jump_btn = find_text(&shapes, "跳线样式").expect("样式页应有「跳线样式」按钮");
+    click_at(&ctx, &mut app, &mut frame, jump_btn.center());
+    let shapes = frame_shapes(&ctx, &mut app, &mut frame);
+    assert!(
+        find_text(&shapes, "设置跳线逻辑").is_some(),
+        "下拉应有「设置跳线逻辑」分组"
+    );
+    assert!(
+        find_text(&shapes, "交点样式").is_some(),
+        "下拉应有「交点样式」分组"
+    );
+    let mut has_checked_earlier = false;
+    for cs in &shapes {
+        if let egui::Shape::Text(t) = &cs.shape {
+            let text = t.galley.text();
+            if text.contains("显示在先添加的线条上") && text.contains('✓') {
+                has_checked_earlier = true;
+            }
+        }
+    }
+    assert!(has_checked_earlier, "默认应勾选「显示在先添加的线条上」");
+    for want in [
+        "无",
+        "显示在水平线条上",
+        "显示在垂直线条上",
+        "显示在后添加的线条上",
+        "显示在先添加的线条上",
+    ] {
+        assert!(find_text(&shapes, want).is_some(), "跳线逻辑应有「{want}」");
+    }
+    for want in ["弧线", "间隙", "正方形", "两面", "三面", "黑点"] {
+        assert!(find_text(&shapes, want).is_some(), "交点样式应有「{want}」");
+    }
+    let horizontal = find_text(&shapes, "显示在水平线条上").expect("应有「显示在水平线条上」");
+    click_at(&ctx, &mut app, &mut frame, horizontal.center());
+    assert_eq!(
+        app.architecture_dialog.graph.jump_logic(),
+        JumpLogic::Horizontal
+    );
+
+    // 重新点开下拉选择交点样式「弧线」。
+    let mut shapes = frame_shapes(&ctx, &mut app, &mut frame);
+    let btn = find_text(&shapes, "跳线样式").expect("应有「跳线样式」按钮");
+    click_at(&ctx, &mut app, &mut frame, btn.center());
+    let shapes = frame_shapes(&ctx, &mut app, &mut frame);
+    let arc = find_text(&shapes, "弧线").expect("应有「弧线」");
+    click_at(&ctx, &mut app, &mut frame, arc.center());
+    assert_eq!(app.architecture_dialog.graph.jump_style(), JumpStyle::Arc);
+
+    // 持久化：非默认值写入源码，往返解析保持一致；默认值不写多余指令。
+    let mut graph = ArchitectureGraph::new();
+    graph.set_jump_logic(JumpLogic::Later);
+    graph.set_jump_style(JumpStyle::Square);
+    let source = graph.to_source();
+    assert!(source.contains("@jump_logic later"), "{source}");
+    assert!(source.contains("@jump_style square"), "{source}");
+    let parsed = ArchitectureGraph::from_source(&source);
+    assert_eq!(parsed.jump_logic(), JumpLogic::Later);
+    assert_eq!(parsed.jump_style(), JumpStyle::Square);
+    assert_eq!(parsed.to_source(), source);
+
+    let mut defaults = ArchitectureGraph::new();
+    assert!(!defaults.to_source().contains("@jump"));
+    defaults.set_jump_logic(JumpLogic::None);
+    let source = defaults.to_source();
+    assert!(source.contains("@jump_logic none"), "{source}");
+    let parsed = ArchitectureGraph::from_source(&source);
+    assert_eq!(parsed.jump_logic(), JumpLogic::None);
+    assert_eq!(parsed.jump_style(), JumpStyle::Gap);
+    for style in JumpStyle::ALL {
+        let mut g = ArchitectureGraph::new();
+        g.set_jump_style(style);
+        let parsed = ArchitectureGraph::from_source(&g.to_source());
+        assert_eq!(parsed.jump_style(), style);
+    }
+}
+
+#[test]
+fn architecture_theme_picker_previews_and_applies_themes() {
+    use markd_ui_architecture::{
+        ArchitectureGraph, ArchitectureStyle, NodeShape, arch_theme_by_id, arch_themes,
+    };
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 2;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+
+    let mut graph = ArchitectureGraph::new();
+    let a = graph.add_node(egui::vec2(120.0, 120.0), "A", NodeShape::Rounded);
+    let n = graph.node_mut(a).unwrap();
+    n.size = egui::vec2(120.0, 60.0);
+    n.style.fill = Some(egui::Color32::from_rgb(250, 200, 100));
+    n.style.stroke = Some(egui::Color32::from_rgb(200, 50, 50));
+    n.style.stroke_width = Some(3.0);
+    n.style.text_color = Some(egui::Color32::WHITE);
+    app.architecture_dialog.graph = graph;
+    app.architecture_dialog.canvas.clear_selection();
+
+    let find_text = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<egui::Rect> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+            _ => None,
+        })
+    };
+    let click_at =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, pos: egui::Pos2| {
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerMoved(pos)],
+                1600.0,
+            );
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![pointer_button(pos, true)],
+                1600.0,
+            );
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![pointer_button(pos, false)],
+                1600.0,
+            );
+        };
+
+    let mut shapes = Vec::new();
+    for _ in 0..10 {
+        let (next, _) =
+            run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+        shapes = next;
+    }
+    for want in ["主题样式", "颜色", "连接线", "文本"] {
+        assert!(
+            find_text(&shapes, want).is_some(),
+            "样式页 Ribbon 应含「{want}」"
+        );
+    }
+
+    // 点开主题下拉：应显示分类与多张主题卡片。
+    let theme_btn = find_text(&shapes, "主题样式").expect("应有主题样式按钮");
+    let btn = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if r.rect.contains(theme_btn.center())
+                    && r.rect.width() >= 60.0
+                    && r.rect.width() <= 72.0
+                    && r.rect.height() >= 70.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.area().partial_cmp(&b.area()).unwrap())
+        .map(|r| r.center())
+        .unwrap_or(theme_btn.center());
+    click_at(&ctx, &mut app, &mut frame, btn);
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    for want in [
+        "全部",
+        "商务风",
+        "工程风",
+        "时尚风",
+        "简约风",
+        "当前：默认主题",
+    ] {
+        assert!(
+            find_text(&shapes, want).is_some(),
+            "主题下拉应显示分类/当前状态「{want}」"
+        );
+    }
+    let card_rects = |shapes: &[egui::epaint::ClippedShape]| -> Vec<egui::Rect> {
+        let mut rects: Vec<egui::Rect> = shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r)
+                    if (r.rect.width() - 84.0).abs() < 0.5
+                        && (r.rect.height() - 58.0).abs() < 0.5 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        rects.sort_by(|a, b| {
+            a.top()
+                .partial_cmp(&b.top())
+                .unwrap()
+                .then(a.left().partial_cmp(&b.left()).unwrap())
+        });
+        rects.dedup_by(|a, b| a.center().distance(b.center()) < 1.0);
+        rects
+    };
+    let total_cards = card_rects(&shapes).len();
+    assert!(
+        total_cards >= 24,
+        "全部主题应平铺多张预览卡片，实际 {total_cards}"
+    );
+    // 分类筛选：点「工程风」后只剩工程风主题的卡片。
+    let cat = find_text(&shapes, "工程风").expect("应有「工程风」分类");
+    click_at(&ctx, &mut app, &mut frame, cat.center());
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    let eng_cards = card_rects(&shapes).len();
+    assert_eq!(eng_cards, 7, "工程风分类应只显示工程风主题卡片");
+
+    // 切换分类到「全部」后点击第二张卡片（商务蓝）：主题应用并写入源码。
+    let all = find_text(&shapes, "全部").expect("应有「全部」分类");
+    click_at(
+        &ctx,
+        &mut app,
+        &mut frame,
+        all.center() + egui::vec2(8.0, 0.0),
+    );
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    let cards = card_rects(&shapes);
+    assert!(cards.len() >= 2, "全部主题应含默认主题 + 商务蓝");
+    click_at(&ctx, &mut app, &mut frame, cards[1].center());
+    run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+
+    assert_eq!(app.architecture_dialog.graph.theme_id(), Some("biz-blue"));
+    let node = app.architecture_dialog.graph.node(a).unwrap();
+    assert!(node.style.fill.is_none(), "应用主题应清除节点填充色覆盖");
+    assert!(node.style.stroke.is_none());
+    assert!(node.style.stroke_width.is_none());
+    assert!(node.style.text_color.is_none());
+
+    // 源码首行带 @theme，往返解析保持一致。
+    let source = app.architecture_dialog.graph.to_source();
+    assert!(
+        source.starts_with("@theme biz-blue\n"),
+        "源码应以 @theme 开头：{source}"
+    );
+    let parsed = ArchitectureGraph::from_source(&source);
+    assert_eq!(parsed.theme_id(), Some("biz-blue"));
+    assert_eq!(parsed.to_source(), source);
+
+    // 应用后样式字段应取主题配色，可再次换主题。
+    let style = ArchitectureStyle::default();
+    let theme = arch_theme_by_id("biz-blue").unwrap();
+    let mut applied = style;
+    applied.apply_theme(theme);
+    assert_eq!(applied.background, theme.background);
+    assert_eq!(applied.shape_fill, theme.shape_fill);
+    assert_eq!(applied.shape_stroke, theme.shape_stroke);
+    assert_eq!(applied.line, theme.line);
+    assert_eq!(applied.text, theme.text);
+    app.architecture_dialog
+        .apply_theme_pick(crate::app::dialogs::architecture::ThemePick::Theme(
+            arch_theme_by_id("dark-night-blue").unwrap(),
+        ));
+    assert_eq!(
+        app.architecture_dialog.graph.theme_id(),
+        Some("dark-night-blue")
+    );
+    assert!(arch_themes().len() >= 24, "应提供足够多的内置主题");
+
+    // 恢复默认主题：清空 @theme 并给出提示。
+    app.architecture_dialog
+        .apply_theme_pick(crate::app::dialogs::architecture::ThemePick::Default);
+    assert_eq!(app.architecture_dialog.graph.theme_id(), None);
+    assert!(
+        !app.architecture_dialog
+            .graph
+            .to_source()
+            .contains("@theme ")
+    );
+    assert!(
+        app.architecture_dialog
+            .image_notice
+            .as_deref()
+            .is_some_and(|s| s.contains("默认主题")),
+        "应提示已恢复默认主题"
+    );
+}
+
+#[test]
+fn architecture_beautify_dropdown_has_four_actions_and_all_work() {
+    use markd_ui_architecture::{ArchitectureGraph, ArchitectureStyle, NodeShape, TextAlignH};
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    app.architecture_dialog.detached = false;
+    app.architecture_dialog.ribbon_tab = 2;
+    app.architecture_dialog.library_open = false;
+    app.architecture_dialog.drawer_open = false;
+    let mut graph = ArchitectureGraph::new();
+    let a = graph.add_node(egui::vec2(300.0, 300.0), "A", NodeShape::Rounded);
+    let b = graph.add_node(egui::vec2(50.0, 80.0), "B", NodeShape::Rect);
+    let c = graph.add_node(egui::vec2(500.0, 120.0), "C", NodeShape::Rounded);
+    let d = graph.add_node(egui::vec2(220.0, 520.0), "D", NodeShape::Rect);
+    for id in [a, b, c, d] {
+        let n = graph.node_mut(id).unwrap();
+        n.size = egui::vec2(120.0, 60.0);
+    }
+    app.architecture_dialog.graph = graph;
+    app.architecture_dialog.canvas.clear_selection();
+
+    let find_text = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<egui::Rect> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(egui::Rect::from_min_size(
+                t.pos + t.galley.rect.min.to_vec2(),
+                t.galley.rect.size(),
+            )),
+            _ => None,
+        })
+    };
+    let click_at =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, pos: egui::Pos2| {
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerMoved(pos)],
+                1600.0,
+            );
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![pointer_button(pos, true)],
+                1600.0,
+            );
+            run_real_frame_stable_ext_with_width(
+                ctx,
+                app,
+                frame,
+                vec![pointer_button(pos, false)],
+                1600.0,
+            );
+        };
+
+    let mut btn = None;
+    for _ in 0..10 {
+        let (shapes, _) =
+            run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+        if let Some(r) = find_text(&shapes, "一键美化") {
+            btn = Some(r);
+        }
+    }
+    let btn = btn.expect("样式页应能找到「一键美化」按钮");
+    click_at(&ctx, &mut app, &mut frame, btn.center());
+    let (shapes, _) =
+        run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    let layout_item = find_text(&shapes, "一键调整布局").expect("下拉应有「一键调整布局」");
+    assert!(
+        find_text(&shapes, "批量替换颜色").is_some(),
+        "下拉应有「批量替换颜色」"
+    );
+    assert!(
+        find_text(&shapes, "一键整理").is_some(),
+        "下拉应有「一键整理」"
+    );
+
+    // 通过下拉菜单真实点击「一键调整布局」，节点应被排成 2×2 网格。
+    click_at(&ctx, &mut app, &mut frame, layout_item.center());
+    run_real_frame_stable_ext_with_width(&ctx, &mut app, &mut frame, vec![], 1600.0);
+    let pos: Vec<egui::Vec2> = [a, b, c, d]
+        .iter()
+        .map(|id| app.architecture_dialog.graph.node(*id).unwrap().pos)
+        .collect();
+    let ys = pos.iter().filter(|p| (p.y - pos[0].y).abs() < 0.01).count();
+    assert_eq!(ys, 2, "4 个节点应排成两行两列：{pos:?}");
+    assert!(pos.iter().all(|p| p.x.fract() == 0.0 && p.y.fract() == 0.0));
+
+    // 1) 一键美化：所有节点获得统一风格的配色/圆角，且并非同一个颜色。
+    let style = ArchitectureStyle::default();
+    let beautified = app.architecture_dialog.apply_beautify();
+    assert_eq!(beautified, 4);
+    let fill_a = app
+        .architecture_dialog
+        .graph
+        .node(a)
+        .unwrap()
+        .style
+        .fill
+        .unwrap();
+    let fill_b = app
+        .architecture_dialog
+        .graph
+        .node(b)
+        .unwrap()
+        .style
+        .fill
+        .unwrap();
+    assert_ne!(fill_a, fill_b, "相邻节点应有不同配色");
+    let node_a = app.architecture_dialog.graph.node(a).unwrap();
+    assert_eq!(node_a.style.corner_radius, Some(10.0));
+    assert_eq!(node_a.style.stroke_width, Some(1.5));
+    assert!(node_a.style.shadow.is_some());
+
+    // 2) 批量替换颜色：打开弹窗能收集到图中的颜色，替换后节点填充色更新。
+    app.architecture_dialog.open_replace_color_dialog(&style);
+    {
+        let state = app
+            .architecture_dialog
+            .replace_color_dialog
+            .as_ref()
+            .expect("应打开批量替换颜色弹窗");
+        assert!(!state.colors.is_empty(), "应收集到图中使用的颜色");
+        assert!(state.colors.iter().any(|(c, _)| *c == fill_a));
+    }
+    {
+        let state = app
+            .architecture_dialog
+            .replace_color_dialog
+            .as_mut()
+            .unwrap();
+        state.target = Some(fill_a);
+        state.replacement = egui::Color32::from_rgb(1, 2, 3);
+        state.replace_fill = true;
+        state.replace_stroke = false;
+        state.replace_text = false;
+        state.selected_only = false;
+    }
+    let state = app
+        .architecture_dialog
+        .replace_color_dialog
+        .clone()
+        .unwrap();
+    let replaced = app
+        .architecture_dialog
+        .apply_color_replacement(&state, &style);
+    assert!(replaced >= 1);
+    assert_eq!(
+        app.architecture_dialog.graph.node(a).unwrap().style.fill,
+        Some(egui::Color32::from_rgb(1, 2, 3))
+    );
+    app.architecture_dialog.replace_color_dialog = None;
+
+    // 3) 一键整理：仅选中同一行两个节点，顶边对齐并保持 48 的水平间距。
+    app.architecture_dialog.canvas.selected_nodes.clear();
+    app.architecture_dialog.canvas.selected_nodes.insert(a);
+    app.architecture_dialog.canvas.selected_nodes.insert(b);
+    if let Some(na) = app.architecture_dialog.graph.node_mut(a) {
+        na.pos = egui::vec2(100.0, 100.0);
+    }
+    if let Some(nb) = app.architecture_dialog.graph.node_mut(b) {
+        nb.pos = egui::vec2(330.0, 112.0);
+    }
+    app.architecture_dialog.apply_tidy_up();
+    let pa = app.architecture_dialog.graph.node(a).unwrap().pos;
+    let pb = app.architecture_dialog.graph.node(b).unwrap().pos;
+    assert_eq!(pa.y, pb.y, "同行节点应顶对齐");
+    // 按 x 排序后两点水平间距应为 节点宽 120 + 间距 48。
+    let xs = [pa.x.min(pb.x), pa.x.max(pb.x)];
+    assert!(
+        (xs[1] - xs[0] - 168.0).abs() < 0.01,
+        "水平间距应为 48：{pa:?} {pb:?}"
+    );
+
+    // 4) 样式页的字体/字形相关状态不受这些操作影响（占位确认文本方向保持默认）。
+    assert_eq!(
+        app.architecture_dialog.graph.node(a).unwrap().style.h_align,
+        None
+    );
+    let _ = TextAlignH::Left;
+}
+
+/// 「画布」页签：8 个功能盒子齐全，点击开关/弹窗生效。
+#[test]
+fn architecture_canvas_tab_renders_eight_buttons_and_actions() {
+    use markd_ui_architecture::ArchitectureGraph;
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    let d = &mut app.architecture_dialog;
+    d.detached = false;
+    d.ribbon_tab = 3;
+    d.library_open = false;
+    d.drawer_open = false;
+    d.graph = ArchitectureGraph::new();
+
+    let text_pos = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let click = |ctx: &egui::Context,
+                 app: &mut MarkdApp,
+                 frame: &mut eframe::Frame,
+                 pos: egui::Pos2| {
+        run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(pos, true)]);
+        run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(pos, false)]);
+    };
+
+    let mut shapes = Vec::new();
+    for _ in 0..4 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    for want in [
+        "画布大小",
+        "背景颜色",
+        "显示网格",
+        "网格大小",
+        "显示跨线",
+        "显示打印分隔线",
+        "水印设置",
+        "风格配色",
+    ] {
+        assert!(
+            text_pos(&shapes, want).is_some(),
+            "画布页应含功能按钮「{want}」"
+        );
+    }
+
+    // 显示网格：点击后关闭网格绘制，再点恢复。
+    let grid_pos = text_pos(&shapes, "显示网格").expect("显示网格按钮");
+    click(&ctx, &mut app, &mut frame, grid_pos);
+    let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    shapes = next;
+    assert!(!app.architecture_dialog.canvas.show_grid, "点击应关闭显示网格");
+    let grid_pos = text_pos(&shapes, "显示网格").expect("显示网格按钮");
+    click(&ctx, &mut app, &mut frame, grid_pos);
+    let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    shapes = next;
+    assert!(app.architecture_dialog.canvas.show_grid, "再次点击应恢复显示网格");
+
+    // 显示打印分隔线：开关同步到画布状态。
+    let print_pos = text_pos(&shapes, "显示打印分隔线").expect("打印分隔线按钮");
+    click(&ctx, &mut app, &mut frame, print_pos);
+    assert!(
+        app.architecture_dialog.canvas.show_print_breaks,
+        "点击应开启打印分隔线"
+    );
+
+    // 显示跨线：默认开启（Earlier），点击后跳线逻辑变为 None。
+    assert_ne!(
+        app.architecture_dialog.graph.jump_logic(),
+        markd_ui_architecture::JumpLogic::None
+    );
+    let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    shapes = next;
+    let cross_pos = text_pos(&shapes, "显示跨线").expect("显示跨线按钮");
+    click(&ctx, &mut app, &mut frame, cross_pos);
+    assert_eq!(
+        app.architecture_dialog.graph.jump_logic(),
+        markd_ui_architecture::JumpLogic::None,
+        "点击显示跨线应关闭跳线"
+    );
+
+    // 画布大小：点击打开居中模态弹窗，确认后写入页面尺寸并显示页面边框。
+    let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    shapes = next;
+    let size_pos = text_pos(&shapes, "画布大小").expect("画布大小按钮");
+    click(&ctx, &mut app, &mut frame, size_pos);
+    assert!(app.architecture_dialog.canvas_size_dialog, "应打开画布大小弹窗");
+    let mut modal_shapes = Vec::new();
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        modal_shapes = next;
+    }
+    assert!(
+        text_pos(&modal_shapes, "自定义尺寸（像素）").is_some(),
+        "画布大小弹窗应显示预设与自定义尺寸"
+    );
+
+    // 水印设置：打开弹窗，确认后水印写入画布。
+    app.architecture_dialog.canvas_size_dialog = false;
+    app.architecture_dialog.canvas_watermark_draft = Default::default();
+    app.architecture_dialog.open_canvas_watermark_dialog();
+    let mut wm_shapes = Vec::new();
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        wm_shapes = next;
+    }
+    assert!(
+        text_pos(&wm_shapes, "显示画布水印").is_some(),
+        "水印弹窗应显示开关与设置项"
+    );
+}
+
+/// 导出页：11 个导出按钮齐全；点击打开配置弹窗；无选中时「导出所选图形」禁用。
+#[test]
+fn architecture_export_tab_buttons_open_config_modal() {
+    use crate::app::dialogs::architecture::ExportKind;
+    use markd_ui_architecture::{ArchitectureGraph, NodeShape};
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    let d = &mut app.architecture_dialog;
+    d.detached = false;
+    d.ribbon_tab = 4;
+    d.library_open = false;
+    d.drawer_open = false;
+    d.graph = ArchitectureGraph::new();
+    d.canvas.selected_nodes.clear();
+    d.canvas.selected_edge = None;
+    d.canvas.selected_group = None;
+
+    let text_pos = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let click = |ctx: &egui::Context,
+                 app: &mut MarkdApp,
+                 frame: &mut eframe::Frame,
+                 pos: egui::Pos2| {
+        run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(pos, true)]);
+        run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(pos, false)]);
+    };
+
+    let mut shapes = Vec::new();
+    for _ in 0..4 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    for want in [
+        "PNG",
+        "JPG",
+        "POS文件",
+        "VISIO文件",
+        "Word (.docx)",
+        "PPT (.pptx)",
+        "HTML",
+        "高清PDF",
+        "SVG",
+        "导出所选图形",
+        "高清PNG",
+    ] {
+        assert!(
+            text_pos(&shapes, want).is_some(),
+            "导出页应含导出按钮「{want}」"
+        );
+    }
+
+    // 没有选中内容时点击「导出所选图形」不打开弹窗。
+    let sel_pos = text_pos(&shapes, "导出所选图形").expect("导出所选图形按钮");
+    click(&ctx, &mut app, &mut frame, sel_pos);
+    assert!(
+        app.architecture_dialog.export_dialog.is_none(),
+        "无选中时导出所选图形应禁用"
+    );
+
+    // 点击 PNG：打开对应配置弹窗。
+    let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    shapes = next;
+    let png_pos = text_pos(&shapes, "PNG").expect("PNG 按钮");
+    click(&ctx, &mut app, &mut frame, png_pos);
+    let state = app
+        .architecture_dialog
+        .export_dialog
+        .as_ref()
+        .expect("点击 PNG 应打开导出配置弹窗");
+    assert_eq!(state.kind, ExportKind::Png);
+    let mut modal_shapes = Vec::new();
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        modal_shapes = next;
+    }
+    for want in ["导出属性 · PNG", "图片倍率", "边距", "透明背景"] {
+        assert!(
+            modal_shapes.iter().any(|cs| match &cs.shape {
+                egui::Shape::Text(t) => t.galley.text().contains(want),
+                _ => false,
+            }),
+            "PNG 导出弹窗应显示「{want}」"
+        );
+    }
+    app.architecture_dialog.export_dialog = None;
+
+    // 选中节点后，「导出所选图形」可打开弹窗并显示选中数量。
+    let id = app
+        .architecture_dialog
+        .graph
+        .add_node(egui::vec2(40.0, 40.0), "节点", NodeShape::Rounded);
+    app.architecture_dialog.canvas.selected_nodes.insert(id);
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let sel_pos = text_pos(&shapes, "导出所选图形").expect("导出所选图形按钮");
+    click(&ctx, &mut app, &mut frame, sel_pos);
+    let state = app
+        .architecture_dialog
+        .export_dialog
+        .as_ref()
+        .expect("有选中时导出所选图形应打开弹窗");
+    assert_eq!(state.kind, ExportKind::Selection);
+}
+
+/// 架构图操作提示改为底部轻提示浮层：显示一下即自动消失，不再在 Ribbon 下方常驻一行红字。
+#[test]
+fn architecture_notice_shows_as_toast_and_auto_dismisses() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.open_architecture_dialog();
+    let d = &mut app.architecture_dialog;
+    d.detached = false;
+    d.ribbon_tab = 1;
+    d.library_open = false;
+    d.drawer_open = false;
+    d.image_notice = Some("已应用模板「订单处理流程」".to_string());
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let has_toast = shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::Text(t) => t.galley.text() == "已应用模板「订单处理流程」",
+        _ => false,
+    });
+    assert!(has_toast, "提示应以浮层文字画出");
+    assert!(
+        app.architecture_dialog.image_notice.is_some(),
+        "1.5 秒内提示仍在显示"
+    );
+
+    // 模拟已经超过 1.5 秒：下一帧自动清掉提示，文字也不再绘制。
+    app.architecture_dialog.notice_at = Some(-100.0);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        app.architecture_dialog.image_notice.is_none(),
+        "超过 1.5 秒后提示应自动消失"
+    );
+    let has_toast = shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::Text(t) => t.galley.text() == "已应用模板「订单处理流程」",
+        _ => false,
+    });
+    assert!(!has_toast, "自动消失后不应再绘制提示文字");
 }

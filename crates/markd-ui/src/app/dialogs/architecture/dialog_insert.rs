@@ -72,11 +72,18 @@ impl ArchitectureDialog {
             .id_salt("architecture_library_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let force_smart_open = self.library_force_smart_open;
                 for category in shape_library(style) {
+                    let force_open = if force_smart_open && category.name == "智能图形" {
+                        Some(true)
+                    } else {
+                        None
+                    };
                     egui::CollapsingHeader::new(category.name)
                         .default_open(
                             category.name == "基本图形形状" || category.name == "基本流程图形状",
                         )
+                        .open(force_open)
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(RIBBON_GAP, RIBBON_GAP);
                             ui.horizontal_wrapped(|ui| {
@@ -160,6 +167,7 @@ impl ArchitectureDialog {
                         });
                 }
             });
+        self.library_force_smart_open = false;
     }
 
     /// 标签下方的 Ribbon 功能行：图形化按钮 + 中文标签，和主工具栏同一视觉语言。
@@ -289,6 +297,31 @@ impl ArchitectureDialog {
             }
             InsertKind::Watermark => {
                 self.watermark = text.trim().to_string();
+            }
+            InsertKind::VectorText => {
+                self.insert_vector_text(VectorTextDialogState {
+                    text: text.to_string(),
+                    ..Default::default()
+                });
+            }
+            InsertKind::VerticalText => {
+                self.insert_vertical_text(VerticalTextDialogState {
+                    text: text.to_string(),
+                    ..Default::default()
+                });
+            }
+            InsertKind::Annotation => {
+                // 兼容旧调用路径：直接为当前选中节点写入一条默认注释。
+                if let Some(id) = self
+                    .canvas
+                    .selected
+                    .or_else(|| self.canvas.selected_nodes.iter().next().copied())
+                    && let Some(node) = self.graph.node_mut(id)
+                {
+                    let mut annotation = markd_ui_architecture::ArchAnnotation::default();
+                    annotation.text = text.to_string();
+                    node.annotation = Some(annotation);
+                }
             }
         }
         self.insert_kind = None;
@@ -453,31 +486,6 @@ impl ArchitectureDialog {
         } else if !cancel && window_open {
             state.source = source;
             self.latex_dialog = Some(state);
-        }
-    }
-
-    /// 模板按钮弹窗：暂时占位，业务后续补充。
-    pub(crate) fn draw_template_modal(&mut self, ctx: &egui::Context) {
-        if !self.template_dialog {
-            return;
-        }
-        let mut window_open = true;
-        let mut close = false;
-        egui::Window::new("模板")
-            .id(egui::Id::NULL.with("markd_architecture_template"))
-            .open(&mut window_open)
-            .collapsible(false)
-            .resizable(false)
-            .default_size(egui::vec2(300.0, 160.0))
-            .show(ctx, |ui| {
-                ui.label("模板功能开发中，敬请期待。");
-                ui.separator();
-                if ui.button("关闭").clicked() {
-                    close = true;
-                }
-            });
-        if close || !window_open {
-            self.template_dialog = false;
         }
     }
 

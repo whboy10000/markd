@@ -12,6 +12,7 @@ mod paint_arrows;
 mod paint_nodes;
 mod paint_scene;
 mod state;
+pub(crate) mod vector_text;
 
 pub use font::ARCH_FONT_NAMES;
 pub(crate) use font::arch_font_family;
@@ -333,6 +334,36 @@ struct ContextMenuState {
     target: ContextTarget,
 }
 
+/// 画布水印设置：斜向平铺的半透明文字。
+#[derive(Clone, Debug, PartialEq)]
+pub struct CanvasWatermark {
+    /// 是否显示水印。
+    pub enabled: bool,
+    /// 水印文字。
+    pub text: String,
+    /// 字号（屏幕基准像素，随缩放变化）。
+    pub size: f32,
+    /// 水印颜色（不透明，绘制时叠加 opacity）。
+    pub color: Color32,
+    /// 不透明度 0..=1。
+    pub opacity: f32,
+    /// 旋转角度（度）。
+    pub angle: f32,
+}
+
+impl Default for CanvasWatermark {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            text: String::new(),
+            size: 36.0,
+            color: Color32::from_rgb(100, 116, 139),
+            opacity: 0.18,
+            angle: -30.0,
+        }
+    }
+}
+
 /// 架构图画布的全部交互状态。与数据模型分离，方便撤销/重开时只重置视图。
 #[derive(Clone, Debug)]
 pub struct ArchitectureCanvas {
@@ -396,6 +427,20 @@ pub struct ArchitectureCanvas {
     pub minimap_open: bool,
     /// 画布底纹。
     pub background: CanvasBackground,
+    /// 是否显示网格/底纹；关闭后只保留纯底色。
+    pub show_grid: bool,
+    /// 网格间距（世界坐标像素），画布底纹与网格吸附共用。
+    pub grid_step: f32,
+    /// 自定义画布底色；None=跟随当前主题背景色。
+    pub background_color: Option<Color32>,
+    /// 页面尺寸（世界坐标像素），用于画布大小边框与打印分隔线。
+    pub page_size: Vec2,
+    /// 是否显示页面边框（设置画布大小后显示）。
+    pub show_page_border: bool,
+    /// 是否显示打印分隔线（按页面尺寸循环的虚线）。
+    pub show_print_breaks: bool,
+    /// 画布水印。
+    pub watermark: CanvasWatermark,
     drag: Option<DragState>,
     link: Option<LinkState>,
     editing: Option<TextEditState>,
@@ -476,6 +521,13 @@ impl Default for ArchitectureCanvas {
             grid_snap_enabled: false,
             minimap_open: false,
             background: CanvasBackground::Grid,
+            show_grid: true,
+            grid_step: 20.0,
+            background_color: None,
+            page_size: vec2(1123.0, 794.0),
+            show_page_border: false,
+            show_print_breaks: false,
+            watermark: CanvasWatermark::default(),
             drag: None,
             link: None,
             editing: None,

@@ -171,14 +171,15 @@ impl ArchitectureDialog {
         &mut self,
         ui: &mut egui::Ui,
         style: &markd_ui_architecture::ArchitectureStyle,
-        export_status: &mut Option<String>,
+        _export_status: &mut Option<String>,
         config: &crate::workspace::Config,
     ) {
         let button_count: usize = match self.ribbon_tab {
             0 => 8,
             1 => 15,
-            2 => 7,
-            3 => 5,
+            2 => 13,
+            3 => 8,
+            4 => 11,
             _ => 0,
         };
         let (box_w, box_h) = if self.ribbon_tab == 1 {
@@ -188,6 +189,9 @@ impl ArchitectureDialog {
         };
         let row_width = if self.ribbon_tab == 0 {
             ui.available_width().max(900.0)
+        } else if self.ribbon_tab == 2 {
+            // 样式页的「主题样式」按钮比普通按钮宽 16px。
+            button_count as f32 * box_w + button_count.saturating_sub(1) as f32 * RIBBON_GAP + 16.0
         } else {
             button_count as f32 * box_w + button_count.saturating_sub(1) as f32 * RIBBON_GAP
         };
@@ -1079,6 +1083,10 @@ impl ArchitectureDialog {
                                 InsertKind::Chart,
                                 InsertKind::Timeline,
                                 InsertKind::Map,
+                                InsertKind::VectorText,
+                                InsertKind::Comment,
+                                InsertKind::Annotation,
+                                InsertKind::VerticalText,
                             ] {
                                 if kind == InsertKind::Chart {
                                     // 图表是下拉按钮：上半 line-chart-line 图标、下半「图表」，
@@ -1120,6 +1128,9 @@ impl ArchitectureDialog {
                                 } else if kind == InsertKind::Map {
                                     // 地图用 map-pin.svg 矢量图（上半图标下半文字）。
                                     Some("arch:map-pin")
+                                } else if kind == InsertKind::Comment {
+                                    // 评论用 message-3-line.svg 编译期嵌入矢量图。
+                                    Some("arch:message-3-line")
                                 } else {
                                     None
                                 };
@@ -1162,7 +1173,6 @@ impl ArchitectureDialog {
                             for kind in [
                                 InsertKind::Note,
                                 InsertKind::Data,
-                                InsertKind::Comment,
                                 InsertKind::Watermark,
                             ] {
                                 if ribbon_button_sized(
@@ -1181,8 +1191,8 @@ impl ArchitectureDialog {
                                     // 表格走专用弹窗：先输入行列数，确定后再创建节点。
                                     self.table_dialog = Some(Default::default());
                                 } else if kind == InsertKind::Template {
-                                    // 模板按钮弹占位窗，业务后续补充。
-                                    self.template_dialog = true;
+                                    // 模板按钮弹模板选择窗（左分类 + 右示例卡片）。
+                                    self.open_template_dialog();
                                 } else if kind == InsertKind::Latex {
                                     // 公式按钮弹源码+预览窗。
                                     self.latex_dialog = Some(Default::default());
@@ -1198,6 +1208,23 @@ impl ArchitectureDialog {
                                 } else if kind == InsertKind::Map {
                                     // 地图按钮弹地图选择窗：世界 / 国家 / 中国省份 / 中国城市。
                                     self.map_dialog = Some(MapDialogState::new());
+                                } else if kind == InsertKind::Timeline {
+                                    // 时间线按钮弹模板选择窗：水平 / 垂直各 4 套现成模板。
+                                    self.timeline_dialog = Some(TimelineDialogState::default());
+                                } else if kind == InsertKind::VectorText {
+                                    // 矢量文本按钮弹编辑窗：输入文字并设置字体/字号/字形。
+                                    self.vector_text_dialog =
+                                        Some(VectorTextDialogState::default());
+                                } else if kind == InsertKind::Comment {
+                                    // 评论：给当前选中的节点打开评论弹窗。
+                                    self.open_comment_dialog_for_selection();
+                                } else if kind == InsertKind::Annotation {
+                                    // 注释：给当前选中的节点打开富文本注释弹窗。
+                                    self.open_annotation_dialog_for_selection();
+                                } else if kind == InsertKind::VerticalText {
+                                    // 竖排文本按钮弹编辑窗：输入文字并设置字体/字号/字形。
+                                    self.vertical_text_dialog =
+                                        Some(VerticalTextDialogState::default());
                                 } else {
                                     self.insert_kind = Some(kind);
                                     self.insert_text = kind.default_text().to_string();
@@ -1230,69 +1257,189 @@ impl ArchitectureDialog {
                             if ribbon_button(ui, "清", "清样式", true) {
                                 self.canvas.clear_node_style(&mut self.graph);
                             }
+                            // 一键美化：下拉提供 一键美化 / 一键调整布局 / 批量替换颜色 / 一键整理。
+                            if let Some(action) = beautify_dropdown_button(
+                                ui,
+                                egui::vec2(RIBBON_BOX_W, RIBBON_BOX_H),
+                            ) {
+                                match action {
+                                    BeautifyAction::Beautify => {
+                                        let _ = self.apply_beautify();
+                                    }
+                                    BeautifyAction::AdjustLayout => {
+                                        let _ = self.apply_quick_layout();
+                                    }
+                                    BeautifyAction::ReplaceColor => {
+                                        self.open_replace_color_dialog(style);
+                                    }
+                                    BeautifyAction::Tidy => {
+                                        let _ = self.apply_tidy_up();
+                                    }
+                                }
+                            }
+                            // 主题样式：下拉列表预览并选择内置主题。
+                            let current_theme = self.graph.theme_id().map(str::to_string);
+                            if let Some(pick) = theme_picker_button(
+                                ui,
+                                current_theme.as_deref(),
+                                style,
+                                &mut self.theme_category,
+                                egui::vec2(66.0, RIBBON_BOX_H),
+                            ) {
+                                self.apply_theme_pick(pick);
+                            }
+                            // 右侧三个占位功能按钮：颜色 / 连接线 / 文本，暂未实现。
+                            if ribbon_button(ui, "theme-color", "颜色", true) {
+                                self.image_notice = Some("颜色设置暂未实现".to_string());
+                            }
+                            if ribbon_button(ui, "theme-line", "连接线", true) {
+                                self.image_notice = Some("连接线设置暂未实现".to_string());
+                            }
+                            if ribbon_button(ui, "theme-text", "文本", true) {
+                                self.image_notice = Some("文本设置暂未实现".to_string());
+                            }
+                            // 跳线样式：下拉选择跳线逻辑与交点样式。
+                            if let Some(choice) = jump_dropdown_button(
+                                ui,
+                                self.graph.jump_logic(),
+                                self.graph.jump_style(),
+                                egui::vec2(RIBBON_BOX_W, RIBBON_BOX_H),
+                            ) {
+                                self.canvas.push_history(&self.graph);
+                                match choice {
+                                    JumpChoice::Logic(logic) => {
+                                        self.graph.set_jump_logic(logic);
+                                        self.image_notice =
+                                            Some(format!("跳线逻辑：{}", logic.label()));
+                                    }
+                                    JumpChoice::Style(style) => {
+                                        self.graph.set_jump_style(style);
+                                        self.image_notice =
+                                            Some(format!("交点样式：{}", style.label()));
+                                    }
+                                }
+                            }
                         }
                         3 => {
-                            let svg = self.graph.to_svg(style, true);
-                            if ribbon_button(ui, "S", "导出 SVG", true) {
-                                if let Some(path) = rfd::FileDialog::new()
-                                    .set_file_name("architecture.svg")
-                                    .add_filter("SVG", &["svg"])
-                                    .save_file()
-                                {
-                                    *export_status =
-                                        Some(match std::fs::write(&path, svg.as_bytes()) {
-                                            Ok(()) => format!("已导出 SVG：{}", path.display()),
-                                            Err(err) => format!("导出 SVG 失败：{err}"),
-                                        });
+                            // 画布页：画布大小 / 背景颜色 / 显示网格 / 网格大小 /
+                            // 显示跨线 / 显示打印分隔线 / 水印设置 / 风格配色。
+                            if ribbon_button(ui, "canvas-size", "画布大小", true) {
+                                self.open_canvas_size_dialog();
+                            }
+                            if let Some(pick) = canvas_background_button(
+                                ui,
+                                self.canvas.background_color,
+                                style,
+                                egui::vec2(RIBBON_BOX_W, RIBBON_BOX_H),
+                            ) {
+                                match pick {
+                                    BgPick::Themed => {
+                                        self.canvas.background_color = None;
+                                        self.image_notice =
+                                            Some("背景颜色：跟随主题".to_string());
+                                    }
+                                    BgPick::Color(color) => {
+                                        self.canvas.background_color = Some(color);
+                                        self.image_notice = Some(format!(
+                                            "背景颜色：#{:02X}{:02X}{:02X}",
+                                            color.r(),
+                                            color.g(),
+                                            color.b()
+                                        ));
+                                    }
                                 }
                             }
-                            if ribbon_button(ui, "P", "导出 PNG", true) {
-                                if let Some(path) = rfd::FileDialog::new()
-                                    .set_file_name("architecture.png")
-                                    .add_filter("PNG", &["png"])
-                                    .save_file()
-                                {
-                                    let result = markd_ui_architecture::export_png(&svg, 2.0)
-                                        .and_then(|bytes| std::fs::write(&path, bytes).ok());
-                                    *export_status = Some(match result {
-                                        Some(()) => format!("已导出 PNG：{}", path.display()),
-                                        None => "导出 PNG 失败：无法渲染".to_string(),
-                                    });
-                                }
+                            if ribbon_toggle_button(
+                                ui,
+                                "canvas-grid",
+                                "显示网格",
+                                true,
+                                self.canvas.show_grid,
+                            ) {
+                                self.canvas.show_grid = !self.canvas.show_grid;
+                                self.image_notice = Some(
+                                    if self.canvas.show_grid {
+                                        "已显示网格"
+                                    } else {
+                                        "已隐藏网格"
+                                    }
+                                    .to_string(),
+                                );
                             }
-                            if ribbon_button(ui, "M", "导出源码", true) {
-                                if let Some(path) = rfd::FileDialog::new()
-                                    .set_file_name("architecture.md")
-                                    .add_filter("Markdown", &["md"])
-                                    .save_file()
-                                {
-                                    let source = format!(
-                                        "```architecture\n{}\n```\n",
-                                        self.graph.to_source()
+                            if let Some(step) = canvas_grid_size_button(
+                                ui,
+                                self.canvas.grid_step,
+                                egui::vec2(RIBBON_BOX_W, RIBBON_BOX_H),
+                            ) {
+                                self.canvas.grid_step = step;
+                                self.image_notice = Some(format!("网格大小：{step:.0} px"));
+                            }
+                            let cross_on = !matches!(
+                                self.graph.jump_logic(),
+                                markd_ui_architecture::JumpLogic::None
+                            );
+                            if ribbon_toggle_button(
+                                ui,
+                                "canvas-cross",
+                                "显示跨线",
+                                true,
+                                cross_on,
+                            ) {
+                                self.canvas.push_history(&self.graph);
+                                if cross_on {
+                                    self.graph.set_jump_logic(
+                                        markd_ui_architecture::JumpLogic::None,
                                     );
-                                    *export_status =
-                                        Some(match std::fs::write(&path, source.as_bytes()) {
-                                            Ok(()) => format!("已导出源码：{}", path.display()),
-                                            Err(err) => format!("导出源码失败：{err}"),
-                                        });
+                                    self.image_notice = Some("已隐藏跨线".to_string());
+                                } else {
+                                    self.graph.set_jump_logic(
+                                        markd_ui_architecture::JumpLogic::Earlier,
+                                    );
+                                    self.image_notice =
+                                        Some("已显示跨线（先添加的线跨过）".to_string());
                                 }
                             }
-                            if ribbon_button(ui, "J", "导出 JSON", true) {
-                                if let Some(path) = rfd::FileDialog::new()
-                                    .set_file_name("architecture.json")
-                                    .add_filter("JSON", &["json"])
-                                    .save_file()
-                                {
-                                    let data = self.graph.to_json();
-                                    *export_status =
-                                        Some(match std::fs::write(&path, data.as_bytes()) {
-                                            Ok(()) => format!("已导出 JSON：{}", path.display()),
-                                            Err(err) => format!("导出 JSON 失败：{err}"),
-                                        });
-                                }
+                            if ribbon_toggle_button(
+                                ui,
+                                "canvas-print",
+                                "显示打印分隔线",
+                                true,
+                                self.canvas.show_print_breaks,
+                            ) {
+                                self.canvas.show_print_breaks = !self.canvas.show_print_breaks;
+                                self.image_notice = Some(
+                                    if self.canvas.show_print_breaks {
+                                        "已显示打印分隔线"
+                                    } else {
+                                        "已隐藏打印分隔线"
+                                    }
+                                    .to_string(),
+                                );
                             }
-                            if ribbon_button(ui, "»", "导出 Mermaid", true) {
-                                self.mermaid_text = self.graph.to_mermaid();
+                            if ribbon_button(ui, "canvas-watermark", "水印设置", true) {
+                                self.open_canvas_watermark_dialog();
+                            }
+                            let current_theme = self.graph.theme_id().map(str::to_string);
+                            if let Some(pick) = palette_picker_button(
+                                ui,
+                                current_theme.as_deref(),
+                                style,
+                                &mut self.theme_category,
+                                egui::vec2(RIBBON_BOX_W, RIBBON_BOX_H),
+                            ) {
+                                self.apply_theme_pick(pick);
+                            }
+                        }
+                        4 => {
+                            // 导出页：PNG / JPG / POS文件 / VISIO文件 / Word / PPT /
+                            // HTML / 高清PDF / SVG / 导出所选图形 / 高清PNG。
+                            let has_selection =
+                                has_export_selection(&self.canvas, &self.graph);
+                            for kind in ExportKind::ALL {
+                                let enabled = kind != ExportKind::Selection || has_selection;
+                                if ribbon_button(ui, kind.glyph(), kind.label(), enabled) {
+                                    self.open_export_dialog(kind);
+                                }
                             }
                         }
                         _ => {}
@@ -1427,9 +1574,69 @@ impl ArchitectureDialog {
             }
         }
 
-        if let Some(notice) = &self.image_notice {
-            ui.colored_label(egui::Color32::RED, notice);
+    }
+
+    /// 架构图轻提示：右下/底部居中的深色胶囊浮层，停留 1.5 秒后自动淡出消失。
+    /// 不占布局、不挡鼠标，新消息到来时重新计时。
+    pub(crate) fn draw_notice_toast(&mut self, ctx: &egui::Context, anchor: egui::Rect) {
+        const HOLD_SECS: f64 = 1.5;
+        const FADE_SECS: f64 = 0.25;
+        let now = ctx.input(|i| i.time);
+        if self.image_notice.is_none() {
+            self.notice_seen = None;
+            self.notice_at = None;
+            return;
         }
+        let text = self.image_notice.clone().unwrap_or_default();
+        if self.notice_seen.as_deref() != Some(text.as_str()) || self.notice_at.is_none() {
+            self.notice_seen = Some(text.clone());
+            self.notice_at = Some(now);
+        }
+        let started = self.notice_at.unwrap_or(now);
+        let elapsed = now - started;
+        if elapsed >= HOLD_SECS {
+            self.image_notice = None;
+            self.notice_seen = None;
+            self.notice_at = None;
+            ctx.request_repaint();
+            return;
+        }
+        // 末尾 FADE_SECS 内线性淡出，期间逐帧重绘保证动画顺滑。
+        let alpha = ((HOLD_SECS - elapsed) / FADE_SECS).clamp(0.0, 1.0) as f32;
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        let fade = |c: egui::Color32| -> egui::Color32 {
+            egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (c.a() as f32 * alpha) as u8)
+        };
+        // 直接画在 Foreground 图层上：不参与布局、不挡鼠标，也不会因嵌套 Area 被丢弃。
+        let font = egui::FontId::proportional(13.5);
+        let text_color = fade(egui::Color32::from_rgb(250, 250, 250));
+        let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text.clone(), font, text_color));
+        let pad = egui::vec2(16.0, 9.0);
+        let size = galley.size() + pad * 2.0;
+        let center = egui::pos2(anchor.center().x, anchor.bottom() - 64.0 - size.y * 0.5);
+        let rect = egui::Rect::from_center_size(center, size);
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique(("arch_notice_toast", self.open_seq)),
+        ));
+        // 柔和投影 + 深色底 + 细描边
+        painter.rect_filled(
+            rect.translate(egui::vec2(0.0, 3.0)).expand(2.0),
+            egui::CornerRadius::same(10),
+            fade(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 60)),
+        );
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(8),
+            fade(egui::Color32::from_rgba_unmultiplied(38, 38, 38, 238)),
+        );
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::same(8),
+            egui::Stroke::new(1.0, fade(egui::Color32::from_rgba_unmultiplied(255, 255, 255, 28))),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(rect.left_top() + pad, galley, text_color);
     }
 
     /// 启动后台图床上传（网络图片选项）：先检查配置，未配置则提示去设置。

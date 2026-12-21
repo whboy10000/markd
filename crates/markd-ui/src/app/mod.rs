@@ -259,7 +259,7 @@ struct ArchitectureDialog {
     graph: markd_ui_architecture::ArchitectureGraph,
     /// 平移缩放、拖拽、连线中的画布状态。
     canvas: markd_ui_architecture::ArchitectureCanvas,
-    /// 顶部功能区页签：0 开始 / 1 插入 / 2 样式 / 3 导出。
+    /// 顶部功能区页签：0 开始 / 1 插入 / 2 样式 / 3 画布 / 4 导出。
     ribbon_tab: usize,
     /// 右侧抽屉是否展开。
     drawer_open: bool,
@@ -303,10 +303,39 @@ struct ArchitectureDialog {
     insert_template: Option<markd_ui_architecture::TemplateKind>,
     /// 画布水印文本，空字符串表示不显示。
     watermark: String,
+    /// 插入注释弹窗：None=未打开。
+    annotation_dialog: Option<crate::app::dialogs::architecture::AnnotationDialogState>,
+    /// 批量替换颜色弹窗：None=未打开。
+    replace_color_dialog: Option<crate::app::dialogs::architecture::ReplaceColorDialogState>,
+    /// 主题样式弹窗里的分类筛选：0 全部 / 1 商务风 / 2 工程风 / 3 时尚风 / 4 简约风。
+    theme_category: usize,
+    /// 插入竖排文本弹窗：None=未打开。
+    vertical_text_dialog: Option<crate::app::dialogs::architecture::VerticalTextDialogState>,
+    /// 插入评论弹窗：None=未打开。
+    comment_dialog: Option<crate::app::dialogs::architecture::CommentDialogState>,
+    /// 添加矢量文本弹窗：None=未打开。
+    vector_text_dialog: Option<crate::app::dialogs::architecture::VectorTextDialogState>,
+    /// 时间线模板选择弹窗：None=未打开。
+    timeline_dialog: Option<crate::app::dialogs::architecture::TimelineDialogState>,
+    /// 确认插入时间线并勾选「同时打开时间线相关图库」后，强制展开图形库的「智能图形」分类。
+    library_force_smart_open: bool,
     /// 插入表格弹窗：None=未打开；Some 存当前输入的行列数。
     table_dialog: Option<crate::app::dialogs::architecture::TableDialogState>,
-    /// 模板按钮弹窗：暂时占位，业务后续补充。
+    /// 模板选择弹窗是否打开。
     template_dialog: bool,
+    /// 模板选择弹窗的浏览状态（左栏选中分类、搜索关键词、展开的分类组）。
+    template_state: crate::app::dialogs::architecture::TemplateBrowserState,
+    /// 导出配置弹窗：None=未打开。
+    export_dialog: Option<crate::app::dialogs::architecture::ExportDialogState>,
+    /// 「画布大小」弹窗是否打开。
+    canvas_size_dialog: bool,
+    /// 「画布大小」弹窗里编辑中的宽高（世界坐标像素）。
+    canvas_size_w: f32,
+    canvas_size_h: f32,
+    /// 「水印设置」弹窗是否打开。
+    canvas_watermark_dialog: bool,
+    /// 「水印设置」弹窗里编辑中的水印草稿。
+    canvas_watermark_draft: markd_ui_architecture::CanvasWatermark,
     /// 公式弹窗：None=未打开；Some 存当前 LaTeX 源码。
     latex_dialog: Option<crate::app::dialogs::architecture::LatexDialogState>,
     /// 链接弹窗：None=未打开；Some 存当前输入的链接。
@@ -317,8 +346,13 @@ struct ArchitectureDialog {
     finance_dialog: bool,
     /// 地图选择弹窗：None=未打开；Some 存当前分类、选中地图与（编辑时）节点。
     map_dialog: Option<crate::app::dialogs::architecture::MapDialogState>,
-    /// 图片操作提示（上传/解码错误），显示在 Ribbon 下方。
+    /// 架构图操作提示（应用模板、导出完成、图片上传/解码、快捷操作反馈等），
+    /// 以画布底部居中的轻提示浮层展示，1.5 秒后自动淡出。
     image_notice: Option<String>,
+    /// 轻提示当前展示的文案（用于识别新消息并重新计时）。
+    notice_seen: Option<String>,
+    /// 轻提示开始展示的时间（egui 秒）。
+    notice_at: Option<f64>,
     /// 图片菜单：点击图片按钮后弹出「上传本地图片 / 上传网络图片」两个选项。
     image_menu_open: bool,
     /// 后台 SVG 矢量化任务：None=空闲；Some 时 UI 显示进度并轮询结果（本地图片）。

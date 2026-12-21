@@ -453,7 +453,7 @@ impl ArchitectureCanvas {
                     };
                     let mut shift = snapped - start_primary;
                     if shift.length() < 0.01 && self.grid_snap_enabled {
-                        let grid = style.grid_step;
+                        let grid = self.grid_step.max(2.0);
                         shift = vec2(
                             (desired.x / grid).round() * grid - start_primary.x,
                             (desired.y / grid).round() * grid - start_primary.y,
@@ -1376,7 +1376,7 @@ impl ArchitectureCanvas {
             _ => {}
         }
 
-        Self::draw_background(&painter, rect, style, self.pan, self.zoom, self.background);
+        Self::draw_background(&painter, rect, style, self);
         Self::draw_frames(&painter, graph, style, self);
         Self::draw_groups(&painter, graph, style, self);
         Self::draw_guides(&painter, style, self);

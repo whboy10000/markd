@@ -1523,12 +1523,11 @@ pub(crate) fn arrange_box(
                         });
                     }
                     _ => {
-                        ribbon_icon_menu_button_w(
+                        ribbon_icon_menu_button(
                             ui,
                             "arrange_shape",
                             "替换形状",
-                            "替换形状",
-                            86.0,
+                            "替换",
                             |ui| {
                                 use markd_ui_architecture::{NodeShape, ShapeGlyph};
                                 ui.set_width(196.0);
@@ -1850,20 +1849,25 @@ pub(crate) fn paint_ribbon_box(
     label: &str,
     enabled: bool,
     hovered: bool,
+    active: bool,
 ) {
     let visuals = ui.visuals();
     let mut fg = visuals.widgets.active.fg_stroke.color;
     if !enabled {
         fg = fg.gamma_multiply(0.45);
     }
-    let fill = if hovered && enabled {
+    let fill = if active {
+        visuals.selection.bg_fill.gamma_multiply(0.18)
+    } else if hovered && enabled {
         visuals.widgets.hovered.bg_fill
     } else {
         visuals.widgets.inactive.bg_fill
     };
     let stroke = egui::Stroke::new(
         1.0,
-        if enabled {
+        if active {
+            visuals.selection.bg_fill.gamma_multiply(0.75)
+        } else if enabled {
             visuals.widgets.noninteractive.bg_stroke.color
         } else {
             fg.gamma_multiply(0.5)
@@ -1890,8 +1894,92 @@ pub(crate) fn paint_ribbon_box(
 pub(crate) fn ribbon_button(ui: &mut egui::Ui, glyph: &str, label: &str, enabled: bool) -> bool {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(RIBBON_BOX_W, RIBBON_BOX_H), egui::Sense::click());
-    paint_ribbon_box(ui, rect, glyph, label, enabled, response.hovered());
+    paint_ribbon_box(ui, rect, glyph, label, enabled, response.hovered(), false);
     enabled && response.clicked()
+}
+
+/// 带持久激活态的 Ribbon 开关按钮（显示网格 / 显示跨线 / 显示打印分隔线等）。
+pub(crate) fn ribbon_toggle_button(
+    ui: &mut egui::Ui,
+    glyph: &str,
+    label: &str,
+    enabled: bool,
+    active: bool,
+) -> bool {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(RIBBON_BOX_W, RIBBON_BOX_H), egui::Sense::click());
+    paint_ribbon_box(
+        ui,
+        rect,
+        glyph,
+        label,
+        enabled,
+        response.hovered(),
+        active,
+    );
+    enabled && response.clicked()
+}
+
+/// 下拉版 Ribbon 盒子：上半手绘图标 + 下半文字 + 右下小三角，返回下拉内容的返回值。
+pub(crate) fn menu_ribbon_button<R>(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    glyph: &str,
+    label: &str,
+    size: egui::Vec2,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    let (response, inner) = ui
+        .push_id(id_salt, |ui| {
+            egui::containers::menu::MenuButton::from_button(
+                egui::Button::new("").min_size(size).frame(false),
+            )
+            .config(
+                egui::containers::menu::MenuConfig::new()
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+            )
+            .ui(ui, add_contents)
+        })
+        .inner;
+    let rect = response.rect;
+    let visuals = ui.visuals();
+    let fg = visuals.widgets.active.fg_stroke.color;
+    let fill = if response.hovered() || response.is_pointer_button_down_on() {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        visuals.widgets.inactive.bg_fill
+    };
+    let stroke = egui::Stroke::new(
+        1.0,
+        visuals.widgets.noninteractive.bg_stroke.color,
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5.0, fill);
+    painter.rect_stroke(rect, 5.0, stroke, egui::StrokeKind::Inside);
+    let icon_rect = egui::Rect::from_center_size(
+        rect.center_top() + egui::vec2(0.0, RIBBON_ICON_H * 0.5),
+        egui::vec2(24.0, 24.0),
+    );
+    draw_ribbon_icon(&painter, icon_rect, glyph, fg);
+    let bottom = rect.center_bottom() - egui::vec2(0.0, RIBBON_TEXT_H * 0.5);
+    painter.text(
+        egui::pos2(rect.left() + 8.0, bottom.y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(10.0),
+        fg,
+    );
+    let caret_c = egui::pos2(rect.right() - 9.0, bottom.y);
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            caret_c + egui::vec2(-3.0, -1.5),
+            caret_c + egui::vec2(3.0, -1.5),
+            caret_c + egui::vec2(0.0, 1.8),
+        ],
+        fg,
+        egui::Stroke::NONE,
+    ));
+    inner.map(|r| r.inner)
 }
 
 /// 组合盒子里的小按钮：保持 Ribbon 视觉，但按容器可用空间缩放图标与文字。

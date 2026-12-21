@@ -9,8 +9,9 @@
 //! 再把 n0/n1 映射回新的 NodeId。这样删除节点后旧 key 不会复用到别的节点上。
 
 use crate::{
-    ArchFreeArrow, ArchitectureGraph, ArrowEnd, EdgeStyle, FrameKind, ListStyle, NodeId, NodeShape,
-    NodeStyleOverride, TextAlignH, TextAlignV, TextDirection, TextWarp,
+    AnnotationList, ArchAnnotation, ArchFreeArrow, ArchitectureGraph, ArrowEnd, EdgeStyle,
+    FrameKind, JumpLogic, JumpStyle, ListStyle, NodeId, NodeShape, NodeStyleOverride, TextAlignH,
+    TextAlignV, TextDirection, TextWarp,
 };
 use egui::{Color32, Rect, Vec2, pos2};
 use std::collections::BTreeMap;
@@ -134,6 +135,15 @@ impl ArchitectureGraph {
     /// 序列化成 ```architecture 围栏正文。
     pub fn to_source(&self) -> String {
         let mut lines = Vec::new();
+        if let Some(theme) = self.theme_id() {
+            lines.push(format!("@theme {theme}"));
+        }
+        if self.jump_logic() != JumpLogic::default() {
+            lines.push(format!("@jump_logic {}", self.jump_logic().token()));
+        }
+        if self.jump_style() != JumpStyle::default() {
+            lines.push(format!("@jump_style {}", self.jump_style().token()));
+        }
         let mut ids: BTreeMap<NodeId, String> = BTreeMap::new();
         for (i, (id, node)) in self.nodes().enumerate() {
             let local = format!("n{i}");
@@ -195,6 +205,41 @@ impl ArchitectureGraph {
             if let Some(map) = &node.map {
                 lines.push(format!("@map {local} {}", map.map_id));
             }
+            if let Some(comment) = &node.comment {
+                lines.push(format!(
+                    "@comment {local} {}",
+                    comment.replace('\\', "\\\\").replace('\n', "\\n")
+                ));
+            }
+            if let Some(annotation) = &node.annotation {
+                let font = annotation
+                    .font_family
+                    .as_deref()
+                    .map(|f| f.replace(' ', "_"))
+                    .unwrap_or_else(|| "-".to_string());
+                let size = annotation
+                    .font_size
+                    .map(fmt_f32)
+                    .unwrap_or_else(|| "-".to_string());
+                let flags = (annotation.bold as u8)
+                    | ((annotation.italic as u8) << 1)
+                    | ((annotation.underline as u8) << 2)
+                    | ((annotation.strikethrough as u8) << 3);
+                let color = annotation
+                    .color
+                    .map(color_token)
+                    .unwrap_or_else(|| "-".to_string());
+                let align = match annotation.align {
+                    TextAlignH::Left => "left",
+                    TextAlignH::Center => "center",
+                    TextAlignH::Right => "right",
+                };
+                lines.push(format!(
+                    "@annotation {local} {font} {size} {flags} {color} {align} {} {}",
+                    annotation.list.token(),
+                    annotation.text.replace('\\', "\\\\").replace('\n', "\\n")
+                ));
+            }
             if let Some(chart) = &node.chart {
                 lines.push(format!("@chart {local} {}", chart.kind.token()));
                 if !chart.title.is_empty() {
@@ -235,7 +280,7 @@ impl ArchitectureGraph {
             }
             if !node.style.is_empty() {
                 lines.push(format!(
-                    "@style {local} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                    "@style {local} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
                     color_token_opt(node.style.fill),
                     color_token_opt(node.style.stroke),
                     f32_token_opt(node.style.corner_radius),
@@ -259,6 +304,7 @@ impl ArchitectureGraph {
                     f32_token_opt(node.style.letter_spacing),
                     bool_token_opt(node.style.flip_h),
                     bool_token_opt(node.style.flip_v),
+                    bool_token_opt(node.style.vector_text),
                 ));
             }
         }
@@ -413,6 +459,8 @@ impl ArchitectureGraph {
         let mut cell_lines: Vec<(&str, usize, usize, String)> = Vec::new();
         let mut image_lines: Vec<(&str, String)> = Vec::new();
         let mut link_lines: Vec<(&str, String)> = Vec::new();
+        let mut comment_lines: Vec<(&str, String)> = Vec::new();
+        let mut annotation_lines: Vec<(&str, ArchAnnotation)> = Vec::new();
         let mut chart_lines: Vec<(&str, crate::ChartKind)> = Vec::new();
         let mut chart_title_lines: Vec<(&str, String)> = Vec::new();
         let mut chart_row_lines: Vec<(&str, String)> = Vec::new();
@@ -515,6 +563,23 @@ impl ArchitectureGraph {
             }
             let mut parts = line.splitn(8, ' ');
             match parts.next() {
+                Some("@theme") => {
+                    if let Some(id) = parts.next()
+                        && !id.is_empty()
+                    {
+                        graph.set_theme_id(Some(id));
+                    }
+                }
+                Some("@jump_logic") => {
+                    if let Some(logic) = parts.next().and_then(JumpLogic::from_token) {
+                        graph.set_jump_logic(logic);
+                    }
+                }
+                Some("@jump_style") => {
+                    if let Some(style) = parts.next().and_then(JumpStyle::from_token) {
+                        graph.set_jump_style(style);
+                    }
+                }
                 Some("@node") => {
                     let Some(local) = parts.next() else { continue };
                     let (Some(x), Some(y), Some(w), Some(h), Some(shape), Some(text)) = (
@@ -537,7 +602,7 @@ impl ArchitectureGraph {
                     ids.insert(local.to_string(), id);
                 }
                 Some("@style") => {
-                    let mut p = line.splitn(25, ' ');
+                    let mut p = line.splitn(26, ' ');
                     p.next();
                     let Some(local) = p.next() else { continue };
                     let fill = p.next().and_then(parse_color_token);
@@ -563,6 +628,7 @@ impl ArchitectureGraph {
                     let letter_spacing = p.next().and_then(parse_f32);
                     let flip_h = p.next().and_then(parse_bool_token);
                     let flip_v = p.next().and_then(parse_bool_token);
+                    let vector_text = p.next().and_then(parse_bool_token);
                     style_lines.push((
                         local,
                         NodeStyleOverride {
@@ -594,6 +660,7 @@ impl ArchitectureGraph {
                             v_align,
                             line_height,
                             letter_spacing,
+                            vector_text,
                         },
                     ));
                 }
@@ -666,6 +733,59 @@ impl ArchitectureGraph {
                     let url = url.trim();
                     if !url.is_empty() {
                         link_lines.push((local, url.to_string()));
+                    }
+                }
+                Some("@annotation") => {
+                    let mut p = line.splitn(9, ' ');
+                    p.next();
+                    let Some(local) = p.next() else { continue };
+                    let font = p.next().unwrap_or("-");
+                    let font_family = if font == "-" {
+                        None
+                    } else {
+                        Some(font.replace('_', " "))
+                    };
+                    let size = p
+                        .next()
+                        .and_then(|s| if s == "-" { None } else { parse_f32(s) });
+                    let flags = p.next().and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
+                    let color = p.next().and_then(parse_color_token);
+                    let align = match p.next().unwrap_or("left") {
+                        "center" => TextAlignH::Center,
+                        "right" => TextAlignH::Right,
+                        _ => TextAlignH::Left,
+                    };
+                    let list = AnnotationList::from_token(p.next().unwrap_or("none"));
+                    let text = p
+                        .next()
+                        .unwrap_or("")
+                        .replace("\\n", "\n")
+                        .replace("\\\\", "\\");
+                    annotation_lines.push((
+                        local,
+                        ArchAnnotation {
+                            text,
+                            font_family,
+                            font_size: size,
+                            bold: flags & 1 != 0,
+                            italic: flags & 2 != 0,
+                            underline: flags & 4 != 0,
+                            strikethrough: flags & 8 != 0,
+                            color,
+                            align,
+                            list,
+                        },
+                    ));
+                }
+                Some("@comment") => {
+                    let mut p = line.splitn(3, ' ');
+                    p.next();
+                    let (Some(local), Some(comment)) = (p.next(), p.next()) else {
+                        continue;
+                    };
+                    let comment = comment.replace("\\n", "\n").replace("\\\\", "\\");
+                    if !comment.trim().is_empty() {
+                        comment_lines.push((local, comment));
                     }
                 }
                 Some("@formula") => {
@@ -898,6 +1018,20 @@ impl ArchitectureGraph {
                 && let Some(node) = graph.node_mut(*id)
             {
                 node.image = Some(crate::ArchImage::new(uri));
+            }
+        }
+        for (local, annotation) in annotation_lines {
+            if let Some(id) = ids.get(local)
+                && let Some(node) = graph.node_mut(*id)
+            {
+                node.annotation = Some(annotation);
+            }
+        }
+        for (local, comment) in comment_lines {
+            if let Some(id) = ids.get(local)
+                && let Some(node) = graph.node_mut(*id)
+            {
+                node.comment = Some(comment);
             }
         }
         for (local, url) in link_lines {

@@ -346,6 +346,9 @@ pub enum ChartShape {
         points: Vec<Pos2>,
         stroke: (f32, Color32),
     },
+    /// 纯色填充三角形网格（每 3 个点一个三角形）：绕开 egui 路径羽化，
+    /// 用于地图这类三角形数量多、含大量细长三角形的填充。
+    FilledMesh { points: Vec<Pos2>, fill: Color32 },
     Circle {
         center: Pos2,
         radius: f32,
@@ -404,6 +407,22 @@ impl ChartShape {
                         points.clone(),
                         Stroke::new(stroke.0, stroke.1),
                     ));
+                }
+            }
+            ChartShape::FilledMesh { points, fill } => {
+                if points.len() >= 3 {
+                    let mut mesh = egui::epaint::Mesh::default();
+                    mesh.vertices.reserve(points.len());
+                    mesh.indices.reserve(points.len());
+                    for (i, p) in points.iter().enumerate() {
+                        mesh.vertices.push(egui::epaint::Vertex {
+                            pos: *p,
+                            uv: pos2(0.0, 0.0),
+                            color: *fill,
+                        });
+                        mesh.indices.push(i as u32);
+                    }
+                    painter.add(egui::Shape::Mesh(mesh.into()));
                 }
             }
             ChartShape::Circle {

@@ -22,10 +22,13 @@ mod model;
 mod rotate;
 mod style;
 mod templates;
+mod theme;
 
 pub use canvas::*;
 pub use chart::*;
+mod export_pack;
 pub use export::*;
+pub use export_pack::*;
 pub use formula::*;
 pub use geometry::*;
 pub use glyph::*;
@@ -41,6 +44,7 @@ pub use rotate::{
 };
 pub use style::*;
 pub use templates::*;
+pub use theme::*;
 
 #[cfg(test)]
 mod tests;

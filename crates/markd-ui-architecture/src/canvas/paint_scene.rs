@@ -30,14 +30,7 @@ impl ArchitectureCanvas {
             ..Default::default()
         };
         let painter = ui.painter().with_clip_rect(rect);
-        Self::draw_background(
-            &painter,
-            rect,
-            style,
-            canvas.pan,
-            canvas.zoom,
-            canvas.background,
-        );
+        Self::draw_background(&painter, rect, style, &canvas);
         Self::draw_frames(&painter, graph, style, &canvas);
         Self::draw_groups(&painter, graph, style, &canvas);
         Self::draw_curves(&painter, graph, style, &canvas, None);
@@ -394,114 +387,277 @@ impl ArchitectureCanvas {
         painter: &egui::Painter,
         rect: Rect,
         style: &ArchitectureStyle,
-        pan: Vec2,
-        zoom: f32,
-        background: CanvasBackground,
+        canvas: &Self,
     ) {
-        painter.rect_filled(rect, 0.0, style.background);
-        match background {
-            CanvasBackground::Blank => {}
-            CanvasBackground::Dots => {
-                let step = (style.grid_step * zoom).max(12.0);
-                let mut x = rect.left() + pan.x.rem_euclid(step);
-                while x <= rect.right() {
-                    let mut y = rect.top() + pan.y.rem_euclid(step);
-                    while y <= rect.bottom() {
-                        painter.circle_filled(pos2(x, y), 1.0, style.grid);
-                        y += step;
-                    }
-                    x += step;
-                }
-            }
-            CanvasBackground::Stripes => {
-                let step = (style.grid_step * 0.5 * zoom).max(10.0);
-                let stroke = Stroke::new(1.0, style.grid);
-                let major = Stroke::new(
-                    1.0,
-                    Color32::from_rgba_unmultiplied(
-                        style.grid.r(),
-                        style.grid.g(),
-                        style.grid.b(),
-                        (style.grid.a() as f32 * 1.6).min(255.0) as u8,
-                    ),
-                );
-                let mut i = 0usize;
-                let mut x = rect.left() + pan.x.rem_euclid(step);
-                while x <= rect.right() {
-                    painter.line_segment(
-                        [pos2(x, rect.top()), pos2(x, rect.bottom())],
-                        if i % 5 == 0 { major } else { stroke },
-                    );
-                    i += 1;
-                    x += step;
-                }
-                let mut j = 0usize;
-                let mut y = rect.top() + pan.y.rem_euclid(step);
-                while y <= rect.bottom() {
-                    painter.line_segment(
-                        [pos2(rect.left(), y), pos2(rect.right(), y)],
-                        if j % 5 == 0 { major } else { stroke },
-                    );
-                    j += 1;
-                    y += step;
-                }
-            }
-            CanvasBackground::Grid => {
-                // 田字格：细线 F2F2F2，每 4 格一条粗线 E0E0E0。
-                let step = (style.grid_step * zoom).max(8.0);
-                let minor = Stroke::new(0.7, Color32::from_rgb(0xF2, 0xF2, 0xF2));
-                let major = Stroke::new(1.3, Color32::from_rgb(0xE0, 0xE0, 0xE0));
-                let mut i = 0usize;
-                let mut x = rect.left() + pan.x.rem_euclid(step);
-                while x <= rect.right() {
-                    painter.line_segment(
-                        [pos2(x, rect.top()), pos2(x, rect.bottom())],
-                        if i % 4 == 0 { major } else { minor },
-                    );
-                    i += 1;
-                    x += step;
-                }
-                let mut j = 0usize;
-                let mut y = rect.top() + pan.y.rem_euclid(step);
-                while y <= rect.bottom() {
-                    painter.line_segment(
-                        [pos2(rect.left(), y), pos2(rect.right(), y)],
-                        if j % 4 == 0 { major } else { minor },
-                    );
-                    j += 1;
-                    y += step;
-                }
-            }
-            CanvasBackground::Checker => {
-                let step = (style.grid_step * zoom).max(20.0);
-                let tint = Color32::from_rgba_unmultiplied(
-                    style.grid.r(),
-                    style.grid.g(),
-                    style.grid.b(),
-                    22,
-                );
-                let start_x = rect.left() + pan.x.rem_euclid(step * 2.0) - step * 2.0;
-                let start_y = rect.top() + pan.y.rem_euclid(step * 2.0) - step * 2.0;
-                let mut row = 0isize;
-                let mut y = start_y;
-                while y < rect.bottom() {
-                    let mut col = 0isize;
-                    let mut x = start_x;
-                    while x < rect.right() {
-                        if (row + col) % 2 == 0 {
-                            painter.rect_filled(
-                                Rect::from_min_size(pos2(x, y), vec2(step, step)),
-                                0.0,
-                                tint,
-                            );
+        let pan = canvas.pan;
+        let zoom = canvas.zoom;
+        let bg = canvas.background_color.unwrap_or(style.background);
+        let dark_bg = (bg.r() as u32 + bg.g() as u32 + bg.b() as u32) < 380;
+        painter.rect_filled(rect, 0.0, bg);
+        let grid_step = canvas.grid_step.max(2.0);
+        if canvas.show_grid {
+            match canvas.background {
+                CanvasBackground::Blank => {}
+                CanvasBackground::Dots => {
+                    let step = (grid_step * zoom).max(12.0);
+                    let dot = if dark_bg {
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 70)
+                    } else {
+                        style.grid
+                    };
+                    let mut x = rect.left() + pan.x.rem_euclid(step);
+                    while x <= rect.right() {
+                        let mut y = rect.top() + pan.y.rem_euclid(step);
+                        while y <= rect.bottom() {
+                            painter.circle_filled(pos2(x, y), 1.0, dot);
+                            y += step;
                         }
-                        col += 1;
                         x += step;
                     }
-                    row += 1;
-                    y += step;
+                }
+                CanvasBackground::Stripes => {
+                    let step = (grid_step * 0.5 * zoom).max(10.0);
+                    let base = if dark_bg {
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 60)
+                    } else {
+                        style.grid
+                    };
+                    let stroke = Stroke::new(1.0, base);
+                    let major = Stroke::new(
+                        1.0,
+                        Color32::from_rgba_unmultiplied(
+                            base.r(),
+                            base.g(),
+                            base.b(),
+                            (base.a() as f32 * 1.6).min(255.0) as u8,
+                        ),
+                    );
+                    let mut i = 0usize;
+                    let mut x = rect.left() + pan.x.rem_euclid(step);
+                    while x <= rect.right() {
+                        painter.line_segment(
+                            [pos2(x, rect.top()), pos2(x, rect.bottom())],
+                            if i % 5 == 0 { major } else { stroke },
+                        );
+                        i += 1;
+                        x += step;
+                    }
+                    let mut j = 0usize;
+                    let mut y = rect.top() + pan.y.rem_euclid(step);
+                    while y <= rect.bottom() {
+                        painter.line_segment(
+                            [pos2(rect.left(), y), pos2(rect.right(), y)],
+                            if j % 5 == 0 { major } else { stroke },
+                        );
+                        j += 1;
+                        y += step;
+                    }
+                }
+                CanvasBackground::Grid => {
+                    // 田字格：细线每格一条，每 4 格一条粗线；暗色底自动换成淡白线。
+                    let step = (grid_step * zoom).max(8.0);
+                    let (minor, major) = if dark_bg {
+                        (
+                            Stroke::new(0.7, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
+                            Stroke::new(1.3, Color32::from_rgba_unmultiplied(255, 255, 255, 42)),
+                        )
+                    } else {
+                        (
+                            Stroke::new(0.7, Color32::from_rgb(0xF2, 0xF2, 0xF2)),
+                            Stroke::new(1.3, Color32::from_rgb(0xE0, 0xE0, 0xE0)),
+                        )
+                    };
+                    let mut i = 0usize;
+                    let mut x = rect.left() + pan.x.rem_euclid(step);
+                    while x <= rect.right() {
+                        painter.line_segment(
+                            [pos2(x, rect.top()), pos2(x, rect.bottom())],
+                            if i % 4 == 0 { major } else { minor },
+                        );
+                        i += 1;
+                        x += step;
+                    }
+                    let mut j = 0usize;
+                    let mut y = rect.top() + pan.y.rem_euclid(step);
+                    while y <= rect.bottom() {
+                        painter.line_segment(
+                            [pos2(rect.left(), y), pos2(rect.right(), y)],
+                            if j % 4 == 0 { major } else { minor },
+                        );
+                        j += 1;
+                        y += step;
+                    }
+                }
+                CanvasBackground::Checker => {
+                    let step = (grid_step * zoom).max(20.0);
+                    let tint = if dark_bg {
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+                    } else {
+                        Color32::from_rgba_unmultiplied(
+                            style.grid.r(),
+                            style.grid.g(),
+                            style.grid.b(),
+                            22,
+                        )
+                    };
+                    let start_x = rect.left() + pan.x.rem_euclid(step * 2.0) - step * 2.0;
+                    let start_y = rect.top() + pan.y.rem_euclid(step * 2.0) - step * 2.0;
+                    let mut row = 0isize;
+                    let mut y = start_y;
+                    while y < rect.bottom() {
+                        let mut col = 0isize;
+                        let mut x = start_x;
+                        while x < rect.right() {
+                            if (row + col) % 2 == 0 {
+                                painter.rect_filled(
+                                    Rect::from_min_size(pos2(x, y), vec2(step, step)),
+                                    0.0,
+                                    tint,
+                                );
+                            }
+                            col += 1;
+                            x += step;
+                        }
+                        row += 1;
+                        y += step;
+                    }
                 }
             }
+        }
+        Self::draw_page_guides(painter, rect, style, canvas);
+        Self::draw_watermark(painter, rect, canvas);
+    }
+
+    /// 页面边框 + 页面外压暗 + 打印分隔线（按页面尺寸在世界坐标里循环铺开）。
+    fn draw_page_guides(
+        painter: &egui::Painter,
+        rect: Rect,
+        style: &ArchitectureStyle,
+        canvas: &Self,
+    ) {
+        if canvas.zoom <= 0.0 || (!canvas.show_page_border && !canvas.show_print_breaks) {
+            return;
+        }
+        let min = rect.min;
+        let world_min = canvas.screen_to_world(min, rect.min);
+        let world_max = canvas.screen_to_world(min, rect.max);
+        let page_w = canvas.page_size.x.max(50.0);
+        let page_h = canvas.page_size.y.max(50.0);
+        if canvas.show_page_border {
+            let p0 = canvas.world_to_screen(min, vec2(0.0, 0.0));
+            let p1 = canvas.world_to_screen(min, vec2(page_w, page_h));
+            let page = Rect::from_two_pos(p0, p1);
+            let dark = (style.background.r() as u32 + style.background.g() as u32 + style.background.b() as u32) < 380;
+            let dim = if dark {
+                Color32::from_rgba_unmultiplied(0, 0, 0, 70)
+            } else {
+                Color32::from_rgba_unmultiplied(15, 23, 42, 22)
+            };
+            // 页面外侧四块压暗，让画布尺寸一眼可见。
+            let clip = rect.intersect(page);
+            if clip.is_positive() {
+                if page.top() > rect.top() {
+                    painter.rect_filled(
+                        Rect::from_min_max(rect.min, pos2(rect.right(), clip.top())),
+                        0.0,
+                        dim,
+                    );
+                }
+                if page.bottom() < rect.bottom() {
+                    painter.rect_filled(
+                        Rect::from_min_max(pos2(rect.left(), clip.bottom()), rect.max),
+                        0.0,
+                        dim,
+                    );
+                }
+                if page.left() > rect.left() {
+                    painter.rect_filled(
+                        Rect::from_min_max(
+                            pos2(rect.left(), clip.top()),
+                            pos2(clip.left(), clip.bottom()),
+                        ),
+                        0.0,
+                        dim,
+                    );
+                }
+                if page.right() < rect.right() {
+                    painter.rect_filled(
+                        Rect::from_min_max(
+                            pos2(clip.right(), clip.top()),
+                            pos2(rect.right(), clip.bottom()),
+                        ),
+                        0.0,
+                        dim,
+                    );
+                }
+            } else {
+                painter.rect_filled(rect, 0.0, dim);
+            }
+            let border = Stroke::new(
+                1.5,
+                if dark {
+                    style.selection.gamma_multiply(0.85)
+                } else {
+                    Color32::from_rgb(0x94, 0xA3, 0xB8)
+                },
+            );
+            painter.rect_stroke(page, 0.0, border, StrokeKind::Middle);
+        }
+        if canvas.show_print_breaks {
+            let dash = Stroke::new(1.0, Color32::from_rgb(0x9C, 0xB4, 0xD4));
+            let k0 = (world_min.x / page_w).floor() as i64;
+            let k1 = (world_max.x / page_w).ceil() as i64;
+            for k in k0..=k1 {
+                let x = canvas.world_to_screen(min, vec2(k as f32 * page_w, 0.0)).x;
+                if x > rect.left() + 0.5 && x < rect.right() - 0.5 {
+                    painter.extend(Shape::dashed_line(
+                        &[pos2(x, rect.top()), pos2(x, rect.bottom())],
+                        dash,
+                        6.0,
+                        4.0,
+                    ));
+                }
+            }
+            let r0 = (world_min.y / page_h).floor() as i64;
+            let r1 = (world_max.y / page_h).ceil() as i64;
+            for k in r0..=r1 {
+                let y = canvas.world_to_screen(min, vec2(0.0, k as f32 * page_h)).y;
+                if y > rect.top() + 0.5 && y < rect.bottom() - 0.5 {
+                    painter.extend(Shape::dashed_line(
+                        &[pos2(rect.left(), y), pos2(rect.right(), y)],
+                        dash,
+                        6.0,
+                        4.0,
+                    ));
+                }
+            }
+        }
+    }
+
+    /// 斜向平铺的水印文字：低不透明度、随缩放变化，压在图形下方以免干扰阅读。
+    fn draw_watermark(painter: &egui::Painter, rect: Rect, canvas: &Self) {
+        let wm = &canvas.watermark;
+        if !wm.enabled || wm.text.trim().is_empty() {
+            return;
+        }
+        let font_px = (wm.size * canvas.zoom).clamp(10.0, 240.0);
+        let color = wm.color.gamma_multiply(wm.opacity.clamp(0.02, 1.0));
+        let galley = painter.layout_no_wrap(wm.text.clone(), FontId::proportional(font_px), color);
+        let size = galley.size();
+        let step_x = (size.x + font_px * 3.2).max(90.0);
+        let step_y = (size.y + font_px * 2.4).max(60.0);
+        let angle = wm.angle.clamp(-90.0, 90.0).to_radians();
+        let mut y = rect.top() - step_y + canvas.pan.y.rem_euclid(step_y);
+        while y < rect.bottom() + step_y {
+            let mut x = rect.left() - step_x + canvas.pan.x.rem_euclid(step_x);
+            while x < rect.right() + step_x {
+                let pos = pos2(x - size.x * 0.5, y - size.y * 0.5);
+                let mut shape = egui::epaint::TextShape::new(pos, galley.clone(), color);
+                shape.angle = angle;
+                painter.add(Shape::Text(shape));
+                x += step_x;
+            }
+            y += step_y;
         }
     }
 

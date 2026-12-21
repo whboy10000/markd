@@ -185,92 +185,85 @@ pub(crate) struct PreparedMap {
     pub(crate) aspect: f32,
 }
 
-fn signed_area(pts: &[[f32; 2]]) -> f32 {
-    let mut sum = 0.0;
-    for i in 0..pts.len() {
-        let a = pts[i];
-        let b = pts[(i + 1) % pts.len()];
-        sum += a[0] * b[1] - b[0] * a[1];
-    }
-    sum * 0.5
-}
+/// 用 lyon 的填充三角化把同一区域的所有轮廓环（含孔洞/岛屿）合成三角形。
+/// 之前的耳切法遇到简化边界里的自交、共线、重复点会卡死漏画，且产生细长三角形；
+/// 这里交给成熟的 even-odd 填充算法，保证区域完整填充、孔洞正确挖空。
+fn tessellate_rings(rings: &[Vec<[f32; 2]>]) -> Vec<[[f32; 2]; 3]> {
+    use lyon::lyon_tessellation::{
+        BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, VertexBuffers,
+    };
+    use lyon::math::point;
+    use lyon::path::Path;
 
-fn cross(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f32 {
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-}
-
-fn point_in_triangle(p: [f32; 2], a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> bool {
-    let d1 = cross(a, b, p);
-    let d2 = cross(b, c, p);
-    let d3 = cross(c, a, p);
-    let has_neg = d1 < -1e-7 || d2 < -1e-7 || d3 < -1e-7;
-    let has_pos = d1 > 1e-7 || d2 > 1e-7 || d3 > 1e-7;
-    !(has_neg && has_pos)
-}
-
-/// 耳切法三角化简单多边形（凹多边形拆成凸三角形），返回三角形顶点坐标。
-fn triangulate(ring: &[[f32; 2]]) -> Vec<[[f32; 2]; 3]> {
-    let mut pts: Vec<[f32; 2]> = ring.to_vec();
-    // 去掉连续重复点。
-    pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6);
-    if pts.len() > 1 {
-        let first = pts[0];
-        let last = *pts.last().unwrap();
-        if (first[0] - last[0]).abs() < 1e-6 && (first[1] - last[1]).abs() < 1e-6 {
-            pts.pop();
+    let mut builder = Path::builder();
+    let mut has_ring = false;
+    for ring in rings {
+        if ring.len() < 3 {
+            continue;
         }
+        // 去掉连续重复点，避免零长度边干扰三角化与描边。
+        let mut clean: Vec<[f32; 2]> = Vec::with_capacity(ring.len());
+        for p in ring {
+            if clean
+                .last()
+                .map(|q| (q[0] - p[0]).abs() > 1e-7 || (q[1] - p[1]).abs() > 1e-7)
+                .unwrap_or(true)
+            {
+                clean.push(*p);
+            }
+        }
+        if clean.len() > 1 {
+            let first = clean[0];
+            let last = *clean.last().unwrap();
+            if (first[0] - last[0]).abs() <= 1e-7 && (first[1] - last[1]).abs() <= 1e-7 {
+                clean.pop();
+            }
+        }
+        if clean.len() < 3 {
+            continue;
+        }
+        has_ring = true;
+        builder.begin(point(clean[0][0], clean[0][1]));
+        for p in &clean[1..] {
+            builder.line_to(point(p[0], p[1]));
+        }
+        builder.end(true);
     }
-    if pts.len() < 3 {
+    if !has_ring {
         return Vec::new();
     }
-    if signed_area(&pts) < 0.0 {
-        pts.reverse();
+    let path = builder.build();
+    let mut geometry: VertexBuffers<[f32; 2], u32> = VertexBuffers::new();
+    let mut tessellator = FillTessellator::new();
+    let options = FillOptions::tolerance(0.0002).with_fill_rule(FillRule::EvenOdd);
+    let result = tessellator.tessellate_path(
+        &path,
+        &options,
+        &mut BuffersBuilder::new(&mut geometry, |v: FillVertex| {
+            let p = v.position();
+            [p.x, p.y]
+        }),
+    );
+    if result.is_err() {
+        return Vec::new();
     }
-    let mut idx: Vec<usize> = (0..pts.len()).collect();
-    let mut tris = Vec::new();
-    let mut guard = 0usize;
-    while idx.len() > 3 && guard < idx.len() * 4 + 16 {
-        guard += 1;
-        let n = idx.len();
-        let mut clipped = false;
-        for i in 0..n {
-            let ia = idx[(i + n - 1) % n];
-            let ib = idx[i];
-            let ic = idx[(i + 1) % n];
-            let a = pts[ia];
-            let b = pts[ib];
-            let c = pts[ic];
-            if cross(a, b, c) <= 1e-7 {
-                continue; // 凹点或共线点
-            }
-            let mut inside = false;
-            for &j in &idx {
-                if j == ia || j == ib || j == ic {
-                    continue;
-                }
-                if point_in_triangle(pts[j], a, b, c) {
-                    inside = true;
-                    break;
-                }
-            }
-            if inside {
-                continue;
-            }
-            tris.push([a, b, c]);
-            idx.remove(i);
-            clipped = true;
-            break;
-        }
-        if !clipped {
-            // 退化多边形：跳过当前顶点继续，避免死循环。
-            idx.remove(0);
-        }
-    }
-    if idx.len() == 3 {
-        let a = pts[idx[0]];
-        let b = pts[idx[1]];
-        let c = pts[idx[2]];
-        if cross(a, b, c).abs() > 1e-7 {
+    let mut tris = Vec::with_capacity(geometry.indices.len() / 3);
+    for tri in geometry.indices.chunks_exact(3) {
+        let (Some(&a), Some(&b), Some(&c)) = (
+            geometry.vertices.get(tri[0] as usize),
+            geometry.vertices.get(tri[1] as usize),
+            geometry.vertices.get(tri[2] as usize),
+        ) else {
+            continue;
+        };
+        // 丢弃面积近乎为零的退化三角形（没有可见面积，却会拖慢网格）。
+        let area = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() * 0.5;
+        if area > 1e-11
+            && a.iter()
+                .chain(b.iter())
+                .chain(c.iter())
+                .all(|v| v.is_finite())
+        {
             tris.push([a, b, c]);
         }
     }
@@ -315,10 +308,9 @@ fn prepare_map(map_id: &str) -> Option<PreparedMap> {
         if rings_norm.is_empty() {
             continue;
         }
-        let mut triangles = Vec::new();
-        for ring in &rings_norm {
-            triangles.extend(triangulate(ring));
-        }
+        // 把同一区域的全部轮廓环一起交给 even-odd 填充：外轮廓填满、内环（孔洞）挖空，
+        // 多个不相连岛屿则各填各的。
+        let triangles = tessellate_rings(&rings_norm);
         prepared_regions.push(PreparedRegion {
             triangles,
             rings: rings_norm,
@@ -426,13 +418,16 @@ pub fn map_shapes(
     let (fill, stroke) = map_colors(style);
     let stroke_w = (1.0 * z).clamp(0.6, 2.0);
     for region in &map.regions {
-        for tri in &region.triangles {
-            let pts: Vec<Pos2> = tri.iter().map(|p| project_point(rect, pad, *p)).collect();
-            shapes.push(ChartShape::Polygon {
-                points: pts,
-                fill,
-                stroke: None,
-            });
+        // 填充直接走网格（不经过 egui 的羽化路径）：地图里有大量细碎三角形，
+        // 羽化法线在细长三角形上会炸出贯穿画布的射线；网格按纯色硬边绘制，稳定且快。
+        if !region.triangles.is_empty() {
+            let mut points = Vec::with_capacity(region.triangles.len() * 3);
+            for tri in &region.triangles {
+                for p in tri {
+                    points.push(project_point(rect, pad, *p));
+                }
+            }
+            shapes.push(ChartShape::FilledMesh { points, fill });
         }
         for ring in &region.rings {
             let pts: Vec<Pos2> = ring.iter().map(|p| project_point(rect, pad, *p)).collect();
@@ -508,11 +503,12 @@ pub(crate) fn map_svg(map_id: &str, rect: Rect, style: &ArchitectureStyle) -> St
     let fill_hex = svg_hex(fill);
     let stroke_hex = svg_hex(stroke);
     for region in &map.regions {
+        // 同一区域的所有环写进同一个 even-odd path：外轮廓填充、孔洞挖空，描边也不重复。
+        let mut d = String::new();
         for ring in &region.rings {
             if ring.len() < 3 {
                 continue;
             }
-            let mut d = String::new();
             for (i, p) in ring.iter().enumerate() {
                 let pos = project_point(rect, pad, *p);
                 if i == 0 {
@@ -522,6 +518,8 @@ pub(crate) fn map_svg(map_id: &str, rect: Rect, style: &ArchitectureStyle) -> St
                 }
             }
             d.push('Z');
+        }
+        if !d.is_empty() {
             out.push(format!(
                 "<path d=\"{d}\" fill=\"{fill_hex}\" fill-rule=\"evenodd\" stroke=\"{stroke_hex}\" stroke-width=\"1\" stroke-linejoin=\"round\"/>"
             ));

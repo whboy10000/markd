@@ -738,7 +738,22 @@ fn smart_glyph_svg(
 impl ArchitectureGraph {
     /// 生成自包含 SVG；`embed_source` 为 true 时把当前围栏源码写进 metadata。
     pub fn to_svg(&self, style: &ArchitectureStyle, embed_source: bool) -> String {
-        let bounds = self.bounds_or_default().expand(24.0);
+        self.to_svg_with(
+            style,
+            crate::SvgExportOptions {
+                embed_source,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// 带导出配置的 SVG：可调边距、透明背景与是否内嵌源码。
+    pub fn to_svg_with(
+        &self,
+        style: &ArchitectureStyle,
+        options: crate::SvgExportOptions,
+    ) -> String {
+        let bounds = self.bounds_or_default().expand(options.padding.max(0.0));
         let w = bounds.width().max(320.0);
         let h = bounds.height().max(200.0);
         let map = |p: egui::Pos2| (p.x - bounds.min.x, p.y - bounds.min.y);
@@ -746,10 +761,16 @@ impl ArchitectureGraph {
         out.push(format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w:.0}\" height=\"{h:.0}\" viewBox=\"0 0 {w:.0} {h:.0}\">"
         ));
-        out.push(format!(
-            "<rect x=\"0\" y=\"0\" width=\"{w:.0}\" height=\"{h:.0}\" fill=\"{}\"/>",
-            hex(style.background)
-        ));
+        if options.transparent {
+            out.push(format!(
+                "<rect x=\"0\" y=\"0\" width=\"{w:.0}\" height=\"{h:.0}\" fill=\"none\"/>"
+            ));
+        } else {
+            out.push(format!(
+                "<rect x=\"0\" y=\"0\" width=\"{w:.0}\" height=\"{h:.0}\" fill=\"{}\"/>",
+                hex(style.background)
+            ));
+        }
         out.push(
             "<defs><marker id=\"arrow\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M 0 0 L 10 5 L 0 10 z\"/></marker></defs>"
                 .to_string(),
@@ -1115,10 +1136,10 @@ impl ArchitectureGraph {
                 for shape in special_shapes {
                     out.push(shape);
                 }
-                out.push(text_svg(
+                out.push(node_text_svg(
+                    node,
                     x + w / 2.0,
                     y + h / 2.0 + 5.0,
-                    &node.text,
                     node.style.font_size.unwrap_or(style.font_size),
                     style.text,
                 ));
@@ -1498,10 +1519,10 @@ impl ArchitectureGraph {
             for shape in shapes {
                 out.push(shape);
             }
-            out.push(text_svg(
+            out.push(node_text_svg(
+                node,
                 x + w / 2.0,
                 y + h / 2.0 + 5.0,
-                &node.text,
                 node.style.font_size.unwrap_or(style.font_size),
                 style.text,
             ));
@@ -1516,7 +1537,7 @@ impl ArchitectureGraph {
             );
         }
 
-        if embed_source {
+        if options.embed_source {
             let src = self.to_source().replace("]]>", "]]]]><![CDATA[>");
             out.push(format!(
                 "<metadata id=\"markd-architecture-source\"><![CDATA[{src}]]></metadata>"
@@ -1808,6 +1829,17 @@ fn chart_shape_svg(shape: &crate::ChartShape) -> String {
             hex(stroke.1),
             stroke.0
         ),
+        S::FilledMesh { points, fill } => {
+            let mut out = String::new();
+            for tri in points.chunks_exact(3) {
+                out.push_str(&format!(
+                    "<polygon points=\"{}\" fill=\"{}\" stroke=\"none\"/>",
+                    chart_points(tri),
+                    hex(*fill)
+                ));
+            }
+            out
+        }
         S::Circle {
             center,
             radius,
@@ -1891,6 +1923,23 @@ fn hex(c: Color32) -> String {
         return "none".to_string();
     }
     format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+}
+
+fn node_text_svg(node: &crate::ArchNode, x: f32, y: f32, size: f32, color: Color32) -> String {
+    // 矢量文本：导出为空心描边文字，与画布的轮廓效果一致。
+    if node.style.vector_text == Some(true) {
+        let weight = if node.style.bold == Some(true) {
+            " font-weight=\"bold\""
+        } else {
+            ""
+        };
+        return format!(
+            "<text x=\"{x:.1}\" y=\"{y:.1}\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"{size:.1}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.2\" stroke-linejoin=\"round\"{weight}>{}</text>",
+            hex(color),
+            xml_escape(&node.text)
+        );
+    }
+    text_svg(x, y, &node.text, size, color)
 }
 
 fn text_svg(x: f32, y: f32, text: &str, size: f32, color: Color32) -> String {
@@ -1986,7 +2035,7 @@ fn node_style_json(node: &crate::ArchNode) -> String {
             "\"italic\":{},\"underline\":{},\"strikethrough\":{},",
             "\"superscript\":{},\"subscript\":{},\"textWarp\":{},",
             "\"listStyle\":{},\"textDirection\":{},\"hAlign\":{},",
-            "\"vAlign\":{},\"lineHeight\":{},\"letterSpacing\":{}}}"
+            "\"vAlign\":{},\"lineHeight\":{},\"letterSpacing\":{},\"vectorText\":{}}}"
         ),
         json_color(style.fill),
         json_color(style.stroke),
@@ -2016,6 +2065,7 @@ fn node_style_json(node: &crate::ArchNode) -> String {
         json_str(&format!("{:?}", style.v_align)),
         json_num(style.line_height),
         json_num(style.letter_spacing),
+        json_bool(style.vector_text),
     )
 }
 

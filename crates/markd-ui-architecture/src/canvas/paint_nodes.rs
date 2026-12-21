@@ -510,6 +510,11 @@ impl ArchitectureCanvas {
             return;
         }
 
+        if node.style.vector_text == Some(true) {
+            super::vector_text::draw_vector_text(painter, rect, node, style, zoom);
+            return;
+        }
+
         if let Some(warp) = node.style.text_warp
             && warp != TextWarp::None
         {
@@ -696,7 +701,12 @@ impl ArchitectureCanvas {
             let stroke = if node.is_code_block {
                 Stroke::NONE
             } else {
-                Stroke::new(node.style.stroke_width.unwrap_or(2.5), stroke_color)
+                Stroke::new(
+                    node.style
+                        .stroke_width
+                        .unwrap_or(crate::DEFAULT_NODE_STROKE_WIDTH),
+                    stroke_color,
+                )
             };
             let scale = canvas.zoom.clamp(0.6, 1.4);
             let shadow_shift = node
@@ -1166,6 +1176,63 @@ impl ArchitectureCanvas {
                     shape_end,
                     node_rotation,
                     node_center_screen,
+                );
+            }
+
+            // 评论徽标：节点右上角外侧的小气泡，提示该节点附带评论。
+            let has_comment = node
+                .comment
+                .as_deref()
+                .is_some_and(|c| !c.trim().is_empty());
+            if has_comment {
+                let badge_scale = canvas.zoom.clamp(0.7, 1.35);
+                let r = 8.5 * badge_scale;
+                let center = pos2(rect.right() + r * 0.15, rect.top() - r * 0.8);
+                let badge_stroke = style.line;
+                painter.circle_filled(center, r, Color32::WHITE);
+                painter.circle_stroke(center, r, Stroke::new(1.3 * badge_scale, badge_stroke));
+                // 气泡里的三个小点，和插入评论的 message-3-line 语义一致。
+                for dx in [-2.6_f32, 0.0, 2.6] {
+                    painter.circle_filled(
+                        center + vec2(dx * badge_scale, 0.0),
+                        1.15 * badge_scale,
+                        badge_stroke,
+                    );
+                }
+            }
+
+            // 注释徽标：节点右上角外侧的圆角方块 + 手绘铅笔，提示该节点附带注释。
+            if node
+                .annotation
+                .as_ref()
+                .is_some_and(|a| !a.text.trim().is_empty())
+            {
+                let badge_scale = canvas.zoom.clamp(0.7, 1.35);
+                let r = 8.5 * badge_scale;
+                let x_shift = if has_comment { -r * 2.3 } else { 0.0 };
+                let center = pos2(rect.right() + r * 0.15 + x_shift, rect.top() - r * 0.8);
+                let badge_stroke = style.line;
+                let badge = Rect::from_center_size(center, vec2(r * 2.0, r * 2.0));
+                painter.rect_filled(badge, 3.5 * badge_scale, Color32::WHITE);
+                painter.rect_stroke(
+                    badge,
+                    3.5 * badge_scale,
+                    Stroke::new(1.2 * badge_scale, badge_stroke),
+                    StrokeKind::Inside,
+                );
+                // 铅笔：斜向笔杆 + 笔尖 + 底部横线。
+                let p = |dx: f32, dy: f32| center + vec2(dx * badge_scale, dy * badge_scale);
+                painter.line_segment(
+                    [p(-3.4, 2.2), p(2.6, -3.8)],
+                    Stroke::new(1.8 * badge_scale, badge_stroke),
+                );
+                painter.line_segment(
+                    [p(-4.0, 3.2), p(-3.4, 2.2)],
+                    Stroke::new(1.2 * badge_scale, badge_stroke),
+                );
+                painter.line_segment(
+                    [p(-3.8, 4.4), p(4.2, 4.4)],
+                    Stroke::new(1.2 * badge_scale, badge_stroke),
                 );
             }
 

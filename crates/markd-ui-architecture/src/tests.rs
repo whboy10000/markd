@@ -1004,6 +1004,73 @@ fn node_style_override_roundtrips_through_source() {
 }
 
 #[test]
+fn vector_text_style_roundtrips_through_source() {
+    let mut graph = ArchitectureGraph::new();
+    let id = graph.add_node(vec2(40.0, 40.0), "哈哈哈哈", NodeShape::Text);
+    graph.node_mut(id).unwrap().style.vector_text = Some(true);
+    let source = graph.to_source();
+    assert!(source.contains("@style"), "{source}");
+    let restored = ArchitectureGraph::from_source(&source);
+    assert_eq!(restored.node(id).unwrap().style.vector_text, Some(true));
+    // 普通文本节点不写该字段，旧文档保持兼容。
+    let mut plain = ArchitectureGraph::new();
+    plain.add_node(vec2(0.0, 0.0), "普通", NodeShape::Text);
+    let plain_src = plain.to_source();
+    let back = ArchitectureGraph::from_source(&plain_src);
+    assert_eq!(back.nodes().next().unwrap().1.style.vector_text, None);
+}
+
+#[test]
+fn vector_text_draws_hollow_glyph_outlines_instead_of_filled_text() {
+    let mut graph = ArchitectureGraph::new();
+    let id = graph.add_node(vec2(20.0, 20.0), "AB", NodeShape::Text);
+    {
+        let node = graph.node_mut(id).unwrap();
+        node.size = vec2(260.0, 120.0);
+        node.text_auto_size = false;
+        node.text_wrap = true;
+        node.style.font_size = Some(44.0);
+        node.style.vector_text = Some(true);
+    }
+    let style = ArchitectureStyle::default();
+    let input = || egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    ctx.set_fonts(canvas::vector_text::test_font_defs());
+    let mut warm = ctx.run_ui(input(), |_ui| {});
+    warm.textures_delta.clear();
+    let mut output = ctx.run_ui(input(), |ui| {
+        ArchitectureCanvas::draw_readonly(ui, &graph, &style, vec2(320.0, 180.0));
+    });
+    output.textures_delta.clear();
+    let has_mesh = |shapes: &[egui::epaint::ClippedShape]| {
+        shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Mesh(_) => true,
+            egui::Shape::Vec(v) => v.iter().any(|s| matches!(s, egui::Shape::Mesh(_))),
+            _ => false,
+        })
+    };
+    assert!(
+        has_mesh(&output.shapes),
+        "矢量文本应画成描边网格（空心轮廓）"
+    );
+
+    // 同样的节点关掉矢量文本后走普通实心文字路径，不再出现描边网格。
+    graph.node_mut(id).unwrap().style.vector_text = None;
+    let ctx2 = egui::Context::default();
+    ctx2.set_fonts(canvas::vector_text::test_font_defs());
+    let mut warm2 = ctx2.run_ui(input(), |_ui| {});
+    warm2.textures_delta.clear();
+    let mut output2 = ctx2.run_ui(input(), |ui| {
+        ArchitectureCanvas::draw_readonly(ui, &graph, &style, vec2(320.0, 180.0));
+    });
+    output2.textures_delta.clear();
+    assert!(!has_mesh(&output2.shapes), "普通文本不应走轮廓描边");
+}
+
+#[test]
 fn format_brush_copies_style_to_selection() {
     let mut graph = ArchitectureGraph::new();
     let source = graph.add_node(vec2(0.0, 0.0), "源", NodeShape::Rounded);
@@ -2013,11 +2080,11 @@ fn map_catalog_covers_four_categories_and_prepares_geometry() {
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
         let shapes = map_shapes(id, rect, &style, 1.0);
         assert!(shapes.len() > 5, "{id} 应生成多边形与边界线");
-        let polygons = shapes
+        let fills = shapes
             .iter()
-            .filter(|s| matches!(s, crate::ChartShape::Polygon { .. }))
+            .filter(|s| matches!(s, crate::ChartShape::FilledMesh { .. }))
             .count();
-        assert!(polygons > 0, "{id} 应有填充三角面");
+        assert!(fills > 0, "{id} 应有填充网格");
     }
 }
 
@@ -2242,4 +2309,330 @@ fn flip_flags_roundtrip_through_source_and_svg() {
     let svg2 = g2.to_svg(&ArchitectureStyle::default(), false);
     assert!(svg2.contains("scale(-1 1)"), "水平镜像应只翻转 X 轴");
     assert!(!svg2.contains("scale(1 -1)"));
+}
+
+#[test]
+fn map_fill_is_complete_and_rendered_as_mesh() {
+    // 回归：耳切法在贵州等复杂边界上会卡住漏填（大片空白），细长三角形经 egui 路径羽化
+    // 后法线爆炸成贯穿画布的射线。现在填充用 lyon even-odd 三角化 + ChartShape::FilledMesh
+    // 直接输出顶点网格，不再经过羽化路径。
+    let style = ArchitectureStyle::default();
+    let (w, h) = map_node_size("province:520000");
+    let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, h));
+    let shapes = map_shapes("province:520000", rect, &style, 1.0);
+    let mesh_points: Vec<Pos2> = shapes
+        .iter()
+        .find_map(|s| match s {
+            ChartShape::FilledMesh { points, .. } => Some(points.clone()),
+            _ => None,
+        })
+        .expect("地图应输出 FilledMesh 填充");
+    assert!(mesh_points.len() >= 3 * 10);
+    assert!(
+        shapes
+            .iter()
+            .all(|s| !matches!(s, ChartShape::Polygon { .. })),
+        "地图填充不应再走带羽化的 Polygon"
+    );
+    assert!(
+        mesh_points.iter().all(|p| rect.expand(0.5).contains(*p)),
+        "地图网格顶点必须都在节点矩形内"
+    );
+
+    // 采样验证：轮廓内的采样点必须落在某个填充三角形里（没有大片漏填）。
+    let map = crate::map::prepared_map("province:520000").expect("贵州地图应可预处理");
+    let mut checked = 0usize;
+    let mut missing = 0usize;
+    let step = 0.025f32;
+    let mut y = step * 0.5;
+    while y < 1.0 {
+        let mut x = step * 0.5;
+        while x < 1.0 {
+            let mut inside_outline = false;
+            for region in &map.regions {
+                for ring in &region.rings {
+                    let n = ring.len();
+                    for i in 0..n {
+                        let a = ring[i];
+                        let b = ring[(i + 1) % n];
+                        if (a[1] > y) != (b[1] > y) {
+                            let xi = a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+                            if x < xi {
+                                inside_outline = !inside_outline;
+                            }
+                        }
+                    }
+                }
+            }
+            if inside_outline {
+                checked += 1;
+                let mut inside_fill = false;
+                for region in &map.regions {
+                    for tri in &region.triangles {
+                        let (a, b, c) = (tri[0], tri[1], tri[2]);
+                        let s1 = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+                        let s2 = (c[0] - b[0]) * (y - b[1]) - (c[1] - b[1]) * (x - b[0]);
+                        let s3 = (a[0] - c[0]) * (y - c[1]) - (a[1] - c[1]) * (x - c[0]);
+                        let has_neg = s1 < -1e-6 || s2 < -1e-6 || s3 < -1e-6;
+                        let has_pos = s1 > 1e-6 || s2 > 1e-6 || s3 > 1e-6;
+                        if !(has_neg && has_pos) {
+                            inside_fill = true;
+                            break;
+                        }
+                    }
+                    if inside_fill {
+                        break;
+                    }
+                }
+                if !inside_fill {
+                    missing += 1;
+                }
+            }
+            x += step;
+        }
+        y += step;
+    }
+    assert!(checked > 50, "贵州轮廓内应有足够多采样点：{checked}");
+    assert_eq!(
+        missing, 0,
+        "轮廓内不应有漏填采样点：checked={checked} missing={missing}"
+    );
+}
+
+#[test]
+fn canvas_view_options_draw_custom_bg_page_guides_and_watermark() {
+    let style = ArchitectureStyle::default();
+    let input = || egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+        ..Default::default()
+    };
+    let run = |canvas: &ArchitectureCanvas| -> egui::FullOutput {
+        let ctx = egui::Context::default();
+        let mut warm = ctx.run_ui(input(), |_ui| {});
+        warm.textures_delta.clear();
+        let mut out = ctx.run_ui(input(), |ui| {
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+            ArchitectureCanvas::draw_background(ui.painter(), rect, &style, canvas);
+        });
+        out.textures_delta.clear();
+        out
+    };
+
+    // 自定义底色 + 关闭网格：首块矩形直接用自定义色，不再铺网格线。
+    let mut bg_only = ArchitectureCanvas::default();
+    bg_only.background_color = Some(Color32::from_rgb(0x12, 0x34, 0x56));
+    bg_only.show_grid = false;
+    let out = run(&bg_only);
+    let first_rect = out.shapes.iter().find_map(|cs| match &cs.shape {
+        egui::Shape::Rect(r) => Some(r.fill),
+        _ => None,
+    });
+    assert_eq!(first_rect, Some(Color32::from_rgb(0x12, 0x34, 0x56)));
+    assert!(
+        out.shapes.len() <= 4,
+        "关闭网格后不应再画密集网格线：{}",
+        out.shapes.len()
+    );
+
+    // 默认开启网格时形状数量显著更多。
+    let grid_on = ArchitectureCanvas::default();
+    let out_grid = run(&grid_on);
+    assert!(out_grid.shapes.len() > out.shapes.len() + 10);
+
+    // 打印分隔线：按页面尺寸循环画出多段虚线。
+    let mut breaks = ArchitectureCanvas::default();
+    breaks.background = CanvasBackground::Blank;
+    breaks.show_grid = false;
+    breaks.show_print_breaks = true;
+    breaks.page_size = vec2(200.0, 150.0);
+    let out_breaks = run(&breaks);
+    assert!(
+        out_breaks.shapes.len() > 60,
+        "打印分隔线应产生多段虚线：{}",
+        out_breaks.shapes.len()
+    );
+
+    // 水印：斜向平铺的半透明文字，透明度低于原色。
+    let wm_color = Color32::from_rgb(100, 116, 139);
+    let mut watermarked = ArchitectureCanvas::default();
+    watermarked.background = CanvasBackground::Blank;
+    watermarked.show_grid = false;
+    watermarked.watermark = CanvasWatermark {
+        enabled: true,
+        text: "内部资料".to_string(),
+        color: wm_color,
+        opacity: 0.2,
+        angle: -30.0,
+        ..Default::default()
+    };
+    let out_wm = run(&watermarked);
+    let texts: Vec<_> = out_wm
+        .shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "内部资料" => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.len() > 1, "水印应斜向平铺多处：{}", texts.len());
+    assert!(
+        texts[0].angle.abs() > 0.1,
+        "水印应按设置的角度倾斜：{}",
+        texts[0].angle
+    );
+    assert!(
+        texts[0].fallback_color.a() < wm_color.a(),
+        "水印应叠加不透明度"
+    );
+}
+
+#[test]
+fn export_pack_formats_produce_expected_files() {
+    let mut graph = ArchitectureGraph::new();
+    let a = graph.add_node(vec2(40.0, 40.0), "入口", NodeShape::Rounded);
+    let b = graph.add_node(vec2(280.0, 140.0), "服务", NodeShape::Rect);
+    let c = graph.add_node(vec2(520.0, 40.0), "其他", NodeShape::Rounded);
+    assert!(graph.connect(a, b));
+    assert!(graph.connect(b, c));
+    let style = ArchitectureStyle::default();
+
+    // PNG：合法 PNG 签名；倍率影响像素尺寸。
+    let png1 = export_image(
+        &graph,
+        &style,
+        ImageFormat::Png,
+        &ImageOptions {
+            scale: 1.0,
+            transparent: false,
+            padding: 24.0,
+            quality: 92,
+        },
+    )
+    .expect("png");
+    assert_eq!(&png1[..8], b"\x89PNG\r\n\x1a\n");
+    let dims1 = image::load_from_memory(&png1).expect("decode png").to_rgba8();
+    let png2 = export_image(
+        &graph,
+        &style,
+        ImageFormat::Png,
+        &ImageOptions {
+            scale: 2.0,
+            transparent: true,
+            padding: 24.0,
+            quality: 92,
+        },
+    )
+    .expect("png2");
+    let dims2 = image::load_from_memory(&png2).expect("decode png2").to_rgba8();
+    assert!(dims2.width() > dims1.width(), "2x 宽度应大于 1x");
+    assert!(
+        dims2.pixels().any(|p| p[3] == 0),
+        "透明背景 PNG 应含透明像素"
+    );
+
+    // JPG：合法 JPEG 签名。
+    let jpg = export_image(
+        &graph,
+        &style,
+        ImageFormat::Jpeg,
+        &ImageOptions {
+            scale: 1.0,
+            transparent: true,
+            padding: 24.0,
+            quality: 85,
+        },
+    )
+    .expect("jpg");
+    assert_eq!(&jpg[..2], &[0xFF, 0xD8]);
+
+    // SVG 选项：透明背景 + 边距。
+    let svg_transparent = graph.to_svg_with(
+        &style,
+        SvgExportOptions {
+            embed_source: false,
+            padding: 0.0,
+            transparent: true,
+        },
+    );
+    assert!(svg_transparent.contains("fill=\"none\""), "{svg_transparent}");
+    assert!(!svg_transparent.contains("<metadata"), "关闭内嵌时不写源码");
+    let (w0, _) = svg_dimensions(&svg_transparent);
+    let svg_padded = graph.to_svg_with(
+        &style,
+        SvgExportOptions {
+            embed_source: true,
+            padding: 80.0,
+            transparent: false,
+        },
+    );
+    assert!(svg_dimensions(&svg_padded).0 > w0 + 100.0);
+    assert!(svg_padded.contains("markd-architecture-source"));
+
+    // HTML / POS。
+    let html = export_html(
+        &graph,
+        &style,
+        &HtmlExportOptions {
+            title: "订单系统".to_string(),
+            padding: 24.0,
+            embed_source: true,
+            transparent: false,
+        },
+    );
+    assert!(html.starts_with("<!doctype html>"));
+    assert!(html.contains("<title>订单系统</title>"));
+    assert!(html.contains("<svg"));
+    let pos = export_pos(&graph, &style);
+    assert!(pos.contains("\"format\": \"markd-pos\""));
+    assert!(pos.contains("@node"));
+    assert!(pos.contains("\"svg\""));
+
+    // Office / Visio 包：ZIP 容器内含对应主文档与图片。
+    let opts = OfficeExportOptions {
+        title: "架构图".to_string(),
+        scale: 1.0,
+        padding: 24.0,
+    };
+    let docx = export_docx(&graph, &style, &opts).expect("docx");
+    assert_eq!(&docx[..2], b"PK");
+    let docx_text = String::from_utf8_lossy(&docx);
+    assert!(docx_text.contains("[Content_Types].xml"));
+    assert!(docx_text.contains("word/document.xml"));
+    assert!(docx_text.contains("word/media/image1.png"));
+    let pptx = export_pptx(&graph, &style, &opts).expect("pptx");
+    assert_eq!(&pptx[..2], b"PK");
+    let pptx_text = String::from_utf8_lossy(&pptx);
+    assert!(pptx_text.contains("ppt/presentation.xml"));
+    assert!(pptx_text.contains("ppt/slides/slide1.xml"));
+    assert!(pptx_text.contains("ppt/media/image1.png"));
+    let vsdx = export_vsdx(&graph, &style, &opts).expect("vsdx");
+    assert_eq!(&vsdx[..2], b"PK");
+    let vsdx_text = String::from_utf8_lossy(&vsdx);
+    assert!(vsdx_text.contains("visio/document.xml"));
+    assert!(vsdx_text.contains("visio/pages/page1.xml"));
+    assert!(vsdx_text.contains("visio/media/image1.png"));
+}
+
+#[test]
+fn selection_subgraph_keeps_only_selected_nodes_and_edge() {
+    let mut graph = ArchitectureGraph::new();
+    let a = graph.add_node(vec2(40.0, 40.0), "入口", NodeShape::Rounded);
+    let b = graph.add_node(vec2(280.0, 140.0), "服务", NodeShape::Rect);
+    let c = graph.add_node(vec2(520.0, 40.0), "其他", NodeShape::Rounded);
+    assert!(graph.connect(a, b));
+    assert!(graph.connect(b, c));
+    let edge = graph.edges()[0].clone();
+    let sub = graph.selection_subgraph(&[a, b], Some(&edge));
+    assert_eq!(sub.node_count(), 2);
+    assert_eq!(sub.edge_count(), 1, "只保留所选节点之间的连线");
+    assert!(sub.node(a).is_some() && sub.node(b).is_some() && sub.node(c).is_none());
+    // 只选节点 a、b 且传入的边属于它们时仍补回该边。
+    let sub2 = graph.selection_subgraph(&[b], None);
+    assert_eq!(sub2.node_count(), 1);
+    assert_eq!(sub2.edge_count(), 0);
+    // 单条连线选中：自动带上两端节点。
+    let edge2 = graph.edges()[1].clone();
+    let sub3 = graph.selection_subgraph(&[], Some(&edge2));
+    assert_eq!(sub3.node_count(), 2);
+    assert_eq!(sub3.edge_count(), 1);
 }

@@ -77,6 +77,376 @@ pub(crate) fn draw_ribbon_icon(
     };
 
     match glyph {
+        "theme-color" => {
+            // 颜色：色板 + 三个色点。
+            circle(12.0, 12.0, 8.2, stroke);
+            for (x, y) in [
+                (8.2, 9.0),
+                (12.0, 7.6),
+                (15.8, 9.0),
+                (9.2, 14.2),
+                (14.8, 14.6),
+            ] {
+                painter.circle_filled(p(x, y), 1.5 * s, color);
+            }
+        }
+        "theme-line" => {
+            // 连接线：S 形曲线 + 箭头。
+            path(
+                &[
+                    (4.4, 17.2),
+                    (8.0, 17.2),
+                    (9.8, 14.8),
+                    (10.8, 11.6),
+                    (12.6, 8.4),
+                    (15.0, 6.8),
+                    (19.4, 6.8),
+                ],
+                stroke,
+            );
+            path(&[(16.8, 4.2), (19.6, 6.8), (16.8, 9.4)], stroke_thin);
+            painter.circle_filled(p(4.4, 17.2), 1.8 * s, color);
+        }
+        "theme-text" => {
+            // 文本：带衬线的大写 T。
+            line(5.0, 5.6, 19.0, 5.6, stroke);
+            line(7.2, 5.6, 7.2, 8.4, stroke_thin);
+            line(16.8, 5.6, 16.8, 8.4, stroke_thin);
+            line(12.0, 5.6, 12.0, 18.4, stroke);
+            line(8.6, 18.4, 15.4, 18.4, stroke_thin);
+        }
+        "jump" => {
+            // 跳线样式：竖线穿过横线，横线在交点处拱起一个小弧跨过。
+            line(12.0, 4.0, 12.0, 20.0, stroke_thin);
+            line(3.0, 15.0, 8.6, 15.0, stroke);
+            let mut prev = p(8.6, 15.0);
+            for i in 1..=12 {
+                let t = i as f32 / 12.0;
+                let a = (1.0 - t) * (1.0 - t);
+                let b = 2.0 * (1.0 - t) * t;
+                let c = t * t;
+                let x = a * 8.6 + b * 12.0 + c * 15.4;
+                let y = a * 15.0 + b * 6.2 + c * 15.0;
+                let cur = p(x, y);
+                painter.line_segment([prev, cur], stroke);
+                prev = cur;
+            }
+            line(15.4, 15.0, 21.0, 15.0, stroke);
+        }
+        "beautify" => {
+            // 一键美化：斜向魔法棒 + 三颗四角星。
+            path(
+                &[
+                    (6.2, 17.8),
+                    (14.8, 6.8),
+                    (18.0, 9.3),
+                    (9.4, 20.3),
+                    (6.2, 17.8),
+                ],
+                stroke,
+            );
+            line(9.6, 10.0, 15.0, 14.2, stroke_thin);
+            line(16.4, 3.6, 16.4, 7.4, stroke_thin);
+            line(14.5, 5.5, 18.3, 5.5, stroke_thin);
+            line(20.0, 10.6, 20.0, 14.0, stroke_thin);
+            line(18.3, 12.3, 21.7, 12.3, stroke_thin);
+            line(4.2, 8.4, 4.2, 11.4, stroke_thin);
+            line(2.7, 9.9, 5.7, 9.9, stroke_thin);
+        }
+        "quick-layout" => {
+            // 一键调整布局：圆角方框内上下两支反向箭头。
+            rect_stroke(3.2, 5.2, 20.8, 18.8, stroke);
+            line(6.6, 9.4, 17.2, 9.4, stroke_thin);
+            path(&[(8.8, 7.4), (6.6, 9.4), (8.8, 11.4)], stroke_thin);
+            line(17.4, 14.6, 6.8, 14.6, stroke_thin);
+            path(&[(15.2, 12.6), (17.4, 14.6), (15.2, 16.6)], stroke_thin);
+        }
+        "replace-color" => {
+            // 批量替换颜色：两段循环箭头 + 中心 2×2 色点。
+            let cx = 12.0_f32;
+            let cy = 12.0_f32;
+            let r = 6.8_f32;
+            let arc = |a0: f32, a1: f32| -> Vec<egui::Pos2> {
+                let mut pts = Vec::new();
+                let steps = 14;
+                for i in 0..=steps {
+                    let t = i as f32 / steps as f32;
+                    let a = a0 + (a1 - a0) * t;
+                    pts.push(p(cx + r * a.cos(), cy + r * a.sin()));
+                }
+                pts
+            };
+            use std::f32::consts::PI;
+            painter.add(egui::Shape::line(arc(-PI * 0.95, -PI * 0.10), stroke));
+            painter.add(egui::Shape::line(arc(PI * 0.05, PI * 0.90), stroke));
+            // 箭头：上弧右端朝下，下弧左端朝上。
+            path(&[(16.8, 7.4), (19.3, 11.5), (15.2, 12.0)], stroke);
+            path(&[(7.2, 16.6), (4.7, 12.5), (8.8, 12.0)], stroke);
+            for (dx, dy) in [(-1.7_f32, -1.7_f32), (1.7, -1.7), (-1.7, 1.7), (1.7, 1.7)] {
+                painter.circle_filled(p(cx + dx, cy + dy), 1.15 * s, color);
+            }
+        }
+        "tidy" => {
+            // 一键整理：外框 + 右下角魔法棒与小星。
+            rect_stroke(3.4, 3.6, 17.2, 17.4, stroke);
+            line(6.2, 16.4, 14.2, 8.4, stroke_thin);
+            line(13.8, 12.0, 16.2, 14.2, stroke_thin);
+            line(18.4, 5.2, 18.4, 8.6, stroke_thin);
+            line(16.9, 6.9, 20.0, 6.9, stroke_thin);
+            line(21.0, 12.0, 21.0, 14.6, stroke_thin);
+            line(19.7, 13.3, 22.3, 13.3, stroke_thin);
+        }
+        "vertical-text" => {
+            // 竖排文本：大写 T + 右侧向下箭头。
+            line(5.2, 5.4, 13.4, 5.4, stroke);
+            line(9.3, 5.4, 9.3, 17.8, stroke);
+            line(7.2, 17.8, 11.4, 17.8, stroke_thin);
+            line(17.4, 6.0, 17.4, 17.8, stroke);
+            path(&[(15.1, 15.2), (17.4, 17.9), (19.7, 15.2)], stroke);
+        }
+        "annotation" => {
+            // 注释：斜向铅笔（手绘轮廓）+ 右下短横线 + 底部通栏长横线。
+            path(
+                &[
+                    (7.2, 15.4),
+                    (15.0, 5.4),
+                    (18.4, 8.2),
+                    (10.6, 18.2),
+                    (5.6, 19.2),
+                    (7.2, 15.4),
+                ],
+                stroke,
+            );
+            line(9.0, 16.2, 16.4, 7.6, stroke_thin);
+            line(13.0, 14.6, 19.2, 14.6, stroke);
+            line(5.0, 19.6, 19.0, 19.6, stroke);
+        }
+        "vector-text" => {
+            // 矢量文本：空心大写字母 A，笔画轮廓 + 内部三角孔，和截图一致。
+            path(
+                &[
+                    (5.4, 20.0),
+                    (10.1, 4.0),
+                    (13.9, 4.0),
+                    (18.6, 20.0),
+                    (15.4, 20.0),
+                    (14.5, 17.1),
+                    (9.5, 17.1),
+                    (8.6, 20.0),
+                    (5.4, 20.0),
+                ],
+                stroke,
+            );
+            path(
+                &[(10.5, 14.1), (13.5, 14.1), (12.0, 9.1), (10.5, 14.1)],
+                stroke_thin,
+            );
+        }
+        "timeline" => {
+            // 时间线：左侧竖向时间轴 + 三枚菱形节点，右侧三条横向条目。
+            // 坐标基于 24×24 画布，与截图里的「纵轴 + 三行」图标一致。
+            line(7.0, 2.8, 7.0, 21.2, stroke_thin);
+            for yc in [6.2_f32, 12.0, 17.8] {
+                // 节点：上下尖的菱形，用四条短线手绘。
+                path(
+                    &[
+                        (7.0, yc - 2.6),
+                        (9.3, yc),
+                        (7.0, yc + 2.6),
+                        (4.7, yc),
+                        (7.0, yc - 2.6),
+                    ],
+                    stroke_thin,
+                );
+                // 右侧横条：圆角感粗线，三条等长，与节点同一水平线。
+                painter.line_segment(
+                    [p(11.0, yc), p(20.5, yc)],
+                    egui::Stroke::new(2.6 * s / 1.6, color),
+                );
+            }
+        }
+        "canvas-size" => {
+            // 画布大小：页面矩形 + 对角缩放箭头 + 右下角尺寸角标。
+            rect_stroke(4.0, 4.0, 20.0, 20.0, stroke_thin);
+            line(4.0, 8.6, 20.0, 8.6, stroke_thin);
+            line(9.4, 16.6, 15.6, 11.0, stroke);
+            path(&[(12.0, 10.8), (15.6, 11.0), (15.4, 14.6)], stroke);
+            path(&[(13.0, 16.8), (9.4, 16.6), (9.6, 13.0)], stroke);
+        }
+        "canvas-bg" => {
+            // 背景颜色：圆角色板方块（半填充）+ 左上角小色滴。
+            rect_stroke(4.0, 6.0, 20.0, 20.0, stroke);
+            path(&[(4.0, 20.0), (11.0, 13.0), (16.4, 18.4), (14.8, 20.0)], stroke_thin);
+            painter.add(egui::Shape::convex_polygon(
+                vec![p(5.6, 19.4), p(11.0, 14.2), p(15.0, 18.4), p(13.6, 19.4)],
+                color.gamma_multiply(0.55),
+                egui::Stroke::NONE,
+            ));
+            circle(8.0, 4.6, 2.2, stroke_thin);
+        }
+        "canvas-grid" => {
+            // 显示网格：圆角外框 + 2×2 细网格线。
+            rect_stroke(3.6, 3.6, 20.4, 20.4, stroke);
+            line(9.2, 3.6, 9.2, 20.4, stroke_thin);
+            line(14.8, 3.6, 14.8, 20.4, stroke_thin);
+            line(3.6, 9.2, 20.4, 9.2, stroke_thin);
+            line(3.6, 14.8, 20.4, 14.8, stroke_thin);
+        }
+        "canvas-grid-size" => {
+            // 网格大小：外框里的网格 + 底部间距双向箭头。
+            rect_stroke(3.6, 3.6, 20.4, 17.0, stroke_thin);
+            line(3.6, 8.2, 20.4, 8.2, stroke_thin);
+            line(3.6, 12.6, 20.4, 12.6, stroke_thin);
+            line(9.4, 3.6, 9.4, 17.0, stroke_thin);
+            line(14.6, 3.6, 14.6, 17.0, stroke_thin);
+            line(6.4, 20.4, 17.6, 20.4, stroke);
+            path(&[(8.6, 18.6), (6.2, 20.4), (8.6, 22.2)], stroke_thin);
+            path(&[(15.4, 18.6), (17.8, 20.4), (15.4, 22.2)], stroke_thin);
+        }
+        "canvas-cross" => {
+            // 显示跨线：横线在竖线处拱起跨过，左下角一枚小圆点。
+            line(12.0, 4.2, 12.0, 19.6, stroke_thin);
+            line(3.4, 15.4, 8.6, 15.4, stroke);
+            let mut prev = p(8.6, 15.4);
+            for i in 1..=12 {
+                let t = i as f32 / 12.0;
+                let a = (1.0 - t) * (1.0 - t);
+                let b = 2.0 * (1.0 - t) * t;
+                let c = t * t;
+                let x = a * 8.6 + b * 12.0 + c * 15.4;
+                let y = a * 15.4 + b * 6.6 + c * 15.4;
+                let cur = p(x, y);
+                painter.line_segment([prev, cur], stroke);
+                prev = cur;
+            }
+            line(15.4, 15.4, 20.6, 15.4, stroke);
+            painter.circle_filled(p(5.2, 9.6), 1.5 * s, color);
+        }
+        "canvas-print" => {
+            // 显示打印分隔线：页面外框 + 纵横虚线分页。
+            rect_stroke(3.6, 3.6, 20.4, 20.4, stroke);
+            let dash_v = |x: f32| {
+                let mut y = 4.4_f32;
+                while y < 20.0 {
+                    line(x, y, x, (y + 2.0).min(20.0), stroke_thin);
+                    y += 3.4;
+                }
+            };
+            let dash_h = |y: f32| {
+                let mut x = 4.4_f32;
+                while x < 20.0 {
+                    line(x, y, (x + 2.0).min(20.0), y, stroke_thin);
+                    x += 3.4;
+                }
+            };
+            dash_v(12.0);
+            dash_h(12.0);
+        }
+        "canvas-watermark" => {
+            // 水印设置：外框里压着两道斜向水印条纹 + 一枚小菱形。
+            rect_stroke(3.6, 3.6, 20.4, 20.4, stroke_thin);
+            line(6.2, 17.2, 15.2, 8.2, stroke);
+            line(10.6, 18.6, 18.6, 10.6, stroke_thin);
+            path(
+                &[(13.4, 5.2), (15.4, 7.2), (13.4, 9.2), (11.4, 7.2), (13.4, 5.2)],
+                stroke_thin,
+            );
+        }
+        "canvas-palette" => {
+            // 风格配色：调色盘（带缺口的圆）+ 三枚颜色点。
+            let cx = 12.0_f32;
+            let cy = 12.0_f32;
+            let r = 8.2_f32;
+            let mut pts = Vec::new();
+            let steps = 28;
+            for i in 0..=steps {
+                let t = i as f32 / steps as f32;
+                let a = -0.55 + t * (std::f32::consts::TAU - 0.85);
+                pts.push(p(cx + r * a.sin(), cy - r * a.cos()));
+            }
+            painter.add(egui::Shape::line(pts, stroke));
+            for (dx, dy) in [(-3.4_f32, -2.0), (0.6, -3.8), (4.0, -0.6)] {
+                painter.circle_filled(p(cx + dx, cy + dy), 1.5 * s, color);
+            }
+            circle(cx - 3.8, cy + 3.0, 1.5, stroke_thin);
+        }
+        "exp-image" | "exp-hd-image" => {
+            // 图片类（PNG/JPG/高清PNG）：圆角相框 + 山形折线 + 太阳。
+            rect_stroke(3.4, 4.2, 20.6, 19.8, stroke);
+            path(
+                &[(4.6, 18.2), (9.6, 12.6), (13.2, 16.0), (16.2, 13.0), (19.6, 17.6)],
+                stroke_thin,
+            );
+            circle(15.6, 8.4, 1.8, stroke_thin);
+            if glyph == "exp-hd-image" {
+                line(6.0, 8.0, 6.0, 10.2, stroke_thin);
+                line(6.0, 10.2, 8.0, 10.2, stroke_thin);
+                line(8.0, 8.0, 8.0, 10.2, stroke_thin);
+            }
+        }
+        "exp-pos" => {
+            // POS 文件：圆角文件框 + 两个圆环。
+            rect_stroke(3.6, 4.2, 20.4, 19.8, stroke);
+            circle(9.0, 12.0, 2.2, stroke_thin);
+            circle(15.0, 12.0, 2.2, stroke_thin);
+        }
+        "exp-visio" => {
+            // VISIO 文件：文件框 + 大写 V。
+            rect_stroke(3.6, 4.2, 20.4, 19.8, stroke);
+            path(&[(8.0, 9.0), (12.0, 16.0), (16.0, 9.0)], stroke);
+        }
+        "exp-word" => {
+            // Word：文件框 + 锯齿 W。
+            rect_stroke(3.6, 4.2, 20.4, 19.8, stroke_thin);
+            path(
+                &[
+                    (6.4, 9.4),
+                    (8.4, 15.4),
+                    (12.0, 10.2),
+                    (15.6, 15.4),
+                    (17.6, 9.4),
+                ],
+                stroke,
+            );
+        }
+        "exp-ppt" => {
+            // PPT：文件框 + 大写 P。
+            rect_stroke(3.6, 4.2, 20.4, 19.8, stroke_thin);
+            line(9.2, 16.4, 9.2, 7.8, stroke);
+            path(
+                &[(9.2, 7.8), (14.4, 7.8), (15.8, 9.4), (15.8, 11.2), (14.4, 12.8), (9.2, 12.8)],
+                stroke,
+            );
+        }
+        "exp-html" => {
+            // HTML：文件框 + 尖括号。
+            rect_stroke(3.6, 4.2, 20.4, 19.8, stroke_thin);
+            path(&[(10.0, 9.2), (6.6, 12.2), (10.0, 15.2)], stroke);
+            path(&[(14.0, 9.2), (17.4, 12.2), (14.0, 15.2)], stroke);
+        }
+        "exp-pdf" => {
+            // 高清 PDF：文件框 + 小三角 + 底座。
+            rect_stroke(3.6, 4.2, 20.4, 19.8, stroke_thin);
+            path(&[(12.4, 8.8), (15.0, 14.2), (9.8, 14.2), (12.4, 8.8)], stroke);
+            line(7.4, 16.6, 16.6, 16.6, stroke_thin);
+        }
+        "exp-svg" => {
+            // SVG：圆角方框 + 贝塞尔曲线与控制点。
+            rect_stroke(3.6, 4.2, 20.4, 19.8, stroke_thin);
+            path(
+                &[(6.2, 16.0), (9.4, 8.8), (14.6, 15.2), (17.8, 8.6)],
+                stroke,
+            );
+            for (x, y) in [(6.2_f32, 16.0_f32), (17.8, 8.6)] {
+                painter.circle_filled(p(x, y), 1.5 * s, color);
+            }
+        }
+        "exp-selection" => {
+            // 导出所选图形：虚线选框 + 内部小图片。
+            dashed_rect(3.4, 4.2, 20.6, 19.8, stroke_thin);
+            rect_stroke(7.2, 8.0, 16.8, 16.0, stroke);
+            path(&[(7.8, 15.2), (10.8, 11.6), (13.2, 14.0), (15.0, 12.2), (16.2, 14.6)], stroke_thin);
+        }
         "↶" => {
             // RemixIcon arrow-go-back-line：左向箭头 + 回环折线。
             path(&[(8.4, 2.5), (2.0, 6.0), (8.4, 9.5)], stroke);

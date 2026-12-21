@@ -33,6 +33,9 @@ pub struct ArchitectureStyle {
     pub shape_stroke: [Color32; 4],
 }
 
+/// 节点边框的默认线宽（未显式指定 `NodeStyleOverride::stroke_width` 时使用）。
+pub const DEFAULT_NODE_STROKE_WIDTH: f32 = 1.5;
+
 const TINTS: [[u8; 3]; 4] = [
     [37, 99, 235],   // 圆角：蓝
     [100, 116, 139], // 矩形：灰蓝

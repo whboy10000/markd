@@ -212,6 +212,71 @@ pub const LOCK_BASIC_MASK: u32 = LOCK_HEIGHT
     | LOCK_START
     | LOCK_END;
 
+/// 节点注释的列表样式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum AnnotationList {
+    #[default]
+    None,
+    Bullet,
+    Numbered,
+}
+
+impl AnnotationList {
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Bullet => "bullet",
+            Self::Numbered => "number",
+        }
+    }
+
+    pub fn from_token(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "bullet" | "ul" => Self::Bullet,
+            "number" | "numbered" | "ol" => Self::Numbered,
+            _ => Self::None,
+        }
+    }
+}
+
+/// 节点注释：挂在节点上的富文本注释块，画布上以右上角铅笔徽标提示。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArchAnnotation {
+    pub text: String,
+    pub font_family: Option<String>,
+    pub font_size: Option<f32>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+    pub color: Option<Color32>,
+    pub align: TextAlignH,
+    pub list: AnnotationList,
+}
+
+impl Default for ArchAnnotation {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            font_family: None,
+            font_size: Some(10.0),
+            bold: false,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            color: None,
+            align: TextAlignH::Left,
+            list: AnnotationList::None,
+        }
+    }
+}
+
+impl Default for TextAlignH {
+    fn default() -> Self {
+        Self::Left
+    }
+}
+
 /// 节点级样式覆盖：None 表示跟随全局主题/形状默认样式。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NodeStyleOverride {
@@ -243,6 +308,8 @@ pub struct NodeStyleOverride {
     pub v_align: Option<TextAlignV>,
     pub line_height: Option<f32>,
     pub letter_spacing: Option<f32>,
+    /// 矢量文本：按字形轮廓描边（空心线框）绘制，而不是实心填充文字。
+    pub vector_text: Option<bool>,
 }
 
 /// 节点文本的项目符号 / 编号样式。
@@ -543,6 +610,7 @@ impl NodeStyleOverride {
             && self.v_align.is_none()
             && self.line_height.is_none()
             && self.letter_spacing.is_none()
+            && self.vector_text.is_none()
     }
 
     pub fn text_style_is_empty(&self) -> bool {
@@ -711,6 +779,10 @@ pub struct ArchNode {
     pub map: Option<crate::ArchMap>,
     /// LaTeX 公式源码：Some 时节点按原生公式渲染，双击打开公式编辑弹窗。
     pub formula: Option<String>,
+    /// 节点评论：Some 时在节点右上角显示评论气泡徽标。
+    pub comment: Option<String>,
+    /// 节点注释：Some 时在节点右上角显示铅笔注释徽标。
+    pub annotation: Option<ArchAnnotation>,
 }
 
 impl ArchNode {
@@ -736,6 +808,8 @@ impl ArchNode {
             chart: None,
             map: None,
             formula: None,
+            comment: None,
+            annotation: None,
         }
     }
 
@@ -990,6 +1064,121 @@ pub enum DistributeMode {
 ///
 /// `waypoints` 是用户中途加的拐点（画布世界坐标），样式与标签也直接挂在边上，
 /// 这样复制/撤销/写回文档都只处理一份数据。
+/// 两条连线交叉时，由哪一条线做跳线（在交点处绕开另一条线）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum JumpLogic {
+    /// 不跳线：两条线直接交叉。
+    None,
+    /// 只有水平走向的线做跳线。
+    Horizontal,
+    /// 只有垂直走向的线做跳线。
+    Vertical,
+    /// 后添加的线绕开先添加的线。
+    Later,
+    /// 先添加的线绕开后添加的线（默认）。
+    Earlier,
+}
+
+impl Default for JumpLogic {
+    fn default() -> Self {
+        Self::Earlier
+    }
+}
+
+impl JumpLogic {
+    pub const ALL: [JumpLogic; 5] = [
+        JumpLogic::None,
+        JumpLogic::Horizontal,
+        JumpLogic::Vertical,
+        JumpLogic::Later,
+        JumpLogic::Earlier,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            JumpLogic::None => "无",
+            JumpLogic::Horizontal => "显示在水平线条上",
+            JumpLogic::Vertical => "显示在垂直线条上",
+            JumpLogic::Later => "显示在后添加的线条上",
+            JumpLogic::Earlier => "显示在先添加的线条上",
+        }
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            JumpLogic::None => "none",
+            JumpLogic::Horizontal => "horizontal",
+            JumpLogic::Vertical => "vertical",
+            JumpLogic::Later => "later",
+            JumpLogic::Earlier => "earlier",
+        }
+    }
+
+    pub fn from_token(token: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.token() == token)
+    }
+}
+
+/// 跳线在交点处的画法。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum JumpStyle {
+    /// 圆弧跨过交点（默认）。
+    Arc,
+    /// 在交点处留一小段间隙。
+    Gap,
+    /// 方形绕过交点。
+    Square,
+    /// 两条线都在交点处断开（两面）。
+    TwoSide,
+    /// 两条线都断开，并在交点加一个小圆环（三面）。
+    ThreeSide,
+    /// 交点处画一个实心黑点。
+    Dot,
+}
+
+impl Default for JumpStyle {
+    fn default() -> Self {
+        Self::Gap
+    }
+}
+
+impl JumpStyle {
+    pub const ALL: [JumpStyle; 6] = [
+        JumpStyle::Arc,
+        JumpStyle::Gap,
+        JumpStyle::Square,
+        JumpStyle::TwoSide,
+        JumpStyle::ThreeSide,
+        JumpStyle::Dot,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            JumpStyle::Arc => "弧线",
+            JumpStyle::Gap => "间隙",
+            JumpStyle::Square => "正方形",
+            JumpStyle::TwoSide => "两面",
+            JumpStyle::ThreeSide => "三面",
+            JumpStyle::Dot => "黑点",
+        }
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            JumpStyle::Arc => "arc",
+            JumpStyle::Gap => "gap",
+            JumpStyle::Square => "square",
+            JumpStyle::TwoSide => "twoside",
+            JumpStyle::ThreeSide => "threeside",
+            JumpStyle::Dot => "dot",
+        }
+    }
+
+    pub fn from_token(token: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.token() == token)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArchEdge {
     pub from: NodeId,
@@ -1410,7 +1599,7 @@ pub enum ZOrderMove {
 }
 
 /// 架构图文档模型。只放数据，不放选中、拖拽、视口等交互状态。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ArchitectureGraph {
     nodes: SlotMap<NodeId, ArchNode>,
     edges: Vec<ArchEdge>,
@@ -1421,11 +1610,121 @@ pub struct ArchitectureGraph {
     curves: Vec<ArchCurve>,
     lines: Vec<ArchLine>,
     beziers: Vec<ArchBezier>,
+    /// 选中的内置主题 id；None 表示跟随应用主题。
+    theme: Option<String>,
+    jump_logic: JumpLogic,
+    jump_style: JumpStyle,
+}
+
+impl Default for ArchitectureGraph {
+    fn default() -> Self {
+        Self {
+            nodes: SlotMap::default(),
+            edges: Vec::new(),
+            groups: SlotMap::default(),
+            frames: SlotMap::default(),
+            free_arrows: Vec::new(),
+            sketches: Vec::new(),
+            curves: Vec::new(),
+            lines: Vec::new(),
+            beziers: Vec::new(),
+            theme: None,
+            jump_logic: JumpLogic::default(),
+            jump_style: JumpStyle::default(),
+        }
+    }
 }
 
 impl ArchitectureGraph {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 按选中的节点/连线构造只含所选内容的子图，供「导出所选图形」使用。
+    pub fn selection_subgraph(&self, nodes: &[NodeId], edge: Option<&ArchEdge>) -> ArchitectureGraph {
+        let mut keep: std::collections::HashSet<NodeId> = nodes
+            .iter()
+            .copied()
+            .filter(|id| self.node(*id).is_some())
+            .collect();
+        if let Some(e) = edge
+            && self.node(e.from).is_some()
+            && self.node(e.to).is_some()
+        {
+            keep.insert(e.from);
+            keep.insert(e.to);
+        }
+        if keep.is_empty() {
+            return ArchitectureGraph::new();
+        }
+        let mut sub = self.clone();
+        let drop_ids: Vec<NodeId> = sub
+            .nodes()
+            .map(|(id, _)| id)
+            .filter(|id| !keep.contains(id))
+            .collect();
+        for id in drop_ids {
+            sub.remove_node(id);
+        }
+        // 分组只保留仍包含所选节点的，装饰性图元（背景框/手绘/自由线等）不带入选区导出。
+        let bad_groups: Vec<GroupId> = sub
+            .groups()
+            .filter(|(_, g)| !g.members.iter().any(|m| keep.contains(m)))
+            .map(|(id, _)| id)
+            .collect();
+        for id in bad_groups {
+            sub.groups.remove(id);
+        }
+        sub.frames = Default::default();
+        sub.free_arrows.clear();
+        sub.sketches.clear();
+        sub.curves.clear();
+        sub.lines.clear();
+        sub.beziers.clear();
+        if let Some(e) = edge
+            && keep.contains(&e.from)
+            && keep.contains(&e.to)
+        {
+            if !sub
+                .edges
+                .iter()
+                .any(|x| x.from == e.from && x.to == e.to)
+            {
+                sub.connect(e.from, e.to);
+            }
+            if let Some(me) = sub.edges.iter_mut().find(|x| x.from == e.from && x.to == e.to) {
+                *me = e.clone();
+            }
+        }
+        sub
+    }
+
+    /// 跳线逻辑（哪一条线在交点处绕开）。
+    pub fn jump_logic(&self) -> JumpLogic {
+        self.jump_logic
+    }
+
+    pub fn set_jump_logic(&mut self, logic: JumpLogic) {
+        self.jump_logic = logic;
+    }
+
+    /// 跳线在交点处的画法。
+    pub fn jump_style(&self) -> JumpStyle {
+        self.jump_style
+    }
+
+    pub fn set_jump_style(&mut self, style: JumpStyle) {
+        self.jump_style = style;
+    }
+
+    /// 当前选中的内置主题 id（None=跟随应用主题）。
+    pub fn theme_id(&self) -> Option<&str> {
+        self.theme.as_deref()
+    }
+
+    /// 设置内置主题 id；传 None 恢复跟随应用主题。
+    pub fn set_theme_id(&mut self, id: Option<&str>) {
+        self.theme = id.map(str::to_string);
     }
 
     /// 开箱给一张 Mermaid 风格的小示例图，用户能立刻拖节点、拉连线。
