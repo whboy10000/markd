@@ -722,7 +722,7 @@ fn real_click_line_break_stays_on_clicked_paragraph() {
         .join("\n\n");
     app.doc = Document::new(&src, None);
     app.home = false;
-    app.toolbar_tab = ToolbarTab::Start;
+    app.toolbar_tab = ToolbarTab::Insert;
 
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let target = body_text_center(&shapes, "第2段独立正文文字").expect("第 2 段一定在视口内");
@@ -735,7 +735,7 @@ fn real_click_line_break_stays_on_clicked_paragraph() {
     );
 
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let p = label_pos(&shapes, "换行").expect("开始页应有「换行」盒子");
+    let p = label_pos(&shapes, "换行").expect("插入页应有「换行」盒子");
     click(&ctx, &mut app, &mut frame, p);
 
     assert_eq!(
@@ -769,7 +769,7 @@ fn line_break_without_clicked_paragraph_is_refused() {
         .join("\n\n");
     app.doc = Document::new(&src, None);
     app.home = false;
-    app.toolbar_tab = ToolbarTab::Start;
+    app.toolbar_tab = ToolbarTab::Insert;
     let before = app.doc.source();
 
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);

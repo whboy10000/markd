@@ -779,8 +779,28 @@ fn statusbar_is_hidden_on_home_and_shown_after_new_tab() {
     app.new_document();
     assert!(!app.home);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    for text in ["源码", "专注", "打字机"] {
-        assert!(has(&shapes, text), "新建标签页后应显示底部状态栏「{text}」");
+    let bottom_pos = |shapes: &[egui::epaint::ClippedShape], text: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == text && t.pos.y > 700.0 => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    for (i, text) in ["源码", "专注", "打字机"].iter().enumerate() {
+        let p = bottom_pos(&shapes, text)
+            .unwrap_or_else(|| panic!("新建标签页后应显示底部状态栏「{text}」"));
+        assert!(p.x < 260.0, "「{text}」应挪到状态栏左侧，实际 x={:.1}", p.x);
+        if i > 0 {
+            let prev = bottom_pos(&shapes, ["源码", "专注", "打字机"][i - 1]).unwrap();
+            assert!(p.x > prev.x, "左侧模式按钮应依次从左到右排列");
+        }
+    }
+    for text in ["文件", "大纲"] {
+        assert!(
+            bottom_pos(&shapes, text).is_none(),
+            "状态栏不应再显示「{text}」入口"
+        );
     }
 }
 
@@ -1138,5 +1158,27 @@ fn titlebar_tabs_draw_no_status_dot() {
         "标签文字应从页签左缘 34pt 开始（12 + 16 图标 + 6 间距）：文字 x={} 页签 left={}",
         text.x,
         chip.left()
+    );
+}
+
+
+/// 标题栏右上角终端按钮悬停时，盒子底色应变成 #E9E9E9。
+#[test]
+fn terminal_titlebar_button_hover_bg_is_e9e9e9() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let p = egui::pos2(1280.0 - 8.0 - 11.0, TITLEBAR_HEIGHT * 0.5);
+    run_real_frame(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(p)]);
+    let (shapes, _) =
+        run_real_frame_ext(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(p)]);
+    let want = egui::Color32::from_rgb(0xE9, 0xE9, 0xE9);
+    assert!(
+        shapes.iter().any(|cs| matches!(&cs.shape,
+            egui::Shape::Rect(r) if r.fill == want
+                && r.rect.width() >= 20.0
+                && r.rect.height() >= 16.0
+                && r.rect.top() < TITLEBAR_HEIGHT)),
+        "终端按钮悬停底色应为 #E9E9E9"
     );
 }

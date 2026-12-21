@@ -2,8 +2,6 @@
 
 use super::*;
 
-/// 编辑区右上角把手的位置。必须让开垂直滚动条的完整占用宽度
-/// （条宽 + 内外边距），否则折叠按钮会盖在滚动条上，两者都点不中。
 /// 浏览器式标签宽度：标签少时保持固定宽度，超出可用空间后所有标签等宽收缩，
 /// 直到 [`TAB_CHIP_MIN_WIDTH`]；只有连最小宽度都放不下时才由调用方退回省略号。
 pub(super) fn tab_chip_width(available: f32, count: usize) -> f32 {
@@ -13,11 +11,6 @@ pub(super) fn tab_chip_width(available: f32, count: usize) -> f32 {
     let gaps = TAB_CHIP_GAP * count.saturating_sub(1) as f32;
     let fit = ((available - gaps) / count as f32).max(0.0);
     fit.min(TAB_CHIP_WIDTH).max(TAB_CHIP_MIN_WIDTH)
-}
-
-pub(super) fn edge_handle_pos(bounds: egui::Rect, scroll_width: f32) -> egui::Pos2 {
-    const SIZE: egui::Vec2 = egui::vec2(25.0, 46.0);
-    egui::pos2(bounds.max.x - SIZE.x - scroll_width.max(0.0), bounds.min.y)
 }
 
 /// 画一个 Chrome 式活动标签外形：顶部两角圆角、底边平直贴到标题栏底缘，
@@ -412,9 +405,16 @@ impl MarkdApp {
                 ui.add_space(8.0);
                 // 保存按钮已移除，保存仍可通过菜单 / Cmd+S 触发。
                 // 终端开关：编译期嵌入的 terminal-fill.svg（Prompt 符号），
-                // 16px、无背景无边框，悬停只把前景色调亮。
+                // 16px、默认无边框；悬停时盒子底色变为 #E9E9E9。
                 let (icon_rect, icon_resp) =
                     ui.allocate_exact_size(egui::vec2(22.0, 18.0), egui::Sense::click());
+                if icon_resp.hovered() {
+                    ui.painter().rect_filled(
+                        icon_rect,
+                        egui::CornerRadius::same(5),
+                        egui::Color32::from_rgb(0xE9, 0xE9, 0xE9),
+                    );
+                }
                 let icon_tint = if icon_resp.hovered() {
                     self.theme.text.lerp_to_gamma(egui::Color32::WHITE, 0.3)
                 } else {
@@ -509,71 +509,7 @@ impl MarkdApp {
         }
     }
 
-    /// 编辑区右上角的折叠把手：左键开关 AI 输入面板。
-    ///
-    /// 用独立的 `Area`（Foreground 层）画，不占布局、也不会被 ScrollArea 盖住；
-    /// 自带的层隔离让编辑区的「点空白」判定不会把手上的点击算进去。
-    pub(super) fn editor_edge_handles(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        const SIZE: egui::Vec2 = egui::vec2(25.0, 46.0);
-        let bounds = ui.max_rect();
-        let scroll = &ui.spacing().scroll;
-        let scroll_width = scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin;
-        let right_at = edge_handle_pos(bounds, scroll_width);
-
-        let right_label = if self.ai_panel_open { ">" } else { "<" };
-
-        let draw = |ui: &mut egui::Ui, label: &str, hover: &str, active: bool| -> bool {
-            let (rect, resp) = ui.allocate_exact_size(SIZE, egui::Sense::click());
-            let bg = if resp.hovered() {
-                self.theme.border.gamma_multiply(0.55)
-            } else {
-                self.theme.border.gamma_multiply(0.28)
-            };
-            ui.painter()
-                .rect_filled(rect, egui::CornerRadius::same(6), bg);
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                label,
-                egui::FontId::proportional(18.0),
-                if active {
-                    self.theme.accent
-                } else {
-                    self.theme.text
-                },
-            );
-            resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(hover)
-                .clicked()
-        };
-
-        let mut right_click = false;
-        egui::Area::new(egui::Id::unique("editor_ai_handle"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(right_at)
-            .show(ctx, |ui| {
-                right_click = draw(
-                    ui,
-                    right_label,
-                    if self.ai_panel_open {
-                        "关闭 AI 输入面板"
-                    } else {
-                        "打开 AI 输入面板"
-                    },
-                    self.ai_panel_open,
-                );
-            });
-
-        if right_click {
-            self.ai_panel_open = !self.ai_panel_open;
-            self.ai_focus = self.ai_panel_open;
-            if !self.ai_panel_open {
-                self.editor.focus_req = Some(self.editor.active);
-            }
-        }
-    }
-
-    /// 右侧 AI 预留面板：输入框 + 发送按钮，暂不接任何后端逻辑。
+    /// 右侧 AI 助手面板：输入框 + 发送按钮，暂不接任何后端逻辑。
     pub(super) fn ai_panel(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("AI 助手").strong().size(15.0));
         ui.add_space(4.0);
@@ -806,9 +742,9 @@ impl MarkdApp {
                                 // 盒子作为一组居中：横向布局不会替我们做主轴整体居中，
                                 // 所以按当前页的盒子数量算好总宽，先在左侧补空；放不下时补空为 0。
                                 let count = if start {
-                                    17 // 7 标题 + 7 行内格式（含高亮/字体颜色）+ 1 列表下拉 + 引用 + 大纲
+                                    17 // 7 标题 + 6 行内格式（含高亮/字体颜色）+ 1 列表下拉 + 引用 + 大纲 + AI助手
                                 } else if insert {
-                                    16 // 图片/提示各一个下拉盒 + 批注 + 思维导图 + Git 图；原「图表」已隐藏
+                                    17 // 图片/提示各一个下拉盒 + 批注 + 思维导图 + Git 图 + 换行；原「图表」已隐藏
                                 } else if advanced {
                                     7 // 原高级 3 个 + 代码 3 个 + 1 个公式下拉
                                 } else if tools {
@@ -903,12 +839,6 @@ impl MarkdApp {
                                             "字体颜色：给选中文字（无选区则整行）标上颜色；再选同一段文字并应用同色可取消",
                                             Command::FontColor,
                                         ),
-                                        (
-                                            "line_break",
-                                            "换行",
-                                            "换行：段落和表格单元格直接断行，标题/引用/列表插入 <br>",
-                                            Command::LineBreak,
-                                        ),
                                     ] {
                                         let r = toolbar_box(ui, icon, label, hover);
                                         if r.clicked() {
@@ -953,6 +883,27 @@ impl MarkdApp {
                                     );
                                     if r.clicked() && !r.double_clicked() {
                                         chosen = Some(Command::Quote);
+                                    }
+
+                                    // AI助手：第一次点击从右侧打开面板，再次点击收起面板。
+                                    let r = super::paint::toolbar_box_svg(
+                                        ui,
+                                        &mut self.icons,
+                                        "arch:robot-user",
+                                        "AI助手",
+                                        if self.ai_panel_open {
+                                            "AI助手：关闭右侧面板"
+                                        } else {
+                                            "AI助手：打开右侧面板"
+                                        },
+                                    );
+                                    if r.clicked() {
+                                        self.ai_panel_open = !self.ai_panel_open;
+                                        self.ai_focus = self.ai_panel_open;
+                                        if !self.ai_panel_open {
+                                            self.editor.focus_req = Some(self.editor.active);
+                                        }
+                                        upper_clicked = true;
                                     }
                                 }
 
@@ -1079,6 +1030,12 @@ impl MarkdApp {
                                             "分隔线",
                                             "插入分隔线 (Cmd/Ctrl+Option+-)",
                                             Command::Rule,
+                                        ),
+                                        (
+                                            "line_break",
+                                            "换行",
+                                            "换行：段落和表格单元格直接断行，标题/引用/列表插入 <br>",
+                                            Command::LineBreak,
                                         ),
                                         (
                                             "flowchart",
@@ -1466,43 +1423,24 @@ impl MarkdApp {
         let st = self.stats_cache.clone();
         let mut chosen: Option<Command> = None;
         ui.horizontal(|ui| {
-            // 状态栏入口：点「文件」显示文件树，点「大纲」显示大纲。
-            let files_on = self.config.show_sidebar && self.side_tab == SideTab::Files;
-            let files_txt = if files_on {
-                RichText::new("文件").strong().color(self.theme.accent)
-            } else {
-                RichText::new("文件").color(self.theme.dim)
-            };
-            if ui
-                .selectable_label(files_on, files_txt)
-                .on_hover_cursor(egui::CursorIcon::Default)
-                .clicked()
-            {
-                let (show, tab, show_outline) =
-                    sidebar_click(self.config.show_sidebar, self.side_tab, SideTab::Files);
-                self.config.show_sidebar = show;
-                self.side_tab = tab;
-                self.config.show_outline = show_outline;
-                self.config.save();
-            }
-
-            let outline_on = self.config.show_sidebar && self.side_tab == SideTab::Outline;
-            let outline_txt = if outline_on {
-                RichText::new("大纲").strong().color(self.theme.accent)
-            } else {
-                RichText::new("大纲").color(self.theme.dim)
-            };
-            if ui
-                .selectable_label(outline_on, outline_txt)
-                .on_hover_cursor(egui::CursorIcon::Default)
-                .clicked()
-            {
-                let (show, tab, show_outline) =
-                    sidebar_click(self.config.show_sidebar, self.side_tab, SideTab::Outline);
-                self.config.show_sidebar = show;
-                self.side_tab = tab;
-                self.config.show_outline = show_outline;
-                self.config.save();
+            // 状态栏左侧：源码 / 专注 / 打字机三个模式开关（原「文件 / 大纲」入口已隐藏）。
+            for (label, active, cmd) in [
+                ("源码", self.config.source_mode, Command::ToggleSource),
+                ("专注", self.config.focus_mode, Command::ToggleFocus),
+                ("打字机", self.config.typewriter, Command::ToggleTypewriter),
+            ] {
+                let txt = if active {
+                    RichText::new(label).strong().color(self.theme.accent)
+                } else {
+                    RichText::new(label).color(self.theme.dim)
+                };
+                if ui
+                    .selectable_label(active, txt)
+                    .on_hover_cursor(egui::CursorIcon::Default)
+                    .clicked()
+                {
+                    chosen = Some(cmd);
+                }
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1539,25 +1477,6 @@ impl MarkdApp {
                     .clicked()
                 {
                     chosen = Some(Command::ThemeNext);
-                }
-                ui.separator();
-                for (label, active, cmd) in [
-                    ("打字机", self.config.typewriter, Command::ToggleTypewriter),
-                    ("专注", self.config.focus_mode, Command::ToggleFocus),
-                    ("源码", self.config.source_mode, Command::ToggleSource),
-                ] {
-                    let txt = if active {
-                        RichText::new(label).strong().color(self.theme.accent)
-                    } else {
-                        RichText::new(label).color(self.theme.dim)
-                    };
-                    if ui
-                        .selectable_label(active, txt)
-                        .on_hover_cursor(egui::CursorIcon::Default)
-                        .clicked()
-                    {
-                        chosen = Some(cmd);
-                    }
                 }
             });
         });

@@ -340,7 +340,7 @@ fn table_cell_line_break_shows_two_visual_lines() {
     let mut app = test_app();
     app.doc = Document::new("| A | B |\n| --- | --- |\n| 甲乙 | 丙 |", None);
     app.home = false;
-    app.toolbar_tab = ToolbarTab::Start;
+    app.toolbar_tab = ToolbarTab::Insert;
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let cell = body_text_center(&shapes, "甲乙").expect("应画出单元格文字");
     click(&ctx, &mut app, &mut frame, cell);

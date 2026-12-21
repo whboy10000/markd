@@ -117,12 +117,12 @@ fn paint_git_merge_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color32) 
     ));
 }
 
-/// 下半区的功能按钮：一个独立圆角盒子，上半放图标、下半放文字。
-pub(super) fn toolbar_box(
+/// 下半区的功能盒子骨架：背景、上半图标区、下半文字都按同一尺寸绘制。
+fn toolbar_box_with_icon(
     ui: &mut egui::Ui,
-    icon: &str,
     label: &str,
     hover: &str,
+    paint_icon: impl FnOnce(&mut egui::Ui, egui::Rect, Color32),
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(TOOLBOX_WIDTH, TOOLBOX_HEIGHT),
@@ -136,15 +136,15 @@ pub(super) fn toolbar_box(
             ui.visuals().widgets.inactive.weak_bg_fill
         };
         let fg = ui.visuals().text_color();
-        let painter = ui.painter();
-        painter.rect_filled(rect, egui::CornerRadius::same(7), bg);
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(7), bg);
         // 上半区画图标，下半区居中写文字；中间不画分隔线，靠留白自然分层。
         let icon_rect = egui::Rect::from_min_max(
             rect.min,
             egui::pos2(rect.max.x, rect.top() + TOOLBOX_HEIGHT * 0.56),
         );
-        toolbar_icon(painter, icon_rect, fg, icon);
-        painter.text(
+        paint_icon(ui, icon_rect, fg);
+        ui.painter().text(
             egui::pos2(rect.center().x, rect.top() + TOOLBOX_HEIGHT * 0.79),
             Align2::CENTER_CENTER,
             label,
@@ -154,6 +154,31 @@ pub(super) fn toolbar_box(
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(hover)
+}
+
+/// 下半区的功能按钮：一个独立圆角盒子，上半放自绘图标、下半放文字。
+pub(super) fn toolbar_box(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    hover: &str,
+) -> egui::Response {
+    toolbar_box_with_icon(ui, label, hover, |ui, icon_rect, fg| {
+        toolbar_icon(ui.painter(), icon_rect, fg, icon);
+    })
+}
+
+/// 与 [`toolbar_box`] 同样的按钮，但图标使用编译期嵌入的 SVG（走 `IconCache` 单色 tint）。
+pub(super) fn toolbar_box_svg(
+    ui: &mut egui::Ui,
+    icons: &mut crate::icons::IconCache,
+    icon_key: &str,
+    label: &str,
+    hover: &str,
+) -> egui::Response {
+    toolbar_box_with_icon(ui, label, hover, |ui, icon_rect, fg| {
+        icons.paint_ui(ui, icon_rect, icon_key, 21.0, fg);
+    })
 }
 
 /// 下拉盒：上半 logo 图标，下半「文字 + 小箭头」（文字占大头，箭头在右）。

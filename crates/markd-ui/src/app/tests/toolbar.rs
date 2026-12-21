@@ -1014,7 +1014,7 @@ fn toolbar_button_boxes_are_centered() {
         (left + right) * 0.5
     }
 
-    // 1280 宽：开始页 17 个盒子（含「高亮」「字体颜色」、列表下拉、大纲）可能超出宽度；
+    // 1280 宽：开始页 17 个盒子（含「高亮」「字体颜色」、列表下拉、大纲、AI助手）可能超出宽度；
     // 无论如何都只占一行，放不下时从左侧铺到右侧（横向滚动），放得下时整组居中。
     let ctx = egui::Context::default();
     let mut app = test_app();
@@ -1069,15 +1069,15 @@ fn toolbar_button_boxes_are_centered() {
         "宽窗口里开始页盒子组应居中，实际中心 {start_center}"
     );
 
-    // 插入页 16 个盒子：在「思维导图」之后又加了「Git 图」，1280 宽下仍应居中。
+    // 插入页 17 个盒子（含从开始页迁来的「换行」），1280 宽下仍应居中。
     app.toolbar_tab = ToolbarTab::Insert;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let insert_rects = box_rects(&shapes);
     assert_bottom_gap(&insert_rects, "插入页");
     assert_eq!(
         insert_rects.len(),
-        16,
-        "插入页应有 16 个盒子，实际 {}",
+        17,
+        "插入页应有 17 个盒子，实际 {}",
         insert_rects.len()
     );
     let insert_center = center(&insert_rects);
@@ -1208,7 +1208,7 @@ fn toolbar_advanced_tab_holds_snapshot_graph_and_stats() {
     assert!(app.stats.open, "点高级页「统计」应打开写作统计面板");
 }
 
-/// 开始选项卡的「换行」盒子：真实点击在段落光标处插裸换行（编辑态即断行），撤销可回退；
+/// 插入选项卡的「换行」盒子：真实点击在段落光标处插裸换行（编辑态即断行），撤销可回退；
 /// 表格里点进单元格后再按，标签要写进那一格的源码。
 /// 命令面板与标签口径（label / all）也在这里一起验，防止只加了按钮没登记命令。
 #[test]
@@ -1249,7 +1249,7 @@ fn toolbar_line_break_box_inserts_tag() {
     let mut frame = eframe::Frame::_new_kittest();
     app.doc = Document::new("第一段文字", None);
     app.home = false;
-    app.toolbar_tab = ToolbarTab::Start;
+    app.toolbar_tab = ToolbarTab::Insert;
     app.editor.active = 0;
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let body = body_text_center(&shapes, "第一段文字").expect("编辑态应画出整段源码");
@@ -1264,7 +1264,7 @@ fn toolbar_line_break_box_inserts_tag() {
     );
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     // 图标名写错会掉进 toolbar_icon 的兜底分支，画出一个「?」——这里顺手把
-    // 开始页整排盒子的图标名一起验掉，不只验「换行」这一个。
+    // 插入页整排盒子的图标名一起验掉，不只验「换行」这一个。
     let fallback_icons: Vec<String> = shapes
         .iter()
         .filter_map(|cs| match &cs.shape {
@@ -1277,9 +1277,9 @@ fn toolbar_line_break_box_inserts_tag() {
         .collect();
     assert!(
         fallback_icons.is_empty(),
-        "开始页有盒子落在兜底「?」图标上（图标名拼错）：{fallback_icons:?}"
+        "插入页有盒子落在兜底「?」图标上（图标名拼错）：{fallback_icons:?}"
     );
-    let p = label_pos(&shapes, "换行").expect("开始页应有「换行」盒子");
+    let p = label_pos(&shapes, "换行").expect("插入页应有「换行」盒子");
     click(&ctx, &mut app, &mut frame, p);
     let expect: String = {
         let chars: Vec<char> = "第一段文字".chars().collect();
@@ -1296,7 +1296,7 @@ fn toolbar_line_break_box_inserts_tag() {
     let mut app2 = test_app();
     app2.doc = Document::new("| A | B |\n| --- | --- |\n| 甲 | 乙 |", None);
     app2.home = false;
-    app2.toolbar_tab = ToolbarTab::Start;
+    app2.toolbar_tab = ToolbarTab::Insert;
     app2.editor.active = 0;
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app2, &mut frame, vec![]);
     let cell = body_text_center(&shapes, "甲").expect("应画出单元格文字「甲」");
@@ -1308,7 +1308,7 @@ fn toolbar_line_break_box_inserts_tag() {
         app2.editor.table_cell
     );
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app2, &mut frame, vec![]);
-    let p = label_pos(&shapes, "换行").expect("开始页应有「换行」盒子");
+    let p = label_pos(&shapes, "换行").expect("插入页应有「换行」盒子");
     click(&ctx, &mut app2, &mut frame, p);
     assert!(
         app2.doc.source().contains("甲<br>") || app2.doc.source().contains("<br>甲"),
@@ -2017,4 +2017,106 @@ fn toolbar_comment_button_inserts_annotation_span() {
     app.comment_dialog.note = "这里需要补充说明 A > B".to_string();
     app.confirm_comment_dialog();
     assert_eq!(app.doc.source(), "这段文字", "相同批注再应用应取消");
+}
+
+/// 开始选项卡末尾新增「AI助手」按钮：图标用编译期嵌入的 robot-user.svg，
+/// 点击后打开右侧 AI 助手面板并聚焦输入框。
+#[test]
+fn toolbar_ai_assistant_opens_right_ai_panel() {
+    fn click(ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2) {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            run_real_frame(ctx, app, frame, ev);
+        }
+        for _ in 0..2 {
+            run_real_frame(ctx, app, frame, vec![]);
+        }
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    assert!(!app.ai_panel_open, "初始不应打开 AI 面板");
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    let label = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "AI助手" => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+        .expect("开始页应有「AI助手」按钮文字");
+    assert!(
+        shapes.iter().all(|cs| !matches!(&cs.shape,
+            egui::Shape::Text(t) if t.galley.text() == "换行"
+                && t.pos.y > TOOLBOX_AREA_TOP && t.pos.y < TOP_BARS_HEIGHT)),
+        "「换行」应只在插入页，不该出现在开始页"
+    );
+
+    click(&ctx, &mut app, &mut frame, label);
+    assert!(app.ai_panel_open, "第一次点击「AI助手」应打开右侧 AI 面板");
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        shapes.iter().any(|cs| matches!(&cs.shape,
+            egui::Shape::Text(t) if t.galley.text() == "AI 助手")),
+        "右侧面板应显示「AI 助手」标题"
+    );
+    // 右侧边栏的快捷把手已删除：编辑区里不应再绘制「<」「>」把手符号。
+    assert!(
+        shapes.iter().all(|cs| !matches!(&cs.shape,
+            egui::Shape::Text(t) if (t.galley.text() == "<" || t.galley.text() == ">")
+                && t.pos.x > 900.0)),
+        "不应再显示右侧 AI 把手"
+    );
+
+    // 第二次点击同一个「AI助手」按钮：关闭右侧面板。
+    click(&ctx, &mut app, &mut frame, label);
+    assert!(!app.ai_panel_open, "第二次点击「AI助手」应关闭右侧 AI 面板");
+}
+
+/// 右侧 AI 面板左缘可拖动宽度：向左拖变宽，并受最小/最大宽度约束。
+#[test]
+fn ai_panel_width_can_be_dragged() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.ai_panel_open = true;
+    app.ai_focus = false;
+    app.config.ai_panel_width = 340.0;
+    let mut frame = eframe::Frame::_new_kittest();
+
+    // 先稳定跑一帧建立面板布局（1280 宽窗口，面板左缘约在 x=940）。
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    let handle = egui::pos2(1280.0 - 340.0, 300.0);
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(handle)],
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(handle, true)],
+    );
+    // 按住不放向左拖 60pt：面板应实时变宽（此帧只测拖动，不松开以免测试写配置）。
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(handle - egui::vec2(60.0, 0.0))],
+    );
+    assert!(
+        app.config.ai_panel_width > 350.0,
+        "向左拖动后 AI 面板应明显变宽，实际 {}",
+        app.config.ai_panel_width
+    );
 }

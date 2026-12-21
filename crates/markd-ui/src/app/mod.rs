@@ -843,7 +843,7 @@ pub struct MarkdApp {
     toolbar_tab: ToolbarTab,
     /// 工具区折叠：真时工具条只剩 0.7 cm 选项卡行，下半按钮区不画。
     toolbar_collapsed: bool,
-    /// 编辑区右上角把手打开的输入面板：预留给 AI，暂只收集输入不执行。
+    /// 右侧 AI 助手面板是否展开（由工具条「AI助手」按钮切换）。
     ai_panel_open: bool,
     /// AI 面板里的输入草稿。
     ai_input: String,

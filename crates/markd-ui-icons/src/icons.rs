@@ -428,6 +428,8 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:home-3-line" => "home-3-line.svg",
         // 标题栏右上角的终端按钮。
         "arch:terminal-fill" => "terminal-fill.svg",
+        // 开始选项卡的「AI助手」按钮。
+        "arch:robot-user" => "robot-user.svg",
         // 标题栏文档标签左侧的 Markdown 文件图标。
         "arch:markdown" => "markdown.svg",
     }
@@ -458,6 +460,7 @@ mod tests {
             "arch:folder-4-line",      // 主界面「打开」按钮
             "arch:home-3-line",        // 主界面「工作空间」导航
             "arch:terminal-fill",      // 标题栏右上角的终端按钮
+            "arch:robot-user",         // 开始选项卡的「AI助手」按钮
             "arch:markdown",           // 标题栏文档标签的 Markdown 图标
         ] {
             let bytes =

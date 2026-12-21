@@ -210,9 +210,15 @@ impl eframe::App for MarkdApp {
             }
         }
 
-        // 右侧 AI 预留面板：编辑区右上角把手开关，里面暂时只有一个输入框。
+        // 右侧 AI 助手面板：由工具条「AI助手」按钮开关，
+        // 左缘自绘可拖动分隔条（内置 resizable 在 0.37 不持久化尺寸，每帧会弹回）。
         if self.ai_panel_open {
-            egui::Panel::right("ai_panel")
+            const AI_PANEL_MIN_WIDTH: f32 = 240.0;
+            const AI_PANEL_MAX_WIDTH: f32 = 800.0;
+            // 至少给主编辑区留 240pt，避免小窗口里把正文完全挤没。
+            let max_width = (ctx.content_rect().width() - 240.0).clamp(AI_PANEL_MIN_WIDTH, AI_PANEL_MAX_WIDTH);
+            let width = self.config.ai_panel_width.clamp(AI_PANEL_MIN_WIDTH, max_width);
+            let panel = egui::Panel::right("ai_panel")
                 .resizable(false)
                 .show_separator_line(true)
                 .frame(
@@ -225,8 +231,29 @@ impl eframe::App for MarkdApp {
                             bottom: 10,
                         }),
                 )
-                .exact_size(340.0)
+                .exact_size(width)
                 .show(&mut *root_ui, |ui| self.ai_panel(ui));
+
+            let r = panel.response.rect;
+            // 把手骑在面板左缘，左右各 4pt：比内置细线更好点中，也不挡输入框。
+            let handle = egui::Rect::from_min_max(
+                egui::pos2(r.min.x - 4.0, r.min.y),
+                egui::pos2(r.min.x + 4.0, r.max.y),
+            );
+            #[allow(deprecated)]
+            let resize_id = egui::Id::new("ai_panel_resize");
+            let drag = root_ui.interact(handle, resize_id, egui::Sense::drag());
+            if drag.hovered() || drag.dragged() {
+                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            if drag.dragged() {
+                // 面板在右侧：向左拖（delta.x < 0）变宽。
+                self.config.ai_panel_width =
+                    (width - drag.drag_delta().x).clamp(AI_PANEL_MIN_WIDTH, max_width);
+            }
+            if drag.drag_stopped() {
+                self.config.save();
+            }
         }
 
         // 标签栏已整体移除：首页与新建按钮收进标题栏，页签切换走命令面板，
@@ -272,8 +299,6 @@ impl eframe::App for MarkdApp {
                     tab_key,
                     &mut actions,
                 );
-                // 两枚把手画在编辑区内容之上：左开大纲，右开 AI 输入面板。
-                self.editor_edge_handles(ui, &ctx);
                 (ev, actions, None)
             })
             .inner;

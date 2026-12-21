@@ -373,24 +373,3 @@ fn ai_panel_sends_on_enter_and_button() {
     assert_eq!(app.ai_input, "第一行\n第二行", "Shift+Enter 应插入换行");
     assert_eq!(app.ai_last_sent, "问题二", "换行不能被当成发送");
 }
-
-/// 右上角把手必须完整让开垂直滚动条，不能压在滚动条上。
-#[test]
-fn right_edge_handle_clears_scrollbar() {
-    let bounds = egui::Rect::from_min_size(egui::pos2(100.0, 200.0), egui::vec2(800.0, 500.0));
-    let scroll_width = 14.0; // 条宽 + 内外边距的合成值
-    let right = super::ui::edge_handle_pos(bounds, scroll_width);
-    let size = egui::vec2(25.0, 46.0);
-    let right_rect = egui::Rect::from_min_size(right, size);
-
-    assert!(
-        right_rect.right() <= bounds.right() - scroll_width + 0.01,
-        "右把手右缘不得进入滚动条区域：{right_rect:?}"
-    );
-    // 与 editor::scroll_bar_zone 同口径：从 right-2 起向右占一整条。
-    let bar_zone = egui::Rect::from_min_max(
-        egui::pos2(bounds.right() - 2.0, bounds.top()),
-        egui::pos2(bounds.right() + scroll_width, bounds.bottom()),
-    );
-    assert!(!right_rect.intersects(bar_zone), "右把手不应与滚动条重叠");
-}

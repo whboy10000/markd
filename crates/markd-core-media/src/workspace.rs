@@ -90,6 +90,11 @@ fn default_outline_width() -> f32 {
     302.0
 }
 
+fn default_ai_panel_width() -> f32 {
+    // 右侧 AI 面板默认 9 cm 左右，可拖动分隔线调整并持久化。
+    340.0
+}
+
 fn default_show_line_numbers() -> bool {
     false
 }
@@ -126,6 +131,9 @@ pub struct Config {
     /// 大纲侧栏宽度（与文件树分开）：标题可能很长，默认比文件栏宽。
     #[serde(default = "default_outline_width")]
     pub outline_width: f32,
+    /// 右侧 AI 助手面板宽度；拖动面板左缘的分隔条调整并写入配置。
+    #[serde(default = "default_ai_panel_width")]
+    pub ai_panel_width: f32,
     #[serde(default = "default_show_workspace_bar")]
     pub show_workspace_bar: bool,
     /// 编辑区上方的格式工具条；首次启动默认隐藏，可在偏好设置中打开。
@@ -371,6 +379,7 @@ impl Default for Config {
             show_sidebar_header: true,
             sidebar_width: 189.0,
             outline_width: 302.0,
+            ai_panel_width: 340.0,
             show_workspace_bar: false,
             show_toolbar: false,
             show_line_numbers: false,
@@ -1204,6 +1213,7 @@ mod tests {
         c.show_outline = false;
         c.sidebar_width = 320.0;
         c.outline_width = 380.0;
+        c.ai_panel_width = 420.0;
         c.show_workspace_bar = true;
         c.show_toolbar = false;
         let s = serde_json::to_string(&c).unwrap();
@@ -1212,6 +1222,7 @@ mod tests {
         assert!(!back.show_outline);
         assert_eq!(back.sidebar_width, 320.0);
         assert_eq!(back.outline_width, 380.0);
+        assert_eq!(back.ai_panel_width, 420.0);
         assert!(back.show_workspace_bar);
         assert!(!back.show_toolbar);
     }
