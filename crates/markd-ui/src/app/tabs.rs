@@ -400,9 +400,16 @@ impl MarkdApp {
     }
 
     pub(super) fn set_workspace(&mut self, path: PathBuf) {
-        if !path.is_dir() {
-            self.status = format!("不是有效目录: {}", path.display());
+        if path.as_os_str().is_empty() {
+            self.status = "工作空间路径不能为空".to_string();
             return;
+        }
+        // 用户填了一个还没建好的目录时按需创建，不再只允许选已有目录。
+        if !path.is_dir() {
+            if let Err(e) = std::fs::create_dir_all(&path) {
+                self.status = format!("无法创建工作空间 {}：{e}", path.display());
+                return;
+            }
         }
         self.root = Some(path.clone());
         self.expanded.insert(path.clone());
@@ -411,7 +418,34 @@ impl MarkdApp {
         self.workspace_input = path.to_string_lossy().to_string();
         self.terminal.set_cwd(path.clone());
         self.refresh_tree();
-        self.status = format!("工作区: {}", path.display());
+        self.status = format!("工作空间: {}", path.display());
+    }
+
+    /// 主界面点击「工作空间」：使用用户配置的工作空间（默认 `$HOME/Markd`），
+    /// 目录不存在时自动创建，然后刷新目录树供右侧显示。
+    pub(super) fn activate_home_workspace(&mut self) {
+        let path = workspace::resolve_workspace(self.config.workspace.as_deref());
+        if !path.is_dir() {
+            if let Err(e) = std::fs::create_dir_all(&path) {
+                self.status = format!("无法创建工作空间 {}：{e}", path.display());
+                return;
+            }
+        }
+        self.root = Some(path.clone());
+        self.expanded.insert(path.clone());
+        self.workspace_input = path.to_string_lossy().to_string();
+        self.terminal.set_cwd(path.clone());
+        self.refresh_tree();
+        self.status = format!("工作空间: {}", path.display());
+    }
+
+    /// 打开工作空间设置对话框：输入框预填当前生效的工作空间路径。
+    pub(super) fn open_workspace_settings(&mut self) {
+        self.workspace_input =
+            workspace::resolve_workspace(self.config.workspace.as_deref())
+                .to_string_lossy()
+                .to_string();
+        self.workspace_dialog = true;
     }
 
     pub(super) fn export_html(&mut self) {

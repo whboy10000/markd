@@ -477,6 +477,10 @@ impl MarkdApp {
     pub(super) fn refresh_tree(&mut self) {
         if let Some(r) = &self.root {
             self.tree = workspace::scan_tree(r, &self.expanded);
+            self.home_tree = workspace::scan_explorer_tree(r, &self.expanded);
+        } else {
+            self.tree.clear();
+            self.home_tree.clear();
         }
         // 链接图按需生成（打开关系图时），这里不再同步扫盘。
         self.link_docs.clear();

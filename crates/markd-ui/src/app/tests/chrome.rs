@@ -475,8 +475,7 @@ fn home_view_only_has_actions_search_and_recent_table() {
     let mut app = test_app();
     app.config.recent = vec![format!("{}/Cargo.toml", env!("CARGO_MANIFEST_DIR"))];
     let mut frame = eframe::Frame::_new_kittest();
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let has = |text: &str| {
+    let has_in = |shapes: &[egui::epaint::ClippedShape], text: &str| {
         shapes.iter().any(|cs| {
             matches!(
                 &cs.shape,
@@ -485,8 +484,9 @@ fn home_view_only_has_actions_search_and_recent_table() {
             )
         })
     };
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     for text in [
-        "＋   新建",
+        "新建",
         "打开",
         // 顶栏左侧品牌：WPS 位置换成 Markd。
         "Markd",
@@ -498,12 +498,14 @@ fn home_view_only_has_actions_search_and_recent_table() {
         "本地文件",
         "Cargo.toml",
         // 侧栏功能栏：保留原有分组并补上参考图里的导航项。
-        "工作台",
+        "工作空间",
         "云文件",
         "团队空间",
+        "常用",
         "最近",
         "星标",
         "共享",
+        "位置",
         "云盘",
         "我的云文档",
         "知识库",
@@ -512,14 +514,35 @@ fn home_view_only_has_actions_search_and_recent_table() {
         "回收站",
         "本地",
         "桌面",
-        "文稿",
-        "个人中心",
-        "选项",
     ] {
-        assert!(has(text), "主界面应渲染「{text}」");
+        assert!(has_in(&shapes, text), "主界面应渲染「{text}」");
+    }
+    // 分组增多后底部条目可能需要滚动才能露出。
+    let mut shapes = shapes;
+    for _ in 0..12 {
+        let (next, _) = run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(80.0, 420.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -300.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+        shapes = next;
+    }
+    assert!(has_in(&shapes, "文稿"), "滚动后应渲染最后一个导航项「文稿」");
+    for text in ["个人中心", "选项"] {
+        assert!(!has_in(&shapes, text), "侧栏底部不应再显示「{text}」");
     }
     for text in ["开始", "推荐", "空白文档", "插入"] {
-        assert!(!has(text), "主界面不应渲染「{text}」");
+        assert!(!has_in(&shapes, text), "主界面不应渲染「{text}」");
     }
 }
 
@@ -624,7 +647,7 @@ fn home_nav_click_only_moves_highlight() {
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert_eq!(app.home_nav, 0, "默认应高亮第一项「工作台」");
+    assert_eq!(app.home_nav, 0, "默认应高亮第一项「最近」");
 
     let target = shapes
         .iter()
@@ -659,8 +682,111 @@ fn home_nav_click_only_moves_highlight() {
             modifiers: Default::default(),
         }],
     );
-    assert_eq!(app.home_nav, 1, "点击「云文件」后高亮应挪过去");
+    assert_eq!(app.home_nav, 4, "点击「云文件」后高亮应挪过去");
     assert!(app.home, "点占位导航不应离开主界面");
+}
+
+/// 点击「工作空间」：目录不存在时自动创建；随后右侧显示其中的文件夹和文件，
+/// 文件夹可以点击展开。
+#[test]
+fn home_workspace_click_creates_dir_and_lists_files() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let ws = std::env::temp_dir().join(format!(
+        "markd-home-workspace-{}-Markd",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&ws);
+    app.config.workspace = Some(ws.to_string_lossy().to_string());
+
+    let click_shapes = |ctx: &egui::Context,
+                        app: &mut MarkdApp,
+                        frame: &mut eframe::Frame,
+                        text: &str,
+                        leftmost: bool| {
+        let (shapes, _) = run_real_frame_ext(ctx, app, frame, vec![]);
+        let mut hits: Vec<egui::Pos2> = shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == text && t.pos.y > TITLEBAR_HEIGHT => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!hits.is_empty(), "应渲染「{text}」");
+        hits.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let pos = if leftmost { hits[0] } else { *hits.last().unwrap() };
+        for pressed in [true, false] {
+            run_real_frame_ext(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }],
+            );
+        }
+    };
+
+    // 首次点击：目录缺失 → 自动创建。
+    click_shapes(&ctx, &mut app, &mut frame, "工作空间", true);
+    assert!(ws.is_dir(), "点击工作空间时应自动创建不存在的目录");
+
+    // 放进文件与子目录后刷新，右侧应列出它们。
+    std::fs::write(ws.join("note.md"), "# Note").unwrap();
+    std::fs::write(ws.join("pic.png"), b"x").unwrap();
+    std::fs::create_dir_all(ws.join("notes")).unwrap();
+    std::fs::write(ws.join("notes").join("inside.txt"), "inside").unwrap();
+    click_shapes(&ctx, &mut app, &mut frame, "工作空间", true);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let has = |text: &str| {
+        shapes.iter().any(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Text(t) if t.galley.text() == text && t.pos.y > TITLEBAR_HEIGHT
+            )
+        })
+    };
+    for text in ["工作空间", "note.md", "pic.png", "notes"] {
+        assert!(has(text), "工作空间右侧应显示「{text}」");
+    }
+    assert!(!has("inside.txt"), "未展开的文件夹不应显示子文件");
+
+    // 点击文件夹展开。
+    click_shapes(&ctx, &mut app, &mut frame, "notes", false);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(shapes.iter().any(|cs| {
+        matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == "inside.txt")
+    }), "展开文件夹后应显示子文件");
+
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+/// 点击「星标」「共享」时右侧显示占位提示，不再沿用最近文档列表。
+#[test]
+fn home_star_and_share_show_placeholder() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let has = |shapes: &[egui::epaint::ClippedShape], text: &str| {
+        shapes.iter().any(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Text(t) if t.galley.text() == text && t.pos.y > TITLEBAR_HEIGHT
+            )
+        })
+    };
+    for nav in [1usize, 2] {
+        app.home_nav = nav;
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        assert!(has(&shapes, "功能开发中，请稍后"), "第 {nav} 项应显示占位提示");
+        assert!(!has(&shapes, "最近文档"), "占位页不应显示最近文档");
+    }
 }
 
 /// 用户报：文章滚到中段后点一下标题栏，视图会跳回开头。

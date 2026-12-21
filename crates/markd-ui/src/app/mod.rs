@@ -722,6 +722,8 @@ pub struct MarkdApp {
     icons: crate::icons::IconCache,
     root: Option<PathBuf>,
     tree: Vec<FileNode>,
+    /// 主界面「工作空间」页的目录树（含所有文件，不只 Markdown）。
+    home_tree: Vec<FileNode>,
     expanded: HashSet<PathBuf>,
     outline: Vec<OutlineItem>,
     /// 缓存统计结果：Document::stats() 是 O(全文) 的，不能每帧都算。
@@ -856,6 +858,14 @@ enum HomeAction {
     New,
     OpenFile,
     Recent(PathBuf),
+    /// 点击「工作空间」导航：确保工作空间目录存在并刷新右侧文件列表。
+    OpenWorkspace,
+    /// 打开工作空间设置对话框。
+    WorkspaceSettings,
+    /// 用系统默认程序打开非 Markdown 文件。
+    OpenExternal(PathBuf),
+    /// 在右侧工作空间目录树里展开/收起一个文件夹。
+    ToggleWorkspaceDir(PathBuf),
 }
 
 /// 后台上传图片的结果：是否替换链接在发起上传时按模式与设置固定下来。

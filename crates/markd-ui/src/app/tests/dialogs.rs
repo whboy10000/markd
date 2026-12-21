@@ -1710,10 +1710,10 @@ fn outline_width_is_independent_and_wider_by_default() {
     );
 }
 
-/// 大纲页头只留一枚「收起」图标（«），点一下收起全部小节，再点取消收起；
-/// 左侧不再显示「大纲」两个小字。
+/// 大纲页头不再显示「收起」按钮（«）和「大纲」两个字：
+/// 一键折叠/展开改由右键菜单承担。
 #[test]
-fn outline_header_uses_single_fold_toggle_icon() {
+fn outline_header_has_no_fold_toggle_icon() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -1727,62 +1727,17 @@ fn outline_header_uses_single_fold_toggle_icon() {
     for _ in 0..3 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
-
-    let glyph = |shapes: &[egui::epaint::ClippedShape], text: &str| -> Option<egui::Pos2> {
-        shapes
-            .iter()
-            .filter_map(|cs| match &cs.shape {
-                egui::Shape::Text(t) if t.galley.text() == text => {
-                    let p = t.pos + t.galley.rect.center().to_vec2();
-                    (p.x < 400.0).then_some(p)
-                }
-                _ => None,
-            })
-            .min_by(|a, b| a.y.total_cmp(&b.y))
-    };
-    let click =
-        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
-            run_real_frame(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
-            run_real_frame(ctx, app, frame, vec![pointer_button(p, true)]);
-            run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
-            run_real_frame(ctx, app, frame, vec![]);
-        };
-    let has_text = |shapes: &[egui::epaint::ClippedShape], text: &str| {
-        shapes.iter().any(|cs| match &cs.shape {
-            egui::Shape::Text(t) => t.galley.text() == text,
-            _ => false,
-        })
-    };
-
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert!(
-        !has_text(&shapes, "展开") && !has_text(&shapes, "折叠"),
-        "页头不应再用「展开 / 折叠」文字"
-    );
-    let icon = glyph(&shapes, "«").expect("页头应显示 « 收起图标");
-    // 「大纲」两个字只能从页头消失；底部状态栏里的文件/大纲切换入口仍要保留，
-    // 所以按「与图标同一行」来限定检查范围，避免误伤底部切换入口。
-    assert!(
-        !shapes.iter().any(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == "大纲" => {
+    for text in ["«", "展开", "折叠"] {
+        assert!(
+            !shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == text && {
                 let p = t.pos + t.galley.rect.center().to_vec2();
-                p.x < 400.0 && (p.y - icon.y).abs() < 20.0
-            }
-            _ => false,
-        }),
-        "页头不应再显示「大纲」两个小字"
-    );
-    click(&ctx, &mut app, &mut frame, icon);
-    assert!(
-        app.outline_folded.contains(&0) && app.outline_folded.contains(&2),
-        "点图标应收起所有含小节的标题：{:?}",
-        app.outline_folded
-    );
-
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let icon_again = glyph(&shapes, "«").expect("取消收起态仍应显示同一枚 « 图标");
-    click(&ctx, &mut app, &mut frame, icon_again);
-    assert!(app.outline_folded.is_empty(), "再点同一图标应取消收起");
+                p.x < 400.0
+            })),
+            "大纲页头不应再显示「{text}」"
+        );
+    }
+    assert!(app.outline_folded.is_empty());
 }
 
 /// 大纲面板右键弹出「展开所有小节 / 折叠所有小节」：一键折叠、一键展开。

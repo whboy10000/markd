@@ -62,11 +62,16 @@ impl MarkdApp {
             crate::trace_open!("parse_ms", t.elapsed());
             (d, r)
         } else {
-            let r = config
+            let configured = config
                 .workspace
-                .as_ref()
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
                 .map(PathBuf::from)
-                .filter(|p| p.is_dir())
+                .filter(|p| p.is_dir());
+            let default_ws = workspace::default_workspace();
+            let r = configured
+                .or_else(|| default_ws.is_dir().then_some(default_ws))
                 .or_else(|| std::env::current_dir().ok())
                 // Finder / Dock 启动时 cwd 是根目录，不能拿来当工作区：
                 // 建树与链接图会遍历整块磁盘，启动直接卡死。根目录没有父目录。
@@ -82,6 +87,10 @@ impl MarkdApp {
         let tree = root
             .as_ref()
             .map(|r| workspace::scan_tree(r, &expanded))
+            .unwrap_or_default();
+        let home_tree = root
+            .as_ref()
+            .map(|r| workspace::scan_explorer_tree(r, &expanded))
             .unwrap_or_default();
         crate::trace_open!("scan_ms", t.elapsed());
         let t = std::time::Instant::now();
@@ -117,6 +126,7 @@ impl MarkdApp {
             icons: crate::icons::IconCache::default(),
             root,
             tree,
+            home_tree,
             expanded,
             outline,
             side_tab: SideTab::Files,

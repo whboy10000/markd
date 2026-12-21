@@ -32,8 +32,8 @@ impl MarkdApp {
             Command::OpenWorkspace => {
                 self.config.show_sidebar = true;
                 self.side_tab = SideTab::Files;
-                self.workspace_dialog = true;
-                self.status = "输入工作区文件夹路径".to_string();
+                self.open_workspace_settings();
+                self.status = "输入工作空间文件夹路径".to_string();
             }
             Command::Save => self.save(),
             Command::SaveAs => self.save_as(),

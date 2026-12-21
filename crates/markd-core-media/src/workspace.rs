@@ -505,6 +505,60 @@ pub fn snapshots_dir() -> PathBuf {
     d
 }
 
+/// 当前用户的主目录：Unix 用 `HOME`，Windows 优先 `USERPROFILE`（再回退 `HOMEDRIVE`+`HOMEPATH`）。
+pub fn home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                let drive = std::env::var_os("HOMEDRIVE")?;
+                let path = std::env::var_os("HOMEPATH")?;
+                Some(PathBuf::from(format!(
+                    "{}{}",
+                    drive.to_string_lossy(),
+                    path.to_string_lossy()
+                )))
+            })
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            })
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("USERPROFILE")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            })
+    }
+}
+
+fn default_workspace_from(home: Option<PathBuf>) -> PathBuf {
+    home.unwrap_or_else(|| PathBuf::from(".")).join("Markd")
+}
+
+/// 默认工作空间：`$HOME/Markd`（Windows 为 `%USERPROFILE%\Markd`）。
+pub fn default_workspace() -> PathBuf {
+    default_workspace_from(home_dir())
+}
+
+/// 解析生效的工作空间：用户配置过就用用户路径，否则用默认的 `$HOME/Markd`。
+/// 只负责得到路径，不创建目录（点击「工作空间」时才按需创建）。
+pub fn resolve_workspace(configured: Option<&str>) -> PathBuf {
+    configured
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(default_workspace)
+}
+
 #[derive(Clone, Debug)]
 pub struct FileNode {
     pub name: String,
@@ -524,7 +578,26 @@ fn is_md(name: &str) -> bool {
 }
 
 pub fn scan_tree(root: &Path, expanded: &HashSet<PathBuf>) -> Vec<FileNode> {
-    fn walk(dir: &Path, depth: usize, expanded: &HashSet<PathBuf>) -> Vec<FileNode> {
+    scan_tree_inner(root, expanded, false)
+}
+
+/// 主界面「工作空间」页的目录树：与侧栏文件树同一套排序与隐藏规则，
+/// 但列出目录下的所有普通文件（不只 Markdown），方便在工作空间里浏览文件。
+pub fn scan_explorer_tree(root: &Path, expanded: &HashSet<PathBuf>) -> Vec<FileNode> {
+    scan_tree_inner(root, expanded, true)
+}
+
+fn scan_tree_inner(
+    root: &Path,
+    expanded: &HashSet<PathBuf>,
+    all_files: bool,
+) -> Vec<FileNode> {
+    fn walk(
+        dir: &Path,
+        depth: usize,
+        expanded: &HashSet<PathBuf>,
+        all_files: bool,
+    ) -> Vec<FileNode> {
         if depth > 6 {
             return Vec::new();
         }
@@ -548,7 +621,7 @@ pub fn scan_tree(root: &Path, expanded: &HashSet<PathBuf>) -> Vec<FileNode> {
             if is_dir {
                 let is_open = expanded.contains(&path);
                 let children = if is_open {
-                    walk(&path, depth + 1, expanded)
+                    walk(&path, depth + 1, expanded, all_files)
                 } else {
                     Vec::new()
                 };
@@ -559,7 +632,7 @@ pub fn scan_tree(root: &Path, expanded: &HashSet<PathBuf>) -> Vec<FileNode> {
                     children,
                     expanded: is_open,
                 });
-            } else if is_md(&name) {
+            } else if all_files || is_md(&name) {
                 out.push(FileNode {
                     name,
                     path,
@@ -571,7 +644,7 @@ pub fn scan_tree(root: &Path, expanded: &HashSet<PathBuf>) -> Vec<FileNode> {
         }
         out
     }
-    walk(root, 0, expanded)
+    walk(root, 0, expanded, all_files)
 }
 
 /// 链接图扫描的上限：文件数与遍历条目数都要封顶。
@@ -703,6 +776,54 @@ fn clear_dir_contents(dir: &std::path::Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_workspace_is_markd_under_home() {
+        assert_eq!(
+            default_workspace_from(Some(PathBuf::from("/home/alice"))),
+            PathBuf::from("/home/alice/Markd")
+        );
+        assert_eq!(
+            default_workspace_from(Some(PathBuf::from("C:\\Users\\alice"))),
+            PathBuf::from("C:\\Users\\alice").join("Markd")
+        );
+        assert_eq!(default_workspace_from(None), PathBuf::from(".").join("Markd"));
+    }
+
+    #[test]
+    fn resolve_workspace_prefers_configured_path() {
+        assert_eq!(
+            resolve_workspace(Some("  /tmp/notes  ")),
+            PathBuf::from("/tmp/notes")
+        );
+        assert_eq!(resolve_workspace(Some("   ")), default_workspace());
+        assert_eq!(resolve_workspace(None), default_workspace());
+    }
+
+    #[test]
+    fn explorer_tree_lists_all_files_but_skips_hidden() {
+        let root = std::env::temp_dir().join(format!(
+            "markd-explorer-tree-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("notes")).unwrap();
+        fs::write(root.join("a.md"), "# A").unwrap();
+        fs::write(root.join("pic.png"), b"x").unwrap();
+        fs::write(root.join(".secret"), "x").unwrap();
+        fs::write(root.join("notes").join("b.txt"), "b").unwrap();
+        let tree = scan_explorer_tree(&root, &HashSet::new());
+        assert!(tree.iter().any(|n| n.name == "a.md"));
+        assert!(tree.iter().any(|n| n.name == "pic.png"));
+        assert!(tree.iter().any(|n| n.name == "notes" && n.is_dir && !n.expanded));
+        assert!(!tree.iter().any(|n| n.name == ".secret"));
+        let mut expanded = HashSet::new();
+        expanded.insert(root.join("notes"));
+        let tree = scan_explorer_tree(&root, &expanded);
+        let notes = tree.iter().find(|n| n.name == "notes").unwrap();
+        assert!(notes.children.iter().any(|n| n.name == "b.txt"));
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn clear_dir_contents_removes_files_and_dirs() {

@@ -1267,29 +1267,8 @@ impl MarkdApp {
     pub(super) fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.style_mut().interaction.selectable_labels = false;
         if self.config.show_sidebar_header {
-            ui.horizontal(|ui| {
-                // 页头不再写「文件 / 大纲」：切换入口在底部状态栏，文字留白更干净。
-                // 大纲页签只放一枚「收起」图标，点一下在收起/取消收起之间切换。
-                if self.side_tab == SideTab::Outline {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let any_folded = !self.outline_folded.is_empty();
-                        let hover = if any_folded {
-                            "取消收起"
-                        } else {
-                            "收起全部小节"
-                        };
-                        if ui.small_button("«").on_hover_text(hover).clicked() {
-                            if any_folded {
-                                self.outline_folded.clear();
-                            } else {
-                                for i in foldable_outline_indices(&self.outline) {
-                                    self.outline_folded.insert(i);
-                                }
-                            }
-                        }
-                    });
-                }
-            });
+            // 页头不再写「文件 / 大纲」，也不放「收起」按钮：
+            // 一键折叠/展开统一走大纲右键菜单。
             ui.separator();
         }
         let mut set_ws: Option<PathBuf> = None;

@@ -283,6 +283,20 @@ impl eframe::App for MarkdApp {
                 HomeAction::New => self.new_document(),
                 HomeAction::OpenFile => self.execute(Command::OpenFileDialog, &ctx),
                 HomeAction::Recent(p) => self.open_file(p),
+                HomeAction::OpenWorkspace => self.activate_home_workspace(),
+                HomeAction::WorkspaceSettings => self.open_workspace_settings(),
+                HomeAction::OpenExternal(p) => {
+                    match super::tabs::open_with_default_app(&p) {
+                        Ok(()) => self.status = format!("已打开 {}", p.display()),
+                        Err(e) => self.status = format!("打开失败：{e}"),
+                    }
+                }
+                HomeAction::ToggleWorkspaceDir(p) => {
+                    if !self.expanded.remove(&p) {
+                        self.expanded.insert(p);
+                    }
+                    self.refresh_tree();
+                }
             }
         }
 

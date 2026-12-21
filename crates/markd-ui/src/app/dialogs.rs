@@ -529,12 +529,12 @@ impl MarkdApp {
             let mut cancel = false;
             let mut confirm = false;
             let mut pick = false;
-            egui::Window::new("打开工作区")
+            egui::Window::new("设置工作空间")
                 .open(&mut open)
                 .collapsible(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                 .show(ctx, |ui| {
-                    ui.label("工作区文件夹路径：");
+                    ui.label("工作空间文件夹路径：");
                     ui.horizontal(|ui| {
                         ui.text_edit_singleline(&mut input);
                         if ui
@@ -546,7 +546,7 @@ impl MarkdApp {
                         }
                     });
                     ui.horizontal(|ui| {
-                        if ui.button("打开").clicked() {
+                        if ui.button("确定").clicked() {
                             confirm = true;
                         }
                         if ui.button("取消").clicked() {

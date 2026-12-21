@@ -76,6 +76,7 @@ pub(super) fn test_app() -> MarkdApp {
         icons: crate::icons::IconCache::default(),
         root: None,
         tree: Vec::new(),
+        home_tree: Vec::new(),
         expanded: HashSet::new(),
         outline: Vec::new(),
         side_tab: SideTab::Files,
