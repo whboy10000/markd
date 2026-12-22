@@ -950,10 +950,9 @@ impl MarkdApp {
                                     {
                                         let outline_open = self.config.show_sidebar
                                             && self.side_tab == SideTab::Outline;
-                                        let r = super::paint::toolbar_box_svg(
+                                        let r = toolbar_box(
                                             ui,
-                                            &mut self.icons,
-                                            "arch:menu-fold-2-line",
+                                            "ref_nav",
                                             "导航窗格",
                                             if outline_open {
                                                 "收起导航窗格"
@@ -978,7 +977,7 @@ impl MarkdApp {
                                     {
                                         let r = toolbar_box(
                                             ui,
-                                            "paragraph",
+                                            "ref_p",
                                             "正文段落",
                                             "正文段落 (Cmd/Ctrl+0)",
                                         );
@@ -992,12 +991,12 @@ impl MarkdApp {
                                     // 第 2 组：一级到六级标题。
                                     group_capsule(ui, 6);
                                     for (i, (icon, label, hover, cmd)) in [
-                                        ("h1", "一级标题", "一级标题 (Cmd/Ctrl+1)", Command::H1),
-                                        ("h2", "二级标题", "二级标题 (Cmd/Ctrl+2)", Command::H2),
-                                        ("h3", "三级标题", "三级标题 (Cmd/Ctrl+3)", Command::H3),
-                                        ("h4", "四级标题", "四级标题 (Cmd/Ctrl+4)", Command::H4),
-                                        ("h5", "五级标题", "五级标题 (Cmd/Ctrl+5)", Command::H5),
-                                        ("h6", "六级标题", "六级标题 (Cmd/Ctrl+6)", Command::H6),
+                                        ("ref_h1", "一级标题", "一级标题 (Cmd/Ctrl+1)", Command::H1),
+                                        ("ref_h2", "二级标题", "二级标题 (Cmd/Ctrl+2)", Command::H2),
+                                        ("ref_h3", "三级标题", "三级标题 (Cmd/Ctrl+3)", Command::H3),
+                                        ("ref_h4", "四级标题", "四级标题 (Cmd/Ctrl+4)", Command::H4),
+                                        ("ref_h5", "五级标题", "五级标题 (Cmd/Ctrl+5)", Command::H5),
+                                        ("ref_h6", "六级标题", "六级标题 (Cmd/Ctrl+6)", Command::H6),
                                     ]
                                     .into_iter()
                                     .enumerate()
@@ -1017,26 +1016,26 @@ impl MarkdApp {
                                     group_capsule(ui, 6);
                                     for (i, (icon, label, hover, cmd)) in [
                                         (
-                                            "bold",
+                                            "ref_b",
                                             "加粗",
                                             "加粗 (Cmd/Ctrl+B)：作用于选中文字；无选区时作用于整行",
                                             Command::Bold,
                                         ),
                                         (
-                                            "underline",
+                                            "ref_u",
                                             "下划线",
                                             "下划线 (Cmd/Ctrl+U)",
                                             Command::Underline,
                                         ),
-                                        ("italic", "斜体", "斜体 (Cmd/Ctrl+I)", Command::Italic),
+                                        ("ref_i", "斜体", "斜体 (Cmd/Ctrl+I)", Command::Italic),
                                         (
-                                            "strike",
+                                            "ref_s",
                                             "删除线",
                                             "删除线 (Ctrl+Shift+`)",
                                             Command::Strike,
                                         ),
                                         (
-                                            "highlight",
+                                            "ref_high",
                                             "高亮",
                                             "高亮 (Cmd/Ctrl+Shift+H)：给选中文字加 ==…== 底色",
                                             Command::Highlight,
@@ -1058,7 +1057,7 @@ impl MarkdApp {
                                     // 字体颜色：按钮下方展开调色板。
                                     let r = toolbar_box(
                                         ui,
-                                        "font_color",
+                                        "ref_color",
                                         "字体颜色",
                                         "字体颜色：点击展开调色板；选中文字后点色块应用，点「自动」恢复默认",
                                     );
@@ -1085,7 +1084,7 @@ impl MarkdApp {
                                     {
                                         let r = toolbar_box(
                                             ui,
-                                            "list_compact",
+                                            "ref_list",
                                             "列表",
                                             "列表：无序 / 有序 / 任务（Cmd/Ctrl+Option+U/O/X）",
                                         );
@@ -1108,10 +1107,9 @@ impl MarkdApp {
                                     }
                                     ui.add_space(TOOL_GROUP_INNER_GAP);
                                     {
-                                        let r = super::paint::toolbar_box_svg(
+                                        let r = toolbar_box(
                                             ui,
-                                            &mut self.icons,
-                                            "arch:quote",
+                                            "ref_quote",
                                             "引用",
                                             "引用块 (Cmd/Ctrl+Option+Q)",
                                         );
@@ -1125,10 +1123,9 @@ impl MarkdApp {
                                     // 第 5 组：AI 助手（紫光胶囊按钮）。
                                     group_capsule(ui, 1);
                                     {
-                                        let r = super::paint::toolbar_box_svg(
+                                        let r = toolbar_box(
                                             ui,
-                                            &mut self.icons,
-                                            "arch:robot-user",
+                                            "ref_ai",
                                             "AI助手",
                                             if self.ai_panel_open {
                                                 "AI助手：关闭右侧面板"
@@ -1152,10 +1149,9 @@ impl MarkdApp {
                                     // 第 1 组：图片（下拉样式，点击直接打开小窗）/ 超链接 / 锚点 / 书签 / 视频 / 文件。
                                     group_capsule(ui, 6);
                                     // 图片入口保留点击直接弹出小窗口的行为，不画右上角下拉箭头。
-                                    let r = super::paint::toolbar_box_svg(
+                                    let r = toolbar_box(
                                         ui,
-                                        &mut self.icons,
-                                        "arch:photo-plus",
+                                        "ref_image",
                                         "图片",
                                         "插入图片：本地图片写本地路径，网络图片上传图床后写公网 URL",
                                     );
@@ -1164,27 +1160,27 @@ impl MarkdApp {
                                         upper_clicked = true;
                                     }
                                     for (icon, label, hover, cmd) in [
-                                        ("arch:link-m", "超链接", "插入超链接 (Cmd/Ctrl+K)", Command::Link),
+                                        ("ref_link", "超链接", "插入超链接 (Cmd/Ctrl+K)", Command::Link),
                                         (
-                                            "anchor",
+                                            "ref_anchor",
                                             "锚点",
                                             "插入锚点：跳到本文或其它文件的某个标题（生成通用 Markdown 链接)",
                                             Command::Anchor,
                                         ),
                                         (
-                                            "bookmark",
+                                            "ref_bookmark",
                                             "书签",
                                             "在当前光标所在行插入书签",
                                             Command::Bookmark,
                                         ),
                                         (
-                                            "video",
+                                            "ref_video",
                                             "视频",
                                             "插入 B 站视频：预览是播放器卡片，导出 HTML 后可直接播放",
                                             Command::Video,
                                         ),
                                         (
-                                            "file",
+                                            "ref_file",
                                             "文件",
                                             "插入文件（PDF/Word/Excel…）：可选本地文件或粘贴远程链接，预览是附件卡片",
                                             Command::Attachment,
@@ -1209,19 +1205,19 @@ impl MarkdApp {
                                     group_capsule(ui, 3);
                                     for (i, (icon, label, hover, cmd)) in [
                                         (
-                                            "table",
+                                            "ref_table",
                                             "表格",
                                             "插入表格 (Cmd/Ctrl+Option+T)",
                                             Command::Table,
                                         ),
                                         (
-                                            "rule",
+                                            "ref_hr",
                                             "分隔线",
                                             "插入分隔线 (Cmd/Ctrl+Option+-)",
                                             Command::Rule,
                                         ),
                                         (
-                                            "line_break",
+                                            "ref_newline",
                                             "换行",
                                             "换行：段落和表格单元格直接断行，标题/引用/列表插入 <br>",
                                             Command::LineBreak,
@@ -1244,14 +1240,14 @@ impl MarkdApp {
                                     // 第 3 组：脚注 / 批注 / 目录。
                                     group_capsule(ui, 3);
                                     for (i, (icon, label, hover, cmd)) in [
-                                        ("footnote", "脚注", "插入脚注", Command::Footnote),
+                                        ("ref_fn", "脚注", "插入脚注", Command::Footnote),
                                         (
-                                            "comment",
+                                            "ref_comment",
                                             "批注",
                                             "给选中文字插入批注 (悬停显示)",
                                             Command::Comment,
                                         ),
-                                        ("toc", "目录", "插入目录 [TOC]", Command::Toc),
+                                        ("ref_toc", "目录", "插入目录 [TOC]", Command::Toc),
                                     ]
                                     .into_iter()
                                     .enumerate()
@@ -1271,7 +1267,7 @@ impl MarkdApp {
                                     group_capsule(ui, 2);
                                     let r = toolbar_box(
                                         ui,
-                                        "html",
+                                        "ref_code",
                                         "HTML 内嵌",
                                         "插入 HTML 内嵌：span 改颜色字号、div 做背景提示框、hr 分割线、br 换行",
                                     );
@@ -1285,7 +1281,7 @@ impl MarkdApp {
                                     // 下方五项左文字右图标。
                                     let r = toolbar_dropdown_box(
                                         ui,
-                                        "callout",
+                                        "ref_alert",
                                         "内容提示",
                                         "插入提示框：提醒 / 建议 / 重要 / 注意 / 警告",
                                     );
@@ -1434,7 +1430,7 @@ impl MarkdApp {
                                     ui.add_space(TOOL_GROUP_INNER_GAP);
                                     let r = toolbar_box(
                                         ui,
-                                        "fullscreen",
+                                        "ref_maximize",
                                         "全屏显示",
                                         "全屏显示 (F11)：隐藏菜单与工具栏，只保留正文；按 Esc 退出",
                                     );

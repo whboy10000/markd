@@ -32,13 +32,15 @@ pub struct BlockLayout {
     heights: Vec<f32>,
     /// 每块的源码行数。0 = 未测量。
     lines: Vec<u32>,
-    /// 顶边前缀和：`tops[i]` = 第 i 块顶边相对内容顶部；长度 = 块数 + 1，
-    /// 末项 = 内容总高。
-    tops: Vec<f32>,
-    /// 起始行号前缀和：`line_tops[i]` = 第 i 块之前累计的行数（0 基）。
-    line_tops: Vec<u32>,
-    /// `tops`/`line_tops` 需要从哪个下标往后重算；`usize::MAX` = 已是最新。
-    dirty_from: usize,
+    /// 段树叶子基数（不小于块数的 2 的幂）。块高/行数前缀和全部走段树，
+    /// 单块测量只需 O(log n)，不再每帧从脏位置往表尾线性重算。
+    base: usize,
+    /// 段树：已测量块的高度和与计数；未测量块在查询时按当前 `fallback_h` 折算。
+    tree_h_sum: Vec<f64>,
+    tree_h_cnt: Vec<u32>,
+    /// 段树：已测量块的行数和与计数；未测量块按 `FALLBACK_LINES` 折算。
+    tree_l_sum: Vec<u64>,
+    tree_l_cnt: Vec<u32>,
     /// 已测量块的高度合计与块数：用来当未测量块的兜底高度。
     sum_h: f64,
     n_measured: u64,
@@ -55,9 +57,11 @@ impl Default for BlockLayout {
         Self {
             heights: Vec::new(),
             lines: Vec::new(),
-            tops: vec![0.0],
-            line_tops: vec![0],
-            dirty_from: usize::MAX,
+            base: 0,
+            tree_h_sum: Vec::new(),
+            tree_h_cnt: Vec::new(),
+            tree_l_sum: Vec::new(),
+            tree_l_cnt: Vec::new(),
             sum_h: 0.0,
             n_measured: 0,
             lines_unknown: 0,
@@ -76,31 +80,28 @@ impl BlockLayout {
         self.heights.is_empty()
     }
 
-    /// 内容总高（未测量块按兜底高度计）。调用前会保证前缀和是最新的。
+    /// 内容总高（未测量块按兜底高度计）。
     pub fn total_height(&mut self) -> f32 {
-        self.build();
-        *self.tops.last().unwrap_or(&0.0)
+        self.prefix_h(self.heights.len()) as f32
     }
 
     /// 第 `idx` 块的顶边。越界钳到最后一块，方便调用方少写判空。
     pub fn top(&mut self, idx: usize) -> f32 {
-        self.build();
-        let i = idx.min(self.heights.len().saturating_sub(1));
         if self.heights.is_empty() {
             0.0
         } else {
-            self.tops[i]
+            let i = idx.min(self.heights.len() - 1);
+            self.prefix_h(i) as f32
         }
     }
 
     /// 第 `idx` 块之前累计的源码行数（0 基）。行号栏显示时要 +1。
     pub fn lines_before(&mut self, idx: usize) -> u32 {
-        self.build();
-        let i = idx.min(self.heights.len().saturating_sub(1));
         if self.heights.is_empty() {
             0
         } else {
-            self.line_tops[i]
+            let i = idx.min(self.heights.len() - 1);
+            self.prefix_lines(i).min(u32::MAX as u64) as u32
         }
     }
 
@@ -120,7 +121,6 @@ impl BlockLayout {
 
     /// 第 `idx` 块当前已知的高度：实测值优先，否则兜底值。恒 > 0。
     pub fn height_of(&mut self, idx: usize) -> f32 {
-        self.build();
         if idx >= self.heights.len() {
             return self.fallback_h.max(1.0);
         }
@@ -149,7 +149,11 @@ impl BlockLayout {
         self.sum_h = 0.0;
         self.n_measured = 0;
         self.fallback_h = FALLBACK_H;
-        self.dirty_from = 0;
+        self.base = 0;
+        self.tree_h_sum.clear();
+        self.tree_h_cnt.clear();
+        self.tree_l_sum.clear();
+        self.tree_l_cnt.clear();
     }
 
     /// 与块数对齐（防御用：变更日志漏记时，多退少补，补的部分一律未知）。
@@ -175,23 +179,23 @@ impl BlockLayout {
             1.0
         };
         let old = self.heights[idx];
+        let mut changed = false;
         if old == 0.0 {
             self.sum_h += height as f64;
             self.n_measured += 1;
             self.refresh_fallback();
+            self.heights[idx] = height;
+            changed = true;
         } else if (old - height).abs() > EPS {
             // 已测量的块高度变了（换行、折叠、字号）：更新均值。
             self.sum_h += (height - old) as f64;
             self.refresh_fallback();
-        } else {
-            // 亚像素抖动：不改表，也不触发重算。
-            self.set_lines(idx, lines);
-            return;
+            self.heights[idx] = height;
+            changed = true;
         }
-        self.heights[idx] = height;
-        self.set_lines(idx, lines);
-        if idx < self.dirty_from {
-            self.dirty_from = idx;
+        let lines_changed = self.set_lines(idx, lines);
+        if changed || lines_changed {
+            self.update_leaf(idx);
         }
     }
 
@@ -201,14 +205,16 @@ impl BlockLayout {
         if self.lines_unknown == 0 || blocks.len() != self.heights.len() {
             return;
         }
+        let mut changed = false;
         for (i, b) in blocks.iter().enumerate() {
             if self.lines[i] == 0 {
                 self.lines[i] = count_lines(b);
-                self.lines_unknown -= 1;
-                if i < self.dirty_from {
-                    self.dirty_from = i;
-                }
+                changed = true;
             }
+        }
+        if changed {
+            self.lines_unknown = self.lines.iter().filter(|&&l| l == 0).count();
+            self.rebuild_tree();
         }
     }
 
@@ -219,13 +225,12 @@ impl BlockLayout {
         if n == 0 {
             return 0..0;
         }
-        self.build();
-        let bottom = view_top + view_height.max(1.0);
+        let bottom = view_top as f64 + view_height.max(1.0) as f64;
         // first = 顶边不超过 view_top 的最后一块（它的下半截还看得见）。
-        let mut first = lower_bound(&self.tops, view_top);
+        let mut first = self.lower_bound_prefix(view_top as f64);
         first = first.saturating_sub(1).min(n - 1);
         // last（不含）= 第一块顶边已到/超过视口底边的块。
-        let mut last = lower_bound(&self.tops, bottom);
+        let mut last = self.lower_bound_prefix(bottom);
         if last > n {
             last = n;
         }
@@ -239,6 +244,151 @@ impl BlockLayout {
         first..last
     }
 
+    /// 第一个满足 `prefix(i) > y` 的下标 i（0..=n），等价于旧实现对 tops 的二分。
+    fn lower_bound_prefix(&self, y: f64) -> usize {
+        let n = self.heights.len();
+        let mut lo = 0usize;
+        let mut hi = n;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.prefix_h(mid) <= y {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
+    /// 前 `k` 块的推进高度和：已测量部分查段树，未测量块按当前兜底高度折算。
+    fn prefix_h(&self, k: usize) -> f64 {
+        let n = self.heights.len().min(k);
+        if n == 0 || self.base == 0 {
+            return 0.0;
+        }
+        let (sum, cnt) = self.query_h(n);
+        sum + (n as f64 - cnt as f64) * self.fallback_h.max(1.0) as f64
+    }
+
+    /// 前 `k` 块的行数和：已测量部分查段树，未测量块按 `FALLBACK_LINES` 折算。
+    fn prefix_lines(&self, k: usize) -> u64 {
+        let n = self.heights.len().min(k);
+        if n == 0 || self.base == 0 {
+            return 0;
+        }
+        let (sum, cnt) = self.query_l(n);
+        sum + (n as u64 - cnt as u64) * FALLBACK_LINES as u64
+    }
+
+    fn query_h(&self, k: usize) -> (f64, u64) {
+        let mut l = self.base;
+        let mut r = self.base + k;
+        let mut sum = 0.0f64;
+        let mut cnt = 0u64;
+        while l < r {
+            if l & 1 == 1 {
+                sum += self.tree_h_sum[l];
+                cnt += self.tree_h_cnt[l] as u64;
+                l += 1;
+            }
+            if r & 1 == 1 {
+                r -= 1;
+                sum += self.tree_h_sum[r];
+                cnt += self.tree_h_cnt[r] as u64;
+            }
+            l >>= 1;
+            r >>= 1;
+        }
+        (sum, cnt)
+    }
+
+    fn query_l(&self, k: usize) -> (u64, u64) {
+        let mut l = self.base;
+        let mut r = self.base + k;
+        let mut sum = 0u64;
+        let mut cnt = 0u64;
+        while l < r {
+            if l & 1 == 1 {
+                sum += self.tree_l_sum[l];
+                cnt += self.tree_l_cnt[l] as u64;
+                l += 1;
+            }
+            if r & 1 == 1 {
+                r -= 1;
+                sum += self.tree_l_sum[r];
+                cnt += self.tree_l_cnt[r] as u64;
+            }
+            l >>= 1;
+            r >>= 1;
+        }
+        (sum, cnt)
+    }
+
+    fn update_leaf(&mut self, idx: usize) {
+        if self.base == 0 || idx >= self.heights.len() {
+            return;
+        }
+        let mut p = self.base + idx;
+        let h = self.heights[idx];
+        if h > 0.0 {
+            self.tree_h_sum[p] = h as f64;
+            self.tree_h_cnt[p] = 1;
+        } else {
+            self.tree_h_sum[p] = 0.0;
+            self.tree_h_cnt[p] = 0;
+        }
+        let l = self.lines[idx];
+        if l > 0 {
+            self.tree_l_sum[p] = l as u64;
+            self.tree_l_cnt[p] = 1;
+        } else {
+            self.tree_l_sum[p] = 0;
+            self.tree_l_cnt[p] = 0;
+        }
+        p >>= 1;
+        while p > 0 {
+            let lc = p << 1;
+            self.tree_h_sum[p] = self.tree_h_sum[lc] + self.tree_h_sum[lc | 1];
+            self.tree_h_cnt[p] = self.tree_h_cnt[lc] + self.tree_h_cnt[lc | 1];
+            self.tree_l_sum[p] = self.tree_l_sum[lc] + self.tree_l_sum[lc | 1];
+            self.tree_l_cnt[p] = self.tree_l_cnt[lc] + self.tree_l_cnt[lc | 1];
+            p >>= 1;
+        }
+    }
+
+    fn rebuild_tree(&mut self) {
+        let n = self.heights.len();
+        let base = n.next_power_of_two().max(1);
+        self.base = base;
+        let size = base * 2;
+        self.tree_h_sum.clear();
+        self.tree_h_sum.resize(size, 0.0);
+        self.tree_h_cnt.clear();
+        self.tree_h_cnt.resize(size, 0);
+        self.tree_l_sum.clear();
+        self.tree_l_sum.resize(size, 0);
+        self.tree_l_cnt.clear();
+        self.tree_l_cnt.resize(size, 0);
+        for i in 0..n {
+            let p = base + i;
+            if self.heights[i] > 0.0 {
+                self.tree_h_sum[p] = self.heights[i] as f64;
+                self.tree_h_cnt[p] = 1;
+            }
+            if self.lines[i] > 0 {
+                self.tree_l_sum[p] = self.lines[i] as u64;
+                self.tree_l_cnt[p] = 1;
+            }
+        }
+        for p in (1..base).rev() {
+            let lc = p << 1;
+            self.tree_h_sum[p] = self.tree_h_sum[lc] + self.tree_h_sum[lc | 1];
+            self.tree_h_cnt[p] = self.tree_h_cnt[lc] + self.tree_h_cnt[lc | 1];
+            self.tree_l_sum[p] = self.tree_l_sum[lc] + self.tree_l_sum[lc | 1];
+            self.tree_l_cnt[p] = self.tree_l_cnt[lc] + self.tree_l_cnt[lc | 1];
+        }
+    }
+
     /// 高度表整篇作废（宽度/字号变了，旧实测值不可复用）。
     fn reset_heights(&mut self) {
         for h in self.heights.iter_mut() {
@@ -247,26 +397,7 @@ impl BlockLayout {
         self.sum_h = 0.0;
         self.n_measured = 0;
         self.fallback_h = FALLBACK_H;
-        self.dirty_from = 0;
-    }
-
-    /// 重算前缀和（只在有变化后做，代价是 O(块数) 的加法，实测 24 万块约 0.2ms）。
-    fn build(&mut self) {
-        if self.dirty_from == usize::MAX {
-            return;
-        }
-        let n = self.heights.len();
-        if n + 1 != self.tops.len() {
-            self.tops.resize(n + 1, 0.0);
-            self.line_tops.resize(n + 1, 0);
-        }
-        let from = self.dirty_from.min(n);
-        for i in from..n {
-            let h = self.height(i);
-            self.tops[i + 1] = self.tops[i] + h;
-            self.line_tops[i + 1] = self.line_tops[i] + self.line(i);
-        }
-        self.dirty_from = usize::MAX;
+        self.rebuild_tree();
     }
 
     /// 第 i 块的高度：实测值优先，否则兜底。恒 > 0，保证分配到的矩形合法。
@@ -275,27 +406,17 @@ impl BlockLayout {
         if h > 0.0 { h } else { self.fallback_h.max(1.0) }
     }
 
-    fn line(&self, i: usize) -> u32 {
-        if self.lines[i] > 0 {
-            self.lines[i]
-        } else {
-            FALLBACK_LINES
-        }
-    }
-
-    fn set_lines(&mut self, idx: usize, lines: u32) {
+    fn set_lines(&mut self, idx: usize, lines: u32) -> bool {
         let lines = lines.max(1);
         if self.lines[idx] == 0 {
             self.lines_unknown = self.lines_unknown.saturating_sub(1);
             self.lines[idx] = lines;
-            if idx < self.dirty_from {
-                self.dirty_from = idx;
-            }
+            true
         } else if self.lines[idx] != lines {
             self.lines[idx] = lines;
-            if idx < self.dirty_from {
-                self.dirty_from = idx;
-            }
+            true
+        } else {
+            false
         }
     }
 
@@ -310,6 +431,31 @@ impl BlockLayout {
     fn splice(&mut self, at: usize, old_len: usize, new_len: usize) {
         let at = at.min(self.heights.len());
         let end = (at + old_len).min(self.heights.len());
+        // 最常见的「原地改一个块」old_len == new_len：只清掉这几个槽位并 O(k log n)
+        // 更新段树，不做整表 Vec::splice 与 rebuild_tree（24 万块时这是每键的大头）。
+        if old_len == new_len {
+            if old_len == 0 {
+                return;
+            }
+            for i in at..end {
+                let h = self.heights[i];
+                if h > 0.0 {
+                    self.sum_h -= h as f64;
+                    self.n_measured = self.n_measured.saturating_sub(1);
+                }
+                if self.lines[i] == 0 {
+                    self.lines_unknown = self.lines_unknown.saturating_sub(1);
+                }
+                self.heights[i] = 0.0;
+                self.lines[i] = 0;
+                self.lines_unknown += 1;
+            }
+            self.refresh_fallback();
+            for i in at..end {
+                self.update_leaf(i);
+            }
+            return;
+        }
         for i in at..end {
             let h = self.heights[i];
             if h > 0.0 {
@@ -325,7 +471,7 @@ impl BlockLayout {
         self.lines.splice(at..end, std::iter::repeat_n(0, new_len));
         self.lines_unknown += new_len;
         self.refresh_fallback();
-        self.dirty_from = self.dirty_from.min(at);
+        self.rebuild_tree();
     }
 
     /// 调试/测试用：读原始表项。
@@ -341,21 +487,6 @@ impl BlockLayout {
 /// 块源码行数：与 `Document::source()` 的 `\n` 连接规则一致，恒 ≥1。
 fn count_lines(b: &Block) -> u32 {
     b.source().split('\n').count() as u32
-}
-
-/// 第一个 `> y` 的下标（数组必须单调不减）。f32 比较不用 Ord，手写二分。
-fn lower_bound(sorted: &[f32], y: f32) -> usize {
-    let mut lo = 0usize;
-    let mut hi = sorted.len();
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        if sorted[mid] <= y {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-    lo
 }
 
 #[cfg(test)]
@@ -527,6 +658,69 @@ mod tests {
             vec![1, 1, 2, 1, 1]
         );
         assert_eq!(l.lines_before(4), 5, "第 4 块之前累计 5 行");
+    }
+
+    /// 原地替换一个块（old_len == new_len）只作废该槽位，前后已测高度保持不动。
+    #[test]
+    fn same_length_splice_only_invalidates_the_slot() {
+        let mut l = BlockLayout::default();
+        l.sync(5);
+        for i in 0..5 {
+            l.measure(i, 10.0 + i as f32, 1);
+        }
+        let before = l.top(2);
+        let after = l.top(4);
+        l.apply(&[Change::Splice {
+            at: 2,
+            old_len: 1,
+            new_len: 1,
+        }]);
+        assert_eq!(l.raw_height(2), 0.0);
+        assert_eq!(l.raw_height(1), 11.0);
+        assert_eq!(l.raw_height(3), 13.0);
+        assert_eq!(l.top(2), before, "第 2 块之前的前缀不受替换影响");
+        assert_eq!(l.lines_missing(), 1);
+        l.measure(2, 12.0, 3);
+        assert_eq!(l.top(4), after);
+        assert_eq!(l.lines_before(3), 1 + 1 + 3);
+    }
+
+    /// 段树前缀和与朴素累加逐项相等：混合已测/未测、再穿插删除插入也一致。
+    #[test]
+    fn segment_tree_prefix_matches_brute_force() {
+        let mut l = BlockLayout::default();
+        let n = 64usize;
+        l.sync(n);
+        for i in (0..n).step_by(3) {
+            l.measure(i, (i % 7 + 1) as f32 * 5.0, (i % 4 + 1) as u32);
+        }
+        let brute_top = |l: &BlockLayout, upto: usize| -> f32 {
+            (0..upto)
+                .map(|i| {
+                    let h = l.raw_height(i);
+                    if h > 0.0 { h } else { l.fallback_h }
+                })
+                .sum()
+        };
+        for idx in 0..n {
+            assert!((l.top(idx) - brute_top(&l, idx)).abs() < 0.05, "top({idx})");
+        }
+        l.apply(&[Change::Splice {
+            at: 9,
+            old_len: 1,
+            new_len: 3,
+        }]);
+        l.apply(&[Change::Splice {
+            at: 40,
+            old_len: 2,
+            new_len: 0,
+        }]);
+        for idx in 0..l.len() {
+            assert!(
+                (l.top(idx) - brute_top(&l, idx)).abs() < 0.05,
+                "splice top({idx})"
+            );
+        }
     }
 
     /// 非法高度（NaN / 0）不能污染前缀和，否则整篇顶边全变 NaN。

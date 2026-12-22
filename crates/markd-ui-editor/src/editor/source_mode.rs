@@ -26,6 +26,9 @@ pub struct SourceCache {
     chars: usize,
     /// 最长行的估算宽度，决定编辑框撑多宽、横向滚动能滚多远。
     content_w: f32,
+    /// 每一行的估算宽度（与 `starts` 一一对应）。增量编辑只重算改动涉及的行，
+    /// 不必每次按键都扫全文 1000 万字符求最长行。
+    line_widths: Vec<f32>,
     /// 上一帧实测的「光标行 (行号, 行顶 y, 行高)」。光标行底色必须垫在文字下层，
     /// 只能在 `TextEdit` 之前画，所以只能用上一帧的行几何（滞后一帧，不可见）。
     band: Option<(usize, f32, f32)>,
@@ -41,41 +44,70 @@ impl Default for SourceCache {
             byte_starts: vec![0],
             chars: 0,
             content_w: 0.0,
+            line_widths: Vec::new(),
             band: None,
         }
     }
 }
 
+fn width_coeff(c: char) -> f32 {
+    if c.is_ascii() { 0.62 } else { 1.25 }
+}
+
+fn line_width(line: &str, mono: f32) -> f32 {
+    let w: f32 = line.chars().map(width_coeff).sum();
+    w * mono
+}
+
+fn common_edit_bounds(old: &str, new: &str) -> (usize, usize) {
+    if old == new {
+        return (old.len(), 0);
+    }
+    let (ob, nb) = (old.as_bytes(), new.as_bytes());
+    let max = ob.len().min(nb.len());
+    let mut cp = 0usize;
+    while cp < max && ob[cp] == nb[cp] {
+        cp += 1;
+    }
+    while cp > 0 && (!old.is_char_boundary(cp) || !new.is_char_boundary(cp)) {
+        cp -= 1;
+    }
+    let mut cs = 0usize;
+    while cs < max.saturating_sub(cp) && ob[ob.len() - 1 - cs] == nb[nb.len() - 1 - cs] {
+        cs += 1;
+    }
+    while cs > 0 && (!old.is_char_boundary(old.len() - cs) || !new.is_char_boundary(new.len() - cs))
+    {
+        cs -= 1;
+    }
+    (cp, cs)
+}
+
 impl SourceCache {
-    /// 由整篇源码重建派生数据（全文三趟，只在修订号或字号变化后付一次）。
+    /// 由整篇源码重建派生数据（只在打开/整篇替换后付一次）。
     fn rebuild(&mut self, rev: u64, mono: f32, src: String) {
         let mut starts = vec![0usize];
         let mut byte_starts = vec![0usize];
+        let mut line_widths = Vec::new();
         let mut chars = 0usize;
         let mut bytes = 0usize;
+        let mut line_w = 0.0f32;
         for c in src.chars() {
             if c == '\n' {
                 chars += 1;
                 bytes += 1;
+                line_widths.push(line_w * mono);
+                line_w = 0.0;
                 starts.push(chars);
                 byte_starts.push(bytes);
             } else {
                 chars += 1;
                 bytes += c.len_utf8();
+                line_w += width_coeff(c);
             }
         }
-        // 长行宽度估算（ASCII 半宽、CJK 全宽）：编辑框按最长行撑宽，
-        // 配合横向滚动；窄于视口时照常占满。
-        let content_w = src
-            .lines()
-            .map(|l| {
-                let w: f32 = l
-                    .chars()
-                    .map(|c| if c.is_ascii() { 0.62 } else { 1.25 })
-                    .sum();
-                w * mono
-            })
-            .fold(0.0f32, f32::max);
+        line_widths.push(line_w * mono);
+        let content_w = line_widths.iter().copied().fold(0.0f32, f32::max);
         // `band` 是上一帧的实测行几何，与文档内容只有「差一帧」的关系，
         // 改文档时留着比清空好：否则每敲一个字，光标行底色就闪没一帧。
         let band = self.band;
@@ -87,8 +119,103 @@ impl SourceCache {
             byte_starts,
             chars,
             content_w,
+            line_widths,
             band,
         };
+    }
+
+    /// 源码模式每次按键后原地更新行首/字符数/行宽，避免下一帧重建整篇 10M 源码
+    /// 的派生数据（旧实现每次输入都要重扫 1000 万字 ≈ 80ms）。
+    ///
+    /// `a..b` 是改动前的字节区间，`repl` 是替换文本，`new_src` 是替换后的完整源码；
+    /// `char_a` 是 `a` 在旧源码里的字符下标，`old_chars_removed` 是旧区间字符数。
+    #[allow(clippy::too_many_arguments)]
+    fn apply_edit(
+        &mut self,
+        a: usize,
+        b: usize,
+        repl: &str,
+        new_src: &str,
+        char_a: usize,
+        old_chars_removed: usize,
+        rev: u64,
+        mono: f32,
+    ) {
+        if self.byte_starts.is_empty() || self.byte_starts.len() != self.starts.len() {
+            return;
+        }
+        let a = a.min(new_src.len());
+        let b = b.max(a);
+        let first = self
+            .byte_starts
+            .partition_point(|&bs| bs <= a)
+            .saturating_sub(1);
+        let suffix_from = self.byte_starts.partition_point(|&bs| bs <= b);
+        let old_affected = suffix_from.saturating_sub(first).max(1);
+        let ins_chars = repl.chars().count();
+        let char_delta = ins_chars as isize - old_chars_removed as isize;
+        let byte_delta = repl.len() as isize - (b - a) as isize;
+
+        let mut ins_starts = Vec::new();
+        let mut ins_bytes = Vec::new();
+        let mut chars_before = 0usize;
+        for (idx, ch) in repl.char_indices() {
+            if ch == '\n' {
+                ins_starts.push(char_a + chars_before + 1);
+                ins_bytes.push(a + idx + 1);
+            }
+            chars_before += 1;
+        }
+        let new_affected = 1 + ins_starts.len();
+
+        let mut starts = Vec::with_capacity(self.starts.len() + new_affected);
+        starts.extend_from_slice(&self.starts[..=first]);
+        starts.extend_from_slice(&ins_starts);
+        for &s in &self.starts[suffix_from.min(self.starts.len())..] {
+            starts.push((s as isize + char_delta) as usize);
+        }
+        let mut byte_starts = Vec::with_capacity(self.byte_starts.len() + new_affected);
+        byte_starts.extend_from_slice(&self.byte_starts[..=first]);
+        byte_starts.extend_from_slice(&ins_bytes);
+        for &bs in &self.byte_starts[suffix_from.min(self.byte_starts.len())..] {
+            byte_starts.push((bs as isize + byte_delta) as usize);
+        }
+        self.chars = (self.chars as isize + char_delta).max(0) as usize;
+
+        // 仅重算受影响行的宽度（首行 + repl 中的每个换行新开一行）。
+        let end_new = (first + new_affected).min(starts.len());
+        let mut new_widths = Vec::with_capacity(end_new.saturating_sub(first));
+        for k in first..end_new {
+            let bs = byte_starts[k];
+            let be = if k + 1 < byte_starts.len() {
+                byte_starts[k + 1].saturating_sub(1)
+            } else {
+                new_src.len()
+            };
+            let line = if bs <= be && be <= new_src.len() {
+                &new_src[bs..be]
+            } else {
+                ""
+            };
+            new_widths.push(line_width(line, mono));
+        }
+        let old_insert_end = (first + old_affected).min(self.line_widths.len());
+        let old_affected_max = self.line_widths[first..old_insert_end]
+            .iter()
+            .copied()
+            .fold(0.0f32, f32::max);
+        let new_affected_max = new_widths.iter().copied().fold(0.0f32, f32::max);
+        let old_content_w = self.content_w;
+        self.line_widths.splice(first..old_insert_end, new_widths);
+        self.starts = starts;
+        self.byte_starts = byte_starts;
+        if old_affected_max + 0.01 >= old_content_w {
+            self.content_w = self.line_widths.iter().copied().fold(0.0f32, f32::max);
+        } else {
+            self.content_w = old_content_w.max(new_affected_max);
+        }
+        self.rev = rev;
+        self.mono = mono;
     }
 
     /// 派生数据是否对应当前修订号（测试用）。
@@ -459,9 +586,44 @@ pub(super) fn show_source_mode(
     }
     if changed {
         doc.maybe_record();
-        // 片段里改完的文字写回整篇源码的对应字节区间。
+        // 片段里改完的文字写回整篇源码的对应字节区间；只重解析受影响块并增量
+        // 更新源码缓存，避免 10M 文档每敲一个字都全文重解析 + 全量重扫。
+        let (cp, cs) = common_edit_bounds(&src[byte_first..byte_last], &chunk);
+        let abs_start = byte_first + cp;
+        let abs_end = byte_last - cs;
+        let repl_slice = &chunk[cp..chunk.len() - cs];
+        let line_first = state
+            .source
+            .byte_starts
+            .partition_point(|&bs| bs <= abs_start)
+            .saturating_sub(1);
+        let char_a = state.source.starts.get(line_first).copied().unwrap_or(0)
+            + src[state
+                .source
+                .byte_starts
+                .get(line_first)
+                .copied()
+                .unwrap_or(0)..abs_start]
+                .chars()
+                .count();
+        let old_chars_removed = src[abs_start..abs_end].chars().count();
         src.replace_range(byte_first..byte_last, &chunk);
-        doc.set_source(&src);
+        if doc.replace_source_range(abs_start, abs_end, repl_slice) {
+            state.source.apply_edit(
+                abs_start,
+                abs_end,
+                repl_slice,
+                &src,
+                char_a,
+                old_chars_removed,
+                doc.rev,
+                src_font,
+            );
+        } else {
+            doc.set_source(&src);
+            // 兜底走了全文重解析：让下一帧重新扫一遍缓存（罕见路径）。
+            state.source.rev = u64::MAX;
+        }
     }
     // 放回缓存。若这一帧改过文本，`doc.rev` 已经变了，下一帧自动重建。
     state.source.src = src;
@@ -664,5 +826,142 @@ mod tests {
                 }
             }
         }
+    }
+    /// 增量更新行首/字符数/行宽必须和整篇重建逐项一致：覆盖插入新行、
+    /// 跨行删除、CJK/ASCII 混排、文首/文末/空文档等边界。
+    #[test]
+    fn incremental_edit_matches_full_rebuild() {
+        let mono = 16.0f32;
+        let mut old = String::from("第一行 abc\n\n第三行 长一点\n第四行\n");
+        let mut cache = SourceCache::default();
+        cache.rebuild(1, mono, old.clone());
+        let edits: &[(usize, usize, &str)] = &[
+            (0, 0, "新\n"),
+            (2, 3, ""),
+            (1, 0, "插\n入"),
+            (0, 2, "替换掉\r\n"),
+            (4, 0, "x"),
+            (1000, 0, "\n结尾"),
+            (0, 0, ""),
+            (0, 1, ""),
+            (2, 2, "\n\n"),
+            (0, 9999, "只剩一行"),
+            (0, 0, "\n"),
+            (1, 0, "再来一行中文"),
+        ];
+        for (ei, &(pos, del, ins)) in edits.iter().enumerate() {
+            let a = old
+                .char_indices()
+                .nth(pos)
+                .map(|(i, _)| i)
+                .unwrap_or(old.len());
+            let b = old[a..]
+                .char_indices()
+                .nth(del)
+                .map(|(i, _)| a + i)
+                .unwrap_or(old.len());
+            let first = cache
+                .byte_starts
+                .partition_point(|&bs| bs <= a)
+                .saturating_sub(1);
+            let char_a = cache.starts[first] + old[cache.byte_starts[first]..a].chars().count();
+            let old_chars_removed = old[a..b].chars().count();
+            let mut new = old.clone();
+            new.replace_range(a..b, ins);
+            cache.apply_edit(a, b, ins, &new, char_a, old_chars_removed, 2, mono);
+            let mut fresh = SourceCache::default();
+            fresh.rebuild(2, mono, new.clone());
+            assert_eq!(
+                cache.starts,
+                fresh.starts,
+                "行首字符下标不一致，编辑={:?}",
+                (pos, del, ins)
+            );
+            assert_eq!(cache.byte_starts, fresh.byte_starts, "行首字节下标不一致");
+            assert_eq!(cache.chars, fresh.chars, "总字符数不一致");
+            assert_eq!(cache.line_widths.len(), fresh.line_widths.len());
+            for (i, (a, b)) in cache
+                .line_widths
+                .iter()
+                .zip(fresh.line_widths.iter())
+                .enumerate()
+            {
+                assert!(
+                    (a - b).abs() < 1e-3,
+                    "迭代 {ei} 第 {i} 行宽度 {a} != {b} new={new:?}"
+                );
+            }
+            assert!(
+                (cache.content_w - fresh.content_w).abs() < 1e-3,
+                "content_w {} != {}",
+                cache.content_w,
+                fresh.content_w
+            );
+            old = new;
+        }
+    }
+    /// 真实敲字走源码模式：文档必须同步更新，缓存也要当场增量更新到
+    /// 「和整篇重建完全一致」，下一帧不再付全量重扫。
+    #[test]
+    fn source_mode_typing_updates_doc_and_cache_incrementally() {
+        let mut doc = Document::new("第一行 abc\n\n第三行", None);
+        let mut state = EditorState::default();
+        let theme = Theme::get(crate::theme::ThemeKind::Light);
+        let ctx = egui::Context::default();
+        let frame = |doc: &mut Document, state: &mut EditorState, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 900.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let _ = show_source_mode(ui, doc, state, &theme, &ctx, true, 1);
+                });
+            });
+            out.textures_delta.clear();
+        };
+        frame(&mut doc, &mut state, vec![]);
+        // 点空白聚焦到文末，再敲一个字。
+        let pos = egui::pos2(400.0, 800.0);
+        frame(
+            &mut doc,
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+        frame(
+            &mut doc,
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            }],
+        );
+        frame(&mut doc, &mut state, vec![]);
+        frame(&mut doc, &mut state, vec![egui::Event::Text("新".into())]);
+        assert_eq!(doc.source(), "第一行 abc\n\n第三行新");
+        assert_eq!(
+            state.source.rev, doc.rev,
+            "输入后缓存修订号必须跟上文档，否则下一帧又会全量重建"
+        );
+        let mut fresh = SourceCache::default();
+        fresh.rebuild(doc.rev, state.source.mono, doc.source());
+        assert_eq!(state.source.starts, fresh.starts);
+        assert_eq!(state.source.byte_starts, fresh.byte_starts);
+        assert_eq!(state.source.chars, fresh.chars);
+        assert!((state.source.content_w - fresh.content_w).abs() < 1e-3);
     }
 }

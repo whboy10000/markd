@@ -1894,10 +1894,11 @@ impl<'a> InlineJobs<'a> {
     }
 }
 
-/// 行内分片用的线程数：上限 8，小文档在 `parse_inlines` 里另走串行。
+/// 行内分片用的线程数：大文档解析/快开时直接吃满可用核心。
+/// 小文档在 `parse_inlines` 里另走串行，不会为了几百字节起线程。
 fn inline_threads() -> usize {
     std::thread::available_parallelism()
-        .map(|n| n.get().min(8))
+        .map(|n| n.get())
         .unwrap_or(1)
 }
 
@@ -2116,6 +2117,14 @@ fn block_source(
 
 /// `parse` 的实现，但行内阶段固定用 `threads` 个分片。
 /// 暴露给测试：并行与串行的结果必须逐块相同，这是「并行不改语义」的证明。
+/// 解析文档中的一段片段：与 `parse` 相同，但可指定是否把开头的 `---` 当作
+/// Front Matter（`i0 > 0` 的局部片段必须关掉，否则一段 `---` 分隔线会被误认成
+/// Front Matter）。供源码模式按块区间做增量替换，避免全文重解析。
+pub fn parse_fragment(src: &str, allow_front_matter: bool) -> Vec<Block> {
+    let lines: Vec<&str> = src.split('\n').collect();
+    parse_with_lines(&lines, inline_threads(), allow_front_matter, None)
+}
+
 pub(crate) fn parse_with(src: &str, threads: usize) -> Vec<Block> {
     parse_with_inner(src, threads, true, None)
 }

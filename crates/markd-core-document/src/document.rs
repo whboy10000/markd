@@ -54,6 +54,30 @@ struct BlockStat {
     lines: usize,
 }
 
+impl BlockStat {
+    fn add(&mut self, o: BlockStat) {
+        self.words += o.words;
+        self.chars += o.chars;
+        self.cjk += o.cjk;
+        self.lines += o.lines;
+    }
+
+    fn sub(&mut self, o: BlockStat) {
+        self.words -= o.words;
+        self.chars -= o.chars;
+        self.cjk -= o.cjk;
+        self.lines -= o.lines;
+    }
+}
+
+fn sum_stats(stats: &[BlockStat]) -> BlockStat {
+    let mut t = BlockStat::default();
+    for &s in stats {
+        t.add(s);
+    }
+    t
+}
+
 fn stat_of(b: &Block) -> BlockStat {
     let plain = b.plain();
     let cjk = plain.chars().filter(|c| is_cjk(*c)).count();
@@ -125,7 +149,7 @@ fn build_stats(blocks: &[Block]) -> Vec<BlockStat> {
         return serial(blocks);
     }
     let threads = std::thread::available_parallelism()
-        .map(|n| n.get().min(8))
+        .map(|n| n.get())
         .unwrap_or(1);
     if threads < 2 {
         return serial(blocks);
@@ -240,6 +264,9 @@ pub struct Document {
     /// 与 `blocks` 一一对应的统计量，`stats()` 只对它求和。
     /// 统一在 `touch` 里随块级变更同步。
     bstats: Vec<BlockStat>,
+    /// 全部块统计量的增量总和，`stats()` 直接 O(1) 返回，
+    /// 不再每帧沿 24 万块求和（视图每帧都要取行号总数）。
+    btotal: BlockStat,
 }
 
 /// 一组里最多攒多少条编辑：超过就先闭合，避免「一次 Ctrl+Z 回放十万步」。
@@ -251,6 +278,7 @@ impl Document {
         let shared = std::sync::Arc::new(ast::SharedText::from_path(path)?);
         let blocks = ast::parse_mmap(shared);
         let bstats = build_stats(&blocks);
+        let btotal = sum_stats(&bstats);
         Ok(Self {
             path: Some(path.to_path_buf()),
             blocks,
@@ -262,6 +290,7 @@ impl Document {
             last_record: Instant::now(),
             changes: Vec::new(),
             bstats,
+            btotal,
         })
     }
 
@@ -269,6 +298,7 @@ impl Document {
     pub fn open(text: String, path: Option<PathBuf>) -> Self {
         let blocks = ast::parse_auto_owned(text);
         let bstats = build_stats(&blocks);
+        let btotal = sum_stats(&bstats);
         Self {
             path,
             blocks,
@@ -280,6 +310,7 @@ impl Document {
             last_record: Instant::now(),
             changes: Vec::new(),
             bstats,
+            btotal,
         }
     }
 
@@ -287,6 +318,7 @@ impl Document {
         // 大文档走并行分块解析；小文档保持串行，行为与以前完全一致。
         let blocks = ast::parse_auto(text);
         let bstats = build_stats(&blocks);
+        let btotal = sum_stats(&bstats);
         Self {
             path,
             blocks,
@@ -298,6 +330,7 @@ impl Document {
             last_record: Instant::now(),
             changes: Vec::new(),
             bstats,
+            btotal,
         }
     }
 
@@ -312,7 +345,11 @@ impl Document {
         let mut parsed = ast::parse(&src);
         if let Some(first) = parsed.first_mut() {
             std::mem::swap(&mut self.blocks[idx], first);
-            self.bstats[idx] = stat_of(&self.blocks[idx]);
+            let old = self.bstats[idx];
+            let new = stat_of(&self.blocks[idx]);
+            self.bstats[idx] = new;
+            self.btotal.sub(old);
+            self.btotal.add(new);
         }
     }
 
@@ -342,9 +379,18 @@ impl Document {
                 let stats: Vec<BlockStat> = self.blocks[at..end].iter().map(stat_of).collect();
                 let b_at = at.min(self.bstats.len());
                 let b_end = (b_at + old_len).min(self.bstats.len());
+                for &old_stat in &self.bstats[b_at..b_end] {
+                    self.btotal.sub(old_stat);
+                }
+                for &new_stat in &stats {
+                    self.btotal.add(new_stat);
+                }
                 self.bstats.splice(b_at..b_end, stats);
             }
-            Change::Rebuild => self.bstats = build_stats(&self.blocks),
+            Change::Rebuild => {
+                self.bstats = build_stats(&self.blocks);
+                self.btotal = sum_stats(&self.bstats);
+            }
         }
         if self.changes.last() == Some(&Change::Rebuild) {
             return;
@@ -458,6 +504,116 @@ impl Document {
         self.blocks = ast::parse(s);
         self.touch(Change::Rebuild);
         self.push_srcs_op(old, self.srcs());
+    }
+
+    /// 源码模式按字节区间做增量替换：只重解析被改区间覆盖到的块（并多带前后
+    /// 各一块作为上下文），其余 24 万块原样保留。旧实现每次按键都 `set_source`
+    /// 全文重解析并复制整篇旧/新块源码做 diff，1000 万字时一下就是几百毫秒。
+    ///
+    /// `start..end` 是旧 `Document::source()` 中的字节区间，`replacement` 是替换文本。
+    pub fn replace_source_range(&mut self, start: usize, end: usize, replacement: &str) -> bool {
+        let n = self.blocks.len();
+        if n == 0 {
+            let blocks = ast::parse_fragment(replacement, true);
+            if blocks.is_empty() {
+                return false;
+            }
+            let new_sources: Vec<String> = blocks.iter().map(|b| b.source().to_string()).collect();
+            self.blocks = blocks;
+            self.touch(Change::Rebuild);
+            self.push_op(EditOp::Splice {
+                at: 0,
+                old: Vec::new(),
+                new: new_sources,
+            });
+            return true;
+        }
+        let mut total_len = 0usize;
+        for (i, b) in self.blocks.iter().enumerate() {
+            if i > 0 {
+                total_len += 1;
+            }
+            total_len += b.source().len();
+        }
+        let (start, end) = (start.min(total_len), end.min(total_len));
+        if start > end {
+            return false;
+        }
+        // 定位改动起止落在哪个块上（块源码区间含其后的分隔换行）。
+        let mut i_start = n - 1;
+        let mut i_end = n - 1;
+        let mut found_s = false;
+        let mut found_e = false;
+        let mut pos = 0usize;
+        for (i, b) in self.blocks.iter().enumerate() {
+            let bs = pos;
+            let be = bs + b.source().len();
+            if !found_s && start <= be {
+                i_start = i;
+                found_s = true;
+            }
+            if !found_e && end <= be + 1 {
+                i_end = i;
+                found_e = true;
+            }
+            pos = be + 1;
+        }
+        // 前后各带一块上下文：编辑边界可能把相邻块合并/拆开。
+        let i0 = i_start.saturating_sub(1);
+        let i1 = (i_end + 1).min(n - 1);
+        let mut region_start = 0usize;
+        for b in &self.blocks[..i0] {
+            region_start += b.source().len() + 1;
+        }
+        let region_src = self.blocks[i0..=i1]
+            .iter()
+            .map(|b| b.source())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let region_end = region_start + region_src.len();
+        if start < region_start || end > region_end {
+            return false;
+        }
+        let (rs, re) = (start - region_start, end - region_start);
+        if !region_src.is_char_boundary(rs) || !region_src.is_char_boundary(re) {
+            return false;
+        }
+        let old_region = self.blocks[i0..=i1]
+            .iter()
+            .map(|b| b.source())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut edited = region_src;
+        edited.replace_range(rs..re, replacement);
+        if edited == old_region {
+            return true;
+        }
+        let new_blocks = ast::parse_fragment(&edited, i0 == 0);
+        let old_len = i1 - i0 + 1;
+        let new_len = new_blocks.len();
+        if old_len == 1 && new_len == 1 && self.blocks[i0].source() == new_blocks[0].source() {
+            return true;
+        }
+        let old_sources: Vec<String> = self.blocks[i0..=i1]
+            .iter()
+            .map(|b| b.source().to_string())
+            .collect();
+        let new_sources: Vec<String> = new_blocks.iter().map(|b| b.source().to_string()).collect();
+        if old_sources == new_sources {
+            return true;
+        }
+        self.blocks.splice(i0..=i1, new_blocks);
+        self.touch(Change::Splice {
+            at: i0,
+            old_len,
+            new_len,
+        });
+        self.push_op(EditOp::Splice {
+            at: i0,
+            old: old_sources,
+            new: new_sources,
+        });
+        true
     }
 
     /// 编辑单个块。
@@ -715,19 +871,15 @@ impl Document {
             self.blocks.len(),
             "统计表与块列表错位：某处改动块却没同步统计量"
         );
-        let mut s = Stats::default();
-        for b in &self.bstats {
-            s.words += b.words;
-            s.chars += b.chars;
-            s.cjk += b.cjk;
-            s.lines += b.lines;
+        let t = self.btotal;
+        Stats {
+            words: t.words,
+            chars: t.chars,
+            cjk: t.cjk,
+            // 没有块时源码是空串，`split('\n')` 仍算一行。
+            lines: if self.blocks.is_empty() { 1 } else { t.lines },
+            reading_min: ((t.words as f32 / 300.0).ceil() as usize).max(1),
         }
-        // 没有块时源码是空串，`split('\n')` 仍算一行。
-        if self.blocks.is_empty() {
-            s.lines = 1;
-        }
-        s.reading_min = ((s.words as f32 / 300.0).ceil() as usize).max(1);
-        s
     }
 
     pub fn outline(&self) -> Vec<OutlineItem> {
@@ -847,6 +999,14 @@ mod tests {
     }
 
     /// 参考实现：把每块正文拼成全串再数（优化前 `stats()` 就是这么做）。
+    impl Document {
+        fn ensure_inline_for_test(&mut self) {
+            for i in 0..self.blocks.len() {
+                self.ensure_inline(i);
+            }
+        }
+    }
+
     fn stats_reference(doc: &Document) -> Stats {
         let src = doc
             .blocks
@@ -916,9 +1076,42 @@ mod tests {
         check(&d, "撤销粘贴");
     }
 
-    /// 空文档没有块，但源码是空串、`split('\n')` 算一行：行数不能算成 0。
+    /// 源码模式的区间增量替换：不改变其它块，结果与「整篇按新源码重解析」一致，
+    /// 并且能正常撤销。覆盖行内输入、新增空行、跨块删除和中文多字节。
     #[test]
-    fn stats_of_empty_document() {
+    fn replace_source_range_matches_full_reparse() {
+        let text = "# 标题\n\n第一段中文 **粗体** 与 `code`。\n\n> 引用\n\n- 列表项\n\n```rust\nfn f() {}\n```\n\n---\n\n末段";
+        let cases: &[(&str, &str)] = &[
+            ("第一段中文", "第一段中文增补"),
+            ("\n\n> 引用", "\n\n> 引用第二行"),
+            ("\n\n```rust", "\n\n\n```rust"),
+            ("- 列表项", ""),
+            ("**粗体**", "**更粗**"),
+            ("末段", "末段\n\n新段落"),
+        ];
+        for (from, to) in cases {
+            let mut d = Document::new(text, None);
+            let before = d.source();
+            let start = before.find(from).expect("要找到替换片段");
+            let end = start + from.len();
+            let expected = {
+                let mut s = before.clone();
+                s.replace_range(start..end, to);
+                s
+            };
+            d.replace_source_range(start, end, to);
+            assert_eq!(d.source(), expected, "区间 {from:?} -> {to:?}");
+            let mut full = Document::new(&expected, None);
+            full.ensure_inline_for_test();
+            d.ensure_inline_for_test();
+            assert_eq!(d.blocks.len(), full.blocks.len(), "块数应与全文重解析一致");
+            assert_eq!(d.stats(), stats_reference(&d), "统计量应与新源码一致");
+            assert_eq!(d.stats(), full.stats());
+        }
+    }
+
+    #[test]
+    fn empty_document() {
         let d = Document::new("", None);
         assert!(d.blocks.is_empty() || d.blocks.len() == 1);
         assert_eq!(d.stats(), stats_reference(&d));

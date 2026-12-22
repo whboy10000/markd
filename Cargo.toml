@@ -20,7 +20,7 @@ egui = "0.37.0"
 # 注意：关掉 default-features 后必须显式开启 x11 / wayland，否则 Linux 上 winit 会报
 # "The platform you're compiling for is not supported by winit"。
 eframe = { version = "0.37.0", default-features = false, features = [
-    "glow",
+    "wgpu",
     "default_fonts",
     "clipboard",
     "links",

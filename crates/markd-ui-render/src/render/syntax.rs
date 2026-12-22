@@ -3,6 +3,8 @@
 
 use super::*;
 use egui::text::{ByteIndex, LayoutSection};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 /// 语言专属关键字表。配色族的通用表在这些语言上会漏色（Lua 的 `end`）
 /// 或误色（Dockerfile 的大写指令、LaTeX 正文里的 if/in/is），所以先按语言查，查不到再回落到族表。
@@ -718,12 +720,102 @@ pub fn code_job_edit(code: &str, lang: &str, theme: &Theme) -> LayoutJob {
     code_job_impl(code, lang, theme, false)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct CodeJobKey {
+    code_hash: u64,
+    code_len: usize,
+    lang_hash: u64,
+    trailing_newline: bool,
+    dark: bool,
+    mono_bits: u32,
+    text: [u8; 4],
+    dim: [u8; 4],
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+struct CodeJobCache {
+    map: HashMap<CodeJobKey, (LayoutJob, u64)>,
+    tick: u64,
+}
+
+/// 静态代码块的 Syntax LayoutJob 缓存：视口内每个代码块每帧都会走
+/// `code_job()`，而 egui 只缓存「排版结果」、不缓存 tokenize。
+/// 这里按内容 + 语言 + 主题 + 是否补尾换行缓存 tokenize 结果，命中时
+/// 只需克隆一份 job（远低于逐行 `Vec<char>` 与关键字切分的成本）。
+fn code_job_cache() -> &'static Mutex<CodeJobCache> {
+    static CACHE: OnceLock<Mutex<CodeJobCache>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        Mutex::new(CodeJobCache {
+            map: HashMap::new(),
+            tick: 0,
+        })
+    })
+}
+
+fn code_job_key(code: &str, lang: &str, theme: &Theme, trailing_newline: bool) -> CodeJobKey {
+    CodeJobKey {
+        code_hash: fnv1a(code.as_bytes()),
+        code_len: code.len(),
+        lang_hash: fnv1a(lang.as_bytes()),
+        trailing_newline,
+        dark: matches!(theme.kind, crate::theme::ThemeKind::Dark),
+        mono_bits: theme.mono.to_bits(),
+        text: [
+            theme.text.r(),
+            theme.text.g(),
+            theme.text.b(),
+            theme.text.a(),
+        ],
+        dim: [theme.dim.r(), theme.dim.g(), theme.dim.b(), theme.dim.a()],
+    }
+}
+
 pub(super) fn code_job_impl(
     code: &str,
     lang: &str,
     theme: &Theme,
     trailing_newline: bool,
 ) -> LayoutJob {
+    let key = code_job_key(code, lang, theme, trailing_newline);
+    if let Ok(mut cache) = code_job_cache().lock() {
+        cache.tick = cache.tick.wrapping_add(1);
+        let now = cache.tick;
+        if let Some((job, tick)) = cache.map.get_mut(&key) {
+            *tick = now;
+            return job.clone();
+        }
+    }
+    let job = build_code_job(code, lang, theme, trailing_newline);
+    if let Ok(mut cache) = code_job_cache().lock() {
+        cache.tick = cache.tick.wrapping_add(1);
+        let now = cache.tick;
+        // 256 项足够覆盖视口内的代码块；超出时按最久未使用淘汰，
+        // 避免连续输入产生的大量中间版本无限占内存。
+        while cache.map.len() >= 256 {
+            let Some(oldest) = cache
+                .map
+                .iter()
+                .min_by_key(|(_, (_, tick))| *tick)
+                .map(|(k, _)| *k)
+            else {
+                break;
+            };
+            cache.map.remove(&oldest);
+        }
+        cache.map.insert(key, (job.clone(), now));
+    }
+    job
+}
+
+fn build_code_job(code: &str, lang: &str, theme: &Theme, trailing_newline: bool) -> LayoutJob {
     let family = lang_family(lang);
     let kw = keywords_for(lang);
     let [

@@ -45,6 +45,7 @@ mod pdf_export;
 mod tabs;
 #[cfg(test)]
 mod tests;
+mod toolbar_reference_icons;
 mod ui;
 mod update;
 mod util;
@@ -221,10 +222,10 @@ impl ViewMode {
     /// 工具条按钮上半区的自绘图标名（见 `paint.rs::toolbar_icon`）。
     fn icon(self) -> &'static str {
         match self {
-            ViewMode::Render => "view_render",
-            ViewMode::Source => "view_source",
-            ViewMode::Focus => "view_focus",
-            ViewMode::Typewriter => "view_typewriter",
+            ViewMode::Render => "ref_eye",
+            ViewMode::Source => "ref_code",
+            ViewMode::Focus => "ref_focus",
+            ViewMode::Typewriter => "ref_typewriter",
         }
     }
 }

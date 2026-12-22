@@ -845,6 +845,9 @@ pub(super) fn paint_toolbar_tab_icon(
 }
 
 pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color32, icon: &str) {
+    if super::toolbar_reference_icons::paint_reference_icon(painter, rect, fg, icon) {
+        return;
+    }
     let c = rect.center();
     let stroke = egui::Stroke::new(1.6, fg);
     // 参数化圆弧：egui 的 painter 没有公开 arc 图元，用折线近似

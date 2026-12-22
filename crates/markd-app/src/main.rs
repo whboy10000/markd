@@ -67,20 +67,31 @@ fn main() -> eframe::Result<()> {
     }
     let options = eframe::NativeOptions {
         viewport,
-        // 渲染后端固定为 glow（OpenGL，走 GPU）。本 crate 关掉 eframe 默认特性只留 glow，
-        // 这里再写一遍：万一以后 wgpu 被打开，也不要把公式那套自绘 Mesh 换到别的后端上。
-        // GPU 上下文由 eframe 以「优先硬件加速」创建（glow_options 默认值）——不用 Required，
-        // 否则没有 GL 加速的 Linux（llvmpipe / 虚拟机）会直接起不来。
-        renderer: eframe::Renderer::Glow,
-        // 公式与图表把字形轮廓细分成 epaint Mesh 直接上 GPU：Mesh 顶点既不 feathering
-        // 也不做像素吸附（epaint 原样透传），是这套 UI 里唯一依赖 MSAA 抗锯齿的内容。
-        // 默认关闭时小字号公式边缘全是锯齿，所以开 4x。
-        // 注意 MSAA 作用于整个窗口帧缓冲，与 epaint 的 feathering 会叠加：公式的分数线
-        // 只有 0.56 逻辑像素厚，若以矩形提交就会同时吃到 feathering 的±1px 渐隐和 MSAA
-        // 的二次柔化，表现为向外突出的一圈半透明像素。render/math.rs 已在绘制期把这些
-        // 线条转成对齐物理像素栅格的实心网格——边落在整像素上，MSAA 的覆盖率非 0 即 1，
-        // 只剩一层抗锯齿。
+        // 渲染后端统一为 wgpu（macOS / iOS 走 Metal，Windows 走 DX12/Vulkan，Linux 走 Vulkan），
+        // 不再依赖 OpenGL / glow。eframe 侧关闭 default-features 后仅保留 wgpu 特性。
+        renderer: eframe::Renderer::Wgpu,
+        // 公式与图表把字形轮廓细分成 epaint Mesh 直接上 GPU：Mesh 顶点既不做 feathering
+        // 也不做像素吸附，是这套 UI 里唯一依赖 MSAA 抗锯齿的内容。4x MSAA 继续保留，
+        // 否则小字号公式边缘会出现锯齿。
         multisampling: 4,
+        wgpu_options: {
+            let mut cfg = eframe::WgpuConfiguration::default();
+            // 性能优先：固定选高性能适配器（独显 / Apple Silicon Metal），并直接把
+            // 适配器允许的全部 limits 交给设备，避免大纹理/大图集被默认上限卡住。
+            cfg.surface = eframe::SurfaceConfig::HIGH_THROUGHPUT;
+            if let eframe::egui_wgpu::WgpuSetup::CreateNew(ref mut setup) = cfg.wgpu_setup {
+                setup.power_preference = eframe::wgpu::PowerPreference::HighPerformance;
+                setup.device_descriptor =
+                    std::sync::Arc::new(|adapter| eframe::wgpu::DeviceDescriptor {
+                        label: Some("Markd wgpu device"),
+                        required_features: eframe::wgpu::Features::empty(),
+                        required_limits: adapter.limits(),
+                        memory_hints: eframe::wgpu::MemoryHints::Performance,
+                        ..Default::default()
+                    });
+            }
+            cfg
+        },
         ..Default::default()
     };
     eframe::run_native(
