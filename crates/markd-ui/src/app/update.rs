@@ -299,8 +299,12 @@ impl eframe::App for MarkdApp {
             const AI_PANEL_MIN_WIDTH: f32 = 240.0;
             const AI_PANEL_MAX_WIDTH: f32 = 800.0;
             // 至少给主编辑区留 240pt，避免小窗口里把正文完全挤没。
-            let max_width = (ctx.content_rect().width() - 240.0).clamp(AI_PANEL_MIN_WIDTH, AI_PANEL_MAX_WIDTH);
-            let width = self.config.ai_panel_width.clamp(AI_PANEL_MIN_WIDTH, max_width);
+            let max_width =
+                (ctx.content_rect().width() - 240.0).clamp(AI_PANEL_MIN_WIDTH, AI_PANEL_MAX_WIDTH);
+            let width = self
+                .config
+                .ai_panel_width
+                .clamp(AI_PANEL_MIN_WIDTH, max_width);
             let panel = egui::Panel::right("ai_panel")
                 .resizable(false)
                 // 与左侧大纲、主编辑区保持同一套圆角卡片语言。
@@ -311,7 +315,8 @@ impl eframe::App for MarkdApp {
                         .stroke(egui::Stroke::new(1.0, self.theme.border))
                         .corner_radius(egui::CornerRadius::same(8))
                         .outer_margin(egui::Margin {
-                            left: 4,
+                            // 左缘贴住主编辑区，由主编辑区 -1pt 外移让两张卡片的描边重合。
+                            left: 0,
                             right: 4,
                             // 上缘上移 1pt，让 1pt 描边与工具条下缘描边重合为一条细线。
                             top: -1,
@@ -374,10 +379,12 @@ impl eframe::App for MarkdApp {
                 .stroke(egui::Stroke::new(1.0, self.theme.border))
                 .corner_radius(egui::CornerRadius::same(8))
                 .outer_margin(egui::Margin {
-                    // 有左侧栏时只留 2pt 缝隙（原 4pt），与大纲/文件栏贴得更近；
-                    // 没有侧栏时保持 4pt 窗外留白，不贴边。
-                    left: if self.config.show_sidebar { 2 } else { 4 },
-                    right: 4,
+                    // 左侧栏打开时左缘外移 1pt，让主编辑区左边框与侧栏右边框重合为一条线；
+                    // 没有侧栏时贴住窗口左缘，不再留 4pt 缝隙。
+                    left: if self.config.show_sidebar { -1 } else { 0 },
+                    // 右侧 AI 面板打开时右缘同样外移 1pt，与 AI 面板左边框重合；
+                    // 没有 AI 面板时贴住窗口右缘，不再留 4pt 缝隙。
+                    right: if self.ai_panel_open { -1 } else { 0 },
                     // 上缘上移 1pt，让 1pt 描边与工具条下缘描边重合为一条细线。
                     top: -1,
                     // -1 抵消 Frame 描边占掉的 1pt，让卡片下缘正好贴到状态栏上缘的线上。
@@ -441,12 +448,10 @@ impl eframe::App for MarkdApp {
                 HomeAction::Recent(p) => self.open_file(p),
                 HomeAction::OpenWorkspace => self.activate_home_workspace(),
                 HomeAction::WorkspaceSettings => self.open_workspace_settings(),
-                HomeAction::OpenExternal(p) => {
-                    match super::tabs::open_with_default_app(&p) {
-                        Ok(()) => self.status = format!("已打开 {}", p.display()),
-                        Err(e) => self.status = format!("打开失败：{e}"),
-                    }
-                }
+                HomeAction::OpenExternal(p) => match super::tabs::open_with_default_app(&p) {
+                    Ok(()) => self.status = format!("已打开 {}", p.display()),
+                    Err(e) => self.status = format!("打开失败：{e}"),
+                },
                 HomeAction::ToggleWorkspaceDir(p) => {
                     if !self.expanded.remove(&p) {
                         self.expanded.insert(p);
@@ -842,6 +847,8 @@ impl eframe::App for MarkdApp {
         self.workspace_context_menu(&ctx);
         self.workspace_upload_window(&ctx);
         self.windows(&ctx);
+        self.poll_font_color_eyedropper_capture(&ctx);
+        self.font_color_eyedropper_overlay(&ctx);
         self.auto_save();
         // TEMP 调试：模拟「在首页点新建文档」——CentralPanel 之后再建，下一帧才渲染编辑器
         if std::env::var("MARKD_AUTO_NEW").as_deref() == Ok("2") {

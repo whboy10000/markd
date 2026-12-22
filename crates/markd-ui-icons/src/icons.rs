@@ -434,6 +434,10 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:markdown" => "markdown.svg",
         // 主编辑区右下角的「回到顶部」按钮。
         "arch:upload-fill" => "upload-fill.svg",
+        // 开始选项卡的「导航窗格」按钮。
+        "arch:menu-fold-2-line" => "menu-fold-2-line.svg",
+        // 开始选项卡的「引用」按钮。
+        "arch:quote" => "quote.svg",
     }
 }
 
@@ -465,6 +469,8 @@ mod tests {
             "arch:robot-user",         // 开始选项卡的「AI助手」按钮
             "arch:markdown",           // 标题栏文档标签的 Markdown 图标
             "arch:upload-fill",        // 主编辑区右下角的「回到顶部」按钮
+            "arch:menu-fold-2-line",   // 开始选项卡的「导航窗格」按钮
+            "arch:quote",              // 开始选项卡的「引用」按钮
         ] {
             let bytes =
                 architecture_icon_bytes(key).unwrap_or_else(|| panic!("{key} 应编译期嵌入"));
@@ -736,9 +742,18 @@ mod tests {
             let closed = folder_icon(name, false);
             let opened = folder_icon(name, true);
             assert_eq!(closed, want, "{name} 的文件夹图标映射变了");
-            assert!(icon_bytes(&closed).is_some(), "缺少图标: {name} -> {closed}");
-            assert!(icon_bytes(&opened).is_some(), "缺少展开图标: {name} -> {opened}");
-            assert!(opened.starts_with(&want), "展开态不应退化成别的图标: {name} -> {opened}");
+            assert!(
+                icon_bytes(&closed).is_some(),
+                "缺少图标: {name} -> {closed}"
+            );
+            assert!(
+                icon_bytes(&opened).is_some(),
+                "缺少展开图标: {name} -> {opened}"
+            );
+            assert!(
+                opened.starts_with(&want),
+                "展开态不应退化成别的图标: {name} -> {opened}"
+            );
         }
     }
 

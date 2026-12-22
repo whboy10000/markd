@@ -1666,10 +1666,12 @@ fn outline_header_has_no_fold_toggle_icon() {
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     for text in ["«", "展开", "折叠"] {
         assert!(
-            !shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == text && {
-                let p = t.pos + t.galley.rect.center().to_vec2();
-                p.x < 400.0
-            })),
+            !shapes.iter().any(
+                |cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == text && {
+                    let p = t.pos + t.galley.rect.center().to_vec2();
+                    p.x < 400.0
+                })
+            ),
             "大纲页头不应再显示「{text}」"
         );
     }

@@ -1710,9 +1710,9 @@ fn editor_card_shares_bottom_line_with_statusbar() {
     );
 }
 
-/// 左侧大纲卡片与主编辑区卡片之间的横向间距应收窄为 4pt（原 8pt）。
+/// 左侧大纲卡片与主编辑区卡片的相邻边框应重合为同一条线，不再留 2pt 缝隙。
 #[test]
-fn sidebar_and_editor_gap_is_compact() {
+fn sidebar_and_editor_share_border_line() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -1758,13 +1758,62 @@ fn sidebar_and_editor_gap_is_compact() {
         .expect("应画出主编辑区卡片");
     let gap = editor.rect.left() - sidebar.rect.right();
     assert!(
-        (1.0..=3.0).contains(&gap),
-        "大纲与主编辑区卡片间距应进一步收窄到约 2pt，实际 {gap}"
+        (gap + 1.0).abs() < 0.01,
+        "大纲与主编辑区边框应完全重合为一条线（编辑区左缘外移 1pt），实际 gap={gap}"
     );
     assert!(
         sidebar.rect.left().abs() < 0.5,
         "大纲卡片左侧边线应与窗口左侧边框重合，实际 left={}",
         sidebar.rect.left()
+    );
+}
+
+/// 没有侧栏时，主编辑区卡片左右边框应直接贴住窗口两侧，不再留外层缝隙。
+#[test]
+fn editor_card_side_borders_flush_window_edges() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("# 标题\n正文", None);
+    app.outline = app.doc.outline();
+    app.config.show_sidebar = false;
+    app.ai_panel_open = false;
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    fn collect_rects(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+        match shape {
+            egui::Shape::Rect(r) => out.push(r.clone()),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect_rects(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut rects = Vec::new();
+    for cs in &shapes {
+        collect_rects(&cs.shape, &mut rects);
+    }
+    let editor = rects
+        .iter()
+        .find(|r| {
+            r.stroke.width > 0.5
+                && r.rect.width() > 500.0
+                && r.rect.height() > 400.0
+                && r.rect.top() > 100.0
+                && r.corner_radius.nw >= 8
+        })
+        .expect("应画出主编辑区圆角卡片");
+    assert!(
+        editor.rect.left().abs() < 0.5,
+        "主编辑区左边框应贴住窗口左缘，实际 left={}",
+        editor.rect.left()
+    );
+    assert!(
+        (editor.rect.right() - 1280.0).abs() < 0.5,
+        "主编辑区右边框应贴住窗口右缘，实际 right={}",
+        editor.rect.right()
     );
 }
 

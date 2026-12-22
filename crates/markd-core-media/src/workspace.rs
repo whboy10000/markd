@@ -637,7 +637,11 @@ fn platform_user_dir(kind: &str) -> PathBuf {
     }
     #[cfg(windows)]
     {
-        let sub = if kind == "desktop" { "Desktop" } else { "Documents" };
+        let sub = if kind == "desktop" {
+            "Desktop"
+        } else {
+            "Documents"
+        };
         let mut candidates = vec![home.clone()];
         for key in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
             if let Some(v) = std::env::var_os(key).filter(|v| !v.is_empty()) {
@@ -654,7 +658,11 @@ fn platform_user_dir(kind: &str) -> PathBuf {
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
-        let sub = if kind == "desktop" { "Desktop" } else { "Documents" };
+        let sub = if kind == "desktop" {
+            "Desktop"
+        } else {
+            "Documents"
+        };
         home.join(sub)
     }
 }
@@ -753,8 +761,14 @@ fn lnk_bytes_target_is_dir(bytes: &[u8], link_path: &Path) -> bool {
     }
     candidates.iter().any(|candidate| {
         let expanded = candidate
-            .replace("%USERPROFILE%", &std::env::var("USERPROFILE").unwrap_or_default())
-            .replace("%SystemRoot%", &std::env::var("SystemRoot").unwrap_or_default());
+            .replace(
+                "%USERPROFILE%",
+                &std::env::var("USERPROFILE").unwrap_or_default(),
+            )
+            .replace(
+                "%SystemRoot%",
+                &std::env::var("SystemRoot").unwrap_or_default(),
+            );
         let target = Path::new(&expanded);
         if target.is_dir() {
             return true;
@@ -777,11 +791,7 @@ pub fn scan_explorer_tree(root: &Path, expanded: &HashSet<PathBuf>) -> Vec<FileN
     scan_tree_inner(root, expanded, true)
 }
 
-fn scan_tree_inner(
-    root: &Path,
-    expanded: &HashSet<PathBuf>,
-    all_files: bool,
-) -> Vec<FileNode> {
+fn scan_tree_inner(root: &Path, expanded: &HashSet<PathBuf>, all_files: bool) -> Vec<FileNode> {
     fn walk(
         dir: &Path,
         depth: usize,
@@ -796,13 +806,9 @@ fn scan_tree_inner(
             Err(_) => return Vec::new(),
         };
         entries.sort_by(|a, b| {
-            let ad = fs::metadata(a.path())
-                .map(|m| m.is_dir())
-                .unwrap_or(false)
+            let ad = fs::metadata(a.path()).map(|m| m.is_dir()).unwrap_or(false)
                 || a.file_type().map(|t| t.is_dir()).unwrap_or(false);
-            let bd = fs::metadata(b.path())
-                .map(|m| m.is_dir())
-                .unwrap_or(false)
+            let bd = fs::metadata(b.path()).map(|m| m.is_dir()).unwrap_or(false)
                 || b.file_type().map(|t| t.is_dir()).unwrap_or(false);
             bd.cmp(&ad).then_with(|| a.file_name().cmp(&b.file_name()))
         });
@@ -1001,7 +1007,10 @@ mod tests {
             default_workspace_from(Some(PathBuf::from("C:\\Users\\alice"))),
             PathBuf::from("C:\\Users\\alice").join("Markd")
         );
-        assert_eq!(default_workspace_from(None), PathBuf::from(".").join("Markd"));
+        assert_eq!(
+            default_workspace_from(None),
+            PathBuf::from(".").join("Markd")
+        );
     }
 
     #[test]
@@ -1016,10 +1025,7 @@ mod tests {
 
     #[test]
     fn explorer_tree_lists_all_files_but_skips_hidden() {
-        let root = std::env::temp_dir().join(format!(
-            "markd-explorer-tree-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("markd-explorer-tree-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("notes")).unwrap();
         fs::write(root.join("a.md"), "# A").unwrap();
@@ -1029,7 +1035,10 @@ mod tests {
         let tree = scan_explorer_tree(&root, &HashSet::new());
         assert!(tree.iter().any(|n| n.name == "a.md"));
         assert!(tree.iter().any(|n| n.name == "pic.png"));
-        assert!(tree.iter().any(|n| n.name == "notes" && n.is_dir && !n.expanded));
+        assert!(
+            tree.iter()
+                .any(|n| n.name == "notes" && n.is_dir && !n.expanded)
+        );
         assert!(!tree.iter().any(|n| n.name == ".secret"));
         let mut expanded = HashSet::new();
         expanded.insert(root.join("notes"));
@@ -1061,7 +1070,10 @@ mod tests {
         assert!(node.is_dir, "指向目录的快捷方式应显示为文件夹");
         assert!(node.is_shortcut, "快捷方式需要带角标");
         assert_eq!(node.path, root.join("civil_servant.lnk"));
-        assert!(lnk_bytes_target_is_dir(&lnk, &root.join("civil_servant.lnk")));
+        assert!(lnk_bytes_target_is_dir(
+            &lnk,
+            &root.join("civil_servant.lnk")
+        ));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1634,5 +1646,4 @@ XDG_DOCUMENTS_DIR="${HOME}/文档"
         assert!(!desktop_dir().as_os_str().is_empty());
         assert!(!documents_dir().as_os_str().is_empty());
     }
-
 }

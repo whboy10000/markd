@@ -3,8 +3,8 @@
 //! 下载过的文件会在 `home_ftp` 里记住来源服务器和远程目录；右键上传时优先回填
 //! 这台服务器 + 上次下载的目录，同名文件通过 FTP `STOR` 直接覆盖。
 
-use super::*;
 use super::home::is_markdown_name;
+use super::*;
 use crate::remote::{FtpProfile, join_remote, normalize_remote};
 
 const UPLOAD_GREEN: egui::Color32 = egui::Color32::from_rgb(16, 174, 96);
@@ -115,11 +115,7 @@ impl MarkdApp {
                         ui.style_mut().interaction.selectable_labels = false;
                         ui.spacing_mut().item_spacing = egui::vec2(0.0, 2.0);
                         let row = |ui: &mut egui::Ui, text: &str, accent: bool| -> bool {
-                            let color = if accent {
-                                UPLOAD_GREEN
-                            } else {
-                                theme.text
-                            };
+                            let color = if accent { UPLOAD_GREEN } else { theme.text };
                             let resp = ui.add(
                                 egui::Button::new(RichText::new(text).size(13.5).color(color))
                                     .frame(false)
@@ -144,9 +140,9 @@ impl MarkdApp {
             });
 
         let pointer = ctx.input(|i| i.pointer.interact_pos().unwrap_or(egui::Pos2::ZERO));
-        let clicked_outside = ctx.input(|i| {
-            i.pointer.primary_clicked() || i.pointer.secondary_clicked()
-        }) && !area.response.rect.contains(pointer);
+        let clicked_outside = ctx
+            .input(|i| i.pointer.primary_clicked() || i.pointer.secondary_clicked())
+            && !area.response.rect.contains(pointer);
         let escaped = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if chosen.is_some() || clicked_outside || escaped {
             self.workspace_ctx_menu = None;

@@ -428,7 +428,6 @@ fn line_numbers_match_the_source_after_culling() {
     }
 }
 
-
 /// 一键回到顶部请求：视口直接回到文档第一行，且不改活动块/光标。
 #[test]
 fn scroll_to_top_request_returns_to_first_line() {

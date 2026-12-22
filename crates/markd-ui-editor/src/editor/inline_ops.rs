@@ -28,6 +28,12 @@ pub fn wrap(
     wrap_impl(doc, state, open, close, whole_block, None);
 }
 
+/// 恢复「自动」字体颜色：剥掉选区/整块外层的颜色 span，只留正文。
+/// 复用换色实现（空开闭标签 + `color:` 替换模式），不会碰其它 span。
+pub fn clear_color(doc: &mut Document, state: &mut EditorState) {
+    wrap_impl(doc, state, "", "", true, Some("color:"));
+}
+
 /// 字体颜色专用：换色时剥掉外层已有的任意颜色 span 再包上新色，避免
 /// `<span 紫><span 黄>文字</span></span>` 层层嵌套（嵌套后内层闭合标签
 /// 又因选区映射被跳过、退格删不掉）。同色时仍按「取消」处理。
@@ -125,12 +131,20 @@ fn wrap_impl(
 
     let mut removing = (sel_opt.is_some() && already) || (sel_opt.is_none() && whole_already);
 
+    // 恢复「自动」颜色时 open/close 都为空（不包新标签），但剥旧颜色 span 仍要
+    // 认得 `</span>` 收尾；否则只会切掉开标签、留下孤立的闭合标签。
+    let strip_close = if close.is_empty() && replace_marker.is_some() {
+        "</span>"
+    } else {
+        close
+    };
+
     // 换色/换批注专用：用户在实际编辑态里往往只拖选了「可见文字」，选区并不
     // 包含外层的 `<span …>` 标签。若直接按选区包裹，就会在旧 span 里再套一层
     // 新 span（用户报告的嵌套 bug）。所以先把选区扩展到最外层完整包住它的
     // 同类 span 正文，再统一替换。
     let color_expand = if replace_marker.is_some() && sel_opt.is_some() {
-        enclosing_color_span_range(&chars, a, z, close, replace_marker)
+        enclosing_color_span_range(&chars, a, z, strip_close, replace_marker)
     } else {
         None
     };
@@ -141,7 +155,7 @@ fn wrap_impl(
     // 同标签/同色 → 取消（只留正文）；不同 → 用新标签重包；都不会再嵌套。
     let color_replace = if replace_marker.is_some() && (sel_opt.is_some() || (a == 0 && z == len)) {
         let seg: String = chars[ea..ez].iter().collect();
-        strip_outer_color_span(&seg, close, open, replace_marker)
+        strip_outer_color_span(&seg, strip_close, open, replace_marker)
     } else {
         None
     };

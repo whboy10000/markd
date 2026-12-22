@@ -80,7 +80,6 @@ pub fn save_profiles_to(
     std::fs::write(path, text).map_err(|e| format!("无法写入配置文件：{e}"))
 }
 
-
 /// 某个本地文件最初来自哪台 FTP 服务器的哪个目录。
 ///
 /// 在工作空间里右键「上传到云服务器」时优先使用这里的服务器和目录，

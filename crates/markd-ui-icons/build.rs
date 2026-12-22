@@ -254,7 +254,6 @@ fn build_colored_atlas(manifest: &Path, out: &Path) {
     fs::write(out.join("colored_atlas.rs"), code).unwrap();
 }
 
-
 /// 扫描 `assets/file-icons/*.svg`，生成「图标 key → 编译期字节」的查表函数。
 /// 新增素材只要把 SVG 放进目录重新编译即可，无需手工维护 include_bytes 清单。
 fn build_file_icon_table(manifest: &Path) {

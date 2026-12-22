@@ -6,8 +6,8 @@
 //! 因此 `app` 内仍可沿用 `crate::ast`、`crate::theme`、`crate::render` 等路径。
 
 pub use markd_core::{
-    anchor, ast, attachment, command, document, export, html_style, image_host, pandoc, pdf, theme,
-    remote, video, workspace,
+    anchor, ast, attachment, command, document, export, html_style, image_host, pandoc, pdf,
+    remote, theme, video, workspace,
 };
 pub use markd_platform::native_menu;
 

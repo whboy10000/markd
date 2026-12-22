@@ -577,12 +577,7 @@ impl MarkdApp {
                         .iter()
                         .any(|(name, _)| *name == tag)
                         || self.config.custom_tags.iter().any(|t| t == &tag)
-                        || self
-                            .config
-                            .file_tags
-                            .values()
-                            .flatten()
-                            .any(|t| t == &tag);
+                        || self.config.file_tags.values().flatten().any(|t| t == &tag);
                     if exists {
                         self.status = format!("标签「{tag}」已存在");
                     } else {
@@ -619,11 +614,7 @@ impl MarkdApp {
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                 .show(ctx, |ui| {
                     ui.set_min_width(280.0);
-                    ui.label(
-                        RichText::new(&file_name)
-                            .size(13.0)
-                            .color(self.theme.dim),
-                    );
+                    ui.label(RichText::new(&file_name).size(13.0).color(self.theme.dim));
                     ui.add_space(4.0);
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut input)
@@ -639,11 +630,7 @@ impl MarkdApp {
                         );
                     }
                     ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("默认标签")
-                            .size(12.5)
-                            .color(self.theme.dim),
-                    );
+                    ui.label(RichText::new("默认标签").size(12.5).color(self.theme.dim));
                     for chunk in super::home::DEFAULT_TAGS.chunks(3) {
                         ui.horizontal(|ui| {
                             for (tag, color) in chunk {
@@ -679,16 +666,16 @@ impl MarkdApp {
                                         self.theme.text,
                                     );
                                 }
-                                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                                if resp
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
                                 {
                                     preset_clicked = Some((*tag).to_string());
                                 }
                             }
                         });
                     }
-                    if resp.has_focus()
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    {
+                    if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         confirm = true;
                     }
                     ui.add_space(8.0);
@@ -1175,96 +1162,21 @@ impl MarkdApp {
             }
         }
 
-        // 字体颜色：色板 + 自定义颜色。点「应用」才写回文档，
-        // 这样先点工具条丢掉编辑框焦点也不会丢掉选区（editor::wrap 读 last_sel）。
-        if self.font_color_dialog.open {
-            let mut open = true;
-            let mut apply = false;
-            let mut cancel = false;
-            let chosen = self.font_color_dialog.rgb;
-            egui::Window::new("字体颜色")
-                .collapsible(false)
-                .resizable(false)
-                .open(&mut open)
-                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.label(
-                        RichText::new("给选中文字上色；没有选区时给整行上色")
-                            .size(12.0)
-                            .color(self.theme.dim),
-                    );
-                    ui.add_space(4.0);
-                    for row in FONT_COLORS.chunks(6) {
-                        ui.horizontal(|ui| {
-                            for &(rgb, label) in row {
-                                let fill = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-                                let resp = ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(label)
-                                                .color(font_color_text(rgb))
-                                                .strong(),
-                                        )
-                                        .fill(fill)
-                                        .min_size(egui::vec2(46.0, 22.0)),
-                                    )
-                                    .on_hover_text(format!(
-                                        "#{:02X}{:02X}{:02X}",
-                                        rgb[0], rgb[1], rgb[2]
-                                    ));
-                                if resp.clicked() {
-                                    self.font_color_dialog.rgb = rgb;
-                                }
-                                if rgb == chosen {
-                                    ui.painter().rect_stroke(
-                                        resp.rect.expand(1.0),
-                                        4,
-                                        egui::Stroke::new(2.0, self.theme.accent),
-                                        egui::StrokeKind::Outside,
-                                    );
-                                }
-                            }
-                        });
-                    }
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label("自定义");
-                        ui.color_edit_button_srgb(&mut self.font_color_dialog.rgb);
-                        let [r, g, b] = self.font_color_dialog.rgb;
-                        ui.label(format!("#{r:02X}{g:02X}{b:02X}"));
-                    });
-                    ui.add_space(6.0);
-                    let [r, g, b] = self.font_color_dialog.rgb;
-                    ui.horizontal(|ui| {
-                        ui.label("预览");
-                        ui.label(
-                            RichText::new("Aa 文字颜色")
-                                .size(18.0)
-                                .strong()
-                                .color(Color32::from_rgb(r, g, b)),
-                        );
-                    });
-                    ui.add_space(8.0);
-                    let submit =
-                        ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
-                    ui.horizontal(|ui| {
-                        if ui.button("应用").clicked() {
-                            apply = true;
-                        }
-                        if ui.button("取消").clicked() {
-                            cancel = true;
-                        }
-                    });
-                    if submit {
-                        apply = true;
-                    }
-                });
-            if apply {
-                self.confirm_font_color_dialog();
-            }
-            if cancel || !open {
-                self.font_color_dialog.open = false;
-            }
+        // 字体颜色调色板：工具条可见时锚定在「字体颜色」按钮下方弹出（见 `toolbar`）。
+        // 菜单 / 快捷键打开时工具条可能隐藏、折叠或不在「开始」页，这里给一个
+        // 居中回退浮窗，复用同一套色板 / 自定义页 / 取色器。
+        if self.font_color_dialog.open
+            && (self.home
+                || !self.config.show_toolbar
+                || self.toolbar_collapsed
+                || self.toolbar_tab != ToolbarTab::Start)
+            && let Some(action) = font_color_picker::font_color_fallback(
+                ctx,
+                &self.theme,
+                &mut self.font_color_dialog,
+            )
+        {
+            self.handle_font_color_action(action);
         }
 
         // 批注：标签（气泡顶部小字）+ 正文，写 <span data-note=… data-tag=…>。

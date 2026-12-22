@@ -197,8 +197,7 @@ impl MarkdApp {
                 // 给右侧的「+ 新建」和终端图标留够位置；标签多时等宽收缩而不是直接隐藏。
                 let budget = (ui.available_width() - NEW_TAB_BUTTON_WIDTH - 60.0).max(0.0);
                 let count = self.tabs.len();
-                let min_needed =
-                    count as f32 * (TAB_CHIP_MIN_WIDTH + TAB_CHIP_GAP) - TAB_CHIP_GAP;
+                let min_needed = count as f32 * (TAB_CHIP_MIN_WIDTH + TAB_CHIP_GAP) - TAB_CHIP_GAP;
                 // 极端情况下连最小宽度都放不下：可见标签数按最小宽度算，剩余仍用省略号兜底。
                 let visible = if min_needed <= budget {
                     count
@@ -254,14 +253,10 @@ impl MarkdApp {
                         let icon_size = if w < 52.0 { 14.0 } else { 16.0 };
                         let pad_left = if compact { 6.0 } else { 12.0 };
                         let icon_rect = egui::Rect::from_center_size(
-                            egui::pos2(
-                                rect.left() + pad_left + icon_size * 0.5,
-                                rect.center().y,
-                            ),
+                            egui::pos2(rect.left() + pad_left + icon_size * 0.5, rect.center().y),
                             egui::vec2(icon_size, icon_size),
                         );
-                        self.icons
-                            .paint_color_icon(ui, icon_rect, "arch:markdown");
+                        self.icons.paint_color_icon(ui, icon_rect, "arch:markdown");
                         let show_text = w >= 52.0;
                         let text_x =
                             rect.left() + pad_left + icon_size + if compact { 4.0 } else { 6.0 };
@@ -349,8 +344,8 @@ impl MarkdApp {
                             .on_hover_text(hover);
                     }
                     if visible < count {
-                        let (r, _) = ui
-                            .allocate_exact_size(egui::vec2(28.0, 24.0), egui::Sense::hover());
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(28.0, 24.0), egui::Sense::hover());
                         ui.painter().text(
                             r.center(),
                             Align2::CENTER_CENTER,
@@ -420,13 +415,8 @@ impl MarkdApp {
                 } else {
                     self.theme.text
                 };
-                self.icons.paint_ui(
-                    ui,
-                    icon_rect,
-                    "arch:terminal-fill",
-                    16.0,
-                    icon_tint,
-                );
+                self.icons
+                    .paint_ui(ui, icon_rect, "arch:terminal-fill", 16.0, icon_tint);
                 if icon_resp.on_hover_text("终端 (Cmd/Ctrl+J)").clicked() {
                     self.terminal.toggle();
                     clicked = true;
@@ -652,6 +642,10 @@ impl MarkdApp {
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                     {
+                        if self.toolbar_tab != tab {
+                            self.font_color_dialog.open = false;
+                            self.font_color_dialog.custom_open = false;
+                        }
                         self.toolbar_tab = tab;
                         upper_clicked = true;
                     }
@@ -689,6 +683,8 @@ impl MarkdApp {
                         .clicked()
                     {
                         self.toolbar_collapsed = !self.toolbar_collapsed;
+                        self.font_color_dialog.open = false;
+                        self.font_color_dialog.custom_open = false;
                         upper_clicked = true;
                     }
                 }
@@ -765,14 +761,15 @@ impl MarkdApp {
                                     // 大纲显隐：原先贴在编辑区左上角的浮动把手已收进这里，排在首位。
                                     let outline_open =
                                         self.config.show_sidebar && self.side_tab == SideTab::Outline;
-                                    let r = toolbar_box(
+                                    let r = super::paint::toolbar_box_svg(
                                         ui,
-                                        "toc",
-                                        "大纲",
+                                        &mut self.icons,
+                                        "arch:menu-fold-2-line",
+                                        "导航窗格",
                                         if outline_open {
-                                            "收起大纲"
+                                            "收起导航窗格"
                                         } else {
-                                            "展开大纲"
+                                            "展开导航窗格"
                                         },
                                     );
                                     if r.clicked() {
@@ -835,12 +832,6 @@ impl MarkdApp {
                                             "高亮 (Cmd/Ctrl+Shift+H)：给选中文字加 ==…== 底色",
                                             Command::Highlight,
                                         ),
-                                        (
-                                            "font_color",
-                                            "字体颜色",
-                                            "字体颜色：给选中文字（无选区则整行）标上颜色；再选同一段文字并应用同色可取消",
-                                            Command::FontColor,
-                                        ),
                                     ] {
                                         let r = toolbar_box(ui, icon, label, hover);
                                         if r.clicked() {
@@ -848,38 +839,52 @@ impl MarkdApp {
                                         }
                                     }
 
-                                    // 三种列表收进一个下拉盒，样式与插入页「内容提示」同源。
+                                    // 字体颜色：按钮下方展开调色板（自动 / 主题颜色 / 标准色 /
+                                    // 渐变填充 / 更多填充色 / 其他字体颜色 / 取色器）。
+                                    let r = toolbar_box(
+                                        ui,
+                                        "font_color",
+                                        "字体颜色",
+                                        "字体颜色：点击展开调色板；选中文字后点色块应用，点「自动」恢复默认",
+                                    );
+                                    if r.clicked() && !r.double_clicked() {
+                                        self.toggle_font_color_dialog();
+                                        upper_clicked = true;
+                                    }
+                                    if self.font_color_dialog.open {
+                                        let action = font_color_picker::font_color_popup(
+                                            &r,
+                                            &self.theme,
+                                            &mut self.font_color_dialog,
+                                        );
+                                        if let Some(action) = action {
+                                            self.handle_font_color_action(action);
+                                            upper_clicked = true;
+                                        }
+                                    }
+
+                                    // 列表样式选择弹窗：三类预设样式卡片。
                                     let r = toolbar_dropdown_box(
                                         ui,
                                         "list_compact",
                                         "列表",
                                         "列表：无序 / 有序 / 任务（Cmd/Ctrl+Option+U/O/X）",
                                     );
-                                    egui::Popup::menu(&r).show(|ui| {
-                                        dropdown_menu_header(ui, &self.theme, "list_compact", "列表");
-                                        ui.separator();
-                                        for (label, icon, cmd) in [
-                                            ("无序列表", "list_compact", Command::Bullet),
-                                            ("有序列表", "ordered_compact", Command::Ordered),
-                                            ("任务列表", "task_compact", Command::Task),
-                                        ] {
-                                            let resp = dropdown_menu_row(
-                                                ui,
-                                                label,
-                                                icon,
-                                                self.theme.accent,
-                                            );
-                                            if resp.clicked() {
-                                                chosen = Some(cmd);
-                                                ui.close();
-                                            }
-                                        }
-                                    });
+                                    if let Some(kind) =
+                                        list_picker::list_picker_popup(&r, &self.theme)
+                                    {
+                                        chosen = Some(match kind {
+                                            list_picker::ListKind::Unordered => Command::Bullet,
+                                            list_picker::ListKind::Ordered => Command::Ordered,
+                                            list_picker::ListKind::Task => Command::Task,
+                                        });
+                                    }
 
                                     // 引用是开关：双击第二击会抵消，直接忽略。
-                                    let r = toolbar_box(
+                                    let r = super::paint::toolbar_box_svg(
                                         ui,
-                                        "quote",
+                                        &mut self.icons,
+                                        "arch:quote",
                                         "引用",
                                         "引用块 (Cmd/Ctrl+Option+Q)",
                                     );

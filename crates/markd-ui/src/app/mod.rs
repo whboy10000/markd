@@ -27,12 +27,14 @@ mod context;
 mod dialogs;
 mod feedback;
 mod files;
+mod font_color_picker;
 mod graph;
 mod home;
 mod home_ftp;
 mod home_guangyapan;
 mod home_upload;
 mod lifecycle;
+mod list_picker;
 pub(crate) mod menu;
 mod mindmap_export;
 mod paint;
@@ -653,13 +655,20 @@ enum MindExportWatermark {
     Default,
 }
 
-/// 字体颜色弹窗：色板 + 自定义颜色。确认时给选中文字（或整行）包一层
-/// `<span style="color:#RRGGBB">`，复用内嵌 HTML 的解析/渲染/导出链路。
-#[derive(Clone, Copy)]
+/// 字体颜色调色板状态：色板 / 自定义颜色页 / 取色器。
+/// 确认时给选中文字（或整行）包一层 `<span style="color:#RRGGBB">`，
+/// 复用内嵌 HTML 的解析/渲染/导出链路。
+#[derive(Clone)]
 struct FontColorDialog {
     open: bool,
-    /// 当前选中的颜色（sRGB 三通道）。
+    /// 当前最近一次选中的颜色（sRGB 三通道）。
     rgb: [u8; 3],
+    /// 「更多填充色 / 其他字体颜色」子页是否展开。
+    custom_open: bool,
+    /// 子页里正在编辑的颜色与 Hex 输入缓冲。
+    custom_rgb: [u8; 3],
+    hex_buf: String,
+    eyedropper: FontColorEyedropper,
 }
 
 impl Default for FontColorDialog {
@@ -667,8 +676,22 @@ impl Default for FontColorDialog {
         Self {
             open: false,
             rgb: [0xD9, 0x3A, 0x3A],
+            custom_open: false,
+            custom_rgb: [0xD9, 0x3A, 0x3A],
+            hex_buf: "D93A3A".to_string(),
+            eyedropper: FontColorEyedropper::default(),
         }
     }
+}
+
+/// 取色器状态：关闭调色板后先隐去浮层请求一帧窗口截图，再在覆盖层上点击取色。
+#[derive(Clone, Default)]
+struct FontColorEyedropper {
+    active: bool,
+    capture_pending: bool,
+    /// 请求截图的那一帧不画覆盖层，避免把提示条/十字线拍进待取色的画面。
+    skip_overlay_frame: bool,
+    image: std::sync::Arc<std::sync::Mutex<Option<egui::ColorImage>>>,
 }
 
 /// 批注弹窗：给选中文字写 `<span data-note="…" data-tag="…">…</span>`。

@@ -172,178 +172,176 @@ pub(super) fn show_source_mode(
         source_scroll = source_scroll.scroll_offset(egui::Vec2::ZERO);
         state.scroll_to_top_req = false;
     }
-    let scroll = source_scroll
-        .show_viewport(ui, |ui, view| {
-            // 行号栏占位：与正文同色、无分隔线（VS Code 观感），固定在屏幕上不随内容滚动。
-            paint_gutter(ui, theme, gutter_w);
-            // 只把视口附近的行交给 TextEdit：整篇 1000 万字一次性排版要 6 秒，
-            // 而一屏只有几十行。上下用 add_space 撑出等价的内容高度，
-            // 滚动条与可滚范围跟整篇显示时一致。
-            let first_visible = (view.min.y / row_h).floor().max(0.0) as usize;
-            let last_visible = ((view.min.y + view.height()) / row_h).ceil().max(1.0) as usize;
-            let first = first_visible.saturating_sub(OVERSCAN).min(total_rows);
-            let last = (last_visible + OVERSCAN).clamp(first + 1, total_rows);
-            let char_first = state.source.starts[first];
-            let char_last = if last < total_rows {
-                state.source.starts[last]
-            } else {
-                state.source.chars
-            };
-            let byte_first = state.source.byte_starts[first];
-            let byte_last = if last < total_rows {
-                state.source.byte_starts[last]
-            } else {
-                src.len()
-            };
-            let chunk_chars = char_last - char_first;
-            let mut chunk = src[byte_first..byte_last].to_string();
-            let upper_h = first as f32 * row_h;
-            let lower_h = (total_rows - last) as f32 * row_h;
+    let scroll = source_scroll.show_viewport(ui, |ui, view| {
+        // 行号栏占位：与正文同色、无分隔线（VS Code 观感），固定在屏幕上不随内容滚动。
+        paint_gutter(ui, theme, gutter_w);
+        // 只把视口附近的行交给 TextEdit：整篇 1000 万字一次性排版要 6 秒，
+        // 而一屏只有几十行。上下用 add_space 撑出等价的内容高度，
+        // 滚动条与可滚范围跟整篇显示时一致。
+        let first_visible = (view.min.y / row_h).floor().max(0.0) as usize;
+        let last_visible = ((view.min.y + view.height()) / row_h).ceil().max(1.0) as usize;
+        let first = first_visible.saturating_sub(OVERSCAN).min(total_rows);
+        let last = (last_visible + OVERSCAN).clamp(first + 1, total_rows);
+        let char_first = state.source.starts[first];
+        let char_last = if last < total_rows {
+            state.source.starts[last]
+        } else {
+            state.source.chars
+        };
+        let byte_first = state.source.byte_starts[first];
+        let byte_last = if last < total_rows {
+            state.source.byte_starts[last]
+        } else {
+            src.len()
+        };
+        let chunk_chars = char_last - char_first;
+        let mut chunk = src[byte_first..byte_last].to_string();
+        let upper_h = first as f32 * row_h;
+        let lower_h = (total_rows - last) as f32 * row_h;
 
-            // TextEdit 的 cursor 在 ctx.memory 里按 id 存；进帧前把全文坐标
-            // 换算成片段坐标，帧末再换回全文坐标，保证跨片段滚动时光标不跳。
-            let te_id = Id::new(("source_editor", tab_key));
-            if let Some(mut ts) = egui::TextEdit::load_state(ui.ctx(), te_id)
-                && let Some(range) = ts.cursor.char_range()
-            {
-                let shift = |c: egui::text::CCursor| {
-                    let i: usize = c.index.0;
-                    egui::text::CCursor::new(i.saturating_sub(char_first).min(chunk_chars))
-                };
-                ts.cursor.set_char_range(Some(egui::text::CCursorRange {
-                    primary: shift(range.primary),
-                    secondary: shift(range.secondary),
-                    h_pos: range.h_pos,
-                }));
-                ts.store(ui.ctx(), te_id);
+        // TextEdit 的 cursor 在 ctx.memory 里按 id 存；进帧前把全文坐标
+        // 换算成片段坐标，帧末再换回全文坐标，保证跨片段滚动时光标不跳。
+        let te_id = Id::new(("source_editor", tab_key));
+        if let Some(mut ts) = egui::TextEdit::load_state(ui.ctx(), te_id)
+            && let Some(range) = ts.cursor.char_range()
+        {
+            let shift = |c: egui::text::CCursor| {
+                let i: usize = c.index.0;
+                egui::text::CCursor::new(i.saturating_sub(char_first).min(chunk_chars))
+            };
+            ts.cursor.set_char_range(Some(egui::text::CCursorRange {
+                primary: shift(range.primary),
+                secondary: shift(range.secondary),
+                h_pos: range.h_pos,
+            }));
+            ts.store(ui.ctx(), te_id);
+        }
+
+        ui.add_space(upper_h);
+
+        // 行号列与光标行底色的 x 边界：必须用 ScrollArea 自己的裁剪区。
+        // 与混合模式统一用 max_rect().left() 作左缘锚点：ScrollArea::both 的
+        // clip.left 是 8（面板内边距），vertical 的是 0，用 clip 会让本模式
+        // 的行号栏/数字/正文整体右移 8pt，与其余三种模式不对齐。
+        let vpl = ui.max_rect().left();
+        let vpr = ui.clip_rect().right();
+        // 不换行：一行源码 = 一个视觉行。换行会让一个源码行占多行，
+        // 行号随之忽上忽下（用户反馈的"跳动"）。
+        let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
+            let mut job = egui::text::LayoutJob::default();
+            // 字号跟随主题（与正文一致），行高 = 字号 × 行距倍数。
+            let mut fmt = theme.mono_fmt();
+            fmt.font_id.size = src_font;
+            fmt.line_height = Some(row_h);
+            job.append(buf.as_str(), 0.0, fmt);
+            job.wrap.max_width = f32::INFINITY;
+            ui.fonts_mut(|f| f.layout_job(job))
+        };
+        let edit_w = (ui.available_width() - gutter_w).max(content_w);
+
+        // 当前光标行的整行淡色底：必须在 TextEdit 之前画才能垫在文字下层。
+        // 从行号栏右侧延伸到编辑区右缘（栏恒定存在，与是否显示数字无关）。
+        // 行几何取上一帧的实测值——请求的行高是 `mono * line_height`（如 16 × 1.4 = 22.4），
+        // 排版出来可能差零点几，按「行号 × 行高」算到 30 万行会漂出上万像素。
+        if let Some((line, y, h)) = band
+            && line > first
+            && line <= last
+        {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(
+                    egui::Pos2::new(vpl + gutter_w, ui.cursor().top() + y),
+                    egui::Pos2::new(vpr, ui.cursor().top() + y + h),
+                ),
+                0.0,
+                theme.line_highlight(),
+            );
+        }
+        let out = ui.horizontal(|ui| {
+            // 固定宽度行号栏：正文左缘必须正好落在行号栏右缘，与下方
+            // `shrink_clip_rect` 的裁剪左缘严格对齐。注意这里**不能**像
+            // 混合模式那样扣掉 `item_spacing`：egui 0.37 的 `add_space`
+            // 走 `advance_cursor`，下一个 widget 不会再补一个 spacing，
+            // 扣了反而让正文起点左移 spacing（实测 8pt），正文左侧被
+            // 裁剪掉一截、右侧又离视口右缘差同样多——就是用户反馈的
+            // "行号栏把编辑区域压住了 / 显示不齐全"。
+            ui.add_space(gutter_w);
+            // 横向滚动时整段正文会随 `ScrollArea::both` 一起左移，而
+            // `paint_gutter` 是滚动前画好、固定在屏幕左缘的；若不裁剪，
+            // 正文会直接压在行号栏上（用户反馈"左右滑动能划过行号栏"）。
+            // 把绘制与交互都裁到行号栏右缘以右：正文滑到栏边就"钻到
+            // 行号栏后面"消失，与 VS Code 行号区固定、代码在其右侧
+            // 横向滚动的观感一致。
+            let clip = ui.clip_rect();
+            ui.shrink_clip_rect(egui::Rect::from_min_max(
+                egui::pos2(vpl + gutter_w, clip.top()),
+                clip.max,
+            ));
+            let te = TextEdit::multiline(&mut chunk)
+                .id(Id::new(("source_editor", tab_key)))
+                .font(egui::TextStyle::Monospace)
+                .desired_width(edit_w)
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO)
+                .layouter(&mut layouter)
+                .code_editor();
+            te.show(ui)
+        });
+        let out = out.inner;
+        // 记下本帧真实行几何，下一帧拿它垫光标行底色。行号在片段内的下标要减去 first。
+        if cur_line > first && cur_line <= last {
+            if let Some(row) = out.galley.rows.get(cur_line - 1 - first) {
+                band_next = Some((cur_line, row.pos.y, row.row.size.y));
             }
+        }
+        ui.add_space(lower_h);
 
-            ui.add_space(upper_h);
-
-            // 行号列与光标行底色的 x 边界：必须用 ScrollArea 自己的裁剪区。
-            // 与混合模式统一用 max_rect().left() 作左缘锚点：ScrollArea::both 的
-            // clip.left 是 8（面板内边距），vertical 的是 0，用 clip 会让本模式
-            // 的行号栏/数字/正文整体右移 8pt，与其余三种模式不对齐。
-            let vpl = ui.max_rect().left();
-            let vpr = ui.clip_rect().right();
-            // 不换行：一行源码 = 一个视觉行。换行会让一个源码行占多行，
-            // 行号随之忽上忽下（用户反馈的"跳动"）。
-            let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
-                let mut job = egui::text::LayoutJob::default();
-                // 字号跟随主题（与正文一致），行高 = 字号 × 行距倍数。
-                let mut fmt = theme.mono_fmt();
-                fmt.font_id.size = src_font;
-                fmt.line_height = Some(row_h);
-                job.append(buf.as_str(), 0.0, fmt);
-                job.wrap.max_width = f32::INFINITY;
-                ui.fonts_mut(|f| f.layout_job(job))
+        // 把片段的 cursor 换算回全文坐标，让下一帧读到的始终是全文位置。
+        if let Some(mut ts) = egui::TextEdit::load_state(ui.ctx(), te_id)
+            && let Some(range) = ts.cursor.char_range()
+        {
+            let shift = |c: egui::text::CCursor| {
+                let i: usize = c.index.0;
+                egui::text::CCursor::new(i + char_first)
             };
-            let edit_w = (ui.available_width() - gutter_w).max(content_w);
+            ts.cursor.set_char_range(Some(egui::text::CCursorRange {
+                primary: shift(range.primary),
+                secondary: shift(range.secondary),
+                h_pos: range.h_pos,
+            }));
+            ts.store(ui.ctx(), te_id);
+        }
 
-            // 当前光标行的整行淡色底：必须在 TextEdit 之前画才能垫在文字下层。
-            // 从行号栏右侧延伸到编辑区右缘（栏恒定存在，与是否显示数字无关）。
-            // 行几何取上一帧的实测值——请求的行高是 `mono * line_height`（如 16 × 1.4 = 22.4），
-            // 排版出来可能差零点几，按「行号 × 行高」算到 30 万行会漂出上万像素。
-            if let Some((line, y, h)) = band
-                && line > first
-                && line <= last
-            {
-                ui.painter().rect_filled(
-                    egui::Rect::from_min_max(
-                        egui::Pos2::new(vpl + gutter_w, ui.cursor().top() + y),
-                        egui::Pos2::new(vpr, ui.cursor().top() + y + h),
+        // 行号数字：只画视口内那几十行，固定画在栏里（不随横向滚动移动）；
+        // 光标所在行的数字用主题色高亮。片段首行对应全文第 first+1 行。
+        // 这里才是「显示行号」开关的作用点——关掉只是不写数字，栏底色仍在。
+        if show_line_numbers {
+            let (vfirst, vlast) = visible_rows(&out.galley.rows, ui.clip_rect(), out.galley_pos);
+            let p = ui.painter();
+            // 数字右对齐到 gutter 右缘内固定物理 0.7 cm，与混合模式完全一致。
+            let num_right = vpl + gutter_w - gutter_pad;
+            for (k, row) in out.galley.rows[vfirst..vlast].iter().enumerate() {
+                let line_no = first + vfirst + k + 1;
+                let color = if line_no == cur_line {
+                    theme.accent
+                } else {
+                    theme.dim.gamma_multiply(0.7)
+                };
+                p.text(
+                    egui::Pos2::new(
+                        num_right,
+                        out.galley_pos.y + row.pos.y + row.row.size.y * 0.5,
                     ),
-                    0.0,
-                    theme.line_highlight(),
+                    egui::Align2::RIGHT_CENTER,
+                    line_no.to_string(),
+                    egui::FontId::monospace(src_font),
+                    color,
                 );
             }
-            let out = ui.horizontal(|ui| {
-                // 固定宽度行号栏：正文左缘必须正好落在行号栏右缘，与下方
-                // `shrink_clip_rect` 的裁剪左缘严格对齐。注意这里**不能**像
-                // 混合模式那样扣掉 `item_spacing`：egui 0.37 的 `add_space`
-                // 走 `advance_cursor`，下一个 widget 不会再补一个 spacing，
-                // 扣了反而让正文起点左移 spacing（实测 8pt），正文左侧被
-                // 裁剪掉一截、右侧又离视口右缘差同样多——就是用户反馈的
-                // "行号栏把编辑区域压住了 / 显示不齐全"。
-                ui.add_space(gutter_w);
-                // 横向滚动时整段正文会随 `ScrollArea::both` 一起左移，而
-                // `paint_gutter` 是滚动前画好、固定在屏幕左缘的；若不裁剪，
-                // 正文会直接压在行号栏上（用户反馈"左右滑动能划过行号栏"）。
-                // 把绘制与交互都裁到行号栏右缘以右：正文滑到栏边就"钻到
-                // 行号栏后面"消失，与 VS Code 行号区固定、代码在其右侧
-                // 横向滚动的观感一致。
-                let clip = ui.clip_rect();
-                ui.shrink_clip_rect(egui::Rect::from_min_max(
-                    egui::pos2(vpl + gutter_w, clip.top()),
-                    clip.max,
-                ));
-                let te = TextEdit::multiline(&mut chunk)
-                    .id(Id::new(("source_editor", tab_key)))
-                    .font(egui::TextStyle::Monospace)
-                    .desired_width(edit_w)
-                    .frame(egui::Frame::NONE)
-                    .margin(egui::Margin::ZERO)
-                    .layouter(&mut layouter)
-                    .code_editor();
-                te.show(ui)
-            });
-            let out = out.inner;
-            // 记下本帧真实行几何，下一帧拿它垫光标行底色。行号在片段内的下标要减去 first。
-            if cur_line > first && cur_line <= last {
-                if let Some(row) = out.galley.rows.get(cur_line - 1 - first) {
-                    band_next = Some((cur_line, row.pos.y, row.row.size.y));
-                }
-            }
-            ui.add_space(lower_h);
-
-            // 把片段的 cursor 换算回全文坐标，让下一帧读到的始终是全文位置。
-            if let Some(mut ts) = egui::TextEdit::load_state(ui.ctx(), te_id)
-                && let Some(range) = ts.cursor.char_range()
-            {
-                let shift = |c: egui::text::CCursor| {
-                    let i: usize = c.index.0;
-                    egui::text::CCursor::new(i + char_first)
-                };
-                ts.cursor.set_char_range(Some(egui::text::CCursorRange {
-                    primary: shift(range.primary),
-                    secondary: shift(range.secondary),
-                    h_pos: range.h_pos,
-                }));
-                ts.store(ui.ctx(), te_id);
-            }
-
-            // 行号数字：只画视口内那几十行，固定画在栏里（不随横向滚动移动）；
-            // 光标所在行的数字用主题色高亮。片段首行对应全文第 first+1 行。
-            // 这里才是「显示行号」开关的作用点——关掉只是不写数字，栏底色仍在。
-            if show_line_numbers {
-                let (vfirst, vlast) =
-                    visible_rows(&out.galley.rows, ui.clip_rect(), out.galley_pos);
-                let p = ui.painter();
-                // 数字右对齐到 gutter 右缘内固定物理 0.7 cm，与混合模式完全一致。
-                let num_right = vpl + gutter_w - gutter_pad;
-                for (k, row) in out.galley.rows[vfirst..vlast].iter().enumerate() {
-                    let line_no = first + vfirst + k + 1;
-                    let color = if line_no == cur_line {
-                        theme.accent
-                    } else {
-                        theme.dim.gamma_multiply(0.7)
-                    };
-                    p.text(
-                        egui::Pos2::new(
-                            num_right,
-                            out.galley_pos.y + row.pos.y + row.row.size.y * 0.5,
-                        ),
-                        egui::Align2::RIGHT_CENTER,
-                        line_no.to_string(),
-                        egui::FontId::monospace(src_font),
-                        color,
-                    );
-                }
-            }
-            changed = out.response.changed();
-            editor_rect = out.response.rect;
-            (out, byte_first, byte_last, chunk)
-        });
+        }
+        changed = out.response.changed();
+        editor_rect = out.response.rect;
+        (out, byte_first, byte_last, chunk)
+    });
     let (_out, byte_first, byte_last, chunk) = scroll.inner;
     // 源码模式横向也要滚，条按需要显形，所以分隔线与标记只在纵向真的有条时才画，
     // 免得短文档右缘凭空多一条线。光标行位置：一行 = 一个视觉行，行号乘行高即内容坐标。

@@ -217,6 +217,38 @@ fn applying_same_color_to_nested_spans_removes_all() {
     );
 }
 
+/// 调色板「自动」：整块（无选区）应剥掉颜色 span，包括历史嵌套，不留孤立标签。
+#[test]
+fn clearing_font_color_removes_outer_and_nested_spans() {
+    let purple = "<span style=\"color:#8a54c4\">";
+    let yellow = "<span style=\"color:#d9b323\">";
+    let src = format!("{purple}{yellow}hhahahaahha</span></span>");
+    let mut doc = Document::new(&src, None);
+    let mut state = EditorState {
+        active: 0,
+        ..Default::default()
+    };
+    clear_color(&mut doc, &mut state);
+    assert_eq!(doc.source(), "hhahahaahha");
+    assert!(!doc.source().contains("span"), "不能留下孤立的闭合标签");
+}
+
+/// 只选中可见文字点「自动」，同样能清掉外层颜色 span。
+#[test]
+fn clearing_font_color_with_inner_text_selection_removes_span() {
+    let purple = "<span style=\"color:#8a54c4\">";
+    let src = format!("{purple}hhahahaahha</span>");
+    let mut doc = Document::new(&src, None);
+    let a = purple.chars().count();
+    let mut state = EditorState {
+        active: 0,
+        sel: Some((a, a + "hhahahaahha".chars().count())),
+        ..Default::default()
+    };
+    clear_color(&mut doc, &mut state);
+    assert_eq!(doc.source(), "hhahahaahha");
+}
+
 /// 用户实际场景：在编辑态里往往只拖选「可见文字」，不包含外层的 <span> 标签。
 /// 换色仍应替换外层颜色，而不是在内层再包一层。
 #[test]

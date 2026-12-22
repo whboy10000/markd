@@ -458,10 +458,7 @@ impl FtpUiState {
         self.selected = Some(entry.name.clone());
         if !is_openable_markdown(&entry.name) {
             self.notice = None;
-            self.error = Some(format!(
-                "禁止打开「{}」：仅支持打开 .md 文件",
-                entry.name
-            ));
+            self.error = Some(format!("禁止打开「{}」：仅支持打开 .md 文件", entry.name));
             return None;
         }
         if self.transfer.is_some() || self.opening.is_some() {
@@ -635,18 +632,11 @@ impl FtpUiState {
                 // 下载任务如果是「打开远程文档」，不走普通下载的完成提示，
                 // 而是把落盘路径交给主线程打开成标签页。
                 if kind == TransferKind::Download
-                    && self
-                        .opening
-                        .as_ref()
-                        .is_some_and(|job| job.local == local)
+                    && self.opening.as_ref().is_some_and(|job| job.local == local)
                 {
                     self.opening = None;
                     self.pending_open = Some(local);
-                    self.notice = Some(format!(
-                        "已打开 {}（{}）",
-                        name,
-                        format_size(Some(bytes))
-                    ));
+                    self.notice = Some(format!("已打开 {}（{}）", name, format_size(Some(bytes))));
                     return;
                 }
                 // 工作空间触发的上传完成：记录结果并更新来源目录。
@@ -662,13 +652,7 @@ impl FtpUiState {
                         server_label: job.server_label.clone(),
                         bytes,
                     });
-                    self.record_origin_with(
-                        &local,
-                        &remote,
-                        &job.host,
-                        job.port,
-                        &job.username,
-                    );
+                    self.record_origin_with(&local, &remote, &job.host, job.port, &job.username);
                 }
                 let label = match kind {
                     TransferKind::Download => {
@@ -708,12 +692,10 @@ impl FtpUiState {
                 let was_opening = self.opening.take().is_some();
                 self.transfer = None;
                 // 连接成功但目录列举失败不影响紧接着执行的上传，不算打开/上传承接错误。
-                if context != "读取目录失败"
-                    && self.workspace_upload.take().is_some()
-                {
-                    self.workspace_upload_result = Some(WorkspaceUploadResult::Failed(
-                        format!("{context}：{message}"),
-                    ));
+                if context != "读取目录失败" && self.workspace_upload.take().is_some() {
+                    self.workspace_upload_result = Some(WorkspaceUploadResult::Failed(format!(
+                        "{context}：{message}"
+                    )));
                 }
                 self.error = Some(if was_opening {
                     format!("打开失败：{message}")
@@ -998,7 +980,12 @@ pub(super) fn status_banner(
         });
 }
 
-pub(super) fn breadcrumb_link(ui: &mut egui::Ui, theme: &Theme, text: &str, active: bool) -> egui::Response {
+pub(super) fn breadcrumb_link(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    text: &str,
+    active: bool,
+) -> egui::Response {
     let font = egui::FontId::proportional(13.5);
     let color = if active { theme.text } else { theme.dim };
     let galley = ui
@@ -2048,10 +2035,7 @@ mod tests {
     }
 
     fn temp_ws(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "markd-ftp-open-{tag}-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("markd-ftp-open-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -2138,7 +2122,10 @@ mod tests {
         assert!(state.opening.is_none());
         assert_eq!(state.pending_open.as_deref(), Some(local.as_path()));
         assert_eq!(state.take_pending_open(), Some(local));
-        assert!(state.take_pending_open().is_none(), "待打开路径只能消费一次");
+        assert!(
+            state.take_pending_open().is_none(),
+            "待打开路径只能消费一次"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2207,7 +2194,10 @@ mod tests {
                 bytes: 100,
             },
         );
-        assert!(!state.workspace_upload_pending_for_test(), "完成后应清空任务");
+        assert!(
+            !state.workspace_upload_pending_for_test(),
+            "完成后应清空任务"
+        );
         match state.take_workspace_upload_result() {
             Some(WorkspaceUploadResult::Done { remote, bytes, .. }) => {
                 assert_eq!(remote, "/home/ftpuser/notes.md");
@@ -2257,7 +2247,13 @@ mod tests {
             }
             other => panic!("应返回 Failed 结果，实际：{:?}", other.is_some()),
         }
-        assert!(state.error.as_deref().unwrap_or("").contains("Permission denied"));
+        assert!(
+            state
+                .error
+                .as_deref()
+                .unwrap_or("")
+                .contains("Permission denied")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

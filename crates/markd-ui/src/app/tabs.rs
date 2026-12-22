@@ -2,6 +2,26 @@
 
 use super::*;
 
+/// 从取色器截到的窗口画面里，按鼠标所在位置采样一个像素（换算成物理像素坐标）。
+fn sample_eyedropper_color(
+    image: &std::sync::Arc<std::sync::Mutex<Option<egui::ColorImage>>>,
+    ctx: &egui::Context,
+    pos: egui::Pos2,
+    screen: egui::Rect,
+) -> Option<[u8; 3]> {
+    let guard = image.lock().ok()?;
+    let img = guard.as_ref()?;
+    let [w, h] = img.size;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let ppp = ctx.pixels_per_point().max(0.1);
+    let x = (((pos.x - screen.min.x) * ppp).floor() as isize).clamp(0, w as isize - 1) as usize;
+    let y = (((pos.y - screen.min.y) * ppp).floor() as isize).clamp(0, h as isize - 1) as usize;
+    let c = *img.pixels.get(y * w + x)?;
+    Some([c.r(), c.g(), c.b()])
+}
+
 /// 「插入 HTML 内嵌」弹窗的四个预设：按钮名 + 片段模板。
 /// 模板就是文档里该写的原文（标准 HTML，别的渲染器照常识别），用户可在框里接着改。
 /// 「插入思维导图」弹窗的默认大纲：不写围栏，和预览一一对应。
@@ -462,10 +482,9 @@ impl MarkdApp {
 
     /// 打开工作空间设置对话框：输入框预填当前生效的工作空间路径。
     pub(super) fn open_workspace_settings(&mut self) {
-        self.workspace_input =
-            workspace::resolve_workspace(self.config.workspace.as_deref())
-                .to_string_lossy()
-                .to_string();
+        self.workspace_input = workspace::resolve_workspace(self.config.workspace.as_deref())
+            .to_string_lossy()
+            .to_string();
         self.workspace_dialog = true;
     }
 
@@ -863,30 +882,214 @@ impl MarkdApp {
         self.attachment_dialog.open = false;
     }
 
-    /// 打开「字体颜色」弹窗。刻意不重置 `rgb`：上次用过的颜色留作默认值，
+    /// 打开「字体颜色」调色板。刻意不重置 `rgb`：上次用过的颜色留作默认值，
     /// 于是「应用同色」这条开关路径很好用——再点一次就能把那段颜色去掉。
     pub(super) fn open_font_color_dialog(&mut self) {
         self.font_color_dialog.open = true;
+        self.font_color_dialog.custom_open = false;
+        self.font_color_dialog.eyedropper.active = false;
+        self.font_color_dialog.eyedropper.capture_pending = false;
+        self.font_color_dialog.eyedropper.skip_overlay_frame = false;
     }
 
-    /// 弹窗点「应用」：给选中文字（无选区则整行）包一层 `<span style="color:#RRGGBB">`。
+    /// 工具条按钮再点一次收起调色板；收起时把焦点还给编辑区。
+    pub(super) fn toggle_font_color_dialog(&mut self) {
+        if self.font_color_dialog.open {
+            self.font_color_dialog.open = false;
+            self.font_color_dialog.custom_open = false;
+            if self.editor.focus_req.is_none() {
+                self.editor.focus_req = Some(self.editor.active);
+            }
+        } else {
+            self.open_font_color_dialog();
+        }
+    }
+
+    /// 兼容旧入口与测试：用当前 `rgb` 应用颜色。
+    #[allow(dead_code)]
+    pub(super) fn confirm_font_color_dialog(&mut self) {
+        let rgb = self.font_color_dialog.rgb;
+        self.apply_font_color_rgb(rgb);
+    }
+
+    /// 调色板点色块 / 自定义页点「应用」：给选中文字（无选区则整行）包一层
+    /// `<span style="color:#RRGGBB">`。
     ///
     /// 走的是 `editor::wrap_color`（加粗/高亮那条 `editor::wrap` 的换色专用版）：
     /// 选区、跨块拖选、无选区整块、标题/列表的块级前缀还原，以及「同色再点一次
     /// 取消」都自动沿用。额外做了两项清理：换色剥掉旧 color span 不再层层嵌套，
     /// 同色取消一次剥净所有嵌套；写出的又是标准 HTML，渲染态和导出与手写的
     /// `<span>` 完全一致。
-    pub(super) fn confirm_font_color_dialog(&mut self) {
-        let [r, g, b] = self.font_color_dialog.rgb;
+    pub(super) fn apply_font_color_rgb(&mut self, rgb: [u8; 3]) {
+        let [r, g, b] = rgb;
+        self.font_color_dialog.rgb = rgb;
+        self.font_color_dialog.open = false;
+        self.font_color_dialog.custom_open = false;
         let open = format!("<span style=\"color:#{r:02x}{g:02x}{b:02x}\">");
         let before = self.doc.source();
         editor::wrap_color(&mut self.doc, &mut self.editor, &open, "</span>", true);
-        self.font_color_dialog.open = false;
         if self.doc.source() == before {
             self.status = "先选中文字，或把光标放进段落/标题/列表再设颜色".to_string();
         } else {
             self.on_changed();
             self.status = format!("已应用字体颜色 #{r:02X}{g:02X}{b:02X}");
+            if self.editor.focus_req.is_none() {
+                self.editor.focus_req = Some(self.editor.active);
+            }
+        }
+    }
+
+    /// 调色板根部的「自动」：剥掉颜色 span，恢复默认字体颜色。
+    pub(super) fn clear_font_color(&mut self) {
+        self.font_color_dialog.open = false;
+        self.font_color_dialog.custom_open = false;
+        let before = self.doc.source();
+        editor::clear_color(&mut self.doc, &mut self.editor);
+        if self.doc.source() == before {
+            self.status = "当前文字没有自定义字体颜色".to_string();
+        } else {
+            self.on_changed();
+            self.status = "已恢复自动字体颜色".to_string();
+            if self.editor.focus_req.is_none() {
+                self.editor.focus_req = Some(self.editor.active);
+            }
+        }
+    }
+
+    /// 处理调色板返回的动作：套色 / 恢复自动 / 进入取色器模式。
+    pub(super) fn handle_font_color_action(&mut self, action: font_color_picker::FontColorAction) {
+        match action {
+            font_color_picker::FontColorAction::Apply(rgb) => self.apply_font_color_rgb(rgb),
+            font_color_picker::FontColorAction::Auto => self.clear_font_color(),
+            font_color_picker::FontColorAction::Eyedropper => {
+                self.font_color_dialog.open = false;
+                self.font_color_dialog.custom_open = false;
+                let eye = &mut self.font_color_dialog.eyedropper;
+                eye.active = true;
+                eye.capture_pending = true;
+                eye.skip_overlay_frame = false;
+                if let Ok(mut img) = eye.image.lock() {
+                    *img = None;
+                }
+                self.status = "取色器：点击任意位置拾取颜色，Esc 取消".to_string();
+            }
+        }
+    }
+
+    /// 取色器进入后的第一帧先请求窗口截图；这一帧不画覆盖层，保证拍到的是干净界面。
+    pub(super) fn poll_font_color_eyedropper_capture(&mut self, ctx: &egui::Context) {
+        let eye = &mut self.font_color_dialog.eyedropper;
+        if !eye.active || !eye.capture_pending {
+            return;
+        }
+        eye.capture_pending = false;
+        eye.skip_overlay_frame = true;
+        let slot = eye.image.clone();
+        let ctx_cb = ctx.clone();
+        ctx.request_screenshot(move |image| {
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some((*image).clone());
+            }
+            ctx_cb.request_repaint();
+        });
+    }
+
+    /// 取色器覆盖层：显示取色提示与跟随鼠标的色环，点击任意位置采样，Esc 取消。
+    pub(super) fn font_color_eyedropper_overlay(&mut self, ctx: &egui::Context) {
+        if !self.font_color_dialog.eyedropper.active {
+            return;
+        }
+        {
+            let eye = &mut self.font_color_dialog.eyedropper;
+            if eye.skip_overlay_frame {
+                eye.skip_overlay_frame = false;
+                return;
+            }
+        }
+        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+        let screen = ctx.content_rect();
+        let pointer = ctx.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos()));
+        let image = self.font_color_dialog.eyedropper.image.clone();
+        let mut clicked = false;
+        egui::Area::new(egui::Id::unique("font_color_eyedropper_overlay"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                let painter = ui.painter();
+                let hint = "点击任意位置拾取颜色 · Esc 取消";
+                let galley = painter.layout_no_wrap(
+                    hint.to_string(),
+                    egui::FontId::proportional(12.5),
+                    egui::Color32::WHITE,
+                );
+                let pill = egui::Rect::from_center_size(
+                    egui::pos2(rect.center().x, rect.top() + 24.0),
+                    galley.size() + egui::vec2(20.0, 10.0),
+                );
+                painter.rect_filled(
+                    pill,
+                    egui::CornerRadius::same(6),
+                    egui::Color32::from_black_alpha(196),
+                );
+                painter.galley(
+                    pill.center() - galley.size() * 0.5,
+                    galley,
+                    egui::Color32::WHITE,
+                );
+                if let Some(pos) = pointer {
+                    let preview = sample_eyedropper_color(&image, ctx, pos, screen);
+                    painter.circle_stroke(pos, 13.0, egui::Stroke::new(1.6, egui::Color32::WHITE));
+                    painter.circle_stroke(
+                        pos,
+                        15.0,
+                        egui::Stroke::new(1.0, egui::Color32::from_black_alpha(150)),
+                    );
+                    if let Some(rgb) = preview {
+                        painter.circle_filled(
+                            pos,
+                            10.0,
+                            egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+                        );
+                    } else {
+                        painter.circle_filled(pos, 10.0, egui::Color32::from_black_alpha(60));
+                    }
+                    let tick = egui::Stroke::new(1.2, egui::Color32::from_black_alpha(150));
+                    for (a, b) in [
+                        (egui::vec2(-20.0, 0.0), egui::vec2(-17.0, 0.0)),
+                        (egui::vec2(17.0, 0.0), egui::vec2(20.0, 0.0)),
+                        (egui::vec2(0.0, -20.0), egui::vec2(0.0, -17.0)),
+                        (egui::vec2(0.0, 17.0), egui::vec2(0.0, 20.0)),
+                    ] {
+                        painter.line_segment([pos + a, pos + b], tick);
+                    }
+                }
+                if resp.clicked() {
+                    clicked = true;
+                }
+            });
+        if clicked {
+            let rgb = pointer.and_then(|pos| sample_eyedropper_color(&image, ctx, pos, screen));
+            if let Some(rgb) = rgb {
+                self.font_color_dialog.eyedropper.active = false;
+                self.font_color_dialog.eyedropper.capture_pending = false;
+                self.font_color_dialog.eyedropper.skip_overlay_frame = false;
+                if let Ok(mut guard) = self.font_color_dialog.eyedropper.image.lock() {
+                    *guard = None;
+                }
+                self.apply_font_color_rgb(rgb);
+                return;
+            }
+        }
+        let cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if cancel {
+            self.font_color_dialog.eyedropper.active = false;
+            self.font_color_dialog.eyedropper.capture_pending = false;
+            self.font_color_dialog.eyedropper.skip_overlay_frame = false;
+            if let Ok(mut guard) = self.font_color_dialog.eyedropper.image.lock() {
+                *guard = None;
+            }
+            self.status = "已取消取色".to_string();
         }
     }
 
