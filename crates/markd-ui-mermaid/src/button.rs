@@ -36,38 +36,106 @@ pub fn mermaid_button(
     MermaidButtonResponse { response }
 }
 
-/// 按钮本体：圆角盒上半放编译期嵌入的徽标，下半居中放「Mermaid」。
+/// 按钮本体：和 markd-ui 工具条按钮共用同一套视觉网格——圆角 11、悬停上浮 2pt、
+/// 20pt 图标 + 6pt 间距 + 11pt 标签整体居中；颜色对齐参考页最新调色板。
 fn paint_button(ui: &mut Ui, icons: &mut IconCache, size: Vec2) -> egui::Response {
+    let dark = ui.visuals().dark_mode;
+    let rgba = Color32::from_rgba_unmultiplied;
+    let (tool_ink, tool_label, primary, hover_bg, hover_ring, hover_shadow) = if dark {
+        (
+            rgba(213, 220, 242, 255),
+            rgba(166, 176, 203, 255),
+            rgba(139, 147, 255, 255),
+            rgba(35, 43, 70, 255),
+            rgba(139, 147, 255, 97),
+            rgba(0, 0, 0, 153),
+        )
+    } else {
+        (
+            rgba(59, 69, 96, 255),
+            rgba(91, 102, 128, 255),
+            rgba(99, 102, 241, 255),
+            rgba(255, 255, 255, 255),
+            rgba(99, 102, 241, 77),
+            rgba(99, 102, 241, 105),
+        )
+    };
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
-        let visuals = ui.style().interact(&resp);
-        let bg = if resp.hovered() {
-            visuals.weak_bg_fill
-        } else {
-            ui.visuals().widgets.inactive.weak_bg_fill
-        };
-        let fg = ui.visuals().text_color();
-        let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(7), bg);
+        let hover_t = ui
+            .ctx()
+            .animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.16);
+        let draw_rect = rect.translate(Vec2::new(0.0, -2.0 * hover_t));
+        let painter = ui.painter().clone();
 
-        let icon_rect =
-            Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.top() + size.y * 0.56));
-        paint_mermaid_mark(
-            ui,
-            icons,
-            Rect::from_center_size(icon_rect.center(), BUTTON_LOGO_SIZE),
-            fg,
+        if hover_t > 0.01 {
+            let mut shadow = egui::epaint::RectShape::filled(
+                draw_rect.translate(Vec2::new(0.0, 3.5)).shrink(2.5),
+                CornerRadius::same(11),
+                hover_shadow.gamma_multiply(hover_t),
+            );
+            shadow.blur_width = 9.0;
+            painter.add(egui::Shape::Rect(shadow));
+        }
+        let fill = if hover_t <= 0.0 {
+            Color32::TRANSPARENT
+        } else {
+            let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * hover_t).round() as u8;
+            rgba(
+                mix(0, hover_bg.r()),
+                mix(0, hover_bg.g()),
+                mix(0, hover_bg.b()),
+                (hover_bg.a() as f32 * hover_t).round() as u8,
+            )
+        };
+        painter.rect_filled(draw_rect, CornerRadius::same(11), fill);
+        if hover_t > 0.01 {
+            painter.rect_stroke(
+                draw_rect.shrink(0.5),
+                CornerRadius::same(11),
+                Stroke::new(1.0, hover_ring.gamma_multiply(hover_t)),
+                egui::StrokeKind::Inside,
+            );
+        }
+
+        // 内容整体居中：20pt 图标 + 6pt 间距 + 11pt 标签（与 markd-ui app/paint.rs 一致）。
+        let icon_height = 20.0_f32;
+        let label_size = 11.0_f32;
+        let gap = 6.0_f32;
+        let total = icon_height + gap + label_size;
+        let top = draw_rect.center().y - total * 0.5;
+        let icon_center = egui::pos2(draw_rect.center().x, top + icon_height * 0.5);
+        let label_center = egui::pos2(
+            draw_rect.center().x,
+            top + icon_height + gap + label_size * 0.5,
         );
+        let fg = if hover_t <= 0.0 {
+            tool_ink
+        } else {
+            let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * hover_t).round() as u8;
+            rgba(mix(tool_ink.r(), primary.r()), mix(tool_ink.g(), primary.g()), mix(tool_ink.b(), primary.b()), 255)
+        };
+        let label_color = if hover_t <= 0.0 {
+            tool_label
+        } else {
+            let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * hover_t).round() as u8;
+            rgba(
+                mix(tool_label.r(), primary.r()),
+                mix(tool_label.g(), primary.g()),
+                mix(tool_label.b(), primary.b()),
+                255,
+            )
+        };
+        let icon_rect = Rect::from_center_size(icon_center, BUTTON_LOGO_SIZE);
+        paint_mermaid_mark(ui, icons, icon_rect, fg);
 
         // 按钮下半区只居中显示文字，不画右侧倒三角（点击整块按钮打开工作室）。
-        let font_id = FontId::proportional(10.5);
-        let y = rect.top() + size.y * 0.79;
         painter.text(
-            egui::pos2(rect.center().x, y),
+            label_center,
             Align2::CENTER_CENTER,
             BUTTON_LABEL,
-            font_id,
-            fg,
+            FontId::proportional(label_size),
+            label_color,
         );
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)

@@ -162,12 +162,19 @@ pub(super) fn show_source_mode(
 
     // 纵向 + 横向都要滚：长行不换行，超出视口的部分靠横向滚动露出
     //（光标移动时 TextEdit 会调 scroll_to_rect，ScrollArea 跟随平移）。
-    // 滚动条与混合模式同一套 0.5 cm 实条 + 分隔线 + 光标位置标记；
-    // 这里横向也要滚，条按需要显形（见下面 `vbar`）。
+    // 滚动条与混合模式同一套悬浮胶囊：默认隐藏、不占宽度，滚动或鼠标移动时才显形。
     apply_scrollbar_style(ui, theme);
+    let now = ctx.input(|i| i.time);
+    note_scrollbar_activity(state, ctx, ui.max_rect(), now);
+    let bar_interactive = scrollbar_opacity(state, now, ctx) > 0.0;
     let mut source_scroll = egui::ScrollArea::both()
         .id_salt("source_scroll")
-        .auto_shrink([false, false]);
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(if bar_interactive {
+            egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+        } else {
+            egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+        });
     if state.scroll_to_top_req {
         source_scroll = source_scroll.scroll_offset(egui::Vec2::ZERO);
         state.scroll_to_top_req = false;
@@ -366,10 +373,12 @@ pub(super) fn show_source_mode(
         (out, byte_first, byte_last, chunk)
     });
     let (_out, byte_first, byte_last, chunk) = scroll.inner;
-    // 源码模式横向也要滚，条按需要显形，所以分隔线与标记只在纵向真的有条时才画，
-    // 免得短文档右缘凭空多一条线。光标行位置：一行 = 一个视觉行，行号乘行高即内容坐标。
-    let vbar = scroll.content_size.y > scroll.inner_rect.height();
-    if vbar {
+    note_scrollbar_offset(state, scroll.state.offset(), now);
+    let scrollbar_alpha = scrollbar_opacity(state, now, ctx);
+    // 只有内容真的超出一屏、且悬浮条没淡出时才画；短文档右缘 / 底部不出现任何条。
+    // 光标行位置：一行 = 一个视觉行，行号乘行高即内容坐标。
+    let vbar = scroll.content_size.y > scroll.inner_rect.height() + 0.5;
+    if vbar && scrollbar_alpha > 0.0 {
         paint_scrollbar_marks(
             ui,
             theme,
@@ -377,18 +386,19 @@ pub(super) fn show_source_mode(
             scroll.content_size.y,
             scroll.state.offset().y,
             (cur_line as f32 - 0.5) * row_h,
+            scrollbar_alpha,
         );
     }
-    // 横向条的滑块盖成主题色，与竖向共用一套配色（见 paint_hscrollbar_thumb）。
-    // 只在真的出现横向滚动时才盖：否则短文档底部凭空多一条主题色横块。
-    let hbar = scroll.content_size.x > scroll.inner_rect.width();
-    if hbar {
+    // 横向悬浮条与竖向共用一套主题色胶囊；只在真的能横向滚动时才出现。
+    let hbar = scroll.content_size.x > scroll.inner_rect.width() + 0.5;
+    if hbar && scrollbar_alpha > 0.0 {
         paint_hscrollbar_thumb(
             ui,
             theme,
             scroll.inner_rect,
             scroll.content_size.x,
             scroll.state.offset().x,
+            scrollbar_alpha,
         );
     }
     state.source.band = band_next;
@@ -396,8 +406,15 @@ pub(super) fn show_source_mode(
     // 把光标移到文档末尾（最后一行）并立刻聚焦，行为与混合模式一致。
     let pointer = ctx.input(|i| i.pointer.interact_pos());
     let clicked = ctx.input(|i| i.pointer.primary_clicked());
-    let bar_zone = if vbar {
-        scroll_bar_zone(ui, scroll.inner_rect)
+    let bar_zone = if scrollbar_alpha > 0.0 {
+        let mut zone = egui::Rect::NOTHING;
+        if vbar {
+            zone = zone.union(scroll_bar_zone(ui, scroll.inner_rect));
+        }
+        if hbar {
+            zone = zone.union(horizontal_scroll_bar_zone(scroll.inner_rect));
+        }
+        zone
     } else {
         egui::Rect::NOTHING
     };

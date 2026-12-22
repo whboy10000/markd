@@ -160,10 +160,13 @@ impl eframe::App for MarkdApp {
             // 工具条底色与活动标签/正文一致（theme.bg），活动标签才能与其无缝相接。
             // 做成与侧栏/编辑区一致的圆角卡片；底部外留白为 0，下缘与主编辑区卡片顶边
             // 正好落在同一条线上（共用一条分隔线，不再出现两条平行线）。
+            // 不加阴影：阴影会渗进相邻面板，边缘发灰，边界反而不清楚。
             // Frame 的 stroke 会把外框多撑 2px，因此描边不交给 Frame，而是在画完面板后
             // 贴着卡片矩形补一圈 Inside 描边，卡片高度才能严格等于 TOOLBAR_HEIGHT。
+            let toolbar_pal =
+                super::paint::ToolbarPalette::from_dark(self.theme.kind.is_dark());
             let toolbar_frame = egui::Frame::side_top_panel(&root_ui.style())
-                .fill(self.theme.bg)
+                .fill(toolbar_pal.card)
                 .corner_radius(egui::CornerRadius::same(8))
                 // 上下内/外留白都压到 0：工具条固定高度 104pt 原样落入卡片，
                 // 卡片下缘才不会越过工具条面板高度、与主编辑区顶边重叠。
@@ -178,12 +181,6 @@ impl eframe::App for MarkdApp {
                     right: 4,
                     top: 0,
                     bottom: 0,
-                })
-                .shadow(egui::epaint::Shadow {
-                    offset: [0, 1],
-                    blur: 6,
-                    spread: 0,
-                    color: egui::Color32::from_black_alpha(20),
                 });
             let toolbar_panel = egui::Panel::top("toolbar")
                 .exact_size(toolbar_h)
@@ -194,7 +191,7 @@ impl eframe::App for MarkdApp {
             root_ui.painter().rect_stroke(
                 toolbar_rect,
                 egui::CornerRadius::same(8),
-                egui::Stroke::new(1.0, self.theme.border),
+                egui::Stroke::new(1.0, toolbar_pal.card_border),
                 egui::StrokeKind::Inside,
             );
         }
@@ -239,7 +236,8 @@ impl eframe::App for MarkdApp {
                 .resizable(false)
                 // 不再画 Panel 自带的一条到底的直角分隔线，改由圆角卡片描边。
                 .show_separator_line(false)
-                // 外侧留 4pt 呼吸缝 + 8pt 圆角 + 细描边/轻阴影：大纲与文件树的四角都柔和收圆。
+                // 外侧留 4pt 呼吸缝 + 8pt 圆角 + 细描边：大纲与文件树的四角都柔和收圆。
+                // 不加阴影：阴影会渗进相邻的主编辑区，编辑区左缘发灰。
                 // 底色显式用 theme.bg：Frame::NONE 是透明的，会露出窗口清屏色（近黑），
                 // 暗色主题下侧栏/大纲就会比编辑区黑一截。
                 .frame(
@@ -258,12 +256,6 @@ impl eframe::App for MarkdApp {
                             top: -1,
                             // -1 抵消 Frame 描边占掉的 1pt，让卡片下缘正好贴到状态栏上缘的线上。
                             bottom: -1,
-                        })
-                        .shadow(egui::epaint::Shadow {
-                            offset: [0, 1],
-                            blur: 6,
-                            spread: 0,
-                            color: egui::Color32::from_black_alpha(20),
                         })
                         .inner_margin(egui::Margin {
                             left: 8,
@@ -330,12 +322,6 @@ impl eframe::App for MarkdApp {
                             // -1 抵消 Frame 描边占掉的 1pt，让卡片下缘正好贴到状态栏上缘的线上。
                             bottom: -1,
                         })
-                        .shadow(egui::epaint::Shadow {
-                            offset: [0, 1],
-                            blur: 6,
-                            spread: 0,
-                            color: egui::Color32::from_black_alpha(20),
-                        })
                         .inner_margin(egui::Margin {
                             left: 12,
                             right: 12,
@@ -378,7 +364,8 @@ impl eframe::App for MarkdApp {
         let show_home = self.home;
         // CentralPanel 默认填充 panel_fill（浅色 #F3F3F3），编辑区应是正文色：
         // 复现 egui 0.37 Frame::central_panel（inner_margin 8），仅把底色换成 theme.bg（浅色 #FFFFFF）。
-        // 编辑态再做成与左侧大纲一致的圆角卡片（外侧 4pt 留白 + 8pt 圆角 + 细描边/轻阴影）；
+        // 编辑态再做成与左侧大纲一致的圆角卡片（8pt 圆角 + 1pt 细描边，不加阴影：
+        // 阴影会渗进工具条与状态栏，编辑区四周发灰，边界反而模糊）；
         // 主界面保持原来的整块布局，不受影响。
         // 编辑态左侧不留 8pt 内边距：行号栏本身定位就是 1.4cm，正文紧贴栏右缘，
         // 这样正文到主编辑区左边框的距离正好是 1.4cm；首页仍保留四边 8pt 留白。
@@ -394,7 +381,12 @@ impl eframe::App for MarkdApp {
         };
         let mut central_frame = egui::Frame::new()
             .inner_margin(inner_margin)
-            .fill(self.theme.bg);
+            // 首页整块用页面底色（比卡片深一档），三块卡片才有层次；编辑态仍是正文底色。
+            .fill(if show_home {
+                super::home::home_page_color(&self.theme)
+            } else {
+                self.theme.bg
+            });
         if !show_home && !fullscreen {
             central_frame = central_frame
                 .stroke(egui::Stroke::new(1.0, self.theme.border))
@@ -410,12 +402,6 @@ impl eframe::App for MarkdApp {
                     top: -1,
                     // -1 抵消 Frame 描边占掉的 1pt，让卡片下缘正好贴到状态栏上缘的线上。
                     bottom: -1,
-                })
-                .shadow(egui::epaint::Shadow {
-                    offset: [0, 1],
-                    blur: 6,
-                    spread: 0,
-                    color: egui::Color32::from_black_alpha(20),
                 });
         }
         let mut central_rect = egui::Rect::NOTHING;

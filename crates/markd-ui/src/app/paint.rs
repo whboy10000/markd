@@ -117,16 +117,22 @@ fn paint_git_merge_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color32) 
     ));
 }
 
-/// 工具条的浅色 / 深色配色（毛玻璃卡片、胶囊分组、渐变激活态共用）。
+/// 工具条的浅色 / 深色配色（胶囊分组、按钮、渐变激活态共用）。
+/// 数值对齐参考页 `markdown-toolbar.html` 的最新变量：卡片纯色、胶囊更清爽的
+/// 浅蓝灰底，按钮文字/图标改用独立的两级墨色，强调色统一到 #6366f1 系。
 #[derive(Clone, Copy)]
 pub(super) struct ToolbarPalette {
     pub card: Color32,
     pub card_border: Color32,
-    pub card_highlight: Color32,
-    pub dot: Color32,
+    /// 选项卡与工具区之间的 1pt 分隔线（比卡片外框更浅）。
+    pub line: Color32,
     pub pill: Color32,
     pub pill_border: Color32,
+    /// 胶囊顶部 1px 内高光。
+    pub pill_highlight: Color32,
     pub hover_bg: Color32,
+    pub hover_ring: Color32,
+    pub hover_shadow: Color32,
     pub ink: Color32,
     pub ink_soft: Color32,
     pub muted: Color32,
@@ -134,10 +140,11 @@ pub(super) struct ToolbarPalette {
     pub primary2: Color32,
     pub tab_on: Color32,
     pub glow: Color32,
+    pub tool_ink: Color32,
+    pub tool_label: Color32,
     pub ai: Color32,
-    pub ai_bg: Color32,
-    pub ai_bg_hover: Color32,
-    pub highlight_amber: Color32,
+    pub ai_ring: Color32,
+    pub ai_ring_hover: Color32,
 }
 
 impl ToolbarPalette {
@@ -145,45 +152,51 @@ impl ToolbarPalette {
         let rgba = Color32::from_rgba_unmultiplied;
         if dark {
             Self {
-                card: rgba(23, 29, 48, 200),
-                card_border: rgba(255, 255, 255, 20),
-                card_highlight: rgba(255, 255, 255, 18),
-                dot: rgba(107, 119, 150, 46),
-                pill: rgba(255, 255, 255, 14),
-                pill_border: rgba(255, 255, 255, 18),
-                hover_bg: rgba(255, 255, 255, 26),
+                card: rgba(22, 28, 47, 255),
+                card_border: rgba(255, 255, 255, 23),
+                line: rgba(255, 255, 255, 18),
+                pill: rgba(255, 255, 255, 15),
+                pill_border: rgba(255, 255, 255, 26),
+                pill_highlight: rgba(255, 255, 255, 13),
+                hover_bg: rgba(35, 43, 70, 255),
+                hover_ring: rgba(139, 147, 255, 97),
+                hover_shadow: rgba(0, 0, 0, 153),
                 ink: rgba(231, 235, 245, 255),
                 ink_soft: rgba(170, 180, 204, 255),
                 muted: rgba(107, 119, 150, 255),
                 primary: rgba(139, 147, 255, 255),
                 primary2: rgba(167, 139, 250, 255),
                 tab_on: rgba(165, 176, 255, 255),
-                glow: rgba(139, 147, 255, 76),
-                ai: rgba(167, 139, 250, 255),
-                ai_bg: rgba(139, 92, 246, 34),
-                ai_bg_hover: rgba(139, 92, 246, 62),
-                highlight_amber: rgba(250, 204, 21, 255),
+                glow: rgba(139, 147, 255, 71),
+                tool_ink: rgba(213, 220, 242, 255),
+                tool_label: rgba(166, 176, 203, 255),
+                ai: rgba(196, 181, 253, 255),
+                ai_ring: rgba(139, 92, 246, 61),
+                ai_ring_hover: rgba(139, 92, 246, 102),
             }
         } else {
             Self {
-                card: rgba(255, 255, 255, 212),
-                card_border: rgba(20, 30, 60, 20),
-                card_highlight: rgba(255, 255, 255, 190),
-                dot: rgba(148, 163, 196, 52),
-                pill: rgba(242, 244, 251, 240),
-                pill_border: rgba(20, 30, 60, 14),
+                card: rgba(255, 255, 255, 255),
+                card_border: rgba(20, 30, 60, 31),
+                line: rgba(20, 30, 60, 18),
+                pill: rgba(239, 242, 249, 255),
+                pill_border: rgba(20, 30, 60, 23),
+                pill_highlight: rgba(255, 255, 255, 191),
                 hover_bg: rgba(255, 255, 255, 255),
+                hover_ring: rgba(99, 102, 241, 77),
+                hover_shadow: rgba(99, 102, 241, 105),
                 ink: rgba(27, 34, 51, 255),
                 ink_soft: rgba(90, 100, 120, 255),
                 muted: rgba(154, 163, 184, 255),
                 primary: rgba(99, 102, 241, 255),
                 primary2: rgba(139, 92, 246, 255),
                 tab_on: rgba(99, 102, 241, 255),
-                glow: rgba(99, 102, 241, 54),
-                ai: rgba(139, 92, 246, 255),
-                ai_bg: rgba(139, 92, 246, 30),
-                ai_bg_hover: rgba(139, 92, 246, 52),
-                highlight_amber: rgba(234, 179, 8, 255),
+                glow: rgba(99, 102, 241, 46),
+                tool_ink: rgba(59, 69, 96, 255),
+                tool_label: rgba(91, 102, 128, 255),
+                ai: rgba(124, 58, 237, 255),
+                ai_ring: rgba(139, 92, 246, 61),
+                ai_ring_hover: rgba(139, 92, 246, 102),
             }
         }
     }
@@ -193,7 +206,51 @@ impl ToolbarPalette {
     }
 }
 
-fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+/// 工具按钮的竖向内容布局：20pt 图标 + 6pt 间距 + 11pt 标签整体居中，
+/// 与参考页 `.tool` 的 flex 列布局一致（不再把图标顶到上半区、文字压到最底）。
+const TOOL_ICON_HEIGHT: f32 = 20.0;
+const TOOL_LABEL_SIZE: f32 = 11.0;
+const TOOL_CONTENT_GAP: f32 = 6.0;
+
+fn toolbar_content_centers(rect: egui::Rect) -> (egui::Pos2, egui::Pos2) {
+    let total = TOOL_ICON_HEIGHT + TOOL_CONTENT_GAP + TOOL_LABEL_SIZE;
+    let top = rect.center().y - total * 0.5;
+    let icon = egui::pos2(rect.center().x, top + TOOL_ICON_HEIGHT * 0.5);
+    let label = egui::pos2(
+        rect.center().x,
+        top + TOOL_ICON_HEIGHT + TOOL_CONTENT_GAP + TOOL_LABEL_SIZE * 0.5,
+    );
+    (icon, label)
+}
+
+/// 悬停时的柔和投影；`blur_width` 交给 epaint 栅格化，避免多层硬边矩形叠出灰圈。
+fn paint_hover_shadow(painter: &egui::Painter, rect: egui::Rect, radius: u8, color: Color32) {
+    if color.a() == 0 {
+        return;
+    }
+    let mut shape = egui::epaint::RectShape::filled(
+        rect.translate(egui::vec2(0.0, 3.5)).shrink(2.5),
+        egui::CornerRadius::same(radius),
+        color,
+    );
+    shape.blur_width = 9.0;
+    painter.add(egui::Shape::Rect(shape));
+}
+
+/// 渐变填充按钮顶边的内高光（`inset 0 1px 0 rgba(255,255,255,.22)`）。
+fn paint_inset_top_highlight(painter: &egui::Painter, rect: egui::Rect, radius: u8, color: Color32) {
+    let inset = radius as f32 + 3.0;
+    let y = rect.top() + 1.0;
+    painter.line_segment(
+        [
+            egui::pos2(rect.left() + inset, y),
+            egui::pos2(rect.right() - inset, y),
+        ],
+        egui::Stroke::new(1.0, color),
+    );
+}
+
+pub(super) fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgba_unmultiplied(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()), mix(a.a(), b.a()))
@@ -238,7 +295,9 @@ pub(super) fn paint_gradient_rounded(
     }
 }
 
-/// 下半区的功能盒子骨架：背景、上半图标区、下半文字都按同一尺寸绘制。
+/// 下半区的功能盒子骨架：与参考页统一的「圆角 11 + 悬停上浮 2pt + 白底/描边/
+/// 柔和投影」，图标 20pt、标签 11pt 居中；静止态保留一层透明同尺寸矩形，
+/// 让布局测试仍能按 TOOLBOX_WIDTH × TOOLBOX_HEIGHT 找到功能盒。
 fn toolbar_box_with_icon(
     ui: &mut egui::Ui,
     label: &str,
@@ -260,7 +319,6 @@ fn toolbar_box_with_icon(
             .ctx()
             .data(|d| d.get_temp(resp.id))
             .unwrap_or(-10.0);
-        let flash = (now - picked_at).clamp(0.0, 0.75);
         let picked = (resp.is_pointer_button_down_on() || resp.clicked()) && !resp.double_clicked()
             || (now - picked_at) < 0.75;
         if (now - picked_at) < 0.75 {
@@ -268,99 +326,109 @@ fn toolbar_box_with_icon(
                 .request_repaint_after(std::time::Duration::from_millis(16));
         }
         let hovered = resp.hovered();
+        let hover_t = ui
+            .ctx()
+            .animate_bool_with_time(resp.id.with("hover"), hovered, 0.16);
         let is_ai = label == "AI助手";
-        let is_highlight = label == "高亮";
         let radius = 11;
         let painter = ui.painter().clone();
         let radius_c = egui::CornerRadius::same(radius);
+        // 悬停时整块上浮 2pt（参考页 `translateY(-2px)`）；排版仍占原尺寸。
+        let draw_rect = rect.translate(egui::vec2(0.0, -2.0 * hover_t));
 
-        // 发光 / 阴影：点击时用蓝紫光晕，AI 助手常驻紫光。
         if picked {
-            let c = lerp_color(pal.primary, pal.primary2, (flash / 0.75) as f32);
-            painter.add(
-                egui::epaint::RectShape::filled(
-                    rect.expand(1.0),
-                    radius_c,
-                    c.gamma_multiply(0.45),
-                )
-                .with_blur_width(10.0),
-            );
-        } else if hovered {
-            let glow = if is_ai { pal.ai } else { pal.primary };
-            painter.add(
-                egui::epaint::RectShape::filled(
-                    rect.expand(0.5),
-                    radius_c,
-                    glow.gamma_multiply(0.28),
-                )
-                .with_blur_width(10.0),
+            paint_gradient_rounded(&painter, draw_rect, radius, pal.primary, pal.primary2);
+            paint_inset_top_highlight(
+                &painter,
+                draw_rect,
+                radius,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 56),
             );
         } else if is_ai {
-            painter.add(
-                egui::epaint::RectShape::filled(
-                    rect.expand(0.5),
-                    radius_c,
-                    pal.ai.gamma_multiply(0.18),
-                )
-                .with_blur_width(12.0),
+            // AI 助手：淡紫→淡靛渐变底 + 常驻内描边；悬停提高不透明度并加紫色投影。
+            if hover_t > 0.01 {
+                paint_hover_shadow(
+                    &painter,
+                    draw_rect,
+                    radius,
+                    Color32::from_rgba_unmultiplied(139, 92, 246, 128)
+                        .gamma_multiply(hover_t),
+                );
+            }
+            let a0 = lerp_color(
+                Color32::from_rgba_unmultiplied(139, 92, 246, 36),
+                Color32::from_rgba_unmultiplied(139, 92, 246, 56),
+                hover_t,
             );
-        }
-
-        // 底层必须保留一个精确 TOOLBOX_WIDTH × TOOLBOX_HEIGHT 的圆角盒：
-        // 布局测试按这个尺寸找功能盒，稳定尺寸也避免 hover 时排版抖动。
-        if picked {
-            paint_gradient_rounded(&painter, rect, radius, pal.primary, pal.primary2);
+            let b0 = lerp_color(
+                Color32::from_rgba_unmultiplied(99, 102, 241, 36),
+                Color32::from_rgba_unmultiplied(99, 102, 241, 56),
+                hover_t,
+            );
+            // 按钮落在胶囊上；深色主题的 pill 是半透明白，先与卡片底色合成不透明底，
+            // 再把带 alpha 的 AI 渐变压成不透明色，避免渐变函数重复叠底。
+            let pill_bg = blend_over(pal.pill, pal.card);
+            paint_gradient_rounded(
+                &painter,
+                draw_rect,
+                radius,
+                blend_over(a0, pill_bg),
+                blend_over(b0, pill_bg),
+            );
+            painter.rect_stroke(
+                draw_rect.shrink(0.5),
+                radius_c,
+                egui::Stroke::new(
+                    1.0,
+                    lerp_color(pal.ai_ring, pal.ai_ring_hover, hover_t),
+                ),
+                egui::StrokeKind::Inside,
+            );
         } else {
-            let fill = if is_ai {
-                if hovered { pal.ai_bg_hover } else { pal.ai_bg }
-            } else if hovered {
-                pal.hover_bg
-            } else {
-                Color32::TRANSPARENT
-            };
-            painter.rect_filled(rect, radius_c, fill);
-            if hovered {
+            if hover_t > 0.01 {
+                paint_hover_shadow(
+                    &painter,
+                    draw_rect,
+                    radius,
+                    pal.hover_shadow.gamma_multiply(hover_t),
+                );
+            }
+            painter.rect_filled(
+                draw_rect,
+                radius_c,
+                lerp_color(Color32::TRANSPARENT, pal.hover_bg, hover_t),
+            );
+            if hover_t > 0.01 {
                 painter.rect_stroke(
-                    rect,
+                    draw_rect.shrink(0.5),
                     radius_c,
-                    egui::Stroke::new(1.0, pal.pill_border),
+                    egui::Stroke::new(1.0, pal.hover_ring.gamma_multiply(hover_t)),
                     egui::StrokeKind::Inside,
                 );
             }
         }
 
-        let lift = if hovered && !picked { 1.5 } else { 0.0 };
-        let fg = if picked {
-            Color32::from_rgb(244, 244, 255)
+        let icon_color = if picked {
+            Color32::WHITE
         } else if is_ai {
             pal.ai
-        } else if is_highlight {
-            pal.highlight_amber
-        } else if hovered {
-            pal.primary
         } else {
-            pal.ink_soft
+            lerp_color(pal.tool_ink, pal.primary, hover_t)
         };
-        let icon_rect = egui::Rect::from_min_max(
-            rect.min,
-            egui::pos2(rect.max.x, rect.top() + TOOLBOX_HEIGHT * 0.56),
-        )
-        .translate(egui::vec2(0.0, -lift));
-        paint_icon(ui, icon_rect, fg);
         let label_color = if picked {
-            Color32::from_rgb(233, 234, 255)
-        } else if is_ai {
-            pal.ai
-        } else if hovered {
-            pal.primary
+            Color32::from_rgb(0xee, 0xf0, 0xff)
         } else {
-            pal.muted
+            lerp_color(pal.tool_label, pal.primary, hover_t)
         };
+        let (icon_center, label_center) = toolbar_content_centers(draw_rect);
+        let icon_rect =
+            egui::Rect::from_center_size(icon_center, egui::vec2(21.0, 21.0));
+        paint_icon(ui, icon_rect, icon_color);
         ui.painter().text(
-            egui::pos2(rect.center().x, rect.top() + TOOLBOX_HEIGHT * 0.79 - lift),
+            label_center,
             Align2::CENTER_CENTER,
             label,
-            FontId::proportional(10.0),
+            FontId::proportional(TOOL_LABEL_SIZE),
             label_color,
         );
     }
@@ -369,7 +437,7 @@ fn toolbar_box_with_icon(
 }
 
 /// 带选中态的功能盒子：形状与 [`toolbar_box`] 完全一致，用于「视图」页的
-/// 四个互斥视图按钮——当前模式用主题色浅底 + 细描边 + 强调色图标/文字标出。
+/// 四个互斥视图按钮——当前模式用主题色渐变实底 + 白字标出。
 pub(super) fn toolbar_toggle_box(
     ui: &mut egui::Ui,
     _theme: &crate::theme::Theme,
@@ -385,61 +453,64 @@ pub(super) fn toolbar_toggle_box(
     );
     if ui.is_rect_visible(rect) {
         let hovered = resp.hovered();
+        let hover_t = ui
+            .ctx()
+            .animate_bool_with_time(resp.id.with("hover"), hovered, 0.16);
         let radius = 11;
+        let radius_c = egui::CornerRadius::same(radius);
         let painter = ui.painter().clone();
+        let draw_rect = rect.translate(egui::vec2(0.0, -2.0 * hover_t));
+        // 与普通功能盒同一套三态：选中渐变实底 + 顶边内高光、悬停白底 + 描边 + 投影、静止透明。
         if active {
-            painter.add(
-                egui::epaint::RectShape::filled(
-                    rect.expand(1.0),
-                    egui::CornerRadius::same(radius),
-                    pal.primary.gamma_multiply(0.45),
-                )
-                .with_blur_width(10.0),
+            paint_gradient_rounded(&painter, draw_rect, radius, pal.primary, pal.primary2);
+            paint_inset_top_highlight(
+                &painter,
+                draw_rect,
+                radius,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 56),
             );
-            paint_gradient_rounded(&painter, rect, radius, pal.primary, pal.primary2);
-        } else if hovered {
-            painter.add(
-                egui::epaint::RectShape::filled(
-                    rect.expand(0.5),
-                    egui::CornerRadius::same(radius),
-                    pal.primary.gamma_multiply(0.28),
-                )
-                .with_blur_width(10.0),
+        } else if hover_t > 0.01 {
+            paint_hover_shadow(
+                &painter,
+                draw_rect,
+                radius,
+                pal.hover_shadow.gamma_multiply(hover_t),
             );
-            painter.rect_filled(rect, egui::CornerRadius::same(radius), pal.hover_bg);
-        } else {
             painter.rect_filled(
-                rect,
-                egui::CornerRadius::same(radius),
-                Color32::TRANSPARENT,
+                draw_rect,
+                radius_c,
+                lerp_color(Color32::TRANSPARENT, pal.hover_bg, hover_t),
             );
-        }
-        let lift = if hovered && !active { 1.5 } else { 0.0 };
-        let fg = if active {
-            Color32::from_rgb(244, 244, 255)
-        } else if hovered {
-            pal.primary
+            painter.rect_stroke(
+                draw_rect.shrink(0.5),
+                radius_c,
+                egui::Stroke::new(1.0, pal.hover_ring.gamma_multiply(hover_t)),
+                egui::StrokeKind::Inside,
+            );
         } else {
-            pal.ink_soft
+            // 静止态透明盒保留精确尺寸，布局测试与普通盒共用同一判定。
+            painter.rect_filled(draw_rect, radius_c, Color32::TRANSPARENT);
+        }
+        let icon_color = if active {
+            Color32::WHITE
+        } else {
+            lerp_color(pal.tool_ink, pal.primary, hover_t)
         };
-        let icon_rect = egui::Rect::from_min_max(
-            rect.min,
-            egui::pos2(rect.max.x, rect.top() + TOOLBOX_HEIGHT * 0.56),
-        )
-        .translate(egui::vec2(0.0, -lift));
-        toolbar_icon(&painter, icon_rect, fg, icon);
+        let label_color = if active {
+            Color32::from_rgb(0xee, 0xf0, 0xff)
+        } else {
+            lerp_color(pal.tool_label, pal.primary, hover_t)
+        };
+        let (icon_center, label_center) = toolbar_content_centers(draw_rect);
+        let icon_rect =
+            egui::Rect::from_center_size(icon_center, egui::vec2(21.0, 21.0));
+        toolbar_icon(&painter, icon_rect, icon_color, icon);
         painter.text(
-            egui::pos2(rect.center().x, rect.top() + TOOLBOX_HEIGHT * 0.79 - lift),
+            label_center,
             Align2::CENTER_CENTER,
             label,
-            FontId::proportional(10.0),
-            if active {
-                Color32::from_rgb(233, 234, 255)
-            } else if hovered {
-                pal.primary
-            } else {
-                pal.muted
-            },
+            FontId::proportional(TOOL_LABEL_SIZE),
+            label_color,
         );
     }
     let tip = if active {
@@ -472,12 +543,11 @@ pub(super) fn toolbar_box_svg(
     hover: &str,
 ) -> egui::Response {
     toolbar_box_with_icon(ui, label, hover, |ui, icon_rect, fg| {
-        icons.paint_ui(ui, icon_rect, icon_key, 21.0, fg);
+        icons.paint_ui(ui, icon_rect, icon_key, 20.0, fg);
     })
 }
 
-/// 下拉盒：上半 logo 图标，下半「文字 + 小箭头」（文字占大头，箭头在右）。
-/// 与参考图同一结构：同一尺寸的圆角盒，不额外占一行工具区高度。
+/// 下拉盒：上半 logo 图标，下半文字；小箭头固定在右上角（对齐参考页 `.caret`）。
 pub(super) fn toolbar_dropdown_box(
     ui: &mut egui::Ui,
     icon: &str,
@@ -489,60 +559,72 @@ pub(super) fn toolbar_dropdown_box(
     })
 }
 
-/// 下拉盒骨架：上图标、下「文字 + 小箭头」，其它下拉盒共用同一尺寸与几何。
+/// 下拉盒骨架：和普通功能盒同一套圆角、悬停、图标/标签网格与文字层级；
+/// 仅多一枚右上角的小箭头，不再回退到 egui 默认按钮底色。
 fn toolbar_dropdown_box_with_icon(
     ui: &mut egui::Ui,
     label: &str,
     hover: &str,
     paint_icon: impl FnOnce(&mut egui::Ui, egui::Rect, Color32),
 ) -> egui::Response {
+    let pal = ToolbarPalette::for_ui(ui);
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(TOOLBOX_WIDTH, TOOLBOX_HEIGHT),
         egui::Sense::click(),
     );
     if ui.is_rect_visible(rect) {
-        let visuals = ui.style().interact(&resp);
-        let bg = if resp.hovered() {
-            visuals.weak_bg_fill
-        } else {
-            ui.visuals().widgets.inactive.weak_bg_fill
-        };
-        let fg = ui.visuals().text_color();
-        ui.painter()
-            .rect_filled(rect, egui::CornerRadius::same(7), bg);
-        let icon_rect = egui::Rect::from_min_max(
-            rect.min,
-            egui::pos2(rect.max.x, rect.top() + TOOLBOX_HEIGHT * 0.56),
+        let hover_t = ui
+            .ctx()
+            .animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.16);
+        let radius = 11;
+        let radius_c = egui::CornerRadius::same(radius);
+        let painter = ui.painter().clone();
+        let draw_rect = rect.translate(egui::vec2(0.0, -2.0 * hover_t));
+        if hover_t > 0.01 {
+            paint_hover_shadow(
+                &painter,
+                draw_rect,
+                radius,
+                pal.hover_shadow.gamma_multiply(hover_t),
+            );
+        }
+        painter.rect_filled(
+            draw_rect,
+            radius_c,
+            lerp_color(Color32::TRANSPARENT, pal.hover_bg, hover_t),
         );
-        paint_icon(ui, icon_rect, fg);
+        if hover_t > 0.01 {
+            painter.rect_stroke(
+                draw_rect.shrink(0.5),
+                radius_c,
+                egui::Stroke::new(1.0, pal.hover_ring.gamma_multiply(hover_t)),
+                egui::StrokeKind::Inside,
+            );
+        }
 
-        // 量出文字宽度，箭头紧贴文字右侧，整组在下半区居中。
-        let font_id = FontId::proportional(10.5);
-        let text_w = ui.painter().fonts_mut(|f| {
-            f.layout_no_wrap(label.to_string(), font_id.clone(), fg)
-                .rect
-                .width()
-        });
-        let gap = 3.0;
-        let arrow_w = 7.0;
-        let start_x = rect.center().x - (text_w + gap + arrow_w) * 0.5;
-        let y = rect.top() + TOOLBOX_HEIGHT * 0.79;
-        let painter = ui.painter();
-        painter.text(
-            egui::pos2(start_x, y),
-            Align2::LEFT_CENTER,
+        let fg = lerp_color(pal.tool_ink, pal.primary, hover_t);
+        let label_color = lerp_color(pal.tool_label, pal.primary, hover_t);
+        let (icon_center, label_center) = toolbar_content_centers(draw_rect);
+        let icon_rect =
+            egui::Rect::from_center_size(icon_center, egui::vec2(21.0, 21.0));
+        paint_icon(ui, icon_rect, fg);
+        ui.painter().text(
+            label_center,
+            Align2::CENTER_CENTER,
             label,
-            font_id,
-            fg,
+            FontId::proportional(TOOL_LABEL_SIZE),
+            label_color,
         );
-        let a = egui::pos2(start_x + text_w + gap, y);
-        let stroke = egui::Stroke::new(1.4, fg);
-        painter.line_segment(
-            [a + egui::vec2(0.0, -1.6), a + egui::vec2(3.5, 1.2)],
+
+        // 右上角小箭头：10pt 见方，距顶/右各 6pt；颜色固定用 muted（不随 hover 变）。
+        let c = draw_rect.right_top() + egui::vec2(-11.0, 11.0);
+        let stroke = egui::Stroke::new(1.3, pal.muted);
+        ui.painter().line_segment(
+            [c + egui::vec2(-3.2, -1.6), c + egui::vec2(0.0, 1.6)],
             stroke,
         );
-        painter.line_segment(
-            [a + egui::vec2(3.5, 1.2), a + egui::vec2(7.0, -1.6)],
+        ui.painter().line_segment(
+            [c + egui::vec2(0.0, 1.6), c + egui::vec2(3.2, -1.6)],
             stroke,
         );
     }
@@ -621,6 +703,108 @@ pub(super) fn callout_menu_header(ui: &mut egui::Ui, theme: &crate::theme::Theme
 
 /// 按功能名画一个简洁的线性图标。只用 ASCII 字形和 painter 图元，
 /// 不依赖 emoji / 扩展符号字体，避免不同平台上缺字变成豆腐块。
+/// 工具条选项卡左侧的线条图标：按参考网页的 24×24 viewBox 坐标绘制，
+/// 统一线宽并随颜色 / 缩放变化，比栅格 SVG 在任意 DPI 下都清晰。
+/// `center` 是图标中心，`size` 是外接方框边长。
+pub(super) fn paint_toolbar_tab_icon(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    size: f32,
+    fg: Color32,
+    icon: &str,
+) {
+    let u = size / 24.0;
+    let p = |x: f32, y: f32| center + egui::vec2((x - 12.0) * u, (y - 12.0) * u);
+    let stroke = egui::Stroke::new((2.0 * u).max(1.45), fg);
+    let line = |a: (f32, f32), b: (f32, f32)| {
+        painter.line_segment(
+            [p(a.0, a.1), p(b.0, b.1)],
+            egui::Stroke::new((2.0 * u).max(1.45), fg),
+        )
+    };
+    let poly = |pts: &[(f32, f32)], close: bool| {
+        let mut v: Vec<egui::Pos2> = pts.iter().map(|&(x, y)| p(x, y)).collect();
+        if close {
+            v.push(v[0]);
+        }
+        painter.add(egui::Shape::line(v, stroke));
+    };
+    match icon {
+        "tab_start" => {
+            line((4.0, 6.0), (20.0, 6.0));
+            line((4.0, 12.0), (20.0, 12.0));
+            line((4.0, 18.0), (14.0, 18.0));
+        }
+        "tab_insert" => {
+            line((12.0, 5.0), (12.0, 19.0));
+            line((5.0, 12.0), (19.0, 12.0));
+        }
+        "tab_chart" => {
+            poly(&[(3.0, 3.0), (3.0, 21.0), (21.0, 21.0)], false);
+            poly(&[(7.0, 15.0), (11.0, 11.0), (14.0, 14.0), (19.0, 8.0)], false);
+        }
+        "tab_advanced" => {
+            poly(
+                &[
+                    (12.0, 3.0),
+                    (14.5, 8.5),
+                    (20.0, 11.0),
+                    (14.5, 13.5),
+                    (12.0, 19.0),
+                    (9.5, 13.5),
+                    (4.0, 11.0),
+                    (9.5, 8.5),
+                ],
+                true,
+            );
+        }
+        "tab_view" => {
+            // 眼睛外轮廓：上下两条对称弧线 + 中间瞳孔圆。
+            let mut top = Vec::with_capacity(19);
+            let mut bottom = Vec::with_capacity(19);
+            for i in 0..=18 {
+                let t = i as f32 / 18.0;
+                let x = 2.0 + 20.0 * t;
+                let dy = 7.0 * (std::f32::consts::PI * t).sin();
+                top.push(p(x, 12.0 - dy));
+                bottom.push(p(x, 12.0 + dy));
+            }
+            painter.add(egui::Shape::line(top, stroke));
+            painter.add(egui::Shape::line(bottom, stroke));
+            painter.circle_stroke(p(12.0, 12.0), 3.0 * u, stroke);
+        }
+        "tab_tools" => {
+            // 斜放的开口扳手：圆弧头 + 斜柄，缺口朝右上。
+            let head = p(15.0, 9.0);
+            let r = 3.7 * u;
+            let mut arc = Vec::with_capacity(17);
+            for i in 0..=16 {
+                let deg = -15.0 + 300.0 * (i as f32 / 16.0);
+                let a = deg.to_radians();
+                arc.push(egui::pos2(head.x + r * a.cos(), head.y + r * a.sin()));
+            }
+            painter.add(egui::Shape::line(arc, stroke));
+            line((12.5, 11.5), (5.0, 19.0));
+        }
+        "tab_ai" => {
+            poly(
+                &[
+                    (12.0, 3.0),
+                    (13.6, 7.4),
+                    (18.0, 9.0),
+                    (13.6, 10.6),
+                    (12.0, 15.0),
+                    (10.4, 10.6),
+                    (6.0, 9.0),
+                    (10.4, 7.4),
+                ],
+                true,
+            );
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color32, icon: &str) {
     let c = rect.center();
     let stroke = egui::Stroke::new(1.6, fg);
@@ -643,7 +827,14 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
         painter.add(egui::Shape::line(pts, stroke));
     };
     let text = |s: &str, size: f32, at: egui::Pos2| {
-        painter.text(at, Align2::CENTER_CENTER, s, FontId::proportional(size), fg);
+        // 参考页 `.tool .ic` 用 750 字重；正文静态字体没有可变轴，走真粗体字族。
+        painter.text(
+            at,
+            Align2::CENTER_CENTER,
+            s,
+            FontId::new(size, egui::FontFamily::Name("markd-bold".into())),
+            fg,
+        );
     };
     match icon {
         "undo" => painter_undo_redo(painter, rect, Color32::TRANSPARENT, fg, false),
@@ -716,8 +907,8 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
         }
         "highlight" => {
             // 荧光笔：笔尾 → 笔身 → 笔尖一笔画成一个多边形（分成两块画会留下
-            // 一条抗锯齿接缝），下面一道被涂亮的粗横杠。
-            // 与其它图标一样只用图元，不依赖符号字体（避免缺字变豆腐块）。
+            // 一条抗锯齿接缝），下面一道粗横杠；新版参考页把它与整组统一为单色，
+            // 不再固定橙黄，悬停时随 fg 一起变强调色、按下时变白。
             painter.add(egui::Shape::convex_polygon(
                 vec![
                     c + egui::vec2(11.1, -8.4), // 笔尾右上
@@ -735,55 +926,20 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                     egui::pos2(c.x + 10.0, c.y + 10.8),
                 ),
                 egui::CornerRadius::same(2),
-                if fg.r() > 200 && fg.g() > 150 && fg.b() < 80 {
-                    fg
-                } else {
-                    Color32::from_rgb(234, 179, 8)
-                },
+                fg,
             );
         }
         "font_color" => {
-            // 字母 A 用左右两段裁剪拼成蓝→紫渐变，下面保留三色调色条。
-            let a_center = c - egui::vec2(0.0, 3.0);
-            let split = c.x;
-            let left = painter.with_clip_rect(egui::Rect::from_min_max(
-                rect.min,
-                egui::pos2(split, rect.max.y),
-            ));
-            left.text(
-                a_center,
-                Align2::CENTER_CENTER,
-                "A",
-                FontId::proportional(21.0),
-                Color32::from_rgb(99, 102, 241),
+            // 字母 A 与整组统一为单色；只在下面保留 14×3 的红色色条作为语义提示。
+            text("A", 20.0, c - egui::vec2(0.0, 1.0));
+            painter.rect_filled(
+                egui::Rect::from_center_size(
+                    egui::pos2(c.x, c.y + 11.5),
+                    egui::vec2(14.0, 3.0),
+                ),
+                egui::CornerRadius::same(2),
+                Color32::from_rgb(0xf4, 0x3f, 0x5e),
             );
-            let right = painter.with_clip_rect(egui::Rect::from_min_max(
-                egui::pos2(split, rect.min.y),
-                rect.max,
-            ));
-            right.text(
-                a_center,
-                Align2::CENTER_CENTER,
-                "A",
-                FontId::proportional(21.0),
-                Color32::from_rgb(168, 85, 247),
-            );
-            let y = c.y + 8.5;
-            for (i, col) in [
-                Color32::from_rgb(0xE0, 0x4A, 0x4A),
-                Color32::from_rgb(0x4C, 0xAF, 0x6C),
-                Color32::from_rgb(0x4A, 0x7E, 0xD8),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let x = c.x - 8.4 + i as f32 * 5.8;
-                painter.rect_filled(
-                    egui::Rect::from_min_max(egui::pos2(x, y), egui::pos2(x + 4.8, y + 3.0)),
-                    egui::CornerRadius::same(1),
-                    col,
-                );
-            }
         }
         "line_break" => {
             // 回车箭头 ⏎：上一行文字 → 折到下一行，只用线段画，不依赖符号字体。
@@ -2368,9 +2524,11 @@ pub(super) fn back_to_top_button(
 }
 
 
+/// `fg` 叠在不透明 `bg` 上；`Color32` 通道是预乘 alpha，因此这里直接做
+/// `fg + bg * (1 - a)`，不再把 `fg.rgb()` 乘一次 alpha（否则半透明色会被压暗）。
 fn blend_over(fg: Color32, bg: Color32) -> Color32 {
-    let a = fg.a() as f32 / 255.0;
-    let mix = |x: u8, y: u8| (x as f32 * a + y as f32 * (1.0 - a)).round() as u8;
+    let inv = 1.0 - fg.a() as f32 / 255.0;
+    let mix = |x: u8, y: u8| (x as f32 + y as f32 * inv).round().clamp(0.0, 255.0) as u8;
     Color32::from_rgb(mix(fg.r(), bg.r()), mix(fg.g(), bg.g()), mix(fg.b(), bg.b()))
 }
 
@@ -2393,12 +2551,7 @@ pub(super) fn theme_switch_button(ui: &mut egui::Ui, dark: bool) -> egui::Respon
         let hovered = resp.hovered();
         let radius = egui::CornerRadius::same(13);
         let painter = ui.painter().clone();
-        if hovered {
-            painter.add(
-                egui::epaint::RectShape::filled(rect.expand(1.0), radius, pal.glow)
-                    .with_blur_width(10.0),
-            );
-        }
+        // 悬停只换描边与图标颜色，不叠模糊光晕：状态栏要的是干净利落的边界。
         painter.rect_filled(rect, radius, pal.card);
         painter.rect_stroke(
             rect,

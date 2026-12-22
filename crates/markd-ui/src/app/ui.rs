@@ -94,6 +94,13 @@ impl MarkdApp {
     pub(super) fn menubar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         use egui::{Align2, FontId};
         ui.style_mut().interaction.selectable_labels = false;
+        let pal = super::paint::ToolbarPalette::from_dark(self.theme.kind.is_dark());
+        // 关闭工具条时没有卡片承接，活动标签仍要跟正文底色一致。
+        let active_tab_bg = if self.config.show_toolbar {
+            pal.card
+        } else {
+            self.theme.bg
+        };
         let chosen: Option<Command> = None;
         // 标题栏上的点击默认不该抢走编辑区焦点：和工具条一样记下本次点击与
         // 点击前的弹窗快照，帧末再决定要不要把焦点还给活动块。否则点一下
@@ -220,7 +227,7 @@ impl MarkdApp {
                             ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::click());
                         if active {
                             // 浏览器式一体化（Chrome 新标签页那种「连成一块」）：
-                            // 活动标签用下方工具条/内容区的底色（theme.bg）填充，
+                            // 活动标签用下方工具条卡片的底色（pal.card）填充，
                             // 顶部两角圆角，底边平直贴到标题栏底缘；
                             // 底部左右再各补一块向外鼓出的凹弧过渡（外扩半径
                             // 与标签间隔相同），把标签侧边平滑地接到下方同色
@@ -232,7 +239,7 @@ impl MarkdApp {
                             paint_active_tab_shape(
                                 ui.painter(),
                                 strip,
-                                self.theme.bg,
+                                active_tab_bg,
                                 TAB_CHIP_GAP,
                             );
                         } else {
@@ -289,7 +296,7 @@ impl MarkdApp {
                             // 让文字看起来延伸到标签外；鼠标悬停仍可看到完整标题。
                             if galley.size().x > text_w && text_w > 0.5 {
                                 let tab_bg = if active {
-                                    self.theme.bg
+                                    active_tab_bg
                                 } else {
                                     self.theme.panel.lerp_to_gamma(self.theme.border, 0.25)
                                 };
@@ -592,53 +599,9 @@ impl MarkdApp {
         let surfaces_before = self.focus_surfaces();
         let width = ui.available_width();
         let top_y = ui.cursor().min.y;
-        let panel_h = ui.available_height().max(if self.toolbar_collapsed {
-            TOOLBAR_RESERVED_HEIGHT
-        } else {
-            TOOLBAR_HEIGHT
-        });
 
-        // 毛玻璃卡片：先在整条工具条上铺一层点阵，再盖一层半透明圆角卡片，
-        // 点阵会柔和地透出来；浅色 / 深色各用一套透明度与描边。
-        {
-            let clip = ui.clip_rect();
-            let painter = ui.painter().clone();
-            let mut y = top_y + 10.0;
-            while y < top_y + panel_h {
-                let mut x = clip.left() + 10.0;
-                while x < clip.right() {
-                    painter.circle_filled(egui::pos2(x, y), 1.0, pal.dot);
-                    x += 24.0;
-                }
-                y += 24.0;
-            }
-            let card = egui::Rect::from_min_max(
-                egui::pos2(clip.left() + 8.0, top_y + 3.0),
-                egui::pos2(clip.right() - 8.0, top_y + panel_h - 1.0),
-            );
-            painter.add(
-                egui::epaint::RectShape::filled(
-                    card.translate(egui::vec2(0.0, 2.0)),
-                    egui::CornerRadius::same(16),
-                    Color32::from_black_alpha(if self.theme.kind.is_dark() { 46 } else { 18 }),
-                )
-                .with_blur_width(14.0),
-            );
-            painter.rect_filled(card, egui::CornerRadius::same(16), pal.card);
-            painter.rect_stroke(
-                card,
-                egui::CornerRadius::same(16),
-                egui::Stroke::new(1.0, pal.card_border),
-                egui::StrokeKind::Inside,
-            );
-            painter.line_segment(
-                [
-                    egui::pos2(card.left() + 18.0, card.top() + 1.0),
-                    egui::pos2(card.right() - 18.0, card.top() + 1.0),
-                ],
-                egui::Stroke::new(1.0, pal.card_highlight),
-            );
-        }
+        // 工具条底面直接用面板自己的纯色卡片（update.rs 里已经铺好底色与 1pt 描边），
+        // 这里不再叠点阵、半透明卡片与模糊阴影——那些层叠会让整条功能栏发灰发糊。
 
         // 上半 0.7 cm：功能区选项卡。选中态用强调色文字，指示条由下面的
         // glider 按动画位置统一绘制，切换时平滑滑过去而不是生硬跳变。
@@ -651,46 +614,121 @@ impl MarkdApp {
                 // 已按用户要求从工具栏移除（功能仍走快捷键与菜单），这里恢复整行居中。
                 // 关掉 item_spacing 让居中公式与实际占用一致。
                 ui.spacing_mut().item_spacing.x = 0.0;
-                let tabs_total = 7.0 * 52.0;
+                // 每个选项卡都带左侧图标（对齐参考网页），AI 额外带 NEW 胶囊徽标。
+                let specs: [(&str, ToolbarTab, &str, f32); 7] = [
+                    ("开始", ToolbarTab::Start, "tab_start", 70.0),
+                    ("插入", ToolbarTab::Insert, "tab_insert", 70.0),
+                    ("图表", ToolbarTab::Charts, "tab_chart", 70.0),
+                    ("高级", ToolbarTab::Advanced, "tab_advanced", 70.0),
+                    ("视图", ToolbarTab::View, "tab_view", 70.0),
+                    ("工具", ToolbarTab::Tools, "tab_tools", 70.0),
+                    ("AI", ToolbarTab::AI, "tab_ai", 92.0),
+                ];
+                let tabs_total: f32 = specs.iter().map(|s| s.3).sum();
                 ui.add_space(((width - tabs_total) * 0.5).max(0.0));
-                for (label, tab) in [
-                    ("开始", ToolbarTab::Start),
-                    ("插入", ToolbarTab::Insert),
-                    ("图表", ToolbarTab::Charts),
-                    ("高级", ToolbarTab::Advanced),
-                    ("视图", ToolbarTab::View),
-                    ("工具", ToolbarTab::Tools),
-                    ("AI", ToolbarTab::AI),
-                ] {
+                for (label, tab, icon, tab_w) in specs {
                     let active = self.toolbar_tab == tab;
+                    let tab_id = ui.make_persistent_id(("toolbar_tab", label));
                     let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(52.0, TOOLBAR_RESERVED_HEIGHT),
+                        egui::vec2(tab_w, TOOLBAR_RESERVED_HEIGHT),
                         egui::Sense::click(),
                     );
                     let hovered = resp.hovered();
-                    if hovered && !active {
-                        ui.painter().rect_filled(
-                            rect.shrink2(egui::vec2(6.0, 5.0)),
-                            egui::CornerRadius::same(10),
-                            pal.hover_bg,
-                        );
-                    }
-                    let color = if active {
-                        pal.tab_on
-                    } else if hovered {
-                        pal.ink_soft
-                    } else {
-                        pal.muted
-                    };
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        label,
-                        egui::FontId::proportional(if active { 14.0 } else { 13.0 }),
-                        color,
-                    );
                     if active {
                         active_tab_rect = Some(rect);
+                    }
+                    // 交互对齐参考网页：悬停时图标上移 1pt 并提亮文字，
+                    // 选中时图标放大到 1.12 倍并切到强调色，都用短动画过渡。
+                    let hover_t = ctx.animate_bool_with_time(
+                        tab_id.with("hover"),
+                        hovered && !active,
+                        0.18,
+                    );
+                    let active_t =
+                        ctx.animate_bool_with_time(tab_id.with("on"), active, 0.24);
+                    let normal_color =
+                        super::paint::lerp_color(pal.muted, pal.ink_soft, hover_t);
+                    let color =
+                        super::paint::lerp_color(normal_color, pal.tab_on, active_t);
+                    let font_size = 13.5;
+                    // 参考页选中态 font-weight:700；中文字体无 wght 轴，切真粗体字族。
+                    let tab_font = if active {
+                        egui::FontId::new(
+                            font_size,
+                            egui::FontFamily::Name("markd-bold".into()),
+                        )
+                    } else {
+                        egui::FontId::proportional(font_size)
+                    };
+                    let galley = ui.painter().layout_no_wrap(
+                        label.to_string(),
+                        tab_font,
+                        color,
+                    );
+                    let icon_size = 15.0 * (1.0 + 0.12 * active_t);
+                    let icon_gap = 7.0;
+                    let has_badge = tab == ToolbarTab::AI;
+                    let badge_galley = has_badge.then(|| {
+                        ui.painter().layout_no_wrap(
+                            "NEW".to_string(),
+                            egui::FontId::new(
+                                9.0,
+                                egui::FontFamily::Name("markd-bold".into()),
+                            ),
+                            Color32::WHITE,
+                        )
+                    });
+                    let badge_gap = 7.0;
+                    let badge_w = badge_galley
+                        .as_ref()
+                        .map(|g| (g.size().x + 10.0).max(30.0))
+                        .unwrap_or(0.0);
+                    let badge_h = 14.0;
+                    let content_w = icon_size
+                        + icon_gap
+                        + galley.size().x
+                        + if has_badge { badge_gap + badge_w } else { 0.0 };
+                    let start_x = rect.center().x - content_w * 0.5;
+                    let icon_center = egui::pos2(
+                        start_x + icon_size * 0.5,
+                        rect.center().y - hover_t,
+                    );
+                    super::paint::paint_toolbar_tab_icon(
+                        ui.painter(),
+                        icon_center,
+                        icon_size,
+                        color,
+                        icon,
+                    );
+                    let text_x = start_x + icon_size + icon_gap;
+                    ui.painter().galley(
+                        egui::pos2(text_x, rect.center().y - galley.size().y * 0.5),
+                        galley.clone(),
+                        color,
+                    );
+                    if let Some(badge_galley) = badge_galley {
+                        let badge_rect = egui::Rect::from_min_size(
+                            egui::pos2(
+                                text_x + galley.size().x + badge_gap,
+                                rect.center().y - badge_h * 0.5,
+                            ),
+                            egui::vec2(badge_w, badge_h),
+                        );
+                        super::paint::paint_gradient_rounded(
+                            ui.painter(),
+                            badge_rect,
+                            7,
+                            pal.primary2,
+                            pal.primary,
+                        );
+                        ui.painter().galley(
+                            egui::pos2(
+                                badge_rect.center().x - badge_galley.size().x * 0.5,
+                                badge_rect.center().y - badge_galley.size().y * 0.5,
+                            ),
+                            badge_galley,
+                            Color32::WHITE,
+                        );
                     }
                     if resp
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -753,11 +791,11 @@ impl MarkdApp {
                 egui::pos2(line_rect.left(), line_y),
                 egui::pos2(line_rect.right(), line_y),
             ],
-            egui::Stroke::new(1.0, pal.card_border),
+            egui::Stroke::new(1.0, pal.line),
         );
 
         // 滑动的渐变选项卡指示器：位置与宽度都走 egui 的数值动画，
-        // 点不同选项卡时平滑过渡到新位置，并带一圈同色柔光。
+        // 点不同选项卡时平滑过渡到新位置；渐变条带参考页的柔和紫晕。
         if let Some(r) = active_tab_rect {
             let target_x = r.left() + 14.0;
             let target_w = r.width() - 28.0;
@@ -775,14 +813,13 @@ impl MarkdApp {
                 egui::pos2(gx, line_y - 3.0),
                 egui::vec2(gw, 3.0),
             );
-            ui.painter().add(
-                egui::epaint::RectShape::filled(
-                    glider.expand2(egui::vec2(1.0, 1.5)),
-                    egui::CornerRadius::same(3),
-                    pal.glow,
-                )
-                .with_blur_width(8.0),
+            let mut glow = egui::epaint::RectShape::filled(
+                glider.translate(egui::vec2(0.0, -1.0)).expand2(egui::vec2(2.0, 4.0)),
+                egui::CornerRadius::same(4),
+                pal.glow,
             );
+            glow.blur_width = 8.0;
+            ui.painter().add(egui::Shape::Rect(glow));
             super::paint::paint_gradient_rounded(
                 ui.painter(),
                 glider,
@@ -869,7 +906,6 @@ impl MarkdApp {
                                     ui.spacing_mut().item_spacing.x = 0.0;
                                     let box_top =
                                         top_y + TOOLBAR_RESERVED_HEIGHT + TOOLBAR_BOX_TOP_GAP;
-                                    let dark = self.theme.kind.is_dark();
                                     let group_capsule = |ui: &mut egui::Ui, n: usize| {
                                         let content_w = n as f32 * TOOLBOX_WIDTH
                                             + (n as f32 - 1.0) * START_GROUP_INNER_GAP;
@@ -885,15 +921,9 @@ impl MarkdApp {
                                                 TOOLBOX_HEIGHT + 2.0 * START_GROUP_PAD_Y,
                                             ),
                                         );
+                                        // 分组胶囊：浅蓝灰实底 + 1px 细描边 + 顶部内高光（参考页 `.grp`
+// 的 inset 高光与 15pt 圆角），边界清楚又不发灰。
                                         let p = ui.painter().clone();
-                                        p.add(
-                                            egui::epaint::RectShape::filled(
-                                                pill.translate(egui::vec2(0.0, 1.5)),
-                                                egui::CornerRadius::same(15),
-                                                Color32::from_black_alpha(if dark { 34 } else { 10 }),
-                                            )
-                                            .with_blur_width(7.0),
-                                        );
                                         p.rect_filled(
                                             pill,
                                             egui::CornerRadius::same(15),
@@ -904,6 +934,14 @@ impl MarkdApp {
                                             egui::CornerRadius::same(15),
                                             egui::Stroke::new(1.0, pal.pill_border),
                                             egui::StrokeKind::Inside,
+                                        );
+                                        let hy = pill.top() + 1.0;
+                                        p.line_segment(
+                                            [
+                                                egui::pos2(pill.left() + 16.0, hy),
+                                                egui::pos2(pill.right() - 16.0, hy),
+                                            ],
+                                            egui::Stroke::new(1.0, pal.pill_highlight),
                                         );
                                         ui.add_space(START_GROUP_PAD_X);
                                     };
@@ -1697,58 +1735,89 @@ impl MarkdApp {
 
     pub(super) fn statusbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.style_mut().interaction.selectable_labels = false;
-        ui.style_mut().spacing.item_spacing.x = 4.0;
+        ui.style_mut().spacing.item_spacing.x = 6.0;
         let st = self.stats_cache.clone();
         let mut chosen: Option<Command> = None;
+        let pal = ToolbarPalette::for_ui(ui);
         ui.horizontal(|ui| {
-            // 状态栏左侧：源码 / 专注 / 打字机三个模式开关（原「文件 / 大纲」入口已隐藏）。
-            for (label, active, cmd) in [
-                ("源码", self.config.source_mode, Command::ToggleSource),
-                ("专注", self.config.focus_mode, Command::ToggleFocus),
-                ("打字机", self.config.typewriter, Command::ToggleTypewriter),
-            ] {
-                let txt = if active {
-                    RichText::new(label).strong().color(self.theme.accent)
-                } else {
-                    RichText::new(label).color(self.theme.dim)
-                };
-                if ui
-                    .selectable_label(active, txt)
-                    .on_hover_cursor(egui::CursorIcon::Default)
-                    .clicked()
-                {
-                    chosen = Some(cmd);
-                }
+            // 状态栏左侧：源码 / 专注 / 打字机三个模式开关做成一个分段控件
+            //（原「文件 / 大纲」入口已隐藏）。
+            if let Some(cmd) = mode_segmented(
+                ui,
+                &self.theme,
+                &pal,
+                &[
+                    (
+                        "源码",
+                        "view_source",
+                        self.config.source_mode,
+                        Command::ToggleSource,
+                    ),
+                    (
+                        "专注",
+                        "view_focus",
+                        self.config.focus_mode,
+                        Command::ToggleFocus,
+                    ),
+                    (
+                        "打字机",
+                        "view_typewriter",
+                        self.config.typewriter,
+                        Command::ToggleTypewriter,
+                    ),
+                ],
+            ) {
+                chosen = Some(cmd);
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(2.0);
+                // 最右：主题胶囊（月亮 / 太阳 + 目标主题文字）。
+                if super::paint::theme_switch_button(ui, self.theme.kind.is_dark()).clicked() {
+                    chosen = Some(Command::ThemeNext);
+                }
+                status_vsep(ui, &pal);
+                // 写作统计：字数 / 字符 / 行数 / 预计阅读时长。
                 ui.label(
                     RichText::new(format!(
                         "{} 字 · {} 字符 · {} 行 · 约 {} 分钟",
                         st.words, st.chars, st.lines, st.reading_min
                     ))
-                    .color(self.theme.dim),
+                    .size(12.5)
+                    .color(pal.muted),
                 );
-                if self.pandoc.is_busy() || self.pdf.is_busy() {
-                    ui.spinner();
-                }
-                if !self.status.is_empty() {
-                    ui.label(RichText::new(&self.status).color(self.theme.accent));
-                }
-                if self.doc.dirty {
-                    ui.label(RichText::new("未保存").color(Color32::from_rgb(200, 120, 60)));
-                }
+                // 块定位：当前块 / 总块数。
                 ui.label(
                     RichText::new(format!(
                         "块 {}/{}",
                         self.editor.active + 1,
                         self.doc.blocks.len(),
                     ))
-                    .color(self.theme.dim),
+                    .size(12.5)
+                    .color(pal.muted),
                 );
-                // 主题按钮：复用工具条的毛玻璃胶囊外观，月亮 / 太阳 + 目标主题文字。
-                if super::paint::theme_switch_button(ui, self.theme.kind.is_dark()).clicked() {
-                    chosen = Some(Command::ThemeNext);
+                if self.doc.dirty {
+                    status_vsep(ui, &pal);
+                    // 未保存：琥珀色圆点 + 文字，比整段橙色字更像一个状态指示。
+                    let (dot, _) =
+                        ui.allocate_exact_size(egui::vec2(10.0, 14.0), egui::Sense::hover());
+                    ui.painter().circle_filled(
+                        egui::pos2(dot.left() + 4.0, dot.center().y),
+                        3.5,
+                        Color32::from_rgb(245, 158, 11),
+                    );
+                    ui.label(
+                        RichText::new("未保存")
+                            .size(12.5)
+                            .color(Color32::from_rgb(217, 119, 6)),
+                    );
+                }
+                if !self.status.is_empty() {
+                    status_vsep(ui, &pal);
+                    ui.label(RichText::new(&self.status).size(12.5).color(pal.primary));
+                }
+                if self.pandoc.is_busy() || self.pdf.is_busy() {
+                    ui.spinner();
                 }
             });
         });
@@ -1756,4 +1825,105 @@ impl MarkdApp {
             self.execute(c, ctx);
         }
     }
+}
+
+/// 状态栏里的竖向细分隔线：把相邻的信息组分开，比加底色或加粗更克制。
+fn status_vsep(ui: &mut egui::Ui, pal: &ToolbarPalette) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(9.0, 14.0), egui::Sense::hover());
+    ui.painter().line_segment(
+        [
+            egui::pos2(rect.center().x, rect.top()),
+            egui::pos2(rect.center().x, rect.bottom()),
+        ],
+        egui::Stroke::new(1.0, pal.pill_border),
+    );
+}
+
+/// 状态栏左侧的模式分段控件：圆角底盒里排几段等高的开关。
+/// 选中段铺强调色浅底、图标与文字转强调色并加粗；未选中段用次要色，悬停铺浅底。
+/// 返回被点击那一段对应的命令。
+fn mode_segmented(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    pal: &ToolbarPalette,
+    items: &[(&str, &str, bool, Command)],
+) -> Option<Command> {
+    const H: f32 = 26.0;
+    const PAD_X: f32 = 11.0;
+    const ICON: f32 = 15.0;
+    const GAP: f32 = 6.0;
+    let plain = egui::FontId::proportional(13.0);
+    // 先量出每段宽度再一次性分配整块，底盒才不会跟着内容一段段长出来。
+    let widths: Vec<f32> = items
+        .iter()
+        .map(|(label, _, active, _)| {
+            let font = if *active {
+                theme.bold_fmt(13.0, pal.primary).font_id
+            } else {
+                plain.clone()
+            };
+            let text_w = ui
+                .painter()
+                .layout_no_wrap((*label).to_owned(), font, pal.ink_soft)
+                .size()
+                .x;
+            PAD_X * 2.0 + ICON + GAP + text_w
+        })
+        .collect();
+    let total: f32 = widths.iter().sum();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(total, H), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, egui::CornerRadius::same(8), pal.pill);
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::same(8),
+            egui::Stroke::new(1.0, pal.pill_border),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let mut clicked = None;
+    let mut x = rect.left();
+    for ((label, icon, active, cmd), w) in items.iter().zip(widths) {
+        let seg = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w, H));
+        let resp = ui.interact(seg, ui.scope_id().with(*label), egui::Sense::click());
+        if ui.is_rect_visible(seg) {
+            let painter = ui.painter();
+            let inner = seg.shrink2(egui::vec2(2.0, 2.0));
+            if *active {
+                painter.rect_filled(inner, egui::CornerRadius::same(6), pal.glow);
+            } else if resp.hovered() {
+                painter.rect_filled(inner, egui::CornerRadius::same(6), pal.hover_bg);
+            }
+            let fg = if *active {
+                pal.primary
+            } else if resp.hovered() {
+                pal.ink
+            } else {
+                pal.muted
+            };
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(seg.left() + PAD_X + ICON * 0.5, seg.center().y),
+                egui::vec2(ICON, ICON),
+            );
+            toolbar_icon(painter, icon_rect, fg, icon);
+            let font = if *active {
+                theme.bold_fmt(13.0, fg).font_id
+            } else {
+                plain.clone()
+            };
+            painter.text(
+                egui::pos2(icon_rect.right() + GAP, seg.center().y),
+                egui::Align2::LEFT_CENTER,
+                *label,
+                font,
+                fg,
+            );
+        }
+        if resp.clicked() {
+            clicked = Some(cmd.clone());
+        }
+        x += w;
+    }
+    clicked
 }

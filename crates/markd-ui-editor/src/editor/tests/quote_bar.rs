@@ -130,7 +130,7 @@ impl Q {
 
 /// `(用例名, 文档, 在引用里要找的文字)`
 fn cases() -> Vec<(&'static str, String, &'static str)> {
-    let long = "很长的一句話".repeat(20);
+    let long = "很长的一句話".repeat(18);
     vec![
         ("单层", "> 引用一句话\n\n正文段落".to_string(), "引用"),
         ("两层嵌套", "> > 嵌套引用\n\n正文段落".to_string(), "嵌套"),

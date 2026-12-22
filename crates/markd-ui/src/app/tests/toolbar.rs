@@ -210,8 +210,8 @@ fn toolbar_is_split_by_a_divider_after_reserved_space() {
     assert!(
         upper_labels
             .iter()
-            .all(|l| ["开始", "插入", "高级", "视图", "工具", "图表", "AI"].contains(l)),
-        "上半区只该有八个选项卡文字，实际 {upper_labels:?}"
+            .all(|l| ["开始", "插入", "高级", "视图", "工具", "图表", "AI", "NEW"].contains(l)),
+        "上半区只该有七个选项卡文字与 AI 的 NEW 徽标，实际 {upper_labels:?}"
     );
 
     // 「图表」选项卡紧跟在「插入」后面。

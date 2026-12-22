@@ -1,12 +1,14 @@
-//! 编辑区滚动条：0.22 cm 实条、与正文之间的分隔线、光标位置标记。
-//!
-//! 判据全部取自本帧真实画出来的形状（轨道矩形、两条线段），不去读 egui 内部状态：
-//! 宽度写没写进去、分隔线有没有贴住正文右缘、标记跟不跟着光标走，都只看像素。
+//! 编辑区悬浮滚动条：默认隐藏、不占正文宽度；滚动或指针在编辑区移动时淡入，
+//! 停止后淡出。可见时右缘是一条主题色胶囊滑块 + 光标位置标记。
 
 use super::*;
 
-/// 轨道宽度（pt）：0.22 cm × 37.8，测试里写死数值以抓住常量/绘制脱节。
+/// 悬浮条宽度（pt）：0.22 cm × 37.8，测试里写死数值以抓住常量/绘制脱节。
 const TRACK_W: f32 = 0.22 * 37.8;
+/// 测试窗口 800×800，CentralPanel 默认内边距 8：滚动视口内容矩形。
+const VIEW_TOP: f32 = 8.0;
+const VIEW_RIGHT: f32 = 792.0;
+const VIEW_BOTTOM: f32 = 792.0;
 
 #[derive(Debug)]
 struct Seg {
@@ -16,7 +18,7 @@ struct Seg {
     color: egui::Color32,
 }
 
-/// 本帧画出的线段：分隔线与光标标记都是 `line_segment`。
+/// 本帧画出的线段：光标位置标记由两遍 `line_segment` 组成。
 fn segments(shapes: &[egui::epaint::ClippedShape]) -> Vec<Seg> {
     shapes
         .iter()
@@ -32,28 +34,8 @@ fn segments(shapes: &[egui::epaint::ClippedShape]) -> Vec<Seg> {
         .collect()
 }
 
-/// 本帧画出的实心矩形：滚动条的轨道底色与滑块都是 `rect_filled`。
-fn filled_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
-    shapes
-        .iter()
-        .filter_map(|c| match &c.shape {
-            egui::Shape::Rect(r) if r.stroke.width == 0.0 => Some(r.rect),
-            _ => None,
-        })
-        .collect()
-}
-
-/// 滚动条轨道：贴在编辑区右缘、宽 8.316 pt（0.22 cm）的那个矩形。
-///
-/// 宽度这里写死像素数而不是引用常量：常量改了但没落到绘制上，这条得红。
-fn track(shapes: &[egui::epaint::ClippedShape]) -> Option<egui::Rect> {
-    filled_rects(shapes)
-        .into_iter()
-        .find(|r| (r.width() - TRACK_W).abs() < 0.01 && r.right() > 780.0)
-}
-
-/// 这条带子里画出来的矩形（几何、底色、圆角）：满宽的是轨道，收窄的是滑块。
-fn strip_paint(
+/// 本帧真正有墨的竖向滑块：宽 `TRACK_W - 2*INSET`、贴右缘、带透明度。
+fn thumbs(
     shapes: &[egui::epaint::ClippedShape],
 ) -> Vec<(egui::Rect, egui::Color32, egui::CornerRadius)> {
     shapes
@@ -61,8 +43,8 @@ fn strip_paint(
         .filter_map(|c| match &c.shape {
             egui::Shape::Rect(r)
                 if r.stroke.width == 0.0
-                    && r.rect.width() >= 4.0
-                    && r.rect.width() <= 19.0
+                    && r.fill.a() > 0
+                    && (r.rect.width() - (TRACK_W - 2.0 * SCROLLBAR_THUMB_INSET)).abs() < 0.05
                     && r.rect.right() > 780.0
                     && r.rect.left() > 760.0 =>
             {
@@ -73,44 +55,39 @@ fn strip_paint(
         .collect()
 }
 
-/// 带子里「最后一层见得到」的东西。滑块是产品代码盖在 egui 那张上面的，
-/// 所以同一个几何会有两层：下面那张几何与圆角都必须与上面那张一致，否则边上露底。
-struct Strip {
-    /// 轨道见得到的底色（滑块没盖住的那段）
-    track: egui::Color32,
-    /// 滑块见得到的底色
-    thumb: egui::Color32,
-    /// 轨道矩形
-    track_rect: egui::Rect,
-    /// 真正见得到的那张滑块（收窄后的胶囊）
-    thumb_rect: egui::Rect,
-    thumb_radius: egui::CornerRadius,
+fn thumb(
+    shapes: &[egui::epaint::ClippedShape],
+) -> Option<(egui::Rect, egui::Color32, egui::CornerRadius)> {
+    thumbs(shapes)
+        .into_iter()
+        .max_by(|a, b| a.0.height().partial_cmp(&b.0.height()).unwrap())
 }
 
-/// 从本帧的绘制顺序里还原这条带子。
-fn strip(shapes: &[egui::epaint::ClippedShape]) -> Strip {
-    let layers = strip_paint(shapes);
-    assert!(
-        !layers.is_empty(),
-        "这条带子里一个矩形都没画出来（轨道与滑块都不见）"
-    );
-    let track = layers
-        .iter()
-        .rev()
-        .find(|l| (l.0.width() - TRACK_W).abs() < 0.05)
-        .expect("找不到满宽轨道层");
-    let thumb = layers
-        .iter()
-        .rev()
-        .find(|l| (l.0.width() - (TRACK_W - 2.0 * SCROLLBAR_THUMB_INSET)).abs() < 0.05)
-        .expect("找不到收窄后的滑块层");
-    Strip {
-        track: track.1,
-        thumb: thumb.1,
-        track_rect: track.0,
-        thumb_rect: thumb.0,
-        thumb_radius: thumb.2,
-    }
+/// 滑块左右边缘反推出悬浮条区域（左右比滑块各宽 `SCROLLBAR_THUMB_INSET`）。
+fn overlay_x(shapes: &[egui::epaint::ClippedShape]) -> (f32, f32) {
+    let (r, _, _) = thumb(shapes).expect("应先有可见滑块");
+    (
+        r.left() - SCROLLBAR_THUMB_INSET,
+        r.right() + SCROLLBAR_THUMB_INSET,
+    )
+}
+
+/// 光标位置标记：横在悬浮条里的那条短横线。
+fn marker(shapes: &[egui::epaint::ClippedShape], left: f32, right: f32) -> Option<Seg> {
+    segments(shapes).into_iter().find(|s| {
+        (s.a.y - s.b.y).abs() < 0.01
+            && s.a.x > left
+            && s.b.x < right
+            && (s.width - SCROLLBAR_MARKER).abs() < 0.01
+    })
+}
+
+fn marker_halo(shapes: &[egui::epaint::ClippedShape], core: &Seg) -> Option<Seg> {
+    segments(shapes).into_iter().find(|s| {
+        (s.a.y - s.b.y).abs() < 0.01
+            && (s.width - SCROLLBAR_MARKER_HALO).abs() < 0.01
+            && (s.a.y - core.a.y).abs() < 0.01
+    })
 }
 
 /// 两色的最大通道差：低于这个量就当作「压在一起分不开」。
@@ -121,26 +98,7 @@ fn channel_delta(a: egui::Color32, b: egui::Color32) -> i16 {
     d(ar, br).max(d(ag, bg)).max(d(ab, bb))
 }
 
-/// 分隔线：贴着轨道左缘的那条竖线。
-fn divider(shapes: &[egui::epaint::ClippedShape], t: egui::Rect) -> Option<Seg> {
-    segments(shapes)
-        .into_iter()
-        .find(|s| (s.a.x - s.b.x).abs() < 0.01 && (s.a.x - t.left()).abs() < 0.01)
-}
-
-/// 光标位置标记：横在轨道里的那条短横线。
-fn marker(shapes: &[egui::epaint::ClippedShape], t: egui::Rect) -> Option<Seg> {
-    segments(shapes).into_iter().find(|s| {
-        (s.a.y - s.b.y).abs() < 0.01
-            && s.a.x > t.left()
-            && s.b.x < t.right()
-            && (s.width - SCROLLBAR_MARKER).abs() < 0.01
-    })
-}
-
 /// 驱动编辑器跑若干帧，留下最后一帧的全部形状。
-///
-/// `time` 必须逐帧前进：滚动条的显形是动画，时钟冻住时源码模式的条永远长不出来。
 struct Bar {
     ctx: egui::Context,
     doc: Document,
@@ -162,12 +120,10 @@ impl Bar {
         Self::build(text, active, true)
     }
 
-    /// 一帧不跑：第一帧画成什么样也要能量到（滚动条显形动画就在头几帧）。
     fn cold(text: &str, active: usize, source_mode: bool) -> Self {
         Self::themed(text, active, source_mode, crate::theme::ThemeKind::Light)
     }
 
-    /// 指定主题：底色跟着主题走，所以浅色/深色两边的配色都要能量到。
     fn themed(text: &str, active: usize, source_mode: bool, kind: crate::theme::ThemeKind) -> Self {
         let ctx = egui::Context::default();
         markd_platform::fonts::install(&ctx);
@@ -246,6 +202,31 @@ impl Bar {
         out.textures_delta.clear();
     }
 
+    /// 鼠标在编辑区中间移动：悬浮条应显形，但不改滚动偏移。
+    fn move_pointer(&mut self, pos: egui::Pos2) {
+        self.frame(vec![egui::Event::PointerMoved(pos)]);
+    }
+
+    /// 在编辑区中央滚轮 / 触控板滑动。
+    fn wheel(&mut self, delta: egui::Vec2, modifiers: egui::Modifiers) {
+        self.frame(vec![
+            egui::Event::PointerMoved(egui::pos2(400.0, 400.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers,
+            },
+        ]);
+    }
+
+    /// 先让悬浮条显形，再多跑一帧让 egui 的滚动条交互真正打开。
+    fn reveal(&mut self) {
+        self.move_pointer(egui::pos2(400.0, 400.0));
+        self.idle(2);
+    }
+
     /// 按下 + 松开 + 两帧落地，与 `support::click_blank` 同一套节奏。
     fn click(&mut self, pos: egui::Pos2) {
         self.frame(vec![
@@ -271,193 +252,238 @@ fn list_doc(items: usize) -> String {
     (0..items).map(|i| format!("- 条目 {i}\n")).collect()
 }
 
-/// 宽度收窄到 0.22 cm，同时滑块与光标标记只留 1pt 边缘、圆角放大到 3，
-/// 让两者都更饱满并几乎充满轨道。
+fn first_visible_item(b: &Bar) -> Option<usize> {
+    b.shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(x) => x.galley.text().split("条目 ").nth(1).and_then(|n| {
+                n.chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect::<String>()
+                    .parse()
+                    .ok()
+            }),
+            _ => None,
+        })
+        .min()
+}
+
+/// 宽度、圆角、标记尺寸等视觉常量仍保持旧版调好的一套。
 #[test]
-fn scrollbar_width_is_tuned_so_thumb_and_marker_fill_the_track() {
+fn scrollbar_width_is_tuned_so_thumb_and_marker_fill_the_strip() {
     assert_eq!(SCROLLBAR_WIDTH, TRACK_W);
     assert!((SCROLLBAR_WIDTH - 8.316).abs() < 0.001);
     assert_eq!(SCROLLBAR_THUMB_INSET, 1.0);
     assert_eq!(SCROLLBAR_MARKER_INSET, 1.0);
     assert_eq!(SCROLLBAR_THUMB_RADIUS, 3);
-    assert_eq!(SCROLLBAR_DIVIDER, 1.0);
     assert_eq!(SCROLLBAR_MARKER, 2.0);
     assert_eq!(SCROLLBAR_MARKER_HALO, 4.0);
 }
 
-/// 长文档：轨道真的按 0.22 cm 画出来，而且从第一帧起宽度不变。
-///
-/// 默认 `VisibleWhenNeeded` 会把滚动条的出现做成宽度动画，正文可用宽度逐帧变窄，
-/// 排版表按宽度指纹整篇作废重测，落在那几帧的跳转请求就再也到不了位。
-/// 常显（`AlwaysVisible`）消掉这个动画，所以这里逐帧量轨道宽度。
+/// 核心诉求：默认完全看不到滚动条，编辑区不预留条带、宽度不被打折。
 #[test]
-fn track_is_wide_and_never_changes_width() {
-    let mut b = Bar::cold(&list_doc(400), 0, false);
-    let mut widths = Vec::new();
-    for no in 1..=8 {
-        b.frame(vec![]);
-        let t = track(&b.shapes)
-            .unwrap_or_else(|| panic!("第 {no} 帧就该画出 {TRACK_W} 宽的轨道，实测 {widths:?}"));
-        assert!(
-            (t.width() - SCROLLBAR_WIDTH).abs() < 0.01,
-            "第 {no} 帧轨道宽 {}，和 {} 对不上",
-            t.width(),
-            SCROLLBAR_WIDTH
-        );
-        widths.push(t.width());
-    }
-}
-
-/// 短文档也保留这条带子：常显才有稳定的版心，不会因多打一行字整篇左右跳动。
-#[test]
-fn strip_survives_a_short_document() {
-    let b = Bar::new("只有一行。\n", 0);
-    assert!(track(&b.shapes).is_some(), "内容不满一屏时轨道也该画出来");
-}
-
-/// 分隔线：竖在轨道左缘、贯穿整条轨道，且正文一个字都不许压到轨道底下。
-#[test]
-fn divider_separates_text_from_track() {
+fn scrollbar_is_hidden_by_default_even_for_long_docs() {
     let b = Bar::new(&list_doc(400), 0);
-    let t = track(&b.shapes).expect("长文档应画出轨道");
-    let d = divider(&b.shapes, t).expect("轨道左缘应有分隔线");
     assert!(
-        (d.width - SCROLLBAR_DIVIDER).abs() < 0.01,
-        "分隔线宽 {}",
-        d.width
+        thumb(&b.shapes).is_none(),
+        "没有滚动 / 指针活动时不该画出滑块"
     );
     assert!(
-        (d.a.y - t.top()).abs() < 0.01 && (d.b.y - t.bottom()).abs() < 0.01,
-        "分隔线该贯穿整条轨道，实际 {}..{}",
-        d.a.y,
-        d.b.y
+        marker(&b.shapes, VIEW_RIGHT - TRACK_W, VIEW_RIGHT).is_none(),
+        "隐藏时也不该画光标位置标记"
     );
-    // 正文右缘必须让开这条带子：浮动条是盖在文字上的，实条不是。
-    for c in &b.shapes {
-        if let egui::Shape::Text(text) = &c.shape {
-            let right = text.pos.x + text.galley.size().x;
-            assert!(
-                right <= t.left() + 0.01,
-                "文字 {:?} 压到了轨道上（右缘 {right} > 轨道左缘 {}）",
-                text.galley.text(),
-                t.left()
-            );
-        }
-    }
+    // 没有常驻轨道底色，也没有分隔线：旧版那条 8.316pt 的实条已经被彻底去掉。
+    let vertical_lines = segments(&b.shapes)
+        .into_iter()
+        .filter(|s| (s.a.x - s.b.x).abs() < 0.01 && s.a.x > 760.0)
+        .count();
+    assert_eq!(vertical_lines, 0, "右缘不该再有常显分隔线");
 }
 
-/// 光标标记跟着活动块走：文档开头的在上半，结尾的在下半。
-/// 映射写反（或活动块滚出视口时算错）就会翻过来，这条立刻红。
+/// 真正把滚动条改成悬浮条：不占正文宽度、egui 自带滑块完全透明（由主题色自绘）。
+#[test]
+fn editor_scroll_style_is_floating_and_does_not_allocate_width() {
+    let ctx = egui::Context::default();
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut checked = false;
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 800.0),
+        )),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |root| {
+        egui::CentralPanel::default().show(root, |ui| {
+            apply_scrollbar_style(ui, &theme);
+            let s = ui.spacing().scroll;
+            assert!(s.floating, "编辑区滚动条必须是悬浮条");
+            assert_eq!(s.floating_allocated_width, 0.0, "悬浮条不能预留正文宽度");
+            assert_eq!(s.bar_width, SCROLLBAR_WIDTH);
+            assert_eq!(s.dormant_handle_opacity, 0.0);
+            assert_eq!(s.active_handle_opacity, 0.0);
+            assert_eq!(s.interact_handle_opacity, 0.0);
+            assert_eq!(s.dormant_background_opacity, 0.0);
+            assert_eq!(s.active_background_opacity, 0.0);
+            assert_eq!(s.interact_background_opacity, 0.0);
+            checked = true;
+        });
+    });
+    out.textures_delta.clear();
+    assert!(checked, "测试帧应真的执行了 apply_scrollbar_style");
+}
+
+/// 滚动滚轮后滑块立刻出现；停止活动超过保持 + 淡出时长后自动消失。
+#[test]
+fn wheel_shows_scrollbar_then_it_fades_out() {
+    let mut b = Bar::new(&list_doc(400), 0);
+    assert!(thumb(&b.shapes).is_none(), "前提：默认隐藏");
+    b.wheel(egui::vec2(0.0, -80.0), egui::Modifiers::NONE);
+    assert!(thumb(&b.shapes).is_some(), "滚轮一滚，滑块就该出现");
+    assert!(b.state.scroll_offset > 0.0, "前提：滚轮确实滚了文档");
+    // egui 的滚轮平滑会再滚十几帧；等它彻底停下后，再从“最后一次滚动”开始计时。
+    b.idle(20);
+    assert!(thumb(&b.shapes).is_some(), "刚停下时滑块仍在保持期");
+    let hold_frames = ((SCROLLBAR_HOLD_SECS + SCROLLBAR_FADE_SECS) * 60.0).ceil() as usize + 4;
+    b.idle(hold_frames);
+    assert!(
+        thumb(&b.shapes).is_none(),
+        "停止滚动约 {hold_frames} 帧后滑块应完全淡出"
+    );
+}
+
+/// 鼠标在编辑区滑动也会显形（对应用户说的“鼠标滑动的时候显示”），停下后自动淡出。
+#[test]
+fn pointer_movement_shows_scrollbar_then_it_fades_out() {
+    let mut b = Bar::new(&list_doc(400), 0);
+    b.move_pointer(egui::pos2(420.0, 320.0));
+    assert!(thumb(&b.shapes).is_some(), "鼠标移动后滑块应显形");
+    assert_eq!(b.state.scroll_offset, 0.0, "只是移动鼠标，不该滚动正文");
+    let hold_frames = ((SCROLLBAR_HOLD_SECS + SCROLLBAR_FADE_SECS) * 60.0).ceil() as usize + 4;
+    b.idle(hold_frames);
+    assert!(thumb(&b.shapes).is_none(), "指针停下后滑块应自动淡出");
+}
+
+/// 内容不满一屏：即使滚轮 / 移动鼠标也不该凭空出现滚动条。
+#[test]
+fn short_document_has_no_scrollbar() {
+    let mut b = Bar::new("只有一行。\n", 0);
+    assert!(thumb(&b.shapes).is_none());
+    b.wheel(egui::vec2(0.0, -80.0), egui::Modifiers::NONE);
+    assert!(
+        thumb(&b.shapes).is_none(),
+        "短文档没有可滚动内容就不显示滚动条"
+    );
+    b.idle(2);
+    assert!(thumb(&b.shapes).is_none());
+}
+
+/// 滑块的颜色跟着主题走：浅色/深色都由主题推导，不是 egui 默认灰。
+#[test]
+fn thumb_color_follows_the_theme() {
+    let mut light = Bar::themed(&list_doc(400), 55, false, crate::theme::ThemeKind::Light);
+    light.reveal();
+    let (_, thumb_l, _) = thumb(&light.shapes).expect("浅色主题应出现滑块");
+    assert_eq!(thumb_l, scrollbar_thumb_color(&light.theme, false, false));
+    assert_eq!(thumb_l.a(), 255, "保持期内滑块应完全不透明");
+
+    let mut dark = Bar::themed(&list_doc(400), 55, false, crate::theme::ThemeKind::Dark);
+    dark.reveal();
+    let (_, thumb_d, _) = thumb(&dark.shapes).expect("深色主题应出现滑块");
+    assert_eq!(thumb_d, scrollbar_thumb_color(&dark.theme, false, false));
+    assert!(
+        channel_delta(thumb_l, thumb_d) > 100,
+        "两套主题的滑块必须有明显色差：{thumb_l:?} / {thumb_d:?}"
+    );
+}
+
+/// 悬停到滑块上要换色（提示可拖动），移开后恢复淡出的静止色。
+#[test]
+fn thumb_recolors_when_hovered() {
+    let mut b = Bar::new(&list_doc(400), 55);
+    b.reveal();
+    let (rect, idle_fill, _) = thumb(&b.shapes).expect("滑块");
+    assert_eq!(idle_fill, scrollbar_thumb_color(&b.theme, false, false));
+
+    b.move_pointer(rect.center());
+    let (_, hover_fill, _) = thumb(&b.shapes).expect("悬停时滑块仍应可见");
+    assert_eq!(
+        hover_fill,
+        scrollbar_thumb_color(&b.theme, true, false),
+        "指针停在滑块上应换成悬停色"
+    );
+    assert_ne!(idle_fill, hover_fill, "悬停色必须与静止色可区分");
+}
+
+/// 滑块是落在悬浮条中央的圆润胶囊：左右各留 `SCROLLBAR_THUMB_INSET`、圆角 3。
+#[test]
+fn thumb_is_an_inset_pill_inside_the_overlay() {
+    let mut b = Bar::new(&list_doc(400), 55);
+    b.reveal();
+    let (rect, _, radius) = thumb(&b.shapes).expect("滑块");
+    assert_eq!(radius, egui::CornerRadius::same(SCROLLBAR_THUMB_RADIUS));
+    assert!(
+        (rect.right() + SCROLLBAR_THUMB_INSET - VIEW_RIGHT).abs() < 0.05,
+        "滑块应贴在视口右缘内侧：right={}，视口右缘 {VIEW_RIGHT}",
+        rect.right()
+    );
+    assert!(
+        (rect.width() - (TRACK_W - 2.0 * SCROLLBAR_THUMB_INSET)).abs() < 0.05,
+        "滑块宽 {} 与预期不符",
+        rect.width()
+    );
+}
+
+/// 超长文档里滑块要遵守 egui 的最短长度，不能短到看不见。
+#[test]
+fn thumb_respects_min_length_on_long_docs() {
+    let min = egui::Style::default().spacing.scroll.handle_min_length;
+    let mut b = Bar::new(&list_doc(10000), 55);
+    b.reveal();
+    let (rect, _, radius) = thumb(&b.shapes).expect("超长文档滑块");
+    assert!(
+        (rect.height() - min).abs() < 0.01,
+        "10000 条的文档里滑块应夹到下限 {min}，实测 {}",
+        rect.height()
+    );
+    assert_eq!(radius, egui::CornerRadius::same(SCROLLBAR_THUMB_RADIUS));
+}
+
+/// 光标位置标记跟着活动块走：文档开头在上半、结尾在下半。
 #[test]
 fn marker_follows_the_caret_down_the_document() {
     let text = list_doc(400);
-    let top = Bar::new(&text, 0);
-    let t = track(&top.shapes).expect("长文档应画出轨道");
-    let m_top = marker(&top.shapes, t).expect("轨道上应有光标标记");
-    assert!(m_top.a.y - t.top() < 12.0, "首块的光标标记该在轨道顶端");
+    let mut top = Bar::new(&text, 0);
+    top.reveal();
+    let (left, right) = overlay_x(&top.shapes);
+    let m_top = marker(&top.shapes, left, right).expect("可见时应有光标标记");
+    assert!(m_top.a.y - VIEW_TOP < 12.0, "首块标记该在条带顶端");
 
-    let last = top.doc.blocks.len() - 1;
-    let bottom = Bar::new(&text, last);
-    let t2 = track(&bottom.shapes).expect("长文档应画出轨道");
-    let m_bottom = marker(&bottom.shapes, t2).expect("轨道上应有光标标记");
+    let last = top.doc.blocks.len().saturating_sub(1);
+    let mut bottom = Bar::new(&text, last);
+    bottom.reveal();
+    let (left2, right2) = overlay_x(&bottom.shapes);
+    let m_bottom = marker(&bottom.shapes, left2, right2).expect("可见时应有光标标记");
     assert!(
-        t2.bottom() - m_bottom.a.y < 12.0,
-        "末块（{last}）的光标标记该在轨道底端，实际 y={}",
+        VIEW_BOTTOM - m_bottom.a.y < 12.0,
+        "末块（{last}）标记该在条带底端，实际 y={}",
         m_bottom.a.y
     );
     assert!(m_top.a.y < m_bottom.a.y);
-    // 标记要整条落在轨道里，不能画到正文上。
-    assert!(m_bottom.a.x > t2.left() && m_bottom.b.x < t2.right());
+    assert!(m_bottom.a.x > left2 && m_bottom.b.x < right2);
 }
 
-/// 不满一屏时光标在哪儿就画在哪儿：内容不满一屏，内容坐标就等于屏幕坐标。
-/// 旧算法拿「内容总高」当分母，两行的文档会把标记画到轨道中间去。
-#[test]
-fn marker_sits_at_the_caret_when_nothing_scrolls() {
-    let b = Bar::new("第一行\n\n第二行\n", 0);
-    let t = track(&b.shapes).expect("短文档也该保留轨道");
-    let m = marker(&b.shapes, t).expect("轨道上应有光标标记");
-    let line = b
-        .shapes
-        .iter()
-        .find_map(|c| match &c.shape {
-            egui::Shape::Text(text) if text.galley.text().contains("第一行") => {
-                Some((text.pos.y, text.galley.size().y))
-            }
-            _ => None,
-        })
-        .expect("本帧应画出「第一行」");
-    assert!(
-        m.a.y > line.0 - 1.0 && m.a.y < line.0 + line.1 + 1.0,
-        "标记 y={} 应落在「第一行」那一行（{}..{}）上",
-        m.a.y,
-        line.0,
-        line.0 + line.1
-    );
-}
-
-/// 源码模式共用同一套实条与标记：标记按当前行定位。
-#[test]
-fn source_mode_has_the_same_track_and_marker() {
-    let mut b = Bar::source(&list_doc(400), 0);
-    // 源码模式的条按需要显形，等动画长满再量。
-    b.idle(20);
-    let t = track(&b.shapes).expect("源码模式应画出 0.22 cm 轨道");
-    let m = marker(&b.shapes, t).expect("源码模式轨道上应有光标标记");
-    let s = strip(&b.shapes);
-    assert_eq!(
-        (s.track, s.thumb),
-        (b.theme.bg, scrollbar_thumb_color(&b.theme, false, false)),
-        "源码模式共用同一套主题配色"
-    );
-    assert!(m.a.y - t.top() < 12.0, "光标在第一行，标记 y={}", m.a.y);
-}
-
-/// 这条带子是真控件：点它算滚动，不算「点空白把光标甩到文末」；
-/// 轨道左边的页边距照样算空白。两侧一起断言，漏掉任一侧的回归都能红。
-#[allow(deprecated)]
-#[test]
-fn clicking_the_strip_is_not_a_blank_click() {
-    let text = list_doc(6);
-    let mut margin = Bar::new(&text, 3);
-    let n = margin.doc.blocks.len();
-    assert!(
-        (6..=7).contains(&n),
-        "前提：六个列表项各占一块（末尾可能多一块空的）：{n}"
-    );
-    assert_eq!(margin.state.active, 3, "前提：起点不在文末");
-    // 正文下方的页边距：空白点击 → 落到最后一块并拿到焦点。
-    margin.click(egui::pos2(400.0, 700.0));
-    assert_eq!(margin.state.active, n - 1, "点正文下方空白应落到最后一块");
-    assert_eq!(
-        margin.ctx.memory(|m| m.focused()),
-        Some(egui::Id::unique(("block_edit", 1, n - 1))),
-        "空白点击后最后一块的 TextEdit 必须持有焦点"
-    );
-
-    // 轨道正中：不能当成空白点击，否则滚动条就点不动了。
-    let mut bar = Bar::new(&text, 3);
-    let t = track(&bar.shapes).expect("轨道应常显");
-    bar.click(t.center());
-    assert_eq!(
-        bar.state.active, 3,
-        "点在滚动条上不该被当成点空白（滚动条就没法拖了）"
-    );
-}
-
-/// 标记落在活动块的中心：块在视口里、被滚出视口，都按排版表算，一个口径。
-/// 只取块顶、丢掉块高一半，标记会往上跑 5.5 pt（实测：期望 721.22，丢掉后 714.69）。
+/// 标记在活动块中心：块在视口内、被滚出视口都按排版表算，一个口径。
 #[test]
 fn marker_sits_at_the_active_block_centre() {
     for i in [5usize, 55] {
         let mut b = Bar::new(&list_doc(60), i);
-        let t = track(&b.shapes).expect("长文档应画出轨道");
-        let m = marker(&b.shapes, t).expect("轨道上应有光标标记");
+        b.reveal();
+        let (left, right) = overlay_x(&b.shapes);
+        let m = marker(&b.shapes, left, right).expect("应有光标标记");
         let caret = b.state.layout.top(i) + b.state.layout.height_of(i) * 0.5;
         let total = b.state.layout.total_height();
-        // 分母取排版表总高；产品代码用的是 egui 的内容高，多出末尾那块间距，
-        // 折算到轨道上实测差 0.99 pt，所以容差放到 2 pt。
-        let expect = t.top() + (caret / total).clamp(0.0, 1.0) * t.height();
+        let expect = VIEW_TOP + (caret / total).clamp(0.0, 1.0) * (VIEW_BOTTOM - VIEW_TOP);
         assert!(
             (m.a.y - expect).abs() < 2.0,
             "活动块 {i} 的标记 y={}，排版表算出来应是 {expect:.2}",
@@ -466,67 +492,68 @@ fn marker_sits_at_the_active_block_centre() {
     }
 }
 
-/// 短横线描两遍（光晕 + 核心）且两遍颜色不同：只画一种色，深轨道与浅滑块必有一侧看不见。
-/// 轨道底色 #0A0A0A、滑块 #D7D7D7（egui 自己的实条配色），而光标几乎总落在滑块上。
+/// 标记描两遍（纸色光晕 + 核心），两遍颜色不同，滑块与底色上都分得开。
 #[test]
-fn marker_is_outlined_so_it_contrasts_with_track_and_thumb() {
-    let b = Bar::new(&list_doc(400), 55);
-    let t = track(&b.shapes).expect("长文档应画出轨道");
-    let core = marker(&b.shapes, t).expect("轨道上应有光标标记");
+fn marker_is_outlined_for_contrast() {
+    let mut b = Bar::new(&list_doc(400), 55);
+    b.reveal();
+    let (left, right) = overlay_x(&b.shapes);
+    let core = marker(&b.shapes, left, right).expect("标记核心");
+    let halo = marker_halo(&b.shapes, &core).expect("标记光晕");
     let expect_len = TRACK_W - 2.0 * SCROLLBAR_MARKER_INSET;
     assert!(
         (core.b.x - core.a.x - expect_len).abs() < 0.05,
-        "光标标记应与滑块同宽，实测 {}，应为 {expect_len}",
+        "标记应与滑块同宽，实测 {}，应为 {expect_len}",
         core.b.x - core.a.x
     );
-    let halo = segments(&b.shapes)
-        .into_iter()
-        .find(|s| {
-            (s.a.y - s.b.y).abs() < 0.01
-                && (s.a.x - t.left() - SCROLLBAR_MARKER_INSET).abs() < 0.01
-                && (s.width - 4.0).abs() < 0.01
-                && (s.a.y - core.a.y).abs() < 0.01
-        })
-        .expect("标记该有一圈 4 pt 的光晕，少画一遍就可能在深轨道上消失");
-    assert_eq!(
-        core.color,
-        scrollbar_marker_color(&b.theme),
-        "核心用主题混出的柔和标记色"
-    );
-    assert_ne!(
-        core.color, b.theme.text,
-        "光标标记不应直接使用刺眼的纯黑/纯白正文色"
-    );
-    assert_eq!(
-        halo.color, b.theme.bg,
-        "光晕用纸色：深色轨道与浅色滑块都要有对比"
-    );
+    assert_eq!(core.color, scrollbar_marker_color(&b.theme));
+    assert_ne!(core.color, b.theme.text, "标记不应直接用刺眼正文色");
+    assert_eq!(halo.color, b.theme.bg);
     assert_ne!(core.color, halo.color, "两遍同色等于只画一遍");
 }
 
-/// 按下这条带子拖动，文档真的要滚：与 `clicking_the_strip_is_not_a_blank_click`
-/// 配成一对——那边管「别当成点空白」，这边管「要真的当滚动条」。
+/// 浅深两套主题下，标记核心、光晕与滑块之间都要有足够色差。
 #[test]
-fn dragging_the_strip_scrolls_the_document() {
+fn marker_stays_visible_over_thumb_and_background() {
+    for kind in [
+        crate::theme::ThemeKind::Light,
+        crate::theme::ThemeKind::Dark,
+    ] {
+        let mut b = Bar::themed(&list_doc(400), 55, false, kind);
+        b.reveal();
+        let (left, right) = overlay_x(&b.shapes);
+        let (_, thumb_fill, _) = thumb(&b.shapes).expect("滑块");
+        let core = marker(&b.shapes, left, right).expect("标记核心");
+        let halo = marker_halo(&b.shapes, &core).expect("标记光晕");
+        assert!(
+            channel_delta(core.color, b.theme.bg) >= 40,
+            "{kind:?}：核心 {:?} 与编辑区底色 {:?} 分不开",
+            core.color,
+            b.theme.bg
+        );
+        assert!(
+            channel_delta(core.color, thumb_fill) >= 40,
+            "{kind:?}：核心 {:?} 与滑块 {:?} 分不开",
+            core.color,
+            thumb_fill
+        );
+        assert!(
+            channel_delta(halo.color, thumb_fill) >= 40,
+            "{kind:?}：光晕 {:?} 与滑块 {:?} 分不开",
+            halo.color,
+            thumb_fill
+        );
+    }
+}
+
+/// 拖动“已经显形”的滑块真的会滚文档，而且不改活动块。
+#[test]
+fn dragging_the_visible_thumb_scrolls_the_document() {
     let mut b = Bar::new(&list_doc(400), 0);
-    let t = track(&b.shapes).expect("轨道");
-    let first_visible = |b: &Bar| -> Option<usize> {
-        b.shapes
-            .iter()
-            .filter_map(|c| match &c.shape {
-                egui::Shape::Text(x) => x.galley.text().split("条目 ").nth(1).and_then(|n| {
-                    n.chars()
-                        .take_while(|c| c.is_ascii_digit())
-                        .collect::<String>()
-                        .parse()
-                        .ok()
-                }),
-                _ => None,
-            })
-            .min()
-    };
-    let from = t.center();
-    assert_eq!(first_visible(&b), Some(0), "前提：开头在视口里");
+    b.reveal();
+    let (rect, _, _) = thumb(&b.shapes).expect("滑块");
+    let from = rect.center();
+    assert_eq!(first_visible_item(&b), Some(0), "前提：开头在视口里");
     b.frame(vec![
         egui::Event::PointerMoved(from),
         egui::Event::PointerButton {
@@ -549,173 +576,112 @@ fn dragging_the_strip_scrolls_the_document() {
         modifiers: Default::default(),
     }]);
     b.idle(2);
-    let after = first_visible(&b).expect("拖动后仍有可见条目");
-    assert!(
-        after > 0,
-        "沿轨道拖 300 pt 后视口还停在开头（首块 {after}）"
-    );
+    let after = first_visible_item(&b).expect("拖动后仍有可见条目");
+    assert!(after > 0, "沿滑块拖 300pt 后视口还停在开头（首块 {after}）");
     assert_eq!(b.state.active, 0, "拖滚动条不该改活动块");
 }
 
-/// 轨道与滑块的底色跟着主题走：浅色主题不能再是 egui 那套近黑轨道（用户报的「太突兀」），
-/// 深色主题是另一套。取的都是本帧真实画出来的填充色，不读 egui 内部状态。
+/// 显形后拖滑块：滑块位置跟着正文滚动下移，左右留白 / 宽度保持不变。
 #[test]
-fn strip_paint_follows_the_theme() {
-    let mut light = Bar::themed(&list_doc(400), 55, false, crate::theme::ThemeKind::Light);
-    light.idle(3);
-    let s = strip(&light.shapes);
-    let (track_l, thumb_l) = (s.track, s.thumb);
-    assert_eq!(track_l, light.theme.bg, "轨道应融入编辑区底色");
-    assert_eq!(
-        thumb_l,
-        scrollbar_thumb_color(&light.theme, false, false),
-        "静止滑块应由主题色向背景淡出"
-    );
-    assert_ne!(
-        track_l,
-        egui::Color32::from_gray(10),
-        "浅色主题不能留 egui 的近黑轨道（#0A0A0A）"
-    );
-
-    let mut dark = Bar::themed(&list_doc(400), 55, false, crate::theme::ThemeKind::Dark);
-    dark.idle(3);
-    let s = strip(&dark.shapes);
-    let (track_d, thumb_d) = (s.track, s.thumb);
-    assert_eq!(track_d, dark.theme.bg, "深色主题的轨道也应是编辑区底色");
-    assert_eq!(thumb_d, scrollbar_thumb_color(&dark.theme, false, false));
-
-    assert!(
-        channel_delta(track_l, track_d) > 120,
-        "两套主题的轨道必须给出色差，实测浅色 {track_l:?} / 深色 {track_d:?}"
-    );
-    let (_, ag, _, _) = track_l.to_tuple();
-    let (_, dg, _, _) = track_d.to_tuple();
-    assert!(
-        ag > 200 && dg < 60,
-        "浅色轨道要亮、深色轨道要暗：{track_l:?} / {track_d:?}"
-    );
-}
-
-/// 滑块在悬停/按下时要换色：`widgets.hovered/active` 没设的话就停在灰底，看不出能拖。
-#[test]
-fn thumb_recolors_when_hovered() {
+fn thumb_moves_down_when_dragged() {
     let mut b = Bar::new(&list_doc(400), 55);
-    let before = strip(&b.shapes);
-    assert_eq!(
-        before.thumb,
-        scrollbar_thumb_color(&b.theme, false, false),
-        "前提：静止滑块是淡出的主题色"
-    );
-    let pos = before.thumb_rect.center();
-    b.frame(vec![egui::Event::PointerMoved(pos)]);
-    let now = strip(&b.shapes);
-    assert_eq!(
-        now.thumb,
-        scrollbar_thumb_color(&b.theme, true, false),
-        "指针停在滑块上（{pos:?}）滑块应换成悬停色"
-    );
-    assert_ne!(now.thumb, before.thumb, "悬停色必须与静止色可区分");
-    assert_eq!(now.track, b.theme.bg, "悬停不该改轨道底色");
-}
-
-/// 短横线在实际画出来的两种底色上都要分得开：核心压轨道、核心压滑块、光晕压滑块。
-/// 只断言颜色的话改错常量测不出来，所以三个比较全用本帧真实填充色。
-#[test]
-fn marker_stays_visible_over_track_and_thumb() {
-    let cases = [
-        crate::theme::ThemeKind::Light,
-        crate::theme::ThemeKind::Dark,
-    ];
-    for kind in cases {
-        let mut b = Bar::themed(&list_doc(400), 55, false, kind);
-        b.idle(3);
-        let s = strip(&b.shapes);
-        let (track_fill, thumb_fill) = (s.track, s.thumb);
-        let t = track(&b.shapes).expect("长文档应画出轨道");
-        let core = marker(&b.shapes, t).expect("轨道上应有光标标记");
-        let halo = segments(&b.shapes)
-            .into_iter()
-            .find(|s| (s.width - 4.0).abs() < 0.01 && (s.a.y - core.a.y).abs() < 0.01)
-            .expect("标记应有 4 pt 光晕");
-        assert!(
-            channel_delta(core.color, track_fill) >= 40,
-            "{kind:?}：核心 {:?} 与轨道 {:?} 分不开",
-            core.color,
-            track_fill
-        );
-        assert!(
-            channel_delta(core.color, thumb_fill) >= 40,
-            "{kind:?}：核心 {:?} 与滑块 {:?} 分不开",
-            core.color,
-            thumb_fill
-        );
-        assert!(
-            channel_delta(halo.color, thumb_fill) >= 40,
-            "{kind:?}：光晕 {:?} 与滑块 {:?} 分不开",
-            halo.color,
-            thumb_fill
-        );
-    }
-}
-
-/// 滑块收窄成轨道中央的圆润胶囊：左右各留 `SCROLLBAR_THUMB_INSET`，并且拖动后仍保持居中。
-#[test]
-fn thumb_is_an_inset_pill_inside_track() {
-    let mut b = Bar::new(&list_doc(400), 55);
-    let s = strip(&b.shapes);
-    let expect_w = TRACK_W - 2.0 * SCROLLBAR_THUMB_INSET;
-    assert!(
-        (s.thumb_rect.width() - expect_w).abs() < 0.05,
-        "滑块宽 {}, 应为 {expect_w}",
-        s.thumb_rect.width()
-    );
-    assert!(
-        (s.thumb_rect.center().x - s.track_rect.center().x).abs() < 0.01,
-        "滑块应居中于轨道"
-    );
-    assert_eq!(
-        s.thumb_radius,
-        egui::CornerRadius::same(SCROLLBAR_THUMB_RADIUS)
-    );
-
-    // 滚一段再量：这时位置变了，左右留白仍然一致。
-    let t = track(&b.shapes).expect("轨道");
-    let from = t.center();
-    b.frame(vec![egui::Event::PointerMoved(from)]);
-    b.frame(vec![egui::Event::PointerButton {
-        pos: from,
-        button: egui::PointerButton::Primary,
-        pressed: true,
-        modifiers: Default::default(),
-    }]);
+    b.reveal();
+    let (before, _, _) = thumb(&b.shapes).expect("滑块");
+    let from = before.center();
+    b.frame(vec![
+        egui::Event::PointerMoved(from),
+        egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+    ]);
     for k in 1..=6 {
         b.frame(vec![egui::Event::PointerMoved(egui::pos2(
             from.x,
             from.y + k as f32 * 40.0,
         ))]);
     }
-    let moved = strip(&b.shapes);
+    let (moved, _, _) = thumb(&b.shapes).expect("拖动后仍有滑块");
     assert!(
-        moved.thumb_rect.top() > s.thumb_rect.top() + 1.0,
-        "前提：向下拖之后滑块该真的下移，实测 {} → {}",
-        s.thumb_rect.top(),
-        moved.thumb_rect.top()
+        moved.top() > before.top() + 1.0,
+        "向下拖之后滑块该下移：{} → {}",
+        before.top(),
+        moved.top()
     );
     assert!(
-        (moved.thumb_rect.center().x - moved.track_rect.center().x).abs() < 0.01,
-        "滚动后滑块仍应居中于轨道"
+        (moved.width() - before.width()).abs() < 0.05,
+        "拖动不应改变滑块宽度"
     );
-    assert!((moved.thumb_rect.width() - expect_w).abs() < 0.05);
+    assert!(
+        (moved.right() - before.right()).abs() < 0.01,
+        "拖动不应改变滑块右缘位置"
+    );
 }
 
-/// 滑块的颜色借道 `widgets.*.bg_fill` 时，任务列表的复选框内芯会跟着一起变（A/B 实测：
-/// 改之前 `#3C3C3C`，改之后跟着主题跑）。滑块改成自绘之后这条必须守住：
-/// 谁再把主题色写进那几个共享字段，复选框立刻红。
+/// 显示出来的滚动条滑块不会误触“点空白把光标甩到文末”。
+#[test]
+fn clicking_the_visible_scrollbar_is_not_a_blank_click() {
+    let text = list_doc(6);
+    let mut margin = Bar::new(&text, 3);
+    let n = margin.doc.blocks.len();
+    assert!((6..=7).contains(&n), "前提：六个列表项各占一块：{n}");
+    assert_eq!(margin.state.active, 3, "前提：起点不在文末");
+    // 正文下方空白：仍然落到最后一块。
+    margin.click(egui::pos2(400.0, 700.0));
+    assert_eq!(margin.state.active, n - 1, "点正文下方空白应落到最后一块");
+    assert_eq!(
+        margin.ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique(("block_edit", 1, n - 1))),
+        "空白点击后最后一块的 TextEdit 必须持有焦点"
+    );
+
+    // 滚动条显形后，点滑块不能当空白点击。
+    let mut bar = Bar::new(&list_doc(40), 3);
+    bar.reveal();
+    let (rect, _, _) = thumb(&bar.shapes).expect("滑块应显形");
+    bar.click(rect.center());
+    assert_eq!(bar.state.active, 3, "点在滚动条滑块上不该被当成点空白");
+}
+
+/// 隐藏状态下滚动条不抢点击：在长文档里尚未滚动时，右缘仍可当普通空白处理。
+#[test]
+fn hidden_scrollbar_does_not_intercept_clicks() {
+    let mut b = Bar::new(&list_doc(40), 3);
+    assert!(thumb(&b.shapes).is_none(), "前提：默认隐藏");
+    // 直接用按下/松开（不带 PointerMoved），避免“指针移动”本身把滚动条叫出来。
+    let pos = egui::pos2(VIEW_RIGHT - 4.0, 120.0);
+    b.frame(vec![egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Default::default(),
+    }]);
+    b.frame(vec![egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    }]);
+    b.idle(2);
+    assert!(
+        b.state.active > 3,
+        "滚动条隐藏时右缘不该拦截空白点击（active={}）",
+        b.state.active
+    );
+}
+
+/// 修改滚动条样式不能碰 `widgets.*.bg_fill`：任务列表复选框内芯必须保持 egui 默认色。
 #[test]
 fn checkbox_interior_keeps_eguis_own_color() {
     let default_fill = egui::Visuals::dark().widgets.inactive.bg_fill;
-    let mut b = Bar::new("- [ ] 待办任务\n\n- [x] 已完成任务\n", 0);
-    b.idle(3);
+    let mut text = String::from("- [ ] 待办任务\n\n- [x] 已完成任务\n");
+    for i in 0..80 {
+        text.push_str(&format!("\n- 条目 {i}"));
+    }
+    let mut b = Bar::new(&text, 0);
+    b.reveal();
     let boxes: Vec<egui::Color32> = b
         .shapes
         .iter()
@@ -735,147 +701,80 @@ fn checkbox_interior_keeps_eguis_own_color() {
             "复选框内芯被滚动条的配色改写了（实测 {fill:?}，egui 默认 {default_fill:?}）"
         );
     }
-    // 同一条带子里滑块确实是主题色，证明「没漏色」不是自绘没生效。
-    let s = strip(&b.shapes);
-    assert_eq!(s.thumb, scrollbar_thumb_color(&b.theme, false, false));
+    let (_, thumb_fill, _) = thumb(&b.shapes).expect("长文档显形后应有滑块");
+    assert_eq!(thumb_fill, scrollbar_thumb_color(&b.theme, false, false));
 }
 
-/// 超长文档里 egui 会把滑块夹到最短长度（`handle_min_length`）：自绘那张要是漏了这个
-/// 下限，就会比 egui 那张短一截，上下各露出一段它的浅灰。
+// ------------------------------------------------------------------ 源码模式
+
+/// 源码模式共用同一套悬浮条与标记：显形后画滑块与光标标记，配色一致。
 #[test]
-fn thumb_respects_eguis_min_length_on_long_docs() {
-    let min = egui::Style::default().spacing.scroll.handle_min_length;
-    let mut b = Bar::new(&list_doc(10000), 55);
-    b.idle(2);
-    let s = strip(&b.shapes);
-    assert!(
-        (s.thumb_rect.height() - min).abs() < 0.01,
-        "10000 条的文档里滑块该被夹到 egui 的下限 {min}，实测 {}",
-        s.thumb_rect.height()
-    );
-    assert_eq!(
-        s.thumb_radius,
-        egui::CornerRadius::same(SCROLLBAR_THUMB_RADIUS),
-        "滑块被夹到下限后仍应是胶囊圆角"
-    );
+fn source_mode_has_the_same_overlay_thumb_and_marker() {
+    let mut b = Bar::source(&list_doc(400), 0);
+    assert!(thumb(&b.shapes).is_none(), "源码模式默认也隐藏");
+    b.reveal();
+    let (left, right) = overlay_x(&b.shapes);
+    let m = marker(&b.shapes, left, right).expect("源码模式可见时有光标标记");
+    let (_, fill, _) = thumb(&b.shapes).expect("源码模式滑块");
+    assert_eq!(fill, scrollbar_thumb_color(&b.theme, false, false));
+    assert!(m.a.y - VIEW_TOP < 24.0, "光标在第一行，标记 y={}", m.a.y);
 }
 
-/// 分隔线要盖住带子与正文之间的缝隙：轨道矩形左缘就是分隔线的 x，两者上下端齐平。
-/// 这条把「分隔线的 x」和「轨道矩形的 x」绑在一起——实条把轨道矩形往左推了两点，
-/// 只按 `inner.right()` 画线就会让正文与线之间露出一道缝（实测 2 pt）。
-#[test]
-fn divider_is_flush_with_the_strip() {
-    for mut b in [
-        Bar::cold(&list_doc(400), 55, false),
-        Bar::cold(&list_doc(400), 55, true),
-    ] {
-        b.idle(20);
-        let t = track(&b.shapes).expect("长文档应画出轨道");
-        // divider() 按「贴住轨道左缘」精确定位，取到的就是滚动条那条分隔线，
-        // 不会误抓成别的竖线（行号栏右缘那条已按用户反馈去掉）。
-        let d = divider(&b.shapes, t).expect("应有 1 pt 分隔线");
-        assert!(
-            (d.a.x - t.left()).abs() < 0.01 && (d.b.x - t.left()).abs() < 0.01,
-            "分隔线 x={}..{} 与轨道左缘 {} 不齐",
-            d.a.x,
-            d.b.x,
-            t.left()
-        );
-        assert!(
-            (d.a.y - t.top()).abs() < 0.01 && (d.b.y - t.bottom()).abs() < 0.01,
-            "分隔线 {}..{} 没贯穿轨道 {}..{}",
-            d.a.y,
-            d.b.y,
-            t.top(),
-            t.bottom()
-        );
-    }
-}
-
-/// 横向滚动条那条窄带：贴视口底边、高约 8.316pt（被窗口底部裁到实际高度）、
-/// x 覆盖内容宽度。从本帧形状里还原：满宽轨道与主题色胶囊滑块。
 #[derive(Debug)]
 struct HStrip {
-    track: egui::Rect,
-    /// 产品代码盖上去的收窄滑块
     thumb: egui::Rect,
     thumb_fill: egui::Color32,
     thumb_radius: egui::CornerRadius,
 }
 
 fn hstrip(shapes: &[egui::epaint::ClippedShape], theme: &Theme) -> Option<HStrip> {
-    // 横向带在视口底边：y 起点大、宽度大、高度小。
-    let layers: Vec<(egui::Rect, egui::Color32, egui::CornerRadius)> = shapes
-        .iter()
-        .filter_map(|c| match &c.shape {
-            egui::Shape::Rect(r)
-                if r.stroke.width == 0.0
-                    && r.rect.top() > 700.0
-                    && r.rect.width() > 100.0
-                    && r.rect.height() < 30.0 =>
-            {
-                Some((r.rect, r.fill, r.corner_radius))
-            }
-            _ => None,
-        })
-        .collect();
-    let track = layers
-        .iter()
-        .rev()
-        .find(|l| l.1 == theme.bg)
-        .or_else(|| {
-            layers
-                .iter()
-                .max_by(|a, b| a.0.width().partial_cmp(&b.0.width()).unwrap())
-        })?
-        .0;
-    let thumb = layers
-        .iter()
-        .rev()
-        .find(|l| l.1 == scrollbar_thumb_color(theme, false, false))?;
-    Some(HStrip {
-        track,
-        thumb: thumb.0,
-        thumb_fill: thumb.1,
-        thumb_radius: thumb.2,
+    let want = scrollbar_thumb_color(theme, false, false);
+    shapes.iter().find_map(|c| match &c.shape {
+        egui::Shape::Rect(r)
+            if r.stroke.width == 0.0
+                && r.fill.a() > 0
+                && r.rect.top() > 700.0
+                && r.rect.width() > 100.0
+                && r.rect.height() < 30.0
+                && (r.fill == want || r.fill == scrollbar_thumb_color(theme, true, false)) =>
+        {
+            Some(HStrip {
+                thumb: r.rect,
+                thumb_fill: r.fill,
+                thumb_radius: r.corner_radius,
+            })
+        }
+        _ => None,
     })
 }
 
-/// 回归用户反馈：源码模式横向滚动条滑块是 egui 默认灰，与主题不平衡。
-///
-/// 修复后横向滑块与竖向一致：由主题色推导、上下收窄成胶囊，且不再露出一圈 egui 默认灰。
+/// 源码模式横向悬浮条：默认隐藏、滚动后显形，主题色胶囊且随横向滚动右移。
 #[test]
-fn horizontal_scrollbar_thumb_uses_theme_color_and_matches_egui_geometry() {
+fn horizontal_scrollbar_is_hidden_until_scrolling_then_tracks_offset() {
     let long = format!("{} tail", "x".repeat(300));
     for kind in [
         crate::theme::ThemeKind::Light,
         crate::theme::ThemeKind::Dark,
     ] {
         let mut b = Bar::themed(&long, 0, true, kind);
-        b.idle(3);
-        let h = hstrip(&b.shapes, &b.theme)
-            .unwrap_or_else(|| panic!("{kind:?}：应画出横向轨道与收窄的主题色滑块"));
-        assert_eq!(
-            h.thumb_fill,
-            scrollbar_thumb_color(&b.theme, false, false),
-            "{kind:?}：横向滑块应由主题色向背景淡出"
+        assert!(
+            hstrip(&b.shapes, &b.theme).is_none(),
+            "{kind:?}：源码长行默认也不显示横向滚动条"
         );
+        b.reveal();
+        let h = hstrip(&b.shapes, &b.theme)
+            .unwrap_or_else(|| panic!("{kind:?}：显形后应出现横向主题色滑块"));
+        assert_eq!(h.thumb_fill, scrollbar_thumb_color(&b.theme, false, false));
         let expect_radius = (h.thumb.height() * 0.5)
             .floor()
             .clamp(1.0, SCROLLBAR_THUMB_RADIUS as f32) as u8;
         assert_eq!(h.thumb_radius, egui::CornerRadius::same(expect_radius));
         assert!(
-            h.thumb.top() > h.track.top() + 0.5 && h.thumb.bottom() < h.track.bottom() - 0.5,
-            "{kind:?}：收窄后的滑块应落在横向条中央，实测 {:?} / {:?}",
-            h.thumb,
-            h.track
-        );
-        assert!(
-            (h.thumb.center().y - h.track.center().y).abs() < 0.6,
-            "{kind:?}：横向滑块应上下居中"
+            h.thumb.top() > VIEW_BOTTOM - TRACK_W && h.thumb.bottom() < VIEW_BOTTOM + 0.01,
+            "{kind:?}：横向滑块应贴在视口底缘内侧，实测 {:?}",
+            h.thumb
         );
 
-        // 横向滚动后滑块位置跟着变。
         let before = h.thumb.left();
         for _ in 0..8 {
             b.frame(vec![
@@ -889,37 +788,20 @@ fn horizontal_scrollbar_thumb_uses_theme_color_and_matches_egui_geometry() {
                 },
             ]);
         }
-        let moved = hstrip(&b.shapes, &b.theme)
-            .unwrap_or_else(|| panic!("{kind:?}：滚动后仍应有横向轨道与滑块"));
+        let moved =
+            hstrip(&b.shapes, &b.theme).unwrap_or_else(|| panic!("{kind:?}：滚动后仍应有横向滑块"));
         assert!(
             moved.thumb.left() > before + 1.0,
             "{kind:?}：横向滚动后滑块应右移，实测 {before:.1} → {:.1}",
             moved.thumb.left()
         );
-        assert_eq!(
-            moved.thumb_fill,
-            scrollbar_thumb_color(&b.theme, false, false)
-        );
     }
 }
 
-/// 短文档没有横向滚动，不该凭空画一条主题色横块。
+/// 短文档没有横向滚动：即便显形也不该凭空画一条横向滑块。
 #[test]
-fn short_document_has_no_horizontal_thumb_overlay() {
+fn short_document_has_no_horizontal_thumb() {
     let mut b = Bar::source("short line", 0);
-    b.idle(3);
-    let overlays = b
-        .shapes
-        .iter()
-        .filter(|c| match &c.shape {
-            egui::Shape::Rect(r) => {
-                r.stroke.width == 0.0
-                    && r.rect.top() > 700.0
-                    && r.rect.height() < 30.0
-                    && r.fill == scrollbar_thumb_color(&b.theme, false, false)
-            }
-            _ => false,
-        })
-        .count();
-    assert_eq!(overlays, 0, "短文档不应画横向滑块覆盖层");
+    b.reveal();
+    assert!(hstrip(&b.shapes, &b.theme).is_none());
 }

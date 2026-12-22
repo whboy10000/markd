@@ -121,52 +121,134 @@ pub(super) fn source_font_size(theme: &Theme) -> f32 {
     theme.mono
 }
 
-/// 编辑区竖向滚动条宽度：0.22 cm（仓库口径 1 cm ≈ 37.8 pt，与 `app` 里标题栏尺寸的注释同一换算）。
+/// 编辑区悬浮滚动条的宽度：0.22 cm（仓库口径 1 cm ≈ 37.8 pt）。
 ///
-/// egui 默认是 10pt 的浮动条（`ScrollStyle::floating()`）：不占正文宽度，静止时
-/// 底色与滑块的透明度都是 0，要悬停才显形，用户看不出文档有多长、自己滚到哪儿了。
-/// 这里换成常显的实条，并在其上加分隔线与光标位置标记。
+/// 参照网页里的原生悬浮滚动条：默认完全不显示、不占正文宽度，只有滚动（滚轮 /
+/// 触控板滑动）或鼠标移动时才淡入一条胶囊滑块，停止操作后自动淡出。滚动条浮在
+/// 内容右缘，因此编辑区可用宽度比“常显实条”多出这 8.316 pt。
 pub(super) const SCROLLBAR_WIDTH: f32 = 0.22 * 37.8;
 
-/// 正文与滚动条之间的分隔线宽度。
-pub(super) const SCROLLBAR_DIVIDER: f32 = 1.0;
-
-/// 滑块在轨道内的左右留白：轨道略收窄后，滑块只留 1pt 呼吸缝，视觉上几乎充满轨道。
+/// 滑块在悬浮条区域内的左右留白：只留 1pt 呼吸缝，视觉上几乎充满整条。
 pub(super) const SCROLLBAR_THUMB_INSET: f32 = 1.0;
 
-/// 光标位置标记两端距轨道边缘的留白：标记与滑块同宽，不再是一条小短线。
+/// 光标位置标记两端距条边缘的留白：标记与滑块同宽。
 pub(super) const SCROLLBAR_MARKER_INSET: f32 = 1.0;
 
-/// 滑块在轨道里的圆角半径（加宽后仍是半圆胶囊的两端）。
+/// 滑块圆角半径（加宽后仍是半圆胶囊的两端）。
 pub(super) const SCROLLBAR_THUMB_RADIUS: u8 = 3;
 
-/// 光标位置标记的线宽（横穿轨道的一条短横线）。
+/// 光标位置标记的线宽（横穿滚动条的一条短横线）。
 pub(super) const SCROLLBAR_MARKER: f32 = 2.0;
 
-/// 标记外圈光晕的线宽：比核心粗一档，让短横线在深色轨道与浅色滑块上都看得见。
+/// 标记外圈光晕的线宽：比核心粗一档，让短横线在浅色/深色主题里都看得见。
 pub(super) const SCROLLBAR_MARKER_HALO: f32 = SCROLLBAR_MARKER + 2.0;
 
-/// 把编辑区这一层的滚动条样式设成实条：不浮动、不占额外边距，宽度 [`SCROLLBAR_WIDTH`]，
-/// 轨道底色跟着主题走。
+/// 滚动/移动停止后滑块保持完全可见的时长（秒）。
+pub(super) const SCROLLBAR_HOLD_SECS: f64 = 0.75;
+
+/// 随后淡出的时长（秒）。两者之和就是一次活动到完全隐藏的总时间。
+pub(super) const SCROLLBAR_FADE_SECS: f64 = 0.25;
+
+/// 把编辑区这一层的滚动条样式设成悬浮条：不占正文宽度、不参与排版，
+/// 且 egui 自带的滑块 / 轨道透明度全部置 0，由 [`paint_scrollbar_marks`]
+/// 按“滚动时才显示”的节奏自绘主题色胶囊。
 ///
 /// 只改这一层 `ui` 的 style，因此设置弹窗、侧栏、终端的滚动条不受影响。
 pub(super) fn apply_scrollbar_style(ui: &mut egui::Ui, theme: &Theme) {
     let s = &mut ui.spacing_mut().scroll;
-    s.floating = false;
+    s.floating = true;
+    s.floating_allocated_width = 0.0;
     s.bar_width = SCROLLBAR_WIDTH;
+    s.floating_width = SCROLLBAR_WIDTH;
     s.bar_inner_margin = 0.0;
     s.bar_outer_margin = 0.0;
+    s.foreground_color = false;
+    // 自绘滑块盖住 egui 那张；把它的所有透明度压到 0，避免默认灰滑出来。
+    s.dormant_background_opacity = 0.0;
+    s.active_background_opacity = 0.0;
+    s.interact_background_opacity = 0.0;
+    s.dormant_handle_opacity = 0.0;
+    s.active_handle_opacity = 0.0;
+    s.interact_handle_opacity = 0.0;
 
-    // 本 app 从不设 `Visuals`（只设 `clear_color`），所以 egui 的滚动条永远是深色那套：
-    // 轨道走 `extreme_bg_color`（实测深色为 `#0A0A0A`），浅色主题下就是一根黑条，很突兀。
-    // 轨道改成编辑区底色：整条滚动条带子融进正文，只留下收窄的胶囊滑块与很浅的分隔线。
-    // 编辑区子树里读 `extreme_bg_color` 的只有滚动条——段落的 TextEdit 用
-    // `Frame::NONE` 或自带 `fill`，没有进度条，也没有 `Frame::canvas`。
-    //
-    // 滑块**不能**这样改：它的颜色在 `widgets.{inactive,hovered,active}.bg_fill`，而任务列表
-    // 的复选框内芯读同一个字段（A/B 实测：改之前 `#3C3C3C`，改之后跟着变成主题色）。
-    // 所以滑块留给 `paint_scrollbar_marks` 自己盖。
+    // egui 内部的轨道底色（opacity=0 时画不出墨，但仍设成主题底色，防止后续
+    // 主题调整时又冒出近黑条）；滑块颜色字段不能改——任务列表复选框共用。
     ui.visuals_mut().extreme_bg_color = theme.bg;
+}
+
+/// 记录“最近发生了滚动 / 指针移动”，刷新悬浮滚动条的显示时间。
+///
+/// `rect` 是编辑区矩形：只有指针在编辑区里移动或滚轮在编辑区上滚动才算数，
+/// 不会因为点了工具条或侧栏滚轮把正文的滚动条叫出来。
+pub(super) fn note_scrollbar_activity(
+    state: &mut EditorState,
+    ctx: &egui::Context,
+    rect: egui::Rect,
+    now: f64,
+) {
+    let pointer_now = ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
+    let inside = pointer_now.is_some_and(|p| rect.contains(p));
+    let pointer_moved = inside && pointer_now != state.scrollbar_last_pointer;
+    state.scrollbar_last_pointer = pointer_now;
+    // 只认原始滚轮事件：egui 的 `smooth_scroll_delta` 在指针不动时可能保留
+    // 一点平滑余量，用它判活动会让滚动条永远不淡出。
+    let wheeled = inside
+        && ctx.input(|i| {
+            i.events.iter().any(|e| match e {
+                egui::Event::MouseWheel { delta, .. } => *delta != egui::Vec2::ZERO,
+                _ => false,
+            })
+        });
+    // 正在按住拖条时即使指针暂时不动也保持可见；隐藏状态下点右缘不算拖条，
+    // 仍按普通空白点击处理。
+    let was_visible = state
+        .scrollbar_active_at
+        .is_some_and(|t| now - t <= SCROLLBAR_HOLD_SECS + SCROLLBAR_FADE_SECS);
+    let dragging_bar = was_visible
+        && ctx.input(|i| {
+            i.pointer.primary_down()
+                && i.pointer.interact_pos().is_some_and(|p| {
+                    rect.contains(p)
+                        && (p.x >= rect.right() - SCROLLBAR_WIDTH
+                            || p.y >= rect.bottom() - SCROLLBAR_WIDTH)
+                })
+        });
+    if pointer_moved || wheeled || dragging_bar {
+        state.scrollbar_active_at = Some(now);
+    }
+}
+
+/// 比较本帧滚动偏移与上一帧：键盘翻页、大纲跳转、程序化 scroll_to 等不经过
+/// 滚轮也会改变偏移，同样让滚动条露一下。
+pub(super) fn note_scrollbar_offset(state: &mut EditorState, offset: egui::Vec2, now: f64) {
+    if let Some(prev) = state.scrollbar_seen_offset
+        && (offset - prev).length_sq() > 0.25
+    {
+        state.scrollbar_active_at = Some(now);
+    }
+    state.scrollbar_seen_offset = Some(offset);
+}
+
+/// 悬浮滚动条当前透明度：活动后保持 [`SCROLLBAR_HOLD_SECS`]，再用
+/// [`SCROLLBAR_FADE_SECS`] 线性淡出。淡出期间主动请求重绘，时钟不冻住。
+pub(super) fn scrollbar_opacity(state: &mut EditorState, now: f64, ctx: &egui::Context) -> f32 {
+    let Some(last) = state.scrollbar_active_at else {
+        return 0.0;
+    };
+    let elapsed = (now - last).max(0.0);
+    let total = SCROLLBAR_HOLD_SECS + SCROLLBAR_FADE_SECS;
+    if elapsed >= total {
+        state.scrollbar_active_at = None;
+        return 0.0;
+    }
+    if elapsed <= SCROLLBAR_HOLD_SECS {
+        let wait = (SCROLLBAR_HOLD_SECS - elapsed).max(0.001);
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        1.0
+    } else {
+        ctx.request_repaint();
+        ((1.0 - (elapsed - SCROLLBAR_HOLD_SECS) / SCROLLBAR_FADE_SECS).clamp(0.0, 1.0)) as f32
+    }
 }
 
 /// 滑块颜色：静止时把次要文字色向背景淡出一档，悬停清晰一点，按下再深一点；
@@ -182,18 +264,14 @@ pub(super) fn scrollbar_thumb_color(theme: &Theme, hovered: bool, active: bool) 
 }
 
 /// 光标位置标记的颜色：用主题的次要文字色向正文色混一点，而不是直接用纯黑/纯白。
-///
-/// 轨道上的短横线只是「当前光标大约在文档哪里」的弱提示，直接拿 `theme.text`
-/// 会在浅色主题里变成一根刺眼的黑杠、在深色主题里变成刺眼的白杠；混入 `theme.dim`
-/// 后两端主题都能保持柔和但仍能与轨道、滑块区分。
 pub(super) fn scrollbar_marker_color(theme: &Theme) -> egui::Color32 {
     theme.dim.lerp_to_gamma(theme.text, 0.3)
 }
 
-/// 在滚动条那条窄带上画三样东西：滑块的主题色、与正文之间的分隔线、光标在整篇文档里的位置。
+/// 在编辑区右缘的悬浮条区域里画滑块与光标位置标记。
 ///
-/// `caret_y` 与 `offset_y` 都是**内容坐标系**里的 y（0 = 文档顶部），由调用方算好交进来：
-/// 坐标换算与「光标在哪、滚到哪儿」的判定分开，这里才只是在窄带上描几笔。
+/// 不再画常驻轨道底色和分隔线：滚动条浮在正文右缘，默认透明、不占正文宽度。
+/// `opacity` 由 [`scrollbar_opacity`] 给出；为 0 时调用方根本不会进来。
 pub(super) fn paint_scrollbar_marks(
     ui: &egui::Ui,
     theme: &Theme,
@@ -201,21 +279,15 @@ pub(super) fn paint_scrollbar_marks(
     total_h: f32,
     offset_y: f32,
     caret_y: f32,
+    opacity: f32,
 ) {
-    let left = inner.right();
-    let right = left + ui.spacing().scroll.bar_width;
-    // 轨道底色与编辑区一致；先整条盖掉 egui 默认滑块（共享字段不能改），再画收窄胶囊。
+    if opacity <= 0.0 {
+        return;
+    }
+    // 浮在视口右缘内侧：与 egui 浮动滚动条的交互区（outer_rect 右缘）对齐。
     let strip = egui::Rect::from_min_max(
-        egui::pos2(left, inner.top()),
-        egui::pos2(right, inner.bottom()),
-    );
-    ui.painter().rect_filled(strip, 0, theme.bg);
-    ui.painter().line_segment(
-        [
-            egui::pos2(left, inner.top()),
-            egui::pos2(left, inner.bottom()),
-        ],
-        egui::Stroke::new(SCROLLBAR_DIVIDER, theme.border),
+        egui::pos2(inner.right() - SCROLLBAR_WIDTH, inner.top()),
+        egui::pos2(inner.right(), inner.bottom()),
     );
 
     let from_content = |c: f32| egui::remap_clamp(c, 0.0..=total_h, strip.top()..=strip.bottom());
@@ -237,59 +309,56 @@ pub(super) fn paint_scrollbar_marks(
     ui.painter().rect_filled(
         thumb,
         egui::CornerRadius::same(SCROLLBAR_THUMB_RADIUS),
-        scrollbar_thumb_color(theme, hover, dragging),
+        scrollbar_thumb_color(theme, hover, dragging).gamma_multiply(opacity),
     );
 
-    // 标记的 y 与 egui 算滑块用的映射一致：内容 0..总高 线性映到轨道 y 区间。
-    // 分母取下限「一屏高」：文档不满一屏时内容坐标就等于屏幕坐标，
-    // 标记于是正好落在光标那一行上，而不是在短内容里被除到中间去。
+    // 标记的 y 与 egui 算滑块用的映射一致：内容 0..总高 线性映到条带 y 区间。
+    // 分母取下限「一屏高」：文档不满一屏时内容坐标就等于屏幕坐标。
     let denom = total_h.max(inner.height());
     let frac = (caret_y / denom).clamp(0.0, 1.0);
     let y = inner.top() + frac * inner.height();
-    // 描两遍：先粗一圈纸色光晕，再画正文色的核心。滑块压在轨道上，两者明度不同，
+    // 描两遍：先粗一圈纸色光晕，再画核心。滑块压在轨道上，两者明度不同，
     // 而光标几乎总落在滑块上——单色总有一侧对比不够，光晕与核心互为深浅就两侧都看得见。
     let seg = [
-        egui::pos2(left + SCROLLBAR_MARKER_INSET, y),
-        egui::pos2(right - SCROLLBAR_MARKER_INSET, y),
+        egui::pos2(strip.left() + SCROLLBAR_MARKER_INSET, y),
+        egui::pos2(strip.right() - SCROLLBAR_MARKER_INSET, y),
     ];
-    ui.painter()
-        .line_segment(seg, egui::Stroke::new(SCROLLBAR_MARKER_HALO, theme.bg));
     ui.painter().line_segment(
         seg,
-        egui::Stroke::new(SCROLLBAR_MARKER, scrollbar_marker_color(theme)),
+        egui::Stroke::new(SCROLLBAR_MARKER_HALO, theme.bg.gamma_multiply(opacity)),
+    );
+    ui.painter().line_segment(
+        seg,
+        egui::Stroke::new(
+            SCROLLBAR_MARKER,
+            scrollbar_marker_color(theme).gamma_multiply(opacity),
+        ),
     );
 }
 
-/// 盖住源码模式横向滚动条的滑块，让它和竖向滑块用同一套主题配色。
+/// 在源码模式视口底缘的悬浮区域里画横向滑块，与竖向共用同一套主题色胶囊。
 ///
-/// 竖向滑块的 egui 默认色（`widgets.*.bg_fill`）不能改——任务列表复选框共用一个
-/// 字段——所以由 [`paint_scrollbar_marks`] 自绘覆盖。横向条走的是同一个字段，
-/// 却没人覆盖，于是露出 egui 的默认灰（深色主题下尤其跳），与主题不平衡。
-/// 这里按 egui `scroll_area` 的 `calculate_handle_rect(d=0)` 同一条式子算出滑块
-/// 矩形，再盖一层主题色：静止 `theme.dim`、悬停 `theme.text`，与竖向完全一致。
-///
-/// `inner` 是 ScrollArea 的内容矩形（= 视口裁剪区），横向条紧贴它的底边、高
-/// `bar_width`；超出屏幕的部分由 painter 的裁剪自动切掉，与 egui 自己画的一致。
-/// `content_w` / `offset_x` 是内容坐标（0 = 文档最左），由调用方传来。
+/// 与竖向一样只画滑块，不铺轨道底色；`opacity` 为 0 时由调用方跳过。
 pub(super) fn paint_hscrollbar_thumb(
     ui: &egui::Ui,
     theme: &Theme,
     inner: egui::Rect,
     content_w: f32,
     offset_x: f32,
+    opacity: f32,
 ) {
-    // 横向条：x 覆盖内容宽度，y 从视口底边往下一条带高。条底边按 egui 的
-    // `max_cross = outer_rect.bottom() = ui.max_rect().bottom()` 夹住（窗口底部
-    // 空间不足时 egui 自己就是这么裁的）：注意用 `max_rect` 而非 `clip_rect`，
-    // 后者到屏幕边缘（800），前者才是 ScrollArea 所在的面板边界（792），
-    // 用 clip 会让覆盖滑块比 egui 那张多出一截、逐帧比对时对不齐。
-    let bar_bottom = (inner.bottom() + ui.spacing().scroll.bar_width).min(ui.max_rect().bottom());
+    if opacity <= 0.0 {
+        return;
+    }
+    let bar_bottom = inner.bottom().min(ui.max_rect().bottom());
+    let bar_top = (bar_bottom - SCROLLBAR_WIDTH).max(inner.top());
     let strip = egui::Rect::from_min_max(
-        egui::pos2(inner.left(), inner.bottom()),
+        egui::pos2(inner.left(), bar_top),
         egui::pos2(inner.right(), bar_bottom),
     );
-    // 与竖向条同一套：先用编辑区底色盖掉 egui 默认滑块，再画居中的胶囊。
-    ui.painter().rect_filled(strip, 0, theme.bg);
+    if strip.height() <= 1.0 || strip.width() <= 1.0 {
+        return;
+    }
     // 滑块长度：一屏宽 / 内容宽 × 轨道长，egui 会夹到最小长度。
     let from_content = |c: f32| egui::remap_clamp(c, 0.0..=content_w, strip.left()..=strip.right());
     let len = (from_content(offset_x + inner.width()) - from_content(offset_x))
@@ -315,22 +384,24 @@ pub(super) fn paint_hscrollbar_thumb(
     ui.painter().rect_filled(
         thumb,
         egui::CornerRadius::same(radius),
-        scrollbar_thumb_color(theme, hover, dragging),
+        scrollbar_thumb_color(theme, hover, dragging).gamma_multiply(opacity),
     );
 }
 
-/// 滚动条所在的那条窄带：点这里应该交给滚动条，不能当成空白点击。
-///
-/// 实条从第一帧起就占着这条带子（见 `show_editor` 里的 `AlwaysVisible`），
-/// 所以不必等内容真的超出一屏才排除。
-pub(super) fn scroll_bar_zone(ui: &egui::Ui, inner_rect: egui::Rect) -> egui::Rect {
-    let s = &ui.spacing().scroll;
+/// 竖向悬浮条所在的区域（编辑区右缘内侧）：可见时点这里交给滚动条，
+/// 不能当成「点空白把光标甩到文末」；隐藏时不存在这条带子，右缘仍是普通编辑区。
+pub(super) fn scroll_bar_zone(_ui: &egui::Ui, inner_rect: egui::Rect) -> egui::Rect {
     egui::Rect::from_min_max(
-        egui::pos2(inner_rect.right() - 2.0, inner_rect.top()),
-        egui::pos2(
-            inner_rect.right() + s.bar_width + s.bar_inner_margin + s.bar_outer_margin,
-            inner_rect.bottom(),
-        ),
+        egui::pos2(inner_rect.right() - SCROLLBAR_WIDTH, inner_rect.top()),
+        inner_rect.max,
+    )
+}
+
+/// 源码模式横向悬浮条所在的区域（视口底缘内侧）。
+pub(super) fn horizontal_scroll_bar_zone(inner_rect: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(
+        egui::pos2(inner_rect.left(), inner_rect.bottom() - SCROLLBAR_WIDTH),
+        inner_rect.max,
     )
 }
 
@@ -429,18 +500,15 @@ pub fn show_editor(
     });
     // 只在「确实要把这次 Ctrl+A 用于正文全选」时才消费按键事件；条件不满足时
     // 要留给上层窗口（架构图画布、输入框等）自己处理。
-    let select_all_key = if editor_focused
-        && !has_upper_layer
-        && !state.read_only
-        && !doc.blocks.is_empty()
-    {
-        ctx.input_mut(|i| {
-            i.consume_key(egui::Modifiers::COMMAND, Key::A)
-                || i.consume_key(egui::Modifiers::CTRL, Key::A)
-        })
-    } else {
-        false
-    };
+    let select_all_key =
+        if editor_focused && !has_upper_layer && !state.read_only && !doc.blocks.is_empty() {
+            ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::COMMAND, Key::A)
+                    || i.consume_key(egui::Modifiers::CTRL, Key::A)
+            })
+        } else {
+            false
+        };
     if select_all_key {
         let last = doc.blocks.len() - 1;
         let last_len = doc.blocks[last].plain().chars().count();
@@ -618,15 +686,22 @@ pub fn show_editor(
     let mut list_tab: Option<bool> = None;
 
     // 滚动条样式只改编辑区这一层：设置弹窗、侧栏、终端仍用 egui 的浮动细条。
+    // 编辑区自己的悬浮条默认隐藏、不占正文宽度；滚动或鼠标在编辑区移动时才显形。
     apply_scrollbar_style(ui, theme);
+    let now = ctx.input(|i| i.time);
+    note_scrollbar_activity(state, ctx, ui.max_rect(), now);
+    // 可见时才把 egui 的滚动条交互打开（自绘淡入淡出，egui 那张透明度全 0）。
+    // 悬浮条 `floating_allocated_width = 0`，显隐不会改变正文宽度，也不会触发表格重排。
+    let bar_interactive = scrollbar_opacity(state, now, ctx) > 0.0;
 
     let mut editor_scroll = egui::ScrollArea::vertical()
         .id_salt("editor_scroll")
         .auto_shrink([false, false])
-        // 实条宽度从第一帧就要占满：默认 VisibleWhenNeeded 下 egui 会把滑块出现
-        // 做成动画（show_bars_factor 0→1），正文可用宽度逐帧变窄，而排版表按宽度
-        // 指纹整篇作废重测——滚动请求恰好落在那几帧就再也不会到位。
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
+        .scroll_bar_visibility(if bar_interactive {
+            egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+        } else {
+            egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+        });
     if state.scroll_to_top_req {
         editor_scroll = editor_scroll.vertical_scroll_offset(0.0);
         state.scroll_to_top_req = false;
@@ -2396,8 +2471,10 @@ pub fn show_editor(
                                     }
                                 }
                             }
-                            // VS Code 风格的当前行高亮：从行号栏右侧铺到编辑区右缘，
-                            // 半透明垫在文字之上也不会影响阅读；编辑器失焦时仍然保留。
+                            // VS Code 风格的当前行高亮：从行号栏右侧铺到正文列右缘，
+                            // 半透明垫在文字之下也不会影响阅读；编辑器失焦时仍然保留。
+                            // 右缘只到正文列（不是整个编辑区），空文档里它才不会变成
+                            // 一条紧贴工具条、横贯全屏的色带。
                             // 失焦后 TextEdit 不再返回 cursor_range，用上次记录的光标位置兜底。
                             {
                                 let caret_idx = cr
@@ -2430,7 +2507,7 @@ pub fn show_editor(
                                 });
                                 if let Some((top, h)) = band {
                                     let left = clip.left() + gutter_w + pad;
-                                    let right = (clip.right() - 4.0).max(left + 1.0);
+                                    let right = (left + body_w).min(clip.right() - 4.0).max(left + 1.0);
                                     ui.painter().rect_filled(
                                         egui::Rect::from_min_max(
                                             egui::Pos2::new(left, top),
@@ -3165,11 +3242,15 @@ pub fn show_editor(
 
     // 记下本帧的实际滚动偏移：排版表只有内容坐标，视口位置只有这里知道。
     state.scroll_offset = scroll_out.state.offset().y;
+    note_scrollbar_offset(state, scroll_out.state.offset(), now);
+    let scrollbar_alpha = scrollbar_opacity(state, now, ctx);
+    let vbar = scroll_out.content_size.y > scroll_out.inner_rect.height() + 0.5;
 
-    // ---------------- 滚动条上的分隔线与光标位置标记 ----------------
+    // ---------------- 悬浮滚动条上的滑块与光标位置标记 ----------------
     // 位置取自排版表，不取本帧画出来的块矩形：锚点本来就是表算的，两者一致，
     // 而活动块被滚出视口时表是唯一还说得清它在哪儿的东西（它仍为键盘而排版）。
-    if active < doc.blocks.len() {
+    // 内容不超出一屏、或滚动条已淡出时不画；隐藏时它不占宽度也不拦截点击。
+    if active < doc.blocks.len() && vbar && scrollbar_alpha > 0.0 {
         let caret_y = state.layout.top(active) + state.layout.height_of(active) * 0.5;
         paint_scrollbar_marks(
             ui,
@@ -3178,6 +3259,7 @@ pub fn show_editor(
             scroll_out.content_size.y,
             scroll_out.state.offset().y,
             caret_y,
+            scrollbar_alpha,
         );
     }
 
@@ -3186,7 +3268,11 @@ pub fn show_editor(
     // 编辑区这一层（弹窗/对话框盖在上面时不算）。滚动条那一条也要排除。
     let pointer = ctx.input(|i| i.pointer.interact_pos());
     let primary_clicked = ctx.input(|i| i.pointer.primary_clicked());
-    let bar_zone = scroll_bar_zone(ui, scroll_out.inner_rect);
+    let bar_zone = if vbar && scrollbar_alpha > 0.0 {
+        scroll_bar_zone(ui, scroll_out.inner_rect)
+    } else {
+        egui::Rect::NOTHING
+    };
     let blank_pos = pointer.filter(|p| {
         ui.max_rect().contains(*p)
             && !bar_zone.contains(*p)

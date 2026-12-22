@@ -21,10 +21,127 @@ const TAG_BLUE: egui::Color32 = egui::Color32::from_rgb(64, 128, 255);
 
 /// 文件列表行左侧图标尺寸、行高与图标到文件名的间距（pt）。
 const FILE_ICON_SIZE: f32 = 18.0;
-const FILE_ROW_H: f32 = 22.0;
+const FILE_ROW_H: f32 = 26.0;
 /// 字体可见字形中心比逻辑行中心略低约 1pt，图标同步下移以对齐视觉中心。
 const FILE_ICON_OPTICAL_NUDGE: f32 = 1.0;
 const FILE_ICON_GAP: f32 = 8.0;
+/// 表头与数据行共用的左侧起始留白（pt）：表头文字与行内图标都从这里起排。
+const TABLE_LEAD: f32 = 8.0;
+
+/// 主界面配色：页面底色、卡片、输入框、强调色都在这里取，浅色 / 深色各一套。
+/// 强调色沿用编辑区工具条的靛蓝，首页和文档页看起来是同一个产品。
+#[derive(Clone, Copy)]
+struct HomePalette {
+    /// 页面底色：比卡片深一档，让三块卡片从背景里浮出来。
+    page: egui::Color32,
+    card: egui::Color32,
+    card_border: egui::Color32,
+    /// 搜索框底色与描边。
+    field: egui::Color32,
+    field_border: egui::Color32,
+    ink: egui::Color32,
+    ink_soft: egui::Color32,
+    muted: egui::Color32,
+    primary: egui::Color32,
+    primary2: egui::Color32,
+    on_primary: egui::Color32,
+    /// 选中态浅底（导航选中项、数量胶囊）。
+    accent_soft: egui::Color32,
+    hover: egui::Color32,
+    /// 行间细分隔线。
+    hairline: egui::Color32,
+    /// 表头底色带。
+    head_band: egui::Color32,
+}
+
+/// 首页页面底色：CentralPanel 的整块底色也用它，卡片四周的留白才和页面同色。
+pub(super) fn home_page_color(theme: &Theme) -> egui::Color32 {
+    HomePalette::new(theme).page
+}
+
+impl HomePalette {
+    fn new(theme: &Theme) -> Self {
+        let rgba = egui::Color32::from_rgba_unmultiplied;
+        if theme.kind.is_dark() {
+            Self {
+                page: egui::Color32::from_rgb(18, 19, 24),
+                card: egui::Color32::from_rgb(29, 30, 37),
+                card_border: rgba(255, 255, 255, 26),
+                field: egui::Color32::from_rgb(38, 40, 49),
+                field_border: rgba(255, 255, 255, 34),
+                ink: egui::Color32::from_rgb(236, 239, 247),
+                ink_soft: egui::Color32::from_rgb(198, 205, 220),
+                muted: egui::Color32::from_rgb(140, 149, 170),
+                primary: egui::Color32::from_rgb(129, 140, 248),
+                primary2: egui::Color32::from_rgb(167, 139, 250),
+                on_primary: egui::Color32::WHITE,
+                accent_soft: rgba(129, 140, 248, 42),
+                hover: rgba(255, 255, 255, 16),
+                hairline: rgba(255, 255, 255, 18),
+                head_band: rgba(255, 255, 255, 12),
+            }
+        } else {
+            Self {
+                page: egui::Color32::from_rgb(244, 246, 251),
+                card: egui::Color32::WHITE,
+                card_border: rgba(15, 23, 42, 26),
+                field: egui::Color32::from_rgb(246, 247, 251),
+                field_border: rgba(15, 23, 42, 34),
+                ink: egui::Color32::from_rgb(18, 24, 38),
+                ink_soft: egui::Color32::from_rgb(71, 85, 105),
+                muted: egui::Color32::from_rgb(125, 137, 158),
+                primary: egui::Color32::from_rgb(79, 70, 229),
+                primary2: egui::Color32::from_rgb(124, 58, 237),
+                on_primary: egui::Color32::WHITE,
+                accent_soft: rgba(79, 70, 229, 26),
+                hover: rgba(15, 23, 42, 12),
+                hairline: egui::Color32::from_rgb(238, 240, 246),
+                head_band: egui::Color32::from_rgb(247, 248, 252),
+            }
+        }
+    }
+}
+
+/// 列表行之间的细分隔线：比通用边框更浅，只用来分隔相邻两行。
+fn row_hairline(ui: &mut egui::Ui, pal: &HomePalette) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, pal.hairline);
+}
+
+/// 标题右侧的数量胶囊：强调色浅底 + 强调色数字。
+fn count_pill(ui: &mut egui::Ui, pal: &HomePalette, text: &str) {
+    let font = egui::FontId::proportional(12.0);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, pal.primary);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(galley.size().x + 16.0, 20.0),
+        egui::Sense::hover(),
+    );
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(10), pal.accent_soft);
+    ui.painter().galley(
+        egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        pal.primary,
+    );
+}
+
+/// 空状态：圆形图标底 + 标题 + 一句引导，居中摆在内容区里。
+fn empty_state(ui: &mut egui::Ui, pal: &HomePalette, icon: &str, title: &str, hint: &str) {
+    ui.add_space(44.0);
+    ui.vertical_centered(|ui| {
+        let (badge, _) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::hover());
+        ui.painter().circle_filled(badge.center(), 28.0, pal.accent_soft);
+        toolbar_icon(ui.painter(), badge.shrink(17.0), pal.primary, icon);
+        ui.add_space(14.0);
+        ui.label(RichText::new(title).size(15.5).strong().color(pal.ink));
+        ui.add_space(4.0);
+        ui.label(RichText::new(hint).size(13.0).color(pal.muted));
+    });
+}
 
 /// 文件列表行的文件图标：Markdown 使用编译期嵌入的 `markdown.svg` 彩色图标，
 /// 其他文件回退到线性文件图标，避免把非 Markdown 文档也画成 Markdown。
@@ -133,10 +250,11 @@ fn nav_row_width(available: f32) -> f32 {
 }
 
 /// 画一个侧栏导航行：左侧线性图标 + 文案，整行可点。
-/// 选中态铺浅底、图标转主色绿（参考图里选中项的样子）。
+/// 选中态铺强调色浅底，图标与文字一起转强调色并加粗。
 fn nav_row(
     ui: &mut egui::Ui,
     theme: &Theme,
+    pal: &HomePalette,
     icons: &mut crate::icons::IconCache,
     width: f32,
     icon: &str,
@@ -147,9 +265,9 @@ fn nav_row(
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let bg = if selected {
-            theme.dim.gamma_multiply(0.28)
+            pal.accent_soft
         } else if resp.hovered() {
-            theme.dim.gamma_multiply(0.14)
+            pal.hover
         } else {
             egui::Color32::TRANSPARENT
         };
@@ -157,10 +275,10 @@ fn nav_row(
             painter.rect_filled(rect, egui::CornerRadius::same(6), bg);
         }
         let icon_rect = egui::Rect::from_center_size(
-            rect.left_center() + egui::vec2(16.0, 0.0),
+            rect.left_center() + egui::vec2(18.0, 0.0),
             egui::vec2(18.0, 18.0),
         );
-        let tint = if selected { PRIMARY_GREEN } else { theme.dim };
+        let tint = if selected { pal.primary } else { pal.muted };
         if icon == "cloud" {
             // 云文件图标用编译期嵌入的 SVG（assets/architecture-icons/cloud.svg）。
             icons.paint_ui(ui, icon_rect, "arch:cloud", 18.0, tint);
@@ -170,12 +288,17 @@ fn nav_row(
         } else {
             toolbar_icon(painter, icon_rect, tint, icon);
         }
+        let (font, color) = if selected {
+            (theme.bold_fmt(15.0, pal.primary).font_id, pal.primary)
+        } else {
+            (egui::FontId::proportional(15.0), pal.ink)
+        };
         painter.text(
-            egui::pos2(rect.left() + 34.0, rect.center().y),
+            egui::pos2(rect.left() + 36.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             label,
-            egui::FontId::proportional(15.0),
-            theme.text,
+            font,
+            color,
         );
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -196,38 +319,73 @@ fn apply_home_scroll_style(ui: &mut egui::Ui, theme: &Theme) {
     scroll.floating_allocated_width = 0.0;
 }
 
+/// 主界面左侧两个主操作的样式：新建是品牌渐变实底，打开是描边次级按钮。
+#[derive(Clone, Copy, PartialEq)]
+enum HomeButtonStyle {
+    Primary,
+    Secondary,
+}
+
 /// 主界面左侧的图标+文字按钮（「新建」「打开」）。
 /// 自绘而不是用 `egui::Button`，才能精确控制图标尺寸、图文间距和圆角。
 fn home_action_button(
     ui: &mut egui::Ui,
     theme: &Theme,
+    pal: &HomePalette,
     icons: &mut crate::icons::IconCache,
     icon_key: &str,
     label: &str,
     height: f32,
-    fill: egui::Color32,
-    hover_fill: egui::Color32,
-    text_color: egui::Color32,
-    bold: bool,
+    style: HomeButtonStyle,
 ) -> egui::Response {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, height), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter().clone();
-        let bg = if resp.is_pointer_button_down_on() {
-            fill.gamma_multiply(0.92)
-        } else if resp.hovered() {
-            hover_fill
-        } else {
-            fill
+        let radius = 10;
+        let pressed = resp.is_pointer_button_down_on();
+        let hovered = resp.hovered();
+        let fg = match style {
+            HomeButtonStyle::Primary => {
+                let (c0, c1) = if pressed {
+                    (
+                        pal.primary.gamma_multiply(0.86),
+                        pal.primary2.gamma_multiply(0.86),
+                    )
+                } else if hovered {
+                    (
+                        lerp_color(pal.primary, egui::Color32::WHITE, 0.10),
+                        lerp_color(pal.primary2, egui::Color32::WHITE, 0.10),
+                    )
+                } else {
+                    (pal.primary, pal.primary2)
+                };
+                paint_gradient_rounded(&painter, rect, radius, c0, c1);
+                pal.on_primary
+            }
+            HomeButtonStyle::Secondary => {
+                let fill = if pressed {
+                    pal.hover.gamma_multiply(1.8)
+                } else if hovered {
+                    pal.hover
+                } else {
+                    egui::Color32::TRANSPARENT
+                };
+                painter.rect_filled(rect, egui::CornerRadius::same(radius), fill);
+                painter.rect_stroke(
+                    rect,
+                    egui::CornerRadius::same(radius),
+                    egui::Stroke::new(1.0, pal.field_border),
+                    egui::StrokeKind::Inside,
+                );
+                pal.ink
+            }
         };
-        painter.rect_filled(rect, egui::CornerRadius::same(8), bg);
-        let font = if bold {
-            theme.bold_fmt(16.0, text_color).font_id
-        } else {
-            egui::FontId::proportional(16.0)
+        let font = match style {
+            HomeButtonStyle::Primary => theme.bold_fmt(15.5, fg).font_id,
+            HomeButtonStyle::Secondary => egui::FontId::proportional(15.5),
         };
-        let galley = painter.layout_no_wrap(label.to_owned(), font, text_color);
+        let galley = painter.layout_no_wrap(label.to_owned(), font, fg);
         let icon_size = 18.0;
         let gap = 8.0;
         let total = icon_size + gap + galley.size().x;
@@ -236,12 +394,12 @@ fn home_action_button(
             egui::pos2(start_x + icon_size * 0.5, rect.center().y),
             egui::vec2(icon_size, icon_size),
         );
-        icons.paint_ui(ui, icon_rect, icon_key, icon_size, text_color);
+        icons.paint_ui(ui, icon_rect, icon_key, icon_size, fg);
         let text_pos = egui::pos2(
             start_x + icon_size + gap,
             rect.center().y - galley.size().y * 0.5,
         );
-        painter.galley(text_pos, galley, text_color);
+        painter.galley(text_pos, galley, fg);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -249,7 +407,7 @@ fn home_action_button(
 /// 顶栏右侧的常见功能按钮：悬停铺浅底、图标转正文色。
 fn top_icon_button(
     ui: &mut egui::Ui,
-    theme: &Theme,
+    pal: &HomePalette,
     icons: &mut crate::icons::IconCache,
     icon: &str,
     tint: egui::Color32,
@@ -258,13 +416,10 @@ fn top_icon_button(
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         if resp.hovered() {
-            ui.painter().rect_filled(
-                rect,
-                egui::CornerRadius::same(8),
-                theme.dim.gamma_multiply(0.14),
-            );
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::same(9), pal.hover);
         }
-        let color = if resp.hovered() { theme.text } else { tint };
+        let color = if resp.hovered() { pal.ink } else { tint };
         if icon == "arch:mail-unread-line" {
             // 通知图标用编译期嵌入的 SVG（assets/architecture-icons/mail-unread-line.svg）。
             icons.paint_ui(ui, rect.shrink(7.0), icon, 22.0, color);
@@ -443,20 +598,31 @@ impl FileTableCols {
 }
 
 /// 文件表格表头：文件名字 / 文件类型 / 文件位置 / 文件创建者 / 最近编辑时间。
-/// 返回「最近编辑时间」表头是否被点击（用于把排序切回按时间倒序）。
+/// 整行铺一条浅色底带，把表头和数据行分开；返回「最近编辑时间」表头是否被点击。
 fn file_table_header(
     ui: &mut egui::Ui,
-    theme: &Theme,
+    pal: &HomePalette,
     cols: &FileTableCols,
     type_filter: &mut u8,
     filter_salt: &str,
 ) -> bool {
     let mut edit_clicked = false;
-    ui.horizontal(|ui| {
+    let (band, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::hover());
+    if ui.is_rect_visible(band) {
+        ui.painter()
+            .rect_filled(band, egui::CornerRadius::same(7), pal.head_band);
+    }
+    let mut head = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(band.shrink2(egui::vec2(0.0, 5.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    head.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = cols.gap;
-        ui.add_space(4.0);
+        ui.add_space(TABLE_LEAD);
         left_cell(ui, egui::vec2(cols.name_w, 20.0), |ui| {
-            ui.label(RichText::new("文件名字").size(14.0).color(theme.dim));
+            ui.label(RichText::new("文件名字").size(13.0).color(pal.muted));
         });
         let type_text = match *type_filter {
             1 => "本地文件",
@@ -478,7 +644,7 @@ fn file_table_header(
                 v.bg_stroke = egui::Stroke::NONE;
             }
             egui::ComboBox::from_id_salt(filter_salt)
-                .selected_text(RichText::new(type_text).size(14.0).color(theme.dim))
+                .selected_text(RichText::new(type_text).size(13.0).color(pal.muted))
                 .width(cols.type_w)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(type_filter, 0, "全部文件");
@@ -488,14 +654,14 @@ fn file_table_header(
                 });
         });
         left_cell(ui, egui::vec2(cols.location_w, 20.0), |ui| {
-            ui.label(RichText::new("文件位置").size(14.0).color(theme.dim));
+            ui.label(RichText::new("文件位置").size(13.0).color(pal.muted));
         });
         left_cell(ui, egui::vec2(cols.author_w, 20.0), |ui| {
-            ui.label(RichText::new("文件创建者").size(14.0).color(theme.dim));
+            ui.label(RichText::new("文件创建者").size(13.0).color(pal.muted));
         });
         let edit_resp = left_cell(ui, egui::vec2(cols.edit_w, 20.0), |ui| {
             ui.add(
-                egui::Button::new(RichText::new("最近编辑时间").size(14.0).color(theme.dim))
+                egui::Button::new(RichText::new("最近编辑时间").size(13.0).color(pal.muted))
                     .frame(false),
             )
         });
@@ -511,43 +677,147 @@ pub(super) fn is_markdown_name(name: &str) -> bool {
     l.ends_with(".md") || l.ends_with(".markdown")
 }
 
+/// 画一行文件表格：图标 + 文件名 + 星标/标签按钮 + 后面四列。
+/// 「最近」页与「星标」页共用同一套行样式；`with_tag` 控制是否画「＋ 标签」按钮。
+#[allow(clippy::too_many_arguments)]
+fn file_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    pal: &HomePalette,
+    icons: &mut crate::icons::IconCache,
+    row: &RecentRow,
+    cols: &FileTableCols,
+    is_starred: bool,
+    with_tag: bool,
+    act: &mut Option<HomeAction>,
+) {
+    let exists = row.path.is_file();
+    let color = if exists { pal.ink } else { pal.muted };
+    paint_file_row_hover(ui, theme);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = cols.gap;
+        ui.add_space(TABLE_LEAD);
+        let icon_at = ui.cursor().min;
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(
+                icon_at.x + FILE_ICON_SIZE * 0.5,
+                icon_at.y + FILE_ROW_H * 0.5 + FILE_ICON_OPTICAL_NUDGE,
+            ),
+            egui::vec2(FILE_ICON_SIZE, FILE_ICON_SIZE),
+        );
+        paint_file_list_icon(ui, theme, icons, icon_rect, &row.name);
+        ui.add_space(FILE_ICON_SIZE + FILE_ICON_GAP);
+        let cell_w = (cols.name_w - TABLE_LEAD - FILE_ICON_SIZE - FILE_ICON_GAP).max(120.0);
+        let star_w = 22.0;
+        let tag_w = if with_tag { 58.0 } else { 0.0 };
+        let inner_gap = 4.0;
+        let name_text_w = (cell_w - star_w - tag_w - inner_gap * 2.0 - 2.0).max(50.0);
+        let (name, star_clicked, tag_clicked) = left_cell(ui, egui::vec2(cell_w, FILE_ROW_H), |ui| {
+            ui.spacing_mut().item_spacing.x = inner_gap;
+            let name = left_cell(ui, egui::vec2(name_text_w, FILE_ROW_H), |ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(&row.name).size(15.0).color(color))
+                        .truncate()
+                        .sense(egui::Sense::click()),
+                )
+            });
+            let star = ui.add_sized(
+                [star_w, 22.0],
+                egui::Button::new(
+                    RichText::new(if is_starred { "★" } else { "☆" })
+                        .size(18.0)
+                        .color(if is_starred { STAR_GOLD } else { pal.muted }),
+                )
+                .frame(false),
+            );
+            let star_clicked = star
+                .on_hover_text(if is_starred {
+                    "取消星标"
+                } else {
+                    "加星标"
+                })
+                .clicked();
+            let mut tag_clicked = false;
+            if with_tag {
+                let tag = ui.add_sized(
+                    [tag_w, 22.0],
+                    egui::Button::new(RichText::new("＋ 标签").size(13.0).color(pal.muted))
+                        .frame(false),
+                );
+                tag_clicked = tag.on_hover_text("给这个文件添加标签").clicked();
+            }
+            (name, star_clicked, tag_clicked)
+        });
+        if name.hovered() && exists {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if name.clicked() && exists {
+            *act = Some(HomeAction::Recent(row.path.clone()));
+        }
+        if star_clicked {
+            *act = Some(HomeAction::ToggleStar(row.path.clone()));
+        }
+        if tag_clicked {
+            *act = Some(HomeAction::OpenTagDialog(row.path.clone()));
+        }
+        // 文件类型前面带一个彩色小圆点：本地 / 云盘 / 其他一眼能分开。
+        left_cell(ui, egui::vec2(cols.type_w, 20.0), |ui| {
+            let dot = match row.file_type {
+                "本地文件" => PRIMARY_GREEN,
+                "云盘文件" => TAG_BLUE,
+                _ => pal.muted,
+            };
+            let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 20.0), egui::Sense::hover());
+            ui.painter()
+                .circle_filled(egui::pos2(dot_rect.left() + 4.0, dot_rect.center().y), 3.5, dot);
+            ui.label(RichText::new(row.file_type).size(13.0).color(pal.ink_soft));
+        });
+        left_cell(ui, egui::vec2(cols.location_w, 20.0), |ui| {
+            ui.label(RichText::new(row.location).size(13.0).color(pal.ink_soft));
+        });
+        left_cell(ui, egui::vec2(cols.author_w, 20.0), |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(&row.author).size(13.0).color(pal.ink_soft))
+                    .truncate(),
+            );
+        });
+        left_cell(ui, egui::vec2(cols.edit_w, 20.0), |ui| {
+            ui.label(RichText::new(&row.date).size(13.0).color(pal.muted));
+        });
+    });
+    ui.add_space(7.0);
+    row_hairline(ui, pal);
+    ui.add_space(6.0);
+}
+
 /// 右侧「星标」页：列出所有已加星标的文件，可点击打开或再次点星取消。
 /// 表头与列内容和「最近」页保持一致（文件名字 / 文件类型 / 文件位置 / 文件创建者 / 最近编辑时间）。
 fn starred_page(
     ui: &mut egui::Ui,
     theme: &Theme,
+    pal: &HomePalette,
     icons: &mut crate::icons::IconCache,
     starred: &[String],
     type_filter: &mut u8,
     sort: &mut u8,
     act: &mut Option<HomeAction>,
 ) {
-    ui.label(RichText::new("星标").size(17.0).strong().color(theme.text));
-    ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(6.0);
+    ui.label(RichText::new("星标").size(18.0).strong().color(pal.ink));
+    ui.add_space(10.0);
 
     let cols = FileTableCols::from_width(ui.available_width());
-    if file_table_header(
-        ui,
-        theme,
-        &cols,
-        type_filter,
-        "home_starred_file_type_filter",
-    ) {
+    if file_table_header(ui, pal, &cols, type_filter, "home_starred_file_type_filter") {
         *sort = 0;
     }
-    ui.add_space(4.0);
-    ui.separator();
+    ui.add_space(8.0);
 
     if starred.is_empty() {
-        ui.add_space(16.0);
-        ui.label(RichText::new("还没有星标文件").size(15.0).color(theme.dim));
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("在「最近」列表里点文件名旁的 ☆，就能把文件收藏到这里。")
-                .size(13.0)
-                .color(theme.dim),
+        empty_state(
+            ui,
+            pal,
+            "star",
+            "还没有星标文件",
+            "在「最近」列表里点文件名旁的 ☆，就能把文件收藏到这里。",
         );
         return;
     }
@@ -573,74 +843,12 @@ fn starred_page(
         }),
     }
     if rows.is_empty() {
-        ui.add_space(16.0);
-        ui.label(RichText::new("没有匹配的文件").size(14.0).color(theme.dim));
+        empty_state(ui, pal, "search", "没有匹配的文件", "换个文件类型筛选条件试试。");
         return;
     }
 
     for row in &rows {
-        let exists = row.path.is_file();
-        let color = if exists { theme.text } else { theme.dim };
-        paint_file_row_hover(ui, theme);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = cols.gap;
-            ui.add_space(4.0);
-            let icon_at = ui.cursor().min;
-            let icon_rect = egui::Rect::from_center_size(
-                egui::pos2(
-                    icon_at.x + FILE_ICON_SIZE * 0.5,
-                    icon_at.y + FILE_ROW_H * 0.5 + FILE_ICON_OPTICAL_NUDGE,
-                ),
-                egui::vec2(FILE_ICON_SIZE, FILE_ICON_SIZE),
-            );
-            paint_file_list_icon(ui, theme, icons, icon_rect, &row.name);
-            ui.add_space(FILE_ICON_SIZE + FILE_ICON_GAP);
-            let cell_w = (cols.name_w - 4.0 - FILE_ICON_SIZE - FILE_ICON_GAP).max(120.0);
-            let star_w = 22.0;
-            let inner_gap = 4.0;
-            let name_text_w = (cell_w - star_w - inner_gap - 2.0).max(50.0);
-            let (name, star_clicked) = left_cell(ui, egui::vec2(cell_w, FILE_ROW_H), |ui| {
-                ui.spacing_mut().item_spacing.x = inner_gap;
-                let name = left_cell(ui, egui::vec2(name_text_w, FILE_ROW_H), |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(&row.name).size(15.0).color(color))
-                            .truncate()
-                            .sense(egui::Sense::click()),
-                    )
-                });
-                let star = ui.add_sized(
-                    [star_w, 22.0],
-                    egui::Button::new(RichText::new("★").size(18.0).color(STAR_GOLD)).frame(false),
-                );
-                let star_clicked = star.on_hover_text("取消星标").clicked();
-                (name, star_clicked)
-            });
-            if name.hovered() && exists {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if name.clicked() && exists {
-                *act = Some(HomeAction::Recent(row.path.clone()));
-            }
-            if star_clicked {
-                *act = Some(HomeAction::ToggleStar(row.path.clone()));
-            }
-            left_cell(ui, egui::vec2(cols.type_w, 20.0), |ui| {
-                ui.label(RichText::new(row.file_type).size(13.5).color(theme.dim));
-            });
-            left_cell(ui, egui::vec2(cols.location_w, 20.0), |ui| {
-                ui.label(RichText::new(row.location).size(13.5).color(theme.dim));
-            });
-            left_cell(ui, egui::vec2(cols.author_w, 20.0), |ui| {
-                ui.add(
-                    egui::Label::new(RichText::new(&row.author).size(13.5).color(theme.dim))
-                        .truncate(),
-                );
-            });
-            left_cell(ui, egui::vec2(cols.edit_w, 20.0), |ui| {
-                ui.label(RichText::new(&row.date).size(13.5).color(theme.dim));
-            });
-        });
-        ui.separator();
+        file_row(ui, theme, pal, icons, row, &cols, true, false, act);
     }
 }
 
@@ -664,7 +872,7 @@ fn default_tag_color(tag: &str) -> Option<egui::Color32> {
 /// 侧栏折叠按钮展开后的彩色标签子项：彩色圆点 + 标签名整行可点。
 fn tag_nav_row(
     ui: &mut egui::Ui,
-    theme: &Theme,
+    pal: &HomePalette,
     width: f32,
     tag: &str,
     color: egui::Color32,
@@ -673,9 +881,9 @@ fn tag_nav_row(
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 26.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let bg = if selected {
-            theme.dim.gamma_multiply(0.28)
+            pal.accent_soft
         } else if resp.hovered() {
-            theme.dim.gamma_multiply(0.14)
+            pal.hover
         } else {
             egui::Color32::TRANSPARENT
         };
@@ -684,13 +892,13 @@ fn tag_nav_row(
                 .rect_filled(rect, egui::CornerRadius::same(6), bg);
         }
         ui.painter()
-            .circle_filled(rect.left_center() + egui::vec2(36.0, 0.0), 6.0, color);
+            .circle_filled(rect.left_center() + egui::vec2(38.0, 0.0), 6.0, color);
         ui.painter().text(
-            egui::pos2(rect.left() + 50.0, rect.center().y),
+            egui::pos2(rect.left() + 52.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             tag,
             egui::FontId::proportional(14.0),
-            theme.text,
+            if selected { pal.primary } else { pal.ink },
         );
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -699,7 +907,7 @@ fn tag_nav_row(
 /// 「云文件」展开后的子导航行：左侧小图标 + 文案，整行可点。
 fn cloud_sub_nav_row(
     ui: &mut egui::Ui,
-    theme: &Theme,
+    pal: &HomePalette,
     icons: &mut crate::icons::IconCache,
     width: f32,
     icon: &str,
@@ -709,9 +917,9 @@ fn cloud_sub_nav_row(
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 28.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let bg = if selected {
-            theme.dim.gamma_multiply(0.28)
+            pal.accent_soft
         } else if resp.hovered() {
-            theme.dim.gamma_multiply(0.14)
+            pal.hover
         } else {
             egui::Color32::TRANSPARENT
         };
@@ -720,26 +928,31 @@ fn cloud_sub_nav_row(
                 .rect_filled(rect, egui::CornerRadius::same(6), bg);
         }
         let icon_rect = egui::Rect::from_center_size(
-            egui::pos2(rect.left() + 36.0, rect.center().y),
+            egui::pos2(rect.left() + 38.0, rect.center().y),
             egui::vec2(16.0, 16.0),
         );
-        let tint = if selected { PRIMARY_GREEN } else { theme.dim };
+        let tint = if selected { pal.primary } else { pal.muted };
         icons.paint_ui(ui, icon_rect, icon, 16.0, tint);
         ui.painter().text(
-            egui::pos2(rect.left() + 52.0, rect.center().y),
+            egui::pos2(rect.left() + 54.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             label,
             egui::FontId::proportional(14.0),
-            theme.text,
+            if selected { pal.primary } else { pal.ink },
         );
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// 在「标签」分组行右侧画折叠箭头：展开向下、收起向右。
-fn draw_collapse_chevron(painter: &egui::Painter, rect: egui::Rect, theme: &Theme, expanded: bool) {
+fn draw_collapse_chevron(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    pal: &HomePalette,
+    expanded: bool,
+) {
     let c = egui::pos2(rect.right() - 18.0, rect.center().y);
-    let stroke = egui::Stroke::new(1.6, theme.dim);
+    let stroke = egui::Stroke::new(1.6, pal.muted);
     if expanded {
         painter.line_segment(
             [egui::pos2(c.x - 4.0, c.y - 2.0), egui::pos2(c.x, c.y + 2.0)],
@@ -1285,9 +1498,14 @@ impl MarkdApp {
 
         // 占住整块可用区域，避免 CentralPanel 认为内容只有局部高度。
         ui.allocate_space(avail.size());
+        let pal = HomePalette::new(theme);
         let painter = ui.painter();
-        let box_stroke = egui::Stroke::new(1.0, theme.border);
+        // 页面底色比卡片深一档，三块卡片才有「浮起来」的层次；卡片本身只靠实底 + 细描边，
+        // 不叠模糊阴影，边界保持干净。
+        painter.rect_filled(avail, 0.0, pal.page);
+        let box_stroke = egui::Stroke::new(1.0, pal.card_border);
         for rect in [top_rect, left_rect, right_rect] {
+            painter.rect_filled(rect, egui::CornerRadius::same(8), pal.card);
             painter.rect_stroke(
                 rect,
                 egui::CornerRadius::same(8),
@@ -1313,17 +1531,33 @@ impl MarkdApp {
             egui::pos2(tools_rect.left() - 8.0, inner_top.bottom()),
         );
 
-        // 左：只保留 Markd 文字（去掉原先的小图标）。
+        // 左：品牌——渐变圆角方块里一个 M，后面跟 Markd 字标。
+        let logo = egui::Rect::from_center_size(
+            egui::pos2(brand_rect.left() + 16.0, brand_rect.center().y),
+            egui::vec2(32.0, 32.0),
+        );
+        paint_gradient_rounded(ui.painter(), logo, 10, pal.primary, pal.primary2);
+        ui.painter().text(
+            logo.center(),
+            egui::Align2::CENTER_CENTER,
+            "M",
+            theme.bold_fmt(18.0, pal.on_primary).font_id,
+            pal.on_primary,
+        );
+        let word_rect = egui::Rect::from_min_max(
+            egui::pos2(logo.right() + 10.0, brand_rect.top()),
+            brand_rect.max,
+        );
         let mut brand_ui = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(brand_rect)
+                .max_rect(word_rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         brand_ui.horizontal_centered(|ui| {
-            ui.label(RichText::new("Markd").size(22.0).strong().color(theme.text));
+            ui.label(RichText::new("Markd").size(21.0).strong().color(pal.ink));
         });
 
-        // 中：搜索框（放大镜图标 + 输入框）。
+        // 中：搜索框（放大镜图标 + 输入框），聚焦时描边换成强调色并加一圈细环。
         let mut mid_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(mid_rect)
@@ -1337,25 +1571,50 @@ impl MarkdApp {
             let search_x = right_rect.left().clamp(mid_rect.left(), max_x);
             let search_w = base_w.min((mid_rect.right() - search_x).max(240.0));
             ui.add_space((search_x - mid_rect.left()).max(0.0));
-            let frame = egui::Frame::new()
-                .fill(theme.panel)
-                .corner_radius(8.0)
-                .inner_margin(egui::Margin::symmetric(12, 7));
-            frame.show(ui, |ui| {
-                ui.set_width(search_w - 32.0);
-                ui.horizontal_centered(|ui| {
-                    let (icon_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-                    toolbar_icon(ui.painter(), icon_rect, theme.dim, "search");
-                    ui.add_space(6.0);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut search)
-                            .frame(egui::Frame::NONE)
-                            .hint_text(RichText::new("搜索文件、模板…").size(16.0))
-                            .desired_width(ui.available_width()),
-                    );
-                });
+            let (field, _) =
+                ui.allocate_exact_size(egui::vec2(search_w, 38.0), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(field, egui::CornerRadius::same(10), pal.field);
+            let mut field_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(field.shrink2(egui::vec2(14.0, 0.0)))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            let mut focused = false;
+            field_ui.horizontal_centered(|ui| {
+                let (icon_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                toolbar_icon(ui.painter(), icon_rect, pal.muted, "search");
+                ui.add_space(8.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut search)
+                        .frame(egui::Frame::NONE)
+                        .hint_text(RichText::new("搜索文件、模板…").size(15.0).color(pal.muted))
+                        .desired_width(ui.available_width()),
+                );
+                focused = resp.has_focus();
             });
+            if focused {
+                ui.painter().rect_stroke(
+                    field,
+                    egui::CornerRadius::same(10),
+                    egui::Stroke::new(1.5, pal.primary),
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter().rect_stroke(
+                    field.expand(2.5),
+                    egui::CornerRadius::same(12),
+                    egui::Stroke::new(2.0, pal.primary.gamma_multiply(0.22)),
+                    egui::StrokeKind::Outside,
+                );
+            } else {
+                ui.painter().rect_stroke(
+                    field,
+                    egui::CornerRadius::same(10),
+                    egui::Stroke::new(1.0, pal.field_border),
+                    egui::StrokeKind::Inside,
+                );
+            }
         });
 
         // 右：通知 / 右侧边栏 / 客服 / 调节设置 / 徽章 / 头像。
@@ -1368,7 +1627,7 @@ impl MarkdApp {
             ui.add_space(2.0);
             top_icon_button(
                 ui,
-                theme,
+                &pal,
                 icons,
                 "badge",
                 egui::Color32::from_rgb(244, 150, 30),
@@ -1382,12 +1641,12 @@ impl MarkdApp {
                     egui::pos2(sep_rect.center().x, sep_rect.top() + 2.0),
                     egui::pos2(sep_rect.center().x, sep_rect.bottom() - 2.0),
                 ],
-                egui::Stroke::new(1.0, theme.border),
+                egui::Stroke::new(1.0, pal.field_border),
             );
-            top_icon_button(ui, theme, icons, "sliders", theme.dim, "常用工具");
-            top_icon_button(ui, theme, icons, "headset", theme.dim, "客服");
-            top_icon_button(ui, theme, icons, "panel_right", theme.dim, "右侧边栏");
-            if top_icon_button(ui, theme, icons, "arch:mail-unread-line", theme.dim, "通知")
+            top_icon_button(ui, &pal, icons, "sliders", pal.ink_soft, "常用工具");
+            top_icon_button(ui, &pal, icons, "headset", pal.ink_soft, "客服");
+            top_icon_button(ui, &pal, icons, "panel_right", pal.ink_soft, "右侧边栏");
+            if top_icon_button(ui, &pal, icons, "arch:mail-unread-line", pal.ink_soft, "通知")
                 .clicked()
             {
                 drawer_open = !drawer_open;
@@ -1401,21 +1660,17 @@ impl MarkdApp {
                 .max_rect(left_rect.shrink2(egui::vec2(outer_pad, outer_pad)))
                 .layout(egui::Layout::top_down(egui::Align::LEFT)),
         );
-        // 新建 / 打开固定在最上方，不随下方导航列表滚动；两者统一用 #E9E9E9 底色。
-        const ACTION_BG: egui::Color32 = egui::Color32::from_rgb(0xE9, 0xE9, 0xE9);
-        const ACTION_BG_HOVER: egui::Color32 = egui::Color32::from_rgb(0xDD, 0xDD, 0xDD);
-        const ACTION_FG: egui::Color32 = egui::Color32::from_rgb(0x1A, 0x1A, 0x1A);
+        // 新建 / 打开固定在最上方，不随下方导航列表滚动：新建是品牌渐变实底（主操作），
+        // 打开是描边次级按钮，两者一眼能分出主次。
         if home_action_button(
             &mut left_ui,
             theme,
+            &pal,
             icons,
             "ui:add",
             "新建",
             36.0,
-            ACTION_BG,
-            ACTION_BG_HOVER,
-            ACTION_FG,
-            true,
+            HomeButtonStyle::Primary,
         )
         .clicked()
         {
@@ -1425,14 +1680,12 @@ impl MarkdApp {
         if home_action_button(
             &mut left_ui,
             theme,
+            &pal,
             icons,
             "arch:folder-4-line",
             "打开",
             36.0,
-            ACTION_BG,
-            ACTION_BG_HOVER,
-            ACTION_FG,
-            false,
+            HomeButtonStyle::Secondary,
         )
         .clicked()
         {
@@ -1443,7 +1696,7 @@ impl MarkdApp {
         let line_w = left_ui.available_width();
         let (line_rect, _) =
             left_ui.allocate_exact_size(egui::vec2(line_w, 1.0), egui::Sense::hover());
-        left_ui.painter().rect_filled(line_rect, 0.0, theme.border);
+        left_ui.painter().rect_filled(line_rect, 0.0, pal.hairline);
         left_ui.add_space(8.0);
 
         // 下拉/滚动区域从横线下方开始，不再覆盖上边两个按钮盒子。
@@ -1453,6 +1706,8 @@ impl MarkdApp {
             .auto_shrink([false, false])
             .show(&mut left_ui, |ui| {
                 // 导航区：按分组排布，组与组之间用横线隔开，点击只挪高亮。
+                // 间距沿用原来的节奏：导航总高刚好让「红色 / 橙色」两个标签在首屏露出，
+                // 再加高就会把它们挤出视口。
                 let mut idx = 0usize;
                 for (si, section) in HOME_NAV_SECTIONS.iter().enumerate() {
                     if si > 0 {
@@ -1460,13 +1715,13 @@ impl MarkdApp {
                         let line_w = ui.available_width();
                         let (line_rect, _) =
                             ui.allocate_exact_size(egui::vec2(line_w, 1.0), egui::Sense::hover());
-                        ui.painter().rect_filled(line_rect, 0.0, theme.border);
+                        ui.painter().rect_filled(line_rect, 0.0, pal.hairline);
                         ui.add_space(6.0);
                     } else {
                         ui.add_space(8.0);
                     }
                     if let Some(title) = section.title {
-                        ui.label(RichText::new(title).size(13.0).strong().color(theme.dim));
+                        ui.label(RichText::new(title).size(12.5).strong().color(pal.muted));
                         ui.add_space(2.0);
                     }
                     for (icon, label) in section.items {
@@ -1477,11 +1732,11 @@ impl MarkdApp {
                         } else {
                             nav == idx && (*label != "标签" || tag_filter.is_none())
                         };
-                        let resp = nav_row(ui, theme, icons, row_w, icon, label, selected);
+                        let resp = nav_row(ui, theme, &pal, icons, row_w, icon, label, selected);
                         if *label == "标签" {
-                            draw_collapse_chevron(ui.painter(), resp.rect, theme, tags_expanded);
+                            draw_collapse_chevron(ui.painter(), resp.rect, &pal, tags_expanded);
                         } else if is_cloud {
-                            draw_collapse_chevron(ui.painter(), resp.rect, theme, cloud_expanded);
+                            draw_collapse_chevron(ui.painter(), resp.rect, &pal, cloud_expanded);
                         }
                         if resp.clicked() {
                             if *label == "标签" {
@@ -1511,7 +1766,7 @@ impl MarkdApp {
                             ] {
                                 let child_sel = nav == HOME_NAV_CLOUD && cloud_sub == sub;
                                 if cloud_sub_nav_row(
-                                    ui, theme, icons, row_w, sub_icon, sub_label, child_sel,
+                                    ui, &pal, icons, row_w, sub_icon, sub_label, child_sel,
                                 )
                                 .clicked()
                                 {
@@ -1525,7 +1780,7 @@ impl MarkdApp {
                             for (tag, color) in DEFAULT_TAGS {
                                 let child_sel =
                                     nav == HOME_NAV_TAG && tag_filter.as_deref() == Some(tag);
-                                if tag_nav_row(ui, theme, row_w, tag, color, child_sel).clicked() {
+                                if tag_nav_row(ui, &pal, row_w, tag, color, child_sel).clicked() {
                                     nav = HOME_NAV_TAG;
                                     tag_filter = Some(tag.to_string());
                                 }
@@ -1543,8 +1798,7 @@ impl MarkdApp {
                             for tag in custom {
                                 let child_sel = nav == HOME_NAV_TAG
                                     && tag_filter.as_deref() == Some(tag.as_str());
-                                if tag_nav_row(ui, theme, row_w, &tag, TAG_BLUE, child_sel)
-                                    .clicked()
+                                if tag_nav_row(ui, &pal, row_w, &tag, TAG_BLUE, child_sel).clicked()
                                 {
                                     nav = HOME_NAV_TAG;
                                     tag_filter = Some(tag);
@@ -1557,9 +1811,21 @@ impl MarkdApp {
             });
 
         // ---------------- 下半部分右侧：显示区 ----------------
+        // 只有「最近」页在卡片底部带一条汇总栏；其余页面把整块高度留给内容。
+        let is_recent_page = folder_view.is_none()
+            && !matches!(
+                nav,
+                HOME_NAV_STAR | HOME_NAV_SHARE | HOME_NAV_CLOUD | HOME_NAV_TEAM | HOME_NAV_TAG
+            )
+            && !(HOME_NAV_DRIVE_FIRST..=HOME_NAV_DRIVE_LAST).contains(&nav);
+        let right_inner = right_rect.shrink2(egui::vec2(12.0, 8.0));
+        let footer_h = if is_recent_page { 34.0 } else { 0.0 };
         let mut right_ui = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(right_rect.shrink2(egui::vec2(12.0, 8.0)))
+                .max_rect(egui::Rect::from_min_max(
+                    right_inner.min,
+                    egui::pos2(right_inner.right(), right_inner.bottom() - footer_h),
+                ))
                 .layout(egui::Layout::top_down(egui::Align::LEFT)),
         );
         apply_home_scroll_style(&mut right_ui, theme);
@@ -1584,6 +1850,7 @@ impl MarkdApp {
                     starred_page(
                         ui,
                         theme,
+                        &pal,
                         icons,
                         &starred,
                         &mut type_filter,
@@ -1618,84 +1885,29 @@ impl MarkdApp {
                     } else {
                         "功能开发中，请稍后"
                     };
-                    ui.add_space((ui.available_height() * 0.35).max(40.0));
-                    ui.vertical_centered(|ui| {
-                        ui.label(RichText::new(msg).size(16.0).color(theme.dim));
-                    });
-                    return;
-                }
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("最近文档")
-                            .size(17.0)
-                            .strong()
-                            .color(theme.text),
+                    empty_state(
+                        ui,
+                        &pal,
+                        "bulb",
+                        msg,
+                        "这块功能还在打磨，先回「最近」看看手头的文档。",
                     );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("清空最近").size(13.5).color(theme.dim),
-                                )
-                                .frame(false),
-                            )
-                            .on_hover_text("清空最近打开的记录")
-                            .clicked()
-                        {
-                            act = Some(HomeAction::ClearRecent);
-                        }
-                        ui.add_space(4.0);
-                        let hide_label = if recent_hidden {
-                            "显示最近"
-                        } else {
-                            "隐藏最近"
-                        };
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(hide_label).size(13.5).color(theme.dim),
-                                )
-                                .frame(false),
-                            )
-                            .on_hover_text(if recent_hidden {
-                                "重新显示最近的文件"
-                            } else {
-                                "一键隐藏最近的文件"
-                            })
-                            .clicked()
-                        {
-                            recent_hidden = !recent_hidden;
-                        }
-                    });
-                });
-                ui.add_space(6.0);
-                if recent_hidden {
-                    ui.add_space(14.0);
-                    ui.label(RichText::new("最近文件已隐藏").size(14.0).color(theme.dim));
                     return;
                 }
-
-                // 列宽：名称列自适应，其余四列固定宽度，表头与数据行共用同一组列宽。
-                let cols = FileTableCols::from_width(ui.available_width());
-                if file_table_header(ui, theme, &cols, &mut type_filter, "home_file_type_filter") {
-                    sort = 0;
-                }
-                ui.add_space(4.0);
-                ui.separator();
-
-                let mut rows: Vec<RecentRow> = Vec::new();
+                // 先把行数据算出来：标题右侧的数量胶囊要按筛选后的结果计数。
                 let needle = search.trim().to_lowercase();
+                let wanted = match type_filter {
+                    1 => "本地文件",
+                    2 => "云盘文件",
+                    3 => "其他文件",
+                    _ => "",
+                };
+                let mut rows: Vec<RecentRow> = Vec::new();
                 for p in &recent {
                     let row = recent_row_from_path(p);
                     if !needle.is_empty() && !row.name.to_lowercase().contains(&needle) {
                         continue;
                     }
-                    let wanted = match type_filter {
-                        1 => "本地文件",
-                        2 => "云盘文件",
-                        3 => "其他文件",
-                        _ => "",
-                    };
                     if !wanted.is_empty() && row.file_type != wanted {
                         continue;
                     }
@@ -1711,115 +1923,149 @@ impl MarkdApp {
                             .then_with(|| a.name.cmp(&b.name))
                     }),
                 }
-                if rows.is_empty() {
-                    ui.add_space(18.0);
+
+                ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(if needle.is_empty() && type_filter == 0 {
-                            "还没有打开过文件"
-                        } else {
-                            "没有匹配的文件"
-                        })
-                        .color(theme.dim),
+                        RichText::new("最近文档")
+                            .size(18.0)
+                            .strong()
+                            .color(pal.ink),
                     );
+                    ui.add_space(8.0);
+                    if !recent_hidden {
+                        count_pill(ui, &pal, &rows.len().to_string());
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("清空最近").size(13.0).color(pal.muted),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_text("清空最近打开的记录")
+                            .clicked()
+                        {
+                            act = Some(HomeAction::ClearRecent);
+                        }
+                        ui.add_space(6.0);
+                        let hide_label = if recent_hidden {
+                            "显示最近"
+                        } else {
+                            "隐藏最近"
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(hide_label).size(13.0).color(pal.muted),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_text(if recent_hidden {
+                                "重新显示最近的文件"
+                            } else {
+                                "一键隐藏最近的文件"
+                            })
+                            .clicked()
+                        {
+                            recent_hidden = !recent_hidden;
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+                if recent_hidden {
+                    empty_state(
+                        ui,
+                        &pal,
+                        "clock",
+                        "最近文件已隐藏",
+                        "点右上角「显示最近」重新显示最近打开的文档。",
+                    );
+                    return;
+                }
+
+                // 列宽：名称列自适应，其余四列固定宽度，表头与数据行共用同一组列宽。
+                let cols = FileTableCols::from_width(ui.available_width());
+                if file_table_header(ui, &pal, &cols, &mut type_filter, "home_file_type_filter") {
+                    sort = 0;
+                }
+                ui.add_space(8.0);
+
+                if rows.is_empty() {
+                    if needle.is_empty() && type_filter == 0 {
+                        empty_state(
+                            ui,
+                            &pal,
+                            "file",
+                            "还没有打开过文件",
+                            "点左侧「新建」开始写作，或「打开」导入已有的 Markdown 文档。",
+                        );
+                    } else {
+                        empty_state(
+                            ui,
+                            &pal,
+                            "search",
+                            "没有匹配的文件",
+                            "换个关键词或文件类型筛选条件试试。",
+                        );
+                    }
+                    return;
                 }
                 for row in &rows {
-                    let exists = row.path.is_file();
-                    paint_file_row_hover(ui, theme);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = cols.gap;
-                        ui.add_space(4.0);
-                        let icon_at = ui.cursor().min;
-                        let icon_rect = egui::Rect::from_center_size(
-                            egui::pos2(
-                                icon_at.x + FILE_ICON_SIZE * 0.5,
-                                icon_at.y + FILE_ROW_H * 0.5 + FILE_ICON_OPTICAL_NUDGE,
-                            ),
-                            egui::vec2(FILE_ICON_SIZE, FILE_ICON_SIZE),
-                        );
-                        paint_file_list_icon(ui, theme, icons, icon_rect, &row.name);
-                        ui.add_space(FILE_ICON_SIZE + FILE_ICON_GAP);
-                        let color = if exists { theme.text } else { theme.dim };
-                        let cell_w =
-                            (cols.name_w - 4.0 - FILE_ICON_SIZE - FILE_ICON_GAP).max(120.0);
-                        let star_w = 22.0;
-                        let tag_w = 58.0;
-                        let inner_gap = 4.0;
-                        let name_text_w =
-                            (cell_w - star_w - tag_w - inner_gap * 2.0 - 2.0).max(50.0);
-                        let path_key = row.path.to_string_lossy().to_string();
-                        let is_starred = starred.iter().any(|s| s == &path_key);
-                        let (name, star_clicked, tag_clicked) =
-                            left_cell(ui, egui::vec2(cell_w, FILE_ROW_H), |ui| {
-                                ui.spacing_mut().item_spacing.x = inner_gap;
-                                let name =
-                                    left_cell(ui, egui::vec2(name_text_w, FILE_ROW_H), |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&row.name).size(15.0).color(color),
-                                            )
-                                            .truncate()
-                                            .sense(egui::Sense::click()),
-                                        )
-                                    });
-                                let star = ui.add_sized(
-                                    [star_w, 22.0],
-                                    egui::Button::new(
-                                        RichText::new(if is_starred { "★" } else { "☆" })
-                                            .size(18.0)
-                                            .color(if is_starred { STAR_GOLD } else { theme.dim }),
-                                    )
-                                    .frame(false),
-                                );
-                                let star_clicked = star
-                                    .on_hover_text(if is_starred {
-                                        "取消星标"
-                                    } else {
-                                        "加星标"
-                                    })
-                                    .clicked();
-                                let tag = ui.add_sized(
-                                    [tag_w, 22.0],
-                                    egui::Button::new(
-                                        RichText::new("＋ 标签").size(13.0).color(theme.dim),
-                                    )
-                                    .frame(false),
-                                );
-                                let tag_clicked = tag.on_hover_text("给这个文件添加标签").clicked();
-                                (name, star_clicked, tag_clicked)
-                            });
-                        if name.hovered() && exists {
-                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if name.clicked() && exists {
-                            act = Some(HomeAction::Recent(row.path.clone()));
-                        }
-                        if star_clicked {
-                            act = Some(HomeAction::ToggleStar(row.path.clone()));
-                        }
-                        if tag_clicked {
-                            act = Some(HomeAction::OpenTagDialog(row.path.clone()));
-                        }
-                        left_cell(ui, egui::vec2(cols.type_w, 20.0), |ui| {
-                            ui.label(RichText::new(row.file_type).size(13.5).color(theme.dim));
-                        });
-                        left_cell(ui, egui::vec2(cols.location_w, 20.0), |ui| {
-                            ui.label(RichText::new(row.location).size(13.5).color(theme.dim));
-                        });
-                        left_cell(ui, egui::vec2(cols.author_w, 20.0), |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&row.author).size(13.5).color(theme.dim),
-                                )
-                                .truncate(),
-                            );
-                        });
-                        left_cell(ui, egui::vec2(cols.edit_w, 20.0), |ui| {
-                            ui.label(RichText::new(&row.date).size(13.5).color(theme.dim));
-                        });
-                    });
-                    ui.separator();
+                    let path_key = row.path.to_string_lossy().to_string();
+                    let is_starred = starred.iter().any(|s| s == &path_key);
+                    file_row(ui, theme, &pal, icons, row, &cols, is_starred, true, &mut act);
                 }
             });
+
+        // 「最近」页卡片底部的汇总栏：左边是数量汇总，右边是一句操作提示。
+        if is_recent_page {
+            let tag_count = {
+                let mut set: std::collections::HashSet<&str> = std::collections::HashSet::new();
+                for tags in file_tags.values() {
+                    for t in tags {
+                        let t = t.trim();
+                        if !t.is_empty() {
+                            set.insert(t);
+                        }
+                    }
+                }
+                set.len()
+            };
+            let summary = format!(
+                "最近 {} 篇 · 星标 {} · 标签 {}",
+                recent.len(),
+                starred.len(),
+                tag_count
+            );
+            let footer_rect = egui::Rect::from_min_max(
+                egui::pos2(right_inner.left(), right_inner.bottom() - footer_h),
+                right_inner.max,
+            );
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(right_inner.left(), footer_rect.top()),
+                    egui::pos2(right_inner.right(), footer_rect.top() + 1.0),
+                ),
+                0.0,
+                pal.hairline,
+            );
+            let mut foot_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(footer_rect.shrink2(egui::vec2(4.0, 0.0)))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            foot_ui.horizontal(|ui| {
+                ui.label(RichText::new(summary).size(12.5).color(pal.muted));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new("点文件名打开 · ☆ 收藏 · ＋ 标签 归档")
+                            .size(12.5)
+                            .color(pal.muted),
+                    );
+                });
+            });
+        }
 
         // 左栏与右栏之间的分隔条：拖动调整功能栏宽度。
         let resize_rect = egui::Rect::from_min_max(
@@ -1861,8 +2107,8 @@ impl MarkdApp {
                 .fixed_pos(egui::pos2(x, y))
                 .show(ctx, |ui| {
                     let frame = egui::Frame::new()
-                        .fill(theme.panel)
-                        .stroke(egui::Stroke::new(1.0, theme.border))
+                        .fill(pal.card)
+                        .stroke(egui::Stroke::new(1.0, pal.card_border))
                         .corner_radius(egui::CornerRadius::same(12))
                         .inner_margin(egui::Margin::same(14));
                     frame.show(ui, |ui| {

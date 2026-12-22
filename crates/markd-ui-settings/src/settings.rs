@@ -243,6 +243,265 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Esc", "关闭查找面板 / 菜单 / 弹窗"),
 ];
 
+/// 设置窗口调色板：对齐参考网页的浅色 / 深色双套配色，
+/// 主色固定为靛蓝 → 紫渐变，和主程序主题只共享明暗档位。
+#[derive(Clone, Copy)]
+struct SettingsPalette {
+    dark: bool,
+    ink: Color32,
+    ink_soft: Color32,
+    muted: Color32,
+    primary: Color32,
+    primary2: Color32,
+    line: Color32,
+    line_strong: Color32,
+    card: Color32,
+    pill: Color32,
+    hover_bg: Color32,
+    foot_bg: Color32,
+    menu_bg: Color32,
+    shadow: Color32,
+}
+
+fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+fn settings_palette(theme: &Theme) -> SettingsPalette {
+    if theme.kind.is_dark() {
+        SettingsPalette {
+            dark: true,
+            ink: Color32::from_rgb(235, 239, 248),
+            ink_soft: Color32::from_rgb(182, 192, 216),
+            muted: Color32::from_rgb(130, 142, 172),
+            primary: Color32::from_rgb(139, 147, 255),
+            primary2: Color32::from_rgb(167, 139, 250),
+            line: rgba(255, 255, 255, 16),
+            line_strong: rgba(255, 255, 255, 34),
+            card: Color32::from_rgb(22, 27, 46),
+            pill: rgba(255, 255, 255, 18),
+            hover_bg: rgba(255, 255, 255, 30),
+            foot_bg: rgba(255, 255, 255, 8),
+            menu_bg: Color32::from_rgb(28, 35, 60),
+            shadow: rgba(0, 0, 0, 90),
+        }
+    } else {
+        SettingsPalette {
+            dark: false,
+            ink: Color32::from_rgb(27, 34, 51),
+            ink_soft: Color32::from_rgb(78, 89, 112),
+            muted: Color32::from_rgb(118, 130, 153),
+            primary: Color32::from_rgb(99, 102, 241),
+            primary2: Color32::from_rgb(139, 92, 246),
+            line: rgba(20, 30, 60, 16),
+            line_strong: rgba(20, 30, 60, 34),
+            card: Color32::from_rgb(249, 250, 254),
+            pill: Color32::from_rgb(238, 241, 250),
+            hover_bg: Color32::WHITE,
+            foot_bg: Color32::from_rgb(246, 247, 252),
+            menu_bg: Color32::WHITE,
+            shadow: rgba(30, 40, 100, 36),
+        }
+    }
+}
+
+fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(
+        f(a.r(), b.r()),
+        f(a.g(), b.g()),
+        f(a.b(), b.b()),
+        f(a.a(), b.a()),
+    )
+}
+
+/// 圆角矩形水平渐变：底层铺一个 RectShape（保留清晰的圆角轮廓），
+/// 上面再叠一片与外轮廓同形的三角扇 Mesh 做颜色过渡。
+fn rounded_gradient_mesh(
+    rect: egui::Rect,
+    radius: f32,
+    left: Color32,
+    right: Color32,
+) -> Option<egui::epaint::Mesh> {
+    let r = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    if r <= 0.0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return None;
+    }
+    let mut pts: Vec<egui::Pos2> = Vec::new();
+    let steps = 5;
+    // 顺时针从左上圆角结束处开始，沿上、右、下、左四条边绕一圈。
+    let corners = [
+        (egui::pos2(rect.right() - r, rect.top() + r), -90.0_f32),
+        (egui::pos2(rect.right() - r, rect.bottom() - r), 0.0_f32),
+        (egui::pos2(rect.left() + r, rect.bottom() - r), 90.0_f32),
+        (egui::pos2(rect.left() + r, rect.top() + r), 180.0_f32),
+    ];
+    for (c, start) in corners {
+        for k in 0..=steps {
+            let ang = (start + 90.0 * k as f32 / steps as f32).to_radians();
+            pts.push(egui::pos2(c.x + r * ang.cos(), c.y + r * ang.sin()));
+        }
+    }
+    let color_at = |x: f32| {
+        let t = if rect.width() > 0.0 {
+            (x - rect.left()) / rect.width()
+        } else {
+            0.0
+        };
+        mix_color(left, right, t)
+    };
+    let mut mesh = egui::epaint::Mesh::default();
+    let center = rect.center();
+    mesh.colored_vertex(center, mix_color(left, right, 0.5));
+    for p in &pts {
+        mesh.colored_vertex(*p, color_at(p.x));
+    }
+    let n = pts.len() as u32;
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    Some(mesh)
+}
+
+fn paint_gradient_rounded(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: f32,
+    left: Color32,
+    right: Color32,
+) {
+    painter.rect_filled(rect, radius, left);
+    if let Some(mesh) = rounded_gradient_mesh(rect, radius, left, right) {
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+/// 把调色板套进当前视口的 egui 样式：控件圆角、描边、弹窗与输入框底色
+/// 都跟随参考网页的胶囊 / 卡片风格。
+fn apply_settings_style(ui: &mut egui::Ui, theme: &Theme) {
+    let pal = settings_palette(theme);
+    let style = ui.style_mut();
+    let v = &mut style.visuals;
+    v.dark_mode = pal.dark;
+    v.override_text_color = Some(pal.ink);
+    v.weak_text_color = Some(pal.muted);
+    v.hyperlink_color = pal.primary;
+    v.selection.bg_fill = pal.primary.gamma_multiply(0.24);
+    v.selection.stroke = egui::Stroke::new(1.0, pal.ink);
+    v.faint_bg_color = pal.pill;
+    v.extreme_bg_color = pal.pill;
+    v.text_edit_bg_color = Some(pal.pill);
+    v.code_bg_color = pal.pill;
+    v.panel_fill = pal.card;
+    v.window_fill = pal.menu_bg;
+    v.window_stroke = egui::Stroke::new(1.0, pal.line_strong);
+    v.window_corner_radius = egui::CornerRadius::same(13);
+    v.menu_corner_radius = egui::CornerRadius::same(12);
+    v.window_shadow = egui::epaint::Shadow {
+        offset: [0, 12],
+        blur: 30,
+        spread: 0,
+        color: pal.shadow,
+    };
+    v.window_highlight_topmost = false;
+    v.popup_shadow = egui::epaint::Shadow {
+        offset: [0, 10],
+        blur: 24,
+        spread: 0,
+        color: pal.shadow,
+    };
+
+    let base = v.widgets.inactive;
+    v.widgets.noninteractive = egui::style::WidgetVisuals {
+        bg_fill: pal.pill,
+        weak_bg_fill: pal.card,
+        bg_stroke: egui::Stroke::new(1.0, pal.line),
+        fg_stroke: egui::Stroke::new(1.0, pal.ink),
+        corner_radius: egui::CornerRadius::same(9),
+        expansion: 0.0,
+    };
+    v.widgets.inactive = egui::style::WidgetVisuals {
+        bg_fill: pal.pill,
+        weak_bg_fill: pal.hover_bg,
+        bg_stroke: egui::Stroke::new(1.0, pal.line_strong),
+        fg_stroke: egui::Stroke::new(1.0, pal.ink_soft),
+        corner_radius: egui::CornerRadius::same(10),
+        expansion: 0.0,
+    };
+    v.widgets.hovered = egui::style::WidgetVisuals {
+        bg_fill: pal.pill,
+        weak_bg_fill: pal.hover_bg,
+        bg_stroke: egui::Stroke::new(1.0, pal.primary),
+        fg_stroke: egui::Stroke::new(1.0, pal.primary),
+        corner_radius: egui::CornerRadius::same(10),
+        expansion: 0.0,
+    };
+    v.widgets.active = egui::style::WidgetVisuals {
+        bg_fill: pal.primary.gamma_multiply(0.14),
+        weak_bg_fill: pal.primary.gamma_multiply(0.14),
+        bg_stroke: egui::Stroke::new(1.0, pal.primary),
+        fg_stroke: egui::Stroke::new(1.0, pal.primary),
+        corner_radius: egui::CornerRadius::same(10),
+        expansion: 0.0,
+    };
+    v.widgets.open = egui::style::WidgetVisuals {
+        bg_fill: pal.hover_bg,
+        weak_bg_fill: pal.hover_bg,
+        bg_stroke: egui::Stroke::new(1.0, pal.primary),
+        fg_stroke: egui::Stroke::new(1.0, pal.primary),
+        corner_radius: egui::CornerRadius::same(10),
+        expansion: 0.0,
+    };
+    let _ = base;
+
+    style.spacing.button_padding = egui::vec2(13.0, 6.0);
+    style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+    style.spacing.combo_width = 170.0;
+    style.spacing.interact_size.y = 34.0;
+}
+
+fn footer_primary_button(ui: &mut egui::Ui, theme: &Theme, label: &str) -> egui::Response {
+    let pal = settings_palette(theme);
+    let font = egui::FontId::proportional(15.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, Color32::WHITE);
+    let width = (galley.size().x + 36.0).max(78.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 36.0), egui::Sense::click());
+    let hovered = resp.hovered();
+    if hovered {
+        ui.painter().add(
+            egui::epaint::RectShape::filled(
+                rect.expand(1.0),
+                egui::CornerRadius::same(11),
+                pal.primary.gamma_multiply(0.30),
+            )
+            .with_blur_width(8.0),
+        );
+    }
+    let base = if resp.is_pointer_button_down_on() {
+        pal.primary.gamma_multiply(0.9)
+    } else if hovered {
+        pal.primary
+    } else {
+        pal.primary
+    };
+    paint_gradient_rounded(ui.painter(), rect, 11.0, base, pal.primary2);
+    ui.painter().galley(
+        egui::pos2(
+            rect.center().x - galley.size().x / 2.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        Color32::WHITE,
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
 /// 一行设置项：左侧标题 + 说明，右侧控件。`focus` 命中的行滚动到位并描一圈强调色。
 /// 控件闭包只画控件本身，返回是否改动。
 fn row(
@@ -255,16 +514,19 @@ fn row(
 ) -> bool {
     const RIGHT_W: f32 = 250.0;
     let left_w = (ui.available_width() - RIGHT_W - ui.spacing().item_spacing.x).max(120.0);
+    let pal = settings_palette(theme);
+    let full_w = ui.available_width();
     let mut changed = false;
     let resp = ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(left_w);
-            ui.label(title);
+            ui.add_space(2.0);
+            ui.label(RichText::new(title).strong().color(pal.ink));
             if !desc.is_empty() {
                 // 描述原来用 .small()（9pt + 全局 bump 2 = 11pt），实测偏小；
                 // 提到 14pt：比 11pt 明显大，又比 15pt 的标题小一档，层次还在。
                 // 不要写 13pt——那是 egui 默认 Body 字号，字号测试要求设置里没有这个尺寸。
-                ui.label(RichText::new(desc).size(14.0).color(theme.dim));
+                ui.label(RichText::new(desc).size(14.0).color(pal.muted));
             }
         });
         ui.vertical(|ui| {
@@ -277,14 +539,20 @@ fn row(
         resp.scroll_to_me(Some(egui::Align::Center));
         ui.painter().rect_stroke(
             resp.rect.expand(4.0),
-            6.0,
-            egui::Stroke::new(1.5, theme.accent),
+            8.0,
+            egui::Stroke::new(1.5, pal.primary),
             egui::StrokeKind::Outside,
         );
-    } else {
-        // 行与行之间留一点呼吸，说明行不会贴到上一行。
-        ui.add_space(2.0);
     }
+    // 行底分隔线（对齐参考网页 .row 的 hairline），并留出上下呼吸空间。
+    ui.add_space(10.0);
+    let y = resp.rect.bottom() + 12.0;
+    ui.painter().hline(
+        resp.rect.left()..=resp.rect.left() + full_w,
+        y,
+        egui::Stroke::new(1.0, pal.line),
+    );
+    ui.add_space(6.0);
     changed
 }
 
@@ -297,9 +565,9 @@ const SWITCH_INSET: f32 = 3.0;
 /// 关闭态的轨道底色：深色主题用稍亮的灰，浅色主题用中灰，保证白色滑块看得清。
 fn switch_off_color(theme: &Theme) -> Color32 {
     if theme.kind.is_dark() {
-        Color32::from_gray(85)
+        Color32::from_rgb(56, 64, 88)
     } else {
-        Color32::from_gray(170)
+        Color32::from_rgb(205, 212, 226)
     }
 }
 
@@ -310,19 +578,34 @@ fn toggle_switch(ui: &mut egui::Ui, theme: &Theme, id: egui::Id, value: &mut boo
     if resp.clicked() {
         *value = !*value;
     }
+    let pal = settings_palette(theme);
     let t = ui.ctx().animate_bool(id, *value);
     let p = ui.painter();
-    // 轨道：圆角取高度一半，画成胶囊。
+    // 轨道：圆角取高度一半，画成胶囊；关闭态用中性灰，开启态过渡到主题渐变。
     let off = switch_off_color(theme);
-    let on = theme.accent;
-    let track = Color32::from_rgba_unmultiplied(
-        (off.r() as f32 + (on.r() as f32 - off.r() as f32) * t).round() as u8,
-        (off.g() as f32 + (on.g() as f32 - off.g() as f32) * t).round() as u8,
-        (off.b() as f32 + (on.b() as f32 - off.b() as f32) * t).round() as u8,
-        255,
-    );
+    let on = mix_color(pal.primary, pal.primary2, 0.4);
+    let track = mix_color(off, on, t);
     let radius = rect.height() / 2.0;
-    p.add(egui::Shape::rect_filled(rect, radius, track));
+    let stroke = if t < 0.5 {
+        egui::Stroke::new(1.0, pal.line_strong)
+    } else {
+        egui::Stroke::NONE
+    };
+    p.add(egui::Shape::Rect(egui::epaint::RectShape::new(
+        rect,
+        radius,
+        track,
+        stroke,
+        egui::StrokeKind::Inside,
+    )));
+    if t > 0.05 {
+        // 开启态叠一层与外轮廓同形的横向渐变，颜色更接近参考网页的蓝紫胶囊。
+        let c1 = mix_color(off, pal.primary, t);
+        let c2 = mix_color(off, pal.primary2, t);
+        if let Some(mesh) = rounded_gradient_mesh(rect, radius, c1, c2) {
+            p.add(egui::Shape::mesh(mesh));
+        }
+    }
     // 滑块：在轨道内左右滑动，半径比轨道高度的一半略小。
     let knob_r = radius - SWITCH_INSET;
     let left = rect.left() + radius;
@@ -357,12 +640,13 @@ fn bool_row(
 
 /// 一行标题（页内分区用），与小节说明。
 fn section(ui: &mut egui::Ui, theme: &Theme, title: &str, desc: &str) {
-    ui.add_space(10.0);
-    ui.label(RichText::new(title).strong());
+    let pal = settings_palette(theme);
+    ui.add_space(16.0);
+    ui.label(RichText::new(title).size(15.0).strong().color(pal.ink));
     if !desc.is_empty() {
-        ui.label(RichText::new(desc).small().color(theme.dim));
+        ui.label(RichText::new(desc).size(14.0).color(pal.muted));
     }
-    ui.add_space(2.0);
+    ui.add_space(4.0);
 }
 
 /// 设置窗口的副视口 Id。同时只开一个，所以固定。
@@ -477,33 +761,46 @@ impl Settings {
                 close = true;
             }
             bump_text(ui);
-            let block = |x: i8, y: i8| {
+            apply_settings_style(ui, theme);
+            let pal = settings_palette(theme);
+            let block = |fill: Color32, x: i8, y: i8| {
                 egui::Frame::new()
-                    .fill(theme.bg)
+                    .fill(fill)
                     .inner_margin(egui::Margin::symmetric(x, y))
             };
-            // 三个区域各自铺满主题底色：副视口每帧清屏成透明黑，内容不铺满就会透出黑底。
-            egui::Panel::bottom("settings_footer")
-                .frame(block(12, 10))
+            // 三个区域各自铺满卡片底色：副视口每帧清屏成透明黑，内容不铺满就会透出黑底。
+            // 布局对齐参考网页：底部操作条 + 236pt 左侧导航 + 右侧内容区。
+            let footer = egui::Panel::bottom("settings_footer")
+                .frame(block(pal.foot_bg, 22, 14))
                 .show(ui, |ui| {
                     if ui.button("恢复默认").clicked() {
                         reset = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("完成").clicked() {
+                        if footer_primary_button(ui, theme, "完成").clicked() {
                             close = true;
                         }
                     });
                 });
+            ui.painter().hline(
+                footer.response.rect.x_range(),
+                footer.response.rect.top(),
+                egui::Stroke::new(1.0, pal.line),
+            );
             // 左侧导航：0.37 已把 SidePanel 合并成 Panel::left。
-            egui::Panel::left("settings_nav")
-                .exact_size(220.0)
-                .frame(block(10, 10))
+            let nav = egui::Panel::left("settings_nav")
+                .exact_size(236.0)
+                .frame(block(pal.card, 14, 18))
                 .show(ui, |ui| {
                     self.show_sidebar(ui, theme, &mut page);
                 });
+            ui.painter().vline(
+                nav.response.rect.right(),
+                nav.response.rect.y_range(),
+                egui::Stroke::new(1.0, pal.line),
+            );
             egui::CentralPanel::default()
-                .frame(block(16, 10))
+                .frame(block(pal.card, 30, 24))
                 .show(ui, |ui| {
                     // 内容区必须可滚动：页面比窗口高时（外观页那 14 行取色器）
                     // 靠这里撑出无限高度，`row` 的搜索定位也靠它 scroll_to_me。
@@ -543,7 +840,7 @@ impl Settings {
     }
 
     /// 左侧导航的一个条目：图标 + 文字，整行占满侧栏宽度的圆角盒子。
-    /// 选中态整块背景换成主题淡色（不是只给文字上色），未选中态保留默认 hover 反馈。
+    /// 选中态使用靛蓝 → 紫渐变底 + 白字（对齐参考网页 .item.on），未选中悬停给浅色胶囊。
     fn nav_button(
         &mut self,
         ui: &mut egui::Ui,
@@ -552,35 +849,70 @@ impl Settings {
         icon: &str,
         title: &str,
     ) -> egui::Response {
+        let pal = settings_palette(theme);
         let texture = self.icons.ui_texture(ui, icon);
-        let icon_color = if selected { theme.accent } else { theme.dim };
-        let image = egui::Image::new(&texture)
-            .tint(icon_color)
-            .fit_to_exact_size(egui::vec2(16.0, 16.0));
-        // 按钮撑满侧栏可用宽度，背景色才会覆盖整行，而不是只裹住文字那一小块。
         let width = ui.available_width();
-        let button = egui::Button::image_and_text(image, title)
-            .min_size(egui::vec2(width, 30.0))
-            .corner_radius(egui::CornerRadius::same(8))
-            .selected(selected);
-        // 选中态显式刷一层主题淡色背景。egui 默认的 selected 背景太淡，
-        // 视觉上像"只变了文字颜色"，这里让整行盒子一眼能看出选中。
-        let button = if selected {
-            button.fill(theme.accent.gamma_multiply(0.25))
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::click());
+        let hovered = resp.hovered();
+        let radius = 9.0;
+        if selected {
+            paint_gradient_rounded(ui.painter(), rect, radius, pal.primary, pal.primary2);
+        } else if hovered {
+            ui.painter().rect_filled(rect, radius, pal.pill);
+        }
+        let (icon_color, text_color) = if selected {
+            (Color32::WHITE, Color32::WHITE)
+        } else if hovered {
+            (pal.primary, pal.primary)
         } else {
-            button
+            (pal.ink_soft, pal.ink_soft)
         };
-        ui.add(button)
+        let icon_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 11.0, rect.center().y - 8.0),
+            egui::vec2(16.0, 16.0),
+        );
+        ui.painter().add(egui::Shape::image(
+            texture.id(),
+            icon_rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            icon_color,
+        ));
+        ui.painter().text(
+            egui::pos2(rect.left() + 35.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            title,
+            egui::FontId::proportional(15.0),
+            text_color,
+        );
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        resp
     }
 
     /// 左侧导航：顶部搜索框 + 分组条目；有查询词时改成列命中项。
     fn show_sidebar(&mut self, ui: &mut egui::Ui, theme: &Theme, page: &mut Page) {
+        let pal = settings_palette(theme);
         let w = ui.available_width();
-        let search = ui.add(
-            egui::TextEdit::singleline(&mut self.query)
-                .hint_text("搜索设置项…")
-                .desired_width(w),
-        );
+        let search_id = ui.make_persistent_id("settings_search");
+        let focused = ui.memory(|m| m.has_focus(search_id));
+        let border = if focused { pal.primary } else { pal.line_strong };
+        let search_frame = egui::Frame::new()
+            .fill(pal.pill)
+            .stroke(egui::Stroke::new(1.0, border))
+            .corner_radius(11)
+            .inner_margin(egui::Margin::symmetric(12, 8));
+        let search = search_frame
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .id(search_id)
+                        .hint_text("搜索设置项…")
+                        .frame(egui::Frame::new())
+                        .desired_width(w - 24.0),
+                )
+            })
+            .inner;
         let hits = self.matches();
         if search.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             if let Some((title, target)) = hits.first() {
@@ -588,22 +920,32 @@ impl Settings {
                 self.focus = Some(title.to_string());
             }
         }
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if self.query.trim().is_empty() {
-                    for group in GROUPS {
-                        ui.label(RichText::new(group.title()).strong().color(theme.dim));
-                        for p in PAGES.iter().filter(|p| p.group() == group) {
+                    for (gi, group) in GROUPS.iter().enumerate() {
+                        if gi > 0 {
+                            ui.add_space(8.0);
+                        }
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(group.title())
+                                .size(12.0)
+                                .strong()
+                                .color(pal.muted),
+                        );
+                        ui.add_space(2.0);
+                        for p in PAGES.iter().filter(|p| p.group() == *group) {
                             if self
                                 .nav_button(ui, theme, *page == *p, p.icon_key(), p.title())
                                 .clicked()
                             {
                                 *page = *p;
                             }
+                            ui.add_space(2.0);
                         }
-                        ui.add_space(8.0);
                     }
                 } else if hits.is_empty() {
                     ui.label(RichText::new("没有匹配的设置项").small().color(theme.dim));
@@ -645,8 +987,23 @@ impl Settings {
     ) -> bool {
         let mut changed = false;
         // 页名只在内容区顶部写一次，各页里不再重复。
-        ui.label(RichText::new(page.title()).strong());
-        ui.separator();
+        let pal = settings_palette(theme);
+        ui.label(
+            RichText::new(page.title())
+                .size(17.0)
+                .strong()
+                .color(pal.ink),
+        );
+        ui.add_space(12.0);
+        let width = ui.available_width();
+        let (line_rect, _) =
+            ui.allocate_exact_size(egui::vec2(width, 2.0), egui::Sense::hover());
+        ui.painter().hline(
+            line_rect.x_range(),
+            line_rect.center().y,
+            egui::Stroke::new(1.0, pal.line),
+        );
+        ui.add_space(8.0);
         match page {
             Page::General => {
                 let lang = cfg.language;

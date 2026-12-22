@@ -148,11 +148,12 @@ const TOOLBAR_BOX_TOP_GAP: f32 = 6.0;
 /// 下半区每个功能按钮的独立盒子：1.5 cm × 1.7 cm。
 const TOOLBOX_WIDTH: f32 = 56.7;
 const TOOLBOX_HEIGHT: f32 = 64.3;
-/// 「开始」页五组胶囊：组内按钮间距、左右内边距、组间距。
-const START_GROUP_INNER_GAP: f32 = 2.0;
-const START_GROUP_PAD_X: f32 = 6.0;
+/// 「开始」页五组胶囊：组内按钮间距、左右内边距、组间距（对齐参考页 `.grp`：
+/// gap 3pt、padding 5pt；纵向只留 3pt 以适配 104pt 固定工具条高度）。
+const START_GROUP_INNER_GAP: f32 = 3.0;
+const START_GROUP_PAD_X: f32 = 5.0;
 const START_GROUP_PAD_Y: f32 = 3.0;
-const START_GROUP_GAP: f32 = 10.0;
+const START_GROUP_GAP: f32 = 12.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum MenuKind {

@@ -754,10 +754,11 @@ impl Theme {
         self.body * factor
     }
 
-    /// 光标所在行的整行底色：主题强调色的低透明度版本（约 10%），
+    /// 光标所在行的整行底色：主题强调色的低透明度版本（约 5%），
     /// 浅色主题下接近 VS Code 的 editor.lineHighlightBackground，不遮挡文字。
+    /// 浓度刻意压得很淡：这条带子铺在正文下面，颜色一深就像一条糊在纸面上的色带。
     pub fn line_highlight(&self) -> Color32 {
-        Color32::from_rgba_unmultiplied(self.accent.r(), self.accent.g(), self.accent.b(), 26)
+        Color32::from_rgba_unmultiplied(self.accent.r(), self.accent.g(), self.accent.b(), 14)
     }
 
     /// 行内高亮（`==文字==`）的底色：默认浅色暖黄、深色低饱和琥珀，
