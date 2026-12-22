@@ -1,9 +1,12 @@
-//! 编辑区滚动条：0.25 cm 实条、与正文之间的分隔线、光标位置标记。
+//! 编辑区滚动条：0.22 cm 实条、与正文之间的分隔线、光标位置标记。
 //!
 //! 判据全部取自本帧真实画出来的形状（轨道矩形、两条线段），不去读 egui 内部状态：
 //! 宽度写没写进去、分隔线有没有贴住正文右缘、标记跟不跟着光标走，都只看像素。
 
 use super::*;
+
+/// 轨道宽度（pt）：0.22 cm × 37.8，测试里写死数值以抓住常量/绘制脱节。
+const TRACK_W: f32 = 0.22 * 37.8;
 
 #[derive(Debug)]
 struct Seg {
@@ -40,13 +43,13 @@ fn filled_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
         .collect()
 }
 
-/// 滚动条轨道：贴在编辑区右缘、宽 9.45 pt（0.25 cm）的那个矩形。
+/// 滚动条轨道：贴在编辑区右缘、宽 8.316 pt（0.22 cm）的那个矩形。
 ///
 /// 宽度这里写死像素数而不是引用常量：常量改了但没落到绘制上，这条得红。
 fn track(shapes: &[egui::epaint::ClippedShape]) -> Option<egui::Rect> {
     filled_rects(shapes)
         .into_iter()
-        .find(|r| (r.width() - 9.45).abs() < 0.01 && r.right() > 780.0)
+        .find(|r| (r.width() - TRACK_W).abs() < 0.01 && r.right() > 780.0)
 }
 
 /// 这条带子里画出来的矩形（几何、底色、圆角）：满宽的是轨道，收窄的是滑块。
@@ -94,12 +97,12 @@ fn strip(shapes: &[egui::epaint::ClippedShape]) -> Strip {
     let track = layers
         .iter()
         .rev()
-        .find(|l| (l.0.width() - 9.45).abs() < 0.05)
+        .find(|l| (l.0.width() - TRACK_W).abs() < 0.05)
         .expect("找不到满宽轨道层");
     let thumb = layers
         .iter()
         .rev()
-        .find(|l| (l.0.width() - (9.45 - 2.0 * SCROLLBAR_THUMB_INSET)).abs() < 0.05)
+        .find(|l| (l.0.width() - (TRACK_W - 2.0 * SCROLLBAR_THUMB_INSET)).abs() < 0.05)
         .expect("找不到收窄后的滑块层");
     Strip {
         track: track.1,
@@ -268,18 +271,21 @@ fn list_doc(items: usize) -> String {
     (0..items).map(|i| format!("- 条目 {i}\n")).collect()
 }
 
-/// 宽度是 0.25 cm：仓库口径 1 cm ≈ 37.8 pt（与 `app` 里标题栏尺寸的注释同一换算）。
-/// 定值写死，谁改口径就得连带改这条断言，不许悄悄滑回 egui 默认的细条。
+/// 宽度收窄到 0.22 cm，同时滑块与光标标记只留 1pt 边缘、圆角放大到 3，
+/// 让两者都更饱满并几乎充满轨道。
 #[test]
-fn scrollbar_width_is_a_quarter_centimetre() {
-    assert_eq!(SCROLLBAR_WIDTH, 0.25 * 37.8);
-    assert_eq!(SCROLLBAR_WIDTH, 9.45);
+fn scrollbar_width_is_tuned_so_thumb_and_marker_fill_the_track() {
+    assert_eq!(SCROLLBAR_WIDTH, TRACK_W);
+    assert!((SCROLLBAR_WIDTH - 8.316).abs() < 0.001);
+    assert_eq!(SCROLLBAR_THUMB_INSET, 1.0);
+    assert_eq!(SCROLLBAR_MARKER_INSET, 1.0);
+    assert_eq!(SCROLLBAR_THUMB_RADIUS, 3);
     assert_eq!(SCROLLBAR_DIVIDER, 1.0);
     assert_eq!(SCROLLBAR_MARKER, 2.0);
     assert_eq!(SCROLLBAR_MARKER_HALO, 4.0);
 }
 
-/// 长文档：轨道真的按 0.25 cm 画出来，而且从第一帧起宽度不变。
+/// 长文档：轨道真的按 0.22 cm 画出来，而且从第一帧起宽度不变。
 ///
 /// 默认 `VisibleWhenNeeded` 会把滚动条的出现做成宽度动画，正文可用宽度逐帧变窄，
 /// 排版表按宽度指纹整篇作废重测，落在那几帧的跳转请求就再也到不了位。
@@ -291,7 +297,7 @@ fn track_is_wide_and_never_changes_width() {
     for no in 1..=8 {
         b.frame(vec![]);
         let t = track(&b.shapes)
-            .unwrap_or_else(|| panic!("第 {no} 帧就该画出 9.45 宽的轨道，实测 {widths:?}"));
+            .unwrap_or_else(|| panic!("第 {no} 帧就该画出 {TRACK_W} 宽的轨道，实测 {widths:?}"));
         assert!(
             (t.width() - SCROLLBAR_WIDTH).abs() < 0.01,
             "第 {no} 帧轨道宽 {}，和 {} 对不上",
@@ -396,15 +402,12 @@ fn source_mode_has_the_same_track_and_marker() {
     let mut b = Bar::source(&list_doc(400), 0);
     // 源码模式的条按需要显形，等动画长满再量。
     b.idle(20);
-    let t = track(&b.shapes).expect("源码模式应画出 0.25 cm 轨道");
+    let t = track(&b.shapes).expect("源码模式应画出 0.22 cm 轨道");
     let m = marker(&b.shapes, t).expect("源码模式轨道上应有光标标记");
     let s = strip(&b.shapes);
     assert_eq!(
         (s.track, s.thumb),
-        (
-            b.theme.bg,
-            scrollbar_thumb_color(&b.theme, false, false)
-        ),
+        (b.theme.bg, scrollbar_thumb_color(&b.theme, false, false)),
         "源码模式共用同一套主题配色"
     );
     assert!(m.a.y - t.top() < 12.0, "光标在第一行，标记 y={}", m.a.y);
@@ -470,11 +473,17 @@ fn marker_is_outlined_so_it_contrasts_with_track_and_thumb() {
     let b = Bar::new(&list_doc(400), 55);
     let t = track(&b.shapes).expect("长文档应画出轨道");
     let core = marker(&b.shapes, t).expect("轨道上应有光标标记");
+    let expect_len = TRACK_W - 2.0 * SCROLLBAR_MARKER_INSET;
+    assert!(
+        (core.b.x - core.a.x - expect_len).abs() < 0.05,
+        "光标标记应与滑块同宽，实测 {}，应为 {expect_len}",
+        core.b.x - core.a.x
+    );
     let halo = segments(&b.shapes)
         .into_iter()
         .find(|s| {
             (s.a.y - s.b.y).abs() < 0.01
-                && (s.a.x - t.left() - 3.0).abs() < 0.01
+                && (s.a.x - t.left() - SCROLLBAR_MARKER_INSET).abs() < 0.01
                 && (s.width - 4.0).abs() < 0.01
                 && (s.a.y - core.a.y).abs() < 0.01
         })
@@ -654,7 +663,7 @@ fn marker_stays_visible_over_track_and_thumb() {
 fn thumb_is_an_inset_pill_inside_track() {
     let mut b = Bar::new(&list_doc(400), 55);
     let s = strip(&b.shapes);
-    let expect_w = 9.45 - 2.0 * SCROLLBAR_THUMB_INSET;
+    let expect_w = TRACK_W - 2.0 * SCROLLBAR_THUMB_INSET;
     assert!(
         (s.thumb_rect.width() - expect_w).abs() < 0.05,
         "滑块宽 {}, 应为 {expect_w}",
@@ -664,7 +673,10 @@ fn thumb_is_an_inset_pill_inside_track() {
         (s.thumb_rect.center().x - s.track_rect.center().x).abs() < 0.01,
         "滑块应居中于轨道"
     );
-    assert_eq!(s.thumb_radius, egui::CornerRadius::same(SCROLLBAR_THUMB_RADIUS));
+    assert_eq!(
+        s.thumb_radius,
+        egui::CornerRadius::same(SCROLLBAR_THUMB_RADIUS)
+    );
 
     // 滚一段再量：这时位置变了，左右留白仍然一致。
     let t = track(&b.shapes).expect("轨道");
@@ -780,7 +792,7 @@ fn divider_is_flush_with_the_strip() {
     }
 }
 
-/// 横向滚动条那条窄带：贴视口底边、高约 9.45pt（被窗口底部裁到实际高度）、
+/// 横向滚动条那条窄带：贴视口底边、高约 8.316pt（被窗口底部裁到实际高度）、
 /// x 覆盖内容宽度。从本帧形状里还原：满宽轨道与主题色胶囊滑块。
 #[derive(Debug)]
 struct HStrip {
@@ -841,9 +853,8 @@ fn horizontal_scrollbar_thumb_uses_theme_color_and_matches_egui_geometry() {
     ] {
         let mut b = Bar::themed(&long, 0, true, kind);
         b.idle(3);
-        let h = hstrip(&b.shapes, &b.theme).unwrap_or_else(|| {
-            panic!("{kind:?}：应画出横向轨道与收窄的主题色滑块")
-        });
+        let h = hstrip(&b.shapes, &b.theme)
+            .unwrap_or_else(|| panic!("{kind:?}：应画出横向轨道与收窄的主题色滑块"));
         assert_eq!(
             h.thumb_fill,
             scrollbar_thumb_color(&b.theme, false, false),

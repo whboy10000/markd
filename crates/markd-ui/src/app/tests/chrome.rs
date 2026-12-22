@@ -393,12 +393,18 @@ fn titlebar_long_tab_title_fades_at_right_edge() {
     let mut frame = eframe::Frame::_new_kittest();
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let title = shapes.iter().find_map(|cs| match &cs.shape {
-        egui::Shape::Text(t) if t.galley.text().starts_with("1-如何") && t.pos.y < TITLEBAR_HEIGHT => {
+        egui::Shape::Text(t)
+            if t.galley.text().starts_with("1-如何") && t.pos.y < TITLEBAR_HEIGHT =>
+        {
             Some(t.galley.text().to_string())
         }
         _ => None,
     });
-    assert_eq!(title.as_deref(), Some(long), "标签应保留完整标题并靠裁剪/渐变收尾，不加省略号");
+    assert_eq!(
+        title.as_deref(),
+        Some(long),
+        "标签应保留完整标题并靠裁剪/渐变收尾，不加省略号"
+    );
     let has_fade = shapes.iter().any(|cs| match &cs.shape {
         egui::Shape::Mesh(m) => {
             m.vertices.len() >= 4
@@ -473,10 +479,7 @@ fn titlebar_tabs_shrink_evenly_instead_of_hiding_with_ellipsis() {
     );
     let steps: Vec<f32> = xs.windows(2).map(|w| w[1] - w[0]).collect();
     let step = steps[0];
-    assert!(
-        step < TAB_CHIP_WIDTH,
-        "标签应比固定宽度更窄，实测 {step}"
-    );
+    assert!(step < TAB_CHIP_WIDTH, "标签应比固定宽度更窄，实测 {step}");
     assert!(
         step - TAB_CHIP_GAP >= TAB_CHIP_MIN_WIDTH - 0.1,
         "收缩后也不能低于最小可用宽度，实测标签宽 {}",
@@ -627,7 +630,14 @@ fn home_view_only_has_actions_search_and_recent_table() {
         shapes = next;
     }
     for text in [
-        "黄色", "绿色", "蓝色", "灰色", "本地", "桌面", "回收站", "文稿",
+        "黄色",
+        "绿色",
+        "蓝色",
+        "灰色",
+        "本地",
+        "桌面",
+        "回收站",
+        "文稿",
     ] {
         assert!(
             has_in(&shapes, text),
@@ -659,12 +669,7 @@ fn home_tags_plus_opens_new_tag_dialog_and_saves_tag() {
     };
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let plus = text_pos(&shapes, "＋").expect("标签页标题行应有新建标签加号");
-    run_real_frame_ext(
-        &ctx,
-        &mut app,
-        &mut frame,
-        vec![pointer_button(plus, true)],
-    );
+    run_real_frame_ext(&ctx, &mut app, &mut frame, vec![pointer_button(plus, true)]);
     run_real_frame_ext(
         &ctx,
         &mut app,
@@ -695,7 +700,10 @@ fn home_tags_plus_opens_new_tag_dialog_and_saves_tag() {
     );
     assert!(!app.new_tag_dialog, "创建后弹窗应关闭");
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert!(text_pos(&shapes, "工作").is_some(), "新建的标签应显示在标签列表");
+    assert!(
+        text_pos(&shapes, "工作").is_some(),
+        "新建的标签应显示在标签列表"
+    );
 }
 
 /// 点击顶栏通知按钮后，右侧消息抽屉滑出；点抽屉里的关闭按钮再收回。
@@ -886,7 +894,10 @@ fn home_cloud_shows_ftp_connect_form() {
     ] {
         assert!(has(&shapes, text), "云文件页应显示 FTP 表单「{text}」");
     }
-    assert!(!has(&shapes, "正在开发中，请稍后"), "云文件页不应再显示占位提示");
+    assert!(
+        !has(&shapes, "正在开发中，请稍后"),
+        "云文件页不应再显示占位提示"
+    );
     assert!(!has(&shapes, "最近文档"), "云文件页不应显示最近文档列表");
 
     // 清空主机框后直接点连接，应提示填写服务器地址而不是真的发起网络连接。
@@ -906,7 +917,10 @@ fn home_cloud_shows_ftp_connect_form() {
         );
     }
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert!(has(&shapes, "连接失败：请填写服务器地址") || has(&shapes, "请填写服务器地址"), "空主机连接应给出校验提示");
+    assert!(
+        has(&shapes, "连接失败：请填写服务器地址") || has(&shapes, "请填写服务器地址"),
+        "空主机连接应给出校验提示"
+    );
 }
 
 /// 已连接状态的云文件页：显示服务器信息、工具栏、路径与远程文件列表。
@@ -971,10 +985,7 @@ fn ftp_pending_open_opens_document_cleanly() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
-    let ws = std::env::temp_dir().join(format!(
-        "markd-ftp-open-app-{}-Markd",
-        std::process::id()
-    ));
+    let ws = std::env::temp_dir().join(format!("markd-ftp-open-app-{}-Markd", std::process::id()));
     let _ = std::fs::remove_dir_all(&ws);
     std::fs::create_dir_all(&ws).unwrap();
     let path = ws.join("远端笔记.MD");
@@ -997,7 +1008,11 @@ fn ftp_pending_open_opens_document_cleanly() {
     assert_eq!(app.tabs.len(), 1, "应新增一个文档标签页");
     assert!(!app.config.show_sidebar, "远程打开文档时应收起左侧侧栏");
     assert!(!app.config.source_mode, "远程打开文档应使用即时渲染模式");
-    assert!(app.status.contains("已打开"), "状态栏应显示已打开，实际：{}", app.status);
+    assert!(
+        app.status.contains("已打开"),
+        "状态栏应显示已打开，实际：{}",
+        app.status
+    );
 
     let _ = std::fs::remove_dir_all(&ws);
 }
@@ -1018,24 +1033,22 @@ fn home_cloud_fold_toggles_subitems_and_pages() {
         })
     };
     let has = |shapes: &[egui::epaint::ClippedShape], text: &str| text_pos(shapes, text).is_some();
-    let click = |ctx: &egui::Context,
-                 app: &mut MarkdApp,
-                 frame: &mut eframe::Frame,
-                 pos: egui::Pos2| {
-        for pressed in [true, false] {
-            run_real_frame_ext(
-                ctx,
-                app,
-                frame,
-                vec![egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Default::default(),
-                }],
-            );
-        }
-    };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, pos: egui::Pos2| {
+            for pressed in [true, false] {
+                run_real_frame_ext(
+                    ctx,
+                    app,
+                    frame,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    }],
+                );
+            }
+        };
 
     // 默认展开：侧栏能看到两个子项，右侧默认是云服务器（FTP）。
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
@@ -1051,10 +1064,19 @@ fn home_cloud_fold_toggles_subitems_and_pages() {
     assert_eq!(app.home_cloud_sub, 1, "应切到光压网盘子页");
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(has(&shapes, "光压网盘"), "光压网盘页应显示标题");
-    assert!(has(&shapes, "Client ID"), "光压网盘页应显示 Client ID 输入框");
-    assert!(has(&shapes, "Client Secret"), "光压网盘页应显示 Client Secret 输入框");
+    assert!(
+        has(&shapes, "Client ID"),
+        "光压网盘页应显示 Client ID 输入框"
+    );
+    assert!(
+        has(&shapes, "Client Secret"),
+        "光压网盘页应显示 Client Secret 输入框"
+    );
     assert!(has(&shapes, "连接云盘"), "光压网盘页应显示连接按钮");
-    assert!(!has(&shapes, "连接远程服务器"), "光压网盘页不应显示 FTP 连接页");
+    assert!(
+        !has(&shapes, "连接远程服务器"),
+        "光压网盘页不应显示 FTP 连接页"
+    );
 
     // 点击「云服务器」：切回 FTP 页面。
     let pos = text_pos(&shapes, "云服务器").expect("应有云服务器子项");
@@ -1088,10 +1110,8 @@ fn home_workspace_click_creates_dir_and_lists_files() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
-    let ws = std::env::temp_dir().join(format!(
-        "markd-home-workspace-{}-Markd",
-        std::process::id()
-    ));
+    let ws =
+        std::env::temp_dir().join(format!("markd-home-workspace-{}-Markd", std::process::id()));
     let _ = std::fs::remove_dir_all(&ws);
     app.config.workspace = Some(ws.to_string_lossy().to_string());
 
@@ -1112,7 +1132,11 @@ fn home_workspace_click_creates_dir_and_lists_files() {
             .collect();
         assert!(!hits.is_empty(), "应渲染「{text}」");
         hits.sort_by(|a, b| a.x.total_cmp(&b.x));
-        let pos = if leftmost { hits[0] } else { *hits.last().unwrap() };
+        let pos = if leftmost {
+            hits[0]
+        } else {
+            *hits.last().unwrap()
+        };
         for pressed in [true, false] {
             run_real_frame_ext(
                 ctx,
@@ -1167,9 +1191,12 @@ fn home_workspace_click_creates_dir_and_lists_files() {
     // 点击文件夹展开。
     click_shapes(&ctx, &mut app, &mut frame, "notes", false);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert!(shapes.iter().any(|cs| {
-        matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == "inside.txt")
-    }), "展开文件夹后应显示子文件");
+    assert!(
+        shapes.iter().any(|cs| {
+            matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == "inside.txt")
+        }),
+        "展开文件夹后应显示子文件"
+    );
 
     let _ = std::fs::remove_dir_all(&ws);
 }
@@ -1203,6 +1230,17 @@ fn home_star_and_share_show_placeholder() {
         let want = if nav == 1 { "星标" } else { "所有标签" };
         assert!(has(&shapes, want), "第 {nav} 项应显示对应页面");
         assert!(has(&shapes, "Cargo.toml"), "星标/标签页应列出已收藏的文件");
+        if nav == 1 {
+            for col in [
+                "文件名字",
+                "文件类型",
+                "文件位置",
+                "文件创建者",
+                "最近编辑时间",
+            ] {
+                assert!(has(&shapes, col), "星标页表头应与最近页一致，显示「{col}」");
+            }
+        }
         if nav == 9 {
             assert!(has(&shapes, "DS"), "标签页应显示用户添加的标签");
         }
@@ -1212,7 +1250,10 @@ fn home_star_and_share_show_placeholder() {
         // 团队空间 / 云盘分组五项（云文件已是真实 FTP 页面）
         app.home_nav = nav;
         let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-        assert!(has(&shapes, "正在开发中，请稍后"), "第 {nav} 项应显示占位提示");
+        assert!(
+            has(&shapes, "正在开发中，请稍后"),
+            "第 {nav} 项应显示占位提示"
+        );
         assert!(!has(&shapes, "最近文档"), "占位页不应显示最近文档");
     }
 }
@@ -1391,7 +1432,6 @@ fn titlebar_tabs_draw_no_status_dot() {
     );
 }
 
-
 /// 标题栏右上角终端按钮悬停时，盒子底色应变成 #E9E9E9。
 #[test]
 fn terminal_titlebar_button_hover_bg_is_e9e9e9() {
@@ -1399,9 +1439,18 @@ fn terminal_titlebar_button_hover_bg_is_e9e9e9() {
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
     let p = egui::pos2(1280.0 - 8.0 - 11.0, TITLEBAR_HEIGHT * 0.5);
-    run_real_frame(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(p)]);
-    let (shapes, _) =
-        run_real_frame_ext(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(p)]);
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p)],
+    );
+    let (shapes, _) = run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p)],
+    );
     let want = egui::Color32::from_rgb(0xE9, 0xE9, 0xE9);
     assert!(
         shapes.iter().any(|cs| matches!(&cs.shape,
@@ -1412,7 +1461,6 @@ fn terminal_titlebar_button_hover_bg_is_e9e9e9() {
         "终端按钮悬停底色应为 #E9E9E9"
     );
 }
-
 
 /// 文章大纲侧栏容器应有圆角与圆角描边，而不是直角矩形。
 #[test]
@@ -1448,7 +1496,6 @@ fn outline_sidebar_card_has_rounded_corners() {
     );
 }
 
-
 /// 主编辑区容器四角应为 8pt 圆角卡片，与左侧大纲/文件侧栏保持同一套圆角语言。
 #[test]
 fn main_editor_card_has_rounded_corners() {
@@ -1480,7 +1527,6 @@ fn main_editor_card_has_rounded_corners() {
         "主编辑区应是四角带 8pt 圆角的卡片（不得为直角）"
     );
 }
-
 
 /// 右侧 AI 助手侧栏也应是 8pt 圆角卡片，而不是直角面板。
 #[test]
@@ -1514,7 +1560,6 @@ fn ai_panel_card_has_rounded_corners() {
         "AI 助手侧栏应是四角带 8pt 圆角的卡片（不得为直角）"
     );
 }
-
 
 /// 工具条应是圆角卡片，且下缘与主编辑区上缘共用同一条线（无垂直缝隙）。
 #[test]
@@ -1568,7 +1613,6 @@ fn toolbar_card_is_rounded_and_shares_edge_with_editor() {
     );
 }
 
-
 /// 主编辑区卡片下缘应与底部状态栏上缘共用一条线，不出现两条平行线。
 #[test]
 fn editor_card_shares_bottom_line_with_statusbar() {
@@ -1615,7 +1659,6 @@ fn editor_card_shares_bottom_line_with_statusbar() {
         editor.rect.bottom()
     );
 }
-
 
 /// 左侧大纲卡片与主编辑区卡片之间的横向间距应收窄为 4pt（原 8pt）。
 #[test]
@@ -1737,7 +1780,6 @@ fn home_nav_row_keeps_gap_from_floating_scrollbar() {
     );
 }
 
-
 /// 主编辑区右下角有「回到顶部」悬浮按钮；点击后请求回到第一行，且不把点击穿透成正文落点。
 #[test]
 fn editor_back_to_top_button_sits_bottom_right_and_scrolls_home() {
@@ -1751,39 +1793,66 @@ fn editor_back_to_top_button_sits_bottom_right_and_scrolls_home() {
     app.doc = Document::new(&src, None);
     app.outline = app.doc.outline();
     let mut frame = eframe::Frame::_new_kittest();
-    // Area 第一帧只做尺寸测量，第二帧才真正绘制按钮。
+    fn find_button(shapes: &[egui::epaint::ClippedShape]) -> Option<egui::Rect> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+            match shape {
+                egui::Shape::Rect(r) => out.push(r.clone()),
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        collect(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut rects = Vec::new();
+        for cs in shapes {
+            collect(&cs.shape, &mut rects);
+        }
+        rects
+            .iter()
+            .find(|r| {
+                r.stroke.width > 0.5
+                    && r.corner_radius.nw == 10
+                    && (r.rect.width() - super::super::paint::BACK_TO_TOP_SIZE).abs() < 0.5
+                    && (r.rect.height() - super::super::paint::BACK_TO_TOP_SIZE).abs() < 0.5
+            })
+            .map(|r| r.rect)
+    }
+
+    // 默认（鼠标不在右下角）不显示按钮。
     let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    fn collect(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
-        match shape {
-            egui::Shape::Rect(r) => out.push(r.clone()),
-            egui::Shape::Vec(v) => {
-                for s in v {
-                    collect(s, out);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut rects = Vec::new();
-    for cs in &shapes {
-        collect(&cs.shape, &mut rects);
-    }
-    let button = rects
-        .iter()
-        .find(|r| {
-            r.stroke.width > 0.5
-                && r.corner_radius.nw == 10
-                && (r.rect.width() - super::super::paint::BACK_TO_TOP_SIZE).abs() < 0.5
-                && (r.rect.height() - super::super::paint::BACK_TO_TOP_SIZE).abs() < 0.5
-        })
-        .expect("编辑区右下角应画出回到顶部按钮");
     assert!(
-        button.rect.right() > 1200.0 && button.rect.bottom() > 700.0,
-        "按钮应在主编辑区右下角，实际 {:?}",
-        button.rect
+        find_button(&shapes).is_none(),
+        "鼠标不在右下角区域时不应显示回到顶部按钮"
     );
-    // 先把文档滚到中后段（指针放在正文中间滚轮）。
+
+    // 鼠标悬浮在右下角较大的感应区（不必正压在按钮上）即显示；Area 第一帧只测量尺寸，第二帧才绘制。
+    let hover_zone = egui::pos2(1100.0, 680.0);
+    let mut last_shapes = Vec::new();
+    for _ in 0..2 {
+        let (s, _) = run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(hover_zone)],
+        );
+        last_shapes = s;
+    }
+    let button = find_button(&last_shapes).expect("悬停右下角区域后应显示回到顶部按钮");
+    assert!(
+        button.right() > 1230.0,
+        "按钮右缘应对齐最右侧滚动条附近，实际 {:?}",
+        button
+    );
+    assert!(
+        800.0 - button.bottom() < 45.0,
+        "按钮下缘应下移并贴近底部状态栏，实际 {:?}",
+        button
+    );
+
+    // 先把文档滚到中后段（指针放在正文中间滚轮），指针离开右下角后按钮应隐藏。
     let (shapes, _) = run_real_frame_ext(
         &ctx,
         &mut app,
@@ -1810,18 +1879,23 @@ fn editor_back_to_top_button_sits_bottom_right_and_scrolls_home() {
         shapes = next;
     }
     assert!(
+        find_button(&shapes).is_none(),
+        "鼠标离开右下角区域后应隐藏回到顶部按钮"
+    );
+    assert!(
         app.editor.scroll_offset > 100.0,
         "前提：先滚到文档中后段，实际 {}",
         app.editor.scroll_offset
     );
-    let _ = shapes;
-    let center = button.rect.center();
-    run_real_frame_ext(
-        &ctx,
-        &mut app,
-        &mut frame,
-        vec![egui::Event::PointerMoved(center)],
-    );
+    let center = button.center();
+    for _ in 0..2 {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(center)],
+        );
+    }
     run_real_frame_ext(
         &ctx,
         &mut app,
@@ -1853,7 +1927,6 @@ fn editor_back_to_top_button_sits_bottom_right_and_scrolls_home() {
         "回到顶部后应重新显示第一行"
     );
 }
-
 
 /// 工作空间右键上传：默认目标服务器与目录优先取「之前下载它的来源」，
 /// 其次当前已连接的服务器，再其次是其它已保存的服务器。
@@ -1897,10 +1970,7 @@ fn workspace_upload_dialog_prefers_origin_server_and_directory() {
 fn workspace_upload_dialog_falls_back_to_connected_server_cwd() {
     let ctx = egui::Context::default();
     let mut app = test_app();
-    let ws = std::env::temp_dir().join(format!(
-        "markd-ws-upload-cwd-{}-Markd",
-        std::process::id()
-    ));
+    let ws = std::env::temp_dir().join(format!("markd-ws-upload-cwd-{}-Markd", std::process::id()));
     let _ = std::fs::remove_dir_all(&ws);
     std::fs::create_dir_all(&ws).unwrap();
     let local = ws.join("draft.md");
@@ -1911,7 +1981,10 @@ fn workspace_upload_dialog_falls_back_to_connected_server_cwd() {
         .seed_connected_endpoint_for_test("192.168.10.100", 21, "root", "/var/www/html");
     app.open_workspace_upload_dialog(&ctx, local.clone());
     let dlg = &app.workspace_upload_dialog;
-    assert_eq!(dlg.candidate_hosts().first().map(String::as_str), Some("192.168.10.100"));
+    assert_eq!(
+        dlg.candidate_hosts().first().map(String::as_str),
+        Some("192.168.10.100")
+    );
     assert_eq!(dlg.remote_dir(), "/var/www/html");
     let _ = std::fs::remove_dir_all(&ws);
 }
@@ -1969,7 +2042,6 @@ fn workspace_upload_dialog_renders_target_preview_without_password_when_connecte
     );
     let _ = std::fs::remove_dir_all(&ws);
 }
-
 
 /// 完整交互链路：工作空间文件右键 → 弹出菜单 → 点「上传到云服务器」→ 打开上传弹窗，
 /// 并自动选中之前下载它的服务器和目录。

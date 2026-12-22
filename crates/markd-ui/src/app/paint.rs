@@ -1821,22 +1821,52 @@ mod tests {
 /// 主编辑区右下角的「回到顶部」悬浮按钮尺寸（pt）。
 pub(super) const BACK_TO_TOP_SIZE: f32 = 34.0;
 
+/// 编辑器主滚动条宽度，与 `markd-ui-editor` 的 `SCROLLBAR_WIDTH`（0.22cm ≈ 8.32pt）保持一致。
+const EDITOR_SCROLLBAR_WIDTH: f32 = 0.22 * 37.8;
+
+/// 只在鼠标进入右下角这片较大的感应区时才显示回到顶部按钮（宽 × 高，pt）。
+/// 区域从编辑区右下角向左/向上扩展，并略微盖住滚动条与底部状态栏交界，避免鼠标
+/// 贴边移动时按钮闪烁。
+const BACK_TO_TOP_HOVER_W: f32 = 220.0;
+const BACK_TO_TOP_HOVER_H: f32 = 180.0;
+
 /// 在主编辑区右下角画一个悬浮的「回到顶部」按钮。
 ///
 /// 用独立的 Foreground 图层盖在编辑区上，避免点击穿透到正文里落光标；
 /// 图标走编译期嵌入的 `upload-fill.svg`（`IconCache::paint_ui` 单色 tint）。
-/// 位置相对正文内容区右下角留出空隙，不会压到右侧/底部滚动条。
+/// 默认隐藏，只有鼠标悬浮在右下角较大区域时才显示；按钮右侧与主滚动条分隔线
+/// 留 4pt 空隙，下缘贴近底部状态栏（4pt 间距），视觉上与两者对齐。
 pub(super) fn back_to_top_button(
     ctx: &egui::Context,
     content_rect: egui::Rect,
     theme: &Theme,
     icons: &mut crate::icons::IconCache,
 ) -> bool {
-    const MARGIN_RIGHT: f32 = 20.0;
-    const MARGIN_BOTTOM: f32 = 16.0;
+    // 按钮右缘对齐滚动条轨道左侧：滚动条占 content_rect 最右侧约 8.32pt，再留 4pt 呼吸缝。
+    const MARGIN_RIGHT: f32 = EDITOR_SCROLLBAR_WIDTH + 4.0;
+    // 编辑区 Frame 的 inner_margin 是 8pt；向下多探 4pt 后，按钮下缘距底部状态栏只剩 4pt。
+    const BOTTOM_OVERHANG: f32 = 4.0;
+
+    let hover_zone = egui::Rect::from_min_max(
+        egui::pos2(
+            content_rect.right() - BACK_TO_TOP_HOVER_W,
+            content_rect.bottom() - BACK_TO_TOP_HOVER_H,
+        ),
+        egui::pos2(
+            content_rect.right() + EDITOR_SCROLLBAR_WIDTH,
+            content_rect.bottom() + 12.0,
+        ),
+    );
+    let hovered = ctx
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|p| hover_zone.contains(p));
+    if !hovered {
+        return false;
+    }
+
     let pos = egui::pos2(
         content_rect.right() - MARGIN_RIGHT - BACK_TO_TOP_SIZE,
-        content_rect.bottom() - MARGIN_BOTTOM - BACK_TO_TOP_SIZE,
+        content_rect.bottom() + BOTTOM_OVERHANG - BACK_TO_TOP_SIZE,
     );
     let mut clicked = false;
     egui::Area::new(egui::Id::unique("editor_back_to_top"))

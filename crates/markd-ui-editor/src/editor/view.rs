@@ -120,21 +120,24 @@ pub(super) fn source_font_size(theme: &Theme) -> f32 {
     theme.mono
 }
 
-/// 编辑区竖向滚动条宽度：0.25 cm（仓库口径 1 cm ≈ 37.8 pt，与 `app` 里标题栏尺寸的注释同一换算）。
+/// 编辑区竖向滚动条宽度：0.22 cm（仓库口径 1 cm ≈ 37.8 pt，与 `app` 里标题栏尺寸的注释同一换算）。
 ///
 /// egui 默认是 10pt 的浮动条（`ScrollStyle::floating()`）：不占正文宽度，静止时
 /// 底色与滑块的透明度都是 0，要悬停才显形，用户看不出文档有多长、自己滚到哪儿了。
 /// 这里换成常显的实条，并在其上加分隔线与光标位置标记。
-pub(super) const SCROLLBAR_WIDTH: f32 = 0.25 * 37.8;
+pub(super) const SCROLLBAR_WIDTH: f32 = 0.22 * 37.8;
 
 /// 正文与滚动条之间的分隔线宽度。
 pub(super) const SCROLLBAR_DIVIDER: f32 = 1.0;
 
-/// 滑块在轨道内的左右留白：常显轨道仍占 0.25 cm 作为可拖区域，滑块本身收窄成圆润的细条。
-pub(super) const SCROLLBAR_THUMB_INSET: f32 = 2.5;
+/// 滑块在轨道内的左右留白：轨道略收窄后，滑块只留 1pt 呼吸缝，视觉上几乎充满轨道。
+pub(super) const SCROLLBAR_THUMB_INSET: f32 = 1.0;
 
-/// 滑块在轨道里的圆角半径（收窄后正好是半圆胶囊的两端）。
-pub(super) const SCROLLBAR_THUMB_RADIUS: u8 = 2;
+/// 光标位置标记两端距轨道边缘的留白：标记与滑块同宽，不再是一条小短线。
+pub(super) const SCROLLBAR_MARKER_INSET: f32 = 1.0;
+
+/// 滑块在轨道里的圆角半径（加宽后仍是半圆胶囊的两端）。
+pub(super) const SCROLLBAR_THUMB_RADIUS: u8 = 3;
 
 /// 光标位置标记的线宽（横穿轨道的一条短横线）。
 pub(super) const SCROLLBAR_MARKER: f32 = 2.0;
@@ -244,7 +247,10 @@ pub(super) fn paint_scrollbar_marks(
     let y = inner.top() + frac * inner.height();
     // 描两遍：先粗一圈纸色光晕，再画正文色的核心。滑块压在轨道上，两者明度不同，
     // 而光标几乎总落在滑块上——单色总有一侧对比不够，光晕与核心互为深浅就两侧都看得见。
-    let seg = [egui::pos2(left + 3.0, y), egui::pos2(right - 3.0, y)];
+    let seg = [
+        egui::pos2(left + SCROLLBAR_MARKER_INSET, y),
+        egui::pos2(right - SCROLLBAR_MARKER_INSET, y),
+    ];
     ui.painter()
         .line_segment(seg, egui::Stroke::new(SCROLLBAR_MARKER_HALO, theme.bg));
     ui.painter().line_segment(
