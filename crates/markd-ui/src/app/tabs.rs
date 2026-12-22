@@ -175,6 +175,8 @@ impl MarkdApp {
         self.stats_cache = st.stats;
         self.stats_at = std::time::Instant::now();
         self.stats.tick(self.stats_cache.words);
+        // 打开文章后，下一帧在编辑区右上角弹出「我的书签」小卡片（4.5s 后自动消失）。
+        self.bookmark_tip_pending = true;
         self.config.last_file = self
             .doc
             .path

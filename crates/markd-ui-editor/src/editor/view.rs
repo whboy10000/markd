@@ -668,17 +668,27 @@ pub fn show_editor(
                 paint_gutter(ui, theme, gutter_w);
             }
             ui.horizontal_top(|ui| {
-                // 显示行号时行号栏从最左侧开始，正文紧随其后；关闭行号时保持版心居中。
+                // 即时渲染模式（非专注 / 打字机）下，不管行号开没开，正文左缘都
+                // 固定落在距编辑区左边框约 1.4cm 的位置：显示行号时由行号栏宽度
+                // 自然给出；关闭行号时不能再按 `(outer_w - page_w) / 2` 把整块
+                // 版心居中（5% 窗口宽在 1300pt 窗口下约 65pt，比 1.4cm 宽一截，
+                // 且改行号栏宽度对它完全无效）。专注 / 打字机模式保留版心居中。
                 let pad = if show_line_numbers {
                     0.0
-                } else {
+                } else if focus_mode || typewriter {
                     ((outer_w - page_w) / 2.0).max(0.0)
+                } else {
+                    markd_platform::display::cm_to_pt_for_window(ctx, 1.4)
                 };
-                // 扣掉水平 item_spacing，让正文左缘正好落在行号栏右缘。
-                let spacing = ui.spacing().item_spacing.x;
-                ui.add_space((pad + gutter_w - spacing).max(0.0));
+                // `add_space` 会直接推进横向游标，后面的 `ui.vertical` 不再补
+                // item_spacing；不能再手动扣 spacing，否则正文起点会比行号栏右缘
+                // 左移 7pt，既压进行号栏，又让「距左边框 1.4cm」偏小。
+                ui.add_space(pad + gutter_w);
+                let body_w = (page_w - gutter_w)
+                    .min(outer_w - pad - gutter_w)
+                    .max(80.0);
                 ui.vertical(|ui| {
-                    ui.set_width(page_w - gutter_w);
+                    ui.set_width(body_w);
                     // 拖选时把越界指针钳进视口（与 render.rs 的 text_response 一致）：
                     // 鼠标甩到可视区域外时，越界点可能落在块间空档，钳到边缘才能
                     // 持续命中块、让选区跟着自动滚动一直延伸。但按下的点必须在
@@ -2222,6 +2232,24 @@ pub fn show_editor(
                                 }
                                 (out, row)
                             };
+
+                            // 编辑态书签标记：按 galley 里的标签位置叠画，点击打开书签弹窗。
+                            if !matches!(
+                                edit_kind,
+                                EditKind::Code { .. }
+                                    | EditKind::Diagram(_)
+                                    | EditKind::CodeGroup { .. }
+                                    | EditKind::FrontMatter
+                            ) && let Some(id) = render::draw_bookmark_markers(
+                                ui,
+                                theme,
+                                &out.galley,
+                                out.galley_pos,
+                                idx,
+                                &[],
+                            ) {
+                                actions.push(Action::BookmarkClick(id));
+                            }
 
                             // 图表部分源码模式：折叠后的超长 data URI 行右侧叠加一个
                             // 提示标签「[内嵌图片 128KB]」，让用户知道这里藏了图片、多大。

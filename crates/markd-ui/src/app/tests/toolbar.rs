@@ -201,7 +201,7 @@ fn toolbar_is_split_by_a_divider_after_reserved_space() {
             _ => None,
         })
         .collect();
-    for label in ["开始", "插入", "高级", "视图", "工具", "AI"] {
+    for label in ["开始", "插入", "高级", "视图", "工具", "图表", "AI"] {
         assert!(
             upper_labels.contains(&label),
             "上半区应有「{label}」选项卡，实际 {upper_labels:?}"
@@ -210,8 +210,17 @@ fn toolbar_is_split_by_a_divider_after_reserved_space() {
     assert!(
         upper_labels
             .iter()
-            .all(|l| ["开始", "插入", "高级", "视图", "工具", "AI"].contains(l)),
-        "上半区只该有七个选项卡文字，实际 {upper_labels:?}"
+            .all(|l| ["开始", "插入", "高级", "视图", "工具", "图表", "AI"].contains(l)),
+        "上半区只该有八个选项卡文字，实际 {upper_labels:?}"
+    );
+
+    // 「图表」选项卡紧跟在「插入」后面。
+    let insert_x = upper_labels.iter().position(|l| *l == "插入").unwrap();
+    let charts_x = upper_labels.iter().position(|l| *l == "图表").unwrap();
+    assert_eq!(
+        charts_x,
+        insert_x + 1,
+        "「图表」应紧跟「插入」，实际顺序 {upper_labels:?}"
     );
 
     // 下半区功能盒子的顶边不能贴着分隔线：中间要留出 TOOLBAR_BOX_TOP_GAP 的呼吸缝。
@@ -644,16 +653,8 @@ fn toolbar_insert_items_are_separate_boxes() {
         }
     }
 
-    let labels = [
-        "表格",
-        "分隔线",
-        "内容提示",
-        "Mermaid",
-        "架构图",
-        "脚注",
-        "目录",
-        "图片",
-    ];
+    let labels = ["表格", "分隔线", "内容提示", "脚注", "目录", "图片", "书签"];
+    let chart_labels = ["Mermaid", "架构图", "思维导图", "Git 图"];
 
     // 开始页不该出现这些展开项，也不该再有汇总的「插入」下拉。
     let ctx = egui::Context::default();
@@ -687,10 +688,26 @@ fn toolbar_insert_items_are_separate_boxes() {
             "「{label}」已并入内容提示下拉，不该再单独占一个盒子"
         );
     }
-    assert!(
-        label_pos(&shapes, "图表").is_none(),
-        "「图表」与 Mermaid / 流程图 / 思维导图重复，不该再单独占一个盒子"
-    );
+    for label in chart_labels {
+        assert!(
+            label_pos(&shapes, label).is_none(),
+            "「{label}」已迁到图表选项卡，不该留在插入页"
+        );
+    }
+    app.toolbar_tab = ToolbarTab::Charts;
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for label in chart_labels {
+        assert!(
+            label_pos(&shapes, label).is_some(),
+            "图表页应有独立的「{label}」盒子"
+        );
+    }
+    for label in ["表格", "图片", "脚注"] {
+        assert!(
+            label_pos(&shapes, label).is_none(),
+            "图表页不该出现插入页的「{label}」盒子"
+        );
+    }
     // 公式 / 代码两组下拉连同展开项都已迁到「代码和公式」页。
     for label in [
         "公式",
@@ -714,6 +731,7 @@ fn toolbar_insert_items_are_separate_boxes() {
         ("分隔线", Some("---")),
         ("脚注", Some("[^1]:")),
         ("目录", Some("[TOC]")),
+        ("书签", Some("<a id=\"markd-bookmark-1\"></a>")),
     ] {
         let ctx = egui::Context::default();
         let mut app = test_app();
@@ -740,7 +758,7 @@ fn toolbar_insert_items_are_separate_boxes() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     app.new_document();
-    app.toolbar_tab = ToolbarTab::Insert;
+    app.toolbar_tab = ToolbarTab::Charts;
     let mut frame = eframe::Frame::_new_kittest();
     for _ in 0..3 {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
@@ -752,7 +770,7 @@ fn toolbar_insert_items_are_separate_boxes() {
     assert!(app.architecture_dialog.detached, "架构图窗口应是独立窗口");
 }
 
-/// 七个功能区选项卡：开始/插入/高级/视图有按钮，其余先留白；点选项卡能来回切。
+/// 八个功能区选项卡：开始/插入/高级/视图/工具/图表有按钮，AI 先留白；点选项卡能来回切。
 #[test]
 fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
     fn toolbox_text(shapes: &[egui::epaint::ClippedShape], label: &str) -> bool {
@@ -870,6 +888,18 @@ fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
         assert!(toolbox_text(&shapes, label), "高级页应有「{label}」盒子");
     }
     assert!(!toolbox_text(&shapes, "加粗"), "高级页不该出现开始页的加粗");
+
+    // 「图表」页：从插入页迁来的 Mermaid / 架构图 / 思维导图 / Git 图。
+    let tab = text_center(&shapes, "图表", tab_range.0, tab_range.1);
+    click(&ctx, &mut app, &mut frame, tab);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.toolbar_tab, ToolbarTab::Charts);
+    for label in ["Mermaid", "架构图", "思维导图", "Git 图"] {
+        assert!(toolbox_text(&shapes, label), "图表页应有「{label}」盒子");
+    }
+    for label in ["加粗", "图片", "源码视图", "快照", "PDF 导出"] {
+        assert!(!toolbox_text(&shapes, label), "图表页不该有「{label}」盒子");
+    }
 }
 
 /// 「视图」页四个模式按钮：互斥设置源码 / 专注 / 打字机 / 即时渲染，
@@ -1351,21 +1381,38 @@ fn toolbar_button_boxes_are_centered() {
         "宽窗口里开始页盒子组应居中，实际中心 {start_center}"
     );
 
-    // 插入页 17 个盒子（含从开始页迁来的「换行」），1280 宽下仍应居中。
+    // 插入页 14 个盒子（4 个图表入口已迁到图表页），1280 宽下仍应居中。
     app.toolbar_tab = ToolbarTab::Insert;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let insert_rects = box_rects(&shapes);
     assert_bottom_gap(&insert_rects, "插入页");
     assert_eq!(
         insert_rects.len(),
-        17,
-        "插入页应有 17 个盒子，实际 {}",
+        14,
+        "插入页应有 14 个盒子，实际 {}",
         insert_rects.len()
     );
     let insert_center = center(&insert_rects);
     assert!(
         (insert_center - 640.0).abs() < 3.0,
         "插入页盒子组也应居中，实际中心 {insert_center}"
+    );
+
+    // 图表页：4 个盒子整组居中。
+    app.toolbar_tab = ToolbarTab::Charts;
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let charts_rects = box_rects(&shapes);
+    assert_bottom_gap(&charts_rects, "图表页");
+    assert_eq!(
+        charts_rects.len(),
+        4,
+        "图表页应有 4 个盒子，实际 {}",
+        charts_rects.len()
+    );
+    let charts_center = center(&charts_rects);
+    assert!(
+        (charts_center - 640.0).abs() < 3.0,
+        "图表页盒子组也应居中，实际中心 {charts_center}"
     );
 
     // 「代码和公式」选项卡已隐藏，代码 3 个并入高级页，三种公式收进一个下拉；

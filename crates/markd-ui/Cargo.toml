@@ -20,6 +20,7 @@ markd-ui-editor.workspace = true
 markd-ui-features.workspace = true
 markd-ui-icons.workspace = true
 markd-ui-image-insert.workspace = true
+markd-ui-mermaid.workspace = true
 markd-ui-render.workspace = true
 markd-ui-settings.workspace = true
 markd-ui-shared.workspace = true

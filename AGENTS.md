@@ -4,7 +4,7 @@ This file provides guidance to coding agents when working with code in this repo
 
 ## 项目
 
-`Markd`：纯 Rust + egui 0.37 从零实现的 Markdown 编辑器。Markdown 解析、块级实时渲染、代码高亮与流程图绘制均为自研，不依赖现成编辑器内核。GUI 使用 eframe 的 glow 后端（`default-features = false`，关闭默认 wgpu 以缩短编译），`crates/markd-app/src/main.rs` 里再显式写一遍 `renderer: Renderer::Glow`——公式/图表那套自绘 `Mesh` 绑定了 glow + MSAA，别让它被悄悄换后端。GPU 上下文沿用 eframe 默认的 `HardwareAcceleration::Preferred`（不用 `Required`：没有 GL 加速的 Linux 会直接起不来）。**注意：关掉 default-features 后必须显式保留 `x11` / `wayland` features，否则 Linux 上 winit 编译报 "The platform you're compiling for is not supported"。**仓库是 **Cargo workspace**，含 **24 个 crate**（`markd` 二进制 + `markd-platform` + 7 个 `markd-core-*` + 13 个 `markd-ui-*` + 门面 `markd-core` / `markd-ui`，详见「Workspace 结构」）；根 `Cargo.toml` 是虚拟清单（`members = ["crates/*"]`，无根 `src/`），`edition = "2024"`（需 Rust ≥ 1.85）。源码曾经历一次「大拆分」：原先单一的 `markd-core` / `markd-ui` 被切成多个细粒度子 crate，再用同名门面 crate 通过 `pub use` 重新聚合，因此下文大量 `crate::ast` / `crate::render` 模块路径依然有效，但**物理文件路径已变**（映射见「Workspace 结构」）。
+`Markd`：纯 Rust + egui 0.37 从零实现的 Markdown 编辑器。Markdown 解析、块级实时渲染、代码高亮与流程图绘制均为自研，不依赖现成编辑器内核。GUI 使用 eframe 的 glow 后端（`default-features = false`，关闭默认 wgpu 以缩短编译），`crates/markd-app/src/main.rs` 里再显式写一遍 `renderer: Renderer::Glow`——公式/图表那套自绘 `Mesh` 绑定了 glow + MSAA，别让它被悄悄换后端。GPU 上下文沿用 eframe 默认的 `HardwareAcceleration::Preferred`（不用 `Required`：没有 GL 加速的 Linux 会直接起不来）。**注意：关掉 default-features 后必须显式保留 `x11` / `wayland` features，否则 Linux 上 winit 编译报 "The platform you're compiling for is not supported"。**仓库是 **Cargo workspace**，含 **26 个 crate**（`markd` 二进制 + `markd-platform` + 8 个 `markd-core-*` + 14 个 `markd-ui-*` + 门面 `markd-core` / `markd-ui`，详见「Workspace 结构」）；根 `Cargo.toml` 是虚拟清单（`members = ["crates/*"]`，无根 `src/`），`edition = "2024"`（需 Rust ≥ 1.85）。源码曾经历一次「大拆分」：原先单一的 `markd-core` / `markd-ui` 被切成多个细粒度子 crate，再用同名门面 crate 通过 `pub use` 重新聚合，因此下文大量 `crate::ast` / `crate::render` 模块路径依然有效，但**物理文件路径已变**（映射见「Workspace 结构」）。
 
 ## 常用命令
 
@@ -22,7 +22,7 @@ This file provides guidance to coding agents when working with code in this repo
 
 ## Workspace 结构
 
-24 个 crate 分三层，依赖严格向下、不反向、不循环。两层门面（`markd-core` / `markd-ui`）只是 `pub use` 聚合，**不是**被依赖的底座——子 crate 直接依赖具体模块 crate：
+26 个 crate 分三层，依赖严格向下、不反向、不循环。两层门面（`markd-core` / `markd-ui`）只是 `pub use` 聚合，**不是**被依赖的底座——子 crate 直接依赖具体模块 crate：
 
 ```text
                                   ┌ markd-core-ast ─────────┐
@@ -44,7 +44,7 @@ This file provides guidance to coding agents when working with code in this repo
                           markd-ui (门面 + app/ 外壳) ──► markd (bin)
 ```
 
-注意几个容易踩空的点：`markd-ui-editor` 依赖的是 `markd-core`（门面）而非直接依赖 `markd-core-document`；`markd-ui-render` 直接依赖 `markd-core` + `markd-ui-architecture` + `markd-ui-chart` + `markd-ui-shared`，并在 `render/mod.rs` 里 `pub use markd_ui_chart::{diagram, frames}`——思维导图 / Git 图是 chart 再往下依赖的（`markd-ui-chart` → `markd-ui-mindmap` + `markd-ui-gitgraph`），不是 render 直接依赖；架构图 / 思维导图 / Git 图 / 图表这几个自绘 crate 各自独立，`markd-ui-render` 与 `markd-ui` 才把它们汇到渲染与外壳。改依赖先看对应 crate 的 `Cargo.toml`，别照上面的简图猜。
+注意几个容易踩空的点：`markd-ui-editor` 依赖的是 `markd-core`（门面）而非直接依赖 `markd-core-document`；`markd-ui-render` 直接依赖 `markd-core` + `markd-ui-architecture` + `markd-ui-chart` + `markd-ui-shared`，并在 `render/mod.rs` 里 `pub use markd_ui_chart::{diagram, frames}`——思维导图 / Git 图是 chart 再往下依赖的（`markd-ui-chart` → `markd-ui-mindmap` + `markd-ui-gitgraph`），不是 render 直接依赖；架构图 / 思维导图 / Git 图 / 图表这几个自绘 crate 各自独立，`markd-ui-render` 与 `markd-ui` 才把它们汇到渲染与外壳；Mermaid 工具条按钮与模板单独在 `markd-ui-mermaid`，`markd-ui` 依赖它。改依赖先看对应 crate 的 `Cargo.toml`，别照上面的简图猜。
 
 ### crate 清单
 
@@ -76,7 +76,8 @@ This file provides guidance to coding agents when working with code in this repo
 | `markd-ui-settings` | 偏好设置弹窗（`settings.rs`）。 |
 | `markd-ui-features` | 快照、命令面板、全文搜索、关系图、写作统计、专注/打字机模式等。 |
 | `markd-ui-terminal` | PTY 交互式集成终端：`terminal/` 目录（`keys` / `screen` / `session` / `layout`）。 |
-| `markd-ui-chart` | Mermaid 图表自绘：`diagram/` 目录按类型各一文件（流程、时序、饼、类、ER、甘特、Git、看板、桑基、雷达、时间线、XY、C4、框线等 20+ 种），另含 `frames` / `templates`。 |
+| `markd-ui-chart` | Mermaid 图表自绘：`diagram/` 目录按类型各一文件（流程、时序、饼、类、ER、甘特、Git、看板、桑基、雷达、时间线、XY、C4、框线等 20+ 种），另含 `frames`；下拉模板数据不再放这里。 |
+| `markd-ui-mermaid` | Mermaid 工具条按钮与模板：图表选项卡的按钮本体、下拉菜单、23 种标准模板（`MERMAID_TEMPLATES`）及默认模板回退；`markd-ui` 经门面以 `crate::mermaid` 调用，渲染层测试直接依赖它遍历模板。 |
 | `markd-ui-mindmap` | 原生思维导图：样式、布局、画布绘制、SVG 导出。 |
 | `markd-ui-gitgraph` | 原生 Git 提交历史图：自研解析、布局、画布绘制，`git2` 只读本地仓库。 |
 | `markd-ui-architecture` | **原生架构图**：`model`（SlotMap 节点 + Vec 边）、`geometry`（锚点/命中/贝塞尔/箭头纯函数）、`canvas/`（画布、拖拽、平移缩放、拉连线）、`codec`（`@node`/`@edge`/`@glyph`/`@code`/`@arrow` 源码往返）、`export`（SVG/PNG/JSON/Mermaid 互转；ER glyph 有专用 SVG 路径保证导出与画布一致）、`glyph`（ShapeGlyph 参数化符号：基本图形 + 流程图 + **47 个 UML 2.5.1 符号** + **14 个 ER 符号** [Chen 记法 9 + Crow's Foot 表格框 1 + 基数标记 4]，全代码绘制）、`style`、`templates`。文档里是 ```` ```architecture ```` 围栏块。ER 图基础符号全用 `paint_glyph` 代码画（同 UML，不引图标库）；图形库里旧的 3 项 ER 预设（矩形/菱形/椭圆）已被完整 ER 符号集替换，Mermaid `erDiagram` 渲染在 `markd-ui-chart`，两者独立。 |

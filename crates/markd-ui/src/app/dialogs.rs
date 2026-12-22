@@ -5621,5 +5621,6 @@ impl MarkdApp {
                 self.table_dialog = false;
             }
         }
+        self.bookmark_dialog_window(ctx);
     }
 }

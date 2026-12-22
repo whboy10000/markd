@@ -16,6 +16,178 @@
 
 use crate::ast::Block;
 
+/// 书签在 Markdown 源码里的 id 前缀：书签同样写成 `<a id="markd-bookmark-N"></a>`，
+/// 渲染时由编辑器在左侧留白画出丝带，不计入「锚点」列表。
+pub const BOOKMARK_ID_PREFIX: &str = "markd-bookmark-";
+
+/// 是否是编辑器书签生成的显式锚点 id。
+pub fn is_bookmark_id(id: &str) -> bool {
+    id.starts_with(BOOKMARK_ID_PREFIX)
+}
+
+/// 源码里一段书签标签（`<a id="markd-bookmark-N"></a>`）的位置。
+/// `char_start..char_end` 是相对被扫描字符串的**字符**下标，方便直接和 galley 的
+/// 字符下标对齐（egui 的 TextEdit / LayoutJob 都按字符计）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookmarkTagSpan {
+    pub id: String,
+    pub char_start: usize,
+    pub char_end: usize,
+}
+
+/// 扫描字符串里所有书签标签，按出现顺序返回 id 与字符区间。
+///
+/// 只认编辑器书签（id 以 [`BOOKMARK_ID_PREFIX`] 开头）的 `<a ...></a>`；
+/// 普通自定义锚点与正文里的其它 HTML 不参与。
+pub fn bookmark_tag_spans(src: &str) -> Vec<BookmarkTagSpan> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < src.len() {
+        if src[i..].starts_with("<a") {
+            if let Some(gt) = src[i..].find('>') {
+                let open_end = i + gt + 1;
+                let open = &src[i..open_end];
+                if let Some(id) = explicit_ids(open)
+                    .into_iter()
+                    .find(|id| is_bookmark_id(id))
+                {
+                    if let Some(close) = src[open_end..].find("</a>") {
+                        let end = open_end + close + 4;
+                        let char_start = src[..i].chars().count();
+                        let char_end = src[..end].chars().count();
+                        out.push(BookmarkTagSpan {
+                            id,
+                            char_start,
+                            char_end,
+                        });
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+        }
+        let Some(ch) = src[i..].chars().next() else {
+            break;
+        };
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// 文档里一个书签的展示信息：位置与所在行摘要，供弹窗 / 顶部提示使用。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bookmark {
+    pub id: String,
+    pub number: usize,
+    /// 所在块下标。
+    pub block: usize,
+    /// 行号（从 1 开始，按整篇文档源码计）。
+    pub line: usize,
+    /// 列号（从 1 开始，按字符计）。
+    pub col: usize,
+    /// 所在行的纯文本摘要（去掉书签标签与常见块级前缀）。
+    pub snippet: String,
+}
+
+/// 收集整篇文档里的书签，按出现顺序返回。
+pub fn bookmarks(blocks: &[Block]) -> Vec<Bookmark> {
+    let mut src = String::new();
+    let mut block_starts: Vec<usize> = Vec::with_capacity(blocks.len());
+    for (bi, b) in blocks.iter().enumerate() {
+        if bi > 0 {
+            src.push('\n');
+        }
+        block_starts.push(src.chars().count());
+        src.push_str(b.source());
+    }
+    let chars: Vec<char> = src.chars().collect();
+    let mut line_starts = vec![0usize];
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '\n' {
+            line_starts.push(i + 1);
+        }
+    }
+    let mut out = Vec::new();
+    for span in bookmark_tag_spans(&src) {
+        let line_idx = line_starts
+            .partition_point(|&s| s <= span.char_start)
+            .saturating_sub(1);
+        let line_start = line_starts.get(line_idx).copied().unwrap_or(0);
+        let line_end = line_starts
+            .get(line_idx + 1)
+            .map(|&s| s.saturating_sub(1))
+            .unwrap_or(chars.len());
+        let line_text: String = chars[line_start.min(chars.len())..line_end.min(chars.len())]
+            .iter()
+            .collect();
+        let cleaned = strip_bookmark_tags(&line_text);
+        let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut snippet = collapsed.trim().to_string();
+        // 去掉行首常见的块级标记（标题 `#`、引用 `>`、列表 `- / * / + / 1.`）。
+        loop {
+            let before = snippet.len();
+            snippet = snippet
+                .trim_start_matches(|c: char| {
+                    c == '#' || c == '>' || c == '-' || c == '*' || c == '+' || c.is_whitespace()
+                })
+                .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ')')
+                .trim_start()
+                .to_string();
+            if snippet.len() == before {
+                break;
+            }
+        }
+        if snippet.is_empty() {
+            snippet = "（空行）".to_string();
+        }
+        if snippet.chars().count() > 46 {
+            snippet = snippet.chars().take(45).collect::<String>() + "…";
+        }
+        let block = block_starts
+            .partition_point(|&s| s <= span.char_start)
+            .saturating_sub(1);
+        let number = span
+            .id
+            .strip_prefix(BOOKMARK_ID_PREFIX)
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(out.len() + 1);
+        out.push(Bookmark {
+            id: span.id,
+            number,
+            block,
+            line: line_idx + 1,
+            col: span.char_start.saturating_sub(line_start) + 1,
+            snippet,
+        });
+    }
+    out
+}
+
+fn strip_bookmark_tags(src: &str) -> String {
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < src.len() {
+        if src[i..].starts_with("<a") {
+            if let Some(gt) = src[i..].find('>') {
+                let open_end = i + gt + 1;
+                let open = &src[i..open_end];
+                if explicit_ids(open).iter().any(|id| is_bookmark_id(id)) {
+                    if let Some(close) = src[open_end..].find("</a>") {
+                        i = open_end + close + 4;
+                        continue;
+                    }
+                }
+            }
+        }
+        let Some(ch) = src[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 /// 一个可跳转的锚点（标题或显式标签）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Anchor {
@@ -140,6 +312,9 @@ pub fn collect(blocks: &[Block]) -> Vec<Anchor> {
     let mut slugger = Slugger::new();
     for (i, b) in blocks.iter().enumerate() {
         for id in explicit_ids(b.source()) {
+            if is_bookmark_id(&id) {
+                continue;
+            }
             out.push(Anchor {
                 slug: id,
                 title: String::new(),

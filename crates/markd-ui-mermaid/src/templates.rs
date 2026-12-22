@@ -1,4 +1,7 @@
-//! Mermaid 下拉的图类型与标准模板。
+//! Mermaid 工具条按钮的图类型与标准模板。
+
+/// 按标签找不到模板时的兜底源码（与原生菜单早先的默认示例一致）。
+pub const DEFAULT_TEMPLATE: &str = "```mermaid\nflowchart LR\n    A[开始] --> B[结束]\n```";
 
 /// Mermaid 下拉的图类型与标准模板（覆盖 Mermaid 全部常用图类型）。
 /// 这些类型都有自绘渲染器：流程图/时序图/类图/状态图/ER 图/甘特图/饼图/
@@ -368,3 +371,70 @@ railroad-beta
 ```"#,
     ),
 ];
+
+/// 按标签取模板；标签不在列表里时返回 `None`。
+pub fn template_for(label: &str) -> Option<&'static str> {
+    MERMAID_TEMPLATES
+        .iter()
+        .find(|(l, _)| *l == label)
+        .map(|(_, template)| *template)
+}
+
+/// 按标签取模板；找不到时回退到 [`DEFAULT_TEMPLATE`]。
+pub fn template_or_default(label: &str) -> &'static str {
+    template_for(label).unwrap_or(DEFAULT_TEMPLATE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn templates_cover_all_types() {
+        for need in [
+            "流程图",
+            "时序图",
+            "类图",
+            "状态图",
+            "ER 图",
+            "甘特图",
+            "饼图",
+            "旅程图",
+            "Git 图",
+            "时间线",
+            "象限图",
+            "XY 图表",
+            "雷达图",
+            "桑基图",
+            "矩形树图",
+            "C4 上下文图",
+            "块图",
+            "需求图",
+            "数据包图",
+            "看板",
+            "泳道图",
+            "Cynefin 图",
+            "铁路图",
+        ] {
+            assert!(
+                MERMAID_TEMPLATES.iter().any(|(l, _)| *l == need),
+                "缺少图类型：{need}"
+            );
+        }
+        for (label, tpl) in MERMAID_TEMPLATES {
+            assert!(
+                tpl.starts_with("```mermaid\n") && tpl.ends_with("```"),
+                "{label} 模板应是闭合的 mermaid 围栏：{tpl}"
+            );
+        }
+    }
+
+    #[test]
+    fn template_lookup_falls_back_to_default() {
+        assert_eq!(template_for("饼图"), Some(template_or_default("饼图")));
+        assert!(template_for("不存在的图类型").is_none());
+        assert_eq!(template_or_default("不存在的图类型"), DEFAULT_TEMPLATE);
+        assert!(DEFAULT_TEMPLATE.starts_with("```mermaid\n"));
+        assert!(DEFAULT_TEMPLATE.ends_with("```"));
+    }
+}

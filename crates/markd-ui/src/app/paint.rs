@@ -305,7 +305,7 @@ pub(super) fn toolbar_dropdown_box(
 }
 
 /// 下拉菜单的一行：左侧宽文字，右侧语义图标，hover 有浅底反馈。
-/// 内容提示与 Mermaid 共用这一套行样式，保证两个下拉看起来是同一族。
+/// 内容提示与其它下拉共用这一套行样式；Mermaid 下拉在新 crate 里按同一几何自绘。
 pub(super) fn dropdown_menu_row(
     ui: &mut egui::Ui,
     label: &str,
@@ -1110,6 +1110,18 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                 stroke,
             );
         }
+        "bookmark" => {
+            // 书签线框：顶部横线 + 两侧竖线 + 底部 V 形缺口。
+            let pts = vec![
+                c + egui::vec2(-6.5, -9.0),
+                c + egui::vec2(6.5, -9.0),
+                c + egui::vec2(6.5, 9.0),
+                c + egui::vec2(0.0, 4.0),
+                c + egui::vec2(-6.5, 9.0),
+                c + egui::vec2(-6.5, -9.0),
+            ];
+            painter.add(egui::Shape::line(pts, stroke));
+        }
         "video" => {
             // 播放器外形：圆角屏幕 + 中间一个线性播放三角。
             let r = egui::Rect::from_center_size(c, egui::vec2(24.0, 17.0));
@@ -1396,7 +1408,6 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                 painter.circle_filled(c + egui::vec2(dx, -1.0), 1.2, fg);
             }
         }
-        "mermaid" => text("M", 21.0, c),
         // 小尺寸图表标记：菜单徽标与右侧行图标共用，和 callout 的线性风格一致。
         "diagram" => {
             painter.line_segment(

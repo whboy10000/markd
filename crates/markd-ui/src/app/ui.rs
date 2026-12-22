@@ -602,11 +602,12 @@ impl MarkdApp {
                 // 已按用户要求从工具栏移除（功能仍走快捷键与菜单），这里恢复整行居中。
                 // 关掉 item_spacing 让居中公式与实际占用一致。
                 ui.spacing_mut().item_spacing.x = 0.0;
-                let tabs_total = 6.0 * 52.0;
+                let tabs_total = 7.0 * 52.0;
                 ui.add_space(((width - tabs_total) * 0.5).max(0.0));
                 for (label, tab) in [
                     ("开始", ToolbarTab::Start),
                     ("插入", ToolbarTab::Insert),
+                    ("图表", ToolbarTab::Charts),
                     ("高级", ToolbarTab::Advanced),
                     ("视图", ToolbarTab::View),
                     ("工具", ToolbarTab::Tools),
@@ -742,12 +743,15 @@ impl MarkdApp {
                                 let advanced = self.toolbar_tab == ToolbarTab::Advanced;
                                 let view = self.toolbar_tab == ToolbarTab::View;
                                 let tools = self.toolbar_tab == ToolbarTab::Tools;
+                                let charts = self.toolbar_tab == ToolbarTab::Charts;
                                 // 盒子作为一组居中：横向布局不会替我们做主轴整体居中，
                                 // 所以按当前页的盒子数量算好总宽，先在左侧补空；放不下时补空为 0。
                                 let count = if start {
                                     17 // 7 标题 + 6 行内格式（含高亮/字体颜色）+ 1 列表下拉 + 引用 + 大纲 + AI助手
                                 } else if insert {
-                                    17 // 图片/提示各一个下拉盒 + 批注 + 思维导图 + Git 图 + 换行；原「图表」已隐藏
+                                    14 // 图片/提示各一个下拉盒 + 批注 + 换行等；图表类 4 项已迁到「图表」页
+                                } else if charts {
+                                    4 // Mermaid / 架构图 / 思维导图 / Git 图
                                 } else if advanced {
                                     7 // 原高级 3 个 + 代码 3 个 + 1 个公式下拉
                                 } else if view {
@@ -968,9 +972,10 @@ impl MarkdApp {
                                             ui.close();
                                         }
                                     });
-                                    let r = toolbar_box(
+                                    let r = super::paint::toolbar_box_svg(
                                         ui,
-                                        "link",
+                                        &mut self.icons,
+                                        "arch:link-m",
                                         "超链接",
                                         "插入超链接 (Cmd/Ctrl+K)",
                                     );
@@ -985,6 +990,15 @@ impl MarkdApp {
                                     );
                                     if r.clicked() {
                                         chosen = Some(Command::Anchor);
+                                    }
+                                    let r = toolbar_box(
+                                        ui,
+                                        "bookmark",
+                                        "书签",
+                                        "在当前光标所在行插入书签",
+                                    );
+                                    if r.clicked() {
+                                        chosen = Some(Command::Bookmark);
                                     }
                                     let r = toolbar_box(
                                         ui,
@@ -1005,39 +1019,6 @@ impl MarkdApp {
                                         chosen = Some(Command::Attachment);
                                     }
 
-                                    // 与「内容提示」同款下拉盒：上半 logo、下半文字 + 箭头。
-                                    let r = toolbar_dropdown_box(
-                                        ui,
-                                        "mermaid",
-                                        "Mermaid",
-                                        "插入 Mermaid 图表模板",
-                                    );
-                                    egui::Popup::menu(&r).show(|ui| {
-                                        dropdown_menu_header(
-                                            ui,
-                                            &self.theme,
-                                            "diagram",
-                                            "Mermaid 图表",
-                                        );
-                                        ui.separator();
-                                        egui::ScrollArea::vertical().max_height(460.0).show(
-                                            ui,
-                                            |ui| {
-                                                for (label, template) in MERMAID_TEMPLATES {
-                                                    let resp = dropdown_menu_row(
-                                                        ui,
-                                                        label,
-                                                        "diagram",
-                                                        self.theme.accent,
-                                                    );
-                                                    if resp.clicked() {
-                                                        chosen_tpl = Some(*template);
-                                                        ui.close();
-                                                    }
-                                                }
-                                            },
-                                        );
-                                    });
                                 }
 
                                 // 原「插入」下拉里的七项全部展开，只放在「插入」选项卡里。
@@ -1060,24 +1041,6 @@ impl MarkdApp {
                                             "换行",
                                             "换行：段落和表格单元格直接断行，标题/引用/列表插入 <br>",
                                             Command::LineBreak,
-                                        ),
-                                        (
-                                            "flowchart",
-                                            "架构图",
-                                            "打开架构图编辑器",
-                                            Command::ArchitectureDiagram,
-                                        ),
-                                        (
-                                            "mindmap",
-                                            "思维导图",
-                                            "插入思维导图：可视化编辑大纲，确认后写入 Mermaid mindmap 围栏",
-                                            Command::MindMap,
-                                        ),
-                                        (
-                                            "git_graph",
-                                            "Git 图",
-                                            "插入 Git 图：编辑提交 / 分支事件，确认后写入 Mermaid gitGraph 围栏",
-                                            Command::GitGraph,
                                         ),
                                         ("footnote", "脚注", "插入脚注", Command::Footnote),
                                         (
@@ -1171,6 +1134,45 @@ impl MarkdApp {
                                             }
                                         }
                                     });
+                                }
+
+                                // 「图表」页：从「插入」页迁来的 Mermaid / 架构图 / 思维导图 / Git 图。
+                                if charts {
+                                    // Mermaid 按钮、下拉菜单与模板都收进 markd-ui-mermaid，
+                                    // 这里只接收选中的模板，与其它按钮一样走 chosen_tpl。
+                                    let out = crate::mermaid::mermaid_button(
+                                        ui,
+                                        &self.theme,
+                                        egui::vec2(TOOLBOX_WIDTH, TOOLBOX_HEIGHT),
+                                    );
+                                    if let Some(template) = out.chosen_template {
+                                        chosen_tpl = Some(template);
+                                    }
+                                    for (icon, label, hover, cmd) in [
+                                        (
+                                            "flowchart",
+                                            "架构图",
+                                            "打开架构图编辑器",
+                                            Command::ArchitectureDiagram,
+                                        ),
+                                        (
+                                            "mindmap",
+                                            "思维导图",
+                                            "插入思维导图：可视化编辑大纲，确认后写入 Mermaid mindmap 围栏",
+                                            Command::MindMap,
+                                        ),
+                                        (
+                                            "git_graph",
+                                            "Git 图",
+                                            "插入 Git 图：编辑提交 / 分支事件，确认后写入 Mermaid gitGraph 围栏",
+                                            Command::GitGraph,
+                                        ),
+                                    ] {
+                                        let r = toolbar_box(ui, icon, label, hover);
+                                        if r.clicked() {
+                                            chosen = Some(cmd);
+                                        }
+                                    }
                                 }
 
                                 // 「视图」页：源码 / 专注 / 打字机 / 即时渲染四个互斥视图按钮，
@@ -1324,7 +1326,7 @@ impl MarkdApp {
                                         }
                                     }
 
-                                    // 三种公式收进一个下拉盒，与内容提示/列表/Mermaid 同款。
+                                    // 三种公式收进一个下拉盒，与内容提示/列表等下拉同款。
                                     let r = toolbar_dropdown_box(
                                         ui,
                                         "formula_compact",

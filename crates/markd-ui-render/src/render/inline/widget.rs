@@ -227,6 +227,233 @@ pub fn math_image_shapes(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// 渲染态按 `inlines` 的遍历顺序收集书签 id，与 `append_inline` 放下的
+/// 透明占位字符一一对应。
+pub fn bookmark_ids_in_inlines(inlines: &[Inline]) -> Vec<String> {
+    fn walk(inlines: &[Inline], out: &mut Vec<String>) {
+        for inl in inlines {
+            match inl {
+                Inline::Anchor(tag) => {
+                    for id in crate::anchor::explicit_ids(tag) {
+                        if crate::anchor::is_bookmark_id(&id) {
+                            out.push(id);
+                        }
+                    }
+                }
+                Inline::Strong(v)
+                | Inline::Emph(v)
+                | Inline::Strike(v)
+                | Inline::Underline(v)
+                | Inline::Highlight(v) => walk(v, out),
+                Inline::Link { label, .. } => walk(label, out),
+                Inline::Span { content, .. } => walk(content, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(inlines, &mut out);
+    out
+}
+
+/// 计算 galley 里每段字符区间对应的书签标记屏幕矩形（18×18，居中于槽位）。
+/// `ids` 非空 = 渲染态（占位字符按顺序与 id 对应）；为空 = 编辑态（直接扫
+/// galley 文本里的 `<a id="markd-bookmark-…"></a>` 标签）。
+pub fn bookmark_marker_rects(
+    galley: &egui::Galley,
+    origin: egui::Pos2,
+    ids: &[String],
+) -> Vec<(String, egui::Rect)> {
+    let slots: Vec<(String, usize, usize)> = if ids.is_empty() {
+        crate::anchor::bookmark_tag_spans(galley.text())
+            .into_iter()
+            .map(|s| (s.id, s.char_start, s.char_end))
+            .collect()
+    } else {
+        let positions: Vec<usize> = galley
+            .text()
+            .chars()
+            .enumerate()
+            .filter_map(|(i, c)| (c == crate::render::BOOKMARK_SLOT_CHAR).then_some(i))
+            .collect();
+        ids.iter()
+            .cloned()
+            .zip(positions)
+            .map(|(id, p)| (id, p, p + 1))
+            .collect()
+    };
+    let mut out = Vec::new();
+    for (id, start, end) in slots {
+        let mut acc = 0usize;
+        for row in &galley.rows {
+            let n = row.char_count_including_newline().0;
+            let (rs, re) = (acc, acc + n);
+            acc = re;
+            if start < re && end > rs {
+                let lo = start.max(rs);
+                let hi = end.min(re).max(lo + 1);
+                let x0 = galley.pos_from_cursor(egui::text::CCursor::new(lo)).left();
+                let x1 = galley.pos_from_cursor(egui::text::CCursor::new(hi)).right();
+                let cx = (x0 + x1.max(x0 + 4.0)) * 0.5;
+                let cy = row.pos.y + row.row.height() * 0.5;
+                out.push((
+                    id,
+                    egui::Rect::from_center_size(
+                        egui::pos2(origin.x + cx, origin.y + cy),
+                        egui::vec2(18.0, 18.0),
+                    ),
+                ));
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// 记录一次书签 flash（新增 / 跳转后标记外扩光环动画 1.3s）。
+pub fn trigger_bookmark_flash(ctx: &egui::Context, id: &str) {
+    let now = ctx.input(|i| i.time);
+    ctx.memory_mut(|m| {
+        m.data
+            .insert_temp(egui::Id::unique(("bookmark_flash", id.to_string())), now);
+    });
+    ctx.request_repaint();
+}
+
+/// 叠画书签标记并处理悬停 / 点击。返回被点击的书签 id。
+///
+/// 标记样式对齐原型：18×18 橙色圆角方块 + 白色实心书签图标，悬停上移 2px、
+/// 放大 12% 并加深阴影；新增/跳转后播放 1.3s 外扩光环与轻微脉冲。
+pub fn draw_bookmark_markers(
+    ui: &egui::Ui,
+    _theme: &Theme,
+    galley: &egui::Galley,
+    origin: egui::Pos2,
+    block_idx: usize,
+    ids: &[String],
+) -> Option<String> {
+    let markers = bookmark_marker_rects(galley, origin, ids);
+    if markers.is_empty() {
+        return None;
+    }
+    let now = ui.input(|i| i.time);
+    let mut clicked = None;
+    const BM: Color32 = Color32::from_rgb(217, 134, 59);
+    const BM_HOVER: Color32 = Color32::from_rgb(209, 126, 51);
+    for (id, base_rect) in markers {
+        let resp = ui
+            .interact(
+                base_rect.expand(2.0),
+                egui::Id::unique(("bookmark_marker", block_idx, id.clone())),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("点击管理书签");
+        let hovered = resp.hovered();
+        let t = ui.ctx().animate_bool_with_time(
+            egui::Id::unique(("bookmark_hover", block_idx, id.clone())),
+            hovered,
+            0.16,
+        );
+        let flash_start: Option<f64> = ui
+            .ctx()
+            .memory(|m| m.data.get_temp(egui::Id::unique(("bookmark_flash", id.clone()))));
+        let flash_p = flash_start
+            .map(|s| ((now - s) as f32 / 1.3).clamp(0.0, 1.0))
+            .filter(|p| *p < 1.0);
+        if flash_p.is_some() {
+            ui.ctx().request_repaint();
+        }
+        // 起始的轻微脉冲（0.35s 内一次正弦放大），之后只剩外扩光环。
+        let pulse = flash_p
+            .map(|p| {
+                if p < 0.35 {
+                    (p / 0.35 * std::f32::consts::PI).sin() * 0.12
+                } else {
+                    0.0
+                }
+            })
+            .unwrap_or(0.0);
+        let scale = 1.0 + 0.12 * t + pulse;
+        let center = base_rect.center() - egui::vec2(0.0, 2.0 * t);
+        let r = egui::Rect::from_center_size(center, egui::vec2(18.0 * scale, 18.0 * scale));
+        let painter = ui.painter();
+
+        // 阴影：两层层叠模拟模糊，悬停时更远更深。
+        let sh = (12.0 + 14.0 * t) as u8;
+        painter.rect_filled(
+            r.translate(egui::vec2(0.0, 2.0 + 2.0 * t)).expand(2.0),
+            egui::CornerRadius::same(8),
+            Color32::from_rgba_unmultiplied(140, 80, 20, sh),
+        );
+        painter.rect_filled(
+            r.translate(egui::vec2(0.0, 1.5 + 1.5 * t)).expand(0.8),
+            egui::CornerRadius::same(7),
+            Color32::from_rgba_unmultiplied(140, 80, 20, (18.0 + 16.0 * t) as u8 + 10),
+        );
+
+        // flash：外扩光环（前 15% 淡入，之后随扩散淡出）。
+        if let Some(p) = flash_p {
+            let alpha = if p < 0.15 {
+                p / 0.15
+            } else {
+                (1.0 - (p - 0.15) / 0.85).max(0.0)
+            };
+            let ring = r.expand(2.0 + 7.0 * p + 2.0 * t);
+            painter.rect_stroke(
+                ring,
+                egui::CornerRadius::same(9),
+                egui::Stroke::new(
+                    2.0,
+                    Color32::from_rgba_unmultiplied(217, 134, 59, (alpha * 0.45 * 255.0) as u8),
+                ),
+                egui::StrokeKind::Outside,
+            );
+        }
+
+        // 主体圆角方块 + 白色实心书签图标（矩形上半 + 两片下摆三角形）。
+        painter.rect_filled(r, egui::CornerRadius::same(6), if t > 0.5 { BM_HOVER } else { BM });
+        let sz = r.width();
+        let cx = center.x;
+        let hw = sz * 0.29;
+        let top = center.y - sz * 0.30;
+        let notch = center.y + sz * 0.13;
+        let bottom = center.y + sz * 0.32;
+        let white = Color32::WHITE;
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(cx - hw, top),
+                egui::pos2(cx + hw, notch),
+            ),
+            egui::CornerRadius::same(1),
+            white,
+        );
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(cx - hw, notch),
+                egui::pos2(cx, notch),
+                egui::pos2(cx - hw, bottom),
+            ],
+            white,
+            egui::Stroke::NONE,
+        ));
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(cx + hw, notch),
+                egui::pos2(cx, notch),
+                egui::pos2(cx + hw, bottom),
+            ],
+            white,
+            egui::Stroke::NONE,
+        ));
+
+        if resp.clicked() {
+            clicked = Some(id);
+        }
+    }
+    clicked
+}
+
 pub fn text_response(
     ui: &mut egui::Ui,
     inlines: &[Inline],
@@ -437,6 +664,14 @@ pub fn text_response(
         && let Some(rect) = annotation_rect(&galley, text_origin, ann)
     {
         show_annotation_tip(ui.ctx(), theme, ann, rect);
+    }
+    // 书签标记：叠在文字上层并独立感应点击；命中后直接打开书签弹窗，
+    // 不再把这次点击当成「激活块 / 放光标」。
+    let bookmark_ids = bookmark_ids_in_inlines(inlines);
+    if let Some(id) = draw_bookmark_markers(ui, theme, &galley, text_origin, idx, &bookmark_ids)
+    {
+        env.actions.push(Action::BookmarkClick(id));
+        return resp;
     }
     // 双击选词 / 三击选整段 / Shift+点击扩选。必须在普通 clicked 之前处理：
     // egui 里双击的第二击也会触发 clicked，命中后直接 return，避免叠加 Caret。

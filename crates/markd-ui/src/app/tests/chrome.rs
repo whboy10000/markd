@@ -1817,6 +1817,75 @@ fn editor_card_side_borders_flush_window_edges() {
     );
 }
 
+/// 即时渲染模式下正文左缘距离主编辑区左边框应为物理 1.4 cm（行号开关
+/// 两种情况都要成立：显示行号时由行号栏给出，关闭行号时也不能退回 5% 版心居中）。
+#[test]
+fn instant_render_body_starts_1_4cm_from_editor_left_border() {
+    for show_line_numbers in [true, false] {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let mut frame = eframe::Frame::_new_kittest();
+        app.home = false;
+        app.doc = Document::new("第一段正文\n\n第二段正文", None);
+        app.outline = app.doc.outline();
+        app.editor.active = 0;
+        app.config.source_mode = false;
+        app.config.focus_mode = false;
+        app.config.typewriter = false;
+        app.config.show_line_numbers = show_line_numbers;
+        app.config.show_sidebar = false;
+        app.ai_panel_open = false;
+        for _ in 0..2 {
+            run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+        }
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        fn collect_rects(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+            match shape {
+                egui::Shape::Rect(r) => out.push(r.clone()),
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        collect_rects(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut rects = Vec::new();
+        for cs in &shapes {
+            collect_rects(&cs.shape, &mut rects);
+        }
+        let editor = rects
+            .iter()
+            .find(|r| {
+                r.stroke.width > 0.5
+                    && r.rect.width() > 500.0
+                    && r.rect.height() > 400.0
+                    && r.rect.top() > 100.0
+                    && r.corner_radius.nw >= 8
+            })
+            .expect("应画出主编辑区圆角卡片");
+        let body = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text().contains("第二段正文") && t.pos.y > 100.0 =>
+                {
+                    Some(t.pos.x)
+                }
+                _ => None,
+            })
+            .expect("应渲染出第二段正文");
+        let want = markd_platform::display::cm_to_pt_for_window(&ctx, 1.4);
+        let got = body - editor.rect.left();
+        assert!(
+            (got - want).abs() <= 1.5,
+            "行号={show_line_numbers} 时正文左缘距左边框应为 1.4cm（{want:.1}pt），\
+             实际 {got:.1}pt（body={body:.1}, border={:.1}）",
+            editor.rect.left()
+        );
+    }
+}
+
 /// 主界面左侧导航项的背景盒子右侧要给悬浮滚动条留出空隙，不能与滚动轮贴在一起。
 #[test]
 fn home_nav_row_keeps_gap_from_floating_scrollbar() {

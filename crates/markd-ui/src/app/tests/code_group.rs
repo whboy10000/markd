@@ -704,13 +704,13 @@ fn mermaid_templates_cover_all_types() {
         "铁路图",
     ] {
         assert!(
-            super::menu::MERMAID_TEMPLATES
+            crate::mermaid::MERMAID_TEMPLATES
                 .iter()
                 .any(|(l, _)| *l == need),
             "缺少图类型：{need}"
         );
     }
-    for (label, tpl) in super::menu::MERMAID_TEMPLATES {
+    for (label, tpl) in crate::mermaid::MERMAID_TEMPLATES {
         assert!(
             tpl.starts_with("```mermaid\n") && tpl.ends_with("```"),
             "{label} 模板应是闭合的 mermaid 围栏：{tpl}"
@@ -1166,6 +1166,9 @@ fn toolbar_mermaid_dropdown_matches_callout_style() {
         (p, rect)
     };
     let (hint, hint_rect) = button(&shapes, "内容提示");
+    // 「Mermaid」已迁到「图表」页，两边盒子尺寸与文字相对位置仍应一致。
+    app.toolbar_tab = ToolbarTab::Charts;
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let (mermaid, mermaid_rect) = button(&shapes, "Mermaid");
     assert!(
         ((hint.y - hint_rect.top()) - (mermaid.y - mermaid_rect.top())).abs() < 0.5,

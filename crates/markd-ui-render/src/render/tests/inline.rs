@@ -773,3 +773,58 @@ fn annotation_ranges_cover_visible_text_only() {
         Some("A > B".to_string())
     );
 }
+
+/// 书签标签在渲染态占 24px 透明槽位、不显示源码，并能在 galley 里定位出标记矩形；
+/// 编辑态 inline_job 仍保留标签字符（TextEdit 光标下标不错位），但同样压成隐藏槽位。
+#[test]
+fn bookmark_tag_reserves_hidden_slot_and_marker_rect() {
+    let theme = Theme::get(ThemeKind::Light);
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |_root| {});
+    out.textures_delta.clear();
+    let tag = "<a id=\"markd-bookmark-1\"></a>";
+    let src = format!("前{tag}后");
+    let inlines = crate::ast::parse_inline(&src);
+    let ids = bookmark_ids_in_inlines(&inlines);
+    assert_eq!(ids, vec!["markd-bookmark-1".to_string()]);
+    let mut math = MathBuild {
+        ctx: &ctx,
+        images: &mut ImageCache::new(),
+        max_width: 600.0,
+        runs: Vec::new(),
+        unit: None,
+    };
+    let job = build_layout_with_math(&inlines, &theme, 15.0, theme.text, false, &mut math);
+    assert!(
+        job.text.contains(BOOKMARK_SLOT_CHAR),
+        "渲染态应插入透明占位字符：{:?}",
+        job.text
+    );
+    assert!(
+        !job.text.contains("markd-bookmark-1"),
+        "渲染态不应显示书签源码：{:?}",
+        job.text
+    );
+    let galley = ctx.fonts_mut(|f| f.layout_job(job));
+    let rects = bookmark_marker_rects(&galley, egui::pos2(10.0, 20.0), &ids);
+    assert_eq!(rects.len(), 1);
+    assert_eq!(rects[0].0, "markd-bookmark-1");
+    assert!((rects[0].1.width() - 18.0).abs() < 0.01);
+    assert!(rects[0].1.min.x > 10.0 && rects[0].1.max.x < galley.rect.width() + 10.0);
+
+    // 编辑态：缓冲区的字符一个不少，但标签段是 0.1px 透明字。
+    let job_edit = inline_job(&src, &theme, 15.0, theme.text, 600.0, Some(0), None);
+    assert_eq!(job_edit.text, src);
+    let tag_section = job_edit
+        .sections
+        .iter()
+        .find(|s| &job_edit.text[s.byte_range.start.0..s.byte_range.end.0] == tag)
+        .expect("标签应是独立分段");
+    assert!(tag_section.format.font_id.size <= 0.5);
+    assert_eq!(tag_section.format.color, egui::Color32::TRANSPARENT);
+    assert!(tag_section.format.extra_letter_spacing > 0.0);
+    let galley_edit = ctx.fonts_mut(|f| f.layout_job(job_edit));
+    let rects_edit = bookmark_marker_rects(&galley_edit, egui::pos2(0.0, 0.0), &[]);
+    assert_eq!(rects_edit.len(), 1, "编辑态应能从 galley 扫描出书签标签");
+    assert_eq!(rects_edit[0].0, "markd-bookmark-1");
+}

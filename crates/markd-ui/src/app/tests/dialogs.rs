@@ -1822,10 +1822,10 @@ fn insert_tab_mindmap_dialog_writes_mermaid_block() {
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(
         label_pos(&shapes, "思维导图").is_none(),
-        "「思维导图」只应出现在插入选项卡"
+        "「思维导图」只应出现在图表选项卡"
     );
 
-    app.toolbar_tab = ToolbarTab::Insert;
+    app.toolbar_tab = ToolbarTab::Charts;
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let fallback: Vec<String> = shapes
         .iter()
@@ -1837,8 +1837,8 @@ fn insert_tab_mindmap_dialog_writes_mermaid_block() {
             _ => None,
         })
         .collect();
-    assert!(fallback.is_empty(), "插入页出现兜底图标：{fallback:?}");
-    let p = label_pos(&shapes, "思维导图").expect("插入页应有「思维导图」盒子");
+    assert!(fallback.is_empty(), "图表页出现兜底图标：{fallback:?}");
+    let p = label_pos(&shapes, "思维导图").expect("图表页应有「思维导图」盒子");
 
     click(&ctx, &mut app, &mut frame, p);
     assert!(app.mindmap_dialog.open, "点盒子应打开思维导图弹窗");
@@ -2942,12 +2942,12 @@ fn insert_tab_git_graph_button_opens_dialog_and_writes_native_fence() {
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(
         label_pos(&shapes, "Git 图").is_none(),
-        "「Git 图」只应出现在插入选项卡"
+        "「Git 图」只应出现在图表选项卡"
     );
 
-    app.toolbar_tab = ToolbarTab::Insert;
+    app.toolbar_tab = ToolbarTab::Charts;
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let p = label_pos(&shapes, "Git 图").expect("插入页应有「Git 图」盒子");
+    let p = label_pos(&shapes, "Git 图").expect("图表页应有「Git 图」盒子");
     click(&ctx, &mut app, &mut frame, p);
 
     assert!(app.git_graph_dialog.open, "点盒子应打开 Git 图弹窗");
@@ -7523,7 +7523,7 @@ fn architecture_chart_button_opens_dropdown_with_two_options() {
     let chart_pos = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == "图表" => {
+            egui::Shape::Text(t) if t.galley.text() == "图表" && t.pos.y > 100.0 => {
                 Some(t.galley.rect.center() + t.pos.to_vec2())
             }
             _ => None,
@@ -7594,7 +7594,7 @@ fn architecture_chart_diagram_dialog_inserts_chart_node() {
     }
     let text_pos = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<egui::Pos2> {
         shapes.iter().find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == label => {
+            egui::Shape::Text(t) if t.galley.text() == label && t.pos.y > 100.0 => {
                 Some(t.galley.rect.center() + t.pos.to_vec2())
             }
             _ => None,
@@ -7671,7 +7671,7 @@ fn architecture_finance_chart_template_opens_prefilled_dialog() {
     }
     let find_text = |shapes: &[egui::epaint::ClippedShape], needle: &str| -> Option<egui::Pos2> {
         shapes.iter().find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+            egui::Shape::Text(t) if t.galley.text().contains(needle) && t.pos.y > 100.0 => {
                 Some(t.galley.rect.center() + t.pos.to_vec2())
             }
             _ => None,
@@ -7687,7 +7687,7 @@ fn architecture_finance_chart_template_opens_prefilled_dialog() {
     let exact_chart = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == "图表" => {
+            egui::Shape::Text(t) if t.galley.text() == "图表" && t.pos.y > 100.0 => {
                 Some(t.galley.rect.center() + t.pos.to_vec2())
             }
             _ => None,

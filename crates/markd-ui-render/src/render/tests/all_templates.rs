@@ -82,7 +82,7 @@ fn expected_texts(label: &str) -> &'static [&'static str] {
 #[test]
 fn all_mermaid_templates_render_graphics() {
     let mut missing: Vec<&str> = Vec::new();
-    for (label, tpl) in markd_ui_chart::MERMAID_TEMPLATES {
+    for (label, tpl) in markd_ui_mermaid::MERMAID_TEMPLATES {
         let doc = crate::document::Document::new(tpl, None);
         assert_eq!(doc.blocks.len(), 1, "{label} 应解析为单块");
         let first = tpl.lines().nth(1).unwrap_or_default().trim().to_lowercase();
@@ -112,7 +112,7 @@ fn git_svg_snapshot() {
     let Some(path) = std::env::var_os("MARKD_GIT_SVG") else {
         return;
     };
-    let (_, tpl) = markd_ui_chart::MERMAID_TEMPLATES
+    let (_, tpl) = markd_ui_mermaid::MERMAID_TEMPLATES
         .iter()
         .find(|(l, _)| *l == "Git 图")
         .unwrap();

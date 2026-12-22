@@ -17,6 +17,7 @@ pub use markd_ui_editor::{editor, find, sidebar};
 pub use markd_ui_features::features;
 pub use markd_ui_icons::icons;
 pub use markd_ui_image_insert::image_insert;
+pub use markd_ui_mermaid as mermaid;
 pub use markd_ui_render::render;
 pub use markd_ui_settings::settings;
 pub use markd_ui_terminal::terminal;

@@ -239,6 +239,185 @@ fn wrap_impl(
     state.caret_req = Some((idx, state.last_cursor));
 }
 
+
+/// 在当前光标所在的行首插入一个书签标记。书签在 Markdown 里写成
+/// `<a id="markd-bookmark-N"></a>`，解析后是空的行内锚点（不占文字宽度），
+/// 左侧留白的丝带由视图层按源码里的标记位置绘制。
+///
+/// 只处理文字块（段落 / 标题 / 引用 / 列表项 / 脚注）：代码、图表、表格等块
+/// 没有可映射的「光标所在行」编辑缓冲。返回 true 表示文档已改动。
+pub fn insert_bookmark(doc: &mut Document, state: &mut EditorState) -> Option<String> {
+    let idx = state.active;
+    let Some(b) = doc.blocks.get(idx) else {
+        // 空文档（还没有任何块）：新建一个只含书签标记的段落，光标落在标记后，
+        // 用户接着打字就是这一行的正文。
+        if doc.blocks.is_empty() {
+            let id = format!(
+                "{}{}",
+                crate::anchor::BOOKMARK_ID_PREFIX,
+                1
+            );
+            let tag = format!("<a id=\"{id}\"></a>");
+            let tag_len = tag.chars().count();
+            doc.record();
+            doc.insert_block_after(usize::MAX, &tag);
+            state.active = 0;
+            state.sel = None;
+            state.last_sel = None;
+            state.last_cursor = tag_len;
+            state.caret_req = Some((0, tag_len));
+            state.focus_req = Some(0);
+            return Some(id);
+        }
+        return None;
+    };
+    if !matches!(
+        b,
+        Block::Paragraph { .. }
+            | Block::Heading { .. }
+            | Block::Quote { .. }
+            | Block::ListItem { .. }
+            | Block::Footnote { .. }
+            | Block::Blank { .. }
+    ) {
+        return None;
+    }
+    let text = block_buffer(b);
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
+    let mut pos = state.last_cursor.min(len);
+    // 光标若落在既有书签标签内部（隐藏槽位里按左右键可能发生），把新书签
+    // 放到该标签之后，避免把 `<a ...>` 拆成两半。
+    for span in crate::anchor::bookmark_tag_spans(&text) {
+        if pos > span.char_start && pos < span.char_end {
+            pos = span.char_end;
+        }
+    }
+    let next_id = next_bookmark_number(doc);
+    let id = format!(
+        "{}{}",
+        crate::anchor::BOOKMARK_ID_PREFIX, next_id
+    );
+    let tag = format!("<a id=\"{id}\"></a>");
+    let tag_len = tag.chars().count();
+    let mut out = String::with_capacity(text.len() + tag.len());
+    out.extend(&chars[..pos]);
+    out.push_str(&tag);
+    out.extend(&chars[pos..]);
+    let src_out = rebuild_source(b, &out);
+    if src_out == b.source() {
+        return None;
+    }
+    doc.record();
+    doc.edit_block(idx, &src_out);
+    state.sel = None;
+    state.last_sel = None;
+    // 标记插在光标处（所在的字前），光标后移一个槽位，视觉上仍停在原来的字前面。
+    let caret = (pos + tag_len).min(out.chars().count());
+    state.last_cursor = caret;
+    state.caret_req = Some((idx, caret));
+    Some(id)
+}
+
+/// 从文档里移除指定书签标签，返回它原来所在的块下标。
+pub fn remove_bookmark(doc: &mut Document, id: &str) -> Option<usize> {
+    for (bi, b) in doc.blocks.iter().enumerate() {
+        let src = b.source().to_string();
+        let spans = crate::anchor::bookmark_tag_spans(&src);
+        let Some(span) = spans.iter().find(|s| s.id == id) else {
+            continue;
+        };
+        let chars: Vec<char> = src.chars().collect();
+        let mut out = String::with_capacity(src.len());
+        out.extend(&chars[..span.char_start.min(chars.len())]);
+        out.extend(&chars[span.char_end.min(chars.len())..]);
+        doc.record();
+        doc.edit_block(bi, &out);
+        return Some(bi);
+    }
+    None
+}
+
+/// 当前光标在整篇文档里的位置：`(行, 列, 所在行摘要)`，从 1 开始。
+pub fn cursor_bookmark_location(doc: &Document, state: &EditorState) -> (usize, usize, String) {
+    let mut lines_before = 0usize;
+    for (i, b) in doc.blocks.iter().enumerate() {
+        if i == state.active {
+            break;
+        }
+        lines_before += b.source().chars().filter(|&c| c == '\n').count() + 1;
+    }
+    let text = doc
+        .blocks
+        .get(state.active)
+        .map(|b| match b {
+            Block::Paragraph { .. }
+            | Block::Heading { .. }
+            | Block::Quote { .. }
+            | Block::ListItem { .. }
+            | Block::Footnote { .. }
+            | Block::Blank { .. } => block_buffer(b),
+            _ => b.source().to_string(),
+        })
+        .unwrap_or_default();
+    let chars: Vec<char> = text.chars().collect();
+    let pos = state.last_cursor.min(chars.len());
+    let line_start = chars[..pos]
+        .iter()
+        .rposition(|&c| c == '\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let line_idx = chars[..pos].iter().filter(|&&c| c == '\n').count();
+    let line_end = chars[pos..]
+        .iter()
+        .position(|&c| c == '\n')
+        .map(|i| pos + i)
+        .unwrap_or(chars.len());
+    let line_str: String = chars[line_start..line_end].iter().collect();
+    let mut snippet = String::new();
+    let spans = crate::anchor::bookmark_tag_spans(&line_str);
+    let mut at = 0usize;
+    let lchars: Vec<char> = line_str.chars().collect();
+    for span in spans {
+        let (s, e) = (
+            span.char_start.min(lchars.len()),
+            span.char_end.min(lchars.len()),
+        );
+        snippet.extend(&lchars[at.min(s)..s]);
+        at = at.max(e);
+    }
+    snippet.extend(&lchars[at.min(lchars.len())..]);
+    let snippet = snippet.split_whitespace().collect::<Vec<_>>().join(" ");
+    let snippet = snippet.trim_start_matches(['#', '>', '-', '*', '+', ' ']).trim().to_string();
+    let snippet = if snippet.is_empty() {
+        "（空行）".to_string()
+    } else if snippet.chars().count() > 46 {
+        snippet.chars().take(45).collect::<String>() + "…"
+    } else {
+        snippet
+    };
+    (
+        lines_before + line_idx + 1,
+        pos.saturating_sub(line_start) + 1,
+        snippet,
+    )
+}
+
+fn next_bookmark_number(doc: &Document) -> usize {
+    let mut max = 0usize;
+    for b in &doc.blocks {
+        for id in crate::anchor::explicit_ids(b.source()) {
+            if let Some(n) = id
+                .strip_prefix(crate::anchor::BOOKMARK_ID_PREFIX)
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                max = max.max(n);
+            }
+        }
+    }
+    max + 1
+}
+
 /// 换色用：若 `text` 外层包着任意颜色的 `<span style="color:…">…</span>`，
 /// 返回 `(剥掉所有嵌套颜色 span 后的正文, 共剥掉的字符数, 最外层颜色是否等于 new_open)`。
 /// 只认「颜色 span」——带别的属性（font-size 等）或 `<span id=…>` 不动，

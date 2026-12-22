@@ -123,6 +123,7 @@ pub fn install(ctx: &egui::Context) -> CommandQueue {
     let m_flowchart = mk(&mut map, "flowchart", "插入流程图", Command::Flowchart);
     let m_toc = mk(&mut map, "toc", "插入目录 [TOC]", Command::Toc);
     let m_footnote = mk(&mut map, "footnote", "插入脚注", Command::Footnote);
+    let m_bookmark = mk(&mut map, "bookmark", "插入书签", Command::Bookmark);
     let m_video = mk(&mut map, "video", "插入视频（哔哩哔哩）", Command::Video);
     let m_attachment = mk(
         &mut map,
@@ -186,6 +187,7 @@ pub fn install(ctx: &egui::Context) -> CommandQueue {
             &m_video,
             &m_attachment,
             &m_frontmatter,
+            &m_bookmark,
         ],
     )
     .unwrap();

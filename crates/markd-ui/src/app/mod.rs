@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod actions;
+mod bookmark;
 mod context;
 mod dialogs;
 mod feedback;
@@ -166,8 +167,8 @@ enum SideTab {
 }
 
 /// 格式工具条上方的功能区选项卡。「开始 / 插入 / 高级 / 视图 / 工具」会画出按钮，
-/// 「AI」先留白备用，等后续功能填进来。原「代码和公式」页的 6 个按钮已并入
-/// 「高级」页，选项卡本身不再显示。
+/// 「图表」与「AI」先留白备用，等后续功能填进来。原「代码和公式」页的 6 个按钮
+/// 已并入「高级」页，选项卡本身不再显示。
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ToolbarTab {
     Start,
@@ -175,6 +176,7 @@ enum ToolbarTab {
     Advanced,
     View,
     Tools,
+    Charts,
     AI,
 }
 
@@ -265,6 +267,14 @@ struct AnchorDialog {
     insert_node: bool,
     /// 打开后的第一帧把焦点交给「显示文字」输入框。
     focus_text: bool,
+}
+
+/// 书签弹窗：显示当前光标位置 / 选中书签的位置，以及「我的书签」列表。
+#[derive(Default)]
+struct BookmarkDialog {
+    open: bool,
+    /// 当前高亮 / 刚点击的书签 id。
+    selected: Option<String>,
 }
 
 /// 插入视频弹窗：粘贴 B 站分享链接，确认后插入 ```video 围栏。
@@ -859,6 +869,12 @@ pub struct MarkdApp {
     link_dialog: LinkDialog,
     /// 插入锚点弹窗（本文/跨文件标题跳转、自定义 `<a id>`）。
     anchor_dialog: AnchorDialog,
+    /// 书签弹窗（位置信息 + 我的书签列表 + 添加 / 删除 / 跳转）。
+    bookmark_dialog: BookmarkDialog,
+    /// 下一帧打开文章时置顶右上角「我的书签」提示卡（用一次就清）。
+    bookmark_tip_pending: bool,
+    /// 右上角「我的书签」提示卡的自动隐藏时刻（egui 时间，秒）。
+    bookmark_tip_until: Option<f64>,
     /// 插入视频弹窗。
     video_dialog: VideoDialog,
     /// 插入文件弹窗（本地附件 / 远程链接）。

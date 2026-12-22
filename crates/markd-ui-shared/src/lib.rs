@@ -105,6 +105,8 @@ pub enum Action {
     ImageContextMenu(String, egui::Pos2),
     /// 点开附件卡片：本地文件直接交给系统程序，远程文件先下到本机再打开。
     PreviewFile(String),
+    /// 点击正文里的书签标记：打开「我的书签」弹窗并选中该书签。
+    BookmarkClick(String),
 }
 
 /// RaTeX 公式原生渲染（egui 图元），渲染层与架构图画布共用。

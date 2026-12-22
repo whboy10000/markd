@@ -68,6 +68,9 @@ pub enum Command {
     /// 插入锚点：跳到本文某个标题 / 其它文件的标题 / 自定义 `<a id>` 锚点。
     /// 生成的是各编辑器通用的 `[文字](#slug)`（跨文件带相对路径），不是私有语法。
     Anchor,
+    /// 在光标所在行插入一个书签：写 `<a id="markd-bookmark-N"></a>`，
+    /// 编辑器左侧留白显示丝带标记。
+    Bookmark,
     /// 从磁盘选图并写本地路径：工具条「图片 → 本地图片」走它。
     Image,
     /// 从磁盘选图并上传到图床，文档里写公网 URL：工具条「图片 → 云端图片」走它。
@@ -174,6 +177,7 @@ impl Command {
             Command::CodeGroup => "代码组（多语言 Tab）",
             Command::Link => "插入链接",
             Command::Anchor => "插入锚点",
+            Command::Bookmark => "插入书签",
             Command::Image => "插入本地图片",
             Command::CloudImage => "插入云端图片",
             Command::Video => "插入视频（哔哩哔哩）",
@@ -271,6 +275,7 @@ impl Command {
             Command::CodeGroup,
             Command::Link,
             Command::Anchor,
+            Command::Bookmark,
             Command::Image,
             Command::CloudImage,
             Command::UploadImages,

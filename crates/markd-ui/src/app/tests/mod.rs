@@ -6,6 +6,7 @@
 use super::*;
 
 mod blocks;
+mod bookmark;
 mod chrome;
 mod code_group;
 mod dialogs;

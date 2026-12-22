@@ -2239,6 +2239,7 @@ dependencies = [
  "markd-ui-features",
  "markd-ui-icons",
  "markd-ui-image-insert",
+ "markd-ui-mermaid",
  "markd-ui-render",
  "markd-ui-settings",
  "markd-ui-shared",
@@ -2340,6 +2341,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "markd-ui-mermaid"
+version = "2026.12.21"
+dependencies = [
+ "egui",
+ "markd-core-theme",
+]
+
+[[package]]
 name = "markd-ui-mindmap"
 version = "2026.12.21"
 dependencies = [
@@ -2361,6 +2370,7 @@ dependencies = [
  "markd-platform",
  "markd-ui-architecture",
  "markd-ui-chart",
+ "markd-ui-mermaid",
  "markd-ui-shared",
  "ratex-font",
  "ratex-font-loader",

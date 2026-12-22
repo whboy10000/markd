@@ -26,3 +26,5 @@ ratex-font-loader.workspace = true
 
 [dev-dependencies]
 markd-platform.workspace = true
+# 模板渲染回归：遍历 Mermaid 工具条下拉里的全部标准模板。
+markd-ui-mermaid.workspace = true

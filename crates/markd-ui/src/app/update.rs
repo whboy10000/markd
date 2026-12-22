@@ -380,7 +380,21 @@ impl eframe::App for MarkdApp {
         // 复现 egui 0.37 Frame::central_panel（inner_margin 8），仅把底色换成 theme.bg（浅色 #FFFFFF）。
         // 编辑态再做成与左侧大纲一致的圆角卡片（外侧 4pt 留白 + 8pt 圆角 + 细描边/轻阴影）；
         // 主界面保持原来的整块布局，不受影响。
-        let mut central_frame = egui::Frame::new().inner_margin(8).fill(self.theme.bg);
+        // 编辑态左侧不留 8pt 内边距：行号栏本身定位就是 1.4cm，正文紧贴栏右缘，
+        // 这样正文到主编辑区左边框的距离正好是 1.4cm；首页仍保留四边 8pt 留白。
+        let inner_margin = if show_home {
+            egui::Margin::same(8)
+        } else {
+            egui::Margin {
+                left: 0,
+                right: 8,
+                top: 8,
+                bottom: 8,
+            }
+        };
+        let mut central_frame = egui::Frame::new()
+            .inner_margin(inner_margin)
+            .fill(self.theme.bg);
         if !show_home && !fullscreen {
             central_frame = central_frame
                 .stroke(egui::Stroke::new(1.0, self.theme.border))
@@ -404,9 +418,11 @@ impl eframe::App for MarkdApp {
                     color: egui::Color32::from_black_alpha(20),
                 });
         }
+        let mut central_rect = egui::Rect::NOTHING;
         let (event, actions, home_act) = egui::CentralPanel::default()
             .frame(central_frame)
             .show(&mut *root_ui, |ui| {
+                central_rect = ui.max_rect();
                 if show_home {
                     let actions: Vec<Action> = Vec::new();
                     let act = self.home_view(ui, &ctx);
@@ -528,6 +544,9 @@ impl eframe::App for MarkdApp {
                 Action::PreviewFile(url) => {
                     self.preview_attachment(&url, &ctx);
                     ctx.request_repaint();
+                }
+                Action::BookmarkClick(id) => {
+                    self.open_bookmark_dialog(Some(id));
                 }
                 Action::Jump(i) => {
                     self.editor.active = i.min(self.doc.blocks.len().saturating_sub(1));
@@ -777,6 +796,8 @@ impl eframe::App for MarkdApp {
                 }
             }
         }
+        // 打开文章后编辑区右上角的「我的书签」小浮卡（4.5s 自动消失）。
+        self.bookmark_tip_overlay(&ctx, central_rect);
 
         // 编辑区空白处的右键菜单：位置由编辑器在检测到空白右键时记录，
         // 这里统一绘制并分发菜单动作。

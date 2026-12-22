@@ -2,8 +2,6 @@
 
 use super::*;
 
-pub(crate) use markd_ui_chart::MERMAID_TEMPLATES;
-
 /// 大纲里所有「含下级标题」的条目下标：折叠这些条目即可收起全部小节。
 pub(super) fn foldable_outline_indices(outline: &[OutlineItem]) -> Vec<usize> {
     outline
@@ -119,6 +117,7 @@ pub(super) fn menu_commands(k: MenuKind) -> Vec<Command> {
             Command::FrontMatter,
             Command::MindMap,
             Command::GitGraph,
+            Command::Bookmark,
         ],
         MenuKind::Format => vec![
             Command::Bold,

@@ -7,5 +7,7 @@
 
 pub mod render;
 
-pub use markd_core::{ast, attachment, document, html_style, image_host, theme, video, workspace};
+pub use markd_core::{
+    anchor, ast, attachment, document, html_style, image_host, theme, video, workspace,
+};
 pub use markd_ui_shared::{Action, TABLE_SEL_KEY, TableOp, TableSel, table_sel_id, table_sel_rect};

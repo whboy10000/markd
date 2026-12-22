@@ -228,6 +228,16 @@ impl MarkdApp {
             Command::HtmlEmbed => self.open_html_dialog(),
             Command::Link => self.open_link_dialog(),
             Command::Anchor => self.open_anchor_dialog(),
+            Command::Bookmark => {
+                if let Some(id) = editor::insert_bookmark(&mut self.doc, &mut self.editor) {
+                    self.on_changed();
+                    crate::render::trigger_bookmark_flash(ctx, &id);
+                    self.bookmark_dialog.selected = Some(id);
+                    self.status = "已插入书签".to_string();
+                } else {
+                    self.status = "书签要插在文字段落里：先点进段落、标题或列表".to_string();
+                }
+            }
             // 工具条「图片 → 本地图片」：明确写本地路径，不上传。
             Command::Image => self.pick_image(ctx, crate::workspace::ImageInsertMode::Local),
             // 工具条「图片 → 云端图片」：选本地图片后上传到图床，文档写公网 URL。
@@ -276,14 +286,18 @@ impl MarkdApp {
             }
             // 原生菜单的「插入流程图 / Mermaid 图」复用下拉里的标准模板，
             // 两处入口插入的示例保持一致。
-            Command::Flowchart => {
-                editor::insert_template(&mut self.doc, &mut self.editor, mermaid_template("流程图"))
-            }
+            Command::Flowchart => editor::insert_template(
+                &mut self.doc,
+                &mut self.editor,
+                crate::mermaid::template_or_default("流程图"),
+            ),
             // 插入选项卡的「架构图」按钮：先打开独立窗口外壳，功能后续再接。
             Command::ArchitectureDiagram => self.open_architecture_dialog(),
-            Command::Mermaid => {
-                editor::insert_template(&mut self.doc, &mut self.editor, mermaid_template("饼图"))
-            }
+            Command::Mermaid => editor::insert_template(
+                &mut self.doc,
+                &mut self.editor,
+                crate::mermaid::template_or_default("饼图"),
+            ),
             // 思维导图不是固定模板：打开大纲 + 实时预览的专用弹窗，确认后才写围栏。
             Command::MindMap => self.open_mindmap_dialog(),
             // Git 图与思维导图同款：打开独立编辑弹窗，确认后才写围栏。
@@ -673,13 +687,4 @@ impl MarkdApp {
             }
         }
     }
-}
-
-/// 按标签取 Mermaid 标准模板：原生菜单入口与工具条下拉共用同一份模板。
-fn mermaid_template(label: &str) -> &'static str {
-    super::menu::MERMAID_TEMPLATES
-        .iter()
-        .find(|(l, _)| *l == label)
-        .map(|(_, t)| *t)
-        .unwrap_or("```mermaid\nflowchart LR\n    A[开始] --> B[结束]\n```")
 }

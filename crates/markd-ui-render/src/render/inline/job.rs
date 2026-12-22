@@ -5,6 +5,64 @@ use super::*;
 /// 行内公式占位段左右各留的呼吸位（px），让公式不像素级贴死相邻正文。
 const MATH_PAD: f32 = 1.0;
 
+/// 渲染态书签槽位用的透明占位字符（私用区，宽 24px）。
+/// 选单个字符是为了让整个槽位在折行时保持一个不可拆分的单元。
+pub const BOOKMARK_SLOT_CHAR: char = '\u{E3F1}';
+/// 书签槽位在行内占的宽度（px）：18px 标记 + 左右各 3px 呼吸位。
+pub const BOOKMARK_SLOT_WIDTH: f32 = 24.0;
+
+/// 渲染态书签槽位格式：0.1px 透明字，额外字距把总宽撑到 24px。
+/// 字号极小所以不会撑高行距（与公式占位同一口径）。
+pub fn bookmark_slot_placeholder_format() -> TextFormat {
+    TextFormat {
+        font_id: FontId::new(0.1, FontFamily::Proportional),
+        color: Color32::TRANSPARENT,
+        extra_letter_spacing: BOOKMARK_SLOT_WIDTH - 0.05,
+        ..Default::default()
+    }
+}
+
+/// 编辑态书签标签的格式：**保留原始标签字符**（TextEdit 的光标下标必须和
+/// 缓冲区一一对应），用 0.1px 透明字 + 负/正字距把整段标签压成 24px；
+/// `glyph_flags` / `plain_char_index` 按字号 ≤ 0.5 认它为隐藏标记。
+pub fn bookmark_slot_tag_format(tag: &str) -> TextFormat {
+    let n = tag.chars().count().max(1) as f32;
+    let mut f = TextFormat {
+        font_id: FontId::new(0.1, FontFamily::Proportional),
+        color: Color32::TRANSPARENT,
+        ..Default::default()
+    };
+    // epaint 的 extra_letter_spacing 加在段内每个字符前（含第一个），
+    // 总推进量 = n·(unit + spacing)；取 unit≈0.05 让总宽≈24px。
+    f.extra_letter_spacing = (BOOKMARK_SLOT_WIDTH / n - 0.05).max(0.0);
+    f
+}
+
+/// 编辑态扫描：`chars[i..]` 以书签 `<a id="markd-bookmark-…"></a>` 开头时
+/// 返回整段标签的字符数（含开闭标签）。
+fn bookmark_anchor_len(chars: &[char], i: usize) -> Option<usize> {
+    if chars.get(i) != Some(&'<') || i + 3 >= chars.len() {
+        return None;
+    }
+    // 标签最多也就几十个字符（id 是递增数字），截一段足够判断。
+    let max = (chars.len() - i).min(128);
+    let window: String = chars[i..i + max].iter().collect();
+    if !window.starts_with("<a") {
+        return None;
+    }
+    let gt = window.find('>')?;
+    let open = &window[..=gt];
+    if !crate::anchor::explicit_ids(open)
+        .iter()
+        .any(|id| crate::anchor::is_bookmark_id(id))
+    {
+        return None;
+    }
+    let close = window[gt + 1..].find("</a>")?;
+    let end_byte = gt + 1 + close + "</a>".len();
+    Some(window[..end_byte].chars().count())
+}
+
 /// 行内公式在 galley 里占用的位置信息。排版时先放一段透明占位字符，
 /// 拿到 galley 后再把 RaTeX 原生形状画到占位字符的基线上。
 pub struct InlineMathRun {
@@ -347,7 +405,19 @@ pub fn append_inline(
             }
         }
         // 显式锚点只是跳转落点：导出时原样写回源码，渲染态不占字符位。
-        Inline::Anchor(_) => {}
+        // 书签例外：留一个 24px 透明槽位，后面由 draw_bookmark_markers 叠画橙色标记。
+        Inline::Anchor(tag) => {
+            if crate::anchor::explicit_ids(tag)
+                .iter()
+                .any(|id| crate::anchor::is_bookmark_id(id))
+            {
+                job.append(
+                    &BOOKMARK_SLOT_CHAR.to_string(),
+                    0.0,
+                    bookmark_slot_placeholder_format(),
+                );
+            }
+        }
         Inline::Break => job.append("\n", 0.0, theme.fmt(size)),
     }
 }
@@ -677,6 +747,18 @@ pub fn inline_job(
 
     while i < chars.len() {
         let c = chars[i];
+
+        // 书签标签：隐藏源码、压成一个 24px 透明槽位（字形仍留在 galley 里，
+        // 保证 TextEdit 的光标/选区下标与缓冲区一一对应），标记由视图层叠画。
+        if c == '<'
+            && !code
+            && let Some(n) = bookmark_anchor_len(&chars, i)
+        {
+            let tag: String = chars[i..i + n].iter().collect();
+            job.append(&tag, 0.0, bookmark_slot_tag_format(&tag));
+            i += n;
+            continue;
+        }
 
         // <strong> / </strong>：与 ** 一致地隐藏标签、切换粗体；
         // 配不上对（孤立的开/闭标签）就按普通文字原样显示
