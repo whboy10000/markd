@@ -37,6 +37,7 @@ mod home_upload;
 mod lifecycle;
 mod list_picker;
 pub(crate) mod menu;
+mod mermaid_dialog;
 mod mindmap_export;
 mod paint;
 mod pandoc_export;
@@ -147,6 +148,11 @@ const TOOLBAR_BOX_TOP_GAP: f32 = 6.0;
 /// 下半区每个功能按钮的独立盒子：1.5 cm × 1.7 cm。
 const TOOLBOX_WIDTH: f32 = 56.7;
 const TOOLBOX_HEIGHT: f32 = 64.3;
+/// 「开始」页五组胶囊：组内按钮间距、左右内边距、组间距。
+const START_GROUP_INNER_GAP: f32 = 2.0;
+const START_GROUP_PAD_X: f32 = 6.0;
+const START_GROUP_PAD_Y: f32 = 3.0;
+const START_GROUP_GAP: f32 = 10.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum MenuKind {
@@ -300,6 +306,15 @@ struct AttachmentDialog {
     focus_url: bool,
 }
 
+/// 插入图片弹窗：推荐优先上传到图床，也可直接插入本地图片。
+///
+/// 两个按钮分别走已有的「云端图片（上传图床）」与「本地图片」命令，弹窗本身
+/// 只负责做入口聚合和推荐提示。
+#[derive(Default)]
+struct ImageInsertDialog {
+    open: bool,
+}
+
 /// 插入 HTML 内嵌弹窗：一个可编辑的片段框 + 四个预设，确认后按片段形状决定
 /// 是插到光标处（纯行内片段）还是整块插入（div / hr）。
 #[derive(Default)]
@@ -309,6 +324,19 @@ struct HtmlDialog {
     text: String,
     /// 打开后的第一帧把焦点交给片段框。
     focus_text: bool,
+}
+
+/// Mermaid 工作室弹窗：独立窗口外壳，内部是 `MermaidStudio` 状态。
+#[derive(Default)]
+struct MermaidDialog {
+    open: bool,
+    /// true = 用 eframe 子 viewport 显示，可拖到主窗口之外。
+    detached: bool,
+    /// 每次打开递增；不同 Window id 保证嵌入态的 default_size 重新生效。
+    open_seq: u32,
+    /// 编辑已有 Mermaid 块时的块下标；新建模式为 `None`。
+    target_block: Option<usize>,
+    studio: crate::mermaid::MermaidStudio,
 }
 
 /// 架构图编辑器弹窗：顶部选项卡 + 中间自绘画布 + 右侧快捷抽屉。
@@ -879,10 +907,14 @@ pub struct MarkdApp {
     video_dialog: VideoDialog,
     /// 插入文件弹窗（本地附件 / 远程链接）。
     attachment_dialog: AttachmentDialog,
+    /// 插入图片弹窗（网络图床 / 本地图片）。
+    image_dialog: ImageInsertDialog,
     /// 插入 HTML 内嵌弹窗（span / div / hr / br）。
     html_dialog: HtmlDialog,
     /// 架构图编辑器弹窗（独立窗口外壳，功能待接入）。
     architecture_dialog: ArchitectureDialog,
+    /// Mermaid 工作室弹窗（独立 viewport 窗口：分类 + 配置选项卡 + 实时代码）。
+    mermaid_dialog: MermaidDialog,
     /// 插入思维导图弹窗（缩进大纲 + 实时树预览）。
     mindmap_dialog: MindMapDialog,
     /// 插入 Git 图弹窗（提交事件列表 + 实时提交历史预览）。

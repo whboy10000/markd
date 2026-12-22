@@ -412,6 +412,56 @@ pub fn show_editor(
 
     let active = state.active.min(doc.blocks.len().saturating_sub(1));
     state.active = active;
+    // 即时渲染模式没有「整篇一个 TextEdit」：不拦截的话 Cmd/Ctrl+A 只会选中活动块的
+    // 缓冲区，空块与其余段落毫无反应。这里统一把全选落到跨块选区，覆盖整篇文档
+    // （包括空白行 Block::Blank），用户能看到确实全选了，复制/剪切/删除也走同一套逻辑。
+    let editor_id = Id::new(("block_edit", tab_key, active));
+    let editor_focused = ctx.memory(|m| m.focused() == Some(editor_id));
+    // 有悬浮窗/菜单/弹窗盖在编辑区上方时，Ctrl+A 属于那个窗口（架构图画布、
+    // 输入框等都有自己的全选），不能抢它的按键。
+    let has_upper_layer = ctx.memory(|m| {
+        m.areas().visible_layer_ids().iter().any(|l| {
+            matches!(
+                l.order,
+                egui::Order::Middle | egui::Order::Foreground | egui::Order::Debug
+            )
+        })
+    });
+    // 只在「确实要把这次 Ctrl+A 用于正文全选」时才消费按键事件；条件不满足时
+    // 要留给上层窗口（架构图画布、输入框等）自己处理。
+    let select_all_key = if editor_focused
+        && !has_upper_layer
+        && !state.read_only
+        && !doc.blocks.is_empty()
+    {
+        ctx.input_mut(|i| {
+            i.consume_key(egui::Modifiers::COMMAND, Key::A)
+                || i.consume_key(egui::Modifiers::CTRL, Key::A)
+        })
+    } else {
+        false
+    };
+    if select_all_key {
+        let last = doc.blocks.len() - 1;
+        let last_len = doc.blocks[last].plain().chars().count();
+        state.cross_sel = Some((0, 0, last, last_len));
+        state.table_sel = None;
+        state.sel = None;
+        state.last_sel = None;
+        state.caret_req = None;
+        state.focus_req = None;
+        // 清掉活动块 TextEdit 里残留的原生选区（否则它仍会按旧光标范围自己画一遍），
+        // 并把焦点交出去，后续输入由跨块选区统一处理（与拖选建立选区时一致）。
+        let mut ts = egui::TextEdit::load_state(ctx, editor_id).unwrap_or_default();
+        ts.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+            egui::text::CCursor::new(0),
+        )));
+        ts.store(ctx, editor_id);
+        if let Some(fid) = ctx.memory(|m| m.focused()) {
+            ctx.memory_mut(|m| m.surrender_focus(fid));
+        }
+        ctx.request_repaint();
+    }
     let active_multiline = doc
         .blocks
         .get(active)
@@ -2315,6 +2365,37 @@ pub fn show_editor(
                                 cursor_idx = a;
                             }
                             let cr = out.cursor_range;
+                            // 原生 TextEdit 选区（Shift+方向键、源码模式外未转成跨块的选区）
+                            // 选中空行时 egui 只画半行高的一小条；补一条整行宽的高亮，
+                            // 全选时空白行也能一眼看出被选中了（空行没有文字，盖在上面无妨）。
+                            if state.cross_sel.is_none()
+                                && let Some(r) = cr
+                            {
+                                let (a, b) = (r.primary.index.0, r.secondary.index.0);
+                                if a != b {
+                                    let band_left = out
+                                        .response
+                                        .rect
+                                        .left()
+                                        .min(out.galley_pos.x);
+                                    let band_right = out
+                                        .response
+                                        .rect
+                                        .right()
+                                        .max(out.galley_pos.x + out.galley.size().x);
+                                    let shapes = render::selected_empty_row_bands(
+                                        &out.galley,
+                                        out.galley_pos,
+                                        (a, b),
+                                        band_left,
+                                        band_right,
+                                        theme.selection,
+                                    );
+                                    if !shapes.is_empty() {
+                                        ui.painter().add(egui::Shape::Vec(shapes));
+                                    }
+                                }
+                            }
                             // VS Code 风格的当前行高亮：从行号栏右侧铺到编辑区右缘，
                             // 半透明垫在文字之上也不会影响阅读；编辑器失焦时仍然保留。
                             // 失焦后 TextEdit 不再返回 cursor_range，用上次记录的光标位置兜底。

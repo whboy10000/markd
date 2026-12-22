@@ -1,25 +1,55 @@
-//! Mermaid 决策域图（cynefin-beta）。
+//! Mermaid 决策域图（`cynefin-beta`）：兼容 v13 官方域块语法。
 
 use super::*;
 
 pub fn parse_cynefin(code: &str) -> (String, Vec<(String, String)>) {
     let mut title = String::new();
-    let mut domains = Vec::new();
+    let mut domains: Vec<(String, String)> = Vec::new();
+    let mut current: Option<String> = None;
     for raw in code.lines() {
         let l = raw.trim();
-        if l.is_empty() || l.starts_with("%%") || l.to_lowercase().starts_with("cynefin-beta") {
+        if l.is_empty() || l.starts_with("%%") || l.to_lowercase().starts_with("cynefin") {
             continue;
         }
         if let Some(t) = l.strip_prefix("title") {
-            title = t.trim().to_string();
+            title = t.trim().trim_matches('"').to_string();
             continue;
         }
+        let lower = l.to_lowercase();
+        let known = [
+            ("clear", "Clear"),
+            ("complicated", "Complicated"),
+            ("complex", "Complex"),
+            ("chaotic", "Chaotic"),
+            ("confusion", "Confusion"),
+        ];
+        if let Some((_, name)) = known.iter().find(|(k, _)| lower == *k) {
+            current = Some((*name).to_string());
+            if !domains.iter().any(|(n, _)| n == name) {
+                domains.push(((*name).to_string(), String::new()));
+            }
+            continue;
+        }
+        // 兼容旧写法 `domain "Clear" "描述"`。
         if let Some(rest) = l.strip_prefix("domain") {
             let mut parts = rest.split('"').map(str::trim).filter(|s| !s.is_empty());
             let name = parts.next().unwrap_or("").to_string();
             let desc = parts.next().unwrap_or("").to_string();
             if !name.is_empty() {
                 domains.push((name, desc));
+            }
+            continue;
+        }
+        // v13：域关键字下面缩进 / 引号包裹的说明行，多个说明用 · 拼在一行。
+        if let Some(name) = &current {
+            let desc = l.trim_matches('"').trim_matches('\'').to_string();
+            if !desc.is_empty()
+                && let Some((_, slot)) = domains.iter_mut().find(|(n, _)| n == name)
+            {
+                if !slot.is_empty() {
+                    slot.push_str(" · ");
+                }
+                slot.push_str(&desc);
             }
         }
     }

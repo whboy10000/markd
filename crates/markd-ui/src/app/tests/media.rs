@@ -458,10 +458,10 @@ fn one_click_upload_collects_all_local_images() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// 图片下拉：按钮与内容提示同款，菜单里是「本地图片 / 云端图片 / AI生成图片」三项，
-/// 原来的两个独立按钮不该再出现。
+/// 图片按钮：点击直接弹出「插入图片」小窗口（推荐网络图床 + 本地图片两个入口），
+/// 不再有下拉菜单，也不再有「AI生成图片」占位项。
 #[test]
-fn toolbar_image_dropdown_replaces_two_buttons() {
+fn toolbar_image_button_opens_insert_dialog() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     app.new_document();
@@ -506,37 +506,31 @@ fn toolbar_image_dropdown_replaces_two_buttons() {
             }
             _ => None,
         })
-        .expect("插入页应有图片下拉按钮");
-    let btn_rect = shapes
-        .iter()
-        .find_map(|cs| match &cs.shape {
-            egui::Shape::Rect(r)
-                if (r.rect.width() - TOOLBOX_WIDTH).abs() < 0.5
-                    && (r.rect.height() - TOOLBOX_HEIGHT).abs() < 0.5
-                    && r.rect.contains(btn) =>
-            {
-                Some(r.rect)
-            }
-            _ => None,
-        })
-        .expect("图片按钮应与内容提示用同尺寸下拉盒");
-    assert!(btn.y > btn_rect.top() + TOOLBOX_HEIGHT * 0.5);
+        .expect("插入页应有图片按钮");
     assert!(
-        any_text(&shapes, "上传图片").is_none(),
-        "独立上传按钮已移除"
-    );
-    assert!(
-        any_text(&shapes, "本地图片").is_none(),
-        "选项只在菜单里出现"
+        any_text(&shapes, "插入图片").is_none(),
+        "弹窗未打开时不应出现「插入图片」窗口"
     );
 
     click(&ctx, &mut app, &mut frame, btn);
+    assert!(app.image_dialog.open, "点击图片按钮应打开插入图片弹窗");
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let local = any_text(&shapes, "本地图片").expect("菜单应有本地图片选项");
-    let cloud = any_text(&shapes, "云端图片").expect("菜单应有云端图片选项");
-    let ai = any_text(&shapes, "AI生成图片").expect("菜单应有 AI 生成图片占位项");
-    assert!(cloud.y > local.y, "前两项应上下排列");
-    assert!(ai.y > cloud.y, "AI生成图片应排在云端图片下方");
+    assert!(any_text(&shapes, "插入图片").is_some(), "应弹出插入图片小窗口");
+    assert!(
+        any_text(&shapes, "推荐：上传到图床，画质不失真、单文件分享更轻").is_some(),
+        "弹窗应显示推荐上传图床的提示"
+    );
+    let net = any_text(&shapes, "上传网络图片（推荐）").expect("应有网络图片入口");
+    let local = any_text(&shapes, "上传本地图片").expect("应有本地图片入口");
+    assert!(net.y < local.y, "推荐项应排在本地图片上方");
+    assert!(
+        any_text(&shapes, "AI生成图片").is_none(),
+        "AI生成图片入口已删除"
+    );
+    assert!(
+        any_text(&shapes, "本地图片").is_none() || any_text(&shapes, "本地图片") != Some(local),
+        "不再渲染下拉菜单选项"
+    );
 }
 
 /// 插入选项卡的「文件」盒子：点开弹窗 → 填本地路径 → 插入 `[名](路径)` 链接；

@@ -3,7 +3,13 @@
 use super::*;
 
 /// 图表节点配色：浅色主题柔和马卡龙系、深色主题低饱和系，节点按序循环取色。
+/// Mermaid frontmatter 派生主题若带了自定义调色板则优先使用。
 pub fn diagram_palette(theme: &Theme) -> Vec<Color32> {
+    if let Some(custom) = &theme.diagram_colors
+        && !custom.is_empty()
+    {
+        return custom.clone();
+    }
     if theme.kind.is_dark() {
         vec![
             Color32::from_rgb(56, 89, 132),

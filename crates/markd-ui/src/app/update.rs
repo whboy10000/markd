@@ -623,6 +623,10 @@ impl eframe::App for MarkdApp {
                     // 架构图块右上「编辑」：把 @node/@edge 还原到画布继续改。
                     self.open_architecture_dialog_for(i);
                 }
+                Action::EditMermaid(i) => {
+                    // Mermaid 块右上「编辑」：打开 Mermaid 工作室编辑态继续改。
+                    self.open_mermaid_dialog_for(i);
+                }
                 Action::AskDeleteBlock(i) => {
                     // 请求删除代码块：弹确认窗，确定才真正删除（取消不删）。
                     self.code_delete_confirm = Some(i);

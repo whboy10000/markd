@@ -1200,8 +1200,21 @@ pub fn render_block(
                 let lines = code.lines().count();
                 let mut copied = false;
                 let mut new_lang: Option<String> = None;
+                // Mermaid Studio 生成的 V13 配置写在正文开头的 YAML frontmatter 里；
+                // 先把它剥掉再按首行关键字分派，否则首行是 `---` 会落入原始代码回退。
+                let (_, body) = split_mermaid_frontmatter(code);
+                // 解析 frontmatter 配置（主题 / 字体 / 间距 / 曲线 / 手绘风格 / 标题），
+                // 派生一份仅用于图表绘制的主题，让 Mermaid Studio 里配的样式真正生效。
+                let cfg = if *dkind == DiagramKind::Mermaid {
+                    MermaidConfig::parse(code)
+                } else {
+                    MermaidConfig::default()
+                };
+                let diagram_theme = cfg.apply_theme(theme);
+                let draw_theme = &diagram_theme;
+                let themed = cfg.has_theme_config();
                 // 图类型：按首行关键字分发到对应的自绘渲染器。
-                let kind = code
+                let kind = body
                     .lines()
                     .find(|l| !l.trim().is_empty())
                     .map(|l| l.trim().to_lowercase())
@@ -1252,6 +1265,15 @@ pub fn render_block(
                                                 Action::EditGitGraph(idx)
                                             });
                                         }
+                                    } else if *dkind == DiagramKind::Mermaid
+                                        && ui
+                                            .button(
+                                                egui::RichText::new("编辑").size(theme.body * 0.85),
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::Default)
+                                            .clicked()
+                                    {
+                                        env.actions.push(Action::EditMermaid(idx));
                                     }
                                     let fold_label = if folded { "展开" } else { "折叠" };
                                     if ui
@@ -1303,83 +1325,141 @@ pub fn render_block(
                         // 渲染器支持流程图/时序图/饼图等；其余类型按代码保真显示，
                         // 绝不乱画。每个分支返回图表「内容区域」的响应——用它做块定位，
                         // 不覆盖右上角的按钮行（否则点「折叠」会连带着把块激活成编辑态）。
-                        let body_resp = ui
-                            .scope(|ui| {
-                                ui.set_opacity(openness);
-                                if is_mindmap {
-                                    draw_mindmap(ui, code, theme)
-                                } else if is_architecture {
-                                    draw_architecture(ui, code, theme, env.max_width)
-                                } else if is_gitgraph {
-                                    // 文档里也用竖排提交历史表：和弹窗同一套布局，
-                                    // 最新在上、主干在左、分支向右展开。
-                                    draw_gitgraph_table(ui, code, theme, None).response
-                                } else if kind.starts_with("pie") {
-                                    draw_pie(ui, code, theme)
-                                } else if kind.starts_with("sequencediagram") {
-                                    draw_sequence(ui, code, theme)
-                                } else if kind.starts_with("flowchart") || kind.starts_with("graph")
-                                {
-                                    draw_flow(ui, code, theme)
-                                } else if kind.starts_with("statediagram") {
-                                    // 状态图结构与流程图同构：边直接复用流程图布局绘制
-                                    draw_flow(ui, &transform_state_to_flow(code), theme)
-                                } else if kind.starts_with("classdiagram") {
-                                    let (nodes, edges) = parse_class(code);
-                                    draw_boxes_edges(ui, theme, &nodes, &edges)
-                                } else if kind.starts_with("erdiagram") {
-                                    let (nodes, edges) = parse_er(code);
-                                    draw_boxes_edges(ui, theme, &nodes, &edges)
-                                } else if kind.starts_with("gantt") {
-                                    draw_gantt(ui, code, theme)
-                                } else if kind.starts_with("journey") {
-                                    draw_journey(ui, code, theme)
-                                } else if kind.starts_with("gitgraph") {
-                                    draw_git(ui, code, theme)
-                                } else if kind.starts_with("timeline") {
-                                    draw_timeline(ui, code, theme)
-                                } else if kind.starts_with("quadrantchart") {
-                                    draw_quadrant(ui, code, theme)
-                                } else if kind.starts_with("xychart") {
-                                    draw_xychart(ui, code, theme)
-                                } else if kind.starts_with("radar") {
-                                    draw_radar(ui, code, theme)
-                                } else if kind.starts_with("sankey") {
-                                    draw_sankey(ui, code, theme)
-                                } else if kind.starts_with("treemap") {
-                                    draw_treemap(ui, code, theme)
-                                } else if kind.starts_with("c4") {
-                                    draw_c4(ui, code, theme)
-                                } else if kind.starts_with("block") {
-                                    draw_block(ui, code, theme)
-                                } else if kind.starts_with("requirement") {
-                                    draw_requirement(ui, code, theme)
-                                } else if kind.starts_with("packet") {
-                                    draw_packet(ui, code, theme)
-                                } else if kind.starts_with("kanban") {
-                                    draw_kanban(ui, code, theme)
-                                } else if kind.starts_with("swimlane") {
-                                    draw_swimlane(ui, code, theme)
-                                } else if kind.starts_with("cynefin") {
-                                    draw_cynefin(ui, code, theme)
-                                } else if kind.starts_with("railroad") {
-                                    draw_railroad(ui, code, theme)
-                                } else {
-                                    ui.vertical(|ui| {
-                                        ui.set_min_width(env.max_width - 24.0);
-                                        for line in code.lines() {
+                        let draw_body = |ui: &mut egui::Ui, th: &Theme| -> egui::Response {
+                            if is_mindmap {
+                                draw_mindmap(ui, body, th)
+                            } else if is_architecture {
+                                draw_architecture(ui, body, th, env.max_width)
+                            } else if is_gitgraph {
+                                // 文档里也用竖排提交历史表：和弹窗同一套布局，
+                                // 最新在上、主干在左、分支向右展开。
+                                draw_gitgraph_table(ui, body, th, None).response
+                            } else if kind.starts_with("architecture") {
+                                draw_mermaid_architecture(ui, body, th)
+                            } else if kind.starts_with("eventmodeling") {
+                                draw_eventmodeling(ui, body, th)
+                            } else if kind.starts_with("ishikawa") {
+                                draw_ishikawa(ui, body, th)
+                            } else if kind.starts_with("usecase") {
+                                draw_usecase(ui, body, th)
+                            } else if kind.starts_with("venn") {
+                                draw_venn(ui, body, th)
+                            } else if kind.starts_with("treeview") {
+                                draw_treeview(ui, body, th)
+                            } else if kind.starts_with("wardley") {
+                                draw_wardley(ui, body, th)
+                            } else if kind.starts_with("json") {
+                                draw_json(ui, body, th)
+                            } else if kind.starts_with("yaml") {
+                                draw_yaml(ui, body, th)
+                            } else if kind.starts_with("pie") {
+                                draw_pie(ui, body, th)
+                            } else if kind.starts_with("sequencediagram") {
+                                draw_sequence(ui, body, th)
+                            } else if kind.starts_with("flowchart") || kind.starts_with("graph")
+                            {
+                                draw_flow_with_config(ui, body, th, &cfg)
+                            } else if kind.starts_with("statediagram") {
+                                // 状态图结构与流程图同构：边直接复用流程图布局绘制
+                                draw_flow_with_config(ui, &transform_state_to_flow(body), th, &cfg)
+                            } else if kind.starts_with("classdiagram") {
+                                let (nodes, edges) = parse_class(body);
+                                draw_boxes_edges(ui, th, &nodes, &edges)
+                            } else if kind.starts_with("erdiagram") {
+                                let (nodes, edges) = parse_er(body);
+                                draw_boxes_edges(ui, th, &nodes, &edges)
+                            } else if kind.starts_with("gantt") {
+                                draw_gantt(ui, body, th)
+                            } else if kind.starts_with("journey") {
+                                draw_journey(ui, body, th)
+                            } else if kind.starts_with("gitgraph") {
+                                draw_git(ui, body, th)
+                            } else if kind.starts_with("timeline") {
+                                draw_timeline(ui, body, th)
+                            } else if kind.starts_with("quadrantchart") {
+                                draw_quadrant(ui, body, th)
+                            } else if kind.starts_with("xychart") {
+                                draw_xychart(ui, body, th)
+                            } else if kind.starts_with("radar") {
+                                draw_radar(ui, body, th)
+                            } else if kind.starts_with("sankey") {
+                                draw_sankey(ui, body, th)
+                            } else if kind.starts_with("treemap") {
+                                draw_treemap(ui, body, th)
+                            } else if kind.starts_with("c4") {
+                                draw_c4(ui, body, th)
+                            } else if kind.starts_with("block") {
+                                draw_block(ui, body, th)
+                            } else if kind.starts_with("requirement") {
+                                draw_requirement(ui, body, th)
+                            } else if kind.starts_with("packet") {
+                                draw_packet(ui, body, th)
+                            } else if kind.starts_with("kanban") {
+                                draw_kanban(ui, body, th)
+                            } else if kind.starts_with("swimlane") {
+                                draw_swimlane(ui, body, th)
+                            } else if kind.starts_with("cynefin") {
+                                draw_cynefin(ui, body, th)
+                            } else if kind.starts_with("railroad") {
+                                draw_railroad(ui, body, th)
+                            } else {
+                                ui.vertical(|ui| {
+                                    ui.set_min_width(env.max_width - 24.0);
+                                    for line in code.lines() {
+                                        ui.label(
+                                            egui::RichText::new(line)
+                                                .monospace()
+                                                .small()
+                                                .color(th.dim),
+                                        );
+                                    }
+                                })
+                                .response
+                            }
+                        };
+                        let title = cfg.title.clone().filter(|t| !t.trim().is_empty());
+                        let body_resp = if themed {
+                            // 配置了主题：给图表区铺一层派生主题的背景（暗色主题即深色底），
+                            // 让 theme/themeVariables 的背景与文字配色都能看到效果。
+                            egui::Frame::NONE
+                                .fill(draw_theme.code_bg)
+                                .corner_radius(6.0)
+                                .inner_margin(10.0)
+                                .show(ui, |ui| {
+                                    ui.set_min_width((env.max_width - 28.0).max(160.0));
+                                    ui.set_opacity(openness);
+                                    if let Some(t) = &title {
+                                        ui.vertical_centered(|ui| {
                                             ui.label(
-                                                egui::RichText::new(line)
-                                                    .monospace()
-                                                    .small()
-                                                    .color(theme.dim),
+                                                egui::RichText::new(t)
+                                                    .size((draw_theme.body * 1.15).max(16.0))
+                                                    .strong()
+                                                    .color(draw_theme.text),
                                             );
-                                        }
-                                    })
-                                    .response
+                                            ui.add_space(6.0);
+                                        });
+                                    }
+                                    draw_body(ui, draw_theme)
+                                })
+                                .inner
+                        } else {
+                            ui.scope(|ui| {
+                                ui.set_opacity(openness);
+                                if let Some(t) = &title {
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(t)
+                                                .size((draw_theme.body * 1.15).max(16.0))
+                                                .strong()
+                                                .color(draw_theme.text),
+                                        );
+                                        ui.add_space(6.0);
+                                    });
                                 }
+                                draw_body(ui, draw_theme)
                             })
-                            .inner;
+                            .inner
+                        };
                         if openness < 1.0 {
                             ui.scope(|ui| {
                                 ui.set_opacity(1.0 - openness);

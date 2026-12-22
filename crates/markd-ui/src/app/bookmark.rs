@@ -31,10 +31,7 @@ fn paint_bookmark_glyph(painter: &egui::Painter, center: egui::Pos2, size: f32, 
     let bottom = center.y + size * 0.32;
     let cx = center.x;
     painter.rect_filled(
-        egui::Rect::from_min_max(
-            egui::pos2(cx - hw, top),
-            egui::pos2(cx + hw, notch),
-        ),
+        egui::Rect::from_min_max(egui::pos2(cx - hw, top), egui::pos2(cx + hw, notch)),
         egui::CornerRadius::same(1),
         color,
     );
@@ -71,12 +68,18 @@ fn bookmark_icon_box(ui: &mut egui::Ui, size: f32, soft: Color32, deep: Color32)
 fn count_pill(ui: &mut egui::Ui, n: usize, soft: Color32, deep: Color32) {
     let text = n.to_string();
     let font = egui::FontId::proportional(11.0);
-    let galley = ui.painter().layout_no_wrap(text.clone(), font.clone(), deep);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.clone(), font.clone(), deep);
     let w = (galley.size().x + 16.0).max(26.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, egui::CornerRadius::same(10), soft);
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(10), soft);
     ui.painter().galley(
-        egui::pos2(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5),
+        egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
         galley,
         deep,
     );
@@ -160,7 +163,11 @@ impl MarkdApp {
                         offset: [0, 8],
                         blur: 24,
                         spread: 0,
-                        color: Color32::from_black_alpha(if theme.kind.is_dark() { 90 } else { 28 }),
+                        color: Color32::from_black_alpha(if theme.kind.is_dark() {
+                            90
+                        } else {
+                            28
+                        }),
                     })
                     .show(ui, |ui| {
                         ui.set_width(width - 28.0);
@@ -326,9 +333,7 @@ impl MarkdApp {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     let close = egui::Button::new(
-                                        egui::RichText::new("×")
-                                            .size(20.0)
-                                            .color(theme.dim),
+                                        egui::RichText::new("×").size(20.0).color(theme.dim),
                                     )
                                     .frame(false)
                                     .min_size(egui::vec2(28.0, 28.0));
@@ -386,12 +391,9 @@ impl MarkdApp {
                                         );
                                         ui.add_space(3.0);
                                         ui.label(
-                                            egui::RichText::new(truncate_chars(
-                                                &cur_snippet,
-                                                30,
-                                            ))
-                                            .size(11.5)
-                                            .color(theme.dim),
+                                            egui::RichText::new(truncate_chars(&cur_snippet, 30))
+                                                .size(11.5)
+                                                .color(theme.dim),
                                         );
                                     });
                                     ui.with_layout(
@@ -484,12 +486,9 @@ impl MarkdApp {
                                         );
                                         ui.add_space(6.0);
                                         ui.label(
-                                            egui::RichText::new(truncate_chars(
-                                                &sel.snippet,
-                                                22,
-                                            ))
-                                            .size(11.0)
-                                            .color(theme.dim),
+                                            egui::RichText::new(truncate_chars(&sel.snippet, 22))
+                                                .size(11.0)
+                                                .color(theme.dim),
                                         );
                                     });
                                 });
@@ -538,8 +537,7 @@ impl MarkdApp {
                                         if i > 0 {
                                             ui.add_space(9.0);
                                         }
-                                        let is_active =
-                                            selected.as_deref() == Some(bm.id.as_str());
+                                        let is_active = selected.as_deref() == Some(bm.id.as_str());
                                         let (rect, resp) = ui.allocate_exact_size(
                                             egui::vec2(ui.available_width(), 58.0),
                                             egui::Sense::click(),
@@ -552,10 +550,8 @@ impl MarkdApp {
                                             resp.hovered(),
                                             0.14,
                                         );
-                                        let draw_rect = rect.translate(egui::vec2(
-                                            -2.0 * hover_t,
-                                            0.0,
-                                        ));
+                                        let draw_rect =
+                                            rect.translate(egui::vec2(-2.0 * hover_t, 0.0));
                                         let fill = if is_active {
                                             soft
                                         } else if hover_t > 0.0 {
@@ -635,11 +631,7 @@ impl MarkdApp {
                                             )
                                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                                             .on_hover_text("删除书签");
-                                        let del_col = if del.hovered() {
-                                            BM
-                                        } else {
-                                            theme.dim
-                                        };
+                                        let del_col = if del.hovered() { BM } else { theme.dim };
                                         ui.painter().text(
                                             del_rect.center(),
                                             egui::Align2::CENTER_CENTER,

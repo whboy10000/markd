@@ -14,7 +14,7 @@ pub fn parse_packet(code: &str) -> (String, Vec<PacketField>) {
     let mut next_bit = 0usize;
     for raw in code.lines() {
         let l = raw.trim();
-        if l.is_empty() || l.starts_with("%%") || l.to_lowercase().starts_with("packet-beta") {
+        if l.is_empty() || l.starts_with("%%") || l.to_lowercase().starts_with("packet") {
             continue;
         }
         if let Some(t) = l.strip_prefix("title") {

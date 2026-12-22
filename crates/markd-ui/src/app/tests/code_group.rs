@@ -674,46 +674,44 @@ fn quote_button_single_click_survives_jitter_and_double_click() {
     }
 }
 
-/// Mermaid 下拉：覆盖全部 23 种常用图类型，每个模板都是合法的 mermaid 围栏，
+/// Mermaid V13 图表库：36 种类型、中英双语齐全，每个模板都是合法围栏，
 /// 且插入后能解析成单个图表块（而不是普通代码块）。
 #[test]
 fn mermaid_templates_cover_all_types() {
+    let all: Vec<_> = crate::mermaid::all_diagrams().collect();
+    assert_eq!(all.len(), crate::mermaid::diagram_count());
+    assert_eq!(all.len(), 36, "Mermaid V13 目录应覆盖 36 种类型");
     for need in [
-        "流程图",
-        "时序图",
-        "类图",
-        "状态图",
-        "ER 图",
-        "甘特图",
-        "饼图",
-        "旅程图",
-        "Git 图",
-        "时间线",
-        "象限图",
-        "XY 图表",
-        "雷达图",
-        "桑基图",
-        "矩形树图",
-        "C4 上下文图",
-        "块图",
-        "需求图",
-        "数据包图",
-        "看板",
-        "泳道图",
-        "Cynefin 图",
-        "铁路图",
+        "flowchart",
+        "swimlane",
+        "architecture",
+        "usecase",
+        "eventmodeling",
+        "json",
+        "yaml",
+        "treeview",
+        "wardley",
+        "venn",
+        "railroad-ir",
+        "railroad-ebnf",
+        "railroad-abnf",
+        "railroad-peg",
+        "ishikawa",
     ] {
-        assert!(
-            crate::mermaid::MERMAID_TEMPLATES
-                .iter()
-                .any(|(l, _)| *l == need),
-            "缺少图类型：{need}"
-        );
+        assert!(all.iter().any(|d| d.id == need), "缺少图类型：{need}");
     }
-    for (label, tpl) in crate::mermaid::MERMAID_TEMPLATES {
+    for d in &all {
+        assert!(
+            !d.name_zh.is_empty() && !d.name_en.is_empty(),
+            "{} 缺少中英名称",
+            d.id
+        );
+        assert!(!d.description.is_empty(), "{} 缺少用途说明", d.id);
+        let tpl = d.template;
         assert!(
             tpl.starts_with("```mermaid\n") && tpl.ends_with("```"),
-            "{label} 模板应是闭合的 mermaid 围栏：{tpl}"
+            "{} 模板应是闭合的 mermaid 围栏：{tpl}",
+            d.id
         );
         let body = tpl
             .trim_start_matches("```mermaid\n")
@@ -722,18 +720,21 @@ fn mermaid_templates_cover_all_types() {
         let first = body.lines().next().unwrap_or_default();
         assert!(
             !first.is_empty() && !first.starts_with(' '),
-            "{label} 首行应是图类型：{first:?}"
+            "{} 首行应是图类型：{first:?}",
+            d.id
         );
         let doc = Document::new(tpl, None);
         assert_eq!(
             doc.blocks.len(),
             1,
-            "{label} 应解析为单块：{:?}",
+            "{} 应解析为单块：{:?}",
+            d.id,
             doc.blocks
         );
         assert!(
             matches!(doc.blocks[0], crate::ast::Block::Diagram { .. }),
-            "{label} 应解析为图表块，实际 {:?}",
+            "{} 应解析为图表块，实际 {:?}",
+            d.id,
             doc.blocks[0]
         );
     }
@@ -1181,7 +1182,17 @@ fn toolbar_mermaid_dropdown_matches_callout_style() {
     );
 
     click(&ctx, &mut app, &mut frame, mermaid);
-    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        app.mermaid_dialog.open,
+        "点击 Mermaid 按钮应打开独立的 Mermaid 工作室"
+    );
+    // 测试里切到嵌入窗口分支，在主 ctx 上检查工作室形状。
+    app.mermaid_dialog.detached = false;
+    let (mut shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
     let text_y = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<f32> {
         shapes.iter().find_map(|cs| match &cs.shape {
             egui::Shape::Text(t) if t.galley.text() == label => {
@@ -1190,23 +1201,80 @@ fn toolbar_mermaid_dropdown_matches_callout_style() {
             _ => None,
         })
     };
-    let header_y = text_y(&shapes, "Mermaid 图表").expect("Mermaid 菜单顶部 logo 标题");
-    let row_y = text_y(&shapes, "饼图").expect("菜单应有模板行");
-    assert!(row_y > header_y, "模板行应排在 logo 标题下方");
-    let row = shapes
+    let header_y = text_y(&shapes, "Mermaid 工作室").expect("独立窗口顶部标题");
+    let row_y = text_y(&shapes, "流程图").expect("工作室应有流程图卡片");
+    assert!(row_y > header_y, "卡片应排在标题下方");
+    for tab in [
+        "分类",
+        "布局",
+        "插件布局",
+        "网格布局",
+        "Text数学公式",
+        "配置",
+        "主题",
+        "字体",
+    ] {
+        assert!(text_y(&shapes, tab).is_some(), "工作室应有「{tab}」选项卡");
+    }
+    assert!(text_y(&shapes, "全部图表").is_some(), "工作室应有分类栏");
+    assert!(text_y(&shapes, "流程与架构").is_some(), "工作室应有分组");
+    assert!(
+        app.mermaid_dialog
+            .studio
+            .build_code()
+            .contains("frontmatter")
+            || !app.mermaid_dialog.studio.frontmatter().is_empty()
+            || app
+                .mermaid_dialog
+                .studio
+                .build_code()
+                .contains("```mermaid"),
+        "应能生成 mermaid 代码"
+    );
+
+    let card = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == "饼图" => {
+            egui::Shape::Text(t) if t.galley.text() == "流程图" => {
                 Some(t.pos + t.galley.rect.center().to_vec2())
             }
             _ => None,
         })
-        .expect("饼图选项");
-    click(&ctx, &mut app, &mut frame, row);
+        .expect("流程图卡片");
+    click(&ctx, &mut app, &mut frame, card);
+    assert_eq!(app.mermaid_dialog.studio.selected_id, "flowchart");
+    app.mermaid_dialog.studio.plugin.hand_drawn = true;
+    app.mermaid_dialog.studio.layout.direction = Some("TB".into());
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let insert = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "插入文档" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("工作室应有插入文档按钮");
+    click(&ctx, &mut app, &mut frame, insert);
     assert!(
         app.doc.source().contains("```mermaid"),
-        "点模板应插入 mermaid 围栏，实际 {:?}",
+        "插入文档应写入 mermaid 围栏，实际 {:?}",
         app.doc.source()
+    );
+    assert!(
+        app.doc.source().contains("---\nconfig:\n"),
+        "插入文档应保留 Studio 生成的 YAML frontmatter 配置，实际 {:?}",
+        app.doc.source()
+    );
+    assert!(
+        app.doc.source().contains("look: handDrawn")
+            && app.doc.source().contains("flowchart TB"),
+        "插入文档应包含当前配置项与方向，实际 {:?}",
+        app.doc.source()
+    );
+    assert!(
+        !app.mermaid_dialog.open,
+        "插入文档后工作室窗口应关闭，回到编辑器"
     );
 }
 
@@ -1282,4 +1350,215 @@ fn all_callout_commands_insert_matching_markers() {
             app.doc.blocks
         );
     }
+}
+
+
+#[test]
+fn mermaid_frontmatter_edit_shows_config_and_render_draws_diagram() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let src = "```mermaid\n---\nconfig:\n  layout: \"dagre\"\n  look: handDrawn\n---\nflowchart LR\n    A([开始]) --> B{是否通过}\n```\n\nparagraph";
+    app.doc = Document::new(src, None);
+    app.home = false;
+
+    // 部分源码模式：点进块后编辑缓冲必须保留完整 frontmatter 配置。
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let edit_texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.pos.y > EDITOR_TOP => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    let edit_joined = edit_texts.join("\n");
+    assert!(
+        edit_joined.contains("layout: \"dagre\"")
+            && edit_joined.contains("look: handDrawn")
+            && edit_joined.contains("flowchart LR"),
+        "部分源码模式应显示完整配置，实际 {edit_texts:?}"
+    );
+
+    // 渲染态：剥掉 frontmatter 后应按 flowchart 正常绘制，而不是回退成原始代码。
+    app.editor.active = 1;
+    app.editor.focus_req = Some(1);
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let render_texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.pos.y > EDITOR_TOP => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !render_texts.iter().any(|t| t.contains("layout:") || t == "---"),
+        "渲染态不应回退显示配置源码: {render_texts:?}"
+    );
+    assert!(
+        render_texts.iter().any(|t| t.contains("开始")),
+        "带 frontmatter 的 Mermaid 块应正常绘制流程图: {render_texts:?}"
+    );
+}
+
+
+/// frontmatter 里的 theme / themeVariables 要真正作用到渲染画面：
+/// 暗色主题铺深色背景，primaryColor 覆盖节点填充色。
+#[test]
+fn mermaid_frontmatter_theme_applies_to_rendered_diagram() {
+    fn collect_fills(shape: &egui::Shape, out: &mut Vec<egui::Color32>) {
+        match shape {
+            egui::Shape::Rect(r) => out.push(r.fill),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect_fills(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    let src = "```mermaid\n---\nconfig:\n  theme: \"dark\"\n  themeVariables:\n    primaryColor: \"#112233\"\n    background: \"#101010\"\n    primaryTextColor: \"#F1F2F3\"\n---\nflowchart LR\n    A[节点] --> B[结束]\n```\n\nparagraph";
+    app.doc = Document::new(src, None);
+    app.editor.active = 1;
+    app.editor.focus_req = Some(1);
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut eframe::Frame::_new_kittest(), vec![]);
+    }
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let mut fills = Vec::new();
+    for cs in &shapes {
+        collect_fills(&cs.shape, &mut fills);
+    }
+    let primary = egui::Color32::from_rgb(0x11, 0x22, 0x33);
+    let background = egui::Color32::from_rgb(0x10, 0x10, 0x10);
+    assert!(
+        fills.contains(&background) || fills.contains(&primary),
+        "暗色主题/自定义配色应体现在填充色中: {fills:?}"
+    );
+    assert!(
+        fills.contains(&primary),
+        "primaryColor 应作为节点填充色出现在画面中: {fills:?}"
+    );
+    let has_text = shapes.iter().any(|cs| {
+        matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text().contains("节点"))
+    });
+    assert!(has_text, "流程图正文仍应绘制");
+}
+
+/// Mermaid 块右上「编辑」打开工作室编辑态；源码可改，「保存修改」原地更新块。
+#[test]
+fn mermaid_block_edit_button_opens_studio_and_saves_changes() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    let src = "```mermaid\n---\nconfig:\n  theme: forest\n---\nflowchart LR\n    A[旧节点] --> B[结束]\n```\n\nparagraph";
+    app.doc = Document::new(src, None);
+    app.editor.active = 1;
+    app.editor.focus_req = Some(1);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            for ev in [
+                vec![egui::Event::PointerMoved(p)],
+                vec![pointer_button(p, true)],
+                vec![pointer_button(p, false)],
+            ] {
+                run_real_frame_stable_ext(ctx, app, frame, ev);
+            }
+            for _ in 0..2 {
+                run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            }
+        };
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let edit_pos = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t)
+                if t.galley.text() == "编辑" && t.pos.y > EDITOR_TOP =>
+            {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("Mermaid 块功能栏应有「编辑」按钮");
+    click(&ctx, &mut app, &mut frame, edit_pos);
+    assert!(app.mermaid_dialog.open, "点击编辑应打开 Mermaid 工作室");
+    assert_eq!(app.mermaid_dialog.target_block, Some(0));
+    assert!(app.mermaid_dialog.studio.editing);
+    assert_eq!(app.mermaid_dialog.studio.selected_id, "flowchart");
+    assert_eq!(app.mermaid_dialog.studio.theme.theme, "forest");
+
+    // 切到嵌入窗口以便在测试里检查并操作 UI。
+    app.mermaid_dialog.detached = false;
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        let (next, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = next;
+    }
+    let find = |shapes: &[egui::epaint::ClippedShape], label: &str| {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    assert!(find(&shapes, "保存修改").is_some(), "编辑态应显示「保存修改」");
+    assert!(find(&shapes, "编辑代码").is_some(), "编辑态右侧应是可编辑代码区");
+
+    // 模拟在代码框里输入：点击代码文字后输入一个字符，draft 应随之变化。
+    let code_pos = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("```mermaid") => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("编辑代码区应显示当前完整代码");
+    click(&ctx, &mut app, &mut frame, code_pos);
+    let before = app.mermaid_dialog.studio.draft.clone();
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("X".into())],
+    );
+    let changed = app.mermaid_dialog.studio.draft != before;
+    assert!(changed && app.mermaid_dialog.studio.draft.contains('X'), "代码框应可直接输入编辑");
+
+    // 改完整源码后点保存：对话框关闭、原块原地替换并保留 mermaid 类型。
+    app.mermaid_dialog.studio.draft =
+        "```mermaid\nflowchart TB\n    C[编辑后的节点] --> D[结束]\n```".to_string();
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let save_pos = find(&shapes, "保存修改").expect("保存修改按钮");
+    click(&ctx, &mut app, &mut frame, save_pos);
+    assert!(!app.mermaid_dialog.open, "保存后应关闭工作室窗口");
+    assert_eq!(app.editor.active, 1, "保存后回到渲染态，不把原块切进源码编辑态");
+    let out = app.doc.source();
+    assert!(out.contains("编辑后的节点"), "文档应替换为新代码: {out:?}");
+    assert!(!out.contains("旧节点"), "旧内容应被替换: {out:?}");
+    assert!(out.contains("```mermaid"), "块仍应是 mermaid 围栏: {out:?}");
+    assert!(matches!(
+        app.doc.blocks.first(),
+        Some(crate::ast::Block::Diagram {
+            kind: crate::ast::DiagramKind::Mermaid,
+            ..
+        })
+    ));
 }

@@ -2580,3 +2580,48 @@ fn ai_panel_width_can_be_dragged() {
         app.config.ai_panel_width
     );
 }
+
+/// 状态栏主题按钮复用毛玻璃胶囊：浅色时显示月亮 +「深色模式」，
+/// 点击切到深色后变成太阳 +「浅色模式」，再点一次切回浅色。
+#[test]
+fn statusbar_theme_switch_pill_toggles_theme_and_label() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.new_document();
+    app.home = false;
+    let mut frame = eframe::Frame::_new_kittest();
+    let find_text = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let click = |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            run_real_frame_stable_ext(ctx, app, frame, ev);
+        }
+        for _ in 0..2 {
+            run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        }
+    };
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.theme.kind, ThemeKind::Light);
+    let p = find_text(&shapes, "深色模式").expect("浅色状态栏应有「深色模式」胶囊按钮");
+    click(&ctx, &mut app, &mut frame, p);
+    assert_eq!(app.theme.kind, ThemeKind::Dark, "点击后应切换到深色主题");
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = find_text(&shapes, "浅色模式").expect("深色状态栏应变成「浅色模式」按钮");
+    assert!(
+        find_text(&shapes, "深色模式").is_none(),
+        "切到深色后不应再显示「深色模式」"
+    );
+    click(&ctx, &mut app, &mut frame, p);
+    assert_eq!(app.theme.kind, ThemeKind::Light, "再点一次应切回浅色主题");
+}

@@ -8,3 +8,4 @@ description = "Markd Mermaid 工具条按钮：下拉菜单、按钮绘制与标
 [dependencies]
 egui.workspace = true
 markd-core-theme.workspace = true
+markd-ui-icons.workspace = true

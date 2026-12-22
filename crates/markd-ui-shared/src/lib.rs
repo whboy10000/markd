@@ -82,6 +82,8 @@ pub enum Action {
     EditGitGraph(usize),
     /// 打开架构图编辑器，编辑这个原生 architecture 块。
     EditArchitecture(usize),
+    /// 打开 Mermaid 工作室编辑态，编辑这个 mermaid 块。
+    EditMermaid(usize),
     /// 请求删除整张表格：app 层弹确认窗，确定后才删除。
     AskDeleteTable(usize),
     /// 折叠/展开某个代码块（渲染态右上角的折叠按钮）。

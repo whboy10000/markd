@@ -27,7 +27,7 @@ pub fn parse_sankey(code: &str) -> SankeyData {
     };
     for raw in code.lines() {
         let l = raw.trim();
-        if l.is_empty() || l.starts_with("%%") || l.to_lowercase().starts_with("sankey-beta") {
+        if l.is_empty() || l.starts_with("%%") || l.to_lowercase().starts_with("sankey") {
             continue;
         }
         let parts: Vec<&str> = l.split(',').map(str::trim).collect();

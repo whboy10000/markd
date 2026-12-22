@@ -112,7 +112,7 @@ pub fn parse_blockdiagram(code: &str) -> (BNode, Vec<(String, String, String)>) 
     let mut counter = 0usize;
     for raw in code.lines() {
         let l = raw.trim();
-        if l.is_empty() || l.starts_with("%%") || l.to_lowercase().starts_with("block-beta") {
+        if l.is_empty() || l.starts_with("%%") || l.to_lowercase().starts_with("block") {
             continue;
         }
         if let Some(a) = parse_arrow(l) {

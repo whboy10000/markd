@@ -68,7 +68,7 @@ This file provides guidance to coding agents when working with code in this repo
 | crate | 职责 |
 | --- | --- |
 | `markd-ui-shared` | 渲染层与编辑器共享的事件/类型：`Action`、`TableOp` / `TableSel` 等。仅依赖 `egui` + `markd-core-ast`。 |
-| `markd-ui-icons` | 侧栏图标：SVG 编译期 `include` + resvg 运行时栅格化缓存；`build.rs` 把 112 个 BPMN SVG 预光栅化成一张 RGBA 图集（大尺寸回退矢量重绘）。 |
+| `markd-ui-icons` | 侧栏图标：SVG / PNG 编译期嵌入 + 运行时栅格化缓存（位图 PNG 以 alpha 蒙版按主题色 tint，如 Mermaid 按钮徽标）；`build.rs` 把 112 个 BPMN SVG 预光栅化成一张 RGBA 图集（大尺寸回退矢量重绘）。 |
 | `markd-ui-render` | egui 渲染层：富文本 / 表格 / 代码块高亮 / 公式（RaTeX → `lyon` → Mesh 上 GPU）/ 图片 / 图表调度。`render/` 是目录模块。 |
 | `markd-ui-editor` | Hybrid View 编辑器、查找替换（`find`）、文件/大纲侧栏（`sidebar`）：`editor/` 目录（Hybrid View、块排版表与视口裁剪、按键交互）。 |
 | `markd-ui-clipboard` | 剪贴板：选区在 Markdown / HTML / 纯文本之间转换（`copy_rich` 的文本备选必须是 Markdown 源码）。带 `test-support` feature 供上层测试绕开系统剪贴板。 |

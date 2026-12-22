@@ -1,5 +1,5 @@
-use super::*;
 use super::harness::*;
+use super::*;
 
 /// 书签弹窗：有书签、选中项时能完整渲染一帧（不崩、不借用冲突）。
 #[test]
@@ -57,8 +57,5 @@ fn bookmark_tip_shows_on_open_and_hides_after_timeout() {
         |_root| app.bookmark_tip_overlay(&ctx3, rect),
     );
     out.textures_delta.clear();
-    assert!(
-        app.bookmark_tip_until.is_none(),
-        "4.5s 后浮卡应自动消失"
-    );
+    assert!(app.bookmark_tip_until.is_none(), "4.5s 后浮卡应自动消失");
 }

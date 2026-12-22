@@ -2276,6 +2276,7 @@ dependencies = [
  "markd-ui-gitgraph",
  "markd-ui-mindmap",
  "resvg",
+ "serde_json",
 ]
 
 [[package]]
@@ -2346,6 +2347,7 @@ version = "2026.12.21"
 dependencies = [
  "egui",
  "markd-core-theme",
+ "markd-ui-icons",
 ]
 
 [[package]]

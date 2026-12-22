@@ -1,4 +1,10 @@
-//! Mermaid 铁路图（railroad-beta）。
+//! Mermaid 铁路图（`railroad` / `railroad-ebnf` / `railroad-abnf` / `railroad-peg` / `railroad-ir`，v13 裸关键字）。
+//!
+//! 支持 v13 多种语法：
+//! - IR：`rule = sequence(terminal("let"), nonTerminal("ident")) ;`
+//! - EBNF：`rule = "a" | "b" ;`（`?` `*` `+`）
+//! - ABNF：`rule = "a" / "b"`（`[ ]` `( )`）
+//! - PEG：`rule <- "a" / "b"`
 
 use super::*;
 
@@ -7,32 +13,133 @@ pub enum RailItem {
     NonTerminal(String),
 }
 
-/// 解析铁路图：`sequence` 下的 `terminal "x"` / `non-terminal "x"` 顺序绘制。
+fn find_rule_sep(l: &str) -> Option<(usize, usize)> {
+    let mut best: Option<(usize, usize)> = None;
+    for pat in ["::=", "<-", "->", "→", "="] {
+        if let Some(i) = l.find(pat) {
+            let len = pat.len();
+            if best.map_or(true, |(b, _)| i < b) {
+                best = Some((i, len));
+            }
+        }
+    }
+    best
+}
+
+fn parse_rhs(rhs: &str, items: &mut Vec<RailItem>) {
+    let chars: Vec<char> = rhs.chars().collect();
+    let mut i = 0usize;
+    let mut pending: Option<bool> = None; // Some(true)=NonTerminal, Some(false)=Terminal
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' || c == '\'' {
+            let quote = c;
+            i += 1;
+            let mut text = String::new();
+            while i < chars.len() && chars[i] != quote {
+                if chars[i] == '\\' && i + 1 < chars.len() {
+                    i += 1;
+                }
+                text.push(chars[i]);
+                i += 1;
+            }
+            i += 1;
+            let is_non = pending.take().unwrap_or(false);
+            if !text.is_empty() {
+                if is_non {
+                    items.push(RailItem::NonTerminal(text));
+                } else {
+                    items.push(RailItem::Terminal(text));
+                }
+            }
+        } else if c.is_alphabetic() || c == '_' {
+            let start = i;
+            while i < chars.len()
+                && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '-')
+            {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            let mut j = i;
+            while j < chars.len() && chars[j].is_whitespace() {
+                j += 1;
+            }
+            let followed_paren = j < chars.len() && chars[j] == '(';
+            match word.to_lowercase().as_str() {
+                "nonterminal" | "non-terminal" => pending = Some(true),
+                "terminal" => pending = Some(false),
+                "sequence" | "optional" | "choice" | "oneormore" | "zeroormore" | "repeat"
+                | "and" | "or" => {}
+                _ => {
+                    if !followed_paren {
+                        items.push(RailItem::NonTerminal(word));
+                    }
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+}
+
+/// 解析铁路图，返回（标题，项列表）。
 pub fn parse_railroad(code: &str) -> (String, Vec<RailItem>) {
     let mut title = String::new();
     let mut items = Vec::new();
+    let mut first_rule: Option<String> = None;
+    let mut in_rule = false;
     for raw in code.lines() {
         let l = raw.trim();
-        if l.is_empty() || l.starts_with("%%") || l.to_lowercase().starts_with("railroad-beta") {
+        if l.is_empty() || l.starts_with("%%") || l.starts_with("//") {
+            continue;
+        }
+        if l.to_lowercase().starts_with("railroad") {
             continue;
         }
         if let Some(t) = l.strip_prefix("title") {
-            title = t.trim().to_string();
+            title = t.trim().trim_matches('"').to_string();
             continue;
         }
-        let lower = l.to_lowercase();
-        if lower == "sequence" {
-            continue;
-        }
-        let parse_quoted = |rest: &str| -> String { rest.trim().trim_matches('"').to_string() };
+        // 兼容旧写法。
         if let Some(rest) = l.strip_prefix("terminal") {
-            items.push(RailItem::Terminal(parse_quoted(rest)));
+            if !rest.contains('(') {
+                items.push(RailItem::Terminal(
+                    rest.trim().trim_matches('"').to_string(),
+                ));
+                continue;
+            }
         } else if let Some(rest) = l.strip_prefix("non-terminal") {
-            items.push(RailItem::NonTerminal(parse_quoted(rest)));
-        } else if let Some(rest) = l.strip_prefix("optional") {
-            items.push(RailItem::NonTerminal(parse_quoted(rest)));
-        } else if let Some(rest) = l.strip_prefix("choice") {
-            items.push(RailItem::Terminal(parse_quoted(rest)));
+            if !rest.contains('(') {
+                items.push(RailItem::NonTerminal(
+                    rest.trim().trim_matches('"').to_string(),
+                ));
+                continue;
+            }
+        }
+        if let Some((pos, len)) = find_rule_sep(l) {
+            let name = l[..pos].trim().trim_matches('"').to_string();
+            if first_rule.is_none() && !name.is_empty() {
+                first_rule = Some(name);
+            }
+            let mut rhs = l[pos + len..].trim();
+            let ends = rhs.ends_with(';');
+            if let Some(stripped) = rhs.strip_suffix(';') {
+                rhs = stripped.trim();
+            }
+            parse_rhs(rhs, &mut items);
+            in_rule = !ends;
+        } else if in_rule {
+            let ends = l.ends_with(';');
+            let rhs = l.strip_suffix(';').unwrap_or(l).trim();
+            parse_rhs(rhs, &mut items);
+            if ends {
+                in_rule = false;
+            }
+        }
+    }
+    if title.is_empty() {
+        if let Some(n) = first_rule {
+            title = n;
         }
     }
     (title, items)

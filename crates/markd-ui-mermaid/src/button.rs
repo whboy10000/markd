@@ -1,62 +1,43 @@
-//! Mermaid 下拉按钮：工具盒按钮本体、菜单头、模板行与点击返回值。
+//! Mermaid 工具条按钮。
+//!
+//! 按钮本体画编译期嵌入的 Mermaid 徽标与文字；点击后由 app 层打开独立的
+//! Mermaid Studio 窗口（见 `studio.rs`），按钮本身不再承载弹窗。
 
-use crate::templates::MERMAID_TEMPLATES;
-use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, Vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, Ui, Vec2};
 use markd_core_theme::theme::Theme;
+use markd_ui_icons::icons::IconCache;
 
 /// 按钮下半区的文字（与内容提示等下拉按钮同款，仅换图标与文案）。
 pub const BUTTON_LABEL: &str = "Mermaid";
 /// 按钮悬停提示。
-pub const BUTTON_TOOLTIP: &str = "插入 Mermaid 图表模板";
-/// 下拉菜单顶部的 logo 标题。
-pub const MENU_TITLE: &str = "Mermaid 图表";
+pub const BUTTON_TOOLTIP: &str = "打开 Mermaid 工作室";
+/// 按钮与工作室窗口共用的编译期嵌入图标（`assets/architecture-icons/favicon_bw.svg`）。
+pub const MERMAID_ICON_KEY: &str = "arch:favicon-bw";
 
-/// 模板列表的最大高度：超出后在下拉里滚动，避免菜单顶到屏幕外。
-const MENU_MAX_HEIGHT: f32 = 460.0;
+/// 按钮上半区徽标的绘制区域。
+const BUTTON_LOGO_SIZE: Vec2 = Vec2::new(26.0, 22.0);
 
 /// 点击 Mermaid 按钮后的结果。
 ///
-/// 只点开菜单时 `chosen_template` 为 `None`；点中某个模板行时返回该模板的
-/// Mermaid 围栏源码。`response` 保留给调用方判断按钮本身的悬停/点击状态。
+/// 独立窗口的开关由 app 层的 `mermaid_dialog` 状态管理；这里只返回按钮自身
+/// 的响应，调用方据 `response.clicked()` 打开窗口。
 pub struct MermaidButtonResponse {
     pub response: egui::Response,
-    pub chosen_template: Option<&'static str>,
 }
 
-/// 画一个「图表」选项卡里的 Mermaid 下拉按钮并展开模板菜单。
-///
-/// `button_size` 由调用方传入（工具条里所有盒子共用同一尺寸），这样按钮几何
-/// 跟其他工具盒完全一致，而不用在 crate 之间复制 `TOOLBOX_*` 常量。
+/// 画一个「图表」选项卡里的 Mermaid 按钮（无倒三角）。点击后由调用方打开独立窗口。
 pub fn mermaid_button(
-    ui: &mut egui::Ui,
-    theme: &Theme,
+    ui: &mut Ui,
+    _theme: &Theme,
+    icons: &mut IconCache,
     button_size: Vec2,
 ) -> MermaidButtonResponse {
-    let response = paint_button(ui, button_size);
-    let mut chosen_template = None;
-    egui::Popup::menu(&response).show(|ui| {
-        paint_menu_header(ui, theme);
-        ui.separator();
-        egui::ScrollArea::vertical()
-            .max_height(MENU_MAX_HEIGHT)
-            .show(ui, |ui| {
-                for (label, template) in MERMAID_TEMPLATES {
-                    let row = paint_template_row(ui, label, theme.accent);
-                    if row.clicked() {
-                        chosen_template = Some(*template);
-                        ui.close();
-                    }
-                }
-            });
-    });
-    MermaidButtonResponse {
-        response,
-        chosen_template,
-    }
+    let response = paint_button(ui, icons, button_size);
+    MermaidButtonResponse { response }
 }
 
-/// 按钮本体：圆角盒上半放 M 徽标，下半居中放「Mermaid + 小箭头」。
-fn paint_button(ui: &mut egui::Ui, size: Vec2) -> egui::Response {
+/// 按钮本体：圆角盒上半放编译期嵌入的徽标，下半居中放「Mermaid」。
+fn paint_button(ui: &mut Ui, icons: &mut IconCache, size: Vec2) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact(&resp);
@@ -71,132 +52,178 @@ fn paint_button(ui: &mut egui::Ui, size: Vec2) -> egui::Response {
 
         let icon_rect =
             Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.top() + size.y * 0.56));
-        paint_mermaid_mark(painter, icon_rect, fg);
+        paint_mermaid_mark(
+            ui,
+            icons,
+            Rect::from_center_size(icon_rect.center(), BUTTON_LOGO_SIZE),
+            fg,
+        );
 
-        // 量出文字宽度，箭头紧贴文字右侧，整组在下半区居中。
+        // 按钮下半区只居中显示文字，不画右侧倒三角（点击整块按钮打开工作室）。
         let font_id = FontId::proportional(10.5);
-        let text_w = painter.fonts_mut(|f| {
-            f.layout_no_wrap(BUTTON_LABEL.to_string(), font_id.clone(), fg)
-                .rect
-                .width()
-        });
-        let gap = 3.0;
-        let arrow_w = 7.0;
-        let start_x = rect.center().x - (text_w + gap + arrow_w) * 0.5;
         let y = rect.top() + size.y * 0.79;
         painter.text(
-            egui::pos2(start_x, y),
-            Align2::LEFT_CENTER,
+            egui::pos2(rect.center().x, y),
+            Align2::CENTER_CENTER,
             BUTTON_LABEL,
             font_id,
             fg,
-        );
-        let a = egui::pos2(start_x + text_w + gap, y);
-        let stroke = Stroke::new(1.4, fg);
-        painter.line_segment(
-            [a + egui::vec2(0.0, -1.6), a + egui::vec2(3.5, 1.2)],
-            stroke,
-        );
-        painter.line_segment(
-            [a + egui::vec2(3.5, 1.2), a + egui::vec2(7.0, -1.6)],
-            stroke,
         );
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(BUTTON_TOOLTIP)
 }
 
-/// 菜单顶部 logo：圆角徽标 + M 图标，配一行标题，与内容提示菜单头同形。
-fn paint_menu_header(ui: &mut egui::Ui, theme: &Theme) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::hover());
-        ui.painter().rect_filled(
-            rect,
-            CornerRadius::same(5),
-            theme.accent.gamma_multiply(0.28),
-        );
-        paint_mermaid_mark(
-            ui.painter(),
-            Rect::from_center_size(rect.center(), egui::vec2(18.0, 18.0)),
-            theme.accent,
-        );
-        ui.label(
-            egui::RichText::new(MENU_TITLE)
-                .size(12.5)
-                .strong()
-                .color(theme.text),
-        );
-    });
+/// 在给定矩形内绘制 Mermaid 徽标（按钮、工作室标题栏共用）。
+pub fn paint_mermaid_mark(ui: &Ui, icons: &mut IconCache, rect: Rect, fg: Color32) {
+    let size = rect.width().max(rect.height());
+    icons.paint_ui(ui, rect, MERMAID_ICON_KEY, size, fg);
 }
 
-/// 下拉菜单的一行：左侧模板名，右侧小图表图标，悬停有浅底反馈。
-fn paint_template_row(ui: &mut egui::Ui, label: &str, accent: Color32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(190.0, 30.0), Sense::click());
-    if ui.is_rect_visible(rect) {
-        if resp.hovered() {
-            ui.painter().rect_filled(
-                rect,
-                CornerRadius::same(4),
-                ui.visuals().widgets.hovered.weak_bg_fill,
+/// 分类主题色：与图表自绘配色保持同一套柔和色系。
+pub(crate) fn group_color(theme: &Theme, gi: usize) -> Color32 {
+    let dark = theme.kind.is_dark();
+    match gi % 5 {
+        0 => theme.accent,
+        1 => theme.link,
+        2 => {
+            if dark {
+                Color32::from_rgb(196, 148, 224)
+            } else {
+                Color32::from_rgb(150, 94, 190)
+            }
+        }
+        3 => {
+            if dark {
+                Color32::from_rgb(218, 164, 108)
+            } else {
+                Color32::from_rgb(198, 124, 48)
+            }
+        }
+        _ => {
+            if dark {
+                Color32::from_rgb(104, 186, 142)
+            } else {
+                Color32::from_rgb(58, 150, 104)
+            }
+        }
+    }
+}
+
+/// 分类图标：五组各一枚简洁线稿（流程节点 / 花括号 / 柱状图 / 看板列 / 语法树）。
+pub(crate) fn paint_group_glyph(p: &egui::Painter, r: Rect, gi: usize, color: Color32) {
+    let s = Stroke::new(1.5, color);
+    let c = r.center();
+    let w = r.width();
+    let h = r.height();
+    match gi % 5 {
+        0 => {
+            // 两个节点 + 箭头。
+            let a = Rect::from_center_size(
+                egui::pos2(c.x - w * 0.26, c.y - h * 0.24),
+                Vec2::new(w * 0.30, h * 0.26),
+            );
+            let b = Rect::from_center_size(
+                egui::pos2(c.x + w * 0.26, c.y + h * 0.26),
+                Vec2::new(w * 0.30, h * 0.26),
+            );
+            p.rect_stroke(a, 2.0, s, egui::StrokeKind::Inside);
+            p.rect_stroke(b, 2.0, s, egui::StrokeKind::Inside);
+            p.line_segment(
+                [
+                    egui::pos2(a.right(), a.bottom()),
+                    egui::pos2(b.left(), b.top()),
+                ],
+                s,
             );
         }
-        ui.painter().text(
-            egui::pos2(rect.left() + 10.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(12.5),
-            ui.visuals().text_color(),
-        );
-        let icon_rect = Rect::from_min_size(
-            egui::pos2(rect.right() - 27.0, rect.center().y - 9.0),
-            egui::vec2(18.0, 18.0),
-        );
-        paint_diagram_mark(ui.painter(), icon_rect, accent);
+        1 => {
+            // 花括号 { } + 中间横线。
+            let lx = r.left() + w * 0.24;
+            let rx = r.right() - w * 0.24;
+            p.add(egui::Shape::line(
+                vec![
+                    egui::pos2(lx + 2.5, r.top()),
+                    egui::pos2(lx, r.top() + 2.5),
+                    egui::pos2(lx, c.y - 2.0),
+                    egui::pos2(lx - 2.0, c.y),
+                    egui::pos2(lx, c.y + 2.0),
+                    egui::pos2(lx, r.bottom() - 2.5),
+                    egui::pos2(lx + 2.5, r.bottom()),
+                ],
+                s,
+            ));
+            p.add(egui::Shape::line(
+                vec![
+                    egui::pos2(rx - 2.5, r.top()),
+                    egui::pos2(rx, r.top() + 2.5),
+                    egui::pos2(rx, c.y - 2.0),
+                    egui::pos2(rx + 2.0, c.y),
+                    egui::pos2(rx, c.y + 2.0),
+                    egui::pos2(rx, r.bottom() - 2.5),
+                    egui::pos2(rx - 2.5, r.bottom()),
+                ],
+                s,
+            ));
+            p.line_segment([egui::pos2(c.x - 2.5, c.y), egui::pos2(c.x + 2.5, c.y)], s);
+        }
+        2 => {
+            // 三根柱子 + 基线。
+            p.line_segment(
+                [
+                    egui::pos2(r.left(), r.bottom()),
+                    egui::pos2(r.right(), r.bottom()),
+                ],
+                s,
+            );
+            for (i, k) in [0.42_f32, 0.72, 0.56].into_iter().enumerate() {
+                let x = r.left() + w * (0.2 + i as f32 * 0.28);
+                let top = r.bottom() - h * k;
+                p.line_segment([egui::pos2(x, r.bottom()), egui::pos2(x, top)], s);
+            }
+        }
+        3 => {
+            // 三列看板 + 卡片。
+            for i in 0..3 {
+                let x = r.left() + i as f32 * w * 0.36;
+                let col = Rect::from_min_size(egui::pos2(x, r.top()), Vec2::new(w * 0.28, h));
+                p.rect_stroke(col, 2.0, s, egui::StrokeKind::Inside);
+                let cy = r.top() + h * 0.28 + (i % 2) as f32 * h * 0.1;
+                p.line_segment(
+                    [egui::pos2(x + 2.0, cy), egui::pos2(x + w * 0.28 - 2.0, cy)],
+                    s,
+                );
+            }
+        }
+        _ => {
+            // 语法树：根 + 两条分支 + 三个叶节点。
+            p.line_segment(
+                [
+                    egui::pos2(c.x, r.top()),
+                    egui::pos2(c.x, r.top() + h * 0.35),
+                ],
+                s,
+            );
+            let y = r.top() + h * 0.35;
+            p.line_segment(
+                [
+                    egui::pos2(r.left() + 2.0, y),
+                    egui::pos2(r.right() - 2.0, y),
+                ],
+                s,
+            );
+            for x in [r.left() + 2.0, c.x, r.right() - 2.0] {
+                p.line_segment([egui::pos2(x, y), egui::pos2(x, r.bottom() - 1.0)], s);
+            }
+        }
     }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Mermaid 按钮与菜单徽标共用的 M 字标。
-fn paint_mermaid_mark(painter: &egui::Painter, rect: Rect, fg: Color32) {
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        "M",
-        FontId::proportional(21.0),
-        fg,
-    );
-}
-
-/// 模板行与菜单徽标共用的「小图表」图标：坐标轴 + 三根柱 + 折线。
-fn paint_diagram_mark(painter: &egui::Painter, rect: Rect, fg: Color32) {
-    let c = rect.center();
-    let stroke = Stroke::new(1.6, fg);
-    painter.line_segment(
-        [c + egui::vec2(-7.0, 5.5), c + egui::vec2(7.0, 5.5)],
-        stroke,
-    );
-    painter.line_segment(
-        [c + egui::vec2(-7.0, 5.5), c + egui::vec2(-7.0, -6.0)],
-        stroke,
-    );
-    for (i, h) in [3.5_f32, 6.5, 5.0].into_iter().enumerate() {
-        let x = c.x - 4.5 + i as f32 * 5.0;
-        painter.rect_filled(
-            Rect::from_min_max(
-                egui::pos2(x - 1.4, c.y + 5.0 - h),
-                egui::pos2(x + 1.4, c.y + 5.0),
-            ),
-            CornerRadius::same(1),
-            fg,
-        );
-    }
-    painter.add(egui::Shape::line(
-        vec![
-            c + egui::vec2(-4.5, 0.0),
-            c + egui::vec2(0.5, -2.5),
-            c + egui::vec2(5.5, -5.0),
-        ],
-        stroke,
-    ));
+/// 搜索框左侧的小放大镜 / 空状态图标。
+pub(crate) fn paint_search_icon(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center() + Vec2::new(-1.0, -1.0);
+    let s = Stroke::new(1.4, color);
+    p.circle_stroke(c, r.width() * 0.27, s);
+    let a = c + Vec2::new(r.width() * 0.20, r.height() * 0.20);
+    p.line_segment([a, a + Vec2::new(r.width() * 0.22, r.height() * 0.22)], s);
 }

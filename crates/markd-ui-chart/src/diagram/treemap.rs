@@ -16,42 +16,45 @@ pub fn parse_treemap(code: &str) -> (String, Vec<TreeItem>) {
     let mut stack: Vec<(usize, usize)> = Vec::new();
     for raw in code.lines() {
         let l = raw.trim();
-        if l.is_empty() || l.starts_with("%%") || l.to_lowercase().starts_with("treemap-beta") {
+        if l.is_empty() || l.starts_with("%%") || l.to_lowercase().starts_with("treemap") {
             continue;
         }
         if let Some(t) = l.strip_prefix("title") {
             title = t.trim().to_string();
             continue;
         }
-        if let Some((name, value)) = l.split_once(':') {
-            let label = name.trim().trim_matches('"').to_string();
-            let value: f32 = value.trim().parse().unwrap_or(0.0);
-            if label.is_empty() || value <= 0.0 {
-                continue;
-            }
-            let indent: usize = raw
-                .chars()
-                .take_while(|c| *c == ' ' || *c == '\t')
-                .map(|c| if c == '\t' { 4 } else { 1 })
-                .sum();
-            while stack.last().is_some_and(|(i, _)| *i >= indent) {
-                stack.pop();
-            }
-            let parent = stack.last().map(|&(_, idx)| idx);
-            let root = parent.map_or(items.len(), |p| items[p].root);
-            items.push(TreeItem {
-                label,
-                value,
-                parent,
-                children: Vec::new(),
-                root,
-            });
-            let idx = items.len() - 1;
-            if let Some(p) = parent {
-                items[p].children.push(idx);
-            }
-            stack.push((indent, idx));
+        // v13：不带冒号的行是分组名（根节点或中间分组），子项缩进在其下。
+        let (label, value) = if let Some((name, value)) = l.split_once(':') {
+            let v: f32 = value.trim().parse().unwrap_or(0.0);
+            (name.trim().trim_matches('"').to_string(), v)
+        } else {
+            (l.trim_matches('"').to_string(), 0.0)
+        };
+        if label.is_empty() || (value <= 0.0 && l.contains(':')) {
+            continue;
         }
+        let indent: usize = raw
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .map(|c| if c == '\t' { 4 } else { 1 })
+            .sum();
+        while stack.last().is_some_and(|(i, _)| *i >= indent) {
+            stack.pop();
+        }
+        let parent = stack.last().map(|&(_, idx)| idx);
+        let root = parent.map_or(items.len(), |p| items[p].root);
+        items.push(TreeItem {
+            label,
+            value,
+            parent,
+            children: Vec::new(),
+            root,
+        });
+        let idx = items.len() - 1;
+        if let Some(p) = parent {
+            items[p].children.push(idx);
+        }
+        stack.push((indent, idx));
     }
     (title, items)
 }

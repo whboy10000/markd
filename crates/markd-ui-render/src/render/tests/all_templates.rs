@@ -49,31 +49,44 @@ fn render_texts(block: &Block) -> (Vec<String>, f32) {
 }
 
 /// 每个模板里必须真的画出来的关键文字，防止「没回退但画了张空白图」。
-fn expected_texts(label: &str) -> &'static [&'static str] {
-    match label {
-        "流程图" => &["开始", "判断", "终止"],
-        "时序图" => &["用户", "点击登录", "返回 Token"],
-        "类图" => &["Animal", "makeSound()", "Dog"],
-        "状态图" => &["Idle", "Running", "启动"],
-        "ER 图" => &["CUSTOMER", "created_at", "下单"],
-        "甘特图" => &["项目排期", "需求分析", "预发布验证"],
-        "饼图" => &["浏览器市场份额", "Chrome"],
-        "旅程图" => &["用户购物旅程", "浏览首页", "支付成功"],
-        "Git 图" => &["a3f82c1", "d4e8f3a", "b9d7e21", "feature"],
-        "时间线" => &["产品迭代", "2024", "原型上线"],
-        "象限图" => &["功能优先级", "核心编辑", "优先做"],
-        "XY 图表" => &["月度活跃用户", "1月", "1200"],
-        "雷达图" => &["能力评估", "编程", "Alice"],
-        "桑基图" => &["流量来源", "注册", "官网"],
-        "矩形树图" => &["磁盘占用", "项目 A", "420"],
-        "C4 上下文图" => &["系统上下文图", "Markdown 编辑器", "用户"],
-        "块图" => &["客户端", "API 网关", "DB"],
-        "需求图" => &["loginReq", "用户可以使用账号密码登录", "satisfies"],
-        "数据包图" => &["TCP 头部", "Source Port", "Checksum"],
-        "看板" => &["Todo", "编写 Mermaid 模板", "Done"],
-        "泳道图" => &["订单处理泳道图", "提交订单", "扣款"],
-        "Cynefin 图" => &["决策域", "Clear", "Confused"],
-        "铁路图" => &["简单表达式", "identifier", "let"],
+fn expected_texts(id: &str) -> &'static [&'static str] {
+    match id {
+        "flowchart" => &["开始", "执行发布", "结束"],
+        "swimlane" => &["销售团队", "发现线索", "确认签约"],
+        "block" => &["客户端", "API 网关", "数据库"],
+        "architecture" => &["应用层", "Web 客户端", "用户数据库"],
+        "c4" => &["系统上下文图", "Markdown 编辑器", "用户"],
+        "mindmap" => &["Markdown 编辑器", "即时渲染", "Mermaid"],
+        "class" => &["Animal", "makeSound()", "Dog"],
+        "sequence" => &["用户", "点击登录", "返回 Token"],
+        "state" => &["Idle", "Running", "启动"],
+        "er" => &["CUSTOMER", "created_at", "下单"],
+        "usecase" => &["在线商城", "浏览商品", "顾客"],
+        "requirement" => &["loginReq", "用户可以使用账号密码登录", "satisfies"],
+        "eventmodeling" => &["ShopUI", "AddToCart", "ItemAdded"],
+        "gitgraph" => &["a3f82c1", "d4e8f3a", "b9d7e21", "feature"],
+        "pie" => &["浏览器市场份额", "Chrome"],
+        "xychart" => &["月度活跃用户", "1月", "1200"],
+        "quadrant" => &["功能优先级", "核心编辑", "优先做"],
+        "radar" => &["能力评估", "编程", "Alice"],
+        "sankey" => &["流量来源", "注册", "官网"],
+        "treemap" => &["磁盘占用", "项目 A", "420"],
+        "packet" => &["TCP 头部", "Source Port", "Checksum"],
+        "json" => &["service", "markd", "features"],
+        "yaml" => &["name", "markd-docs", "runs-on"],
+        "gantt" => &["项目排期", "需求分析", "预发布验证"],
+        "timeline" => &["产品迭代", "2024", "原型上线"],
+        "kanban" => &["待办", "编写 Mermaid 文档", "已完成"],
+        "journey" => &["用户购物旅程", "浏览首页", "支付成功"],
+        "ishikawa" => &["发布延迟", "流程", "构建机器不足"],
+        "cynefin" => &["决策域", "Complex", "探索根因"],
+        "venn" => &["团队技能交集", "前端", "全栈"],
+        "wardley" => &["产品价值地图", "用户", "图表引擎"],
+        "railroad-ir" => &["简单表达式", "let", "identifier"],
+        "railroad-ebnf" => &["数字定义", "0", "9"],
+        "railroad-abnf" => &["电子邮箱", "@", "local-part"],
+        "railroad-peg" => &["计算器文法", "Term", "Factor"],
+        "treeview" => &["markd", "crates", "README.md"],
         _ => &[],
     }
 }
@@ -81,20 +94,24 @@ fn expected_texts(label: &str) -> &'static [&'static str] {
 /// 遍历 Mermaid 下拉的全部模板：首行关键字若被原样画出来，说明走了代码回退分支。
 #[test]
 fn all_mermaid_templates_render_graphics() {
-    let mut missing: Vec<&str> = Vec::new();
-    for (label, tpl) in markd_ui_mermaid::MERMAID_TEMPLATES {
+    let mut missing: Vec<String> = Vec::new();
+    for d in markd_ui_mermaid::all_diagrams() {
+        let tpl = d.template;
+        let label = d.name_zh;
         let doc = crate::document::Document::new(tpl, None);
         assert_eq!(doc.blocks.len(), 1, "{label} 应解析为单块");
         let first = tpl.lines().nth(1).unwrap_or_default().trim().to_lowercase();
         let (texts, height) = render_texts(&doc.blocks[0]);
         assert!(height > 40.0, "{label} 应画出有高度的图形，实际 {height}");
-        if texts.iter().any(|t| t.trim().to_lowercase() == first) {
-            missing.push(label);
+        // 思维导图会把 `mindmap` 作为图内眉题画出，不算回退。
+        if d.id != "mindmap" && texts.iter().any(|t| t.trim().to_lowercase() == first) {
+            missing.push(format!("{label}({})", d.id));
         }
-        for need in expected_texts(label) {
+        for need in expected_texts(d.id) {
             assert!(
                 texts.iter().any(|t| t.contains(need)),
-                "{label} 的图形里应出现 {need:?}，实际文字：{texts:?}"
+                "{label}({}) 的图形里应出现 {need:?}，实际文字：{texts:?}",
+                d.id
             );
         }
     }
@@ -112,10 +129,7 @@ fn git_svg_snapshot() {
     let Some(path) = std::env::var_os("MARKD_GIT_SVG") else {
         return;
     };
-    let (_, tpl) = markd_ui_mermaid::MERMAID_TEMPLATES
-        .iter()
-        .find(|(l, _)| *l == "Git 图")
-        .unwrap();
+    let tpl = markd_ui_mermaid::template_for("gitgraph").unwrap();
     let doc = crate::document::Document::new(tpl, None);
     let theme = Theme::get(ThemeKind::Light);
     let ctx = egui::Context::default();

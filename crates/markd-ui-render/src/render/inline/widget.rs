@@ -355,9 +355,10 @@ pub fn draw_bookmark_markers(
             hovered,
             0.16,
         );
-        let flash_start: Option<f64> = ui
-            .ctx()
-            .memory(|m| m.data.get_temp(egui::Id::unique(("bookmark_flash", id.clone()))));
+        let flash_start: Option<f64> = ui.ctx().memory(|m| {
+            m.data
+                .get_temp(egui::Id::unique(("bookmark_flash", id.clone())))
+        });
         let flash_p = flash_start
             .map(|s| ((now - s) as f32 / 1.3).clamp(0.0, 1.0))
             .filter(|p| *p < 1.0);
@@ -412,7 +413,11 @@ pub fn draw_bookmark_markers(
         }
 
         // 主体圆角方块 + 白色实心书签图标（矩形上半 + 两片下摆三角形）。
-        painter.rect_filled(r, egui::CornerRadius::same(6), if t > 0.5 { BM_HOVER } else { BM });
+        painter.rect_filled(
+            r,
+            egui::CornerRadius::same(6),
+            if t > 0.5 { BM_HOVER } else { BM },
+        );
         let sz = r.width();
         let cx = center.x;
         let hw = sz * 0.29;
@@ -421,10 +426,7 @@ pub fn draw_bookmark_markers(
         let bottom = center.y + sz * 0.32;
         let white = Color32::WHITE;
         painter.rect_filled(
-            egui::Rect::from_min_max(
-                egui::pos2(cx - hw, top),
-                egui::pos2(cx + hw, notch),
-            ),
+            egui::Rect::from_min_max(egui::pos2(cx - hw, top), egui::pos2(cx + hw, notch)),
             egui::CornerRadius::same(1),
             white,
         );
@@ -668,8 +670,7 @@ pub fn text_response(
     // 书签标记：叠在文字上层并独立感应点击；命中后直接打开书签弹窗，
     // 不再把这次点击当成「激活块 / 放光标」。
     let bookmark_ids = bookmark_ids_in_inlines(inlines);
-    if let Some(id) = draw_bookmark_markers(ui, theme, &galley, text_origin, idx, &bookmark_ids)
-    {
+    if let Some(id) = draw_bookmark_markers(ui, theme, &galley, text_origin, idx, &bookmark_ids) {
         env.actions.push(Action::BookmarkClick(id));
         return resp;
     }
@@ -812,6 +813,49 @@ pub fn selection_shapes(
             Pos2::new(x1.max(x0), row.pos.y + row.row.size.y),
         )
         .translate(origin.to_vec2());
+        shapes.push(egui::Shape::rect_filled(rect, 0.0, color));
+    }
+    shapes
+}
+
+/// 原生 TextEdit 选区里被完整选中的空白行，补一条整行宽的选区底色。
+///
+/// egui 自己的选区绘制对空行只按换行符宽度画半行高的一小条（`newline_size =
+/// row.height() * 0.5`），全选文档或代码块时看起来像左侧凭空多了一根竖条，
+/// 用户看不出这一行也被选中了。这里只针对「整行被选中且没有可见字符」的行，
+/// 在 TextEdit 绘制之后叠一条整行宽底色（空行没有文字，不会盖住内容）。
+pub fn selected_empty_row_bands(
+    galley: &egui::Galley,
+    origin: Pos2,
+    (start, end): (usize, usize),
+    band_x0: f32,
+    band_x1: f32,
+    color: Color32,
+) -> Vec<egui::Shape> {
+    let (s0, e0) = if start <= end {
+        (start, end)
+    } else {
+        (end, start)
+    };
+    if s0 >= e0 || band_x1 <= band_x0 {
+        return Vec::new();
+    }
+    let mut shapes = Vec::new();
+    let mut acc = 0usize;
+    for row in &galley.rows {
+        let n = row.char_count_including_newline().0;
+        let (rs, re) = (acc, acc + n);
+        acc = re;
+        if n == 0 || s0 > rs || e0 < re {
+            continue;
+        }
+        if !row.glyphs.iter().all(|g| g.chr.is_whitespace()) {
+            continue;
+        }
+        let rect = Rect::from_min_max(
+            Pos2::new(band_x0, origin.y + row.pos.y),
+            Pos2::new(band_x1, origin.y + row.pos.y + row.row.size.y.max(1.0)),
+        );
         shapes.push(egui::Shape::rect_filled(rect, 0.0, color));
     }
     shapes

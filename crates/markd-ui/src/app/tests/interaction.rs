@@ -1250,3 +1250,147 @@ fn table_add_delete_ops_keep_caret_in_target_cell() {
         "删的是第 2 列，后面的列应左移"
     );
 }
+
+fn cmd_a_events() -> Vec<egui::Event> {
+    vec![
+        egui::Event::ModifiersChanged(egui::Modifiers {
+            command: true,
+            mac_cmd: true,
+            ..Default::default()
+        }),
+        egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                command: true,
+                mac_cmd: true,
+                ..Default::default()
+            },
+        },
+    ]
+}
+
+fn collect_rect_fills(shape: &egui::Shape, out: &mut Vec<(egui::Rect, egui::Color32)>) {
+    match shape {
+        egui::Shape::Rect(r) => out.push((r.rect, r.fill)),
+        egui::Shape::Vec(v) => {
+            for s in v {
+                collect_rect_fills(s, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 即时渲染模式下 Cmd/Ctrl+A 必须全选整篇文档（含空白行块），
+/// 空行要有整行宽的选区底色，而不是只选中活动块或空行没有反馈。
+#[test]
+fn ctrl_a_selects_whole_document_including_blank_lines() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("第一段\n\n第二段\n\n第三段", None);
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::new(("block_edit", 0u64, 0usize))),
+        "活动块编辑框应先获得焦点"
+    );
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, cmd_a_events());
+    let last = app.doc.blocks.len() - 1;
+    let last_len = app.doc.blocks[last].plain().chars().count();
+    assert_eq!(
+        app.editor.cross_sel,
+        Some((0, 0, last, last_len)),
+        "Ctrl/Cmd+A 应建立覆盖整篇文档的跨块选区"
+    );
+    let overlay = {
+        let c = app.theme.selection;
+        egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 110)
+    };
+    let mut rects = Vec::new();
+    for cs in &shapes {
+        collect_rect_fills(&cs.shape, &mut rects);
+    }
+    let blank_bands = rects
+        .iter()
+        .filter(|(r, c)| *c == overlay && r.width() > 100.0 && r.height() > 5.0)
+        .count();
+    assert!(
+        blank_bands >= 2,
+        "两个空行块都应铺上整行宽的选区底色，实际 {blank_bands} 条: {rects:?}"
+    );
+}
+
+/// 代码块里全选时，中间的空行同样要整行高亮（原生 TextEdit 选区原本只在
+/// 行首画一条换行符宽度的小竖条）。
+#[test]
+fn ctrl_a_in_code_block_highlights_blank_line_full_width() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    let code = "```rust\nfn a() {}\n\nfn b() {}\n```";
+    app.doc = Document::new(code, None);
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, cmd_a_events());
+    let len = app.doc.blocks[0].plain().chars().count();
+    assert_eq!(
+        app.editor.cross_sel,
+        Some((0, 0, 0, len)),
+        "代码块内 Ctrl/Cmd+A 应全选整个代码块内容"
+    );
+    let overlay = {
+        let c = app.theme.selection;
+        egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 110)
+    };
+    let mut rects = Vec::new();
+    for cs in &shapes {
+        collect_rect_fills(&cs.shape, &mut rects);
+    }
+    assert!(
+        rects.iter().any(|(r, c)| {
+            *c == overlay && r.width() > 100.0 && r.height() >= 8.0
+        }),
+        "代码块空行应有一条整行宽的选区底色: {rects:?}"
+    );
+}
+
+/// 源码模式（整篇一个 TextEdit）全选时，空白行也要铺满整行选区底色。
+#[test]
+fn ctrl_a_in_source_mode_highlights_blank_line_full_width() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.config.source_mode = true;
+    app.doc = Document::new("第一行\n\n第三行", None);
+    app.editor.active = 0;
+    let mut frame = eframe::Frame::_new_kittest();
+    let source_id = egui::Id::new(("source_editor", 0u64));
+    ctx.memory_mut(|m| m.request_focus(source_id));
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, cmd_a_events());
+    let mut rects = Vec::new();
+    for cs in &shapes {
+        collect_rect_fills(&cs.shape, &mut rects);
+    }
+    assert!(
+        rects.iter().any(|(r, c)| {
+            *c == app.theme.selection && r.width() > 100.0 && r.height() >= 8.0
+        }),
+        "源码模式全选后空白行应有整行宽的选区底色: {rects:?}"
+    );
+}

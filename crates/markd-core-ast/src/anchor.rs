@@ -47,10 +47,7 @@ pub fn bookmark_tag_spans(src: &str) -> Vec<BookmarkTagSpan> {
             if let Some(gt) = src[i..].find('>') {
                 let open_end = i + gt + 1;
                 let open = &src[i..open_end];
-                if let Some(id) = explicit_ids(open)
-                    .into_iter()
-                    .find(|id| is_bookmark_id(id))
-                {
+                if let Some(id) = explicit_ids(open).into_iter().find(|id| is_bookmark_id(id)) {
                     if let Some(close) = src[open_end..].find("</a>") {
                         let end = open_end + close + 4;
                         let char_start = src[..i].chars().count();

@@ -284,7 +284,30 @@ pub(super) fn show_source_mode(
                 .margin(egui::Margin::ZERO)
                 .layouter(&mut layouter)
                 .code_editor();
-            te.show(ui)
+            let out = te.show(ui);
+            // 全选时空白行（只有换行符）在 egui 原生选区里只占换行符宽度——
+            // 半行高的一小条，看起来像左侧多了一根竖条。按视口裁出的片段里逐行
+            // 判断：整行被选中且没有可见字符时铺满正文区整行宽度，让空行也明显
+            // 处于选中态（空行无文字，叠在 TextEdit 之后也不会遮挡内容）。
+            if let Some(r) = out.cursor_range {
+                let (a, b) = (r.primary.index.0, r.secondary.index.0);
+                if a != b {
+                    let band_left = vpl + gutter_w;
+                    let band_right = vpr;
+                    let shapes = crate::render::selected_empty_row_bands(
+                        &out.galley,
+                        out.galley_pos,
+                        (a, b),
+                        band_left.max(ui.clip_rect().left()),
+                        band_right.min(ui.clip_rect().right()),
+                        theme.selection,
+                    );
+                    if !shapes.is_empty() {
+                        ui.painter().add(egui::Shape::Vec(shapes));
+                    }
+                }
+            }
+            out
         });
         let out = out.inner;
         // 记下本帧真实行几何，下一帧拿它垫光标行底色。行号在片段内的下标要减去 first。

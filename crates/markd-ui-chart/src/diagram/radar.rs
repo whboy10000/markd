@@ -1,4 +1,4 @@
-//! Mermaid 雷达图（radar-beta）。
+//! Mermaid 雷达图（`radar`，v13 裸关键字；兼容旧 `radar-beta`）。
 
 use super::*;
 
@@ -23,31 +23,72 @@ pub fn parse_radar(code: &str) -> RadarData {
     };
     for raw in code.lines() {
         let l = raw.trim();
-        if l.is_empty() || l.starts_with("%%") || l.to_lowercase().starts_with("radar-beta") {
+        if l.is_empty() || l.starts_with("%%") || l.to_lowercase().starts_with("radar") {
             continue;
         }
         if let Some(t) = l.strip_prefix("title") {
-            d.title = t.trim().to_string();
+            d.title = t.trim().trim_matches('"').to_string();
         } else if let Some(rest) = l.strip_prefix("axis") {
+            // v13: `axis "编程", "设计"` 或 `axis a["编程"], b["设计"]`。
             d.axes = rest
                 .split(',')
-                .map(|s| s.trim().trim_matches('"').to_string())
-                .filter(|s| !s.is_empty())
+                .filter_map(|seg| {
+                    let seg = seg.trim();
+                    if let Some(open) = seg.find('[')
+                        && let Some(close) = seg[open..].find(']')
+                    {
+                        let label = seg[open + 1..open + close].trim().trim_matches('"');
+                        return (!label.is_empty()).then(|| label.to_string());
+                    }
+                    let label = seg.trim_matches('"');
+                    (!label.is_empty()).then(|| label.to_string())
+                })
                 .collect();
         } else if let Some(rest) = l.strip_prefix("max") {
             if let Ok(v) = rest.trim().parse::<f32>() {
                 d.max = v;
             }
-        } else if let Some((name, values)) = l.strip_prefix("curve").and_then(|r| {
-            let (name, rest) = r.trim().split_once('[')?;
-            let close = rest.find(']')?;
-            let values: Vec<f32> = rest[..close]
-                .split(',')
-                .filter_map(|v| v.trim().parse().ok())
-                .collect();
-            Some((name.trim().to_string(), values))
-        }) {
-            d.curves.push(RadarCurve { name, values });
+        } else if let Some(rest) = l.strip_prefix("min") {
+            let _ = rest;
+        } else if let Some(rest) = l.strip_prefix("curve") {
+            let rest = rest.trim();
+            // v13: `curve Alice{90, 60}` / `curve a["Alice"]{90, 60}`；
+            // 兼容旧的 `curve Alice[90, 60]`。
+            let (name_part, open, close) = if let Some(b) = rest.find('{') {
+                (&rest[..b], '{', '}')
+            } else if let Some(b) = rest.find('[') {
+                (&rest[..b], '[', ']')
+            } else {
+                continue;
+            };
+            let label = name_part
+                .split('[')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches('"');
+            let label = name_part
+                .find('[')
+                .and_then(|i| {
+                    name_part[i + 1..]
+                        .find(']')
+                        .map(|j| name_part[i + 1..i + 1 + j].to_string())
+                })
+                .unwrap_or_else(|| label.to_string());
+            if let Some(start) = rest.find(open)
+                && let Some(end) = rest[start + 1..].find(close)
+            {
+                let values: Vec<f32> = rest[start + 1..start + 1 + end]
+                    .split(',')
+                    .filter_map(|v| v.trim().parse().ok())
+                    .collect();
+                if !label.is_empty() && !values.is_empty() {
+                    d.curves.push(RadarCurve {
+                        name: label.trim_matches('"').to_string(),
+                        values,
+                    });
+                }
+            }
         }
     }
     d

@@ -97,6 +97,17 @@ pub fn parse_flow(
 }
 
 pub fn draw_flow(ui: &mut egui::Ui, code: &str, theme: &Theme) -> egui::Response {
+    draw_flow_with_config(ui, code, theme, &MermaidConfig::default())
+}
+
+/// 带 frontmatter 配置的流程图绘制：主题由调用方派生好，这里应用字号、间距、
+/// 曲线与 handDrawn 等布局/笔画选项。
+pub fn draw_flow_with_config(
+    ui: &mut egui::Ui,
+    code: &str,
+    theme: &Theme,
+    cfg: &MermaidConfig,
+) -> egui::Response {
     let (nodes, edges, horizontal) = parse_flow(code);
     if nodes.is_empty() {
         let r = panel_frame(theme).show(ui, |ui| {
@@ -112,9 +123,19 @@ pub fn draw_flow(ui: &mut egui::Ui, code: &str, theme: &Theme) -> egui::Response
         return r.response.interact(Sense::click());
     }
 
-    let nw = 116.0_f32;
-    let nh = 34.0_f32;
-    let gap = 26.0_f32;
+    let fs = cfg.font_px();
+    let scale = (fs / 12.0).clamp(0.75, 1.8);
+    let nw = 116.0_f32 * scale;
+    let nh = 34.0_f32 * scale;
+    let default_gap = 26.0_f32;
+    let node_gap = cfg
+        .node_spacing
+        .map(|v| (v as f32 * 0.52).clamp(14.0, 120.0))
+        .unwrap_or(default_gap);
+    let rank_gap = cfg
+        .rank_spacing
+        .map(|v| (v as f32 * 0.52).clamp(14.0, 120.0))
+        .unwrap_or(default_gap);
 
     // 分层布局：没有入边的节点在第 0 层，其余节点深度 = 前驱最大深度 + 1。
     // 有限次迭代求解最长路径，环状引用靠迭代上限截断，不会死循环。
@@ -191,13 +212,13 @@ pub fn draw_flow(ui: &mut egui::Ui, code: &str, theme: &Theme) -> egui::Response
     let widest = layers.iter().map(|g| g.len()).max().unwrap_or(1).max(1);
     let (w, h) = if horizontal {
         (
-            (depth as f32) * (nw + gap) + gap,
-            (widest as f32) * (nh + gap) + gap,
+            2.0 * node_gap + depth as f32 * nw + (depth.saturating_sub(1)) as f32 * rank_gap,
+            2.0 * rank_gap + widest as f32 * nh + (widest.saturating_sub(1)) as f32 * node_gap,
         )
     } else {
         (
-            (widest as f32) * (nw + gap) + gap,
-            (depth as f32) * (nh + gap) + gap,
+            2.0 * rank_gap + widest as f32 * nw + (widest.saturating_sub(1)) as f32 * node_gap,
+            2.0 * node_gap + depth as f32 * nh + (depth.saturating_sub(1)) as f32 * rank_gap,
         )
     };
 
@@ -206,18 +227,28 @@ pub fn draw_flow(ui: &mut egui::Ui, code: &str, theme: &Theme) -> egui::Response
     let mut pos: HashMap<String, Pos2> = HashMap::new();
     for (li, group) in layers.iter().enumerate() {
         for (gi, (id, _, _)) in group.iter().enumerate() {
-            let (x, y) = if horizontal { (li, gi) } else { (gi, li) };
-            pos.insert(
-                id.clone(),
+            let center = if horizontal {
                 Pos2::new(
-                    rect.min.x + gap + (x as f32) * (nw + gap) + nw / 2.0,
-                    rect.min.y + gap + (y as f32) * (nh + gap) + nh / 2.0,
-                ),
-            );
+                    rect.min.x + node_gap + li as f32 * (nw + rank_gap) + nw / 2.0,
+                    rect.min.y + rank_gap + gi as f32 * (nh + node_gap) + nh / 2.0,
+                )
+            } else {
+                Pos2::new(
+                    rect.min.x + rank_gap + gi as f32 * (nw + node_gap) + nw / 2.0,
+                    rect.min.y + node_gap + li as f32 * (nh + rank_gap) + nh / 2.0,
+                )
+            };
+            pos.insert(id.clone(), center);
         }
     }
     let edge_stroke = Stroke::new(1.5, theme.dim);
-    for (a, b, label) in &edges {
+    let hand = cfg.look_hand_drawn;
+    let curve = cfg.curve.as_deref().map(|c| c.to_ascii_lowercase());
+    let curved = matches!(
+        curve.as_deref(),
+        Some("basis" | "bumpx" | "bumpy" | "cardinal" | "catmullrom" | "monotonex" | "monotoney" | "natural")
+    );
+    for (ei, (a, b, label)) in edges.iter().enumerate() {
         if let (Some(pa), Some(pb)) = (pos.get(a), pos.get(b)) {
             let dx = pb.x - pa.x;
             let dy = pb.y - pa.y;
@@ -248,12 +279,44 @@ pub fn draw_flow(ui: &mut egui::Ui, code: &str, theme: &Theme) -> egui::Response
             }
             let s = Pos2::new(pa.x + ux * t0, pa.y + uy * t0);
             let e = Pos2::new(pa.x + ux * t1, pa.y + uy * t1);
-            p.line_segment([s, e], edge_stroke);
+            let arrow_angle = if curved {
+                let perp = Vec2::new(-uy, ux);
+                let sign = if ei % 2 == 0 { 1.0 } else { -1.0 };
+                let bend = (dist * 0.16).clamp(10.0, 42.0) * sign;
+                let dir = Vec2::new(ux, uy);
+                let c1 = s + dir * (dist * 0.33) + perp * bend;
+                let c2 = e - dir * (dist * 0.33) + perp * bend;
+                p.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                    [s, c1, c2, e],
+                    false,
+                    Color32::TRANSPARENT,
+                    edge_stroke,
+                ));
+                if hand {
+                    let jitter = Vec2::new(0.9, -0.7);
+                    p.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                        [s + jitter, c1 + jitter, c2 + jitter, e + jitter],
+                        false,
+                        Color32::TRANSPARENT,
+                        Stroke::new(1.0, theme.dim.gamma_multiply(0.55)),
+                    ));
+                }
+                let tangent = e - c2;
+                tangent.y.atan2(tangent.x)
+            } else {
+                p.line_segment([s, e], edge_stroke);
+                if hand {
+                    let perp = Vec2::new(-uy, ux) * 1.1;
+                    let faint = Stroke::new(1.0, theme.dim.gamma_multiply(0.55));
+                    p.line_segment([s + perp, e + perp], faint);
+                }
+                (e.y - s.y).atan2(e.x - s.x)
+            };
             // 箭头：从终点往回画两条短斜线组成的 V 形
-            let a0 = (e.y - s.y).atan2(e.x - s.x);
+            let wing_len = 7.0 * (fs / 12.0).clamp(0.85, 1.5);
             for da in [-0.5_f32, 0.5] {
-                let ang = a0 + std::f32::consts::PI + da;
-                let wing = Pos2::new(e.x + ang.cos() * 7.0, e.y + ang.sin() * 7.0);
+                let ang = arrow_angle + std::f32::consts::PI + da;
+                let wing = Pos2::new(e.x + ang.cos() * wing_len, e.y + ang.sin() * wing_len);
                 p.line_segment([e, wing], edge_stroke);
             }
             if !label.is_empty() {
@@ -262,18 +325,22 @@ pub fn draw_flow(ui: &mut egui::Ui, code: &str, theme: &Theme) -> egui::Response
                     mid,
                     Align2::CENTER_CENTER,
                     label,
-                    FontId::new(11.0, FontFamily::Proportional),
+                    FontId::new((fs * 0.92).max(9.0), FontFamily::Proportional),
                     theme.dim,
                 );
             }
         }
     }
     let node_i = |id: &str| -> usize { nodes.iter().position(|n| &n.0 == id).unwrap_or(0) };
-    for (id, label, shape) in &nodes {
+    for (ni, (id, label, shape)) in nodes.iter().enumerate() {
         if let Some(c) = pos.get(id) {
             let r = Rect::from_center_size(*c, Vec2::new(nw, nh));
             let fill = palette_color(theme, node_i(id));
             let stroke_c = Stroke::new(1.2, theme.border);
+            let faint = Stroke::new(
+                1.0,
+                theme.border.gamma_multiply(0.55),
+            );
             match shape {
                 // {判断} —— 决策节点画菱形
                 2 => {
@@ -283,24 +350,39 @@ pub fn draw_flow(ui: &mut egui::Ui, code: &str, theme: &Theme) -> egui::Response
                         Pos2::new(c.x, r.bottom()),
                         Pos2::new(r.left(), c.y),
                     ];
-                    p.add(egui::Shape::convex_polygon(pts, fill, stroke_c));
+                    p.add(egui::Shape::convex_polygon(pts.clone(), fill, stroke_c));
+                    if hand {
+                        let off = if ni % 2 == 0 { Vec2::new(0.9, -0.6) } else { Vec2::new(-0.8, 0.7) };
+                        let pts2: Vec<Pos2> = pts.into_iter().map(|q| q + off).collect();
+                        p.add(egui::Shape::closed_line(pts2, faint));
+                    }
                 }
                 // (圆角节点) 画胶囊
                 1 => {
-                    p.rect_filled(r, nh / 2.0, fill);
-                    p.rect_stroke(r, nh / 2.0, stroke_c, egui::StrokeKind::Outside);
+                    let radius = nh / 2.0;
+                    p.rect_filled(r, radius, fill);
+                    p.rect_stroke(r, radius, stroke_c, egui::StrokeKind::Outside);
+                    if hand {
+                        let off = if ni % 2 == 0 { Vec2::new(0.8, -0.5) } else { Vec2::new(-0.7, 0.6) };
+                        p.rect_stroke(r.translate(off), radius, faint, egui::StrokeKind::Outside);
+                    }
                 }
                 // [普通节点] 画矩形
                 _ => {
-                    p.rect_filled(r, 5.0, fill);
-                    p.rect_stroke(r, 5.0, stroke_c, egui::StrokeKind::Outside);
+                    let radius = 5.0 * scale;
+                    p.rect_filled(r, radius, fill);
+                    p.rect_stroke(r, radius, stroke_c, egui::StrokeKind::Outside);
+                    if hand {
+                        let off = if ni % 2 == 0 { Vec2::new(0.8, -0.6) } else { Vec2::new(-0.7, 0.5) };
+                        p.rect_stroke(r.translate(off), radius, faint, egui::StrokeKind::Outside);
+                    }
                 }
             }
             p.text(
                 r.center(),
                 Align2::CENTER_CENTER,
                 label,
-                FontId::new(12.0, FontFamily::Proportional),
+                FontId::new(fs, FontFamily::Proportional),
                 theme.text,
             );
         }

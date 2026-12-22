@@ -56,6 +56,8 @@ pub struct Theme {
     pub mono: f32,
     /// 源码模式行距，字号的倍数；由配置项 `line_height` 注入。
     pub line_height: f32,
+    /// Mermaid frontmatter 派生出的图表节点调色板；`None` 时用内置浅/深色调色板。
+    pub diagram_colors: Option<Vec<Color32>>,
 }
 
 fn rgb(r: u8, g: u8, b: u8) -> Color32 {
@@ -521,6 +523,7 @@ impl Theme {
             } else {
                 border
             },
+            diagram_colors: None,
         }
     }
 

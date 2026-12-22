@@ -581,19 +581,68 @@ impl MarkdApp {
         ui.style_mut().interaction.selectable_labels = false;
         // 两段固定高度（选项卡行 + 按钮区）要严丝合缝拼满 104pt，不留默认纵向 item_spacing。
         ui.spacing_mut().item_spacing.y = 0.0;
+        let pal = super::paint::ToolbarPalette::from_dark(self.theme.kind.is_dark());
         let mut chosen: Option<Command> = None;
-        let mut chosen_tpl: Option<&'static str> = None;
         // 没有业务的占位按钮（当前只有「工具」页两个比对入口）也要算一次
         // 工具条点击，好在帧末把编辑区焦点还回去。
         let mut placeholder_clicked = false;
         // 上半区（选项卡 / 撤销重做 / 折叠）不走 Command，单独记一次点击；
-        // 下半区所有盒子都会写 chosen 或 chosen_tpl，帧末统一判断。
+        // 下半区所有盒子都会写 chosen，帧末统一判断。
         let mut upper_clicked = false;
         let surfaces_before = self.focus_surfaces();
         let width = ui.available_width();
         let top_y = ui.cursor().min.y;
+        let panel_h = ui.available_height().max(if self.toolbar_collapsed {
+            TOOLBAR_RESERVED_HEIGHT
+        } else {
+            TOOLBAR_HEIGHT
+        });
 
-        // 上半 0.7 cm：功能区选项卡。选中的字加粗并在底部画一条强调线。
+        // 毛玻璃卡片：先在整条工具条上铺一层点阵，再盖一层半透明圆角卡片，
+        // 点阵会柔和地透出来；浅色 / 深色各用一套透明度与描边。
+        {
+            let clip = ui.clip_rect();
+            let painter = ui.painter().clone();
+            let mut y = top_y + 10.0;
+            while y < top_y + panel_h {
+                let mut x = clip.left() + 10.0;
+                while x < clip.right() {
+                    painter.circle_filled(egui::pos2(x, y), 1.0, pal.dot);
+                    x += 24.0;
+                }
+                y += 24.0;
+            }
+            let card = egui::Rect::from_min_max(
+                egui::pos2(clip.left() + 8.0, top_y + 3.0),
+                egui::pos2(clip.right() - 8.0, top_y + panel_h - 1.0),
+            );
+            painter.add(
+                egui::epaint::RectShape::filled(
+                    card.translate(egui::vec2(0.0, 2.0)),
+                    egui::CornerRadius::same(16),
+                    Color32::from_black_alpha(if self.theme.kind.is_dark() { 46 } else { 18 }),
+                )
+                .with_blur_width(14.0),
+            );
+            painter.rect_filled(card, egui::CornerRadius::same(16), pal.card);
+            painter.rect_stroke(
+                card,
+                egui::CornerRadius::same(16),
+                egui::Stroke::new(1.0, pal.card_border),
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(card.left() + 18.0, card.top() + 1.0),
+                    egui::pos2(card.right() - 18.0, card.top() + 1.0),
+                ],
+                egui::Stroke::new(1.0, pal.card_highlight),
+            );
+        }
+
+        // 上半 0.7 cm：功能区选项卡。选中态用强调色文字，指示条由下面的
+        // glider 按动画位置统一绘制，切换时平滑滑过去而不是生硬跳变。
+        let mut active_tab_rect: Option<egui::Rect> = None;
         ui.allocate_ui_with_layout(
             egui::vec2(width, TOOLBAR_RESERVED_HEIGHT),
             egui::Layout::left_to_right(egui::Align::Center),
@@ -618,10 +667,20 @@ impl MarkdApp {
                         egui::vec2(52.0, TOOLBAR_RESERVED_HEIGHT),
                         egui::Sense::click(),
                     );
+                    let hovered = resp.hovered();
+                    if hovered && !active {
+                        ui.painter().rect_filled(
+                            rect.shrink2(egui::vec2(6.0, 5.0)),
+                            egui::CornerRadius::same(10),
+                            pal.hover_bg,
+                        );
+                    }
                     let color = if active {
-                        self.theme.accent
+                        pal.tab_on
+                    } else if hovered {
+                        pal.ink_soft
                     } else {
-                        self.theme.dim
+                        pal.muted
                     };
                     ui.painter().text(
                         rect.center(),
@@ -631,13 +690,7 @@ impl MarkdApp {
                         color,
                     );
                     if active {
-                        ui.painter().line_segment(
-                            [
-                                egui::pos2(rect.left() + 4.0, rect.bottom() - 2.0),
-                                egui::pos2(rect.right() - 4.0, rect.bottom() - 2.0),
-                            ],
-                            egui::Stroke::new(2.0, self.theme.accent),
-                        );
+                        active_tab_rect = Some(rect);
                     }
                     if resp
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -664,9 +717,9 @@ impl MarkdApp {
                         ui.painter(),
                         rect,
                         if resp.hovered() {
-                            self.theme.text
+                            pal.ink
                         } else {
-                            self.theme.dim
+                            pal.muted
                         },
                         if self.toolbar_collapsed {
                             "chevron_down"
@@ -700,19 +753,51 @@ impl MarkdApp {
                 egui::pos2(line_rect.left(), line_y),
                 egui::pos2(line_rect.right(), line_y),
             ],
-            egui::Stroke::new(1.0, self.theme.border),
+            egui::Stroke::new(1.0, pal.card_border),
         );
+
+        // 滑动的渐变选项卡指示器：位置与宽度都走 egui 的数值动画，
+        // 点不同选项卡时平滑过渡到新位置，并带一圈同色柔光。
+        if let Some(r) = active_tab_rect {
+            let target_x = r.left() + 14.0;
+            let target_w = r.width() - 28.0;
+            let gx = ctx.animate_value_with_time(
+                egui::Id::unique("markd_toolbar_glider_x"),
+                target_x,
+                0.28,
+            );
+            let gw = ctx.animate_value_with_time(
+                egui::Id::unique("markd_toolbar_glider_w"),
+                target_w,
+                0.28,
+            );
+            let glider = egui::Rect::from_min_size(
+                egui::pos2(gx, line_y - 3.0),
+                egui::vec2(gw, 3.0),
+            );
+            ui.painter().add(
+                egui::epaint::RectShape::filled(
+                    glider.expand2(egui::vec2(1.0, 1.5)),
+                    egui::CornerRadius::same(3),
+                    pal.glow,
+                )
+                .with_blur_width(8.0),
+            );
+            super::paint::paint_gradient_rounded(
+                ui.painter(),
+                glider,
+                2,
+                pal.primary,
+                pal.primary2,
+            );
+        }
 
         // 折叠时只剩选项卡行与这条底部分隔线；撤销/重做在折叠态仍要点得动，
         // 所以先执行上半区收集到的命令再返回，不画下半按钮区。
         if self.toolbar_collapsed {
-            let clicked =
-                upper_clicked || chosen.is_some() || chosen_tpl.is_some() || placeholder_clicked;
+            let clicked = upper_clicked || chosen.is_some() || placeholder_clicked;
             if let Some(c) = chosen {
                 self.execute(c, ctx);
-            }
-            if let Some(tpl) = chosen_tpl {
-                editor::insert_template(&mut self.doc, &mut self.editor, tpl);
             }
             self.restore_editor_focus(clicked, surfaces_before);
             return;
@@ -762,61 +847,138 @@ impl MarkdApp {
                                     0
                                 };
                                 if count > 0 {
-                                    let spacing = ui.spacing().item_spacing.x;
-                                    let total = count as f32 * TOOLBOX_WIDTH
-                                        + (count as f32 - 1.0) * spacing;
+                                    let total = if start {
+                                        // 5 组胶囊：组内 2pt 间距，每组左右各 6pt 内边距，
+                                        // 组间 10pt；总宽与下面的分组排布严格一致。
+                                        17.0 * TOOLBOX_WIDTH
+                                            + 12.0 * START_GROUP_INNER_GAP
+                                            + 5.0 * 2.0 * START_GROUP_PAD_X
+                                            + 4.0 * START_GROUP_GAP
+                                    } else {
+                                        let spacing = ui.spacing().item_spacing.x;
+                                        count as f32 * TOOLBOX_WIDTH
+                                            + (count as f32 - 1.0) * spacing
+                                    };
                                     ui.add_space(((width - total) * 0.5).max(0.0));
                                 }
 
                                 if start {
-                                    // 大纲显隐：原先贴在编辑区左上角的浮动把手已收进这里，排在首位。
-                                    let outline_open =
-                                        self.config.show_sidebar && self.side_tab == SideTab::Outline;
-                                    let r = super::paint::toolbar_box_svg(
-                                        ui,
-                                        &mut self.icons,
-                                        "arch:menu-fold-2-line",
-                                        "导航窗格",
-                                        if outline_open {
-                                            "收起导航窗格"
-                                        } else {
-                                            "展开导航窗格"
-                                        },
-                                    );
-                                    if r.clicked() {
-                                        let (show, tab, show_outline) = sidebar_click(
-                                            self.config.show_sidebar,
-                                            self.side_tab,
-                                            SideTab::Outline,
+                                    // 「开始」页 5 组按钮分别收进浅色胶囊：2 / 6 / 6 / 2 / 1。
+                                    // 组内间距、左右内边距、组间距都用显式 add_space，
+                                    // 因此这里把 item_spacing.x 归零，宽度计算才能严丝合缝。
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    let box_top =
+                                        top_y + TOOLBAR_RESERVED_HEIGHT + TOOLBAR_BOX_TOP_GAP;
+                                    let dark = self.theme.kind.is_dark();
+                                    let group_capsule = |ui: &mut egui::Ui, n: usize| {
+                                        let content_w = n as f32 * TOOLBOX_WIDTH
+                                            + (n as f32 - 1.0) * START_GROUP_INNER_GAP;
+                                        let pill_w = content_w + 2.0 * START_GROUP_PAD_X;
+                                        let x = ui.cursor().min.x;
+                                        let pill = egui::Rect::from_min_size(
+                                            egui::pos2(
+                                                x,
+                                                box_top - START_GROUP_PAD_Y,
+                                            ),
+                                            egui::vec2(
+                                                pill_w,
+                                                TOOLBOX_HEIGHT + 2.0 * START_GROUP_PAD_Y,
+                                            ),
                                         );
-                                        self.config.show_sidebar = show;
-                                        self.side_tab = tab;
-                                        self.config.show_outline = show_outline;
-                                        self.config.save();
-                                        upper_clicked = true;
-                                    }
+                                        let p = ui.painter().clone();
+                                        p.add(
+                                            egui::epaint::RectShape::filled(
+                                                pill.translate(egui::vec2(0.0, 1.5)),
+                                                egui::CornerRadius::same(15),
+                                                Color32::from_black_alpha(if dark { 34 } else { 10 }),
+                                            )
+                                            .with_blur_width(7.0),
+                                        );
+                                        p.rect_filled(
+                                            pill,
+                                            egui::CornerRadius::same(15),
+                                            pal.pill,
+                                        );
+                                        p.rect_stroke(
+                                            pill,
+                                            egui::CornerRadius::same(15),
+                                            egui::Stroke::new(1.0, pal.pill_border),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        ui.add_space(START_GROUP_PAD_X);
+                                    };
 
-                                    for (icon, label, hover, cmd) in [
-                                        (
+                                    // 第 1 组：导航窗格 + 正文段落。
+                                    group_capsule(ui, 2);
+                                    {
+                                        let outline_open = self.config.show_sidebar
+                                            && self.side_tab == SideTab::Outline;
+                                        let r = super::paint::toolbar_box_svg(
+                                            ui,
+                                            &mut self.icons,
+                                            "arch:menu-fold-2-line",
+                                            "导航窗格",
+                                            if outline_open {
+                                                "收起导航窗格"
+                                            } else {
+                                                "展开导航窗格"
+                                            },
+                                        );
+                                        if r.clicked() {
+                                            let (show, tab, show_outline) = sidebar_click(
+                                                self.config.show_sidebar,
+                                                self.side_tab,
+                                                SideTab::Outline,
+                                            );
+                                            self.config.show_sidebar = show;
+                                            self.side_tab = tab;
+                                            self.config.show_outline = show_outline;
+                                            self.config.save();
+                                            upper_clicked = true;
+                                        }
+                                    }
+                                    ui.add_space(START_GROUP_INNER_GAP);
+                                    {
+                                        let r = toolbar_box(
+                                            ui,
                                             "paragraph",
                                             "正文段落",
                                             "正文段落 (Cmd/Ctrl+0)",
-                                            Command::Paragraph,
-                                        ),
+                                        );
+                                        if r.clicked() {
+                                            chosen = Some(Command::Paragraph);
+                                        }
+                                    }
+                                    ui.add_space(START_GROUP_PAD_X);
+                                    ui.add_space(START_GROUP_GAP);
+
+                                    // 第 2 组：一级到六级标题。
+                                    group_capsule(ui, 6);
+                                    for (i, (icon, label, hover, cmd)) in [
                                         ("h1", "一级标题", "一级标题 (Cmd/Ctrl+1)", Command::H1),
                                         ("h2", "二级标题", "二级标题 (Cmd/Ctrl+2)", Command::H2),
                                         ("h3", "三级标题", "三级标题 (Cmd/Ctrl+3)", Command::H3),
                                         ("h4", "四级标题", "四级标题 (Cmd/Ctrl+4)", Command::H4),
                                         ("h5", "五级标题", "五级标题 (Cmd/Ctrl+5)", Command::H5),
                                         ("h6", "六级标题", "六级标题 (Cmd/Ctrl+6)", Command::H6),
-                                    ] {
+                                    ]
+                                    .into_iter()
+                                    .enumerate()
+                                    {
+                                        if i > 0 {
+                                            ui.add_space(START_GROUP_INNER_GAP);
+                                        }
                                         let r = toolbar_box(ui, icon, label, hover);
                                         if r.clicked() {
                                             chosen = Some(cmd);
                                         }
                                     }
+                                    ui.add_space(START_GROUP_PAD_X);
+                                    ui.add_space(START_GROUP_GAP);
 
-                                    for (icon, label, hover, cmd) in [
+                                    // 第 3 组：行内格式（含高亮 / 字体颜色）。
+                                    group_capsule(ui, 6);
+                                    for (i, (icon, label, hover, cmd)) in [
                                         (
                                             "bold",
                                             "加粗",
@@ -836,22 +998,27 @@ impl MarkdApp {
                                             "删除线 (Ctrl+Shift+`)",
                                             Command::Strike,
                                         ),
-                                        // 与原生菜单「格式 → 高亮」同一动作（`==文字==`）。
                                         (
                                             "highlight",
                                             "高亮",
                                             "高亮 (Cmd/Ctrl+Shift+H)：给选中文字加 ==…== 底色",
                                             Command::Highlight,
                                         ),
-                                    ] {
+                                    ]
+                                    .into_iter()
+                                    .enumerate()
+                                    {
+                                        if i > 0 {
+                                            ui.add_space(START_GROUP_INNER_GAP);
+                                        }
                                         let r = toolbar_box(ui, icon, label, hover);
                                         if r.clicked() {
                                             chosen = Some(cmd);
                                         }
                                     }
+                                    ui.add_space(START_GROUP_INNER_GAP);
 
-                                    // 字体颜色：按钮下方展开调色板（自动 / 主题颜色 / 标准色 /
-                                    // 渐变填充 / 更多填充色 / 其他字体颜色 / 取色器）。
+                                    // 字体颜色：按钮下方展开调色板。
                                     let r = toolbar_box(
                                         ui,
                                         "font_color",
@@ -873,105 +1040,91 @@ impl MarkdApp {
                                             upper_clicked = true;
                                         }
                                     }
+                                    ui.add_space(START_GROUP_PAD_X);
+                                    ui.add_space(START_GROUP_GAP);
 
-                                    // 列表样式选择弹窗：三类预设样式卡片。按钮外观与普通工具盒一致，
-                                    // 不再在「列表」文字右侧画下拉箭头。
-                                    let r = toolbar_box(
-                                        ui,
-                                        "list_compact",
-                                        "列表",
-                                        "列表：无序 / 有序 / 任务（Cmd/Ctrl+Option+U/O/X）",
-                                    );
-                                    if let Some(pick) =
-                                        list_picker::list_picker_popup(&r, &self.theme)
+                                    // 第 4 组：列表 + 引用。
+                                    group_capsule(ui, 2);
                                     {
-                                        // 点选的是具体样式（实心方块 / 中文数字 / 星形任务…），
-                                        // 直接把对应标记前缀写进当前段落或所选段落。
-                                        editor::apply_prefix(
-                                            &mut self.doc,
-                                            &mut self.editor,
-                                            &pick.prefix,
+                                        let r = toolbar_box(
+                                            ui,
+                                            "list_compact",
+                                            "列表",
+                                            "列表：无序 / 有序 / 任务（Cmd/Ctrl+Option+U/O/X）",
                                         );
-                                        self.on_changed();
-                                        self.status = if pick.prefix.is_empty() {
-                                            "已取消列表样式".to_string()
-                                        } else {
-                                            format!("已应用列表样式：{}", pick.label)
-                                        };
-                                        upper_clicked = true;
-                                    }
-
-                                    // 引用是开关：双击第二击会抵消，直接忽略。
-                                    let r = super::paint::toolbar_box_svg(
-                                        ui,
-                                        &mut self.icons,
-                                        "arch:quote",
-                                        "引用",
-                                        "引用块 (Cmd/Ctrl+Option+Q)",
-                                    );
-                                    if r.clicked() && !r.double_clicked() {
-                                        chosen = Some(Command::Quote);
-                                    }
-
-                                    // AI助手：第一次点击从右侧打开面板，再次点击收起面板。
-                                    let r = super::paint::toolbar_box_svg(
-                                        ui,
-                                        &mut self.icons,
-                                        "arch:robot-user",
-                                        "AI助手",
-                                        if self.ai_panel_open {
-                                            "AI助手：关闭右侧面板"
-                                        } else {
-                                            "AI助手：打开右侧面板"
-                                        },
-                                    );
-                                    if r.clicked() {
-                                        self.ai_panel_open = !self.ai_panel_open;
-                                        self.ai_focus = self.ai_panel_open;
-                                        if !self.ai_panel_open {
-                                            self.editor.focus_req = Some(self.editor.active);
+                                        if let Some(pick) =
+                                            list_picker::list_picker_popup(&r, &self.theme)
+                                        {
+                                            editor::apply_prefix(
+                                                &mut self.doc,
+                                                &mut self.editor,
+                                                &pick.prefix,
+                                            );
+                                            self.on_changed();
+                                            self.status = if pick.prefix.is_empty() {
+                                                "已取消列表样式".to_string()
+                                            } else {
+                                                format!("已应用列表样式：{}", pick.label)
+                                            };
+                                            upper_clicked = true;
                                         }
-                                        upper_clicked = true;
                                     }
+                                    ui.add_space(START_GROUP_INNER_GAP);
+                                    {
+                                        let r = super::paint::toolbar_box_svg(
+                                            ui,
+                                            &mut self.icons,
+                                            "arch:quote",
+                                            "引用",
+                                            "引用块 (Cmd/Ctrl+Option+Q)",
+                                        );
+                                        if r.clicked() && !r.double_clicked() {
+                                            chosen = Some(Command::Quote);
+                                        }
+                                    }
+                                    ui.add_space(START_GROUP_PAD_X);
+                                    ui.add_space(START_GROUP_GAP);
+
+                                    // 第 5 组：AI 助手（紫光胶囊按钮）。
+                                    group_capsule(ui, 1);
+                                    {
+                                        let r = super::paint::toolbar_box_svg(
+                                            ui,
+                                            &mut self.icons,
+                                            "arch:robot-user",
+                                            "AI助手",
+                                            if self.ai_panel_open {
+                                                "AI助手：关闭右侧面板"
+                                            } else {
+                                                "AI助手：打开右侧面板"
+                                            },
+                                        );
+                                        if r.clicked() {
+                                            self.ai_panel_open = !self.ai_panel_open;
+                                            self.ai_focus = self.ai_panel_open;
+                                            if !self.ai_panel_open {
+                                                self.editor.focus_req = Some(self.editor.active);
+                                            }
+                                            upper_clicked = true;
+                                        }
+                                    }
+                                    ui.add_space(START_GROUP_PAD_X);
                                 }
 
                                 if insert {
-                                    // 与「内容提示」同款下拉盒：本地图片 / 云端图片共用一个入口。
-                                    let r = toolbar_dropdown_box(
+                                    // 图片入口：点击弹出小窗口，在「上传网络图片（推荐）」
+                                    // 与「上传本地图片」之间选择；不再使用下拉列表。
+                                    let r = super::paint::toolbar_box_svg(
                                         ui,
-                                        "image",
+                                        &mut self.icons,
+                                        "arch:photo-plus",
                                         "图片",
-                                        "插入图片：本地图片写本地路径，云端图片上传后写公网 URL",
+                                        "插入图片：本地图片写本地路径，网络图片上传图床后写公网 URL",
                                     );
-                                    egui::Popup::menu(&r).show(|ui| {
-                                        dropdown_menu_header(ui, &self.theme, "image", "图片");
-                                        ui.separator();
-                                        for (label, icon, cmd) in [
-                                            ("本地图片", "image", Command::Image),
-                                            ("云端图片", "cloud", Command::CloudImage),
-                                        ] {
-                                            let resp = dropdown_menu_row(
-                                                ui,
-                                                label,
-                                                icon,
-                                                self.theme.accent,
-                                            );
-                                            if resp.clicked() {
-                                                chosen = Some(cmd);
-                                                ui.close();
-                                            }
-                                        }
-                                        // AI 生成图片：占位项，暂不执行任何命令，后续补全。
-                                        let resp = dropdown_menu_row(
-                                            ui,
-                                            "AI生成图片",
-                                            "image",
-                                            self.theme.dim,
-                                        );
-                                        if resp.clicked() {
-                                            ui.close();
-                                        }
-                                    });
+                                    if r.clicked() {
+                                        self.image_dialog.open = true;
+                                        upper_clicked = true;
+                                    }
                                     let r = super::paint::toolbar_box_svg(
                                         ui,
                                         &mut self.icons,
@@ -1143,10 +1296,11 @@ impl MarkdApp {
                                     let out = crate::mermaid::mermaid_button(
                                         ui,
                                         &self.theme,
+                                        &mut self.icons,
                                         egui::vec2(TOOLBOX_WIDTH, TOOLBOX_HEIGHT),
                                     );
-                                    if let Some(template) = out.chosen_template {
-                                        chosen_tpl = Some(template);
+                                    if out.response.clicked() {
+                                        self.open_mermaid_dialog();
                                     }
                                     for (icon, label, hover, cmd) in [
                                         (
@@ -1359,13 +1513,9 @@ impl MarkdApp {
                     });
             },
         );
-        let clicked =
-            upper_clicked || chosen.is_some() || chosen_tpl.is_some() || placeholder_clicked;
+        let clicked = upper_clicked || chosen.is_some() || placeholder_clicked;
         if let Some(c) = chosen {
             self.execute(c, ctx);
-        }
-        if let Some(tpl) = chosen_tpl {
-            editor::insert_template(&mut self.doc, &mut self.editor, tpl);
         }
         self.restore_editor_focus(clicked, surfaces_before);
     }
@@ -1596,14 +1746,8 @@ impl MarkdApp {
                     ))
                     .color(self.theme.dim),
                 );
-                // 主题按钮：显示当前主题，点击在浅色 / 深色之间切换。
-                let theme_txt = RichText::new(self.theme.kind.name()).color(self.theme.accent);
-                if ui
-                    .selectable_label(false, theme_txt)
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("点击切换浅色 / 深色主题")
-                    .clicked()
-                {
+                // 主题按钮：复用工具条的毛玻璃胶囊外观，月亮 / 太阳 + 目标主题文字。
+                if super::paint::theme_switch_button(ui, self.theme.kind.is_dark()).clicked() {
                     chosen = Some(Command::ThemeNext);
                 }
             });

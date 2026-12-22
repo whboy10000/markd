@@ -438,6 +438,10 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:menu-fold-2-line" => "menu-fold-2-line.svg",
         // 开始选项卡的「引用」按钮。
         "arch:quote" => "quote.svg",
+        // 插入选项卡的「图片」下拉按钮。
+        "arch:photo-plus" => "photo-plus.svg",
+        // 图表选项卡的 Mermaid 按钮徽标。
+        "arch:favicon-bw" => "favicon_bw.svg",
     }
 }
 
@@ -471,6 +475,7 @@ mod tests {
             "arch:upload-fill",        // 主编辑区右下角的「回到顶部」按钮
             "arch:menu-fold-2-line",   // 开始选项卡的「导航窗格」按钮
             "arch:quote",              // 开始选项卡的「引用」按钮
+            "arch:photo-plus",         // 插入选项卡的「图片」下拉按钮
         ] {
             let bytes =
                 architecture_icon_bytes(key).unwrap_or_else(|| panic!("{key} 应编译期嵌入"));
@@ -485,6 +490,20 @@ mod tests {
             assert!(text.contains("viewBox"), "{key} SVG 应有 viewBox");
         }
         assert!(architecture_icon_bytes("arch:not-exist").is_none());
+    }
+
+    /// Mermaid 按钮徽标：编译期嵌入的 SVG 应有效且能被栅格化成非空蒙版。
+    #[test]
+    fn mermaid_favicon_is_embedded_svg() {
+        let bytes = architecture_icon_bytes("arch:favicon-bw").expect("Mermaid 徽标应编译期嵌入");
+        let text = std::str::from_utf8(bytes).expect("徽标 SVG 应为 UTF-8");
+        assert!(text.contains("<svg"), "嵌入内容应是 SVG");
+        assert!(text.contains("currentColor"), "描边应跟随按钮前景色");
+        let image = rasterize_canvas(bytes, 96);
+        assert!(
+            image.pixels.iter().filter(|p| p.a() > 0).count() > 100,
+            "蒙版里应有可见图形"
+        );
     }
 
     /// 设置导航的 9 个图标都要真的嵌入且能栅格化出可见内容，

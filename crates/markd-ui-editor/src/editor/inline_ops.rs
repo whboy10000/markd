@@ -239,7 +239,6 @@ fn wrap_impl(
     state.caret_req = Some((idx, state.last_cursor));
 }
 
-
 /// 在当前光标所在的行首插入一个书签标记。书签在 Markdown 里写成
 /// `<a id="markd-bookmark-N"></a>`，解析后是空的行内锚点（不占文字宽度），
 /// 左侧留白的丝带由视图层按源码里的标记位置绘制。
@@ -252,11 +251,7 @@ pub fn insert_bookmark(doc: &mut Document, state: &mut EditorState) -> Option<St
         // 空文档（还没有任何块）：新建一个只含书签标记的段落，光标落在标记后，
         // 用户接着打字就是这一行的正文。
         if doc.blocks.is_empty() {
-            let id = format!(
-                "{}{}",
-                crate::anchor::BOOKMARK_ID_PREFIX,
-                1
-            );
+            let id = format!("{}{}", crate::anchor::BOOKMARK_ID_PREFIX, 1);
             let tag = format!("<a id=\"{id}\"></a>");
             let tag_len = tag.chars().count();
             doc.record();
@@ -294,10 +289,7 @@ pub fn insert_bookmark(doc: &mut Document, state: &mut EditorState) -> Option<St
         }
     }
     let next_id = next_bookmark_number(doc);
-    let id = format!(
-        "{}{}",
-        crate::anchor::BOOKMARK_ID_PREFIX, next_id
-    );
+    let id = format!("{}{}", crate::anchor::BOOKMARK_ID_PREFIX, next_id);
     let tag = format!("<a id=\"{id}\"></a>");
     let tag_len = tag.chars().count();
     let mut out = String::with_capacity(text.len() + tag.len());
@@ -388,7 +380,10 @@ pub fn cursor_bookmark_location(doc: &Document, state: &EditorState) -> (usize, 
     }
     snippet.extend(&lchars[at.min(lchars.len())..]);
     let snippet = snippet.split_whitespace().collect::<Vec<_>>().join(" ");
-    let snippet = snippet.trim_start_matches(['#', '>', '-', '*', '+', ' ']).trim().to_string();
+    let snippet = snippet
+        .trim_start_matches(['#', '>', '-', '*', '+', ' '])
+        .trim()
+        .to_string();
     let snippet = if snippet.is_empty() {
         "（空行）".to_string()
     } else if snippet.chars().count() > 46 {

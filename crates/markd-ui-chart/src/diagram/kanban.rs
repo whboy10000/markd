@@ -7,25 +7,50 @@ pub struct KanbanLane {
     pub cards: Vec<String>,
 }
 
-/// 解析看板：无方括号的行是泳道名，`[卡片]`（或 `id[卡片]`）是卡片。
+/// 解析看板（v13：顶层 `todo[待办]` 是泳道，缩进的 `[卡片]` / `id[卡片]` 是卡片）。
 pub fn parse_kanban(code: &str) -> Vec<KanbanLane> {
     let mut lanes: Vec<KanbanLane> = Vec::new();
+    let mut base_indent: Option<usize> = None;
     for raw in code.lines() {
         let l = raw.trim();
         if l.is_empty() || l.starts_with("%%") || l.eq_ignore_ascii_case("kanban") {
             continue;
         }
-        if let Some(open) = l.find('[')
-            && let Some(close) = l[open + 1..].find(']')
-        {
-            let text = l[open + 1..open + 1 + close].trim().trim_matches('"');
-            if let Some(lane) = lanes.last_mut() {
-                lane.cards.push(text.to_string());
-                continue;
+        let indent: usize = raw
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .map(|c| if c == '\t' { 4 } else { 1 })
+            .sum();
+        let bracket = l
+            .find('[')
+            .and_then(|open| l[open + 1..].find(']').map(|close| (open, close)));
+        let base = *base_indent.get_or_insert(indent);
+        let is_card = indent > base && bracket.is_some();
+        if is_card {
+            let (open, close) = bracket.unwrap();
+            let mut text = l[open + 1..open + 1 + close]
+                .trim()
+                .trim_matches('"')
+                .to_string();
+            // 去掉 `@{ assigned: ... }` 元数据。
+            if let Some(at) = text.find("@{") {
+                text.truncate(at);
             }
+            if let Some(lane) = lanes.last_mut() {
+                lane.cards.push(text.trim().to_string());
+            }
+            continue;
         }
+        let name = if let Some((open, close)) = bracket {
+            l[open + 1..open + 1 + close]
+                .trim()
+                .trim_matches('"')
+                .to_string()
+        } else {
+            l.to_string()
+        };
         lanes.push(KanbanLane {
-            name: l.to_string(),
+            name,
             cards: Vec::new(),
         });
     }

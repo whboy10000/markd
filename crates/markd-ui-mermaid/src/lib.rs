@@ -1,12 +1,24 @@
 //! Author: aurelianus <aurelianus@126.com>
 
-//! Mermaid 工具条按钮：按钮本体、模板下拉菜单与标准模板数据。
+//! Mermaid 工具条按钮：按钮本体、独立的 Mermaid Studio 窗口与标准模板数据。
 //!
-//! 图表选项卡里的 Mermaid 按钮、下拉菜单以及菜单里的 23 种图类型模板都在这里维护；
-//! app 层只负责接收选中的模板并写入编辑器，不再关心按钮绘制与菜单布局。
+//! 图表选项卡里的 Mermaid 按钮触发独立的 Mermaid Studio 窗口：包含「分类 /
+//! 布局 / 插件布局 / 网格布局 / Text 数学公式 / 配置 / 主题 / 字体」选项卡，
+//! 按 Mermaid V13 语法生成带 YAML frontmatter 的完整代码，可复制或插入文档。
 
 pub mod button;
+pub mod studio;
 pub mod templates;
 
-pub use button::{MermaidButtonResponse, mermaid_button};
-pub use templates::{DEFAULT_TEMPLATE, MERMAID_TEMPLATES, template_for, template_or_default};
+pub use button::{
+    BUTTON_LABEL, BUTTON_TOOLTIP, MERMAID_ICON_KEY, MermaidButtonResponse, mermaid_button,
+    paint_mermaid_mark,
+};
+pub use studio::{
+    ConfigOptions, FontOptions, GridOptions, LayoutOptions, MermaidStudio, PluginOptions,
+    STUDIO_TABS, STUDIO_TITLE, StudioResponse, TextOptions, ThemeOptions,
+};
+pub use templates::{
+    DEFAULT_TEMPLATE, MERMAID_GROUPS, MermaidDiagram, MermaidGroup, all_diagrams, diagram_count,
+    template_for, template_or_default,
+};
