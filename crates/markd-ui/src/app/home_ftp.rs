@@ -741,7 +741,7 @@ fn local_name_for(remote_name: &str) -> String {
         .to_string()
 }
 
-fn format_size(bytes: Option<u64>) -> String {
+pub(super) fn format_size(bytes: Option<u64>) -> String {
     let Some(bytes) = bytes else {
         return String::new();
     };
@@ -758,7 +758,7 @@ fn format_size(bytes: Option<u64>) -> String {
     }
 }
 
-fn progress_fraction(done: u64, total: Option<u64>) -> Option<f32> {
+pub(super) fn progress_fraction(done: u64, total: Option<u64>) -> Option<f32> {
     total
         .filter(|t| *t > 0)
         .map(|t| (done as f32 / t as f32).clamp(0.0, 1.0))
@@ -766,13 +766,13 @@ fn progress_fraction(done: u64, total: Option<u64>) -> Option<f32> {
 
 /// 统一风格的按钮：主按钮绿底白字，次按钮描边，危险按钮红字。
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum BtnKind {
+pub(super) enum BtnKind {
     Primary,
     Secondary,
     Danger,
 }
 
-fn ftp_button(
+pub(super) fn ftp_button(
     ui: &mut egui::Ui,
     theme: &Theme,
     icons: &mut crate::icons::IconCache,
@@ -861,7 +861,7 @@ fn ftp_button(
     }
 }
 
-fn form_field(
+pub(super) fn form_field(
     ui: &mut egui::Ui,
     theme: &Theme,
     label: &str,
@@ -960,7 +960,7 @@ fn profile_row(
     )
 }
 
-fn status_banner(
+pub(super) fn status_banner(
     ui: &mut egui::Ui,
     _theme: &Theme,
     text: &str,
@@ -998,7 +998,7 @@ fn status_banner(
         });
 }
 
-fn breadcrumb_link(ui: &mut egui::Ui, theme: &Theme, text: &str, active: bool) -> egui::Response {
+pub(super) fn breadcrumb_link(ui: &mut egui::Ui, theme: &Theme, text: &str, active: bool) -> egui::Response {
     let font = egui::FontId::proportional(13.5);
     let color = if active { theme.text } else { theme.dim };
     let galley = ui
@@ -1020,7 +1020,7 @@ fn breadcrumb_link(ui: &mut egui::Ui, theme: &Theme, text: &str, active: bool) -
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn fit_name(
+pub(super) fn fit_name(
     painter: &egui::Painter,
     name: &str,
     font: egui::FontId,

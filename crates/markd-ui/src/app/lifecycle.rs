@@ -193,6 +193,7 @@ impl MarkdApp {
             settings: Default::default(),
             home: start_home,
             home_ftp: home_ftp::FtpUiState::default(),
+            home_guangyapan: home_guangyapan::GuangyaUiState::default(),
             workspace_ctx_menu: None,
             workspace_upload_dialog: home_upload::WorkspaceUploadDialog::default(),
             toolbar_tab: ToolbarTab::Start,

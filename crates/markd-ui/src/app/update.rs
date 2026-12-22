@@ -67,6 +67,8 @@ impl eframe::App for MarkdApp {
         self.poll_file_downloads(&ctx);
         // 云文件（FTP）后台线程事件。双击打开的远程 .md 下载完成后自动开成标签页。
         self.home_ftp.poll(&ctx);
+        // 云文件（光压网盘 / 光鸭云盘）后台线程事件。
+        self.home_guangyapan.poll(&ctx);
         if let Some(path) = self.home_ftp.take_pending_open() {
             let mut cfg_changed = false;
             // 远程文档打开后同样进入干净的即时渲染编辑视图。

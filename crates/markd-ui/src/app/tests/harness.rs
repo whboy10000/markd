@@ -99,6 +99,7 @@ pub(super) fn test_app() -> MarkdApp {
         home_nav: 0,
         home_rail_width: 0.0,
         home_ftp: home_ftp::FtpUiState::default(),
+        home_guangyapan: home_guangyapan::GuangyaUiState::default(),
         workspace_ctx_menu: None,
         workspace_upload_dialog: home_upload::WorkspaceUploadDialog::default(),
         message_drawer_open: false,

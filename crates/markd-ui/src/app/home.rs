@@ -34,7 +34,7 @@ const HOME_NAV_DRIVE_LAST: usize = 10;
 /// 「本地」分组：桌面 / 文稿。
 pub(super) const HOME_NAV_DESKTOP: usize = 11;
 pub(super) const HOME_NAV_DOCUMENTS: usize = 12;
-/// 「云文件」分组下的子页面：云服务器（FTP）/ 光压网盘（占位）。
+/// 「云文件」分组下的子页面：云服务器（FTP）/ 光压网盘（光鸭云盘）。
 const HOME_CLOUD_SUB_FTP: usize = 0;
 const HOME_CLOUD_SUB_DRIVE: usize = 1;
 
@@ -520,33 +520,6 @@ fn cloud_sub_nav_row(
         );
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// 「光压网盘」占位页：目前只展示标题与开发中提示，后续在此接入真实网盘功能。
-fn cloud_drive_page(ui: &mut egui::Ui, theme: &Theme, icons: &mut crate::icons::IconCache) {
-    ui.add_space((ui.available_height() * 0.22).clamp(50.0, 180.0));
-    ui.vertical_centered(|ui| {
-        let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(64.0, 64.0), egui::Sense::hover());
-        ui.painter().rect_filled(
-            icon_rect,
-            egui::CornerRadius::same(16),
-            egui::Color32::from_rgba_unmultiplied(16, 174, 96, 20),
-        );
-        icons.paint_ui(ui, icon_rect.shrink(16.0), "arch:folder-4-line", 32.0, PRIMARY_GREEN);
-        ui.add_space(14.0);
-        ui.label(
-            RichText::new("光压网盘")
-                .size(21.0)
-                .strong()
-                .color(theme.text),
-        );
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new("正在开发中，请稍后")
-                .size(14.0)
-                .color(theme.dim),
-        );
-    });
 }
 
 /// 在「标签」分组行右侧画折叠箭头：展开向下、收起向右。
@@ -1071,6 +1044,7 @@ impl MarkdApp {
             Vec::new()
         };
         let ftp_state = &mut self.home_ftp;
+        let guangya_state = &mut self.home_guangyapan;
         // 云文件里双击 .md 时，无感下载到工作空间（未配置则默认 ~/Markd）。
         let ftp_workspace_dir = workspace::resolve_workspace(self.config.workspace.as_deref());
         let theme = &self.theme;
@@ -1435,7 +1409,7 @@ impl MarkdApp {
                 }
                 if nav == HOME_NAV_CLOUD {
                     if cloud_sub == HOME_CLOUD_SUB_DRIVE {
-                        cloud_drive_page(ui, theme, icons);
+                        home_guangyapan::guangya_page(ui, ctx, theme, icons, guangya_state);
                     } else {
                         home_ftp::ftp_page(
                             ui,

@@ -30,6 +30,7 @@ mod files;
 mod graph;
 mod home;
 mod home_ftp;
+mod home_guangyapan;
 mod home_upload;
 mod lifecycle;
 pub(crate) mod menu;
@@ -847,6 +848,8 @@ pub struct MarkdApp {
     home: bool,
     /// 云文件（FTP）页面的连接与浏览状态。
     home_ftp: home_ftp::FtpUiState,
+    /// 云文件（光压网盘 / 光鸭云盘）页面的连接与浏览状态。
+    home_guangyapan: home_guangyapan::GuangyaUiState,
     /// 首页工作空间列表右键菜单：(目标路径, 弹出位置)。
     workspace_ctx_menu: Option<(PathBuf, egui::Pos2)>,
     /// 工作空间「上传到云服务器」弹窗状态。

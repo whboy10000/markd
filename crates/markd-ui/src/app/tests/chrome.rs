@@ -1002,7 +1002,7 @@ fn ftp_pending_open_opens_document_cleanly() {
     let _ = std::fs::remove_dir_all(&ws);
 }
 
-/// 云文件分组：默认展开两个子项，可点击父行折叠/展开；子项分别切到 FTP 与光压网盘占位页。
+/// 云文件分组：默认展开两个子项，可点击父行折叠/展开；子项分别切到 FTP 与光压网盘页。
 #[test]
 fn home_cloud_fold_toggles_subitems_and_pages() {
     let ctx = egui::Context::default();
@@ -1044,13 +1044,16 @@ fn home_cloud_fold_toggles_subitems_and_pages() {
     assert!(has(&shapes, "光压网盘"), "展开后应显示「光压网盘」子项");
     assert!(has(&shapes, "连接远程服务器"), "默认子页应是 FTP 连接页");
 
-    // 点击「光压网盘」：右侧切到占位页。
+    // 点击「光压网盘」：右侧切到光鸭云盘凭证连接页。
     let pos = text_pos(&shapes, "光压网盘").expect("应有光压网盘子项");
     click(&ctx, &mut app, &mut frame, pos);
     assert_eq!(app.home_nav, 4);
     assert_eq!(app.home_cloud_sub, 1, "应切到光压网盘子页");
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert!(has(&shapes, "正在开发中，请稍后"), "光压网盘应显示占位提示");
+    assert!(has(&shapes, "光压网盘"), "光压网盘页应显示标题");
+    assert!(has(&shapes, "Client ID"), "光压网盘页应显示 Client ID 输入框");
+    assert!(has(&shapes, "Client Secret"), "光压网盘页应显示 Client Secret 输入框");
+    assert!(has(&shapes, "连接云盘"), "光压网盘页应显示连接按钮");
     assert!(!has(&shapes, "连接远程服务器"), "光压网盘页不应显示 FTP 连接页");
 
     // 点击「云服务器」：切回 FTP 页面。
