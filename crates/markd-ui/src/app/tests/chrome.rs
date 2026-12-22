@@ -652,6 +652,56 @@ fn home_view_only_has_actions_search_and_recent_table() {
     }
 }
 
+/// 文件行悬停时整行铺 #F5F5F5 圆角底色；最近与星标页共用同一套行样式。
+#[test]
+fn home_file_row_hover_bg_is_f5f5f5() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let doc = format!("{}/Cargo.toml", env!("CARGO_MANIFEST_DIR"));
+    app.config.recent = vec![doc.clone()];
+    app.config.starred = vec![doc];
+    let mut frame = eframe::Frame::_new_kittest();
+    let want = egui::Color32::from_rgb(245, 245, 245);
+    for nav in [0usize, 1] {
+        app.home_nav = nav;
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        let pos = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text() == "Cargo.toml" && t.pos.y > TITLEBAR_HEIGHT =>
+                {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .expect("文件行应显示文件名");
+        run_real_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        let (shapes, _) = run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        assert!(
+            shapes.iter().any(|cs| matches!(
+                &cs.shape,
+                egui::Shape::Rect(r)
+                    if r.fill == want
+                        && r.rect.contains(pos)
+                        && r.rect.width() >= 500.0
+                        && r.rect.height() >= 28.0
+            )),
+            "第 {nav} 页文件行悬停时应铺 #F5F5F5 整行底色"
+        );
+    }
+}
+
 /// 标签页标题行右侧的加号：点击打开「新建标签」小弹窗，创建后标签保留在「所有标签」与侧栏。
 #[test]
 fn home_tags_plus_opens_new_tag_dialog_and_saves_tag() {

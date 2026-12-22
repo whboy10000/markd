@@ -20,8 +20,11 @@ const STAR_GOLD: egui::Color32 = egui::Color32::from_rgb(245, 166, 35);
 /// 标签页里的标签图标蓝。
 const TAG_BLUE: egui::Color32 = egui::Color32::from_rgb(64, 128, 255);
 
-/// 文件列表行左侧图标尺寸与图标到文件名的间距（pt）。
+/// 文件列表行左侧图标尺寸、行高与图标到文件名的间距（pt）。
 const FILE_ICON_SIZE: f32 = 18.0;
+const FILE_ROW_H: f32 = 22.0;
+/// 字体可见字形中心比逻辑行中心略低约 1pt，图标同步下移以对齐视觉中心。
+const FILE_ICON_OPTICAL_NUDGE: f32 = 1.0;
 const FILE_ICON_GAP: f32 = 8.0;
 
 /// 文件列表行的文件图标：Markdown 使用编译期嵌入的 `markdown.svg` 彩色图标，
@@ -37,6 +40,28 @@ fn paint_file_list_icon(
         icons.paint_color_icon(ui, rect, "arch:markdown");
     } else {
         icons.paint_ui(ui, rect.shrink(1.0), "arch:file-3-line", 16.0, theme.dim);
+    }
+}
+
+/// 文件列表行的悬停底色：浅色主题固定 #F5F5F5，深色主题跟随代码块底色。
+fn file_row_hover_bg(theme: &Theme) -> egui::Color32 {
+    if theme.kind.is_dark() {
+        theme.code_bg
+    } else {
+        egui::Color32::from_rgb(245, 245, 245)
+    }
+}
+
+/// 在文件列表行内容绘制之前铺一层圆角悬停底色，覆盖整行宽度。
+fn paint_file_row_hover(ui: &mut egui::Ui, theme: &Theme) {
+    let cursor = ui.cursor().min;
+    let row_rect = egui::Rect::from_min_size(
+        egui::pos2(cursor.x, cursor.y - 4.0),
+        egui::vec2(ui.available_width(), FILE_ROW_H + 10.0),
+    );
+    if ui.rect_contains_pointer(row_rect) {
+        ui.painter()
+            .rect_filled(row_rect, egui::CornerRadius::same(6), file_row_hover_bg(theme));
     }
 }
 
@@ -442,15 +467,29 @@ fn file_table_header(
             3 => "其他文件",
             _ => "文件类型",
         };
-        egui::ComboBox::from_id_salt(filter_salt)
-            .selected_text(RichText::new(type_text).size(14.0).color(theme.dim))
-            .width(cols.type_w)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(type_filter, 0, "全部文件");
-                ui.selectable_value(type_filter, 1, "本地文件");
-                ui.selectable_value(type_filter, 2, "云盘文件");
-                ui.selectable_value(type_filter, 3, "其他文件");
-            });
+        // 文件类型表头去掉下拉按钮的灰色底盒，只保留文字与箭头，避免在表头里显得突兀。
+        ui.scope(|ui| {
+            let widgets = &mut ui.visuals_mut().widgets;
+            for v in [
+                &mut widgets.inactive,
+                &mut widgets.hovered,
+                &mut widgets.active,
+                &mut widgets.open,
+            ] {
+                v.weak_bg_fill = egui::Color32::TRANSPARENT;
+                v.bg_fill = egui::Color32::TRANSPARENT;
+                v.bg_stroke = egui::Stroke::NONE;
+            }
+            egui::ComboBox::from_id_salt(filter_salt)
+                .selected_text(RichText::new(type_text).size(14.0).color(theme.dim))
+                .width(cols.type_w)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(type_filter, 0, "全部文件");
+                    ui.selectable_value(type_filter, 1, "本地文件");
+                    ui.selectable_value(type_filter, 2, "云盘文件");
+                    ui.selectable_value(type_filter, 3, "其他文件");
+                });
+        });
         left_cell(ui, egui::vec2(cols.location_w, 20.0), |ui| {
             ui.label(RichText::new("文件位置").size(14.0).color(theme.dim));
         });
@@ -550,12 +589,16 @@ fn starred_page(
     for row in &rows {
         let exists = row.path.is_file();
         let color = if exists { theme.text } else { theme.dim };
+        paint_file_row_hover(ui, theme);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = cols.gap;
             ui.add_space(4.0);
             let icon_at = ui.cursor().min;
-            let icon_rect = egui::Rect::from_min_size(
-                icon_at,
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(
+                    icon_at.x + FILE_ICON_SIZE * 0.5,
+                    icon_at.y + FILE_ROW_H * 0.5 + FILE_ICON_OPTICAL_NUDGE,
+                ),
                 egui::vec2(FILE_ICON_SIZE, FILE_ICON_SIZE),
             );
             paint_file_list_icon(ui, theme, icons, icon_rect, &row.name);
@@ -564,9 +607,9 @@ fn starred_page(
             let star_w = 22.0;
             let inner_gap = 4.0;
             let name_text_w = (cell_w - star_w - inner_gap - 2.0).max(50.0);
-            let (name, star_clicked) = left_cell(ui, egui::vec2(cell_w, 22.0), |ui| {
+            let (name, star_clicked) = left_cell(ui, egui::vec2(cell_w, FILE_ROW_H), |ui| {
                 ui.spacing_mut().item_spacing.x = inner_gap;
-                let name = left_cell(ui, egui::vec2(name_text_w, 22.0), |ui| {
+                let name = left_cell(ui, egui::vec2(name_text_w, FILE_ROW_H), |ui| {
                     ui.add(
                         egui::Label::new(RichText::new(&row.name).size(15.0).color(color))
                             .truncate()
@@ -1756,12 +1799,16 @@ impl MarkdApp {
                 }
                 for row in &rows {
                     let exists = row.path.is_file();
+                    paint_file_row_hover(ui, theme);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = cols.gap;
                         ui.add_space(4.0);
                         let icon_at = ui.cursor().min;
-                        let icon_rect = egui::Rect::from_min_size(
-                            icon_at,
+                        let icon_rect = egui::Rect::from_center_size(
+                            egui::pos2(
+                                icon_at.x + FILE_ICON_SIZE * 0.5,
+                                icon_at.y + FILE_ROW_H * 0.5 + FILE_ICON_OPTICAL_NUDGE,
+                            ),
                             egui::vec2(FILE_ICON_SIZE, FILE_ICON_SIZE),
                         );
                         paint_file_list_icon(ui, theme, icons, icon_rect, &row.name);
@@ -1777,11 +1824,11 @@ impl MarkdApp {
                         let path_key = row.path.to_string_lossy().to_string();
                         let is_starred = starred.iter().any(|s| s == &path_key);
                         let (name, star_clicked, tag_clicked) =
-                            left_cell(ui, egui::vec2(cell_w, 22.0), |ui| {
+                            left_cell(ui, egui::vec2(cell_w, FILE_ROW_H), |ui| {
                                 ui.spacing_mut().item_spacing.x = inner_gap;
                                 let name = left_cell(
                                     ui,
-                                    egui::vec2(name_text_w, 22.0),
+                                    egui::vec2(name_text_w, FILE_ROW_H),
                                     |ui| {
                                         ui.add(
                                             egui::Label::new(
@@ -1821,7 +1868,7 @@ impl MarkdApp {
                                             .size(13.0)
                                             .color(theme.dim),
                                     )
-                                    .frame(true),
+                                    .frame(false),
                                 );
                                 let tag_clicked = tag
                                     .on_hover_text("给这个文件添加标签")
