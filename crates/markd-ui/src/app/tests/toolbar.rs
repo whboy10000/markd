@@ -195,7 +195,7 @@ fn toolbar_is_split_by_a_divider_after_reserved_space() {
     let upper_labels: Vec<&str> = shapes
         .iter()
         .filter_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.pos.y > TITLEBAR_HEIGHT && t.pos.y < divider_y + 3.0 => {
+            egui::Shape::Text(t) if t.pos.y > TITLEBAR_HEIGHT && t.pos.y < divider_y => {
                 Some(t.galley.text())
             }
             _ => None,

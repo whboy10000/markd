@@ -79,6 +79,9 @@ pub struct EditorState {
     pub scroll_req: Option<usize>,
     /// true = 把目标块对齐到视口顶部（大纲跳转）；false = 只做最小滚动（新建/换行）。
     pub scroll_top: bool,
+    /// 一键回到文档开头：由主编辑区右下角按钮置位，下一帧滚动区直接把纵向偏移归零。
+    /// 不改 `active` / 光标，只动视口；用一次就清。
+    pub scroll_to_top_req: bool,
     /// 上一帧编辑区滚动区的实际偏移（y）。排版表算的是内容坐标，视口位置只有
     /// ScrollArea 知道；回归测试靠它区分「视口真的滚了」和「块高变了导致的排版位移」。
     pub scroll_offset: f32,

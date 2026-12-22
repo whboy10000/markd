@@ -432,6 +432,8 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:robot-user" => "robot-user.svg",
         // 标题栏文档标签左侧的 Markdown 文件图标。
         "arch:markdown" => "markdown.svg",
+        // 主编辑区右下角的「回到顶部」按钮。
+        "arch:upload-fill" => "upload-fill.svg",
     }
 }
 
@@ -462,6 +464,7 @@ mod tests {
             "arch:terminal-fill",      // 标题栏右上角的终端按钮
             "arch:robot-user",         // 开始选项卡的「AI助手」按钮
             "arch:markdown",           // 标题栏文档标签的 Markdown 图标
+            "arch:upload-fill",        // 主编辑区右下角的「回到顶部」按钮
         ] {
             let bytes =
                 architecture_icon_bytes(key).unwrap_or_else(|| panic!("{key} 应编译期嵌入"));

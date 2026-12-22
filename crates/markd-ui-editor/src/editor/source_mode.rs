@@ -165,9 +165,14 @@ pub(super) fn show_source_mode(
     // 滚动条与混合模式同一套 0.5 cm 实条 + 分隔线 + 光标位置标记；
     // 这里横向也要滚，条按需要显形（见下面 `vbar`）。
     apply_scrollbar_style(ui, theme);
-    let scroll = egui::ScrollArea::both()
+    let mut source_scroll = egui::ScrollArea::both()
         .id_salt("source_scroll")
-        .auto_shrink([false, false])
+        .auto_shrink([false, false]);
+    if state.scroll_to_top_req {
+        source_scroll = source_scroll.scroll_offset(egui::Vec2::ZERO);
+        state.scroll_to_top_req = false;
+    }
+    let scroll = source_scroll
         .show_viewport(ui, |ui, view| {
             // 行号栏占位：与正文同色、无分隔线（VS Code 观感），固定在屏幕上不随内容滚动。
             paint_gutter(ui, theme, gutter_w);

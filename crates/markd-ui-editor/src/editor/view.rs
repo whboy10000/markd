@@ -120,21 +120,21 @@ pub(super) fn source_font_size(theme: &Theme) -> f32 {
     theme.mono
 }
 
-/// 编辑区竖向滚动条宽度：0.5 cm（仓库口径 1 cm ≈ 37.8 pt，与 `app` 里标题栏尺寸的注释同一换算）。
+/// 编辑区竖向滚动条宽度：0.25 cm（仓库口径 1 cm ≈ 37.8 pt，与 `app` 里标题栏尺寸的注释同一换算）。
 ///
 /// egui 默认是 10pt 的浮动条（`ScrollStyle::floating()`）：不占正文宽度，静止时
 /// 底色与滑块的透明度都是 0，要悬停才显形，用户看不出文档有多长、自己滚到哪儿了。
 /// 这里换成常显的实条，并在其上加分隔线与光标位置标记。
-pub(super) const SCROLLBAR_WIDTH: f32 = 0.5 * 37.8;
+pub(super) const SCROLLBAR_WIDTH: f32 = 0.25 * 37.8;
 
 /// 正文与滚动条之间的分隔线宽度。
 pub(super) const SCROLLBAR_DIVIDER: f32 = 1.0;
 
-/// 滑块在轨道内的左右留白：常显轨道仍占 0.5 cm 作为可拖区域，滑块本身收窄成圆润的细条。
-pub(super) const SCROLLBAR_THUMB_INSET: f32 = 5.0;
+/// 滑块在轨道内的左右留白：常显轨道仍占 0.25 cm 作为可拖区域，滑块本身收窄成圆润的细条。
+pub(super) const SCROLLBAR_THUMB_INSET: f32 = 2.5;
 
 /// 滑块在轨道里的圆角半径（收窄后正好是半圆胶囊的两端）。
-pub(super) const SCROLLBAR_THUMB_RADIUS: u8 = 4;
+pub(super) const SCROLLBAR_THUMB_RADIUS: u8 = 2;
 
 /// 光标位置标记的线宽（横穿轨道的一条短横线）。
 pub(super) const SCROLLBAR_MARKER: f32 = 2.0;
@@ -175,6 +175,15 @@ pub(super) fn scrollbar_thumb_color(theme: &Theme, hovered: bool, active: bool) 
     } else {
         theme.dim.lerp_to_gamma(theme.bg, 0.45)
     }
+}
+
+/// 光标位置标记的颜色：用主题的次要文字色向正文色混一点，而不是直接用纯黑/纯白。
+///
+/// 轨道上的短横线只是「当前光标大约在文档哪里」的弱提示，直接拿 `theme.text`
+/// 会在浅色主题里变成一根刺眼的黑杠、在深色主题里变成刺眼的白杠；混入 `theme.dim`
+/// 后两端主题都能保持柔和但仍能与轨道、滑块区分。
+pub(super) fn scrollbar_marker_color(theme: &Theme) -> egui::Color32 {
+    theme.dim.lerp_to_gamma(theme.text, 0.3)
 }
 
 /// 在滚动条那条窄带上画三样东西：滑块的主题色、与正文之间的分隔线、光标在整篇文档里的位置。
@@ -238,8 +247,10 @@ pub(super) fn paint_scrollbar_marks(
     let seg = [egui::pos2(left + 3.0, y), egui::pos2(right - 3.0, y)];
     ui.painter()
         .line_segment(seg, egui::Stroke::new(SCROLLBAR_MARKER_HALO, theme.bg));
-    ui.painter()
-        .line_segment(seg, egui::Stroke::new(SCROLLBAR_MARKER, theme.text));
+    ui.painter().line_segment(
+        seg,
+        egui::Stroke::new(SCROLLBAR_MARKER, scrollbar_marker_color(theme)),
+    );
 }
 
 /// 盖住源码模式横向滚动条的滑块，让它和竖向滑块用同一套主题配色。
@@ -552,13 +563,18 @@ pub fn show_editor(
     // 滚动条样式只改编辑区这一层：设置弹窗、侧栏、终端仍用 egui 的浮动细条。
     apply_scrollbar_style(ui, theme);
 
-    let scroll_out = egui::ScrollArea::vertical()
+    let mut editor_scroll = egui::ScrollArea::vertical()
         .id_salt("editor_scroll")
         .auto_shrink([false, false])
         // 实条宽度从第一帧就要占满：默认 VisibleWhenNeeded 下 egui 会把滑块出现
         // 做成动画（show_bars_factor 0→1），正文可用宽度逐帧变窄，而排版表按宽度
         // 指纹整篇作废重测——滚动请求恰好落在那几帧就再也不会到位。
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
+    if state.scroll_to_top_req {
+        editor_scroll = editor_scroll.vertical_scroll_offset(0.0);
+        state.scroll_to_top_req = false;
+    }
+    let scroll_out = editor_scroll
         // `show_viewport` 而不是 `show`：回调里能拿到「内容坐标系中的视口矩形」，
         // 于是可以只排版看得见的那几十块。帧成本原先与块数成正比
         // （实测每块约 23µs：1000 万字 24 万块 → 静置一帧 5.7s、首帧 13.9s），

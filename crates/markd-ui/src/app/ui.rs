@@ -589,6 +589,8 @@ impl MarkdApp {
     /// 菜单栏下方的格式工具条。
     pub(super) fn toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.style_mut().interaction.selectable_labels = false;
+        // 两段固定高度（选项卡行 + 按钮区）要严丝合缝拼满 104pt，不留默认纵向 item_spacing。
+        ui.spacing_mut().item_spacing.y = 0.0;
         let mut chosen: Option<Command> = None;
         let mut chosen_tpl: Option<&'static str> = None;
         // 没有业务的占位按钮（当前只有「工具」页两个比对入口）也要算一次

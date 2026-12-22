@@ -70,6 +70,18 @@ const HOME_NAV_SECTIONS: &[NavSection] = &[
         items: &[("folder", "桌面"), ("folder", "文稿")],
     },
 ];
+/// 主界面左侧导航行右缘与悬浮滚动条之间保留的空隙（pt）。
+///
+/// 滚动条是浮在内容上的（`floating_allocated_width = 0`），内容宽度会一直铺到
+/// 滚动条底下；悬停/选中的圆角背景盒子若按满宽画，右边就会和滚动轮贴在一起。
+/// 留出这段空隙，背景盒子与滚动条之间有清楚的分离感。
+const NAV_SCROLLBAR_GUTTER: f32 = 12.0;
+
+/// 导航行宽度：可用宽度扣掉右侧给悬浮滚动条留的空隙。
+fn nav_row_width(available: f32) -> f32 {
+    (available - NAV_SCROLLBAR_GUTTER).max(0.0)
+}
+
 /// 画一个侧栏导航行：左侧线性图标 + 文案，整行可点。
 /// 选中态铺浅底、图标转主色绿（参考图里选中项的样子）。
 fn nav_row(
@@ -1196,7 +1208,7 @@ impl MarkdApp {
                         ui.add_space(2.0);
                     }
                     for (icon, label) in section.items {
-                        let row_w = ui.available_width();
+                        let row_w = nav_row_width(ui.available_width());
                         let selected =
                             nav == idx && (*label != "标签" || tag_filter.is_none());
                         let resp = nav_row(

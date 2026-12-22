@@ -1,4 +1,4 @@
-//! 编辑区滚动条：0.5 cm 实条、与正文之间的分隔线、光标位置标记。
+//! 编辑区滚动条：0.25 cm 实条、与正文之间的分隔线、光标位置标记。
 //!
 //! 判据全部取自本帧真实画出来的形状（轨道矩形、两条线段），不去读 egui 内部状态：
 //! 宽度写没写进去、分隔线有没有贴住正文右缘、标记跟不跟着光标走，都只看像素。
@@ -40,13 +40,13 @@ fn filled_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
         .collect()
 }
 
-/// 滚动条轨道：贴在编辑区右缘、宽 18.9 pt（0.5 cm）的那个矩形。
+/// 滚动条轨道：贴在编辑区右缘、宽 9.45 pt（0.25 cm）的那个矩形。
 ///
 /// 宽度这里写死像素数而不是引用常量：常量改了但没落到绘制上，这条得红。
 fn track(shapes: &[egui::epaint::ClippedShape]) -> Option<egui::Rect> {
     filled_rects(shapes)
         .into_iter()
-        .find(|r| (r.width() - 18.9).abs() < 0.01 && r.right() > 780.0)
+        .find(|r| (r.width() - 9.45).abs() < 0.01 && r.right() > 780.0)
 }
 
 /// 这条带子里画出来的矩形（几何、底色、圆角）：满宽的是轨道，收窄的是滑块。
@@ -58,7 +58,7 @@ fn strip_paint(
         .filter_map(|c| match &c.shape {
             egui::Shape::Rect(r)
                 if r.stroke.width == 0.0
-                    && r.rect.width() >= 8.0
+                    && r.rect.width() >= 4.0
                     && r.rect.width() <= 19.0
                     && r.rect.right() > 780.0
                     && r.rect.left() > 760.0 =>
@@ -94,12 +94,12 @@ fn strip(shapes: &[egui::epaint::ClippedShape]) -> Strip {
     let track = layers
         .iter()
         .rev()
-        .find(|l| (l.0.width() - 18.9).abs() < 0.05)
+        .find(|l| (l.0.width() - 9.45).abs() < 0.05)
         .expect("找不到满宽轨道层");
     let thumb = layers
         .iter()
         .rev()
-        .find(|l| (l.0.width() - (18.9 - 2.0 * SCROLLBAR_THUMB_INSET)).abs() < 0.05)
+        .find(|l| (l.0.width() - (9.45 - 2.0 * SCROLLBAR_THUMB_INSET)).abs() < 0.05)
         .expect("找不到收窄后的滑块层");
     Strip {
         track: track.1,
@@ -268,18 +268,18 @@ fn list_doc(items: usize) -> String {
     (0..items).map(|i| format!("- 条目 {i}\n")).collect()
 }
 
-/// 宽度是 0.5 cm：仓库口径 1 cm ≈ 37.8 pt（与 `app` 里标题栏尺寸的注释同一换算）。
+/// 宽度是 0.25 cm：仓库口径 1 cm ≈ 37.8 pt（与 `app` 里标题栏尺寸的注释同一换算）。
 /// 定值写死，谁改口径就得连带改这条断言，不许悄悄滑回 egui 默认的细条。
 #[test]
-fn scrollbar_width_is_half_a_centimetre() {
-    assert_eq!(SCROLLBAR_WIDTH, 0.5 * 37.8);
-    assert_eq!(SCROLLBAR_WIDTH, 18.9);
+fn scrollbar_width_is_a_quarter_centimetre() {
+    assert_eq!(SCROLLBAR_WIDTH, 0.25 * 37.8);
+    assert_eq!(SCROLLBAR_WIDTH, 9.45);
     assert_eq!(SCROLLBAR_DIVIDER, 1.0);
     assert_eq!(SCROLLBAR_MARKER, 2.0);
     assert_eq!(SCROLLBAR_MARKER_HALO, 4.0);
 }
 
-/// 长文档：轨道真的按 0.5 cm 画出来，而且从第一帧起宽度不变。
+/// 长文档：轨道真的按 0.25 cm 画出来，而且从第一帧起宽度不变。
 ///
 /// 默认 `VisibleWhenNeeded` 会把滚动条的出现做成宽度动画，正文可用宽度逐帧变窄，
 /// 排版表按宽度指纹整篇作废重测，落在那几帧的跳转请求就再也到不了位。
@@ -291,7 +291,7 @@ fn track_is_wide_and_never_changes_width() {
     for no in 1..=8 {
         b.frame(vec![]);
         let t = track(&b.shapes)
-            .unwrap_or_else(|| panic!("第 {no} 帧就该画出 18.9 宽的轨道，实测 {widths:?}"));
+            .unwrap_or_else(|| panic!("第 {no} 帧就该画出 9.45 宽的轨道，实测 {widths:?}"));
         assert!(
             (t.width() - SCROLLBAR_WIDTH).abs() < 0.01,
             "第 {no} 帧轨道宽 {}，和 {} 对不上",
@@ -396,7 +396,7 @@ fn source_mode_has_the_same_track_and_marker() {
     let mut b = Bar::source(&list_doc(400), 0);
     // 源码模式的条按需要显形，等动画长满再量。
     b.idle(20);
-    let t = track(&b.shapes).expect("源码模式应画出 0.5 cm 轨道");
+    let t = track(&b.shapes).expect("源码模式应画出 0.25 cm 轨道");
     let m = marker(&b.shapes, t).expect("源码模式轨道上应有光标标记");
     let s = strip(&b.shapes);
     assert_eq!(
@@ -479,7 +479,15 @@ fn marker_is_outlined_so_it_contrasts_with_track_and_thumb() {
                 && (s.a.y - core.a.y).abs() < 0.01
         })
         .expect("标记该有一圈 4 pt 的光晕，少画一遍就可能在深轨道上消失");
-    assert_eq!(core.color, b.theme.text, "核心用正文色");
+    assert_eq!(
+        core.color,
+        scrollbar_marker_color(&b.theme),
+        "核心用主题混出的柔和标记色"
+    );
+    assert_ne!(
+        core.color, b.theme.text,
+        "光标标记不应直接使用刺眼的纯黑/纯白正文色"
+    );
     assert_eq!(
         halo.color, b.theme.bg,
         "光晕用纸色：深色轨道与浅色滑块都要有对比"
@@ -646,7 +654,7 @@ fn marker_stays_visible_over_track_and_thumb() {
 fn thumb_is_an_inset_pill_inside_track() {
     let mut b = Bar::new(&list_doc(400), 55);
     let s = strip(&b.shapes);
-    let expect_w = 18.9 - 2.0 * SCROLLBAR_THUMB_INSET;
+    let expect_w = 9.45 - 2.0 * SCROLLBAR_THUMB_INSET;
     assert!(
         (s.thumb_rect.width() - expect_w).abs() < 0.05,
         "滑块宽 {}, 应为 {expect_w}",
@@ -772,7 +780,7 @@ fn divider_is_flush_with_the_strip() {
     }
 }
 
-/// 横向滚动条那条窄带：贴视口底边、高约 18.9pt（被窗口底部裁到实际高度）、
+/// 横向滚动条那条窄带：贴视口底边、高约 9.45pt（被窗口底部裁到实际高度）、
 /// x 覆盖内容宽度。从本帧形状里还原：满宽轨道与主题色胶囊滑块。
 #[derive(Debug)]
 struct HStrip {

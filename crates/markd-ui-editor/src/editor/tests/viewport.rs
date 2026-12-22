@@ -427,3 +427,30 @@ fn line_numbers_match_the_source_after_culling() {
         );
     }
 }
+
+
+/// 一键回到顶部请求：视口直接回到文档第一行，且不改活动块/光标。
+#[test]
+fn scroll_to_top_request_returns_to_first_line() {
+    let mut v = View::new(&list_doc(400, |_| "正文".to_string()));
+    for _ in 0..3 {
+        v.frame(vec![], 0.0);
+    }
+    v.jump_to(300, "条目 300");
+    v.state.active = 300;
+    assert!(v.state.scroll_offset > 100.0, "前提：应已滚到文档中后段");
+    v.state.scroll_to_top_req = true;
+    let _ = v.frame(vec![], 0.0);
+    let texts = v.frame(vec![], 0.0);
+    assert!(
+        rect_of(&texts, "条目 0").is_some(),
+        "回到顶部后应能重新看到第一行"
+    );
+    assert!(
+        v.state.scroll_offset.abs() < 1.0,
+        "回到顶部后滚动偏移应归零，实际 {}",
+        v.state.scroll_offset
+    );
+    assert_eq!(v.state.active, 300, "回到顶部只动视口，不应改活动块");
+    assert!(!v.state.scroll_to_top_req, "请求用一次就应清掉");
+}

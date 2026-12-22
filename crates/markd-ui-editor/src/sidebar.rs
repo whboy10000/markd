@@ -150,6 +150,22 @@ fn outline_visibility(outline: &[OutlineItem], folded: &HashSet<usize>) -> Vec<b
     vis
 }
 
+/// 大纲滚动条跟随主题：默认 egui 滚动条会取近似纯黑的控件前景色（拖动时更黑），
+/// 在浅色主题里像一根突兀的黑条。这里与主界面侧栏用同一套口径：轨道用卡片底色，
+/// 滑块按 `theme.dim` 的透明度分静止 / 悬停 / 拖动三档，拖动时也只是柔和的灰色。
+fn apply_outline_scroll_style(ui: &mut egui::Ui, theme: &Theme) {
+    let visuals = ui.visuals_mut();
+    visuals.extreme_bg_color = theme.bg;
+    visuals.widgets.inactive.fg_stroke.color = theme.dim.gamma_multiply(0.32);
+    visuals.widgets.hovered.fg_stroke.color = theme.dim.gamma_multiply(0.55);
+    visuals.widgets.active.fg_stroke.color = theme.dim.gamma_multiply(0.75);
+    let scroll = &mut ui.spacing_mut().scroll;
+    scroll.floating = true;
+    scroll.floating_width = 3.0;
+    scroll.bar_width = 8.0;
+    scroll.floating_allocated_width = 0.0;
+}
+
 /// 大纲面板：只排版视口内的行。
 ///
 /// 1000 万字的文档有 6000+ 个标题，逐行全量排版实测一帧 23.5ms
@@ -191,6 +207,7 @@ pub fn outline_panel(
         .text_style_height(&egui::TextStyle::Body)
         .max(arrow_box)
         .max(theme.body);
+    apply_outline_scroll_style(ui, theme);
     egui::ScrollArea::vertical().show_rows(ui, row_h, rows.len(), |ui, range| {
         for &i in &rows[range] {
             let item = &outline[i];
@@ -288,6 +305,48 @@ mod tests {
             title: title.to_string(),
             block,
         }
+    }
+
+    /// 大纲滚动条必须走主题色：轨道用卡片底色，静止/悬停/拖动三档滑块都由
+    /// `theme.dim` 的透明度推导，不能落回 egui 默认的近黑前景色。
+    #[test]
+    fn outline_scrollbar_uses_theme_colors() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::get(crate::theme::ThemeKind::Light);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(220.0, 260.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                apply_outline_scroll_style(ui, &theme);
+                let visuals = ui.visuals();
+                assert_eq!(visuals.extreme_bg_color, theme.bg);
+                assert_eq!(
+                    visuals.widgets.inactive.fg_stroke.color,
+                    theme.dim.gamma_multiply(0.32)
+                );
+                assert_eq!(
+                    visuals.widgets.hovered.fg_stroke.color,
+                    theme.dim.gamma_multiply(0.55)
+                );
+                assert_eq!(
+                    visuals.widgets.active.fg_stroke.color,
+                    theme.dim.gamma_multiply(0.75)
+                );
+                assert_ne!(
+                    visuals.widgets.active.fg_stroke.color,
+                    egui::Color32::BLACK,
+                    "拖动中的滑块不应是纯黑"
+                );
+                assert!(ui.spacing().scroll.floating);
+                assert_eq!(ui.spacing().scroll.floating_width, 3.0);
+            },
+        );
+        out.textures_delta.clear();
     }
 
     /// 折叠某个标题后，它的所有下级条目都隐藏，其余条目照常显示。

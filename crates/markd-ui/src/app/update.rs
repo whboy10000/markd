@@ -124,11 +124,45 @@ impl eframe::App for MarkdApp {
                 TOOLBAR_HEIGHT
             };
             // 工具条底色与活动标签/正文一致（theme.bg），活动标签才能与其无缝相接。
-            let toolbar_frame = egui::Frame::side_top_panel(&root_ui.style()).fill(self.theme.bg);
-            egui::Panel::top("toolbar")
+            // 做成与侧栏/编辑区一致的圆角卡片；底部外留白为 0，下缘与主编辑区卡片顶边
+            // 正好落在同一条线上（共用一条分隔线，不再出现两条平行线）。
+            // Frame 的 stroke 会把外框多撑 2px，因此描边不交给 Frame，而是在画完面板后
+            // 贴着卡片矩形补一圈 Inside 描边，卡片高度才能严格等于 TOOLBAR_HEIGHT。
+            let toolbar_frame = egui::Frame::side_top_panel(&root_ui.style())
+                .fill(self.theme.bg)
+                .corner_radius(egui::CornerRadius::same(8))
+                // 上下内/外留白都压到 0：工具条固定高度 104pt 原样落入卡片，
+                // 卡片下缘才不会越过工具条面板高度、与主编辑区顶边重叠。
+                .inner_margin(egui::Margin {
+                    left: 8,
+                    right: 8,
+                    top: 0,
+                    bottom: 0,
+                })
+                .outer_margin(egui::Margin {
+                    left: 4,
+                    right: 4,
+                    top: 0,
+                    bottom: 0,
+                })
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 1],
+                    blur: 6,
+                    spread: 0,
+                    color: egui::Color32::from_black_alpha(20),
+                });
+            let toolbar_panel = egui::Panel::top("toolbar")
                 .exact_size(toolbar_h)
+                .show_separator_line(false)
                 .frame(toolbar_frame)
                 .show(&mut *root_ui, |ui| self.toolbar(ui, &ctx2));
+            let toolbar_rect = toolbar_panel.response.rect;
+            root_ui.painter().rect_stroke(
+                toolbar_rect,
+                egui::CornerRadius::same(8),
+                egui::Stroke::new(1.0, self.theme.border),
+                egui::StrokeKind::Inside,
+            );
         }
         // bottom 必须先于 left 声明：bottom 只收窄父 Ui 的 y 轴，此时 x 仍是整窗宽度，
         // 状态栏才能横跨整个窗口；若放在 left 之后，x 起点会被推到侧栏右缘而只剩中央区域。
@@ -168,13 +202,34 @@ impl eframe::App for MarkdApp {
             let width = sidebar_width_for(&self.config, self.side_tab);
             let panel = egui::Panel::left("sidebar")
                 .resizable(false)
-                .show_separator_line(true)
-                // 右边距为 0：滚动条紧贴侧栏分隔线，视觉上和那条线重合
+                // 不再画 Panel 自带的一条到底的直角分隔线，改由圆角卡片描边。
+                .show_separator_line(false)
+                // 外侧留 4pt 呼吸缝 + 8pt 圆角 + 细描边/轻阴影：大纲与文件树的四角都柔和收圆。
                 // 底色显式用 theme.bg：Frame::NONE 是透明的，会露出窗口清屏色（近黑），
                 // 暗色主题下侧栏/大纲就会比编辑区黑一截。
                 .frame(
                     egui::Frame::NONE
                         .fill(self.theme.bg)
+                        .stroke(egui::Stroke::new(1.0, self.theme.border))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        // 右侧外留白收为 0：与主编辑区左侧的 4pt 合成 4pt 间距，
+                        // 两个盒子的距离比原来（4+4=8pt）收窄一半。
+                        .outer_margin(egui::Margin {
+                            // 左侧贴住窗口左缘：侧栏/大纲卡片的左边框线与容器左边框重合。
+                            left: 0,
+                            right: 0,
+                            // 上缘同样上移 1pt：1pt 描边与工具条下缘的描边完全重叠，
+                            // 共用边线只有一条 1pt 细线，不会叠成 2pt 粗线。
+                            top: -1,
+                            // -1 抵消 Frame 描边占掉的 1pt，让卡片下缘正好贴到状态栏上缘的线上。
+                            bottom: -1,
+                        })
+                        .shadow(egui::epaint::Shadow {
+                            offset: [0, 1],
+                            blur: 6,
+                            spread: 0,
+                            color: egui::Color32::from_black_alpha(20),
+                        })
                         .inner_margin(egui::Margin {
                             left: 8,
                             right: 0,
@@ -220,10 +275,27 @@ impl eframe::App for MarkdApp {
             let width = self.config.ai_panel_width.clamp(AI_PANEL_MIN_WIDTH, max_width);
             let panel = egui::Panel::right("ai_panel")
                 .resizable(false)
-                .show_separator_line(true)
+                // 与左侧大纲、主编辑区保持同一套圆角卡片语言。
+                .show_separator_line(false)
                 .frame(
                     egui::Frame::NONE
                         .fill(self.theme.bg)
+                        .stroke(egui::Stroke::new(1.0, self.theme.border))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .outer_margin(egui::Margin {
+                            left: 4,
+                            right: 4,
+                            // 上缘上移 1pt，让 1pt 描边与工具条下缘描边重合为一条细线。
+                            top: -1,
+                            // -1 抵消 Frame 描边占掉的 1pt，让卡片下缘正好贴到状态栏上缘的线上。
+                            bottom: -1,
+                        })
+                        .shadow(egui::epaint::Shadow {
+                            offset: [0, 1],
+                            blur: 6,
+                            spread: 0,
+                            color: egui::Color32::from_black_alpha(20),
+                        })
                         .inner_margin(egui::Margin {
                             left: 12,
                             right: 12,
@@ -235,10 +307,10 @@ impl eframe::App for MarkdApp {
                 .show(&mut *root_ui, |ui| self.ai_panel(ui));
 
             let r = panel.response.rect;
-            // 把手骑在面板左缘，左右各 4pt：比内置细线更好点中，也不挡输入框。
+            // 把手骑在卡片左缘（外留白 4pt 之后），左右各 4pt：比内置细线更好点中，也不挡输入框。
             let handle = egui::Rect::from_min_max(
-                egui::pos2(r.min.x - 4.0, r.min.y),
-                egui::pos2(r.min.x + 4.0, r.max.y),
+                egui::pos2(r.min.x, r.min.y),
+                egui::pos2(r.min.x + 8.0, r.max.y),
             );
             #[allow(deprecated)]
             let resize_id = egui::Id::new("ai_panel_resize");
@@ -266,7 +338,30 @@ impl eframe::App for MarkdApp {
         let show_home = self.home;
         // CentralPanel 默认填充 panel_fill（浅色 #F3F3F3），编辑区应是正文色：
         // 复现 egui 0.37 Frame::central_panel（inner_margin 8），仅把底色换成 theme.bg（浅色 #FFFFFF）。
-        let central_frame = egui::Frame::new().inner_margin(8).fill(self.theme.bg);
+        // 编辑态再做成与左侧大纲一致的圆角卡片（外侧 4pt 留白 + 8pt 圆角 + 细描边/轻阴影）；
+        // 主界面保持原来的整块布局，不受影响。
+        let mut central_frame = egui::Frame::new().inner_margin(8).fill(self.theme.bg);
+        if !show_home {
+            central_frame = central_frame
+                .stroke(egui::Stroke::new(1.0, self.theme.border))
+                .corner_radius(egui::CornerRadius::same(8))
+                .outer_margin(egui::Margin {
+                    // 有左侧栏时只留 2pt 缝隙（原 4pt），与大纲/文件栏贴得更近；
+                    // 没有侧栏时保持 4pt 窗外留白，不贴边。
+                    left: if self.config.show_sidebar { 2 } else { 4 },
+                    right: 4,
+                    // 上缘上移 1pt，让 1pt 描边与工具条下缘描边重合为一条细线。
+                    top: -1,
+                    // -1 抵消 Frame 描边占掉的 1pt，让卡片下缘正好贴到状态栏上缘的线上。
+                    bottom: -1,
+                })
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 1],
+                    blur: 6,
+                    spread: 0,
+                    color: egui::Color32::from_black_alpha(20),
+                });
+        }
         let (event, actions, home_act) = egui::CentralPanel::default()
             .frame(central_frame)
             .show(&mut *root_ui, |ui| {
@@ -299,6 +394,14 @@ impl eframe::App for MarkdApp {
                     tab_key,
                     &mut actions,
                 );
+                if super::paint::back_to_top_button(
+                    &ctx,
+                    ui.max_rect(),
+                    &self.theme,
+                    &mut self.icons,
+                ) {
+                    self.editor.scroll_to_top_req = true;
+                }
                 (ev, actions, None)
             })
             .inner;

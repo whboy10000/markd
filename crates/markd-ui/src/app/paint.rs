@@ -1817,3 +1817,60 @@ mod tests {
         out.textures_delta.clear();
     }
 }
+
+/// 主编辑区右下角的「回到顶部」悬浮按钮尺寸（pt）。
+pub(super) const BACK_TO_TOP_SIZE: f32 = 34.0;
+
+/// 在主编辑区右下角画一个悬浮的「回到顶部」按钮。
+///
+/// 用独立的 Foreground 图层盖在编辑区上，避免点击穿透到正文里落光标；
+/// 图标走编译期嵌入的 `upload-fill.svg`（`IconCache::paint_ui` 单色 tint）。
+/// 位置相对正文内容区右下角留出空隙，不会压到右侧/底部滚动条。
+pub(super) fn back_to_top_button(
+    ctx: &egui::Context,
+    content_rect: egui::Rect,
+    theme: &Theme,
+    icons: &mut crate::icons::IconCache,
+) -> bool {
+    const MARGIN_RIGHT: f32 = 20.0;
+    const MARGIN_BOTTOM: f32 = 16.0;
+    let pos = egui::pos2(
+        content_rect.right() - MARGIN_RIGHT - BACK_TO_TOP_SIZE,
+        content_rect.bottom() - MARGIN_BOTTOM - BACK_TO_TOP_SIZE,
+    );
+    let mut clicked = false;
+    egui::Area::new(egui::Id::unique("editor_back_to_top"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(
+                egui::vec2(BACK_TO_TOP_SIZE, BACK_TO_TOP_SIZE),
+                egui::Sense::click(),
+            );
+            if ui.is_rect_visible(rect) {
+                let hover = resp.hovered();
+                let fill = if hover {
+                    theme.dim.gamma_multiply(0.14)
+                } else {
+                    theme.panel
+                };
+                let tint = if hover { theme.text } else { theme.dim };
+                let painter = ui.painter();
+                painter.rect_filled(rect, egui::CornerRadius::same(10), fill);
+                painter.rect_stroke(
+                    rect,
+                    egui::CornerRadius::same(10),
+                    egui::Stroke::new(1.0, theme.border),
+                    egui::StrokeKind::Inside,
+                );
+                icons.paint_ui(ui, rect, "arch:upload-fill", 18.0, tint);
+            }
+            let resp = resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("回到顶部");
+            if resp.clicked() {
+                clicked = true;
+            }
+        });
+    clicked
+}

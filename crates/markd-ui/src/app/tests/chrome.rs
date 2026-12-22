@@ -1182,3 +1182,444 @@ fn terminal_titlebar_button_hover_bg_is_e9e9e9() {
         "终端按钮悬停底色应为 #E9E9E9"
     );
 }
+
+
+/// 文章大纲侧栏容器应有圆角与圆角描边，而不是直角矩形。
+#[test]
+fn outline_sidebar_card_has_rounded_corners() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("# 一章\n## 小节", None);
+    app.outline = app.doc.outline();
+    app.config.show_sidebar = true;
+    app.config.show_outline = true;
+    app.side_tab = SideTab::Outline;
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    fn find_card(shape: &egui::Shape) -> bool {
+        match shape {
+            egui::Shape::Rect(r) => {
+                r.rect.width() > 240.0
+                    && r.rect.height() > 500.0
+                    && r.rect.top() < 400.0
+                    && r.corner_radius.nw >= 8
+                    && r.corner_radius.ne >= 8
+                    && r.corner_radius.sw >= 8
+                    && r.corner_radius.se >= 8
+            }
+            egui::Shape::Vec(v) => v.iter().any(find_card),
+            _ => false,
+        }
+    }
+    assert!(
+        shapes.iter().any(|cs| find_card(&cs.shape)),
+        "大纲面板应是四角带 8pt 圆角的卡片（不得为直角）"
+    );
+}
+
+
+/// 主编辑区容器四角应为 8pt 圆角卡片，与左侧大纲/文件侧栏保持同一套圆角语言。
+#[test]
+fn main_editor_card_has_rounded_corners() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("# 标题\n正文", None);
+    app.outline = app.doc.outline();
+    app.config.show_sidebar = false;
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    fn find_editor_card(shape: &egui::Shape) -> bool {
+        match shape {
+            egui::Shape::Rect(r) => {
+                r.rect.width() > 500.0
+                    && r.rect.height() > 500.0
+                    && r.rect.top() < 400.0
+                    && r.corner_radius.nw >= 8
+                    && r.corner_radius.ne >= 8
+                    && r.corner_radius.sw >= 8
+                    && r.corner_radius.se >= 8
+            }
+            egui::Shape::Vec(v) => v.iter().any(find_editor_card),
+            _ => false,
+        }
+    }
+    assert!(
+        shapes.iter().any(|cs| find_editor_card(&cs.shape)),
+        "主编辑区应是四角带 8pt 圆角的卡片（不得为直角）"
+    );
+}
+
+
+/// 右侧 AI 助手侧栏也应是 8pt 圆角卡片，而不是直角面板。
+#[test]
+fn ai_panel_card_has_rounded_corners() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.ai_panel_open = true;
+    app.ai_focus = false;
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    fn find_ai_card(shape: &egui::Shape) -> bool {
+        match shape {
+            egui::Shape::Rect(r) => {
+                r.rect.width() > 220.0
+                    && r.rect.width() < 500.0
+                    && r.rect.height() > 500.0
+                    && r.rect.top() < 400.0
+                    && r.rect.left() > 600.0
+                    && r.corner_radius.nw >= 8
+                    && r.corner_radius.ne >= 8
+                    && r.corner_radius.sw >= 8
+                    && r.corner_radius.se >= 8
+            }
+            egui::Shape::Vec(v) => v.iter().any(find_ai_card),
+            _ => false,
+        }
+    }
+    assert!(
+        shapes.iter().any(|cs| find_ai_card(&cs.shape)),
+        "AI 助手侧栏应是四角带 8pt 圆角的卡片（不得为直角）"
+    );
+}
+
+
+/// 工具条应是圆角卡片，且下缘与主编辑区上缘共用同一条线（无垂直缝隙）。
+#[test]
+fn toolbar_card_is_rounded_and_shares_edge_with_editor() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("# 标题\n正文", None);
+    app.outline = app.doc.outline();
+    app.config.show_sidebar = false;
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    fn collect_cards(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+        match shape {
+            egui::Shape::Rect(r) => out.push(r.clone()),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect_cards(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut rects = Vec::new();
+    for cs in &shapes {
+        collect_cards(&cs.shape, &mut rects);
+    }
+    let rounded = |r: &egui::epaint::RectShape| {
+        r.corner_radius.nw >= 8
+            && r.corner_radius.ne >= 8
+            && r.corner_radius.sw >= 8
+            && r.corner_radius.se >= 8
+    };
+    let toolbar = rects
+        .iter()
+        .find(|r| r.rect.width() > 1000.0 && (90.0..=105.0).contains(&r.rect.height()))
+        .expect("应画出全宽工具条卡片");
+    assert!(rounded(toolbar), "工具条四角应为圆角");
+    let editor = rects
+        .iter()
+        .find(|r| r.rect.width() > 500.0 && r.rect.height() > 400.0 && r.rect.top() > 100.0)
+        .expect("应画出主编辑区卡片");
+    assert!(rounded(editor), "主编辑区四角应为圆角");
+    // 主编辑区卡片上缘比工具条下缘高 1pt，两张卡的 1pt 描边正好落在同一条带上，
+    // 共用边线只有一条 1pt 细线，而不是两条描边并排的 2pt 粗线。
+    assert!(
+        (toolbar.rect.bottom() - editor.rect.top() - 1.0).abs() < 0.01,
+        "编辑区上缘描边应与工具条下缘描边完全重叠（高 1pt）：toolbar.bottom={} editor.top={}",
+        toolbar.rect.bottom(),
+        editor.rect.top()
+    );
+}
+
+
+/// 主编辑区卡片下缘应与底部状态栏上缘共用一条线，不出现两条平行线。
+#[test]
+fn editor_card_shares_bottom_line_with_statusbar() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("# 标题\n正文", None);
+    app.outline = app.doc.outline();
+    app.config.show_sidebar = false;
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    fn collect_rects(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+        match shape {
+            egui::Shape::Rect(r) => out.push(r.clone()),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect_rects(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut rects = Vec::new();
+    for cs in &shapes {
+        collect_rects(&cs.shape, &mut rects);
+    }
+    let editor = rects
+        .iter()
+        .find(|r| {
+            r.rect.width() > 500.0
+                && r.rect.height() > 400.0
+                && r.stroke.width > 0.5
+                && r.corner_radius.nw >= 8
+        })
+        .expect("应画出主编辑区圆角卡片");
+    let status_top = rects
+        .iter()
+        .filter(|r| r.rect.width() > 1000.0 && r.rect.top() > 700.0 && r.rect.height() < 60.0)
+        .map(|r| r.rect.top())
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        (editor.rect.bottom() - status_top).abs() < 0.01,
+        "编辑区下缘应贴住状态栏上缘：editor.bottom={} statusbar.top={status_top}",
+        editor.rect.bottom()
+    );
+}
+
+
+/// 左侧大纲卡片与主编辑区卡片之间的横向间距应收窄为 4pt（原 8pt）。
+#[test]
+fn sidebar_and_editor_gap_is_compact() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("# 一章\n## 小节", None);
+    app.outline = app.doc.outline();
+    app.config.show_sidebar = true;
+    app.config.show_outline = true;
+    app.side_tab = SideTab::Outline;
+    app.config.show_toolbar = true;
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    fn collect_rects(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+        match shape {
+            egui::Shape::Rect(r) => out.push(r.clone()),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect_rects(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut rects = Vec::new();
+    for cs in &shapes {
+        collect_rects(&cs.shape, &mut rects);
+    }
+    let cards: Vec<_> = rects
+        .iter()
+        .filter(|r| {
+            r.stroke.width > 0.5
+                && r.rect.height() > 400.0
+                && r.rect.top() > 100.0
+                && r.corner_radius.nw >= 8
+        })
+        .collect();
+    let sidebar = cards
+        .iter()
+        .find(|r| r.rect.left() < 20.0 && r.rect.width() < 500.0)
+        .expect("应画出左侧大纲卡片");
+    let editor = cards
+        .iter()
+        .find(|r| r.rect.width() > 500.0)
+        .expect("应画出主编辑区卡片");
+    let gap = editor.rect.left() - sidebar.rect.right();
+    assert!(
+        (1.0..=3.0).contains(&gap),
+        "大纲与主编辑区卡片间距应进一步收窄到约 2pt，实际 {gap}"
+    );
+    assert!(
+        sidebar.rect.left().abs() < 0.5,
+        "大纲卡片左侧边线应与窗口左侧边框重合，实际 left={}",
+        sidebar.rect.left()
+    );
+}
+
+/// 主界面左侧导航项的背景盒子右侧要给悬浮滚动条留出空隙，不能与滚动轮贴在一起。
+#[test]
+fn home_nav_row_keeps_gap_from_floating_scrollbar() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = true;
+    app.home_nav = 1; // 「星标」：选中态会画出圆角背景盒子
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    fn rects(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+        match shape {
+            egui::Shape::Rect(r) => out.push(r.clone()),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    rects(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut all = Vec::new();
+    for cs in &shapes {
+        rects(&cs.shape, &mut all);
+    }
+    let star_label = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "星标" && t.pos.y > TITLEBAR_HEIGHT => {
+                Some(t.pos)
+            }
+            _ => None,
+        })
+        .expect("左侧导航应有「星标」项");
+    let row = all
+        .iter()
+        .find(|r| {
+            r.stroke.width == 0.0
+                && r.corner_radius.nw == 6
+                && (r.rect.height() - 30.0).abs() < 0.5
+                && r.rect.left() < star_label.x
+                && r.rect.right() > star_label.x
+                && (r.rect.top()..=r.rect.bottom()).contains(&star_label.y)
+        })
+        .expect("选中的导航项应画出圆角背景盒子");
+    let card = all
+        .iter()
+        .find(|r| {
+            r.stroke.width > 0.5
+                && r.corner_radius.nw == 8
+                && r.rect.left() < 30.0
+                && r.rect.width() < 500.0
+                && r.rect.height() > 200.0
+        })
+        .expect("主界面左侧应有圆角卡片边框");
+    let pad = markd_platform::display::cm_to_pt_for_window(&ctx, 0.5);
+    let gap = card.rect.right() - pad - row.rect.right();
+    assert!(
+        (9.0..=14.0).contains(&gap),
+        "导航背景盒子右缘与滚动条之间应留约 12pt 空隙，实际 {gap:.2}"
+    );
+}
+
+
+/// 主编辑区右下角有「回到顶部」悬浮按钮；点击后请求回到第一行，且不把点击穿透成正文落点。
+#[test]
+fn editor_back_to_top_button_sits_bottom_right_and_scrolls_home() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    let mut src = String::new();
+    for i in 0..400 {
+        src.push_str(&format!("- 条目 {i}：用于验证回到顶部按钮的正文内容。\n"));
+    }
+    app.doc = Document::new(&src, None);
+    app.outline = app.doc.outline();
+    let mut frame = eframe::Frame::_new_kittest();
+    // Area 第一帧只做尺寸测量，第二帧才真正绘制按钮。
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    fn collect(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+        match shape {
+            egui::Shape::Rect(r) => out.push(r.clone()),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut rects = Vec::new();
+    for cs in &shapes {
+        collect(&cs.shape, &mut rects);
+    }
+    let button = rects
+        .iter()
+        .find(|r| {
+            r.stroke.width > 0.5
+                && r.corner_radius.nw == 10
+                && (r.rect.width() - super::super::paint::BACK_TO_TOP_SIZE).abs() < 0.5
+                && (r.rect.height() - super::super::paint::BACK_TO_TOP_SIZE).abs() < 0.5
+        })
+        .expect("编辑区右下角应画出回到顶部按钮");
+    assert!(
+        button.rect.right() > 1200.0 && button.rect.bottom() > 700.0,
+        "按钮应在主编辑区右下角，实际 {:?}",
+        button.rect
+    );
+    // 先把文档滚到中后段（指针放在正文中间滚轮）。
+    let (shapes, _) = run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(egui::pos2(600.0, 400.0))],
+    );
+    let mut shapes = shapes;
+    for _ in 0..8 {
+        let (next, _) = run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![
+                egui::Event::PointerMoved(egui::pos2(600.0, 400.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -600.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+        shapes = next;
+    }
+    assert!(
+        app.editor.scroll_offset > 100.0,
+        "前提：先滚到文档中后段，实际 {}",
+        app.editor.scroll_offset
+    );
+    let _ = shapes;
+    let center = button.rect.center();
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(center)],
+    );
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(center, true)],
+    );
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(center, false)],
+    );
+    assert!(app.editor.scroll_to_top_req, "点击按钮应发起回到顶部请求");
+    assert_eq!(
+        app.editor.active, 0,
+        "点击悬浮按钮不应穿透到正文里改变活动块"
+    );
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        app.editor.scroll_offset.abs() < 1.0,
+        "下一帧滚动偏移应归零，实际 {}",
+        app.editor.scroll_offset
+    );
+    assert!(
+        shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::Shape::Text(t) if t.galley.text().contains("条目 0") && t.pos.y > TITLEBAR_HEIGHT
+        )),
+        "回到顶部后应重新显示第一行"
+    );
+}
