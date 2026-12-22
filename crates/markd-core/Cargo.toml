@@ -12,4 +12,5 @@ markd-core-document.workspace = true
 markd-core-export.workspace = true
 markd-core-media.workspace = true
 markd-core-pandoc.workspace = true
+markd-core-remote.workspace = true
 markd-core-theme.workspace = true

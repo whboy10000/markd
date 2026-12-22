@@ -65,6 +65,32 @@ impl eframe::App for MarkdApp {
         self.poll_image_uploads(&ctx);
         // 远程附件下载完成：摘掉卡片的「下载中…」并打开文件。
         self.poll_file_downloads(&ctx);
+        // 云文件（FTP）后台线程事件。双击打开的远程 .md 下载完成后自动开成标签页。
+        self.home_ftp.poll(&ctx);
+        if let Some(path) = self.home_ftp.take_pending_open() {
+            let mut cfg_changed = false;
+            // 远程文档打开后同样进入干净的即时渲染编辑视图。
+            if self.config.show_sidebar {
+                self.config.show_sidebar = false;
+                cfg_changed = true;
+            }
+            if self.config.source_mode {
+                self.config.source_mode = false;
+                cfg_changed = true;
+            }
+            if cfg_changed {
+                self.config.save();
+            }
+            let target = path.clone();
+            self.open_file(path);
+            if self.doc.path.as_deref() == Some(target.as_path()) {
+                let name = target
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                self.status = format!("已打开 {name}");
+            }
+        }
         // Pandoc 导出完成：进程在后台跑，完成时会主动 request_repaint 唤醒这一帧。
         if let Some(result) = self.pandoc.poll(&ctx) {
             match result {
@@ -454,6 +480,12 @@ impl eframe::App for MarkdApp {
                     self.new_tag_dialog = true;
                     self.new_tag_input.clear();
                 }
+                HomeAction::WorkspaceFileMenu(path, pos) => {
+                    self.workspace_ctx_menu = Some((path, pos));
+                    self.ctx_menu = None;
+                    self.image_ctx_menu = None;
+                    self.outline_ctx_menu = None;
+                }
             }
         }
 
@@ -805,6 +837,8 @@ impl eframe::App for MarkdApp {
             }
         }
         self.show_toast(&ctx);
+        self.workspace_context_menu(&ctx);
+        self.workspace_upload_window(&ctx);
         self.windows(&ctx);
         self.auto_save();
         // TEMP 调试：模拟「在首页点新建文档」——CentralPanel 之后再建，下一帧才渲染编辑器

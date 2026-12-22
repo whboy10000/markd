@@ -29,6 +29,8 @@ mod feedback;
 mod files;
 mod graph;
 mod home;
+mod home_ftp;
+mod home_upload;
 mod lifecycle;
 pub(crate) mod menu;
 mod mindmap_export;
@@ -759,6 +761,10 @@ pub struct MarkdApp {
     new_tag_input: String,
     /// 首页侧栏「标签」折叠分组是否展开，默认展开。
     home_tags_expanded: bool,
+    /// 首页侧栏「云文件」折叠分组是否展开，默认展开。
+    home_cloud_expanded: bool,
+    /// 云文件分组下当前子页面：0 云服务器（FTP）、1 光压网盘。
+    home_cloud_sub: usize,
     /// 首页当前选中的标签筛选项（如「红色」）；None 表示查看所有标签。
     home_tag_filter: Option<String>,
     /// 首页侧栏选中的导航项下标（HOME_NAV 顺序）。目前只是高亮占位，业务后续再接。
@@ -839,6 +845,12 @@ pub struct MarkdApp {
     settings: crate::settings::Settings,
     /// 首页：显示欢迎页与最近打开的文件，点标题栏的「首页」按钮切换。
     home: bool,
+    /// 云文件（FTP）页面的连接与浏览状态。
+    home_ftp: home_ftp::FtpUiState,
+    /// 首页工作空间列表右键菜单：(目标路径, 弹出位置)。
+    workspace_ctx_menu: Option<(PathBuf, egui::Pos2)>,
+    /// 工作空间「上传到云服务器」弹窗状态。
+    workspace_upload_dialog: home_upload::WorkspaceUploadDialog,
     /// 格式工具条当前选项卡；只有开始/插入/高级会画出按钮，其余留白备用。
     toolbar_tab: ToolbarTab,
     /// 工具区折叠：真时工具条只剩 0.7 cm 选项卡行，下半按钮区不画。
@@ -901,6 +913,8 @@ enum HomeAction {
     OpenTagDialog(PathBuf),
     /// 打开「新建标签」小弹窗。
     NewTag,
+    /// 工作空间列表右键某个文件/文件夹（路径 + 弹出位置）。
+    WorkspaceFileMenu(PathBuf, egui::Pos2),
 }
 
 /// 后台上传图片的结果：是否替换链接在发起上传时按模式与设置固定下来。

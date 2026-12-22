@@ -2134,6 +2134,7 @@ dependencies = [
  "markd-core-export",
  "markd-core-media",
  "markd-core-pandoc",
+ "markd-core-remote",
  "markd-core-theme",
 ]
 
@@ -2188,6 +2189,14 @@ dependencies = [
 [[package]]
 name = "markd-core-pandoc"
 version = "2026.12.21"
+
+[[package]]
+name = "markd-core-remote"
+version = "2026.12.21"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "markd-core-theme"

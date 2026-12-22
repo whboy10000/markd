@@ -34,6 +34,9 @@ const HOME_NAV_DRIVE_LAST: usize = 10;
 /// 「本地」分组：桌面 / 文稿。
 pub(super) const HOME_NAV_DESKTOP: usize = 11;
 pub(super) const HOME_NAV_DOCUMENTS: usize = 12;
+/// 「云文件」分组下的子页面：云服务器（FTP）/ 光压网盘（占位）。
+const HOME_CLOUD_SUB_FTP: usize = 0;
+const HOME_CLOUD_SUB_DRIVE: usize = 1;
 
 /// 侧栏导航分组。`title` 为 `None` 的分组直接接在顶部，不显示分组标题。
 /// 目前都是占位——点击只切换高亮，业务后续再接。
@@ -335,7 +338,7 @@ fn recent_author(path: &Path, file_type: &str) -> String {
         .unwrap_or_else(|| "本地用户".to_string())
 }
 
-fn is_markdown_name(name: &str) -> bool {
+pub(super) fn is_markdown_name(name: &str) -> bool {
     let l = name.to_lowercase();
     l.ends_with(".md") || l.ends_with(".markdown")
 }
@@ -478,6 +481,72 @@ fn tag_nav_row(
         );
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// 「云文件」展开后的子导航行：左侧小图标 + 文案，整行可点。
+fn cloud_sub_nav_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    icons: &mut crate::icons::IconCache,
+    width: f32,
+    icon: &str,
+    label: &str,
+    selected: bool,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 28.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let bg = if selected {
+            theme.dim.gamma_multiply(0.28)
+        } else if resp.hovered() {
+            theme.dim.gamma_multiply(0.14)
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        if bg != egui::Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, egui::CornerRadius::same(6), bg);
+        }
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 36.0, rect.center().y),
+            egui::vec2(16.0, 16.0),
+        );
+        let tint = if selected { PRIMARY_GREEN } else { theme.dim };
+        icons.paint_ui(ui, icon_rect, icon, 16.0, tint);
+        ui.painter().text(
+            egui::pos2(rect.left() + 52.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(14.0),
+            theme.text,
+        );
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// 「光压网盘」占位页：目前只展示标题与开发中提示，后续在此接入真实网盘功能。
+fn cloud_drive_page(ui: &mut egui::Ui, theme: &Theme, icons: &mut crate::icons::IconCache) {
+    ui.add_space((ui.available_height() * 0.22).clamp(50.0, 180.0));
+    ui.vertical_centered(|ui| {
+        let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(64.0, 64.0), egui::Sense::hover());
+        ui.painter().rect_filled(
+            icon_rect,
+            egui::CornerRadius::same(16),
+            egui::Color32::from_rgba_unmultiplied(16, 174, 96, 20),
+        );
+        icons.paint_ui(ui, icon_rect.shrink(16.0), "arch:folder-4-line", 32.0, PRIMARY_GREEN);
+        ui.add_space(14.0);
+        ui.label(
+            RichText::new("光压网盘")
+                .size(21.0)
+                .strong()
+                .color(theme.text),
+        );
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("正在开发中，请稍后")
+                .size(14.0)
+                .color(theme.dim),
+        );
+    });
 }
 
 /// 在「标签」分组行右侧画折叠箭头：展开向下、收起向右。
@@ -948,6 +1017,13 @@ fn workspace_rows(
                 *act = Some(HomeAction::OpenExternal(n.path.clone()));
             }
         }
+        if row.secondary_clicked() {
+            let pos = row
+                .interact_pointer_pos()
+                .or_else(|| ui.ctx().input(|i| i.pointer.interact_pos()))
+                .unwrap_or(egui::Pos2::ZERO);
+            *act = Some(HomeAction::WorkspaceFileMenu(n.path.clone(), pos));
+        }
         if can_expand && n.expanded {
             workspace_rows(ui, theme, icons, &n.children, depth + 1, act, cols);
         }
@@ -969,6 +1045,8 @@ impl MarkdApp {
         let mut type_filter = self.home_type_filter;
         let mut recent_hidden = self.home_recent_hidden;
         let mut tags_expanded = self.home_tags_expanded;
+        let mut cloud_expanded = self.home_cloud_expanded;
+        let mut cloud_sub = self.home_cloud_sub;
         let mut tag_filter = self.home_tag_filter.clone();
         let mut nav = self.home_nav;
         let mut search = std::mem::take(&mut self.home_search);
@@ -992,6 +1070,9 @@ impl MarkdApp {
         } else {
             Vec::new()
         };
+        let ftp_state = &mut self.home_ftp;
+        // 云文件里双击 .md 时，无感下载到工作空间（未配置则默认 ~/Markd）。
+        let ftp_workspace_dir = workspace::resolve_workspace(self.config.workspace.as_deref());
         let theme = &self.theme;
         let icons = &mut self.icons;
 
@@ -1209,8 +1290,12 @@ impl MarkdApp {
                     }
                     for (icon, label) in section.items {
                         let row_w = nav_row_width(ui.available_width());
-                        let selected =
-                            nav == idx && (*label != "标签" || tag_filter.is_none());
+                        let is_cloud = *label == "云文件";
+                        let selected = if is_cloud {
+                            nav == idx
+                        } else {
+                            nav == idx && (*label != "标签" || tag_filter.is_none())
+                        };
                         let resp = nav_row(
                             ui,
                             theme,
@@ -1222,12 +1307,18 @@ impl MarkdApp {
                         );
                         if *label == "标签" {
                             draw_collapse_chevron(ui.painter(), resp.rect, theme, tags_expanded);
+                        } else if is_cloud {
+                            draw_collapse_chevron(ui.painter(), resp.rect, theme, cloud_expanded);
                         }
                         if resp.clicked() {
                             if *label == "标签" {
                                 nav = idx;
                                 tag_filter = None;
                                 tags_expanded = !tags_expanded;
+                            } else if is_cloud {
+                                nav = idx;
+                                tag_filter = None;
+                                cloud_expanded = !cloud_expanded;
                             } else {
                                 nav = idx;
                                 tag_filter = None;
@@ -1237,6 +1328,29 @@ impl MarkdApp {
                                     act = Some(HomeAction::OpenLocalFolder(HOME_NAV_DESKTOP));
                                 } else if *label == "文稿" {
                                     act = Some(HomeAction::OpenLocalFolder(HOME_NAV_DOCUMENTS));
+                                }
+                            }
+                        }
+                        if is_cloud && cloud_expanded {
+                            for (sub, sub_icon, sub_label) in [
+                                (HOME_CLOUD_SUB_FTP, "arch:cloud", "云服务器"),
+                                (HOME_CLOUD_SUB_DRIVE, "arch:folder-4-line", "光压网盘"),
+                            ] {
+                                let child_sel = nav == HOME_NAV_CLOUD && cloud_sub == sub;
+                                if cloud_sub_nav_row(
+                                    ui,
+                                    theme,
+                                    icons,
+                                    row_w,
+                                    sub_icon,
+                                    sub_label,
+                                    child_sel,
+                                )
+                                .clicked()
+                                {
+                                    nav = HOME_NAV_CLOUD;
+                                    cloud_sub = sub;
+                                    tag_filter = None;
                                 }
                             }
                         }
@@ -1317,6 +1431,21 @@ impl MarkdApp {
                 }
                 if nav == HOME_NAV_STAR {
                     starred_page(ui, theme, &starred, &mut act);
+                    return;
+                }
+                if nav == HOME_NAV_CLOUD {
+                    if cloud_sub == HOME_CLOUD_SUB_DRIVE {
+                        cloud_drive_page(ui, theme, icons);
+                    } else {
+                        home_ftp::ftp_page(
+                            ui,
+                            ctx,
+                            theme,
+                            icons,
+                            ftp_state,
+                            &ftp_workspace_dir,
+                        );
+                    }
                     return;
                 }
                 if nav == HOME_NAV_TAG {
@@ -1770,6 +1899,8 @@ impl MarkdApp {
         self.home_type_filter = type_filter;
         self.home_recent_hidden = recent_hidden;
         self.home_tags_expanded = tags_expanded;
+        self.home_cloud_expanded = cloud_expanded;
+        self.home_cloud_sub = cloud_sub;
         self.home_tag_filter = tag_filter;
         self.home_nav = nav;
         act

@@ -515,6 +515,8 @@ fn dropping_md_file_switches_off_source_mode() {
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
     app.config.source_mode = true; // 用户此前正处在源码模式。
+    app.config.show_sidebar = true; // 上次会话残留的文件目录侧栏也必须收起。
+    app.side_tab = SideTab::Files;
     let tabs_before = app.tabs.len();
 
     let input = egui::RawInput {
@@ -536,6 +538,10 @@ fn dropping_md_file_switches_off_source_mode() {
     out.textures_delta.clear();
 
     assert!(!app.config.source_mode, "拖入 md 后应回到即时渲染模式");
+    assert!(
+        !app.config.show_sidebar,
+        "拖入 md 后应彻底收起左侧文件目录侧栏"
+    );
     assert_eq!(
         app.tabs.len(),
         tabs_before + 1,
@@ -596,8 +602,7 @@ fn home_view_only_has_actions_search_and_recent_table() {
         "标签",
         "红色",
         "橙色",
-        "黄色",
-        "绿色",
+        // 云文件分组展开后导航变长，黄色/绿色与后面的条目滚到视口内再断言。
     ] {
         assert!(has_in(&shapes, text), "主界面应渲染「{text}」");
     }
@@ -621,7 +626,9 @@ fn home_view_only_has_actions_search_and_recent_table() {
         );
         shapes = next;
     }
-    for text in ["蓝色", "灰色", "本地", "桌面", "回收站", "文稿"] {
+    for text in [
+        "黄色", "绿色", "蓝色", "灰色", "本地", "桌面", "回收站", "文稿",
+    ] {
         assert!(
             has_in(&shapes, text),
             "滚动后应渲染当前视口外的导航项或默认标签「{text}」"
@@ -804,8 +811,7 @@ fn statusbar_is_hidden_on_home_and_shown_after_new_tab() {
     }
 }
 
-/// 侧栏占位导航：点「云文件」只把高亮挪过去，不离开主界面、不打开任何文档。
-/// 后续接上真实业务时，这条测试应改成断言对应页面/动作。
+/// 侧栏导航：点「云文件」只把高亮挪过去，不离开主界面、不打开任何文档。
 #[test]
 fn home_nav_click_only_moves_highlight() {
     let ctx = egui::Context::default();
@@ -849,6 +855,227 @@ fn home_nav_click_only_moves_highlight() {
     );
     assert_eq!(app.home_nav, 4, "点击「云文件」后高亮应挪过去");
     assert!(app.home, "点占位导航不应离开主界面");
+}
+
+/// 点击「云文件」后右侧显示 FTP 连接表单，空主机点连接会给出校验提示。
+#[test]
+fn home_cloud_shows_ftp_connect_form() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home_nav = 4;
+    app.home_ftp.clear_host_for_test();
+    let text_pos = |shapes: &[egui::epaint::ClippedShape], text: &str| {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == text && t.pos.y > TITLEBAR_HEIGHT => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let has = |shapes: &[egui::epaint::ClippedShape], text: &str| text_pos(shapes, text).is_some();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    for text in [
+        "连接远程服务器",
+        "服务器地址",
+        "端口",
+        "用户名",
+        "密码",
+        "初始目录（可选）",
+        "连接服务器",
+    ] {
+        assert!(has(&shapes, text), "云文件页应显示 FTP 表单「{text}」");
+    }
+    assert!(!has(&shapes, "正在开发中，请稍后"), "云文件页不应再显示占位提示");
+    assert!(!has(&shapes, "最近文档"), "云文件页不应显示最近文档列表");
+
+    // 清空主机框后直接点连接，应提示填写服务器地址而不是真的发起网络连接。
+    app.home_ftp.clear_host_for_test();
+    let pos = text_pos(&shapes, "连接服务器").expect("应有连接按钮");
+    for pressed in [true, false] {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }],
+        );
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(has(&shapes, "连接失败：请填写服务器地址") || has(&shapes, "请填写服务器地址"), "空主机连接应给出校验提示");
+}
+
+/// 已连接状态的云文件页：显示服务器信息、工具栏、路径与远程文件列表。
+#[test]
+fn home_cloud_connected_browser_lists_remote_files() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home_nav = 4;
+    use crate::remote::{EntryKind, FtpEntry};
+    app.home_ftp.seed_connected_for_test(
+        "/docs",
+        vec![
+            FtpEntry {
+                name: "notes".to_string(),
+                kind: EntryKind::Dir,
+                size: None,
+                modified: Some("2026-12-22 10:30".to_string()),
+            },
+            FtpEntry {
+                name: "hello.txt".to_string(),
+                kind: EntryKind::File,
+                size: Some(128),
+                modified: Some("2026-12-22 09:00".to_string()),
+            },
+        ],
+    );
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let has = |text: &str| {
+        shapes.iter().any(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Text(t) if t.galley.text() == text && t.pos.y > TITLEBAR_HEIGHT
+            )
+        })
+    };
+    for text in [
+        "alice@ftp.example.com:21",
+        "断开连接",
+        "上级",
+        "根目录",
+        "刷新",
+        "新建文件夹",
+        "上传文件",
+        "名称",
+        "大小",
+        "修改时间",
+        "docs",
+        "notes",
+        "hello.txt",
+        "128 B",
+    ] {
+        assert!(has(text), "已连接的云文件页应显示「{text}」");
+    }
+    assert!(!has("连接远程服务器"), "已连接时不应再显示登录表单");
+}
+
+/// 远程 .md 下载完成（pending_open 就绪）后：自动离开首页、打开文档标签页，
+/// 并进入干净的即时渲染编辑视图（收起侧栏、关闭源码模式）。
+#[test]
+fn ftp_pending_open_opens_document_cleanly() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let ws = std::env::temp_dir().join(format!(
+        "markd-ftp-open-app-{}-Markd",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&ws);
+    std::fs::create_dir_all(&ws).unwrap();
+    let path = ws.join("远端笔记.MD");
+    std::fs::write(&path, "# 远端笔记\n\n云端下载后直接打开。").unwrap();
+
+    app.home = true;
+    app.home_nav = 4;
+    app.config.workspace = Some(ws.to_string_lossy().to_string());
+    app.config.show_sidebar = true;
+    app.config.source_mode = true;
+    app.home_ftp.queue_pending_open_for_test(path.clone());
+
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(!app.home, "打开远程文档后应进入编辑器");
+    assert_eq!(
+        app.doc.path.as_deref(),
+        Some(path.as_path()),
+        "应打开下载到工作空间的本地 .md 文件"
+    );
+    assert_eq!(app.tabs.len(), 1, "应新增一个文档标签页");
+    assert!(!app.config.show_sidebar, "远程打开文档时应收起左侧侧栏");
+    assert!(!app.config.source_mode, "远程打开文档应使用即时渲染模式");
+    assert!(app.status.contains("已打开"), "状态栏应显示已打开，实际：{}", app.status);
+
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+/// 云文件分组：默认展开两个子项，可点击父行折叠/展开；子项分别切到 FTP 与光压网盘占位页。
+#[test]
+fn home_cloud_fold_toggles_subitems_and_pages() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home_nav = 4;
+    let text_pos = |shapes: &[egui::epaint::ClippedShape], text: &str| {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == text && t.pos.y > TITLEBAR_HEIGHT => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let has = |shapes: &[egui::epaint::ClippedShape], text: &str| text_pos(shapes, text).is_some();
+    let click = |ctx: &egui::Context,
+                 app: &mut MarkdApp,
+                 frame: &mut eframe::Frame,
+                 pos: egui::Pos2| {
+        for pressed in [true, false] {
+            run_real_frame_ext(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }],
+            );
+        }
+    };
+
+    // 默认展开：侧栏能看到两个子项，右侧默认是云服务器（FTP）。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(app.home_cloud_expanded, "云文件分组默认应展开");
+    assert!(has(&shapes, "云服务器"), "展开后应显示「云服务器」子项");
+    assert!(has(&shapes, "光压网盘"), "展开后应显示「光压网盘」子项");
+    assert!(has(&shapes, "连接远程服务器"), "默认子页应是 FTP 连接页");
+
+    // 点击「光压网盘」：右侧切到占位页。
+    let pos = text_pos(&shapes, "光压网盘").expect("应有光压网盘子项");
+    click(&ctx, &mut app, &mut frame, pos);
+    assert_eq!(app.home_nav, 4);
+    assert_eq!(app.home_cloud_sub, 1, "应切到光压网盘子页");
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(has(&shapes, "正在开发中，请稍后"), "光压网盘应显示占位提示");
+    assert!(!has(&shapes, "连接远程服务器"), "光压网盘页不应显示 FTP 连接页");
+
+    // 点击「云服务器」：切回 FTP 页面。
+    let pos = text_pos(&shapes, "云服务器").expect("应有云服务器子项");
+    click(&ctx, &mut app, &mut frame, pos);
+    assert_eq!(app.home_cloud_sub, 0);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(has(&shapes, "连接远程服务器"), "应切回 FTP 连接页");
+
+    // 点击「云文件」父行：折叠，两个子项隐藏。
+    let pos = text_pos(&shapes, "云文件").expect("应有云文件父行");
+    click(&ctx, &mut app, &mut frame, pos);
+    assert!(!app.home_cloud_expanded, "点击父行应折叠云文件分组");
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(!has(&shapes, "云服务器"), "折叠后不应显示「云服务器」子项");
+    assert!(!has(&shapes, "光压网盘"), "折叠后不应显示「光压网盘」子项");
+    assert!(has(&shapes, "连接远程服务器"), "折叠分组不应切走当前页面");
+
+    // 再点一次：重新展开。
+    let pos = text_pos(&shapes, "云文件").expect("应有云文件父行");
+    click(&ctx, &mut app, &mut frame, pos);
+    assert!(app.home_cloud_expanded, "再次点击应展开云文件分组");
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(has(&shapes, "云服务器"));
+    assert!(has(&shapes, "光压网盘"));
 }
 
 /// 点击「工作空间」：目录不存在时自动创建；随后右侧显示其中的文件夹和文件，
@@ -978,8 +1205,8 @@ fn home_star_and_share_show_placeholder() {
         }
         assert!(!has(&shapes, "最近文档"), "星标/标签页不应显示最近文档");
     }
-    for nav in [4usize, 5, 6, 7, 8, 10] {
-        // 云文件 / 团队空间 / 云盘分组五项
+    for nav in [5usize, 6, 7, 8, 10] {
+        // 团队空间 / 云盘分组五项（云文件已是真实 FTP 页面）
         app.home_nav = nav;
         let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
         assert!(has(&shapes, "正在开发中，请稍后"), "第 {nav} 项应显示占位提示");
@@ -1622,4 +1849,257 @@ fn editor_back_to_top_button_sits_bottom_right_and_scrolls_home() {
         )),
         "回到顶部后应重新显示第一行"
     );
+}
+
+
+/// 工作空间右键上传：默认目标服务器与目录优先取「之前下载它的来源」，
+/// 其次当前已连接的服务器，再其次是其它已保存的服务器。
+#[test]
+fn workspace_upload_dialog_prefers_origin_server_and_directory() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let ws = std::env::temp_dir().join(format!(
+        "markd-ws-upload-origin-{}-Markd",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&ws);
+    std::fs::create_dir_all(&ws).unwrap();
+    let local = ws.join("提示词.md");
+    std::fs::write(&local, "# 提示词\n\n编辑后的内容").unwrap();
+
+    app.home_ftp.clear_host_for_test();
+    app.home_ftp
+        .seed_connected_endpoint_for_test("127.0.0.1", 2121, "bob", "/bob");
+    app.home_ftp
+        .set_origin_for_test(&local, "192.168.10.100", 21, "root", "/home/ftpuser");
+
+    app.open_workspace_upload_dialog(&ctx, local.clone());
+    let dlg = &app.workspace_upload_dialog;
+    assert!(dlg.is_open(), "右键上传应打开弹窗");
+    assert_eq!(dlg.local_path(), local.as_path());
+    let hosts = dlg.candidate_hosts();
+    assert_eq!(hosts.len(), 2, "来源服务器 + 当前连接服务器应各出现一次");
+    assert_eq!(hosts[0], "192.168.10.100", "来源服务器应排在第一位");
+    assert_eq!(hosts[1], "127.0.0.1", "当前连接服务器排在来源之后");
+    assert_eq!(
+        dlg.remote_dir(),
+        "/home/ftpuser",
+        "远程目录应优先回填上次下载它的目录"
+    );
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+/// 没有下载来源时，右键上传默认使用当前已连接的服务器与当前浏览目录。
+#[test]
+fn workspace_upload_dialog_falls_back_to_connected_server_cwd() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let ws = std::env::temp_dir().join(format!(
+        "markd-ws-upload-cwd-{}-Markd",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&ws);
+    std::fs::create_dir_all(&ws).unwrap();
+    let local = ws.join("draft.md");
+    std::fs::write(&local, "# Draft").unwrap();
+
+    app.home_ftp.clear_host_for_test();
+    app.home_ftp
+        .seed_connected_endpoint_for_test("192.168.10.100", 21, "root", "/var/www/html");
+    app.open_workspace_upload_dialog(&ctx, local.clone());
+    let dlg = &app.workspace_upload_dialog;
+    assert_eq!(dlg.candidate_hosts().first().map(String::as_str), Some("192.168.10.100"));
+    assert_eq!(dlg.remote_dir(), "/var/www/html");
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+/// 上传弹窗真实渲染一帧：展示服务器、目标路径与覆盖提示；当前已连接来源服务器时免密码。
+#[test]
+fn workspace_upload_dialog_renders_target_preview_without_password_when_connected() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let ws = std::env::temp_dir().join(format!(
+        "markd-ws-upload-render-{}-Markd",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&ws);
+    std::fs::create_dir_all(&ws).unwrap();
+    let local = ws.join("note.md");
+    std::fs::write(&local, "# Note").unwrap();
+
+    app.home_ftp.clear_host_for_test();
+    app.home_ftp
+        .seed_connected_endpoint_for_test("192.168.10.100", 21, "root", "/home/ftpuser");
+    app.home_ftp
+        .set_origin_for_test(&local, "192.168.10.100", 21, "root", "/home/ftpuser");
+    app.config.workspace = Some(ws.to_string_lossy().to_string());
+    app.home = true;
+    app.home_nav = 4;
+    app.open_workspace_upload_dialog(&ctx, local.clone());
+
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        shapes = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]).0;
+    }
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    let has = |needle: &str| texts.iter().any(|t| t.contains(needle));
+    assert!(has("上传到云服务器"), "应显示上传弹窗标题");
+    assert!(has("note.md"), "应显示本地文件名");
+    assert!(has("上传到哪台服务器"), "应显示服务器选择");
+    assert!(has("上传到哪个目录"), "应显示远程目录输入");
+    assert!(has("将上传到"), "应显示目标预览");
+    assert!(
+        has("/home/ftpuser/note.md"),
+        "目标预览应显示原目录下的同名覆盖路径，实际文本：{texts:?}"
+    );
+    assert!(has("直接覆盖"), "应提示同名文件直接覆盖");
+    assert!(
+        has("当前已连接这台服务器"),
+        "当前连接的正是来源服务器时，不应再要求输入密码"
+    );
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+
+/// 完整交互链路：工作空间文件右键 → 弹出菜单 → 点「上传到云服务器」→ 打开上传弹窗，
+/// 并自动选中之前下载它的服务器和目录。
+#[test]
+fn workspace_row_right_click_opens_upload_dialog_for_download_origin() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let ws = std::env::temp_dir().join(format!(
+        "markd-ws-upload-rightclick-{}-Markd",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&ws);
+    std::fs::create_dir_all(&ws).unwrap();
+    let local = ws.join("note.md");
+    std::fs::write(&local, "# Note\n\nbody").unwrap();
+
+    app.home = true;
+    app.config.workspace = Some(ws.to_string_lossy().to_string());
+    app.home_ftp.clear_host_for_test();
+    app.home_ftp
+        .seed_connected_endpoint_for_test("192.168.10.100", 21, "root", "/elsewhere");
+    app.home_ftp
+        .set_origin_for_test(&local, "192.168.10.100", 21, "root", "/home/ftpuser");
+
+    // 通过点击左侧「工作空间」进入工作空间页并加载目录树。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let mut hits: Vec<egui::Pos2> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "工作空间" && t.pos.y > TITLEBAR_HEIGHT => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!hits.is_empty(), "应渲染左侧「工作空间」入口");
+    hits.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let nav_pos = hits[0];
+    for pressed in [true, false] {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerButton {
+                pos: nav_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }],
+        );
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let file_pos = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "note.md" && t.pos.y > TITLEBAR_HEIGHT => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("工作空间列表应显示 note.md");
+
+    // 在文件名上右键。
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(file_pos)],
+    );
+    for pressed in [true, false] {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerButton {
+                pos: file_pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            }],
+        );
+    }
+    assert_eq!(
+        app.workspace_ctx_menu.as_ref().map(|(p, _)| p.as_path()),
+        Some(local.as_path()),
+        "右键文件应记录右键菜单目标"
+    );
+
+    // 取菜单里「上传到云服务器」的位置并点击。
+    let mut menu_pos: Option<egui::Pos2> = None;
+    for _ in 0..3 {
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        menu_pos = shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "上传到云服务器" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        });
+        if menu_pos.is_some() {
+            break;
+        }
+    }
+    let menu_pos = menu_pos.expect("右键菜单应显示「上传到云服务器」");
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(menu_pos)],
+    );
+    for pressed in [true, false] {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerButton {
+                pos: menu_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }],
+        );
+    }
+    assert!(
+        app.workspace_upload_dialog.is_open(),
+        "点「上传到云服务器」应打开上传弹窗"
+    );
+    assert_eq!(app.workspace_upload_dialog.local_path(), local.as_path());
+    assert_eq!(
+        app.workspace_upload_dialog.remote_dir(),
+        "/home/ftpuser",
+        "弹窗应优先回填下载来源目录"
+    );
+    assert!(app.workspace_ctx_menu.is_none(), "打开弹窗后右键菜单应收起");
+    let _ = std::fs::remove_dir_all(&ws);
 }

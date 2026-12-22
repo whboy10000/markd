@@ -562,6 +562,12 @@ impl MarkdApp {
                     self.config.source_mode = false;
                     self.config.save();
                 }
+                // 拖入文档时走纯净的编辑视图：彻底收起左侧文件目录/侧栏，
+                // 避免上次会话留下的 show_sidebar=true 把文件树又带出来。
+                if self.config.show_sidebar {
+                    self.config.show_sidebar = false;
+                    self.config.save();
+                }
                 self.open_file(path);
             } else if workspace::is_image(&path.to_string_lossy()) {
                 let base = self.doc.path.as_ref().and_then(|p| p.parent());

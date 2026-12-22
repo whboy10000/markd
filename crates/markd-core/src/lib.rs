@@ -10,4 +10,5 @@ pub use markd_core_document::{document, video};
 pub use markd_core_export::{export, pdf};
 pub use markd_core_media::{attachment, image_host, workspace};
 pub use markd_core_pandoc::pandoc;
+pub use markd_core_remote::remote;
 pub use markd_core_theme::theme;
