@@ -143,6 +143,7 @@ pub(super) fn menu_commands(k: MenuKind) -> Vec<Command> {
             Command::ToggleSidebarHeader,
             Command::ToggleWorkspaceBar,
             Command::ToggleTerminal,
+            Command::ToggleFullscreen,
             Command::Search,
             Command::Graph,
             Command::Stats,

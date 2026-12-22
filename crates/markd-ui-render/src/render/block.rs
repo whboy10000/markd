@@ -583,32 +583,54 @@ pub fn render_block(
                     ui.spacing_mut().item_spacing.x = 5.0;
                     match item.checked {
                         Some(checked) => {
-                            // 任务列表复选框放大一档（默认 14px 偏小），并加深方框描边，
-                            // 否则浅色主题下白底白框几乎看不见。
-                            ui.spacing_mut().icon_width = 19.0;
-                            ui.spacing_mut().icon_width_inner = 11.0;
-                            ui.spacing_mut().icon_spacing = 3.0;
-                            let v = &mut ui.visuals_mut().widgets;
-                            v.inactive.bg_stroke = egui::Stroke::new(1.0, theme.dim);
-                            v.hovered.bg_stroke = egui::Stroke::new(1.0, theme.accent);
-                            v.active.bg_stroke = egui::Stroke::new(1.0, theme.accent);
-                            let mut c = checked;
-                            let cb = ui.checkbox(&mut c, "");
-                            if cb.clicked() {
-                                env.actions.push(Action::ToggleTask(idx));
+                            let style = marker_style(&item.marker).unwrap_or("");
+                            if style.is_empty() || style == "checkbox" {
+                                // 默认任务列表复选框放大一档（默认 14px 偏小），并加深方框描边，
+                                // 否则浅色主题下白底白框几乎看不见。
+                                ui.spacing_mut().icon_width = 19.0;
+                                ui.spacing_mut().icon_width_inner = 11.0;
+                                ui.spacing_mut().icon_spacing = 3.0;
+                                let v = &mut ui.visuals_mut().widgets;
+                                v.inactive.bg_stroke = egui::Stroke::new(1.0, theme.dim);
+                                v.hovered.bg_stroke = egui::Stroke::new(1.0, theme.accent);
+                                v.active.bg_stroke = egui::Stroke::new(1.0, theme.accent);
+                                let mut c = checked;
+                                let cb = ui.checkbox(&mut c, "");
+                                if cb.clicked() {
+                                    env.actions.push(Action::ToggleTask(idx));
+                                }
+                            } else {
+                                // 自定义任务样式（空心方块 / 圆圈 / 星形…）：与弹窗预览同一套形状，
+                                // 点击标记同样切换勾选状态。
+                                ui.spacing_mut().item_spacing.x = 7.0;
+                                let d = (theme.body * 0.82).clamp(13.0, 18.0);
+                                let color = if checked {
+                                    theme.dim
+                                } else {
+                                    theme.dim.lerp_to_gamma(theme.text, 0.55)
+                                };
+                                let resp = task_list_marker(ui, style, checked, color, d);
+                                if resp.clicked() {
+                                    env.actions.push(Action::ToggleTask(idx));
+                                }
                             }
                         }
                         None => {
                             let level = list_level(item.indent);
-                            if item.marker.ends_with('.') || item.marker.ends_with(')') {
-                                // 有序列表：顶层数字，子层依次用 a. / i.（与父列表区分）。
+                            if is_ordered_marker(&item.marker) {
+                                // 有序列表：顶层数字，子层依次用 a. / i.；带样式 ID 的按预设编号。
                                 let mut f = theme.fmt(theme.body);
                                 f.color = theme.dim;
                                 let mut job = LayoutJob::default();
                                 job.append(&ordered_list_marker(&item.marker, level), 0.0, f);
                                 ui.label(job);
+                            } else if let Some(style) = marker_style(&item.marker) {
+                                // 无序预设样式：用对应图形作为项目符号。
+                                let d = (theme.body * 0.78).clamp(12.0, 18.0);
+                                let color = theme.dim.lerp_to_gamma(theme.text, 0.55);
+                                draw_list_bullet_style(ui, style, level, color, d);
                             } else {
-                                // 无序列表：标记形状随层级变化（实心圆 → 空心圆 → 小方块）。
+                                // 传统无序列表：标记形状随层级变化（实心圆 → 空心圆 → 小方块）。
                                 let d = (theme.body * 0.6).clamp(7.0, 14.0);
                                 let color = theme.dim.lerp_to_gamma(theme.text, 0.55);
                                 draw_list_bullet(ui, level, color, d);

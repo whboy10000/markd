@@ -626,7 +626,7 @@ impl MarkdApp {
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
                         label,
-                        egui::FontId::proportional(if active { 13.0 } else { 12.0 }),
+                        egui::FontId::proportional(if active { 14.0 } else { 13.0 }),
                         color,
                     );
                     if active {
@@ -718,12 +718,16 @@ impl MarkdApp {
         }
 
         // 下半区：每个功能占一个 1.5 cm × 1.7 cm 的独立盒子，上图标下文字；
-        // 盒子贴着工具条底部，只留约 13pt 呼吸空间。
+        // 与上方分隔线留一条呼吸缝（TOOLBAR_BOX_TOP_GAP），底部仍余约 7pt。
         // 空白选项卡只占高度，不画按钮。
         // 盒子较多时可能超过窗口宽度：25 个 1.5 cm 盒子在 1280 宽窗口放不下。
         // 用横向滚动而不是换行——下半区 2.5 cm 只够放一行 1.7 cm 的盒子。
+        ui.add_space(TOOLBAR_BOX_TOP_GAP);
         ui.allocate_ui_with_layout(
-            egui::vec2(width, TOOLBAR_HEIGHT - TOOLBAR_RESERVED_HEIGHT),
+            egui::vec2(
+                width,
+                TOOLBAR_HEIGHT - TOOLBAR_RESERVED_HEIGHT - TOOLBAR_BOX_TOP_GAP,
+            ),
             egui::Layout::left_to_right(egui::Align::LEFT).with_cross_justify(true),
             |ui| {
                 egui::ScrollArea::horizontal()
@@ -736,6 +740,7 @@ impl MarkdApp {
                                 let insert = self.toolbar_tab == ToolbarTab::Insert;
                                 // 原「代码和公式」页的 6 个按钮已并入「高级」页。
                                 let advanced = self.toolbar_tab == ToolbarTab::Advanced;
+                                let view = self.toolbar_tab == ToolbarTab::View;
                                 let tools = self.toolbar_tab == ToolbarTab::Tools;
                                 // 盒子作为一组居中：横向布局不会替我们做主轴整体居中，
                                 // 所以按当前页的盒子数量算好总宽，先在左侧补空；放不下时补空为 0。
@@ -745,6 +750,8 @@ impl MarkdApp {
                                     17 // 图片/提示各一个下拉盒 + 批注 + 思维导图 + Git 图 + 换行；原「图表」已隐藏
                                 } else if advanced {
                                     7 // 原高级 3 个 + 代码 3 个 + 1 个公式下拉
+                                } else if view {
+                                    5 // 源码 / 专注 / 打字机 / 即时渲染 4 个视图模式 + 全屏显示
                                 } else if tools {
                                     7 // PDF / Pandoc / 图片上云 / 文档比对 / 英文比对 / YAML Front Matter / 查找和替换
                                 } else {
@@ -863,21 +870,31 @@ impl MarkdApp {
                                         }
                                     }
 
-                                    // 列表样式选择弹窗：三类预设样式卡片。
-                                    let r = toolbar_dropdown_box(
+                                    // 列表样式选择弹窗：三类预设样式卡片。按钮外观与普通工具盒一致，
+                                    // 不再在「列表」文字右侧画下拉箭头。
+                                    let r = toolbar_box(
                                         ui,
                                         "list_compact",
                                         "列表",
                                         "列表：无序 / 有序 / 任务（Cmd/Ctrl+Option+U/O/X）",
                                     );
-                                    if let Some(kind) =
+                                    if let Some(pick) =
                                         list_picker::list_picker_popup(&r, &self.theme)
                                     {
-                                        chosen = Some(match kind {
-                                            list_picker::ListKind::Unordered => Command::Bullet,
-                                            list_picker::ListKind::Ordered => Command::Ordered,
-                                            list_picker::ListKind::Task => Command::Task,
-                                        });
+                                        // 点选的是具体样式（实心方块 / 中文数字 / 星形任务…），
+                                        // 直接把对应标记前缀写进当前段落或所选段落。
+                                        editor::apply_prefix(
+                                            &mut self.doc,
+                                            &mut self.editor,
+                                            &pick.prefix,
+                                        );
+                                        self.on_changed();
+                                        self.status = if pick.prefix.is_empty() {
+                                            "已取消列表样式".to_string()
+                                        } else {
+                                            format!("已应用列表样式：{}", pick.label)
+                                        };
+                                        upper_clicked = true;
                                     }
 
                                     // 引用是开关：双击第二击会抵消，直接忽略。
@@ -1156,6 +1173,43 @@ impl MarkdApp {
                                     });
                                 }
 
+                                // 「视图」页：源码 / 专注 / 打字机 / 即时渲染四个互斥视图按钮，
+                                // 当前模式高亮；右侧再放一个「全屏显示」（WPS 式隐藏界面外壳）。
+                                if view {
+                                    let current = self.current_view_mode();
+                                    for mode in [
+                                        ViewMode::Source,
+                                        ViewMode::Focus,
+                                        ViewMode::Typewriter,
+                                        ViewMode::Render,
+                                    ] {
+                                        let r = super::paint::toolbar_toggle_box(
+                                            ui,
+                                            &self.theme,
+                                            mode.icon(),
+                                            mode.label(),
+                                            mode.hint(),
+                                            current == mode,
+                                        );
+                                        if r.clicked() {
+                                            if current != mode {
+                                                self.set_view_mode(mode);
+                                            }
+                                            upper_clicked = true;
+                                        }
+                                    }
+                                    let r = toolbar_box(
+                                        ui,
+                                        "fullscreen",
+                                        "全屏显示",
+                                        "全屏显示 (F11)：隐藏菜单与工具栏，只保留正文；按 Esc 退出",
+                                    );
+                                    if r.clicked() {
+                                        self.toggle_fullscreen(ctx);
+                                        upper_clicked = true;
+                                    }
+                                }
+
                                 // 「工具」页：PDF 导出、Pandoc 导出，以及两个比对占位入口。
                                 if tools {
                                     let r = toolbar_box(
@@ -1312,6 +1366,71 @@ impl MarkdApp {
             editor::insert_template(&mut self.doc, &mut self.editor, tpl);
         }
         self.restore_editor_focus(clicked, surfaces_before);
+    }
+
+    /// 全屏显示时右上角的轻量退出按钮（WPS 风格半透明胶囊）：
+    /// 不占正文布局、不遮挡编辑，鼠标悬停加深；点它或按 Esc 都退出全屏。
+    pub(super) fn fullscreen_exit_button(&mut self, ctx: &egui::Context) {
+        let mut clicked = false;
+        egui::Area::new(egui::Id::unique("fullscreen_exit"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 16.0))
+            .show(ctx, |ui| {
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(118.0, 30.0), egui::Sense::click());
+                let hovered = resp.hovered();
+                if ui.is_rect_visible(rect) {
+                    let painter = ui.painter();
+                    let bg = if hovered {
+                        Color32::from_rgba_unmultiplied(28, 28, 32, 228)
+                    } else {
+                        Color32::from_rgba_unmultiplied(28, 28, 32, 160)
+                    };
+                    let radius = egui::CornerRadius::same(15);
+                    painter.rect_filled(rect, radius, bg);
+                    painter.rect_stroke(
+                        rect,
+                        radius,
+                        egui::Stroke::new(
+                            1.0,
+                            Color32::from_white_alpha(if hovered { 76 } else { 40 }),
+                        ),
+                        egui::StrokeKind::Inside,
+                    );
+                    let icon_rect = egui::Rect::from_center_size(
+                        egui::pos2(rect.left() + 18.0, rect.center().y),
+                        egui::vec2(15.0, 15.0),
+                    );
+                    super::paint::toolbar_icon(
+                        painter,
+                        icon_rect,
+                        Color32::WHITE,
+                        "fullscreen_exit",
+                    );
+                    painter.text(
+                        egui::pos2(rect.left() + 32.0, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "退出全屏",
+                        egui::FontId::proportional(11.5),
+                        Color32::WHITE,
+                    );
+                    painter.text(
+                        egui::pos2(rect.right() - 12.0, rect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        "Esc",
+                        egui::FontId::proportional(10.0),
+                        Color32::from_white_alpha(if hovered { 220 } else { 170 }),
+                    );
+                }
+                if resp.clicked() {
+                    clicked = true;
+                }
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("退出全屏显示 (Esc)");
+            });
+        if clicked {
+            self.set_fullscreen(false, ctx);
+        }
     }
 
     pub(super) fn sidebar(&mut self, ui: &mut egui::Ui) {

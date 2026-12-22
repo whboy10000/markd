@@ -32,6 +32,8 @@ pub enum Command {
     ToggleSidebarHeader,
     ToggleWorkspaceBar,
     ToggleTerminal,
+    /// 全屏显示：隐藏界面外壳只保留正文，再按一次或 Esc 退出。
+    ToggleFullscreen,
     OpenFileDialog,
     ThemeNext,
     /// 把当前块还原成普通段落（去掉标题/引用/列表前缀）。
@@ -148,6 +150,7 @@ impl Command {
             Command::ToggleSidebarHeader => "显示/隐藏侧栏标签栏",
             Command::ToggleWorkspaceBar => "显示/隐藏工作区栏",
             Command::ToggleTerminal => "切换终端面板",
+            Command::ToggleFullscreen => "全屏显示",
             Command::OpenFileDialog => "浏览并打开 MD 文件…",
             Command::ThemeNext => "切换下一主题",
             Command::Paragraph => "段落",
@@ -243,6 +246,7 @@ impl Command {
             Command::ToggleSidebarHeader,
             Command::ToggleWorkspaceBar,
             Command::ToggleTerminal,
+            Command::ToggleFullscreen,
             Command::OpenFileDialog,
             Command::ThemeNext,
             Command::Paragraph,

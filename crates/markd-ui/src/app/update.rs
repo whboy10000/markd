@@ -41,6 +41,8 @@ impl eframe::App for MarkdApp {
         for c in pending {
             self.execute(c, &ctx);
         }
+        // 窗口后端的全屏状态回报同步（用户点系统绿灯 / 快捷键进出全屏也要跟上）。
+        self.sync_fullscreen(&ctx);
         // 「跟随系统」：系统深浅档一变就重算主题（配色表只认浅色/深色两档）。
         let dark = matches!(ctx.system_theme(), Some(egui::Theme::Dark));
         if dark != self.system_dark {
@@ -132,18 +134,22 @@ impl eframe::App for MarkdApp {
         let ctx2 = ctx.clone();
         // 菜单栏固定在窗口最顶部（VS Code 风格的单行窄条），下方另起一条格式工具条。
         // macOS 下这一行就是自定义标题栏：锁死约 1 cm 高，红绿灯由下面的 range 垂直居中。
+        // 全屏显示（WPS 式）：隐藏菜单栏 / 工具条 / 状态栏 / 侧栏 / 终端 / AI 面板，
+        // 只留正文，右上角浮一个「退出全屏 · Esc」胶囊。
         let menu_bg = self.theme.panel;
-        let menubar = egui::Panel::top("menubar")
-            .exact_size(TITLEBAR_HEIGHT)
-            // 去掉标题栏底部的横贯分隔线：活动标签要向下与功能区连成一体。
-            .show_separator_line(false)
-            .frame(egui::Frame::NONE.fill(menu_bg).inner_margin(4.0))
-            .show(&mut *root_ui, |ui| self.menubar(ui, &ctx2));
-        // 自定义标题栏：让系统红绿灯垂直居中于菜单栏这一行（非 macOS 为空操作）。
-        let r = menubar.response.rect;
-        frame.set_traffic_lights_position(&ctx, egui::Rangef::new(r.min.y, r.max.y), 12.0);
+        if !self.fullscreen {
+            let menubar = egui::Panel::top("menubar")
+                .exact_size(TITLEBAR_HEIGHT)
+                // 去掉标题栏底部的横贯分隔线：活动标签要向下与功能区连成一体。
+                .show_separator_line(false)
+                .frame(egui::Frame::NONE.fill(menu_bg).inner_margin(4.0))
+                .show(&mut *root_ui, |ui| self.menubar(ui, &ctx2));
+            // 自定义标题栏：让系统红绿灯垂直居中于菜单栏这一行（非 macOS 为空操作）。
+            let r = menubar.response.rect;
+            frame.set_traffic_lights_position(&ctx, egui::Rangef::new(r.min.y, r.max.y), 12.0);
+        }
         // 主界面只保留新建/打开、搜索和最近文档：工具条只在编辑态出现。
-        if self.config.show_toolbar && !self.home {
+        if self.config.show_toolbar && !self.home && !self.fullscreen {
             // 展开时 3.2 cm：上半 0.7 cm 选项卡，下半 2.5 cm 放按钮，中间横线在 toolbar() 里画；
             // 折叠时只剩 0.7 cm 选项卡行（选项卡行最右侧的 chevron 切换）。
             let toolbar_h = if self.toolbar_collapsed {
@@ -192,14 +198,15 @@ impl eframe::App for MarkdApp {
                 egui::StrokeKind::Inside,
             );
         }
+        let fullscreen = self.fullscreen;
         // bottom 必须先于 left 声明：bottom 只收窄父 Ui 的 y 轴，此时 x 仍是整窗宽度，
         // 状态栏才能横跨整个窗口；若放在 left 之后，x 起点会被推到侧栏右缘而只剩中央区域。
         // 主界面不显示底部状态栏，只有打开文档/新建标签页后才出现。
-        if !self.home {
+        if !self.home && !fullscreen {
             egui::Panel::bottom("statusbar").show(&mut *root_ui, |ui| self.statusbar(ui, &ctx2));
         }
         // 终端面板：位于状态栏上方、横跨整窗；高度同样由自己维护并可拖动上边缘调整。
-        if self.terminal.open {
+        if self.terminal.open && !fullscreen {
             let h = self.terminal.height.clamp(120.0, 600.0);
             let panel = egui::Panel::bottom("terminal_panel")
                 .resizable(false)
@@ -222,7 +229,7 @@ impl eframe::App for MarkdApp {
             }
         }
         // 主界面自带左侧功能栏，文档大纲/文件树不应再占一列；切回文档时按原设置恢复。
-        if self.config.show_sidebar && !self.home {
+        if self.config.show_sidebar && !self.home && !fullscreen {
             // 文件树与大纲分开记宽度：长标题需要更宽的一档，不该把文件栏一起撑大。
             // 0.37 的 `PanelState` 不会持久化尺寸，每帧传 `default_size` 会把拖动结果
             // 弹回去，所以这里关掉内置 resizable，改用 `exact_size` + 自绘分隔条。
@@ -295,7 +302,7 @@ impl eframe::App for MarkdApp {
 
         // 右侧 AI 助手面板：由工具条「AI助手」按钮开关，
         // 左缘自绘可拖动分隔条（内置 resizable 在 0.37 不持久化尺寸，每帧会弹回）。
-        if self.ai_panel_open {
+        if self.ai_panel_open && !fullscreen {
             const AI_PANEL_MIN_WIDTH: f32 = 240.0;
             const AI_PANEL_MAX_WIDTH: f32 = 800.0;
             // 至少给主编辑区留 240pt，避免小窗口里把正文完全挤没。
@@ -374,7 +381,7 @@ impl eframe::App for MarkdApp {
         // 编辑态再做成与左侧大纲一致的圆角卡片（外侧 4pt 留白 + 8pt 圆角 + 细描边/轻阴影）；
         // 主界面保持原来的整块布局，不受影响。
         let mut central_frame = egui::Frame::new().inner_margin(8).fill(self.theme.bg);
-        if !show_home {
+        if !show_home && !fullscreen {
             central_frame = central_frame
                 .stroke(egui::Stroke::new(1.0, self.theme.border))
                 .corner_radius(egui::CornerRadius::same(8))
@@ -440,6 +447,11 @@ impl eframe::App for MarkdApp {
                 (ev, actions, None)
             })
             .inner;
+
+        // 全屏时右上角的「退出全屏 · Esc」胶囊（Foreground 层，不占正文布局）。
+        if self.fullscreen {
+            self.fullscreen_exit_button(&ctx);
+        }
 
         if let Some(a) = home_act {
             match a {

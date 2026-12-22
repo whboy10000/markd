@@ -1,6 +1,7 @@
-//! 列表层级、编号与项目符号绘制，以及行内公式的美化。
+//! 列表层级、编号、预设样式标记的绘制，以及行内公式的美化。
 
 use super::*;
+use egui::{Shape, pos2, vec2};
 
 /// 列表的嵌套层级：按前导空格估算（2 空格一层，1 空格也算一层）。
 /// 用于让子列表的标记和父列表不同。
@@ -8,10 +9,15 @@ pub fn list_level(indent: usize) -> usize {
     indent.div_ceil(2)
 }
 
-/// 有序列表的显示标记：顶层保留源文件里的数字（`1.`），子层级依次显示
-/// 小写字母（`a.`）、小写罗马数字（`i.`），再往下循环。数字取自源标记，
-/// 所以子列表自身的 1、2、3 会变成 a、b、c。
+/// 有序列表的显示标记。传统 `1.` / `1)` 保持旧行为：顶层保留源文件数字，
+/// 子层级依次显示小写字母（`a.`）、小写罗马数字（`i.`），再往下循环；
+/// 带样式 ID 的 `1.:cn` / `1.:multi-cn` 等按预设样式格式化。
 pub fn ordered_list_marker(marker: &str, level: usize) -> String {
+    let digits: String = marker.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let n: usize = digits.parse().unwrap_or(1).max(1);
+    if let Some(style) = marker_style(marker) {
+        return ordered_label_for_style(style, n, level);
+    }
     if level % 3 == 0 {
         return marker.to_string();
     }
@@ -20,14 +26,152 @@ pub fn ordered_list_marker(marker: &str, level: usize) -> String {
         .last()
         .filter(|c| *c == '.' || *c == ')')
         .unwrap_or('.');
-    let digits: String = marker.chars().take_while(|c| c.is_ascii_digit()).collect();
-    let n: usize = digits.parse().unwrap_or(1).max(1);
     let body = if level % 3 == 1 {
         alpha_label(n)
     } else {
         roman_label(n)
     };
     format!("{body}{tail}")
+}
+
+/// 按预设样式 ID 生成第 n 项在当前嵌套层级的编号文字。
+fn ordered_label_for_style(style: &str, n: usize, level: usize) -> String {
+    let cn = chinese_number(n);
+    let ar_dot = format!("{n}.");
+    let ar_paren = format!("({n})");
+    let cn_dot = format!("{cn}.");
+    let cn_paren = format!("({cn})");
+    let cn_dun = format!("{cn}、");
+    match style {
+        "cn" => cn_dot,
+        "cn-paren" => cn_paren,
+        "ar-paren" => ar_paren,
+        "ar-rparen" => format!("{n})"),
+        "circled" => circled_number(n),
+        "alpha-upper" => format!("{}.", alpha_label(n).to_uppercase()),
+        "alpha-lower" => format!("{}.", alpha_label(n)),
+        "multi-cn" => match level % 3 {
+            0 => cn_dot,
+            1 => cn_paren,
+            _ => ar_dot,
+        },
+        "multi-cn-mix" => match level % 3 {
+            0 => cn_dot,
+            1 => ar_dot,
+            _ => ar_paren,
+        },
+        "multi-paren" => match level % 3 {
+            0 => cn_paren,
+            1 => ar_dot,
+            _ => ar_paren,
+        },
+        "chapter" => match level % 3 {
+            0 => format!("第{cn}章"),
+            1 => cn_dun,
+            _ => ar_dot,
+        },
+        // 1. / 1.1. / 1.1.1.
+        "decimal" => {
+            let segs = level % 3 + 1;
+            format!("{}.", vec![n.to_string(); segs].join("."))
+        }
+        // 1. / 1.1 / 1.1.1
+        "decimal-noend" => {
+            if level % 3 == 0 {
+                ar_dot
+            } else {
+                let segs = level % 3 + 1;
+                vec![n.to_string(); segs].join(".")
+            }
+        }
+        "clauses" => match level % 3 {
+            0 => format!("第{cn}章"),
+            1 => format!("第{cn}节"),
+            _ => format!("第{cn}条"),
+        },
+        // 一. / 1. / 1.1.
+        "mix" => match level % 3 {
+            0 => cn_dot,
+            1 => ar_dot,
+            _ => format!("{n}.{n}."),
+        },
+        // 1.1 / 1.1.1 / 1.1.1.1
+        "multi-decimal" => {
+            let segs = level % 3 + 2;
+            vec![n.to_string(); segs].join(".")
+        }
+        "cn-dun-multi" => match level % 3 {
+            0 => cn_dun,
+            1 => ar_dot,
+            _ => ar_paren,
+        },
+        _ => {
+            if level % 3 == 0 {
+                ar_dot
+            } else if level % 3 == 1 {
+                format!("{}.", alpha_label(n))
+            } else {
+                format!("{}.", roman_label(n))
+            }
+        }
+    }
+}
+
+/// 1 → 一、10 → 十、11 → 十一、21 → 二十一、105 → 一百零五。
+fn chinese_number(n: usize) -> String {
+    const DIGITS: [&str; 10] = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+    const UNITS: [&str; 4] = ["", "十", "百", "千"];
+    if n == 0 {
+        return "零".to_string();
+    }
+    if n < 10 {
+        return DIGITS[n].to_string();
+    }
+    if n < 20 {
+        let ones = n % 10;
+        return if ones == 0 {
+            "十".to_string()
+        } else {
+            format!("十{}", DIGITS[ones])
+        };
+    }
+    if n < 10000 {
+        let mut out = String::new();
+        let chars: Vec<usize> = n.to_string().bytes().map(|b| (b - b'0') as usize).collect();
+        let len = chars.len();
+        let mut zero = false;
+        for (i, d) in chars.iter().enumerate() {
+            let unit = UNITS[len - 1 - i];
+            if *d == 0 {
+                zero = true;
+            } else {
+                if zero && !out.is_empty() {
+                    out.push('零');
+                }
+                zero = false;
+                out.push_str(DIGITS[*d]);
+                out.push_str(unit);
+            }
+        }
+        return out;
+    }
+    n.to_string()
+}
+
+/// 1 → ①、20 → ⑳、21 → ㉑、36 → ㊱；超出常用带圈字符范围时退回 (n)。
+fn circled_number(n: usize) -> String {
+    match n {
+        1..=20 => char::from_u32(0x2460 + (n as u32 - 1))
+            .unwrap_or('?')
+            .to_string(),
+        21..=35 => char::from_u32(0x3251 + (n as u32 - 21))
+            .unwrap_or('?')
+            .to_string(),
+        36..=50 => char::from_u32(0x32B1 + (n as u32 - 36))
+            .unwrap_or('?')
+            .to_string(),
+        _ => format!("({n})"),
+    }
 }
 
 /// 1 → a、26 → z、27 → aa。
@@ -70,8 +214,196 @@ pub(super) fn roman_label(n: usize) -> String {
     s
 }
 
-/// 无序列表标记：按层级在实心圆 / 空心圆 / 小方块之间循环，
-/// 这样子列表一眼就能和父列表区分开。
+fn diamond_points(c: Pos2, r: f32) -> Vec<Pos2> {
+    vec![
+        pos2(c.x, c.y - r),
+        pos2(c.x + r, c.y),
+        pos2(c.x, c.y + r),
+        pos2(c.x - r, c.y),
+    ]
+}
+
+fn star_points(c: Pos2, outer: f32, inner: f32) -> Vec<Pos2> {
+    let mut pts = Vec::with_capacity(10);
+    for i in 0..10 {
+        let r = if i % 2 == 0 { outer } else { inner };
+        let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+        pts.push(pos2(c.x + a.cos() * r, c.y + a.sin() * r));
+    }
+    pts
+}
+
+/// 预设列表标记的图形参数画法（与列表样式弹窗中的预览保持同一套形状）。
+/// `d` 是标记的标称边长（约 12 时与预览等大）；`style` 是样式 ID。
+fn paint_list_glyph(painter: &egui::Painter, c: Pos2, color: Color32, style: &str, d: f32) {
+    let k = (d / 12.0).max(0.45);
+    let stroke = Stroke::new((1.4 * k).max(1.0), color);
+    let v = |x: f32, y: f32| pos2(c.x + x * k, c.y + y * k);
+    let small_arrow = style == "arrow-small";
+    let ak = if small_arrow { 0.72 } else { 1.0 };
+    match style {
+        "disc" => {
+            painter.circle_filled(c, 3.0 * k, color);
+        }
+        "disc-large" => {
+            painter.circle_filled(c, 4.1 * k, color);
+        }
+        "circle" | "checkbox" => {
+            painter.circle_stroke(c, 3.1 * k, stroke);
+        }
+        "square" => {
+            painter.rect_filled(
+                Rect::from_center_size(c, vec2(5.4 * k, 5.4 * k)),
+                0.5,
+                color,
+            );
+        }
+        "square-outline" => {
+            painter.rect_stroke(
+                Rect::from_center_size(c, vec2(5.8 * k, 5.8 * k)),
+                0.5,
+                stroke,
+                egui::StrokeKind::Outside,
+            );
+        }
+        "diamond" | "diamond2" => {
+            painter.add(Shape::convex_polygon(
+                diamond_points(c, 4.2 * k),
+                color,
+                Stroke::NONE,
+            ));
+        }
+        "diamond-outline" => {
+            painter.add(Shape::line(diamond_points(c, 4.2 * k), stroke));
+            painter.line_segment([v(-4.2, 0.0), v(0.0, -4.2)], stroke);
+        }
+        "diamond-dots" => {
+            for (dx, dy) in [(-2.6, -2.6), (2.6, -2.6), (-2.6, 2.6), (2.6, 2.6)] {
+                painter.add(Shape::convex_polygon(
+                    diamond_points(v(dx, dy), 1.5 * k),
+                    color,
+                    Stroke::NONE,
+                ));
+            }
+        }
+        "arrow" | "arrow-small" | "triangle" => {
+            painter.add(Shape::convex_polygon(
+                vec![
+                    v(4.5 * ak, 0.0),
+                    v(-3.0 * ak, -3.8 * ak),
+                    v(-3.0 * ak, 3.8 * ak),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        "triangle-outline" => {
+            painter.add(Shape::line(
+                vec![v(4.2, 0.0), v(-2.8, -3.6), v(-2.8, 3.6), v(4.2, 0.0)],
+                stroke,
+            ));
+        }
+        "chevron" | "chevron-right" => {
+            painter.line_segment([v(-2.8, -4.2), v(2.2, 0.0)], stroke);
+            painter.line_segment([v(2.2, 0.0), v(-2.8, 4.2)], stroke);
+        }
+        "check" | "check-mark" => {
+            painter.line_segment([v(-4.4, 0.0), v(-1.2, 3.4)], stroke);
+            painter.line_segment([v(-1.2, 3.4), v(4.8, -4.0)], stroke);
+        }
+        "star" => {
+            painter.add(Shape::convex_polygon(
+                star_points(c, 5.4 * k, 2.4 * k),
+                color,
+                Stroke::NONE,
+            ));
+        }
+        "star-outline" => {
+            let mut pts = star_points(c, 5.2 * k, 2.3 * k);
+            pts.push(pts[0]);
+            painter.add(Shape::line(pts, stroke));
+        }
+        "heart" | "heart-outline" => {
+            let filled = style == "heart";
+            let a = v(-2.2, -1.7);
+            let b = v(2.2, -1.7);
+            if filled {
+                painter.circle_filled(a, 2.4 * k, color);
+                painter.circle_filled(b, 2.4 * k, color);
+                painter.add(Shape::convex_polygon(
+                    vec![v(-4.3, -0.3), v(4.3, -0.3), v(0.0, 5.2)],
+                    color,
+                    Stroke::NONE,
+                ));
+            } else {
+                painter.circle_stroke(a, 2.35 * k, stroke);
+                painter.circle_stroke(b, 2.35 * k, stroke);
+                painter.line_segment([v(-4.25, 0.0), v(0.0, 5.2)], stroke);
+                painter.line_segment([v(4.25, 0.0), v(0.0, 5.2)], stroke);
+            }
+        }
+        "hash" => {
+            painter.line_segment([v(-2.3, -4.6), v(-1.3, 4.6)], stroke);
+            painter.line_segment([v(1.8, -4.6), v(2.8, 4.6)], stroke);
+            painter.line_segment([v(-4.5, -1.8), v(4.5, -1.8)], stroke);
+            painter.line_segment([v(-4.5, 1.8), v(4.5, 1.8)], stroke);
+        }
+        "crown" => {
+            painter.add(Shape::convex_polygon(
+                vec![
+                    v(-5.0, 3.2),
+                    v(-5.5, -3.2),
+                    v(-2.2, 0.0),
+                    v(0.0, -4.4),
+                    v(2.2, 0.0),
+                    v(5.5, -3.2),
+                    v(5.0, 3.2),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        "pin" => {
+            painter.circle_filled(v(0.0, -1.6), 2.9 * k, color);
+            painter.add(Shape::convex_polygon(
+                vec![v(-2.6, 0.1), v(2.6, 0.1), v(0.0, 5.2)],
+                color,
+                Stroke::NONE,
+            ));
+            painter.circle_filled(v(0.0, -1.6), 1.1 * k, Color32::WHITE);
+        }
+        "flower" => {
+            for (dx, dy) in [(0.0, -3.2), (3.2, 0.0), (0.0, 3.2), (-3.2, 0.0)] {
+                painter.circle_filled(v(dx, dy), 1.6 * k, color);
+            }
+            painter.circle_filled(c, 1.4 * k, color);
+        }
+        "asterisk" => {
+            for i in 0..3 {
+                let a = i as f32 * std::f32::consts::PI / 3.0;
+                let dx = a.cos() * 4.8 * k;
+                let dy = a.sin() * 4.8 * k;
+                painter.line_segment([pos2(c.x - dx, c.y - dy), pos2(c.x + dx, c.y + dy)], stroke);
+            }
+        }
+        "dots" => {
+            for (dx, dy) in [
+                (-3.2, -3.2),
+                (3.2, -3.2),
+                (-3.2, 3.2),
+                (3.2, 3.2),
+                (0.0, 0.0),
+            ] {
+                painter.circle_filled(v(dx, dy), 1.35 * k, color);
+            }
+        }
+        _ => {
+            painter.circle_filled(c, 3.0 * k, color);
+        }
+    }
+}
+
+/// 无序列表标记：按层级在实心圆 / 空心圆 / 小方块之间循环（传统 `-` 标记）。
 pub fn draw_list_bullet(ui: &mut egui::Ui, level: usize, color: Color32, d: f32) {
     let (r, _) = ui.allocate_exact_size(Vec2::splat(d + 2.0), Sense::hover());
     let p = ui.painter();
@@ -86,5 +418,82 @@ pub fn draw_list_bullet(ui: &mut egui::Ui, level: usize, color: Color32, d: f32)
         _ => {
             p.rect_filled(Rect::from_center_size(c, Vec2::splat(d * 0.6)), 1.5, color);
         }
+    }
+}
+
+/// 画一个指定样式 ID 的无序列表标记（`-:square` 的 `square` 等）。
+pub fn draw_list_bullet_style(
+    ui: &mut egui::Ui,
+    style: &str,
+    _level: usize,
+    color: Color32,
+    d: f32,
+) {
+    let size = (d + 2.0).max(12.0);
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    paint_list_glyph(ui.painter(), r.center(), color, style, size);
+}
+
+/// 画一个自定义任务列表标记并返回可点击响应；默认复选框仍走原生 checkbox。
+pub fn task_list_marker(
+    ui: &mut egui::Ui,
+    style: &str,
+    checked: bool,
+    color: Color32,
+    d: f32,
+) -> egui::Response {
+    let size = (d + 2.0).max(13.0);
+    let (r, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let c = r.center();
+    let p = ui.painter();
+    if style.is_empty() || style == "checkbox" {
+        let box_rect = Rect::from_center_size(c, Vec2::splat(8.0 * size / 12.0));
+        let stroke = Stroke::new(1.4, color);
+        if checked {
+            p.rect_filled(box_rect, 1.2, color);
+            let white = Stroke::new(1.3, Color32::WHITE);
+            let k = size / 12.0;
+            p.line_segment(
+                [pos2(c.x - 2.3 * k, c.y), pos2(c.x - 0.5 * k, c.y + 1.8 * k)],
+                white,
+            );
+            p.line_segment(
+                [
+                    pos2(c.x - 0.5 * k, c.y + 1.8 * k),
+                    pos2(c.x + 2.6 * k, c.y - 2.0 * k),
+                ],
+                white,
+            );
+        } else {
+            p.rect_stroke(box_rect, 1.2, stroke, egui::StrokeKind::Outside);
+        }
+    } else {
+        paint_list_glyph(p, c, color, style, size);
+        if checked {
+            let k = size / 12.0;
+            let check = Stroke::new(1.2, theme_check_color(color));
+            p.line_segment(
+                [pos2(c.x - 2.6 * k, c.y), pos2(c.x - 0.6 * k, c.y + 2.0 * k)],
+                check,
+            );
+            p.line_segment(
+                [
+                    pos2(c.x - 0.6 * k, c.y + 2.0 * k),
+                    pos2(c.x + 2.8 * k, c.y - 2.2 * k),
+                ],
+                check,
+            );
+        }
+    }
+    resp
+}
+
+/// 给勾选叠加层选一个与标记区分得开的颜色：标记是深色时用白，浅色时用深灰。
+fn theme_check_color(marker: Color32) -> Color32 {
+    let l = marker.r() as u32 + marker.g() as u32 + marker.b() as u32;
+    if l > 390 {
+        Color32::from_rgb(60, 60, 60)
+    } else {
+        Color32::WHITE
     }
 }

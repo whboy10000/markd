@@ -373,6 +373,36 @@ fn empty_task_item_parses_as_list() {
     assert_eq!(blocks[0].source(), "- [ ]");
 }
 
+/// 列表预设样式 ID 写在标记的 `:` 后，仍能无损往返并正确拆出正文。
+#[test]
+fn styled_list_markers_parse_with_body() {
+    for (src, indent, marker, checked, body) in [
+        ("-:square 项目", 0, "-:square", None, "项目"),
+        ("  - [ ]:star 任务", 2, "- [ ]:star", Some(false), "任务"),
+        ("- [x]:heart 完成", 0, "- [x]:heart", Some(true), "完成"),
+        ("-:disc-large", 0, "-:disc-large", None, ""),
+        ("1.:cn 第一条", 0, "1.:cn", None, "第一条"),
+        ("3.:multi-decimal 条目", 0, "3.:multi-decimal", None, "条目"),
+        ("12):circled 第十二条", 0, "12):circled", None, "第十二条"),
+    ] {
+        let blocks = parse(src);
+        match blocks.first() {
+            Some(Block::ListItem { item, .. }) => {
+                assert_eq!(item.indent, indent, "{src}");
+                assert_eq!(item.marker, marker, "{src}");
+                assert_eq!(item.checked, checked, "{src}");
+                assert_eq!(blocks[0].source(), src, "源码必须无损往返");
+                if body.is_empty() {
+                    assert!(item.content.is_empty(), "{src}");
+                } else {
+                    assert_eq!(inline_plain(&item.content), body, "{src}");
+                }
+            }
+            other => panic!("{src:?} 应解析为列表项: {other:?}"),
+        }
+    }
+}
+
 /// <strong>文字</strong>（加粗按钮的标记）解析为加粗行内样式。
 #[test]
 fn inline_strong_html() {

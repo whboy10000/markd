@@ -61,3 +61,41 @@ fn unordered_bullet_shape_changes_with_level() {
     assert_eq!(hollow, 1, "第二层应是空心圆");
     assert_eq!(square, 1, "第三层应是小方块");
 }
+
+/// 有序列表弹窗里的每个预设样式都必须按层级生成对应编号文字。
+#[test]
+fn ordered_list_presets_format_each_level() {
+    let cases: &[(&str, [&str; 3])] = &[
+        ("1.:cn", ["一.", "一.", "一."]),
+        ("1.:cn-paren", ["(一)", "(一)", "(一)"]),
+        ("1.:ar-paren", ["(1)", "(1)", "(1)"]),
+        ("1.:circled", ["①", "①", "①"]),
+        ("1.:alpha-upper", ["A.", "A.", "A."]),
+        ("1.:alpha-lower", ["a.", "a.", "a."]),
+        ("1.:multi-cn", ["一.", "(一)", "1."]),
+        ("1.:multi-cn-mix", ["一.", "1.", "(1)"]),
+        ("1.:multi-paren", ["(一)", "1.", "(1)"]),
+        ("1.:chapter", ["第一章", "一、", "1."]),
+        ("1.:decimal", ["1.", "1.1.", "1.1.1."]),
+        ("1.:decimal-noend", ["1.", "1.1", "1.1.1"]),
+        ("1.:clauses", ["第一章", "第一节", "第一条"]),
+        ("1.:mix", ["一.", "1.", "1.1."]),
+        ("1.:multi-decimal", ["1.1", "1.1.1", "1.1.1.1"]),
+        ("1.:cn-dun-multi", ["一、", "1.", "(1)"]),
+    ];
+    for (marker, want) in cases {
+        for level in 0..3 {
+            assert_eq!(
+                ordered_list_marker(marker, level),
+                want[level],
+                "marker={marker} level={level}"
+            );
+        }
+    }
+    // 右括号数字是传统标记，不写样式后缀。
+    assert_eq!(ordered_list_marker("1)", 0), "1)");
+    // 序号跟随源数字，并支持超过 20 的带圈编号。
+    assert_eq!(ordered_list_marker("2.:cn", 0), "二.");
+    assert_eq!(ordered_list_marker("21.:circled", 0), "㉑");
+    assert_eq!(ordered_list_marker("27.:alpha-lower", 0), "aa.");
+}

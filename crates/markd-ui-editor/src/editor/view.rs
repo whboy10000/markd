@@ -7,11 +7,11 @@ use super::*;
 ///
 /// | 全文行数 | 栏宽（物理 cm） |
 /// | --- | --- |
-/// | 1–999 | 2.1 |
-/// | 1000–9999 | 2.3 |
-/// | 10000–99999 | 2.5 |
-/// | 100000–999999 | 2.7 |
-/// | ≥ 1000000 | 2.9（按同一规律外推） |
+/// | 1–999 | 1.4 |
+/// | 1000–9999 | 1.75 |
+/// | 10000–99999 | 2.1 |
+/// | 100000–999999 | 2.45 |
+/// | ≥ 1000000 | 2.8（按同一规律外推） |
 ///
 /// 用 [`markd_platform::display::cm_to_pt_for_window`] 按**窗口所在显示器**的
 /// 真实毫米数折算成逻辑 pt，双屏密度不同时也拿尺子量得准；不写死 pt 常量。
@@ -21,9 +21,10 @@ pub(super) fn gutter_width(ctx: &egui::Context, show: bool, total_lines: usize) 
     if !show {
         return 0.0;
     }
-    // 位数 → 档位：3 位以内 2.1，每多一位 +0.2，上限 2.9（≥7 位）。
+    // 位数 → 档位：3 位以内 1.4，每多一位 +0.35（约一个数字加余量的物理宽），
+    // 上限 2.8（≥7 位）。
     let digits = total_lines.max(1).checked_ilog10().unwrap_or(0) + 1;
-    let cm = 2.1 + 0.2 * (digits.saturating_sub(3) as f32).min(4.0);
+    let cm = 1.4 + 0.35 * (digits.saturating_sub(3) as f32).min(4.0);
     markd_platform::display::cm_to_pt_for_window(ctx, cm)
 }
 
@@ -100,11 +101,11 @@ pub(super) fn paint_gutter(ui: &egui::Ui, theme: &crate::theme::Theme, gutter_w:
     ui.painter().rect_filled(rect, 0.0, theme.bg);
 }
 
-/// 行号数字右缘相对 gutter 右缘的缩进：**物理 0.7 厘米**，所有模式共用。
+/// 行号数字右缘相对 gutter 右缘的缩进：**物理 0.4 厘米**，所有模式共用。
 /// 行号始终右对齐到这条竖线（`Align2::RIGHT_CENTER`），保证 3→4 位数切换时
 /// 右缘不动、只有左缘随位数增长；按窗口所在显示器折算，物理间距跨屏一致。
 pub(super) fn gutter_pad(ctx: &egui::Context) -> f32 {
-    markd_platform::display::cm_to_pt_for_window(ctx, 0.7)
+    markd_platform::display::cm_to_pt_for_window(ctx, 0.4)
 }
 
 /// 源码模式行高：字号 × 配置的「源码模式行距」倍数（默认 16 × 1.4 = 22.4pt）。
@@ -1964,26 +1965,43 @@ pub fn show_editor(
                                     ui.spacing_mut().item_spacing.x = 5.0;
                                     match checked {
                                         Some(c) => {
-                                            ui.spacing_mut().icon_width = 19.0;
-                                            ui.spacing_mut().icon_width_inner = 11.0;
-                                            ui.spacing_mut().icon_spacing = 3.0;
-                                            let v = &mut ui.visuals_mut().widgets;
-                                            v.inactive.bg_stroke =
-                                                egui::Stroke::new(1.0, theme.dim);
-                                            v.hovered.bg_stroke =
-                                                egui::Stroke::new(1.0, theme.accent);
-                                            v.active.bg_stroke =
-                                                egui::Stroke::new(1.0, theme.accent);
-                                            let mut cb_state = *c;
-                                            let cb = ui.checkbox(&mut cb_state, "");
-                                            if cb.clicked() {
-                                                actions.push(render::Action::ToggleTask(idx));
+                                            let style = crate::ast::marker_style(marker).unwrap_or("");
+                                            if style.is_empty() || style == "checkbox" {
+                                                ui.spacing_mut().icon_width = 19.0;
+                                                ui.spacing_mut().icon_width_inner = 11.0;
+                                                ui.spacing_mut().icon_spacing = 3.0;
+                                                let v = &mut ui.visuals_mut().widgets;
+                                                v.inactive.bg_stroke =
+                                                    egui::Stroke::new(1.0, theme.dim);
+                                                v.hovered.bg_stroke =
+                                                    egui::Stroke::new(1.0, theme.accent);
+                                                v.active.bg_stroke =
+                                                    egui::Stroke::new(1.0, theme.accent);
+                                                let mut cb_state = *c;
+                                                let cb = ui.checkbox(&mut cb_state, "");
+                                                if cb.clicked() {
+                                                    actions.push(render::Action::ToggleTask(idx));
+                                                }
+                                            } else {
+                                                ui.spacing_mut().item_spacing.x = 7.0;
+                                                let d = (theme.body * 0.82).clamp(13.0, 18.0);
+                                                let color = if *c {
+                                                    theme.dim
+                                                } else {
+                                                    theme.dim.lerp_to_gamma(theme.text, 0.55)
+                                                };
+                                                let resp = render::task_list_marker(
+                                                    ui, style, *c, color, d,
+                                                );
+                                                if resp.clicked() {
+                                                    actions.push(render::Action::ToggleTask(idx));
+                                                }
                                             }
                                         }
                                         None => {
                                             // 与渲染态一致：层级的标记样式随缩进变化。
                                             let level = render::list_level(*indent);
-                                            if marker.ends_with('.') || marker.ends_with(')') {
+                                            if crate::ast::is_ordered_marker(marker) {
                                                 let mut f = theme.fmt(theme.body);
                                                 f.color = theme.dim;
                                                 let mut job = egui::text::LayoutJob::default();
@@ -1993,6 +2011,13 @@ pub fn show_editor(
                                                     f,
                                                 );
                                                 ui.label(job);
+                                            } else if let Some(style) = crate::ast::marker_style(marker) {
+                                                let d = (theme.body * 0.78).clamp(12.0, 18.0);
+                                                let color =
+                                                    theme.dim.lerp_to_gamma(theme.text, 0.55);
+                                                render::draw_list_bullet_style(
+                                                    ui, style, level, color, d,
+                                                );
                                             } else {
                                                 let d = (theme.body * 0.6).clamp(7.0, 14.0);
                                                 let color =

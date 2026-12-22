@@ -156,6 +156,68 @@ fn toolbar_box_with_icon(
         .on_hover_text(hover)
 }
 
+/// 带选中态的功能盒子：形状与 [`toolbar_box`] 完全一致，用于「视图」页的
+/// 四个互斥视图按钮——当前模式用主题色浅底 + 细描边 + 强调色图标/文字标出。
+pub(super) fn toolbar_toggle_box(
+    ui: &mut egui::Ui,
+    theme: &crate::theme::Theme,
+    icon: &str,
+    label: &str,
+    hover: &str,
+    active: bool,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(TOOLBOX_WIDTH, TOOLBOX_HEIGHT),
+        egui::Sense::click(),
+    );
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact(&resp);
+        let bg = if active {
+            theme
+                .accent
+                .gamma_multiply(if resp.hovered() { 0.20 } else { 0.14 })
+        } else if resp.hovered() {
+            visuals.weak_bg_fill
+        } else {
+            ui.visuals().widgets.inactive.weak_bg_fill
+        };
+        let fg = if active {
+            theme.accent
+        } else {
+            ui.visuals().text_color()
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, egui::CornerRadius::same(7), bg);
+        if active {
+            painter.rect_stroke(
+                rect,
+                egui::CornerRadius::same(7),
+                egui::Stroke::new(1.0, theme.accent.gamma_multiply(0.65)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let icon_rect = egui::Rect::from_min_max(
+            rect.min,
+            egui::pos2(rect.max.x, rect.top() + TOOLBOX_HEIGHT * 0.56),
+        );
+        toolbar_icon(painter, icon_rect, fg, icon);
+        painter.text(
+            egui::pos2(rect.center().x, rect.top() + TOOLBOX_HEIGHT * 0.79),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(10.5),
+            fg,
+        );
+    }
+    let tip = if active {
+        format!("{hover}（当前视图）")
+    } else {
+        hover.to_string()
+    };
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
+}
+
 /// 下半区的功能按钮：一个独立圆角盒子，上半放自绘图标、下半放文字。
 pub(super) fn toolbar_box(
     ui: &mut egui::Ui,
@@ -1097,6 +1159,122 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
         // 下拉菜单行里用的小号公式标记：18pt 行图标放不下 15pt 的 f(x)。
         "formula_compact" => text("f(x)", 11.5, c),
         "code" => text("</>", 14.0, c),
+        // ---- 视图选项卡：四个视图模式 + 全屏显示 ----
+        // 源码视图：一页文档里放 </>，与「代码」按钮区分开（后者是纯符号）。
+        "view_source" => {
+            let page = egui::Rect::from_center_size(c, egui::vec2(21.0, 23.0));
+            let fold = 5.0;
+            let a = page.left_top();
+            let b = egui::pos2(page.right() - fold, page.top());
+            let d = egui::pos2(page.right(), page.top() + fold);
+            let e = page.right_bottom();
+            let f = page.left_bottom();
+            let edges = egui::Stroke::new(1.4, fg);
+            for (p, q) in [(a, b), (b, d), (d, e), (e, f), (f, a)] {
+                painter.line_segment([p, q], edges);
+            }
+            let g = egui::pos2(page.right() - fold, page.top() + fold);
+            painter.line_segment([b, g], edges);
+            painter.line_segment([g, d], edges);
+            text("</>", 9.5, c + egui::vec2(0.0, 3.0));
+        }
+        // 专注视图：四角取景框 + 中心聚焦圆点（像相机对焦在一点）。
+        "view_focus" => {
+            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let corner = c + egui::vec2(9.5 * dx, 8.5 * dy);
+                painter.line_segment([corner, corner - egui::vec2(4.6 * dx, 0.0)], stroke);
+                painter.line_segment([corner, corner - egui::vec2(0.0, 4.6 * dy)], stroke);
+            }
+            painter.circle_stroke(c, 4.2, stroke);
+            painter.circle_filled(c, 1.5, fg);
+        }
+        // 打字机视图：上方一张纸（两道文字线）+ 下方机身与三个按键。
+        "view_typewriter" => {
+            let paper =
+                egui::Rect::from_min_max(c + egui::vec2(-6.0, -10.0), c + egui::vec2(6.0, 0.5));
+            painter.rect_stroke(
+                paper,
+                egui::CornerRadius::same(1),
+                egui::Stroke::new(1.4, fg),
+                egui::StrokeKind::Inside,
+            );
+            for dy in [-6.8_f32, -3.6] {
+                painter.line_segment(
+                    [c + egui::vec2(-3.4, dy), c + egui::vec2(3.4, dy)],
+                    egui::Stroke::new(1.1, fg),
+                );
+            }
+            let body =
+                egui::Rect::from_min_max(c + egui::vec2(-9.0, 0.5), c + egui::vec2(9.0, 8.0));
+            painter.rect_stroke(
+                body,
+                egui::CornerRadius::same(3),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            for dx in [-4.6_f32, 0.0, 4.6] {
+                painter.circle_filled(c + egui::vec2(dx, 4.4), 1.1, fg);
+            }
+        }
+        // 即时渲染视图：一只眼睛（实时预览 / 所见即所得），用两段二次曲线画眼睑。
+        "view_render" => {
+            let quad = |p0: egui::Pos2, p1: egui::Pos2, p2: egui::Pos2| -> Vec<egui::Pos2> {
+                (0..=12)
+                    .map(|i| {
+                        let t = i as f32 / 12.0;
+                        let u = 1.0 - t;
+                        egui::pos2(
+                            u * u * p0.x + 2.0 * u * t * p1.x + t * t * p2.x,
+                            u * u * p0.y + 2.0 * u * t * p1.y + t * t * p2.y,
+                        )
+                    })
+                    .collect()
+            };
+            let left = c + egui::vec2(-10.0, 0.0);
+            let right = c + egui::vec2(10.0, 0.0);
+            painter.add(egui::Shape::line(
+                quad(left, c + egui::vec2(0.0, -8.0), right),
+                stroke,
+            ));
+            painter.add(egui::Shape::line(
+                quad(left, c + egui::vec2(0.0, 8.0), right),
+                stroke,
+            ));
+            painter.circle_stroke(c, 3.4, stroke);
+            painter.circle_filled(c, 1.4, fg);
+        }
+        // 全屏显示：四角向外张开的斜箭头（与「适应窗口」的角框区分开）。
+        "fullscreen" => {
+            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let tail = c + egui::vec2(2.6 * dx, 2.6 * dy);
+                let tip = c + egui::vec2(8.2 * dx, 7.2 * dy);
+                painter.line_segment([tail, tip], egui::Stroke::new(1.7, fg));
+                painter.line_segment(
+                    [tip, tip - egui::vec2(4.0 * dx, 0.0)],
+                    egui::Stroke::new(1.7, fg),
+                );
+                painter.line_segment(
+                    [tip, tip - egui::vec2(0.0, 4.0 * dy)],
+                    egui::Stroke::new(1.7, fg),
+                );
+            }
+        }
+        // 退出全屏（浮在右上角的小按钮里）：四角向内收的斜箭头。
+        "fullscreen_exit" => {
+            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let tip = c + egui::vec2(2.4 * dx, 2.4 * dy);
+                let tail = c + egui::vec2(7.2 * dx, 6.4 * dy);
+                painter.line_segment([tail, tip], egui::Stroke::new(1.5, fg));
+                painter.line_segment(
+                    [tip, tip + egui::vec2(3.4 * dx, 0.0)],
+                    egui::Stroke::new(1.5, fg),
+                );
+                painter.line_segment(
+                    [tip, tip + egui::vec2(0.0, 3.4 * dy)],
+                    egui::Stroke::new(1.5, fg),
+                );
+            }
+        }
         "table" => {
             let r = egui::Rect::from_center_size(c, egui::vec2(24.0, 16.0));
             painter.rect_stroke(

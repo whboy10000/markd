@@ -147,6 +147,8 @@ pub(super) fn test_app() -> MarkdApp {
         quick_cache: Vec::new(),
         menu_queue: std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
         terminal: Terminal::new(std::env::temp_dir()),
+        fullscreen: false,
+        fullscreen_pending: false,
         settings: Default::default(),
         home: true,
         toolbar_tab: ToolbarTab::Start,

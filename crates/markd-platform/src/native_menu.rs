@@ -264,6 +264,12 @@ pub fn install(ctx: &egui::Context) -> CommandQueue {
         "切换终端面板",
         Command::ToggleTerminal,
     );
+    let m_fullscreen = mk(
+        &mut map,
+        "fullscreen",
+        "全屏显示",
+        Command::ToggleFullscreen,
+    );
     let view_menu = Submenu::with_items(
         "视图",
         true,
@@ -277,6 +283,7 @@ pub fn install(ctx: &egui::Context) -> CommandQueue {
             &m_header,
             &m_wsbar,
             &m_terminal,
+            &m_fullscreen,
             &m_search,
             &m_graph,
             &m_stats,

@@ -1524,57 +1524,117 @@ fn footnote_def(line: &str) -> Option<(&str, &str)> {
     Some((&line[2..end], line[end + 2..].trim()))
 }
 
+/// 列表 preset 样式后缀的长度：`s` 必须以 `:` 开头，后接 1 个以上
+/// `[a-z0-9-]` 字符。返回包含冒号在内的字节长度（如 `:square` → 7）。
+/// 解析器只认这个格式，样式 ID 的语义由渲染/编辑层解释。
+pub fn list_style_suffix_len(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    if b.first() != Some(&b':') {
+        return None;
+    }
+    let mut i = 1usize;
+    while i < b.len() && (b[i].is_ascii_lowercase() || b[i].is_ascii_digit() || b[i] == b'-') {
+        i += 1;
+    }
+    (i > 1).then_some(i)
+}
+
+/// 列表标记里携带的样式 ID（`-:square` → `square`、`1.:cn` → `cn`、
+/// `- [ ]:star` → `star`）；传统 `-` / `1.` / `- [ ]` 返回 `None`。
+pub fn marker_style(marker: &str) -> Option<&str> {
+    marker.split_once(':').map(|(_, style)| style)
+}
+
+/// 是否为有序列表标记（`1.` / `1)` / `1.:cn` / `3):circled`）。
+pub fn is_ordered_marker(marker: &str) -> bool {
+    let b = marker.as_bytes();
+    let mut i = 0usize;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    i > 0 && matches!(b.get(i), Some(b'.' | b')'))
+}
+
 /// 返回 (缩进, 标记, 是否任务项及勾选状态, 正文)。
+///
+/// 除了传统标记 `-` / `1.` / `- [ ]`，还支持携带列表预设样式 ID：
+/// 无序 `-:square`、任务 `- [ ]:star` / `- [x]:star`、有序 `1.:cn` /
+/// `1.:multi-cn`。样式 ID 只在 `:` 后、空格（或行尾）前，保持 Markdown
+/// 原有源码无损往返。空项（行尾无空格）同样可解析，方便回车退出列表。
 fn list_marker(line: &str) -> Option<(usize, String, Option<bool>, &str)> {
     let indent = line.len() - line.trim_start_matches(' ').len();
     let rest = &line[indent..];
-    let bytes = rest.as_bytes();
-    if bytes.is_empty() {
+    let b = rest.as_bytes();
+    if b.is_empty() {
         return None;
     }
 
-    let mut marker_len = 0usize;
-    let mut checked = None;
-    // 无序标记："- "/"* "/"+ "；也接受单独一个 "-"（回车新建的空项经 trim_end
-    // 后就是这样），保证空列表项仍是列表、再次回车能正确退出。
-    if (bytes[0] == b'-' || bytes[0] == b'*' || bytes[0] == b'+')
-        && (bytes.get(1) == Some(&b' ') || bytes.len() == 1)
-    {
-        marker_len = 1;
-        let after = if bytes.len() > 1 { &rest[2..] } else { "" };
-        // 也接受空的复选框 "- [ ]"（行尾无空格）：回车新建的空任务项会被
-        // trim_end 成这种形式，必须仍解析为任务列表，才能在再次回车时退出。
-        if after.starts_with("[ ] ")
-            || after.starts_with("[x] ")
-            || after.starts_with("[X] ")
-            || after == "[ ]"
-            || after == "[x]"
-            || after == "[X]"
+    // 无序 / 任务：`-` `*` `+` 后接空格（或单独一个标记 / 样式后缀）。
+    if matches!(b[0], b'-' | b'*' | b'+') {
+        // 无序预设：`-:square`
+        if b.get(1) == Some(&b':') {
+            let len = list_style_suffix_len(&rest[1..])?;
+            let end = 1 + len;
+            if end < b.len() && b[end] != b' ' {
+                return None;
+            }
+            let marker = rest[..end].to_string();
+            return Some((indent, marker, None, rest[end..].trim_start_matches(' ')));
+        }
+        if b.len() > 1 && b[1] != b' ' {
+            return None;
+        }
+        let after = if b.len() > 1 { &rest[2..] } else { "" };
+        // 任务项：`- [ ]` / `- [x]`，可再接 `:<style>`；空项行尾允许无空格。
+        if after.len() >= 3
+            && after.as_bytes()[0] == b'['
+            && after.as_bytes()[2] == b']'
+            && matches!(after.as_bytes()[1], b' ' | b'x' | b'X')
         {
-            checked = Some(after.as_bytes()[1] != b' ');
-            marker_len = 5;
+            let mut end = 2 + 3; // "- [ ]"
+            if b.get(end) == Some(&b':') {
+                let len = list_style_suffix_len(&rest[end..])?;
+                end += len;
+                if end < b.len() && b[end] != b' ' {
+                    return None;
+                }
+            } else if end < b.len() && b[end] != b' ' {
+                // 类似 "- [ ]abc" 不是任务项，退回普通无序项（正文从 "[ ]abc" 开始）。
+                let marker = rest[..1].to_string();
+                return Some((indent, marker, None, after.trim_start_matches(' ')));
+            }
+            let checked = after.as_bytes()[1] != b' ';
+            let marker = rest[..end].to_string();
+            return Some((
+                indent,
+                marker,
+                Some(checked),
+                rest[end..].trim_start_matches(' '),
+            ));
         }
-    } else {
-        let mut k = 0usize;
-        while k < bytes.len() && bytes[k].is_ascii_digit() {
-            k += 1;
-        }
-        // 有序标记："1. "/"1) "；也接受结尾无空格的 "1."（回车新建的空项），
-        // 使空有序项仍解析为列表项，再次回车可退出。
-        if k > 0
-            && k < bytes.len()
-            && (bytes[k] == b'.' || bytes[k] == b')')
-            && (k + 1 >= bytes.len() || bytes[k + 1] == b' ')
-        {
-            marker_len = k + 1;
-        }
+        let marker = rest[..1].to_string();
+        let body = after.trim_start_matches(' ');
+        return Some((indent, marker, None, body));
     }
-    if marker_len == 0 {
+
+    // 有序标记：数字 + `.`/`)` + 可选 `:<style>`；空项行尾允许无空格。
+    let mut k = 0usize;
+    while k < b.len() && b[k].is_ascii_digit() {
+        k += 1;
+    }
+    if k == 0 || k >= b.len() || (b[k] != b'.' && b[k] != b')') {
         return None;
     }
-    let marker = rest[..marker_len].trim_end().to_string();
-    let body = rest[marker_len..].trim_start_matches(' ');
-    Some((indent, marker, checked, body))
+    let mut end = k + 1;
+    if b.get(end) == Some(&b':') {
+        let len = list_style_suffix_len(&rest[end..])?;
+        end += len;
+    }
+    if end < b.len() && b[end] != b' ' {
+        return None;
+    }
+    let marker = rest[..end].to_string();
+    Some((indent, marker, None, rest[end..].trim_start_matches(' ')))
 }
 
 fn split_cells(line: &str) -> Vec<String> {

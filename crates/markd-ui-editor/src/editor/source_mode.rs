@@ -140,7 +140,7 @@ pub(super) fn show_source_mode(
     // 行号栏（那条底色带）在源码模式恒定显示，与「显示行号数字」开关无关；
     // 开关只决定栏里要不要写数字。栏宽按全文行数分档（见 gutter_width）。
     let gutter_w = gutter_width(ctx, true, state.source.starts.len());
-    // 数字右缘距栏右边框固定物理 0.7 cm，按显示器折算；行号右对齐到这条线。
+    // 数字右缘距栏右边框固定物理 0.4 cm，按显示器折算；行号右对齐到这条线。
     let gutter_pad = gutter_pad(ctx);
     // 当前光标所在的源码行（1 起）：在行首表里二分，O(log 行数)。
     let cur_line = {
@@ -317,7 +317,7 @@ pub(super) fn show_source_mode(
         if show_line_numbers {
             let (vfirst, vlast) = visible_rows(&out.galley.rows, ui.clip_rect(), out.galley_pos);
             let p = ui.painter();
-            // 数字右对齐到 gutter 右缘内固定物理 0.7 cm，与混合模式完全一致。
+            // 数字右对齐到 gutter 右缘内固定物理 0.4 cm，与混合模式完全一致。
             let num_right = vpl + gutter_w - gutter_pad;
             for (k, row) in out.galley.rows[vfirst..vlast].iter().enumerate() {
                 let line_no = first + vfirst + k + 1;

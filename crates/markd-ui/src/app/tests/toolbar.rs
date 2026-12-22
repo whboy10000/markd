@@ -213,6 +213,26 @@ fn toolbar_is_split_by_a_divider_after_reserved_space() {
             .all(|l| ["开始", "插入", "高级", "视图", "工具", "AI"].contains(l)),
         "上半区只该有七个选项卡文字，实际 {upper_labels:?}"
     );
+
+    // 下半区功能盒子的顶边不能贴着分隔线：中间要留出 TOOLBAR_BOX_TOP_GAP 的呼吸缝。
+    let min_box_top = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if (r.rect.width() - TOOLBOX_WIDTH).abs() < 0.5
+                    && (r.rect.height() - TOOLBOX_HEIGHT).abs() < 0.5 =>
+            {
+                Some(r.rect.top())
+            }
+            _ => None,
+        })
+        .fold(f32::INFINITY, f32::min);
+    assert!(min_box_top.is_finite(), "下半区应画出功能盒子");
+    let gap = min_box_top - divider_y;
+    assert!(
+        (gap - TOOLBAR_BOX_TOP_GAP).abs() < 0.6,
+        "功能盒子顶边距分隔线应留 {TOOLBAR_BOX_TOP_GAP}pt，实际 {gap:.2}pt"
+    );
 }
 
 /// 下半区每个功能都是独立盒子：1.5 cm × 1.7 cm，上半图标、下半文字。
@@ -389,6 +409,114 @@ fn toolbar_list_dropdown_applies_selected_prefix() {
         assert!(
             app.doc.source().starts_with(want),
             "点「{label}」默认样式应把当前段转成 {want} 前缀，实际 {:?}",
+            app.doc.source()
+        );
+    }
+}
+
+/// 弹窗里非默认的样式卡片也要真正落到源码：实心方块、中文数字、空心方块任务。
+#[test]
+fn toolbar_list_picker_applies_non_default_style_cards() {
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+    }
+    fn any_text(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    }
+    fn click(ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2) {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            run_real_frame(ctx, app, frame, ev);
+        }
+        for _ in 0..2 {
+            run_real_frame(ctx, app, frame, vec![]);
+        }
+    }
+    fn style_cards(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
+        let mut cards: Vec<egui::Rect> = shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r)
+                    if (r.rect.width() - 88.0).abs() < 0.5
+                        && (r.rect.height() - 68.0).abs() < 0.5 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        cards.sort_by(|a, b| {
+            a.top()
+                .partial_cmp(&b.top())
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(
+                    a.left()
+                        .partial_cmp(&b.left())
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                )
+        });
+        // 每张卡片有底色填充和描边两个 Rect（坐标相同），去重后才是一张卡。
+        cards.dedup_by(|a, b| (a.left() - b.left()).abs() < 0.5 && (a.top() - b.top()).abs() < 0.5);
+        cards
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    let mut frame = eframe::Frame::_new_kittest();
+
+    // 卡片顺序：无序第 3 张 = 实心方块；有序第 2 张 = 中文数字；
+    // 任务第 2 张 = 空心方块。
+    for (tab, card_idx, want) in [
+        ("无序列表", 2usize, "-:square 甲"),
+        ("有序列表", 1, "1.:cn 甲"),
+        ("任务列表", 1, "- [ ]:square-outline 甲"),
+    ] {
+        app.new_document();
+        for _ in 0..3 {
+            run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+        }
+        run_real_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::Text("甲".into())],
+        );
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        let btn = label_pos(&shapes, "列表").expect("列表按钮");
+        click(&ctx, &mut app, &mut frame, btn);
+
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        let tab_pos = any_text(&shapes, tab).expect("列表分类页签");
+        click(&ctx, &mut app, &mut frame, tab_pos);
+
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        let cards = style_cards(&shapes);
+        assert!(
+            cards.len() > card_idx,
+            "「{tab}」页应有第 {} 张样式卡片，实际 {} 张",
+            card_idx + 1,
+            cards.len()
+        );
+        click(&ctx, &mut app, &mut frame, cards[card_idx].center());
+        assert!(
+            app.doc.source().starts_with(want),
+            "点「{tab}」第 {} 张卡片应写入 {want:?}，实际 {:?}",
+            card_idx + 1,
             app.doc.source()
         );
     }
@@ -624,7 +752,7 @@ fn toolbar_insert_items_are_separate_boxes() {
     assert!(app.architecture_dialog.detached, "架构图窗口应是独立窗口");
 }
 
-/// 七个功能区选项卡：开始/插入/高级有按钮，其余先留白；点选项卡能来回切。
+/// 七个功能区选项卡：开始/插入/高级/视图有按钮，其余先留白；点选项卡能来回切。
 #[test]
 fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
     fn toolbox_text(shapes: &[egui::epaint::ClippedShape], label: &str) -> bool {
@@ -692,19 +820,20 @@ fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
     );
     assert!(!toolbox_text(&shapes, "代码"), "不该再有汇总的「代码」盒子");
 
-    // 「视图」仍是留白占位，点它不该画出工具盒子。
+    // 「视图」页：四个互斥视图按钮 + 全屏显示。
     let tab = text_center(&shapes, "视图", tab_range.0, tab_range.1);
     click(&ctx, &mut app, &mut frame, tab);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert_eq!(app.toolbar_tab, ToolbarTab::View);
-    assert!(
-        !shapes
-            .iter()
-            .any(|cs| matches!(&cs.shape, egui::Shape::Rect(r)
-            if (r.rect.width() - TOOLBOX_WIDTH).abs() < 0.5
-                && (r.rect.height() - TOOLBOX_HEIGHT).abs() < 0.5)),
-        "留白选项卡不该画工具盒子"
-    );
+    for label in [
+        "源码视图",
+        "专注视图",
+        "打字机视图",
+        "即时渲染视图",
+        "全屏显示",
+    ] {
+        assert!(toolbox_text(&shapes, label), "视图页应有「{label}」盒子");
+    }
 
     let tab = text_center(&shapes, "插入", tab_range.0, tab_range.1);
     click(&ctx, &mut app, &mut frame, tab);
@@ -741,6 +870,145 @@ fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
         assert!(toolbox_text(&shapes, label), "高级页应有「{label}」盒子");
     }
     assert!(!toolbox_text(&shapes, "加粗"), "高级页不该出现开始页的加粗");
+}
+
+/// 「视图」页四个模式按钮：互斥设置源码 / 专注 / 打字机 / 即时渲染，
+/// 点已激活的按钮保持该模式（不退回渲染）；默认是即时渲染视图。
+#[test]
+fn toolbar_view_buttons_select_four_exclusive_modes() {
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+    }
+    fn click(ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2) {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            let _ = run_real_frame_stable_ext(ctx, app, frame, ev);
+        }
+        let _ = run_real_frame_stable_ext(ctx, app, frame, vec![]);
+    }
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::View;
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for label in [
+        "源码视图",
+        "专注视图",
+        "打字机视图",
+        "即时渲染视图",
+        "全屏显示",
+    ] {
+        assert!(label_pos(&shapes, label).is_some(), "视图页应有「{label}」");
+    }
+    assert_eq!(
+        app.current_view_mode(),
+        ViewMode::Render,
+        "首次打开默认应是即时渲染视图"
+    );
+
+    let source = label_pos(&shapes, "源码视图").unwrap();
+    click(&ctx, &mut app, &mut frame, source);
+    assert_eq!(app.current_view_mode(), ViewMode::Source);
+    assert!(app.config.source_mode && !app.config.focus_mode && !app.config.typewriter);
+
+    let focus = label_pos(&shapes, "专注视图").unwrap();
+    click(&ctx, &mut app, &mut frame, focus);
+    assert_eq!(app.current_view_mode(), ViewMode::Focus);
+    assert!(!app.config.source_mode && app.config.focus_mode && !app.config.typewriter);
+
+    let typewriter = label_pos(&shapes, "打字机视图").unwrap();
+    click(&ctx, &mut app, &mut frame, typewriter);
+    assert_eq!(app.current_view_mode(), ViewMode::Typewriter);
+    assert!(!app.config.source_mode && !app.config.focus_mode && app.config.typewriter);
+
+    // 再点当前已激活的视图按钮：仍停在打字机视图，不会把它关掉。
+    click(&ctx, &mut app, &mut frame, typewriter);
+    assert_eq!(app.current_view_mode(), ViewMode::Typewriter);
+    assert!(app.config.typewriter);
+
+    let render = label_pos(&shapes, "即时渲染视图").unwrap();
+    click(&ctx, &mut app, &mut frame, render);
+    assert_eq!(app.current_view_mode(), ViewMode::Render);
+    assert!(!app.config.source_mode && !app.config.focus_mode && !app.config.typewriter);
+
+    // 再点即时渲染视图：依然三项全关，保持默认模式。
+    click(&ctx, &mut app, &mut frame, render);
+    assert_eq!(app.current_view_mode(), ViewMode::Render);
+}
+
+/// 「视图」页的「全屏显示」：进入后隐藏菜单栏 / 工具条 / 状态栏，只留正文和
+/// 右上角「退出全屏」胶囊；按 Esc 退出全屏后外壳恢复。
+#[test]
+fn toolbar_fullscreen_button_hides_chrome_and_esc_restores_it() {
+    fn has_text(shapes: &[egui::epaint::ClippedShape], label: &str) -> bool {
+        shapes
+            .iter()
+            .any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == label))
+    }
+    fn text_pos(
+        shapes: &[egui::epaint::ClippedShape],
+        label: &str,
+        min_y: f32,
+    ) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > min_y && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+    }
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("# 全屏正文\n\n正文字段", None);
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::View;
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let full_button = text_pos(&shapes, "全屏显示", TOOLBOX_AREA_TOP).expect("视图页应有全屏显示");
+    for ev in [
+        vec![egui::Event::PointerMoved(full_button)],
+        vec![pointer_button(full_button, true)],
+        vec![pointer_button(full_button, false)],
+    ] {
+        let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(app.fullscreen, "点全屏显示应进入全屏状态");
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(has_text(&shapes, "退出全屏"), "全屏时应有右上角退出按钮");
+    assert!(
+        !has_text(&shapes, "开始") && !has_text(&shapes, "源码视图") && !has_text(&shapes, "加粗"),
+        "全屏时应隐藏菜单栏与工具条"
+    );
+    assert!(!has_text(&shapes, "块 1/1"), "全屏时应隐藏底部状态栏");
+    assert!(
+        has_text(&shapes, "全屏正文") || has_text(&shapes, "# 全屏正文"),
+        "全屏时正文必须仍然显示"
+    );
+
+    let esc = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![esc]);
+    assert!(!app.fullscreen, "Esc 应退出全屏");
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(!has_text(&shapes, "退出全屏"), "退出全屏后胶囊应消失");
+    assert!(has_text(&shapes, "源码视图"), "退出全屏后工具条应恢复");
 }
 
 /// 「开始」选项卡的「导航窗格」盒子：点一下展开大纲侧栏，再点收起。

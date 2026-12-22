@@ -23,6 +23,80 @@ impl MarkdApp {
         }
     }
 
+    /// 当前处在哪一种视图模式：源码 / 专注 / 打字机互斥，全关即即时渲染。
+    pub(super) fn current_view_mode(&self) -> ViewMode {
+        if self.config.source_mode {
+            ViewMode::Source
+        } else if self.config.focus_mode {
+            ViewMode::Focus
+        } else if self.config.typewriter {
+            ViewMode::Typewriter
+        } else {
+            ViewMode::Render
+        }
+    }
+
+    /// 直接切到某个视图模式（工具条的四个视图按钮用）。
+    /// 与菜单/状态栏的 Toggle 命令不同：点当前已激活的视图不会把它关掉。
+    pub(super) fn set_view_mode(&mut self, mode: ViewMode) {
+        let (source, focus, typewriter) = match mode {
+            ViewMode::Render => (false, false, false),
+            ViewMode::Source => (true, false, false),
+            ViewMode::Focus => (false, true, false),
+            ViewMode::Typewriter => (false, false, true),
+        };
+        let changed = self.config.source_mode != source
+            || self.config.focus_mode != focus
+            || self.config.typewriter != typewriter;
+        self.config.source_mode = source;
+        self.config.focus_mode = focus;
+        self.config.typewriter = typewriter;
+        if changed {
+            self.config.save();
+            self.status = format!("已切换到{}", mode.label());
+        }
+    }
+
+    /// 进入 / 退出全屏显示（WPS 式）：只发窗口全屏命令，界面外壳由 `App::ui`
+    /// 按 `self.fullscreen` 隐藏；真正的窗口状态以 viewport 回报为准并双向同步。
+    pub(super) fn set_fullscreen(&mut self, on: bool, ctx: &egui::Context) {
+        if self.fullscreen == on {
+            return;
+        }
+        self.fullscreen = on;
+        self.fullscreen_pending = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+        self.status = if on {
+            "已进入全屏显示（按 Esc 退出）".to_string()
+        } else {
+            "已退出全屏显示".to_string()
+        };
+        ctx.request_repaint();
+    }
+
+    pub(super) fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
+        let on = !self.fullscreen;
+        self.set_fullscreen(on, ctx);
+    }
+
+    /// 把窗口后端的全屏回报同步到 `self.fullscreen`。
+    /// 刚发过切换命令的那几帧，viewport 里可能还是旧值，等它追上再解除 pending，
+    /// 否则命令发出的下一帧就会被旧状态翻回来。
+    pub(super) fn sync_fullscreen(&mut self, ctx: &egui::Context) {
+        let reported = ctx.input(|i| i.viewport().fullscreen);
+        if self.fullscreen_pending {
+            if reported == Some(self.fullscreen) {
+                self.fullscreen_pending = false;
+            }
+        } else if let Some(actual) = reported
+            && actual != self.fullscreen
+        {
+            // 用户通过系统按钮（如 macOS 绿灯 / F11 系统快捷键）进出全屏，
+            // 也套用同一套隐藏外壳逻辑，避免界面停在错的形态。
+            self.fullscreen = actual;
+        }
+    }
+
     pub(super) fn execute(&mut self, cmd: Command, ctx: &egui::Context) {
         match cmd {
             // 直接新建，不弹窗；命名留到保存时
@@ -50,33 +124,31 @@ impl MarkdApp {
                     self.on_changed();
                 }
             }
-            // 源码 / 专注 / 打字机三种模式互斥：打开一个会关掉另外两个
+            // 源码 / 专注 / 打字机三种模式互斥：打开一个会关掉另外两个；
+            // 再点当前激活项则全部关闭，回到即时渲染视图。
             Command::ToggleSource => {
-                let on = !self.config.source_mode;
-                self.config.source_mode = on;
-                if on {
-                    self.config.focus_mode = false;
-                    self.config.typewriter = false;
-                }
-                self.config.save();
+                let mode = if self.config.source_mode {
+                    ViewMode::Render
+                } else {
+                    ViewMode::Source
+                };
+                self.set_view_mode(mode);
             }
             Command::ToggleFocus => {
-                let on = !self.config.focus_mode;
-                self.config.focus_mode = on;
-                if on {
-                    self.config.source_mode = false;
-                    self.config.typewriter = false;
-                }
-                self.config.save();
+                let mode = if self.config.focus_mode {
+                    ViewMode::Render
+                } else {
+                    ViewMode::Focus
+                };
+                self.set_view_mode(mode);
             }
             Command::ToggleTypewriter => {
-                let on = !self.config.typewriter;
-                self.config.typewriter = on;
-                if on {
-                    self.config.source_mode = false;
-                    self.config.focus_mode = false;
-                }
-                self.config.save();
+                let mode = if self.config.typewriter {
+                    ViewMode::Render
+                } else {
+                    ViewMode::Typewriter
+                };
+                self.set_view_mode(mode);
             }
             Command::ToggleLineNumbers => {
                 self.config.show_line_numbers = !self.config.show_line_numbers;
@@ -105,6 +177,7 @@ impl MarkdApp {
                 self.config.save();
             }
             Command::ToggleTerminal => self.terminal.toggle(),
+            Command::ToggleFullscreen => self.toggle_fullscreen(ctx),
             Command::OpenFileDialog => {
                 let mut dialog = rfd::FileDialog::new()
                     .set_title("打开 Markdown 文件")
@@ -307,6 +380,15 @@ impl MarkdApp {
             )
         });
         let key = |k: egui::Key| ctx.input(|i| i.key_pressed(k));
+        // 全屏显示时 Esc 先退出全屏（WPS / 浏览器同款）；F11 切换全屏。
+        if key(egui::Key::Escape) && self.fullscreen {
+            self.set_fullscreen(false, ctx);
+            return;
+        }
+        if key(egui::Key::F11) {
+            self.execute(Command::ToggleFullscreen, ctx);
+            return;
+        }
         #[cfg(test)]
         eprintln!(
             "[shortcuts] cmd={cmd} ctrl={ctrl} alt={alt} shift={shift} C_pressed={} terminal_focus={}",

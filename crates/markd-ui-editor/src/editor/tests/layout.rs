@@ -4,13 +4,13 @@ use super::*;
 /// 与产品代码同一口径，不写死 pt 数。
 fn expected_gutter_width(total_lines: usize) -> f32 {
     let digits = total_lines.max(1).checked_ilog10().unwrap_or(0) + 1;
-    let cm = 2.1 + 0.2 * (digits.saturating_sub(3) as f32).min(4.0);
+    let cm = 1.4 + 0.35 * (digits.saturating_sub(3) as f32).min(4.0);
     markd_platform::display::cm_to_pt_for_window(&egui::Context::default(), cm)
 }
 
-/// 测试环境里行号右缘到栏右边框的期望间距：物理 0.7 cm 折算。
+/// 测试环境里行号右缘到栏右边框的期望间距：物理 0.4 cm 折算。
 fn expected_gutter_pad() -> f32 {
-    markd_platform::display::cm_to_pt_for_window(&egui::Context::default(), 0.7)
+    markd_platform::display::cm_to_pt_for_window(&egui::Context::default(), 0.4)
 }
 
 /// 回归：编辑区正文（段落 / 活动块 / 引用）都必须按窗口宽度软换行。
@@ -79,22 +79,22 @@ fn long_paragraph_wraps_in_editor_column() {
     assert!(quote_size.x <= 700.0, "引用块超出窗口：size={quote_size:?}");
 }
 
-/// 行号栏宽度按**全文行数**分档：1–999 → 2.1cm、每多一位 +0.2cm，
-/// 最高 2.9cm（≥7 位）。物理宽度经显示器折算，不写死 pt；关闭行号时为 0。
+/// 行号栏宽度按**全文行数**分档：1–999 → 1.4cm、每多一位 +0.35cm，
+/// 最高 2.8cm（≥7 位）。物理宽度经显示器折算，不写死 pt；关闭行号时为 0。
 /// 四种模式共用这张表，由模式无关的 `gutter_width` 保证。
 #[test]
 fn gutter_width_scales_by_line_count_buckets() {
     let ctx = egui::Context::default();
     for (lines, cm) in [
-        (1, 2.1),
-        (999, 2.1),
-        (1000, 2.3),
-        (9999, 2.3),
-        (10000, 2.5),
-        (99999, 2.5),
-        (100000, 2.7),
-        (999999, 2.7),
-        (1_000_000, 2.9),
+        (1, 1.4),
+        (999, 1.4),
+        (1000, 1.75),
+        (9999, 1.75),
+        (10000, 2.1),
+        (99999, 2.1),
+        (100000, 2.45),
+        (999999, 2.45),
+        (1_000_000, 2.8),
     ] {
         let want = markd_platform::display::cm_to_pt_for_window(&ctx, cm);
         let got = gutter_width(&ctx, true, lines);
@@ -114,7 +114,7 @@ fn gutter_width_scales_by_line_count_buckets() {
         0.0,
         "关闭行号时栏宽为 0"
     );
-    // 行号右缘缩进：物理 0.7 cm，跨档恒定。
+    // 行号右缘缩进：物理 0.4 cm，跨档恒定。
     assert!((gutter_pad(&ctx) - expected_gutter_pad()).abs() < 0.01);
 }
 
@@ -163,7 +163,7 @@ fn source_mode_line_number_gap_matches_body_line_gap() {
 
 /// 行号栏锚定在编辑区最左侧：代码窗口从 700px 拉到 1500px（全窗口 /
 /// 部分窗口）时，源码模式与混合模式的行号 x 坐标都必须不变，
-/// 且数字右缘始终位于按行数分档的行号栏内（距右缘物理 0.7cm）。
+/// 且数字右缘始终位于按行数分档的行号栏内（距右缘物理 0.4cm）。
 #[test]
 fn gutter_stays_fixed_across_window_widths_and_modes() {
     let theme = Theme::get(crate::theme::ThemeKind::Light);
@@ -482,8 +482,8 @@ fn scroll_source_to_bottom(
     panic!("滚动 600 帧后画面还没稳定");
 }
 
-/// 跨过 999 行的边界表现：栏宽按行数分档从 2.1 → 2.3 cm，正文相应变窄，
-/// 行号数字整体右移（右缘仍距栏右边框 0.7 cm）。一帧只画视口内的行号，
+/// 跨过 999 行的边界表现：栏宽按行数分档从 1.4 → 1.75 cm，正文相应变窄，
+/// 行号数字整体右移（右缘仍距栏右边框 0.4 cm）。一帧只画视口内的行号，
 /// 4 位数那一档靠滚到文末来验。
 #[test]
 fn source_mode_gutter_grows_past_999_lines() {
@@ -562,10 +562,10 @@ fn source_mode_gutter_grows_past_999_lines() {
         "回车后一帧仍只该画视口内的行号，实际 {}",
         after.len()
     );
-    // 回车前 999 行（2.1cm）→ 回车后 1000 行（2.3cm）：栏宽增加一档，
-    // 数字右缘随之右移，右移量 = 两档宽度差；行号仍右对齐到新栏右缘内 0.7cm。
+    // 回车前 999 行（1.4cm）→ 回车后 1000 行（1.75cm）：栏宽增加一档，
+    // 数字右缘随之右移，右移量 = 两档宽度差；行号仍右对齐到新栏右缘内 0.4cm。
     let win_ctx = egui::Context::default();
-    let shift_want = markd_platform::display::cm_to_pt_for_window(&win_ctx, 0.2);
+    let shift_want = markd_platform::display::cm_to_pt_for_window(&win_ctx, 0.35);
     let mut shifts = Vec::new();
     for b in &before {
         let matched = after
@@ -577,7 +577,7 @@ fn source_mode_gutter_grows_past_999_lines() {
     let avg_shift = shifts.iter().sum::<f32>() / shifts.len() as f32;
     assert!(
         (avg_shift - shift_want).abs() < 1.0,
-        "跨 999 行栏宽应从 2.1→2.3cm，行号右移约 {shift_want:.2}pt，实测均值 {avg_shift:.2}pt"
+        "跨 999 行栏宽应从 1.4→1.75cm，行号右移约 {shift_want:.2}pt，实测均值 {avg_shift:.2}pt"
     );
 
     // 文末：4 位数行号与同一屏的 3 位数、与首屏行号共用一个右对齐锚点。
@@ -822,7 +822,7 @@ fn code_block_edit_toolbar_stays_inside_box() {
 
 /// VS Code 样式：行号栏**不画底色带、不画分隔线**——行号区与正文区背景同色
 /// （实测 VS Code 截图 x=3..119 全是 #0F1010，无任何竖线）。占位矩形仍存在，
-/// 竖向覆盖视口、横向宽度按行数分档（本测试文档 3 行 = 2.1 cm），四模式一致。
+/// 竖向覆盖视口、横向宽度按行数分档（本测试文档 3 行 = 1.4 cm），四模式一致。
 #[test]
 fn gutter_has_no_visible_strip_and_no_separator_in_all_modes() {
     let theme = Theme::get(crate::theme::ThemeKind::Light);
@@ -900,7 +900,7 @@ fn gutter_has_no_visible_strip_and_no_separator_in_all_modes() {
 }
 
 /// 源码模式：行号栏占位恒定存在（与正文同色、无可见底色带），「显示行号」
-/// 开关只控制栏里的数字。默认（开关关闭）时占位还在（3 行文档宽 2.1 cm）、
+/// 开关只控制栏里的数字。默认（开关关闭）时占位还在（3 行文档宽 1.4 cm）、
 /// 只是没有数字；开关打开时数字才出现。
 #[test]
 fn source_mode_gutter_always_shown_but_digits_follow_switch() {

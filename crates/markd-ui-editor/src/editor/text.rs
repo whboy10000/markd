@@ -34,35 +34,74 @@ pub(super) fn inherited_marker(s: &str) -> String {
     if b.is_empty() {
         return String::new();
     }
-    if (b[0] == b'-' || b[0] == b'*' || b[0] == b'+') && b.get(1) == Some(&b' ') {
-        let after = &rest[2..];
-        if after.starts_with("[ ] ") || after.starts_with("[x] ") || after.starts_with("[X] ") {
-            return format!("{}- [ ] ", indent);
+    if matches!(b[0], b'-' | b'*' | b'+') {
+        // 任务项（可带 `:<style>`）：换行继承同一标记，勾选状态清空。
+        if b.get(1) == Some(&b' ') && b.len() >= 5 && b[2] == b'[' && b[4] == b']' {
+            let mut end = 5usize;
+            let mut ok = matches!(b[3], b' ' | b'x' | b'X');
+            if ok && b.get(end) == Some(&b':') {
+                if let Some(len) = crate::ast::list_style_suffix_len(&rest[end..]) {
+                    end += len;
+                } else {
+                    ok = false;
+                }
+            }
+            if ok && (end == b.len() || b[end] == b' ') {
+                let marker = rest[..end].replace("[x]", "[ ]").replace("[X]", "[ ]");
+                return format!("{indent}{marker} ");
+            }
         }
-        return format!("{}- ", indent);
+        // 自定义无序项 `-:style`：保留样式。
+        if b.get(1) == Some(&b':') {
+            if let Some(len) = crate::ast::list_style_suffix_len(&rest[1..]) {
+                let end = 1 + len;
+                if end == b.len() || b[end] == b' ' {
+                    return format!("{indent}{} ", &rest[..end]);
+                }
+            }
+        }
+        if b.len() == 1 || b[1] == b' ' {
+            return format!("{indent}- ");
+        }
     }
     let mut k = 0usize;
     while k < b.len() && b[k].is_ascii_digit() {
         k += 1;
     }
-    if k > 0 && k + 1 < b.len() && (b[k] == b'.' || b[k] == b')') && b[k + 1] == b' ' {
-        return format!("{}1. ", indent);
+    if k > 0 && k < b.len() && (b[k] == b'.' || b[k] == b')') {
+        let mut end = k + 1;
+        if b.get(end) == Some(&b':') {
+            if let Some(len) = crate::ast::list_style_suffix_len(&rest[end..]) {
+                end += len;
+            }
+        }
+        if end == b.len() || b[end] == b' ' {
+            return format!("{indent}1{} ", &rest[k..end]);
+        }
     }
     String::new()
 }
 
-/// 识别有序列表前缀里的起始序号与符号："1. " → (1, '.')，"3) " → (3, ')')。
-pub(super) fn ordered_prefix(prefix: &str) -> Option<(u64, char)> {
+/// 识别有序列表前缀里的起始序号与符号+样式后缀："1. " → (1, ".")，
+/// "3) " → (3, ")")，"1.:cn " → (1, ".:cn")。
+pub(super) fn ordered_prefix(prefix: &str) -> Option<(u64, String)> {
     let t = prefix.trim();
     let digits: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
     if digits.is_empty() {
         return None;
     }
-    match t[digits.len()..].trim_end() {
-        "." => Some((digits.parse().ok()?, '.')),
-        ")" => Some((digits.parse().ok()?, ')')),
-        _ => None,
+    let rest = t[digits.len()..].trim_end();
+    let after_digit = rest.as_bytes();
+    if after_digit.is_empty() || !matches!(after_digit[0], b'.' | b')') {
+        return None;
     }
+    if after_digit.len() > 1 {
+        if after_digit[1] != b':' {
+            return None;
+        }
+        crate::ast::list_style_suffix_len(&rest[1..])?;
+    }
+    Some((digits.parse().ok()?, rest.to_string()))
 }
 
 /// 任务项标记 `- [x]` → `- [ ]`（回车新建的任务项从不勾选状态开始）。
@@ -73,15 +112,9 @@ pub(super) fn replace_task_checkbox(marker: &str) -> String {
 /// 有序列表回车新建下一项时的序号：`3.` → `4.`，`9)` → `10)`。
 /// 非有序标记原样返回。
 pub(super) fn next_ordered_marker(marker: &str) -> String {
-    let digits: String = marker.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() {
+    let Some((n, tail)) = ordered_prefix(marker) else {
         return marker.to_string();
-    }
-    let tail = &marker[digits.len()..];
-    if tail != "." && tail != ")" {
-        return marker.to_string();
-    }
-    let n: u64 = digits.parse().unwrap_or(0);
+    };
     format!("{}{}", n + 1, tail)
 }
 

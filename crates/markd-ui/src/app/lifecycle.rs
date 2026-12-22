@@ -190,6 +190,8 @@ impl MarkdApp {
             quick_cache: Vec::new(),
             menu_queue,
             terminal,
+            fullscreen: false,
+            fullscreen_pending: false,
             settings: Default::default(),
             home: start_home,
             home_ftp: home_ftp::FtpUiState::default(),

@@ -9,6 +9,9 @@ fn clear_format_turns_blocks_into_paragraph() {
         ("- 列表项", "列表项"),
         ("1. 有序项", "有序项"),
         ("- [ ] 待办", "待办"),
+        ("-:square 方点项", "方点项"),
+        ("1.:cn 中文项", "中文项"),
+        ("- [ ]:star 星标任务", "星标任务"),
         ("正文里有 ~~删除线~~ 和 `代码`", "正文里有 删除线 和 代码"),
     ] {
         let mut doc = Document::new(src, None);
@@ -127,6 +130,79 @@ fn apply_prefix_to_cross_selection() {
     apply_prefix(&mut doc, &mut st, "1. ");
     assert_eq!(doc.blocks[0].source(), "1. 甲");
     assert_eq!(doc.blocks[2].source(), "2. 乙");
+}
+
+/// 列表弹窗每个预设样式都要真正写进源码，并且可以反复切换样式、
+/// 最后用「无」清除回普通段落。
+#[test]
+fn list_preset_prefixes_apply_switch_and_clear() {
+    let cases = [
+        ("-:square ", "-:square 正文"),
+        ("-:star-outline ", "-:star-outline 正文"),
+        ("1.:cn ", "1.:cn 正文"),
+        ("1.:multi-decimal ", "1.:multi-decimal 正文"),
+        ("1) ", "1) 正文"),
+        ("- [ ]:star ", "- [ ]:star 正文"),
+        ("- [ ]:circle ", "- [ ]:circle 正文"),
+    ];
+    for (prefix, want) in cases {
+        let mut doc = Document::new("正文", None);
+        let mut st = EditorState::default();
+        apply_prefix(&mut doc, &mut st, prefix);
+        assert_eq!(doc.source(), want, "prefix={prefix}");
+
+        // 从任意一种列表样式切到另一种：旧标记（含样式后缀）要整段剥掉。
+        let other = if prefix.starts_with("- [") {
+            "-:diamond "
+        } else {
+            "- [ ]:heart "
+        };
+        apply_prefix(&mut doc, &mut st, other);
+        let tail = if other.starts_with("- [") {
+            "- [ ]:heart 正文"
+        } else {
+            "-:diamond 正文"
+        };
+        assert_eq!(doc.source(), tail, "样式切换 prefix={prefix} → {other}");
+
+        // 弹窗里的「无」：剥掉所有列表标记回到普通段落。
+        apply_prefix(&mut doc, &mut st, "");
+        assert_eq!(doc.source(), "正文", "清除列表样式 prefix={prefix}");
+    }
+}
+
+/// 自定义有序样式跨块转换时，逐项编号但保留样式 ID。
+#[test]
+fn styled_ordered_prefix_increments_across_selection() {
+    let mut doc = Document::new("甲\n\n乙\n\n丙", None);
+    let mut st = EditorState {
+        cross_sel: Some((0, 0, 4, 1)),
+        ..Default::default()
+    };
+    apply_prefix(&mut doc, &mut st, "1.:cn ");
+    assert_eq!(doc.blocks[0].source(), "1.:cn 甲");
+    assert_eq!(doc.blocks[2].source(), "2.:cn 乙");
+    assert_eq!(doc.blocks[4].source(), "3.:cn 丙");
+
+    // 任务自定义样式也逐块套用同一标记（任务项不自动递增编号）。
+    let mut doc = Document::new("甲\n\n乙", None);
+    let mut st = EditorState {
+        cross_sel: Some((0, 0, 2, 1)),
+        ..Default::default()
+    };
+    apply_prefix(&mut doc, &mut st, "- [ ]:star ");
+    assert_eq!(doc.blocks[0].source(), "- [ ]:star 甲");
+    assert_eq!(doc.blocks[2].source(), "- [ ]:star 乙");
+}
+
+/// 勾选自定义任务样式时只改 `[ ]↔[x]`，`:style` 后缀不能丢。
+#[test]
+fn toggle_styled_task_keeps_style_suffix() {
+    let mut doc = Document::new("- [ ]:star 星标任务", None);
+    toggle_task(&mut doc, 0);
+    assert_eq!(doc.source(), "- [x]:star 星标任务");
+    toggle_task(&mut doc, 0);
+    assert_eq!(doc.source(), "- [ ]:star 星标任务");
 }
 
 /// 链接保持旧行为：没有选区时只在光标处插入一对空标记，不裹整行。

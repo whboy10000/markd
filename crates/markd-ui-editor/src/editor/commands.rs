@@ -84,6 +84,7 @@ pub fn apply_prefix(doc: &mut Document, state: &mut EditorState, prefix: &str) {
             return;
         }
         let ordered = ordered_prefix(prefix);
+        let ordered_tail = ordered.as_ref().map(|(_, tail)| tail.clone());
         let mut num = ordered.map(|(n, _)| n);
         let mut first_edited: Option<usize> = None;
         let mut edits: Vec<(usize, String)> = Vec::new();
@@ -94,8 +95,8 @@ pub fn apply_prefix(doc: &mut Document, state: &mut EditorState, prefix: &str) {
             if cleaned.trim().is_empty() {
                 continue;
             }
-            let p = match (ordered, &mut num) {
-                (Some((_, tail)), Some(k)) => {
+            let p = match (&ordered_tail, &mut num) {
+                (Some(tail), Some(k)) => {
                     let out = format!("{k}{tail} ");
                     *k += 1;
                     out
@@ -321,34 +322,70 @@ pub(super) fn strip_block_prefix(src: &str) -> String {
         while let Some(rest) = s.strip_prefix('#').or_else(|| s.strip_prefix('>')) {
             s = rest.trim_start_matches(' ');
         }
-        // 无序列表标记：- / * / + 后跟空格
+        // 无序列表标记：- / * / + 后跟空格；或带样式 ID 的 `-:square `。
         if let Some(rest) = s
             .strip_prefix("- ")
             .or_else(|| s.strip_prefix("* "))
             .or_else(|| s.strip_prefix("+ "))
         {
             s = rest;
+        } else if matches!(s.as_bytes().first(), Some(b'-' | b'*' | b'+'))
+            && s.as_bytes().get(1) == Some(&b':')
+        {
+            if let Some(len) = crate::ast::list_style_suffix_len(&s[1..]) {
+                let end = 1 + len;
+                if end == s.len() {
+                    s = "";
+                } else if s.as_bytes().get(end) == Some(&b' ') {
+                    s = &s[end + 1..];
+                }
+            }
         }
-        // 有序列表标记：数字 + '.' 或 ')' + 空格
+        // 有序列表标记：数字 + '.' 或 ')' + 可选 `:style` + 空格
         let bytes = s.as_bytes();
         let mut i = 0usize;
         while i < bytes.len() && bytes[i].is_ascii_digit() {
             i += 1;
         }
-        if i > 0
-            && i + 1 < bytes.len()
-            && (bytes[i] == b'.' || bytes[i] == b')')
-            && bytes[i + 1] == b' '
-        {
-            s = &s[i + 2..];
+        if i > 0 && i < bytes.len() && (bytes[i] == b'.' || bytes[i] == b')') {
+            let mut end = i + 1;
+            let mut ok = true;
+            if bytes.get(end) == Some(&b':') {
+                if let Some(len) = crate::ast::list_style_suffix_len(&s[end..]) {
+                    end += len;
+                } else {
+                    ok = false;
+                }
+            }
+            if ok && (end == bytes.len() || bytes[end] == b' ') {
+                s = if end == bytes.len() {
+                    ""
+                } else {
+                    &s[end + 1..]
+                };
+            }
         }
-        // 任务列表标记
-        if let Some(rest) = s
-            .strip_prefix("[ ] ")
-            .or_else(|| s.strip_prefix("[x] "))
-            .or_else(|| s.strip_prefix("[X] "))
+        // 任务列表标记：`[ ] ` / `[x] `，或带样式 ID 的 `[ ]:star `。
+        if matches!(s.as_bytes().first(), Some(b'['))
+            && s.len() >= 3
+            && s.as_bytes()[2] == b']'
+            && matches!(s.as_bytes()[1], b' ' | b'x' | b'X')
         {
-            s = rest;
+            let after = &s[3..];
+            if after.is_empty() {
+                s = "";
+            } else if after.as_bytes()[0] == b' ' {
+                s = &after[1..];
+            } else if after.as_bytes()[0] == b':' {
+                if let Some(len) = crate::ast::list_style_suffix_len(after) {
+                    let end = 3 + len;
+                    if end == s.len() {
+                        s = "";
+                    } else if s.as_bytes().get(end) == Some(&b' ') {
+                        s = &s[end + 1..];
+                    }
+                }
+            }
         }
         if s == before {
             break;

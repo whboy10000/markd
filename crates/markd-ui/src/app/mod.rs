@@ -140,6 +140,9 @@ const TAB_CHIP_GAP: f32 = 6.0;
 /// 时盒子离工具条底部太远，视觉上悬空。
 const TOOLBAR_HEIGHT: f32 = 104.0;
 const TOOLBAR_RESERVED_HEIGHT: f32 = 26.5;
+/// 下半区功能盒子与选项卡下分隔线之间的呼吸缝；不能再为 0，否则盒子顶边
+/// 会正好贴着分隔线（用户反馈「盒子贴着线」）。底部仍留约 7pt。
+const TOOLBAR_BOX_TOP_GAP: f32 = 6.0;
 /// 下半区每个功能按钮的独立盒子：1.5 cm × 1.7 cm。
 const TOOLBOX_WIDTH: f32 = 56.7;
 const TOOLBOX_HEIGHT: f32 = 64.3;
@@ -162,8 +165,8 @@ enum SideTab {
     Outline,
 }
 
-/// 格式工具条上方的功能区选项卡。「开始 / 插入 / 高级 / 工具」会画出按钮，
-/// 其余先留白备用，等后续功能填进来。原「代码和公式」页的 6 个按钮已并入
+/// 格式工具条上方的功能区选项卡。「开始 / 插入 / 高级 / 视图 / 工具」会画出按钮，
+/// 「AI」先留白备用，等后续功能填进来。原「代码和公式」页的 6 个按钮已并入
 /// 「高级」页，选项卡本身不再显示。
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ToolbarTab {
@@ -173,6 +176,47 @@ enum ToolbarTab {
     View,
     Tools,
     AI,
+}
+
+/// 编辑区的四种视图模式：源码 / 专注 / 打字机互斥，三项全关即默认的即时渲染视图。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewMode {
+    Render,
+    Source,
+    Focus,
+    Typewriter,
+}
+
+impl ViewMode {
+    /// 工具条按钮上的文字，也是状态栏提示用的名字。
+    fn label(self) -> &'static str {
+        match self {
+            ViewMode::Render => "即时渲染视图",
+            ViewMode::Source => "源码视图",
+            ViewMode::Focus => "专注视图",
+            ViewMode::Typewriter => "打字机视图",
+        }
+    }
+
+    /// 鼠标悬停提示：说明模式做什么。
+    fn hint(self) -> &'static str {
+        match self {
+            ViewMode::Render => "即时渲染视图：默认的所见即所得编辑模式",
+            ViewMode::Source => "源码视图：直接编辑 Markdown 源码",
+            ViewMode::Focus => "专注视图：聚焦当前段落，淡化其它内容",
+            ViewMode::Typewriter => "打字机视图：当前编辑行始终停在屏幕中部",
+        }
+    }
+
+    /// 工具条按钮上半区的自绘图标名（见 `paint.rs::toolbar_icon`）。
+    fn icon(self) -> &'static str {
+        match self {
+            ViewMode::Render => "view_render",
+            ViewMode::Source => "view_source",
+            ViewMode::Focus => "view_focus",
+            ViewMode::Typewriter => "view_typewriter",
+        }
+    }
 }
 
 /// 插入链接弹窗：先把选中文字和选区记下来，用户粘贴 URL 后再写回。
@@ -866,6 +910,10 @@ pub struct MarkdApp {
     quick_cache: Vec<PathBuf>,
     menu_queue: crate::native_menu::CommandQueue,
     terminal: Terminal,
+    /// 是否处于全屏显示（运行时窗口状态，不写入配置）。
+    fullscreen: bool,
+    /// 已发出全屏切换命令、等待窗口后端回报；期间不用旧的 viewport 状态覆盖。
+    fullscreen_pending: bool,
     settings: crate::settings::Settings,
     /// 首页：显示欢迎页与最近打开的文件，点标题栏的「首页」按钮切换。
     home: bool,
@@ -877,7 +925,7 @@ pub struct MarkdApp {
     workspace_ctx_menu: Option<(PathBuf, egui::Pos2)>,
     /// 工作空间「上传到云服务器」弹窗状态。
     workspace_upload_dialog: home_upload::WorkspaceUploadDialog,
-    /// 格式工具条当前选项卡；只有开始/插入/高级会画出按钮，其余留白备用。
+    /// 格式工具条当前选项卡；开始/插入/高级/视图/工具会画出按钮，AI 留白备用。
     toolbar_tab: ToolbarTab,
     /// 工具区折叠：真时工具条只剩 0.7 cm 选项卡行，下半按钮区不画。
     toolbar_collapsed: bool,

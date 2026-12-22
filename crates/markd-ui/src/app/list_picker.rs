@@ -1,8 +1,8 @@
 //! 开始选项卡「列表」按钮的样式选择弹窗。
 //!
 //! 弹窗按无序列表 / 有序列表 / 任务列表三个分类展示预设样式卡片；
-//! 每类第一项常用样式标记为默认。当前选择样式后先套用对应 Markdown 列表类型，
-//! 自定义标记的渲染与存储后续再接入。
+//! 每类第一项常用样式标记为默认；点选卡片会把具体样式 ID 写进列表标记
+//!（如 `-:square` / `1.:cn` / `- [ ]:star`），渲染与编辑态识别同一份 ID。
 
 use super::*;
 
@@ -25,6 +25,52 @@ impl ListKind {
             ListKind::Ordered => "有序列表",
             ListKind::Task => "任务列表",
         }
+    }
+}
+
+/// 用户点选的具体列表样式：`prefix` 直接交给 `editor::apply_prefix`，
+/// 空字符串表示「无列表」——把当前段落/所选段落的列表标记剥掉。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ListPick {
+    pub prefix: String,
+    pub label: &'static str,
+}
+
+impl ListPick {
+    fn clear() -> Self {
+        Self {
+            prefix: String::new(),
+            label: "无",
+        }
+    }
+
+    fn unordered(style: &'static str, label: &'static str) -> Self {
+        let prefix = if style.is_empty() {
+            String::new()
+        } else if style == "disc" {
+            "- ".to_string()
+        } else {
+            format!("-:{style} ")
+        };
+        Self { prefix, label }
+    }
+
+    fn ordered(style: &'static str, label: &'static str) -> Self {
+        let prefix = match style {
+            "default" | "" => "1. ".to_string(),
+            "ar-rparen" => "1) ".to_string(),
+            other => format!("1.:{other} "),
+        };
+        Self { prefix, label }
+    }
+
+    fn task(style: &'static str, label: &'static str) -> Self {
+        let prefix = if style.is_empty() || style == "checkbox" {
+            "- [ ] ".to_string()
+        } else {
+            format!("- [ ]:{style} ")
+        };
+        Self { prefix, label }
     }
 }
 
@@ -60,6 +106,8 @@ struct BulletPreset {
     glyph: BulletGlyph,
     tip: &'static str,
     default: bool,
+    /// 写入列表标记的样式 ID；空字符串表示「无列表」（清除格式）。
+    style: &'static str,
 }
 
 const UNORDERED_PRESETS: &[BulletPreset] = &[
@@ -67,41 +115,49 @@ const UNORDERED_PRESETS: &[BulletPreset] = &[
         glyph: BulletGlyph::None,
         tip: "无",
         default: false,
+        style: "",
     },
     BulletPreset {
         glyph: BulletGlyph::Disc,
         tip: "实心圆（默认）",
         default: true,
+        style: "disc",
     },
     BulletPreset {
         glyph: BulletGlyph::Square,
         tip: "实心方块",
         default: false,
+        style: "square",
     },
     BulletPreset {
         glyph: BulletGlyph::Diamond,
         tip: "实心菱形",
         default: false,
+        style: "diamond",
     },
     BulletPreset {
         glyph: BulletGlyph::DiamondDots,
         tip: "四点菱形",
         default: false,
+        style: "diamond-dots",
     },
     BulletPreset {
         glyph: BulletGlyph::Arrow,
         tip: "实心箭头",
         default: false,
+        style: "arrow",
     },
     BulletPreset {
         glyph: BulletGlyph::Check,
         tip: "对勾",
         default: false,
+        style: "check",
     },
     BulletPreset {
         glyph: BulletGlyph::StarOutline,
         tip: "空心星形",
         default: false,
+        style: "star-outline",
     },
 ];
 
@@ -110,101 +166,121 @@ const UNORDERED_OTHER: &[BulletPreset] = &[
         glyph: BulletGlyph::Triangle,
         tip: "实心三角",
         default: false,
+        style: "triangle",
     },
     BulletPreset {
         glyph: BulletGlyph::Star,
         tip: "实心星形",
         default: false,
+        style: "star",
     },
     BulletPreset {
         glyph: BulletGlyph::Arrow,
         tip: "小箭头",
         default: false,
+        style: "arrow-small",
     },
     BulletPreset {
         glyph: BulletGlyph::Diamond,
         tip: "实心菱形",
         default: false,
+        style: "diamond2",
     },
     BulletPreset {
         glyph: BulletGlyph::Chevron,
         tip: "尖括号",
         default: false,
+        style: "chevron",
     },
     BulletPreset {
         glyph: BulletGlyph::DiamondOutline,
         tip: "空心菱形",
         default: false,
+        style: "diamond-outline",
     },
     BulletPreset {
         glyph: BulletGlyph::Circle,
         tip: "空心圆",
         default: false,
+        style: "circle",
     },
     BulletPreset {
         glyph: BulletGlyph::SquareOutline,
         tip: "空心方块",
         default: false,
+        style: "square-outline",
     },
     BulletPreset {
         glyph: BulletGlyph::HeartOutline,
         tip: "空心爱心",
         default: false,
+        style: "heart-outline",
     },
     BulletPreset {
         glyph: BulletGlyph::Hash,
         tip: "井号",
         default: false,
+        style: "hash",
     },
     BulletPreset {
         glyph: BulletGlyph::Crown,
         tip: "皇冠",
         default: false,
+        style: "crown",
     },
     BulletPreset {
         glyph: BulletGlyph::Heart,
         tip: "实心爱心",
         default: false,
+        style: "heart",
     },
     BulletPreset {
         glyph: BulletGlyph::Pin,
         tip: "定位",
         default: false,
+        style: "pin",
     },
     BulletPreset {
         glyph: BulletGlyph::Flower,
         tip: "花朵",
         default: false,
+        style: "flower",
     },
     BulletPreset {
         glyph: BulletGlyph::Asterisk,
         tip: "星号",
         default: false,
+        style: "asterisk",
     },
     BulletPreset {
         glyph: BulletGlyph::Disc,
         tip: "大圆点",
         default: false,
+        style: "disc-large",
     },
     BulletPreset {
         glyph: BulletGlyph::Dots,
         tip: "圆点组合",
         default: false,
+        style: "dots",
     },
     BulletPreset {
         glyph: BulletGlyph::TriangleOutline,
         tip: "空心三角",
         default: false,
+        style: "triangle-outline",
     },
     BulletPreset {
         glyph: BulletGlyph::Chevron,
         tip: "右尖括号",
         default: false,
+        style: "chevron-right",
     },
     BulletPreset {
         glyph: BulletGlyph::Check,
         tip: "勾选标记",
         default: false,
+        style: "check-mark",
     },
 ];
 
@@ -213,6 +289,8 @@ struct OrderedPreset {
     tip: &'static str,
     default: bool,
     none: bool,
+    /// 写入列表标记的样式 ID；空字符串表示「无列表」或传统默认格式。
+    style: &'static str,
 }
 
 const ORDERED_PRESETS: &[OrderedPreset] = &[
@@ -221,54 +299,63 @@ const ORDERED_PRESETS: &[OrderedPreset] = &[
         tip: "无",
         default: false,
         none: true,
+        style: "",
     },
     OrderedPreset {
         rows: ["一.", "二.", "三."],
         tip: "中文数字",
         default: false,
         none: false,
+        style: "cn",
     },
     OrderedPreset {
         rows: ["(一)", "(二)", "(三)"],
         tip: "中文数字括号",
         default: false,
         none: false,
+        style: "cn-paren",
     },
     OrderedPreset {
         rows: ["1.", "2.", "3."],
         tip: "阿拉伯数字（默认）",
         default: true,
         none: false,
+        style: "default",
     },
     OrderedPreset {
         rows: ["(1)", "(2)", "(3)"],
         tip: "阿拉伯数字括号",
         default: false,
         none: false,
+        style: "ar-paren",
     },
     OrderedPreset {
         rows: ["①", "②", "③"],
         tip: "带圈数字",
         default: false,
         none: false,
+        style: "circled",
     },
     OrderedPreset {
         rows: ["1)", "2)", "3)"],
         tip: "右括号数字",
         default: false,
         none: false,
+        style: "ar-rparen",
     },
     OrderedPreset {
         rows: ["A.", "B.", "C."],
         tip: "大写字母",
         default: false,
         none: false,
+        style: "alpha-upper",
     },
     OrderedPreset {
         rows: ["a.", "b.", "c."],
         tip: "小写字母",
         default: false,
         none: false,
+        style: "alpha-lower",
     },
 ];
 
@@ -278,60 +365,70 @@ const ORDERED_MULTI: &[OrderedPreset] = &[
         tip: "中文数字多级",
         default: false,
         none: false,
+        style: "multi-cn",
     },
     OrderedPreset {
         rows: ["一.", "1.", "(1)"],
         tip: "中文数字混合多级",
         default: false,
         none: false,
+        style: "multi-cn-mix",
     },
     OrderedPreset {
         rows: ["(一)", "1.", "(1)"],
         tip: "括号数字多级",
         default: false,
         none: false,
+        style: "multi-paren",
     },
     OrderedPreset {
         rows: ["第一章", "一、", "1."],
         tip: "章节编号",
         default: false,
         none: false,
+        style: "chapter",
     },
     OrderedPreset {
         rows: ["1.", "1.1.", "1.1.1."],
         tip: "小数点分级",
         default: false,
         none: false,
+        style: "decimal",
     },
     OrderedPreset {
         rows: ["1.", "1.1", "1.1.1"],
         tip: "小数点无尾点",
         default: false,
         none: false,
+        style: "decimal-noend",
     },
     OrderedPreset {
         rows: ["第一章", "第一节", "第一条"],
         tip: "中文条款",
         default: false,
         none: false,
+        style: "clauses",
     },
     OrderedPreset {
         rows: ["一.", "1.", "1.1."],
         tip: "混合多级",
         default: false,
         none: false,
+        style: "mix",
     },
     OrderedPreset {
         rows: ["1.1", "1.1.1", "1.1.1.1"],
         tip: "多级小数",
         default: false,
         none: false,
+        style: "multi-decimal",
     },
     OrderedPreset {
         rows: ["一、", "1.", "(1)"],
         tip: "中文顿号多级",
         default: false,
         none: false,
+        style: "cn-dun-multi",
     },
 ];
 
@@ -339,6 +436,8 @@ struct TaskPreset {
     glyph: BulletGlyph,
     tip: &'static str,
     default: bool,
+    /// 写入 `- [ ]:<style>` 的样式 ID；`checkbox` 使用传统 `- [ ] `。
+    style: &'static str,
 }
 
 const TASK_PRESETS: &[TaskPreset] = &[
@@ -346,51 +445,61 @@ const TASK_PRESETS: &[TaskPreset] = &[
         glyph: BulletGlyph::Checkbox,
         tip: "复选框（默认）",
         default: true,
+        style: "checkbox",
     },
     TaskPreset {
         glyph: BulletGlyph::SquareOutline,
         tip: "空心方块",
         default: false,
+        style: "square-outline",
     },
     TaskPreset {
         glyph: BulletGlyph::Circle,
         tip: "空心圆圈",
         default: false,
+        style: "circle",
     },
     TaskPreset {
         glyph: BulletGlyph::DiamondOutline,
         tip: "空心菱形",
         default: false,
+        style: "diamond-outline",
     },
     TaskPreset {
         glyph: BulletGlyph::Square,
         tip: "实心方块",
         default: false,
+        style: "square",
     },
     TaskPreset {
         glyph: BulletGlyph::Disc,
         tip: "实心圆点",
         default: false,
+        style: "disc",
     },
     TaskPreset {
         glyph: BulletGlyph::Check,
         tip: "对勾",
         default: false,
+        style: "check",
     },
     TaskPreset {
         glyph: BulletGlyph::Star,
         tip: "星形",
         default: false,
+        style: "star",
     },
     TaskPreset {
         glyph: BulletGlyph::Heart,
         tip: "爱心",
         default: false,
+        style: "heart",
     },
     TaskPreset {
         glyph: BulletGlyph::Pin,
         tip: "定位",
         default: false,
+        style: "pin",
     },
 ];
 
@@ -786,9 +895,9 @@ fn preview_grid(ui: &mut egui::Ui, mut add_cards: impl FnMut(&mut egui::Ui)) {
     });
 }
 
-/// 在工具条「列表」按钮下方打开样式选择弹窗；点选样式返回对应列表类型。
-pub(super) fn list_picker_popup(button: &egui::Response, theme: &Theme) -> Option<ListKind> {
-    let mut picked = None;
+/// 在工具条「列表」按钮下方打开样式选择弹窗；点选样式返回对应的列表标记前缀。
+pub(super) fn list_picker_popup(button: &egui::Response, theme: &Theme) -> Option<ListPick> {
+    let mut picked: Option<ListPick> = None;
     egui::Popup::menu(button)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .width(POPUP_WIDTH)
@@ -833,7 +942,7 @@ pub(super) fn list_picker_popup(button: &egui::Response, theme: &Theme) -> Optio
                                     },
                                 );
                                 if resp.clicked() {
-                                    picked = Some(ListKind::Unordered);
+                                    picked = Some(ListPick::unordered(preset.style, preset.tip));
                                     ui.close();
                                 }
                             }
@@ -853,7 +962,7 @@ pub(super) fn list_picker_popup(button: &egui::Response, theme: &Theme) -> Optio
                                     },
                                 );
                                 if resp.clicked() {
-                                    picked = Some(ListKind::Unordered);
+                                    picked = Some(ListPick::unordered(preset.style, preset.tip));
                                     ui.close();
                                 }
                             }
@@ -873,7 +982,11 @@ pub(super) fn list_picker_popup(button: &egui::Response, theme: &Theme) -> Optio
                                     },
                                 );
                                 if resp.clicked() {
-                                    picked = Some(ListKind::Ordered);
+                                    picked = Some(if preset.none {
+                                        ListPick::clear()
+                                    } else {
+                                        ListPick::ordered(preset.style, preset.tip)
+                                    });
                                     ui.close();
                                 }
                             }
@@ -893,7 +1006,11 @@ pub(super) fn list_picker_popup(button: &egui::Response, theme: &Theme) -> Optio
                                     },
                                 );
                                 if resp.clicked() {
-                                    picked = Some(ListKind::Ordered);
+                                    picked = Some(if preset.none {
+                                        ListPick::clear()
+                                    } else {
+                                        ListPick::ordered(preset.style, preset.tip)
+                                    });
                                     ui.close();
                                 }
                             }
@@ -913,7 +1030,7 @@ pub(super) fn list_picker_popup(button: &egui::Response, theme: &Theme) -> Optio
                                     },
                                 );
                                 if resp.clicked() {
-                                    picked = Some(ListKind::Task);
+                                    picked = Some(ListPick::task(preset.style, preset.tip));
                                     ui.close();
                                 }
                             }
@@ -922,4 +1039,84 @@ pub(super) fn list_picker_popup(button: &egui::Response, theme: &Theme) -> Optio
                 });
         });
     picked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 弹窗里的每一张样式卡片都要映射到各自不同的标记前缀（「无」除外），
+    /// 不能像以前那样无序全写 `- `、有序全写 `1. `、任务全写 `- [ ] `。
+    #[test]
+    fn every_list_preset_has_its_own_prefix() {
+        let mut unordered = Vec::new();
+        for preset in UNORDERED_PRESETS.iter().skip(1).chain(UNORDERED_OTHER) {
+            assert!(!preset.style.is_empty(), "{}", preset.tip);
+            let pick = ListPick::unordered(preset.style, preset.tip);
+            assert!(!pick.prefix.is_empty(), "{}", preset.tip);
+            assert!(
+                !unordered.contains(&pick.prefix),
+                "无序样式前缀重复：{pick:?}"
+            );
+            unordered.push(pick.prefix);
+        }
+        assert_eq!(
+            unordered.len(),
+            27,
+            "1 个默认 + 7 预设 + 20 其他 = 28 张卡片"
+        );
+        assert_eq!(ListPick::unordered("disc", "默认").prefix, "- ");
+        assert_eq!(ListPick::unordered("square", "").prefix, "-:square ");
+        assert_eq!(
+            ListPick::unordered("", "无").prefix,
+            "",
+            "「无」应清除列表格式"
+        );
+
+        let mut ordered = Vec::new();
+        for preset in ORDERED_PRESETS
+            .iter()
+            .filter(|p| !p.none)
+            .chain(ORDERED_MULTI)
+        {
+            let pick = ListPick::ordered(preset.style, preset.tip);
+            assert!(!pick.prefix.is_empty(), "{}", preset.tip);
+            assert!(
+                !ordered.contains(&pick.prefix),
+                "有序样式前缀重复：{pick:?} ({})",
+                preset.tip
+            );
+            ordered.push(pick.prefix);
+        }
+        assert_eq!(ordered.len(), 18, "8 个编号 + 10 个多级编号");
+        assert_eq!(ListPick::ordered("default", "").prefix, "1. ");
+        assert_eq!(ListPick::ordered("ar-rparen", "").prefix, "1) ");
+        assert_eq!(ListPick::ordered("cn", "").prefix, "1.:cn ");
+        assert_eq!(
+            ListPick::ordered("multi-decimal", "").prefix,
+            "1.:multi-decimal "
+        );
+        assert!(
+            ORDERED_PRESETS
+                .iter()
+                .any(|p| p.none && ListPick::clear().prefix.is_empty()),
+            "有序列表也有「无」卡片"
+        );
+
+        let mut task = Vec::new();
+        for preset in TASK_PRESETS {
+            let pick = ListPick::task(preset.style, preset.tip);
+            assert!(!pick.prefix.is_empty(), "{}", preset.tip);
+            assert!(
+                !task.contains(&pick.prefix),
+                "任务样式前缀重复：{pick:?} ({})",
+                preset.tip
+            );
+            task.push(pick.prefix);
+        }
+        assert_eq!(task.len(), 10, "10 张任务样式卡片");
+        assert_eq!(ListPick::task("checkbox", "").prefix, "- [ ] ");
+        assert_eq!(ListPick::task("star", "").prefix, "- [ ]:star ");
+        assert_eq!(ListPick::task("circle", "").prefix, "- [ ]:circle ");
+    }
 }
