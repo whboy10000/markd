@@ -9,6 +9,7 @@ use crate::render::{
 
 pub(crate) mod architecture;
 pub(crate) mod git_graph;
+pub(crate) mod image_insert;
 pub(crate) mod mindmap;
 use mindmap::*;
 
@@ -1162,59 +1163,7 @@ impl MarkdApp {
             }
         }
 
-        if self.image_dialog.open {
-            let mut open = true;
-            let mut action: Option<Command> = None;
-            egui::Window::new("插入图片")
-                .collapsible(false)
-                .resizable(false)
-                .open(&mut open)
-                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                .default_width(340.0)
-                .show(ctx, |ui| {
-                    ui.set_min_width(340.0);
-                    ui.label(
-                        egui::RichText::new("推荐：上传到图床，画质不失真、单文件分享更轻")
-                            .size(12.5)
-                            .color(self.theme.dim),
-                    );
-                    ui.add_space(8.0);
-                    let w = ui.available_width();
-                    if ui
-                        .add_sized(
-                            [w, 34.0],
-                            egui::Button::new(
-                                egui::RichText::new("上传网络图片（推荐）").size(14.0),
-                            ),
-                        )
-                        .clicked()
-                    {
-                        action = Some(Command::CloudImage);
-                    }
-                    ui.add_space(4.0);
-                    if ui
-                        .add_sized(
-                            [w, 34.0],
-                            egui::Button::new(egui::RichText::new("上传本地图片").size(14.0)),
-                        )
-                        .clicked()
-                    {
-                        action = Some(Command::Image);
-                    }
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new("网络图片会先上传到已配置的图床，再写入公网链接")
-                            .size(11.5)
-                            .color(self.theme.dim),
-                    );
-                });
-            if let Some(cmd) = action {
-                self.image_dialog.open = false;
-                self.execute(cmd, ctx);
-            } else if !open {
-                self.image_dialog.open = false;
-            }
-        }
+        self.image_insert_dialog(ctx);
 
         // 字体颜色调色板：工具条可见时锚定在「字体颜色」按钮下方弹出（见 `toolbar`）。
         // 菜单 / 快捷键打开时工具条可能隐藏、折叠或不在「开始」页，这里给一个

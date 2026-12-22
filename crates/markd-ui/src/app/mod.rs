@@ -137,23 +137,24 @@ const TAB_CHIP_MIN_WIDTH: f32 = 40.0;
 /// 标签循环内单独把它压到 3pt（用 ui.scope 隔离，不影响菜单栏其它按钮间距）。
 const TAB_CHIP_GAP: f32 = 6.0;
 
-/// 格式工具条总高度约 2.75 cm ≈ 104 pt；上 0.7 cm（≈26.5 pt）留白备用，
-/// 下 ~2 cm 放按钮。盒子高 64.3 pt，底部只留约 13 pt 呼吸空间——之前 121 pt
-/// 时盒子离工具条底部太远，视觉上悬空。
-const TOOLBAR_HEIGHT: f32 = 104.0;
-const TOOLBAR_RESERVED_HEIGHT: f32 = 26.5;
+/// 格式工具条总高度约 132 pt：上半 54 pt 放选项卡（对齐参考页 `.tabs` 的舒展行高），
+/// 下半留 6 pt 呼吸缝 + 66 pt 功能盒子 + 约 6 pt 底部留白。
+const TOOLBAR_HEIGHT: f32 = 132.0;
+const TOOLBAR_RESERVED_HEIGHT: f32 = 54.0;
 /// 下半区功能盒子与选项卡下分隔线之间的呼吸缝；不能再为 0，否则盒子顶边
 /// 会正好贴着分隔线（用户反馈「盒子贴着线」）。底部仍留约 7pt。
 const TOOLBAR_BOX_TOP_GAP: f32 = 6.0;
-/// 下半区每个功能按钮的独立盒子：1.5 cm × 1.7 cm。
+/// 下半区每个功能按钮的独立盒子：1.5 cm × 1.75 cm（略高于参考页的 60pt，
+/// 给图标区多留一点呼吸高度）。
 const TOOLBOX_WIDTH: f32 = 56.7;
-const TOOLBOX_HEIGHT: f32 = 64.3;
-/// 「开始」页五组胶囊：组内按钮间距、左右内边距、组间距（对齐参考页 `.grp`：
-/// gap 3pt、padding 5pt；纵向只留 3pt 以适配 104pt 固定工具条高度）。
-const START_GROUP_INNER_GAP: f32 = 3.0;
-const START_GROUP_PAD_X: f32 = 5.0;
-const START_GROUP_PAD_Y: f32 = 3.0;
-const START_GROUP_GAP: f32 = 12.0;
+const TOOLBOX_HEIGHT: f32 = 66.0;
+/// 各选项卡的功能组胶囊：对齐参考页 `.grp`（gap 2pt、padding 4pt、圆角 13pt），
+/// 组间距 11pt。纵向留 3pt 以贴合固定工具条高度。
+const TOOL_GROUP_INNER_GAP: f32 = 2.0;
+const TOOL_GROUP_PAD_X: f32 = 4.0;
+const TOOL_GROUP_PAD_Y: f32 = 3.0;
+const TOOL_GROUP_GAP: f32 = 11.0;
+const TOOL_GROUP_RADIUS: u8 = 13;
 
 #[derive(Clone, Copy, PartialEq)]
 enum MenuKind {
@@ -307,13 +308,47 @@ struct AttachmentDialog {
     focus_url: bool,
 }
 
-/// 插入图片弹窗：推荐优先上传到图床，也可直接插入本地图片。
-///
-/// 两个按钮分别走已有的「云端图片（上传图床）」与「本地图片」命令，弹窗本身
-/// 只负责做入口聚合和推荐提示。
+/// 插入图片弹窗的来源页签。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum ImageDialogTab {
+    #[default]
+    Local,
+    Url,
+    Paste,
+}
+
+/// 网络图片链接的预览状态（对齐参考页：输入 → 等待 → 加载 → 成功/失败）。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+enum UrlPreviewState {
+    #[default]
+    Idle,
+    Waiting,
+    Loading,
+    Ok([usize; 2]),
+    Err,
+}
+
+/// 插入图片弹窗（参考 `markdown-toolbar.html#imgModal` 1:1 实现）：
+/// 本地图片 / 网络图片 / 截图粘贴三个来源页签 + 预览卡片 + 底部提示与操作按钮。
 #[derive(Default)]
 struct ImageInsertDialog {
     open: bool,
+    tab: ImageDialogTab,
+    /// 选中的本地图片。
+    local_path: Option<std::path::PathBuf>,
+    local_name: String,
+    local_size: u64,
+    /// SVG 本地图片的栅格化预览纹理（位图走 `ImageCache`）。
+    local_svg_texture: Option<egui::TextureHandle>,
+    /// 网络图片输入框与预览状态。
+    url: String,
+    url_state: UrlPreviewState,
+    /// 最近一次编辑链接的时间（egui 秒），用于 350ms 防抖。
+    url_edit_at: Option<f64>,
+    /// 截图粘贴选中的剪贴板图片（原始像素 + 预览纹理）。
+    paste_image: Option<egui::ColorImage>,
+    paste_texture: Option<egui::TextureHandle>,
+    paste_bytes: u64,
 }
 
 /// 插入 HTML 内嵌弹窗：一个可编辑的片段框 + 四个预设，确认后按片段形状决定

@@ -1,5 +1,6 @@
-//! 编辑区悬浮滚动条：默认隐藏、不占正文宽度；滚动或指针在编辑区移动时淡入，
-//! 停止后淡出。可见时右缘是一条主题色胶囊滑块 + 光标位置标记。
+//! 编辑区悬浮滚动条：默认隐藏、不占正文宽度；只有滚动滚轮 / 触控板时才淡入，
+//! 停止滚动后淡出，单纯移动鼠标不会显形。可见时右缘是一条主题色胶囊滑块 +
+//! 光标位置标记。
 
 use super::*;
 
@@ -221,9 +222,10 @@ impl Bar {
         ]);
     }
 
-    /// 先让悬浮条显形，再多跑一帧让 egui 的滚动条交互真正打开。
+    /// 让悬浮条进入显形状态，再多跑两帧让 egui 的滚动条交互真正打开。
+    /// 不再靠移动鼠标显形——现在只有滚动才会显形。
     fn reveal(&mut self) {
-        self.move_pointer(egui::pos2(400.0, 400.0));
+        self.state.scrollbar_active_at = Some(self.frame_no as f64 / 60.0);
         self.idle(2);
     }
 
@@ -352,16 +354,25 @@ fn wheel_shows_scrollbar_then_it_fades_out() {
     );
 }
 
-/// 鼠标在编辑区滑动也会显形（对应用户说的“鼠标滑动的时候显示”），停下后自动淡出。
+/// 鼠标在编辑区滑动 / 悬停到右缘都不会让滚动条显形；只有滚动滚轮才显示。
 #[test]
-fn pointer_movement_shows_scrollbar_then_it_fades_out() {
+fn pointer_movement_does_not_show_scrollbar() {
     let mut b = Bar::new(&list_doc(400), 0);
-    b.move_pointer(egui::pos2(420.0, 320.0));
-    assert!(thumb(&b.shapes).is_some(), "鼠标移动后滑块应显形");
-    assert_eq!(b.state.scroll_offset, 0.0, "只是移动鼠标，不该滚动正文");
-    let hold_frames = ((SCROLLBAR_HOLD_SECS + SCROLLBAR_FADE_SECS) * 60.0).ceil() as usize + 4;
-    b.idle(hold_frames);
-    assert!(thumb(&b.shapes).is_none(), "指针停下后滑块应自动淡出");
+    for pos in [
+        egui::pos2(420.0, 320.0),
+        egui::pos2(VIEW_RIGHT - 8.0, 300.0),
+        egui::pos2(VIEW_RIGHT - 3.0, 500.0),
+        egui::pos2(200.0, 650.0),
+    ] {
+        b.move_pointer(pos);
+        assert!(
+            thumb(&b.shapes).is_none(),
+            "只是把鼠标滑到 {pos:?}、没有滚轮，不该显示滚动条"
+        );
+        assert_eq!(b.state.scroll_offset, 0.0, "只是移动鼠标，不该滚动正文");
+    }
+    b.idle(10);
+    assert!(thumb(&b.shapes).is_none(), "悬停时滚动条仍应保持隐藏");
 }
 
 /// 内容不满一屏：即使滚轮 / 移动鼠标也不该凭空出现滚动条。
@@ -650,7 +661,7 @@ fn clicking_the_visible_scrollbar_is_not_a_blank_click() {
 fn hidden_scrollbar_does_not_intercept_clicks() {
     let mut b = Bar::new(&list_doc(40), 3);
     assert!(thumb(&b.shapes).is_none(), "前提：默认隐藏");
-    // 直接用按下/松开（不带 PointerMoved），避免“指针移动”本身把滚动条叫出来。
+    // 直接用按下/松开（不带 PointerMoved）；没有滚动时滚动条始终隐藏。
     let pos = egui::pos2(VIEW_RIGHT - 4.0, 120.0);
     b.frame(vec![egui::Event::PointerButton {
         pos,

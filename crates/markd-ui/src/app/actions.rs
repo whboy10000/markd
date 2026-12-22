@@ -414,7 +414,9 @@ impl MarkdApp {
         // Cmd/Ctrl+V 时若剪贴板里只有图片（截图、从画图/Finder 复制的图片），
         // egui-winit 发的是 `Event::PasteImage` 而不是 `Paste(文本)`，
         // 这里把它落盘到文档旁的资源目录并插入 Markdown 图片链接。
-        if !self.terminal.has_focus() {
+        // 插入图片弹窗打开时，粘贴图片交给弹窗的「截图粘贴」页预览；
+        // 即使当前在本地/网络页，也不能越过弹窗把图片直接塞进文档。
+        if !self.image_dialog.open && !self.terminal.has_focus() {
             let pasted = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {
                     egui::Event::PasteImage(img) => Some(img.clone()),
@@ -641,6 +643,10 @@ impl MarkdApp {
     }
 
     pub(super) fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        // 插入图片弹窗打开时，拖入的图片由弹窗本地页接收预览，不绕过弹窗直接插文档。
+        if self.image_dialog.open {
+            return;
+        }
         let drops: Vec<_> = ctx.input(|i| i.raw.dropped_files.clone());
         for d in drops {
             let path = d.path().to_path_buf();

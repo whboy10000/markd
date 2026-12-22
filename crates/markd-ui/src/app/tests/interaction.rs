@@ -1360,9 +1360,9 @@ fn ctrl_a_in_code_block_highlights_blank_line_full_width() {
         collect_rect_fills(&cs.shape, &mut rects);
     }
     assert!(
-        rects.iter().any(|(r, c)| {
-            *c == overlay && r.width() > 100.0 && r.height() >= 8.0
-        }),
+        rects
+            .iter()
+            .any(|(r, c)| { *c == overlay && r.width() > 100.0 && r.height() >= 8.0 }),
         "代码块空行应有一条整行宽的选区底色: {rects:?}"
     );
 }
@@ -1388,9 +1388,9 @@ fn ctrl_a_in_source_mode_highlights_blank_line_full_width() {
         collect_rect_fills(&cs.shape, &mut rects);
     }
     assert!(
-        rects.iter().any(|(r, c)| {
-            *c == app.theme.selection && r.width() > 100.0 && r.height() >= 8.0
-        }),
+        rects
+            .iter()
+            .any(|(r, c)| { *c == app.theme.selection && r.width() > 100.0 && r.height() >= 8.0 }),
         "源码模式全选后空白行应有整行宽的选区底色: {rects:?}"
     );
 }

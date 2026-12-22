@@ -896,7 +896,11 @@ impl Settings {
         let w = ui.available_width();
         let search_id = ui.make_persistent_id("settings_search");
         let focused = ui.memory(|m| m.has_focus(search_id));
-        let border = if focused { pal.primary } else { pal.line_strong };
+        let border = if focused {
+            pal.primary
+        } else {
+            pal.line_strong
+        };
         let search_frame = egui::Frame::new()
             .fill(pal.pill)
             .stroke(egui::Stroke::new(1.0, border))
@@ -996,8 +1000,7 @@ impl Settings {
         );
         ui.add_space(12.0);
         let width = ui.available_width();
-        let (line_rect, _) =
-            ui.allocate_exact_size(egui::vec2(width, 2.0), egui::Sense::hover());
+        let (line_rect, _) = ui.allocate_exact_size(egui::vec2(width, 2.0), egui::Sense::hover());
         ui.painter().hline(
             line_rect.x_range(),
             line_rect.center().y,

@@ -796,16 +796,24 @@ impl MermaidStudio {
         } else {
             None
         };
-        StudioResponse { close, insert, save }
+        StudioResponse {
+            close,
+            insert,
+            save,
+        }
     }
 
     fn code_panel(&mut self, ui: &mut Ui, theme: &Theme, code: &str, now: f64, body_h: f32) {
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(if self.editing { "编辑代码" } else { "生成代码" })
-                    .strong()
-                    .size(12.5)
-                    .color(theme.heading),
+                RichText::new(if self.editing {
+                    "编辑代码"
+                } else {
+                    "生成代码"
+                })
+                .strong()
+                .size(12.5)
+                .color(theme.heading),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.copied_recently(now) {
@@ -1880,8 +1888,7 @@ fn split_kv(line: &str) -> Option<(&str, &str)> {
 fn unquote(v: &str) -> String {
     let v = v.trim();
     if v.len() >= 2
-        && ((v.starts_with('"') && v.ends_with('"'))
-            || (v.starts_with('\'') && v.ends_with('\'')))
+        && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')))
     {
         let inner = &v[1..v.len() - 1];
         if v.starts_with('"') {
@@ -1975,9 +1982,7 @@ fn rewrite_direction(body: &str, dir: &str) -> String {
             replaced_direction_line = true;
         }
     }
-    if !replaced_direction_line
-        && let Some(first) = lines.first_mut()
-    {
+    if !replaced_direction_line && let Some(first) = lines.first_mut() {
         let trimmed = first.trim_start();
         let indent_len = first.len() - trimmed.len();
         let parts: Vec<&str> = trimmed.split_whitespace().collect();

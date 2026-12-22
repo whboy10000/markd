@@ -112,7 +112,9 @@ fn row_hairline(ui: &mut egui::Ui, pal: &HomePalette) {
 /// 标题右侧的数量胶囊：强调色浅底 + 强调色数字。
 fn count_pill(ui: &mut egui::Ui, pal: &HomePalette, text: &str) {
     let font = egui::FontId::proportional(12.0);
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, pal.primary);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, pal.primary);
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(galley.size().x + 16.0, 20.0),
         egui::Sense::hover(),
@@ -134,7 +136,8 @@ fn empty_state(ui: &mut egui::Ui, pal: &HomePalette, icon: &str, title: &str, hi
     ui.add_space(44.0);
     ui.vertical_centered(|ui| {
         let (badge, _) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::hover());
-        ui.painter().circle_filled(badge.center(), 28.0, pal.accent_soft);
+        ui.painter()
+            .circle_filled(badge.center(), 28.0, pal.accent_soft);
         toolbar_icon(ui.painter(), badge.shrink(17.0), pal.primary, icon);
         ui.add_space(14.0);
         ui.label(RichText::new(title).size(15.5).strong().color(pal.ink));
@@ -712,42 +715,43 @@ fn file_row(
         let tag_w = if with_tag { 58.0 } else { 0.0 };
         let inner_gap = 4.0;
         let name_text_w = (cell_w - star_w - tag_w - inner_gap * 2.0 - 2.0).max(50.0);
-        let (name, star_clicked, tag_clicked) = left_cell(ui, egui::vec2(cell_w, FILE_ROW_H), |ui| {
-            ui.spacing_mut().item_spacing.x = inner_gap;
-            let name = left_cell(ui, egui::vec2(name_text_w, FILE_ROW_H), |ui| {
-                ui.add(
-                    egui::Label::new(RichText::new(&row.name).size(15.0).color(color))
-                        .truncate()
-                        .sense(egui::Sense::click()),
-                )
-            });
-            let star = ui.add_sized(
-                [star_w, 22.0],
-                egui::Button::new(
-                    RichText::new(if is_starred { "★" } else { "☆" })
-                        .size(18.0)
-                        .color(if is_starred { STAR_GOLD } else { pal.muted }),
-                )
-                .frame(false),
-            );
-            let star_clicked = star
-                .on_hover_text(if is_starred {
-                    "取消星标"
-                } else {
-                    "加星标"
-                })
-                .clicked();
-            let mut tag_clicked = false;
-            if with_tag {
-                let tag = ui.add_sized(
-                    [tag_w, 22.0],
-                    egui::Button::new(RichText::new("＋ 标签").size(13.0).color(pal.muted))
-                        .frame(false),
+        let (name, star_clicked, tag_clicked) =
+            left_cell(ui, egui::vec2(cell_w, FILE_ROW_H), |ui| {
+                ui.spacing_mut().item_spacing.x = inner_gap;
+                let name = left_cell(ui, egui::vec2(name_text_w, FILE_ROW_H), |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(&row.name).size(15.0).color(color))
+                            .truncate()
+                            .sense(egui::Sense::click()),
+                    )
+                });
+                let star = ui.add_sized(
+                    [star_w, 22.0],
+                    egui::Button::new(
+                        RichText::new(if is_starred { "★" } else { "☆" })
+                            .size(18.0)
+                            .color(if is_starred { STAR_GOLD } else { pal.muted }),
+                    )
+                    .frame(false),
                 );
-                tag_clicked = tag.on_hover_text("给这个文件添加标签").clicked();
-            }
-            (name, star_clicked, tag_clicked)
-        });
+                let star_clicked = star
+                    .on_hover_text(if is_starred {
+                        "取消星标"
+                    } else {
+                        "加星标"
+                    })
+                    .clicked();
+                let mut tag_clicked = false;
+                if with_tag {
+                    let tag = ui.add_sized(
+                        [tag_w, 22.0],
+                        egui::Button::new(RichText::new("＋ 标签").size(13.0).color(pal.muted))
+                            .frame(false),
+                    );
+                    tag_clicked = tag.on_hover_text("给这个文件添加标签").clicked();
+                }
+                (name, star_clicked, tag_clicked)
+            });
         if name.hovered() && exists {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -767,9 +771,13 @@ fn file_row(
                 "云盘文件" => TAG_BLUE,
                 _ => pal.muted,
             };
-            let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 20.0), egui::Sense::hover());
-            ui.painter()
-                .circle_filled(egui::pos2(dot_rect.left() + 4.0, dot_rect.center().y), 3.5, dot);
+            let (dot_rect, _) =
+                ui.allocate_exact_size(egui::vec2(12.0, 20.0), egui::Sense::hover());
+            ui.painter().circle_filled(
+                egui::pos2(dot_rect.left() + 4.0, dot_rect.center().y),
+                3.5,
+                dot,
+            );
             ui.label(RichText::new(row.file_type).size(13.0).color(pal.ink_soft));
         });
         left_cell(ui, egui::vec2(cols.location_w, 20.0), |ui| {
@@ -843,7 +851,13 @@ fn starred_page(
         }),
     }
     if rows.is_empty() {
-        empty_state(ui, pal, "search", "没有匹配的文件", "换个文件类型筛选条件试试。");
+        empty_state(
+            ui,
+            pal,
+            "search",
+            "没有匹配的文件",
+            "换个文件类型筛选条件试试。",
+        );
         return;
     }
 
@@ -1646,8 +1660,15 @@ impl MarkdApp {
             top_icon_button(ui, &pal, icons, "sliders", pal.ink_soft, "常用工具");
             top_icon_button(ui, &pal, icons, "headset", pal.ink_soft, "客服");
             top_icon_button(ui, &pal, icons, "panel_right", pal.ink_soft, "右侧边栏");
-            if top_icon_button(ui, &pal, icons, "arch:mail-unread-line", pal.ink_soft, "通知")
-                .clicked()
+            if top_icon_button(
+                ui,
+                &pal,
+                icons,
+                "arch:mail-unread-line",
+                pal.ink_soft,
+                "通知",
+            )
+            .clicked()
             {
                 drawer_open = !drawer_open;
             }
@@ -1925,12 +1946,7 @@ impl MarkdApp {
                 }
 
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("最近文档")
-                            .size(18.0)
-                            .strong()
-                            .color(pal.ink),
-                    );
+                    ui.label(RichText::new("最近文档").size(18.0).strong().color(pal.ink));
                     ui.add_space(8.0);
                     if !recent_hidden {
                         count_pill(ui, &pal, &rows.len().to_string());
@@ -2014,7 +2030,9 @@ impl MarkdApp {
                 for row in &rows {
                     let path_key = row.path.to_string_lossy().to_string();
                     let is_starred = starred.iter().any(|s| s == &path_key);
-                    file_row(ui, theme, &pal, icons, row, &cols, is_starred, true, &mut act);
+                    file_row(
+                        ui, theme, &pal, icons, row, &cols, is_starred, true, &mut act,
+                    );
                 }
             });
 

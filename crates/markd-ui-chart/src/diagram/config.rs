@@ -259,8 +259,7 @@ fn split_kv(line: &str) -> Option<(&str, &str)> {
 fn unquote(v: &str) -> String {
     let v = v.trim();
     if v.len() >= 2
-        && ((v.starts_with('"') && v.ends_with('"'))
-            || (v.starts_with('\'') && v.ends_with('\'')))
+        && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')))
     {
         let inner = &v[1..v.len() - 1];
         if v.starts_with('"') {
@@ -285,7 +284,6 @@ fn parse_hex(v: &str) -> Option<[u8; 3]> {
         u8::from_str_radix(&s[4..6], 16).ok()?,
     ])
 }
-
 
 #[derive(Clone, Copy, PartialEq)]
 enum Section {

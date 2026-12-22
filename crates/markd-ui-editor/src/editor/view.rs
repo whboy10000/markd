@@ -124,8 +124,8 @@ pub(super) fn source_font_size(theme: &Theme) -> f32 {
 /// 编辑区悬浮滚动条的宽度：0.22 cm（仓库口径 1 cm ≈ 37.8 pt）。
 ///
 /// 参照网页里的原生悬浮滚动条：默认完全不显示、不占正文宽度，只有滚动（滚轮 /
-/// 触控板滑动）或鼠标移动时才淡入一条胶囊滑块，停止操作后自动淡出。滚动条浮在
-/// 内容右缘，因此编辑区可用宽度比“常显实条”多出这 8.316 pt。
+/// 触控板滑动）时才淡入一条胶囊滑块，停止滚动后自动淡出。单纯把鼠标移进编辑区
+/// 或悬停不会显形。滚动条浮在内容右缘，因此编辑区可用宽度比“常显实条”多出这 8.316 pt。
 pub(super) const SCROLLBAR_WIDTH: f32 = 0.22 * 37.8;
 
 /// 滑块在悬浮条区域内的左右留白：只留 1pt 呼吸缝，视觉上几乎充满整条。
@@ -143,7 +143,7 @@ pub(super) const SCROLLBAR_MARKER: f32 = 2.0;
 /// 标记外圈光晕的线宽：比核心粗一档，让短横线在浅色/深色主题里都看得见。
 pub(super) const SCROLLBAR_MARKER_HALO: f32 = SCROLLBAR_MARKER + 2.0;
 
-/// 滚动/移动停止后滑块保持完全可见的时长（秒）。
+/// 滚动停止后滑块保持完全可见的时长（秒）。
 pub(super) const SCROLLBAR_HOLD_SECS: f64 = 0.75;
 
 /// 随后淡出的时长（秒）。两者之和就是一次活动到完全隐藏的总时间。
@@ -176,10 +176,11 @@ pub(super) fn apply_scrollbar_style(ui: &mut egui::Ui, theme: &Theme) {
     ui.visuals_mut().extreme_bg_color = theme.bg;
 }
 
-/// 记录“最近发生了滚动 / 指针移动”，刷新悬浮滚动条的显示时间。
+/// 记录编辑区里最近发生的滚动，刷新悬浮滚动条的显示时间。
 ///
-/// `rect` 是编辑区矩形：只有指针在编辑区里移动或滚轮在编辑区上滚动才算数，
-/// 不会因为点了工具条或侧栏滚轮把正文的滚动条叫出来。
+/// 只有指针在编辑区上滚轮 / 触控板滑动（或正在拖已显形的滚动条）才算数；
+/// 单纯移动鼠标、悬停到右缘不会让滚动条显形，也不会因为点了工具条或侧栏滚轮
+/// 把正文的滚动条叫出来。
 pub(super) fn note_scrollbar_activity(
     state: &mut EditorState,
     ctx: &egui::Context,
@@ -188,10 +189,9 @@ pub(super) fn note_scrollbar_activity(
 ) {
     let pointer_now = ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
     let inside = pointer_now.is_some_and(|p| rect.contains(p));
-    let pointer_moved = inside && pointer_now != state.scrollbar_last_pointer;
-    state.scrollbar_last_pointer = pointer_now;
-    // 只认原始滚轮事件：egui 的 `smooth_scroll_delta` 在指针不动时可能保留
-    // 一点平滑余量，用它判活动会让滚动条永远不淡出。
+    // 只认原始滚轮 / 触控板滑动事件：egui 的 `smooth_scroll_delta` 在指针不动时
+    // 可能保留一点平滑余量，用它判活动会让滚动条永远不淡出。鼠标只是移动或悬停
+    // 不刷新显示时间。
     let wheeled = inside
         && ctx.input(|i| {
             i.events.iter().any(|e| match e {
@@ -213,7 +213,7 @@ pub(super) fn note_scrollbar_activity(
                             || p.y >= rect.bottom() - SCROLLBAR_WIDTH)
                 })
         });
-    if pointer_moved || wheeled || dragging_bar {
+    if wheeled || dragging_bar {
         state.scrollbar_active_at = Some(now);
     }
 }

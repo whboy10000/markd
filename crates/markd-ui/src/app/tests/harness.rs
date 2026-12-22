@@ -198,6 +198,25 @@ pub(super) fn run_real_frame_ext(
     run_real_frame_ext_with_width(ctx, app, frame, events, 1280.0)
 }
 
+/// 几何扫查专用：840 高视口让完整测试文档都落在可视区内（工具条加高后 800 高装不下）。
+pub(super) fn run_real_frame_ext_tall(
+    ctx: &egui::Context,
+    app: &mut MarkdApp,
+    frame: &mut eframe::Frame,
+    events: Vec<egui::Event>,
+) -> (Vec<egui::epaint::ClippedShape>, String) {
+    run_real_frame_ext_with_size(ctx, app, frame, events, 1280.0, 840.0)
+}
+
+pub(super) fn run_real_frame_tall(
+    ctx: &egui::Context,
+    app: &mut MarkdApp,
+    frame: &mut eframe::Frame,
+    events: Vec<egui::Event>,
+) {
+    let _ = run_real_frame_ext_tall(ctx, app, frame, events);
+}
+
 /// 同上，但可指定窗口宽度：盒子多到 1280 放不下时，用更宽的窗口验证整组居中。
 pub(super) fn run_real_frame_ext_with_width(
     ctx: &egui::Context,
@@ -206,11 +225,24 @@ pub(super) fn run_real_frame_ext_with_width(
     events: Vec<egui::Event>,
     width: f32,
 ) -> (Vec<egui::epaint::ClippedShape>, String) {
+    run_real_frame_ext_with_size(ctx, app, frame, events, width, 800.0)
+}
+
+/// 同上，但可同时指定窗口宽高：工具条加高后，几何扫查类用例需要在稍高的视口里
+/// 容下完整测试文档，避免最后一块落到可视裁剪区之外。
+pub(super) fn run_real_frame_ext_with_size(
+    ctx: &egui::Context,
+    app: &mut MarkdApp,
+    frame: &mut eframe::Frame,
+    events: Vec<egui::Event>,
+    width: f32,
+    height: f32,
+) -> (Vec<egui::epaint::ClippedShape>, String) {
     use eframe::App as _;
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(width, 800.0),
+            egui::vec2(width, height),
         )),
         events,
         ..Default::default()
@@ -581,9 +613,9 @@ pub(super) fn grid_sweep(src: &str) {
         app.home = false;
         app.editor.active = 0;
         for _ in 0..3 {
-            run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+            run_real_frame_tall(&ctx, &mut app, &mut frame, vec![]);
         }
-        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        let (shapes, _) = run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![]);
         let first_key = {
             let k: String = app.doc.blocks[0]
                 .plain()
@@ -657,13 +689,13 @@ pub(super) fn grid_sweep(src: &str) {
                         .map(|(i, _)| *i)
                         .unwrap_or(0)
                 });
-            run_real_frame(
+            run_real_frame_tall(
                 &ctx,
                 &mut app,
                 &mut frame,
                 vec![egui::Event::PointerMoved(anchor)],
             );
-            run_real_frame(
+            run_real_frame_tall(
                 &ctx,
                 &mut app,
                 &mut frame,
@@ -671,7 +703,7 @@ pub(super) fn grid_sweep(src: &str) {
             );
             // 先横着走 40px 保证被判定成拖动，再走向目标落点。
             let warm = egui::pos2(anchor.x + 40.0, anchor.y);
-            run_real_frame(
+            run_real_frame_tall(
                 &ctx,
                 &mut app,
                 &mut frame,
@@ -681,14 +713,14 @@ pub(super) fn grid_sweep(src: &str) {
             for k in 1..=8 {
                 let t = k as f32 / 8.0;
                 cur = egui::pos2(warm.x + (px - warm.x) * t, warm.y + (y - warm.y) * t);
-                run_real_frame(
+                run_real_frame_tall(
                     &ctx,
                     &mut app,
                     &mut frame,
                     vec![egui::Event::PointerMoved(cur)],
                 );
             }
-            run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(cur, false)]);
+            run_real_frame_tall(&ctx, &mut app, &mut frame, vec![pointer_button(cur, false)]);
             let Some(sel) = app.editor.cross_sel else {
                 bad.push(format!(
                     "文档「{}」dx={dx:>6.0} y={y:>6.1}：没有选区（期望块 {expect}）",

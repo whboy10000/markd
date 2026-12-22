@@ -1267,8 +1267,7 @@ fn toolbar_mermaid_dropdown_matches_callout_style() {
         app.doc.source()
     );
     assert!(
-        app.doc.source().contains("look: handDrawn")
-            && app.doc.source().contains("flowchart TB"),
+        app.doc.source().contains("look: handDrawn") && app.doc.source().contains("flowchart TB"),
         "插入文档应包含当前配置项与方向，实际 {:?}",
         app.doc.source()
     );
@@ -1352,7 +1351,6 @@ fn all_callout_commands_insert_matching_markers() {
     }
 }
 
-
 #[test]
 fn mermaid_frontmatter_edit_shows_config_and_render_draws_diagram() {
     let ctx = egui::Context::default();
@@ -1399,7 +1397,9 @@ fn mermaid_frontmatter_edit_shows_config_and_render_draws_diagram() {
         })
         .collect();
     assert!(
-        !render_texts.iter().any(|t| t.contains("layout:") || t == "---"),
+        !render_texts
+            .iter()
+            .any(|t| t.contains("layout:") || t == "---"),
         "渲染态不应回退显示配置源码: {render_texts:?}"
     );
     assert!(
@@ -1407,7 +1407,6 @@ fn mermaid_frontmatter_edit_shows_config_and_render_draws_diagram() {
         "带 frontmatter 的 Mermaid 块应正常绘制流程图: {render_texts:?}"
     );
 }
-
 
 /// frontmatter 里的 theme / themeVariables 要真正作用到渲染画面：
 /// 暗色主题铺深色背景，primaryColor 覆盖节点填充色。
@@ -1451,9 +1450,9 @@ fn mermaid_frontmatter_theme_applies_to_rendered_diagram() {
         fills.contains(&primary),
         "primaryColor 应作为节点填充色出现在画面中: {fills:?}"
     );
-    let has_text = shapes.iter().any(|cs| {
-        matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text().contains("节点"))
-    });
+    let has_text = shapes
+        .iter()
+        .any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text().contains("节点")));
     assert!(has_text, "流程图正文仍应绘制");
 }
 
@@ -1488,9 +1487,7 @@ fn mermaid_block_edit_button_opens_studio_and_saves_changes() {
     let edit_pos = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t)
-                if t.galley.text() == "编辑" && t.pos.y > EDITOR_TOP =>
-            {
+            egui::Shape::Text(t) if t.galley.text() == "编辑" && t.pos.y > EDITOR_TOP => {
                 Some(t.pos + t.galley.rect.center().to_vec2())
             }
             _ => None,
@@ -1518,8 +1515,14 @@ fn mermaid_block_edit_button_opens_studio_and_saves_changes() {
             _ => None,
         })
     };
-    assert!(find(&shapes, "保存修改").is_some(), "编辑态应显示「保存修改」");
-    assert!(find(&shapes, "编辑代码").is_some(), "编辑态右侧应是可编辑代码区");
+    assert!(
+        find(&shapes, "保存修改").is_some(),
+        "编辑态应显示「保存修改」"
+    );
+    assert!(
+        find(&shapes, "编辑代码").is_some(),
+        "编辑态右侧应是可编辑代码区"
+    );
 
     // 模拟在代码框里输入：点击代码文字后输入一个字符，draft 应随之变化。
     let code_pos = shapes
@@ -1540,7 +1543,10 @@ fn mermaid_block_edit_button_opens_studio_and_saves_changes() {
         vec![egui::Event::Text("X".into())],
     );
     let changed = app.mermaid_dialog.studio.draft != before;
-    assert!(changed && app.mermaid_dialog.studio.draft.contains('X'), "代码框应可直接输入编辑");
+    assert!(
+        changed && app.mermaid_dialog.studio.draft.contains('X'),
+        "代码框应可直接输入编辑"
+    );
 
     // 改完整源码后点保存：对话框关闭、原块原地替换并保留 mermaid 类型。
     app.mermaid_dialog.studio.draft =
@@ -1549,7 +1555,10 @@ fn mermaid_block_edit_button_opens_studio_and_saves_changes() {
     let save_pos = find(&shapes, "保存修改").expect("保存修改按钮");
     click(&ctx, &mut app, &mut frame, save_pos);
     assert!(!app.mermaid_dialog.open, "保存后应关闭工作室窗口");
-    assert_eq!(app.editor.active, 1, "保存后回到渲染态，不把原块切进源码编辑态");
+    assert_eq!(
+        app.editor.active, 1,
+        "保存后回到渲染态，不把原块切进源码编辑态"
+    );
     let out = app.doc.source();
     assert!(out.contains("编辑后的节点"), "文档应替换为新代码: {out:?}");
     assert!(!out.contains("旧节点"), "旧内容应被替换: {out:?}");

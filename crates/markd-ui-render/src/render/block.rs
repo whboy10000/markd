@@ -1356,8 +1356,7 @@ pub fn render_block(
                                 draw_pie(ui, body, th)
                             } else if kind.starts_with("sequencediagram") {
                                 draw_sequence(ui, body, th)
-                            } else if kind.starts_with("flowchart") || kind.starts_with("graph")
-                            {
+                            } else if kind.starts_with("flowchart") || kind.starts_with("graph") {
                                 draw_flow_with_config(ui, body, th, &cfg)
                             } else if kind.starts_with("statediagram") {
                                 // 状态图结构与流程图同构：边直接复用流程图布局绘制

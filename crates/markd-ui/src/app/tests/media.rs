@@ -515,21 +515,46 @@ fn toolbar_image_button_opens_insert_dialog() {
     click(&ctx, &mut app, &mut frame, btn);
     assert!(app.image_dialog.open, "点击图片按钮应打开插入图片弹窗");
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert!(any_text(&shapes, "插入图片").is_some(), "应弹出插入图片小窗口");
     assert!(
-        any_text(&shapes, "推荐：上传到图床，画质不失真、单文件分享更轻").is_some(),
-        "弹窗应显示推荐上传图床的提示"
+        any_text(&shapes, "插入图片").is_some(),
+        "应弹出插入图片小窗口"
     );
-    let net = any_text(&shapes, "上传网络图片（推荐）").expect("应有网络图片入口");
-    let local = any_text(&shapes, "上传本地图片").expect("应有本地图片入口");
-    assert!(net.y < local.y, "推荐项应排在本地图片上方");
+    assert!(
+        any_text(&shapes, "支持本地文件、网络链接与剪贴板截图").is_some(),
+        "弹窗应显示与参考页一致的副标题"
+    );
+    let local = any_text(&shapes, "本地图片").expect("应有本地图片页签");
+    let net = any_text(&shapes, "网络图片").expect("应有网络图片页签");
+    let paste = any_text(&shapes, "截图粘贴").expect("应有截图粘贴页签");
+    assert!(net.x > local.x && paste.x > net.x, "三个来源页签应横向排列");
+    assert!(
+        any_text(&shapes, "点击选择图片，或将图片拖到此处").is_some(),
+        "本地图片页默认显示上传区"
+    );
+    assert!(
+        any_text(&shapes, "取消").is_some() && any_text(&shapes, "插入图片").is_some(),
+        "底栏应有取消与插入图片按钮"
+    );
     assert!(
         any_text(&shapes, "AI生成图片").is_none(),
         "AI生成图片入口已删除"
     );
+
+    // 切到「网络图片」页：应出现搜索输入与空态提示。
+    click(&ctx, &mut app, &mut frame, net);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.image_dialog.tab, ImageDialogTab::Url);
     assert!(
-        any_text(&shapes, "本地图片").is_none() || any_text(&shapes, "本地图片") != Some(local),
-        "不再渲染下拉菜单选项"
+        any_text(&shapes, "输入链接后将自动加载预览").is_some(),
+        "网络图片页应显示空态提示"
+    );
+    // 切到「截图粘贴」页：应出现粘贴提示。
+    click(&ctx, &mut app, &mut frame, paste);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.image_dialog.tab, ImageDialogTab::Paste);
+    assert!(
+        any_text(&shapes, "复制截图后，按 ⌘V / Ctrl+V 粘贴").is_some(),
+        "截图粘贴页应显示粘贴提示"
     );
 }
 

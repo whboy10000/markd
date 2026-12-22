@@ -586,7 +586,7 @@ impl MarkdApp {
     /// 菜单栏下方的格式工具条。
     pub(super) fn toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.style_mut().interaction.selectable_labels = false;
-        // 两段固定高度（选项卡行 + 按钮区）要严丝合缝拼满 104pt，不留默认纵向 item_spacing。
+        // 两段固定高度（选项卡行 + 按钮区）要严丝合缝拼满 132pt，不留默认纵向 item_spacing。
         ui.spacing_mut().item_spacing.y = 0.0;
         let pal = super::paint::ToolbarPalette::from_dark(self.theme.kind.is_dark());
         let mut chosen: Option<Command> = None;
@@ -610,25 +610,92 @@ impl MarkdApp {
             egui::vec2(width, TOOLBAR_RESERVED_HEIGHT),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                // 选项卡行只留选项卡本身：之前的撤销/重做 + 文件/输出/导航快捷图标
-                // 已按用户要求从工具栏移除（功能仍走快捷键与菜单），这里恢复整行居中。
-                // 关掉 item_spacing 让居中公式与实际占用一致。
-                ui.spacing_mut().item_spacing.x = 0.0;
+                // 选项卡组整体在工具栏里水平居中；选项卡之间 4pt 间距，
+                // 宽度按内容自然撑开（左右各 18pt 内边距）。
+                ui.spacing_mut().item_spacing.x = 4.0;
                 // 每个选项卡都带左侧图标（对齐参考网页），AI 额外带 NEW 胶囊徽标。
-                let specs: [(&str, ToolbarTab, &str, f32); 7] = [
-                    ("开始", ToolbarTab::Start, "tab_start", 70.0),
-                    ("插入", ToolbarTab::Insert, "tab_insert", 70.0),
-                    ("图表", ToolbarTab::Charts, "tab_chart", 70.0),
-                    ("高级", ToolbarTab::Advanced, "tab_advanced", 70.0),
-                    ("视图", ToolbarTab::View, "tab_view", 70.0),
-                    ("工具", ToolbarTab::Tools, "tab_tools", 70.0),
-                    ("AI", ToolbarTab::AI, "tab_ai", 92.0),
+                let specs: [(&str, ToolbarTab, &str); 7] = [
+                    ("开始", ToolbarTab::Start, "tab_start"),
+                    ("插入", ToolbarTab::Insert, "tab_insert"),
+                    ("图表", ToolbarTab::Charts, "tab_chart"),
+                    ("高级", ToolbarTab::Advanced, "tab_advanced"),
+                    ("视图", ToolbarTab::View, "tab_view"),
+                    ("工具", ToolbarTab::Tools, "tab_tools"),
+                    ("AI", ToolbarTab::AI, "tab_ai"),
                 ];
-                let tabs_total: f32 = specs.iter().map(|s| s.3).sum();
-                ui.add_space(((width - tabs_total) * 0.5).max(0.0));
-                for (label, tab, icon, tab_w) in specs {
+                let font_size = 13.5;
+                let icon_base = 15.0;
+                let icon_gap = 7.0;
+                let badge_gap = 7.0;
+                let normal_font = egui::FontId::proportional(font_size);
+                let bold_font =
+                    egui::FontId::new(font_size, egui::FontFamily::Name("markd-bold".into()));
+                // 先按同一套口径量出整行总宽，再把起点补到水平居中。
+                let label_w_of = |label: &str| -> f32 {
+                    let normal_w = ui
+                        .painter()
+                        .layout_no_wrap(label.to_string(), normal_font.clone(), Color32::BLACK)
+                        .size()
+                        .x;
+                    let bold_w = ui
+                        .painter()
+                        .layout_no_wrap(label.to_string(), bold_font.clone(), Color32::BLACK)
+                        .size()
+                        .x;
+                    normal_w.max(bold_w)
+                };
+                let ai_badge_w = {
+                    let g = ui.painter().layout_no_wrap(
+                        "NEW".to_string(),
+                        egui::FontId::new(9.0, egui::FontFamily::Name("markd-bold".into())),
+                        Color32::WHITE,
+                    );
+                    (g.size().x + 10.0).max(30.0)
+                };
+                let mut row_w = 0.0;
+                for (i, (label, tab, _)) in specs.iter().enumerate() {
+                    if i > 0 {
+                        row_w += 4.0;
+                    }
+                    let extra_w = if *tab == ToolbarTab::AI {
+                        badge_gap + ai_badge_w
+                    } else {
+                        0.0
+                    };
+                    row_w += 36.0 + icon_base + icon_gap + label_w_of(label) + extra_w;
+                }
+                ui.add_space(((ui.available_width() - row_w) * 0.5).max(0.0));
+                for (label, tab, icon) in specs {
                     let active = self.toolbar_tab == tab;
                     let tab_id = ui.make_persistent_id(("toolbar_tab", label));
+                    // 量宽度时同时取常规与粗体里较宽的一份，切换选中态时
+                    // 选项卡宽度不抖动，后面的选项卡也不会左右串位。
+                    let normal_w = ui
+                        .painter()
+                        .layout_no_wrap(label.to_string(), normal_font.clone(), Color32::BLACK)
+                        .size()
+                        .x;
+                    let bold_w = ui
+                        .painter()
+                        .layout_no_wrap(label.to_string(), bold_font.clone(), Color32::BLACK)
+                        .size()
+                        .x;
+                    let label_w = normal_w.max(bold_w);
+                    let has_badge = tab == ToolbarTab::AI;
+                    let badge_galley = has_badge.then(|| {
+                        ui.painter().layout_no_wrap(
+                            "NEW".to_string(),
+                            egui::FontId::new(9.0, egui::FontFamily::Name("markd-bold".into())),
+                            Color32::WHITE,
+                        )
+                    });
+                    let badge_w = badge_galley
+                        .as_ref()
+                        .map(|g| (g.size().x + 10.0).max(30.0))
+                        .unwrap_or(0.0);
+                    let extra_w = if has_badge { badge_gap + badge_w } else { 0.0 };
+                    // 参考页 `.tab{padding:0 18px}`：左右各 18pt 内边距。
+                    let tab_w = 36.0 + icon_base + icon_gap + label_w + extra_w;
                     let (rect, resp) = ui.allocate_exact_size(
                         egui::vec2(tab_w, TOOLBAR_RESERVED_HEIGHT),
                         egui::Sense::click(),
@@ -639,60 +706,26 @@ impl MarkdApp {
                     }
                     // 交互对齐参考网页：悬停时图标上移 1pt 并提亮文字，
                     // 选中时图标放大到 1.12 倍并切到强调色，都用短动画过渡。
-                    let hover_t = ctx.animate_bool_with_time(
-                        tab_id.with("hover"),
-                        hovered && !active,
-                        0.18,
-                    );
-                    let active_t =
-                        ctx.animate_bool_with_time(tab_id.with("on"), active, 0.24);
-                    let normal_color =
-                        super::paint::lerp_color(pal.muted, pal.ink_soft, hover_t);
-                    let color =
-                        super::paint::lerp_color(normal_color, pal.tab_on, active_t);
-                    let font_size = 13.5;
+                    let hover_t =
+                        ctx.animate_bool_with_time(tab_id.with("hover"), hovered && !active, 0.18);
+                    let active_t = ctx.animate_bool_with_time(tab_id.with("on"), active, 0.24);
+                    let normal_color = super::paint::lerp_color(pal.muted, pal.ink_soft, hover_t);
+                    let color = super::paint::lerp_color(normal_color, pal.tab_on, active_t);
                     // 参考页选中态 font-weight:700；中文字体无 wght 轴，切真粗体字族。
                     let tab_font = if active {
-                        egui::FontId::new(
-                            font_size,
-                            egui::FontFamily::Name("markd-bold".into()),
-                        )
+                        bold_font.clone()
                     } else {
-                        egui::FontId::proportional(font_size)
+                        normal_font.clone()
                     };
-                    let galley = ui.painter().layout_no_wrap(
-                        label.to_string(),
-                        tab_font,
-                        color,
-                    );
-                    let icon_size = 15.0 * (1.0 + 0.12 * active_t);
-                    let icon_gap = 7.0;
-                    let has_badge = tab == ToolbarTab::AI;
-                    let badge_galley = has_badge.then(|| {
-                        ui.painter().layout_no_wrap(
-                            "NEW".to_string(),
-                            egui::FontId::new(
-                                9.0,
-                                egui::FontFamily::Name("markd-bold".into()),
-                            ),
-                            Color32::WHITE,
-                        )
-                    });
-                    let badge_gap = 7.0;
-                    let badge_w = badge_galley
-                        .as_ref()
-                        .map(|g| (g.size().x + 10.0).max(30.0))
-                        .unwrap_or(0.0);
+                    let galley = ui
+                        .painter()
+                        .layout_no_wrap(label.to_string(), tab_font, color);
+                    let icon_size = icon_base * (1.0 + 0.12 * active_t);
                     let badge_h = 14.0;
-                    let content_w = icon_size
-                        + icon_gap
-                        + galley.size().x
-                        + if has_badge { badge_gap + badge_w } else { 0.0 };
-                    let start_x = rect.center().x - content_w * 0.5;
-                    let icon_center = egui::pos2(
-                        start_x + icon_size * 0.5,
-                        rect.center().y - hover_t,
-                    );
+                    let start_x =
+                        rect.center().x - (icon_base + icon_gap + label_w + extra_w) * 0.5;
+                    let icon_center =
+                        egui::pos2(start_x + icon_base * 0.5, rect.center().y - hover_t);
                     super::paint::paint_toolbar_tab_icon(
                         ui.painter(),
                         icon_center,
@@ -700,7 +733,7 @@ impl MarkdApp {
                         color,
                         icon,
                     );
-                    let text_x = start_x + icon_size + icon_gap;
+                    let text_x = start_x + icon_base + icon_gap;
                     ui.painter().galley(
                         egui::pos2(text_x, rect.center().y - galley.size().y * 0.5),
                         galley.clone(),
@@ -754,11 +787,7 @@ impl MarkdApp {
                     toolbar_icon(
                         ui.painter(),
                         rect,
-                        if resp.hovered() {
-                            pal.ink
-                        } else {
-                            pal.muted
-                        },
+                        if resp.hovered() { pal.ink } else { pal.muted },
                         if self.toolbar_collapsed {
                             "chevron_down"
                         } else {
@@ -797,8 +826,10 @@ impl MarkdApp {
         // 滑动的渐变选项卡指示器：位置与宽度都走 egui 的数值动画，
         // 点不同选项卡时平滑过渡到新位置；渐变条带参考页的柔和紫晕。
         if let Some(r) = active_tab_rect {
-            let target_x = r.left() + 14.0;
-            let target_w = r.width() - 28.0;
+            // 参考页 `.glider{left:offsetLeft+16px; width:offsetWidth-32px}`：
+            // 指示条比选项卡左右各缩进 16pt，与内容居中对齐。
+            let target_x = r.left() + 16.0;
+            let target_w = r.width() - 32.0;
             let gx = ctx.animate_value_with_time(
                 egui::Id::unique("markd_toolbar_glider_x"),
                 target_x,
@@ -809,12 +840,12 @@ impl MarkdApp {
                 target_w,
                 0.28,
             );
-            let glider = egui::Rect::from_min_size(
-                egui::pos2(gx, line_y - 3.0),
-                egui::vec2(gw, 3.0),
-            );
+            let glider =
+                egui::Rect::from_min_size(egui::pos2(gx, line_y - 3.0), egui::vec2(gw, 3.0));
             let mut glow = egui::epaint::RectShape::filled(
-                glider.translate(egui::vec2(0.0, -1.0)).expand2(egui::vec2(2.0, 4.0)),
+                glider
+                    .translate(egui::vec2(0.0, -1.0))
+                    .expand2(egui::vec2(2.0, 4.0)),
                 egui::CornerRadius::same(4),
                 pal.glow,
             );
@@ -866,86 +897,54 @@ impl MarkdApp {
                                 let view = self.toolbar_tab == ToolbarTab::View;
                                 let tools = self.toolbar_tab == ToolbarTab::Tools;
                                 let charts = self.toolbar_tab == ToolbarTab::Charts;
-                                // 盒子作为一组居中：横向布局不会替我们做主轴整体居中，
-                                // 所以按当前页的盒子数量算好总宽，先在左侧补空；放不下时补空为 0。
-                                let count = if start {
-                                    17 // 7 标题 + 6 行内格式（含高亮/字体颜色）+ 1 列表下拉 + 引用 + 大纲 + AI助手
+                                let ai = self.toolbar_tab == ToolbarTab::AI;
+                                // 各页分组结构严格对齐参考页 tabsData：每组按钮收进一个浅色胶囊。
+                                let groups: &[usize] = if start {
+                                    // 导航/段落；1-6 级标题；行内格式 6 个；列表/引用；AI助手
+                                    &[2, 6, 6, 2, 1]
                                 } else if insert {
-                                    14 // 图片/提示各一个下拉盒 + 批注 + 换行等；图表类 4 项已迁到「图表」页
+                                    // 图片/链接/锚点/书签/视频/文件；表格/分隔线/换行；脚注/批注/目录；HTML/内容提示
+                                    &[6, 3, 3, 2]
                                 } else if charts {
-                                    4 // Mermaid / 架构图 / 思维导图 / Git 图
+                                    &[4]
                                 } else if advanced {
-                                    7 // 原高级 3 个 + 代码 3 个 + 1 个公式下拉
+                                    // 快照/关系图/统计；行内代码/代码块/代码组；公式下拉
+                                    &[3, 3, 1]
                                 } else if view {
-                                    5 // 源码 / 专注 / 打字机 / 即时渲染 4 个视图模式 + 全屏显示
+                                    // 源码/专注/打字机/即时渲染/全屏
+                                    &[5]
                                 } else if tools {
-                                    7 // PDF / Pandoc / 图片上云 / 文档比对 / 英文比对 / YAML Front Matter / 查找和替换
+                                    // PDF/Pandoc/图片上云；文档比对/英文比对；YFM/查找和替换
+                                    &[3, 2, 2]
+                                } else if ai {
+                                    // AI 续写/润色/翻译/总结
+                                    &[4]
                                 } else {
-                                    0
+                                    &[]
                                 };
-                                if count > 0 {
-                                    let total = if start {
-                                        // 5 组胶囊：组内 2pt 间距，每组左右各 6pt 内边距，
-                                        // 组间 10pt；总宽与下面的分组排布严格一致。
-                                        17.0 * TOOLBOX_WIDTH
-                                            + 12.0 * START_GROUP_INNER_GAP
-                                            + 5.0 * 2.0 * START_GROUP_PAD_X
-                                            + 4.0 * START_GROUP_GAP
-                                    } else {
-                                        let spacing = ui.spacing().item_spacing.x;
-                                        count as f32 * TOOLBOX_WIDTH
-                                            + (count as f32 - 1.0) * spacing
-                                    };
+                                if !groups.is_empty() {
+                                    let count: usize = groups.iter().sum();
+                                    // 组内 2pt 间距，每组左右各 4pt 内边距，组间 11pt；
+                                    // 总宽必须与下方 add_space 排布严格一致，才能整组居中。
+                                    let total = count as f32 * TOOLBOX_WIDTH
+                                        + (count - groups.len()) as f32
+                                            * super::TOOL_GROUP_INNER_GAP
+                                        + groups.len() as f32
+                                            * 2.0
+                                            * super::TOOL_GROUP_PAD_X
+                                        + (groups.len() as f32 - 1.0)
+                                            * super::TOOL_GROUP_GAP;
                                     ui.add_space(((width - total) * 0.5).max(0.0));
+                                    // 全部间距都用显式 add_space，item_spacing.x 归零后宽度才对得上。
+                                    ui.spacing_mut().item_spacing.x = 0.0;
                                 }
+                                let box_top =
+                                    top_y + TOOLBAR_RESERVED_HEIGHT + TOOLBAR_BOX_TOP_GAP;
+                                let group_capsule = |ui: &mut egui::Ui, n: usize| {
+                                    super::paint::toolbar_group_capsule(ui, pal, box_top, n);
+                                };
 
                                 if start {
-                                    // 「开始」页 5 组按钮分别收进浅色胶囊：2 / 6 / 6 / 2 / 1。
-                                    // 组内间距、左右内边距、组间距都用显式 add_space，
-                                    // 因此这里把 item_spacing.x 归零，宽度计算才能严丝合缝。
-                                    ui.spacing_mut().item_spacing.x = 0.0;
-                                    let box_top =
-                                        top_y + TOOLBAR_RESERVED_HEIGHT + TOOLBAR_BOX_TOP_GAP;
-                                    let group_capsule = |ui: &mut egui::Ui, n: usize| {
-                                        let content_w = n as f32 * TOOLBOX_WIDTH
-                                            + (n as f32 - 1.0) * START_GROUP_INNER_GAP;
-                                        let pill_w = content_w + 2.0 * START_GROUP_PAD_X;
-                                        let x = ui.cursor().min.x;
-                                        let pill = egui::Rect::from_min_size(
-                                            egui::pos2(
-                                                x,
-                                                box_top - START_GROUP_PAD_Y,
-                                            ),
-                                            egui::vec2(
-                                                pill_w,
-                                                TOOLBOX_HEIGHT + 2.0 * START_GROUP_PAD_Y,
-                                            ),
-                                        );
-                                        // 分组胶囊：浅蓝灰实底 + 1px 细描边 + 顶部内高光（参考页 `.grp`
-// 的 inset 高光与 15pt 圆角），边界清楚又不发灰。
-                                        let p = ui.painter().clone();
-                                        p.rect_filled(
-                                            pill,
-                                            egui::CornerRadius::same(15),
-                                            pal.pill,
-                                        );
-                                        p.rect_stroke(
-                                            pill,
-                                            egui::CornerRadius::same(15),
-                                            egui::Stroke::new(1.0, pal.pill_border),
-                                            egui::StrokeKind::Inside,
-                                        );
-                                        let hy = pill.top() + 1.0;
-                                        p.line_segment(
-                                            [
-                                                egui::pos2(pill.left() + 16.0, hy),
-                                                egui::pos2(pill.right() - 16.0, hy),
-                                            ],
-                                            egui::Stroke::new(1.0, pal.pill_highlight),
-                                        );
-                                        ui.add_space(START_GROUP_PAD_X);
-                                    };
-
                                     // 第 1 组：导航窗格 + 正文段落。
                                     group_capsule(ui, 2);
                                     {
@@ -975,7 +974,7 @@ impl MarkdApp {
                                             upper_clicked = true;
                                         }
                                     }
-                                    ui.add_space(START_GROUP_INNER_GAP);
+                                    ui.add_space(TOOL_GROUP_INNER_GAP);
                                     {
                                         let r = toolbar_box(
                                             ui,
@@ -987,8 +986,8 @@ impl MarkdApp {
                                             chosen = Some(Command::Paragraph);
                                         }
                                     }
-                                    ui.add_space(START_GROUP_PAD_X);
-                                    ui.add_space(START_GROUP_GAP);
+                                    ui.add_space(TOOL_GROUP_PAD_X);
+                                    ui.add_space(TOOL_GROUP_GAP);
 
                                     // 第 2 组：一级到六级标题。
                                     group_capsule(ui, 6);
@@ -1004,15 +1003,15 @@ impl MarkdApp {
                                     .enumerate()
                                     {
                                         if i > 0 {
-                                            ui.add_space(START_GROUP_INNER_GAP);
+                                            ui.add_space(TOOL_GROUP_INNER_GAP);
                                         }
                                         let r = toolbar_box(ui, icon, label, hover);
                                         if r.clicked() {
                                             chosen = Some(cmd);
                                         }
                                     }
-                                    ui.add_space(START_GROUP_PAD_X);
-                                    ui.add_space(START_GROUP_GAP);
+                                    ui.add_space(TOOL_GROUP_PAD_X);
+                                    ui.add_space(TOOL_GROUP_GAP);
 
                                     // 第 3 组：行内格式（含高亮 / 字体颜色）。
                                     group_capsule(ui, 6);
@@ -1047,14 +1046,14 @@ impl MarkdApp {
                                     .enumerate()
                                     {
                                         if i > 0 {
-                                            ui.add_space(START_GROUP_INNER_GAP);
+                                            ui.add_space(TOOL_GROUP_INNER_GAP);
                                         }
                                         let r = toolbar_box(ui, icon, label, hover);
                                         if r.clicked() {
                                             chosen = Some(cmd);
                                         }
                                     }
-                                    ui.add_space(START_GROUP_INNER_GAP);
+                                    ui.add_space(TOOL_GROUP_INNER_GAP);
 
                                     // 字体颜色：按钮下方展开调色板。
                                     let r = toolbar_box(
@@ -1078,8 +1077,8 @@ impl MarkdApp {
                                             upper_clicked = true;
                                         }
                                     }
-                                    ui.add_space(START_GROUP_PAD_X);
-                                    ui.add_space(START_GROUP_GAP);
+                                    ui.add_space(TOOL_GROUP_PAD_X);
+                                    ui.add_space(TOOL_GROUP_GAP);
 
                                     // 第 4 组：列表 + 引用。
                                     group_capsule(ui, 2);
@@ -1107,7 +1106,7 @@ impl MarkdApp {
                                             upper_clicked = true;
                                         }
                                     }
-                                    ui.add_space(START_GROUP_INNER_GAP);
+                                    ui.add_space(TOOL_GROUP_INNER_GAP);
                                     {
                                         let r = super::paint::toolbar_box_svg(
                                             ui,
@@ -1120,8 +1119,8 @@ impl MarkdApp {
                                             chosen = Some(Command::Quote);
                                         }
                                     }
-                                    ui.add_space(START_GROUP_PAD_X);
-                                    ui.add_space(START_GROUP_GAP);
+                                    ui.add_space(TOOL_GROUP_PAD_X);
+                                    ui.add_space(TOOL_GROUP_GAP);
 
                                     // 第 5 组：AI 助手（紫光胶囊按钮）。
                                     group_capsule(ui, 1);
@@ -1146,12 +1145,13 @@ impl MarkdApp {
                                             upper_clicked = true;
                                         }
                                     }
-                                    ui.add_space(START_GROUP_PAD_X);
+                                    ui.add_space(TOOL_GROUP_PAD_X);
                                 }
 
                                 if insert {
-                                    // 图片入口：点击弹出小窗口，在「上传网络图片（推荐）」
-                                    // 与「上传本地图片」之间选择；不再使用下拉列表。
+                                    // 第 1 组：图片（下拉样式，点击直接打开小窗）/ 超链接 / 锚点 / 书签 / 视频 / 文件。
+                                    group_capsule(ui, 6);
+                                    // 图片入口保留点击直接弹出小窗口的行为，不画右上角下拉箭头。
                                     let r = super::paint::toolbar_box_svg(
                                         ui,
                                         &mut self.icons,
@@ -1163,58 +1163,51 @@ impl MarkdApp {
                                         self.image_dialog.open = true;
                                         upper_clicked = true;
                                     }
-                                    let r = super::paint::toolbar_box_svg(
-                                        ui,
-                                        &mut self.icons,
-                                        "arch:link-m",
-                                        "超链接",
-                                        "插入超链接 (Cmd/Ctrl+K)",
-                                    );
-                                    if r.clicked() {
-                                        chosen = Some(Command::Link);
-                                    }
-                                    let r = toolbar_box(
-                                        ui,
-                                        "anchor",
-                                        "锚点",
-                                        "插入锚点：跳到本文或其它文件的某个标题（生成通用 Markdown 链接)",
-                                    );
-                                    if r.clicked() {
-                                        chosen = Some(Command::Anchor);
-                                    }
-                                    let r = toolbar_box(
-                                        ui,
-                                        "bookmark",
-                                        "书签",
-                                        "在当前光标所在行插入书签",
-                                    );
-                                    if r.clicked() {
-                                        chosen = Some(Command::Bookmark);
-                                    }
-                                    let r = toolbar_box(
-                                        ui,
-                                        "video",
-                                        "视频",
-                                        "插入 B 站视频：预览是播放器卡片，导出 HTML 后可直接播放",
-                                    );
-                                    if r.clicked() {
-                                        chosen = Some(Command::Video);
-                                    }
-                                    let r = toolbar_box(
-                                        ui,
-                                        "file",
-                                        "文件",
-                                        "插入文件（PDF/Word/Excel…）：可选本地文件或粘贴远程链接，预览是附件卡片",
-                                    );
-                                    if r.clicked() {
-                                        chosen = Some(Command::Attachment);
-                                    }
-
-                                }
-
-                                // 原「插入」下拉里的七项全部展开，只放在「插入」选项卡里。
-                                if insert {
                                     for (icon, label, hover, cmd) in [
+                                        ("arch:link-m", "超链接", "插入超链接 (Cmd/Ctrl+K)", Command::Link),
+                                        (
+                                            "anchor",
+                                            "锚点",
+                                            "插入锚点：跳到本文或其它文件的某个标题（生成通用 Markdown 链接)",
+                                            Command::Anchor,
+                                        ),
+                                        (
+                                            "bookmark",
+                                            "书签",
+                                            "在当前光标所在行插入书签",
+                                            Command::Bookmark,
+                                        ),
+                                        (
+                                            "video",
+                                            "视频",
+                                            "插入 B 站视频：预览是播放器卡片，导出 HTML 后可直接播放",
+                                            Command::Video,
+                                        ),
+                                        (
+                                            "file",
+                                            "文件",
+                                            "插入文件（PDF/Word/Excel…）：可选本地文件或粘贴远程链接，预览是附件卡片",
+                                            Command::Attachment,
+                                        ),
+                                    ]
+                                    .into_iter()
+                                    {
+                                        ui.add_space(TOOL_GROUP_INNER_GAP);
+                                        let r = if icon.starts_with("arch:") {
+                                            super::paint::toolbar_box_svg(ui, &mut self.icons, icon, label, hover)
+                                        } else {
+                                            toolbar_box(ui, icon, label, hover)
+                                        };
+                                        if r.clicked() {
+                                            chosen = Some(cmd);
+                                        }
+                                    }
+                                    ui.add_space(TOOL_GROUP_PAD_X);
+                                    ui.add_space(TOOL_GROUP_GAP);
+
+                                    // 第 2 组：表格 / 分隔线 / 换行。
+                                    group_capsule(ui, 3);
+                                    for (i, (icon, label, hover, cmd)) in [
                                         (
                                             "table",
                                             "表格",
@@ -1233,6 +1226,24 @@ impl MarkdApp {
                                             "换行：段落和表格单元格直接断行，标题/引用/列表插入 <br>",
                                             Command::LineBreak,
                                         ),
+                                    ]
+                                    .into_iter()
+                                    .enumerate()
+                                    {
+                                        if i > 0 {
+                                            ui.add_space(TOOL_GROUP_INNER_GAP);
+                                        }
+                                        let r = toolbar_box(ui, icon, label, hover);
+                                        if r.clicked() {
+                                            chosen = Some(cmd);
+                                        }
+                                    }
+                                    ui.add_space(TOOL_GROUP_PAD_X);
+                                    ui.add_space(TOOL_GROUP_GAP);
+
+                                    // 第 3 组：脚注 / 批注 / 目录。
+                                    group_capsule(ui, 3);
+                                    for (i, (icon, label, hover, cmd)) in [
                                         ("footnote", "脚注", "插入脚注", Command::Footnote),
                                         (
                                             "comment",
@@ -1241,18 +1252,33 @@ impl MarkdApp {
                                             Command::Comment,
                                         ),
                                         ("toc", "目录", "插入目录 [TOC]", Command::Toc),
-                                        (
-                                            "html",
-                                            "HTML 内嵌",
-                                            "插入 HTML 内嵌：span 改颜色字号、div 做背景提示框、hr 分割线、br 换行",
-                                            Command::HtmlEmbed,
-                                        ),
-                                    ] {
+                                    ]
+                                    .into_iter()
+                                    .enumerate()
+                                    {
+                                        if i > 0 {
+                                            ui.add_space(TOOL_GROUP_INNER_GAP);
+                                        }
                                         let r = toolbar_box(ui, icon, label, hover);
                                         if r.clicked() {
                                             chosen = Some(cmd);
                                         }
                                     }
+                                    ui.add_space(TOOL_GROUP_PAD_X);
+                                    ui.add_space(TOOL_GROUP_GAP);
+
+                                    // 第 4 组：HTML 内嵌 / 内容提示。
+                                    group_capsule(ui, 2);
+                                    let r = toolbar_box(
+                                        ui,
+                                        "html",
+                                        "HTML 内嵌",
+                                        "插入 HTML 内嵌：span 改颜色字号、div 做背景提示框、hr 分割线、br 换行",
+                                    );
+                                    if r.clicked() {
+                                        chosen = Some(Command::HtmlEmbed);
+                                    }
+                                    ui.add_space(TOOL_GROUP_INNER_GAP);
 
                                     // 原「警告」「提示」两个盒子合并为一个下拉盒：
                                     // 上半 logo 图标，下半文字 + 箭头；菜单顶部 logo，
@@ -1325,10 +1351,12 @@ impl MarkdApp {
                                             }
                                         }
                                     });
+                                    ui.add_space(TOOL_GROUP_PAD_X);
                                 }
 
-                                // 「图表」页：从「插入」页迁来的 Mermaid / 架构图 / 思维导图 / Git 图。
+                                // 「图表」页：4 个入口收进一个胶囊（对齐参考页 4 个一组）。
                                 if charts {
+                                    group_capsule(ui, 4);
                                     // Mermaid 按钮、下拉菜单与模板都收进 markd-ui-mermaid，
                                     // 这里只接收选中的模板，与其它按钮一样走 chosen_tpl。
                                     let out = crate::mermaid::mermaid_button(
@@ -1359,24 +1387,35 @@ impl MarkdApp {
                                             "插入 Git 图：编辑提交 / 分支事件，确认后写入 Mermaid gitGraph 围栏",
                                             Command::GitGraph,
                                         ),
-                                    ] {
+                                    ]
+                                    .into_iter()
+                                    {
+                                        ui.add_space(TOOL_GROUP_INNER_GAP);
                                         let r = toolbar_box(ui, icon, label, hover);
                                         if r.clicked() {
                                             chosen = Some(cmd);
                                         }
                                     }
+                                    ui.add_space(TOOL_GROUP_PAD_X);
                                 }
 
-                                // 「视图」页：源码 / 专注 / 打字机 / 即时渲染四个互斥视图按钮，
-                                // 当前模式高亮；右侧再放一个「全屏显示」（WPS 式隐藏界面外壳）。
+                                // 「视图」页：源码 / 专注 / 打字机 / 即时渲染四个互斥视图按钮 + 全屏显示，
+                                // 5 个收进一组胶囊；当前模式用蓝紫渐变高亮（参考页 `.picked`）。
                                 if view {
+                                    group_capsule(ui, 5);
                                     let current = self.current_view_mode();
-                                    for mode in [
+                                    for (i, mode) in [
                                         ViewMode::Source,
                                         ViewMode::Focus,
                                         ViewMode::Typewriter,
                                         ViewMode::Render,
-                                    ] {
+                                    ]
+                                    .into_iter()
+                                    .enumerate()
+                                    {
+                                        if i > 0 {
+                                            ui.add_space(TOOL_GROUP_INNER_GAP);
+                                        }
                                         let r = super::paint::toolbar_toggle_box(
                                             ui,
                                             &self.theme,
@@ -1392,6 +1431,7 @@ impl MarkdApp {
                                             upper_clicked = true;
                                         }
                                     }
+                                    ui.add_space(TOOL_GROUP_INNER_GAP);
                                     let r = toolbar_box(
                                         ui,
                                         "fullscreen",
@@ -1402,10 +1442,13 @@ impl MarkdApp {
                                         self.toggle_fullscreen(ctx);
                                         upper_clicked = true;
                                     }
+                                    ui.add_space(TOOL_GROUP_PAD_X);
                                 }
 
-                                // 「工具」页：PDF 导出、Pandoc 导出，以及两个比对占位入口。
+                                // 「工具」页：3 / 2 / 2 三组胶囊。
                                 if tools {
+                                    // 第 1 组：导出与图片上云。
+                                    group_capsule(ui, 3);
                                     let r = toolbar_box(
                                         ui,
                                         "pdf",
@@ -1415,13 +1458,17 @@ impl MarkdApp {
                                     if r.clicked() {
                                         chosen = Some(Command::ExportPdf);
                                     }
-
-                                    let hover = "选择导出格式与保存位置（Word / PPT / HTML / PDF 等）";
-                                    let r = toolbar_box(ui, "pandoc", "Pandoc 导出", hover);
+                                    ui.add_space(TOOL_GROUP_INNER_GAP);
+                                    let r = toolbar_box(
+                                        ui,
+                                        "pandoc",
+                                        "Pandoc 导出",
+                                        "选择导出格式与保存位置（Word / PPT / HTML / PDF 等）",
+                                    );
                                     if r.clicked() {
                                         chosen = Some(Command::ExportWithPandoc);
                                     }
-
+                                    ui.add_space(TOOL_GROUP_INNER_GAP);
                                     // 一键把当前文档里的本地图片全传到图床并换链接：
                                     // 换来的单个 MD 文件发给别人也能看到图。
                                     let r = toolbar_box(
@@ -1433,8 +1480,11 @@ impl MarkdApp {
                                     if r.clicked() {
                                         chosen = Some(Command::UploadImages);
                                     }
+                                    ui.add_space(TOOL_GROUP_PAD_X);
+                                    ui.add_space(TOOL_GROUP_GAP);
 
-                                    // 比对业务还没接进来：只保留按钮外观，点击不执行任何命令。
+                                    // 第 2 组：两个比对占位入口（点击只提示待接入）。
+                                    group_capsule(ui, 2);
                                     if toolbar_box(
                                         ui,
                                         "doc_diff",
@@ -1445,6 +1495,7 @@ impl MarkdApp {
                                     {
                                         placeholder_clicked = true;
                                     }
+                                    ui.add_space(TOOL_GROUP_INNER_GAP);
                                     if toolbar_box(
                                         ui,
                                         "en_diff",
@@ -1455,7 +1506,11 @@ impl MarkdApp {
                                     {
                                         placeholder_clicked = true;
                                     }
+                                    ui.add_space(TOOL_GROUP_PAD_X);
+                                    ui.add_space(TOOL_GROUP_GAP);
 
+                                    // 第 3 组：YAML Front Matter 与查找替换。
+                                    group_capsule(ui, 2);
                                     let r = toolbar_box(
                                         ui,
                                         "code",
@@ -1465,9 +1520,7 @@ impl MarkdApp {
                                     if r.clicked() {
                                         chosen = Some(Command::FrontMatter);
                                     }
-
-                                    // 「查找和替换」从「开始」页迁到这里：它是文档级操作，
-                                    // 和导出 / 比对 / Front Matter 一样属于「工具」范畴。
+                                    ui.add_space(TOOL_GROUP_INNER_GAP);
                                     let r = toolbar_box(
                                         ui,
                                         "search",
@@ -1477,22 +1530,33 @@ impl MarkdApp {
                                     if r.clicked() {
                                         chosen = Some(Command::Find);
                                     }
+                                    ui.add_space(TOOL_GROUP_PAD_X);
                                 }
 
-                                // 「高级」页：原快照 / 关系图 / 统计 3 个，加上代码 3 个
-                                // （行内/块代码、代码组）与一个公式下拉盒，共 7 个盒子。
+                                // 「高级」页：3 / 3 / 1 三组胶囊（快照/关系图/统计；行内代码/代码块/代码组；公式）。
                                 if advanced {
-                                    for (icon, label, cmd) in [
+                                    group_capsule(ui, 3);
+                                    for (i, (icon, label, cmd)) in [
                                         ("snapshot", "快照", Command::Snapshot),
                                         ("graph", "关系图", Command::Graph),
                                         ("stats", "统计", Command::Stats),
-                                    ] {
+                                    ]
+                                    .into_iter()
+                                    .enumerate()
+                                    {
+                                        if i > 0 {
+                                            ui.add_space(TOOL_GROUP_INNER_GAP);
+                                        }
                                         let r = toolbar_box(ui, icon, label, label);
                                         if r.clicked() {
                                             chosen = Some(cmd);
                                         }
                                     }
-                                    for (icon, label, hover, cmd) in [
+                                    ui.add_space(TOOL_GROUP_PAD_X);
+                                    ui.add_space(TOOL_GROUP_GAP);
+
+                                    group_capsule(ui, 3);
+                                    for (i, (icon, label, hover, cmd)) in [
                                         (
                                             "code",
                                             "行内代码",
@@ -1500,24 +1564,33 @@ impl MarkdApp {
                                             Command::Code,
                                         ),
                                         (
-                                            "code",
+                                            "code_block",
                                             "代码块",
                                             "插入代码块 ``` (Cmd/Ctrl+Option+C)",
                                             Command::CodeBlock,
                                         ),
                                         (
-                                            "code",
+                                            "code_group",
                                             "代码组",
                                             "插入多语言代码组",
                                             Command::CodeGroup,
                                         ),
-                                    ] {
+                                    ]
+                                    .into_iter()
+                                    .enumerate()
+                                    {
+                                        if i > 0 {
+                                            ui.add_space(TOOL_GROUP_INNER_GAP);
+                                        }
                                         let r = toolbar_box(ui, icon, label, hover);
                                         if r.clicked() {
                                             chosen = Some(cmd);
                                         }
                                     }
+                                    ui.add_space(TOOL_GROUP_PAD_X);
+                                    ui.add_space(TOOL_GROUP_GAP);
 
+                                    group_capsule(ui, 1);
                                     // 三种公式收进一个下拉盒，与内容提示/列表等下拉同款。
                                     let r = toolbar_dropdown_box(
                                         ui,
@@ -1545,6 +1618,40 @@ impl MarkdApp {
                                             }
                                         }
                                     });
+                                    ui.add_space(TOOL_GROUP_PAD_X);
+                                }
+
+                                // 「AI」页：4 个能力收进一组胶囊，全部带紫光 `.ai` 风格；
+                                // 点击打开右侧 AI 面板并提示尚未接后端（保留交互，不假执行）。
+                                if ai {
+                                    group_capsule(ui, 4);
+                                    for (i, (icon, label)) in [
+                                        ("ai_spark", "AI 续写"),
+                                        ("ai_wand", "AI 润色"),
+                                        ("ai_globe", "AI 翻译"),
+                                        ("ai_summary", "AI 总结"),
+                                    ]
+                                    .into_iter()
+                                    .enumerate()
+                                    {
+                                        if i > 0 {
+                                            ui.add_space(TOOL_GROUP_INNER_GAP);
+                                        }
+                                        let r = toolbar_box(
+                                            ui,
+                                            icon,
+                                            label,
+                                            &format!("{label}：打开右侧 AI 面板"),
+                                        );
+                                        if r.clicked() {
+                                            self.ai_panel_open = true;
+                                            self.ai_focus = true;
+                                            self.status =
+                                                format!("{label}：AI 尚未接入，先打开右侧面板");
+                                            upper_clicked = true;
+                                        }
+                                    }
+                                    ui.add_space(TOOL_GROUP_PAD_X);
                                 }
                             },
                         );

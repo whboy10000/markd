@@ -808,7 +808,7 @@ fn every_block_type_can_start_a_drag() {
     app.doc = Document::new(src, None);
     app.home = false;
     for _ in 0..3 {
-        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+        run_real_frame_tall(&ctx, &mut app, &mut frame, vec![]);
     }
     // 工具条加高后视口里可见的块会随焦点变化：块进入编辑态后高度会变，
     // 所以每一轮都要重新量矩形和文字位置，不能用一开始缓存的那一套。
@@ -820,7 +820,7 @@ fn every_block_type_can_start_a_drag() {
         .collect();
     let mut bad: Vec<String> = Vec::new();
     for i in indices {
-        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        let (shapes, _) = run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![]);
         let rects: Vec<(usize, egui::Rect)> = app
             .editor
             .last_block_rects
@@ -862,13 +862,13 @@ fn every_block_type_can_start_a_drag() {
         };
         let end = egui::pos2(last_rect.center().x, last_rect.bottom() - 3.0);
         app.editor.cross_sel = None;
-        run_real_frame(
+        run_real_frame_tall(
             &ctx,
             &mut app,
             &mut frame,
             vec![egui::Event::PointerMoved(press)],
         );
-        run_real_frame(
+        run_real_frame_tall(
             &ctx,
             &mut app,
             &mut frame,
@@ -881,14 +881,14 @@ fn every_block_type_can_start_a_drag() {
                 press.x + (end.x - press.x) * t,
                 press.y + (end.y - press.y) * t,
             );
-            run_real_frame(
+            run_real_frame_tall(
                 &ctx,
                 &mut app,
                 &mut frame,
                 vec![egui::Event::PointerMoved(cur)],
             );
         }
-        run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(cur, false)]);
+        run_real_frame_tall(&ctx, &mut app, &mut frame, vec![pointer_button(cur, false)]);
         let Some(sel) = app.editor.cross_sel else {
             bad.push(format!("块 {i} 起拖：没有建立选区（按下点 {press:?}）"));
             continue;

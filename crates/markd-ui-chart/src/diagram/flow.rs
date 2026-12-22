@@ -246,7 +246,16 @@ pub fn draw_flow_with_config(
     let curve = cfg.curve.as_deref().map(|c| c.to_ascii_lowercase());
     let curved = matches!(
         curve.as_deref(),
-        Some("basis" | "bumpx" | "bumpy" | "cardinal" | "catmullrom" | "monotonex" | "monotoney" | "natural")
+        Some(
+            "basis"
+                | "bumpx"
+                | "bumpy"
+                | "cardinal"
+                | "catmullrom"
+                | "monotonex"
+                | "monotoney"
+                | "natural"
+        )
     );
     for (ei, (a, b, label)) in edges.iter().enumerate() {
         if let (Some(pa), Some(pb)) = (pos.get(a), pos.get(b)) {
@@ -337,10 +346,7 @@ pub fn draw_flow_with_config(
             let r = Rect::from_center_size(*c, Vec2::new(nw, nh));
             let fill = palette_color(theme, node_i(id));
             let stroke_c = Stroke::new(1.2, theme.border);
-            let faint = Stroke::new(
-                1.0,
-                theme.border.gamma_multiply(0.55),
-            );
+            let faint = Stroke::new(1.0, theme.border.gamma_multiply(0.55));
             match shape {
                 // {判断} —— 决策节点画菱形
                 2 => {
@@ -352,7 +358,11 @@ pub fn draw_flow_with_config(
                     ];
                     p.add(egui::Shape::convex_polygon(pts.clone(), fill, stroke_c));
                     if hand {
-                        let off = if ni % 2 == 0 { Vec2::new(0.9, -0.6) } else { Vec2::new(-0.8, 0.7) };
+                        let off = if ni % 2 == 0 {
+                            Vec2::new(0.9, -0.6)
+                        } else {
+                            Vec2::new(-0.8, 0.7)
+                        };
                         let pts2: Vec<Pos2> = pts.into_iter().map(|q| q + off).collect();
                         p.add(egui::Shape::closed_line(pts2, faint));
                     }
@@ -363,7 +373,11 @@ pub fn draw_flow_with_config(
                     p.rect_filled(r, radius, fill);
                     p.rect_stroke(r, radius, stroke_c, egui::StrokeKind::Outside);
                     if hand {
-                        let off = if ni % 2 == 0 { Vec2::new(0.8, -0.5) } else { Vec2::new(-0.7, 0.6) };
+                        let off = if ni % 2 == 0 {
+                            Vec2::new(0.8, -0.5)
+                        } else {
+                            Vec2::new(-0.7, 0.6)
+                        };
                         p.rect_stroke(r.translate(off), radius, faint, egui::StrokeKind::Outside);
                     }
                 }
@@ -373,7 +387,11 @@ pub fn draw_flow_with_config(
                     p.rect_filled(r, radius, fill);
                     p.rect_stroke(r, radius, stroke_c, egui::StrokeKind::Outside);
                     if hand {
-                        let off = if ni % 2 == 0 { Vec2::new(0.8, -0.6) } else { Vec2::new(-0.7, 0.5) };
+                        let off = if ni % 2 == 0 {
+                            Vec2::new(0.8, -0.6)
+                        } else {
+                            Vec2::new(-0.7, 0.5)
+                        };
                         p.rect_stroke(r.translate(off), radius, faint, egui::StrokeKind::Outside);
                     }
                 }

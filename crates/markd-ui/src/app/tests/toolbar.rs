@@ -244,6 +244,38 @@ fn toolbar_is_split_by_a_divider_after_reserved_space() {
     );
 }
 
+/// 顶部选项卡整组水平居中，不能贴左显示。
+#[test]
+fn toolbar_tabs_are_horizontally_centered() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    let center_x = |label: &str| -> f32 {
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text() == label
+                        && t.pos.y > TITLEBAR_HEIGHT
+                        && t.pos.y < TITLEBAR_HEIGHT + TOOLBAR_RESERVED_HEIGHT =>
+                {
+                    Some(t.pos.x + t.galley.size().x * 0.5)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("选项卡行缺少「{label}」"))
+    };
+    // 首尾两个选项卡文字中心的中点应贴近窗口中线；左对齐时这个中点会明显偏左。
+    let mid = (center_x("开始") + center_x("AI")) * 0.5;
+    assert!(
+        (mid - 640.0).abs() < 40.0,
+        "选项卡整组应水平居中（中线约 640），实际中点 {mid:.1}"
+    );
+}
+
 /// 下半区每个功能都是独立盒子：1.5 cm × 1.7 cm，上半图标、下半文字。
 #[test]
 fn toolbar_buttons_are_independent_icon_text_boxes() {
@@ -2479,6 +2511,56 @@ fn toolbar_comment_button_inserts_annotation_span() {
     assert_eq!(app.doc.source(), "这段文字", "相同批注再应用应取消");
 }
 
+/// 「AI」选项卡不再是空白占位：4 个能力按钮收进一组胶囊，点击打开右侧 AI 面板。
+#[test]
+fn toolbar_ai_tab_shows_four_grouped_capabilities() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::AI;
+    app.new_document();
+    app.toolbar_tab = ToolbarTab::AI;
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for label in ["AI 续写", "AI 润色", "AI 翻译", "AI 总结"] {
+        assert!(
+            shapes.iter().any(|cs| matches!(&cs.shape,
+                egui::Shape::Text(t) if t.galley.text() == label
+                    && t.pos.y > TOOLBOX_AREA_TOP && t.pos.y < TOP_BARS_HEIGHT)),
+            "AI 页应画出「{label}」按钮"
+        );
+    }
+    // 4 个按钮共享一个胶囊（圆角 13、高 TOOLBOX_HEIGHT + 上下各 3pt 内边距）。
+    let capsule = shapes.iter().find(|cs| matches!(&cs.shape,
+        egui::Shape::Rect(r) if r.corner_radius.nw == TOOL_GROUP_RADIUS
+            && (r.rect.height() - (TOOLBOX_HEIGHT + 2.0 * TOOL_GROUP_PAD_Y)).abs() < 0.5
+            && r.rect.min.y > TITLEBAR_HEIGHT && r.rect.bottom() <= TITLEBAR_HEIGHT + TOOLBAR_HEIGHT));
+    assert!(capsule.is_some(), "AI 页 4 个按钮应收进浅色胶囊");
+
+    let label = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "AI 总结" => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+        .expect("应找到「AI 总结」按钮文字");
+    for ev in [
+        vec![egui::Event::PointerMoved(label)],
+        vec![pointer_button(label, true)],
+        vec![pointer_button(label, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(app.ai_panel_open, "点击 AI 总结应打开右侧 AI 面板");
+    assert!(app.status.contains("AI 总结"), "状态栏应提示当前点击的能力");
+}
+
 /// 开始选项卡末尾新增「AI助手」按钮：图标用编译期嵌入的 robot-user.svg，
 /// 点击后打开右侧 AI 助手面板并聚焦输入框。
 #[test]
@@ -2598,18 +2680,19 @@ fn statusbar_theme_switch_pill_toggles_theme_and_label() {
             _ => None,
         })
     };
-    let click = |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
-        for ev in [
-            vec![egui::Event::PointerMoved(p)],
-            vec![pointer_button(p, true)],
-            vec![pointer_button(p, false)],
-        ] {
-            run_real_frame_stable_ext(ctx, app, frame, ev);
-        }
-        for _ in 0..2 {
-            run_real_frame_stable_ext(ctx, app, frame, vec![]);
-        }
-    };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            for ev in [
+                vec![egui::Event::PointerMoved(p)],
+                vec![pointer_button(p, true)],
+                vec![pointer_button(p, false)],
+            ] {
+                run_real_frame_stable_ext(ctx, app, frame, ev);
+            }
+            for _ in 0..2 {
+                run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            }
+        };
 
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     assert_eq!(app.theme.kind, ThemeKind::Light);

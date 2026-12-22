@@ -150,8 +150,8 @@ impl eframe::App for MarkdApp {
         }
         // 主界面只保留新建/打开、搜索和最近文档：工具条只在编辑态出现。
         if self.config.show_toolbar && !self.home && !self.fullscreen {
-            // 展开时 3.2 cm：上半 0.7 cm 选项卡，下半 2.5 cm 放按钮，中间横线在 toolbar() 里画；
-            // 折叠时只剩 0.7 cm 选项卡行（选项卡行最右侧的 chevron 切换）。
+            // 展开时 132pt：上半 54pt 选项卡（对齐参考页舒展行高），下半 78pt 放按钮，中间横线在 toolbar() 里画；
+            // 折叠时只剩 54pt 选项卡行（选项卡行最右侧的 chevron 切换）。
             let toolbar_h = if self.toolbar_collapsed {
                 TOOLBAR_RESERVED_HEIGHT
             } else {
@@ -163,12 +163,11 @@ impl eframe::App for MarkdApp {
             // 不加阴影：阴影会渗进相邻面板，边缘发灰，边界反而不清楚。
             // Frame 的 stroke 会把外框多撑 2px，因此描边不交给 Frame，而是在画完面板后
             // 贴着卡片矩形补一圈 Inside 描边，卡片高度才能严格等于 TOOLBAR_HEIGHT。
-            let toolbar_pal =
-                super::paint::ToolbarPalette::from_dark(self.theme.kind.is_dark());
+            let toolbar_pal = super::paint::ToolbarPalette::from_dark(self.theme.kind.is_dark());
             let toolbar_frame = egui::Frame::side_top_panel(&root_ui.style())
                 .fill(toolbar_pal.card)
                 .corner_radius(egui::CornerRadius::same(8))
-                // 上下内/外留白都压到 0：工具条固定高度 104pt 原样落入卡片，
+                // 上下内/外留白都压到 0：工具条固定高度 132pt 原样落入卡片，
                 // 卡片下缘才不会越过工具条面板高度、与主编辑区顶边重叠。
                 .inner_margin(egui::Margin {
                     left: 8,

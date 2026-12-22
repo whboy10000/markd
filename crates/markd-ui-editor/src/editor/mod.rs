@@ -154,14 +154,12 @@ pub struct EditorState {
     pub layout: BlockLayout,
     /// 源码模式的整篇派生数据（源码串、行首表、最长行宽度），按文档修订号失效。
     pub source: SourceCache,
-    /// 悬浮滚动条最近一次活动的时间（egui 时钟秒）：滚轮、指针移动、滚动偏移变化
-    /// 时刷新。`None` 表示还没滚动过，滚动条保持隐藏，不占编辑区宽度。
+    /// 悬浮滚动条最近一次活动的时间（egui 时钟秒）：滚轮、触控板滑动、滚动偏移变化
+    /// 或拖动滚动条时刷新。单纯移动鼠标不会刷新它。`None` 表示还没滚动过，滚动条
+    /// 保持隐藏，不占编辑区宽度。
     pub scrollbar_active_at: Option<f64>,
     /// 上一帧观察到的滚动偏移：用来发现键盘、大纲跳转、拖条等不经过滚轮的滚动。
     pub scrollbar_seen_offset: Option<egui::Vec2>,
-    /// 上一帧指针位置：用于判断鼠标是否真的在移动（egui 的 `pointer.delta()`
-    /// 在指针首次出现的那帧为 0，不能只靠它）。
-    pub scrollbar_last_pointer: Option<egui::Pos2>,
 }
 
 impl EditorState {

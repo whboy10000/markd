@@ -23,8 +23,8 @@ fn blank_click_refocuses_first_line() {
     );
 
     // 正文下方、左右页边距、页面中部：反复点，每次都必须落回第一行。
-    // 最右那一点取 760 而不是 790：指针移到右缘会让悬浮滚动条显形，点那里
-    // 属于滚动条操作而不是空白点击（`scrollbar::clicking_the_visible_scrollbar_is_not_a_blank_click` 管着）。
+    // 最右那一点取 760 而不是 790：这里覆盖页面中部与左侧空白点击；
+    // 已显形滚动条的右缘点击由 `scrollbar::clicking_the_visible_scrollbar_is_not_a_blank_click` 管着。
     for (i, pos) in [
         egui::pos2(400.0, 800.0),
         egui::pos2(20.0, 400.0),

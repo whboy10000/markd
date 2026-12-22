@@ -11,6 +11,7 @@
 
 use egui::{ColorImage, TextureHandle, TextureOptions, Ui};
 use std::collections::HashMap;
+use std::path::Path;
 
 /// 首次显示时栅格化的尺寸。侧栏图标画 28pt，按 ~3.4x 渲染保证高分屏边缘不发虚。
 const PIXELS: u32 = 96;
@@ -184,6 +185,28 @@ fn rasterize(bytes: &[u8], px: u32) -> ColorImage {
         .post_translate(px as f32 / 2.0 - cx * scale, px as f32 / 2.0 - cy * scale);
     resvg::render(&tree, transform, &mut pixmap.as_mut());
     ColorImage::from_rgba_premultiplied([px as usize, px as usize], pixmap.data())
+}
+
+/// 把磁盘上的 SVG 文件按原始纵横比栅格化成预览图（用于「插入图片」弹窗）。
+/// 输出最长边不超过 `max_dim`，像素为预乘 RGBA。
+pub fn rasterize_svg_file(path: &Path, max_dim: u32) -> Option<ColorImage> {
+    let bytes = std::fs::read(path).ok()?;
+    let tree = resvg::usvg::Tree::from_data(&bytes, &resvg::usvg::Options::default()).ok()?;
+    let size = tree.size();
+    let (w0, h0) = (size.width(), size.height());
+    if w0 <= 0.0 || h0 <= 0.0 {
+        return None;
+    }
+    let scale = max_dim as f32 / w0.max(h0);
+    let out_w = ((w0 * scale).round() as u32).max(1);
+    let out_h = ((h0 * scale).round() as u32).max(1);
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(out_w, out_h)?;
+    let transform = resvg::tiny_skia::Transform::from_scale(scale, scale);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    Some(ColorImage::from_rgba_premultiplied(
+        [out_w as usize, out_h as usize],
+        pixmap.data(),
+    ))
 }
 
 /// 直接按 SVG 画布等比渲染，不做内容包围盒归一化。

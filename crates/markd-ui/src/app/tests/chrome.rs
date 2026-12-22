@@ -1645,7 +1645,7 @@ fn toolbar_card_is_rounded_and_shares_edge_with_editor() {
     };
     let toolbar = rects
         .iter()
-        .find(|r| r.rect.width() > 1000.0 && (90.0..=105.0).contains(&r.rect.height()))
+        .find(|r| r.rect.width() > 1000.0 && (r.rect.height() - TOOLBAR_HEIGHT).abs() < 0.5)
         .expect("应画出全宽工具条卡片");
     assert!(rounded(toolbar), "工具条四角应为圆角");
     let editor = rects
