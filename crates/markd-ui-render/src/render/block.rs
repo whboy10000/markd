@@ -973,8 +973,10 @@ pub fn render_block(
                     .memory(|m| m.data.get_temp::<(usize, usize)>(cell_key))
                     .filter(|(r, c)| *r <= rows.len() && *c < cols);
                 let show_bar = table_bar_visible(env.ctx);
-                let text_size = (theme.body * 0.80).clamp(11.0, 18.0);
-                let head_size = (theme.body * 0.70).clamp(10.0, 15.0);
+                // 表格正文与表头都跟正文同字号：小字号放在表格里发虚，
+                // 放大到与正文一致后笔画更清晰，阅读密度也可接受。
+                let text_size = theme.body;
+                let head_size = theme.body;
                 let mut row_rects: Vec<Vec<egui::Rect>> = Vec::new();
                 let mut op: Option<markd_ui_shared::TableOp> = None;
                 let mut copy_req = false;
@@ -1040,7 +1042,7 @@ pub fn render_block(
                                     let base = pal.mix(
                                         pal.paper,
                                         pal.primary,
-                                        if pal.dark { 0.06 } else { 0.05 },
+                                        if pal.dark { 0.09 } else { 0.065 },
                                     );
                                     let fill = if active_here {
                                         pal.mix(base, pal.primary, 0.05)
@@ -1060,7 +1062,7 @@ pub fn render_block(
                                         .show(ui, |ui| {
                                             let inner = (col_w - 26.0).max(2.0);
                                             ui.set_min_width(inner);
-                                            ui.set_min_height(19.0);
+                                            ui.set_min_height((head_size * 1.25).max(20.0));
                                             if crate::ast::inline_plain(&cell).trim().is_empty() {
                                                 let mut job = LayoutJob::default();
                                                 job.append(
@@ -1080,7 +1082,7 @@ pub fn render_block(
                                                         &cell,
                                                         theme,
                                                         head_size,
-                                                        pal.ink_soft,
+                                                        pal.head_ink(),
                                                         true,
                                                     ),
                                                     inner,
@@ -1133,7 +1135,7 @@ pub fn render_block(
                                             .show(ui, |ui| {
                                                 let inner = (col_w - 26.0).max(2.0);
                                                 ui.set_min_width(inner);
-                                                ui.set_min_height((36.0_f32 - 16.0).max(12.0));
+                                                ui.set_min_height((text_size * 1.25).max(20.0));
                                                 if empty {
                                                     let mut job = LayoutJob::default();
                                                     job.append(

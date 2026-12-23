@@ -300,3 +300,80 @@ fn clicking_row_blank_places_caret_at_line_end() {
         "点行尾空白应放置光标到行末: {actions:?}"
     );
 }
+
+/// 表格正文与表头都用正文字号，同时线条和次要文字对比度比旧版更清晰。
+#[test]
+fn table_text_matches_body_size_and_contrast_is_crisper() {
+    use crate::ast::Align;
+    let theme = Theme::get(ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let outline: Vec<OutlineItem> = Vec::new();
+    let mk = |s: &str| vec![Inline::Text(s.to_string())];
+    let block = Block::Table {
+        head: vec![mk("名称"), mk("说明")],
+        rows: vec![vec![mk("内容"), mk("状态")]],
+        align: vec![Align::Left, Align::Left],
+        source: String::new().into(),
+    };
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
+    let mut actions: Vec<Action> = Vec::new();
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                let ctx = ui.ctx().clone();
+                let folded: HashSet<usize> = HashSet::new();
+                let mut env = RenderEnv {
+                    theme: &theme,
+                    ctx: &ctx,
+                    images: &mut images,
+                    base_dir: None,
+                    outline: &outline,
+                    actions: &mut actions,
+                    max_width: 800.0,
+                    cross_sel: None,
+                    folded: &folded,
+                    group_tab: 0,
+                };
+                let _ = render_block(ui, 0, &block, &mut env, false);
+            });
+        },
+    );
+    out.textures_delta.clear();
+    let size_of = |text: &str| -> Option<f32> {
+        out.shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == text => t
+                .galley
+                .job
+                .sections
+                .first()
+                .map(|s| s.format.font_id.size),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        size_of("名称"),
+        Some(theme.body),
+        "表头字号应与正文一致"
+    );
+    assert_eq!(
+        size_of("内容"),
+        Some(theme.body),
+        "表格正文字号应与正文一致"
+    );
+    let pal = table_palette(&theme);
+    assert!(pal.line.a() > 24, "网格线应更清晰，实际 alpha={}", pal.line.a());
+    assert!(
+        pal.line_strong.a() > 42,
+        "表头分隔线应更清晰，实际 alpha={}",
+        pal.line_strong.a()
+    );
+    assert!(
+        pal.ink_soft.r() < 0x59,
+        "次要文字应加深以提高对比度"
+    );
+}

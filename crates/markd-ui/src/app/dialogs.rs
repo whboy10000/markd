@@ -810,6 +810,7 @@ impl MarkdApp {
         if self.exit_dialog {
             self.exit_confirm(ctx);
         }
+        self.close_tab_confirm_dialog(ctx);
 
         self.link_dialog_modal(ctx);
 

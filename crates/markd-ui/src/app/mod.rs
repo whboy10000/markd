@@ -969,6 +969,8 @@ pub struct MarkdApp {
     last_autosave: u64,
     /// 关闭窗口前的「有未保存文件」确认弹窗。
     exit_dialog: bool,
+    /// 关闭单个有未保存修改的标签页前，待确认的标签下标。
+    close_tab_confirm: Option<usize>,
     /// 待确认删除的代码块下标：点「删除」按钮后弹窗，确定才真正删除。
     code_delete_confirm: Option<usize>,
     /// 待确认删除的表格块下标：点「删除表格」后弹窗，确定才真正删除。

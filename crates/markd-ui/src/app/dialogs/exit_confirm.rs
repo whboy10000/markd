@@ -49,6 +49,7 @@ fn footer_buttons(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
     pal: &ImPalette,
+    primary_label: &str,
 ) -> ExitConfirmChoice {
     let (foot_rect, _) =
         ui.allocate_exact_size(egui::Vec2::new(CONTENT_W, 36.0), egui::Sense::hover());
@@ -61,7 +62,7 @@ fn footer_buttons(
     };
     let cancel_w = (text_w("取消") + 34.0).max(68.0);
     let discard_w = (text_w("不保存") + 34.0).max(78.0);
-    let save_w = (text_w("保存并退出") + 34.0).max(108.0);
+    let save_w = (text_w(primary_label) + 34.0).max(84.0);
     let save_rect = egui::Rect::from_min_size(
         egui::Pos2::new(foot_rect.right() - save_w, foot_rect.top()),
         egui::Vec2::new(save_w, 36.0),
@@ -180,7 +181,7 @@ fn footer_buttons(
         18.0,
     );
     paint_gradient_rounded(p, sr, 11, pal.primary, pal.primary2);
-    paint_text_center(p, sr, "保存并退出", font, Color32::WHITE);
+    paint_text_center(p, sr, primary_label, font, Color32::WHITE);
 
     if save_resp.clicked() {
         ExitConfirmChoice::Save
@@ -193,10 +194,17 @@ fn footer_buttons(
     }
 }
 
-pub(crate) fn show_exit_confirm(
+struct ConfirmCopy<'a> {
+    title: &'a str,
+    subtitle: &'a str,
+    primary: &'a str,
+}
+
+fn show_confirm(
     ctx: &egui::Context,
     theme: &crate::theme::Theme,
     names: &[String],
+    copy: ConfirmCopy<'_>,
 ) -> ExitConfirmChoice {
     let dark = theme.kind == crate::theme::ThemeKind::Dark;
     let pal = ImPalette::new(dark);
@@ -275,12 +283,12 @@ pub(crate) fn show_exit_confirm(
                 let title_pos = egui::Pos2::new(text_x, head_rect.top() + 4.0);
                 p.galley(
                     title_pos,
-                    p.layout_no_wrap("有未保存的修改".to_owned(), bold(16.0), pal.ink),
+                    p.layout_no_wrap(copy.title.to_owned(), bold(16.0), pal.ink),
                     pal.ink,
                 );
                 let sub_pos = egui::Pos2::new(text_x, head_rect.top() + 27.0);
                 let sub = p.layout_no_wrap(
-                    "关闭前请选择如何处理这些文件。".to_owned(),
+                    copy.subtitle.to_owned(),
                     egui::FontId::proportional(12.0),
                     pal.muted,
                 );
@@ -353,7 +361,7 @@ pub(crate) fn show_exit_confirm(
                 ui.add_space(14.0);
 
                 // ---- 底部按钮 ----
-                match footer_buttons(ui, ctx, &pal) {
+                match footer_buttons(ui, ctx, &pal, copy.primary) {
                     ExitConfirmChoice::Save => save = true,
                     ExitConfirmChoice::Discard => discard = true,
                     ExitConfirmChoice::Cancel => cancel = true,
@@ -399,4 +407,40 @@ pub(crate) fn show_exit_confirm(
     } else {
         ExitConfirmChoice::None
     }
+}
+
+pub(crate) fn show_exit_confirm(
+    ctx: &egui::Context,
+    theme: &crate::theme::Theme,
+    names: &[String],
+) -> ExitConfirmChoice {
+    show_confirm(
+        ctx,
+        theme,
+        names,
+        ConfirmCopy {
+            title: "有未保存的修改",
+            subtitle: "关闭前请选择如何处理这些文件。",
+            primary: "保存并退出",
+        },
+    )
+}
+
+/// 关闭单个标签页时的「是否保存」确认弹窗。
+pub(crate) fn show_close_tab_confirm(
+    ctx: &egui::Context,
+    theme: &crate::theme::Theme,
+    name: &str,
+) -> ExitConfirmChoice {
+    let names = [name.to_string()];
+    show_confirm(
+        ctx,
+        theme,
+        &names,
+        ConfirmCopy {
+            title: "是否保存修改？",
+            subtitle: "这篇文档有未保存的修改，关闭前是否保存？",
+            primary: "保存",
+        },
+    )
 }

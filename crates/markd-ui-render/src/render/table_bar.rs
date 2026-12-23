@@ -85,11 +85,11 @@ impl TablePalette {
                 hover: Color32::from_rgb(0x1c, 0x24, 0x3c),
                 pill: Color32::from_rgb(0x1b, 0x23, 0x39),
                 pill_line: rgba(255, 255, 255, 0.07),
-                line: rgba(255, 255, 255, 0.065),
-                line_strong: rgba(255, 255, 255, 0.12),
-                ink: Color32::from_rgb(0xe8, 0xec, 0xf7),
-                ink_soft: Color32::from_rgb(0xa8, 0xb2, 0xc9),
-                muted: Color32::from_rgb(0x6d, 0x78, 0x95),
+                line: rgba(255, 255, 255, 0.105),
+                line_strong: rgba(255, 255, 255, 0.20),
+                ink: Color32::from_rgb(0xf1, 0xf4, 0xfc),
+                ink_soft: Color32::from_rgb(0xba, 0xc5, 0xdf),
+                muted: Color32::from_rgb(0x84, 0x91, 0xb2),
                 primary: Color32::from_rgb(0x8b, 0x93, 0xff),
                 primary2: Color32::from_rgb(0xa7, 0x8b, 0xfa),
                 primary_soft: rgba(139, 147, 255, 0.13),
@@ -107,11 +107,11 @@ impl TablePalette {
                 hover: Color32::from_rgb(0xf4, 0xf6, 0xfd),
                 pill: Color32::from_rgb(0xf1, 0xf3, 0xfa),
                 pill_line: rgba(27, 34, 51, 0.07),
-                line: rgba(27, 34, 51, 0.075),
-                line_strong: rgba(27, 34, 51, 0.13),
-                ink: Color32::from_rgb(0x1b, 0x22, 0x33),
-                ink_soft: Color32::from_rgb(0x59, 0x63, 0x7a),
-                muted: Color32::from_rgb(0x8d, 0x97, 0xad),
+                line: rgba(27, 34, 51, 0.11),
+                line_strong: rgba(27, 34, 51, 0.20),
+                ink: Color32::from_rgb(0x15, 0x1c, 0x2d),
+                ink_soft: Color32::from_rgb(0x44, 0x4f, 0x68),
+                muted: Color32::from_rgb(0x75, 0x81, 0x99),
                 primary: Color32::from_rgb(0x63, 0x66, 0xf1),
                 primary2: Color32::from_rgb(0x8b, 0x5c, 0xf6),
                 primary_soft: rgba(99, 102, 241, 0.10),
@@ -130,6 +130,11 @@ impl TablePalette {
 
     pub fn alpha(&self, c: Color32, a: f32) -> Color32 {
         rgba(c.r(), c.g(), c.b(), a)
+    }
+
+    /// 表头文字：比普通次要正文略深，保证放大字号后仍清晰可辨。
+    pub fn head_ink(&self) -> Color32 {
+        self.mix(self.ink_soft, self.ink, 0.32)
     }
 }
 

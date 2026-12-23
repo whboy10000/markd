@@ -1227,8 +1227,10 @@ pub fn show_editor(
                                         (ui.available_width().min(page_w).max(60.0) / cols as f32)
                                             .max(28.0);
                                     ui.set_min_width(col_w * cols as f32);
-                                    let head_size = (theme.body * 0.70).clamp(10.0, 15.0);
-                                    let body_size = (theme.body * 0.80).clamp(11.0, 18.0);
+                                    // 与渲染态一致：表格表头和正文都用正文字号，
+                                    // 避免编辑态/渲染态切换时字号跳动，也解决小字发虚。
+                                    let head_size = theme.body;
+                                    let body_size = theme.body;
                                     let mut row_rects: Vec<Vec<egui::Rect>> = Vec::new();
                                     egui::Grid::new(("table_edit", idx))
                                         .spacing(egui::Vec2::new(0.0, 0.0))
@@ -1249,7 +1251,7 @@ pub fn show_editor(
                                                         pal.mix(
                                                             pal.paper,
                                                             pal.primary,
-                                                            if pal.dark { 0.06 } else { 0.05 },
+                                                            if pal.dark { 0.09 } else { 0.065 },
                                                         )
                                                     } else {
                                                         pal.paper
@@ -1276,7 +1278,7 @@ pub fn show_editor(
                                                         base
                                                     };
                                                     let color = if is_head {
-                                                        pal.ink_soft
+                                                        pal.head_ink()
                                                     } else if ci == 0 {
                                                         pal.ink
                                                     } else {

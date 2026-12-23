@@ -747,6 +747,249 @@ fn underline_color_control(ui: &mut egui::Ui, theme: &Theme, value: &mut String)
     changed
 }
 
+/// 计算步进器整体宽度（两个 30px 方按钮 + 56px 数值框 + 单位）。
+fn stepper_control_width(ui: &egui::Ui, pal: &SettingsPalette, unit: &str) -> f32 {
+    let unit_w = ui
+        .painter()
+        .layout_no_wrap(unit.to_owned(), egui::FontId::proportional(14.0), pal.muted)
+        .size()
+        .x;
+    30.0 + 5.0 + 56.0 + 5.0 + 30.0 + 7.0 + unit_w
+}
+
+/// 圆角方框「− / 数值 / ＋」步进器，对齐参考页的加减设置样式。
+/// 到达上下界时对应按钮自动置灰，不再接受点击。
+fn settings_stepper(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    id: egui::Id,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    unit: &str,
+    decimals: usize,
+) -> bool {
+    let pal = settings_palette(theme);
+    let ctx = ui.ctx().clone();
+    let total_w = stepper_control_width(ui, &pal, unit);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(total_w, 30.0), egui::Sense::hover());
+    let cy = rect.center().y;
+
+    let minus_rect = egui::Rect::from_min_size(rect.left_top(), egui::vec2(30.0, 30.0));
+    let value_rect = egui::Rect::from_min_size(
+        egui::pos2(minus_rect.right() + 5.0, rect.top()),
+        egui::vec2(56.0, 30.0),
+    );
+    let plus_rect = egui::Rect::from_min_size(
+        egui::pos2(value_rect.right() + 5.0, rect.top()),
+        egui::vec2(30.0, 30.0),
+    );
+    let unit_left = plus_rect.right() + 7.0;
+
+    // 控件底：浅色下是白底浅描边，深色下比卡片亮一层；和页面主卡片协调但不抢眼。
+    let box_fill = if pal.dark {
+        rgba(255, 255, 255, 10)
+    } else {
+        Color32::WHITE
+    };
+    let box_stroke = pal.pill_line;
+    ui.painter().add(egui::Shape::Rect(egui::epaint::RectShape::new(
+        minus_rect,
+        9.0,
+        box_fill,
+        egui::Stroke::new(1.0, box_stroke),
+        egui::StrokeKind::Inside,
+    )));
+    ui.painter().add(egui::Shape::Rect(egui::epaint::RectShape::new(
+        value_rect,
+        9.0,
+        box_fill,
+        egui::Stroke::new(1.0, box_stroke),
+        egui::StrokeKind::Inside,
+    )));
+
+    let num_text = format!("{value:.decimals$}");
+    let num_galley = ui.painter().layout_no_wrap(
+        num_text,
+        egui::FontId::new(14.0, egui::FontFamily::Name("markd-bold".into())),
+        pal.ink,
+    );
+    ui.painter().galley(
+        egui::pos2(
+            value_rect.center().x - num_galley.size().x / 2.0,
+            value_rect.center().y - num_galley.size().y / 2.0,
+        ),
+        num_galley,
+        pal.ink,
+    );
+
+    let scale = 10_f32.powi(decimals as i32);
+    let mut changed = false;
+    for (which, brect, plus) in [("minus", minus_rect, false), ("plus", plus_rect, true)] {
+        let enabled = if plus {
+            *value < max - 0.5 / scale
+        } else {
+            *value > min + 0.5 / scale
+        };
+        let bid = id.with(which);
+        let resp = ui.interact(brect, bid, egui::Sense::click());
+        let hover_p =
+            ctx.animate_bool_with_time(bid.with("hover"), resp.hovered() && enabled, 0.16);
+        let press_p = ctx.animate_bool_with_time(
+            bid.with("press"),
+            resp.is_pointer_button_down_on() && enabled,
+            0.09,
+        );
+        if resp.hovered() && enabled {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        // 悬停时略微上浮并染一点主题色，按下则轻微缩小，反馈轻快。
+        let brect = brect.shrink(1.5 * press_p);
+        if hover_p > 0.01 {
+            ui.painter().add(
+                egui::epaint::RectShape::filled(
+                    brect.translate(egui::vec2(0.0, 2.0)),
+                    9.0,
+                    rgba(
+                        pal.primary.r(),
+                        pal.primary.g(),
+                        pal.primary.b(),
+                        (30.0 * hover_p) as u8,
+                    ),
+                )
+                .with_blur_width(6.0),
+            );
+        }
+        let tint = (hover_p * 0.18 + press_p * 0.22).clamp(0.0, 0.4);
+        let fill = if enabled {
+            mix_color(box_fill, pal.primary, tint)
+        } else {
+            mix_color(box_fill, pal.line, 0.15)
+        };
+        let stroke_col = if enabled {
+            mix_color(box_stroke, pal.primary, hover_p * 0.85 + press_p * 0.5)
+        } else {
+            box_stroke
+        };
+        ui.painter().add(egui::Shape::Rect(egui::epaint::RectShape::new(
+            brect,
+            9.0,
+            fill,
+            egui::Stroke::new(1.0, stroke_col),
+            egui::StrokeKind::Inside,
+        )));
+        let base_icon = if enabled { pal.ink_soft } else { pal.muted };
+        let icon_col = mix_color(base_icon, pal.primary, hover_p);
+        let icon_col = if enabled {
+            icon_col
+        } else {
+            Color32::from_rgba_unmultiplied(icon_col.r(), icon_col.g(), icon_col.b(), 90)
+        };
+        let c = brect.center();
+        let stroke = egui::Stroke::new(1.7, icon_col);
+        let arm = 4.5;
+        ui.painter().line_segment(
+            [egui::pos2(c.x - arm, c.y), egui::pos2(c.x + arm, c.y)],
+            stroke,
+        );
+        if plus {
+            ui.painter().line_segment(
+                [egui::pos2(c.x, c.y - arm), egui::pos2(c.x, c.y + arm)],
+                stroke,
+            );
+        }
+        if enabled && resp.clicked() {
+            let delta = if plus { step } else { -step };
+            let next = ((*value + delta) * scale).round() / scale;
+            let next = next.clamp(min, max);
+            if (next - *value).abs() > 0.0001 {
+                *value = next;
+                changed = true;
+            }
+        }
+    }
+
+    ui.painter().text(
+        egui::pos2(unit_left, cy),
+        egui::Align2::LEFT_CENTER,
+        unit,
+        egui::FontId::proportional(14.0),
+        pal.muted,
+    );
+    changed
+}
+
+/// 分组卡片内的一行紧凑步进设置：标题/说明在左，加减步进器在右。
+/// 行间距比普通 `row` 缩短，三行共用外框，中间用细分隔线隔开。
+#[allow(clippy::too_many_arguments)]
+fn compact_stepper_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    title: &str,
+    desc: &str,
+    focus: Option<&str>,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    unit: &str,
+    decimals: usize,
+    last: bool,
+) -> bool {
+    let pal = settings_palette(theme);
+    let right_w = stepper_control_width(ui, &pal, unit);
+    let left_w = (ui.available_width() - right_w - 16.0).max(120.0);
+    let full_w = ui.available_width();
+    ui.add_space(5.0);
+    let out = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.vertical(|ui| {
+                ui.set_width(left_w);
+                ui.spacing_mut().item_spacing.y = 1.5;
+                ui.label(RichText::new(title).strong().color(pal.ink));
+                if !desc.is_empty() {
+                    ui.label(RichText::new(desc).size(14.0).color(pal.muted));
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                settings_stepper(
+                    ui,
+                    theme,
+                    ui.make_persistent_id(("personalize_stepper", title)),
+                    value,
+                    min,
+                    max,
+                    step,
+                    unit,
+                    decimals,
+                )
+            })
+            .inner
+        });
+    let resp = out.response;
+    if focus == Some(title) {
+        resp.scroll_to_me(Some(egui::Align::Center));
+        ui.painter().rect_stroke(
+            resp.rect.expand(3.0),
+            10.0,
+            egui::Stroke::new(1.5, pal.primary),
+            egui::StrokeKind::Outside,
+        );
+    }
+    let y = resp.rect.bottom() + 5.0;
+    ui.add_space(10.0);
+    if !last {
+        ui.painter().hline(
+            resp.rect.left()..=resp.rect.left() + full_w,
+            y,
+            egui::Stroke::new(1.0, pal.line),
+        );
+    }
+    out.inner
+}
+
 /// 一行设置项：左侧标题 + 说明，右侧控件。`focus` 命中的行滚动到位并描一圈强调色。
 /// 控件闭包只画控件本身，返回是否改动。
 fn row(
@@ -4051,39 +4294,67 @@ impl Settings {
                     });
             }
             Page::Personalize => {
-                changed |= row(
-                    ui,
-                    theme,
-                    "界面缩放",
-                    "整个界面的缩放倍数，包含这个窗口。",
-                    focus,
-                    |ui| {
-                        ui.add(egui::Slider::new(&mut cfg.ui_scale, 0.8..=1.6).text("倍"))
-                            .changed()
-                    },
-                );
-                changed |= row(
-                    ui,
-                    theme,
-                    "文件栏宽度",
-                    "左侧文件树的宽度。",
-                    focus,
-                    |ui| {
-                        ui.add(egui::Slider::new(&mut cfg.sidebar_width, 160.0..=520.0).text("pt"))
-                            .changed()
-                    },
-                );
-                changed |= row(
-                    ui,
-                    theme,
-                    "大纲宽度",
-                    "大纲栏单独一档，默认更宽，长标题不会被截断。",
-                    focus,
-                    |ui| {
-                        ui.add(egui::Slider::new(&mut cfg.outline_width, 160.0..=520.0).text("pt"))
-                            .changed()
-                    },
-                );
+                // 三个数值项收进一张圆角分组卡片，用「− / 数值 / ＋」步进器替代滑块：
+                // 行距与行内留白都比普通设置行更紧凑，避免三条滑块把页面拉得很散。
+                let pal = settings_palette(theme);
+                let group_fill = if pal.dark {
+                    rgba(255, 255, 255, 10)
+                } else {
+                    Color32::from_rgb(244, 246, 252)
+                };
+                changed |= egui::Frame::new()
+                    .fill(group_fill)
+                    .stroke(egui::Stroke::new(1.0, pal.line))
+                    .corner_radius(14)
+                    .inner_margin(egui::Margin::symmetric(14, 3))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        let mut card_changed = false;
+                        card_changed |= compact_stepper_row(
+                            ui,
+                            theme,
+                            "界面缩放",
+                            "整个界面的缩放倍数，包含这个窗口。",
+                            focus,
+                            &mut cfg.ui_scale,
+                            0.8,
+                            1.6,
+                            0.05,
+                            "倍",
+                            2,
+                            false,
+                        );
+                        card_changed |= compact_stepper_row(
+                            ui,
+                            theme,
+                            "文件栏宽度",
+                            "左侧文件树的宽度。",
+                            focus,
+                            &mut cfg.sidebar_width,
+                            160.0,
+                            520.0,
+                            10.0,
+                            "pt",
+                            0,
+                            false,
+                        );
+                        card_changed |= compact_stepper_row(
+                            ui,
+                            theme,
+                            "大纲宽度",
+                            "大纲栏单独一档，默认更宽，长标题不会被截断。",
+                            focus,
+                            &mut cfg.outline_width,
+                            160.0,
+                            520.0,
+                            10.0,
+                            "pt",
+                            0,
+                            true,
+                        );
+                        card_changed
+                    })
+                    .inner;
                 section(ui, theme, "界面元素", "关掉后编辑区直接顶到窗口边缘。");
                 changed |= bool_row(
                     ui,

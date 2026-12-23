@@ -1696,3 +1696,69 @@ fn heading_font_dropdown_writes_config() {
     h.idle(&mut s, &mut cfg, 2);
     assert_eq!(cfg.heading_styles[0].cjk, "宋体");
 }
+
+
+/// 「个性化」页三个数值项：收进同一张分组卡片，用加减步进器并收紧行距。
+#[test]
+fn personalize_uses_compact_plus_minus_steppers() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Personalize);
+    let mut h = Frames::new();
+    let before = h.idle(&mut s, &mut cfg, 3);
+    let ts = texts(&before);
+    for want in ["界面缩放", "1.00", "文件栏宽度", "189", "大纲宽度", "302", "倍", "pt"] {
+        assert!(ts.iter().any(|t| t == want), "个性化页缺少「{want}」：{ts:?}");
+    }
+    let y1 = find_y(&before, "界面缩放").expect("界面缩放");
+    let y2 = find_y(&before, "文件栏宽度").expect("文件栏宽度");
+    let y3 = find_y(&before, "大纲宽度").expect("大纲宽度");
+    assert!(y2 - y1 < 62.0, "三行应比普通设置行更紧凑，实测 {:.1}", y2 - y1);
+    assert!(y3 - y2 < 62.0, "三行应比普通设置行更紧凑，实测 {:.1}", y3 - y2);
+
+    // 「倍」左侧的 +：界面缩放 1.00 → 1.05。
+    let unit = find_pos(&before, "倍").expect("倍单位");
+    let plus = unit + egui::vec2(-22.0, 6.0);
+    let ev = vec![
+        egui::Event::PointerMoved(plus),
+        egui::Event::PointerButton {
+            pos: plus,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos: plus,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ];
+    h.frame(&mut s, &mut cfg, ev);
+    h.idle(&mut s, &mut cfg, 2);
+    assert!((cfg.ui_scale - 1.05).abs() < 0.001, "点 + 后应变为 1.05，实测 {}", cfg.ui_scale);
+
+    // 文件栏宽度那行「pt」左侧的 −：189 → 179。
+    let cur = h.idle(&mut s, &mut cfg, 1);
+    let pt = find_pos(&cur, "pt").expect("pt单位");
+    let minus = pt + egui::vec2(-118.0, 6.0);
+    let ev = vec![
+        egui::Event::PointerMoved(minus),
+        egui::Event::PointerButton {
+            pos: minus,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos: minus,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ];
+    h.frame(&mut s, &mut cfg, ev);
+    h.idle(&mut s, &mut cfg, 2);
+    assert!((cfg.sidebar_width - 179.0).abs() < 0.001, "点 − 后应变为 179，实测 {}", cfg.sidebar_width);
+}

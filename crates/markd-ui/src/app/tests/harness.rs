@@ -145,6 +145,7 @@ pub(super) fn test_app() -> MarkdApp {
         link_rx: None,
         last_autosave: now_secs(),
         exit_dialog: false,
+            close_tab_confirm: None,
         code_delete_confirm: None,
         table_delete_confirm: None,
         image_uploads: Vec::new(),

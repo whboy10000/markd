@@ -236,3 +236,70 @@ fn front_matter_always_inserts_at_document_start() {
     assert_eq!(app.doc.source(), before, "已有 Front Matter 时不应再插一段");
     assert_eq!(app.editor.active, 0, "应把光标送回已有的 Front Matter");
 }
+
+/// 关闭有未保存修改的标签页：先弹主题化「是否保存」确认窗，不直接丢弃；
+/// 点「不保存」后确认关闭，点「取消」则保留标签。
+#[test]
+fn closing_dirty_tab_asks_before_discarding() {
+    fn text_center(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    }
+    fn click(ctx: &egui::Context, app: &mut MarkdApp, p: egui::Pos2) {
+        let mk = |pressed: bool| egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![mk(true)],
+            vec![mk(false)],
+        ] {
+            run_frame_with_windows(ctx, app, ev);
+        }
+        for _ in 0..2 {
+            run_frame_with_windows(ctx, app, vec![]);
+        }
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.new_document();
+    app.doc.edit_block(0, "写了点内容");
+    app.doc.dirty = true;
+    app.on_changed();
+
+    // 点关闭：不能直接删标签，应先挂起待确认。
+    app.close_tab(0);
+    assert_eq!(app.tabs.len(), 1, "有未保存修改时不能直接关闭标签");
+    assert_eq!(app.close_tab_confirm, Some(0));
+
+    // 弹窗 Area 首帧用于定尺寸，第二帧后形状稳定。
+    run_frame_with_windows(&ctx, &mut app, vec![]);
+    let shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
+    assert!(text_center(&shapes, "是否保存修改？").is_some(), "应弹出确认标题");
+    assert!(text_center(&shapes, "保存").is_some());
+    assert!(text_center(&shapes, "不保存").is_some());
+    assert!(text_center(&shapes, "取消").is_some());
+
+    // 先点「取消」：标签保留、弹窗收起。
+    let cancel = text_center(&shapes, "取消").expect("应有取消按钮");
+    click(&ctx, &mut app, cancel);
+    assert_eq!(app.tabs.len(), 1);
+    assert_eq!(app.close_tab_confirm, None);
+
+    // 再次点关闭并选择「不保存」：标签关闭并回到首页。
+    app.close_tab(0);
+    let shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
+    let discard = text_center(&shapes, "不保存").expect("应有不保存按钮");
+    click(&ctx, &mut app, discard);
+    assert!(app.tabs.is_empty(), "选择不保存后标签应关闭");
+    assert_eq!(app.close_tab_confirm, None);
+    assert!(app.home);
+}

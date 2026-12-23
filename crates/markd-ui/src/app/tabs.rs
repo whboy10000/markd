@@ -243,8 +243,21 @@ impl MarkdApp {
         self.load_tab(i);
     }
 
-    /// 关闭第 i 个标签；关掉活动标签后由右侧（没有则左侧）接手，全关则回首页。
+    /// 关闭第 i 个标签：有未保存修改时先弹「是否保存」确认窗，不直接丢弃。
     pub(super) fn close_tab(&mut self, i: usize) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        if self.tab_dirty(i) {
+            self.close_tab_confirm = Some(i);
+            return;
+        }
+        self.close_tab_now(i);
+    }
+
+    /// 真正关闭第 i 个标签（用户已确认保存或放弃）；关掉活动标签后由右侧
+    /// （没有则左侧）接手，全关则回首页。
+    pub(super) fn close_tab_now(&mut self, i: usize) {
         if i >= self.tabs.len() {
             return;
         }

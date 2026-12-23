@@ -246,6 +246,7 @@ impl MarkdApp {
             link_rx: None,
             last_autosave: now_secs(),
             exit_dialog: false,
+            close_tab_confirm: None,
             code_delete_confirm: None,
             table_delete_confirm: None,
             image_uploads: Vec::new(),
@@ -514,6 +515,55 @@ impl MarkdApp {
             dialog = dialog.set_directory(d);
         }
         dialog.save_file().map(with_md_ext)
+    }
+
+    /// 关闭有未保存修改的标签页前，弹出主题化「是否保存」确认窗。
+    pub(super) fn close_tab_confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(i) = self.close_tab_confirm else {
+            return;
+        };
+        if i >= self.tabs.len() {
+            self.close_tab_confirm = None;
+            return;
+        }
+        let name = self.unsaved_label(i);
+        let choice = super::dialogs::exit_confirm::show_close_tab_confirm(
+            ctx, &self.theme, &name,
+        );
+        match choice {
+            super::dialogs::exit_confirm::ExitConfirmChoice::None => {}
+            super::dialogs::exit_confirm::ExitConfirmChoice::Cancel => {
+                self.close_tab_confirm = None;
+            }
+            super::dialogs::exit_confirm::ExitConfirmChoice::Discard => {
+                self.close_tab_confirm = None;
+                self.close_tab_now(i);
+            }
+            super::dialogs::exit_confirm::ExitConfirmChoice::Save => {
+                let prev = self.active;
+                if i != self.active {
+                    self.switch_tab(i);
+                }
+                self.save();
+                let saved = i < self.tabs.len()
+                    && !self.tab_dirty(i)
+                    && self
+                        .tabs
+                        .get(i)
+                        .is_some_and(|t| t.path.is_some() || t.state.as_ref().is_some_and(|s| s.doc.path.is_some()));
+                if saved {
+                    self.close_tab_confirm = None;
+                    self.close_tab_now(i);
+                } else {
+                    // 取消保存路径或写入失败：保留标签，回到原来的活动标签。
+                    if prev < self.tabs.len() && prev != i {
+                        self.switch_tab(prev);
+                    }
+                    self.close_tab_confirm = None;
+                    self.home = false;
+                }
+            }
+        }
     }
 
     /// 关闭窗口前的「有未保存文件」确认弹窗（自绘卡片，跟应用主题一致）。
