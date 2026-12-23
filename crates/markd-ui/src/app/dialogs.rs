@@ -170,14 +170,21 @@ impl MarkdApp {
                 });
         }
 
+        let outline_mode_before = self.config.outline_mode;
         let (settings_changed, settings_reset) =
             self.settings.show(ctx, &self.theme, &mut self.config);
         if settings_reset {
             self.config = Config::default();
             self.apply_config(ctx);
+            self.apply_outline_mode(super::lifecycle::OutlineScene::Settings);
             self.config.save();
         } else if settings_changed {
             self.apply_config(ctx);
+            // 仅在外观页切换了「导航窗格」三态时即时同步左侧侧栏，
+            // 其它设置改动不打扰用户当前手动展开的侧栏状态。
+            if self.config.outline_mode != outline_mode_before {
+                self.apply_outline_mode(super::lifecycle::OutlineScene::Settings);
+            }
             self.config.save();
         }
 

@@ -292,3 +292,95 @@ fn heading_style_is_consumed_by_rendering() {
     let lh = sec.format.line_height.expect("应设置行高");
     assert!((lh - 72.0).abs() < 0.01, "行高 = 字号 × 行距：{lh}");
 }
+
+/// 段落样式（设置 → 段落）必须真的进入普通段落的 LayoutJob：
+/// 字号、组合字族、加粗 / 斜体 / 下划线、对齐、行高、首行缩进全部生效。
+#[test]
+fn paragraph_style_is_consumed_by_rendering() {
+    use crate::theme::{HeadingAlign, ParagraphStyle};
+    let mut theme = Theme::get(crate::theme::ThemeKind::Light);
+    theme.paragraph = ParagraphStyle {
+        indent: 2.0,
+        cjk: "苹方".to_string(),
+        latin: "Georgia".to_string(),
+        size: 20.0,
+        bold: true,
+        underline: true,
+        italic: true,
+        align: HeadingAlign::Center,
+        lh: 1.5,
+        spacing: 16.0,
+    };
+    let ctx = ctx_with_fonts();
+    let doc = Document::new("正文段落 Paragraph", None);
+    let blocks = doc.blocks.clone();
+    let outline: Vec<OutlineItem> = Vec::new();
+    let folded: HashSet<usize> = HashSet::new();
+    let mut images = ImageCache::new();
+    let mut actions: Vec<Action> = Vec::new();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                let c = ui.ctx().clone();
+                let mut env = RenderEnv {
+                    theme: &theme,
+                    ctx: &c,
+                    images: &mut images,
+                    base_dir: None,
+                    outline: &outline,
+                    actions: &mut actions,
+                    max_width: 600.0,
+                    cross_sel: None,
+                    folded: &folded,
+                    group_tab: 0,
+                };
+                for (i, b) in blocks.iter().enumerate() {
+                    let _ = render_block(ui, i, b, &mut env, false);
+                }
+            });
+        },
+    );
+    out.textures_delta.clear();
+    let galley = out
+        .shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("正文段落") => Some(t.galley.clone()),
+            egui::Shape::Vec(v) => v.iter().find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text().contains("正文段落") => {
+                    Some(t.galley.clone())
+                }
+                _ => None,
+            }),
+            _ => None,
+        })
+        .expect("段落文本应被渲染");
+    assert_eq!(galley.job.halign, egui::Align::Center, "对齐应进入 LayoutJob");
+    let sec = galley
+        .job
+        .sections
+        .iter()
+        .find(|s| galley.job.text[s.byte_range.start.0..s.byte_range.end.0].contains("正文"))
+        .expect("段落文字段");
+    assert_eq!(sec.format.font_id.size, 20.0, "字号应取段落配置值");
+    assert_eq!(
+        sec.format.font_id.family,
+        egui::FontFamily::Name("markd-hb-pf-georgia".into()),
+        "字族应是中/英文字体与粗体的组合族"
+    );
+    assert!(sec.format.underline != egui::Stroke::NONE, "下划线应生效");
+    assert!(sec.format.italics, "斜体应生效");
+    let lh = sec.format.line_height.expect("应设置行高");
+    assert!((lh - 30.0).abs() < 0.01, "行高 = 字号 × 行距：{lh}");
+    let first = galley.job.sections.first().expect("至少一段");
+    assert!(
+        (first.leading_space - 40.0).abs() < 0.01,
+        "首行缩进 = 2 字符 × 20px：{}",
+        first.leading_space
+    );
+}

@@ -142,9 +142,6 @@ pub(super) struct ToolbarPalette {
     pub glow: Color32,
     pub tool_ink: Color32,
     pub tool_label: Color32,
-    pub ai: Color32,
-    pub ai_ring: Color32,
-    pub ai_ring_hover: Color32,
 }
 
 impl ToolbarPalette {
@@ -170,9 +167,6 @@ impl ToolbarPalette {
                 glow: rgba(139, 147, 255, 71),
                 tool_ink: rgba(213, 220, 242, 255),
                 tool_label: rgba(166, 176, 203, 255),
-                ai: rgba(196, 181, 253, 255),
-                ai_ring: rgba(139, 92, 246, 61),
-                ai_ring_hover: rgba(139, 92, 246, 102),
             }
         } else {
             Self {
@@ -194,9 +188,6 @@ impl ToolbarPalette {
                 glow: rgba(99, 102, 241, 46),
                 tool_ink: rgba(59, 69, 96, 255),
                 tool_label: rgba(91, 102, 128, 255),
-                ai: rgba(124, 58, 237, 255),
-                ai_ring: rgba(139, 92, 246, 61),
-                ai_ring_hover: rgba(139, 92, 246, 102),
             }
         }
     }
@@ -484,8 +475,8 @@ fn toolbar_box_with_icon_active(
             .ctx()
             .animate_bool_with_time(resp.id.with("hover"), hovered, 0.16);
         let ppp = ui.ctx().pixels_per_point();
-        // 参考页所有 `.ai` 按钮（开始页的 AI助手 + AI 页四个能力）共用淡紫渐变底。
-        let is_ai = label.starts_with("AI");
+        // 参考页 `.ai` 没有额外配色：AI助手与普通工具按钮共用同一套中性容器、
+        // hover 白底/主题色以及 picked 蓝紫渐变交互。
         let radius = 10;
         let painter = ui.painter().clone();
         // 测试与布局探针按精确 TOOLBOX_WIDTH × TOOLBOX_HEIGHT 找底盒：保留一张透明底矩形。
@@ -508,40 +499,6 @@ fn toolbar_box_with_icon_active(
                 radius,
                 Color32::from_rgba_unmultiplied(255, 255, 255, 56),
             );
-        } else if is_ai {
-            if hover_t > 0.01 {
-                paint_hover_shadow(
-                    &painter,
-                    draw_rect,
-                    radius,
-                    Color32::from_rgba_unmultiplied(139, 92, 246, 110).gamma_multiply(hover_t),
-                );
-            }
-            let a0 = lerp_color(
-                Color32::from_rgba_unmultiplied(139, 92, 246, 36),
-                Color32::from_rgba_unmultiplied(139, 92, 246, 56),
-                hover_t,
-            );
-            let b0 = lerp_color(
-                Color32::from_rgba_unmultiplied(99, 102, 241, 36),
-                Color32::from_rgba_unmultiplied(99, 102, 241, 56),
-                hover_t,
-            );
-            let pill_bg = blend_over(pal.pill, pal.card);
-            paint_gradient_rounded(
-                &painter,
-                draw_rect,
-                radius,
-                blend_over(a0, pill_bg),
-                blend_over(b0, pill_bg),
-            );
-            paint_crisp_rounded_stroke(
-                &painter,
-                draw_rect,
-                radius,
-                1.0,
-                lerp_color(pal.ai_ring, pal.ai_ring_hover, hover_t),
-            );
         } else if hover_t > 0.01 {
             // 普通按钮静止态透明（露出胶囊底色）；悬停时用不透明色平滑过渡到白底，
             // 避免半透明白叠在灰胶囊上显得发奶发灰。描边走像素对齐环带而非羽化 stroke。
@@ -560,8 +517,6 @@ fn toolbar_box_with_icon_active(
 
         let icon_color = if picked {
             Color32::WHITE
-        } else if is_ai {
-            pal.ai
         } else {
             lerp_color(pal.tool_ink, pal.primary, hover_t)
         };

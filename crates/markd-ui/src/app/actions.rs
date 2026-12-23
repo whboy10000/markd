@@ -155,7 +155,12 @@ impl MarkdApp {
                 self.config.save();
             }
             Command::ToggleSidebar => {
-                self.config.show_sidebar = !self.config.show_sidebar;
+                let show = !self.config.show_sidebar;
+                self.config.show_sidebar = show;
+                if self.side_tab == SideTab::Outline {
+                    self.config.show_outline = show;
+                    self.persist_outline_mode_for_visibility(show);
+                }
                 self.config.save();
             }
             Command::ToggleOutline => self.toggle_outline(),
@@ -304,7 +309,23 @@ impl MarkdApp {
             Command::MindMap => self.open_mindmap_dialog(),
             // Git 图与思维导图同款：打开独立编辑弹窗，确认后才写围栏。
             Command::GitGraph => self.open_git_graph_dialog(),
-            Command::Toc => editor::insert_template(&mut self.doc, &mut self.editor, "[TOC]"),
+            Command::Toc => {
+                // 对齐参考页 toc()：至少两个标题才生成目录，目录只收录 1–2 级标题。
+                let headings = self
+                    .doc
+                    .outline()
+                    .iter()
+                    .filter(|it| it.level <= 2)
+                    .count();
+                if headings < 2 {
+                    self.notify(ctx, "至少需要两个标题才能生成目录".to_string());
+                } else {
+                    // 用「插在下方 + 空段落」：光标落到目录下方的空段落里，
+                    // 目录块保持渲染态，插入后立刻能看到与参考页一致的卡片。
+                    editor::insert_rendered_block(&mut self.doc, &mut self.editor, "[TOC]");
+                    self.notify(ctx, "目录".to_string());
+                }
+            }
             Command::Footnote => {
                 editor::insert_template(&mut self.doc, &mut self.editor, "[^1]: 脚注内容")
             }
@@ -393,6 +414,7 @@ impl MarkdApp {
         self.config.show_sidebar = show;
         self.side_tab = tab;
         self.config.show_outline = show_outline;
+        self.persist_outline_mode_for_visibility(show);
         self.config.save();
     }
 
@@ -579,6 +601,7 @@ impl MarkdApp {
                 self.config.show_sidebar = true;
                 self.config.show_outline = true;
                 self.side_tab = SideTab::Outline;
+                self.persist_outline_mode_for_visibility(true);
                 self.config.save();
             }
             return;
@@ -697,12 +720,8 @@ impl MarkdApp {
                     self.config.source_mode = false;
                     self.config.save();
                 }
-                // 拖入文档时走纯净的编辑视图：彻底收起左侧文件目录/侧栏，
-                // 避免上次会话留下的 show_sidebar=true 把文件树又带出来。
-                if self.config.show_sidebar {
-                    self.config.show_sidebar = false;
-                    self.config.save();
-                }
+                // 拖入文档时会按导航窗格三态落位（默认/关闭收起，打开则显示大纲），
+                // 不会把上次会话残留的文件目录树带出来。
                 self.open_file(path);
             } else if workspace::is_image(&path.to_string_lossy()) {
                 let base = self.doc.path.as_ref().and_then(|p| p.parent());

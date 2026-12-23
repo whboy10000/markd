@@ -511,6 +511,55 @@ fn apply_heading_style(
     job.halign = style.align.egui_align();
 }
 
+/// 文本块级用户样式：标题或普通正文段落。其余块（引用 / 列表 / 提示框等）
+/// 传 `None`，保持主题默认排版。
+#[derive(Clone, Copy)]
+pub enum TextBlockStyle<'a> {
+    Heading(&'a crate::theme::HeadingStyle),
+    Paragraph(&'a crate::theme::ParagraphStyle),
+}
+
+/// 把「设置 → 段落」的普通正文样式应用到行内布局：中英组合字族、字号、
+/// 行高、加粗 / 斜体 / 下划线、对齐、首行缩进（`LayoutSection.leading_space`
+/// 只作用于段落第一行，自动换行不缩进）。编辑态与渲染态共用同一口径。
+pub fn apply_paragraph_layout(
+    job: &mut LayoutJob,
+    style: &crate::theme::ParagraphStyle,
+    color: Color32,
+) {
+    for sec in &mut job.sections {
+        let f = &mut sec.format;
+        // 公式 / 书签这些透明占位段按自身宽度算好了 `extra_letter_spacing`，
+        // 改字族或字号会把预留宽度和真实推进量对不上（公式两侧被撑出大段空白）。
+        // 占位段的行高已由公式构建器按需设置，这里原样保留。
+        if f.color.a() == 0 || f.extra_letter_spacing != 0.0 {
+            continue;
+        }
+        let fam = &f.font_id.family;
+        if *fam == FontFamily::Monospace {
+            f.font_id.size = style.size * 0.88;
+        } else {
+            let was_bold = style.bold
+                || matches!(fam, FontFamily::Name(n) if n.as_ref() == "markd-bold");
+            f.font_id.family = FontFamily::Name(
+                crate::theme::heading_family_name(&style.cjk, &style.latin, was_bold).into(),
+            );
+            f.font_id.size = style.size;
+        }
+        if style.italic {
+            f.italics = true;
+        }
+        f.line_height = Some(style.size * style.lh);
+        if style.underline && f.underline == egui::Stroke::NONE {
+            f.underline = egui::Stroke::new(1.0, color);
+        }
+    }
+    if let Some(first) = job.sections.first_mut() {
+        first.leading_space += style.indent * style.size;
+    }
+    job.halign = style.align.egui_align();
+}
+
 pub fn text_response(
     ui: &mut egui::Ui,
     inlines: &[Inline],
@@ -520,7 +569,7 @@ pub fn text_response(
     bold: bool,
     env: &mut RenderEnv<'_>,
     idx: usize,
-    heading: Option<&crate::theme::HeadingStyle>,
+    heading: Option<TextBlockStyle<'_>>,
 ) -> egui::Response {
     let mut math = MathBuild {
         ctx: env.ctx,
@@ -533,7 +582,10 @@ pub fn text_response(
     let math_runs = std::mem::take(&mut math.runs);
     drop(math);
     if let Some(style) = heading {
-        apply_heading_style(&mut job, style, theme, color);
+        match style {
+            TextBlockStyle::Heading(style) => apply_heading_style(&mut job, style, theme, color),
+            TextBlockStyle::Paragraph(style) => apply_paragraph_layout(&mut job, style, color),
+        }
     }
     // 先占一个绘制槽：行内代码片与跨块选区底色都要垫在文字下层
     // （在 Label 之前画），否则会盖住文字。

@@ -80,11 +80,7 @@ impl eframe::App for MarkdApp {
         self.home_guangyapan.poll(&ctx);
         if let Some(path) = self.home_ftp.take_pending_open() {
             let mut cfg_changed = false;
-            // 远程文档打开后同样进入干净的即时渲染编辑视图。
-            if self.config.show_sidebar {
-                self.config.show_sidebar = false;
-                cfg_changed = true;
-            }
+            // 远程文档打开后同样进入即时渲染编辑视图；侧栏由 open_file 按三态落位。
             if self.config.source_mode {
                 self.config.source_mode = false;
                 cfg_changed = true;

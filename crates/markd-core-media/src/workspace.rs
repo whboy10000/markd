@@ -2,7 +2,10 @@
 
 //! 工作区文件系统：目录扫描、Markdown 读写、配置持久化、路径解析。
 
-use markd_core_theme::theme::{ColorOverrides, HeadingStyle, ThemeKind, default_heading_styles};
+use markd_core_theme::theme::{
+    ColorOverrides, HeadingStyle, ParagraphStyle, ThemeKind, default_heading_styles,
+    default_paragraph_style,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -115,6 +118,33 @@ fn default_show_workspace_bar() -> bool {
     false
 }
 
+/// 左侧导航窗格（文档大纲）的显示模式，对齐参考页 `st.outlineMode` 三态：
+/// 「打开」始终展开、「关闭」始终收起、「默认」沿新建/拖入文档的默认偏好
+/// （当前项目尚未提供新建/拖入偏好开关，均按默认收起处理）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OutlineMode {
+    Open,
+    #[default]
+    Closed,
+    /// 配置文件里写 `"default"`；设置页显示为「默认」。
+    #[serde(rename = "default")]
+    Auto,
+}
+
+impl OutlineMode {
+    /// 设置页分段控件的显示顺序，对齐参考页：打开 / 关闭 / 默认。
+    pub const ALL: [OutlineMode; 3] = [OutlineMode::Open, OutlineMode::Closed, OutlineMode::Auto];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            OutlineMode::Open => "打开",
+            OutlineMode::Closed => "关闭",
+            OutlineMode::Auto => "默认",
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -130,6 +160,9 @@ pub struct Config {
     pub source_mode: bool,
     pub show_sidebar: bool,
     pub show_outline: bool,
+    /// 导航窗格三态；旧配置没有该字段时按「关闭」处理。
+    #[serde(default)]
+    pub outline_mode: OutlineMode,
     pub auto_save: bool,
     pub font_size: f32,
     /// 源码模式的行距，按字号的倍数算（1.0 = 贴着排）。
@@ -229,6 +262,9 @@ pub struct Config {
     /// H1–H6 用户标题样式：只影响编辑器渲染，不写入 Markdown 源文。
     #[serde(default = "default_heading_styles")]
     pub heading_styles: [HeadingStyle; 6],
+    /// 正文普通段落样式（设置 → 段落）。旧配置缺字段时回落到参考页默认值。
+    #[serde(default = "default_paragraph_style")]
+    pub paragraph: ParagraphStyle,
 
     /// 用户设置的思维导图默认样式：存一整行 `@style ...` 文本。
     /// None 表示未设置，新建导图时用系统默认样式。
@@ -409,6 +445,7 @@ impl Default for Config {
             source_mode: false,
             show_sidebar: false,
             show_outline: false,
+            outline_mode: OutlineMode::Closed,
             auto_save: true,
             font_size: 16.0,
             line_height: 1.4,
@@ -450,6 +487,7 @@ impl Default for Config {
             auto_number_heading: false,
             confirm_on_exit: false,
             heading_styles: default_heading_styles(),
+            paragraph: default_paragraph_style(),
             mindmap_default_style: None,
             git_graph_window_pos: None,
             git_graph_window_size: None,
@@ -1227,6 +1265,9 @@ mod tests {
         assert!(c.show_toolbar);
         // 全新配置则默认隐藏工具条（首次启动只看编辑区）。
         assert!(!Config::default().show_toolbar);
+        // 导航窗格三态：旧配置缺字段默认「关闭」，全新配置同样默认关闭。
+        assert_eq!(c.outline_mode, OutlineMode::Closed);
+        assert_eq!(Config::default().outline_mode, OutlineMode::Closed);
         // 行号栏默认关闭：全新配置与缺少该字段的旧配置都不显示，可在设置里再打开。
         assert!(!c.show_line_numbers, "老配置缺行号字段时应默认关闭");
         assert!(

@@ -785,6 +785,12 @@ fn toolbar_insert_items_are_separate_boxes() {
         let ctx = egui::Context::default();
         let mut app = test_app();
         app.new_document();
+        if label == "目录" {
+            // 参考页 toc()：至少两个一/二级标题才生成目录。
+            app.doc = crate::document::Document::new("# 第一章\n\n## 第一节\n\n正文", None);
+            app.on_changed();
+            app.editor.active = 0;
+        }
         app.toolbar_tab = ToolbarTab::Insert;
         let mut frame = eframe::Frame::_new_kittest();
         for _ in 0..3 {
@@ -3169,4 +3175,43 @@ fn nav_pane_and_body_fold_shortcuts_toggle_like_toolbar_buttons() {
         !app.editor.body_fold.titles_only,
         "再按 Cmd/Ctrl+Shift+T 应展开正文"
     );
+}
+
+/// 目录命令对齐参考页 toc()：少于两个一/二级标题时拒绝插入并提示；
+/// 满足条件时插入 `[TOC]` 并把光标放到下方空段落，目录块立即处于渲染态。
+#[test]
+fn toc_command_requires_two_headings_and_keeps_toc_rendered() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.new_document();
+
+    // 只有一个一级标题 + 一个三级标题：三级不显示，因此不足两个可显示的标题。
+    app.doc = Document::new("# 一级标题\n\n### 三级标题\n\n正文", None);
+    app.on_changed();
+    app.execute(Command::Toc, &ctx);
+    assert!(
+        !app.doc.source().contains("[TOC]"),
+        "标题不足时不应插入目录：{:?}",
+        app.doc.source()
+    );
+    assert_eq!(app.status, "至少需要两个标题才能生成目录");
+
+    // 一级 + 二级：插入 [TOC]，活动块移到目录下方，TOC 块本身不被当源码编辑。
+    app.doc = Document::new("# 一级标题\n\n## 二级标题\n\n正文", None);
+    app.on_changed();
+    app.editor.active = 0;
+    app.execute(Command::Toc, &ctx);
+    assert!(
+        app.doc.source().contains("[TOC]"),
+        "有两个标题时应插入目录：{:?}",
+        app.doc.source()
+    );
+    let toc_idx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, crate::ast::Block::Toc { .. }))
+        .expect("应解析出 Toc 块");
+    assert_ne!(app.editor.active, toc_idx, "目录块应保持渲染态而非源码编辑态");
+    assert_eq!(app.status, "目录");
 }

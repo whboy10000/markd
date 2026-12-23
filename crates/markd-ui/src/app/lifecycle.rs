@@ -5,6 +5,23 @@ use super::*;
 /// 打开文档时把左侧「文件」目录树侧栏收起（只改内存里的配置，返回是否改过，由调用方决定是否落盘）。
 /// 约定：打开一篇文章进入的是干净编辑视图，文件目录树不能自动冒出来；
 /// 只有用户显式点「导航窗格 / 工作空间 / 侧栏开关」才显示。
+/// 导航窗格三态在具体场景下是否应展开。
+/// 对齐参考页 `outlineModeShows`：打开 → 始终展开；关闭 → 始终收起；
+/// 默认 → 按新建/拖入偏好（当前没有这两个偏好开关，均按默认收起）。
+pub(super) fn outline_mode_visible(mode: OutlineMode, _scene: OutlineScene) -> bool {
+    matches!(mode, OutlineMode::Open)
+}
+
+/// 应用三态模式时对应的场景，保留给后续「新建/拖入时显示导航窗格」偏好接线。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OutlineScene {
+    Startup,
+    Settings,
+    NewDocument,
+    OpenDocument,
+}
+
+#[allow(dead_code)]
 pub(super) fn hide_file_tree_sidebar(config: &mut Config) -> bool {
     if config.show_sidebar {
         config.show_sidebar = false;
@@ -24,6 +41,30 @@ impl MarkdApp {
             config.show_outline = false;
             config.show_toolbar = false;
         }
+        // 启动按导航窗格三态落位：默认「关闭」收起，选「打开」则始终展开大纲。
+        let startup_outline = outline_mode_visible(config.outline_mode, OutlineScene::Startup);
+        let mut outline_cfg_changed = false;
+        if startup_outline {
+            if !config.show_sidebar || !config.show_outline {
+                config.show_sidebar = true;
+                config.show_outline = true;
+                outline_cfg_changed = true;
+            }
+        } else {
+            if config.show_sidebar {
+                config.show_sidebar = false;
+                outline_cfg_changed = true;
+            }
+            if config.show_outline {
+                config.show_outline = false;
+                outline_cfg_changed = true;
+            }
+        }
+        let initial_side_tab = if startup_outline {
+            SideTab::Outline
+        } else {
+            SideTab::Files
+        };
         // 「跟随系统」时先按系统档解析：egui 的系统主题要等首个 RawInput 才送到，
         // 这里拿不到深色就当浅色，第一帧的检测会立刻纠正。
         let start_dark = matches!(cc.egui_ctx.system_theme(), Some(egui::Theme::Dark));
@@ -36,6 +77,7 @@ impl MarkdApp {
         theme.mono = config.font_size;
         theme.line_height = config.line_height.clamp(1.0, 2.4);
         theme.heading_styles = config.heading_styles.clone();
+    theme.paragraph = config.paragraph.clone();
         theme.apply(&cc.egui_ctx);
         // 放宽「点击」判定：鼠标/触控板轻微抖动（默认 6px）、按得稍久（默认 0.8s）
         // 都会被当成拖动，表现就是工具条按钮「点一次没反应、要点两次」。
@@ -62,10 +104,7 @@ impl MarkdApp {
                 None
             }
         });
-        // 打开文档启动（命令行指定 / 恢复上次文件）一律进入干净的编辑视图：
-        // 绝不能把「文件」目录树侧栏带出来（用户此前明确要求打开文章时隐藏文件目录）。
-        // 文件树只在用户显式点「导航窗格 / 工作空间 / 侧栏开关」时才显示。
-        if initial.is_some() && hide_file_tree_sidebar(&mut config) {
+        if outline_cfg_changed {
             config.save();
         }
         let start_file = initial.clone();
@@ -150,7 +189,7 @@ impl MarkdApp {
             home_tree,
             expanded,
             outline,
-            side_tab: SideTab::Files,
+            side_tab: initial_side_tab,
             outline_folded: HashSet::new(),
             menu: None,
             workspace_input,
@@ -273,6 +312,7 @@ impl MarkdApp {
         self.theme.mono = self.config.font_size;
         self.theme.line_height = self.config.line_height.clamp(1.0, 2.4);
         self.theme.heading_styles = self.config.heading_styles.clone();
+        self.theme.paragraph = self.config.paragraph.clone();
         self.theme_dirty = true;
     }
 
@@ -284,6 +324,47 @@ impl MarkdApp {
         } else {
             config.theme
         }
+    }
+
+    /// 按导航窗格三态同步左侧侧栏显隐（打开→显示大纲；关闭/默认→收起）。
+    /// 返回是否改动了 show_sidebar/show_outline/side_tab，由调用方决定是否保存。
+    pub(super) fn apply_outline_mode(&mut self, scene: OutlineScene) -> bool {
+        let show = outline_mode_visible(self.config.outline_mode, scene);
+        let mut changed = false;
+        if show {
+            if !self.config.show_sidebar {
+                self.config.show_sidebar = true;
+                changed = true;
+            }
+            if !self.config.show_outline {
+                self.config.show_outline = true;
+                changed = true;
+            }
+            if self.side_tab != SideTab::Outline {
+                self.side_tab = SideTab::Outline;
+                changed = true;
+            }
+        } else {
+            if self.config.show_sidebar {
+                self.config.show_sidebar = false;
+                changed = true;
+            }
+            if self.config.show_outline {
+                self.config.show_outline = false;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// 用户手动展开/收起导航窗格时，对齐参考页 `setOutlineVisible(...,{persist:true})`：
+    /// 把三态模式回写成「打开」或「关闭」，后续新建/打开/重启都沿用这次手动选择。
+    pub(super) fn persist_outline_mode_for_visibility(&mut self, visible: bool) {
+        self.config.outline_mode = if visible {
+            OutlineMode::Open
+        } else {
+            OutlineMode::Closed
+        };
     }
 
     /// 把配置里的外观项应用到主题/缩放/编辑器。

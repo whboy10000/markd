@@ -126,6 +126,7 @@ impl MarkdApp {
         if !showing {
             self.config.show_sidebar = true;
         }
+        self.persist_outline_mode_for_visibility(!showing);
         self.config.save();
     }
 
@@ -290,20 +291,14 @@ impl MarkdApp {
                 "已切换到 {}",
                 path.file_name().unwrap_or_default().to_string_lossy()
             );
+            if self.apply_outline_mode(super::lifecycle::OutlineScene::OpenDocument) {
+                self.config.save();
+            }
             return;
         }
-        let came_from_home = self.home || self.tabs.is_empty();
         match workspace::read(&path) {
             Ok(text) => {
                 self.home = false;
-                // 从首页（最近文档 / 快速打开）打开文章同样进入干净编辑视图：
-                // 上次会话留下的文件树侧栏不能跟着冒出来（大纲侧栏打开时保持不动）。
-                if came_from_home
-                    && self.side_tab == SideTab::Files
-                    && super::lifecycle::hide_file_tree_sidebar(&mut self.config)
-                {
-                    self.config.save();
-                }
                 self.push_recent(&path);
                 self.stash_active();
                 let doc = Document::open(text, Some(path.clone()));
@@ -334,6 +329,7 @@ impl MarkdApp {
                 self.refresh_stats();
                 self.refresh_tree();
                 self.config.last_file = Some(path.to_string_lossy().to_string());
+                self.apply_outline_mode(super::lifecycle::OutlineScene::OpenDocument);
                 self.config.save();
             }
             Err(e) => self.status = format!("打开失败: {}", e),
@@ -342,10 +338,6 @@ impl MarkdApp {
 
     /// 新建标签页：先在内存里建空白文档，Ctrl/Cmd+S 时才问保存路径。
     pub(super) fn new_document(&mut self) {
-        // 从首页（或还没有任何标签）点「新建」进入的是干净编辑视图：
-        // 上次会话残留的侧栏（尤其「文件」目录树）不能跟着冒出来，
-        // 导航窗格保持未选中，只有用户主动点它才展开大纲。
-        let came_from_home = self.home || self.tabs.is_empty();
         self.untitled_seq += 1;
         self.stash_active();
         let editor = EditorState {
@@ -367,8 +359,9 @@ impl MarkdApp {
         let i = self.tabs.len() - 1;
         self.load_tab(i);
         self.home = false;
-        if came_from_home && self.config.show_sidebar {
-            self.config.show_sidebar = false;
+        // 新建文档按导航窗格三态落位：默认「关闭」不会带出文件树/大纲，
+        // 只有设置为「打开」（或用户手动切换后）才展开大纲。
+        if self.apply_outline_mode(super::lifecycle::OutlineScene::NewDocument) {
             self.config.save();
         }
         self.status = "已新建 Markdown 文档，Ctrl/Cmd+S 选择保存路径".to_string();

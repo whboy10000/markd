@@ -152,6 +152,81 @@ pub fn default_heading_styles() -> [HeadingStyle; 6] {
     [mk(29.0, 1.35), mk(21.0, 1.35), mk(17.0, 1.35), mk(15.0, 1.35), mk(13.5, 1.85), mk(12.5, 1.85)]
 }
 
+/// 正文普通段落的用户样式（设置 → 段落；存配置、由渲染与编辑层消费）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ParagraphStyle {
+    /// 首行缩进字符数（0–10）。
+    pub indent: f32,
+    pub cjk: String,
+    pub latin: String,
+    /// 字号 px（10–36，步进 0.5）。
+    pub size: f32,
+    pub bold: bool,
+    pub underline: bool,
+    pub italic: bool,
+    pub align: HeadingAlign,
+    /// 行间距倍数（1–3，保留两位小数）。
+    pub lh: f32,
+    /// 段落间距 px（0–48，整数）。
+    pub spacing: f32,
+}
+
+impl ParagraphStyle {
+    pub fn font_family(&self) -> egui::FontFamily {
+        egui::FontFamily::Name(heading_family_name(&self.cjk, &self.latin, self.bold).into())
+    }
+
+    pub fn clamp_size(v: f32) -> f32 {
+        if !v.is_finite() {
+            return default_paragraph_style().size;
+        }
+        ((v * 2.0).round() / 2.0).clamp(10.0, 36.0)
+    }
+
+    pub fn clamp_lh(v: f32) -> f32 {
+        if !v.is_finite() {
+            return default_paragraph_style().lh;
+        }
+        ((v * 100.0).round() / 100.0).clamp(1.0, 3.0)
+    }
+
+    pub fn clamp_spacing(v: f32) -> f32 {
+        if !v.is_finite() {
+            return default_paragraph_style().spacing;
+        }
+        v.round().clamp(0.0, 48.0)
+    }
+
+    pub fn clamp_indent(v: f32) -> f32 {
+        if !v.is_finite() {
+            return default_paragraph_style().indent;
+        }
+        v.round().clamp(0.0, 10.0)
+    }
+}
+
+/// 参考页 `PARA_DEFAULTS`：普通正文段落默认样式。
+pub fn default_paragraph_style() -> ParagraphStyle {
+    ParagraphStyle {
+        indent: 0.0,
+        cjk: "阿里巴巴普惠体".to_string(),
+        latin: "阿里巴巴普惠体".to_string(),
+        size: 15.5,
+        bold: false,
+        underline: false,
+        italic: false,
+        align: HeadingAlign::Left,
+        lh: 1.85,
+        spacing: 11.0,
+    }
+}
+
+impl Default for ParagraphStyle {
+    fn default() -> Self {
+        default_paragraph_style()
+    }
+}
+
 #[derive(Clone)]
 pub struct Theme {
     pub kind: ThemeKind,
@@ -167,6 +242,8 @@ pub struct Theme {
     pub heading: Color32,
     /// H1–H6 用户标题样式（配置注入，渲染层消费）。
     pub heading_styles: [HeadingStyle; 6],
+    /// 普通正文段落样式（配置注入；只作用于普通段落，不影响标题/引用/列表）。
+    pub paragraph: ParagraphStyle,
     pub link: Color32,
     pub quote: Color32,
     pub table_head: Color32,
@@ -637,6 +714,7 @@ impl Theme {
             selection,
             highlight,
             heading_styles: default_heading_styles(),
+            paragraph: default_paragraph_style(),
             body: 16.0,
             // 代码字体与正文同字号（运行时还会按 config.font_size 覆盖两者）。
             mono: 16.0,

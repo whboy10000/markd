@@ -435,6 +435,137 @@ fn callout_panel(
     .inner
 }
 
+/// 目录块：对齐参考页 `.md-toc` 的完整外观（卡片底色/描边/圆角/内边距、
+/// 12.5px 粗体「目录」标题、13px 条目、二级缩进 16px、悬停主题色过渡与平滑跳转）。
+/// 只列出 1–2 级标题；其余层级不显示。
+fn toc_panel(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    env: &mut RenderEnv<'_>,
+    idx: usize,
+) -> egui::Response {
+    const PAD_X: f32 = 20.0;
+    const PAD_Y: f32 = 16.0;
+    const RADIUS: f32 = 14.0;
+    const TITLE_SIZE: f32 = 12.5;
+    const ITEM_SIZE: f32 = 13.0;
+    const LINE_HEIGHT: f32 = 1.85;
+    const ITEM_PAD_Y: f32 = 3.0;
+    const LV2_INDENT: f32 = 16.0;
+    const TITLE_GAP: f32 = 8.0;
+    const OUTER_GAP: f32 = 9.0;
+
+    let items: Vec<OutlineItem> = env
+        .outline
+        .iter()
+        .filter(|it| it.level <= 2)
+        .cloned()
+        .collect();
+
+    // 参考页 `.md-toc{margin:18px 0}`：项目里 Markdown 空行本身会渲染 9px 的
+    // Blank 块，这里再补 9px，与上下段落之间合计正好约 18px。
+    ui.add_space(OUTER_GAP);
+    let card_w = ui.available_width().max(1.0);
+    let inner_w = (card_w - PAD_X * 2.0).max(1.0);
+
+    // 标题：12.5px / 700 / letter-spacing:.5 / line-height 继承 1.85。
+    let mut title_job = LayoutJob::default();
+    title_job.wrap.max_width = inner_w;
+    title_job.append(
+        "目录",
+        0.0,
+        TextFormat {
+            font_id: FontId::new(
+                TITLE_SIZE,
+                FontFamily::Name("markd-bold".into()),
+            ),
+            color: theme.heading,
+            extra_letter_spacing: 0.5,
+            line_height: Some(TITLE_SIZE * LINE_HEIGHT),
+            ..Default::default()
+        },
+    );
+    let title_galley = ui.fonts_mut(|f| f.layout_job(title_job));
+    let title_h = title_galley.size().y;
+
+    // 先量出所有条目的换行高度，再一次性占出整张卡片：
+    // 长标题像网页链接一样在卡片内自然换行，行高仍按 1.85 行距计算。
+    let mut rows: Vec<(usize, f32, std::sync::Arc<egui::Galley>, f32)> = Vec::new();
+    for item in &items {
+        let indent = if item.level >= 2 { LV2_INDENT } else { 0.0 };
+        let wrap_w = (inner_w - indent).max(1.0);
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = wrap_w;
+        job.append(
+            &item.title,
+            0.0,
+            TextFormat {
+                font_id: FontId::new(ITEM_SIZE, FontFamily::Proportional),
+                color: theme.quote,
+                line_height: Some(ITEM_SIZE * LINE_HEIGHT),
+                ..Default::default()
+            },
+        );
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        let row_h = galley.size().y + ITEM_PAD_Y * 2.0;
+        rows.push((item.block, indent, galley, row_h));
+    }
+    let rows_h: f32 = rows.iter().map(|r| r.3).sum();
+    let title_gap = if rows.is_empty() { 0.0 } else { TITLE_GAP };
+    let card_h = PAD_Y * 2.0 + title_h + title_gap + rows_h;
+
+    let (card, base_resp) =
+        ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::hover());
+    let painter = ui.painter().clone();
+    // `.md-toc{padding:16px 20px;border:1px solid var(--line);border-radius:14px;
+    // background:var(--table-head);}`
+    painter.rect(
+        card,
+        egui::CornerRadius::same(RADIUS as u8),
+        theme.table_head,
+        Stroke::new(1.0, theme.border),
+        egui::StrokeKind::Inside,
+    );
+    // CSS letter-spacing 加在字符之后；egui 的 extra_letter_spacing 连首字前也会
+    // 加一份，所以整体左移 0.5px 让「目」的墨迹仍贴着内容左缘。
+    painter.galley(
+        Pos2::new(card.left() + PAD_X - 0.5, card.top() + PAD_Y),
+        title_galley,
+        theme.heading,
+    );
+
+    let mut y = card.top() + PAD_Y + title_h + title_gap;
+    for (k, (block, indent, galley, row_h)) in rows.into_iter().enumerate() {
+        let row = Rect::from_min_size(
+            Pos2::new(card.left() + PAD_X, y),
+            Vec2::new(inner_w, row_h),
+        );
+        let id = ui.make_persistent_id(("toc_item", idx, k));
+        let item_resp = ui.interact(row, id, Sense::click());
+        if item_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        // 参考 `.paper a{transition:.15s}`：颜色从 paper-soft 平滑过渡到 primary。
+        let hover_t = ui
+            .ctx()
+            .animate_bool_with_time(id.with("hover"), item_resp.hovered(), 0.15);
+        let color = theme.quote.lerp_to_gamma(theme.accent, hover_t);
+        painter.galley_with_override_text_color(
+            Pos2::new(row.left() + indent, y + ITEM_PAD_Y),
+            galley,
+            color,
+        );
+        if item_resp.clicked() {
+            env.actions.push(Action::Jump(block));
+        }
+        y += row_h;
+    }
+    ui.add_space(OUTER_GAP);
+    // 返回整张卡片的 hover 响应（不含 click）：参考页 `.md-toc` 是 contenteditable=false，
+    // 点目录条目只跳转，不能再把目录块切进 Markdown 源码编辑态。
+    base_resp
+}
+
 pub fn render_block(
     ui: &mut egui::Ui,
     idx: usize,
@@ -463,7 +594,7 @@ pub fn render_block(
                     style.bold,
                     env,
                     idx,
-                    Some(&style),
+                    Some(TextBlockStyle::Heading(&style)),
                 );
                 ui.add_space(3.0);
                 r
@@ -532,7 +663,18 @@ pub fn render_block(
                 if let Some((url, label, kind)) = attachment_of(content) {
                     return file_panel(ui, theme, env, idx, url, &label, kind);
                 }
-                text_response(ui, content, theme, theme.body, color, false, env, idx, None)
+                let style = theme.paragraph.clone();
+                text_response(
+                    ui,
+                    content,
+                    theme,
+                    style.size,
+                    color,
+                    false,
+                    env,
+                    idx,
+                    Some(TextBlockStyle::Paragraph(&style)),
+                )
             }
             Block::Div { tag, content, .. } => {
                 // 提示框是 `> [!WARNING]` / `> [!TIP]` 解析出来的特殊 Div，先按语义画。
@@ -1513,49 +1655,7 @@ pub fn render_block(
                 })
                 .inner
             }
-            Block::Toc { .. } => {
-                let r = panel_frame(theme).show(ui, |ui| {
-                    // 盒子宽度 ≈ 最长标题的两倍：目录条目长短不一时，
-                    // 收缩到最宽那条的宽度会让整个框看起来又窄又小。
-                    let longest_w = env
-                        .outline
-                        .iter()
-                        .map(|item| {
-                            ui.fonts_mut(|f| {
-                                f.layout_no_wrap(
-                                    format!("• {}", item.title),
-                                    egui::FontId::proportional(theme.body),
-                                    theme.link,
-                                )
-                                .rect
-                                .width()
-                            })
-                        })
-                        .fold(0.0_f32, f32::max);
-                    let box_w = (longest_w * 2.0).clamp(300.0, env.max_width);
-                    ui.set_min_width(box_w);
-                    ui.label(egui::RichText::new("目录").strong().color(theme.heading));
-                    for item in env.outline {
-                        let indent = ((item.level.saturating_sub(1)) as f32) * 14.0;
-                        let resp = ui
-                            .horizontal(|ui| {
-                                ui.add_space(indent);
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!("• {}", item.title))
-                                            .color(theme.link),
-                                    )
-                                    .sense(Sense::click()),
-                                )
-                            })
-                            .inner;
-                        if resp.clicked() {
-                            env.actions.push(Action::Jump(item.block));
-                        }
-                    }
-                });
-                r.response.interact(Sense::click())
-            }
+            Block::Toc { .. } => toc_panel(ui, theme, env, idx),
             Block::Blank { .. } => {
                 let (_, resp) =
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), 9.0), Sense::click());

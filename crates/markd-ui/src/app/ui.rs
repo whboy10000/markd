@@ -1172,18 +1172,14 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                     ui.add_space(group_gap);
 
-                                    // 第 5 组：AI 助手（紫光胶囊按钮）。
+                                    // 第 5 组：AI 助手（与其它工具一致的普通胶囊按钮）。
                                     group_capsule(ui, 1);
                                     {
                                         let r = toolbar_box(
                                             ui,
                                             "ref_ai",
                                             "AI助手",
-                                            if self.ai_panel_open {
-                                                "AI助手：关闭右侧面板"
-                                            } else {
-                                                "AI助手：打开右侧面板"
-                                            },
+                                            "AI 助手 · 智能写作",
                                         );
                                         if r.clicked() {
                                             self.ai_panel_open = !self.ai_panel_open;
@@ -1330,7 +1326,7 @@ impl MarkdApp {
                                             "给选中文字插入批注 (悬停显示)",
                                             Command::Comment,
                                         ),
-                                        ("ref_toc", "目录", "插入目录 [TOC]", Command::Toc),
+                                        ("ref_toc", "目录", "目录", Command::Toc),
                                     ]
                                     .into_iter()
                                     .enumerate()
@@ -1707,7 +1703,7 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                 }
 
-                                // 「AI」页：4 个能力收进一组胶囊，全部带紫光 `.ai` 风格；
+                                // 「AI」页：4 个能力收进一组胶囊，与其它工具按钮保持同一套中性样式；
                                 // 点击打开右侧 AI 面板并提示尚未接后端（保留交互，不假执行）。
                                 if ai {
                                     group_capsule(ui, 4);

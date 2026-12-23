@@ -573,12 +573,17 @@ pub fn to_html(title: &str, source: &str, dark: bool) -> String {
             Block::Toc { .. } => {
                 out.push_str("<nav class=\"toc\"><strong>目录</strong><ul>");
                 // 与正文标题同序、同一套 id：重名标题也各跳各的段落。
+                // 目录只显示一、二级标题；三级及以下仍推进 slugger 以保证锚点一致。
                 let mut toc_slugs = markd_core_ast::anchor::Slugger::new();
                 for h in blocks.iter().filter_map(|x| x.heading()) {
+                    let slug = toc_slugs.next(&h.1);
+                    if h.0 > 2 {
+                        continue;
+                    }
                     out.push_str(&format!(
                         "<li style=\"margin-left:{}em\"><a href=\"#{}\">{}</a></li>",
                         (h.0 - 1) as usize,
-                        esc(&toc_slugs.next(&h.1)),
+                        esc(&slug),
                         esc(&h.1)
                     ));
                 }
@@ -783,10 +788,14 @@ fn block_html(b: &Block, blocks: &[Block]) -> String {
             out.push_str("<nav class=\"toc\"><strong>目录</strong><ul>");
             let mut toc_slugs = markd_core_ast::anchor::Slugger::new();
             for h in blocks.iter().filter_map(|x| x.heading()) {
+                let slug = toc_slugs.next(&h.1);
+                if h.0 > 2 {
+                    continue;
+                }
                 out.push_str(&format!(
                     "<li style=\"margin-left:{}em\"><a href=\"#{}\">{}</a></li>",
                     (h.0 - 1) as usize,
-                    esc(&toc_slugs.next(&h.1)),
+                    esc(&slug),
                     esc(&h.1)
                 ));
             }
@@ -1095,6 +1104,19 @@ mod tests {
                 "目录里缺少指向 {s} 的链接"
             );
         }
+    }
+
+    /// 目录只列一、二级标题；三级标题不进入目录，但它的 id 仍正常输出。
+    #[test]
+    fn exported_toc_lists_only_two_levels() {
+        let src = "# 一级\n\n## 二级\n\n### 三级\n\n[TOC]";
+        let h = to_html("T", src, false);
+        let toc = &h[h.find("<nav class=\"toc\">").expect("应有目录")..];
+        let toc = &toc[..toc.find("</nav>").unwrap()];
+        assert!(toc.contains("一级"), "{toc}");
+        assert!(toc.contains("二级"), "{toc}");
+        assert!(!toc.contains("三级"), "目录不应包含三级标题：{toc}");
+        assert!(h.contains("id=\"三级\""), "三级标题仍需保留锚点 id");
     }
 
     #[test]

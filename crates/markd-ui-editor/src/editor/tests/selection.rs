@@ -1,5 +1,16 @@
 use super::*;
 
+/// 静置一帧后按块号取块中点（由排版实测矩形来，避免段距/行高调整后写死坐标失效）。
+fn block_center(state: &EditorState, idx: usize) -> egui::Pos2 {
+    let (l, t, r, b) = state
+        .last_block_rects
+        .iter()
+        .find(|(i, _)| *i == idx)
+        .map(|(_, r)| *r)
+        .unwrap_or_else(|| panic!("缺少块 {idx} 的实测矩形"));
+    egui::pos2((l + r) * 0.5, (t + b) * 0.5)
+}
+
 /// 跨块选区：在渲染态块上按住拖到另一块 → 选区建立；
 /// 退格 → 两段（含中间空行）合并成一段。
 #[test]
@@ -23,8 +34,8 @@ fn cross_block_drag_select_and_delete() {
     );
 
     // 在"第二段"（渲染态块）按下并拖到"第三段"
-    let start = egui::pos2(400.0, 60.0);
-    let end = egui::pos2(400.0, 100.0);
+    let start = block_center(&state, 2);
+    let end = block_center(&state, 4);
     run_editor_frame(
         &ctx,
         &mut doc,
@@ -612,9 +623,9 @@ fn cross_block_drag_upward_keeps_endpoint() {
         vec![],
     );
 
-    // 在「第三段」（块 4, y=100）按下，向上拖到「第二段」（块 2, y=60）。
-    let start = egui::pos2(400.0, 100.0);
-    let end = egui::pos2(400.0, 60.0);
+    // 在「第三段」（块 4）按下，向上拖到「第二段」（块 2）。
+    let start = block_center(&state, 4);
+    let end = block_center(&state, 2);
     run_editor_frame(
         &ctx,
         &mut doc,
@@ -691,9 +702,9 @@ fn cross_drag_from_empty_active_block_selects_downward() {
         vec![],
     );
 
-    // 在空行（约 y=40）按下，向下拖到「第三段」（块 4, y=100）。
-    let start = egui::pos2(400.0, 40.0);
-    let end = egui::pos2(400.0, 100.0);
+    // 在空行（块 1）按下，向下拖到「第三段」（块 4）。
+    let start = block_center(&state, 1);
+    let end = block_center(&state, 4);
     run_editor_frame(
         &ctx,
         &mut doc,
@@ -832,9 +843,9 @@ fn drag_from_active_block_extends_across_blocks() {
         vec![],
     );
 
-    let start = egui::pos2(400.0, 20.0);
-    let mid = egui::pos2(400.0, 60.0);
-    let end = egui::pos2(400.0, 100.0);
+    let start = block_center(&state, 0);
+    let mid = block_center(&state, 2);
+    let end = block_center(&state, 4);
     // 在编辑态块上按下
     run_editor_frame(
         &ctx,
@@ -907,8 +918,8 @@ fn drag_ending_on_active_block_extends_selection() {
         vec![],
     );
 
-    let start = egui::pos2(400.0, 20.0);
-    let end = egui::pos2(400.0, 100.0);
+    let start = block_center(&state, 0);
+    let end = block_center(&state, 4);
     run_editor_frame(
         &ctx,
         &mut doc,

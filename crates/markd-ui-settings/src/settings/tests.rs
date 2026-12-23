@@ -655,17 +655,29 @@ fn obs_form_shows_huawei_fields_instead_of_the_other_platforms() {
     assert!(find_y(&v, "桶名").is_none(), "火山的标签不是桶名");
 }
 
-/// 外观页按参考页只保留三项：主题分段、强调色圆点、紧凑工具栏开关。
+/// 外观页按参考页有四项：主题分段、导航窗格三态、强调色圆点、紧凑工具栏开关。
 #[test]
 fn appearance_tab_has_theme_accent_and_compact_rows() {
     let mut cfg = Config::default();
     let shapes = render_whole_page(Page::Appearance, &mut cfg);
     let ts = texts(&shapes);
-    for name in ["主题", "强调色", "紧凑工具栏", "浅色", "深色", "跟随系统"] {
+    for name in [
+        "主题",
+        "导航窗格",
+        "强调色",
+        "紧凑工具栏",
+        "浅色",
+        "深色",
+        "跟随系统",
+        "打开",
+        "关闭",
+        "默认",
+    ] {
         assert!(ts.iter().any(|t| t == name), "外观页缺少「{name}」：{ts:?}");
     }
     for desc in [
         "界面明暗，可跟随系统外观。",
+        "控制左侧文档大纲的显示状态；「打开」始终展开，「关闭」始终收起，「默认」按新建/拖入文件偏好决定并默认收起。",
         "用于选中态、开关与主要按钮。",
         "减小按钮间距，一屏显示更多工具。",
     ] {
@@ -697,6 +709,28 @@ fn appearance_theme_segmented_writes_config() {
     h.frame(&mut s, &mut cfg, click);
     h.frame(&mut s, &mut cfg, Vec::new());
     assert!(cfg.theme_follow_system, "点「跟随系统」应打开跟随位");
+}
+
+/// 导航窗格三态分段：打开 / 关闭 / 默认都能写入配置；默认值是「关闭」。
+#[test]
+fn appearance_outline_mode_segmented_writes_config() {
+    let mut cfg = Config::default();
+    assert_eq!(cfg.outline_mode, crate::workspace::OutlineMode::Closed);
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Appearance);
+    let mut h = Frames::new();
+    for (label, expected) in [
+        ("打开", crate::workspace::OutlineMode::Open),
+        ("默认", crate::workspace::OutlineMode::Auto),
+        ("关闭", crate::workspace::OutlineMode::Closed),
+    ] {
+        let before = h.idle(&mut s, &mut cfg, 35);
+        let click = click_at(&before, label);
+        h.frame(&mut s, &mut cfg, click);
+        h.frame(&mut s, &mut cfg, Vec::new());
+        assert_eq!(cfg.outline_mode, expected, "点「{label}」应写入对应三态");
+    }
 }
 
 /// 强调色圆点：6 个渐变圆，点第二个写入对应的 Accent 覆盖色；点回第一个清除覆盖。
@@ -1001,13 +1035,23 @@ fn settings_text_is_two_points_above_default() {
     );
 }
 
-/// 设置窗口是独立系统窗口：默认 900×600、带原生标题、可手动缩放，
-/// 最小宽度要放得下图床表单那一行（300pt 输入框 + 标签 + 左侧分类栏）。
+/// 设置窗口是独立系统窗口：默认 900×600、可手动缩放；macOS 下隐藏原生标题栏、
+/// 由窗口自己画与主题同色的标题栏，最小宽度要放得下图床表单那一行。
 #[test]
 fn settings_uses_a_resizable_native_window() {
     let b = viewport_builder();
     assert_eq!(b.title.as_deref(), Some("设置"));
     assert_eq!(b.resizable, Some(true), "窗口要能手动拉大缩小");
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(
+            b.fullsize_content_view,
+            Some(true),
+            "内容要延伸到红绿灯所在行，才能画同色自定义标题栏"
+        );
+        assert_eq!(b.titlebar_shown, Some(false), "macOS 原生标题栏应隐藏");
+        assert_eq!(b.title_shown, Some(false), "macOS 原生标题文字应隐藏");
+    }
     assert_eq!(
         b.inner_size,
         Some(egui::vec2(900.0, 600.0)),
@@ -1483,6 +1527,152 @@ fn heading_page_tabs_stepper_and_reset_update_config() {
     h.frame(&mut s, &mut cfg, ev);
     h.idle(&mut s, &mut cfg, 2);
     assert_eq!(cfg.heading_styles[1].size, 21.0, "重置此级应恢复默认");
+}
+
+/// 「段落」页：参考页四个分组 + 实时预览文案都要渲染出来。
+#[test]
+fn paragraph_page_renders_groups_controls_and_preview() {
+    let mut cfg = Config::default();
+    let shapes = render_whole_page(Page::Paragraph, &mut cfg);
+    let ts = texts(&shapes);
+    for expected in [
+        "段落",
+        "普通正文 · 修改后立即应用到全文",
+        "恢复默认",
+        "字体搭配",
+        "中文与英文可分别指定",
+        "中文字体",
+        "英文字体",
+        "尺度与间距",
+        "字号、行距与段落呼吸感",
+        "字体大小",
+        "行间距",
+        "段落间距",
+        "首行缩进",
+        "对齐与字形",
+        "对齐方向与字形修饰",
+        "对齐方式",
+        "字形样式",
+        "加粗",
+        "下划线",
+        "斜体",
+        "实时预览",
+        "改动实时同步到",
+        "右侧样张。",
+        "好的排版，让阅读自然发生。Markd 支持中英文混排。",
+        "第二段用于观察段落间距与首行缩进效果。",
+        "中",
+        "Aa",
+    ] {
+        assert!(ts.iter().any(|t| t == expected), "段落页应显示「{expected}」：{ts:?}");
+    }
+}
+
+/// 段落页控件：字形按钮、步进器、字体下拉与恢复默认都会实时写回配置。
+#[test]
+fn paragraph_controls_update_config_and_reset() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Paragraph);
+    let mut h = Frames::new();
+    let before = h.idle(&mut s, &mut cfg, 3);
+
+    // 字体大小 +0.5：15.5 → 16。
+    let px = find_pos(&before, "px").expect("字体大小单位 px");
+    let plus = px + egui::vec2(-18.0, 6.0);
+    let ev = vec![
+        egui::Event::PointerMoved(plus),
+        egui::Event::PointerButton {
+            pos: plus,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos: plus,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ];
+    h.frame(&mut s, &mut cfg, ev);
+    h.idle(&mut s, &mut cfg, 2);
+    assert_eq!(cfg.paragraph.size, 16.0, "点 + 后段落字号应加 0.5");
+
+    // 字形按钮逐个切换。
+    for (label, check) in [
+        ("加粗", 0u8),
+        ("下划线", 1u8),
+        ("斜体", 2u8),
+    ] {
+        let cur = h.idle(&mut s, &mut cfg, 1);
+        let ev = click_at(&cur, label);
+        h.frame(&mut s, &mut cfg, ev);
+        h.idle(&mut s, &mut cfg, 2);
+        let on = match check {
+            0 => cfg.paragraph.bold,
+            1 => cfg.paragraph.underline,
+            _ => cfg.paragraph.italic,
+        };
+        assert!(on, "点「{label}」应开启对应段落样式");
+    }
+
+    // 恢复默认：页头按钮（窗口左侧导航下方也有一枚同名「恢复默认」，
+    // 这里取内容区的那个）。
+    let cur = h.idle(&mut s, &mut cfg, 1);
+    let reset_pos = cur
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "恢复默认" && t.pos.x > 200.0 => {
+                Some(t.pos)
+            }
+            _ => None,
+        })
+        .expect("段落页头应有恢复默认");
+    let p = reset_pos + egui::vec2(6.0, 5.0);
+    let ev = vec![
+        egui::Event::PointerMoved(p),
+        egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ];
+    h.frame(&mut s, &mut cfg, ev);
+    h.idle(&mut s, &mut cfg, 2);
+    let d = default_paragraph_style();
+    assert_eq!(cfg.paragraph.size, d.size);
+    assert!(!cfg.paragraph.bold && !cfg.paragraph.underline && !cfg.paragraph.italic);
+}
+
+/// 段落中文字体下拉：点开后选「宋体」写入配置。
+#[test]
+fn paragraph_font_dropdown_writes_config() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Paragraph);
+    let mut h = Frames::new();
+    let before = h.idle(&mut s, &mut cfg, 3);
+    let open = click_at(&before, "阿里巴巴普惠体");
+    h.frame(&mut s, &mut cfg, open);
+    let popup = h.idle(&mut s, &mut cfg, 4);
+    let ts = texts(&popup);
+    for name in ["苹方", "宋体", "楷体", "思源宋体"] {
+        assert!(ts.iter().any(|t| t == name), "字体下拉应含 {name}：{ts:?}");
+    }
+    let pick = click_at(&popup, "宋体");
+    h.frame(&mut s, &mut cfg, pick);
+    h.idle(&mut s, &mut cfg, 2);
+    assert_eq!(cfg.paragraph.cjk, "宋体");
 }
 
 /// 字体下拉：点开中文字体下拉并选「宋体」后写入配置。

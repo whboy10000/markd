@@ -1555,12 +1555,22 @@ pub fn show_editor(
                             let caret = state.last_cursor;
                             // 上一帧的选区：行内代码被选中时用它把代码片底色换成选区色。
                             let sel = state.sel;
+                            // 「设置 → 段落」只作用于普通段落；标题 / 列表 / 引用
+                            // 仍沿用各自样式，所以这里只对 Block::Paragraph 套段落口径。
+                            let paragraph_style_opt = match block {
+                                Block::Paragraph { .. } => Some(theme.paragraph.clone()),
+                                _ => None,
+                            };
                             let mut layouter =
                                 |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-                                    let job = render::inline_job(
+                                    let base_size = paragraph_style_opt
+                                        .as_ref()
+                                        .map(|s| s.size)
+                                        .unwrap_or(theme.body);
+                                    let mut job = render::inline_job(
                                         buf.as_str(),
                                         theme,
-                                        theme.body,
+                                        base_size,
                                         theme.text,
                                         wrap,
                                         if drag_in_progress {
@@ -1570,6 +1580,9 @@ pub fn show_editor(
                                         },
                                         sel,
                                     );
+                                    if let Some(style) = paragraph_style_opt.as_ref() {
+                                        render::apply_paragraph_layout(&mut job, style, theme.text);
+                                    }
                                     ui.fonts_mut(|f| f.layout_job(job))
                                 };
                             // 代码块编辑时也走高亮排版：缓冲区是纯代码，用同一套词法着色，
@@ -2955,7 +2968,15 @@ pub fn show_editor(
                                     }
                                 } else if !editing && in_viewport && dragging {
                                     // 在渲染态非文本块上起拖：整块作为锚点。
-                                    actions.push(Action::CrossDrag(idx, 0, true));
+                                    // 必须核对「按下点」在本块内，而不是当前指针：
+                                    // 从块间留白起拖时，指针第一段路往往正好扫过空行块，
+                                    // 用当前指针会把锚点抢到空行上，漏掉上方文字块。
+                                    let over_press = ctx
+                                        .input(|i| i.pointer.press_origin())
+                                        .is_some_and(|p| resp.rect.contains(p));
+                                    if over_press {
+                                        actions.push(Action::CrossDrag(idx, 0, true));
+                                    }
                                 }
                             }
                         }
@@ -3026,6 +3047,16 @@ pub fn show_editor(
                         }
                             if quote_run {
                                 ui.add_space(1.0);
+                            } else if matches!(block, Block::Paragraph { .. })
+                                && blocks
+                                    .get(idx + 1..)
+                                    .and_then(|rest| {
+                                        rest.iter().find(|b| !matches!(b, Block::Blank { .. }))
+                                    })
+                                    .is_some_and(|b| matches!(b, Block::Paragraph { .. }))
+                            {
+                                // 普通段落接普通段落：用「设置 → 段落」里的段落间距。
+                                ui.add_space(theme.paragraph.spacing.max(0.0));
                             } else {
                                 ui.add_space(if compact { 1.0 } else { 6.0 });
                             }
@@ -3182,6 +3213,64 @@ pub fn show_editor(
                 if let Some(o) = press_atomic_owner {
                     state.cross_sel = Some((o, 0, o, 0));
                     // 与 CrossDrag(start) 一致：开始跨块选区时放弃 TextEdit 焦点。
+                    if let Some(fid) = ctx.memory(|m| m.focused()) {
+                        ctx.memory_mut(|m| m.surrender_focus(fid));
+                    }
+                }
+            }
+            // 按下点落在块间留白（更大段距 / 空行两侧的空白）时，各文本块的
+            // 行带容差都够不着它，本帧不会上报 PressCell / CrossDrag。
+            // 此时按锁定按下点就近选锚点：空白上方的文字块取块尾，下方取块首，
+            // 与拖选终点兜底同一口径；否则从留白起拖永远建立不了选区。
+            let has_press_report = actions.iter().any(|a| {
+                matches!(
+                    a,
+                    Action::PressCell(..)
+                        | Action::CrossDrag(..)
+                        | Action::TableDrag(..)
+                        | Action::ShiftClick(..)
+                )
+            });
+            if drag_happening
+                && state.cross_sel.is_none()
+                && state.press_hit.is_none()
+                && !has_press_report
+                && !over_active_edit
+                && let Some(po) = ctx.input(|i| i.pointer.press_origin())
+            {
+                let anchor_at_press = if let Some((i, _)) =
+                    all_rects.iter().find(|(_, r)| r.contains(po))
+                {
+                    Some((*i, 0))
+                } else {
+                    // 空行本身在留白里只占一条窄带，不能因为中点落进空行
+                    // 就把锚点缩到空行上；按视觉上的整段文字就近归属。
+                    let near = all_rects.iter().filter(|(i, _)| {
+                        !matches!(doc.blocks.get(*i), Some(Block::Blank { .. }))
+                    });
+                    let above = near
+                        .clone()
+                        .filter(|(_, r)| r.bottom() <= po.y)
+                        .max_by(|a, b| a.1.bottom().total_cmp(&b.1.bottom()));
+                    let below = near
+                        .clone()
+                        .filter(|(_, r)| r.top() >= po.y)
+                        .min_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+                    match (above, below) {
+                        (Some(a), Some(b)) => {
+                            if po.y - a.1.bottom() <= b.1.top() - po.y {
+                                Some((a.0, plain_len(a.0)))
+                            } else {
+                                Some((b.0, 0))
+                            }
+                        }
+                        (Some(a), None) => Some((a.0, plain_len(a.0))),
+                        (None, Some(b)) => Some((b.0, 0)),
+                        (None, None) => None,
+                    }
+                };
+                if let Some((ai, ac)) = anchor_at_press {
+                    state.cross_sel = Some((ai, ac, ai, ac));
                     if let Some(fid) = ctx.memory(|m| m.focused()) {
                         ctx.memory_mut(|m| m.surrender_focus(fid));
                     }

@@ -16,7 +16,7 @@ use crate::render::{Action, ImageCache, MindStyle};
 use crate::sidebar::{self, SideAction};
 use crate::terminal::Terminal;
 use crate::theme::{Theme, ThemeKind};
-use crate::workspace::{self, Config, FileNode};
+use crate::workspace::{self, Config, FileNode, OutlineMode};
 use egui::{self, Color32, RichText};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

@@ -2673,17 +2673,58 @@ fn opening_document_hides_leftover_file_tree_sidebar() {
     });
     assert!(!has_left_card, "打开文档后左侧不应渲染文件树侧栏外框");
 
-    // 大纲侧栏正在显示时，打开文档不动它。
+    // 三态设为「打开」时，打开文档始终展开大纲侧栏。
     let mut app2 = test_app();
     app2.home = true;
-    app2.config.show_sidebar = true;
-    app2.config.show_outline = true;
-    app2.side_tab = SideTab::Outline;
+    app2.config.outline_mode = OutlineMode::Open;
+    app2.config.show_sidebar = false;
+    app2.config.show_outline = false;
+    app2.side_tab = SideTab::Files;
     app2.open_file(path.clone());
     assert!(
-        app2.config.show_sidebar,
-        "大纲侧栏打开时，打开文档不应收起侧栏"
+        app2.config.show_sidebar && app2.config.show_outline && app2.side_tab == SideTab::Outline,
+        "「导航窗格 → 打开」时，打开文档应展开大纲侧栏"
     );
+
+    let _ = std::fs::remove_file(&path);
+}
+
+/// 导航窗格三态：默认「关闭」下新建/打开/拖入都不带出侧栏；
+/// 「打开」始终展开大纲；手动点导航窗格会把模式回写为打开/关闭。
+#[test]
+fn outline_mode_three_states_drive_sidebar_visibility() {
+    use crate::workspace::OutlineMode;
+    let path = std::env::temp_dir().join(format!("markd-outline-mode-{}.md", std::process::id()));
+    std::fs::write(&path, "# 标题\n\n正文").expect("临时文档应可写");
+
+    // 默认「关闭」：新建 + 打开都收起侧栏。
+    let mut app = test_app();
+    assert_eq!(app.config.outline_mode, OutlineMode::Closed);
+    app.config.show_sidebar = true;
+    app.config.show_outline = true;
+    app.side_tab = SideTab::Files;
+    app.new_document();
+    assert!(!app.config.show_sidebar && !app.config.show_outline);
+
+    // 设置为「打开」：新建立刻展开大纲，打开文档也保持大纲。
+    app.config.outline_mode = OutlineMode::Open;
+    app.new_document();
+    assert!(app.config.show_sidebar && app.config.show_outline);
+    assert_eq!(app.side_tab, SideTab::Outline);
+
+    // 手动点「导航窗格」收起：模式同步回写为「关闭」。
+    app.toggle_nav_pane();
+    assert!(!app.config.show_sidebar);
+    assert_eq!(app.config.outline_mode, OutlineMode::Closed);
+    // 再点一次展开：模式回写为「打开」。
+    app.toggle_nav_pane();
+    assert!(app.config.show_sidebar && app.config.show_outline);
+    assert_eq!(app.config.outline_mode, OutlineMode::Open);
+
+    // 设置为「默认」：新建/打开按默认偏好收起。
+    app.config.outline_mode = OutlineMode::Auto;
+    app.open_file(path.clone());
+    assert!(!app.config.show_sidebar && !app.config.show_outline);
 
     let _ = std::fs::remove_file(&path);
 }
