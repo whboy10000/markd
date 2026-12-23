@@ -1008,6 +1008,7 @@ pub fn show_editor(
                                             cross_sel: None,
                                             folded: &state.folded,
                                             group_tab: state.group_tab(idx),
+                                            code_wrap: state.code_wrap,
                                         };
                                         render::render_block(
                                             ui,
@@ -1708,13 +1709,36 @@ pub fn show_editor(
                                 EditKind::FrontMatter => "yaml",
                                 _ => "",
                             };
+                            // 非换行只对普通代码块 / 代码组生效；YAML Front Matter 固定折行。
+                            let code_always_wrap = matches!(edit_kind, EditKind::FrontMatter);
+                            let code_no_wrap = !state.code_wrap && !code_always_wrap;
                             let mut code_layouter =
                                 |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
                                     let mut job =
                                         render::code_job_edit(buf.as_str(), code_lang, theme);
-                                    job.wrap.max_width = wrap;
+                                    if code_no_wrap {
+                                        // `code_job_edit` 固定 `break_anywhere = true`，
+                                        // 非换行时连任意字符断行也要关掉，整行交给横向滚动。
+                                        job.wrap.max_width = f32::INFINITY;
+                                        job.wrap.break_anywhere = false;
+                                    } else {
+                                        job.wrap.max_width = wrap;
+                                        job.wrap.break_anywhere = true;
+                                    }
                                     ui.fonts_mut(|f| f.layout_job(job))
                                 };
+                            // 非换行编辑时 TextEdit 默认把内容宽度锁在 `desired_width`，长行会被
+                            // 裁在面板内、横向 ScrollArea 也拿不到溢出宽度；先量出最长行的排版宽度，
+                            // 再把 TextEdit 的 `desired_width` 撑到它（同源码模式口径）。
+                            let code_content_w = if code_no_wrap
+                                && matches!(
+                                    edit_kind,
+                                    EditKind::Code { .. } | EditKind::CodeGroup { .. }
+                                ) {
+                                code_layouter(ui, &active_buf, 0.0).size().x
+                            } else {
+                                0.0
+                            };
                             // 图表（architecture）的部分源码模式：本地图片是几千行的
                             // data:image/svg+xml;base64 单行，按视口宽度软换行会铺满屏幕。
                             // 折叠版把它压成一行摘要；text 与缓冲区逐字节一致，光标不错位。
@@ -1803,15 +1827,22 @@ pub fn show_editor(
                                 // 代码块：外层 panel_frame 提供盒子（按钮行 + 代码同盒，
                                 // 与渲染态一致），TextEdit 自身不再带底色边距。
                                 // 宽度对齐渲染态：盒子内可用宽 = page_w - 两侧边距 24。
-                                EditKind::Code { .. } => te
-                                    .font(egui::FontId::new(
+                                EditKind::Code { .. } => {
+                                    let base_w = (page_w - 24.0).max(80.0);
+                                    let w = if code_no_wrap && code_content_w > base_w {
+                                        code_content_w + 8.0
+                                    } else {
+                                        base_w
+                                    };
+                                    te.font(egui::FontId::new(
                                         theme.mono,
                                         egui::FontFamily::Monospace,
                                     ))
                                     .text_color(theme.text)
                                     .layouter(&mut code_layouter)
-                                    .desired_width((page_w - 24.0).max(80.0))
-                                    .frame(egui::Frame::NONE),
+                                    .desired_width(w)
+                                    .frame(egui::Frame::NONE)
+                                }
                                 // Front Matter：等宽 + yaml 高亮，盒子由下面单独的
                                 // 分支画成常驻功能栏 + 编辑区（同代码块）。
                                 // 关键：不要给这个分支设 return_key(None)——那正是
@@ -1827,15 +1858,22 @@ pub fn show_editor(
                                     .frame(egui::Frame::NONE)
                                     .margin(egui::Margin::ZERO),
                                 // 代码组：与代码块同款等宽高亮，只是缓冲是当前标签的代码。
-                                EditKind::CodeGroup { .. } => te
-                                    .font(egui::FontId::new(
+                                EditKind::CodeGroup { .. } => {
+                                    let base_w = (page_w - 24.0).max(80.0);
+                                    let w = if code_no_wrap && code_content_w > base_w {
+                                        code_content_w + 8.0
+                                    } else {
+                                        base_w
+                                    };
+                                    te.font(egui::FontId::new(
                                         theme.mono,
                                         egui::FontFamily::Monospace,
                                     ))
                                     .text_color(theme.text)
                                     .layouter(&mut code_layouter)
-                                    .desired_width((page_w - 24.0).max(80.0))
-                                    .frame(egui::Frame::NONE),
+                                    .desired_width(w)
+                                    .frame(egui::Frame::NONE)
+                                }
                                 EditKind::Diagram(_) => te
                                     .font(egui::FontId::new(
                                         theme.mono,
@@ -1892,6 +1930,10 @@ pub fn show_editor(
                             // 代码块编辑态：按钮行（删除/复制/语言）与代码同在一个
                             // panel_frame 盒子里，与渲染态完全一致——否则点击进入
                             // 编辑后按钮会"跳到"盒子右上方之外。
+                            //
+                            // 编辑态关闭自动换行时，正文放进横向 ScrollArea：记录视口裁剪矩形
+                            // 与滚动条上缘，供后面的选区高亮裁剪与点击判定排除滚动条。
+                            let mut code_scroll: Option<(egui::Rect, Option<f32>)> = None;
                             let (out, row_resp) = if let EditKind::Code { lang, quote } = &edit_kind
                             {
                                 let quote_level = *quote;
@@ -1909,7 +1951,7 @@ pub fn show_editor(
                                     // 外层横向布局会传染给面板内容，显式回到纵向。
                                     let fr = ui
                                         .vertical(|ui| {
-                                            render::panel_frame(theme).show(ui, |ui| {
+                                            render::code_panel_frame(theme).show(ui, |ui| {
                                                 // 功能栏：左语言 + 右操作按钮（与渲染态同款布局）
                                                 header_rect = render::code_header_frame(theme)
                                                     .show(ui, |ui| {
@@ -1988,6 +2030,10 @@ pub fn show_editor(
                                                                     copied = true;
                                                                     header_clicked = true;
                                                                 }
+                                                                    if render::code_wrap_button(ui, theme, state.code_wrap) {
+                                                                        header_clicked = true;
+                                                                        actions.push(render::Action::ToggleCodeWrap);
+                                                                    }
                                                                 },
                                                             );
                                                         });
@@ -1997,7 +2043,33 @@ pub fn show_editor(
                                                 ui.add_space(6.0);
                                                 render::code_divider(ui, theme);
                                                 ui.add_space(6.0);
-                                                te.show(ui)
+                                                if state.code_wrap {
+                                                    te.show(ui)
+                                                } else {
+                                                    ui.scope(|ui| {
+                                                        render::apply_code_scroll_style(ui, theme);
+                                                        let sc = egui::ScrollArea::horizontal()
+                                                            .id_salt((
+                                                                "code_scroll_edit",
+                                                                tab_key,
+                                                                idx,
+                                                            ))
+                                                            .auto_shrink([false, true])
+                                                            .show(ui, |ui| te.show(ui));
+                                                        let has_hscroll = sc.content_size.x
+                                                            > sc.inner_rect.width() + 0.5;
+                                                        let clip = sc
+                                                            .inner_rect
+                                                            .intersect(ui.clip_rect());
+                                                        code_scroll = Some((
+                                                            clip,
+                                                            has_hscroll
+                                                                .then_some(sc.inner_rect.bottom()),
+                                                        ));
+                                                        sc.inner
+                                                    })
+                                                    .inner
+                                                }
                                             })
                                         })
                                         .inner;
@@ -2035,6 +2107,11 @@ pub fn show_editor(
                                     // TextEdit 自己的点击交给它处理；只接管它没覆盖到的留白。
                                     && !te_rect.contains(p)
                                     && !(header_rect.contains(p) && (header_clicked || popup_open))
+                                    // 非换行时的横向滚动条不属于编辑区：拖滚动条/点滑块
+                                    // 不能顺带把焦点和光标拽到代码里。
+                                    && !code_scroll.is_some_and(|(_, bar)| {
+                                        bar.is_some_and(|bt| p.y >= bt)
+                                    })
                                     // 弹层盖在代码块上方时，点击归弹层所有，
                                     // 不能被这里当成代码区留白抢走焦点。
                                     && render::pointer_on_ui_layer(ui, p)
@@ -2072,7 +2149,7 @@ pub fn show_editor(
                                 let mut header_clicked = false;
                                 let fr = ui.vertical(|ui| {
                                     ui.set_min_width(ui.available_width());
-                                    render::panel_frame(theme).show(ui, |ui| {
+                                    render::code_panel_frame(theme).show(ui, |ui| {
                                         ui.set_min_width(ui.available_width());
                                         header_rect = render::code_header_frame(theme)
                                             .show(ui, |ui| {
@@ -2209,10 +2286,11 @@ pub fn show_editor(
                                 let tab = (*tab).min(items.len().saturating_sub(1));
                                 let mut header_rect = egui::Rect::NOTHING;
                                 let mut copied = false;
+                                let mut wrap_clicked = false;
                                 let hr = ui.horizontal(|ui| {
                                     let fr = ui
                                         .vertical(|ui| {
-                                            render::panel_frame(theme).show(ui, |ui| {
+                                            render::code_panel_frame(theme).show(ui, |ui| {
                                                 // 功能栏：左侧语言标签，右侧与代码块同款按钮。
                                                 header_rect = render::code_header_frame(theme)
                                                     .show(ui, |ui| {
@@ -2305,6 +2383,16 @@ pub fn show_editor(
                                                                     {
                                                                         copied = true;
                                                                     }
+                                                                    if render::code_wrap_button(
+                                                                        ui,
+                                                                        theme,
+                                                                        state.code_wrap,
+                                                                    ) {
+                                                                        wrap_clicked = true;
+                                                                        actions.push(
+                                                                            render::Action::ToggleCodeWrap,
+                                                                        );
+                                                                    }
                                                                     if let Some(l) = render::language_combo(
                                                                         ui,
                                                                         (
@@ -2325,7 +2413,36 @@ pub fn show_editor(
                                                 ui.add_space(6.0);
                                                 render::code_divider(ui, theme);
                                                 ui.add_space(6.0);
-                                                te.show(ui)
+                                                if state.code_wrap {
+                                                    te.show(ui)
+                                                } else {
+                                                    ui.scope(|ui| {
+                                                        render::apply_code_scroll_style(
+                                                            ui, theme,
+                                                        );
+                                                        let sc = egui::ScrollArea::horizontal()
+                                                            .id_salt((
+                                                                "code_group_scroll_edit",
+                                                                tab_key,
+                                                                idx,
+                                                            ))
+                                                            .auto_shrink([false, true])
+                                                            .show(ui, |ui| te.show(ui));
+                                                        let has_hscroll = sc.content_size.x
+                                                            > sc.inner_rect.width() + 0.5;
+                                                        let clip = sc
+                                                            .inner_rect
+                                                            .intersect(ui.clip_rect());
+                                                        code_scroll = Some((
+                                                            clip,
+                                                            has_hscroll.then_some(
+                                                                sc.inner_rect.bottom(),
+                                                            ),
+                                                        ));
+                                                        sc.inner
+                                                    })
+                                                    .inner
+                                                }
                                             })
                                         })
                                         .inner;
@@ -2345,13 +2462,18 @@ pub fn show_editor(
                                 let header_clicked = group_tab_switch.is_some()
                                     || group_lang_change.is_some()
                                     || group_add_tab
-                                    || group_remove_tab;
+                                    || group_remove_tab
+                                    || wrap_clicked;
                                 if let Some(p) = ui.input(|i| i.pointer.interact_pos())
                                     && ui.input(|i| i.pointer.primary_clicked())
                                     && code_row.rect.contains(p)
                                     && !te_rect.contains(p)
                                     && !(header_rect.contains(p)
                                         && (header_clicked || popup_open))
+                                    // 与代码块一致：非换行时的横向滚动条不属于编辑区。
+                                    && !code_scroll.is_some_and(|(_, bar)| {
+                                        bar.is_some_and(|bt| p.y >= bt)
+                                    })
                                     && render::pointer_on_ui_layer(ui, p)
                                 {
                                     let had_focus = fr.inner.response.response.has_focus();
@@ -2777,7 +2899,16 @@ pub fn show_editor(
                                         theme.selection,
                                     );
                                     if !shapes.is_empty() {
-                                        ui.painter().add(egui::Shape::Vec(shapes));
+                                        match code_scroll {
+                                            Some((clip, _)) => {
+                                                ui.painter()
+                                                    .with_clip_rect(clip)
+                                                    .add(egui::Shape::Vec(shapes));
+                                            }
+                                            None => {
+                                                ui.painter().add(egui::Shape::Vec(shapes));
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -2919,9 +3050,18 @@ pub fn show_editor(
                                         Some(slot) => {
                                             ui.painter().set(slot, egui::Shape::Vec(shapes));
                                         }
-                                        None => {
-                                            ui.painter().add(egui::Shape::Vec(shapes));
-                                        }
+                                        None => match code_scroll {
+                                            // 非换行代码编辑区：选区高亮按内容视口裁剪，
+                                            // 横向滚动时不会伸到面板外或盖住滚动条。
+                                            Some((clip, _)) => {
+                                                ui.painter()
+                                                    .with_clip_rect(clip)
+                                                    .add(egui::Shape::Vec(shapes));
+                                            }
+                                            None => {
+                                                ui.painter().add(egui::Shape::Vec(shapes));
+                                            }
+                                        },
                                     }
                                 }
                             }
@@ -3032,6 +3172,7 @@ pub fn show_editor(
                                 cross_sel: state.cross_sel,
                                 folded: &state.folded,
                                 group_tab: state.group_tab(idx),
+                                code_wrap: state.code_wrap,
                             };
                             render::render_block(ui, idx, block, &mut env, focus_mode)
                         };

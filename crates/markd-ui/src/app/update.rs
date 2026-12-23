@@ -454,6 +454,7 @@ impl eframe::App for MarkdApp {
                 self.editor.pointer_guard = guard;
                 self.editor.table_bar_hidden = !self.config.table_quick_bar;
                 self.editor.table_tab_nav_off = !self.config.table_tab_nav;
+                self.editor.code_wrap = self.config.code_wrap;
                 self.editor.blank_marker_hidden = !self.config.show_blank_line_marker;
                 let ev = editor::show_editor(
                     ui,
@@ -680,6 +681,12 @@ impl eframe::App for MarkdApp {
                     self.config.table_quick_bar = v;
                     self.editor.table_bar_hidden = !v;
                     crate::render::set_table_bar_visible(&ctx, v);
+                    self.config.save();
+                    ctx.request_repaint();
+                }
+                Action::ToggleCodeWrap => {
+                    self.config.code_wrap = !self.config.code_wrap;
+                    self.editor.code_wrap = self.config.code_wrap;
                     self.config.save();
                     ctx.request_repaint();
                 }

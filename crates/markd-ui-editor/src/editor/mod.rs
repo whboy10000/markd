@@ -157,6 +157,8 @@ pub struct EditorState {
     pub table_bar_hidden: bool,
     /// 单元格 Tab 导航是否关闭（由 app 从 Config.table_tab_nav 注入）。
     pub table_tab_nav_off: bool,
+    /// 代码块 / 代码组是否自动换行（由 app 从 Config.code_wrap 注入）。
+    pub code_wrap: bool,
     /// 上一帧是否有表格单元格持有键盘焦点（Tab/Enter 导航只在此时接管）。
     pub table_keyboard_focus: bool,
     /// 下一次聚焦表格单元格时全选其内容（Tab / Enter / 插入行列后）。

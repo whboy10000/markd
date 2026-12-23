@@ -7,6 +7,7 @@ mod all_templates;
 mod attachment;
 mod block;
 mod code_chip;
+mod code_wrap;
 mod diagram;
 mod html_embed;
 mod inline;

@@ -40,6 +40,7 @@ fn timeline_template_is_rendered_not_raw_code() {
                     cross_sel: None,
                     folded: &folded,
                     group_tab: 0,
+                    code_wrap: false,
                 };
                 let _ = render_block(ui, 0, &block, &mut env, false);
             });

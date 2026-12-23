@@ -147,6 +147,11 @@ const SEARCH: &[(&str, &str, Page)] = &[
     ("输入括号/引号时自动补全", "自动配对 括号", Page::Editor),
     ("显示行号栏", "行号 源码", Page::Editor),
     (
+        "代码自动换行",
+        "代码 块 代码组 换行 折行 wrap 滚动",
+        Page::Editor,
+    ),
+    (
         "表格快捷工具条",
         "表格 工具条 快捷操作 齿轮 开关",
         Page::Editor,
@@ -4446,6 +4451,14 @@ impl Settings {
                     "在最新空行的左侧显示紫色小圆点，方便看清当前正在编辑哪一行。",
                     focus,
                     &mut cfg.show_blank_line_marker,
+                );
+                changed |= bool_row(
+                    ui,
+                    theme,
+                    "代码自动换行",
+                    "开启后，代码块与代码组里的长行在容器内折行；关闭时长行保持单行并横向滚动。",
+                    focus,
+                    &mut cfg.code_wrap,
                 );
                 section(ui, theme, "表格", "");
                 changed |= bool_row(

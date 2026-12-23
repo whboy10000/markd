@@ -38,6 +38,7 @@ fn image_preview_is_capped_to_viewport() {
                     cross_sel: None,
                     folded: &folded,
                     group_tab: 0,
+                    code_wrap: false,
                 };
                 for (i, url) in ["tall.png", "small.png"].iter().enumerate() {
                     let block = Block::Paragraph {

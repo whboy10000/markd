@@ -141,6 +141,95 @@ pub fn language_combo(
     picked
 }
 
+/// 用线段自绘 lucide `wrap-text` 图标：顶部一条长横线、中间一条先向右再回折
+/// 的半圆弯箭头、底部一条短横线。尺寸随按钮缩放，不依赖图标字体。
+fn paint_wrap_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let s = rect.width().min(rect.height());
+    let k = s * 0.62 / 18.0;
+    let c = rect.center();
+    let pt = |x: f32, y: f32| -> Pos2 { Pos2::new(c.x + (x - 12.0) * k, c.y + (y - 13.0) * k) };
+    let stroke = Stroke::new((s * 0.075).clamp(1.35, 2.0), color);
+    // 上下两条独立横线（底部只到 x=10，给回折箭头留出缺口）。
+    painter.line_segment([pt(3.0, 6.0), pt(21.0, 6.0)], stroke);
+    painter.line_segment([pt(3.0, 18.0), pt(10.0, 18.0)], stroke);
+    // 中间主干 + 半径 3 的 U 形回弯（圆心 (15,15)：从正上方绕到正下方）。
+    let mut mid = Vec::with_capacity(18);
+    mid.push(pt(3.0, 12.0));
+    mid.push(pt(15.0, 12.0));
+    let steps = 12usize;
+    for i in 1..=steps {
+        let t = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / steps as f32;
+        mid.push(pt(15.0 + 3.0 * t.cos(), 15.0 + 3.0 * t.sin()));
+    }
+    mid.push(pt(14.0, 18.0));
+    painter.add(egui::Shape::line(mid, stroke));
+    // 向左的箭头尖：从回折线末端 (14,18) 分别连到 (16,16) / (16,20)。
+    painter.add(egui::Shape::line(
+        vec![pt(16.0, 16.0), pt(14.0, 18.0), pt(16.0, 20.0)],
+        stroke,
+    ));
+}
+
+/// 代码块 / 代码组功能栏的「自动换行」切换按钮。
+///
+/// 激活态用强调色浅底 + 描边 + 高亮图标，非激活态只有悬停淡底与弱化图标；
+/// 带无障碍选中态（`WidgetInfo::selected`）与「自动换行」tooltip。返回是否被点击。
+pub fn code_wrap_button(ui: &mut egui::Ui, theme: &Theme, active: bool) -> bool {
+    let size = (theme.body * 1.35).clamp(22.0, 30.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), Sense::click());
+    let hovered = resp.hovered();
+    let down = resp.is_pointer_button_down_on();
+    let bg = if active {
+        theme.accent.gamma_multiply(if down {
+            0.30
+        } else if hovered {
+            0.22
+        } else {
+            0.16
+        })
+    } else if hovered {
+        theme.dim.gamma_multiply(if down { 0.22 } else { 0.12 })
+    } else {
+        Color32::TRANSPARENT
+    };
+    if bg != Color32::TRANSPARENT {
+        ui.painter().rect_filled(rect, 6.0, bg);
+    }
+    if active {
+        ui.painter().rect_stroke(
+            rect,
+            6.0,
+            Stroke::new(1.0, theme.accent.gamma_multiply(0.55)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let icon_color = if active {
+        theme.accent
+    } else if hovered {
+        theme.text
+    } else {
+        theme.dim
+    };
+    paint_wrap_icon(ui.painter(), rect, icon_color);
+    let resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("自动换行");
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::accesskit::Role::Button, true, active, "自动换行")
+    });
+    #[cfg(any(test, feature = "test-support"))]
+    if let Ok(mut trace) = WRAP_TRACE.lock() {
+        trace.push((rect, active, resp.clicked(), std::thread::current().id()));
+    }
+    resp.clicked()
+}
+
+/// 测试支持：`code_wrap_button` 每帧记录（按钮矩形, 当前是否激活, 本帧是否被点, 线程）。
+/// 供真实帧测试定位点击坐标；只取本线程写入的记录，避免并行测试串扰。
+#[cfg(any(test, feature = "test-support"))]
+pub static WRAP_TRACE: std::sync::Mutex<Vec<(egui::Rect, bool, bool, std::thread::ThreadId)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// 测试支持：language_combo 每帧记录（按钮矩形, popup id, 本帧是否被点, 弹层是否开）。
 /// 供真实帧测试定位点击坐标与断言弹层状态。仅测试构建存在。
 #[cfg(any(test, feature = "test-support"))]

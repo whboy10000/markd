@@ -28,6 +28,7 @@ fn code_block_renders_with_copy_button() {
             cross_sel: None,
             folded: &folded,
             group_tab: 0,
+            code_wrap: false,
         };
         let _ = render_block(ui, 0, &block, &mut env, false);
         assert!(actions.is_empty(), "未点击时不应产生 action");
@@ -60,6 +61,7 @@ fn architecture_block_renders_from_fence() {
             cross_sel: None,
             folded: &folded,
             group_tab: 0,
+            code_wrap: false,
         };
         let _ = render_block(ui, 0, &block, &mut env, false);
         assert!(actions.is_empty(), "未点击时不应产生 action");
@@ -113,6 +115,7 @@ fn folded_code_block_renders_collapsed() {
                         cross_sel: None,
                         folded: &set,
                         group_tab: 0,
+                        code_wrap: false,
                     };
                     height = render_block(ui, 0, &block, &mut env, false).rect.height();
                 });
@@ -169,6 +172,7 @@ fn code_block_fold_button_clickable() {
                         cross_sel: None,
                         folded: &folded,
                         group_tab: 0,
+                        code_wrap: false,
                     };
                     let _ = render_block(ui, 0, &block, &mut env, false);
                 });
@@ -215,6 +219,7 @@ fn code_block_fold_button_clickable() {
                         cross_sel: None,
                         folded: &folded,
                         group_tab: 0,
+                        code_wrap: false,
                     };
                     let _ = render_block(ui, 0, &block, &mut env, false);
                 });
@@ -247,6 +252,7 @@ fn code_block_fold_button_clickable() {
                         cross_sel: None,
                         folded: &folded,
                         group_tab: 0,
+                        code_wrap: false,
                     };
                     let _ = render_block(ui, 0, &block, &mut env, false);
                 });
@@ -301,6 +307,7 @@ fn diagram_fold_button_does_not_activate_block() {
                         cross_sel: None,
                         folded: &folded,
                         group_tab: 0,
+                        code_wrap: false,
                     };
                     let _ = render_block(ui, 0, &block, &mut env, false);
                 });
@@ -348,6 +355,7 @@ fn diagram_fold_button_does_not_activate_block() {
                         cross_sel: None,
                         folded: &folded,
                         group_tab: 0,
+                        code_wrap: false,
                     };
                     let resp = render_block(ui, 0, &block, &mut env, false);
                     block_clicked = resp.clicked();
@@ -381,6 +389,7 @@ fn diagram_fold_button_does_not_activate_block() {
                         cross_sel: None,
                         folded: &folded,
                         group_tab: 0,
+                        code_wrap: false,
                     };
                     let resp = render_block(ui, 0, &block, &mut env, false);
                     block_clicked = resp.clicked();
@@ -439,6 +448,7 @@ fn diagram_delete_button_requests_confirm() {
                         cross_sel: None,
                         folded: &folded,
                         group_tab: 0,
+                        code_wrap: false,
                     };
                     let _ = render_block(ui, 0, &block, &mut env, false);
                 });
@@ -483,6 +493,7 @@ fn diagram_delete_button_requests_confirm() {
                         cross_sel: None,
                         folded: &folded,
                         group_tab: 0,
+                        code_wrap: false,
                     };
                     let resp = render_block(ui, 0, &block, &mut env, false);
                     block_clicked |= resp.clicked();
@@ -545,6 +556,7 @@ fn panel_frame(
                     cross_sel: None,
                     folded: &folded,
                     group_tab: 0,
+                    code_wrap: false,
                 };
                 let _ = render_block(ui, 0, block, &mut env, false);
             });
@@ -598,6 +610,7 @@ fn render_texts_and_rects(block: &Block) -> (Vec<String>, Vec<(egui::Color32, eg
                     cross_sel: None,
                     folded: &folded,
                     group_tab: 0,
+                    code_wrap: false,
                 };
                 let _ = render_block(ui, 0, block, &mut env, false);
             });

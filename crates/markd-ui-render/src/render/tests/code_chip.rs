@@ -248,6 +248,7 @@ fn heading_style_is_consumed_by_rendering() {
                     cross_sel: None,
                     folded: &folded,
                     group_tab: 0,
+                    code_wrap: false,
                 };
                 for (i, b) in blocks.iter().enumerate() {
                     let _ = render_block(ui, i, b, &mut env, false);
@@ -338,6 +339,7 @@ fn paragraph_style_is_consumed_by_rendering() {
                     cross_sel: None,
                     folded: &folded,
                     group_tab: 0,
+                    code_wrap: false,
                 };
                 for (i, b) in blocks.iter().enumerate() {
                     let _ = render_block(ui, i, b, &mut env, false);

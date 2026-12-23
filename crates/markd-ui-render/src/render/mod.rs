@@ -67,4 +67,6 @@ pub struct RenderEnv<'a> {
     pub folded: &'a HashSet<usize>,
     /// 代码组当前显示的标签下标（由编辑器状态传入，越界时钳到最后一个）。
     pub group_tab: usize,
+    /// 代码块 / 代码组是否自动换行（全局偏好，由配置注入）。
+    pub code_wrap: bool,
 }

@@ -9,6 +9,49 @@ pub fn panel_frame(theme: &Theme) -> egui::Frame {
         .inner_margin(12.0)
 }
 
+/// 代码块 / 代码组专用面板：在通用面板底色上补一圈细边与大圆角，
+/// 与图表等共用 `panel_frame` 的块区分开（只动代码块外观，不波及其它块）。
+pub fn code_panel_frame(theme: &Theme) -> egui::Frame {
+    egui::Frame::NONE
+        .fill(theme.code_bg)
+        .stroke(egui::Stroke::new(1.0, theme.border))
+        .corner_radius(10.0)
+        .inner_margin(12.0)
+}
+
+/// 代码块 / 代码组「不自动换行」时的横向滚动条样式。
+///
+/// 编辑区外层把 egui 自带的滚动条透明度全压成 0（由编辑器自绘悬浮条），
+/// 子级 ScrollArea 会继承那套设置；所以代码区在自己的 scope 里恢复一条
+/// 悬浮滚动条：只在内容真的横向溢出时出现，占内容下方 8px 不遮住代码，
+/// 滑块用主题色（`foreground_color = true` 读 `fg_stroke.color`）。
+pub fn apply_code_scroll_style(ui: &mut egui::Ui, theme: &Theme) {
+    let s = &mut ui.spacing_mut().scroll;
+    s.floating = true;
+    s.bar_width = 8.0;
+    s.floating_width = 4.0;
+    s.floating_allocated_width = 8.0;
+    s.bar_inner_margin = 0.0;
+    s.bar_outer_margin = 0.0;
+    s.handle_min_length = 24.0;
+    s.foreground_color = true;
+    s.dormant_background_opacity = 0.0;
+    s.active_background_opacity = 0.0;
+    s.interact_background_opacity = 0.0;
+    s.dormant_handle_opacity = 0.45;
+    s.active_handle_opacity = 0.65;
+    s.interact_handle_opacity = 0.95;
+    s.fade.strength = 0.0;
+    let v = &mut ui.visuals_mut().widgets;
+    v.inactive.fg_stroke.color = theme.dim;
+    v.hovered.fg_stroke.color = theme.dim.lerp_to_gamma(theme.text, 0.55);
+    v.active.fg_stroke.color = theme.text;
+    let radius = egui::CornerRadius::same(4);
+    v.inactive.corner_radius = radius;
+    v.hovered.corner_radius = radius;
+    v.active.corner_radius = radius;
+}
+
 /// 代码块功能栏与代码区之间的细分隔线。
 pub fn code_divider(ui: &mut egui::Ui, theme: &Theme) {
     let (rect, _) =
@@ -60,8 +103,9 @@ pub fn front_matter_fence_below(
 pub fn code_header_frame(theme: &Theme) -> egui::Frame {
     egui::Frame::NONE
         .fill(theme.code_header)
-        .corner_radius(4.0)
-        .inner_margin(egui::Margin::symmetric(8, 4))
+        .stroke(egui::Stroke::new(1.0, theme.border))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(10, 5))
 }
 
 /// 叠在「不透明面板内容之上」的选区底色。

@@ -988,6 +988,109 @@ fn every_platform_help_text_has_no_double_space_runs() {
     }
 }
 
+/// 设置 → 编辑器：提供「代码自动换行」开关与说明，点开关能翻转配置。
+#[test]
+fn editor_tab_has_code_wrap_toggle() {
+    let mut cfg = Config::default();
+    let shapes = render_whole_page(Page::Editor, &mut cfg);
+    assert!(
+        find_y(&shapes, "代码自动换行").is_some(),
+        "编辑器设置应包含代码自动换行开关"
+    );
+    assert!(
+        find_pos(
+            &shapes,
+            "开启后，代码块与代码组里的长行在容器内折行；关闭时长行保持单行并横向滚动。"
+        )
+        .is_some(),
+        "代码自动换行应有说明文字"
+    );
+}
+
+/// 取某行文字旁边最近的那个开关轨道。带说明的布尔行比单行开关高，
+/// 开关中心在标题下方约 30pt；相邻行间距约 72pt，取最近且在半行距内即可。
+fn switch_near(shapes: &[egui::epaint::ClippedShape], label_y: f32) -> Option<egui::Rect> {
+    switch_rects(shapes)
+        .into_iter()
+        .filter(|r| (r.center().y - label_y).abs() < 36.0)
+        .min_by(|a, b| {
+            (a.center().y - label_y)
+                .abs()
+                .total_cmp(&(b.center().y - label_y).abs())
+        })
+}
+
+fn click_events(p: Pos2) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(p),
+        egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ]
+}
+
+/// 点击「代码自动换行」行的开关：默认关 → 点一下开 → 再点恢复关。
+#[test]
+fn code_wrap_switch_flips_config() {
+    let mut cfg = Config::default();
+    assert!(!cfg.code_wrap, "自动换行默认关闭");
+    let mut s = Settings {
+        open: true,
+        page: Some(Page::Editor),
+        ..Default::default()
+    };
+    let mut h = Frames::new();
+    let desc = "开启后，代码块与代码组里的长行在容器内折行；关闭时长行保持单行并横向滚动。";
+    // 用说明文字定位这一行的开关（带说明的布尔行开关中心在标题下方约一行半）。
+    let locate = |frame: &[egui::epaint::ClippedShape]| -> Option<egui::Rect> {
+        find_y(frame, desc).and_then(|y| switch_near(frame, y))
+    };
+
+    let mut frame = h.idle(&mut s, &mut cfg, 1);
+    let mut rect = None;
+    for _ in 0..40 {
+        if let Some(r) = locate(&frame) {
+            rect = Some(r);
+            break;
+        }
+        frame = h.frame(
+            &mut s,
+            &mut cfg,
+            scroll_down(Pos2::new(600.0, 300.0), 120.0),
+        );
+    }
+    let mut rect = rect.expect("滚到编辑器页下方应能看到「代码自动换行」这一行");
+    // 滚轮带平滑惯性：等画面稳定再点，否则点击帧里内容仍在移动会点空。
+    for _ in 0..60 {
+        frame = h.frame(&mut s, &mut cfg, Vec::new());
+        let now = locate(&frame).expect("惯性停下后该行应仍在视口内");
+        if (now.center().y - rect.center().y).abs() < 0.01 {
+            rect = now;
+            break;
+        }
+        rect = now;
+    }
+    h.frame(&mut s, &mut cfg, click_events(rect.center()));
+    h.frame(&mut s, &mut cfg, Vec::new());
+    assert!(cfg.code_wrap, "点开关应把代码自动换行翻成开");
+
+    // 点击后重新定位同一行开关（位置可能随动画微移）再点一下。
+    let frame = h.idle(&mut s, &mut cfg, 8);
+    let rect = locate(&frame).expect("开关后该行应仍在视口内");
+    h.frame(&mut s, &mut cfg, click_events(rect.center()));
+    h.frame(&mut s, &mut cfg, Vec::new());
+    assert!(!cfg.code_wrap, "再点一下应恢复关闭");
+}
+
 /// 编辑器设置里应提供「显示行号栏」开关（用户可自行关闭行号）。
 #[test]
 fn editor_tab_has_line_number_toggle() {

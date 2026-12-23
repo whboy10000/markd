@@ -30,6 +30,7 @@ fn table_resizes_with_available_width() {
             cross_sel: None,
             folded: &folded,
             group_tab: 0,
+            code_wrap: false,
         };
         let resp = render_block(ui, 0, &block, &mut env, false);
         let w = resp.rect.width();
@@ -92,6 +93,7 @@ fn clicking_link_requires_command_or_ctrl() {
                             cross_sel: None,
                             folded: &folded,
                             group_tab: 0,
+                            code_wrap: false,
                         };
                         rect = render_block(ui, 0, &link, &mut env, false).rect;
                     });
@@ -178,6 +180,7 @@ fn clicking_text_places_caret() {
                         cross_sel: None,
                         folded: &folded,
                         group_tab: 0,
+                        code_wrap: false,
                     };
                     rect = render_block(ui, 0, block, &mut env, false).rect;
                 });
@@ -260,6 +263,7 @@ fn clicking_row_blank_places_caret_at_line_end() {
                         cross_sel: None,
                         folded: &folded,
                         group_tab: 0,
+                        code_wrap: false,
                     };
                     rect = render_block(ui, 0, block, &mut env, false).rect;
                 });
@@ -338,6 +342,7 @@ fn table_text_matches_body_size_and_contrast_is_crisper() {
                     cross_sel: None,
                     folded: &folded,
                     group_tab: 0,
+                    code_wrap: false,
                 };
                 let _ = render_block(ui, 0, &block, &mut env, false);
             });

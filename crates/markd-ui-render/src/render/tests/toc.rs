@@ -61,6 +61,7 @@ fn toc_frame(
                     cross_sel: None,
                     folded: &folded,
                     group_tab: 0,
+                    code_wrap: false,
                 };
                 let r = render_block(ui, 0, &block, &mut env, false);
                 card = r.rect;

@@ -264,6 +264,9 @@ pub struct Config {
     /// 表格单元格 Tab / Shift+Tab 导航。
     #[serde(default = "default_true")]
     pub table_tab_nav: bool,
+    /// 代码块 / 代码组自动换行：开启时长行在容器内折行，关闭时横向滚动。
+    #[serde(default)]
+    pub code_wrap: bool,
     #[serde(default)]
     pub auto_number_heading: bool,
     #[serde(default)]
@@ -496,6 +499,7 @@ impl Default for Config {
             footnote_enabled: true,
             table_quick_bar: true,
             table_tab_nav: true,
+            code_wrap: false,
             auto_number_heading: false,
             confirm_on_exit: false,
             heading_styles: default_heading_styles(),
@@ -1288,6 +1292,26 @@ mod tests {
         );
         // 旧配置没有颜色覆盖字段，应安全地得到空覆盖（跟随主题默认色）。
         assert!(c.color_overrides.is_empty());
+        // 旧配置缺自动换行字段：默认关闭（保持单行横向滚动）。
+        assert!(!c.code_wrap, "老配置缺 code_wrap 应默认关闭");
+        assert!(!Config::default().code_wrap, "全新配置默认关闭自动换行");
+    }
+
+    /// 自动换行偏好序列化往返：开启后保存再读取仍是开启，缺字段回退默认关闭。
+    #[test]
+    fn code_wrap_config_roundtrips() {
+        let mut c = Config::default();
+        assert!(!c.code_wrap);
+        c.code_wrap = true;
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(
+            json.contains("\"code_wrap\":true"),
+            "序列化应写出 code_wrap：{json}"
+        );
+        let back: Config = serde_json::from_str(&json).unwrap();
+        assert!(back.code_wrap, "往返后应保持自动换行开启");
+        let legacy: Config = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.code_wrap, "缺字段时应回退为默认关闭");
     }
 
     #[test]

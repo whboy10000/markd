@@ -91,6 +91,7 @@ fn cross_sel_highlight_covers_last_char_and_sits_behind_text() {
                     cross_sel: Some((0, 0, 0, 5)),
                     folded: &folded,
                     group_tab: 0,
+                    code_wrap: false,
                 };
                 let _ = render_block(ui, 0, &block, &mut env, false);
             });

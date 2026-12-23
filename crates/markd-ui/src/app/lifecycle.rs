@@ -377,6 +377,7 @@ impl MarkdApp {
         self.editor.auto_pair = self.config.auto_pair;
         self.editor.table_bar_hidden = !self.config.table_quick_bar;
         self.editor.table_tab_nav_off = !self.config.table_tab_nav;
+        self.editor.code_wrap = self.config.code_wrap;
         self.editor.blank_marker_hidden = !self.config.show_blank_line_marker;
         crate::render::set_table_bar_visible(ctx, self.config.table_quick_bar);
         // 下划线按钮 U 图标的底线颜色跟着设置走。

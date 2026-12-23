@@ -199,6 +199,7 @@ fn frame(
                     cross_sel: None,
                     folded: &folded,
                     group_tab: 0,
+                    code_wrap: false,
                 };
                 let _ = render_block(ui, 0, block, &mut env, false);
             });

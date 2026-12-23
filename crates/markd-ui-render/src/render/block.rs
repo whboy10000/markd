@@ -28,19 +28,22 @@ fn draw_architecture(
     ArchitectureCanvas::draw_readonly(ui, &graph, &style, egui::vec2(width, height))
 }
 
-/// 代码面板的操作按钮（折叠 / 删除 / 复制），从右往左排。
+/// 代码面板的操作按钮（折叠 / 删除 / 复制 / 自动换行），从右往左排。
 /// 普通代码块把它们画在功能栏那一行，YAML Front Matter 画在悬停浮现的悬浮条里，
-/// 两处行为完全一致。返回是否点了「复制」。
+/// 两处行为完全一致。`show_wrap = false` 时（YAML Front Matter）不画换行按钮。
+/// 返回是否点了「复制」。
 fn panel_buttons(
     ui: &mut egui::Ui,
     theme: &Theme,
     env: &mut RenderEnv<'_>,
     idx: usize,
     folded: bool,
+    show_wrap: bool,
+    wrap_active: bool,
 ) -> bool {
     let mut copied = false;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        // 最右：折叠/展开；其次删除（弹确认窗）；再复制
+        // 最右：折叠/展开；其次删除（弹确认窗）；再复制；最左：自动换行
         let fold_label = if folded { "展开" } else { "折叠" };
         if ui
             .button(egui::RichText::new(fold_label).size(theme.body * 0.85))
@@ -64,9 +67,85 @@ fn panel_buttons(
             {
                 copied = true;
             }
+            if show_wrap && code_wrap_button(ui, theme, wrap_active) {
+                env.actions.push(Action::ToggleCodeWrap);
+            }
         }
     });
     copied
+}
+
+/// 代码正文的排版与滚动方式。
+struct CodeBody {
+    resp: egui::Response,
+    galley: std::sync::Arc<egui::Galley>,
+    /// 非换行模式下内容视口的裁剪矩形（屏幕坐标），用于裁剪选区 overlay。
+    clip: Option<Rect>,
+    /// 非换行模式且内容横向溢出时，悬浮滚动条所占条带的上缘（内容底边）。
+    bar_top: Option<f32>,
+}
+
+/// 排版代码正文：
+/// - `wrap = true`：按面板可用宽度折行（沿用 `layout_label`，会覆盖其 `max_width`）；
+/// - `wrap = false`：整段按无限宽排版并放进横向 `ScrollArea`，只在内容溢出时显示
+///   一条主题色悬浮滚动条；返回裁剪矩形与滚动条上缘供上层裁剪选区 / 排除滚动条点击。
+#[allow(clippy::too_many_arguments)]
+fn code_body(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    id_salt: (&'static str, usize),
+    lang: &str,
+    code: &str,
+    max_width: f32,
+    wrap: bool,
+    openness: f32,
+) -> CodeBody {
+    if wrap {
+        let (resp, galley) = ui
+            .scope(|ui| {
+                ui.set_opacity(openness);
+                layout_label(ui, code_job(code, lang, theme), max_width, Sense::hover())
+            })
+            .inner;
+        CodeBody {
+            resp,
+            galley,
+            clip: None,
+            bar_top: None,
+        }
+    } else {
+        ui.scope(|ui| {
+            apply_code_scroll_style(ui, theme);
+            ui.set_opacity(openness);
+            let sc = egui::ScrollArea::horizontal()
+                .id_salt(id_salt)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.set_opacity(openness);
+                    // `code_job` 固定 `break_anywhere = true`，非换行必须覆盖掉，
+                    // 否则长行仍会在任意字符处折断。
+                    let mut job = code_job(code, lang, theme);
+                    job.wrap.max_width = f32::INFINITY;
+                    job.wrap.break_anywhere = false;
+                    let galley = ui.fonts_mut(|f| f.layout_job(job));
+                    let resp = ui.add(
+                        egui::Label::new(egui::WidgetText::Galley(galley.clone()))
+                            .sense(Sense::hover()),
+                    );
+                    (resp, galley)
+                });
+            let (resp, galley) = sc.inner;
+            let has_hscroll = sc.content_size.x > sc.inner_rect.width() + 0.5;
+            let clip = sc.inner_rect.intersect(ui.clip_rect());
+            CodeBody {
+                resp,
+                galley,
+                clip: Some(clip),
+                bar_top: has_hscroll.then_some(sc.inner_rect.bottom()),
+            }
+        })
+        .inner
+    }
 }
 
 /// 代码块外观的面板：功能栏（语言 + 折叠 / 删除 / 复制）+ 分隔线 + 语法高亮代码区。
@@ -92,13 +171,18 @@ fn code_panel(
         0.18,
     );
     let lines = code.lines().count();
+    // YAML Front Matter 固定折行、不提供换行开关；普通代码块跟随全局偏好。
+    let show_wrap = lang_editable;
+    let wrap = env.code_wrap || !lang_editable;
     let mut copied = false;
     let mut new_lang: Option<String> = None;
     // 功能栏矩形：下面的可点击区域从功能栏下缘开始，
     // 避免整块可点后把复制/删除/折叠按钮的点击吞掉。
     let mut header_rect = Rect::NOTHING;
-    // 代码 galley 与它的起点：拖选按字符锚定、逐行画选区底色都要用（折叠态没有）。
-    let mut galley_at: Option<(std::sync::Arc<egui::Galley>, Pos2)> = None;
+    // 代码 galley、起点与裁剪矩形：拖选按字符锚定、逐行画选区底色都要用（折叠态没有）。
+    let mut galley_at: Option<(std::sync::Arc<egui::Galley>, Pos2, Option<Rect>)> = None;
+    // 非换行模式横向滚动条的上缘：命中区截到这里，避免把滚动条点击当成代码点击。
+    let mut bar_top: Option<f32> = None;
     // 引用内的代码块：左侧留出缩进 + 竖线位置，代码面板整体右移，
     // 竖线按面板实际高度画，和引用文字连成一条。
     let hr = ui.horizontal(|ui| {
@@ -109,7 +193,7 @@ fn code_panel(
         // 和代码会被并排放置、代码列被挤成一条很窄的竖条。
         let r = ui
             .vertical(|ui| {
-                panel_frame(theme).show(ui, |ui| {
+                code_panel_frame(theme).show(ui, |ui| {
                     // 功能栏：左语言 + 右操作按钮（code_header 背景色块）
                     header_rect = code_header_frame(theme)
                         .show(ui, |ui| {
@@ -128,7 +212,15 @@ fn code_panel(
                                     )
                                     .on_hover_text("YAML Front Matter 固定按 yaml 高亮");
                                 }
-                                copied |= panel_buttons(ui, theme, env, idx, folded);
+                                copied |= panel_buttons(
+                                    ui,
+                                    theme,
+                                    env,
+                                    idx,
+                                    folded,
+                                    show_wrap,
+                                    env.code_wrap,
+                                );
                             });
                         })
                         .response
@@ -145,18 +237,18 @@ fn code_panel(
                                 .color(theme.dim),
                         )
                     } else {
-                        let (code_resp, galley) = ui
-                            .scope(|ui| {
-                                ui.set_opacity(openness);
-                                layout_label(
-                                    ui,
-                                    code_job(code, lang, theme),
-                                    env.max_width,
-                                    Sense::hover(),
-                                )
-                            })
-                            .inner;
-                        galley_at = Some((galley, code_resp.rect.min));
+                        let body = code_body(
+                            ui,
+                            theme,
+                            ("code_scroll", idx),
+                            lang,
+                            code,
+                            env.max_width,
+                            wrap,
+                            openness,
+                        );
+                        bar_top = body.bar_top;
+                        galley_at = Some((body.galley, body.resp.rect.min, body.clip));
                         if openness < 1.0 {
                             ui.scope(|ui| {
                                 ui.set_opacity(1.0 - openness);
@@ -168,7 +260,7 @@ fn code_panel(
                                 );
                             });
                         }
-                        code_resp
+                        body.resp
                     }
                 })
             })
@@ -198,10 +290,14 @@ fn code_panel(
     // 空代码块的 galley 又窄又矮，只把文字 label 当点击区时，
     // 鼠标离开后再点代码区空白处命不中，看起来像「代码块不能编辑」。
     // 面板矩形仍参与 union，保证跨块拖选时为整块叠选区色。
-    let zone = Rect::from_min_max(
+    let mut zone = Rect::from_min_max(
         Pos2::new(r.response.rect.left(), header_rect.bottom()),
         r.response.rect.right_bottom(),
     );
+    // 横向滚动条在内容下方（非换行模式溢出时才有）：把它从点击/拖选命中区里切掉。
+    if let Some(bt) = bar_top {
+        zone.max.y = zone.max.y.min(bt);
+    }
     let content = ui.interact(
         zone,
         ui.scope_id().with(("code_click", idx)),
@@ -211,7 +307,7 @@ fn code_panel(
     // 锚点/终点都取指针下的那个字符，而不是整块一起选中（用户反馈的
     // 「想选一两行代码，一下子就选中该代码块所有的代码」）。
     // 从别的块拖进来不在这里上报，仍由编辑器按「整块」取端点。
-    if let Some((galley, origin)) = &galley_at {
+    if let Some((galley, origin, clip)) = &galley_at {
         let len = code.chars().count();
         let band = (zone.left(), zone.right());
         // 选区底色叠在代码之上（半透明）：面板底色不透明，垫在下面会被盖掉。
@@ -224,7 +320,17 @@ fn code_panel(
                 Some(band),
             );
             if !shapes.is_empty() {
-                ui.painter().add(egui::Shape::Vec(shapes));
+                // 非换行并横向滚动时选区会伸出视口，必须按内容视口裁剪。
+                match clip {
+                    Some(clip) => {
+                        ui.painter()
+                            .with_clip_rect(*clip)
+                            .add(egui::Shape::Vec(shapes));
+                    }
+                    None => {
+                        ui.painter().add(egui::Shape::Vec(shapes));
+                    }
+                }
             }
         }
         let anchored_here = env.cross_sel.is_some_and(|(a, ..)| a == idx);
@@ -233,11 +339,12 @@ fn code_panel(
         // `cursor_from_pos` 会钳到最近一行的字符，端点继续跟着指针走，
         // 而不是退回「块首/块尾」端点（用户看到的「选一行变成选中整块」）。
         let hit = |p: Pos2| {
+            let below_bar = bar_top.is_none_or(|bt| p.y <= bt + 0.5);
             let in_band = p.x >= band.0
                 && p.x <= band.1
                 && p.y >= zone.top() - 2.0
                 && p.y <= zone.bottom() + 2.0;
-            in_band || (anchored_here && r.response.rect.contains(p))
+            in_band || (anchored_here && below_bar && r.response.rect.contains(p))
         };
         let char_at = |p: Pos2| galley.cursor_from_pos(p - *origin).index.0.min(len);
         let pressed_now = env
@@ -812,10 +919,11 @@ pub fn render_block(
                 let mut add_tab = false;
                 let mut remove_tab = false;
                 let mut header_rect = Rect::NOTHING;
+                let mut bar_top: Option<f32> = None;
                 let hr = ui.horizontal(|ui| {
                     let r = ui
                         .vertical(|ui| {
-                            panel_frame(theme).show(ui, |ui| {
+                            code_panel_frame(theme).show(ui, |ui| {
                                 header_rect = code_header_frame(theme)
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
@@ -879,6 +987,15 @@ pub fn render_block(
                                                         {
                                                             copied = true;
                                                         }
+                                                        // 自动换行开关（与代码块同款图标按钮）。
+                                                        if code_wrap_button(
+                                                            ui,
+                                                            theme,
+                                                            env.code_wrap,
+                                                        ) {
+                                                            env.actions
+                                                                .push(Action::ToggleCodeWrap);
+                                                        }
                                                         // 语言下拉：改的是当前标签的语言。
                                                         if let Some(l) = language_combo(
                                                             ui,
@@ -905,16 +1022,18 @@ pub fn render_block(
                                             .color(theme.dim),
                                     )
                                 } else {
-                                    ui.scope(|ui| {
-                                        ui.set_opacity(openness);
-                                        wrapped_label(
-                                            ui,
-                                            code_job(&item.code, &item.lang, theme),
-                                            env.max_width,
-                                            Sense::hover(),
-                                        )
-                                    })
-                                    .inner
+                                    let body = code_body(
+                                        ui,
+                                        theme,
+                                        ("code_group_scroll", idx),
+                                        &item.lang,
+                                        &item.code,
+                                        env.max_width,
+                                        env.code_wrap,
+                                        openness,
+                                    );
+                                    bar_top = body.bar_top;
+                                    body.resp
                                 }
                             })
                         })
@@ -939,10 +1058,13 @@ pub fn render_block(
                     env.actions.push(Action::CodeGroupLang(idx, l));
                 }
                 // 代码区（功能栏以下的留白）整块可点击进入编辑，标签栏除外。
-                let zone = Rect::from_min_max(
+                let mut zone = Rect::from_min_max(
                     Pos2::new(r.response.rect.left(), header_rect.bottom()),
                     r.response.rect.right_bottom(),
                 );
+                if let Some(bt) = bar_top {
+                    zone.max.y = zone.max.y.min(bt);
+                }
                 let content = ui.interact(
                     zone,
                     ui.scope_id().with(("code_group_click", idx)),

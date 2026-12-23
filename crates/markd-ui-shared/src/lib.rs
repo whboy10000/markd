@@ -90,6 +90,8 @@ pub enum Action {
     AskDeleteTable(usize),
     /// 表格快捷工具条显示开关（齿轮浮层 / 设置页）。
     SetTableQuickBar(bool),
+    /// 代码块 / 代码组自动换行开关（全局偏好，写入配置）。
+    ToggleCodeWrap,
     /// 从表格齿轮浮层跳到主设置「编辑」页的表格分组。
     OpenTableSettings,
     /// 折叠/展开某个代码块（渲染态右上角的折叠按钮）。

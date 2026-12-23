@@ -30,6 +30,7 @@ fn render_texts(block: &Block) -> (Vec<String>, f32) {
                     cross_sel: None,
                     folded: &folded,
                     group_tab: 0,
+                    code_wrap: false,
                 };
                 let resp = render_block(ui, 0, block, &mut env, false);
                 height = resp.rect.height();
@@ -157,6 +158,7 @@ fn git_svg_snapshot() {
                     cross_sel: None,
                     folded: &folded,
                     group_tab: 0,
+                    code_wrap: false,
                 };
                 h = render_block(ui, 0, &doc.blocks[0], &mut env, false)
                     .rect
