@@ -12,16 +12,30 @@ fn esc(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// 标签的 CSS 颜色类：预设用 id，无背景用 `none`，自定义色直接写 `wiki-custom`（颜色走 inline style）。
+fn wiki_class(spec: Option<&str>) -> String {
+    match spec {
+        None => "wiki-violet".to_string(),
+        Some(s) if s == "none" => "wiki-none".to_string(),
+        Some(s) if s.starts_with('#') => format!("wiki-custom\" style=\"background:{s};color:{}", ast::parse_hex_rgb(s).map(|[r,g,b]| {
+            let l = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0;
+            if l > 0.62 { "#111827" } else { "#ffffff" }
+        }).unwrap_or("#ffffff")),
+        Some(s) => format!("wiki-{s}"),
+    }
+}
+
 /// 单个行内元素对应的「所见文本」字符数（与 `ast::inline_plain` 一致）。
 fn inline_plain_len(i: &Inline) -> usize {
     match i {
-        Inline::Text(t) | Inline::Code(t) | Inline::Math(t) | Inline::Wiki(t) => t.chars().count(),
+        Inline::Text(t) | Inline::Code(t) | Inline::Math(t) => t.chars().count(),
+        Inline::Wiki(raw) => ast::wiki_content(raw).chars().count(),
         Inline::Strong(v)
         | Inline::Emph(v)
         | Inline::Strike(v)
-        | Inline::Underline(v)
         | Inline::Highlight(v)
         | Inline::Link { label: v, .. } => v.iter().map(inline_plain_len).sum(),
+        Inline::Underline { content, .. } => content.iter().map(inline_plain_len).sum(),
         Inline::Image { alt, .. } => alt.chars().count(),
         Inline::Footnote(id) => id.chars().count(),
         Inline::Span { content, .. } => content.iter().map(inline_plain_len).sum(),
@@ -73,9 +87,10 @@ fn inline_html_range(v: &[Inline], start: usize, end: usize) -> String {
                 "<del>{}</del>",
                 inline_html_range(ch, local_lo, local_hi)
             )),
-            Inline::Underline(ch) => out.push_str(&format!(
-                "<u>{}</u>",
-                inline_html_range(ch, local_lo, local_hi)
+            Inline::Underline { color, content } => out.push_str(&format!(
+                "{}{}</u>",
+                markd_core_ast::ast::underline_open_html(color.as_deref()),
+                inline_html_range(content, local_lo, local_hi)
             )),
             Inline::Highlight(ch) => out.push_str(&format!(
                 "<mark>{}</mark>",
@@ -90,10 +105,14 @@ fn inline_html_range(v: &[Inline], start: usize, end: usize) -> String {
                 "<code class=\"math\">\\({}\\)</code>",
                 esc(slice_chars(t, local_lo, local_hi))
             )),
-            Inline::Wiki(name) => out.push_str(&format!(
-                "<span class=\"wiki\">[[{}]]</span>",
-                esc(slice_chars(name, local_lo, local_hi))
-            )),
+            Inline::Wiki(name) => {
+                let (content, spec) = ast::wiki_parts(name);
+                let cls = wiki_class(spec);
+                out.push_str(&format!(
+                    "<span class=\"wiki {cls}\">{}</span>",
+                    esc(slice_chars(content, local_lo, local_hi))
+                ));
+            }
             // 原子行内元素：只要与选区相交就完整输出。
             Inline::Image { alt, url, width } => {
                 let w = width.map(|w| format!(" width=\"{w}\"")).unwrap_or_default();
@@ -167,9 +186,9 @@ pub fn inline_markdown_range(v: &[Inline], start: usize, end: usize) -> String {
                 out.push_str(&inline_markdown_range(ch, local_lo, local_hi));
                 out.push_str("~~");
             }
-            Inline::Underline(ch) => {
-                out.push_str("<u>");
-                out.push_str(&inline_markdown_range(ch, local_lo, local_hi));
+            Inline::Underline { color, content } => {
+                out.push_str(&markd_core_ast::ast::underline_open_html(color.as_deref()));
+                out.push_str(&inline_markdown_range(content, local_lo, local_hi));
                 out.push_str("</u>");
             }
             Inline::Highlight(ch) => {
@@ -223,7 +242,11 @@ fn inline_html(v: &[Inline]) -> String {
             Inline::Strong(x) => s.push_str(&format!("<strong>{}</strong>", inline_html(x))),
             Inline::Emph(x) => s.push_str(&format!("<em>{}</em>", inline_html(x))),
             Inline::Strike(x) => s.push_str(&format!("<del>{}</del>", inline_html(x))),
-            Inline::Underline(x) => s.push_str(&format!("<u>{}</u>", inline_html(x))),
+            Inline::Underline { color, content } => s.push_str(&format!(
+                "{}{}</u>",
+                markd_core_ast::ast::underline_open_html(color.as_deref()),
+                inline_html(content)
+            )),
             Inline::Highlight(x) => s.push_str(&format!("<mark>{}</mark>", inline_html(x))),
             Inline::Code(t) => s.push_str(&format!("<code>{}</code>", esc(t))),
             Inline::Link { label, url } => {
@@ -244,7 +267,12 @@ fn inline_html(v: &[Inline]) -> String {
             }
             Inline::Math(t) => s.push_str(&format!("<code class=\"math\">\\({}\\)</code>", esc(t))),
             Inline::Wiki(name) => {
-                s.push_str(&format!("<span class=\"wiki\">[[{}]]</span>", esc(name)))
+                let (content, spec) = ast::wiki_parts(name);
+                let cls = wiki_class(spec);
+                s.push_str(&format!(
+                    "<span class=\"wiki {cls}\">{}</span>",
+                    esc(content)
+                ));
             }
             Inline::Footnote(id) => s.push_str(&format!("<sup class=\"fn\">[{}]</sup>", esc(id))),
             Inline::Break => s.push_str("<br/>"),
@@ -577,6 +605,7 @@ h1,h2,h3,h4,h5,h6{{line-height:1.3;margin:1.6em 0 .6em}}
 h1{{font-size:2em}} h2{{font-size:1.6em;padding-bottom:.3em;border-bottom:1px solid}}
 h3{{font-size:1.3em}} p{{margin:.8em 0}}
 a{{text-decoration:none}} a:hover{{text-decoration:underline}}
+u{{text-decoration-thickness:1.4px;text-underline-offset:3.5px;text-decoration-skip-ink:none}}
 code{{font-family:"SF Mono",Menlo,Consolas,monospace;padding:.15em .35em;border-radius:4px;font-size:.9em}}
 pre{{padding:16px;border-radius:8px;overflow:auto;line-height:1.5}}
 pre code{{padding:0;background:none}}
@@ -584,7 +613,7 @@ blockquote{{margin:1em 0;padding:.4em 1em;border-left:4px solid}}
 table{{border-collapse:collapse;width:100%;margin:1em 0}}
 th,td{{border:1px solid #ddd;padding:8px 12px}} th{{font-weight:600}}
 hr{{border:none;border-top:1px solid #ddd;margin:2em 0}}
-img{{max-width:100%}} .wiki{{color:#8957e5}}
+img{{max-width:100%}} .wiki{{display:inline;padding:1px 7px 2px;margin:0 1px;border-radius:7px;background:#ede9fe;color:#5b21b6;font-weight:650;font-size:.94em;letter-spacing:.1px;box-shadow:inset 0 0 0 1px rgba(91,33,182,.16)}} .wiki-violet{{background:#ede9fe;color:#5b21b6}} .wiki-blue{{background:#e0f2fe;color:#075985}} .wiki-teal{{background:#ccfbf1;color:#115e59}} .wiki-green{{background:#dcfce7;color:#166534}} .wiki-amber{{background:#fef3c7;color:#92400e}} .wiki-orange{{background:#ffedd5;color:#9a3412}} .wiki-rose{{background:#ffe4e6;color:#9f1239}} .wiki-pink{{background:#fce7f3;color:#9d174d}} .wiki-slate{{background:#e2e8f0;color:#334155}} .wiki-none{{padding:0 1px;background:transparent;color:inherit;box-shadow:none;font-weight:600}} .wiki-custom{{box-shadow:inset 0 0 0 1px rgba(17,24,39,.16)}}
 .video-embed{{position:relative;width:100%;padding-top:56.25%;margin:1em 0;background:#000;border-radius:8px;overflow:hidden}}
 .video-embed iframe{{position:absolute;left:0;top:0;width:100%;height:100%;border:0}}
 .file-embed{{display:flex;align-items:center;gap:.7em;flex-wrap:wrap;margin:1em 0;padding:.7em 1em;border:1px solid #ddd;border-radius:8px;background:rgba(127,127,127,.07)}}
@@ -1346,5 +1375,20 @@ a = 1
         // 跨块选区复制走的是另一套区间输出（inline_html_range），同样要留标签
         let sel = cross_sel_html(&blocks, (0, 0, 0, 100));
         assert!(sel.contains("甲<br/>乙"), "{sel}");
+    }
+
+    #[test]
+    fn export_keeps_underline_color_style() {
+        let h = to_html(
+            "T",
+            r##"<u style="text-decoration-color:#ef4444">红字</u>"##,
+            false,
+        );
+        assert!(
+            h.contains(r##"<u style="text-decoration-color:#ef4444">红字</u>"##),
+            "{h}"
+        );
+        let h2 = to_html("T", "<u>普通</u>", false);
+        assert!(h2.contains("<u>普通</u>"), "{h2}");
     }
 }

@@ -330,6 +330,55 @@ fn find_puhuiti_weight(files: &[(usize, PathBuf)], want: &[&str]) -> Option<Vec<
     hits.into_iter().find_map(|(_, p)| std::fs::read(p).ok())
 }
 
+/// 系统彩色 Emoji 字体候选路径（按平台）。找到哪个用哪个，找不到就退回 egui 内置黑白 emoji 字体。
+fn emoji_color_candidates() -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    {
+        &["/System/Library/Fonts/Apple Color Emoji.ttc"]
+    }
+    #[cfg(target_os = "windows")]
+    {
+        &["C:\\Windows\\Fonts\\seguiemj.ttf"]
+    }
+    #[cfg(target_os = "linux")]
+    {
+        &[
+            "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+            "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+            "/usr/share/fonts/google-noto-emoji/NotoColorEmoji.ttf",
+            "/usr/share/fonts/noto-emoji/NotoColorEmoji.ttf",
+        ]
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        &[]
+    }
+}
+
+/// 注册系统彩色 emoji 字体（mmap 零拷贝）。Apple 的 ttc 有 190MB+，不能整文件读进内存。
+/// 返回注册的字体 key；找不到字体或 mmap 失败返回 None。
+fn register_emoji_color(fonts: &mut egui::FontDefinitions) -> Option<String> {
+    use memmap2::Mmap;
+    for path in emoji_color_candidates() {
+        let Ok(file) = std::fs::File::open(path) else {
+            continue;
+        };
+        // SAFETY: 系统字体文件在进程生命周期内不会被改写（由系统保护）。
+        let Ok(mmap) = (unsafe { Mmap::map(&file) }) else {
+            continue;
+        };
+        // 先校验一下确实是可解析的 sfnt（ttc 的 index=0 即第一个 face）。
+        let blob: egui::epaint::text::FontData = egui::FontData::from_blob(std::sync::Arc::new(mmap), 0);
+        if blob.bytes().len() < 12 {
+            continue;
+        }
+        let key = "markd_emoji_color".to_string();
+        fonts.font_data.insert(key.clone(), std::sync::Arc::new(blob));
+        return Some(key);
+    }
+    None
+}
+
 fn register(fonts: &mut egui::FontDefinitions, key: &str, bytes: Vec<u8>) {
     fonts
         .font_data
@@ -417,6 +466,24 @@ fn definitions() -> egui::FontDefinitions {
             .insert(0, key.clone());
     }
 
+    // 系统彩色 Emoji 字体（Apple Color Emoji / Segoe UI Emoji / Noto Color Emoji）：
+    // 放到各字体族最前，emoji 码点优先命中彩色字体；它不含拉丁字形，普通文字会自动落到后面的字体。
+    let emoji_key = register_emoji_color(&mut fonts);
+    if let Some(ek) = emoji_key.as_ref() {
+        for fam in [proportional.clone(), monospace.clone()] {
+            let list = fonts.families.entry(fam).or_default();
+            // 放在 egui 内置黑白 emoji 字体之前：正文/代码字体不含 emoji 字形，
+            // 会自然落到这里；普通文字不会被 emoji 字体抢走（它只含 emoji 与少量符号）。
+            match list
+                .iter()
+                .position(|k| k == "NotoEmoji-Regular" || k == "emoji-icon-font")
+            {
+                Some(pos) => list.insert(pos, ek.clone()),
+                None => list.push(ek.clone()),
+            }
+        }
+    }
+
     // 正文粗体：普惠体是静态字重，wght 轴无效，单独加载 Bold 文件并注册具名字族。
     let mut bold_list: Vec<String> = Vec::new();
     if let Some(bytes) = find_puhuiti_weight(&files, &["85-bold", "75-semibold", "bold"]) {
@@ -431,6 +498,95 @@ fn definitions() -> egui::FontDefinitions {
             .unwrap_or_default(),
     );
     fonts.families.insert(bold_family.clone(), bold_list);
+
+    // ---------------- 标题样式的组合字族（H1–H6 中/英文字体可分别选） ----------------
+    // 每个具名字族 = 英文字体 → 中文字体 → 正文字体兜底链；粗体版优先用 Puhuiti Bold 兜底。
+    // 族名与 `markd-core-theme::theme::heading_family_name` 的规则保持一致。
+    let prop_list = fonts
+        .families
+        .get(&proportional)
+        .cloned()
+        .unwrap_or_default();
+    let mono_list = fonts
+        .families
+        .get(&monospace)
+        .cloned()
+        .unwrap_or_default();
+    let mut cjk_heading_key: std::collections::HashMap<&'static str, String> = std::collections::HashMap::new();
+    if fonts.font_data.contains_key("markd_pingfang") {
+        cjk_heading_key.insert("pf", "markd_pingfang".to_string());
+    }
+    for (slug, key, keys) in [
+        ("song", "markd_heading_song", &["simsun", "songti"][..]),
+        ("kai", "markd_heading_kai", &["kaiti", "stkaiti", "simkai"][..]),
+        (
+            "shserif",
+            "markd_heading_shserif",
+            &["sourcehanserifsc", "sourcehanserif", "notoserifsc", "notoserifcjk", "stsong"][..],
+        ),
+    ] {
+        if let Some(bytes) = find_font(&files, keys) {
+            register(&mut fonts, key, bytes);
+            cjk_heading_key.insert(slug, key.to_string());
+        }
+    }
+    let mut latin_heading_key: std::collections::HashMap<&'static str, String> = std::collections::HashMap::new();
+    for (slug, key, keys) in [
+        ("georgia", "markd_heading_georgia", &["georgia"][..]),
+        ("times", "markd_heading_times", &["timesnewroman", "times"][..]),
+        ("arial", "markd_heading_arial", &["arial"][..]),
+        ("helv", "markd_heading_helv", &["helveticaneue", "helvetica"][..]),
+    ] {
+        if let Some(bytes) = find_font(&files, keys) {
+            register(&mut fonts, key, bytes);
+            latin_heading_key.insert(slug, key.to_string());
+        }
+    }
+    let bold_fallback = fonts
+        .families
+        .get(&bold_family)
+        .cloned()
+        .unwrap_or_else(|| prop_list.clone());
+    for cjk in ["ali", "pf", "song", "kai", "shserif"] {
+        for latin in ["ali", "georgia", "times", "arial", "helv", "mono"] {
+            for bold in [false, true] {
+                let mut list: Vec<String> = Vec::new();
+                if latin == "mono" {
+                    list.extend(mono_list.iter().cloned());
+                    // 等宽英文字体在前，中文字体紧跟着补上。
+                    if let Some(k) = cjk_heading_key.get(cjk) {
+                        list.insert(1.min(list.len()), k.clone());
+                    }
+                } else {
+                    if let Some(k) = latin_heading_key.get(latin) {
+                        list.push(k.clone());
+                    }
+                    if let Some(k) = cjk_heading_key.get(cjk) {
+                        list.push(k.clone());
+                    }
+                    let fallback = if bold { &bold_fallback } else { &prop_list };
+                    for k in fallback {
+                        if !list.contains(k) {
+                            list.push(k.clone());
+                        }
+                    }
+                }
+                if list.is_empty() {
+                    list = prop_list.clone();
+                }
+                let fam = egui::FontFamily::Name(
+                    format!(
+                        "markd-h{}-{}-{}",
+                        if bold { "b" } else { "r" },
+                        cjk,
+                        latin
+                    )
+                    .into(),
+                );
+                fonts.families.insert(fam, list);
+            }
+        }
+    }
 
     // 代码粗体：语法高亮的关键字用 JetBrains Mono Bold；中文关键字回退到普惠体 Bold。
     // 同样不能用 wght 轴——JetBrains Mono 与普惠体都是静态字重。
@@ -449,6 +605,15 @@ fn definitions() -> egui::FontDefinitions {
             .filter(|k| k.as_str() != "markd_jetbrains_mono")
             .cloned(),
     );
+    if let Some(ek) = emoji_key.as_ref() {
+        match code_bold_list
+            .iter()
+            .position(|k| k == "NotoEmoji-Regular" || k == "emoji-icon-font")
+        {
+            Some(pos) => code_bold_list.insert(pos, ek.clone()),
+            None => code_bold_list.push(ek.clone()),
+        }
+    }
     fonts
         .families
         .insert(code_bold_family.clone(), code_bold_list);

@@ -24,11 +24,10 @@ pub fn collect_annotation_ranges(inlines: &[Inline], out: &mut Vec<Annotation>, 
     for inl in inlines {
         match inl {
             Inline::Text(t) => *pos += t.chars().count(),
-            Inline::Strong(v)
-            | Inline::Emph(v)
-            | Inline::Strike(v)
-            | Inline::Underline(v)
-            | Inline::Highlight(v) => collect_annotation_ranges(v, out, pos),
+            Inline::Strong(v) | Inline::Emph(v) | Inline::Strike(v) | Inline::Highlight(v) => {
+                collect_annotation_ranges(v, out, pos)
+            }
+            Inline::Underline { content, .. } => collect_annotation_ranges(content, out, pos),
             Inline::Code(t) => *pos += t.chars().count(),
             Inline::Link { label, .. } => collect_annotation_ranges(label, out, pos),
             Inline::Image { alt, url, .. } => {
@@ -36,7 +35,7 @@ pub fn collect_annotation_ranges(inlines: &[Inline], out: &mut Vec<Annotation>, 
                 *pos += format!("[图片: {}]", txt).chars().count();
             }
             Inline::Math(t) => *pos += math_pretty(t).chars().count(),
-            Inline::Wiki(name) => *pos += format!("[[{}]]", name).chars().count(),
+            Inline::Wiki(name) => *pos += crate::ast::wiki_content(name).chars().count(),
             Inline::Footnote(id) => *pos += format!("[{}]", id).chars().count(),
             Inline::Span { tag, content } => {
                 let note = crate::html_style::tag_attr(tag, "data-note")

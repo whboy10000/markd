@@ -381,6 +381,7 @@ fn ui_icon_bytes(key: &str) -> Option<&'static [u8]> {
         // 设置窗口左侧导航图标。
         "ui:settings-general" => "settings-general.svg",
         "ui:settings-appearance" => "settings-appearance.svg",
+        "ui:settings-heading" => "settings-heading.svg",
         "ui:settings-shortcuts" => "settings-shortcuts.svg",
         "ui:settings-personalize" => "settings-personalize.svg",
         "ui:settings-editor" => "settings-editor.svg",
@@ -453,7 +454,7 @@ fn architecture_icon_bytes(key: &str) -> Option<&'static [u8]> {
         "arch:terminal-fill" => "terminal-fill.svg",
         // 开始选项卡的「AI助手」按钮。
         "arch:robot-user" => "robot-user.svg",
-        // 标题栏文档标签左侧的 Markdown 文件图标。
+        // 标题栏文档标签与首页文件列表的 Markdown 图标（白底紫线）。
         "arch:markdown" => "markdown.svg",
         // 主编辑区右下角的「回到顶部」按钮。
         "arch:upload-fill" => "upload-fill.svg",
@@ -494,7 +495,7 @@ mod tests {
             "arch:home-3-line",        // 主界面「工作空间」导航
             "arch:terminal-fill",      // 标题栏右上角的终端按钮
             "arch:robot-user",         // 开始选项卡的「AI助手」按钮
-            "arch:markdown",           // 标题栏文档标签的 Markdown 图标
+            "arch:markdown",           // 标题栏与首页的 Markdown 白底紫线图标
             "arch:upload-fill",        // 主编辑区右下角的「回到顶部」按钮
             "arch:menu-fold-2-line",   // 开始选项卡的「导航窗格」按钮
             "arch:quote",              // 开始选项卡的「引用」按钮
@@ -506,8 +507,11 @@ mod tests {
             assert!(text.contains("<svg"), "{key} 嵌入内容应是 SVG");
             if key == "arch:markdown" {
                 assert!(
-                    text.contains("#42a5f5") && text.contains("m14 10"),
-                    "标题栏标签应使用 Material Icon Theme 的 markdown.svg"
+                    text.contains("#FFFFFF")
+                        && text.contains("linearGradient")
+                        && text.contains("#473CCF")
+                        && text.contains("#E046EF"),
+                    "标题栏与首页标签应使用白底与 icon 同款紫渐变线条的 markdown.svg"
                 );
             }
             assert!(text.contains("viewBox"), "{key} SVG 应有 viewBox");
@@ -536,6 +540,7 @@ mod tests {
         let keys = [
             "ui:settings-general",
             "ui:settings-appearance",
+            "ui:settings-heading",
             "ui:settings-shortcuts",
             "ui:settings-personalize",
             "ui:settings-editor",

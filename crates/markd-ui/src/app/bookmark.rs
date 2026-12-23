@@ -1,25 +1,65 @@
 //! 书签界面：打开文章时的右上角「我的书签」浮卡，以及点击书签标记后弹出的
 //! 位置信息 / 我的书签列表 / 添加 / 删除 / 跳转弹窗。
+//!
+//! 配色完全跟随当前 `Theme`（含用户在设置里自定义的颜色覆盖）：
+//! 卡片用 `theme.bg`、内盒用 `theme.code_bg`、正文用 `theme.text` / `theme.dim`，
+//! 强调色统一取 `theme.accent`（与正文链接/强调色一致），不再单独使用暖橙色调，
+//! 浅色、深色及自定义主题色下都能自然融入编辑器界面。
 
+use super::paint::{lerp_color, paint_gradient_rounded};
 use super::*;
 use crate::anchor;
-use crate::theme::ThemeKind;
 
-const BM: Color32 = Color32::from_rgb(217, 134, 59);
+/// 书签界面调色板：全部从当前主题派生，自定义主题色时自动同步。
+struct BmPalette {
+    dark: bool,
+    card_bg: Color32,
+    panel_bg: Color32,
+    border: Color32,
+    text: Color32,
+    dim: Color32,
+    accent: Color32,
+    accent2: Color32,
+    accent_text: Color32,
+    soft: Color32,
+    soft_hover: Color32,
+    selected_bg: Color32,
+    shadow: Color32,
+}
 
-/// 书签配色：浅底 / 深色字 / 卡片底。
-fn bm_palette(theme: &Theme) -> (Color32, Color32, Color32) {
-    match theme.kind {
-        ThemeKind::Light => (
-            Color32::from_rgb(253, 241, 228),
-            Color32::from_rgb(185, 106, 40),
-            Color32::from_rgb(255, 252, 248),
-        ),
-        ThemeKind::Dark => (
-            Color32::from_rgb(78, 58, 40),
-            Color32::from_rgb(244, 177, 112),
-            Color32::from_rgb(38, 34, 32),
-        ),
+impl BmPalette {
+    fn from_theme(theme: &Theme) -> Self {
+        let dark = theme.kind.is_dark();
+        let accent = theme.accent;
+        let tint =
+            |alpha: u8| Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), alpha);
+        Self {
+            dark,
+            card_bg: theme.bg,
+            panel_bg: theme.code_bg,
+            border: theme.border,
+            text: theme.text,
+            dim: theme.dim,
+            accent,
+            accent2: lerp_color(
+                accent,
+                if dark {
+                    Color32::WHITE
+                } else {
+                    Color32::from_rgb(130, 140, 255)
+                },
+                0.16,
+            ),
+            accent_text: if dark {
+                lerp_color(accent, Color32::WHITE, 0.12)
+            } else {
+                lerp_color(accent, Color32::BLACK, 0.10)
+            },
+            soft: tint(if dark { 42 } else { 24 }),
+            soft_hover: tint(if dark { 58 } else { 36 }),
+            selected_bg: tint(if dark { 34 } else { 20 }),
+            shadow: Color32::from_black_alpha(if dark { 120 } else { 28 }),
+        }
     }
 }
 
@@ -55,22 +95,25 @@ fn paint_bookmark_glyph(painter: &egui::Painter, center: egui::Pos2, size: f32, 
     ));
 }
 
-/// 浅橙圆角图标盒 + 书签图标。
-fn bookmark_icon_box(ui: &mut egui::Ui, size: f32, soft: Color32, deep: Color32) -> egui::Response {
+/// 淡主题色圆角图标盒 + 强调色书签图标。
+fn bookmark_icon_box(
+    ui: &mut egui::Ui,
+    size: f32,
+    soft: Color32,
+    glyph: Color32,
+) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     ui.painter()
         .rect_filled(rect, egui::CornerRadius::same((size * 0.26) as u8), soft);
-    paint_bookmark_glyph(ui.painter(), rect.center(), size * 0.5, deep);
+    paint_bookmark_glyph(ui.painter(), rect.center(), size * 0.5, glyph);
     resp
 }
 
 /// 圆角胶囊计数徽标。
-fn count_pill(ui: &mut egui::Ui, n: usize, soft: Color32, deep: Color32) {
+fn count_pill(ui: &mut egui::Ui, n: usize, soft: Color32, text_color: Color32) {
     let text = n.to_string();
     let font = egui::FontId::proportional(11.0);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.clone(), font.clone(), deep);
+    let galley = ui.painter().layout_no_wrap(text, font, text_color);
     let w = (galley.size().x + 16.0).max(26.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::hover());
     ui.painter()
@@ -81,7 +124,7 @@ fn count_pill(ui: &mut egui::Ui, n: usize, soft: Color32, deep: Color32) {
             rect.center().y - galley.size().y * 0.5,
         ),
         galley,
-        deep,
+        text_color,
     );
 }
 
@@ -140,7 +183,7 @@ impl MarkdApp {
         let fade = (remaining as f32 / 0.55).clamp(0.0, 1.0);
 
         let theme = self.theme.clone();
-        let (soft, deep, tip_bg) = bm_palette(&theme);
+        let pal = BmPalette::from_theme(&theme);
         let bookmarks = anchor::bookmarks(&self.doc.blocks);
         let count = bookmarks.len();
         let width = 288.0_f32;
@@ -155,32 +198,28 @@ impl MarkdApp {
             .show(ctx, |ui| {
                 ui.set_opacity(fade);
                 let card = egui::Frame::new()
-                    .fill(tip_bg)
-                    .stroke(egui::Stroke::new(1.0, theme.border))
+                    .fill(pal.card_bg)
+                    .stroke(egui::Stroke::new(1.0, pal.border))
                     .corner_radius(egui::CornerRadius::same(14))
                     .inner_margin(egui::Margin::same(14))
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 8],
                         blur: 24,
                         spread: 0,
-                        color: Color32::from_black_alpha(if theme.kind.is_dark() {
-                            90
-                        } else {
-                            28
-                        }),
+                        color: pal.shadow,
                     })
                     .show(ui, |ui| {
                         ui.set_width(width - 28.0);
                         ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                         ui.horizontal(|ui| {
-                            bookmark_icon_box(ui, 30.0, soft, deep);
+                            bookmark_icon_box(ui, 30.0, pal.soft, pal.accent_text);
                             ui.add_space(10.0);
                             ui.vertical(|ui| {
                                 ui.label(
                                     egui::RichText::new("我的书签")
                                         .size(14.5)
                                         .strong()
-                                        .color(theme.text),
+                                        .color(pal.text),
                                 );
                                 ui.add_space(2.0);
                                 ui.label(
@@ -189,7 +228,7 @@ impl MarkdApp {
                                         count
                                     ))
                                     .size(11.0)
-                                    .color(theme.dim),
+                                    .color(pal.dim),
                                 );
                             });
                         });
@@ -198,7 +237,7 @@ impl MarkdApp {
                             ui.label(
                                 egui::RichText::new("还没有书签，在正文中放好光标，点「书签」添加")
                                     .size(12.0)
-                                    .color(theme.dim),
+                                    .color(pal.dim),
                             );
                         } else {
                             for (i, bm) in bookmarks.iter().take(3).enumerate() {
@@ -210,7 +249,7 @@ impl MarkdApp {
                                         egui::RichText::new(format!("{:02}", bm.number))
                                             .size(11.0)
                                             .strong()
-                                            .color(deep),
+                                            .color(pal.accent_text),
                                     );
                                     ui.add_space(8.0);
                                     ui.vertical(|ui| {
@@ -221,12 +260,12 @@ impl MarkdApp {
                                             ))
                                             .size(12.0)
                                             .strong()
-                                            .color(deep),
+                                            .color(pal.text),
                                         );
                                         ui.label(
                                             egui::RichText::new(truncate_chars(&bm.snippet, 26))
                                                 .size(11.5)
-                                                .color(theme.dim),
+                                                .color(pal.dim),
                                         );
                                     });
                                 });
@@ -236,7 +275,7 @@ impl MarkdApp {
                                 ui.label(
                                     egui::RichText::new(format!("还有 {} 个书签…", count - 3))
                                         .size(11.0)
-                                        .color(theme.dim),
+                                        .color(pal.dim),
                                 );
                             }
                         }
@@ -268,8 +307,7 @@ impl MarkdApp {
             return;
         }
         let theme = self.theme.clone();
-        let dark = theme.kind.is_dark();
-        let (soft, deep, card_bg) = bm_palette(&theme);
+        let pal = BmPalette::from_theme(&theme);
         let bookmarks = anchor::bookmarks(&self.doc.blocks);
         let (cur_line, cur_col, cur_snippet) =
             editor::cursor_bookmark_location(&self.doc, &self.editor);
@@ -288,20 +326,21 @@ impl MarkdApp {
             .max_width(480.0)
             .frame(
                 egui::Frame::new()
-                    .fill(card_bg)
-                    .stroke(egui::Stroke::new(1.0, theme.border))
+                    .fill(pal.card_bg)
+                    .stroke(egui::Stroke::new(1.0, pal.border))
                     .corner_radius(egui::CornerRadius::same(16))
                     .inner_margin(egui::Margin::same(0))
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 14],
                         blur: 44,
                         spread: 0,
-                        color: Color32::from_black_alpha(if dark { 120 } else { 38 }),
+                        color: Color32::from_black_alpha(if pal.dark { 120 } else { 38 }),
                     }),
             )
             .show(ctx, |ui| {
                 ui.set_width(480.0);
                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                ui.style_mut().interaction.selectable_labels = false;
 
                 // ---------------- 头部 ----------------
                 egui::Frame::new()
@@ -313,32 +352,48 @@ impl MarkdApp {
                     })
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            bookmark_icon_box(ui, 36.0, soft, deep);
+                            bookmark_icon_box(ui, 36.0, pal.soft, pal.accent_text);
                             ui.add_space(12.0);
                             ui.vertical(|ui| {
                                 ui.label(
                                     egui::RichText::new("我的书签")
                                         .size(18.0)
                                         .strong()
-                                        .color(theme.text),
+                                        .color(pal.text),
                                 );
                                 ui.add_space(3.0);
                                 ui.label(
                                     egui::RichText::new("管理当前文档中的书签位置")
                                         .size(11.5)
-                                        .color(theme.dim),
+                                        .color(pal.dim),
                                 );
                             });
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    let close = egui::Button::new(
-                                        egui::RichText::new("×").size(20.0).color(theme.dim),
-                                    )
-                                    .frame(false)
-                                    .min_size(egui::vec2(28.0, 28.0));
-                                    if ui
-                                        .add(close)
+                                    let (c_rect, c_resp) = ui.allocate_exact_size(
+                                        egui::vec2(28.0, 28.0),
+                                        egui::Sense::click(),
+                                    );
+                                    if c_resp.hovered() {
+                                        ui.painter().rect_filled(
+                                            c_rect,
+                                            egui::CornerRadius::same(8),
+                                            pal.soft,
+                                        );
+                                    }
+                                    ui.painter().text(
+                                        c_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        "×",
+                                        egui::FontId::proportional(19.0),
+                                        if c_resp.hovered() {
+                                            pal.accent_text
+                                        } else {
+                                            pal.dim
+                                        },
+                                    );
+                                    if c_resp
                                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                                         .on_hover_text("关闭")
                                         .clicked()
@@ -349,7 +404,7 @@ impl MarkdApp {
                             );
                         });
                     });
-                hline(ui, theme.border, 0.0);
+                hline(ui, pal.border, 0.0);
 
                 // ---------------- 当前位置 + 添加 ----------------
                 egui::Frame::new()
@@ -361,12 +416,8 @@ impl MarkdApp {
                     })
                     .show(ui, |ui| {
                         egui::Frame::new()
-                            .fill(if dark {
-                                Color32::from_rgb(46, 41, 37)
-                            } else {
-                                Color32::from_rgb(250, 247, 243)
-                            })
-                            .stroke(egui::Stroke::new(1.0, theme.border))
+                            .fill(pal.panel_bg)
+                            .stroke(egui::Stroke::new(1.0, pal.border))
                             .corner_radius(egui::CornerRadius::same(11))
                             .inner_margin(egui::Margin::same(12))
                             .show(ui, |ui| {
@@ -377,7 +428,7 @@ impl MarkdApp {
                                         ui.label(
                                             egui::RichText::new("当前光标位置")
                                                 .size(11.5)
-                                                .color(theme.dim),
+                                                .color(pal.dim),
                                         );
                                         ui.add_space(3.0);
                                         ui.label(
@@ -385,32 +436,73 @@ impl MarkdApp {
                                                 "第 {} 行 · 列 {}",
                                                 cur_line, cur_col
                                             ))
-                                            .size(13.5)
+                                            .size(14.0)
                                             .strong()
-                                            .color(deep),
+                                            .color(pal.text),
                                         );
                                         ui.add_space(3.0);
                                         ui.label(
                                             egui::RichText::new(truncate_chars(&cur_snippet, 30))
                                                 .size(11.5)
-                                                .color(theme.dim),
+                                                .color(pal.dim),
                                         );
                                     });
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            let add = egui::Button::new(
-                                                egui::RichText::new("＋ 添加书签")
-                                                    .size(13.0)
-                                                    .strong()
-                                                    .color(Color32::WHITE),
-                                            )
-                                            .fill(BM)
-                                            .stroke(egui::Stroke::NONE)
-                                            .corner_radius(egui::CornerRadius::same(9))
-                                            .min_size(egui::vec2(108.0, 36.0));
-                                            if ui
-                                                .add(add)
+                                            let (rect, resp) = ui.allocate_exact_size(
+                                                egui::vec2(108.0, 36.0),
+                                                egui::Sense::click(),
+                                            );
+                                            let hover_t = ui.ctx().animate_bool_with_time(
+                                                resp.id.with("hover"),
+                                                resp.hovered(),
+                                                0.14,
+                                            );
+                                            let draw_rect =
+                                                rect.translate(egui::vec2(0.0, -1.0 * hover_t));
+                                            ui.painter().add(egui::Shape::Rect({
+                                                let mut s = egui::epaint::RectShape::filled(
+                                                    draw_rect.translate(egui::vec2(0.0, 3.0)),
+                                                    egui::CornerRadius::same(10),
+                                                    Color32::from_rgba_unmultiplied(
+                                                        pal.accent.r(),
+                                                        pal.accent.g(),
+                                                        pal.accent.b(),
+                                                        (45.0 + 35.0 * hover_t) as u8,
+                                                    ),
+                                                );
+                                                s.blur_width = 10.0;
+                                                s
+                                            }));
+                                            let c0 = lerp_color(pal.accent, pal.accent2, 0.35);
+                                            let c1 = lerp_color(
+                                                pal.accent2,
+                                                if pal.dark {
+                                                    Color32::WHITE
+                                                } else {
+                                                    Color32::from_rgb(235, 236, 255)
+                                                },
+                                                0.25 * hover_t,
+                                            );
+                                            paint_gradient_rounded(
+                                                ui.painter(),
+                                                draw_rect,
+                                                10,
+                                                c0,
+                                                c1,
+                                            );
+                                            ui.painter().text(
+                                                draw_rect.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                "＋ 添加书签",
+                                                egui::FontId::new(
+                                                    13.0,
+                                                    egui::FontFamily::Name("markd-bold".into()),
+                                                ),
+                                                Color32::WHITE,
+                                            );
+                                            if resp
                                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                                 .clicked()
                                             {
@@ -437,10 +529,10 @@ impl MarkdApp {
                                 egui::RichText::new("书签列表")
                                     .size(13.5)
                                     .strong()
-                                    .color(theme.text),
+                                    .color(pal.text),
                             );
                             ui.add_space(8.0);
-                            count_pill(ui, bookmarks.len(), soft, deep);
+                            count_pill(ui, bookmarks.len(), pal.soft, pal.accent_text);
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -448,7 +540,7 @@ impl MarkdApp {
                                         ui.label(
                                             egui::RichText::new("点击条目跳转")
                                                 .size(11.0)
-                                                .color(theme.dim),
+                                                .color(pal.dim),
                                         );
                                     }
                                 },
@@ -462,7 +554,16 @@ impl MarkdApp {
                             .and_then(|id| bookmarks.iter().find(|b| b.id == id))
                         {
                             egui::Frame::new()
-                                .fill(soft)
+                                .fill(pal.selected_bg)
+                                .stroke(egui::Stroke::new(
+                                    1.0,
+                                    Color32::from_rgba_unmultiplied(
+                                        pal.accent.r(),
+                                        pal.accent.g(),
+                                        pal.accent.b(),
+                                        if pal.dark { 70 } else { 48 },
+                                    ),
+                                ))
                                 .corner_radius(egui::CornerRadius::same(8))
                                 .inner_margin(egui::Margin::symmetric(10, 7))
                                 .show(ui, |ui| {
@@ -472,7 +573,7 @@ impl MarkdApp {
                                             egui::RichText::new("已选中")
                                                 .size(11.0)
                                                 .strong()
-                                                .color(deep),
+                                                .color(pal.accent_text),
                                         );
                                         ui.add_space(6.0);
                                         ui.label(
@@ -482,13 +583,13 @@ impl MarkdApp {
                                             ))
                                             .size(11.5)
                                             .strong()
-                                            .color(deep),
+                                            .color(pal.text),
                                         );
                                         ui.add_space(6.0);
                                         ui.label(
                                             egui::RichText::new(truncate_chars(&sel.snippet, 22))
                                                 .size(11.0)
-                                                .color(theme.dim),
+                                                .color(pal.dim),
                                         );
                                     });
                                 });
@@ -502,32 +603,36 @@ impl MarkdApp {
                             );
                             let cx = rect.center().x;
                             let cy = rect.top() + 54.0;
+                            let icon_box = egui::Rect::from_center_size(
+                                egui::pos2(cx, cy),
+                                egui::vec2(48.0, 48.0),
+                            );
+                            ui.painter().rect_filled(
+                                icon_box,
+                                egui::CornerRadius::same(12),
+                                pal.soft,
+                            );
                             paint_bookmark_glyph(
                                 ui.painter(),
                                 egui::pos2(cx, cy),
-                                42.0,
-                                theme.dim.gamma_multiply(0.28),
+                                26.0,
+                                pal.accent_text.gamma_multiply(0.75),
                             );
                             ui.painter().text(
-                                egui::pos2(cx, rect.top() + 94.0),
+                                egui::pos2(cx, rect.top() + 96.0),
                                 egui::Align2::CENTER_CENTER,
                                 "还没有书签",
                                 egui::FontId::proportional(13.5),
-                                theme.text,
+                                pal.text,
                             );
                             ui.painter().text(
-                                egui::pos2(cx, rect.top() + 118.0),
+                                egui::pos2(cx, rect.top() + 120.0),
                                 egui::Align2::CENTER_CENTER,
                                 "在正文中放好光标，点「添加书签」试试",
                                 egui::FontId::proportional(11.5),
-                                theme.dim,
+                                pal.dim,
                             );
                         } else {
-                            let row_bg = if dark {
-                                Color32::from_rgb(46, 42, 38)
-                            } else {
-                                Color32::from_rgb(255, 255, 255)
-                            };
                             egui::ScrollArea::vertical()
                                 .max_height(300.0)
                                 .auto_shrink([false, true])
@@ -550,74 +655,84 @@ impl MarkdApp {
                                             resp.hovered(),
                                             0.14,
                                         );
-                                        let draw_rect =
-                                            rect.translate(egui::vec2(-2.0 * hover_t, 0.0));
                                         let fill = if is_active {
-                                            soft
-                                        } else if hover_t > 0.0 {
-                                            if dark {
-                                                Color32::from_rgb(50, 45, 41)
-                                            } else {
-                                                Color32::from_rgb(255, 249, 242)
-                                            }
+                                            lerp_color(pal.card_bg, pal.accent, 0.12)
+                                        } else if hover_t > 0.01 {
+                                            lerp_color(pal.card_bg, pal.accent, 0.06 * hover_t)
                                         } else {
-                                            row_bg
+                                            pal.card_bg
                                         };
                                         let stroke_col = if is_active {
-                                            BM
-                                        } else if hover_t > 0.0 {
-                                            BM.gamma_multiply(0.15 + 0.85 * hover_t)
+                                            pal.accent
+                                        } else if hover_t > 0.01 {
+                                            lerp_color(pal.border, pal.accent, 0.55 * hover_t)
                                         } else {
-                                            theme.border
+                                            pal.border
                                         };
                                         ui.painter().rect(
-                                            draw_rect,
+                                            rect,
                                             egui::CornerRadius::same(11),
                                             fill,
                                             egui::Stroke::new(1.0, stroke_col),
                                             egui::StrokeKind::Inside,
                                         );
+                                        // 选中态左侧 3pt 强调色短条：克制清晰，不抢正文视觉。
+                                        if is_active {
+                                            let bar = egui::Rect::from_min_max(
+                                                egui::pos2(rect.left() + 7.0, rect.top() + 16.0),
+                                                egui::pos2(
+                                                    rect.left() + 10.0,
+                                                    rect.bottom() - 16.0,
+                                                ),
+                                            );
+                                            ui.painter().rect_filled(
+                                                bar,
+                                                egui::CornerRadius::same(2),
+                                                pal.accent,
+                                            );
+                                        }
                                         // 左侧图标盒
                                         let ico = egui::Rect::from_center_size(
-                                            egui::pos2(
-                                                draw_rect.left() + 27.0,
-                                                draw_rect.center().y,
-                                            ),
+                                            egui::pos2(rect.left() + 29.0, rect.center().y),
                                             egui::vec2(30.0, 30.0),
                                         );
                                         ui.painter().rect_filled(
                                             ico,
                                             egui::CornerRadius::same(8),
-                                            soft,
+                                            if is_active || hover_t > 0.5 {
+                                                pal.soft_hover
+                                            } else {
+                                                pal.soft
+                                            },
                                         );
                                         paint_bookmark_glyph(
                                             ui.painter(),
                                             ico.center(),
                                             15.0,
-                                            deep,
+                                            pal.accent_text,
                                         );
-                                        // 两行文字：第 X 行 · 列 Y / 行摘要
-                                        let text_x = draw_rect.left() + 52.0;
+                                        // 两行文字：行位置用正文字色，摘要跟随次要色，阅读更清爽。
+                                        let text_x = rect.left() + 54.0;
                                         ui.painter().text(
-                                            egui::pos2(text_x, draw_rect.top() + 20.0),
+                                            egui::pos2(text_x, rect.top() + 20.0),
                                             egui::Align2::LEFT_CENTER,
                                             format!("第 {} 行 · 列 {}", bm.line, bm.col),
-                                            egui::FontId::proportional(12.5),
-                                            deep,
+                                            egui::FontId::new(
+                                                12.5,
+                                                egui::FontFamily::Name("markd-bold".into()),
+                                            ),
+                                            pal.text,
                                         );
                                         ui.painter().text(
-                                            egui::pos2(text_x, draw_rect.top() + 40.0),
+                                            egui::pos2(text_x, rect.top() + 40.0),
                                             egui::Align2::LEFT_CENTER,
                                             truncate_chars(&bm.snippet, 30),
                                             egui::FontId::proportional(11.5),
-                                            theme.dim,
+                                            pal.dim,
                                         );
                                         // 右侧删除 ×
                                         let del_rect = egui::Rect::from_center_size(
-                                            egui::pos2(
-                                                draw_rect.right() - 20.0,
-                                                draw_rect.center().y,
-                                            ),
+                                            egui::pos2(rect.right() - 20.0, rect.center().y),
                                             egui::vec2(26.0, 26.0),
                                         );
                                         let del = ui
@@ -631,7 +746,18 @@ impl MarkdApp {
                                             )
                                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                                             .on_hover_text("删除书签");
-                                        let del_col = if del.hovered() { BM } else { theme.dim };
+                                        if del.hovered() {
+                                            ui.painter().rect_filled(
+                                                del_rect,
+                                                egui::CornerRadius::same(7),
+                                                pal.soft_hover,
+                                            );
+                                        }
+                                        let del_col = if del.hovered() {
+                                            pal.accent_text
+                                        } else {
+                                            pal.dim
+                                        };
                                         ui.painter().text(
                                             del_rect.center(),
                                             egui::Align2::CENTER_CENTER,

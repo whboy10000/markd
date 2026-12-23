@@ -346,8 +346,9 @@ fn inlines_have_html(items: &[Inline]) -> bool {
         Inline::Strong(content)
         | Inline::Emph(content)
         | Inline::Strike(content)
-        | Inline::Underline(content)
         | Inline::Highlight(content) => inlines_have_html(content),
+        // 带颜色的 `<u style="…">` 本身就是内联 HTML，导出时要保留标签与 style。
+        Inline::Underline { color, content } => color.is_some() || inlines_have_html(content),
         Inline::Link { label, .. } => inlines_have_html(label),
         _ => false,
     })

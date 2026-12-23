@@ -11,7 +11,12 @@ pub enum Inline {
     Strong(Vec<Inline>),
     Emph(Vec<Inline>),
     Strike(Vec<Inline>),
-    Underline(Vec<Inline>),
+    /// 下划线：`<u>文字</u>` 或带颜色的 `<u style="text-decoration-color:#ef4444">文字</u>`；
+    /// `color` 为规整后的小写 `#rrggbb`，`None` 表示跟随正文颜色。
+    Underline {
+        color: Option<String>,
+        content: Vec<Inline>,
+    },
     Highlight(Vec<Inline>),
     Code(String),
     Link {
@@ -585,14 +590,25 @@ fn inline_plain_with(inlines: &[Inline], brk: &str, keep_span: bool) -> String {
     let mut s = String::new();
     for i in inlines {
         match i {
-            Inline::Text(t) | Inline::Code(t) | Inline::Math(t) | Inline::Wiki(t) => s.push_str(t),
+            Inline::Text(t) | Inline::Code(t) | Inline::Math(t) => s.push_str(t),
+            Inline::Wiki(t) => s.push_str(wiki_content(t)),
             Inline::Strong(v)
             | Inline::Emph(v)
             | Inline::Strike(v)
-            | Inline::Underline(v)
             | Inline::Highlight(v)
             | Inline::Link { label: v, .. } => {
                 s.push_str(&inline_plain_with(v, brk, keep_span));
+            }
+            Inline::Underline { color, content } => {
+                // 表格单元格 / 标题 / 列表的编辑缓冲要保住带颜色的 `<u …>` 标签，
+                // 否则写回时颜色会丢；普通所见文本只留正文。
+                if keep_span && color.is_some() {
+                    s.push_str(&underline_open_html(color.as_deref()));
+                    s.push_str(&inline_plain_with(content, brk, keep_span));
+                    s.push_str("</u>");
+                } else {
+                    s.push_str(&inline_plain_with(content, brk, keep_span));
+                }
             }
             Inline::Image { alt, .. } => s.push_str(alt),
             Inline::Footnote(id) => s.push_str(id),
@@ -620,6 +636,181 @@ fn utf8_end(b: &[u8], i: usize) -> usize {
         0xe0..=0xef => (i + 3).min(b.len()),
         _ => (i + 4).min(b.len()),
     }
+}
+
+/// 规整十六进制颜色：`#RGB` / `#RRGGBB`（`#` 可省，大小写不敏感）→ 小写 `#rrggbb`。
+pub fn normalize_hex_color(raw: &str) -> Option<String> {
+    let s = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+    let hex = s.strip_prefix('#').unwrap_or(s);
+    if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match hex.len() {
+        3 => {
+            let mut out = String::from("#");
+            for c in hex.chars() {
+                let c = c.to_ascii_lowercase();
+                out.push(c);
+                out.push(c);
+            }
+            Some(out)
+        }
+        6 => Some(format!("#{}", hex.to_ascii_lowercase())),
+        _ => None,
+    }
+}
+
+/// 标签（双链）背景色的 9 个预设 id，顺序与参考页 `.md-tag` / 弹窗色块一致。
+pub const WIKI_COLOR_PRESETS: [&str; 9] = [
+    "violet", "blue", "teal", "green", "amber", "orange", "rose", "pink", "slate",
+];
+
+/// `|` 后面的片段是否是合法的标签颜色写法：预设 id / `none` / `#rgb` 或 `#rrggbb`。
+pub fn is_wiki_color_spec(spec: &str) -> bool {
+    let s = spec.trim();
+    if s == "none" || WIKI_COLOR_PRESETS.contains(&s) {
+        return true;
+    }
+    if !s.starts_with('#') {
+        return false;
+    }
+    let hex = &s[1..];
+    (hex.len() == 3 || hex.len() == 6) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// 拆 `[[内容|blue]]` 里 `[[` `]]` 中间那段：返回（内容, 颜色写法）。
+/// 只有末尾 `|` 后面是合法颜色写法时才当作颜色后缀，内容里自带的 `|` 不受影响。
+pub fn wiki_parts(inner: &str) -> (&str, Option<&str>) {
+    if let Some(pos) = inner.rfind('|') {
+        let spec = inner[pos + 1..].trim();
+        if is_wiki_color_spec(spec) {
+            return (&inner[..pos], Some(spec));
+        }
+    }
+    (inner, None)
+}
+
+/// 标签在所见文本里的内容：`[[内容|blue]]` → `内容`。
+pub fn wiki_content(inner: &str) -> &str {
+    wiki_parts(inner).0
+}
+
+/// 源码缓冲区里的一个 `[[…]]` 标签位置（字符下标）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WikiSpan {
+    /// 第一个 `[` 的位置。
+    pub open: usize,
+    /// 内容起点（`open + 2`）。
+    pub content_start: usize,
+    /// 内容终点（`|颜色` 之前，或闭合 `]]` 之前）。
+    pub content_end: usize,
+    /// 闭合 `]]` 里第一个 `]` 的位置。
+    pub close: usize,
+    /// 闭合 `]]` 之后的位置（下一个字符）。
+    pub end: usize,
+}
+
+/// 按从左到右顺序找出字符缓冲区里所有配对完整的 `[[…]]` 标签。
+pub fn wiki_spans(chars: &[char]) -> Vec<WikiSpan> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i + 1 < chars.len() {
+        if chars[i] == '[' && chars[i + 1] == '[' {
+            let mut j = i + 2;
+            let mut found = None;
+            while j + 1 < chars.len() {
+                if chars[j] == ']' && chars[j + 1] == ']' {
+                    found = Some(j);
+                    break;
+                }
+                j += 1;
+            }
+            if let Some(close) = found {
+                let inner: String = chars[i + 2..close].iter().collect();
+                let content_len = wiki_content(&inner).chars().count();
+                out.push(WikiSpan {
+                    open: i,
+                    content_start: i + 2,
+                    content_end: i + 2 + content_len,
+                    close,
+                    end: close + 2,
+                });
+                i = close + 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// 把 `#rrggbb` / `#rgb` 解析成 RGB；不是合法 hex 颜色返回 `None`。
+pub fn parse_hex_rgb(hex: &str) -> Option<[u8; 3]> {
+    let n = normalize_hex_color(hex)?;
+    let b = n.as_bytes();
+    let ch = |i: usize| {
+        std::str::from_utf8(&b[i..i + 2])
+            .ok()
+            .and_then(|s| u8::from_str_radix(s, 16).ok())
+    };
+    Some([ch(1)?, ch(3)?, ch(5)?])
+}
+
+/// 下划线开始标签的 HTML 原文：有颜色写 `<u style="text-decoration-color:#rrggbb">`，
+/// 无颜色写 `<u>`（与参考页 Markdown 序列化一致）。
+pub fn underline_open_html(color: Option<&str>) -> String {
+    match color.and_then(normalize_hex_color) {
+        Some(c) => format!("<u style=\"text-decoration-color:{c}\">"),
+        None => "<u>".to_string(),
+    }
+}
+
+/// 若 `tag` 是下划线开始标签（`<u>` 或 `<u style="…">`），返回其颜色：
+/// `Some(None)` = 无颜色的 `<u>`；`Some(Some("#rrggbb"))` = 带 `text-decoration-color`。
+/// 不是下划线开始标签（如 `<ul>`）返回 `None`。
+pub fn underline_open_tag(tag: &str) -> Option<Option<String>> {
+    let t = tag.trim();
+    let low = t.to_ascii_lowercase();
+    let rest = low.strip_prefix("<u")?.strip_suffix('>')?;
+    if !(rest.is_empty() || rest.starts_with(char::is_whitespace)) {
+        return None;
+    }
+    let Some(pos) = rest.find("text-decoration-color") else {
+        return Some(None);
+    };
+    let after = rest[pos + "text-decoration-color".len()..].trim_start();
+    let val = after.strip_prefix(':')?.trim_start();
+    let raw: String = val
+        .chars()
+        .take_while(|c| !matches!(c, ';' | '"' | '\'' | ' ' | '\t' | '\n' | '}' | ')'))
+        .collect();
+    Some(normalize_hex_color(&raw))
+}
+
+/// 字符切片版：`cs[i..]` 若是下划线开始标签，返回 `(颜色, 标签之后的字符下标)`。
+fn underline_open_chars(cs: &[char], i: usize) -> Option<(Option<String>, usize)> {
+    if cs.get(i) != Some(&'<') || !matches!(cs.get(i + 1), Some('u') | Some('U')) {
+        return None;
+    }
+    let limit = (i + 96).min(cs.len());
+    let gt = (i + 2..limit).find(|&k| cs[k] == '>')?;
+    let tag: String = cs[i..=gt].iter().collect();
+    let color = underline_open_tag(&tag)?;
+    Some((color, gt + 1))
+}
+
+/// 字节版：`s[i..]` 若是下划线开始标签，返回标签之后的字节下标。
+fn underline_open_bytes(s: &str, i: usize) -> Option<usize> {
+    let rest = s.get(i..)?;
+    let b = rest.as_bytes();
+    if b.first() != Some(&b'<') || !matches!(b.get(1), Some(b'u') | Some(b'U')) {
+        return None;
+    }
+    let limit = 96.min(rest.len());
+    let gt = b[2..limit].iter().position(|&c| c == b'>')? + 2;
+    let tag = &rest[..=gt];
+    underline_open_tag(tag)?;
+    Some(i + gt + 1)
 }
 
 fn find_byte(b: &[u8], from: usize, target: u8) -> Option<usize> {
@@ -700,7 +891,8 @@ pub fn plain_inline<S: PlainSink>(s: &str, out: &mut S) {
         if c == b'[' {
             if b.get(i + 1) == Some(&b'[') {
                 if let Some(end) = find_bytes(b, i + 2, b"]]") {
-                    out.push_plain(&s[i + 2..end]);
+                    // 颜色后缀（`|blue` / `#rrggbb` / `none`）不算正文，和行内树同口径。
+                    out.push_plain(wiki_content(&s[i + 2..end]));
                     i = end + 2;
                     continue;
                 }
@@ -754,10 +946,10 @@ pub fn plain_inline<S: PlainSink>(s: &str, out: &mut S) {
                 i = next;
                 continue;
             }
-            // <u>…</u>
-            if b.get(i + 1) == Some(&b'u') && b.get(i + 2) == Some(&b'>') {
-                if let Some(end) = find_bytes(b, i + 3, b"</u>") {
-                    plain_inline(&s[i + 3..end], out);
+            // <u>…</u> 与带颜色的 <u style="text-decoration-color:#ef4444">…</u>
+            if let Some(after) = underline_open_bytes(s, i) {
+                if let Some(end) = find_bytes(b, after, b"</u>") {
+                    plain_inline(&s[after..end], out);
                     i = end + 4;
                     continue;
                 }
@@ -825,11 +1017,11 @@ pub fn collect_wiki(inlines: &[Inline], out: &mut Vec<String>) {
             Inline::Strong(v)
             | Inline::Emph(v)
             | Inline::Strike(v)
-            | Inline::Underline(v)
             | Inline::Highlight(v)
             | Inline::Link { label: v, .. } => {
                 collect_wiki(v, out);
             }
+            Inline::Underline { content, .. } => collect_wiki(content, out),
             _ => {}
         }
     }
@@ -1319,13 +1511,18 @@ fn parse_inline_slow(s: &str) -> Vec<Inline> {
                 continue;
             }
         }
-        if ch == '<' && i + 2 < c.len() && c[i + 1] == 'u' && c[i + 2] == '>' {
-            if let Some(end) = find_seq(&c, i + 3, &['<', '/', 'u', '>']) {
-                let inner: String = c[i + 3..end].iter().collect();
-                flush!();
-                out.push(Inline::Underline(parse_inline(&inner)));
-                i = end + 4;
-                continue;
+        if ch == '<' {
+            if let Some((color, next)) = underline_open_chars(&c, i) {
+                if let Some(end) = find_seq(&c, next, &['<', '/', 'u', '>']) {
+                    let inner: String = c[next..end].iter().collect();
+                    flush!();
+                    out.push(Inline::Underline {
+                        color,
+                        content: parse_inline(&inner),
+                    });
+                    i = end + 4;
+                    continue;
+                }
             }
         }
         // 内联 HTML：<em>正文</em> 视为斜体（斜体按钮用的就是这套标记）

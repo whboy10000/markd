@@ -4,6 +4,7 @@ use self::support::*;
 use super::*;
 
 mod bench;
+mod body_fold;
 mod bookmark;
 mod commands;
 mod drag_matrix;

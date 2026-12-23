@@ -109,6 +109,14 @@ pub enum Action {
     PreviewFile(String),
     /// 点击正文里的书签标记：打开「我的书签」弹窗并选中该书签。
     BookmarkClick(String),
+    /// 点击渲染态正文里的行内标签：块下标、本块第几枚标签、当前配色后缀、
+    /// 标签在屏幕上的矩形（弹窗锚点）。同时会先上报一条 `Caret` 进入编辑并露出源码。
+    OpenTagPop {
+        block: usize,
+        ordinal: usize,
+        spec: Option<String>,
+        rect: egui::Rect,
+    },
 }
 
 /// RaTeX 公式原生渲染（egui 图元），渲染层与架构图画布共用。

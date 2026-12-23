@@ -30,6 +30,9 @@ const EPS: f32 = 0.5;
 pub struct BlockLayout {
     /// 每块占用的推进高度（含块后的间距）。0 = 未测量。
     heights: Vec<f32>,
+    /// 「折叠正文」专用的高度覆盖层：Some(h) 时按 h 推进（允许 h = 0 完全折叠），
+    /// 不改动 `heights` 里的自然块高——展开动画才能从原高度平滑恢复。
+    fold_h: Vec<Option<f32>>,
     /// 每块的源码行数。0 = 未测量。
     lines: Vec<u32>,
     /// 段树叶子基数（不小于块数的 2 的幂）。块高/行数前缀和全部走段树，
@@ -56,6 +59,7 @@ impl Default for BlockLayout {
     fn default() -> Self {
         Self {
             heights: Vec::new(),
+            fold_h: Vec::new(),
             lines: Vec::new(),
             base: 0,
             tree_h_sum: Vec::new(),
@@ -119,12 +123,70 @@ impl BlockLayout {
         }
     }
 
-    /// 第 `idx` 块当前已知的高度：实测值优先，否则兜底值。恒 > 0。
+    /// 第 `idx` 块当前占用的高度：有折叠覆盖用覆盖值，否则实测值优先、兜底值其次。
     pub fn height_of(&mut self, idx: usize) -> f32 {
+        if idx >= self.heights.len() {
+            return self
+                .fold_h
+                .get(idx)
+                .copied()
+                .flatten()
+                .unwrap_or(self.fallback_h.max(1.0));
+        }
+        if let Some(h) = self.fold_h[idx] {
+            return h;
+        }
+        self.height(idx)
+    }
+
+    /// 不受折叠覆盖影响的自然推进高度（含块后间距），供折叠/展开动画作为满高基准。
+    pub fn natural_height(&self, idx: usize) -> f32 {
         if idx >= self.heights.len() {
             return self.fallback_h.max(1.0);
         }
         self.height(idx)
+    }
+
+    /// 设置单个块的折叠高度覆盖（O(log n) 更新段树叶子），`None` 清除覆盖恢复自然高度。
+    pub fn set_fold_override(&mut self, idx: usize, h: Option<f32>) {
+        if idx >= self.fold_h.len() {
+            return;
+        }
+        let v = h.map(|x| if x.is_finite() { x.max(0.0) } else { 0.0 });
+        if self.fold_h[idx] != v {
+            self.fold_h[idx] = v;
+            self.update_leaf(idx);
+        }
+    }
+
+    /// 批量写入整张覆盖表并重建一次段树（O(n)，仅在点击切换折叠态的一帧调用）。
+    pub fn rebuild_fold_overrides(&mut self, values: &[Option<f32>]) {
+        self.fold_h.clear();
+        self.fold_h.extend(
+            values
+                .iter()
+                .map(|v| v.map(|x| if x.is_finite() { x.max(0.0) } else { 0.0 })),
+        );
+        self.fold_h.resize(self.heights.len(), None);
+        self.fold_h.truncate(self.heights.len());
+        self.rebuild_tree();
+    }
+
+    #[cfg(test)]
+    pub fn fold_override_len_for_test(&self) -> usize {
+        self.fold_h.len()
+    }
+
+    #[cfg(test)]
+    pub fn len_for_test(&self) -> usize {
+        self.heights.len()
+    }
+
+    /// 清除全部折叠覆盖，恢复普通流式高度。
+    pub fn clear_fold_overrides(&mut self) {
+        self.fold_h.clear();
+        self.fold_h.resize(self.heights.len(), None);
+        self.rebuild_tree();
     }
 
     /// 应用文档变更：只作废受影响区间，其余块高继续复用。
@@ -144,6 +206,7 @@ impl BlockLayout {
     /// 整篇作废：块与旧表已无任何对应关系。
     pub fn clear(&mut self) {
         self.heights.clear();
+        self.fold_h.clear();
         self.lines.clear();
         self.lines_unknown = 0;
         self.sum_h = 0.0;
@@ -329,8 +392,8 @@ impl BlockLayout {
             return;
         }
         let mut p = self.base + idx;
-        let h = self.heights[idx];
-        if h > 0.0 {
+        let h = self.fold_h[idx].unwrap_or(self.heights[idx]);
+        if h > 0.0 || self.fold_h[idx].is_some() {
             self.tree_h_sum[p] = h as f64;
             self.tree_h_cnt[p] = 1;
         } else {
@@ -357,6 +420,7 @@ impl BlockLayout {
     }
 
     fn rebuild_tree(&mut self) {
+        self.fold_h.resize(self.heights.len(), None);
         let n = self.heights.len();
         let base = n.next_power_of_two().max(1);
         self.base = base;
@@ -371,8 +435,9 @@ impl BlockLayout {
         self.tree_l_cnt.resize(size, 0);
         for i in 0..n {
             let p = base + i;
-            if self.heights[i] > 0.0 {
-                self.tree_h_sum[p] = self.heights[i] as f64;
+            let h = self.fold_h[i].unwrap_or(self.heights[i]);
+            if h > 0.0 || self.fold_h[i].is_some() {
+                self.tree_h_sum[p] = h as f64;
                 self.tree_h_cnt[p] = 1;
             }
             if self.lines[i] > 0 {
@@ -447,6 +512,9 @@ impl BlockLayout {
                     self.lines_unknown = self.lines_unknown.saturating_sub(1);
                 }
                 self.heights[i] = 0.0;
+                if i < self.fold_h.len() {
+                    self.fold_h[i] = None;
+                }
                 self.lines[i] = 0;
                 self.lines_unknown += 1;
             }
@@ -466,6 +534,8 @@ impl BlockLayout {
                 self.lines_unknown = self.lines_unknown.saturating_sub(1);
             }
         }
+        self.fold_h
+            .splice(at..end, std::iter::repeat_n(None, new_len));
         self.heights
             .splice(at..end, std::iter::repeat_n(0.0, new_len));
         self.lines.splice(at..end, std::iter::repeat_n(0, new_len));

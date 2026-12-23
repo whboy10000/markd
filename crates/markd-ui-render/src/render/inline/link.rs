@@ -12,11 +12,10 @@ pub fn collect_link_ranges(
     for inl in inlines {
         match inl {
             Inline::Text(t) => *pos += t.chars().count(),
-            Inline::Strong(v)
-            | Inline::Emph(v)
-            | Inline::Strike(v)
-            | Inline::Underline(v)
-            | Inline::Highlight(v) => collect_link_ranges(v, out, pos),
+            Inline::Strong(v) | Inline::Emph(v) | Inline::Strike(v) | Inline::Highlight(v) => {
+                collect_link_ranges(v, out, pos)
+            }
+            Inline::Underline { content, .. } => collect_link_ranges(content, out, pos),
             Inline::Code(t) => *pos += t.chars().count(),
             Inline::Link { label, url } => {
                 let start = *pos;
@@ -28,7 +27,7 @@ pub fn collect_link_ranges(
                 *pos += format!("[图片: {}]", txt).chars().count();
             }
             Inline::Math(t) => *pos += math_pretty(t).chars().count(),
-            Inline::Wiki(name) => *pos += format!("[[{}]]", name).chars().count(),
+            Inline::Wiki(name) => *pos += crate::ast::wiki_content(name).chars().count(),
             Inline::Footnote(id) => *pos += format!("[{}]", id).chars().count(),
             // 内嵌 HTML：append_inline 只画正文、不画标签，这里必须同样只数正文，
             // 否则 span 之后的链接命中区间会整体错位。

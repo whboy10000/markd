@@ -1041,7 +1041,12 @@ fn drag_from_code_block_down_across_blocks_selects_through() {
 fn inline_style_after_drag_selection_keeps_scroll() {
     for (label, open, close) in [
         ("加粗", "**", "**"),
-        ("下划线", "<u>", "</u>"),
+        // 下划线命令按默认设置色（黑 #111827）写出带 style 的标签。
+        (
+            "下划线",
+            "<u style=\"text-decoration-color:#111827\">",
+            "</u>",
+        ),
         ("斜体", "<em>", "</em>"),
         ("删除线", "~~", "~~"),
     ] {

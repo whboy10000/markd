@@ -20,6 +20,13 @@ impl eframe::App for MarkdApp {
 
     fn ui(&mut self, root_ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = root_ui.ctx().clone();
+        // 下划线按钮 U 图标底线颜色：每帧与配置同步（启动首帧、设置页改色都立即生效）。
+        let rgb = crate::ast::parse_hex_rgb(&self.config.underline_color_hex())
+            .unwrap_or([0x11, 0x18, 0x27]);
+        super::toolbar_reference_icons::set_underline_accent(
+            &ctx,
+            egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+        );
         // 关闭窗口（红绿灯、Cmd+Q、菜单退出）前先拦一道：有未保存的修改就弹确认框，
         // 而不是像以前那样直接写盘或悄悄丢掉。「不保存」会把 force_quit 置位，下一帧放行。
         let close_requested = ctx.input(|i| i.viewport().close_requested());
@@ -128,6 +135,8 @@ impl eframe::App for MarkdApp {
         // 设置里的编辑器选项每帧同步到编辑器状态
         self.editor.tab_size = self.config.tab_size.max(1);
         self.editor.auto_pair = self.config.auto_pair;
+        // 插入图片弹窗开着时，先把剪贴板截图/粘贴事件拦截到弹窗预览，避免漏进后台编辑器。
+        self.intercept_image_dialog_paste(&ctx);
         self.handle_shortcuts(&ctx);
         self.handle_dropped_files(&ctx);
 
@@ -150,8 +159,8 @@ impl eframe::App for MarkdApp {
         }
         // 主界面只保留新建/打开、搜索和最近文档：工具条只在编辑态出现。
         if self.config.show_toolbar && !self.home && !self.fullscreen {
-            // 展开时 132pt：上半 54pt 选项卡（对齐参考页舒展行高），下半 78pt 放按钮，中间横线在 toolbar() 里画；
-            // 折叠时只剩 54pt 选项卡行（选项卡行最右侧的 chevron 切换）。
+            // 展开时 TOOLBAR_HEIGHT（122pt）：上半 46pt 选项卡，下半放功能胶囊，中间横线在 toolbar() 里画；
+            // 折叠时只剩 TOOLBAR_RESERVED_HEIGHT 选项卡行（选项卡行最右侧的 chevron 切换）。
             let toolbar_h = if self.toolbar_collapsed {
                 TOOLBAR_RESERVED_HEIGHT
             } else {
@@ -230,39 +239,53 @@ impl eframe::App for MarkdApp {
             // 0.37 的 `PanelState` 不会持久化尺寸，每帧传 `default_size` 会把拖动结果
             // 弹回去，所以这里关掉内置 resizable，改用 `exact_size` + 自绘分隔条。
             let show_outline = self.side_tab == SideTab::Outline;
+            let outline_panel_active = show_outline && self.config.show_outline;
             let width = sidebar_width_for(&self.config, self.side_tab);
+            // 大纲侧栏外容器是圆角卡片盒子：纯白底（浅色 #FFFFFF）+ 12pt 圆角 + 1pt 描边，
+            // 左缘贴窗口左边、上/下与工具条和状态栏描边咬合、右缘与主编辑区留 3pt 小间隙；
+            // 内部 header/list/footer 自己控制 16/10px 内边距；文件树沿用原样式。
+            let panel_frame = if outline_panel_active {
+                egui::Frame::NONE
+                    .fill(sidebar::outline_bg_color(&self.theme))
+                    .stroke(egui::Stroke::new(1.0, self.theme.border))
+                    .corner_radius(egui::CornerRadius::same(12))
+                    .outer_margin(egui::Margin {
+                        // 左缘贴住窗口左边（卡片左边框即窗口左缘），上/下各外移 1pt
+                        // 让 1pt 描边分别与工具条下缘、状态栏上缘描边重合为一条线（咬合）；
+                        // 右缘只留 3pt 小间隙，与主编辑区卡片分开但贴近。
+                        left: 0,
+                        right: 3,
+                        top: -1,
+                        bottom: -1,
+                    })
+                    .inner_margin(egui::Margin {
+                        left: 0,
+                        right: 0,
+                        top: 0,
+                        bottom: 0,
+                    })
+            } else {
+                egui::Frame::NONE
+                    .fill(self.theme.bg)
+                    .stroke(egui::Stroke::new(1.0, self.theme.border))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .outer_margin(egui::Margin {
+                        left: 0,
+                        right: 0,
+                        top: -1,
+                        bottom: -1,
+                    })
+                    .inner_margin(egui::Margin {
+                        left: 8,
+                        right: 0,
+                        top: 6,
+                        bottom: 4,
+                    })
+            };
             let panel = egui::Panel::left("sidebar")
                 .resizable(false)
-                // 不再画 Panel 自带的一条到底的直角分隔线，改由圆角卡片描边。
                 .show_separator_line(false)
-                // 外侧留 4pt 呼吸缝 + 8pt 圆角 + 细描边：大纲与文件树的四角都柔和收圆。
-                // 不加阴影：阴影会渗进相邻的主编辑区，编辑区左缘发灰。
-                // 底色显式用 theme.bg：Frame::NONE 是透明的，会露出窗口清屏色（近黑），
-                // 暗色主题下侧栏/大纲就会比编辑区黑一截。
-                .frame(
-                    egui::Frame::NONE
-                        .fill(self.theme.bg)
-                        .stroke(egui::Stroke::new(1.0, self.theme.border))
-                        .corner_radius(egui::CornerRadius::same(8))
-                        // 右侧外留白收为 0：与主编辑区左侧的 4pt 合成 4pt 间距，
-                        // 两个盒子的距离比原来（4+4=8pt）收窄一半。
-                        .outer_margin(egui::Margin {
-                            // 左侧贴住窗口左缘：侧栏/大纲卡片的左边框线与容器左边框重合。
-                            left: 0,
-                            right: 0,
-                            // 上缘同样上移 1pt：1pt 描边与工具条下缘的描边完全重叠，
-                            // 共用边线只有一条 1pt 细线，不会叠成 2pt 粗线。
-                            top: -1,
-                            // -1 抵消 Frame 描边占掉的 1pt，让卡片下缘正好贴到状态栏上缘的线上。
-                            bottom: -1,
-                        })
-                        .inner_margin(egui::Margin {
-                            left: 8,
-                            right: 0,
-                            top: 6,
-                            bottom: 4,
-                        }),
-                )
+                .frame(panel_frame)
                 .exact_size(width)
                 .show(&mut *root_ui, |ui| self.sidebar(ui));
 
@@ -391,9 +414,9 @@ impl eframe::App for MarkdApp {
                 .stroke(egui::Stroke::new(1.0, self.theme.border))
                 .corner_radius(egui::CornerRadius::same(8))
                 .outer_margin(egui::Margin {
-                    // 左侧栏打开时左缘外移 1pt，让主编辑区左边框与侧栏右边框重合为一条线；
-                    // 没有侧栏时贴住窗口左缘，不再留 4pt 缝隙。
-                    left: if self.config.show_sidebar { -1 } else { 0 },
+                    // 左缘始终贴住面板起点（不再外移 -1pt）：外移会让左边框被左侧栏的
+                    // 裁剪区切掉而整条消失，主编辑区卡片就看不到左边框了。
+                    left: 0,
                     // 右侧 AI 面板打开时右缘同样外移 1pt，与 AI 面板左边框重合；
                     // 没有 AI 面板时贴住窗口右缘，不再留 4pt 缝隙。
                     right: if self.ai_panel_open { -1 } else { 0 },
@@ -421,6 +444,18 @@ impl eframe::App for MarkdApp {
                     .and_then(|p| p.parent())
                     .map(|p| p.to_path_buf());
                 let tab_key = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
+                // 角落跳转按钮可见时，把它们的占位传给编辑器：空白点击 / 右键 / 折叠标题这些
+                // 几何判定必须避开，否则点「回到开头」会顺带把光标甩到文档末尾。
+                let (reserve_start, reserve_end) =
+                    super::jump_buttons::reserve_rects(ui.max_rect());
+                let mut guard: Option<egui::Rect> = None;
+                if self.jump_buttons.start_active() {
+                    guard = Some(reserve_start);
+                }
+                if self.jump_buttons.end_active() {
+                    guard = Some(guard.map_or(reserve_end, |g| g.union(reserve_end)));
+                }
+                self.editor.pointer_guard = guard;
                 let ev = editor::show_editor(
                     ui,
                     &mut self.doc,
@@ -437,13 +472,24 @@ impl eframe::App for MarkdApp {
                     tab_key,
                     &mut actions,
                 );
-                if super::paint::back_to_top_button(
-                    &ctx,
+                // 右下角「回到开头」/ 右上角「前往结尾」悬浮按钮：点击后交给编辑器的
+                // 平滑滚动动画，下面两帧起由 view.rs / source_mode.rs 逐帧推进。
+                let jump = super::jump_buttons::show_jump_buttons(
+                    ui,
                     ui.max_rect(),
+                    super::jump_buttons::ScrollInfo {
+                        offset: self.editor.scroll_offset,
+                        content_h: self.editor.scroll_content_h,
+                        viewport_h: self.editor.scroll_viewport_h,
+                    },
                     &self.theme,
-                    &mut self.icons,
-                ) {
+                    &mut self.jump_buttons,
+                );
+                if jump.to_start {
                     self.editor.scroll_to_top_req = true;
+                }
+                if jump.to_end {
+                    self.editor.scroll_to_bottom_req = true;
                 }
                 (ev, actions, None)
             })
@@ -543,6 +589,14 @@ impl eframe::App for MarkdApp {
                     self.editor.active = i;
                     self.editor.focus_req = Some(i);
                     self.editor.pending_caret = Some(off);
+                }
+                Action::OpenTagPop {
+                    block,
+                    ordinal,
+                    spec,
+                    rect,
+                } => {
+                    self.open_tag_popup_for(block, ordinal, spec.as_deref(), rect, &ctx);
                 }
                 Action::TableCellClick(bi, ri, ci, end) => {
                     // 渲染态点了表格某个单元格：进入编辑态时直接聚焦那一格，
@@ -869,6 +923,8 @@ impl eframe::App for MarkdApp {
         self.workspace_context_menu(&ctx);
         self.workspace_upload_window(&ctx);
         self.windows(&ctx);
+        self.emoji_picker_overlay(&ctx);
+        self.tag_popup_overlay(&ctx);
         self.poll_font_color_eyedropper_capture(&ctx);
         self.font_color_eyedropper_overlay(&ctx);
         self.auto_save();

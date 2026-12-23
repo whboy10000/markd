@@ -1681,6 +1681,198 @@ fn anchor_dialog_renders_in_a_real_frame() {
     );
 }
 
+/// 新锚点弹窗 1:1 对齐参考页 `anchorDlg`：浅/深主题下所有区块与文案都能真实画出，
+/// 默认选中第一个标题，并实时给出 Markdown 预览。
+#[test]
+fn anchor_dialog_reference_layout_renders_in_light_and_dark() {
+    for kind in [ThemeKind::Light, ThemeKind::Dark] {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.theme = Theme::get(kind);
+        app.doc = Document::new("# 第一章 入门\n\n正文\n\n## 安装步骤\n\n### 子标题", None);
+        app.home = false;
+        app.execute(Command::Anchor, &ctx);
+        app.toolbar_tab = ToolbarTab::Insert;
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut shapes = Vec::new();
+        for _ in 0..4 {
+            let (s, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+            shapes = s;
+        }
+        assert_eq!(app.anchor_dialog.picked, Some(0), "默认选中第一个标题");
+
+        let has_text = |needle: &str| {
+            shapes.iter().any(
+                |cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text().contains(needle)),
+            )
+        };
+        for needle in [
+            "插入锚点",
+            "选择标题或自定义位置，生成通用的文档内跳转链接。",
+            "目标文档",
+            "本文档",
+            "筛选标题",
+            "目标标题",
+            "个",
+            "自定义锚点 ID",
+            "优先",
+            "显示文字",
+            "可选",
+            "同时写入锚点节点",
+            "所选标题已自带锚点 ID，无需重复写入节点。",
+            "Markdown 预览",
+            "GitHub / Typora / VS Code",
+            "导出 Markdown 后，可在支持标题锚点的编辑器中跳转。",
+            "插入链接",
+            "取消",
+            "[第一章 入门](#第一章-入门)",
+        ] {
+            assert!(has_text(needle), "kind={kind:?} 弹窗应包含文案：{needle}");
+        }
+        // 列表容器为圆角 14、内容宽 592 的胶囊轨道。
+        assert!(
+            shapes
+                .iter()
+                .any(|cs| matches!(&cs.shape, egui::Shape::Rect(r)
+                if (r.rect.width() - 592.0).abs() < 1.0 && r.corner_radius.nw == 14)),
+            "应有参考页同尺寸（宽 592、圆角 14）的标题列表容器"
+        );
+    }
+}
+
+/// 点击列表行会选中对应标题并清空自定义 ID；点击「插入链接」写入对应 Markdown 链接。
+#[test]
+fn anchor_dialog_click_row_and_insert_button() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("# 第一章\n\n正文\n\n## 小节 二", None);
+    app.home = false;
+    app.execute(Command::Anchor, &ctx);
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut shapes = Vec::new();
+    for _ in 0..4 {
+        let (s, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = s;
+    }
+    let mut click_at = |ctx: &egui::Context,
+                        app: &mut MarkdApp,
+                        p: egui::Pos2,
+                        shapes: &mut Vec<egui::epaint::ClippedShape>| {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            let (s, _) = run_real_frame_ext(ctx, app, &mut frame, ev);
+            *shapes = s;
+        }
+        for _ in 0..2 {
+            let (s, _) = run_real_frame_ext(ctx, app, &mut frame, vec![]);
+            *shapes = s;
+        }
+    };
+    let text_pos = |shapes: &[egui::epaint::ClippedShape], label: &str| {
+        shapes
+            .iter()
+            .rev()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.rect.size() * 0.5)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("应找到文字 {label}"))
+    };
+
+    app.anchor_dialog.custom = "temp".to_string();
+    app.anchor_dialog.insert_node = true;
+    let row_pos = text_pos(&shapes, "小节 二");
+    click_at(&ctx, &mut app, row_pos, &mut shapes);
+    let target_idx = app
+        .anchor_dialog
+        .anchors
+        .iter()
+        .position(|a| a.slug == "小节-二")
+        .unwrap();
+    assert_eq!(
+        app.anchor_dialog.picked,
+        Some(target_idx),
+        "点击行后应选中该行"
+    );
+    assert!(
+        app.anchor_dialog.custom.is_empty(),
+        "点击标题行应清空自定义 ID"
+    );
+
+    let btn_pos = text_pos(&shapes, "插入链接");
+    click_at(&ctx, &mut app, btn_pos, &mut shapes);
+    assert!(!app.anchor_dialog.open, "点击插入链接后弹窗应关闭");
+    assert!(
+        app.doc.source().contains("[小节 二](#小节-二)"),
+        "应按选中标题插入链接：{}",
+        app.doc.source()
+    );
+}
+
+/// 文档没有标题时显示参考页两行空态提示，自定义 ID 输入后预览实时生效。
+#[test]
+fn anchor_dialog_empty_headings_and_custom_id_preview() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("只有正文段落", None);
+    app.home = false;
+    app.execute(Command::Anchor, &ctx);
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut shapes = Vec::new();
+    for _ in 0..4 {
+        let (s, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = s;
+    }
+    let has_text = |shapes: &[egui::epaint::ClippedShape], needle: &str| {
+        shapes
+            .iter()
+            .any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text().contains(needle)))
+    };
+    assert!(has_text(&shapes, "当前文档还没有标题"));
+    assert!(has_text(&shapes, "可在下方直接填写自定义锚点 ID"));
+    assert!(has_text(&shapes, "请选择目标标题，或填写自定义锚点 ID"));
+    assert_eq!(app.anchor_dialog.picked, None);
+
+    // 输入自定义 ID + 勾选写入节点：确认后同时写入节点与链接。
+    app.anchor_dialog.custom = "my-anchor".to_string();
+    app.anchor_dialog.insert_node = true;
+    app.anchor_dialog.text = "跳到此处".to_string();
+    app.confirm_anchor_dialog();
+    let src = app.doc.source();
+    assert!(
+        src.contains(r#"<a id="my-anchor"></a>"#),
+        "应写入节点：{src}"
+    );
+    assert!(src.contains("[跳到此处](#my-anchor)"), "应写入链接：{src}");
+}
+
+/// 自定义锚点 id 在文档中已存在时，不再重复写第二个 `<a id>` 节点。
+#[test]
+fn anchor_dialog_duplicate_node_not_written_twice() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new(r#"段落 <a id="dup"></a> 结尾"#, None);
+    app.home = false;
+    app.editor.active = 0;
+    app.editor.last_cursor = 0;
+    app.execute(Command::Anchor, &ctx);
+    app.load_anchor_targets();
+    app.anchor_dialog.custom = "dup".to_string();
+    app.anchor_dialog.insert_node = true;
+    app.confirm_anchor_dialog();
+    let src = app.doc.source();
+    assert_eq!(
+        src.matches(r#"<a id="dup">"#).count(),
+        1,
+        "锚点节点不应重复：{src}"
+    );
+}
+
 /// 大纲默认比文件树宽，且两者宽度互不影响。
 #[test]
 fn outline_width_is_independent_and_wider_by_default() {

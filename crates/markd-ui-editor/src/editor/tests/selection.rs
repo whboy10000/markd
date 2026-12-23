@@ -296,7 +296,12 @@ fn drag_selection_extends_into_code_block() {
         &mut actions,
     );
     let sel = state.cross_sel.expect("向上拖到代码块应建立选区");
-    let (s, sc, e, _) = (sel.0.min(sel.2), sel.1, sel.0.max(sel.2), sel.3);
+    // cross_sel 存的是原始 (锚点, 终点)，读取时按字符位置规范化。
+    let (s, sc, e) = if (sel.0, sel.1) <= (sel.2, sel.3) {
+        (sel.0, sel.1, sel.2)
+    } else {
+        (sel.2, sel.3, sel.0)
+    };
     assert_eq!(
         (s, sc, e),
         (code_idx, 0, 6),

@@ -1,9 +1,23 @@
-//! 「插入图片」弹窗：按 `markdown-toolbar.html#imgModal` 1:1 实现的三种来源弹窗。
+//! 「插入图片」弹窗：卡片样式参考 `markdown-toolbar.html#imgModal` 的三种来源弹窗。
 //!
-//! 本地图片（选择 / 拖入 / 预览 / 移除）、网络图片（350ms 防抖预览 / 可访问状态）、
-//! 截图粘贴（⌘V / Ctrl+V 预览）三个页签共用同一套卡片、底部提示与操作按钮。
+//! 本地图片（选择 / 拖入 / 预览 / 移除，始终写本地路径）、上传图床（选择本地图片上传到
+//! 已配置的图床，成功后自动把文档链接替换为图床 URL）、截图粘贴（⌘V / Ctrl+V 或点击读取
+//! 剪贴板截图预览）三个页签共用同一套卡片、底部提示与操作按钮。
 
 use super::*;
+
+#[cfg(test)]
+thread_local! {
+    /// 测试专用模拟剪贴板：避免并行测试直接访问 macOS NSPasteboard 抛异常。
+    static TEST_CLIPBOARD_IMAGE: std::cell::RefCell<Option<egui::ColorImage>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// 测试注入系统剪贴板图片；传 `None` 模拟空剪贴板。
+#[cfg(test)]
+pub(in crate::app) fn set_test_clipboard_image(img: Option<egui::ColorImage>) {
+    TEST_CLIPBOARD_IMAGE.with(|c| *c.borrow_mut() = img);
+}
 
 const BODY_W: f32 = 552.0;
 const BODY_MIN_H: f32 = 196.0;
@@ -19,6 +33,7 @@ enum ImageDialogAction {
     PickLocal,
     ClearLocal,
     ClearPaste,
+    ReadPaste,
     Insert,
 }
 
@@ -36,7 +51,6 @@ pub(super) struct ImPalette {
     pub(super) primary: Color32,
     pub(super) primary2: Color32,
     pub(super) glow: Color32,
-    pub(super) ok: Color32,
     pub(super) err: Color32,
     pub(super) mask: Color32,
     pub(super) dark: bool,
@@ -59,7 +73,6 @@ impl ImPalette {
                 primary: rgba(139, 147, 255, 255),
                 primary2: rgba(167, 139, 250, 255),
                 glow: rgba(139, 147, 255, 71),
-                ok: rgba(22, 163, 74, 255),
                 err: rgba(244, 63, 94, 255),
                 mask: rgba(4, 6, 16, 158),
                 dark: true,
@@ -78,7 +91,6 @@ impl ImPalette {
                 primary: rgba(99, 102, 241, 255),
                 primary2: rgba(139, 92, 246, 255),
                 glow: rgba(99, 102, 241, 46),
-                ok: rgba(22, 163, 74, 255),
                 err: rgba(244, 63, 94, 255),
                 mask: rgba(16, 22, 48, 92),
                 dark: false,
@@ -92,6 +104,70 @@ impl ImPalette {
 }
 
 impl MarkdApp {
+    /// 弹窗打开时的「截图粘贴」前置拦截：必须在编辑器面板渲染前调用（`update.rs`），
+    /// 否则编辑器 TextEdit 会先一步吃掉 `Event::Paste` 把文本粘进后台文档。
+    ///
+    /// 三种入口都覆盖：
+    /// - `Event::PasteImage`（winit 原生图片事件）；
+    /// - `Event::Paste` / ⌘V（剪贴板同时带文字与图片时 winit 只发文本事件）；
+    /// - 主动切到「截图粘贴」页或点击粘贴区（见下方 `SwitchTab` / `ReadPaste`）。
+    pub(in crate::app) fn intercept_image_dialog_paste(&mut self, ctx: &egui::Context) {
+        if !self.image_dialog.open {
+            return;
+        }
+        let (paste_img, paste_text, v_pressed) = ctx.input(|i| {
+            let paste_img = i.events.iter().find_map(|e| match e {
+                egui::Event::PasteImage(img) => Some(img.as_ref().clone()),
+                _ => None,
+            });
+            let has_paste_text = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
+            let v_pressed = i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key {
+                        key: egui::Key::V,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.command || modifiers.ctrl
+                )
+            });
+            (paste_img, has_paste_text, v_pressed)
+        });
+        if paste_img.is_none() && !paste_text && !v_pressed {
+            return;
+        }
+
+        if let Some(img) = paste_img {
+            consume_paste_events(ctx);
+            self.image_dialog.tab = ImageDialogTab::Paste;
+            self.image_dialog.paste_cleared = false;
+            self.set_paste_image(ctx, img);
+            return;
+        }
+
+        let found = read_clipboard_color_image();
+        match found {
+            Some(img) => {
+                consume_paste_events(ctx);
+                self.image_dialog.tab = ImageDialogTab::Paste;
+                self.image_dialog.paste_cleared = false;
+                self.set_paste_image(ctx, img);
+            }
+            None if self.image_dialog.tab == ImageDialogTab::Paste => {
+                // 在「截图粘贴」页明确粘贴了，但剪贴板没有图：吞掉文本粘贴并给出提示。
+                consume_paste_events(ctx);
+                self.notify(
+                    ctx,
+                    "剪贴板里还没有截图：请先截图（Mac ⌃⌘⇧4）或复制图片后再粘贴".to_string(),
+                );
+            }
+            None => {
+                // 本地 / 网络页粘贴纯文本（例如把图片链接粘进 URL 输入框）：原样放行。
+            }
+        }
+    }
+
     /// 每帧在 `windows()` 里调用：弹窗打开时绘制 1:1 的 Modal 卡片。
     pub(super) fn image_insert_dialog(&mut self, ctx: &egui::Context) {
         if !self.image_dialog.open {
@@ -100,21 +176,11 @@ impl MarkdApp {
         let dark = self.theme.kind.is_dark();
         let pal = ImPalette::new(dark);
 
-        // 截图粘贴页：捕获 egui-winit 发来的剪贴板图片（⌘V / Ctrl+V）。
-        if self.image_dialog.tab == ImageDialogTab::Paste {
-            let pasted = ctx.input(|i| {
-                i.events.iter().find_map(|e| match e {
-                    egui::Event::PasteImage(img) => Some(img.clone()),
-                    _ => None,
-                })
-            });
-            if let Some(img) = pasted {
-                self.set_paste_image(ctx, img.as_ref().clone());
-            }
-        }
-
-        // 本地图片页：支持把图片文件拖入弹窗。
-        if self.image_dialog.tab == ImageDialogTab::Local {
+        // 本地图片 / 上传图床页：都支持把本地图片文件直接拖进弹窗预览。
+        if matches!(
+            self.image_dialog.tab,
+            ImageDialogTab::Local | ImageDialogTab::Host
+        ) {
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
             if let Some(path) = dropped
                 .into_iter()
@@ -162,8 +228,20 @@ impl MarkdApp {
 
         match action {
             ImageDialogAction::None => {}
-            ImageDialogAction::Close => self.image_dialog.open = false,
-            ImageDialogAction::SwitchTab(tab) => self.image_dialog.tab = tab,
+            ImageDialogAction::Close => {
+                self.image_dialog.open = false;
+                self.image_dialog.paste_cleared = false;
+            }
+            ImageDialogAction::SwitchTab(tab) => {
+                self.image_dialog.tab = tab;
+                // 首次切到「截图粘贴」时，剪贴板里已有截图则直接预览，省一次按键。
+                if tab == ImageDialogTab::Paste
+                    && self.image_dialog.paste_image.is_none()
+                    && !self.image_dialog.paste_cleared
+                {
+                    self.read_clipboard_to_paste(ctx, true);
+                }
+            }
             ImageDialogAction::PickLocal => self.pick_image_dialog_local(ctx),
             ImageDialogAction::ClearLocal => {
                 self.image_dialog.local_path = None;
@@ -175,21 +253,49 @@ impl MarkdApp {
                 self.image_dialog.paste_image = None;
                 self.image_dialog.paste_texture = None;
                 self.image_dialog.paste_bytes = 0;
+                self.image_dialog.paste_cleared = true;
+            }
+            ImageDialogAction::ReadPaste => {
+                self.image_dialog.paste_cleared = false;
+                self.read_clipboard_to_paste(ctx, false);
             }
             ImageDialogAction::Insert => self.confirm_image_dialog(ctx),
         }
     }
 
     fn set_paste_image(&mut self, ctx: &egui::Context, img: egui::ColorImage) {
-        let bytes = (img.size[0] * img.size[1] * 4) as u64;
+        self.image_dialog.paste_seq = self.image_dialog.paste_seq.wrapping_add(1);
+        let seq = self.image_dialog.paste_seq;
+        let bytes = png_encoded_size(&img).unwrap_or((img.size[0] * img.size[1] * 4) as u64);
         let tex = ctx.load_texture(
-            format!("markd-image-paste-{}", img.size[0] * 100000 + img.size[1]),
+            format!("markd-image-paste-{seq}"),
             img.clone(),
             egui::TextureOptions::LINEAR,
         );
+        let (w, h) = (img.size[0], img.size[1]);
         self.image_dialog.paste_image = Some(img);
         self.image_dialog.paste_texture = Some(tex);
         self.image_dialog.paste_bytes = bytes;
+        self.status = format!("已读取剪贴板截图（{w}×{h}），点击「插入图片」完成插入");
+    }
+
+    /// 主动从系统剪贴板读取截图（或剪贴板里的图片文件路径），放进预览卡。
+    /// `silent = true` 用于切页签时的自动尝试：剪贴板没有图片时不弹提示。
+    fn read_clipboard_to_paste(&mut self, ctx: &egui::Context, silent: bool) {
+        let found = read_clipboard_color_image();
+        match found {
+            Some(img) => {
+                self.image_dialog.paste_cleared = false;
+                self.set_paste_image(ctx, img);
+            }
+            None if !silent => {
+                self.notify(
+                    ctx,
+                    "剪贴板里还没有截图：请先截图（Mac ⌃⌘⇧4）或复制图片后再粘贴".to_string(),
+                );
+            }
+            None => {}
+        }
     }
 
     fn pick_image_dialog_local(&mut self, ctx: &egui::Context) {
@@ -275,33 +381,34 @@ impl MarkdApp {
     fn confirm_image_dialog(&mut self, ctx: &egui::Context) {
         match self.image_dialog.tab {
             ImageDialogTab::Local => {
+                // 「本地图片」页签写的就是本地图片：即使全局图片模式是云端/共存，
+                // 这里也不触发上传，直接在编辑器写本地图片路径。
                 if let Some(path) = self.image_dialog.local_path.clone() {
-                    let mode = self.config.effective_image_mode();
                     self.image_dialog.open = false;
-                    self.insert_image_path_with_mode(&path, ctx, mode);
+                    self.insert_image_path_with_mode(
+                        &path,
+                        ctx,
+                        crate::workspace::ImageInsertMode::Local,
+                    );
                 }
             }
-            ImageDialogTab::Url => {
-                if !matches!(self.image_dialog.url_state, UrlPreviewState::Ok(_)) {
+            ImageDialogTab::Host => {
+                // 「上传图床」：本地选图 → 上传到当前图床 → 后台成功后替换为云端 URL。
+                // 没配图床或配置不全时不插入本地占位、不关弹窗，只提示去配置。
+                if self.image_dialog.local_path.is_none() {
                     return;
                 }
-                let url = self.image_dialog.url.trim().to_string();
-                if url.is_empty() {
+                if self.image_host_for_upload(ctx).is_none() {
                     return;
                 }
-                let name = url
-                    .split('/')
-                    .next_back()
-                    .and_then(|s| s.split('?').next())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("网络图片")
-                    .to_string();
-                let alt = name.replace(['[', ']'], "");
-                let md = format!("![{alt}]({url})");
-                editor::insert_rendered_block(&mut self.doc, &mut self.editor, &md);
-                self.on_changed();
-                self.status = format!("已插入图片：{name}");
-                self.image_dialog.open = false;
+                if let Some(path) = self.image_dialog.local_path.clone() {
+                    self.image_dialog.open = false;
+                    self.insert_image_path_with_mode(
+                        &path,
+                        ctx,
+                        crate::workspace::ImageInsertMode::Cloud,
+                    );
+                }
             }
             ImageDialogTab::Paste => {
                 if let Some(img) = self.image_dialog.paste_image.clone() {
@@ -339,8 +446,8 @@ impl MarkdApp {
         let gap = 8.0;
         let col_w = (BODY_W - gap * 2.0) / 3.0;
         let tabs: [(ImageDialogTab, &str, IconKind); 3] = [
-            (ImageDialogTab::Local, "本地图片", IconKind::Upload),
-            (ImageDialogTab::Url, "网络图片", IconKind::Link),
+            (ImageDialogTab::Local, "本地图片", IconKind::Image),
+            (ImageDialogTab::Host, "上传图床", IconKind::Cloud),
             (ImageDialogTab::Paste, "截图粘贴", IconKind::Clipboard),
         ];
         for (i, (tab, label, icon)) in tabs.iter().enumerate() {
@@ -366,8 +473,8 @@ impl MarkdApp {
         ui.add_space(14.0);
         let body_top = ui.cursor().min.y;
         match self.image_dialog.tab {
-            ImageDialogTab::Local => self.image_dialog_local_pane(ui, ctx, pal, action),
-            ImageDialogTab::Url => self.image_dialog_url_pane(ui, ctx, pal),
+            ImageDialogTab::Local => self.image_dialog_local_pane(ui, ctx, pal, action, false),
+            ImageDialogTab::Host => self.image_dialog_local_pane(ui, ctx, pal, action, true),
             ImageDialogTab::Paste => self.image_dialog_paste_pane(ui, pal, action),
         }
         // .im-body{min-height:196px}
@@ -411,6 +518,7 @@ impl MarkdApp {
         ctx: &egui::Context,
         pal: &ImPalette,
         action: &mut ImageDialogAction,
+        for_host: bool,
     ) {
         let has_local = self.image_dialog.local_path.is_some();
         if !has_local {
@@ -418,14 +526,34 @@ impl MarkdApp {
                 ui.allocate_exact_size(egui::vec2(BODY_W, 158.0), egui::Sense::click());
             let dragging = ctx.input(|i| !i.raw.hovered_files.is_empty());
             let active = resp.hovered() || dragging;
+            let hint = if for_host {
+                if self.config.image_host.is_enabled() {
+                    format!(
+                        "目标图床：{} · 成功后自动替换为图床 URL",
+                        self.config.image_host.platform_name()
+                    )
+                } else {
+                    "尚未开启图床（到 设置 → 图像 → 平台 开启后再上传）".to_string()
+                }
+            } else {
+                "支持 JPG / PNG / GIF / SVG / WebP，单张不超过 10 MB".to_string()
+            };
             paint_drop_zone(
                 ui.painter(),
                 drop_rect,
                 pal,
                 active,
-                IconKind::Image,
-                "点击选择图片，或将图片拖到此处",
-                "支持 JPG / PNG / GIF / SVG / WebP，单张不超过 10 MB",
+                if for_host {
+                    IconKind::Cloud
+                } else {
+                    IconKind::Image
+                },
+                if for_host {
+                    "点击选择本地图片上传图床，或将图片拖到此处"
+                } else {
+                    "点击选择图片，或将图片拖到此处"
+                },
+                &hint,
             );
             if resp
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -483,146 +611,17 @@ impl MarkdApp {
         let clear_resp = ui
             .interact(
                 clear_rect,
-                ui.make_persistent_id("image_dialog_local_clear"),
+                ui.make_persistent_id(if for_host {
+                    "image_dialog_host_clear"
+                } else {
+                    "image_dialog_local_clear"
+                }),
                 egui::Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         paint_clear_button(ui.painter(), clear_rect, pal, clear_resp.hovered(), true);
         if clear_resp.clicked() {
             *action = ImageDialogAction::ClearLocal;
-        }
-    }
-
-    fn image_dialog_url_pane(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, pal: &ImPalette) {
-        let field = ui
-            .allocate_exact_size(egui::vec2(BODY_W, 44.0), egui::Sense::hover())
-            .0;
-        let painter = ui.painter().clone();
-        painter.rect_filled(field, egui::CornerRadius::same(12), pal.hover_bg);
-        painter.rect_stroke(
-            field,
-            egui::CornerRadius::same(12),
-            egui::Stroke::new(1.0, pal.card_border),
-            egui::StrokeKind::Inside,
-        );
-        let icon_rect = egui::Rect::from_center_size(
-            egui::pos2(field.left() + 13.0 + 8.0, field.center().y),
-            egui::vec2(16.0, 16.0),
-        );
-        paint_icon(&painter, icon_rect, IconKind::Search, pal.muted, 1.6);
-
-        let input_left = field.left() + 13.0 + 16.0 + 9.0;
-        let input_rect = egui::Rect::from_min_max(
-            egui::pos2(input_left, field.top()),
-            egui::pos2(field.right() - 13.0, field.bottom()),
-        );
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(input_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        child.spacing_mut().item_spacing.x = 0.0;
-        child.style_mut().visuals.weak_text_color = Some(pal.muted);
-        let resp = child
-            .add(
-                egui::TextEdit::singleline(&mut self.image_dialog.url)
-                    .frame(egui::Frame::NONE)
-                    .margin(egui::Margin::same(0))
-                    .desired_width(input_rect.width())
-                    .hint_text("粘贴图片链接 https://…")
-                    .font(egui::FontId::proportional(13.0))
-                    .text_color(pal.ink),
-            )
-            .on_hover_cursor(egui::CursorIcon::Text);
-        if resp.has_focus() {
-            painter.rect_stroke(
-                field,
-                egui::CornerRadius::same(12),
-                egui::Stroke::new(1.0, pal.primary),
-                egui::StrokeKind::Inside,
-            );
-            let glow = field.expand(2.0);
-            painter.rect_stroke(
-                glow,
-                egui::CornerRadius::same(14),
-                egui::Stroke::new(4.0, pal.glow),
-                egui::StrokeKind::Middle,
-            );
-        }
-
-        let now = ui.input(|i| i.time);
-        if resp.changed() {
-            self.image_dialog.url_state = UrlPreviewState::Waiting;
-            self.image_dialog.url_edit_at = Some(now);
-        }
-
-        let trimmed = self.image_dialog.url.trim().to_string();
-        if trimmed.is_empty() {
-            self.image_dialog.url_state = UrlPreviewState::Idle;
-        } else {
-            if matches!(self.image_dialog.url_state, UrlPreviewState::Waiting) {
-                let elapsed = now - self.image_dialog.url_edit_at.unwrap_or(0.0);
-                if elapsed >= 0.35 {
-                    self.image_dialog.url_state = UrlPreviewState::Loading;
-                } else {
-                    // 用户停手后 350ms 要自己醒来探测链接，否则没有输入事件就不再出帧。
-                    ctx.request_repaint_after(std::time::Duration::from_millis(60));
-                }
-            }
-            if self.image_dialog.url_state == UrlPreviewState::Loading {
-                let tex = self.images.remote_texture(ctx, &trimmed);
-                if let Some(t) = tex {
-                    self.image_dialog.url_state = UrlPreviewState::Ok(t.size());
-                } else if self.images.remote_loading(&trimmed) {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(120));
-                } else {
-                    self.image_dialog.url_state = UrlPreviewState::Err;
-                }
-            }
-        }
-
-        // 状态提示：margin-top 10 / 11.5px。
-        ui.add_space(10.0);
-        let (state_rect, _) =
-            ui.allocate_exact_size(egui::vec2(BODY_W, 16.0), egui::Sense::hover());
-        let (state_text, state_color): (String, Color32) =
-            match (&self.image_dialog.url_state, trimmed.is_empty()) {
-                (_, true) => ("输入链接后将自动加载预览".to_string(), pal.muted),
-                (UrlPreviewState::Idle, _) => ("输入链接后将自动加载预览".to_string(), pal.muted),
-                (UrlPreviewState::Waiting | UrlPreviewState::Loading, _) => {
-                    ("正在加载预览…".to_string(), pal.muted)
-                }
-                (UrlPreviewState::Ok([w, h]), _) => (format!("图片可访问 · {w}×{h}"), pal.ok),
-                (UrlPreviewState::Err, _) => (
-                    "无法加载该图片，请检查链接是否可公开访问".to_string(),
-                    pal.err,
-                ),
-            };
-        draw_text_left(
-            ui.painter(),
-            egui::pos2(state_rect.left(), state_rect.top()),
-            &state_text,
-            11.5,
-            state_color,
-            false,
-        );
-
-        // 预览卡片：margin-top 12 / padding 12 / 图片最大 190 高、最大 528 宽。
-        if let UrlPreviewState::Ok([w, h]) = self.image_dialog.url_state {
-            let tex = self.images.remote_texture(ctx, &trimmed);
-            if let Some(tex) = tex {
-                ui.add_space(12.0);
-                let max_w = BODY_W - 24.0;
-                let (fw, fh) = (w.max(1) as f32, h.max(1) as f32);
-                let scale = (max_w / fw).min(190.0 / fh).min(1.0);
-                let (dw, dh) = ((fw * scale).max(1.0), (fh * scale).max(1.0));
-                let card_h = (dh + 24.0).round();
-                let (card, _) =
-                    ui.allocate_exact_size(egui::vec2(BODY_W, card_h), egui::Sense::hover());
-                paint_preview_card(ui.painter(), card, pal);
-                let img_rect = egui::Rect::from_center_size(card.center(), egui::vec2(dw, dh));
-                paint_texture(ui, img_rect, &tex, 10);
-            }
         }
     }
 
@@ -635,37 +634,89 @@ impl MarkdApp {
         if self.image_dialog.paste_texture.is_none() {
             let (drop_rect, resp) =
                 ui.allocate_exact_size(egui::vec2(BODY_W, 158.0), egui::Sense::click());
+            let resp_id = resp.id;
+            let focused = ui.memory(|m| m.has_focus(resp_id));
             paint_drop_zone(
                 ui.painter(),
                 drop_rect,
                 pal,
-                resp.hovered(),
+                resp.hovered() || focused,
                 IconKind::File,
                 "复制截图后，按 ⌘V / Ctrl+V 粘贴",
-                "也可以点击此处后再粘贴，图片仅在本地预览",
+                "点击此处也可直接粘贴剪贴板截图，图片仅在本地预览",
             );
-            // 参考页点击粘贴区只聚焦，真正粘贴走 ⌘V / Ctrl+V（Event::PasteImage）。
-            resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let clicked = resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("立即读取剪贴板中的图片或截图")
+                .clicked();
+            if clicked {
+                ui.memory_mut(|m| m.request_focus(resp_id));
+                *action = ImageDialogAction::ReadPaste;
+            }
             return;
         }
 
-        // #imPastePreview：与本地预览相同的大预览卡。
+        // #imPastePreview：截图内容需要看清文字，使用等比缩放的大预览而不是 84×84 裁切小图标。
         let (card, _) = ui.allocate_exact_size(egui::vec2(BODY_W, 196.0), egui::Sense::hover());
         paint_big_preview_card(ui.painter(), card, pal);
-        let thumb = egui::Rect::from_center_size(
-            egui::pos2(card.center().x, card.center().y - 24.0),
-            egui::vec2(84.0, 84.0),
-        );
+        let mut re_read = false;
         if let Some(tex) = self.image_dialog.paste_texture.clone() {
-            paint_thumbnail_cover(ui, thumb, &tex, 13);
+            let [tw, th] = tex.size();
+            let (tw, th) = (tw.max(1) as f32, th.max(1) as f32);
+            let max_w = card.width() - 56.0;
+            let max_h = 106.0;
+            let scale = (max_w / tw).min(max_h / th);
+            let disp = egui::vec2(tw * scale, th * scale).max(egui::vec2(1.0, 1.0));
+            let thumb = egui::Rect::from_center_size(
+                egui::pos2(card.center().x, card.top() + 12.0 + 106.0 * 0.5),
+                disp,
+            );
+            ui.painter().rect_filled(
+                thumb.expand(2.0),
+                egui::CornerRadius::same(9),
+                pal.card_border,
+            );
+            ui.painter().rect_filled(
+                thumb.expand(1.0),
+                egui::CornerRadius::same(8),
+                Color32::WHITE,
+            );
+            ui.painter().image(
+                tex.id(),
+                thumb,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            // 点击大图可重新读取最新截图（提示浮层不拦截点击）。
+            let img_resp = ui
+                .interact(
+                    thumb,
+                    ui.make_persistent_id("image_dialog_paste_re_read"),
+                    egui::Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("点击重新读取剪贴板里的最新截图");
+            if img_resp.clicked() {
+                re_read = true;
+            }
         }
         let clear_rect = egui::Rect::from_min_size(
             egui::pos2(card.right() - 10.0 - 26.0, card.top() + 10.0),
             egui::vec2(26.0, 26.0),
         );
+        let dims = self
+            .image_dialog
+            .paste_image
+            .as_ref()
+            .map(|im| format!("{}×{}", im.size[0], im.size[1]))
+            .unwrap_or_default();
         let painter = ui.painter();
         let name_g = painter.layout_no_wrap(
-            "剪贴板截图".to_string(),
+            if dims.is_empty() {
+                "剪贴板截图".to_string()
+            } else {
+                format!("剪贴板截图 · {dims}")
+            },
             egui::FontId::new(12.5, egui::FontFamily::Name("markd-bold".into())),
             pal.ink,
         );
@@ -674,7 +725,7 @@ impl MarkdApp {
             egui::FontId::proportional(11.0),
             pal.muted,
         );
-        let title_y = thumb.bottom() + 10.0;
+        let title_y = card.top() + 136.0;
         painter.galley(
             egui::pos2(card.center().x - name_g.size().x * 0.5, title_y),
             name_g.clone(),
@@ -698,30 +749,18 @@ impl MarkdApp {
         paint_clear_button(ui.painter(), clear_rect, pal, clear_resp.hovered(), true);
         if clear_resp.clicked() {
             *action = ImageDialogAction::ClearPaste;
+        } else if re_read {
+            *action = ImageDialogAction::ReadPaste;
         }
     }
 
     fn image_dialog_current_name(&self) -> Option<String> {
         match self.image_dialog.tab {
-            ImageDialogTab::Local => self
+            ImageDialogTab::Local | ImageDialogTab::Host => self
                 .image_dialog
                 .local_path
                 .as_ref()
                 .map(|_| self.image_dialog.local_name.clone()),
-            ImageDialogTab::Url => match self.image_dialog.url_state {
-                UrlPreviewState::Ok(_) if !self.image_dialog.url.trim().is_empty() => {
-                    let url = self.image_dialog.url.trim();
-                    Some(
-                        url.split('/')
-                            .next_back()
-                            .and_then(|s| s.split('?').next())
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or("网络图片")
-                            .to_string(),
-                    )
-                }
-                _ => None,
-            },
             ImageDialogTab::Paste => self
                 .image_dialog
                 .paste_image
@@ -886,23 +925,6 @@ pub(super) fn paint_soft_shadow(
     );
     shape.blur_width = blur;
     painter.add(egui::Shape::Rect(shape));
-}
-
-fn draw_text_left(
-    painter: &egui::Painter,
-    pos: egui::Pos2,
-    text: &str,
-    size: f32,
-    color: Color32,
-    bold: bool,
-) {
-    let font = if bold {
-        egui::FontId::new(size, egui::FontFamily::Name("markd-bold".into()))
-    } else {
-        egui::FontId::proportional(size)
-    };
-    let galley = painter.layout_no_wrap(text.to_owned(), font, color);
-    painter.galley(pos, galley, color);
 }
 
 fn draw_text_center_left(
@@ -1169,16 +1191,6 @@ fn paint_big_preview_card(painter: &egui::Painter, rect: egui::Rect, pal: &ImPal
     );
 }
 
-fn paint_preview_card(painter: &egui::Painter, rect: egui::Rect, pal: &ImPalette) {
-    painter.rect_filled(rect, egui::CornerRadius::same(13), pal.pill);
-    painter.rect_stroke(
-        rect,
-        egui::CornerRadius::same(13),
-        egui::Stroke::new(1.0, pal.pill_line),
-        egui::StrokeKind::Inside,
-    );
-}
-
 /// 方形缩略图：对齐参考页 `object-fit: cover`，居中裁切不拉伸。
 fn paint_thumbnail_cover(
     ui: &mut egui::Ui,
@@ -1209,14 +1221,6 @@ fn paint_thumbnail_cover(
         .rect_filled(rect, egui::CornerRadius::same(radius), Color32::WHITE);
     let img = egui::Image::from_texture((tex.id(), egui::vec2(tw, th)))
         .uv(uv)
-        .fit_to_exact_size(rect.size())
-        .corner_radius(egui::CornerRadius::same(radius));
-    ui.put(rect, img);
-}
-
-fn paint_texture(ui: &mut egui::Ui, rect: egui::Rect, tex: &egui::TextureHandle, radius: u8) {
-    let size = tex.size();
-    let img = egui::Image::from_texture((tex.id(), egui::vec2(size[0] as f32, size[1] as f32)))
         .fit_to_exact_size(rect.size())
         .corner_radius(egui::CornerRadius::same(radius));
     ui.put(rect, img);
@@ -1354,10 +1358,8 @@ pub(super) fn paint_primary_button(
 #[derive(Clone, Copy)]
 pub(super) enum IconKind {
     Image,
-    Upload,
-    Link,
+    Cloud,
     Clipboard,
-    Search,
     Close,
     File,
 }
@@ -1384,26 +1386,40 @@ pub(super) fn paint_icon(
                 stroke,
             ));
         }
-        IconKind::Upload => {
+        IconKind::Cloud => {
+            // 云朵轮廓 + 内部向上箭头（上传图床）。
+            let bez = |pts: [egui::Pos2; 4]| {
+                egui::epaint::CubicBezierShape::from_points_stroke(
+                    pts,
+                    false,
+                    Color32::TRANSPARENT,
+                    stroke,
+                )
+            };
+            painter.add(bez([
+                p(6.2, 17.2),
+                p(3.2, 17.2),
+                p(2.6, 12.2),
+                p(6.8, 11.2),
+            ]));
+            painter.add(bez([
+                p(6.8, 11.2),
+                p(7.4, 6.2),
+                p(15.2, 5.6),
+                p(16.8, 10.8),
+            ]));
+            painter.add(bez([
+                p(16.8, 10.8),
+                p(21.4, 10.4),
+                p(21.2, 17.2),
+                p(18.0, 17.2),
+            ]));
+            painter.line_segment([p(6.2, 17.2), p(18.0, 17.2)], stroke);
+            painter.line_segment([p(12.0, 15.8), p(12.0, 10.6)], stroke);
             painter.add(egui::Shape::line(
-                vec![p(4.0, 16.0), p(4.0, 19.0), p(20.0, 19.0), p(20.0, 16.0)],
+                vec![p(9.6, 12.8), p(12.0, 10.6), p(14.4, 12.8)],
                 stroke,
             ));
-            painter.add(egui::Shape::line(
-                vec![p(7.0, 8.0), p(12.0, 3.0), p(17.0, 8.0)],
-                stroke,
-            ));
-            painter.line_segment([p(12.0, 3.0), p(12.0, 15.0)], stroke);
-        }
-        IconKind::Link => {
-            paint_capsule_link(
-                painter,
-                p(8.8, 15.2),
-                p(15.2, 8.8),
-                4.2 * s,
-                3.6 * s,
-                stroke,
-            );
         }
         IconKind::Clipboard => {
             let clip = egui::Rect::from_min_max(p(8.0, 2.0), p(16.0, 6.0));
@@ -1431,10 +1447,6 @@ pub(super) fn paint_icon(
             ];
             painter.add(egui::Shape::line(body, stroke));
         }
-        IconKind::Search => {
-            painter.circle_stroke(p(11.0, 11.0), 7.0 * s, stroke);
-            painter.line_segment([p(16.0, 16.0), p(21.0, 21.0)], stroke);
-        }
         IconKind::Close => {
             painter.line_segment([p(6.0, 6.0), p(18.0, 18.0)], stroke);
             painter.line_segment([p(18.0, 6.0), p(6.0, 18.0)], stroke);
@@ -1457,33 +1469,123 @@ pub(super) fn paint_icon(
     }
 }
 
-/// 链环图标：两个沿 45° 方向旋转的圆角胶囊，overlap 中间一段。
-fn paint_capsule_link(
-    painter: &egui::Painter,
-    c1: egui::Pos2,
-    c2: egui::Pos2,
-    half_len: f32,
-    r: f32,
-    stroke: egui::Stroke,
-) {
-    let dir = egui::vec2(0.7071, -0.7071);
-    let perp = egui::vec2(0.7071, 0.7071);
-    let steps = 8;
-    for c in [c1, c2] {
-        let ends = [c - dir * half_len, c + dir * half_len];
-        // 胶囊轮廓：两端半圆 + 两条直边。
-        let build_half = |center: egui::Pos2, start_angle: f32| -> Vec<egui::Pos2> {
-            (0..=steps)
-                .map(|i| {
-                    let a = start_angle + std::f32::consts::PI * (i as f32 / steps as f32);
-                    center + perp * (r * a.cos()) + dir * (r * a.sin())
-                })
-                .collect()
-        };
-        let mut outline = Vec::new();
-        outline.extend(build_half(ends[1], 0.0));
-        outline.extend(build_half(ends[0], std::f32::consts::PI));
-        outline.push(outline[0]);
-        painter.add(egui::Shape::line(outline, stroke));
+/// 统计 RGBA 像素编码成 PNG 后的实际文件大小（用于预览卡片展示，不再是未压缩内存大小）。
+fn png_encoded_size(img: &egui::ColorImage) -> Option<u64> {
+    use image::ImageEncoder as _;
+    let mut rgba = Vec::with_capacity(img.size[0] * img.size[1] * 4);
+    for px in &img.pixels {
+        rgba.extend_from_slice(&px.to_srgba_unmultiplied());
+    }
+    let mut out = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut out)
+        .write_image(
+            &rgba,
+            img.size[0] as u32,
+            img.size[1] as u32,
+            image::ExtendedColorType::Rgba8,
+        )
+        .ok()?;
+    Some(out.len() as u64)
+}
+
+/// 从系统剪贴板读取图片：优先直接取像素，失败再尝试剪贴板文本里的本地图片文件路径
+/// （例如 Finder 里直接 ⌘C 复制一张 PNG 文件）。只在 UI 线程调用。
+fn read_clipboard_color_image() -> Option<egui::ColorImage> {
+    #[cfg(test)]
+    {
+        return TEST_CLIPBOARD_IMAGE.with(|c| c.borrow().clone());
+    }
+    #[cfg(not(test))]
+    {
+        let mut clip = arboard::Clipboard::new().ok()?;
+        if let Ok(data) = clip.get_image() {
+            if let Some(ci) = color_image_from_rgba_bytes(data.width, data.height, &data.bytes) {
+                return Some(ci);
+            }
+        }
+        if let Ok(text) = clip.get_text() {
+            if let Some(path) = image_path_from_clipboard_text(&text) {
+                if let Ok(dyn_img) = image::open(&path) {
+                    let rgba = dyn_img.to_rgba8();
+                    let (w, h) = rgba.dimensions();
+                    return color_image_from_rgba_bytes(w as usize, h as usize, &rgba);
+                }
+            }
+        }
+        None
+    }
+}
+
+fn color_image_from_rgba_bytes(w: usize, h: usize, bytes: &[u8]) -> Option<egui::ColorImage> {
+    if w == 0 || h == 0 || w.checked_mul(h)?.checked_mul(4)? != bytes.len() {
+        return None;
+    }
+    Some(egui::ColorImage::from_rgba_unmultiplied([w, h], bytes))
+}
+
+/// 把剪贴板文本解析成本地存在的图片文件路径（支持 `file://` URL、引号包裹与百分号转义）。
+fn image_path_from_clipboard_text(raw: &str) -> Option<std::path::PathBuf> {
+    let t = raw.trim().trim_matches('"').trim_matches('\'');
+    if t.is_empty() || t.contains('\n') {
+        return None;
+    }
+    let t = t.strip_prefix("file://").unwrap_or(t);
+    let decoded = markd_core::percent_decode(t);
+    let path = std::path::PathBuf::from(decoded.as_str());
+    if !path.is_file() {
+        return None;
+    }
+    let ok_ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico"
+            )
+        })
+        .unwrap_or(false);
+    ok_ext.then_some(path)
+}
+
+fn consume_paste_events(ctx: &egui::Context) {
+    ctx.input_mut(|i| {
+        i.events.retain(|e| {
+            !matches!(
+                e,
+                egui::Event::Paste(_)
+                    | egui::Event::PasteImage(_)
+                    | egui::Event::Key {
+                        key: egui::Key::V,
+                        pressed: true,
+                        ..
+                    }
+            )
+        });
+    });
+}
+
+/// 测试桥：验证剪贴板文本里的本地图片文件路径解析。
+#[cfg(test)]
+pub(in crate::app) fn debug_image_path_from_clipboard_text(
+    raw: &str,
+) -> Option<std::path::PathBuf> {
+    image_path_from_clipboard_text(raw)
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::color_image_from_rgba_bytes;
+
+    #[test]
+    fn rgba_bytes_to_color_image_validates_length() {
+        let ci = color_image_from_rgba_bytes(2, 1, &[255, 0, 0, 255, 0, 255, 0, 128]).unwrap();
+        assert_eq!(ci.size, [2, 1]);
+        assert_eq!(
+            ci.pixels[0],
+            egui::Color32::from_rgba_unmultiplied(255, 0, 0, 255)
+        );
+        assert!(color_image_from_rgba_bytes(2, 2, &[0; 4]).is_none());
+        assert!(color_image_from_rgba_bytes(0, 2, &[]).is_none());
     }
 }

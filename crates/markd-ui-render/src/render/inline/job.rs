@@ -198,7 +198,8 @@ pub fn append_inline(
     bold: bool,
     italic: bool,
     strike: bool,
-    underline: bool,
+    // 下划线颜色：`None` 无下划线；`Some(c)` 用颜色 `c` 画下划线而文字颜色不变。
+    underline: Option<Color32>,
     highlight: bool,
     linked: bool,
     mut math: Option<&mut MathBuild<'_>>,
@@ -223,8 +224,8 @@ pub fn append_inline(
             if strike {
                 f.strikethrough = Stroke::new(1.0, f.color);
             }
-            if underline {
-                f.underline = Stroke::new(1.0, f.color);
+            if let Some(uc) = underline {
+                f.underline = Stroke::new(1.0, uc);
             }
             if highlight {
                 f.background = theme.highlight_bg();
@@ -255,8 +256,17 @@ pub fn append_inline(
                 );
             }
         }
-        Inline::Underline(v) => {
-            for x in v {
+        Inline::Underline {
+            color: ucolor,
+            content,
+        } => {
+            // 带颜色的下划线只改线的颜色、不改字色；无颜色（普通 `<u>`）跟随正文色。
+            let uc = ucolor
+                .as_deref()
+                .and_then(crate::ast::parse_hex_rgb)
+                .map(|[r, g, b]| Color32::from_rgb(r, g, b))
+                .unwrap_or(color);
+            for x in content {
                 append_inline(
                     job,
                     x,
@@ -266,7 +276,7 @@ pub fn append_inline(
                     bold,
                     italic,
                     strike,
-                    true,
+                    Some(uc),
                     highlight,
                     linked,
                     math.as_deref_mut(),
@@ -367,10 +377,12 @@ pub fn append_inline(
                 job.append(&math_pretty(t), 0.0, f);
             }
         }
-        Inline::Wiki(name) => {
-            let mut f = theme.fmt(size);
-            f.color = theme.accent;
-            job.append(&format!("[[{}]]", name), 0.0, f);
+        Inline::Wiki(raw) => {
+            // 标签：默认只显示彩色圆角标签（`[[ ]]` 与颜色后缀都藏起来），
+            // 圆角底色由 `tag_bg_shapes` 按 section 标记叠画在文字下层。
+            let (content, spec) = crate::ast::wiki_parts(raw);
+            let f = tag_text_format(theme, size, color, spec);
+            job.append(content, 0.0, f);
         }
         Inline::Footnote(id) => {
             let mut f = theme.fmt(size * 0.75);
@@ -405,7 +417,7 @@ pub fn append_inline(
             }
         }
         // 显式锚点只是跳转落点：导出时原样写回源码，渲染态不占字符位。
-        // 书签例外：留一个 24px 透明槽位，后面由 draw_bookmark_markers 叠画橙色标记。
+        // 书签例外：留一个 24px 透明槽位，后面由 draw_bookmark_markers 叠画主题强调色标记。
         Inline::Anchor(tag) => {
             if crate::anchor::explicit_ids(tag)
                 .iter()
@@ -448,7 +460,7 @@ pub fn build_layout(
     job.wrap.break_anywhere = true;
     for i in inlines {
         append_inline(
-            &mut job, i, theme, size, color, bold, false, false, false, false, false, None,
+            &mut job, i, theme, size, color, bold, false, false, None, false, false, None,
         );
     }
     if inlines.is_empty() {
@@ -478,7 +490,7 @@ pub fn build_layout_with_math(
             bold,
             false,
             false,
-            false,
+            None,
             false,
             false,
             Some(&mut *math),
@@ -530,6 +542,20 @@ pub fn math_pretty(tex: &str) -> String {
 /// 编辑态的行内排版：**缓冲区仍然是原始 Markdown**（保证光标/字节偏移正确），
 /// 但把 `**`、`*`、`~~`、`` ` ``、`[label](url)` 这些标记用 0.1px 透明字渲染，
 /// 于是看起来就是渲染后的富文本，而不是源码。
+/// 编辑态识别 `<u>` / `<u style="text-decoration-color:#ef4444">` 开标签：
+/// 返回 `(标签字符数, 颜色)`；颜色是 `#rrggbb` 解析出的 RGB。不是下划线开标签返回 None。
+fn underline_tag_at(chars: &[char], i: usize) -> Option<(usize, Option<[u8; 3]>)> {
+    if chars.get(i) != Some(&'<') || !matches!(chars.get(i + 1), Some('u') | Some('U')) {
+        return None;
+    }
+    let limit = (i + 96).min(chars.len());
+    let gt = (i + 2..limit).find(|&k| chars[k] == '>')?;
+    let tag: String = chars[i..=gt].iter().collect();
+    let color = crate::ast::underline_open_tag(&tag)?;
+    let rgb = color.as_deref().and_then(crate::ast::parse_hex_rgb);
+    Some((gt + 1 - i, rgb))
+}
+
 pub fn inline_job(
     text: &str,
     theme: &Theme,
@@ -683,55 +709,58 @@ pub fn inline_job(
         }
     }
 
-    let fmt_now =
-        |code: bool, italic: bool, bold: bool, strike: bool, highlight: bool, underline: bool| {
-            // 与渲染态同口径：用户把高亮调深时，里面的字切成近白。
-            let color = if highlight {
-                theme.highlight_fg()
-            } else {
-                color
-            };
-            if code {
-                inline_code_format(theme, size)
-            } else {
-                TextFormat {
-                    font_id: FontId::new(
-                        size,
-                        if bold {
-                            bold_family.clone()
-                        } else {
-                            FontFamily::Proportional
-                        },
-                    ),
-                    color,
-                    italics: italic,
-                    background: if highlight {
-                        theme.highlight_bg()
-                    } else {
-                        Color32::TRANSPARENT
-                    },
-                    strikethrough: if strike {
-                        Stroke::new(1.0, color)
-                    } else {
-                        Stroke::NONE
-                    },
-                    underline: if underline {
-                        Stroke::new(1.0, color)
-                    } else {
-                        Stroke::NONE
-                    },
-                    line_height: None,
-                    ..Default::default()
-                }
-            }
+    let fmt_now = |code: bool,
+                   italic: bool,
+                   bold: bool,
+                   strike: bool,
+                   highlight: bool,
+                   underline: Option<Color32>| {
+        // 与渲染态同口径：用户把高亮调深时，里面的字切成近白。
+        let color = if highlight {
+            theme.highlight_fg()
+        } else {
+            color
         };
+        if code {
+            inline_code_format(theme, size)
+        } else {
+            TextFormat {
+                font_id: FontId::new(
+                    size,
+                    if bold {
+                        bold_family.clone()
+                    } else {
+                        FontFamily::Proportional
+                    },
+                ),
+                color,
+                italics: italic,
+                background: if highlight {
+                    theme.highlight_bg()
+                } else {
+                    Color32::TRANSPARENT
+                },
+                strikethrough: if strike {
+                    Stroke::new(1.0, color)
+                } else {
+                    Stroke::NONE
+                },
+                underline: underline
+                    .map(|uc| Stroke::new(1.0, uc))
+                    .unwrap_or(Stroke::NONE),
+                line_height: None,
+                ..Default::default()
+            }
+        }
+    };
 
     let mut i = 0usize;
     let mut bold = false;
     let mut italic = false;
     let mut strike = false;
     let mut highlight = false;
-    let mut underline = false;
+    // 当前下划线颜色：`None` 无下划线；`Some(c)` 下划线用颜色 c。
+    let mut underline: Option<Color32> = None;
     let mut code = false;
 
     fn push(job: &mut LayoutJob, c: char, f: &TextFormat) {
@@ -826,19 +855,26 @@ pub fn inline_job(
         // 原样显示——不只难看，标签还会占字宽，编辑态「看得见的文字」和
         // `plain()` 对不上，拖选/剪切的字符换算随之偏。与 `<strong>` 同口径：
         // 隐藏标签、把中间的文字置下划线。
-        if c == '<' && tag_at(&chars, i, "<u>") {
-            for &ch in &chars[i..i + 3] {
+        if c == '<'
+            && !code
+            && let Some((n, ucolor)) = underline_tag_at(&chars, i)
+        {
+            for &ch in &chars[i..i + n] {
                 push(&mut job, ch, &marker);
             }
-            underline = !underline;
-            i += 3;
+            underline = Some(
+                ucolor
+                    .map(|[r, g, b]| Color32::from_rgb(r, g, b))
+                    .unwrap_or(color),
+            );
+            i += n;
             continue;
         }
-        if c == '<' && tag_at(&chars, i, "</u>") {
+        if c == '<' && !code && tag_at(&chars, i, "</u>") {
             for &ch in &chars[i..i + 4] {
                 push(&mut job, ch, &marker);
             }
-            underline = !underline;
+            underline = None;
             i += 4;
             continue;
         }
@@ -919,6 +955,42 @@ pub fn inline_job(
             push(&mut job, '=', &f);
             highlight = !highlight;
             i += 2;
+            continue;
+        }
+        // 行内标签 `[[内容]]` / `[[内容|blue]]`：
+        // 光标不在标签上时只显示内容（彩色圆角胶囊，括号与颜色后缀用透明标记隐藏）；
+        // 光标落在标签范围内（含紧邻两侧）时露出整段源码（部分源码模式）。
+        if c == '['
+            && !code
+            && chars.get(i + 1) == Some(&'[')
+            && let Some(rel) = chars[i + 2..]
+                .windows(2)
+                .position(|w| w == [']', ']'])
+        {
+            let close = i + 2 + rel;
+            let end = close + 1;
+            let inner: String = chars[i + 2..close].iter().collect();
+            let (content, spec) = crate::ast::wiki_parts(&inner);
+            let content_len = content.chars().count();
+            let content_end = i + 2 + content_len;
+            let revealed = cursor.is_some_and(|cur| cur >= i && cur <= end + 1);
+            if revealed {
+                let plain = fmt_now(code, italic, bold, strike, highlight, underline);
+                for k in i..=end {
+                    push(&mut job, chars[k], &plain);
+                }
+            } else {
+                push(&mut job, chars[i], &marker);
+                push(&mut job, chars[i + 1], &marker);
+                let tf = tag_text_format(theme, size, color, spec);
+                for k in i + 2..content_end {
+                    push(&mut job, chars[k], &tf);
+                }
+                for k in content_end..=end {
+                    push(&mut job, chars[k], &marker);
+                }
+            }
+            i = end + 1;
             continue;
         }
         if c == '[' {

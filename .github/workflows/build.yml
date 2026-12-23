@@ -98,7 +98,7 @@ jobs:
           # .ico 里的 PNG 流原样存进 RT_ICON 资源（未压缩），检索字节即可证明图标已嵌入
           $enc = [Text.Encoding]::GetEncoding(28591)
           $exeS = $enc.GetString($exe)
-          $icoS = $enc.GetString([IO.File]::ReadAllBytes("assets\icon.ico"))
+          $icoS = $enc.GetString([IO.File]::ReadAllBytes("assets\app-icon\icon.ico"))
           $sig = $enc.GetString([byte[]](0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A))
           $found = 0
           $i = $icoS.IndexOf($sig)
@@ -154,7 +154,7 @@ jobs:
           install -Dm755 vendor/linux/pandoc "$PKG/usr/share/markd/vendor/pandoc"
           install -Dm644 packaging/third-party/PANDOC-LICENSE.md \
             "$PKG/usr/share/markd/vendor/licenses/PANDOC-LICENSE.md"
-          install -Dm644 assets/icon.png "$PKG/usr/share/icons/hicolor/256x256/apps/markd.png"
+          install -Dm644 assets/app-icon/icon.png "$PKG/usr/share/icons/hicolor/256x256/apps/markd.png"
           cp packaging/linux/markd.desktop "$PKG/usr/share/applications/"
           cat > "$PKG/DEBIAN/control" <<EOF
           Package: markd
@@ -183,7 +183,7 @@ jobs:
           install -Dm755 vendor/linux/pandoc "$RPMROOT/usr/share/markd/vendor/pandoc"
           install -Dm644 packaging/third-party/PANDOC-LICENSE.md \
             "$RPMROOT/usr/share/markd/vendor/licenses/PANDOC-LICENSE.md"
-          install -Dm644 assets/icon.png \
+          install -Dm644 assets/app-icon/icon.png \
             "$RPMROOT/usr/share/icons/hicolor/256x256/apps/markd.png"
           install -Dm644 packaging/linux/markd.desktop \
             "$RPMROOT/usr/share/applications/markd.desktop"

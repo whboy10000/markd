@@ -1,14 +1,15 @@
 //! 开始选项卡「列表」按钮的样式选择弹窗。
 //!
 //! 弹窗按无序列表 / 有序列表 / 任务列表三个分类展示预设样式卡片；
-//! 每类第一项常用样式标记为默认；点选卡片会把具体样式 ID 写进列表标记
-//!（如 `-:square` / `1.:cn` / `- [ ]:star`），渲染与编辑态识别同一份 ID。
+//! 无序列表只保留「预设样式」8 张卡片（不含「无」以外的额外符号库）；每类默认样式带角标；
+//! 点选卡片会把具体样式 ID 写进列表标记（如 `-:square` / `1.:cn` / `- [ ]:star`）。
 
 use super::*;
 
-const POPUP_WIDTH: f32 = 528.0;
-const CARD_W: f32 = 88.0;
-const CARD_H: f32 = 68.0;
+const POPUP_WIDTH: f32 = 512.0;
+const INNER_W: f32 = 480.0;
+const CARD_W: f32 = 108.0;
+const CARD_H: f32 = 86.0;
 const GRID_GAP: f32 = 10.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,20 +86,11 @@ enum BulletGlyph {
     DiamondOutline,
     DiamondDots,
     Arrow,
-    Triangle,
-    TriangleOutline,
-    Chevron,
     Check,
     Star,
     StarOutline,
     Heart,
-    HeartOutline,
-    Hash,
-    Crown,
     Pin,
-    Flower,
-    Asterisk,
-    Dots,
     Checkbox,
 }
 
@@ -158,129 +150,6 @@ const UNORDERED_PRESETS: &[BulletPreset] = &[
         tip: "空心星形",
         default: false,
         style: "star-outline",
-    },
-];
-
-const UNORDERED_OTHER: &[BulletPreset] = &[
-    BulletPreset {
-        glyph: BulletGlyph::Triangle,
-        tip: "实心三角",
-        default: false,
-        style: "triangle",
-    },
-    BulletPreset {
-        glyph: BulletGlyph::Star,
-        tip: "实心星形",
-        default: false,
-        style: "star",
-    },
-    BulletPreset {
-        glyph: BulletGlyph::Arrow,
-        tip: "小箭头",
-        default: false,
-        style: "arrow-small",
-    },
-    BulletPreset {
-        glyph: BulletGlyph::Diamond,
-        tip: "实心菱形",
-        default: false,
-        style: "diamond2",
-    },
-    BulletPreset {
-        glyph: BulletGlyph::Chevron,
-        tip: "尖括号",
-        default: false,
-        style: "chevron",
-    },
-    BulletPreset {
-        glyph: BulletGlyph::DiamondOutline,
-        tip: "空心菱形",
-        default: false,
-        style: "diamond-outline",
-    },
-    BulletPreset {
-        glyph: BulletGlyph::Circle,
-        tip: "空心圆",
-        default: false,
-        style: "circle",
-    },
-    BulletPreset {
-        glyph: BulletGlyph::SquareOutline,
-        tip: "空心方块",
-        default: false,
-        style: "square-outline",
-    },
-    BulletPreset {
-        glyph: BulletGlyph::HeartOutline,
-        tip: "空心爱心",
-        default: false,
-        style: "heart-outline",
-    },
-    BulletPreset {
-        glyph: BulletGlyph::Hash,
-        tip: "井号",
-        default: false,
-        style: "hash",
-    },
-    BulletPreset {
-        glyph: BulletGlyph::Crown,
-        tip: "皇冠",
-        default: false,
-        style: "crown",
-    },
-    BulletPreset {
-        glyph: BulletGlyph::Heart,
-        tip: "实心爱心",
-        default: false,
-        style: "heart",
-    },
-    BulletPreset {
-        glyph: BulletGlyph::Pin,
-        tip: "定位",
-        default: false,
-        style: "pin",
-    },
-    BulletPreset {
-        glyph: BulletGlyph::Flower,
-        tip: "花朵",
-        default: false,
-        style: "flower",
-    },
-    BulletPreset {
-        glyph: BulletGlyph::Asterisk,
-        tip: "星号",
-        default: false,
-        style: "asterisk",
-    },
-    BulletPreset {
-        glyph: BulletGlyph::Disc,
-        tip: "大圆点",
-        default: false,
-        style: "disc-large",
-    },
-    BulletPreset {
-        glyph: BulletGlyph::Dots,
-        tip: "圆点组合",
-        default: false,
-        style: "dots",
-    },
-    BulletPreset {
-        glyph: BulletGlyph::TriangleOutline,
-        tip: "空心三角",
-        default: false,
-        style: "triangle-outline",
-    },
-    BulletPreset {
-        glyph: BulletGlyph::Chevron,
-        tip: "右尖括号",
-        default: false,
-        style: "chevron-right",
-    },
-    BulletPreset {
-        glyph: BulletGlyph::Check,
-        tip: "勾选标记",
-        default: false,
-        style: "check-mark",
     },
 ];
 
@@ -571,22 +440,12 @@ fn paint_glyph(painter: &egui::Painter, c: egui::Pos2, color: egui::Color32, gly
                 ));
             }
         }
-        BulletGlyph::Arrow | BulletGlyph::Triangle => {
+        BulletGlyph::Arrow => {
             painter.add(egui::Shape::convex_polygon(
                 vec![v(4.5, 0.0), v(-3.0, -3.8), v(-3.0, 3.8)],
                 color,
                 egui::Stroke::NONE,
             ));
-        }
-        BulletGlyph::TriangleOutline => {
-            painter.add(egui::Shape::line(
-                vec![v(4.2, 0.0), v(-2.8, -3.6), v(-2.8, 3.6), v(4.2, 0.0)],
-                stroke,
-            ));
-        }
-        BulletGlyph::Chevron => {
-            painter.line_segment([v(-2.8, -4.2), v(2.2, 0.0)], stroke);
-            painter.line_segment([v(2.2, 0.0), v(-2.8, 4.2)], stroke);
         }
         BulletGlyph::Check => {
             painter.line_segment([v(-4.4, 0.0), v(-1.2, 3.4)], stroke);
@@ -604,42 +463,13 @@ fn paint_glyph(painter: &egui::Painter, c: egui::Pos2, color: egui::Color32, gly
             pts.push(pts[0]);
             painter.add(egui::Shape::line(pts, stroke));
         }
-        BulletGlyph::Heart | BulletGlyph::HeartOutline => {
-            let filled = glyph == BulletGlyph::Heart;
+        BulletGlyph::Heart => {
             let a = v(-2.2, -1.7);
             let b = v(2.2, -1.7);
-            if filled {
-                painter.circle_filled(a, 2.4, color);
-                painter.circle_filled(b, 2.4, color);
-                painter.add(egui::Shape::convex_polygon(
-                    vec![v(-4.3, -0.3), v(4.3, -0.3), v(0.0, 5.2)],
-                    color,
-                    egui::Stroke::NONE,
-                ));
-            } else {
-                painter.circle_stroke(a, 2.35, stroke);
-                painter.circle_stroke(b, 2.35, stroke);
-                painter.line_segment([v(-4.25, 0.0), v(0.0, 5.2)], stroke);
-                painter.line_segment([v(4.25, 0.0), v(0.0, 5.2)], stroke);
-            }
-        }
-        BulletGlyph::Hash => {
-            painter.line_segment([v(-2.3, -4.6), v(-1.3, 4.6)], stroke);
-            painter.line_segment([v(1.8, -4.6), v(2.8, 4.6)], stroke);
-            painter.line_segment([v(-4.5, -1.8), v(4.5, -1.8)], stroke);
-            painter.line_segment([v(-4.5, 1.8), v(4.5, 1.8)], stroke);
-        }
-        BulletGlyph::Crown => {
+            painter.circle_filled(a, 2.4, color);
+            painter.circle_filled(b, 2.4, color);
             painter.add(egui::Shape::convex_polygon(
-                vec![
-                    v(-5.0, 3.2),
-                    v(-5.5, -3.2),
-                    v(-2.2, 0.0),
-                    v(0.0, -4.4),
-                    v(2.2, 0.0),
-                    v(5.5, -3.2),
-                    v(5.0, 3.2),
-                ],
+                vec![v(-4.3, -0.3), v(4.3, -0.3), v(0.0, 5.2)],
                 color,
                 egui::Stroke::NONE,
             ));
@@ -653,39 +483,25 @@ fn paint_glyph(painter: &egui::Painter, c: egui::Pos2, color: egui::Color32, gly
             ));
             painter.circle_filled(v(0.0, -1.6), 1.1, egui::Color32::WHITE);
         }
-        BulletGlyph::Flower => {
-            for (dx, dy) in [(0.0, -3.2), (3.2, 0.0), (0.0, 3.2), (-3.2, 0.0)] {
-                painter.circle_filled(v(dx, dy), 1.6, color);
-            }
-            painter.circle_filled(c, 1.4, color);
-        }
-        BulletGlyph::Asterisk => {
-            for i in 0..3 {
-                let a = i as f32 * std::f32::consts::PI / 3.0;
-                let dx = a.cos() * 4.8;
-                let dy = a.sin() * 4.8;
-                painter.line_segment([v(-dx, -dy), v(dx, dy)], stroke);
-            }
-        }
-        BulletGlyph::Dots => {
-            for (dx, dy) in [
-                (-3.2, -3.2),
-                (3.2, -3.2),
-                (-3.2, 3.2),
-                (3.2, 3.2),
-                (0.0, 0.0),
-            ] {
-                painter.circle_filled(v(dx, dy), 1.35, color);
-            }
-        }
     }
 }
 
 fn draw_preview_line(painter: &egui::Painter, theme: &Theme, y: f32, x0: f32, x1: f32) {
-    painter.line_segment(
-        [egui::pos2(x0, y), egui::pos2(x1, y)],
-        egui::Stroke::new(1.35, theme.dim.gamma_multiply(0.45)),
+    // 圆角胶囊细条模拟正文行，比生硬像素横线更接近真实排版。
+    let r = egui::Rect::from_min_max(
+        egui::pos2(x0, y - 1.25),
+        egui::pos2(x1.max(x0 + 8.0), y + 1.25),
     );
+    painter.rect_filled(
+        r,
+        egui::CornerRadius::same(1),
+        theme.dim.gamma_multiply(0.28),
+    );
+}
+
+fn preview_row_ys(rect: egui::Rect) -> [f32; 3] {
+    let cy = rect.center().y;
+    [cy - 13.5, cy, cy + 13.5]
 }
 
 fn draw_bullet_preview(
@@ -694,15 +510,15 @@ fn draw_bullet_preview(
     theme: &Theme,
     glyph: BulletGlyph,
 ) {
-    let color = theme.dim.lerp_to_gamma(theme.text, 0.58);
+    let color = theme.text.lerp_to_gamma(theme.dim, 0.2);
     if glyph == BulletGlyph::None {
-        paint_glyph(painter, rect.center() - egui::vec2(0.0, 1.0), color, glyph);
+        paint_glyph(painter, rect.center(), color, glyph);
         return;
     }
-    for i in 0..3 {
-        let y = rect.top() + 14.0 + i as f32 * 15.0;
-        paint_glyph(painter, egui::pos2(rect.left() + 17.0, y), color, glyph);
-        draw_preview_line(painter, theme, y, rect.left() + 29.0, rect.right() - 10.0);
+    for (i, y) in preview_row_ys(rect).into_iter().enumerate() {
+        paint_glyph(painter, egui::pos2(rect.left() + 18.0, y), color, glyph);
+        let end = rect.right() - 12.0 - [0.0, 8.0, 20.0][i];
+        draw_preview_line(painter, theme, y, rect.left() + 31.0, end);
     }
 }
 
@@ -715,28 +531,28 @@ fn draw_ordered_preview(
     if preset.none {
         paint_glyph(
             painter,
-            rect.center() - egui::vec2(0.0, 1.0),
-            theme.dim.lerp_to_gamma(theme.text, 0.58),
+            rect.center(),
+            theme.text.lerp_to_gamma(theme.dim, 0.2),
             BulletGlyph::None,
         );
         return;
     }
-    let color = theme.dim.lerp_to_gamma(theme.text, 0.45);
-    for i in 0..3 {
-        let y = rect.top() + 14.0 + i as f32 * 15.0;
-        let font = if preset.rows[i].len() > 3 {
-            egui::FontId::proportional(9.0)
+    let color = theme.text.lerp_to_gamma(theme.dim, 0.35);
+    for (i, y) in preview_row_ys(rect).into_iter().enumerate() {
+        let font = if preset.rows[i].chars().count() > 3 {
+            egui::FontId::proportional(8.8)
         } else {
-            egui::FontId::proportional(10.5)
+            egui::FontId::proportional(10.2)
         };
         painter.text(
-            egui::pos2(rect.left() + 8.0, y),
+            egui::pos2(rect.left() + 11.0, y),
             egui::Align2::LEFT_CENTER,
             preset.rows[i],
             font,
             color,
         );
-        draw_preview_line(painter, theme, y, rect.left() + 42.0, rect.right() - 8.0);
+        let end = rect.right() - 12.0 - [0.0, 8.0, 18.0][i];
+        draw_preview_line(painter, theme, y, rect.left() + 44.0, end);
     }
 }
 
@@ -749,20 +565,20 @@ fn draw_task_marker(
 ) {
     let stroke = egui::Stroke::new(1.4, color);
     if glyph == BulletGlyph::Checkbox {
-        let box_rect = egui::Rect::from_center_size(c, egui::vec2(7.0, 7.0));
+        let box_rect = egui::Rect::from_center_size(c, egui::vec2(7.5, 7.5));
         if checked {
-            painter.rect_filled(box_rect, 1.2, color);
+            painter.rect_filled(box_rect, egui::CornerRadius::same(2), color);
             let white = egui::Stroke::new(1.3, egui::Color32::WHITE);
             painter.line_segment(
-                [c + egui::vec2(-2.3, 0.0), c + egui::vec2(-0.5, 1.8)],
+                [c + egui::vec2(-2.2, 0.0), c + egui::vec2(-0.4, 1.8)],
                 white,
             );
             painter.line_segment(
-                [c + egui::vec2(-0.5, 1.8), c + egui::vec2(2.6, -2.0)],
+                [c + egui::vec2(-0.4, 1.8), c + egui::vec2(2.6, -2.0)],
                 white,
             );
         } else {
-            painter.rect_stroke(box_rect, 1.2, stroke, egui::StrokeKind::Outside);
+            painter.rect_stroke(box_rect, 1.8, stroke, egui::StrokeKind::Inside);
         }
         return;
     }
@@ -791,13 +607,22 @@ fn theme_check_color(marker: egui::Color32) -> egui::Color32 {
 }
 
 fn draw_task_preview(painter: &egui::Painter, rect: egui::Rect, theme: &Theme, glyph: BulletGlyph) {
-    let color = theme.dim.lerp_to_gamma(theme.text, 0.55);
-    for i in 0..3 {
-        let y = rect.top() + 14.0 + i as f32 * 15.0;
-        let c = egui::pos2(rect.left() + 16.0, y);
+    let color = theme.text.lerp_to_gamma(theme.dim, 0.2);
+    for (i, y) in preview_row_ys(rect).into_iter().enumerate() {
+        let c = egui::pos2(rect.left() + 18.0, y);
         let checked = i == 0 && glyph != BulletGlyph::SquareOutline && glyph != BulletGlyph::Circle;
         draw_task_marker(painter, c, color, glyph, checked);
-        draw_preview_line(painter, theme, y, rect.left() + 29.0, rect.right() - 10.0);
+        let end = rect.right() - 12.0 - [0.0, 8.0, 20.0][i];
+        draw_preview_line(painter, theme, y, rect.left() + 31.0, end);
+    }
+}
+
+fn card_caption(tip: &str) -> String {
+    let short = tip.strip_suffix("（默认）").unwrap_or(tip);
+    if short == "无" {
+        "无列表".to_string()
+    } else {
+        short.to_string()
     }
 }
 
@@ -812,87 +637,166 @@ fn preset_card(
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let bg = if default {
-            theme.accent.gamma_multiply(0.06)
+            theme.bg.lerp_to_gamma(theme.accent, 0.075)
         } else if resp.hovered() {
-            theme.code_bg
+            theme.bg.lerp_to_gamma(theme.accent, 0.045)
         } else {
             theme.bg
         };
         let border = if default {
             theme.accent
         } else if resp.hovered() {
-            theme.accent.gamma_multiply(0.55)
+            theme.accent.lerp_to_gamma(theme.bg, 0.35)
         } else {
-            theme.border
+            theme.border.lerp_to_gamma(theme.bg, 0.32)
         };
-        painter.rect_filled(rect, egui::CornerRadius::same(5), bg);
+        let radius = egui::CornerRadius::same(10);
+        painter.rect_filled(rect, radius, bg);
         painter.rect_stroke(
             rect,
-            egui::CornerRadius::same(5),
+            radius,
             egui::Stroke::new(if default { 1.4 } else { 1.0 }, border),
             egui::StrokeKind::Inside,
         );
-        draw(painter, rect, theme);
+
+        let preview_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.top() + 2.0),
+            egui::pos2(rect.right(), rect.top() + 62.0),
+        );
+        draw(painter, preview_rect, theme);
+
         if default {
+            // 右上角小胶囊角标（painter 绘制，不拦截点击——点在角标上也等于点卡片）。
+            let badge = egui::Rect::from_min_size(
+                egui::pos2(rect.right() - 7.0 - 28.0, rect.top() + 6.0),
+                egui::vec2(28.0, 15.0),
+            );
+            painter.rect_filled(badge, egui::CornerRadius::same(5), theme.accent);
             painter.text(
-                egui::pos2(rect.center().x, rect.bottom() - 8.0),
+                badge.center(),
                 egui::Align2::CENTER_CENTER,
                 "默认",
-                egui::FontId::proportional(9.5),
-                theme.accent,
+                egui::FontId::proportional(9.0),
+                theme.bg,
             );
         }
+
+        painter.text(
+            egui::pos2(rect.center().x, rect.bottom() - 13.5),
+            egui::Align2::CENTER_CENTER,
+            card_caption(tip),
+            egui::FontId::proportional(10.5),
+            if default || resp.hovered() {
+                theme.text
+            } else {
+                theme.dim.lerp_to_gamma(theme.text, 0.45)
+            },
+        );
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tip)
 }
 
-fn kind_tab(ui: &mut egui::Ui, theme: &Theme, kind: ListKind, selected: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(118.0, 30.0), egui::Sense::click());
+/// 分段选择器风格的页签：外层浅底胶囊轨道，选中项浮起成浅色卡片。
+fn kind_tab(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    kind: ListKind,
+    selected: bool,
+    width: f32,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 28.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
-        let bg = if selected {
-            theme.accent.gamma_multiply(0.14)
+        let radius = egui::CornerRadius::same(7);
+        if selected {
+            painter_shadow_card(ui.painter(), rect, theme, radius);
         } else if resp.hovered() {
-            theme.dim.gamma_multiply(0.10)
-        } else {
-            egui::Color32::TRANSPARENT
-        };
-        if bg != egui::Color32::TRANSPARENT {
             ui.painter()
-                .rect_filled(rect, egui::CornerRadius::same(6), bg);
+                .rect_filled(rect, radius, theme.bg.gamma_multiply(0.55));
         }
         ui.painter().text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
             kind.label(),
-            egui::FontId::proportional(13.0),
-            if selected { theme.accent } else { theme.text },
+            egui::FontId::new(
+                12.5,
+                if selected {
+                    egui::FontFamily::Name("markd-bold".into())
+                } else {
+                    egui::FontFamily::Proportional
+                },
+            ),
+            if selected {
+                theme.accent
+            } else if resp.hovered() {
+                theme.text
+            } else {
+                theme.dim
+            },
         );
-        if selected {
-            ui.painter().rect_filled(
-                egui::Rect::from_min_size(
-                    egui::pos2(rect.left() + 22.0, rect.bottom() - 2.0),
-                    egui::vec2(rect.width() - 44.0, 2.0),
-                ),
-                egui::CornerRadius::same(1),
-                theme.accent,
-            );
-        }
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn section_title(ui: &mut egui::Ui, theme: &Theme, text: &str) {
-    ui.add_space(2.0);
-    ui.label(RichText::new(text).size(12.0).color(theme.dim));
-    ui.add_space(1.0);
+fn painter_shadow_card(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    theme: &Theme,
+    radius: egui::CornerRadius,
+) {
+    painter.rect_filled(
+        rect.translate(egui::vec2(0.0, 1.0)),
+        radius,
+        egui::Color32::from_black_alpha(16),
+    );
+    painter.rect_filled(rect, radius, theme.bg);
+    painter.rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(1.0, theme.border.lerp_to_gamma(theme.bg, 0.35)),
+        egui::StrokeKind::Inside,
+    );
 }
 
-fn preview_grid(ui: &mut egui::Ui, mut add_cards: impl FnMut(&mut egui::Ui)) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(GRID_GAP, GRID_GAP);
-        add_cards(ui);
-    });
+fn section_title(ui: &mut egui::Ui, theme: &Theme, text: &str, count: usize) {
+    let (row, _) = ui.allocate_exact_size(egui::vec2(INNER_W, 20.0), egui::Sense::hover());
+    ui.painter().text(
+        egui::pos2(row.left(), row.center().y),
+        egui::Align2::LEFT_CENTER,
+        text,
+        egui::FontId::new(12.0, egui::FontFamily::Name("markd-bold".into())),
+        theme.text,
+    );
+    ui.painter().text(
+        egui::pos2(row.right(), row.center().y),
+        egui::Align2::RIGHT_CENTER,
+        format!("{count} 种样式"),
+        egui::FontId::proportional(10.5),
+        theme.dim,
+    );
+}
+
+/// 固定每行 4 张、行距精确（不用 `horizontal_wrapped` 的默认竖向间距），返回被点击卡片下标。
+fn preview_grid<T>(
+    ui: &mut egui::Ui,
+    items: &[T],
+    mut draw_card: impl FnMut(&mut egui::Ui, &T) -> egui::Response,
+) -> Option<usize> {
+    let mut clicked = None;
+    for (row_idx, chunk) in items.chunks(4).enumerate() {
+        if row_idx > 0 {
+            ui.add_space(GRID_GAP);
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GRID_GAP;
+            for (off, item) in chunk.iter().enumerate() {
+                if draw_card(ui, item).clicked() {
+                    clicked = Some(row_idx * 4 + off);
+                }
+            }
+        });
+    }
+    clicked
 }
 
 /// 在工具条「列表」按钮下方打开样式选择弹窗；点选样式返回对应的列表标记前缀。
@@ -900,39 +804,74 @@ pub(super) fn list_picker_popup(button: &egui::Response, theme: &Theme) -> Optio
     let mut picked: Option<ListPick> = None;
     egui::Popup::menu(button)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .gap(8.0)
         .width(POPUP_WIDTH)
+        .frame(
+            egui::Frame::new()
+                .fill(theme.panel)
+                .corner_radius(egui::CornerRadius::same(14))
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    theme.border.lerp_to_gamma(theme.panel, 0.3),
+                ))
+                .inner_margin(egui::Margin::symmetric(16, 14))
+                .shadow(egui::Shadow {
+                    offset: [0, 8],
+                    blur: 22,
+                    spread: 0,
+                    color: egui::Color32::from_black_alpha(34),
+                }),
+        )
         .show(|ui| {
-            ui.set_min_width(POPUP_WIDTH - 16.0);
-            ui.set_max_width(POPUP_WIDTH - 16.0);
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            ui.set_min_width(INNER_W);
+            ui.set_max_width(INNER_W);
+
             let tab_id = egui::Id::unique("toolbar_list_picker_tab");
             let mut tab = ui
                 .ctx()
                 .memory(|m| m.data.get_temp::<ListKind>(tab_id))
                 .unwrap_or(ListKind::Unordered);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for kind in [ListKind::Unordered, ListKind::Ordered, ListKind::Task] {
-                    let resp = kind_tab(ui, theme, kind, tab == kind);
-                    if resp.clicked() {
-                        tab = kind;
-                        ui.ctx().memory_mut(|m| m.data.insert_temp(tab_id, tab));
-                    }
+
+            // 分段胶囊轨道（内边距 4px，三个等宽分段）。
+            let (track, _) =
+                ui.allocate_exact_size(egui::vec2(INNER_W, 36.0), egui::Sense::hover());
+            ui.painter().rect_filled(
+                track,
+                egui::CornerRadius::same(10),
+                theme.code_bg.lerp_to_gamma(theme.dim, 0.06),
+            );
+            let inner = track.shrink2(egui::vec2(4.0, 4.0));
+            let seg_w = inner.width() / 3.0;
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(inner)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            child.spacing_mut().item_spacing.x = 0.0;
+            for kind in [ListKind::Unordered, ListKind::Ordered, ListKind::Task] {
+                let resp = kind_tab(&mut child, theme, kind, tab == kind, seg_w);
+                if resp.clicked() {
+                    tab = kind;
+                    ui.ctx().memory_mut(|m| m.data.insert_temp(tab_id, tab));
                 }
-            });
-            ui.add_space(4.0);
-            ui.separator();
-            ui.add_space(4.0);
+            }
+
+            ui.add_space(12.0);
 
             egui::ScrollArea::vertical()
                 .id_salt("toolbar_list_picker_scroll")
-                .max_height(430.0)
+                .max_height(376.0)
                 .auto_shrink([false, true])
-                .show(ui, |ui| match tab {
-                    ListKind::Unordered => {
-                        section_title(ui, theme, "预设样式");
-                        preview_grid(ui, |ui| {
-                            for preset in UNORDERED_PRESETS {
-                                let resp = preset_card(
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                    ui.set_min_width(INNER_W);
+                    match tab {
+                        ListKind::Unordered => {
+                            section_title(ui, theme, "预设样式", UNORDERED_PRESETS.len());
+                            ui.add_space(8.0);
+                            if let Some(i) = preview_grid(ui, UNORDERED_PRESETS, |ui, preset| {
+                                preset_card(
                                     ui,
                                     theme,
                                     preset.default,
@@ -940,39 +879,18 @@ pub(super) fn list_picker_popup(button: &egui::Response, theme: &Theme) -> Optio
                                     |p, rect, theme| {
                                         draw_bullet_preview(p, rect, theme, preset.glyph);
                                     },
-                                );
-                                if resp.clicked() {
-                                    picked = Some(ListPick::unordered(preset.style, preset.tip));
-                                    ui.close();
-                                }
+                                )
+                            }) {
+                                let preset = &UNORDERED_PRESETS[i];
+                                picked = Some(ListPick::unordered(preset.style, preset.tip));
+                                ui.close();
                             }
-                        });
-                        ui.add_space(6.0);
-                        ui.separator();
-                        section_title(ui, theme, "其他样式");
-                        preview_grid(ui, |ui| {
-                            for preset in UNORDERED_OTHER {
-                                let resp = preset_card(
-                                    ui,
-                                    theme,
-                                    preset.default,
-                                    preset.tip,
-                                    |p, rect, theme| {
-                                        draw_bullet_preview(p, rect, theme, preset.glyph);
-                                    },
-                                );
-                                if resp.clicked() {
-                                    picked = Some(ListPick::unordered(preset.style, preset.tip));
-                                    ui.close();
-                                }
-                            }
-                        });
-                    }
-                    ListKind::Ordered => {
-                        section_title(ui, theme, "编号");
-                        preview_grid(ui, |ui| {
-                            for preset in ORDERED_PRESETS {
-                                let resp = preset_card(
+                        }
+                        ListKind::Ordered => {
+                            section_title(ui, theme, "编号", ORDERED_PRESETS.len());
+                            ui.add_space(8.0);
+                            if let Some(i) = preview_grid(ui, ORDERED_PRESETS, |ui, preset| {
+                                preset_card(
                                     ui,
                                     theme,
                                     preset.default,
@@ -980,23 +898,21 @@ pub(super) fn list_picker_popup(button: &egui::Response, theme: &Theme) -> Optio
                                     |p, rect, theme| {
                                         draw_ordered_preview(p, rect, theme, preset);
                                     },
-                                );
-                                if resp.clicked() {
-                                    picked = Some(if preset.none {
-                                        ListPick::clear()
-                                    } else {
-                                        ListPick::ordered(preset.style, preset.tip)
-                                    });
-                                    ui.close();
-                                }
+                                )
+                            }) {
+                                let preset = &ORDERED_PRESETS[i];
+                                picked = Some(if preset.none {
+                                    ListPick::clear()
+                                } else {
+                                    ListPick::ordered(preset.style, preset.tip)
+                                });
+                                ui.close();
                             }
-                        });
-                        ui.add_space(6.0);
-                        ui.separator();
-                        section_title(ui, theme, "多级编号");
-                        preview_grid(ui, |ui| {
-                            for preset in ORDERED_MULTI {
-                                let resp = preset_card(
+                            ui.add_space(14.0);
+                            section_title(ui, theme, "多级编号", ORDERED_MULTI.len());
+                            ui.add_space(8.0);
+                            if let Some(i) = preview_grid(ui, ORDERED_MULTI, |ui, preset| {
+                                preset_card(
                                     ui,
                                     theme,
                                     preset.default,
@@ -1004,23 +920,22 @@ pub(super) fn list_picker_popup(button: &egui::Response, theme: &Theme) -> Optio
                                     |p, rect, theme| {
                                         draw_ordered_preview(p, rect, theme, preset);
                                     },
-                                );
-                                if resp.clicked() {
-                                    picked = Some(if preset.none {
-                                        ListPick::clear()
-                                    } else {
-                                        ListPick::ordered(preset.style, preset.tip)
-                                    });
-                                    ui.close();
-                                }
+                                )
+                            }) {
+                                let preset = &ORDERED_MULTI[i];
+                                picked = Some(if preset.none {
+                                    ListPick::clear()
+                                } else {
+                                    ListPick::ordered(preset.style, preset.tip)
+                                });
+                                ui.close();
                             }
-                        });
-                    }
-                    ListKind::Task => {
-                        section_title(ui, theme, "任务列表样式");
-                        preview_grid(ui, |ui| {
-                            for preset in TASK_PRESETS {
-                                let resp = preset_card(
+                        }
+                        ListKind::Task => {
+                            section_title(ui, theme, "任务列表样式", TASK_PRESETS.len());
+                            ui.add_space(8.0);
+                            if let Some(i) = preview_grid(ui, TASK_PRESETS, |ui, preset| {
+                                preset_card(
                                     ui,
                                     theme,
                                     preset.default,
@@ -1028,13 +943,13 @@ pub(super) fn list_picker_popup(button: &egui::Response, theme: &Theme) -> Optio
                                     |p, rect, theme| {
                                         draw_task_preview(p, rect, theme, preset.glyph);
                                     },
-                                );
-                                if resp.clicked() {
-                                    picked = Some(ListPick::task(preset.style, preset.tip));
-                                    ui.close();
-                                }
+                                )
+                            }) {
+                                let preset = &TASK_PRESETS[i];
+                                picked = Some(ListPick::task(preset.style, preset.tip));
+                                ui.close();
                             }
-                        });
+                        }
                     }
                 });
         });
@@ -1050,7 +965,7 @@ mod tests {
     #[test]
     fn every_list_preset_has_its_own_prefix() {
         let mut unordered = Vec::new();
-        for preset in UNORDERED_PRESETS.iter().skip(1).chain(UNORDERED_OTHER) {
+        for preset in UNORDERED_PRESETS.iter().skip(1) {
             assert!(!preset.style.is_empty(), "{}", preset.tip);
             let pick = ListPick::unordered(preset.style, preset.tip);
             assert!(!pick.prefix.is_empty(), "{}", preset.tip);
@@ -1060,11 +975,7 @@ mod tests {
             );
             unordered.push(pick.prefix);
         }
-        assert_eq!(
-            unordered.len(),
-            27,
-            "1 个默认 + 7 预设 + 20 其他 = 28 张卡片"
-        );
+        assert_eq!(unordered.len(), 7, "1 个默认 + 7 预设 = 8 张卡片");
         assert_eq!(ListPick::unordered("disc", "默认").prefix, "- ");
         assert_eq!(ListPick::unordered("square", "").prefix, "-:square ");
         assert_eq!(

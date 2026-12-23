@@ -1416,6 +1416,7 @@ dependencies = [
  "hashbrown 0.17.1",
  "log",
  "peniko",
+ "png 0.18.1",
  "skrifa",
  "smallvec",
  "vello_common",
@@ -2273,6 +2274,7 @@ dependencies = [
  "core-graphics",
  "egui",
  "markd-core-command",
+ "memmap2",
  "muda",
 ]
 
@@ -2284,6 +2286,8 @@ dependencies = [
  "chrono",
  "eframe",
  "egui",
+ "epaint",
+ "image",
  "markd-core",
  "markd-platform",
  "markd-ui-architecture",
@@ -2299,6 +2303,8 @@ dependencies = [
  "markd-ui-shared",
  "markd-ui-terminal",
  "rfd",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4842,6 +4848,7 @@ dependencies = [
  "guillotiere",
  "log",
  "peniko",
+ "png 0.18.1",
  "smallvec",
  "thiserror 2.0.21",
 ]
@@ -4855,6 +4862,7 @@ dependencies = [
  "bytemuck",
  "glifo",
  "hashbrown 0.17.1",
+ "png 0.18.1",
  "vello_common",
 ]
 

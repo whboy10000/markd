@@ -206,19 +206,23 @@ const HOME_CLOUD_SUB_FTP: usize = 0;
 const HOME_CLOUD_SUB_DRIVE: usize = 1;
 
 /// 侧栏导航分组。`title` 为 `None` 的分组直接接在顶部，不显示分组标题。
-/// 目前都是占位——点击只切换高亮，业务后续再接。
+/// 「位置 / 云盘 / 本地」是可折叠分组：标题行左侧图标 + 分组名 + 右侧折叠箭头，
+/// 收起态与「云文件」行同款（向右箭头）。`collapsible` 里的下标对应 `home_nav_groups`。
 struct NavSection {
     title: Option<&'static str>,
+    collapsible: Option<(&'static str, usize)>,
     items: &'static [(&'static str, &'static str)],
 }
 
 const HOME_NAV_SECTIONS: &[NavSection] = &[
     NavSection {
         title: Some("常用"),
+        collapsible: None,
         items: &[("clock", "最近"), ("star", "星标"), ("share", "共享")],
     },
     NavSection {
         title: Some("位置"),
+        collapsible: Some(("arch:map-pin", 0)),
         items: &[
             ("home", "工作空间"),
             ("cloud", "云文件"),
@@ -227,6 +231,7 @@ const HOME_NAV_SECTIONS: &[NavSection] = &[
     },
     NavSection {
         title: Some("云盘"),
+        collapsible: Some(("arch:cloud", 1)),
         items: &[
             ("folder", "我的云文档"),
             ("bulb", "知识库"),
@@ -237,6 +242,7 @@ const HOME_NAV_SECTIONS: &[NavSection] = &[
     },
     NavSection {
         title: Some("本地"),
+        collapsible: Some(("device", 2)),
         items: &[("folder", "桌面"), ("folder", "文稿")],
     },
 ];
@@ -958,6 +964,44 @@ fn cloud_sub_nav_row(
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// 侧栏可折叠分组头（位置 / 云盘 / 本地）：左侧线性图标 + 分组名 + 右侧折叠箭头，
+/// 收起态与「云文件」行同款样式（向右箭头），整行可点。
+fn nav_section_header(
+    ui: &mut egui::Ui,
+    pal: &HomePalette,
+    icons: &mut crate::icons::IconCache,
+    width: f32,
+    icon: &str,
+    title: &str,
+    expanded: bool,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if resp.hovered() {
+            painter.rect_filled(rect, egui::CornerRadius::same(6), pal.hover);
+        }
+        let icon_rect = egui::Rect::from_center_size(
+            rect.left_center() + egui::vec2(18.0, 0.0),
+            egui::vec2(18.0, 18.0),
+        );
+        if icon.starts_with("arch:") {
+            icons.paint_ui(ui, icon_rect, icon, 18.0, pal.muted);
+        } else {
+            toolbar_icon(painter, icon_rect, pal.muted, icon);
+        }
+        painter.text(
+            egui::pos2(rect.left() + 36.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            title,
+            egui::FontId::proportional(15.0),
+            pal.ink,
+        );
+        draw_collapse_chevron(painter, rect, pal, expanded);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// 在「标签」分组行右侧画折叠箭头：展开向下、收起向右。
 fn draw_collapse_chevron(
     painter: &egui::Painter,
@@ -1453,6 +1497,7 @@ impl MarkdApp {
         let mut recent_hidden = self.home_recent_hidden;
         let mut tags_expanded = self.home_tags_expanded;
         let mut cloud_expanded = self.home_cloud_expanded;
+        let mut nav_groups = self.home_nav_groups;
         let mut cloud_sub = self.home_cloud_sub;
         let mut tag_filter = self.home_tag_filter.clone();
         let mut nav = self.home_nav;
@@ -1731,6 +1776,8 @@ impl MarkdApp {
                 // 再加高就会把它们挤出视口。
                 let mut idx = 0usize;
                 for (si, section) in HOME_NAV_SECTIONS.iter().enumerate() {
+                    let section_first = idx;
+                    idx += section.items.len();
                     if si > 0 {
                         ui.add_space(8.0);
                         let line_w = ui.available_width();
@@ -1741,10 +1788,24 @@ impl MarkdApp {
                     } else {
                         ui.add_space(8.0);
                     }
-                    if let Some(title) = section.title {
+                    if let Some((icon, group)) = section.collapsible {
+                        let expanded = nav_groups[group];
+                        let row_w = nav_row_width(ui.available_width());
+                        let title = section.title.unwrap_or("");
+                        let resp =
+                            nav_section_header(ui, &pal, icons, row_w, icon, title, expanded);
+                        if resp.clicked() {
+                            nav_groups[group] = !expanded;
+                        }
+                        if !expanded {
+                            continue;
+                        }
+                    } else if let Some(title) = section.title {
                         ui.label(RichText::new(title).size(12.5).strong().color(pal.muted));
                         ui.add_space(2.0);
                     }
+                    // 折叠跳过后续分组的展平下标不能被带偏，逐分组按 section_first 重新起算。
+                    idx = section_first;
                     for (icon, label) in section.items {
                         let row_w = nav_row_width(ui.available_width());
                         let is_cloud = *label == "云文件";
@@ -2213,6 +2274,7 @@ impl MarkdApp {
         self.home_recent_hidden = recent_hidden;
         self.home_tags_expanded = tags_expanded;
         self.home_cloud_expanded = cloud_expanded;
+        self.home_nav_groups = nav_groups;
         self.home_cloud_sub = cloud_sub;
         self.home_tag_filter = tag_filter;
         self.home_nav = nav;

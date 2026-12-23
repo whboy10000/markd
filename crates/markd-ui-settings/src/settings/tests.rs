@@ -655,43 +655,159 @@ fn obs_form_shows_huawei_fields_instead_of_the_other_platforms() {
     assert!(find_y(&v, "桶名").is_none(), "火山的标签不是桶名");
 }
 
-/// 外观页应为每个可自定义颜色提供标签与「恢复默认」按钮。
+/// 外观页按参考页只保留三项：主题分段、强调色圆点、紧凑工具栏开关。
 #[test]
-fn appearance_tab_has_custom_color_pickers() {
+fn appearance_tab_has_theme_accent_and_compact_rows() {
     let mut cfg = Config::default();
     let shapes = render_whole_page(Page::Appearance, &mut cfg);
-    // 记录每个标签的 y，确认所有颜色标签都渲染出来、且纵向依次排列。
-    let missing: Vec<&str> = ThemeColor::ALL
-        .iter()
-        .map(|c| c.label())
-        .filter(|n| find_y(&shapes, n).is_none())
-        .collect();
-    assert!(missing.is_empty(), "这些颜色标签没渲染出来：{missing:?}");
-    let ys: Vec<f32> = ThemeColor::ALL
-        .iter()
-        .filter_map(|c| find_y(&shapes, c.label()))
-        .collect();
-    assert_eq!(
-        ys.len(),
-        ThemeColor::ALL.len(),
-        "应渲染全部 {} 项颜色标签，实际 {ys:?}",
-        ThemeColor::ALL.len()
-    );
-    for w in ys.windows(2) {
-        assert!(w[1] >= w[0], "颜色项应自上而下排列：{ys:?}");
+    let ts = texts(&shapes);
+    for name in ["主题", "强调色", "紧凑工具栏", "浅色", "深色", "跟随系统"] {
+        assert!(ts.iter().any(|t| t == name), "外观页缺少「{name}」：{ts:?}");
     }
-    // 每个颜色项一个「恢复默认」+ 底部 1 个全局「恢复默认」。
-    let restore_count = shapes
-        .iter()
-        .filter(|cs| match &cs.shape {
-            egui::Shape::Text(t) => t.galley.text() == "恢复默认",
-            _ => false,
-        })
-        .count();
+    for desc in [
+        "界面明暗，可跟随系统外观。",
+        "用于选中态、开关与主要按钮。",
+        "减小按钮间距，一屏显示更多工具。",
+    ] {
+        assert!(ts.iter().any(|t| t == desc), "外观页缺少说明「{desc}」：{ts:?}");
+    }
     assert!(
-        restore_count > ThemeColor::ALL.len(),
-        "每项颜色都应有独立的恢复默认按钮，实际按钮数 {restore_count}"
+        !ts.iter().any(|t| t == "自定义颜色"),
+        "外观页按参考页不再显示自定义颜色网格：{ts:?}"
     );
+}
+
+/// 点主题分段里的「深色」/「跟随系统」：配置要立刻切换。
+#[test]
+fn appearance_theme_segmented_writes_config() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Appearance);
+    let mut h = Frames::new();
+    let before = h.idle(&mut s, &mut cfg, 3);
+    let click = click_at(&before, "深色");
+    h.frame(&mut s, &mut cfg, click);
+    h.frame(&mut s, &mut cfg, Vec::new());
+    assert_eq!(cfg.theme, ThemeKind::Dark, "点「深色」应写入深色主题");
+    assert!(!cfg.theme_follow_system);
+
+    let before = h.idle(&mut s, &mut cfg, 2);
+    let click = click_at(&before, "跟随系统");
+    h.frame(&mut s, &mut cfg, click);
+    h.frame(&mut s, &mut cfg, Vec::new());
+    assert!(cfg.theme_follow_system, "点「跟随系统」应打开跟随位");
+}
+
+/// 强调色圆点：6 个渐变圆，点第二个写入对应的 Accent 覆盖色；点回第一个清除覆盖。
+#[test]
+fn appearance_accent_dots_write_color_override() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Appearance);
+    let mut h = Frames::new();
+    let before = h.idle(&mut s, &mut cfg, 4);
+    let mut centers: Vec<Pos2> = before
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Mesh(m) if m.vertices.len() == 29 => {
+                let r = egui::Rect::from_points(
+                    &m.vertices.iter().map(|v| v.pos).collect::<Vec<_>>(),
+                );
+                Some(r.center())
+            }
+            _ => None,
+        })
+        .collect();
+    centers.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert_eq!(centers.len(), 6, "应画出 6 个强调色圆点，实际 {}", centers.len());
+    assert!(
+        centers.windows(2).all(|w| (w[1].y - w[0].y).abs() < 0.1),
+        "六个圆点应在同一行：{centers:?}"
+    );
+    let p = centers[1];
+    let click = vec![
+        egui::Event::PointerMoved(p),
+        egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ];
+    h.frame(&mut s, &mut cfg, click);
+    h.frame(&mut s, &mut cfg, Vec::new());
+    assert_eq!(
+        cfg.color_overrides.get(ThemeColor::Accent),
+        Some([0x3b, 0x82, 0xf6]),
+        "点第二个蓝点应写入蓝色强调色覆盖"
+    );
+
+    let before = h.idle(&mut s, &mut cfg, 2);
+    let p = centers[0];
+    let click = vec![
+        egui::Event::PointerMoved(p),
+        egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ];
+    h.frame(&mut s, &mut cfg, click);
+    h.frame(&mut s, &mut cfg, Vec::new());
+    assert_eq!(
+        cfg.color_overrides.get(ThemeColor::Accent),
+        None,
+        "点回第一个默认紫点应清除覆盖、跟随主题默认强调色"
+    );
+}
+
+/// 紧凑工具栏开关：常规页里点一下就把配置翻成 true。
+#[test]
+fn appearance_compact_toolbar_toggle_flips_config() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Appearance);
+    let mut h = Frames::new();
+    let shapes = h.idle(&mut s, &mut cfg, 3);
+    let title_y = find_y(&shapes, "紧凑工具栏").expect("应有紧凑工具栏这一行");
+    let rect = switch_rects(&shapes)
+        .into_iter()
+        .find(|r| (r.center().y - title_y).abs() < 24.0)
+        .expect("紧凑工具栏行应有一个开关");
+    let click = vec![
+        egui::Event::PointerMoved(rect.center()),
+        egui::Event::PointerButton {
+            pos: rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos: rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ];
+    h.frame(&mut s, &mut cfg, click);
+    h.frame(&mut s, &mut cfg, Vec::new());
+    assert!(cfg.compact_toolbar, "点紧凑工具栏开关应写入 true");
 }
 
 /// 腾讯云 COS 表单是 地域/存储桶/SecretId/SecretKey 四行。
@@ -842,7 +958,9 @@ fn every_platform_help_text_has_no_double_space_runs() {
 #[test]
 fn editor_tab_has_line_number_toggle() {
     let mut cfg = Config::default();
-    let shapes = render(Page::Editor, &mut cfg);
+    // 编辑器页较长（字号 / 下划线颜色 / 行距 / Tab / 自动补全 / 行号），
+    // 对齐参考页行高后需要滚一屏才能画到行号开关，这里拼整页。
+    let shapes = render_whole_page(Page::Editor, &mut cfg);
     assert!(
         find_y(&shapes, "显示行号栏").is_some(),
         "编辑器设置应包含行号栏开关"
@@ -1087,14 +1205,86 @@ fn language_dropdown_writes_the_config() {
     h.frame(&mut s, &mut cfg, open);
     let popup = h.frame(&mut s, &mut cfg, Vec::new());
     let ts = texts(&popup);
-    assert!(
-        ts.iter().any(|t| t == "English") && ts.iter().any(|t| t == "简体中文"),
-        "下拉应展开两个语言项：{ts:?}"
-    );
+    for name in ["简体中文", "繁體中文", "English", "日本語"] {
+        assert!(
+            ts.iter().any(|t| t == name),
+            "下拉应展开四个语言项（含 {name}）：{ts:?}"
+        );
+    }
     let pick = click_at(&popup, "English");
     h.frame(&mut s, &mut cfg, pick);
     h.frame(&mut s, &mut cfg, Vec::new());
     assert_eq!(cfg.language, Language::En, "选 English 后配置应写入");
+
+    // 其余占位语言同样只写配置、界面文字不变：再选一次日本語。
+    let before = h.idle(&mut s, &mut cfg, 3);
+    let open = click_at(&before, "English");
+    h.frame(&mut s, &mut cfg, open);
+    let popup = h.frame(&mut s, &mut cfg, Vec::new());
+    let pick = click_at(&popup, "日本語");
+    h.frame(&mut s, &mut cfg, pick);
+    h.frame(&mut s, &mut cfg, Vec::new());
+    assert_eq!(cfg.language, Language::Ja, "选日本語后配置应写入");
+    let after = h.idle(&mut s, &mut cfg, 2);
+    let after_texts = texts(&after);
+    assert!(
+        after_texts.iter().any(|t| t == "语言") && after_texts.iter().any(|t| t == "完成"),
+        "其他界面文字仍保持中文，不因占位语言改变：{after_texts:?}"
+    );
+}
+
+/// 语言下拉在通用页里贴右：按钮和开关的右缘应与内容区右缘对齐。
+#[test]
+fn general_controls_align_to_the_right_edge() {
+    let mut cfg = Config::default();
+    let shapes = render(Page::General, &mut cfg);
+    let lang_pos = find_pos(&shapes, "简体中文").expect("语言按钮文字");
+    let title_pos = find_pos(&shapes, "语言").expect("语言标题");
+    assert!(lang_pos.x > title_pos.x + 200.0, "语言按钮应位于右侧列");
+}
+
+/// 右上角有 30×30 的关闭热区：点它关闭设置窗口。
+#[test]
+fn close_button_closes_the_settings_window() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::General);
+    let mut h = Frames::new();
+    let before = h.idle(&mut s, &mut cfg, 3);
+    // 关闭 × 是两条等长（≈10.6pt）的斜线，共用同一个中点；测试里窗口是嵌入回退，
+    // 窗口位置由 egui 摆，直接从形状里取它的中点作为点击坐标。
+    let mut mids: Vec<Pos2> = Vec::new();
+    for cs in &before {
+        if let egui::Shape::LineSegment { points, .. } = &cs.shape {
+            let len = points[0].distance(points[1]);
+            if (len - 10.6).abs() < 1.2 {
+                mids.push(points[0] + (points[1] - points[0]) * 0.5);
+            }
+        }
+    }
+    let p = mids
+        .iter()
+        .find(|m| mids.iter().filter(|o| (**o - **m).length() < 0.1).count() >= 2)
+        .copied()
+        .expect("应画出关闭 × 的两条斜线");
+    let click = vec![
+        egui::Event::PointerMoved(p),
+        egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ];
+    h.frame(&mut s, &mut cfg, click);
+    assert!(!s.open, "点右上角关闭 × 应关闭设置窗口");
 }
 
 /// 主题下拉选「跟随系统」：写的是跟随位，手动档保留原值。
@@ -1126,7 +1316,8 @@ fn switch_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
         .iter()
         .filter_map(|cs| match &cs.shape {
             egui::Shape::Rect(r)
-                if (r.rect.width() - SWITCH_SIZE.x).abs() < 0.5
+                if r.blur_width <= 0.0
+                    && (r.rect.width() - SWITCH_SIZE.x).abs() < 0.5
                     && (r.rect.height() - SWITCH_SIZE.y).abs() < 0.5 =>
             {
                 Some(r.rect)
@@ -1222,4 +1413,96 @@ fn setting_descriptions_are_14pt() {
         _ => None,
     });
     assert_eq!(size, Some(14.0), "描述文字应是 14pt，实测 {size:?}");
+}
+
+/// 标题样式页：H1–H6 标签、卡片头、字体/字号/行距/对齐、开关与实时预览都要按参考页渲染。
+#[test]
+fn heading_page_renders_tabs_card_and_preview() {
+    let mut cfg = Config::default();
+    let shapes = render(Page::Heading, &mut cfg);
+    let ts = texts(&shapes);
+    for want in [
+        "标题样式",
+        "H1",
+        "H2",
+        "H3",
+        "H4",
+        "H5",
+        "H6",
+        "H1 · 一级标题",
+        "修改后立即应用到全文对应的 一级标题",
+        "重置此级",
+        "中文字体",
+        "英文字体",
+        "字体大小",
+        "行距",
+        "对齐方式",
+        "加粗",
+        "下划线",
+        "标题实时预览",
+        "一级标题 · Markd Heading 1",
+    ] {
+        assert!(ts.iter().any(|t| t == want), "标题页缺少「{want}」：{ts:?}");
+    }
+}
+
+/// 切换 H2 标签、点字号 +、重置此级都会写回配置并刷新预览。
+#[test]
+fn heading_page_tabs_stepper_and_reset_update_config() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Heading);
+    let mut h = Frames::new();
+    let before = h.idle(&mut s, &mut cfg, 3);
+
+    // 切到 H2：卡片头与预览同步变成二级标题，配置里的默认字号 21。
+    let ev = click_at(&before, "H2");
+    h.frame(&mut s, &mut cfg, ev);
+    let cur = h.idle(&mut s, &mut cfg, 2);
+    let ts = texts(&cur);
+    assert!(ts.iter().any(|t| t == "H2 · 二级标题"), "{ts:?}");
+    assert!(ts.iter().any(|t| t == "二级标题 · Markd Heading 2"), "{ts:?}");
+    assert_eq!(cfg.heading_styles[1].size, 21.0);
+
+    // 点「px」左侧的 + 按钮：字号 +0.5。
+    let px = find_pos(&cur, "px").expect("px 单位");
+    let plus = px + egui::vec2(-18.0, 6.0);
+    let ev = vec![
+        egui::Event::PointerMoved(plus),
+        egui::Event::PointerButton { pos: plus, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
+        egui::Event::PointerButton { pos: plus, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() },
+    ];
+    h.frame(&mut s, &mut cfg, ev);
+    h.idle(&mut s, &mut cfg, 2);
+    assert_eq!(cfg.heading_styles[1].size, 21.5, "点 + 后字号应加 0.5");
+
+    // 重置此级：回到 21。
+    let cur = h.idle(&mut s, &mut cfg, 1);
+    let ev = click_at(&cur, "重置此级");
+    h.frame(&mut s, &mut cfg, ev);
+    h.idle(&mut s, &mut cfg, 2);
+    assert_eq!(cfg.heading_styles[1].size, 21.0, "重置此级应恢复默认");
+}
+
+/// 字体下拉：点开中文字体下拉并选「宋体」后写入配置。
+#[test]
+fn heading_font_dropdown_writes_config() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Heading);
+    let mut h = Frames::new();
+    let before = h.idle(&mut s, &mut cfg, 3);
+    let open = click_at(&before, "阿里巴巴普惠体");
+    h.frame(&mut s, &mut cfg, open);
+    let popup = h.idle(&mut s, &mut cfg, 4);
+    let ts = texts(&popup);
+    for name in ["苹方", "宋体", "楷体", "思源宋体"] {
+        assert!(ts.iter().any(|t| t == name), "字体下拉应含 {name}：{ts:?}");
+    }
+    let pick = click_at(&popup, "宋体");
+    h.frame(&mut s, &mut cfg, pick);
+    h.idle(&mut s, &mut cfg, 2);
+    assert_eq!(cfg.heading_styles[0].cjk, "宋体");
 }

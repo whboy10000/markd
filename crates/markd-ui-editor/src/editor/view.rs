@@ -1,5 +1,6 @@
 //! 混合模式（Hybrid View）主绘制流程：活动块源码编辑，其余块渲染。
 
+use super::body_fold;
 use super::*;
 
 /// 行号栏（gutter）的宽度：按**全文行数**分档取物理宽度，所有模式（源码 /
@@ -421,27 +422,19 @@ fn table_cell_at(rows: &[Vec<egui::Rect>], p: egui::Pos2) -> Option<(usize, usiz
 
 /// 选区锚点补正：按下点所在的那个字必须留在选区里。
 ///
-/// 按下那一帧只能记下「离按下点最近的插入点」（`PressHit::caret`），按在字符
-/// 右半边时它就落在该字之后；拖选一旦以它当锚点，按下那个字就漏在选区外。
-/// 选区还是零长度（刚锚定、还没真正延伸）时，按本次拖动方向把锚点挪到按下
-/// 那个字的格左界/格右界（见 `PressHit::anchor`）；有了长度就冻住——往回拖
-/// 时锚点不能跟着收，否则选中的文字会自己缩水。
-///
-/// 延伸选区有好几条路径（块内逐帧上报 `CrossDrag`、拖进邻块的 `ShiftClick`、
-/// 指针甩到块间空档时的帧末兜底）。按下后指针一跳就离开锚块时，只有兜底那一
-/// 条会跑到；补正放在这层公共函数里，几条路径才都算「把按下那个字算进来」。
+/// 锚点始终由 `press_hit`（按下字符格）与当前终点 `(head_block, head_char)` 直接算出：
+/// 往右拖锚取字符格左界，往左拖锚取字符格右界。旧实现只在选区「零长度」时补正一次，
+/// 一旦首帧抖动让选区先有了长度就把错误锚点冻住，后续反向拖回或滑到行尾时空格/
+/// 首字就会漏在选区外。有 `press_hit` 时每次重算，按下那个字任何时刻都在选区内。
 fn correct_anchor(
     sel: (usize, usize, usize, usize),
     state: &EditorState,
-    head: usize,
+    head_pos: (usize, usize),
     plain_len: impl Fn(usize) -> usize,
 ) -> usize {
-    let (a, ac, b, bc) = sel;
-    if a != b || ac != bc {
-        return ac;
-    }
+    let (a, ac, ..) = sel;
     match state.press_hit {
-        Some(h) if h.block == a && h.caret == ac => h.anchor(head, plain_len(a)),
+        Some(h) if h.block == a => h.anchor_for(head_pos.0, head_pos.1, plain_len(a)),
         _ => ac,
     }
 }
@@ -702,9 +695,41 @@ pub fn show_editor(
         } else {
             egui::scroll_area::ScrollBarVisibility::AlwaysHidden
         });
+    // 用户滚轮 / 触控板介入时立刻交还控制权：正在跑的回顶 / 到底动画取消。
+    // 只看「本帧有没有新的滚轮事件」，不看 smooth_scroll_delta：刚滚完就点按钮时上一轮
+    // 滚轮留下的平滑惯性还在衰减，那不是用户又在滚，不能把刚启动的动画打掉。
+    if state.scroll_anim.is_some() {
+        let wheel_event = ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::MouseWheel { .. }))
+        });
+        if wheel_event {
+            state.scroll_anim = None;
+        }
+    }
     if state.scroll_to_top_req {
-        editor_scroll = editor_scroll.vertical_scroll_offset(0.0);
         state.scroll_to_top_req = false;
+        state.start_scroll_anim(now, 0.0);
+        if state.scroll_anim.is_some() {
+            state.reset_scroll_area(ui, ctx, "editor_scroll");
+        }
+    }
+    if state.scroll_to_bottom_req {
+        state.scroll_to_bottom_req = false;
+        let to = (state.scroll_content_h - state.scroll_viewport_h).max(0.0);
+        state.start_scroll_anim(now, to);
+        if state.scroll_anim.is_some() {
+            state.reset_scroll_area(ui, ctx, "editor_scroll");
+        }
+    }
+    let anim_y = state.scroll_anim_offset(now);
+    if let Some(y) = anim_y {
+        editor_scroll = editor_scroll.vertical_scroll_offset(y);
+        // 清零残留的滚轮平滑分量：ScrollArea 读到非零 delta 会重启自己的滚动动画，
+        // 和这里逐帧施加的偏移打架。
+        ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+        ctx.request_repaint();
     }
     let scroll_out = editor_scroll
         // `show_viewport` 而不是 `show`：回调里能拿到「内容坐标系中的视口矩形」，
@@ -715,7 +740,11 @@ pub fn show_editor(
             // ---------------- 排版表：本帧到底要排哪几块 ----------------
             let n = doc.blocks.len();
             // 模型的块级变更先落到表上：只作废受影响的区间，其余块高继续复用。
-            state.layout.apply(&doc.take_changes());
+            let layout_changes = doc.take_changes();
+            if !layout_changes.is_empty() {
+                state.body_fold.invalidate_structure();
+            }
+            state.layout.apply(&layout_changes);
             state.layout.sync(n);
             // 正文宽度随窗口浮动，固定占可用宽度的约 90%；不设死宽度，
             // 所有块都按这个宽度换行，窄窗口下也不会把长段落横向裁掉。
@@ -755,8 +784,14 @@ pub fn show_editor(
             // 内容原点（绝对坐标）：未滚动时等于视口上缘，向下滚动后会往上移出视口。
             // `view.min.y` 是内容坐标系里的滚动量，两者相加才是屏幕上的实际位置。
             let content_top = ui.max_rect().top();
+            let fold_titles_only = state.body_fold.titles_only;
+            let fold_animating = state.body_fold.pre_layout_sync_active(&doc.blocks, &mut state.layout, now);
+            if fold_animating {
+                ctx.request_repaint();
+            }
+            let fold_non_h_overrides = fold_titles_only || fold_animating;
             // 内容总高必须按整篇给，否则滚动条长度与可滚范围会缩水成一屏。
-            let total_h = state.layout.total_height();
+            let mut total_h = state.layout.total_height();
             ui.set_height(total_h);
             let range = state.layout.visible_range(view.min.y, view.height());
             let mut order: Vec<usize> = if n == 0 {
@@ -765,11 +800,15 @@ pub fn show_editor(
                 (range.start..range.end).collect()
             };
             // 活动块即使被滚出视口也要排版：它的 TextEdit 是本帧唯一的键盘入口，
-            // 少排一帧就等于吞掉一个按键。
-            if n > 0 && active < n && (active < range.start || active >= range.end) {
+            // 少排一帧就等于吞掉一个按键。折叠正文总览态下活动块不建 TextEdit，无需强塞。
+            if n > 0 && !fold_titles_only && active < n && (active < range.start || active >= range.end) {
                 order.push(active);
                 order.sort_unstable();
             }
+            // 把可见非标题块的覆盖高度更新到本帧动画进度，再取块顶坐标与推进高度快照。
+            state.body_fold.sync_visible_overrides(&order, &doc.blocks, &mut state.layout, now);
+            total_h = state.layout.total_height();
+            ui.set_height(total_h);
             // 顶边 / 估算高度 / 起始行号都在排版借用语义之外先取好，
             // 循环体内就不再碰 `state.layout`（体内要改 state 的其它字段）。
             // 行号（Document::source 以 \n 连接各块）：画在编辑区左侧固定行号栏里。
@@ -853,6 +892,59 @@ pub fn show_editor(
                             egui::pos2(col_x, y),
                             egui::pos2(col_x + col_w, y + ests[k].max(1.0)),
                         );
+                        // 「折叠正文」总览态或全局过渡中：非标题块按当前开合度推进。
+                        // 完全折叠（p≈0）直接跳过绘制与命中；动画途中裁剪到当前高度并渐显。
+                        if fold_non_h_overrides && !body_fold::is_heading(&blocks[idx]) {
+                            let p = state.body_fold.progress(idx, now);
+                            if p <= 0.08 {
+                                // 尾段不足 8% 的几像素直接收起，避免产生亚像素裁剪带。
+                                state.layout.set_fold_override(idx, Some(0.0));
+                                y += 0.0;
+                                continue;
+                            }
+                            if p < 0.999 {
+                                let full_h = state.layout.natural_height(idx).max(12.0);
+                                let h = (full_h * p).max(4.0);
+                                state.layout.set_fold_override(idx, Some(h));
+                                let lift = -8.0 * (1.0 - p);
+                                let inner_band = egui::Rect::from_min_max(
+                                    egui::pos2(band.left(), band.top() + lift),
+                                    egui::pos2(band.right(), band.top() + lift + full_h),
+                                );
+                                let clip_rect = egui::Rect::from_min_max(
+                                    egui::pos2(col_x - 6.0, band.top()),
+                                    egui::pos2(col_x + col_w + 6.0, band.top() + h),
+                                );
+                                ui.scope_builder(
+                                    egui::UiBuilder::new().max_rect(inner_band),
+                                    |ui| {
+                                        ui.set_clip_rect(clip_rect.intersect(ui.clip_rect()));
+                                        ui.set_opacity(p.clamp(0.0, 1.0));
+                                        let mut env = RenderEnv {
+                                            theme,
+                                            ctx,
+                                            images,
+                                            base_dir,
+                                            outline,
+                                            actions,
+                                            max_width: page_w,
+                                            cross_sel: None,
+                                            folded: &state.folded,
+                                            group_tab: state.group_tab(idx),
+                                        };
+                                        render::render_block(
+                                            ui,
+                                            idx,
+                                            &blocks[idx],
+                                            &mut env,
+                                            focus_mode,
+                                        );
+                                    },
+                                );
+                                y += h;
+                                continue;
+                            }
+                        }
                         // 子 Ui 的裁剪矩形继承父级（视口），所以估算矩形比内容矮
                         // 也不会把这一块裁掉，只是下一帧会用实测值修正。
                         let adv = ui
@@ -871,7 +963,7 @@ pub fn show_editor(
                         // 指针会突然落到块间空档里，选区就此断掉（用户反馈的
                         // 「从标题拖到段落，有时候只选中一部分」）。
                         // 活动块自己的选区高亮由下面统一补画（selection_shapes）。
-                        let editing = is_active && !state.read_only;
+                        let editing = is_active && !state.read_only && !fold_titles_only;
 
                         // 代码块/图表/表格/图片等不经过 text_response，没有自己的文字
                         // 选区高亮。它们多半画在不透明面板里（panel_frame 自带底色），
@@ -889,6 +981,27 @@ pub fn show_editor(
                         // 回填，保证底色垫在文字下层（选区色是不透明的）。
                         let active_sel_slot =
                             editing.then(|| ui.painter().add(egui::Shape::Noop));
+
+                        // 「折叠正文」标题卡片：底色在文字之前铺，圆角 9、主题强调色浅底 + 细描边。
+                        let fold_h_card: Option<(egui::Rect, bool)> =
+                            if fold_titles_only && body_fold::is_heading(block) {
+                                let card = body_fold::fold_card_rect(band);
+                                let open_view = state.body_fold.is_section_open_view(idx);
+                                let hovered = card.intersects(ui.clip_rect())
+                                    && ctx
+                                        .input(|i| i.pointer.hover_pos())
+                                        .is_some_and(|pt| card.contains(pt));
+                                body_fold::paint_fold_card_bg(
+                                    ui.painter(),
+                                    card,
+                                    theme,
+                                    open_view,
+                                    hovered,
+                                );
+                                Some((card, open_view))
+                            } else {
+                                None
+                            };
 
                         // 本块这一帧是否已经按「精确位置」上报过拖选（代码块代码区、
                         // 表格单元格）。报了就不再走下面的「整块」端点兜底，
@@ -1491,6 +1604,50 @@ pub fn show_editor(
                                     job.wrap.max_width = wrap;
                                     ui.fonts_mut(|f| f.layout_job(job))
                                 };
+                            let heading_style_opt = match &edit_kind {
+                                EditKind::Heading(level) => {
+                                    Some(theme.heading_style(*level).clone())
+                                }
+                                _ => None,
+                            };
+                            let mut heading_layouter =
+                                |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                                    let style = heading_style_opt.as_ref().unwrap();
+                                    let mix = |a: egui::Color32, b: egui::Color32, t: f32| {
+                                        let f = |x: u8, y: u8| {
+                                            (x as f32 + (y as f32 - x as f32) * t).round() as u8
+                                        };
+                                        egui::Color32::from_rgba_unmultiplied(
+                                            f(a.r(), b.r()),
+                                            f(a.g(), b.g()),
+                                            f(a.b(), b.b()),
+                                            f(a.a(), b.a()),
+                                        )
+                                    };
+                                    let underline = if style.underline {
+                                        egui::Stroke::new(
+                                            1.0,
+                                            mix(theme.accent, theme.heading, 0.58),
+                                        )
+                                    } else {
+                                        egui::Stroke::NONE
+                                    };
+                                    let mut job = egui::text::LayoutJob::default();
+                                    job.wrap.max_width = wrap;
+                                    job.halign = style.align.egui_align();
+                                    let fmt = egui::text::TextFormat {
+                                        font_id: egui::FontId::new(
+                                            style.size,
+                                            style.font_family(),
+                                        ),
+                                        color: theme.heading,
+                                        underline,
+                                        line_height: Some(style.size * style.lh),
+                                        ..Default::default()
+                                    };
+                                    job.append(buf.as_str(), 0.0, fmt);
+                                    ui.fonts_mut(|f| f.layout_job(job))
+                                };
                             let mut heading_marker: Option<(String, egui::FontId)> = None;
                             let mut te = TextEdit::multiline(&mut active_buf)
                                 .id(id)
@@ -1498,16 +1655,24 @@ pub fn show_editor(
                                 .desired_width(page_w);
                             te = match &edit_kind {
                                 EditKind::Heading(level) => {
+                                    let style = heading_style_opt.as_ref().unwrap();
                                     let font = egui::FontId::new(
-                                        theme.heading_size(*level),
-                                        egui::FontFamily::Proportional,
+                                        style.size,
+                                        style.font_family(),
                                     );
                                     heading_marker = Some((
                                         format!("{} ", "#".repeat(*level as usize)),
                                         font.clone(),
                                     ));
-                                    te.font(font)
+                                    let align = style.align.egui_align();
+                                    let align2 = match align {
+                                        egui::Align::Min => egui::Align2::LEFT_CENTER,
+                                        egui::Align::Center => egui::Align2::CENTER_CENTER,
+                                        egui::Align::Max => egui::Align2::RIGHT_CENTER,
+                                    };
+                                    te.layouter(&mut heading_layouter)
                                         .text_color(theme.heading)
+                                        .align(align2)
                                         .frame(egui::Frame::NONE)
                                         .return_key(Option::<egui::KeyboardShortcut>::None)
                                 }
@@ -2198,11 +2363,18 @@ pub fn show_editor(
                                     // 行内代码的圆角底色垫在文字下层。
                                     let code_bg = ui.painter().add(egui::Shape::Noop);
                                     let out = te.show(ui);
-                                    let shapes = render::inline_code_bg_shapes(
+                                    let mut shapes = render::inline_code_bg_shapes(
                                         &out.galley,
                                         out.galley_pos,
                                         theme,
                                     );
+                                    let tag_hover = ui.input(|i| i.pointer.hover_pos());
+                                    shapes.extend(render::tag_bg_shapes(
+                                        &out.galley,
+                                        out.galley_pos,
+                                        theme,
+                                        tag_hover,
+                                    ));
                                     if !shapes.is_empty() {
                                         ui.painter().set(code_bg, egui::Shape::Vec(shapes));
                                     }
@@ -2257,11 +2429,18 @@ pub fn show_editor(
                                     // 行内代码的圆角底色垫在文字下层。
                                     let code_bg = ui.painter().add(egui::Shape::Noop);
                                     let out = te.show(ui);
-                                    let shapes = render::inline_code_bg_shapes(
+                                    let mut shapes = render::inline_code_bg_shapes(
                                         &out.galley,
                                         out.galley_pos,
                                         theme,
                                     );
+                                    let tag_hover = ui.input(|i| i.pointer.hover_pos());
+                                    shapes.extend(render::tag_bg_shapes(
+                                        &out.galley,
+                                        out.galley_pos,
+                                        theme,
+                                        tag_hover,
+                                    ));
                                     if !shapes.is_empty() {
                                         ui.painter().set(code_bg, egui::Shape::Vec(shapes));
                                     }
@@ -2341,11 +2520,18 @@ pub fn show_editor(
                                         id,
                                         theme,
                                     );
-                                    let shapes = render::inline_code_bg_shapes(
+                                    let mut shapes = render::inline_code_bg_shapes(
                                         &out.galley,
                                         out.galley_pos,
                                         theme,
                                     );
+                                    let tag_hover = ui.input(|i| i.pointer.hover_pos());
+                                    shapes.extend(render::tag_bg_shapes(
+                                        &out.galley,
+                                        out.galley_pos,
+                                        theme,
+                                        tag_hover,
+                                    ));
                                     if !shapes.is_empty() {
                                         ui.painter().set(code_bg, egui::Shape::Vec(shapes));
                                     }
@@ -2476,7 +2662,16 @@ pub fn show_editor(
                             // 右缘只到正文列（不是整个编辑区），空文档里它才不会变成
                             // 一条紧贴工具条、横贯全屏的色带。
                             // 失焦后 TextEdit 不再返回 cursor_range，用上次记录的光标位置兜底。
-                            {
+                            // 跨块选区覆盖活动块时不画：它在槽位回填的选区底色之后绘制，
+                            // 叠上去会把光标所在那一行的选区染深一档（accent 14 alpha），
+                            // 造成「其它行一种蓝、某一行更深」的割裂效果。
+                            let cross_sel_on_block = render::cross_sel_chars(
+                                state.cross_sel,
+                                idx,
+                                block.plain().chars().count(),
+                            )
+                            .is_some();
+                            if !cross_sel_on_block {
                                 let caret_idx = cr
                                     .map(|r| r.primary.index.0)
                                     .unwrap_or_else(|| {
@@ -2779,7 +2974,8 @@ pub fn show_editor(
                             }
                         }
                         if resp.rect.is_positive() {
-                            block_rects.push((idx, resp.rect));
+                            let rect_for_list = fold_h_card.map(|(c, _)| c).unwrap_or(resp.rect);
+                            block_rects.push((idx, rect_for_list));
                             if let Some(level) = quote_level_of(block) {
                                 // 渲染态 resp 是文字/面板矩形（竖线在左侧 11px 处）；
                                 // 编辑态 resp 是整条横向区域（文字前留了缩进 + 11px）。
@@ -2797,7 +2993,23 @@ pub fn show_editor(
                                 ));
                             }
                         }
-                        if resp.clicked() {
+                        if let Some((card, open_view)) = fold_h_card {
+                            let ptr = ctx.input(|i| i.pointer.hover_pos());
+                            let hovered = card.intersects(ui.clip_rect())
+                                && ui.clip_rect().contains(ptr.unwrap_or(egui::Pos2::ZERO))
+                                && ptr.is_some_and(|pt| card.contains(pt));
+                            body_fold::paint_fold_card_chevron(
+                                ui.painter(),
+                                card,
+                                theme,
+                                if open_view { 1.0 } else { 0.0 },
+                                hovered,
+                            );
+                            if hovered {
+                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                        }
+                        if resp.clicked() && fold_h_card.is_none() {
                             new_active = Some(idx);
                             state.clicked = true;
                             state.editor_clicked = true;
@@ -2980,15 +3192,39 @@ pub fn show_editor(
             // 并从 actions 中移除（app 层无需关心）。拖选开始时放弃编辑态
             // 焦点，否则活动块的 TextEdit 会抢先消费键盘输入。
             // 双击选词 / 三击选整段 / Shift+点击扩选 也在此聚成 cross_sel。
+            let press_origin_for_press_hit = ctx.input(|i| i.pointer.press_origin());
             let mut cross_drag_reported = false;
             actions.retain(|a| match a {
                 // 按下点落在哪个字符格：先记下，下面 CrossDrag 建选区时用它算锚点。
                 Action::PressCell(i, cell, caret) => {
-                    state.press_hit = Some(PressHit {
+                    // 相邻块行带边距重叠时可能同帧上报多个 PressCell：按锁定按下点到
+                    // 块矩形的距离保留真正所属的那一块，避免按下点被邻块抢写。
+                    let candidate = PressHit {
                         block: *i,
                         cell: *cell,
                         caret: *caret,
-                    });
+                    };
+                    let keep_candidate = match (state.press_hit, press_origin_for_press_hit) {
+                        (Some(prev), Some(po)) if prev.block != candidate.block => {
+                            let dist = |bi: usize| {
+                                all_rects
+                                    .iter()
+                                    .find(|(bi2, _)| *bi2 == bi)
+                                    .map(|(_, r)| {
+                                        let dx = (r.left() - po.x).max(po.x - r.right()).max(0.0);
+                                        let dy = (r.top() - po.y).max(po.y - r.bottom()).max(0.0);
+                                        dx * dx + dy * dy
+                                    })
+                                    .unwrap_or(f32::INFINITY)
+                            };
+                            dist(candidate.block) < dist(prev.block)
+                        }
+                        (None, _) => true,
+                        _ => true,
+                    };
+                    if keep_candidate {
+                        state.press_hit = Some(candidate);
+                    }
                     false
                 }
                 Action::CrossDrag(i, c, start) => {
@@ -3003,14 +3239,7 @@ pub fn show_editor(
                         // 点，按在字符右半边时按下那个字会漏在选区外（见
                         // `correct_anchor`）。有了长度之后锚点冻住，往回拖不能
                         // 跟着收。
-                        let head = if *i == a {
-                            *c
-                        } else if *i > a {
-                            usize::MAX
-                        } else {
-                            0
-                        };
-                        let anchor = correct_anchor(sel, state, head, plain_len);
+                        let anchor = correct_anchor(sel, state, (*i, *c), plain_len);
                         state.cross_sel = Some((a, anchor, *i, *c));
                     }
                     false
@@ -3033,11 +3262,13 @@ pub fn show_editor(
                 }
                 // 双击选词：把跨块选区直接设成词区间
                 Action::WordSel(i, a, z) => {
+                    state.press_hit = None;
                     state.cross_sel = Some((*i, *a, *i, *z));
                     false
                 }
                 // 三击选中整块（整行/整段）
                 Action::BlockSel(i) => {
+                    state.press_hit = None;
                     let len = doc
                         .blocks
                         .get(*i)
@@ -3055,14 +3286,7 @@ pub fn show_editor(
                         // 块内那条逐帧上报根本没机会跑（见 `correct_anchor`）。
                         let sel = state.cross_sel.unwrap_or((*i, *c, *i, *c));
                         let a = sel.0;
-                        let head = if *i == a {
-                            *c
-                        } else if *i > a {
-                            usize::MAX
-                        } else {
-                            0
-                        };
-                        let anchor = correct_anchor(sel, state, head, plain_len);
+                        let anchor = correct_anchor(sel, state, (*i, *c), plain_len);
                         state.cross_sel = Some((a, anchor, *i, *c));
                     } else {
                         let buf_len = doc
@@ -3073,17 +3297,10 @@ pub fn show_editor(
                         // 优先用「按下鼠标时的位置」当锚点（从编辑态段落拖出的场景），
                         // 没有记录时退回当前光标。锚点按拖动方向取按下那个字的
                         // 左界/右界，否则按在字符右半边时起始那个字会漏选。
-                        let head = if *i == active {
-                            *c
-                        } else if *i > active {
-                            usize::MAX
-                        } else {
-                            0
-                        };
                         let anchor = state
                             .press_hit
                             .filter(|h| h.block == active)
-                            .map(|h| h.anchor(head, buf_len))
+                            .map(|h| h.anchor_for(*i, *c, buf_len))
                             .unwrap_or_else(|| state.last_cursor.min(buf_len));
                         state.cross_sel = Some((active, anchor, *i, *c));
                         // 从编辑态的 TextEdit 里拖出来时，放弃它的焦点，
@@ -3114,35 +3331,12 @@ pub fn show_editor(
                     .get(active)
                     .map(|b| b.plain().chars().count())
                     .unwrap_or(0);
-                // 拖拽方向：指针在锚块上缘之下算往下拖。两个分支共用同一个口径。
-                let downward_of = |bi: usize| {
-                    all_rects
-                        .iter()
-                        .find(|(i, _)| *i == bi)
-                        .is_none_or(|(_, r)| p.y >= r.top())
-                };
-                let anchor = match state.cross_sel {
-                    Some(sel @ (a, ..)) => {
-                        // 选区还是零长度时锚点同样要补正：按下后指针一跳就离开
-                        // 锚块，块内那条逐帧上报没机会跑，这里是唯一的补正机会
-                        // （见 `correct_anchor`）。
-                        let head = if downward_of(a) { usize::MAX } else { 0 };
-                        (a, correct_anchor(sel, state, head, plain_len))
-                    }
-                    None => {
-                        // 从编辑态的 TextEdit 里拖出来：用按下点当锚点，没记录时退回光标。
-                        // 指针已经甩到块外，按它落在活动块上方/下方定拖拽方向：
-                        // 往下拖取字符格左界、往上拖取格右界，按下那个字才算进选区。
-                        let head = if downward_of(active) { usize::MAX } else { 0 };
-                        let c = state
-                            .press_hit
-                            .filter(|h| h.block == active)
-                            .map(|h| h.anchor(head, buf_len))
-                            .unwrap_or_else(|| state.last_cursor.min(buf_len));
-                        (active, c)
-                    }
-                };
-                let endpoint_at = |i: usize| (i, if i >= anchor.0 { plain_len(i) } else { 0 });
+                let anchor_block = state
+                    .cross_sel
+                    .map(|(a, ..)| a)
+                    .or_else(|| state.press_hit.map(|h| h.block))
+                    .unwrap_or(active);
+                let endpoint_at = |i: usize| (i, if i >= anchor_block { plain_len(i) } else { 0 });
                 // 指针竖直方向压在某个块上（哪怕 x 在标记/留白区）→ 取该块端点。
                 // 候选含空白行：指针停在空行上时选区就落到那一行（锚点仍是文字块，
                 // 不会缩成零长度），与逐行选择的用户预期一致。
@@ -3178,7 +3372,7 @@ pub fn show_editor(
                 // 面板留白这些没有字符的位置）：这一步不做改动，保留上一次的精确端点。
                 // 拖出该块矩形时指针落在邻块或空档，仍然照常跨块延伸。
                 if endpoint.is_some_and(|(ei, _)| {
-                    ei == anchor.0
+                    ei == anchor_block
                         && doc.blocks.get(ei).is_some_and(|b| {
                             line_selectable_block(b) && !state.folded.contains(&ei)
                         })
@@ -3187,6 +3381,15 @@ pub fn show_editor(
                     endpoint = None;
                 }
                 if let Some((ei, ec)) = endpoint {
+                    let anchor_char = match state.cross_sel {
+                        Some(sel) => correct_anchor(sel, state, (ei, ec), plain_len),
+                        None => state
+                            .press_hit
+                            .filter(|h| h.block == anchor_block)
+                            .map(|h| h.anchor_for(ei, ec, plain_len(anchor_block)))
+                            .unwrap_or_else(|| state.last_cursor.min(buf_len)),
+                    };
+                    let anchor = (anchor_block, anchor_char);
                     if state.cross_sel.is_none() {
                         // 和 ShiftClick 分支一致：开始跨块选区时放弃 TextEdit 焦点。
                         if let Some(fid) = ctx.memory(|m| m.focused()) {
@@ -3242,6 +3445,10 @@ pub fn show_editor(
 
     // 记下本帧的实际滚动偏移：排版表只有内容坐标，视口位置只有这里知道。
     state.scroll_offset = scroll_out.state.offset().y;
+    state.scroll_content_h = scroll_out.content_size.y;
+    state.scroll_viewport_h = scroll_out.inner_rect.height();
+    // 用户拖滚动条 / 内容不足一屏把目标夹掉时，实际偏移会和动画期望对不上：停止动画。
+    state.settle_scroll_anim(anim_y);
     note_scrollbar_offset(state, scroll_out.state.offset(), now);
     let scrollbar_alpha = scrollbar_opacity(state, now, ctx);
     let vbar = scroll_out.content_size.y > scroll_out.inner_rect.height() + 0.5;
@@ -3268,6 +3475,9 @@ pub fn show_editor(
     // 编辑区这一层（弹窗/对话框盖在上面时不算）。滚动条那一条也要排除。
     let pointer = ctx.input(|i| i.pointer.interact_pos());
     let primary_clicked = ctx.input(|i| i.pointer.primary_clicked());
+    // 悬浮层（角落跳转按钮）覆盖的区域：几何判定要避开，避免「点按钮」同时被当成点正文空白。
+    let guard = state.pointer_guard;
+    let on_guard = |p: egui::Pos2| guard.is_some_and(|g| g.contains(p));
     let bar_zone = if vbar && scrollbar_alpha > 0.0 {
         scroll_bar_zone(ui, scroll_out.inner_rect)
     } else {
@@ -3275,6 +3485,7 @@ pub fn show_editor(
     };
     let blank_pos = pointer.filter(|p| {
         ui.max_rect().contains(*p)
+            && !on_guard(*p)
             && !bar_zone.contains(*p)
             && !block_rects.iter().any(|(_, r)| r.contains(*p))
             && ctx
@@ -3297,6 +3508,7 @@ pub fn show_editor(
     // 这一层，就打开菜单；块内按钮/链接仍会优先处理自己的右键。
     let right_click_pos = pointer.filter(|p| {
         (ui.max_rect().contains(*p) || ui.clip_rect().contains(*p))
+            && !on_guard(*p)
             && !bar_zone.contains(*p)
             && ctx
                 .layer_id_at(*p)
@@ -3339,6 +3551,22 @@ pub fn show_editor(
     // - 多块文档：聚焦离落点最近的块；点在正文下方时放到最后一块末尾，方便继续写。
     // 这一步要放在 `focus_req = None` 之后，否则请求会被同一帧清掉，
     // 下一帧 TextEdit 拿不到焦点，光标依旧不闪。
+    // 「折叠正文」标题卡片点击：直接用绘制卡片所用的同一矩形（已写入 block_rects）
+    // 做一次权威几何命中，避免在标题 Label 上叠第二套 interact 控件时发生命中错配。
+    if state.body_fold.titles_only
+        && primary_clicked
+        && let Some(p) = pointer.filter(|p| !on_guard(*p))
+        && let Some(&(h_idx, _)) = block_rects.iter().find(|(idx, r)| {
+            *idx < doc.blocks.len() && body_fold::is_heading(&doc.blocks[*idx]) && r.contains(p)
+        })
+    {
+        if state.body_fold.toggle_section(h_idx, &doc.blocks, now) {
+            state.cross_sel = None;
+            state.sel = None;
+            ctx.request_repaint();
+        }
+    }
+
     if blank_clicked {
         state.editor_clicked = true;
         // 空白点击统一落到「可以继续输入的最后一行」：最后一块的末尾。

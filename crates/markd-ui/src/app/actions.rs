@@ -208,7 +208,9 @@ impl MarkdApp {
             Command::Italic => editor::wrap(&mut self.doc, &mut self.editor, "<em>", "</em>", true),
             Command::Strike => editor::wrap(&mut self.doc, &mut self.editor, "~~", "~~", true),
             Command::Underline => {
-                editor::wrap(&mut self.doc, &mut self.editor, "<u>", "</u>", true)
+                // 按设置里的下划线颜色写出 `<u style="text-decoration-color:…">`。
+                let color = self.config.underline_color_hex();
+                editor::wrap_underline(&mut self.doc, &mut self.editor, &color, true);
             }
             Command::Highlight => editor::wrap(&mut self.doc, &mut self.editor, "==", "==", true),
             Command::FontColor => self.open_font_color_dialog(),
@@ -383,6 +385,27 @@ impl MarkdApp {
     }
 
     /// 快捷键尽量与 Typora 保持一致，方便无损切换。
+    /// 开始选项卡「导航窗格」按钮与 Cmd/Ctrl+Shift+N 共用：点一下展开大纲侧栏，
+    /// 再点收起（与工具条点击走同一套 `sidebar_click` 逻辑）。
+    pub(super) fn toggle_nav_pane(&mut self) {
+        let (show, tab, show_outline) =
+            sidebar_click(self.config.show_sidebar, self.side_tab, SideTab::Outline);
+        self.config.show_sidebar = show;
+        self.side_tab = tab;
+        self.config.show_outline = show_outline;
+        self.config.save();
+    }
+
+    /// 开始选项卡「折叠正文 / 展开正文」按钮与 Cmd/Ctrl+Shift+T 共用：
+    /// 整篇只显示标题 / 恢复全部正文（不改文档源码）。
+    pub(super) fn toggle_body_fold_global(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        self.editor.body_fold.toggle_global(&self.doc.blocks, now);
+        self.editor.cross_sel = None;
+        self.editor.table_sel = None;
+        ctx.request_repaint();
+    }
+
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         let mac = cfg!(target_os = "macos");
         let (cmd, shift, alt, ctrl) = ctx.input(|i| {
@@ -510,6 +533,16 @@ impl MarkdApp {
             return;
         }
         if self.terminal.has_focus() {
+            return;
+        }
+
+        // ---- 导航窗格 / 折叠正文（与开始选项卡第 1 组两个按钮同动作） ----
+        if shift && !alt && key(egui::Key::N) {
+            self.toggle_nav_pane();
+            return;
+        }
+        if shift && !alt && key(egui::Key::T) {
+            self.toggle_body_fold_global(ctx);
             return;
         }
 

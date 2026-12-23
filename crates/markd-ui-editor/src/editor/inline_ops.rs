@@ -47,6 +47,14 @@ pub fn wrap_color(
     wrap_impl(doc, state, open, close, whole_block, Some("color:"));
 }
 
+/// 下划线专用：按设置里选定的颜色写出
+/// `<u style="text-decoration-color:#rrggbb">…</u>`。同色/普通 `<u>` 再点一次
+/// 取消；换色时替换外层已有的下划线标签，不在里面再套一层。
+pub fn wrap_underline(doc: &mut Document, state: &mut EditorState, color: &str, whole_block: bool) {
+    let open = crate::ast::underline_open_html(Some(color));
+    wrap_impl(doc, state, &open, "</u>", whole_block, Some("<u"));
+}
+
 /// 批注专用：给同一段文字换标签/改内容时剥掉外层已有的批注 span 再包新的，
 /// 避免 `<span data-note=旧><span data-note=新>…</span></span>` 层层嵌套。
 /// 完全相同的标签 + 内容再点一次 = 取消批注。
@@ -143,8 +151,13 @@ fn wrap_impl(
     // 包含外层的 `<span …>` 标签。若直接按选区包裹，就会在旧 span 里再套一层
     // 新 span（用户报告的嵌套 bug）。所以先把选区扩展到最外层完整包住它的
     // 同类 span 正文，再统一替换。
+    let open_prefix = if open.is_empty() {
+        "<span".to_string()
+    } else {
+        tag_prefix(open)
+    };
     let color_expand = if replace_marker.is_some() && sel_opt.is_some() {
-        enclosing_color_span_range(&chars, a, z, strip_close, replace_marker)
+        enclosing_color_span_range(&chars, a, z, strip_close, replace_marker, &open_prefix)
     } else {
         None
     };
@@ -413,6 +426,14 @@ fn next_bookmark_number(doc: &Document) -> usize {
     max + 1
 }
 
+/// 开标签的名字前缀：`<u style="…">` → `<u`，`<span style="color:…">` → `<span`。
+fn tag_prefix(open: &str) -> String {
+    open.chars()
+        .take_while(|c| !c.is_whitespace() && *c != '>')
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
 /// 换色用：若 `text` 外层包着任意颜色的 `<span style="color:…">…</span>`，
 /// 返回 `(剥掉所有嵌套颜色 span 后的正文, 共剥掉的字符数, 最外层颜色是否等于 new_open)`。
 /// 只认「颜色 span」——带别的属性（font-size 等）或 `<span id=…>` 不动，
@@ -424,20 +445,33 @@ fn strip_outer_color_span(
     marker: Option<&str>,
 ) -> Option<(String, usize, bool)> {
     let marker = marker?;
+    // 开标签前缀由新标签决定（`<span style=…>` → `<span`，`<u style=…>` → `<u`）；
+    // 恢复「自动」颜色时新标签为空，仍按 span 处理。
+    let open_prefix = if new_open.is_empty() {
+        "<span".to_string()
+    } else {
+        tag_prefix(new_open)
+    };
     let mut cur = text.to_string();
     let mut same_color = false;
     let mut stripped = 0usize;
     // 一次换色/换批注把多层嵌套的同类 span 全部剥掉，只留正文。
     // 用户以前反复换色攒出的 `<span 紫><span 黄>…</span></span>` 由此一并清掉，
     // 不必再手动去删那些选区映射会跳过的内层 `</span>`。
-    while cur.starts_with("<span") && cur.ends_with(close) {
+    while cur.len() >= open_prefix.len()
+        && cur.is_char_boundary(open_prefix.len())
+        && cur[..open_prefix.len()].eq_ignore_ascii_case(&open_prefix)
+        && cur.ends_with(close)
+    {
         let gt = cur.find('>')?;
         let old_open = &cur[..=gt];
-        if !old_open.contains(marker) || !old_open.starts_with("<span") {
+        if !old_open.contains(marker) {
             break;
         }
         if stripped == 0 {
-            same_color = old_open == new_open;
+            // 同一对标签才算同色；旧的无颜色 `<u>` 再点一次也算取消（与参考页一致）。
+            same_color =
+                old_open == new_open || (marker == "<u" && old_open.eq_ignore_ascii_case("<u>"));
         }
         cur = cur[gt + 1..cur.len() - close.len()].to_string();
         stripped += 1;
@@ -467,9 +501,10 @@ fn enclosing_color_span_range(
     z: usize,
     close: &str,
     marker: Option<&str>,
+    open_prefix: &str,
 ) -> Option<(usize, usize)> {
     let marker = marker?;
-    let open_chars: Vec<char> = "<span".chars().collect();
+    let open_chars: Vec<char> = open_prefix.chars().collect();
     let close_chars: Vec<char> = close.chars().collect();
     let selected: String = chars[a..z].iter().collect();
     // 栈元素：(是否颜色 span, 开标签起点, 正文起点)
@@ -477,7 +512,12 @@ fn enclosing_color_span_range(
     let mut best: Option<(usize, usize)> = None;
     let mut i = 0usize;
     while i < chars.len() {
-        if i + open_chars.len() <= chars.len() && chars[i..i + open_chars.len()] == open_chars[..] {
+        if i + open_chars.len() <= chars.len()
+            && chars[i..i + open_chars.len()]
+                .iter()
+                .collect::<String>()
+                .eq_ignore_ascii_case(open_prefix)
+        {
             // 找到开标签的 '>'；找不到说明标签写坏了，停止扫描。
             let Some(rel) = chars[i..].iter().position(|&c| c == '>') else {
                 break;
@@ -550,6 +590,31 @@ fn find_nth_match(hay: &[char], needle: &[char], nth: usize) -> Option<usize> {
     None
 }
 
+/// 跨块选区里，选中文字在缓冲区中是否已被下划线标签包着（精确同色或普通 `<u>`）。
+fn contains_plain_underline(buf: &str, b0: usize, b1: usize, open: &str, close: &str) -> bool {
+    let chars: Vec<char> = buf.chars().collect();
+    let close_c = close.chars().count();
+    if b1 + close_c > chars.len() || chars[b1..b1 + close_c].iter().collect::<String>() != close {
+        return false;
+    }
+    let mut k = b0;
+    while k > 0 && b0 - k <= 96 {
+        k -= 1;
+        if chars[k] == '<' {
+            let tag: String = chars[k..b0].iter().collect();
+            if tag.ends_with('>') {
+                return match crate::ast::underline_open_tag(&tag) {
+                    Some(None) => true,
+                    Some(Some(_)) => tag == open,
+                    None => false,
+                };
+            }
+            break;
+        }
+    }
+    false
+}
+
 /// 给「鼠标拖选的跨块选区」包裹行内标记：只对选中的文字加标记，
 /// 覆盖的中间块整块加，光标所在的活动块一律不碰。
 ///
@@ -597,22 +662,47 @@ pub(super) fn wrap_cross_sel(doc: &mut Document, state: &mut EditorState, open: 
             .or_else(|| find_nth_match(&buf_chars, &seg_chars, 0));
         let Some(b0) = b0 else { continue };
         let b1 = b0 + seg_chars.len();
-        // 选中片段外围已带同样标记 → 这次是取消
-        let outer_open =
-            b0 >= open_c && buf_chars[b0 - open_c..b0].iter().collect::<String>() == open;
+        // 选中片段外围已带同样标记 → 这次是取消。下划线还要认外层任意
+        // `<u>` / `<u style="…">` 开标签（换色或取消都按已有下划线处理）。
+        let mut outer_open_len = 0usize;
+        if b0 >= open_c && buf_chars[b0 - open_c..b0].iter().collect::<String>() == open {
+            outer_open_len = open_c;
+        } else if open.starts_with("<u") {
+            let mut k = b0;
+            while k > 0 && b0 - k <= 96 {
+                k -= 1;
+                if buf_chars[k] == '<' {
+                    let tag: String = buf_chars[k..b0].iter().collect();
+                    if tag.ends_with('>') && crate::ast::underline_open_tag(&tag).is_some() {
+                        outer_open_len = b0 - k;
+                    }
+                    break;
+                }
+            }
+        }
         let outer_close = b1 + close_c <= buf_chars.len()
             && buf_chars[b1..b1 + close_c].iter().collect::<String>() == close;
         // 标题 / 列表项的缓冲区是剥离标记的纯文本，看不到外围 **；
         // 用「把选中内容整体包一层后重建源码是否等于原文」来兜底。
+        let plain_underline =
+            open.starts_with("<u") && contains_plain_underline(&buf, b0, b1, open, close);
         let whole_marked = b0 == 0
             && b1 == buf_chars.len()
-            && rebuild_source(b, &format!("{open}{buf}{close}")) == b.source();
-        let removing = whole_marked || (outer_open && outer_close);
+            && (rebuild_source(b, &format!("{open}{buf}{close}")) == b.source() || plain_underline);
+        let removing = whole_marked || (outer_open_len > 0 && outer_close);
         let out = if whole_marked {
             buf.clone()
         } else if removing {
-            let mut t: String = buf_chars[..b0 - open_c].iter().collect();
+            let mut t: String = buf_chars[..b0 - outer_open_len].iter().collect();
             t.extend(&buf_chars[b0..b1]);
+            t.extend(&buf_chars[b1 + close_c..]);
+            t
+        } else if open.starts_with("<u") && outer_open_len > 0 {
+            // 换色：替换外层旧的下划线标签。
+            let mut t: String = buf_chars[..b0 - outer_open_len].iter().collect();
+            t.push_str(open);
+            t.extend(&buf_chars[b0..b1]);
+            t.push_str(close);
             t.extend(&buf_chars[b1 + close_c..]);
             t
         } else {
@@ -897,4 +987,213 @@ pub fn replace_image_url(doc: &mut Document, old: &str, new: &str) -> bool {
         }
     }
     false
+}
+
+/// 工具栏「标签」刚插入的一枚 `[[内容]]` 的信息：弹窗定位与改色都按它来。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InsertedWikiTag {
+    pub block: usize,
+    /// 本块第几枚标签（从 0 起，按缓冲区 `[[…]]` 顺序）。
+    pub ordinal: usize,
+    /// 是否包裹了选中文字（弹窗副标题不同）。
+    pub wrapped: bool,
+}
+
+/// 工具栏「标签」：无选区插入 `[[|color]]` 并把光标放进 `[[` 之后；
+/// 有选区把选中文字包成 `[[选中内容|color]]`；起点在已有标签内部时插到该标签之后。
+///
+/// `suffix` 是颜色后缀（`""` / `"|blue"` / `"|#rrggbb"` / `"|none"`），与 `TagChoice::suffix` 对应。
+pub fn insert_wiki_tag(
+    doc: &mut Document,
+    state: &mut EditorState,
+    suffix: &str,
+) -> Option<InsertedWikiTag> {
+    if state.table_draft.is_some() || state.cross_sel.is_some() {
+        return None;
+    }
+    let idx = state.active;
+    let b = doc.blocks.get(idx)?;
+    if !accepts_inline_tag(b) {
+        return None;
+    }
+    let text = block_buffer(b);
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
+    let sel_opt = state.sel.or_else(|| {
+        state
+            .last_sel
+            .filter(|(bb, _, _)| *bb == idx)
+            .map(|(_, a, z)| (a, z))
+    });
+    let (mut a, mut z) = sel_opt
+        .map(|(x, y)| (x.min(len), y.min(len)))
+        .unwrap_or_else(|| {
+            let p = state.last_cursor.min(len);
+            (p, p)
+        });
+    if a > z {
+        std::mem::swap(&mut a, &mut z);
+    }
+    let spans = crate::ast::wiki_spans(&chars);
+    // 选区起点落在已有标签里：先把落点挪到该标签之后（与参考页一致）。
+    if let Some(sp) = spans.iter().find(|s| a >= s.open && a < s.end) {
+        a = sp.end;
+        z = sp.end;
+    }
+    let wrapping = z > a;
+    let insert = if wrapping {
+        let selected: String = chars[a..z].iter().collect();
+        format!("[[{selected}{suffix}]]")
+    } else {
+        format!("[[{suffix}]]")
+    };
+    let insert_len = insert.chars().count();
+    let ordinal = spans.iter().filter(|s| s.open < a).count();
+    let mut out: String = chars[..a].iter().collect();
+    out.push_str(&insert);
+    out.extend(&chars[z..]);
+    let src_out = rebuild_source(b, &out);
+    doc.record();
+    doc.edit_block(idx, &src_out);
+    state.sel = None;
+    state.last_sel = None;
+    // 空标签：光标放在 `[[` 与颜色后缀之间；包裹：光标落到标签之后。
+    let caret = if wrapping { a + insert_len } else { a + 2 };
+    state.last_cursor = caret.min(out.chars().count());
+    state.caret_req = Some((idx, state.last_cursor));
+    state.focus_req = Some(idx);
+    Some(InsertedWikiTag {
+        block: idx,
+        ordinal,
+        wrapped: wrapping,
+    })
+}
+
+/// 把某块里第 `ordinal` 枚标签的颜色后缀换成 `suffix`（不改内容）。
+/// 光标在颜色后缀之后时按长度差平移，避免改色后光标跳位。
+pub fn set_wiki_tag_color(
+    doc: &mut Document,
+    state: &mut EditorState,
+    block: usize,
+    ordinal: usize,
+    suffix: &str,
+) -> bool {
+    let Some(b) = doc.blocks.get(block) else {
+        return false;
+    };
+    if !accepts_inline_tag(b) {
+        return false;
+    }
+    let text = block_buffer(b);
+    let chars: Vec<char> = text.chars().collect();
+    let Some(sp) = crate::ast::wiki_spans(&chars).into_iter().nth(ordinal) else {
+        return false;
+    };
+    // 后缀没变就不写：避免连点同一个色块时记一堆无意义撤销。
+    let old_suffix: String = chars[sp.content_end..sp.close].iter().collect();
+    if old_suffix == suffix {
+        return true;
+    }
+    let mut out: String = chars[..sp.content_end].iter().collect();
+    out.push_str(suffix);
+    out.extend(&chars[sp.close..]);
+    let src_out = rebuild_source(b, &out);
+    doc.record();
+    doc.edit_block(block, &src_out);
+    let delta = suffix.chars().count() as isize - old_suffix.chars().count() as isize;
+    let adjust = |p: usize| -> usize {
+        if p >= sp.content_end {
+            (p as isize + delta).max(sp.content_end as isize) as usize
+        } else {
+            p
+        }
+    };
+    if state.active == block {
+        state.last_cursor = adjust(state.last_cursor);
+        if let Some((bi, cp)) = state.caret_req
+            && bi == block
+        {
+            state.caret_req = Some((bi, adjust(cp)));
+        }
+    }
+    true
+}
+
+/// 读某块里第 `ordinal` 枚标签的内容与源码后缀（弹窗副标题 / 当前色块）。
+pub fn wiki_tag_info(doc: &Document, block: usize, ordinal: usize) -> Option<(String, Option<String>)> {
+    let b = doc.blocks.get(block)?;
+    let text = block_buffer(b);
+    let chars: Vec<char> = text.chars().collect();
+    let sp = crate::ast::wiki_spans(&chars).into_iter().nth(ordinal)?;
+    let inner: String = chars[sp.content_start..sp.close].iter().collect();
+    let (content, spec) = crate::ast::wiki_parts(&inner);
+    Some((content.to_string(), spec.map(|s| s.to_string())))
+}
+
+#[cfg(test)]
+mod wiki_tag_tests {
+    use super::*;
+
+    fn state_in_block(doc: &Document, block: usize) -> EditorState {
+        let mut st = EditorState::default();
+        st.active = block;
+        st.focus_req = Some(block);
+        let _ = doc;
+        st
+    }
+
+    #[test]
+    fn insert_tag_wraps_selection_and_keeps_color_in_source() {
+        let mut doc = Document::new("你好世界", None);
+        let mut st = state_in_block(&doc, 0);
+        st.sel = Some((1, 3));
+        let info = insert_wiki_tag(&mut doc, &mut st, "|blue").expect("应能插入标签");
+        assert!(info.wrapped);
+        assert_eq!(doc.source(), "你[[好世|blue]]界");
+        // 包裹后光标落在标签之后（紧贴后面的「界」之前）。
+        assert_eq!(st.last_cursor, 12);
+    }
+
+    #[test]
+    fn insert_tag_at_caret_puts_caret_inside_brackets() {
+        let mut doc = Document::new("前面。后面", None);
+        let mut st = state_in_block(&doc, 0);
+        st.last_cursor = 3;
+        let info = insert_wiki_tag(&mut doc, &mut st, "").expect("应能插入标签");
+        assert!(!info.wrapped);
+        assert_eq!(doc.source(), "前面。[[]]后面");
+        // 光标在 `[[` 与 `]]` 之间，方便直接输入标签内容。
+        assert_eq!(st.last_cursor, 5);
+    }
+
+    #[test]
+    fn reinsert_after_existing_tag_moves_past_it() {
+        let mut doc = Document::new("前[[旧]]后", None);
+        let mut st = state_in_block(&doc, 0);
+        // 光标落在已有标签内部。
+        st.last_cursor = 4;
+        let info = insert_wiki_tag(&mut doc, &mut st, "").expect("应能插入标签");
+        assert_eq!(doc.source(), "前[[旧]][[]]后");
+        assert_eq!(info.ordinal, 1);
+    }
+
+    #[test]
+    fn change_tag_color_replaces_suffix_and_keeps_content() {
+        let mut doc = Document::new("前[[重点]]后", None);
+        let mut st = state_in_block(&doc, 0);
+        st.last_cursor = doc.source().chars().count();
+        assert!(set_wiki_tag_color(&mut doc, &mut st, 0, 0, "|blue"));
+        assert_eq!(doc.source(), "前[[重点|blue]]后");
+        assert_eq!(
+            wiki_tag_info(&doc, 0, 0),
+            Some(("重点".to_string(), Some("blue".to_string())))
+        );
+        // 再改回默认（无后缀）。
+        assert!(set_wiki_tag_color(&mut doc, &mut st, 0, 0, ""));
+        assert_eq!(doc.source(), "前[[重点]]后");
+        assert_eq!(wiki_tag_info(&doc, 0, 0), Some(("重点".to_string(), None)));
+        // 换自定义 hex。
+        assert!(set_wiki_tag_color(&mut doc, &mut st, 0, 0, "|#ff8800"));
+        assert_eq!(doc.source(), "前[[重点|#ff8800]]后");
+    }
 }

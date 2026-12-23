@@ -31,6 +31,127 @@ impl ThemeKind {
     }
 }
 
+/// 标题对齐方式（对应参考页 `left / center / right`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum HeadingAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+impl HeadingAlign {
+    pub const ALL: [HeadingAlign; 3] = [HeadingAlign::Left, HeadingAlign::Center, HeadingAlign::Right];
+    pub fn key(self) -> &'static str {
+        match self {
+            HeadingAlign::Left => "left",
+            HeadingAlign::Center => "center",
+            HeadingAlign::Right => "right",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            HeadingAlign::Left => "左对齐",
+            HeadingAlign::Center => "居中",
+            HeadingAlign::Right => "右对齐",
+        }
+    }
+    pub fn egui_align(self) -> egui::Align {
+        match self {
+            HeadingAlign::Left => egui::Align::LEFT,
+            HeadingAlign::Center => egui::Align::Center,
+            HeadingAlign::Right => egui::Align::RIGHT,
+        }
+    }
+}
+
+/// 中文字体下拉的可选项（与参考页 `PARA_FONTS.cjk` 一致）。
+pub const HEADING_CJK_FONTS: [&str; 5] = ["阿里巴巴普惠体", "苹方", "宋体", "楷体", "思源宋体"];
+/// 英文字体下拉的可选项（与参考页 `PARA_FONTS.latin` 一致）。
+pub const HEADING_LATIN_FONTS: [&str; 6] = [
+    "阿里巴巴普惠体",
+    "Georgia",
+    "Times New Roman",
+    "Arial",
+    "Helvetica Neue",
+    "等宽字体",
+];
+
+fn heading_cjk_slug(label: &str) -> &'static str {
+    match label {
+        "苹方" => "pf",
+        "宋体" => "song",
+        "楷体" => "kai",
+        "思源宋体" => "shserif",
+        _ => "ali",
+    }
+}
+
+fn heading_latin_slug(label: &str) -> &'static str {
+    match label {
+        "Georgia" => "georgia",
+        "Times New Roman" => "times",
+        "Arial" => "arial",
+        "Helvetica Neue" => "helv",
+        "等宽字体" => "mono",
+        _ => "ali",
+    }
+}
+
+/// 标题样式的字族名：`markd-h{b|r}-{cjk}-{latin}`，
+/// 由 `markd-platform` 在安装字体时预注册成「英文字体 → 中文字体 → 正文兜底链」的组合族。
+pub fn heading_family_name(cjk: &str, latin: &str, bold: bool) -> String {
+    format!(
+        "markd-h{}-{}-{}",
+        if bold { "b" } else { "r" },
+        heading_cjk_slug(cjk),
+        heading_latin_slug(latin)
+    )
+}
+
+/// 单个标题级别的用户样式（存配置、由渲染层消费，不写进 Markdown 源文）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HeadingStyle {
+    pub size: f32,
+    pub cjk: String,
+    pub latin: String,
+    pub bold: bool,
+    pub underline: bool,
+    pub align: HeadingAlign,
+    pub lh: f32,
+}
+
+impl HeadingStyle {
+    pub fn font_family(&self) -> egui::FontFamily {
+        egui::FontFamily::Name(heading_family_name(&self.cjk, &self.latin, self.bold).into())
+    }
+    pub fn clamp_num(v: f32, is_size: bool) -> f32 {
+        if !v.is_finite() {
+            return if is_size { 29.0 } else { 1.35 };
+        }
+        if is_size {
+            ((v * 2.0).round() / 2.0).clamp(10.0, 96.0)
+        } else {
+            ((v * 100.0).round() / 100.0).clamp(1.0, 3.0)
+        }
+    }
+}
+
+/// 参考页 `HEADING_DEFAULTS`：H1–H6 默认样式。
+pub fn default_heading_styles() -> [HeadingStyle; 6] {
+    let mk = |size: f32, lh: f32| HeadingStyle {
+        size,
+        cjk: "阿里巴巴普惠体".to_string(),
+        latin: "阿里巴巴普惠体".to_string(),
+        bold: true,
+        underline: false,
+        align: HeadingAlign::Left,
+        lh,
+    };
+    [mk(29.0, 1.35), mk(21.0, 1.35), mk(17.0, 1.35), mk(15.0, 1.35), mk(13.5, 1.85), mk(12.5, 1.85)]
+}
+
 #[derive(Clone)]
 pub struct Theme {
     pub kind: ThemeKind,
@@ -44,6 +165,8 @@ pub struct Theme {
     pub code_header: Color32,
     pub border: Color32,
     pub heading: Color32,
+    /// H1–H6 用户标题样式（配置注入，渲染层消费）。
+    pub heading_styles: [HeadingStyle; 6],
     pub link: Color32,
     pub quote: Color32,
     pub table_head: Color32,
@@ -513,6 +636,7 @@ impl Theme {
             table_head,
             selection,
             highlight,
+            heading_styles: default_heading_styles(),
             body: 16.0,
             // 代码字体与正文同字号（运行时还会按 config.font_size 覆盖两者）。
             mono: 16.0,
@@ -742,16 +866,12 @@ impl Theme {
         [kw, st, num, com, fun, typ]
     }
 
+    pub fn heading_style(&self, level: u8) -> &HeadingStyle {
+        &self.heading_styles[(level.clamp(1, 6) - 1) as usize]
+    }
+
     pub fn heading_size(&self, level: u8) -> f32 {
-        let factor = match level {
-            1 => 1.9,
-            2 => 1.55,
-            3 => 1.3,
-            4 => 1.15,
-            5 => 1.05,
-            _ => 1.0,
-        };
-        self.body * factor
+        self.heading_style(level).size
     }
 
     /// 光标所在行的整行底色：主题强调色的低透明度版本（约 5%），

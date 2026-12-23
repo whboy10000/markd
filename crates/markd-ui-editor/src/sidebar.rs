@@ -131,6 +131,7 @@ pub fn file_tree(
 }
 
 /// 计算大纲每个条目的可见性：被折叠标题的所有下级条目（level 更大的连续段）隐藏。
+#[cfg(test)]
 fn outline_visibility(outline: &[OutlineItem], folded: &HashSet<usize>) -> Vec<bool> {
     let mut vis = Vec::with_capacity(outline.len());
     let mut hidden_under: Option<u8> = None;
@@ -150,6 +151,84 @@ fn outline_visibility(outline: &[OutlineItem], folded: &HashSet<usize>) -> Vec<b
     vis
 }
 
+/// 大纲里所有「含下级标题」的父条目下标（与参考页 `outlineParent` 键集合一致）。
+pub fn foldable_outline_items(outline: &[OutlineItem]) -> Vec<usize> {
+    outline
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            outline
+                .get(i + 1)
+                .is_some_and(|n| n.level > item.level)
+                .then_some(i)
+        })
+        .collect()
+}
+
+/// 参考页 `isAllOutlineCollapsed`：存在父标题且所有父标题都在 `folded` 集合里。
+pub fn all_outline_collapsed(outline: &[OutlineItem], folded: &HashSet<usize>) -> bool {
+    let parents = foldable_outline_items(outline);
+    !parents.is_empty() && parents.iter().all(|i| folded.contains(i))
+}
+
+/// CSS `cubic-bezier(.22, 1, .36, 1)`（参考页大纲子树折叠/旋转缓动）。
+fn outline_ease(x: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    let (x1, y1, x2, y2) = (0.22_f64, 1.0_f64, 0.36_f64, 1.0_f64);
+    let cx =
+        |t: f64| 3.0 * (1.0 - t).powi(2) * t * x1 + 3.0 * (1.0 - t) * t.powi(2) * x2 + t * t * t;
+    let cy =
+        |t: f64| 3.0 * (1.0 - t).powi(2) * t * y1 + 3.0 * (1.0 - t) * t.powi(2) * y2 + t * t * t;
+    let mut t = x as f64;
+    for _ in 0..6 {
+        let err = cx(t) - x as f64;
+        if err.abs() < 1e-6 {
+            return cy(t) as f32;
+        }
+        let dt = 1e-6;
+        let deriv = (cx((t + dt).min(1.0)) - cx((t - dt).max(0.0))) / (2.0 * dt);
+        if deriv.abs() < 1e-6 {
+            break;
+        }
+        t = (t - err / deriv).clamp(0.0, 1.0);
+    }
+    cy(t) as f32
+}
+
+/// 参考页大纲子树按 `.ol-children` 高度 0→1 展开进度计算每个条目的祖先可见度倍率与位置。
+/// 返回 `(每行高度倍率 0..=1, 每行累计顶边 y)`，供非等高虚拟化列表与纯逻辑测试共用。
+fn outline_row_progress(
+    outline: &[OutlineItem],
+    fold_anim: &dyn Fn(usize) -> f32,
+    row_pitch: f32,
+) -> (Vec<f32>, Vec<f32>) {
+    let mut mult = vec![1.0_f32; outline.len()];
+    let mut tops = vec![0.0_f32; outline.len()];
+    let mut stack: Vec<(u8, f32)> = Vec::new(); // (level, 子树剩余开合倍率 1 - fold_t)
+    let mut y = 0.0_f32;
+    for (i, item) in outline.iter().enumerate() {
+        while stack.last().is_some_and(|s| s.0 >= item.level) {
+            stack.pop();
+        }
+        let anc_open = stack.last().map(|s| s.1).unwrap_or(1.0);
+        mult[i] = anc_open.clamp(0.0, 1.0);
+        tops[i] = y;
+        y += row_pitch * mult[i];
+        let own_open = if outline.get(i + 1).is_some_and(|n| n.level > item.level) {
+            1.0 - fold_anim(i)
+        } else {
+            1.0
+        };
+        stack.push((item.level, anc_open * own_open));
+    }
+    (mult, tops)
+}
+
 /// 大纲滚动条跟随主题：默认 egui 滚动条会取近似纯黑的控件前景色（拖动时更黑），
 /// 在浅色主题里像一根突兀的黑条。这里与主界面侧栏用同一套口径：轨道用卡片底色，
 /// 滑块按 `theme.dim` 的透明度分静止 / 悬停 / 拖动三档，拖动时也只是柔和的灰色。
@@ -166,11 +245,549 @@ fn apply_outline_scroll_style(ui: &mut egui::Ui, theme: &Theme) {
     scroll.floating_allocated_width = 0.0;
 }
 
-/// 大纲面板：只排版视口内的行。
-///
-/// 1000 万字的文档有 6000+ 个标题，逐行全量排版实测一帧 23.5ms
-/// （`MARKD_STRESS=1 cargo test stress_sidebar`），开着大纲页签就会掉帧。
-/// 行高固定 + 标题单行截断，才能用 `ScrollArea::show_rows` 按视口取区间。
+/// 大纲面板视图状态：控制滚动跟随高亮（只操作大纲树节点折叠，绝不收起侧栏本身）。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OutlinePanelState {
+    /// 正文滚动跟随当前命中的标题块下标（None 时只画普通态）。
+    pub active_block: Option<usize>,
+}
+
+/// 大纲面板一帧的输出。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OutlinePanelOut {
+    /// 点击头部「折叠全部子标题 / 展开全部大纲」图标：Some(true) 折叠全部子标题，Some(false) 展开全部。
+    pub toggle_all: Option<bool>,
+}
+
+/// 参考网页 `.outline` 的配色映射：布局与色阶严格对齐，色相取当前编辑器主题。
+pub struct OutlinePalette {
+    pub dark: bool,
+    /// 侧栏底色（参考页 `--foot-bg`），由编辑器 `bg` 与 `panel` 调和。
+    pub bg: egui::Color32,
+    pub line: egui::Color32,
+    pub line_strong: egui::Color32,
+    pub card_bg: egui::Color32,
+    /// 列表悬停胶囊底色（`--pill`）。
+    pub pill: egui::Color32,
+    /// 选中卡片底色（`--hover-bg`）：浅色为纯白卡片，深色为比底色略亮的浮层。
+    pub hover_bg: egui::Color32,
+    pub pill_line: egui::Color32,
+    pub primary: egui::Color32,
+    pub primary2: egui::Color32,
+    pub glow: egui::Color32,
+    pub ink: egui::Color32,
+    pub ink_soft: egui::Color32,
+    pub muted: egui::Color32,
+}
+
+impl OutlinePalette {
+    pub fn from_theme(theme: &Theme) -> Self {
+        let dark = theme.kind.is_dark();
+        let primary = theme.accent;
+        Self {
+            dark,
+            // 浅色主题：侧栏卡片固定纯白（= theme.bg，默认 #FFFFFF），深色仍按参考页调和。
+            bg: if dark {
+                mix_color(theme.bg, theme.panel, 0.62)
+            } else {
+                theme.bg
+            },
+            line: theme.border,
+            line_strong: if dark {
+                fade_color(theme.dim, 0.32)
+            } else {
+                fade_color(theme.dim, 0.28)
+            },
+            card_bg: theme.bg,
+            pill: if dark {
+                mix_color(theme.bg, theme.panel, 1.0)
+            } else {
+                mix_color(theme.bg, theme.panel, 0.95)
+            },
+            hover_bg: if dark {
+                mix_color(theme.bg, theme.text, 0.075)
+            } else {
+                theme.bg
+            },
+            pill_line: if dark {
+                mix_color(theme.border, theme.dim, 0.35)
+            } else {
+                mix_color(theme.border, primary, 0.10)
+            },
+            primary,
+            primary2: shift_hue(primary, 26.0),
+            glow: fade_color(primary, if dark { 0.26 } else { 0.15 }),
+            ink: theme.text,
+            ink_soft: mix_color(theme.text, theme.dim, 0.42),
+            muted: theme.dim,
+        }
+    }
+}
+
+/// 侧栏面板背景色（供 `Panel::left` 的 Frame 与面板内部背景保持一致，避免色差）。
+pub fn outline_bg_color(theme: &Theme) -> egui::Color32 {
+    OutlinePalette::from_theme(theme).bg
+}
+
+fn mix_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    egui::Color32::from_rgba_unmultiplied(
+        m(a.r(), b.r()),
+        m(a.g(), b.g()),
+        m(a.b(), b.b()),
+        m(a.a(), b.a()),
+    )
+}
+
+fn lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
+    mix_color(a, b, t)
+}
+
+/// 预乘 alpha 衰减（RGB 与 A 同步缩放，用于淡入淡出叠加）。
+fn fade_color(c: egui::Color32, factor: f32) -> egui::Color32 {
+    c.gamma_multiply(factor.clamp(0.0, 1.0))
+}
+
+fn shift_hue(c: egui::Color32, degrees: f32) -> egui::Color32 {
+    let r = c.r() as f32 / 255.0;
+    let g = c.g() as f32 / 255.0;
+    let b = c.b() as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    if delta < 1e-5 {
+        return c;
+    }
+    let mut h = if max == r {
+        ((g - b) / delta).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / delta + 2.0
+    } else {
+        (r - g) / delta + 4.0
+    } * 60.0;
+    h = (h + degrees).rem_euclid(360.0) / 60.0;
+    let s = delta / max;
+    let v = max;
+    let i = h.floor() as i32;
+    let f = h - i as f32;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - s * f);
+    let t = v * (1.0 - s * (1.0 - f));
+    let (r2, g2, b2) = match i.rem_euclid(6) {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    };
+    egui::Color32::from_rgb(
+        (r2 * 255.0).round() as u8,
+        (g2 * 255.0).round() as u8,
+        (b2 * 255.0).round() as u8,
+    )
+}
+
+fn outline_font(size: f32, bold: bool, has_bold_family: bool) -> egui::FontId {
+    if bold && has_bold_family {
+        egui::FontId::new(size, egui::FontFamily::Name("markd-bold".into()))
+    } else {
+        egui::FontId::proportional(size)
+    }
+}
+
+fn rounded_pts(rect: egui::Rect, radius: f32) -> Vec<egui::Pos2> {
+    let r = radius.clamp(0.0, rect.width().min(rect.height()) * 0.5);
+    if r <= 0.01 {
+        return vec![
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+        ];
+    }
+    const SEG: usize = 8;
+    let corners = [
+        (
+            egui::pos2(rect.left() + r, rect.top() + r),
+            std::f32::consts::PI,
+        ),
+        (
+            egui::pos2(rect.right() - r, rect.top() + r),
+            std::f32::consts::PI * 1.5,
+        ),
+        (egui::pos2(rect.right() - r, rect.bottom() - r), 0.0),
+        (
+            egui::pos2(rect.left() + r, rect.bottom() - r),
+            std::f32::consts::PI * 0.5,
+        ),
+    ];
+    let mut pts = Vec::with_capacity(4 * SEG);
+    for (c, a0) in corners {
+        for k in 0..SEG {
+            let a = a0 + std::f32::consts::FRAC_PI_2 * k as f32 / SEG as f32;
+            pts.push(egui::pos2(c.x + r * a.cos(), c.y + r * a.sin()));
+        }
+    }
+    pts
+}
+
+fn snap_px(rect: egui::Rect, ppp: f32) -> egui::Rect {
+    if ppp <= 0.0 {
+        return rect;
+    }
+    egui::Rect::from_min_max(
+        egui::pos2(
+            (rect.min.x * ppp).round() / ppp,
+            (rect.min.y * ppp).round() / ppp,
+        ),
+        egui::pos2(
+            (rect.max.x * ppp).round() / ppp,
+            (rect.max.y * ppp).round() / ppp,
+        ),
+    )
+}
+
+fn paint_crisp_fill(painter: &egui::Painter, rect: egui::Rect, radius: f32, color: egui::Color32) {
+    if color.a() == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let ppp = painter.ctx().pixels_per_point();
+    let rect = snap_px(rect, ppp);
+    let pts = rounded_pts(rect, radius);
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices
+        .push(egui::epaint::Vertex::untextured(rect.center(), color));
+    for &p in &pts {
+        mesh.vertices
+            .push(egui::epaint::Vertex::untextured(p, color));
+    }
+    let n = pts.len() as u32;
+    for i in 0..n {
+        mesh.indices.extend_from_slice(&[0, 1 + i, 1 + (i + 1) % n]);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn paint_crisp_stroke(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: f32,
+    width: f32,
+    color: egui::Color32,
+) {
+    if color.a() == 0 || width <= 0.0 {
+        return;
+    }
+    let ppp = painter.ctx().pixels_per_point();
+    let rect = snap_px(rect, ppp);
+    if rect.width() <= 2.0 * width || rect.height() <= 2.0 * width {
+        return;
+    }
+    let outer = rounded_pts(rect, radius);
+    let inner = rounded_pts(rect.shrink(width), (radius - width).max(0.0));
+    let n = outer.len() as u32;
+    let mut mesh = egui::Mesh::default();
+    for &p in outer.iter().chain(inner.iter()) {
+        mesh.vertices
+            .push(egui::epaint::Vertex::untextured(p, color));
+    }
+    for i in 0..n {
+        let j = (i + 1) % n;
+        mesh.indices
+            .extend_from_slice(&[i, n + i, j, j, n + i, n + j]);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn paint_gradient_rounded_dir(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: f32,
+    c0: egui::Color32,
+    c1: egui::Color32,
+    vertical: bool,
+) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let pts = rounded_pts(rect, radius);
+    let w = rect.width().max(1.0);
+    let h = rect.height().max(1.0);
+    let color_at = |p: egui::Pos2| {
+        let t = if vertical {
+            (p.y - rect.top()) / h
+        } else {
+            let u = (p.x - rect.left()) / w;
+            let v = (p.y - rect.top()) / h;
+            (u + v) * 0.5
+        };
+        lerp_color(c0, c1, t.clamp(0.0, 1.0))
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.push(egui::epaint::Vertex::untextured(
+        rect.center(),
+        color_at(rect.center()),
+    ));
+    for &p in &pts {
+        mesh.vertices
+            .push(egui::epaint::Vertex::untextured(p, color_at(p)));
+    }
+    let n = pts.len() as u32;
+    for i in 0..n {
+        mesh.indices.extend_from_slice(&[0, 1 + i, 1 + (i + 1) % n]);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn paint_soft_shadow(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: f32,
+    color: egui::Color32,
+    offset_y: f32,
+    blur: f32,
+) {
+    if color.a() == 0 {
+        return;
+    }
+    let mut shape = egui::epaint::RectShape::filled(
+        rect.translate(egui::vec2(0.0, offset_y)),
+        egui::CornerRadius::same(radius.round() as u8),
+        color,
+    );
+    shape.blur_width = blur;
+    painter.add(egui::Shape::Rect(shape));
+}
+
+/// 参考页左上径向辉光：radial-gradient(420px 180px at 0 -40px, var(--glow), transparent 70%)。
+fn paint_top_glow_wash(
+    painter: &egui::Painter,
+    area: egui::Rect,
+    glow: egui::Color32,
+    strength: f32,
+    radius: f32,
+) {
+    if area.width() <= 1.0 || area.height() <= 1.0 || strength <= 0.0 {
+        return;
+    }
+    let wash =
+        egui::Rect::from_min_size(area.min, egui::vec2(area.width(), area.height().min(210.0)));
+    const NX: usize = 18;
+    const NY: usize = 12;
+    let cx = wash.left();
+    let cy = wash.top() - 40.0;
+    let mut mesh = egui::Mesh::default();
+    for iy in 0..=NY {
+        let y = wash.top() + wash.height() * (iy as f32 / NY as f32);
+        let dy = (y - area.top()).max(0.0);
+        let inset = if radius > 0.0 && dy < radius {
+            radius - (radius * radius - (radius - dy) * (radius - dy)).sqrt()
+        } else {
+            0.0
+        };
+        for ix in 0..=NX {
+            let x = area.left() + inset + (area.width() - 2.0 * inset) * (ix as f32 / NX as f32);
+            let nx = (x - cx) / 210.0;
+            let ny = (y - cy) / 90.0;
+            let d = (nx * nx + ny * ny).sqrt();
+            let t = (d / 0.70).min(1.0);
+            let fall = (1.0 - t) * (1.0 - t);
+            let col = fade_color(glow, strength * fall);
+            mesh.vertices
+                .push(egui::epaint::Vertex::untextured(egui::pos2(x, y), col));
+        }
+    }
+    let row = (NX + 1) as u32;
+    for iy in 0..NY as u32 {
+        for ix in 0..NX as u32 {
+            let a = iy * row + ix;
+            mesh.indices
+                .extend_from_slice(&[a, a + row, a + 1, a + 1, a + row, a + row + 1]);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn paint_dashed_round_rect(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: f32,
+    color: egui::Color32,
+) {
+    if color.a() == 0 {
+        return;
+    }
+    let pts = rounded_pts(rect, radius);
+    const DASH: f32 = 4.5;
+    const GAP: f32 = 3.5;
+    let stroke = egui::Stroke::new(1.0, color);
+    let perimeter = perimeter_len(&pts);
+    let mut dist = 0.0_f32;
+    let mut run: Vec<egui::Pos2> = Vec::new();
+    let total = pts.len();
+    for idx in 0..total {
+        let a = pts[idx];
+        let b = pts[(idx + 1) % total];
+        let seg_len = a.distance(b);
+        let steps = ((seg_len / 1.5).ceil() as usize).max(1);
+        for s in 0..=steps {
+            if idx > 0 && s == 0 {
+                continue;
+            }
+            let d = dist + seg_len * (s as f32 / steps as f32);
+            let phase = d % (DASH + GAP);
+            let on = phase < DASH && d < perimeter;
+            let p = a.lerp(b, s as f32 / steps as f32);
+            if on {
+                run.push(p);
+            } else if run.len() >= 2 {
+                painter.add(egui::Shape::line(std::mem::take(&mut run), stroke));
+            } else {
+                run.clear();
+            }
+        }
+        dist += seg_len;
+    }
+    if run.len() >= 2 {
+        painter.add(egui::Shape::line(run, stroke));
+    }
+}
+
+fn perimeter_len(pts: &[egui::Pos2]) -> f32 {
+    (0..pts.len())
+        .map(|i| pts[i].distance(pts[(i + 1) % pts.len()]))
+        .sum()
+}
+
+fn paint_round_line(
+    painter: &egui::Painter,
+    a: egui::Pos2,
+    b: egui::Pos2,
+    width: f32,
+    color: egui::Color32,
+) {
+    if color.a() == 0 {
+        return;
+    }
+    painter.line_segment([a, b], egui::Stroke::new(width, color));
+    painter.circle_filled(a, width * 0.5, color);
+    painter.circle_filled(b, width * 0.5, color);
+}
+
+fn view_pt(r: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
+    egui::pos2(
+        r.left() + x / 24.0 * r.width(),
+        r.top() + y / 24.0 * r.height(),
+    )
+}
+
+/// 展开态大纲图标：`<path d="M4 6h16M4 12h16M4 18h10"/>`。
+fn paint_menu_icon(painter: &egui::Painter, r: egui::Rect, color: egui::Color32) {
+    let w = (2.0 * r.width() / 24.0).max(1.4);
+    for (y, x2) in [(6.0, 20.0), (12.0, 20.0), (18.0, 14.0)] {
+        paint_round_line(painter, view_pt(r, 4.0, y), view_pt(r, x2, y), w, color);
+    }
+}
+
+/// 参考页 `OUTLINE_CARET_SVG`：`<path d="m9 6 6 6-6 6"/>` 圆角 `>` 箭头，按角度旋转（0° 向右、90° 向下）。
+fn paint_caret_angle(
+    painter: &egui::Painter,
+    c: egui::Pos2,
+    angle: f32,
+    scale: f32,
+    stroke_w: f32,
+    color: egui::Color32,
+) {
+    let (sin, cos) = angle.sin_cos();
+    let rot = |dx: f32, dy: f32| -> egui::Pos2 {
+        let (dx, dy) = (dx * scale, dy * scale);
+        egui::pos2(c.x + dx * cos - dy * sin, c.y + dx * sin + dy * cos)
+    };
+    let p0 = rot(-1.7, -3.4);
+    let p1 = rot(1.8, 0.0);
+    let p2 = rot(-1.7, 3.4);
+    paint_round_line(painter, p0, p1, stroke_w, color);
+    paint_round_line(painter, p1, p2, stroke_w, color);
+}
+
+/// 大纲空态图标：`M4 6h16M4 12h10M4 18h7`。
+fn paint_empty_lines_icon(painter: &egui::Painter, r: egui::Rect, color: egui::Color32) {
+    let w = (1.8 * r.width() / 24.0).max(1.3);
+    for (y, x2) in [(6.0, 20.0), (12.0, 14.0), (18.0, 11.0)] {
+        paint_round_line(painter, view_pt(r, 4.0, y), view_pt(r, x2, y), w, color);
+    }
+}
+
+/// 单行省略 galley（固定行高，不折行）。
+fn single_line_galley(
+    ctx: &egui::Context,
+    text: String,
+    font_id: egui::FontId,
+    color: egui::Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::epaint::text::Galley> {
+    ctx.fonts_mut(|f| {
+        let mut job = egui::text::LayoutJob::simple(text, font_id, color, f32::INFINITY);
+        job.wrap.max_width = max_width.max(1.0);
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        f.layout_job(job)
+    })
+}
+
+/// 参考页大纲层级缩进：lv1 = 13px、lv2 = 24px、lv3 = 36px，更高层级每次再 +11px。
+fn outline_indent(level: u8) -> f32 {
+    const PADS: [f32; 6] = [13.0, 24.0, 36.0, 47.0, 58.0, 69.0];
+    let idx = level.saturating_sub(1) as usize;
+    PADS[idx.min(PADS.len() - 1)]
+}
+
+fn outline_font_size(level: u8) -> f32 {
+    match level {
+        1 => 12.5,
+        2 => 12.0,
+        _ => 11.5,
+    }
+}
+
+/// 滚动跟随（对齐参考页 `updateScrollSpy`）：取「块顶边不超过视口顶 + `line_offset`」的最后一个标题，
+/// 若所有标题都在阈值线之下则回落到第一个标题（对应参考页 `let id = hs[0].id`）。
+pub fn outline_active_block(
+    outline: &[OutlineItem],
+    layout: &mut crate::editor::BlockLayout,
+    scroll_offset: f32,
+    line_offset: f32,
+) -> Option<usize> {
+    let pos = active_item_pos(
+        outline.len(),
+        |idx| layout.top(outline[idx].block),
+        scroll_offset + line_offset,
+    )?;
+    outline.get(pos).map(|it| it.block)
+}
+
+fn active_item_pos(len: usize, mut top_of: impl FnMut(usize) -> f32, line_y: f32) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    // 第一个满足 top > line_y 的下标，回退一格即最后一个 top <= line_y 的条目。
+    let mut lo = 0usize;
+    let mut hi = len;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if top_of(mid) <= line_y {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    Some(lo.saturating_sub(1))
+}
+
+/// 大纲面板：保留虚拟化（只排版视口内的行）以支撑 6000+ 标题不卡帧，
+/// 外观与交互动效对齐参考网页 `.outline`。
 pub fn outline_panel(
     ui: &mut egui::Ui,
     outline: &[OutlineItem],
@@ -178,119 +795,574 @@ pub fn outline_panel(
     actions: &mut Vec<SideAction>,
     folded: &std::collections::HashSet<usize>,
     fold_toggles: &mut Vec<usize>,
-) {
-    if outline.is_empty() {
-        ui.label(
-            RichText::new("（暂无标题）")
-                .size(theme.body - 1.0)
-                .color(theme.dim),
-        );
-        return;
+) -> OutlinePanelOut {
+    outline_panel_ex(
+        ui,
+        outline,
+        theme,
+        actions,
+        folded,
+        fold_toggles,
+        OutlinePanelState::default(),
+    )
+}
+
+pub fn outline_panel_ex(
+    ui: &mut egui::Ui,
+    outline: &[OutlineItem],
+    theme: &Theme,
+    actions: &mut Vec<SideAction>,
+    folded: &std::collections::HashSet<usize>,
+    fold_toggles: &mut Vec<usize>,
+    state: OutlinePanelState,
+) -> OutlinePanelOut {
+    let ctx = ui.ctx().clone();
+    let pal = OutlinePalette::from_theme(theme);
+    let outer = ui.available_rect_before_wrap();
+    ui.allocate_rect(outer, Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(outer, 11.0, pal.bg);
+    paint_top_glow_wash(painter, outer.shrink(0.5), pal.glow, 0.85, 10.5);
+
+    let foldable = foldable_outline_items(outline);
+    let can_fold_all = !foldable.is_empty();
+    let all_col = all_outline_collapsed(outline, folded);
+    let has_bold_family = ctx.fonts(|f| {
+        f.definitions()
+            .families
+            .contains_key(&egui::FontFamily::Name("markd-bold".into()))
+    });
+
+    // ---------------- 头部 .outline-h（16px 16px 12px，图标 27×27，位置不变） ----------------
+    const HEADER_H: f32 = 55.0;
+    const FOOT_H: f32 = 38.0;
+    const ROW_PITCH: f32 = 33.0;
+
+    let icon_cy = outer.top() + 16.0 + 13.5;
+    let icon_left = outer.left() + 16.0;
+    let base_icon_rect = egui::Rect::from_center_size(
+        egui::pos2(icon_left + 13.5, icon_cy),
+        egui::vec2(27.0, 27.0),
+    );
+    let btn_id = ui.scope_id().with("outline_collapse_all_btn");
+    let mut btn_resp = ui.interact(base_icon_rect, btn_id, Sense::click());
+    let hover_t = ctx.animate_bool_with_time(
+        btn_id.with("hover"),
+        can_fold_all && btn_resp.hovered(),
+        0.20,
+    );
+    let press_t = ctx.animate_bool_with_time(
+        btn_id.with("press"),
+        can_fold_all && btn_resp.is_pointer_button_down_on(),
+        0.12,
+    );
+    let grad_t = if all_col && can_fold_all {
+        1.0
+    } else {
+        hover_t
+    };
+    let lift = -1.0 * hover_t;
+    let scale_down = 1.0 - 0.10 * press_t;
+    let mut icon_rect = base_icon_rect.translate(egui::vec2(0.0, lift));
+    if (scale_down - 1.0).abs() > 0.001 {
+        icon_rect = icon_rect.shrink(27.0 * (1.0 - scale_down) * 0.5);
     }
-    // 大纲和文件树共用侧栏宽度：显式撑满可用宽度，避免条目短时面板看起来更窄。
-    let full_w = ui.available_width();
-    // 被折叠隐藏的行不参与排版，所以先列出「行号 → 条目下标」。
-    // 几千个布尔值的扫描是微秒级，比排版一行都便宜。
-    let vis = outline_visibility(outline, folded);
-    let rows: Vec<usize> = (0..outline.len()).filter(|&i| vis[i]).collect();
-    // 空白处右键也弹菜单；有条目的位置由行内控件自己上报，避免被 ScrollArea 吃掉。
+    let disabled_alpha = if can_fold_all { 1.0 } else { 0.45 };
+    let default_btn_bg = if pal.dark {
+        pal.hover_bg
+    } else {
+        mix_color(pal.hover_bg, pal.primary, 0.08)
+    };
+
+    if can_fold_all {
+        if grad_t > 0.01 {
+            paint_soft_shadow(
+                painter,
+                icon_rect,
+                9.0,
+                fade_color(pal.glow, grad_t * disabled_alpha),
+                5.0,
+                12.0,
+            );
+        } else if !pal.dark {
+            paint_soft_shadow(
+                painter,
+                icon_rect,
+                9.0,
+                egui::Color32::from_rgba_unmultiplied(40, 52, 110, 20),
+                2.0,
+                7.0,
+            );
+        }
+    }
+    painter.rect_filled(icon_rect, 9.0, fade_color(default_btn_bg, disabled_alpha));
+    if grad_t > 0.001 {
+        paint_gradient_rounded_dir(
+            painter,
+            icon_rect,
+            9.0,
+            mix_color(default_btn_bg, pal.primary, grad_t),
+            mix_color(default_btn_bg, pal.primary2, grad_t),
+            false,
+        );
+    }
+    if grad_t < 0.98 {
+        paint_crisp_stroke(
+            painter,
+            icon_rect,
+            9.0,
+            1.0,
+            fade_color(pal.line, (1.0 - grad_t) * disabled_alpha),
+        );
+    }
+    // 头部图标始终为参考页三横线图标 `M4 6h16M4 12h16M4 18h10`（截图同款）。
+    let icon_box = egui::Rect::from_center_size(icon_rect.center(), egui::vec2(14.0, 14.0));
+    let icon_color = fade_color(
+        lerp_color(pal.primary, egui::Color32::WHITE, grad_t),
+        disabled_alpha,
+    );
+    paint_menu_icon(painter, icon_box, icon_color);
+
+    let tip = if all_col {
+        "展开全部大纲"
+    } else {
+        "折叠全部子标题"
+    };
+    if can_fold_all {
+        btn_resp = btn_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tip);
+    }
+
+    // 右侧计数胶囊 .outline-count：显示标题总数（与参考页 hs.length 一致，折叠子标题时不减少）。
+    let count_str = outline.len().to_string();
+    let count_fg = pal.primary;
+    let count_galley = single_line_galley(
+        &ctx,
+        count_str,
+        outline_font(10.5, true, has_bold_family),
+        count_fg,
+        80.0,
+    );
+    let badge_w = (count_galley.size().x + 14.0).max(21.0);
+    let badge_rect = egui::Rect::from_center_size(
+        egui::pos2(outer.right() - 16.0 - badge_w * 0.5, icon_cy),
+        egui::vec2(badge_w, 19.0),
+    );
+    paint_crisp_fill(painter, badge_rect, 10.0, pal.glow);
+    painter.galley(
+        egui::pos2(
+            badge_rect.center().x - count_galley.size().x * 0.5,
+            badge_rect.center().y - count_galley.size().y * 0.5,
+        ),
+        count_galley,
+        count_fg,
+    );
+
+    // 标题「文档大纲」：位置固定，不随折叠隐藏。
+    let title_x = base_icon_rect.right() + 9.0;
+    let title_max_w = (badge_rect.left() - 8.0 - title_x).max(0.0);
+    if title_max_w > 4.0 {
+        let tp = painter.with_clip_rect(egui::Rect::from_min_max(
+            egui::pos2(title_x, base_icon_rect.top() - 2.0),
+            egui::pos2(badge_rect.left(), base_icon_rect.bottom() + 2.0),
+        ));
+        let g = single_line_galley(
+            &ctx,
+            "文档大纲".to_string(),
+            outline_font(12.5, true, has_bold_family),
+            pal.ink,
+            title_max_w,
+        );
+        tp.galley(egui::pos2(title_x, icon_cy - g.size().y * 0.5), g, pal.ink);
+    }
+
+    // ---------------- 列表区（对齐 .ol-children 0.3s cubic-bezier 高度与淡入淡出） ----------------
+    let foot_top = (outer.bottom() - FOOT_H).max(outer.top() + HEADER_H);
+    let list_outer = egui::Rect::from_min_max(
+        egui::pos2(outer.left(), outer.top() + HEADER_H),
+        egui::pos2(outer.right(), foot_top),
+    );
     let bg_resp = ui.interact(
-        ui.available_rect_before_wrap(),
+        list_outer,
         ui.scope_id().with("outline_bg_ctx"),
         Sense::click(),
     );
-    let mut bg_ctx = false;
-    let arrow_box = (theme.body + 4.0).max(20.0);
-    // 行高取「正文字体行高」「箭头盒」「正文字号」里最大的那个：标题不换行，行里
-    // 再没别的东西，这个值就是各行自然排版的高度，等步长定位因此不会累积错位。
-    let row_h = ui
-        .text_style_height(&egui::TextStyle::Body)
-        .max(arrow_box)
-        .max(theme.body);
-    apply_outline_scroll_style(ui, theme);
-    egui::ScrollArea::vertical().show_rows(ui, row_h, rows.len(), |ui, range| {
-        for &i in &rows[range] {
-            let item = &outline[i];
-            let has_child = outline
-                .get(i + 1)
-                .map(|n| n.level > item.level)
-                .unwrap_or(false);
-            let is_folded = folded.contains(&i);
-            let indent = ((item.level.saturating_sub(1)) as f32) * 13.0;
-            // 折叠箭头做成固定 20px 的点击盒：图标放大到正文字号，命中区域也从
-            // 原来只有字形那么大扩到一整块，方便一眼看到、随手点中。
-            let mut label_resp: Option<egui::Response> = None;
-            ui.horizontal(|ui| {
-                ui.set_min_width(full_w.max(60.0));
-                ui.add_space(indent);
-                if has_child {
-                    let arrow = if is_folded { "▶" } else { "▼" };
-                    let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(arrow_box, arrow_box), Sense::click());
-                    if ui.is_rect_visible(rect) {
-                        if resp.hovered() {
-                            ui.painter()
-                                .rect_filled(rect.shrink(1.0), 3.0, theme.table_head);
-                        }
-                        ui.painter().text(
-                            rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            arrow,
-                            egui::FontId::proportional(theme.body),
-                            if resp.hovered() {
-                                theme.accent
-                            } else {
-                                theme.dim
-                            },
+
+    // 父标题折叠动画进度（仅父标题调用 egui 动画缓存；子项开合倍率由 outline_row_progress 乘算）。
+    let mut fold_t = vec![0.0_f32; outline.len()];
+    for &i in &foldable {
+        let raw = ctx.animate_bool_with_time(
+            ui.scope_id().with(("outline_parent_fold_anim", i)),
+            folded.contains(&i),
+            0.30,
+        );
+        fold_t[i] = outline_ease(raw);
+    }
+    let (mult, tops) = outline_row_progress(outline, &|i| fold_t[i], ROW_PITCH);
+    let total_h = match (tops.last(), mult.last()) {
+        (Some(&last_top), Some(&last_mult)) => last_top + ROW_PITCH * last_mult,
+        _ => 0.0,
+    };
+
+    let list_inner = egui::Rect::from_min_max(
+        egui::pos2(list_outer.left() + 10.0, list_outer.top() + 2.0),
+        egui::pos2(
+            list_outer.right() - 10.0,
+            (list_outer.bottom() - 12.0).max(list_outer.top() + 2.0),
+        ),
+    );
+    if outline.is_empty() {
+        paint_outline_empty(ui, list_inner, &pal, &ctx);
+    } else {
+        let active_idx = state
+            .active_block
+            .and_then(|b| outline.iter().position(|it| it.block == b));
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(list_inner)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        child.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+        apply_outline_scroll_style(&mut child, theme);
+        child.set_width(list_inner.width());
+        egui::ScrollArea::vertical()
+            .id_salt("outline_list_scroll")
+            .show_viewport(&mut child, |ui, view| {
+                let (full_rect, _) = ui.allocate_exact_size(
+                    egui::vec2(list_inner.width(), total_h.max(1.0)),
+                    Sense::hover(),
+                );
+                let view_top = full_rect.top() + view.min.y;
+                let view_bot = view_top + view.height();
+
+                for i in 0..outline.len() {
+                    let slot_h = ROW_PITCH * mult[i];
+                    let row_y = full_rect.top() + tops[i];
+                    if slot_h < 0.8 || row_y + slot_h < view_top || row_y > view_bot {
+                        continue;
+                    }
+                    let item = &outline[i];
+                    let has_child = outline
+                        .get(i + 1)
+                        .map(|n| n.level > item.level)
+                        .unwrap_or(false);
+                    let is_folded = folded.contains(&i);
+                    let is_on = active_idx == Some(i);
+                    let alpha = mult[i].clamp(0.0, 1.0);
+                    let interact_ok = mult[i] > 0.98;
+
+                    let row_rect = egui::Rect::from_min_max(
+                        egui::pos2(full_rect.left(), row_y + 1.0),
+                        egui::pos2(full_rect.right(), (row_y + slot_h - 1.0).max(row_y + 2.0)),
+                    );
+                    // 展开/折叠按钮位置保持不变：仍在行右侧原位。
+                    let fold_center = egui::pos2(row_rect.right() - 12.0, row_rect.center().y);
+                    let fold_rect =
+                        egui::Rect::from_center_size(fold_center, egui::vec2(18.0, 22.0));
+
+                    let slot_id = ui.scope_id().with(("outline_row_slot", i));
+                    let (slot_resp, fold_resp) = if interact_ok {
+                        let sr = ui.interact(row_rect, slot_id, Sense::click());
+                        let fr = if has_child {
+                            Some(ui.interact(fold_rect, slot_id.with("fold"), Sense::click()))
+                        } else {
+                            None
+                        };
+                        (Some(sr), fr)
+                    } else {
+                        (None, None)
+                    };
+
+                    let row_hover = slot_resp.as_ref().is_some_and(|r| r.hovered())
+                        || fold_resp.as_ref().is_some_and(|r| r.hovered());
+                    let hover_t =
+                        ctx.animate_bool_with_time(slot_id.with("hover"), row_hover, 0.18);
+                    let active_t = ctx.animate_bool_with_time(slot_id.with("on"), is_on, 0.22);
+                    let fold_hov = fold_resp.as_ref().is_some_and(|r| r.hovered());
+                    let fold_hov_t =
+                        ctx.animate_bool_with_time(slot_id.with("fold_hov"), fold_hov, 0.18);
+                    let fold_press_t = ctx.animate_bool_with_time(
+                        slot_id.with("fold_press"),
+                        fold_resp
+                            .as_ref()
+                            .is_some_and(|r| r.is_pointer_button_down_on()),
+                        0.12,
+                    );
+                    // 箭头角度：0°（向右 >）→ 90°（向下 ⌄），0.26s 与参考页一致。
+                    let rot_t =
+                        ctx.animate_bool_with_time(slot_id.with("caret_rot"), !is_folded, 0.26);
+
+                    // 行内所有绘制裁剪到当前行槽位，折叠中途不溢出到相邻行。
+                    let slot_clip = egui::Rect::from_min_max(
+                        egui::pos2(row_rect.left() - 4.0, row_y),
+                        egui::pos2(row_rect.right() + 4.0, row_y + slot_h),
+                    )
+                    .intersect(ui.clip_rect());
+                    let rp = ui.painter().with_clip_rect(slot_clip);
+
+                    if active_t > 0.01 {
+                        let shadow_c = if pal.dark {
+                            egui::Color32::from_rgba_unmultiplied(
+                                0,
+                                0,
+                                0,
+                                (64.0 * active_t * alpha) as u8,
+                            )
+                        } else {
+                            egui::Color32::from_rgba_unmultiplied(
+                                20,
+                                30,
+                                60,
+                                (18.0 * active_t * alpha) as u8,
+                            )
+                        };
+                        paint_soft_shadow(&rp, row_rect, 9.0, shadow_c, 1.0, 3.0);
+                    }
+                    if hover_t > 0.005 {
+                        paint_crisp_fill(&rp, row_rect, 9.0, fade_color(pal.pill, hover_t * alpha));
+                    }
+                    if active_t > 0.005 {
+                        paint_crisp_fill(
+                            &rp,
+                            row_rect,
+                            9.0,
+                            fade_color(pal.hover_bg, active_t * alpha),
+                        );
+                        paint_crisp_stroke(
+                            &rp,
+                            row_rect,
+                            9.0,
+                            1.0,
+                            fade_color(pal.pill_line, active_t * alpha),
                         );
                     }
-                    let a = resp
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(if is_folded {
-                            "展开小节"
-                        } else {
-                            "折叠小节"
-                        });
-                    if a.clicked() {
-                        fold_toggles.push(i);
+                    if active_t > 0.02 {
+                        let bh = 14.0 * active_t * alpha;
+                        let bar = egui::Rect::from_center_size(
+                            egui::pos2(row_rect.left() + 4.5, row_rect.center().y),
+                            egui::vec2(3.0, bh),
+                        );
+                        paint_gradient_rounded_dir(&rp, bar, 1.5, pal.primary, pal.primary2, true);
                     }
-                    if a.secondary_clicked() {
-                        actions.push(SideAction::OutlineContext);
-                    }
-                } else {
-                    ui.add_space(arrow_box);
-                }
-                label_resp = Some(
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(item.title.clone())
-                                .size(theme.body - 1.0)
-                                .color(theme.text),
+
+                    let pad_left = outline_indent(item.level);
+                    let fsize = outline_font_size(item.level);
+                    let right_reserve = if has_child { 24.0 } else { 9.0 };
+                    let shift_x = -7.0 * (1.0 - alpha);
+                    let text_x = row_rect.left() + pad_left + shift_x;
+                    let text_max_w = (row_rect.right() - right_reserve - text_x).max(1.0);
+                    let base_color = if item.level == 1 {
+                        pal.ink_soft
+                    } else {
+                        pal.muted
+                    };
+                    let text_color = lerp_color(base_color, pal.primary, hover_t.max(active_t));
+                    let text_painter = rp.with_clip_rect(
+                        egui::Rect::from_min_max(
+                            egui::pos2(row_rect.left(), row_rect.top() - 2.0),
+                            egui::pos2(
+                                row_rect.right() - right_reserve + 4.0,
+                                row_rect.bottom() + 2.0,
+                            ),
                         )
-                        // 单行截断：换行会让行高不统一，视口定位就不准了。
-                        // 被截断时 egui 自动在悬停提示里给出完整标题。
-                        .truncate()
-                        .selectable(false)
-                        .sense(Sense::click()),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::Default),
-                );
+                        .intersect(slot_clip),
+                    );
+                    let display_title = if item.title.trim().is_empty() {
+                        "未命名标题".to_string()
+                    } else {
+                        item.title.clone()
+                    };
+                    let galley = single_line_galley(
+                        &ctx,
+                        display_title,
+                        outline_font(fsize, is_on || item.level == 1, has_bold_family),
+                        text_color,
+                        text_max_w,
+                    );
+                    text_painter.galley(
+                        egui::pos2(text_x, row_rect.center().y - galley.size().y * 0.5),
+                        galley,
+                        text_color,
+                    );
+
+                    let mut caret_clicked = false;
+                    if has_child {
+                        // 参考页 .ol-caret：默认灰色 muted（折叠时不再整条紫化），
+                        // 悬停才变主题色并带 hover_bg 圆角底 + pill_line 内描边。
+                        let idle_caret = mix_color(pal.muted, pal.bg, 0.16);
+                        if fold_hov_t > 0.01 && interact_ok {
+                            let bg_r = fold_rect;
+                            paint_crisp_fill(
+                                &rp,
+                                bg_r,
+                                6.0,
+                                fade_color(pal.hover_bg, fold_hov_t * alpha),
+                            );
+                            paint_crisp_stroke(
+                                &rp,
+                                bg_r,
+                                6.0,
+                                1.0,
+                                fade_color(pal.pill_line, fold_hov_t * alpha),
+                            );
+                        }
+                        let chev_c =
+                            fade_color(lerp_color(idle_caret, pal.primary, fold_hov_t), alpha);
+                        let press_scale = 1.0 - 0.12 * fold_press_t;
+                        paint_caret_angle(
+                            &rp,
+                            fold_center,
+                            outline_ease(rot_t) * std::f32::consts::FRAC_PI_2,
+                            press_scale,
+                            1.55,
+                            chev_c,
+                        );
+                        if let Some(fr) = fold_resp {
+                            let fr = fr
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(if is_folded {
+                                    "展开子标题"
+                                } else {
+                                    "折叠子标题"
+                                });
+                            if fr.clicked() {
+                                fold_toggles.push(i);
+                                caret_clicked = true;
+                            }
+                            if fr.secondary_clicked() {
+                                actions.push(SideAction::OutlineContext);
+                            }
+                        }
+                    }
+                    if let Some(sr) = slot_resp {
+                        if sr.clicked() && !caret_clicked {
+                            actions.push(SideAction::Jump(item.block));
+                        }
+                        if sr.secondary_clicked() {
+                            actions.push(SideAction::OutlineContext);
+                        }
+                        sr.on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(&item.title);
+                    }
+                }
             });
-            if let Some(lr) = label_resp {
-                if lr.clicked() {
-                    actions.push(SideAction::Jump(item.block));
-                }
-                if lr.secondary_clicked() {
-                    actions.push(SideAction::OutlineContext);
-                }
-            }
+        if bg_resp.secondary_clicked() {
+            actions.push(SideAction::OutlineContext);
         }
-    });
-    if bg_resp.secondary_clicked() {
-        bg_ctx = true;
     }
-    if bg_ctx {
-        actions.push(SideAction::OutlineContext);
+
+    // ---------------- 底部 .outline-foot（圆点 pulse + 当前章节） ----------------
+    let foot_rect = egui::Rect::from_min_max(
+        egui::pos2(outer.left(), foot_top),
+        egui::pos2(outer.right(), outer.bottom()),
+    );
+    let fp = ui
+        .painter()
+        .with_clip_rect(foot_rect.intersect(ui.clip_rect()));
+    fp.rect_filled(
+        foot_rect,
+        egui::CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 11,
+            se: 11,
+        },
+        mix_color(pal.bg, pal.hover_bg, 0.55),
+    );
+    fp.rect_filled(
+        egui::Rect::from_min_size(foot_rect.min, egui::vec2(foot_rect.width(), 1.0)),
+        0.0,
+        pal.line,
+    );
+    let dot_c = egui::pos2(foot_rect.left() + 16.0 + 3.0, foot_rect.center().y);
+    fp.circle_filled(dot_c, 6.0, pal.glow);
+    fp.circle_filled(dot_c, 3.0, pal.primary);
+
+    let cur_text = state
+        .active_block
+        .and_then(|b| outline.iter().find(|it| it.block == b))
+        .map(|it| it.title.as_str())
+        .or_else(|| outline.first().map(|it| it.title.as_str()))
+        .unwrap_or("");
+    let label = if cur_text.trim().is_empty() {
+        if outline.is_empty() {
+            "暂无标题".to_string()
+        } else {
+            "未命名标题".to_string()
+        }
+    } else {
+        cur_text.to_string()
+    };
+    let text_x = dot_c.x + 3.0 + 8.0;
+    let max_w = (foot_rect.right() - 16.0 - text_x).max(1.0);
+    let fg = pal.muted;
+    let g = single_line_galley(&ctx, label, egui::FontId::proportional(11.0), fg, max_w);
+    fp.galley(
+        egui::pos2(text_x, foot_rect.center().y - g.size().y * 0.5),
+        g,
+        fg,
+    );
+
+    OutlinePanelOut {
+        toggle_all: if btn_resp.clicked() && can_fold_all {
+            Some(!all_col)
+        } else {
+            None
+        },
+    }
+}
+
+/// `.outline-empty` 空态：虚线圆角 14 外框 + 38×38 图标块 + 两行居中文案。
+fn paint_outline_empty(
+    ui: &egui::Ui,
+    list_inner: egui::Rect,
+    pal: &OutlinePalette,
+    ctx: &egui::Context,
+) {
+    if list_inner.height() < 24.0 || list_inner.width() < 40.0 {
+        return;
+    }
+    let box_h = 138.0_f32.min(list_inner.height() - 8.0);
+    let empty_rect = egui::Rect::from_min_size(
+        egui::pos2(list_inner.left() + 8.0, list_inner.top() + 18.0),
+        egui::vec2((list_inner.width() - 16.0).max(20.0), box_h),
+    )
+    .intersect(list_inner);
+    if empty_rect.height() < 30.0 {
+        return;
+    }
+    let p = ui.painter();
+    paint_crisp_fill(p, empty_rect, 14.0, mix_color(pal.bg, pal.hover_bg, 0.55));
+    paint_dashed_round_rect(p, empty_rect.shrink(0.5), 13.5, pal.line_strong);
+
+    let tile = egui::Rect::from_center_size(
+        egui::pos2(empty_rect.center().x, empty_rect.top() + 24.0 + 19.0),
+        egui::vec2(38.0, 38.0),
+    );
+    paint_crisp_fill(p, tile, 12.0, pal.pill);
+    paint_empty_lines_icon(
+        p,
+        egui::Rect::from_center_size(tile.center(), egui::vec2(18.0, 18.0)),
+        pal.muted,
+    );
+    for (k, line) in ["添加标题后", "自动生成文档大纲"].into_iter().enumerate() {
+        let g = single_line_galley(
+            ctx,
+            line.to_string(),
+            egui::FontId::proportional(11.5),
+            pal.muted,
+            (empty_rect.width() - 16.0).max(10.0),
+        );
+        let y = tile.bottom() + 9.0 + 9.5 + k as f32 * 19.5;
+        p.galley(
+            egui::pos2(
+                empty_rect.center().x - g.size().x * 0.5,
+                y - g.size().y * 0.5,
+            ),
+            g,
+            pal.muted,
+        );
     }
 }
 
@@ -373,13 +1445,19 @@ mod tests {
     /// 抽出一帧里画出来的文本，按纵坐标排序：`(文本, 文本占据的矩形)`。
     /// Label 以 `rect.left_top()` 为基准绘制，所以 `pos + galley 尺寸` 就是它的命中区。
     fn painted_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
+        // 只统计「绘制时未被裁剪」的列表行：底部状态栏（y ≥ 214）与被 ScrollArea 裁掉的
+        // 余量行、悬浮提示都排除，避免把页脚重复显示的当前标题当成列表行。
         let mut out: Vec<(String, egui::Rect)> = shapes
             .iter()
             .filter_map(|cs| match &cs.shape {
-                egui::Shape::Text(t) => Some((
-                    t.galley.text().to_string(),
-                    egui::Rect::from_min_size(t.pos, t.galley.size()),
-                )),
+                egui::Shape::Text(t) => {
+                    let r = egui::Rect::from_min_size(t.pos, t.galley.size());
+                    if cs.clip_rect.max.y < 215.0 && cs.clip_rect.contains_rect(r) {
+                        Some((t.galley.text().to_string(), r))
+                    } else {
+                        None
+                    }
+                }
                 _ => None,
             })
             .collect();
@@ -600,5 +1678,203 @@ mod tests {
                 num * 3
             );
         }
+    }
+
+    #[test]
+    fn outline_palette_and_typography_follow_reference() {
+        let light = crate::theme::Theme::get(crate::theme::ThemeKind::Light);
+        let dark = crate::theme::Theme::get(crate::theme::ThemeKind::Dark);
+        for t in [&light, &dark] {
+            let pal = OutlinePalette::from_theme(t);
+            assert_eq!(pal.primary, t.accent);
+            assert_ne!(pal.primary2, pal.primary, "渐变副色应与主色有层次差");
+            assert_eq!(pal.bg, outline_bg_color(t));
+        }
+        let lp = OutlinePalette::from_theme(&light);
+        assert_eq!(lp.bg, light.bg, "浅色大纲卡片底色应为纯白（theme.bg）");
+        assert_ne!(
+            lp.hover_bg, lp.pill,
+            "浅色选中卡片（纯白）应与悬停胶囊底色有区分"
+        );
+        assert_eq!(outline_indent(1), 13.0);
+        assert_eq!(outline_indent(2), 24.0);
+        assert_eq!(outline_indent(3), 36.0);
+        assert!(outline_indent(5) > outline_indent(4));
+        assert_eq!(outline_font_size(1), 12.5);
+        assert_eq!(outline_font_size(2), 12.0);
+        assert_eq!(outline_font_size(3), 11.5);
+    }
+
+    #[test]
+    fn active_item_pos_scroll_spy_threshold_and_fallback() {
+        let tops = [0.0, 100.0, 250.0, 400.0];
+        assert_eq!(active_item_pos(4, |i| tops[i], 260.0), Some(2));
+        assert_eq!(active_item_pos(4, |i| tops[i], 120.0), Some(1));
+        assert_eq!(active_item_pos(4, |i| tops[i], 20.0), Some(0));
+        assert_eq!(active_item_pos(0, |i| tops[i], 20.0), None);
+    }
+
+    fn run_outline_once(
+        ctx: &egui::Context,
+        theme: &Theme,
+        outline: &[OutlineItem],
+        state: OutlinePanelState,
+        events: Vec<egui::Event>,
+    ) -> (Vec<(String, egui::Pos2)>, OutlinePanelOut) {
+        let mut out_info = OutlinePanelOut::default();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(220.0, 420.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::Panel::left("sidebar")
+                    .exact_size(220.0)
+                    .show(ui, |ui| {
+                        out_info = outline_panel_ex(
+                            ui,
+                            outline,
+                            theme,
+                            &mut Vec::new(),
+                            &HashSet::new(),
+                            &mut Vec::new(),
+                            state,
+                        );
+                    });
+            },
+        );
+        let texts = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.text().to_string(),
+                    t.pos + t.galley.rect.size() * 0.5,
+                )),
+                _ => None,
+            })
+            .collect();
+        out.textures_delta.clear();
+        (texts, out_info)
+    }
+
+    #[test]
+    fn header_button_toggles_all_headings_without_collapsing_sidebar() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::get(crate::theme::ThemeKind::Light);
+        let outline = vec![
+            item(1, "第一章", 0),
+            item(2, "小节一", 1),
+            item(1, "第二章", 2),
+            item(2, "小节二", 3),
+        ];
+        let (texts, o1) =
+            run_outline_once(&ctx, &theme, &outline, OutlinePanelState::default(), vec![]);
+        let title_pos = texts
+            .iter()
+            .find(|(t, _)| t == "文档大纲")
+            .map(|(_, p)| *p)
+            .expect("应画出「文档大纲」标题");
+        assert!(texts.iter().any(|(t, _)| t == "第一章"));
+        assert!(texts.iter().any(|(t, _)| t == "小节一"));
+        assert_eq!(o1.toggle_all, None);
+
+        let mut left_x = 0.0_f32;
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(220.0, 420.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::Panel::left("sidebar")
+                    .exact_size(220.0)
+                    .show(ui, |ui| {
+                        left_x = ui.available_rect_before_wrap().left();
+                    });
+            },
+        );
+        let icon_c = egui::pos2(left_x + 16.0 + 13.5, title_pos.y);
+        let _ = run_outline_once(
+            &ctx,
+            &theme,
+            &outline,
+            OutlinePanelState::default(),
+            vec![egui::Event::PointerMoved(icon_c)],
+        );
+        let mut toggle_req = None;
+        for pressed in [true, false] {
+            let ev = vec![egui::Event::PointerButton {
+                pos: icon_c,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }];
+            let (_, o) = run_outline_once(&ctx, &theme, &outline, OutlinePanelState::default(), ev);
+            if o.toggle_all.is_some() {
+                toggle_req = o.toggle_all;
+            }
+        }
+        assert_eq!(
+            toggle_req,
+            Some(true),
+            "未全折叠时点头部图标应请求折叠全部子标题"
+        );
+
+        // 全部折叠后：头部标题与一级标题条目始终照常显示。
+        let (ctexts, _) =
+            run_outline_once(&ctx, &theme, &outline, OutlinePanelState::default(), vec![]);
+        assert!(ctexts.iter().any(|(t, _)| t == "文档大纲"));
+        assert!(ctexts.iter().any(|(t, _)| t == "第一章"));
+
+        // 空态：按钮禁用不发出 toggle_all，空态虚线卡片文案照常画出。
+        let (etexts, eo) =
+            run_outline_once(&ctx, &theme, &[], OutlinePanelState::default(), vec![]);
+        assert_eq!(eo.toggle_all, None);
+        for expect in ["添加标题后", "自动生成文档大纲", "暂无标题"] {
+            assert!(
+                etexts.iter().any(|(t, _)| t == expect),
+                "空态应画出「{expect}」"
+            );
+        }
+    }
+
+    #[test]
+    fn collapse_all_helpers_and_animated_metrics_match_reference() {
+        let outline = vec![
+            item(1, "A", 0),
+            item(2, "A1", 1),
+            item(3, "A1a", 2),
+            item(2, "A2", 3),
+            item(1, "B", 4),
+        ];
+        assert_eq!(foldable_outline_items(&outline), vec![0, 1]);
+        let mut folded = HashSet::from([0]);
+        assert!(
+            !all_outline_collapsed(&outline, &folded),
+            "只折了 A 不算全折叠"
+        );
+        folded.insert(1);
+        assert!(all_outline_collapsed(&outline, &folded));
+        folded.insert(4);
+        assert!(all_outline_collapsed(&outline, &folded));
+
+        let (mult, tops) =
+            outline_row_progress(&outline, &|i| if i == 0 { 1.0 } else { 0.0 }, 33.0);
+        assert_eq!(mult, vec![1.0, 0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(tops, vec![0.0, 33.0, 33.0, 33.0, 33.0]);
+
+        let (mult2, _) = outline_row_progress(&outline, &|i| if i == 1 { 1.0 } else { 0.0 }, 33.0);
+        assert_eq!(mult2, vec![1.0, 1.0, 0.0, 1.0, 1.0]);
+
+        assert!((outline_ease(0.0)).abs() < 1e-6);
+        assert!((outline_ease(1.0) - 1.0).abs() < 1e-6);
+        assert!(outline_ease(0.5) > 0.9, "CSS (.22,1,.36,1) 前快后慢");
     }
 }

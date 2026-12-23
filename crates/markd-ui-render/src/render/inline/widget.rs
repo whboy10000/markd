@@ -47,7 +47,9 @@ pub fn align_cell_label(
     let label = |ui: &mut egui::Ui, job: LayoutJob| -> egui::Response {
         let slot = ui.painter().add(egui::Shape::Noop);
         let (resp, galley) = layout_label(ui, job, max_w, Sense::hover());
-        let shapes = inline_code_bg_shapes(&galley, resp.rect.min, theme);
+        let hover = ui.input(|i| i.pointer.hover_pos());
+        let mut shapes = inline_code_bg_shapes(&galley, resp.rect.min, theme);
+        shapes.extend(tag_bg_shapes(&galley, resp.rect.min, theme, hover));
         if !shapes.is_empty() {
             ui.painter().set(slot, egui::Shape::Vec(shapes));
         }
@@ -240,11 +242,10 @@ pub fn bookmark_ids_in_inlines(inlines: &[Inline]) -> Vec<String> {
                         }
                     }
                 }
-                Inline::Strong(v)
-                | Inline::Emph(v)
-                | Inline::Strike(v)
-                | Inline::Underline(v)
-                | Inline::Highlight(v) => walk(v, out),
+                Inline::Strong(v) | Inline::Emph(v) | Inline::Strike(v) | Inline::Highlight(v) => {
+                    walk(v, out)
+                }
+                Inline::Underline { content, .. } => walk(content, out),
                 Inline::Link { label, .. } => walk(label, out),
                 Inline::Span { content, .. } => walk(content, out),
                 _ => {}
@@ -326,7 +327,7 @@ pub fn trigger_bookmark_flash(ctx: &egui::Context, id: &str) {
 /// 放大 12% 并加深阴影；新增/跳转后播放 1.3s 外扩光环与轻微脉冲。
 pub fn draw_bookmark_markers(
     ui: &egui::Ui,
-    _theme: &Theme,
+    theme: &Theme,
     galley: &egui::Galley,
     origin: egui::Pos2,
     block_idx: usize,
@@ -338,8 +339,21 @@ pub fn draw_bookmark_markers(
     }
     let now = ui.input(|i| i.time);
     let mut clicked = None;
-    const BM: Color32 = Color32::from_rgb(217, 134, 59);
-    const BM_HOVER: Color32 = Color32::from_rgb(209, 126, 51);
+    let mix = |a: Color32, b: Color32, t: f32| {
+        let ch = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+        Color32::from_rgba_unmultiplied(
+            ch(a.r(), b.r()),
+            ch(a.g(), b.g()),
+            ch(a.b(), b.b()),
+            ch(a.a(), b.a()),
+        )
+    };
+    let bm_color = theme.accent;
+    let bm_hover = if theme.kind.is_dark() {
+        mix(bm_color, Color32::WHITE, 0.14)
+    } else {
+        mix(bm_color, Color32::BLACK, 0.12)
+    };
     for (id, base_rect) in markers {
         let resp = ui
             .interact(
@@ -380,17 +394,22 @@ pub fn draw_bookmark_markers(
         let r = egui::Rect::from_center_size(center, egui::vec2(18.0 * scale, 18.0 * scale));
         let painter = ui.painter();
 
-        // 阴影：两层层叠模拟模糊，悬停时更远更深。
+        // 阴影：两层层叠模拟模糊，悬停时更远更深，色调跟随主题强调色。
         let sh = (12.0 + 14.0 * t) as u8;
         painter.rect_filled(
             r.translate(egui::vec2(0.0, 2.0 + 2.0 * t)).expand(2.0),
             egui::CornerRadius::same(8),
-            Color32::from_rgba_unmultiplied(140, 80, 20, sh),
+            Color32::from_rgba_unmultiplied(bm_color.r(), bm_color.g(), bm_color.b(), sh),
         );
         painter.rect_filled(
             r.translate(egui::vec2(0.0, 1.5 + 1.5 * t)).expand(0.8),
             egui::CornerRadius::same(7),
-            Color32::from_rgba_unmultiplied(140, 80, 20, (18.0 + 16.0 * t) as u8 + 10),
+            Color32::from_rgba_unmultiplied(
+                bm_color.r(),
+                bm_color.g(),
+                bm_color.b(),
+                (18.0 + 16.0 * t) as u8 + 10,
+            ),
         );
 
         // flash：外扩光环（前 15% 淡入，之后随扩散淡出）。
@@ -406,18 +425,19 @@ pub fn draw_bookmark_markers(
                 egui::CornerRadius::same(9),
                 egui::Stroke::new(
                     2.0,
-                    Color32::from_rgba_unmultiplied(217, 134, 59, (alpha * 0.45 * 255.0) as u8),
+                    Color32::from_rgba_unmultiplied(
+                        bm_color.r(),
+                        bm_color.g(),
+                        bm_color.b(),
+                        (alpha * 0.5 * 255.0) as u8,
+                    ),
                 ),
                 egui::StrokeKind::Outside,
             );
         }
 
         // 主体圆角方块 + 白色实心书签图标（矩形上半 + 两片下摆三角形）。
-        painter.rect_filled(
-            r,
-            egui::CornerRadius::same(6),
-            if t > 0.5 { BM_HOVER } else { BM },
-        );
+        painter.rect_filled(r, egui::CornerRadius::same(6), mix(bm_color, bm_hover, t));
         let sz = r.width();
         let cx = center.x;
         let hw = sz * 0.29;
@@ -456,6 +476,41 @@ pub fn draw_bookmark_markers(
     clicked
 }
 
+/// 把标题用户样式应用到已排好的行内布局：组合字族、字号、行高、
+/// 下划线（主题强调色与文字色混合 58%）、以及整块对齐。
+fn apply_heading_style(
+    job: &mut LayoutJob,
+    style: &crate::theme::HeadingStyle,
+    theme: &Theme,
+    color: Color32,
+) {
+    let mix = |a: Color32, b: Color32, t: f32| {
+        let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+        Color32::from_rgba_unmultiplied(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()), f(a.a(), b.a()))
+    };
+    let underline = mix(theme.accent, color, 0.58);
+    for sec in &mut job.sections {
+        let f = &mut sec.format;
+        let fam = &f.font_id.family;
+        if *fam == FontFamily::Monospace {
+            // 行内代码保留等宽字族，但继承标题字号与下划线。
+            f.font_id.size = style.size * 0.88;
+        } else {
+            let was_bold = style.bold
+                || matches!(fam, FontFamily::Name(n) if n.as_ref() == "markd-bold");
+            f.font_id.family = FontFamily::Name(
+                crate::theme::heading_family_name(&style.cjk, &style.latin, was_bold).into(),
+            );
+            f.font_id.size = style.size;
+        }
+        f.line_height = Some(style.size * style.lh);
+        if style.underline && f.underline == egui::Stroke::NONE {
+            f.underline = egui::Stroke::new(1.0, underline);
+        }
+    }
+    job.halign = style.align.egui_align();
+}
+
 pub fn text_response(
     ui: &mut egui::Ui,
     inlines: &[Inline],
@@ -465,6 +520,7 @@ pub fn text_response(
     bold: bool,
     env: &mut RenderEnv<'_>,
     idx: usize,
+    heading: Option<&crate::theme::HeadingStyle>,
 ) -> egui::Response {
     let mut math = MathBuild {
         ctx: env.ctx,
@@ -473,9 +529,12 @@ pub fn text_response(
         runs: Vec::new(),
         unit: None,
     };
-    let job = build_layout_with_math(inlines, theme, size, color, bold, &mut math);
+    let mut job = build_layout_with_math(inlines, theme, size, color, bold, &mut math);
     let math_runs = std::mem::take(&mut math.runs);
     drop(math);
+    if let Some(style) = heading {
+        apply_heading_style(&mut job, style, theme, color);
+    }
     // 先占一个绘制槽：行内代码片与跨块选区底色都要垫在文字下层
     // （在 Label 之前画），否则会盖住文字。
     let bg_slot = ui.painter().add(egui::Shape::Noop);
@@ -549,7 +608,10 @@ pub fn text_response(
         if in_viewport {
             p
         } else {
-            Pos2::new(p.x, p.y.clamp(clip.top() + 1.0, clip.bottom() - 1.0))
+            // 子 Ui 在折叠/展开动画途中可能被临时裁成不足 2px 高：钳制区间取非退化值，避免 min > max。
+            let lo = clip.top();
+            let hi = clip.bottom().max(lo);
+            Pos2::new(p.x, p.y.clamp(lo, hi))
         }
     });
     let pointer_down = ui.input(|i| i.pointer.primary_down());
@@ -656,8 +718,16 @@ pub fn text_response(
         theme,
         hovered_ann.as_ref(),
     );
-    // 代码片垫底、选区叠在代码片上面（同一槽位里后画的在上层）。
+    // 代码片 / 标签胶囊垫底、选区叠在上面（同一槽位里后画的在上层）。
     bg_shapes.extend(inline_code_bg_shapes(&galley, text_origin, theme));
+    let tag_hover = if pointer_down || env.cross_sel.is_some() {
+        None
+    } else {
+        pointer
+            .filter(|p| resp.rect.contains(*p))
+            .filter(|p| pointer_on_ui_layer(ui, *p))
+    };
+    bg_shapes.extend(tag_bg_shapes(&galley, text_origin, theme, tag_hover));
     bg_shapes.extend(sel_shapes);
     if !bg_shapes.is_empty() {
         ui.painter().set(bg_slot, egui::Shape::Vec(bg_shapes));
@@ -702,6 +772,29 @@ pub fn text_response(
             let local = p - text_origin;
             let cursor = galley.cursor_from_pos(local);
             let char_idx = cursor.index.0;
+            // 行内标签：点击胶囊任意位置（含左右内边距）都把光标放进标签中间，
+            // 进入编辑态露出 `[[…]]` 部分源码，并通知 app 打开标签背景色弹窗。
+            if let Some(wr) = wiki_at(inlines, char_idx) {
+                let rows = tag_content_rows(&galley, text_origin, wr.start, wr.end);
+                let hit = rows
+                    .iter()
+                    .any(|(r, _)| r.expand2(Vec2::new(8.0, 3.0)).contains(p));
+                if hit && !rows.is_empty() {
+                    let mut union = rows[0].0;
+                    for (r, _) in &rows[1..] {
+                        union = union.union(*r);
+                    }
+                    let mid = rows[0].1;
+                    env.actions.push(Action::Caret(idx, mid - text_origin));
+                    env.actions.push(Action::OpenTagPop {
+                        block: idx,
+                        ordinal: wr.ordinal,
+                        spec: wr.spec.clone(),
+                        rect: union.expand2(Vec2::new(7.0, 2.0)),
+                    });
+                    return resp;
+                }
+            }
             // 链接：Cmd/Ctrl+点击才跳转；普通点击只激活编辑并露出该链接的
             // Markdown 源码（见 inline_job），方便直接改地址。
             if let Some(url) = link_at(inlines, char_idx)
@@ -750,9 +843,10 @@ pub fn cross_sel_chars(
 /// 渲染态 text_response 与编辑态活动块（自己画选区高亮）共用。
 ///
 /// `band = Some((左, 右))` 时按「行带」铺色：某行的开头被选中就从行带左缘画起
-/// （覆盖列表圆点、任务复选框、缩进那片空白），行末被选中就画到行带右缘
-/// （覆盖行尾空白与行内代码/公式两侧的空隙）。不传就只按字形宽度画。
-/// 逐行都铺满行带，选区看起来才是一整块连续的区域，而不是断成一截一截。
+/// （覆盖列表圆点、任务复选框、缩进那片空白）；只有当该行末尾的显式换行符本身
+/// 也在选区内（`row.ends_with_newline`）时，右缘才铺到行带右缘。软折行和段落
+/// 最后一行即使文字全选中，也只铺到该行最后一个字的右缘——否则选区右边会甩出
+/// 一条几百像素宽的纯空白蓝带，看起来像多选了一整片空白。不传 `band` 时只按字形宽度画。
 pub fn selection_shapes(
     galley: &egui::Galley,
     origin: Pos2,
@@ -802,7 +896,7 @@ pub fn selection_shapes(
             None
         }
         .unwrap_or_else(|| galley.pos_from_cursor(egui::text::CCursor::new(lo)).left());
-        let x1 = if e0 >= re {
+        let x1 = if e0 >= re && row.ends_with_newline {
             band_local.map(|(_, r)| r)
         } else {
             None

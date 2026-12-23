@@ -302,9 +302,39 @@ pub(super) fn show_source_mode(
         } else {
             egui::scroll_area::ScrollBarVisibility::AlwaysHidden
         });
+    // 用户滚轮 / 触控板介入时立刻交还控制权：正在跑的回顶 / 到底动画取消。
+    // 只看「本帧有没有新的滚轮事件」，不看 smooth_scroll_delta（残留惯性不算用户介入）。
+    if state.scroll_anim.is_some() {
+        let wheel_event = ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::MouseWheel { .. }))
+        });
+        if wheel_event {
+            state.scroll_anim = None;
+        }
+    }
     if state.scroll_to_top_req {
-        source_scroll = source_scroll.scroll_offset(egui::Vec2::ZERO);
         state.scroll_to_top_req = false;
+        state.start_scroll_anim(now, 0.0);
+        if state.scroll_anim.is_some() {
+            state.reset_scroll_area(ui, ctx, "source_scroll");
+        }
+    }
+    if state.scroll_to_bottom_req {
+        state.scroll_to_bottom_req = false;
+        let to = (state.scroll_content_h - state.scroll_viewport_h).max(0.0);
+        state.start_scroll_anim(now, to);
+        if state.scroll_anim.is_some() {
+            state.reset_scroll_area(ui, ctx, "source_scroll");
+        }
+    }
+    let anim_y = state.scroll_anim_offset(now);
+    if let Some(y) = anim_y {
+        source_scroll = source_scroll.vertical_scroll_offset(y);
+        // 清零残留的滚轮平滑分量，避免 ScrollArea 自己再启动滚动动画与本动画打架。
+        ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+        ctx.request_repaint();
     }
     let scroll = source_scroll.show_viewport(ui, |ui, view| {
         // 行号栏占位：与正文同色、无分隔线（VS Code 观感），固定在屏幕上不随内容滚动。
@@ -500,6 +530,11 @@ pub(super) fn show_source_mode(
         (out, byte_first, byte_last, chunk)
     });
     let (_out, byte_first, byte_last, chunk) = scroll.inner;
+    state.scroll_offset = scroll.state.offset().y;
+    state.scroll_content_h = scroll.content_size.y;
+    state.scroll_viewport_h = scroll.inner_rect.height();
+    // 用户拖滚动条 / 内容不足一屏把目标夹掉时，实际偏移会和动画期望对不上：停止动画。
+    state.settle_scroll_anim(anim_y);
     note_scrollbar_offset(state, scroll.state.offset(), now);
     let scrollbar_alpha = scrollbar_opacity(state, now, ctx);
     // 只有内容真的超出一屏、且悬浮条没淡出时才画；短文档右缘 / 底部不出现任何条。

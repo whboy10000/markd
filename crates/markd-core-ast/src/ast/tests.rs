@@ -347,7 +347,8 @@ fn inline_math_source() {
 fn inline_underline() {
     let v = parse_inline("<u>下划线文字</u>");
     assert!(
-        v.iter().any(|i| matches!(i, Inline::Underline(_))),
+        v.iter()
+            .any(|i| matches!(i, Inline::Underline { color: None, .. })),
         "应解析出 Underline: {:?}",
         v
     );
@@ -1055,4 +1056,42 @@ fn code_group_empty_tabs_roundtrip() {
         Some(Block::CodeGroup { items: got, .. }) => assert_eq!(got, &items),
         other => panic!("应解析为代码组: {other:?}"),
     }
+}
+
+/// 带颜色的下划线：`<u style="text-decoration-color:#EF4444">` 解析为
+/// `Inline::Underline { color: Some("#ef4444") }`，纯文本与字节版 plain 都只数
+/// 正文；`<ul>` 之类不是下划线标签，不能误判。
+#[test]
+fn inline_underline_with_color_parses_and_plain_matches() {
+    let src = r##"前<u style="text-decoration-color:#EF4444">红字</u>后"##;
+    let v = parse_inline(src);
+    assert!(
+        v.iter().any(|i| matches!(
+            i,
+            Inline::Underline { color: Some(c), .. } if c == "#ef4444"
+        )),
+        "应解析出带颜色的 Underline: {v:?}"
+    );
+    assert_eq!(inline_plain(&v), "前红字后");
+    let mut p = String::new();
+    plain_inline(src, &mut p);
+    assert_eq!(p, "前红字后");
+
+    let ul = parse_inline("<ul>项</ul>");
+    assert!(
+        !ul.iter().any(|i| matches!(i, Inline::Underline { .. })),
+        "<ul> 不能当成下划线标签: {ul:?}"
+    );
+
+    assert_eq!(normalize_hex_color("#ABC"), Some("#aabbcc".into()));
+    assert_eq!(underline_open_tag("<u>"), Some(None));
+    assert_eq!(underline_open_tag("<ul>"), None);
+    assert_eq!(
+        underline_open_tag(r##"<u style="text-decoration-color: #22c55e; font-weight:700">"##),
+        Some(Some("#22c55e".into()))
+    );
+    assert_eq!(
+        underline_open_html(Some("#ef4444")),
+        r##"<u style="text-decoration-color:#ef4444">"##
+    );
 }

@@ -524,9 +524,16 @@ fn toolbar_image_button_opens_insert_dialog() {
         "弹窗应显示与参考页一致的副标题"
     );
     let local = any_text(&shapes, "本地图片").expect("应有本地图片页签");
-    let net = any_text(&shapes, "网络图片").expect("应有网络图片页签");
+    let host = any_text(&shapes, "上传图床").expect("应有上传图床页签");
     let paste = any_text(&shapes, "截图粘贴").expect("应有截图粘贴页签");
-    assert!(net.x > local.x && paste.x > net.x, "三个来源页签应横向排列");
+    assert!(
+        any_text(&shapes, "网络图片").is_none(),
+        "「网络图片」页签已改为「上传图床」"
+    );
+    assert!(
+        host.x > local.x && paste.x > host.x,
+        "三个来源页签应横向排列"
+    );
     assert!(
         any_text(&shapes, "点击选择图片，或将图片拖到此处").is_some(),
         "本地图片页默认显示上传区"
@@ -540,13 +547,21 @@ fn toolbar_image_button_opens_insert_dialog() {
         "AI生成图片入口已删除"
     );
 
-    // 切到「网络图片」页：应出现搜索输入与空态提示。
-    click(&ctx, &mut app, &mut frame, net);
+    // 切到「上传图床」页：显示本地选图上传区，未配置图床时提示开启路径。
+    click(&ctx, &mut app, &mut frame, host);
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert_eq!(app.image_dialog.tab, ImageDialogTab::Url);
+    assert_eq!(app.image_dialog.tab, ImageDialogTab::Host);
     assert!(
-        any_text(&shapes, "输入链接后将自动加载预览").is_some(),
-        "网络图片页应显示空态提示"
+        any_text(&shapes, "点击选择本地图片上传图床，或将图片拖到此处").is_some(),
+        "上传图床页应显示本地图片选择上传区"
+    );
+    assert!(
+        any_text(
+            &shapes,
+            "尚未开启图床（到 设置 → 图像 → 平台 开启后再上传）"
+        )
+        .is_some(),
+        "未开启图床时应提示配置入口"
     );
     // 切到「截图粘贴」页：应出现粘贴提示。
     click(&ctx, &mut app, &mut frame, paste);
@@ -698,4 +713,335 @@ fn toolbar_tools_tab_one_click_upload_dispatches() {
         "点「图片上云」应派发一键上传，实际状态：{}",
         app.status
     );
+}
+
+/// 「截图粘贴」完整链路：
+/// 切页签自动读剪贴板 → 点击粘贴区重新读取 → ⌘V（Event::Paste 文本事件）读图且不污染后台文档 →
+/// 点击「插入图片」落盘 PNG 并写入相对 Markdown 图片链接。
+#[test]
+fn image_dialog_paste_tab_reads_clipboard_and_inserts_png() {
+    use crate::app::dialogs::image_insert::set_test_clipboard_image;
+
+    struct ResetClip;
+    impl Drop for ResetClip {
+        fn drop(&mut self) {
+            set_test_clipboard_image(None);
+        }
+    }
+    let _guard = ResetClip;
+
+    fn text_pos(shapes: &[egui::epaint::ClippedShape], s: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == s => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    }
+
+    fn click(ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2) {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            let _ = run_real_frame_stable_ext(ctx, app, frame, ev);
+        }
+        let _ = run_real_frame_stable_ext(ctx, app, frame, vec![]);
+    }
+
+    let root = std::env::temp_dir().join(format!(
+        "markd-paste-dialog-test-{}",
+        std::process::id() as u64 * 1000
+            + (std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_millis() as u64)
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let doc_path = root.join("note.md");
+    std::fs::write(&doc_path, "第一行原文").unwrap();
+
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut app = test_app();
+    app.home = false;
+    app.config.image_insert_mode = crate::workspace::ImageInsertMode::Local;
+    app.doc = Document::new("第一行原文", Some(doc_path.clone()));
+    app.image_dialog.open = true;
+    app.image_dialog.tab = ImageDialogTab::Local;
+
+    // 1) 剪贴板先备好截图，点击「截图粘贴」页签即自动预览。
+    set_test_clipboard_image(Some(egui::ColorImage::new(
+        [60, 30],
+        vec![egui::Color32::from_rgb(220, 40, 40); 60 * 30],
+    )));
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let paste_tab = text_pos(&shapes, "截图粘贴").expect("应有截图粘贴页签");
+    click(&ctx, &mut app, &mut frame, paste_tab);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.image_dialog.tab, ImageDialogTab::Paste);
+    assert_eq!(
+        app.image_dialog.paste_image.as_ref().map(|i| i.size),
+        Some([60, 30]),
+        "切到截图粘贴页应自动读出剪贴板截图"
+    );
+    assert!(app.image_dialog.paste_texture.is_some());
+    assert!(app.image_dialog.paste_bytes > 0 && app.image_dialog.paste_bytes < 60 * 30 * 4);
+    assert!(
+        text_pos(&shapes, "已就绪：剪贴板截图").is_some(),
+        "底部状态应提示已就绪，实得 shapes={:?}",
+        shapes.len()
+    );
+
+    // 2) 换一张不同尺寸的图，点击虚线粘贴区也能直接读取（之前点击无效）。
+    set_test_clipboard_image(Some(egui::ColorImage::new(
+        [80, 40],
+        vec![egui::Color32::from_rgb(40, 180, 80); 80 * 40],
+    )));
+    let zone_title = text_pos(&shapes, "复制截图后，按 ⌘V / Ctrl+V 粘贴")
+        .or_else(|| text_pos(&shapes, "点击重新读取剪贴板里的最新截图"));
+    // 已有预览时点击预览大图本身会重新读取剪贴板；先清除回空态再点粘贴区也验一次。
+    let preview_title = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with("剪贴板截图 ·") => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("预览态应显示带尺寸的书签标题");
+    let clear_pos = egui::pos2(preview_title.x + 253.0, preview_title.y - 121.0);
+    click(&ctx, &mut app, &mut frame, clear_pos);
+    assert!(
+        app.image_dialog.paste_image.is_none(),
+        "点 × 应清除当前截图预览"
+    );
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        app.image_dialog.paste_image.is_none(),
+        "手动清除后静置帧不应把剪贴板旧图自动塞回"
+    );
+    let zone_hint = text_pos(&shapes, "复制截图后，按 ⌘V / Ctrl+V 粘贴").expect("空态应有粘贴提示");
+    click(&ctx, &mut app, &mut frame, zone_hint);
+    assert_eq!(
+        app.image_dialog.paste_image.as_ref().map(|i| i.size),
+        Some([80, 40]),
+        "点击粘贴区应读取当前剪贴板里的新截图"
+    );
+    let _ = zone_title;
+
+    // 3) 从「本地图片」页直接按 ⌘V（模拟剪贴板同时带文本，winit 只发 Event::Paste）：
+    // 应自动切到截图粘贴页预览，且绝不把文本粘进后台文档。
+    app.image_dialog.tab = ImageDialogTab::Local;
+    let before_src = app.doc.source();
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Paste("不应该进入文档的文字".to_string())],
+    );
+    assert_eq!(app.image_dialog.tab, ImageDialogTab::Paste);
+    assert_eq!(
+        app.image_dialog.paste_image.as_ref().map(|i| i.size),
+        Some([80, 40])
+    );
+    assert_eq!(
+        app.doc.source(),
+        before_src,
+        "弹窗拦截粘贴后，Event::Paste 文本绝不能漏进后台编辑器文档"
+    );
+
+    // 4) 点击底部「插入图片」：落盘 PNG 到文档旁 imgs 目录并插入相对链接。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let insert_btn = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "插入图片" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .max_by(|a, b| a.y.partial_cmp(&b.y).unwrap())
+        .expect("底部应有插入图片按钮");
+    click(&ctx, &mut app, &mut frame, insert_btn);
+    assert!(!app.image_dialog.open, "插入成功后弹窗应关闭");
+    let src = app.doc.source();
+    assert!(
+        src.contains("![") && src.contains("](imgs/image-"),
+        "文档应插入 imgs 下的图片链接：{src}"
+    );
+    assert!(src.contains("第一行原文"), "原有正文必须保留：{src}");
+    let file_name = src
+        .split("](")
+        .nth(1)
+        .and_then(|s| s.split(')').next())
+        .expect("图片链接括号完整");
+    let saved = root.join(file_name);
+    assert!(
+        saved.is_file(),
+        "PNG 文件应真实写入磁盘：{}",
+        saved.display()
+    );
+    let decoded = image::open(&saved).expect("保存的 PNG 可被解码");
+    assert_eq!(decoded.width(), 80);
+    assert_eq!(decoded.height(), 40);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 剪贴板文本解析图片文件路径：支持引号、`file://` 前缀与中文百分号转义；拒绝非图片与多行文本。
+#[test]
+fn clipboard_image_path_parsing_handles_url_encoding() {
+    let dir = std::env::temp_dir().join(format!("markd clip url {}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let png = dir.join("截图 1.png");
+    std::fs::write(&png, b"fake").unwrap();
+    let url_path = png.to_string_lossy().replace(' ', "%20");
+    assert_eq!(
+        crate::app::dialogs::image_insert::debug_image_path_from_clipboard_text(&format!(
+            "\"file://{url_path}\""
+        )),
+        Some(png.clone())
+    );
+    assert!(
+        crate::app::dialogs::image_insert::debug_image_path_from_clipboard_text("普通文字")
+            .is_none()
+    );
+    assert!(
+        crate::app::dialogs::image_insert::debug_image_path_from_clipboard_text(&format!(
+            "/tmp/a.png\n/tmp/b.png"
+        ))
+        .is_none()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 写入一张真实可解码的 PNG 到临时目录，供弹窗本地预览使用。
+fn write_real_png(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!(
+        "markd-imgdlg-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = dir.join("note.md");
+    std::fs::write(&doc, "").unwrap();
+    let png_path = dir.join("local.png");
+    let img = image::RgbaImage::from_pixel(12, 10, image::Rgba([80, 140, 220, 255]));
+    img.save(&png_path).unwrap();
+    (doc, png_path)
+}
+
+/// 工具条插入图片弹窗走真实全窗口帧点击：打开弹窗、选中本地图片，再点底栏「插入图片」。
+fn run_image_dialog_insert(app: &mut MarkdApp, png: &std::path::Path, tab: ImageDialogTab) {
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.image_dialog.open = true;
+    app.image_dialog.tab = tab;
+    app.image_dialog.local_path = Some(png.to_path_buf());
+    app.image_dialog.local_name = "local.png".to_string();
+    app.image_dialog.local_size = png.metadata().map(|m| m.len()).unwrap_or(0);
+    for _ in 0..40 {
+        run_real_frame_stable_ext(&ctx, app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, app, &mut frame, vec![]);
+    let tab_y = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "本地图片" => {
+                Some((t.pos + t.galley.rect.center().to_vec2()).y)
+            }
+            _ => None,
+        })
+        .unwrap_or(0.0);
+    let btn = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "插入图片" => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > tab_y + 100.0).then_some(p)
+            }
+            _ => None,
+        })
+        .next()
+        .expect("底栏应出现「插入图片」主按钮");
+    for ev in [
+        vec![egui::Event::PointerMoved(btn)],
+        vec![pointer_button(btn, true)],
+        vec![pointer_button(btn, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, app, &mut frame, ev);
+    }
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, app, &mut frame, vec![]);
+    }
+}
+
+/// 「本地图片」页签：即使全局图片模式设为云端/两者共存，点插入也只写本地路径、绝不上传。
+#[test]
+fn image_dialog_local_tab_always_writes_local_link() {
+    let (doc_path, png) = write_real_png("local-only");
+    let mut app = test_app();
+    app.new_document();
+    app.home = false;
+    app.config.image_insert_mode = crate::workspace::ImageInsertMode::Cloud;
+    app.config.image_host = crate::image_host::ImageHostKind::Gitee;
+    app.config.image_host_owner = "me".to_string();
+    app.config.image_host_repo = "pics".to_string();
+    app.config.image_host_token = "dummy-token".to_string();
+    app.doc = Document::new("", Some(doc_path.clone()));
+
+    run_image_dialog_insert(&mut app, &png, ImageDialogTab::Local);
+
+    assert!(!app.image_dialog.open, "本地图片插入后弹窗应关闭");
+    let src = app.doc.source();
+    assert!(
+        src.contains("imgs/local.png"),
+        "应写资源目录里的本地路径：{src}"
+    );
+    assert!(
+        !src.contains("https://"),
+        "本地页签绝不能插入网络链接：{src}"
+    );
+    assert!(app.image_uploads.is_empty(), "本地页签绝不能启动上传线程");
+    let _ = std::fs::remove_dir_all(doc_path.parent().unwrap());
+}
+
+/// 「上传图床」页签在未开启图床时：点了插入不往文档塞本地图、不关弹窗，只提示去配置图床。
+#[test]
+fn image_dialog_host_tab_requires_configured_image_host() {
+    let (doc_path, png) = write_real_png("host-disabled");
+    let mut app = test_app();
+    app.new_document();
+    app.home = false;
+    app.config.image_insert_mode = crate::workspace::ImageInsertMode::Both;
+    app.config.image_host = crate::image_host::ImageHostKind::Disabled;
+    app.doc = Document::new("", Some(doc_path.clone()));
+
+    run_image_dialog_insert(&mut app, &png, ImageDialogTab::Host);
+
+    assert!(
+        app.image_dialog.open,
+        "未配置图床时弹窗保持打开方便继续操作"
+    );
+    assert!(
+        app.doc.source().is_empty(),
+        "未配置图床时不应往文档插入占位链接：{}",
+        app.doc.source()
+    );
+    assert!(app.image_uploads.is_empty(), "未配置图床时不应启动上传线程");
+    assert!(
+        app.status.contains("图床"),
+        "状态栏应给出图床配置提示：{}",
+        app.status
+    );
+    let _ = std::fs::remove_dir_all(doc_path.parent().unwrap());
 }

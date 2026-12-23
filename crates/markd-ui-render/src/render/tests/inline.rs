@@ -828,3 +828,121 @@ fn bookmark_tag_reserves_hidden_slot_and_marker_rect() {
     assert_eq!(rects_edit.len(), 1, "编辑态应能从 galley 扫描出书签标签");
     assert_eq!(rects_edit[0].0, "markd-bookmark-1");
 }
+
+/// 正文书签小方块颜色跟随主题强调色（浅色、深色），不再写死橙色。
+#[test]
+fn bookmark_marker_body_follows_theme_accent() {
+    for kind in [ThemeKind::Light, ThemeKind::Dark] {
+        let theme = Theme::get(kind);
+        let ctx = egui::Context::default();
+        let mut warm = ctx.run_ui(egui::RawInput::default(), |_| {});
+        warm.textures_delta.clear();
+        let src = "前<a id=\"markd-bookmark-1\"></a>后";
+        let job = inline_job(src, &theme, 15.0, theme.text, 600.0, Some(0), None);
+        let galley = ctx.fonts_mut(|f| f.layout_job(job));
+        let ids: Vec<String> = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 200.0),
+                )),
+                ..Default::default()
+            },
+            |root| {
+                let ui = egui::Ui::new(
+                    root.ctx().clone(),
+                    egui::Id::unique("bookmark_marker_theme_ui"),
+                    egui::UiBuilder::default().max_rect(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 200.0),
+                    )),
+                );
+                let rects =
+                    crate::render::bookmark_marker_rects(&galley, egui::pos2(20.0, 20.0), &ids);
+                assert_eq!(rects.len(), 1, "galley 中应解析出书签标记位置");
+                draw_bookmark_markers(&ui, &theme, &galley, egui::pos2(20.0, 20.0), 0, &ids);
+
+                let mut has_accent_body = false;
+                let mut has_old_orange = false;
+                ui.painter().for_each_shape(|cs| {
+                    if let egui::Shape::Rect(r) = &cs.shape {
+                        if r.fill == theme.accent && (r.rect.width() - 18.0).abs() < 1.5 {
+                            has_accent_body = true;
+                        }
+                        if r.fill == egui::Color32::from_rgb(217, 134, 59) {
+                            has_old_orange = true;
+                        }
+                    }
+                });
+                assert!(has_accent_body, "正文书签标记主体应使用 theme.accent");
+                assert!(!has_old_orange, "不应再画旧橙色书签标记");
+            },
+        );
+        out.textures_delta.clear();
+    }
+}
+
+/// 带颜色的下划线：渲染态下划线颜色取 `text-decoration-color`，文字颜色不变，
+/// 后续普通正文不再带下划线。
+#[test]
+fn colored_underline_draws_colored_line_without_changing_text_color() {
+    let theme = Theme::get(ThemeKind::Light);
+    let inl = crate::ast::parse_inline(r##"<u style="text-decoration-color:#ef4444">红字</u>正"##);
+    let job = crate::render::build_layout(&inl, &theme, theme.body, theme.text, false);
+    let red = Color32::from_rgb(0xef, 0x44, 0x44);
+    let slice = |s: &egui::text::LayoutSection| &job.text[s.byte_range.start.0..s.byte_range.end.0];
+    let body = job
+        .sections
+        .iter()
+        .find(|s| slice(s) == "红字")
+        .expect("应找到「红字」分段");
+    assert_eq!(body.format.underline.color, red, "下划线颜色应取设置色");
+    assert_eq!(
+        body.format.color, theme.text,
+        "文字颜色不能被下划线颜色改掉"
+    );
+    let tail = job
+        .sections
+        .iter()
+        .find(|s| slice(s) == "正")
+        .expect("应找到后续正文「正」");
+    assert_eq!(
+        tail.format.underline,
+        egui::Stroke::NONE,
+        "标签外的文字不应有下划线"
+    );
+}
+
+/// 编辑态：带颜色的 `<u style="…">` 开标签同样隐藏（0.1px），中间文字用该颜色画线，
+/// 否则编辑态的可见字符比 `plain()` 多出整个标签，拖选/剪切的字符换算会错位。
+#[test]
+fn edit_job_hides_colored_underline_tag_and_underlines_with_color() {
+    let theme = Theme::get(ThemeKind::Light);
+    let src = r##"甲<u style="text-decoration-color:#22c55e">绿</u>乙"##;
+    let job = crate::render::inline_job(src, &theme, theme.body, theme.text, 700.0, None, None);
+    assert_eq!(job.text, src, "缓冲区必须保留原始 Markdown");
+    let slice = |s: &egui::text::LayoutSection| &job.text[s.byte_range.start.0..s.byte_range.end.0];
+    let tiny: Vec<&str> = job
+        .sections
+        .iter()
+        .filter(|s| s.format.font_id.size < 1.0)
+        .map(slice)
+        .collect();
+    assert_eq!(
+        tiny,
+        vec![r##"<u style="text-decoration-color:#22c55e">"##, "</u>"],
+        "带颜色的下划线标签必须整段藏起来"
+    );
+    let body = job
+        .sections
+        .iter()
+        .find(|s| slice(s) == "绿")
+        .expect("正文分段");
+    assert_eq!(
+        body.format.underline.color,
+        Color32::from_rgb(0x22, 0xc5, 0x5e),
+        "编辑态下划线颜色应取标签里的 style 颜色"
+    );
+    assert_eq!(body.format.color, theme.text, "文字颜色不变");
+}

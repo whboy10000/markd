@@ -48,7 +48,7 @@ pack() {
   cp "$pandoc" "$APP/Contents/Resources/vendor/pandoc"
   cp packaging/third-party/PANDOC-LICENSE.md "$APP/Contents/Resources/vendor/licenses/PANDOC-LICENSE.md"
   sed "s/__VERSION__/$VERSION/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
-  cp assets/morphe_aurora.icns "$APP/Contents/Resources/AppIcon.icns"
+  cp assets/app-icon/morphe_aurora.icns "$APP/Contents/Resources/AppIcon.icns"
   chmod +x "$APP/Contents/MacOS/markd" "$APP/Contents/Resources/vendor/pandoc"
   codesign --force --deep --sign - "$APP" 2>/dev/null || true
   mkdir -p dist/dmg

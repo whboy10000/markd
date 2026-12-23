@@ -175,8 +175,8 @@ impl MarkdApp {
         self.stats_cache = st.stats;
         self.stats_at = std::time::Instant::now();
         self.stats.tick(self.stats_cache.words);
-        // 打开文章后，下一帧在编辑区右上角弹出「我的书签」小卡片（4.5s 后自动消失）。
-        self.bookmark_tip_pending = true;
+        // 「我的书签」浮卡只在「打开一篇有内容的文档」时由 open_file 触发；
+        // 新建空白标签、切换标签都不再弹出，避免空文档里冒出一张没用又干扰的书签卡。
         self.config.last_file = self
             .doc
             .path
@@ -292,9 +292,18 @@ impl MarkdApp {
             );
             return;
         }
+        let came_from_home = self.home || self.tabs.is_empty();
         match workspace::read(&path) {
             Ok(text) => {
                 self.home = false;
+                // 从首页（最近文档 / 快速打开）打开文章同样进入干净编辑视图：
+                // 上次会话留下的文件树侧栏不能跟着冒出来（大纲侧栏打开时保持不动）。
+                if came_from_home
+                    && self.side_tab == SideTab::Files
+                    && super::lifecycle::hide_file_tree_sidebar(&mut self.config)
+                {
+                    self.config.save();
+                }
                 self.push_recent(&path);
                 self.stash_active();
                 let doc = Document::open(text, Some(path.clone()));
@@ -319,6 +328,9 @@ impl MarkdApp {
                 });
                 let i = self.tabs.len() - 1;
                 self.load_tab(i);
+                // 有文章内容的文档打开/拖入时，下一帧在编辑区右上角弹出「我的书签」浮卡
+                // （4.5s 自动消失）；空文件不弹。
+                self.bookmark_tip_pending = !self.doc.source().trim().is_empty();
                 self.refresh_stats();
                 self.refresh_tree();
                 self.config.last_file = Some(path.to_string_lossy().to_string());
@@ -330,6 +342,10 @@ impl MarkdApp {
 
     /// 新建标签页：先在内存里建空白文档，Ctrl/Cmd+S 时才问保存路径。
     pub(super) fn new_document(&mut self) {
+        // 从首页（或还没有任何标签）点「新建」进入的是干净编辑视图：
+        // 上次会话残留的侧栏（尤其「文件」目录树）不能跟着冒出来，
+        // 导航窗格保持未选中，只有用户主动点它才展开大纲。
+        let came_from_home = self.home || self.tabs.is_empty();
         self.untitled_seq += 1;
         self.stash_active();
         let editor = EditorState {
@@ -351,6 +367,10 @@ impl MarkdApp {
         let i = self.tabs.len() - 1;
         self.load_tab(i);
         self.home = false;
+        if came_from_home && self.config.show_sidebar {
+            self.config.show_sidebar = false;
+            self.config.save();
+        }
         self.status = "已新建 Markdown 文档，Ctrl/Cmd+S 选择保存路径".to_string();
     }
 
@@ -668,6 +688,7 @@ impl MarkdApp {
             files: Vec::new(),
             loaded: false,
             picked: None,
+            search: String::new(),
             custom: String::new(),
             insert_node: false,
             focus_text: true,
@@ -706,7 +727,17 @@ impl MarkdApp {
             .as_deref()
             .map(crate::anchor::collect)
             .unwrap_or_default();
-        self.anchor_dialog.picked = None;
+        // 对齐参考页 anchorDlg：默认选中第一个标题（只有显式 <a id> 时选第一个锚点）。
+        self.anchor_dialog.picked = self
+            .anchor_dialog
+            .anchors
+            .iter()
+            .position(|a| !a.explicit)
+            .or(if self.anchor_dialog.anchors.is_empty() {
+                None
+            } else {
+                Some(0)
+            });
         self.anchor_dialog.loaded_file = file;
         self.anchor_dialog.loaded = true;
     }
@@ -751,7 +782,10 @@ impl MarkdApp {
         }
         // 自定义锚点可以顺手把节点写进本文：`<a id="…"></a>`，别的编辑器也认。
         let mut target = target;
-        if insert_node && file.is_none() && !custom.is_empty() {
+        let node_exists = !custom.is_empty()
+            && (self.doc.source().contains(&format!("id=\"{custom}\""))
+                || self.doc.source().contains(&format!("id='{custom}'")));
+        if insert_node && file.is_none() && !custom.is_empty() && !node_exists {
             let tag = format!("<a id=\"{custom}\"></a>");
             if !editor::insert_inline_tag(&mut self.doc, &mut self.editor, &tag) {
                 self.status = "锚点节点要插在有文字的地方：先点进段落、标题或列表".to_string();

@@ -445,6 +445,13 @@ fn toolbar_list_dropdown_applies_selected_prefix() {
             any_text(&shapes, section).is_some(),
             "切换「{label}」页签后应展示「{section}」分区"
         );
+        if label == "无序列表" {
+            assert!(
+                any_text(&shapes, "其他样式").is_none(),
+                "无序列表只保留预设样式，不再展示「其他样式」"
+            );
+            assert!(any_text(&shapes, "空心星形").is_some());
+        }
         let default_card = any_text(&shapes, "默认").expect("默认样式卡片");
         click(&ctx, &mut app, &mut frame, default_card);
         assert!(
@@ -492,8 +499,8 @@ fn toolbar_list_picker_applies_non_default_style_cards() {
             .iter()
             .filter_map(|cs| match &cs.shape {
                 egui::Shape::Rect(r)
-                    if (r.rect.width() - 88.0).abs() < 0.5
-                        && (r.rect.height() - 68.0).abs() < 0.5 =>
+                    if (r.rect.width() - 108.0).abs() < 0.5
+                        && (r.rect.height() - 86.0).abs() < 0.5 =>
                 {
                     Some(r.rect)
                 }
@@ -685,7 +692,17 @@ fn toolbar_insert_items_are_separate_boxes() {
         }
     }
 
-    let labels = ["表格", "分隔线", "内容提示", "脚注", "目录", "图片", "书签"];
+    let labels = [
+        "表格",
+        "分隔线",
+        "内容提示",
+        "脚注",
+        "目录",
+        "图片",
+        "书签",
+        "标签",
+        "表情",
+    ];
     let chart_labels = ["Mermaid", "架构图", "思维导图", "Git 图"];
 
     // 开始页不该出现这些展开项，也不该再有汇总的「插入」下拉。
@@ -875,13 +892,8 @@ fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
     click(&ctx, &mut app, &mut frame, tab);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert_eq!(app.toolbar_tab, ToolbarTab::View);
-    for label in [
-        "源码视图",
-        "专注视图",
-        "打字机视图",
-        "即时渲染视图",
-        "全屏显示",
-    ] {
+    for label in ["源码视图", "专注视图", "打字机视图", "即时视图", "全屏显示"]
+    {
         assert!(toolbox_text(&shapes, label), "视图页应有「{label}」盒子");
     }
 
@@ -963,13 +975,8 @@ fn toolbar_view_buttons_select_four_exclusive_modes() {
     app.toolbar_tab = ToolbarTab::View;
     let mut frame = eframe::Frame::_new_kittest();
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    for label in [
-        "源码视图",
-        "专注视图",
-        "打字机视图",
-        "即时渲染视图",
-        "全屏显示",
-    ] {
+    for label in ["源码视图", "专注视图", "打字机视图", "即时视图", "全屏显示"]
+    {
         assert!(label_pos(&shapes, label).is_some(), "视图页应有「{label}」");
     }
     assert_eq!(
@@ -998,7 +1005,7 @@ fn toolbar_view_buttons_select_four_exclusive_modes() {
     assert_eq!(app.current_view_mode(), ViewMode::Typewriter);
     assert!(app.config.typewriter);
 
-    let render = label_pos(&shapes, "即时渲染视图").unwrap();
+    let render = label_pos(&shapes, "即时视图").unwrap();
     click(&ctx, &mut app, &mut frame, render);
     assert_eq!(app.current_view_mode(), ViewMode::Render);
     assert!(!app.config.source_mode && !app.config.focus_mode && !app.config.typewriter);
@@ -1120,6 +1127,185 @@ fn toolbar_start_outline_box_toggles_sidebar() {
     let p = label_pos(&shapes, "导航窗格").expect("开始页应有「导航窗格」盒子");
     click(&ctx, &mut app, &mut frame, p);
     assert!(!app.config.show_sidebar, "再点「导航窗格」盒子应收起侧栏");
+}
+
+/// 「开始」选项卡的「折叠正文 / 展开正文」：位置在导航窗格与正文段落之间，
+/// 折叠后只留标题且正文源码不变，点单个标题展开对应章节，点展开正文全部恢复。
+#[test]
+fn toolbar_fold_body_titles_only_and_section_expand_work() {
+    use eframe::App as _;
+
+    fn frame_at(
+        ctx: &egui::Context,
+        app: &mut MarkdApp,
+        frame: &mut eframe::Frame,
+        t: f64,
+        events: Vec<egui::Event>,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 840.0),
+            )),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |root| {
+            let mut root = egui::Ui::new(
+                root.ctx().clone(),
+                egui::Id::new("body_fold_test_root"),
+                egui::UiBuilder::new(),
+            );
+            app.ui(&mut root, frame);
+        });
+        out.textures_delta.clear();
+        out.shapes
+    }
+
+    fn click_at(
+        ctx: &egui::Context,
+        app: &mut MarkdApp,
+        frame: &mut eframe::Frame,
+        t: f64,
+        p: egui::Pos2,
+    ) {
+        frame_at(ctx, app, frame, t, vec![egui::Event::PointerMoved(p)]);
+        frame_at(ctx, app, frame, t + 0.01, vec![pointer_button(p, true)]);
+        frame_at(ctx, app, frame, t + 0.02, vec![pointer_button(p, false)]);
+    }
+
+    fn advance(
+        ctx: &egui::Context,
+        app: &mut MarkdApp,
+        frame: &mut eframe::Frame,
+        t0: f64,
+        duration: f64,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let steps = 12;
+        let mut shapes = Vec::new();
+        for k in 1..=steps {
+            shapes = frame_at(
+                ctx,
+                app,
+                frame,
+                t0 + duration * (k as f64) / (steps as f64),
+                vec![],
+            );
+        }
+        shapes
+    }
+
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.visual_bounding_rect().center();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+    }
+
+    fn body_text_pos(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+                let r = t.visual_bounding_rect();
+                (r.top() > TOP_BARS_HEIGHT + 10.0).then_some(r.center())
+            }
+            _ => None,
+        })
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.config.show_sidebar = false;
+    app.config.show_outline = false;
+    let src = "# 第一章 总则\n\n第一章正文甲。\n\n## 子节说明\n\n子节正文乙。\n\n# 第二章 附录\n\n第二章正文丙。\n";
+    app.doc = Document::new(src, None);
+    app.editor.active = 0;
+    let mut frame = eframe::Frame::_new_kittest();
+
+    let shapes = advance(&ctx, &mut app, &mut frame, 0.0, 0.1);
+    let nav = label_pos(&shapes, "导航窗格").expect("应有导航窗格");
+    let fold = label_pos(&shapes, "折叠正文").expect("开始页应有「折叠正文」按钮");
+    let para = label_pos(&shapes, "正文段落").expect("应有正文段落");
+    assert!(
+        nav.x < fold.x && fold.x < para.x,
+        "顺序应为 导航窗格 → 折叠正文 → 正文段落"
+    );
+    assert!(
+        fold.x - nav.x < 85.0 && para.x - fold.x < 85.0,
+        "三个按钮应在同一胶囊组内相邻"
+    );
+    assert!(body_text_pos(&shapes, "第一章正文甲").is_some());
+
+    // 点击「折叠正文」→ 变成激活态「展开正文」，非标题内容隐藏。
+    click_at(&ctx, &mut app, &mut frame, 1.0, fold);
+    assert!(app.editor.body_fold.titles_only, "点击后应进入折叠正文态");
+    let folded_shapes = advance(&ctx, &mut app, &mut frame, 1.03, 0.8);
+    assert!(
+        label_pos(&folded_shapes, "展开正文").is_some(),
+        "折叠态按钮文案应为「展开正文」"
+    );
+    assert!(label_pos(&folded_shapes, "折叠正文").is_none());
+    assert!(
+        body_text_pos(&folded_shapes, "第一章 总则").is_some(),
+        "H1 标题应保留显示"
+    );
+    assert!(
+        body_text_pos(&folded_shapes, "子节说明").is_some(),
+        "H2 子标题也应保留显示"
+    );
+    assert!(body_text_pos(&folded_shapes, "第二章 附录").is_some());
+    assert!(
+        body_text_pos(&folded_shapes, "第一章正文甲").is_none(),
+        "折叠态正文不应画出"
+    );
+    assert!(body_text_pos(&folded_shapes, "子节正文乙").is_none());
+    assert!(body_text_pos(&folded_shapes, "第二章正文丙").is_none());
+    assert_eq!(
+        app.doc.source(),
+        src,
+        "折叠只影响视觉显示，绝不修改 Markdown 源码"
+    );
+
+    // 点击「子节说明」标题卡片：只展开该子节正文，不展开第一章正文和第二章正文。
+    let h2_text = body_text_pos(&folded_shapes, "子节说明").expect("子节标题在屏上");
+    // 特意点标题文字右侧的卡片留白区（正文列内、远离文字中心），验证整张卡片都可点。
+    let h2_pos = egui::pos2(h2_text.x + 260.0, h2_text.y);
+    click_at(&ctx, &mut app, &mut frame, 3.0, h2_pos);
+    let section_open_shapes = advance(&ctx, &mut app, &mut frame, 3.03, 0.8);
+    assert!(
+        body_text_pos(&section_open_shapes, "子节正文乙").is_some(),
+        "点击子节标题后应展开该节正文"
+    );
+    assert!(
+        body_text_pos(&section_open_shapes, "第一章正文甲").is_none(),
+        "章节外正文仍保持折叠"
+    );
+    assert!(body_text_pos(&section_open_shapes, "第二章正文丙").is_none());
+
+    // 再次点击同一标题 → 收起该节。
+    let h2_pos2 = body_text_pos(&section_open_shapes, "子节说明").unwrap();
+    click_at(&ctx, &mut app, &mut frame, 5.0, h2_pos2);
+    let section_closed_shapes = advance(&ctx, &mut app, &mut frame, 5.03, 0.8);
+    assert!(
+        body_text_pos(&section_closed_shapes, "子节正文乙").is_none(),
+        "再点标题应收起该节"
+    );
+
+    // 点击「展开正文」→ 全部正文恢复，按钮变回「折叠正文」，源码始终未动。
+    let expand_btn = label_pos(&section_closed_shapes, "展开正文").expect("展开正文按钮存在");
+    click_at(&ctx, &mut app, &mut frame, 7.0, expand_btn);
+    assert!(!app.editor.body_fold.titles_only);
+    let expanded_shapes = advance(&ctx, &mut app, &mut frame, 7.03, 0.8);
+    assert!(label_pos(&expanded_shapes, "折叠正文").is_some());
+    assert!(label_pos(&expanded_shapes, "展开正文").is_none());
+    assert!(body_text_pos(&expanded_shapes, "第一章正文甲").is_some());
+    assert!(body_text_pos(&expanded_shapes, "子节正文乙").is_some());
+    assert!(body_text_pos(&expanded_shapes, "第二章正文丙").is_some());
+    assert_eq!(app.doc.source(), src);
 }
 
 /// 选项卡行最右侧的折叠按钮：点一下收起下半工具区（工具条只剩 0.7 cm），再点展开。
@@ -1358,7 +1544,7 @@ fn toolbar_button_boxes_are_centered() {
         (left + right) * 0.5
     }
 
-    // 1280 宽：开始页 17 个盒子（含「高亮」「字体颜色」、列表下拉、大纲、AI助手）可能超出宽度；
+    // 1280 宽：开始页 18 个盒子（含「折叠正文」「高亮」「字体颜色」、列表下拉、大纲、AI助手）可能超出宽度；
     // 无论如何都只占一行，放不下时从左侧铺到右侧（横向滚动），放得下时整组居中。
     let ctx = egui::Context::default();
     let mut app = test_app();
@@ -1368,8 +1554,8 @@ fn toolbar_button_boxes_are_centered() {
     let rects = box_rects(&shapes);
     assert_bottom_gap(&rects, "开始页");
     assert!(
-        rects.len() <= 17,
-        "开始页最多 17 个盒子，实际 {}",
+        rects.len() <= 18,
+        "开始页最多 18 个盒子，实际 {}",
         rects.len()
     );
     let left = rects.iter().map(|r| r.left()).fold(f32::INFINITY, f32::min);
@@ -1403,8 +1589,8 @@ fn toolbar_button_boxes_are_centered() {
     let rects = box_rects(&shapes);
     assert_eq!(
         rects.len(),
-        17,
-        "宽窗口应画出开始页全部 17 个盒子，实际 {}",
+        18,
+        "宽窗口应画出开始页全部 18 个盒子，实际 {}",
         rects.len()
     );
     let start_center = center(&rects);
@@ -1413,15 +1599,15 @@ fn toolbar_button_boxes_are_centered() {
         "宽窗口里开始页盒子组应居中，实际中心 {start_center}"
     );
 
-    // 插入页 14 个盒子（4 个图表入口已迁到图表页），1280 宽下仍应居中。
+    // 插入页 16 个盒子（4 个图表入口已迁到图表页，新增「标签」「表情」占位），1280 宽下仍应居中。
     app.toolbar_tab = ToolbarTab::Insert;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let insert_rects = box_rects(&shapes);
     assert_bottom_gap(&insert_rects, "插入页");
     assert_eq!(
         insert_rects.len(),
-        14,
-        "插入页应有 14 个盒子，实际 {}",
+        16,
+        "插入页应有 16 个盒子，实际 {}",
         insert_rects.len()
     );
     let insert_center = center(&insert_rects);
@@ -2530,7 +2716,7 @@ fn toolbar_ai_tab_shows_four_grouped_capabilities() {
             "AI 页应画出「{label}」按钮"
         );
     }
-    // 4 个按钮共享一个胶囊（圆角 13、高 TOOLBOX_HEIGHT + 上下各 3pt 内边距）。
+    // 4 个按钮共享一个胶囊（圆角 14、高 TOOLBOX_HEIGHT + 上下各 3pt 内边距）。
     let capsule = shapes.iter().find(|cs| matches!(&cs.shape,
         egui::Shape::Rect(r) if r.corner_radius.nw == TOOL_GROUP_RADIUS
             && (r.rect.height() - (TOOLBOX_HEIGHT + 2.0 * TOOL_GROUP_PAD_Y)).abs() < 0.5
@@ -2709,6 +2895,149 @@ fn statusbar_theme_switch_pill_toggles_theme_and_label() {
     assert_eq!(app.theme.kind, ThemeKind::Light, "再点一次应切回浅色主题");
 }
 
+/// 状态栏新布局：「深色模式」紧跟在「打字机」后面、中间有一条竖分隔线，
+/// 不再放在最右侧；状态栏各图标线条不压字，各文字标签互不重叠。
+#[test]
+fn statusbar_theme_button_sits_after_typewriter_with_divider() {
+    fn walk(sh: &egui::Shape, texts: &mut Vec<(String, egui::Rect)>, lines: &mut Vec<egui::Rect>) {
+        match sh {
+            egui::Shape::Text(t) => {
+                texts.push((t.galley.text().to_owned(), t.visual_bounding_rect()));
+            }
+            egui::Shape::LineSegment { points, stroke } => {
+                let mut r = egui::Rect::from_two_pos(points[0], points[1]);
+                r = r.expand(stroke.width * 0.5);
+                lines.push(r);
+            }
+            egui::Shape::Path(line) => {
+                for seg in line.points.windows(2) {
+                    let mut r = egui::Rect::from_two_pos(seg[0], seg[1]);
+                    r = r.expand(line.stroke.width * 0.5);
+                    lines.push(r);
+                }
+            }
+            egui::Shape::Vec(v) => {
+                for c in v {
+                    walk(c, texts, lines);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.new_document();
+    app.home = false;
+    app.doc = Document::new("# 标题\n\n一段正文", None);
+    let mut frame = eframe::Frame::_new_kittest();
+
+    for dark in [false, true] {
+        if dark {
+            let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+            let mut texts = Vec::new();
+            let mut _lines = Vec::new();
+            for cs in &shapes {
+                walk(&cs.shape, &mut texts, &mut _lines);
+            }
+            let p = texts
+                .iter()
+                .find(|(t, _)| t == "深色模式")
+                .map(|(_, r)| r.center())
+                .unwrap();
+            for ev in [
+                vec![egui::Event::PointerMoved(p)],
+                vec![pointer_button(p, true)],
+                vec![pointer_button(p, false)],
+            ] {
+                run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+            }
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+
+        let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        let mut texts = Vec::new();
+        let mut lines = Vec::new();
+        for cs in &shapes {
+            walk(&cs.shape, &mut texts, &mut lines);
+        }
+        let bottom = ctx.content_rect().bottom();
+        texts.retain(|(_, r)| r.center().y > bottom - 45.0);
+        lines.retain(|r| r.center().y > bottom - 45.0);
+
+        let find = |label: &str| -> egui::Rect {
+            texts
+                .iter()
+                .find(|(t, _)| t == label)
+                .map(|(_, r)| *r)
+                .unwrap_or_else(|| panic!("dark={dark} 状态栏应有「{label}」文字"))
+        };
+        let src = find("源码");
+        let focus = find("专注");
+        let tw = find("打字机");
+        let theme_label = if dark { "浅色模式" } else { "深色模式" };
+        let th = find(theme_label);
+
+        assert!(
+            src.left() < focus.left() && focus.left() < tw.left() && tw.right() < th.left(),
+            "dark={dark} 左起顺序应为 源码 → 专注 → 打字机 → {theme_label}"
+        );
+        assert!(
+            th.left() - tw.right() < 75.0,
+            "dark={dark} 主题按钮应紧跟在打字机后面（间距 {}px 不应过大）",
+            th.left() - tw.right()
+        );
+        // 打字机与深色模式之间应有一条竖向细线（高 8~13px、宽 <2.5px）。
+        assert!(
+            lines.iter().any(|r| {
+                r.center().x > tw.right()
+                    && r.center().x < th.left()
+                    && r.height() > 8.0
+                    && r.height() < 14.0
+                    && r.width() < 2.5
+            }),
+            "dark={dark} 打字机与主题按钮之间应有竖分隔线"
+        );
+        // 最右侧应是统计信息而不是主题按钮。
+        let rightmost_text_left = texts
+            .iter()
+            .map(|(_, r)| r.right())
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            th.right() < rightmost_text_left - 100.0,
+            "dark={dark} 主题按钮不应再贴在状态栏最右侧"
+        );
+
+        // 文字标签互不重叠。
+        for (i, (_, a)) in texts.iter().enumerate() {
+            for (_, b) in texts.iter().skip(i + 1) {
+                let inter = a.intersect(*b);
+                assert!(
+                    inter.area() < 0.5,
+                    "dark={dark} 状态栏文字「{}」与「{}」重叠: {inter:?}",
+                    texts[i].0,
+                    texts
+                        .iter()
+                        .find(|(_, r)| r == b)
+                        .map(|(t, _)| t.as_str())
+                        .unwrap_or("")
+                );
+            }
+        }
+        // 图标线条（源码/专注/打字机左侧区域）不得伸进任何文字包围盒里。
+        for lr in &lines {
+            if lr.center().x < th.right() {
+                for (t, tr) in &texts {
+                    assert!(
+                        !lr.intersects(*tr),
+                        "dark={dark} 图标线条 {lr:?} 压到了文字「{t}」{tr:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// 工具条格式激活态跟随主编辑区光标：引用块里的加粗文字同时点亮
 /// 「引用」和「加粗」，光标移到普通文字后「加粗」熄灭。
 #[test]
@@ -2743,6 +3072,18 @@ fn toolbar_marks_current_quote_and_inline_format_following_caret() {
         ];
         shapes.iter().any(|cs| match &cs.shape {
             egui::Shape::Rect(r) => r.rect.intersects(rect) && primaries.contains(&r.fill),
+            egui::Shape::Mesh(m) => {
+                m.calc_bounds().intersects(rect)
+                    && m.vertices.iter().any(|v| {
+                        let [r0, g0, b0, _] = v.color.to_srgba_unmultiplied();
+                        primaries.iter().any(|c| {
+                            let [pr, pg, pb, _] = c.to_srgba_unmultiplied();
+                            (r0 as i16 - pr as i16).abs() <= 20
+                                && (g0 as i16 - pg as i16).abs() <= 20
+                                && (b0 as i16 - pb as i16).abs() <= 20
+                        })
+                    })
+            }
             _ => false,
         })
     }
@@ -2781,5 +3122,51 @@ fn toolbar_marks_current_quote_and_inline_format_following_caret() {
     assert!(
         !active_fill(&shapes, "斜体"),
         "光标在普通文字时斜体也应熄灭"
+    );
+}
+
+/// 「导航窗格」与「折叠正文」两个按钮的快捷键：Cmd/Ctrl+Shift+N 同样展开 / 收起
+/// 大纲侧栏，Cmd/Ctrl+Shift+T 同样切换整篇折叠正文——效果与点击工具条按钮一致，
+/// 且鼠标悬停提示里会标出这两个组合键。
+#[test]
+fn nav_pane_and_body_fold_shortcuts_toggle_like_toolbar_buttons() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("# 标题\n\n正文内容", None);
+    app.home = false;
+    app.config.show_sidebar = false;
+    app.config.show_outline = false;
+    app.side_tab = SideTab::Files;
+    let mut frame = eframe::Frame::_new_kittest();
+    let mods = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    let press = |k: egui::Key| {
+        vec![
+            egui::Event::ModifiersChanged(mods),
+            egui::Event::Key {
+                key: k,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: mods,
+            },
+        ]
+    };
+    run_real_frame(&ctx, &mut app, &mut frame, press(egui::Key::N));
+    assert!(
+        app.config.show_sidebar && app.side_tab == SideTab::Outline && app.config.show_outline,
+        "Cmd/Ctrl+Shift+N 应展开大纲侧栏"
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, press(egui::Key::N));
+    assert!(!app.config.show_sidebar, "再按 Cmd/Ctrl+Shift+N 应收起侧栏");
+
+    run_real_frame(&ctx, &mut app, &mut frame, press(egui::Key::T));
+    assert!(
+        app.editor.body_fold.titles_only,
+        "Cmd/Ctrl+Shift+T 应折叠正文（只留标题）"
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, press(egui::Key::T));
+    assert!(
+        !app.editor.body_fold.titles_only,
+        "再按 Cmd/Ctrl+Shift+T 应展开正文"
     );
 }

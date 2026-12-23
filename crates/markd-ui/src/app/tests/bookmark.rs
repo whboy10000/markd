@@ -59,3 +59,120 @@ fn bookmark_tip_shows_on_open_and_hides_after_timeout() {
     out.textures_delta.clear();
     assert!(app.bookmark_tip_until.is_none(), "4.5s 后浮卡应自动消失");
 }
+
+/// 书签浮卡只对「打开的、有内容的文档」弹出：
+/// 首页新建 / 标签栏新建空白标签不弹，打开有内容的文档（含拖入）弹，空文件不弹，切标签不弹。
+#[test]
+fn bookmark_tip_only_pops_for_opened_documents_with_content() {
+    let mut app = test_app();
+    // 1) 首页新建空白文档：不弹。
+    app.home = true;
+    app.new_document();
+    assert!(
+        !app.bookmark_tip_pending,
+        "首页新建空白文档不应弹出书签浮卡"
+    );
+    // 2) 标签栏新建按钮（同样走 new_document）：不弹。
+    app.new_document();
+    assert!(
+        !app.bookmark_tip_pending,
+        "标签栏新建空白标签不应弹出书签浮卡"
+    );
+
+    // 3) 切标签：不弹。
+    app.switch_tab(0);
+    assert!(!app.bookmark_tip_pending, "切换标签不应重新弹出书签浮卡");
+
+    let pid = std::process::id();
+    let filled = std::env::temp_dir().join(format!("markd-bm-filled-{pid}.md"));
+    let empty = std::env::temp_dir().join(format!("markd-bm-empty-{pid}.md"));
+    std::fs::write(&filled, "# 有内容的文档\n\n正文").unwrap();
+    std::fs::write(&empty, "").unwrap();
+
+    // 4) 打开有内容的文档：弹。
+    app.open_file(filled.clone());
+    assert!(app.bookmark_tip_pending, "打开有内容的文档应弹出书签浮卡");
+
+    // 5) 打开空文件：不弹。
+    app.bookmark_tip_pending = false;
+    app.open_file(empty.clone());
+    assert!(!app.bookmark_tip_pending, "打开空文件不应弹出书签浮卡");
+
+    let _ = std::fs::remove_file(&filled);
+    let _ = std::fs::remove_file(&empty);
+}
+
+fn shape_has_fill(shapes: &[egui::epaint::ClippedShape], fill: egui::Color32) -> bool {
+    shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::Rect(r) => r.fill == fill,
+        _ => false,
+    })
+}
+
+fn shape_has_stroke(shapes: &[egui::epaint::ClippedShape], stroke: egui::Color32) -> bool {
+    shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::Rect(r) => r.stroke.color == stroke,
+        _ => false,
+    })
+}
+
+/// 书签弹窗与卡片背景、强调色跟随主题：浅/深主题与自定义强调色都不出现旧暖橙色。
+#[test]
+fn bookmark_dialog_uses_theme_surface_and_accent() {
+    use crate::theme::{ColorOverrides, Theme, ThemeKind};
+
+    fn dialog_shapes(theme: Theme) -> Vec<egui::epaint::ClippedShape> {
+        let ctx = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut app = test_app();
+        app.home = false;
+        app.theme = theme;
+        app.doc = Document::new(
+            "第一段<a id=\"markd-bookmark-1\"></a>\n\n第二段<a id=\"markd-bookmark-2\"></a>",
+            None,
+        );
+        app.open_bookmark_dialog(Some("markd-bookmark-2".to_string()));
+        let mut shapes = Vec::new();
+        // 跑满 Window 淡入动画（默认约 0.2s），避免半透明预乘色干扰颜色断言。
+        for _ in 0..40 {
+            shapes = run_real_frame_ext(&ctx, &mut app, &mut frame, Vec::new()).0;
+        }
+        shapes
+            .into_iter()
+            .filter(|cs| !matches!(cs.shape, egui::Shape::Noop))
+            .collect()
+    }
+
+    for kind in [ThemeKind::Light, ThemeKind::Dark] {
+        let theme = Theme::get(kind);
+        let shapes = dialog_shapes(theme.clone());
+        assert!(shape_has_fill(&shapes, theme.bg), "卡片底色应等于 theme.bg");
+        assert!(
+            shape_has_fill(&shapes, theme.code_bg),
+            "当前位置内盒底色应等于 theme.code_bg"
+        );
+        assert!(
+            shape_has_stroke(&shapes, theme.accent),
+            "选中书签描边应使用主题强调色 theme.accent"
+        );
+        assert!(
+            !shape_has_fill(&shapes, egui::Color32::from_rgb(255, 252, 248)),
+            "浅色弹窗不应再出现旧奶油底色 #FFFCF8"
+        );
+    }
+
+    // 自定义强调色覆盖：弹窗描边随之切换为自定义色。
+    let purple = egui::Color32::from_rgb(139, 92, 246);
+    let theme = Theme::get_with_overrides(
+        ThemeKind::Light,
+        &ColorOverrides {
+            accent: Some([purple.r(), purple.g(), purple.b()]),
+            ..Default::default()
+        },
+    );
+    let shapes = dialog_shapes(theme);
+    assert!(
+        shape_has_stroke(&shapes, purple),
+        "自定义强调色应同步到书签选中态"
+    );
+}

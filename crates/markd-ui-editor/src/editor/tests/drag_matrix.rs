@@ -1136,3 +1136,283 @@ fn flick_drag_from_rendered_block_keeps_pressed_char() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// 用户反馈回归：多行段落拖选偶发漏掉前 1~3 个字 / 前几个字母看似没高亮，
+// 拖进段落尾部空格或行尾空白时更容易触发。
+// ---------------------------------------------------------------------------
+
+/// `PressHit` 的数学不变式：任何字符格 `cell`、任何终点 `(head_block, head_char)` 下，
+/// 同块终点产生的 `[min(anchor, head), max(anchor, head))` 区间恒包含 `cell`。
+#[test]
+fn press_hit_anchor_always_includes_pressed_cell() {
+    for len in [1usize, 2, 8, 40] {
+        for cell in 0..len {
+            for caret in [cell, (cell + 1).min(len)] {
+                let h = crate::editor::PressHit {
+                    block: 3,
+                    cell,
+                    caret,
+                };
+                for head in 0..=len {
+                    let a = h.anchor(head, len);
+                    let lo = a.min(head);
+                    let hi = a.max(head);
+                    assert!(
+                        lo <= cell && cell < hi,
+                        "len={len} cell={cell} head={head} 锚点 {a} 漏掉按下字符"
+                    );
+                }
+                // 跨块下方终点：锚取格左界 cell，必包含 cell。
+                let a_down = h.anchor_for(4, 0, len);
+                assert_eq!(a_down, cell);
+                // 跨块上方终点：锚取格右界 cell+1，区间 [head, a) 仍含 cell。
+                let a_up = h.anchor_for(2, 999, len);
+                assert_eq!(a_up, cell + 1);
+            }
+        }
+    }
+}
+
+/// 字符格 `ci`（galley 下标）的视觉中心点是否被 `sel_rects` 里的选区底色覆盖。
+fn char_covered_by_rects(rects: &[egui::Rect], o: egui::Pos2, g: &egui::Galley, ci: usize) -> bool {
+    let n = g.text().chars().count();
+    if ci >= n {
+        return false;
+    }
+    let r0 = g.pos_from_cursor(egui::text::CCursor::new(ci));
+    let r1 = g.pos_from_cursor(egui::text::CCursor::new(ci + 1));
+    let x0 = r0.center().x.min(r1.center().x);
+    let x1 = r0.center().x.max(r1.center().x);
+    let cx = o.x
+        + if x1 - x0 > 0.5 {
+            (x0 + x1) * 0.5
+        } else {
+            x0 + 1.0
+        };
+    let cy = o.y + r0.center().y;
+    rects.iter().any(|r| r.contains(egui::pos2(cx, cy)))
+}
+
+/// 用户的截图场景：从段落首字母 `P` 的格内各处按下，拖到段末 / 行尾空白 / 尾部空格。
+/// 无论是否活动块、段落有没有尾部空格，首字母 `Prompt` 必须 100% 进选区、
+/// 100% 被高亮底色覆盖，且选区不叠 `line_highlight` 造成某一行颜色更深。
+#[test]
+fn drag_from_first_char_covers_prompt_visually_with_trailing_spaces() {
+    let body = "Prompt Template 是LangChain中的一个概念，接收用户输入，递给LLM的信息即提示词prompt。在应用开发中，固定的提示词限制了模型的灵活性和适用范围。所以，prompt template 是一个模板化的字符串，你可以将变量插入到模板中，从而创建出不同的提示。";
+    for (label, tail) in [("plain", ""), ("trail3", "   ")] {
+        let src = format!("{body}{tail}\n\n无关尾段让活动块可变");
+        for is_active in [false, true] {
+            for frac in [0.15f32, 0.45, 0.85] {
+                for end_kind in 0..3 {
+                    let mut doc = Document::new(&src, None);
+                    let mut rig = Rig::new();
+                    let mut st = EditorState {
+                        active: if is_active { 0 } else { 2 },
+                        ..Default::default()
+                    };
+                    for _ in 0..2 {
+                        rig.frame(&mut doc, &mut st, vec![]);
+                    }
+                    let (o, g) = rig.galley(&mut doc, &mut st, 0).expect("段落可定位");
+                    let plain_len = doc.blocks[0].plain().chars().count();
+                    let from = pos_in_char(o, &g, 0, frac);
+                    let to = match end_kind {
+                        0 => char_pos(o, &g, plain_len.min(g.text().chars().count())),
+                        1 => {
+                            let lr = g.rows.last().unwrap();
+                            egui::pos2(
+                                o.x + lr.pos.x + lr.size.x + 30.0,
+                                o.y + lr.pos.y + lr.size.y * 0.5,
+                            )
+                        }
+                        _ => char_pos(
+                            o,
+                            &g,
+                            plain_len.saturating_sub(2).min(g.text().chars().count()),
+                        ),
+                    };
+                    let sel = drag_flick(&mut rig, &mut doc, &mut st, from, to, 5.0)
+                        .unwrap_or_else(|| panic!("{label} active={is_active} frac={frac} end={end_kind} 拖选应建立选区"));
+                    let n = norm(sel);
+                    let copied =
+                        crate::editor::selection::cross_sel_text(&doc, Some(n)).unwrap_or_default();
+                    assert_eq!(
+                        n.0, 0,
+                        "{label} active={is_active} frac={frac} end={end_kind} 起点块错: {n:?}"
+                    );
+                    assert_eq!(
+                        n.1, 0,
+                        "{label} active={is_active} frac={frac} end={end_kind} 漏掉段首字符: {n:?}"
+                    );
+                    assert!(
+                        copied.starts_with("Prompt Template"),
+                        "{label} active={is_active} frac={frac} end={end_kind} 复制文本开头不对: {copied:?}"
+                    );
+                    if end_kind != 2 {
+                        assert!(
+                            copied.trim_end().ends_with('。'),
+                            "{label} active={is_active} frac={frac} end={end_kind} 段末未选到: {copied:?}"
+                        );
+                    }
+                    let plain_chars: Vec<char> = doc.blocks[0].plain().chars().collect();
+                    let sel_slice: String = plain_chars[n.1.min(plain_len)..n.3.min(plain_len)]
+                        .iter()
+                        .collect();
+                    assert_eq!(
+                        copied, sel_slice,
+                        "{label} active={is_active} 逻辑选区与 cross_sel 字符区间必须逐字一致"
+                    );
+
+                    // 视觉层：逻辑选区内每一个非空白字（含 Prompt Template 全部字母）
+                    // 下方都必须铺了选区底色——一个都不能漏。
+                    let rects = rig.sel_rects(&mut doc, &mut st);
+                    for ci in n.1.min(plain_len)..n.3.min(plain_len) {
+                        if plain_chars[ci].is_whitespace() {
+                            continue;
+                        }
+                        assert!(
+                            char_covered_by_rects(&rects, o, &g, ci),
+                            "{label} active={is_active} frac={frac} end={end_kind} 字符 {:?}({ci}) 下方没有选区高亮矩形",
+                            plain_chars[ci]
+                        );
+                    }
+                    // 当前行高亮不能叠在选区上面把某一行染成另一种蓝。
+                    let lh_rects =
+                        rig.sel_rects_color(&mut doc, &mut st, rig.theme.line_highlight());
+                    for lr in &lh_rects {
+                        assert!(
+                            !rects.iter().any(|sr| sr.intersects(*lr)),
+                            "line_highlight {lr:?} 叠在了选区高亮上"
+                        );
+                    }
+                    // 最后一行的选区右缘必须停在「该行最后一个被选中字符」的右边界，
+                    // 不能甩到行带右缘（约 755px）之外把后面几百像素空白都涂蓝。
+                    let lr = g.rows.last().unwrap();
+                    let last_row_mid_y = o.y + lr.pos.y + lr.size.y * 0.5;
+                    // 最后一行选区覆盖的字符下标上限（plain 与 galley 此处逐字一致）。
+                    let last_hi = if n.1 > 0 {
+                        n.1.min(plain_len)
+                    } else {
+                        n.3.min(plain_len)
+                    };
+                    let hi_buf = last_hi.min(g.text().chars().count());
+                    let expected_last_right =
+                        o.x + g.pos_from_cursor(egui::text::CCursor::new(hi_buf)).left();
+                    let max_last_right = rects
+                        .iter()
+                        .filter(|r| r.contains(egui::pos2(o.x + 2.0, last_row_mid_y)))
+                        .map(|r| r.right())
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    if last_hi >= plain_len - 1 || end_kind == 1 {
+                        assert!(
+                            max_last_right <= expected_last_right + 2.0,
+                            "{label} active={is_active} 最后一行底色右缘 {max_last_right} 超出最后选中字右界 {expected_last_right}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 按下首字右半边，稍微往右拖进下一个字左半边（插入点曾与 caret 相同）：
+/// 修复前会产生零长度选区 (0,1,0,1) 把 `P` 漏掉。
+#[test]
+fn short_drag_from_right_half_of_first_char_selects_it() {
+    let src = "Prompt Template 是一个模板化的字符串，用于测试短距离拖选。\n\n第二段";
+    for is_active in [false, true] {
+        let mut doc = Document::new(src, None);
+        let mut rig = Rig::new();
+        let mut st = EditorState {
+            active: if is_active { 0 } else { 1 },
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            rig.frame(&mut doc, &mut st, vec![]);
+        }
+        let (o, g) = rig.galley(&mut doc, &mut st, 0).unwrap();
+        // 按下 `P`（index 0）的 0.8 处，终点落在 `r`（index 1）的 0.3 处——
+        // 该处 cursor_from_pos 插入点恰好仍是 1（与按下 caret 相同）。
+        let from = pos_in_char(o, &g, 0, 0.8);
+        let end = pos_in_char(o, &g, 1, 0.3);
+        // 先向右多走一段跨过拖拽阈值，再落回终点，保证不被当成单击。
+        let mid = egui::pos2(from.x + 18.0, from.y);
+        let way = [from, mid, end];
+        let sel = rig.drag(&mut doc, &mut st, &way).expect("应产生选区");
+        let n = norm(sel);
+        assert!(
+            n.1 == 0 && n.3 >= 1,
+            "active={is_active} 首字 P 应被选中，实际 {n:?}"
+        );
+        assert!(
+            cross_sel_text_starts(&doc, sel, "P"),
+            "active={is_active} 复制应以 P 开头"
+        );
+        let rects = rig.sel_rects(&mut doc, &mut st);
+        assert!(
+            char_covered_by_rects(&rects, o, &g, 0),
+            "首字 P 下方应有高亮"
+        );
+    }
+}
+
+fn cross_sel_text_starts(doc: &Document, sel: (usize, usize, usize, usize), prefix: &str) -> bool {
+    crate::editor::selection::cross_sel_text(doc, Some(sel))
+        .unwrap_or_default()
+        .starts_with(prefix)
+}
+
+/// 起拖后反向折返：先往右拖出一段、再拖回按下点左侧、再拖向右侧，
+/// 按下的那个字在整个过程中始终留在选区内。
+#[test]
+fn reversal_drag_never_drops_pressed_char() {
+    let src = "Prompt Template 是 LangChain 中的一个概念，测试往返拖选不会漏掉按下的字。\n\n尾段";
+    for press_idx in [1usize, 4, 7] {
+        for is_active in [false, true] {
+            let mut doc = Document::new(src, None);
+            let mut rig = Rig::new();
+            let mut st = EditorState {
+                active: if is_active { 0 } else { 2 },
+                ..Default::default()
+            };
+            for _ in 0..2 {
+                rig.frame(&mut doc, &mut st, vec![]);
+            }
+            let (o, g) = rig.galley(&mut doc, &mut st, 0).unwrap();
+            let press_p = pos_in_char(o, &g, press_idx, 0.5);
+            let right_p = char_pos(o, &g, 22);
+            let left_p = char_pos(o, &g, 0);
+            let right2_p = char_pos(o, &g, 30);
+            // 按下 → 右拖 → 折返拖回左端 → 再右拖超过按点，全程不松鼠标。
+            let btn = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            rig.frame(
+                &mut doc,
+                &mut st,
+                vec![egui::Event::PointerMoved(press_p), btn(press_p, true)],
+            );
+            for seg in [(press_p, right_p), (right_p, left_p), (left_p, right2_p)] {
+                for p in path(seg.0, seg.1, 8.0) {
+                    rig.frame(&mut doc, &mut st, vec![egui::Event::PointerMoved(p)]);
+                    let sel = st.cross_sel.expect("拖动中应有跨块选区");
+                    let (s, sc, _e, ec) = if (sel.0, sel.1) <= (sel.2, sel.3) {
+                        (sel.0, sel.1, sel.2, sel.3)
+                    } else {
+                        (sel.2, sel.3, sel.0, sel.1)
+                    };
+                    assert_eq!(s, 0);
+                    assert!(
+                        sc <= press_idx && press_idx < ec,
+                        "press_idx={press_idx} is_active={is_active} 折返途中按点字符漏选：{sel:?}"
+                    );
+                }
+            }
+            rig.frame(&mut doc, &mut st, vec![btn(right2_p, false)]);
+        }
+    }
+}

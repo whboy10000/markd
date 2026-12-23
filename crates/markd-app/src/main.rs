@@ -11,7 +11,7 @@ use std::path::PathBuf;
 /// 把图标编进二进制：Windows / Linux 的任务栏图标直接用它，
 /// macOS 的 Dock 图标仍只认 .app 包里的 AppIcon.icns（系统不支持从可执行文件取图标）。
 fn app_icon() -> egui::IconData {
-    let bytes = include_bytes!("../../../assets/icon.png");
+    let bytes = include_bytes!("../../../assets/app-icon/icon.png");
     match image::load_from_memory(bytes) {
         Ok(img) => {
             let img = img.to_rgba8();

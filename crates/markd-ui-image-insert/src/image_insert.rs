@@ -124,7 +124,8 @@ pub fn from_clipboard(
     let (w, h) = (size[0], size[1]);
     let mut buf = Vec::with_capacity(w * h * 4);
     for p in pixels {
-        buf.extend_from_slice(&[p.r(), p.g(), p.b(), p.a()]);
+        // Color32 是预乘 alpha；写进 PNG 前要还原为非预乘 RGBA，否则半透明像素会发黑。
+        buf.extend_from_slice(&p.to_srgba_unmultiplied());
     }
     let rgba = image::RgbaImage::from_raw(w as u32, h as u32, buf).ok_or_else(|| {
         std::io::Error::new(

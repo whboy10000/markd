@@ -428,7 +428,8 @@ fn line_numbers_match_the_source_after_culling() {
     }
 }
 
-/// 一键回到顶部请求：视口直接回到文档第一行，且不改活动块/光标。
+/// 一键回到顶部请求：视口走一段平滑滚动回到文档第一行（中间帧有中间偏移，不是瞬移），
+/// 且不改活动块/光标。
 #[test]
 fn scroll_to_top_request_returns_to_first_line() {
     let mut v = View::new(&list_doc(400, |_| "正文".to_string()));
@@ -438,9 +439,21 @@ fn scroll_to_top_request_returns_to_first_line() {
     v.jump_to(300, "条目 300");
     v.state.active = 300;
     assert!(v.state.scroll_offset > 100.0, "前提：应已滚到文档中后段");
+    let before = v.state.scroll_offset;
     v.state.scroll_to_top_req = true;
-    let _ = v.frame(vec![], 0.0);
-    let texts = v.frame(vec![], 0.0);
+    let mut mid_seen = false;
+    let mut texts = Vec::new();
+    for _ in 0..50 {
+        texts = v.frame(vec![], 0.0);
+        let off = v.state.scroll_offset;
+        if off > 1.0 && off < before - 1.0 {
+            mid_seen = true;
+        }
+    }
+    assert!(
+        mid_seen,
+        "回到顶部应是平滑滚动（中间帧出现中间偏移），不是一帧瞬移：before={before}"
+    );
     assert!(
         rect_of(&texts, "条目 0").is_some(),
         "回到顶部后应能重新看到第一行"
@@ -452,4 +465,43 @@ fn scroll_to_top_request_returns_to_first_line() {
     );
     assert_eq!(v.state.active, 300, "回到顶部只动视口，不应改活动块");
     assert!(!v.state.scroll_to_top_req, "请求用一次就应清掉");
+    assert!(
+        v.state.scroll_anim.is_none(),
+        "动画结束后应清掉 scroll_anim"
+    );
+}
+
+/// 前往结尾请求：平滑滚动到 `content_h - viewport_h`，且不改活动块。
+#[test]
+fn scroll_to_bottom_request_reaches_the_end_smoothly() {
+    let mut v = View::new(&list_doc(400, |_| "正文".to_string()));
+    for _ in 0..3 {
+        v.frame(vec![], 0.0);
+    }
+    assert!(v.state.scroll_offset < 1.0, "前提：初始在文档开头");
+    v.state.scroll_to_bottom_req = true;
+    let mut mid_seen = false;
+    let mut texts = Vec::new();
+    for _ in 0..50 {
+        texts = v.frame(vec![], 0.0);
+        let off = v.state.scroll_offset;
+        if off > 1.0 && off + v.state.scroll_viewport_h < v.state.scroll_content_h - 1.0 {
+            mid_seen = true;
+        }
+    }
+    assert!(mid_seen, "前往结尾应是平滑滚动，不是一帧瞬移");
+    let reached =
+        v.state.scroll_offset + v.state.scroll_viewport_h >= v.state.scroll_content_h - 2.0;
+    assert!(
+        reached && v.state.scroll_offset > 100.0,
+        "应滚动到文档末尾：offset={} viewport={} content={}",
+        v.state.scroll_offset,
+        v.state.scroll_viewport_h,
+        v.state.scroll_content_h
+    );
+    assert!(
+        rect_of(&texts, "条目 399").is_some(),
+        "到达末尾后应能看到最后一条"
+    );
+    assert!(!v.state.scroll_to_bottom_req, "请求用一次就应清掉");
 }

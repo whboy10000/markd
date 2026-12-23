@@ -5,6 +5,7 @@ use super::*;
 mod annotation;
 mod job;
 mod link;
+mod tag;
 mod widget;
 
 pub use self::annotation::{
@@ -12,4 +13,4 @@ pub use self::annotation::{
     show_annotation_tip,
 };
 pub use self::widget::*;
-pub use self::{job::*, link::*};
+pub use self::{job::*, link::*, tag::*};

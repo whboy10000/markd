@@ -1,7 +1,7 @@
 //! 工具条参考图标：直接复用参考页 `markdown-toolbar.html` 的 SVG 图标定义，
 //! 由 Rust 侧的轻量路径解析器转成 egui/glow 的矢量折线绘制。
 //!
-//! 仅用于「开始 / 插入 / 视图」三个选项卡，其余选项卡仍走原有 `toolbar_icon`。
+//! 用于「开始 / 插入 / 高级（行内代码/代码块/代码组）/ 视图」等选项卡，其余图标仍走原有 `toolbar_icon`。
 
 use egui::text::LayoutJob;
 use egui::text::TextFormat;
@@ -14,18 +14,38 @@ const ICON_BOX: f32 = 20.0;
 const VIEW_BOX: f32 = 24.0;
 const STROKE_W: f32 = 2.0;
 
+/// 下划线按钮 U 图标底线的颜色（设置 → 编辑器 →「下划线颜色」）。
+/// 存在 egui Context 的临时数据里：设置页改色 → `apply_config` 写入 → 下一帧
+/// 工具条图标立刻按新颜色重画，形成实时预览。
+pub(super) fn underline_accent(ctx: &egui::Context) -> Color32 {
+    ctx.data(|d| d.get_temp::<Color32>(egui::Id::unique("markd_underline_accent")))
+        .unwrap_or(Color32::from_rgb(0x11, 0x18, 0x27))
+}
+
+/// 写入下划线图标的底线颜色（同时请求重绘让工具条立刻同步）。
+pub(super) fn set_underline_accent(ctx: &egui::Context, color: Color32) {
+    let changed = underline_accent(ctx) != color;
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("markd_underline_accent"), color));
+    // 只在颜色真的变化时请求重绘：这个方法每帧都会同步一次，不能每帧都催重绘。
+    if changed {
+        ctx.request_repaint();
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Op {
     /// 一段描边折线；`closed` 表示路径以 `Z/z` 闭合或来自矩形。
     Path { points: Vec<Pos2>, closed: bool },
-    /// `<circle>`：描边圆。
-    Circle { center: Pos2, r: f32 },
+    /// `<circle>`：描边圆；`filled` 表示 `fill="currentColor" stroke="none"` 的实心圆。
+    Circle { center: Pos2, r: f32, filled: bool },
 }
 
 /// 参考页里三个选项卡用到的全部 SVG 图标（`I.xxx` 原样拷贝）。
 fn svg_source(name: &str) -> Option<&'static str> {
     Some(match name {
         "nav" => r#"<path d="M4 6h16M4 12h16M4 18h10"/>"#,
+        "fold_titles" => r#"<path d="m7 14 5-5 5 5"/><path d="m7 19 5-5 5 5"/>"#,
+        "fold_titles_open" => r#"<path d="m7 10 5 5 5-5"/><path d="m7 5 5 5 5-5"/>"#,
         "high" => {
             r#"<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>"#
         }
@@ -46,6 +66,9 @@ fn svg_source(name: &str) -> Option<&'static str> {
             r#"<circle cx="12" cy="5" r="2.5"/><path d="M12 7.5V21M5 12H2a10 10 0 0 0 20 0h-3"/>"#
         }
         "bookmark" => r#"<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>"#,
+        "emoji" => {
+            r#"<circle cx="12" cy="12" r="9"/><path d="M8.4 14.2c.9 1.4 2.1 2.2 3.6 2.2s2.7-.8 3.6-2.2"/><circle cx="9.2" cy="9.6" r="1" fill="currentColor" stroke="none"/><circle cx="14.8" cy="9.6" r="1" fill="currentColor" stroke="none"/>"#
+        }
         "video" => {
             r#"<rect x="2" y="5" width="14" height="14" rx="2"/><path d="M16 10l5-3v10l-5-3z"/>"#
         }
@@ -59,6 +82,12 @@ fn svg_source(name: &str) -> Option<&'static str> {
         "newline" => r#"<polyline points="9 10 4 15 9 20"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/>"#,
         "comment" => r#"<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>"#,
         "code" => r#"<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>"#,
+        "code_block" => {
+            r#"<rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="9 9 7 12 9 15"/><polyline points="15 9 17 12 15 15"/>"#
+        }
+        "code_group" => {
+            r#"<rect x="7" y="7" width="14" height="14" rx="2"/><path d="M3 17V5a2 2 0 0 1 2-2h12"/>"#
+        }
         "alert" => r#"<circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/>"#,
         "focus" => {
             r#"<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M16 21h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>"#
@@ -127,7 +156,20 @@ fn paint_text_or_svg(painter: &egui::Painter, rect: Rect, fg: Color32, short: &s
         "h5" => text("H5", 18.0, false, false, false, 0.0),
         "h6" => text("H6", 18.0, false, false, false, 0.0),
         "b" => text("B", 18.0, false, false, false, 0.0),
-        "u" => text("U", 18.0, false, true, false, 0.0),
+        "u" => {
+            // 参考页下划线图标：U 本体用前景色，底线单独用设置里的下划线颜色
+            // （`stroke-width:2.3`），换色后工具栏 U 图标底线同步变色。
+            let body = parsed_icon("__u_body", r#"<path d="M7 4.5v6.7a5 5 0 0 0 10 0V4.5"/>"#);
+            let line = parsed_icon("__u_line", r#"<path d="M6.4 19.2h11.2"/>"#);
+            paint_geometry_w(painter, icon_box, fg, &body, STROKE_W);
+            paint_geometry_w(
+                painter,
+                icon_box,
+                underline_accent(painter.ctx()),
+                &line,
+                2.3,
+            );
+        }
         "i" => text("I", 18.0, true, false, false, 0.0),
         "s" => text("S", 18.0, false, false, true, 0.0),
         "color" => {
@@ -145,6 +187,23 @@ fn paint_text_or_svg(painter: &egui::Painter, rect: Rect, fg: Color32, short: &s
         }
         "fn" => text("FN", 13.0, false, false, false, 0.0),
         "toc" => text("TOC", 11.0, false, false, false, 0.5),
+        "tag" => {
+            // 参考页标签按钮图标：等宽粗体 `[[]]`（11.5px, 字距 -0.6, 字重 800）。
+            let mut job = LayoutJob::default();
+            job.append(
+                "[[]]",
+                0.0,
+                TextFormat {
+                    font_id: FontId::new(11.5, FontFamily::Name("markd-code-bold".into())),
+                    color: fg,
+                    extra_letter_spacing: -0.6,
+                    ..Default::default()
+                },
+            );
+            let galley = painter.layout_job(job);
+            let pos = Align2::CENTER_CENTER.align_size_within_rect(galley.size(), icon_box).min;
+            painter.galley(pos, galley, fg);
+        }
         _ => {
             let Some(src) = svg_source(short) else {
                 return false;
@@ -172,9 +231,26 @@ fn parsed_icon(name: &str, src: &'static str) -> Arc<Vec<Op>> {
 }
 
 fn paint_geometry(painter: &egui::Painter, box_rect: Rect, fg: Color32, ops: &[Op]) {
+    paint_geometry_w(painter, box_rect, fg, ops, STROKE_W);
+}
+
+fn paint_geometry_w(
+    painter: &egui::Painter,
+    box_rect: Rect,
+    fg: Color32,
+    ops: &[Op],
+    stroke_w: f32,
+) {
+    // 把 20×20 图标框左缘对齐到物理像素边界：横平竖直的笔画落在整像素行/列上，不发虚。
+    let ppp = painter.ctx().pixels_per_point().max(0.1);
+    let origin = Pos2::new(
+        (box_rect.min.x * ppp).round() / ppp,
+        (box_rect.min.y * ppp).round() / ppp,
+    );
+    let box_rect = Rect::from_min_size(origin, box_rect.size());
     let s = ICON_BOX / VIEW_BOX;
     let map = |p: Pos2| Pos2::new(box_rect.left() + p.x * s, box_rect.top() + p.y * s);
-    let stroke = Stroke::new(STROKE_W * s, fg);
+    let stroke = Stroke::new(stroke_w * s, fg);
     for op in ops {
         match op {
             Op::Path { points, closed } => {
@@ -211,8 +287,12 @@ fn paint_geometry(painter: &egui::Painter, box_rect: Rect, fg: Color32, ops: &[O
                 }
                 painter.add(egui::Shape::line(pts, stroke));
             }
-            Op::Circle { center, r } => {
-                painter.circle_stroke(map(*center), r * s, stroke);
+            Op::Circle { center, r, filled } => {
+                if *filled {
+                    painter.circle_filled(map(*center), r * s, fg);
+                } else {
+                    painter.circle_stroke(map(*center), r * s, stroke);
+                }
             }
         }
     }
@@ -250,9 +330,12 @@ fn parse_svg(src: &str) -> Vec<Op> {
                 let cy = attr_num(tag, "cy").unwrap_or(0.0);
                 let r = attr_num(tag, "r").unwrap_or(0.0);
                 if r > 0.0 {
+                    let filled =
+                        tag.contains("fill=\"currentColor\"") && tag.contains("stroke=\"none\"");
                     ops.push(Op::Circle {
                         center: Pos2::new(cx, cy),
                         r,
+                        filled,
                     });
                 }
             }
@@ -710,7 +793,10 @@ mod tests {
             "newline",
             "comment",
             "code",
+            "code_block",
+            "code_group",
             "alert",
+            "emoji",
             "focus",
             "typewriter",
             "eye",
@@ -728,7 +814,7 @@ mod tests {
                             "{name} 出现非有限坐标"
                         );
                     }
-                    Op::Circle { center, r } => {
+                    Op::Circle { center, r, .. } => {
                         assert!(center.x.is_finite() && center.y.is_finite() && *r > 0.0);
                     }
                 }

@@ -2,7 +2,7 @@
 
 //! 工作区文件系统：目录扫描、Markdown 读写、配置持久化、路径解析。
 
-use markd_core_theme::theme::{ColorOverrides, ThemeKind};
+use markd_core_theme::theme::{ColorOverrides, HeadingStyle, ThemeKind, default_heading_styles};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -23,16 +23,28 @@ pub enum Language {
     #[default]
     #[serde(alias = "zh-CN")]
     ZhCn,
+    #[serde(alias = "zh-TW", alias = "zh-Hant")]
+    ZhTw,
     En,
+    #[serde(alias = "ja", alias = "ja-JP")]
+    Ja,
 }
 
 impl Language {
-    pub const ALL: [Language; 2] = [Language::ZhCn, Language::En];
+    /// 下拉里的显示顺序，对齐参考页：简体中文 / 繁體中文 / English / 日本語。
+    pub const ALL: [Language; 4] = [
+        Language::ZhCn,
+        Language::ZhTw,
+        Language::En,
+        Language::Ja,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Language::ZhCn => "简体中文",
+            Language::ZhTw => "繁體中文",
             Language::En => "English",
+            Language::Ja => "日本語",
         }
     }
 }
@@ -139,6 +151,9 @@ pub struct Config {
     /// 编辑区上方的格式工具条；首次启动默认隐藏，可在偏好设置中打开。
     #[serde(default = "default_true")]
     pub show_toolbar: bool,
+    /// 紧凑工具栏：减小按钮/分组间距，一屏显示更多工具。
+    #[serde(default)]
+    pub compact_toolbar: bool,
     /// 编辑区是否显示行号（源码模式整栏行号 + 混合模式逐块行号）。
     #[serde(default = "default_show_line_numbers")]
     pub show_line_numbers: bool,
@@ -211,6 +226,9 @@ pub struct Config {
     pub auto_number_heading: bool,
     #[serde(default)]
     pub confirm_on_exit: bool,
+    /// H1–H6 用户标题样式：只影响编辑器渲染，不写入 Markdown 源文。
+    #[serde(default = "default_heading_styles")]
+    pub heading_styles: [HeadingStyle; 6],
 
     /// 用户设置的思维导图默认样式：存一整行 `@style ...` 文本。
     /// None 表示未设置，新建导图时用系统默认样式。
@@ -320,10 +338,29 @@ pub struct Config {
     /// 用户对主题颜色的覆盖；每项 None 表示跟随当前主题默认色。
     #[serde(default)]
     pub color_overrides: ColorOverrides,
+    /// 下划线命令的默认颜色（`#rrggbb`）；工具栏 U 图标底线与写出时的
+    /// `<u style="text-decoration-color:…">` 都取它。默认黑色。
+    #[serde(default = "default_underline_color")]
+    pub underline_color: String,
+    /// Emoji 弹窗上次选中的肤色档位（0 = 默认，1..=5 = 浅→深）。
+    #[serde(default)]
+    pub emoji_tone: u8,
+    /// Emoji 弹窗「最近使用」列表（原始 Unicode 表情，新的在前，上限 24）。
+    #[serde(default)]
+    pub emoji_recent: Vec<String>,
+    /// 标签弹窗上次选中的背景色（`violet` / `none` / `custom:#rrggbb`）。
+    #[serde(default = "default_tag_color")]
+    pub tag_color: String,
 }
 
 fn default_true() -> bool {
     true
+}
+fn default_underline_color() -> String {
+    "#111827".to_string()
+}
+fn default_tag_color() -> String {
+    "violet".to_string()
 }
 fn default_tab_size() -> usize {
     2
@@ -382,6 +419,7 @@ impl Default for Config {
             ai_panel_width: 340.0,
             show_workspace_bar: false,
             show_toolbar: false,
+            compact_toolbar: false,
             show_line_numbers: false,
             auto_pair: true,
             tab_size: 2,
@@ -411,6 +449,7 @@ impl Default for Config {
             footnote_enabled: true,
             auto_number_heading: false,
             confirm_on_exit: false,
+            heading_styles: default_heading_styles(),
             mindmap_default_style: None,
             git_graph_window_pos: None,
             git_graph_window_size: None,
@@ -448,11 +487,21 @@ impl Default for Config {
             image_host_cos_secret_id: String::new(),
             image_host_cos_secret_key: String::new(),
             color_overrides: ColorOverrides::default(),
+            underline_color: default_underline_color(),
+            emoji_tone: 0,
+            emoji_recent: Vec::new(),
+            tag_color: default_tag_color(),
         }
     }
 }
 
 impl Config {
+    /// 规整后的下划线默认颜色（`#rrggbb` 小写，非法值回落到默认黑色）。
+    pub fn underline_color_hex(&self) -> String {
+        markd_core_ast::ast::normalize_hex_color(&self.underline_color)
+            .unwrap_or_else(default_underline_color)
+    }
+
     /// 手动选主题档位的唯一入口：菜单、命令面板、设置页都走这里。
     /// 选了具体档位就不可能还在「跟随系统」，一起清掉，避免两个字段互相盖。
     pub fn set_theme(&mut self, kind: ThemeKind) {

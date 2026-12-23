@@ -98,10 +98,10 @@ fn paint_button(ui: &mut Ui, icons: &mut IconCache, size: Vec2) -> egui::Respons
             );
         }
 
-        // 内容整体居中：24pt 图标区 + 10pt 间距 + 11pt 标签（与 markd-ui app/paint.rs 一致）。
-        let icon_height = 24.0_f32;
+        // 内容整体居中：21pt 图标区 + 6pt 间距 + 11pt 标签（与 markd-ui app/paint.rs 一致）。
+        let icon_height = 21.0_f32;
         let label_size = 11.0_f32;
-        let gap = 10.0_f32;
+        let gap = 6.0_f32;
         let total = icon_height + gap + label_size;
         let top = draw_rect.center().y - total * 0.5;
         let icon_center = egui::pos2(draw_rect.center().x, top + icon_height * 0.5);

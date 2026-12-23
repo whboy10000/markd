@@ -234,7 +234,7 @@ impl MarkdApp {
     }
 
     /// 三种上传入口共用的配置校验：没选平台 / 配置不全时只提示，不启动线程。
-    fn image_host_for_upload(
+    pub(super) fn image_host_for_upload(
         &mut self,
         ctx: &egui::Context,
     ) -> Option<crate::image_host::ImageHostConfig> {
@@ -726,12 +726,13 @@ fn collect_image_urls(inl: &crate::ast::Inline, out: &mut Vec<String>) {
     use crate::ast::Inline;
     match inl {
         Inline::Image { url, .. } => out.push(url.clone()),
-        Inline::Strong(v)
-        | Inline::Emph(v)
-        | Inline::Strike(v)
-        | Inline::Underline(v)
-        | Inline::Highlight(v) => {
+        Inline::Strong(v) | Inline::Emph(v) | Inline::Strike(v) | Inline::Highlight(v) => {
             for i in v {
+                collect_image_urls(i, out);
+            }
+        }
+        Inline::Underline { content, .. } => {
+            for i in content {
                 collect_image_urls(i, out);
             }
         }

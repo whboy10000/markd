@@ -21,6 +21,7 @@ use egui::{self, Id, Key, Sense, TextEdit};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+mod body_fold;
 mod commands;
 mod edit_kind;
 mod folds;
@@ -36,7 +37,7 @@ mod view;
 
 pub use self::edit_kind::*;
 pub use self::{
-    commands::*, folds::*, inline_ops::*, layout::BlockLayout, selection::*,
+    body_fold::BodyFold, commands::*, folds::*, inline_ops::*, layout::BlockLayout, selection::*,
     source_mode::SourceCache, table::*, view::*,
 };
 use self::{source_mode::*, text::*};
@@ -57,18 +58,29 @@ pub struct PressHit {
 }
 
 impl PressHit {
-    /// 拖选锚点：`head` 是当前拖动端点（所见文本下标），`len` 是本块文字长度。
+    /// 拖选锚点：`head` 是本块当前拖动端点的插入点（所见文本下标），`len` 是本块文字长度。
     ///
-    /// 往右拖就把按下那个字算进来（取格左界），往左拖同样算进来（取格右界）。
-    /// 端点还停在按下点（还没真正拖动）时保持零长度，单击不会莫名选中一个字。
+    /// 往右拖（`head` 越过字符格左界）取格左界，往左拖取格右界——任意 `head` 下
+    /// 选区都严格包含按下的那个字符格 `[cell, cell+1)`，绝不会在按下点附近因
+    /// 插入点 `caret` 相等而塌成零长度漏掉首字。
     pub fn anchor(&self, head: usize, len: usize) -> usize {
-        if head == self.caret {
-            self.caret.min(len)
-        } else if head > self.caret {
-            self.cell.min(len)
-        } else {
-            (self.cell + 1).min(len)
+        self.anchor_for(self.block, head, len)
+    }
+
+    /// 跨块版本：终点在 `(head_block, head_char)` 时锚点应取的位置。
+    ///
+    /// 锚点每次由「按下字符格 + 当前终点」直接算出，不依赖上一帧锚点：
+    /// 拖出去再反向拖回时，锚点会自动换到字符格的另一侧，按下那个字始终留在选区里。
+    pub fn anchor_for(&self, head_block: usize, head_char: usize, len: usize) -> usize {
+        if self.cell >= len {
+            return len;
         }
+        let rightward = if head_block != self.block {
+            head_block > self.block
+        } else {
+            head_char > self.cell
+        };
+        if rightward { self.cell } else { self.cell + 1 }
     }
 }
 
@@ -79,12 +91,27 @@ pub struct EditorState {
     pub scroll_req: Option<usize>,
     /// true = 把目标块对齐到视口顶部（大纲跳转）；false = 只做最小滚动（新建/换行）。
     pub scroll_top: bool,
-    /// 一键回到文档开头：由主编辑区右下角按钮置位，下一帧滚动区直接把纵向偏移归零。
-    /// 不改 `active` / 光标，只动视口；用一次就清。
+    /// 一键回到文档开头：由主编辑区右下角按钮置位，下一帧滚动区开始一段平滑滚动把
+    /// 纵向偏移归零。不改 `active` / 光标，只动视口；用一次就清。
     pub scroll_to_top_req: bool,
+    /// 一键前往文档结尾：与 `scroll_to_top_req` 对称，主编辑区右上角按钮置位，
+    /// 下一帧滚动区开始平滑滚动到文档末尾（`scroll_content_h - scroll_viewport_h`）。
+    pub scroll_to_bottom_req: bool,
+    /// 平滑滚动动画（回到开头 / 前往结尾）。`Some` 时滚动区每帧按
+    /// [`EditorState::scroll_anim_offset`] 施加偏移，模拟浏览器 `scrollTo({behavior:'smooth'})`。
+    pub scroll_anim: Option<ScrollAnim>,
+    /// 平滑滚动期间「实际偏移与动画期望值对不上」的连续帧数（见 [`Self::settle_scroll_anim`]）。
+    pub scroll_anim_stall: u8,
+    /// 上一帧编辑区滚动区的可视高度 / 内容总高（pt），用于计算「前往结尾」的目标偏移。
+    pub scroll_viewport_h: f32,
+    pub scroll_content_h: f32,
     /// 上一帧编辑区滚动区的实际偏移（y）。排版表算的是内容坐标，视口位置只有
     /// ScrollArea 知道；回归测试靠它区分「视口真的滚了」和「块高变了导致的排版位移」。
     pub scroll_offset: f32,
+    /// 悬浮层（主编辑区角落的跳转按钮等）当帧占用的可点击矩形（屏幕坐标）。
+    /// 空白点击 / 右键菜单 / 折叠标题点击这些**几何判定**不走 egui 命中测试，
+    /// 靠它避开悬浮层，免得点按钮时同时把光标甩到文档末尾。
+    pub pointer_guard: Option<egui::Rect>,
     pub last_cursor: usize,
     pub sel: Option<(usize, usize)>,
     /// 表格刚成为活动块时要聚焦的单元格：(行, 列)，用一次就清。
@@ -152,6 +179,8 @@ pub struct EditorState {
     pub code_group_tab: HashMap<usize, usize>,
     /// 块高/行号排版表：主绘制循环靠它只排版视口内的块。
     pub layout: BlockLayout,
+    /// 「折叠正文」总览模式状态（只保留标题显示与单章节动态展开，不改正文内容，也不持久化到 folds.json）。
+    pub body_fold: BodyFold,
     /// 源码模式的整篇派生数据（源码串、行首表、最长行宽度），按文档修订号失效。
     pub source: SourceCache,
     /// 悬浮滚动条最近一次活动的时间（egui 时钟秒）：滚轮、触控板滑动、滚动偏移变化
@@ -162,10 +191,121 @@ pub struct EditorState {
     pub scrollbar_seen_offset: Option<egui::Vec2>,
 }
 
+/// 平滑滚动的时长（秒）：与参考页按钮「正在回到开头 / 正在前往结尾」的点击窗口
+///（720ms）和箭头跳动动画（580ms）同一节奏，滚完时点击窗口还没结束。
+pub const SCROLL_ANIM_DURATION: f64 = 0.46;
+
+/// 平滑滚动的动画状态：`from` → `to`（纵向偏移，pt），从 `start`（egui 时钟秒）起
+/// 用 CSS `cubic-bezier(.22, 1, .36, 1)` 推进 `dur` 秒。
+#[derive(Clone, Copy, Debug)]
+pub struct ScrollAnim {
+    pub from: f32,
+    pub to: f32,
+    pub start: f64,
+    pub dur: f64,
+}
+
+/// CSS `cubic-bezier(x1, y1, x2, y2)` 求值：先反解 `x(t) == x` 的参数 `t`，再取 `y(t)`。
+/// 允许 `y` 超出 `[0, 1]`（弹簧回弹曲线，如 `.34, 1.56, .64, 1`）；`x1` / `x2` 必须在
+/// `[0, 1]` 内，保证 `x(t)` 在 `[0, 1]` 上单调、反解唯一，做 Newton 迭代。
+pub fn cubic_bezier_ease(x: f32, c: (f32, f32, f32, f32)) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    let (x1, y1, x2, y2) = (c.0 as f64, c.1 as f64, c.2 as f64, c.3 as f64);
+    let cx =
+        |t: f64| 3.0 * (1.0 - t).powi(2) * t * x1 + 3.0 * (1.0 - t) * t.powi(2) * x2 + t * t * t;
+    let cy =
+        |t: f64| 3.0 * (1.0 - t).powi(2) * t * y1 + 3.0 * (1.0 - t) * t.powi(2) * y2 + t * t * t;
+    let mut t = x as f64;
+    for _ in 0..8 {
+        let err = cx(t) - x as f64;
+        if err.abs() < 1e-7 {
+            return cy(t) as f32;
+        }
+        let dt = 1e-5;
+        let deriv = (cx((t + dt).min(1.0)) - cx((t - dt).max(0.0))) / 2.0 / dt;
+        if deriv.abs() < 1e-7 {
+            break;
+        }
+        t = (t - err / deriv).clamp(0.0, 1.0);
+    }
+    cy(t) as f32
+}
+
+/// 滚动动画缓动：CSS `cubic-bezier(.22, 1, .36, 1)`（与大纲折叠 / 箭头跳动同一条曲线）。
+pub fn scroll_ease(x: f32) -> f32 {
+    cubic_bezier_ease(x, (0.22, 1.0, 0.36, 1.0))
+}
+
 impl EditorState {
     /// 代码组块当前显示的标签下标（没有记录时为 0）。
     pub fn group_tab(&self, idx: usize) -> usize {
         self.code_group_tab.get(&idx).copied().unwrap_or(0)
+    }
+
+    /// 开始一段平滑滚动到纵向偏移 `to`（pt）。起点取上一帧的实际滚动偏移；
+    /// 已经在目标附近（< 1pt）就不起动画。
+    pub fn start_scroll_anim(&mut self, now: f64, to: f32) {
+        let from = self.scroll_offset;
+        let to = to.max(0.0);
+        if (to - from).abs() < 1.0 {
+            self.scroll_anim = None;
+            return;
+        }
+        self.scroll_anim = Some(ScrollAnim {
+            from,
+            to,
+            start: now,
+            dur: SCROLL_ANIM_DURATION,
+        });
+        self.scroll_anim_stall = 0;
+    }
+
+    /// 程序化平滑滚动接管前调用：把指定 ScrollArea 的持久化状态清回默认。
+    ///
+    /// `ScrollArea` 自己的 `offset_target`（egui 内置滚动动画）与惯性速度是在 begin 之后
+    /// 才参与偏移计算的，会盖掉 `vertical_scroll_offset`；不清掉的话「刚滚完就点回到开头」
+    /// 会被上一轮滚轮残留的动画拖住。
+    pub fn reset_scroll_area(&mut self, ui: &egui::Ui, ctx: &egui::Context, salt: &'static str) {
+        let id = ui.make_persistent_id(egui::IdSalt::new(salt));
+        egui::scroll_area::State::default().store(ctx, id);
+    }
+
+    /// 滚动区展示完本帧后调用（`scroll_offset` 已更新为本帧实际值）。
+    ///
+    /// 期望偏移和实际偏移对不上时不能立刻停动画：egui ScrollArea 自己残留的滚轮惯性 /
+    /// `offset_target` 动画会在一两帧内盖掉 `vertical_scroll_offset`（滚动后马上点
+    /// 「回到开头」就会撞上），那是瞬态。连续 3 帧仍对不上才是真的被夹住 / 用户拖了
+    /// 滚动条，这时停动画交还控制权。
+    pub fn settle_scroll_anim(&mut self, want: Option<f32>) {
+        match want {
+            Some(w) if (self.scroll_offset - w).abs() > 2.0 => {
+                self.scroll_anim_stall = self.scroll_anim_stall.saturating_add(1);
+                if self.scroll_anim_stall >= 3 {
+                    self.scroll_anim = None;
+                    self.scroll_anim_stall = 0;
+                }
+            }
+            _ => self.scroll_anim_stall = 0,
+        }
+    }
+
+    /// 当前帧动画应该施加的滚动偏移；不在动画中返回 `None`，到点那一帧返回终点并结束动画。
+    pub fn scroll_anim_offset(&mut self, now: f64) -> Option<f32> {
+        let anim = self.scroll_anim?;
+        let p = ((now - anim.start) / anim.dur) as f32;
+        if p >= 1.0 {
+            self.scroll_anim = None;
+            return Some(anim.to);
+        }
+        if p <= 0.0 {
+            return Some(anim.from);
+        }
+        Some(anim.from + (anim.to - anim.from) * scroll_ease(p))
     }
 }
 

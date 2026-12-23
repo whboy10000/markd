@@ -1,1 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path fill="#42a5f5" d="m14 10-4 3.5L6 10H4v12h4v-6l2 2 2-2v6h4V10zm12 6v-6h-4v6h-4l6 8 6-8z"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <defs>
+    <linearGradient id="purpleGrad" gradientUnits="userSpaceOnUse" x1="6.5" y1="16" x2="26.2" y2="16">
+      <stop offset="0%" stop-color="#473CCF"/>
+      <stop offset="26%" stop-color="#6D3BE4"/>
+      <stop offset="50%" stop-color="#8F46F1"/>
+      <stop offset="74%" stop-color="#B053F6"/>
+      <stop offset="100%" stop-color="#E046EF"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="28" height="28" rx="8.5" fill="#FFFFFF"/>
+  <path d="M6.5 20.5L6.5 12.25Q6.5 11.5 6.97 12.08L10.34 16.19Q11 17 11.66 16.19L15.03 12.08Q15.5 11.5 15.5 12.25L15.5 20.5M19.8 17.5L22.47 20.17Q23 20.7 23.53 20.17L26.2 17.5M23 11.5V19.8" fill="none" stroke="url(#purpleGrad)" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

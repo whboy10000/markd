@@ -2,6 +2,18 @@
 
 use super::*;
 
+/// 打开文档时把左侧「文件」目录树侧栏收起（只改内存里的配置，返回是否改过，由调用方决定是否落盘）。
+/// 约定：打开一篇文章进入的是干净编辑视图，文件目录树不能自动冒出来；
+/// 只有用户显式点「导航窗格 / 工作空间 / 侧栏开关」才显示。
+pub(super) fn hide_file_tree_sidebar(config: &mut Config) -> bool {
+    if config.show_sidebar {
+        config.show_sidebar = false;
+        true
+    } else {
+        false
+    }
+}
+
 impl MarkdApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>) -> Self {
         // 首次启动（还没有配置文件）：不显示文件/大纲侧栏，直接进整个编辑区。
@@ -23,6 +35,7 @@ impl MarkdApp {
         // 代码字体与正文同字号：此前乘 0.84 让源码模式明显比正文小，用户反馈后统一。
         theme.mono = config.font_size;
         theme.line_height = config.line_height.clamp(1.0, 2.4);
+        theme.heading_styles = config.heading_styles.clone();
         theme.apply(&cc.egui_ctx);
         // 放宽「点击」判定：鼠标/触控板轻微抖动（默认 6px）、按得稍久（默认 0.8s）
         // 都会被当成拖动，表现就是工具条按钮「点一次没反应、要点两次」。
@@ -49,6 +62,12 @@ impl MarkdApp {
                 None
             }
         });
+        // 打开文档启动（命令行指定 / 恢复上次文件）一律进入干净的编辑视图：
+        // 绝不能把「文件」目录树侧栏带出来（用户此前明确要求打开文章时隐藏文件目录）。
+        // 文件树只在用户显式点「导航窗格 / 工作空间 / 侧栏开关」时才显示。
+        if initial.is_some() && hide_file_tree_sidebar(&mut config) {
+            config.save();
+        }
         let start_file = initial.clone();
         // 首次启动直接给一个空白文档，不再停在首页欢迎页。
         let open_blank = first_run && start_file.is_none();
@@ -122,6 +141,7 @@ impl MarkdApp {
             config,
             theme,
             editor: EditorState::default(),
+            jump_buttons: Default::default(),
             images: ImageCache::new(),
             icons: crate::icons::IconCache::default(),
             home_tree_root: root.clone(),
@@ -144,6 +164,7 @@ impl MarkdApp {
             new_tag_input: String::new(),
             home_tags_expanded: true,
             home_cloud_expanded: true,
+            home_nav_groups: [true, false, false],
             home_cloud_sub: 0,
             home_tag_filter: None,
             home_nav: 0,
@@ -174,6 +195,8 @@ impl MarkdApp {
             mindmap_dialog: MindMapDialog::default(),
             git_graph_dialog: GitGraphDialog::default(),
             font_color_dialog: FontColorDialog::default(),
+            emoji_picker: emoji_picker::EmojiPickerState::default(),
+            tag_pop: tag_pop::TagPopState::default(),
             comment_dialog: CommentDialog::default(),
             pandoc_dialog: PandocExportDialog::default(),
             file_downloads: Vec::new(),
@@ -249,6 +272,7 @@ impl MarkdApp {
         // 与初始化路径一致：代码字体与正文同字号（见文件开头的说明）。
         self.theme.mono = self.config.font_size;
         self.theme.line_height = self.config.line_height.clamp(1.0, 2.4);
+        self.theme.heading_styles = self.config.heading_styles.clone();
         self.theme_dirty = true;
     }
 
@@ -268,6 +292,13 @@ impl MarkdApp {
         ctx.set_zoom_factor(self.config.ui_scale.clamp(0.8, 1.6));
         self.editor.tab_size = self.config.tab_size.max(1);
         self.editor.auto_pair = self.config.auto_pair;
+        // 下划线按钮 U 图标的底线颜色跟着设置走。
+        let rgb = crate::ast::parse_hex_rgb(&self.config.underline_color_hex())
+            .unwrap_or([0x11, 0x18, 0x27]);
+        super::toolbar_reference_icons::set_underline_accent(
+            ctx,
+            egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+        );
     }
 
     pub(super) fn on_changed(&mut self) {

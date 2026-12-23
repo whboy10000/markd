@@ -799,7 +799,11 @@ fn line_break_without_clicked_paragraph_is_refused() {
 fn whole_line_style_keeps_caret_visual_position() {
     for (cmd, open) in [
         (Command::Bold, "**"),
-        (Command::Underline, "<u>"),
+        // 下划线命令按设置里的默认颜色写出带 style 的标签（默认黑色 #111827）。
+        (
+            Command::Underline,
+            "<u style=\"text-decoration-color:#111827\">",
+        ),
         (Command::Italic, "<em>"),
         (Command::Strike, "~~"),
     ] {
@@ -1392,5 +1396,30 @@ fn ctrl_a_in_source_mode_highlights_blank_line_full_width() {
             .iter()
             .any(|(r, c)| { *c == app.theme.selection && r.width() > 100.0 && r.height() >= 8.0 }),
         "源码模式全选后空白行应有整行宽的选区底色: {rects:?}"
+    );
+}
+
+/// 设置里的「下划线颜色」：改色后 `apply_config` 把新颜色写进工具栏 U 图标底线；
+/// 下划线命令按该颜色写出 `<u style="text-decoration-color:#rrggbb">`。
+#[test]
+fn underline_command_uses_configured_color_and_updates_toolbar_accent() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.config.underline_color = "#EF4444".to_string();
+    app.apply_config(&ctx);
+    assert_eq!(
+        crate::app::toolbar_reference_icons::underline_accent(&ctx),
+        egui::Color32::from_rgb(0xef, 0x44, 0x44),
+        "工具栏 U 图标底线应跟随设置里的下划线颜色"
+    );
+    app.doc = Document::new("红色下划线", None);
+    app.home = false;
+    app.editor.active = 0;
+    app.editor.sel = Some((0, 5));
+    app.execute(Command::Underline, &ctx);
+    assert_eq!(
+        app.doc.source(),
+        r##"<u style="text-decoration-color:#ef4444">红色下划线</u>"##,
+        "下划线命令要写设置里选中的颜色（小写 hex）"
     );
 }

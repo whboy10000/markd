@@ -415,7 +415,7 @@ fn callout_panel(
                     })
                     .inner;
                 ui.add_space(3.0);
-                let body = text_response(ui, content, theme, theme.body, color, false, env, idx);
+                let body = text_response(ui, content, theme, theme.body, color, false, env, idx, None);
                 ui.add_space(2.0);
                 title.union(body)
             })
@@ -453,15 +453,17 @@ pub fn render_block(
                 // 标题上下留白：尽量紧凑，且与编辑态（标题无额外留白）接近，
                 // 否则进出编辑时整块会跳动。之前 8/6px 让 H1–H3 行距明显偏大。
                 ui.add_space(if *level <= 2 { 3.0 } else { 2.0 });
+                let style = theme.heading_style(*level).clone();
                 let r = text_response(
                     ui,
                     content,
                     theme,
-                    theme.heading_size(*level),
+                    style.size,
                     theme.heading,
-                    true,
+                    style.bold,
                     env,
                     idx,
+                    Some(&style),
                 );
                 ui.add_space(3.0);
                 r
@@ -530,7 +532,7 @@ pub fn render_block(
                 if let Some((url, label, kind)) = attachment_of(content) {
                     return file_panel(ui, theme, env, idx, url, &label, kind);
                 }
-                text_response(ui, content, theme, theme.body, color, false, env, idx)
+                text_response(ui, content, theme, theme.body, color, false, env, idx, None)
             }
             Block::Div { tag, content, .. } => {
                 // 提示框是 `> [!WARNING]` / `> [!TIP]` 解析出来的特殊 Div，先按语义画。
@@ -550,7 +552,7 @@ pub fn render_block(
                     .corner_radius(6.0)
                     .inner_margin(st.padding_px.unwrap_or(10.0))
                     .show(ui, |ui| {
-                        text_response(ui, content, theme, theme.body, color, false, env, idx)
+                        text_response(ui, content, theme, theme.body, color, false, env, idx, None)
                     })
                     .inner
             }
@@ -561,7 +563,7 @@ pub fn render_block(
                     // 拿到文字实际高度后再补画竖线，软换行后的每一行都能被竖线贯穿。
                     ui.add_space(11.0);
                     let resp =
-                        text_response(ui, content, theme, theme.body, theme.quote, true, env, idx);
+                        text_response(ui, content, theme, theme.body, theme.quote, true, env, idx, None);
                     let r = resp.rect;
                     ui.painter().rect_filled(
                         Rect::from_min_max(
@@ -637,7 +639,7 @@ pub fn render_block(
                             }
                         }
                     }
-                    text_response(ui, &item.content, theme, theme.body, color, false, env, idx)
+                    text_response(ui, &item.content, theme, theme.body, color, false, env, idx, None)
                 })
                 .inner
             }
@@ -1506,6 +1508,7 @@ pub fn render_block(
                         false,
                         env,
                         idx,
+                        None,
                     )
                 })
                 .inner

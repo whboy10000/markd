@@ -570,6 +570,46 @@ fn home_view_only_has_actions_search_and_recent_table() {
             )
         })
     };
+    let center_in = |shapes: &[egui::epaint::ClippedShape], text: &str| -> egui::Pos2 {
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == text && t.pos.y > TITLEBAR_HEIGHT => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("侧栏应渲染「{text}」"))
+    };
+    let click_sidebar_text =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            let _ = run_real_frame_ext(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
+            let _ = run_real_frame_ext(ctx, app, frame, vec![pointer_button(p, true)]);
+            let _ = run_real_frame_ext(ctx, app, frame, vec![pointer_button(p, false)]);
+            run_real_frame_ext(ctx, app, frame, vec![]).0
+        };
+    let scroll_sidebar = |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame| {
+        let mut shapes = Vec::new();
+        for _ in 0..12 {
+            let (next, _) = run_real_frame_ext(
+                ctx,
+                app,
+                frame,
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(80.0, 420.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -300.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+            shapes = next;
+        }
+        shapes
+    };
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     for text in [
         "新建",
@@ -597,52 +637,70 @@ fn home_view_only_has_actions_search_and_recent_table() {
         "最近",
         "星标",
         "共享",
+        // 三个可折叠分组头默认都在（位置默认展开，云盘/本地默认折叠）。
         "位置",
         "云盘",
+        "本地",
+    ] {
+        assert!(has_in(&shapes, text), "主界面应渲染「{text}」");
+    }
+    // 云盘/本地默认折叠：子项与默认标签都不渲染，只露出分组头。
+    for text in [
+        "我的云文档",
+        "知识库",
+        "我的设备",
+        "标签",
+        "回收站",
+        "桌面",
+        "文稿",
+        "红色",
+        "橙色",
+    ] {
+        assert!(!has_in(&shapes, text), "默认折叠分组里的「{text}」不应渲染");
+    }
+
+    // 点「云盘」分组头展开：只展开云盘，本地仍保持折叠。
+    let p = center_in(&shapes, "云盘");
+    let mut shapes = click_sidebar_text(&ctx, &mut app, &mut frame, p);
+    assert_eq!(
+        app.home_nav_groups,
+        [true, true, false],
+        "点击「云盘」分组头应只展开云盘分组"
+    );
+
+    // 展开后导航变长，滚到底部检查后续导航项与默认标签。
+    shapes = scroll_sidebar(&ctx, &mut app, &mut frame);
+    for text in [
         "我的云文档",
         "知识库",
         "我的设备",
         "标签",
         "红色",
         "橙色",
-        // 云文件分组展开后导航变长，黄色/绿色与后面的条目滚到视口内再断言。
-    ] {
-        assert!(has_in(&shapes, text), "主界面应渲染「{text}」");
-    }
-    // 分组增多后底部条目可能需要滚动才能露出。
-    let mut shapes = shapes;
-    for _ in 0..12 {
-        let (next, _) = run_real_frame_ext(
-            &ctx,
-            &mut app,
-            &mut frame,
-            vec![
-                egui::Event::PointerMoved(egui::pos2(80.0, 420.0)),
-                egui::Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: egui::vec2(0.0, -300.0),
-                    phase: egui::TouchPhase::Move,
-                    source: egui::MouseWheelSource::Wheel,
-                    modifiers: Default::default(),
-                },
-            ],
-        );
-        shapes = next;
-    }
-    for text in [
         "黄色",
         "绿色",
         "蓝色",
         "灰色",
-        "本地",
-        "桌面",
         "回收站",
-        "文稿",
+        "本地",
     ] {
         assert!(
             has_in(&shapes, text),
             "滚动后应渲染当前视口外的导航项或默认标签「{text}」"
         );
+    }
+
+    // 点「本地」分组头展开：桌面/文稿出现。
+    let p = center_in(&shapes, "本地");
+    let mut shapes = click_sidebar_text(&ctx, &mut app, &mut frame, p);
+    assert_eq!(
+        app.home_nav_groups,
+        [true, true, true],
+        "点击「本地」分组头应展开本地分组"
+    );
+    shapes = scroll_sidebar(&ctx, &mut app, &mut frame);
+    for text in ["桌面", "文稿"] {
+        assert!(has_in(&shapes, text), "展开本地后应渲染「{text}」");
     }
     for text in ["个人中心", "选项"] {
         assert!(!has_in(&shapes, text), "侧栏底部不应再显示「{text}」");
@@ -1710,9 +1768,10 @@ fn editor_card_shares_bottom_line_with_statusbar() {
     );
 }
 
-/// 左侧大纲卡片与主编辑区卡片的相邻边框应重合为同一条线，不再留 2pt 缝隙。
+/// 左侧大纲圆角卡片：左缘贴住窗口左边（左边框即窗口左缘）、上下与工具条/状态栏
+/// 及主编辑区卡片齐平（描边咬合成同一条线）、右缘与主编辑区之间只留极小间隙（约 3pt）。
 #[test]
-fn sidebar_and_editor_share_border_line() {
+fn outline_sidebar_is_rounded_card_with_margin() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -1758,14 +1817,161 @@ fn sidebar_and_editor_share_border_line() {
         .expect("应画出主编辑区卡片");
     let gap = editor.rect.left() - sidebar.rect.right();
     assert!(
-        (gap + 1.0).abs() < 0.01,
-        "大纲与主编辑区边框应完全重合为一条线（编辑区左缘外移 1pt），实际 gap={gap}"
+        (0.5..=4.5).contains(&gap),
+        "大纲卡片与主编辑区之间只留极小间隙（约 3pt），实际 gap={gap}"
     );
     assert!(
-        sidebar.rect.left().abs() < 0.5,
-        "大纲卡片左侧边线应与窗口左侧边框重合，实际 left={}",
-        sidebar.rect.left()
+        sidebar.rect.left() <= 1.0 && sidebar.corner_radius.nw >= 10,
+        "大纲圆角卡片左缘应贴住窗口左边且四角圆润，实际 left={} r={:?}",
+        sidebar.rect.left(),
+        sidebar.corner_radius
     );
+    assert!(
+        (sidebar.rect.top() - editor.rect.top()).abs() < 0.01
+            && (sidebar.rect.bottom() - editor.rect.bottom()).abs() < 0.01,
+        "大纲卡片上/下缘应与主编辑区齐平（与工具条、状态栏描边咬合），sidebar={:?} editor={:?}",
+        sidebar.rect,
+        editor.rect
+    );
+}
+
+/// 大纲头部图标点击后：一键折叠全部子标题并进入渐变激活态，再次点击展开全部；
+/// 侧栏本身绝不折叠成窄栏，标题「文档大纲」与完整宽度始终保持，外框为圆角卡片。
+#[test]
+fn outline_collapse_all_button_toggles_headings_not_sidebar() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new(
+        "# Alpha\n\n正文\n\n## SubA1\n\n### DeepA\n\n## SubA2\n\n# Beta\n\n## SubB1",
+        None,
+    );
+    app.outline = app.doc.outline();
+    app.config.show_sidebar = true;
+    app.config.show_outline = true;
+    app.side_tab = SideTab::Outline;
+    app.config.show_toolbar = true;
+    app.outline_folded.clear();
+    for _ in 0..45 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    let sidebar_frame = |shapes: &[egui::epaint::ClippedShape]| -> egui::epaint::RectShape {
+        shapes
+            .iter()
+            .rev()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r)
+                    if r.stroke.width > 0.5
+                        && r.rect.height() > 300.0
+                        && r.rect.width() < 600.0
+                        && r.rect.left() < 20.0 =>
+                {
+                    Some(r.clone())
+                }
+                _ => None,
+            })
+            .expect("应找到圆角大纲侧栏外框")
+    };
+    let title_pos = |shapes: &[egui::epaint::ClippedShape]| -> Option<egui::Pos2> {
+        shapes.iter().rev().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "文档大纲" => {
+                Some(t.pos + t.galley.rect.size() * 0.5)
+            }
+            _ => None,
+        })
+    };
+    let (s_right, s_top, s_bot) = {
+        let r =
+            sidebar_frame(&run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]).0).rect;
+        (r.right() - 2.0, r.top() + 44.0, r.bottom() - 44.0)
+    };
+    let list_has_text = |shapes: &[egui::epaint::ClippedShape], needle: &str| -> bool {
+        shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == needle => {
+                let r = egui::Rect::from_min_size(t.pos, t.galley.size());
+                let c = r.center();
+                c.x > 0.0
+                    && c.x < s_right
+                    && c.y > s_top
+                    && c.y < s_bot
+                    && cs.clip_rect.contains_rect(r)
+            }
+            _ => false,
+        })
+    };
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let sframe = sidebar_frame(&shapes);
+    let full_rect = sframe.rect;
+    assert!(full_rect.width() > 180.0);
+    assert!(
+        sframe.corner_radius.nw >= 10 && sframe.corner_radius.ne >= 10,
+        "大纲侧栏外框应为圆角盒子，实际 {:?}",
+        sframe.corner_radius
+    );
+    let tpos = title_pos(&shapes).expect("应画出「文档大纲」标题");
+    let title_left = tpos.x - title_pos_galley_w(&shapes) * 0.5;
+    let icon_c = egui::pos2(title_left - 9.0 - 13.5, tpos.y);
+    assert!(list_has_text(&shapes, "SubA1"), "初始子标题应显示");
+
+    let do_click = |app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+        run_real_frame_stable_ext(&ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
+        for pressed in [true, false] {
+            run_real_frame_stable_ext(
+                &ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }],
+            );
+        }
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(12));
+            run_real_frame_stable_ext(&ctx, app, frame, vec![]);
+        }
+    };
+
+    do_click(&mut app, &mut frame, icon_c);
+    assert!(sidebar::all_outline_collapsed(
+        &app.outline,
+        &app.outline_folded
+    ));
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        (sidebar_frame(&shapes).rect.width() - full_rect.width()).abs() < 0.5,
+        "折叠大纲标题后，侧栏宽度必须保持不变"
+    );
+    assert!(title_pos(&shapes).is_some(), "「文档大纲」标题不应消失");
+    assert!(list_has_text(&shapes, "Alpha") && list_has_text(&shapes, "Beta"));
+    assert!(!list_has_text(&shapes, "SubA1") && !list_has_text(&shapes, "DeepA"));
+
+    app.theme = crate::theme::Theme::get(crate::theme::ThemeKind::Dark);
+    do_click(&mut app, &mut frame, icon_c);
+    assert!(app.outline_folded.is_empty(), "再次点击应展开全部子标题");
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(title_pos(&shapes).is_some());
+    assert!(list_has_text(&shapes, "SubA1"), "展开全部后子标题重新显示");
+    assert!(
+        (sidebar_frame(&shapes).rect.width() - full_rect.width()).abs() < 0.5,
+        "展开全部后，侧栏宽度仍保持不变"
+    );
+}
+
+fn title_pos_galley_w(shapes: &[egui::epaint::ClippedShape]) -> f32 {
+    shapes
+        .iter()
+        .rev()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "文档大纲" => Some(t.galley.size().x),
+            _ => None,
+        })
+        .unwrap_or(0.0)
 }
 
 /// 没有侧栏时，主编辑区卡片左右边框应直接贴住窗口两侧，不再留外层缝隙。
@@ -1948,93 +2154,61 @@ fn home_nav_row_keeps_gap_from_floating_scrollbar() {
     );
 }
 
-/// 主编辑区右下角有「回到顶部」悬浮按钮；点击后请求回到第一行，且不把点击穿透成正文落点。
+/// 悬浮跳转按钮（参考页 `back-to-top-preview.html`）：右下角「回到开头」/ 右上角「前往结尾」
+/// 尺寸与边距对齐参考页（46×46，右 26 / 下 24 / 上 24），各自感应区出现、悬停后点击发起平滑滚动、
+/// 指针离开后收起，且点击不穿透成正文落点。
 #[test]
-fn editor_back_to_top_button_sits_bottom_right_and_scrolls_home() {
+fn editor_jump_buttons_show_in_zones_click_scrolls_smoothly_and_hide() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     app.home = false;
     let mut src = String::new();
     for i in 0..400 {
-        src.push_str(&format!("- 条目 {i}：用于验证回到顶部按钮的正文内容。\n"));
+        src.push_str(&format!("- 条目 {i}：用于验证悬浮跳转按钮的正文内容。\n"));
     }
     app.doc = Document::new(&src, None);
     app.outline = app.doc.outline();
     let mut frame = eframe::Frame::_new_kittest();
-    fn find_button(shapes: &[egui::epaint::ClippedShape]) -> Option<egui::Rect> {
-        fn collect(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
-            match shape {
-                egui::Shape::Rect(r) => out.push(r.clone()),
-                egui::Shape::Vec(v) => {
-                    for s in v {
-                        collect(s, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut rects = Vec::new();
-        for cs in shapes {
-            collect(&cs.shape, &mut rects);
-        }
-        rects
-            .iter()
-            .find(|r| {
-                r.stroke.width > 0.5
-                    && r.corner_radius.nw == 10
-                    && (r.rect.width() - super::super::paint::BACK_TO_TOP_SIZE).abs() < 0.5
-                    && (r.rect.height() - super::super::paint::BACK_TO_TOP_SIZE).abs() < 0.5
-            })
-            .map(|r| r.rect)
-    }
+    let away = egui::pos2(400.0, 400.0);
 
-    // 默认（鼠标不在右下角）不显示按钮。
-    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert!(
-        find_button(&shapes).is_none(),
-        "鼠标不在右下角区域时不应显示回到顶部按钮"
-    );
-
-    // 鼠标悬浮在右下角较大的感应区（不必正压在按钮上）即显示；Area 第一帧只测量尺寸，第二帧才绘制。
-    let hover_zone = egui::pos2(1100.0, 680.0);
-    let mut last_shapes = Vec::new();
-    for _ in 0..2 {
-        let (s, _) = run_real_frame_ext(
+    // 指针在正文中间时默认不显示任何按钮。
+    for _ in 0..3 {
+        run_real_frame_ext(
             &ctx,
             &mut app,
             &mut frame,
-            vec![egui::Event::PointerMoved(hover_zone)],
+            vec![egui::Event::PointerMoved(away)],
         );
-        last_shapes = s;
     }
-    let button = find_button(&last_shapes).expect("悬停右下角区域后应显示回到顶部按钮");
     assert!(
-        button.right() > 1230.0,
-        "按钮右缘应对齐最右侧滚动条附近，实际 {:?}",
-        button
+        !app.jump_buttons.start_visible() && !app.jump_buttons.end_visible(),
+        "指针不在角落感应区时不应显示跳转按钮"
+    );
+    let start = app.jump_buttons.last_start_rect;
+    let end = app.jump_buttons.last_end_rect;
+    let size = super::super::jump_buttons::JUMP_BUTTON_SIZE;
+    assert!(
+        (start.width() - size).abs() < 0.5 && (start.height() - size).abs() < 0.5,
+        "按钮应为 {size}×{size}，实际 {:?}",
+        start.size()
     );
     assert!(
-        800.0 - button.bottom() < 45.0,
-        "按钮下缘应下移并贴近底部状态栏，实际 {:?}",
-        button
+        (start.right() - end.right()).abs() < 0.5 && end.top() < start.top(),
+        "两个按钮应共用同一条右缘，前往结尾在右上角：start={start:?} end={end:?}"
+    );
+    assert!(
+        start.right() > 1230.0 && (800.0 - start.bottom() - 24.0).abs() < 60.0,
+        "右下按钮应贴近编辑区右侧与底部（右 26 / 下 24 相对卡片），实际 {start:?}"
     );
 
-    // 先把文档滚到中后段（指针放在正文中间滚轮），指针离开右下角后按钮应隐藏。
-    let (shapes, _) = run_real_frame_ext(
-        &ctx,
-        &mut app,
-        &mut frame,
-        vec![egui::Event::PointerMoved(egui::pos2(600.0, 400.0))],
-    );
-    let mut shapes = shapes;
-    for _ in 0..8 {
-        let (next, _) = run_real_frame_ext(
+    // 先把文档滚到中后段（指针放在正文中间滚轮）。
+    for _ in 0..10 {
+        run_real_frame_ext(
             &ctx,
             &mut app,
             &mut frame,
             vec![
-                egui::Event::PointerMoved(egui::pos2(600.0, 400.0)),
+                egui::Event::PointerMoved(away),
                 egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
                     delta: egui::vec2(0.0, -600.0),
@@ -2044,19 +2218,33 @@ fn editor_back_to_top_button_sits_bottom_right_and_scrolls_home() {
                 },
             ],
         );
-        shapes = next;
     }
     assert!(
-        find_button(&shapes).is_none(),
-        "鼠标离开右下角区域后应隐藏回到顶部按钮"
-    );
-    assert!(
-        app.editor.scroll_offset > 100.0,
+        app.editor.scroll_offset > 300.0,
         "前提：先滚到文档中后段，实际 {}",
         app.editor.scroll_offset
     );
-    let center = button.center();
-    for _ in 0..2 {
+
+    // 指针进入右下角感应区（不压在按钮上）→ 只显示「回到开头」。
+    let zone_start = egui::pos2(start.left() - 30.0, start.top() - 30.0);
+    for _ in 0..3 {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(zone_start)],
+        );
+    }
+    assert!(
+        app.jump_buttons.start_visible(),
+        "指针进入右下角感应区应显示回到开头按钮"
+    );
+    assert!(!app.jump_buttons.end_visible());
+
+    // 悬停按钮本体 → 点击 → 发起平滑回到开头，且点击不穿透正文。
+    let center = start.center();
+    let active_before = app.editor.active;
+    for _ in 0..3 {
         run_real_frame_ext(
             &ctx,
             &mut app,
@@ -2076,23 +2264,122 @@ fn editor_back_to_top_button_sits_bottom_right_and_scrolls_home() {
         &mut frame,
         vec![pointer_button(center, false)],
     );
-    assert!(app.editor.scroll_to_top_req, "点击按钮应发起回到顶部请求");
+    assert!(app.editor.scroll_to_top_req, "点击按钮应发起回到开头请求");
     assert_eq!(
-        app.editor.active, 0,
+        app.editor.active, active_before,
         "点击悬浮按钮不应穿透到正文里改变活动块"
     );
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    // 平滑滚动：中间帧必须出现中间偏移（不是瞬移），最终停在文档开头。
+    let before = app.editor.scroll_offset;
+    let mut mid_seen = false;
+    for _ in 0..45 {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(center)],
+        );
+        let off = app.editor.scroll_offset;
+        if off > 1.0 && off < before - 1.0 {
+            mid_seen = true;
+        }
+    }
     assert!(
-        app.editor.scroll_offset.abs() < 1.0,
-        "下一帧滚动偏移应归零，实际 {}",
-        app.editor.scroll_offset
+        mid_seen,
+        "回到开头应走平滑动画（46ms 级时长），而不是一帧瞬移：before={before}"
     );
     assert!(
-        shapes.iter().any(|cs| matches!(
-            &cs.shape,
-            egui::Shape::Text(t) if t.galley.text().contains("条目 0") && t.pos.y > TITLEBAR_HEIGHT
-        )),
-        "回到顶部后应重新显示第一行"
+        app.editor.scroll_offset < 1.0,
+        "动画结束后应回到文档开头，实际 {}",
+        app.editor.scroll_offset
+    );
+
+    // 指针离开按钮与感应区 → 延迟后收起（参考页 220ms hover 离开 + 260ms 感应区延迟）。
+    for _ in 0..45 {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(away)],
+        );
+    }
+    assert!(
+        !app.jump_buttons.start_visible(),
+        "指针离开右下角后应隐藏回到开头按钮"
+    );
+
+    // 指针进入右上角感应区 → 只显示「前往结尾」。
+    let zone_end = egui::pos2(end.left() - 30.0, end.bottom() + 30.0);
+    for _ in 0..3 {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(zone_end)],
+        );
+    }
+    assert!(
+        app.jump_buttons.end_visible(),
+        "指针进入右上角感应区应显示前往结尾按钮"
+    );
+    assert!(!app.jump_buttons.start_visible());
+
+    let end_center = end.center();
+    for _ in 0..3 {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(end_center)],
+        );
+    }
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(end_center, true)],
+    );
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(end_center, false)],
+    );
+    assert!(
+        app.editor.scroll_to_bottom_req,
+        "点击按钮应发起前往结尾请求"
+    );
+    for _ in 0..60 {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(end_center)],
+        );
+    }
+    let reached_end = app.editor.scroll_offset + app.editor.scroll_viewport_h
+        >= app.editor.scroll_content_h - 2.0;
+    assert!(
+        reached_end && app.editor.scroll_offset > 100.0,
+        "动画结束后应到达文档末尾：offset={} viewport={} content={}",
+        app.editor.scroll_offset,
+        app.editor.scroll_viewport_h,
+        app.editor.scroll_content_h
+    );
+
+    // 指针离开 → 前往结尾按钮收起。
+    for _ in 0..45 {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(away)],
+        );
+    }
+    assert!(
+        !app.jump_buttons.end_visible(),
+        "指针离开右上角后应隐藏前往结尾按钮"
     );
 }
 
@@ -2345,4 +2632,94 @@ fn workspace_row_right_click_opens_upload_dialog_for_download_origin() {
     );
     assert!(app.workspace_ctx_menu.is_none(), "打开弹窗后右键菜单应收起");
     let _ = std::fs::remove_dir_all(&ws);
+}
+
+/// 打开文档（命令行 / 恢复上次文件 / 从首页最近文档）时，上次会话残留的「文件」目录树侧栏必须收起，
+/// 不能像调试时那样把整棵文件树（含临时目录）带出来；大纲侧栏打开时保持不动。
+#[test]
+fn opening_document_hides_leftover_file_tree_sidebar() {
+    // 纯配置判定：只有 show_sidebar=true 才需要收起。
+    let mut cfg = Config::default();
+    cfg.show_sidebar = true;
+    assert!(lifecycle::hide_file_tree_sidebar(&mut cfg));
+    assert!(!cfg.show_sidebar);
+    assert!(!lifecycle::hide_file_tree_sidebar(&mut cfg));
+
+    let path = std::env::temp_dir().join(format!("markd-open-clean-{}.md", std::process::id()));
+    std::fs::write(&path, "# 打开的文档\n\n正文").expect("临时文档应可写");
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = true;
+    app.config.show_sidebar = true;
+    app.side_tab = SideTab::Files;
+    app.open_file(path.clone());
+    assert!(!app.home);
+    assert!(
+        !app.config.show_sidebar,
+        "打开文档后不应带出左侧文件目录树侧栏"
+    );
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let has_left_card = shapes.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(r)
+                if r.stroke.width > 0.5
+                    && r.rect.left() < 20.0
+                    && r.rect.width() < 500.0
+                    && r.rect.height() > 300.0
+        )
+    });
+    assert!(!has_left_card, "打开文档后左侧不应渲染文件树侧栏外框");
+
+    // 大纲侧栏正在显示时，打开文档不动它。
+    let mut app2 = test_app();
+    app2.home = true;
+    app2.config.show_sidebar = true;
+    app2.config.show_outline = true;
+    app2.side_tab = SideTab::Outline;
+    app2.open_file(path.clone());
+    assert!(
+        app2.config.show_sidebar,
+        "大纲侧栏打开时，打开文档不应收起侧栏"
+    );
+
+    let _ = std::fs::remove_file(&path);
+}
+
+/// 从首页点「新建」进入干净编辑视图：不得带出上次会话残留的左侧「文件」目录树，
+/// 导航窗格默认不选中，只有用户主动点它才展开大纲。
+#[test]
+fn new_document_from_home_hides_leftover_file_tree_sidebar() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = true;
+    app.config.show_sidebar = true;
+    app.config.show_outline = true;
+    app.side_tab = SideTab::Files;
+    app.new_document();
+    assert!(!app.home);
+    assert!(
+        !app.config.show_sidebar,
+        "首页新建文档后不应带出左侧文件目录树侧栏"
+    );
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let has_left_card = shapes.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(r)
+                if r.stroke.width > 0.5
+                    && r.rect.left() < 20.0
+                    && r.rect.width() < 500.0
+                    && r.rect.height() > 300.0
+        )
+    });
+    assert!(!has_left_card, "首页新建文档后左侧不应渲染侧栏外框");
+
+    // 用户主动点「导航窗格」才展开，且进的是大纲而不是文件列表。
+    let (show, tab, outline) =
+        crate::app::menu::sidebar_click(app.config.show_sidebar, app.side_tab, SideTab::Outline);
+    assert!(show && tab == SideTab::Outline && outline);
 }

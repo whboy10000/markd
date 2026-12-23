@@ -394,12 +394,37 @@ pub(super) fn strip_block_prefix(src: &str) -> String {
     s.to_string()
 }
 
+/// 去掉 `<u>` / `<u style="text-decoration-color:…">` 开标签，`<ul>` 之类不动。
+fn strip_u_open_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0usize;
+    while let Some(p) = s[i..].find("<u") {
+        let abs = i + p;
+        out.push_str(&s[i..abs]);
+        let rest = &s[abs..];
+        let ok_next = matches!(rest.as_bytes().get(2), Some(b' ' | b'\t' | b'>'));
+        if ok_next
+            && let Some(gt) = rest.find('>')
+            && gt <= 96
+        {
+            let tag = &rest[..=gt];
+            if crate::ast::underline_open_tag(tag).is_some() {
+                i = abs + gt + 1;
+                continue;
+            }
+        }
+        out.push('<');
+        i = abs + 1;
+    }
+    out.push_str(&s[i..]);
+    out
+}
+
 /// 去掉行内强调标记：反引号全部去掉，成对的星号/下划线/波浪号去掉。
 /// 单个 * 和 _ 保留，免得把 snake_case、2*3 这种正常文字也擦掉。
 pub(super) fn strip_inline_markers(s: &str) -> String {
-    let s = s
+    let s = strip_u_open_tags(&s.replace("</u>", ""))
         .replace("<u>", "")
-        .replace("</u>", "")
         .replace("<strong>", "")
         .replace("</strong>", "")
         .replace("<em>", "")

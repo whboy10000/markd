@@ -26,6 +26,8 @@ mod actions;
 mod bookmark;
 mod context;
 mod dialogs;
+mod emoji_picker;
+mod tag_pop;
 mod feedback;
 mod files;
 mod font_color_picker;
@@ -34,6 +36,7 @@ mod home;
 mod home_ftp;
 mod home_guangyapan;
 mod home_upload;
+mod jump_buttons;
 mod lifecycle;
 mod list_picker;
 pub(crate) mod menu;
@@ -139,24 +142,23 @@ const TAB_CHIP_MIN_WIDTH: f32 = 40.0;
 /// 标签循环内单独把它压到 3pt（用 ui.scope 隔离，不影响菜单栏其它按钮间距）。
 const TAB_CHIP_GAP: f32 = 6.0;
 
-/// 格式工具条总高度约 132 pt：上半 54 pt 放选项卡（对齐参考页 `.tabs` 的舒展行高），
-/// 下半留 6 pt 呼吸缝 + 66 pt 功能盒子 + 约 6 pt 底部留白。
-const TOOLBAR_HEIGHT: f32 = 132.0;
-const TOOLBAR_RESERVED_HEIGHT: f32 = 54.0;
+/// 格式工具条总高度 122 pt：上半 46 pt 放选项卡，下半留 5 pt 呼吸缝 +
+/// 66 pt 功能组胶囊（内含 60 pt 功能盒）+ 5 pt 底部留白。
+const TOOLBAR_HEIGHT: f32 = 122.0;
+const TOOLBAR_RESERVED_HEIGHT: f32 = 46.0;
 /// 下半区功能盒子与选项卡下分隔线之间的呼吸缝；不能再为 0，否则盒子顶边
-/// 会正好贴着分隔线（用户反馈「盒子贴着线」）。底部仍留约 7pt。
-const TOOLBAR_BOX_TOP_GAP: f32 = 6.0;
-/// 下半区每个功能按钮的独立盒子：1.5 cm × 1.75 cm（略高于参考页的 60pt，
-/// 给图标区多留一点呼吸高度）。
+/// 会正好贴着分隔线（用户反馈「盒子贴着线」）。底部留 5pt 留白。
+const TOOLBAR_BOX_TOP_GAP: f32 = 5.0;
+/// 下半区每个功能按钮的独立盒子：宽 56.7pt、高 60pt（高度对齐参考页的 60pt）。
 const TOOLBOX_WIDTH: f32 = 56.7;
-const TOOLBOX_HEIGHT: f32 = 66.0;
+const TOOLBOX_HEIGHT: f32 = 60.0;
 /// 各选项卡的功能组胶囊：对齐参考页 `.grp`（gap 2pt、padding 4pt、圆角 13pt），
 /// 组间距 11pt。纵向留 3pt 以贴合固定工具条高度。
 const TOOL_GROUP_INNER_GAP: f32 = 2.0;
 const TOOL_GROUP_PAD_X: f32 = 4.0;
 const TOOL_GROUP_PAD_Y: f32 = 3.0;
 const TOOL_GROUP_GAP: f32 = 11.0;
-const TOOL_GROUP_RADIUS: u8 = 13;
+const TOOL_GROUP_RADIUS: u8 = 14;
 
 #[derive(Clone, Copy, PartialEq)]
 enum MenuKind {
@@ -203,7 +205,7 @@ impl ViewMode {
     /// 工具条按钮上的文字，也是状态栏提示用的名字。
     fn label(self) -> &'static str {
         match self {
-            ViewMode::Render => "即时渲染视图",
+            ViewMode::Render => "即时视图",
             ViewMode::Source => "源码视图",
             ViewMode::Focus => "专注视图",
             ViewMode::Typewriter => "打字机视图",
@@ -213,7 +215,7 @@ impl ViewMode {
     /// 鼠标悬停提示：说明模式做什么。
     fn hint(self) -> &'static str {
         match self {
-            ViewMode::Render => "即时渲染视图：默认的所见即所得编辑模式",
+            ViewMode::Render => "即时视图：默认的所见即所得编辑模式",
             ViewMode::Source => "源码视图：直接编辑 Markdown 源码",
             ViewMode::Focus => "专注视图：聚焦当前段落，淡化其它内容",
             ViewMode::Typewriter => "打字机视图：当前编辑行始终停在屏幕中部",
@@ -273,6 +275,8 @@ struct AnchorDialog {
     loaded: bool,
     /// 选中的锚点在 `anchors` 里的下标。
     picked: Option<usize>,
+    /// 标题列表筛选关键词（参考页「筛选标题」输入框）。
+    search: String,
     /// 自定义锚点 id；填了就优先用它（对应文档里手写的 `<a id>`）。
     custom: String,
     /// 同时在本文件光标处插入 `<a id="…"></a>`（只有「自定义 id + 本文件」才有意义）。
@@ -312,47 +316,36 @@ struct AttachmentDialog {
     focus_url: bool,
 }
 
-/// 插入图片弹窗的来源页签。
+/// 插入图片弹窗的来源页签：本地图片（写本地路径）/ 上传图床（本地图片上传后写图床 URL）/ 截图粘贴。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum ImageDialogTab {
     #[default]
     Local,
-    Url,
+    Host,
     Paste,
 }
 
-/// 网络图片链接的预览状态（对齐参考页：输入 → 等待 → 加载 → 成功/失败）。
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-enum UrlPreviewState {
-    #[default]
-    Idle,
-    Waiting,
-    Loading,
-    Ok([usize; 2]),
-    Err,
-}
-
-/// 插入图片弹窗（参考 `markdown-toolbar.html#imgModal` 1:1 实现）：
-/// 本地图片 / 网络图片 / 截图粘贴三个来源页签 + 预览卡片 + 底部提示与操作按钮。
+/// 插入图片弹窗（卡片样式参考 `markdown-toolbar.html#imgModal`）：
+/// 本地图片 / 上传图床 / 截图粘贴三个来源页签 + 预览卡片 + 底部提示与操作按钮。
 #[derive(Default)]
 struct ImageInsertDialog {
     open: bool,
     tab: ImageDialogTab,
-    /// 选中的本地图片。
+    /// 选中的本地图片（「本地图片」与「上传图床」两个页签共用同一份选中文件）。
     local_path: Option<std::path::PathBuf>,
     local_name: String,
     local_size: u64,
     /// SVG 本地图片的栅格化预览纹理（位图走 `ImageCache`）。
     local_svg_texture: Option<egui::TextureHandle>,
-    /// 网络图片输入框与预览状态。
-    url: String,
-    url_state: UrlPreviewState,
-    /// 最近一次编辑链接的时间（egui 秒），用于 350ms 防抖。
-    url_edit_at: Option<f64>,
+
     /// 截图粘贴选中的剪贴板图片（原始像素 + 预览纹理）。
     paste_image: Option<egui::ColorImage>,
     paste_texture: Option<egui::TextureHandle>,
     paste_bytes: u64,
+    /// 预览纹理自增序号，保证每次新截图生成独立纹理名。
+    paste_seq: u64,
+    /// 用户手动点过「清除截图」后，切回页签不再自动把同一张剪贴板图塞回来。
+    paste_cleared: bool,
 }
 
 /// 插入 HTML 内嵌弹窗：一个可编辑的片段框 + 四个预设，确认后按片段形状决定
@@ -870,6 +863,8 @@ pub struct MarkdApp {
     config: Config,
     theme: Theme,
     editor: EditorState,
+    /// 编辑区右下角「回到开头」/ 右上角「前往结尾」悬浮按钮的动画与感应区状态。
+    jump_buttons: jump_buttons::JumpButtons,
     images: ImageCache,
     /// 侧栏文件树图标纹理缓存（SVG 在首次显示时栅格化）。
     icons: crate::icons::IconCache,
@@ -887,6 +882,7 @@ pub struct MarkdApp {
     side_tab: SideTab,
     /// 侧栏大纲里被折叠的条目下标（按 outline 顺序）。
     outline_folded: HashSet<usize>,
+    /// 大纲是否收起成 58px 图标窄栏（对应参考页 `outline-collapsed`）。
     menu: Option<MenuKind>,
     workspace_input: String,
     /// 首页搜索框内容。
@@ -909,6 +905,8 @@ pub struct MarkdApp {
     home_tags_expanded: bool,
     /// 首页侧栏「云文件」折叠分组是否展开，默认展开。
     home_cloud_expanded: bool,
+    /// 首页侧栏「位置 / 云盘 / 本地」三个分组的展开状态：默认只展开「位置」。
+    home_nav_groups: [bool; 3],
     /// 云文件分组下当前子页面：0 云服务器（FTP）、1 光压网盘。
     home_cloud_sub: usize,
     /// 首页当前选中的标签筛选项（如「红色」）；None 表示查看所有标签。
@@ -961,6 +959,9 @@ pub struct MarkdApp {
     git_graph_dialog: GitGraphDialog,
     /// 字体颜色弹窗（色板 / 自定义色，写 `<span style="color:…">`）。
     font_color_dialog: FontColorDialog,
+    emoji_picker: emoji_picker::EmojiPickerState,
+    /// 行内标签背景色弹窗状态。
+    tag_pop: tag_pop::TagPopState,
     /// 批注弹窗（标签 + 正文，写 `<span data-note="…" data-tag="…">`）。
     comment_dialog: CommentDialog,
     /// Pandoc 导出格式选择弹窗。

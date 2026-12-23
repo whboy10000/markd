@@ -318,3 +318,41 @@ fn annotation_wrap_replaces_and_toggles() {
     wrap_annotation(&mut doc, &mut state3, open2, "</span>", true);
     assert_eq!(doc.source(), src, "相同批注再应用应取消，回到纯文本");
 }
+
+/// 下划线命令：按设置的颜色写出 `<u style="text-decoration-color:#rrggbb">`，
+/// 换色时替换外层旧标签而不是嵌套，同色/普通 `<u>` 再点一次取消。
+#[test]
+fn underline_writes_configured_color_and_replaces_instead_of_nesting() {
+    let mut doc = Document::new("一段文字", None);
+    let mut state = EditorState {
+        active: 0,
+        sel: Some((0, 4)),
+        ..Default::default()
+    };
+    wrap_underline(&mut doc, &mut state, "#111827", true);
+    assert_eq!(
+        doc.source(),
+        r##"<u style="text-decoration-color:#111827">一段文字</u>"##,
+        "默认黑色下划线应写成带 style 的 <u>"
+    );
+    state.sel = Some((0, doc.source().chars().count()));
+    wrap_underline(&mut doc, &mut state, "#ef4444", true);
+    assert_eq!(
+        doc.source(),
+        r##"<u style="text-decoration-color:#ef4444">一段文字</u>"##,
+        "换色应替换旧的下划线标签，不该套两层"
+    );
+    state.sel = Some((0, doc.source().chars().count()));
+    wrap_underline(&mut doc, &mut state, "#ef4444", true);
+    assert_eq!(doc.source(), "一段文字", "同色再点一次应取消下划线");
+
+    // 旧文档里的普通 `<u>`：带颜色下划线再点一次应取消，而不是套一层。
+    let mut doc = Document::new("<u>旧文字</u>", None);
+    let mut state = EditorState {
+        active: 0,
+        sel: Some((0, doc.source().chars().count())),
+        ..Default::default()
+    };
+    wrap_underline(&mut doc, &mut state, "#111827", true);
+    assert_eq!(doc.source(), "旧文字", "普通 <u> 再点下划线应取消");
+}
