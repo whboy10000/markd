@@ -141,31 +141,41 @@ pub fn language_combo(
     picked
 }
 
-/// 用线段自绘 lucide `wrap-text` 图标：顶部一条长横线、中间一条先向右再回折
-/// 的半圆弯箭头、底部一条短横线。尺寸随按钮缩放，不依赖图标字体。
+/// 用线段自绘常见 word wrap 图标（Material `format_text_wrap` 形状）：
+/// 左右两条竖线代表文本边界，中间一条先向右再 U 形回折、末端带左箭头的换行线。
+/// 尺寸随按钮缩放，不依赖图标字体。
 fn paint_wrap_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
     let s = rect.width().min(rect.height());
-    let k = s * 0.62 / 18.0;
+    let k = s * 0.78 / 20.0;
     let c = rect.center();
-    let pt = |x: f32, y: f32| -> Pos2 { Pos2::new(c.x + (x - 12.0) * k, c.y + (y - 13.0) * k) };
-    let stroke = Stroke::new((s * 0.075).clamp(1.35, 2.0), color);
-    // 上下两条独立横线（底部只到 x=10，给回折箭头留出缺口）。
-    painter.line_segment([pt(3.0, 6.0), pt(21.0, 6.0)], stroke);
-    painter.line_segment([pt(3.0, 18.0), pt(10.0, 18.0)], stroke);
-    // 中间主干 + 半径 3 的 U 形回弯（圆心 (15,15)：从正上方绕到正下方）。
-    let mut mid = Vec::with_capacity(18);
-    mid.push(pt(3.0, 12.0));
-    mid.push(pt(15.0, 12.0));
+    let pt = |x: f32, y: f32| -> Pos2 { Pos2::new(c.x + (x - 12.0) * k, c.y + (y - 12.0) * k) };
+    // 左右两条边界竖线
+    let bar_w = 2.1 * k;
+    let bar_r = 0.6 * k;
+    painter.rect_filled(
+        Rect::from_two_pos(pt(4.0, 4.0), pt(4.0 + bar_w, 20.0)),
+        bar_r,
+        color,
+    );
+    painter.rect_filled(
+        Rect::from_two_pos(pt(20.0 - bar_w, 4.0), pt(20.0, 20.0)),
+        bar_r,
+        color,
+    );
+    // 中间换行箭头：向右 → 半圆回折 → 向左 → 左箭头尖
+    let stroke = Stroke::new((1.85 * k).clamp(1.25, 2.2), color);
+    let mut path = Vec::with_capacity(18);
+    path.push(pt(8.0, 7.0));
+    path.push(pt(12.8, 7.0));
     let steps = 12usize;
     for i in 1..=steps {
         let t = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / steps as f32;
-        mid.push(pt(15.0 + 3.0 * t.cos(), 15.0 + 3.0 * t.sin()));
+        path.push(pt(12.8 + 4.0 * t.cos(), 11.0 + 4.0 * t.sin()));
     }
-    mid.push(pt(14.0, 18.0));
-    painter.add(egui::Shape::line(mid, stroke));
-    // 向左的箭头尖：从回折线末端 (14,18) 分别连到 (16,16) / (16,20)。
+    path.push(pt(8.0, 15.0));
+    painter.add(egui::Shape::line(path, stroke));
     painter.add(egui::Shape::line(
-        vec![pt(16.0, 16.0), pt(14.0, 18.0), pt(16.0, 20.0)],
+        vec![pt(11.1, 12.0), pt(8.0, 15.0), pt(11.1, 18.0)],
         stroke,
     ));
 }
