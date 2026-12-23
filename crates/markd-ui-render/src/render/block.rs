@@ -1802,9 +1802,9 @@ pub fn render_block(
                 content.union(r.response)
             }
             Block::FrontMatter { yaml, .. } => {
-                // 和普通代码块一样的功能栏（固定 yaml 标签 + 折叠 / 删除 / 复制），
-                // 渲染态共用 code_panel，不再用 hover 悬浮条。
-                code_panel(ui, theme, env, idx, "yaml", yaml, 0, false)
+                // 文档元数据卡片（1:1 对齐参考页 `.md-yfm`）：头部工具条
+                // 编辑 / 复制 / 折叠 / 移除，主体展示标题、状态、摘要、元信息与标签。
+                yfm_panel(ui, theme, env, idx, yaml)
             }
             Block::Footnote { id, content, .. } => {
                 ui.horizontal(|ui| {

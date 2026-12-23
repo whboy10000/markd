@@ -31,8 +31,9 @@ mod table_bar;
 #[cfg(test)]
 mod tests;
 mod video;
+mod yfm;
 
-pub use self::{attachment::*, diagram::*, frames::*, video::*};
+pub use self::{attachment::*, diagram::*, frames::*, video::*, yfm::*};
 pub use self::{block::*, inline::*, language::*, lists::*, media::*, syntax::*, table_bar::*};
 pub use markd_ui_shared::Action;
 pub use markd_ui_shared::math::*;

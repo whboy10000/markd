@@ -673,6 +673,25 @@ impl eframe::App for MarkdApp {
                     // 请求删除代码块：弹确认窗，确定才真正删除（取消不删）。
                     self.code_delete_confirm = Some(i);
                 }
+                Action::OpenYfmModal => {
+                    self.open_yfm_modal(&ctx);
+                }
+                Action::RemoveFrontMatter(i) => {
+                    if matches!(self.doc.blocks.get(i), Some(crate::ast::Block::FrontMatter { .. })) {
+                        self.doc.record();
+                        if self.doc.blocks.len() > 1 {
+                            self.doc.remove_block(i);
+                            if self.editor.active >= self.doc.blocks.len() {
+                                self.editor.active = self.doc.blocks.len().saturating_sub(1);
+                            }
+                        } else {
+                            self.doc.edit_block(i, "");
+                            self.editor.active = 0;
+                        }
+                        self.on_changed();
+                        self.notify(&ctx, "已移除文档元数据".to_string());
+                    }
+                }
                 Action::AskDeleteTable(i) => {
                     // 请求删除表格：同样先弹确认窗，避免误点丢数据。
                     self.table_delete_confirm = Some(i);

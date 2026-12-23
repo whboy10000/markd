@@ -116,6 +116,8 @@ pub(super) fn test_app() -> MarkdApp {
         status: String::new(),
         toast: None,
         about: false,
+        yfm_modal: None,
+        callout_picker_open: false,
         table_dialog: false,
         table_rows_text: "4".to_string(),
         table_cols_text: "3".to_string(),

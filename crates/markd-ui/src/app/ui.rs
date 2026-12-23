@@ -1355,83 +1355,23 @@ impl MarkdApp {
                                     }
                                     ui.add_space(inner_gap);
 
-                                    // 原「警告」「提示」两个盒子合并为一个下拉盒：
-                                    // 上半 logo 图标，下半文字 + 箭头；菜单顶部 logo，
-                                    // 下方五项左文字右图标。
-                                    let r = toolbar_dropdown_box(
+                                    // 「内容提示」：普通工具盒（不带右上角下拉箭头），
+                                    // 点击后弹出居中的类型选择弹窗。
+                                    let r = toolbar_box(
                                         ui,
                                         "ref_alert",
                                         "内容提示",
-                                        "插入提示框：提醒 / 建议 / 重要 / 注意 / 警告",
+                                        "插入内容提示框：提醒 / 建议 / 重要 / 注意 / 警告",
                                     );
-                                    egui::Popup::menu(&r).show(|ui| {
-                                        callout_menu_header(ui, &self.theme);
-                                        ui.separator();
-                                        let dark = self.theme.kind.is_dark();
-                                        for (kind, icon, light, deep) in [
-                                            (
-                                                crate::ast::CalloutKind::Note,
-                                                "note",
-                                                Color32::from_rgb(47, 128, 237),
-                                                Color32::from_rgb(110, 168, 254),
-                                            ),
-                                            (
-                                                crate::ast::CalloutKind::Tip,
-                                                "tip",
-                                                Color32::from_rgb(46, 158, 91),
-                                                Color32::from_rgb(86, 200, 128),
-                                            ),
-                                            (
-                                                crate::ast::CalloutKind::Important,
-                                                "important",
-                                                Color32::from_rgb(130, 80, 223),
-                                                Color32::from_rgb(179, 157, 255),
-                                            ),
-                                            (
-                                                crate::ast::CalloutKind::Caution,
-                                                "caution",
-                                                Color32::from_rgb(217, 119, 6),
-                                                Color32::from_rgb(245, 185, 113),
-                                            ),
-                                            (
-                                                crate::ast::CalloutKind::Warning,
-                                                "warning",
-                                                Color32::from_rgb(220, 38, 38),
-                                                Color32::from_rgb(248, 113, 113),
-                                            ),
-                                        ] {
-                                            let resp = dropdown_menu_row(
-                                                ui,
-                                                kind.title(),
-                                                icon,
-                                                if dark { deep } else { light },
-                                            );
-                                            if resp.clicked() {
-                                                chosen = Some(match kind {
-                                                    crate::ast::CalloutKind::Note => {
-                                                        Command::NoteBox
-                                                    }
-                                                    crate::ast::CalloutKind::Tip => Command::TipBox,
-                                                    crate::ast::CalloutKind::Important => {
-                                                        Command::ImportantBox
-                                                    }
-                                                    crate::ast::CalloutKind::Caution => {
-                                                        Command::CautionBox
-                                                    }
-                                                    crate::ast::CalloutKind::Warning => {
-                                                        Command::WarningBox
-                                                    }
-                                                });
-                                                ui.close();
-                                            }
-                                        }
-                                    });
+                                    if r.clicked() {
+                                        self.callout_picker_open = true;
+                                    }
                                     ui.add_space(inner_gap);
                                     let r = toolbar_box(
                                         ui,
-                                        "code",
+                                        "ref_meta",
                                         "元数据",
-                                        "元数据（YAML Front Matter）：在文档开头插入 --- 围栏",
+                                        "元数据（YAML Front Matter）：编辑文档开头的元数据",
                                     );
                                     if r.clicked() {
                                         chosen = Some(Command::FrontMatter);

@@ -78,6 +78,10 @@ pub enum Action {
     TableOp(usize, TableOp),
     /// 请求删除某个代码块：app 层弹确认窗，确定后整块删除。
     AskDeleteBlock(usize),
+    /// 打开「编辑文档元数据」弹窗（卡片按钮或工具栏元数据按钮）。
+    OpenYfmModal,
+    /// 移除文档开头的 YAML Front Matter 块。
+    RemoveFrontMatter(usize),
     /// 打开思维导图画布编辑器，编辑这个渲染块。
     EditMindMap(usize),
     /// 打开 Git 图编辑器，编辑这个原生 gitGraph 块。

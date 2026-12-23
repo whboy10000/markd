@@ -196,45 +196,45 @@ fn front_matter_always_inserts_at_document_start() {
     let mut app = test_app();
     app.doc = Document::new("第一段\n\n第二段\n\n第三段", None);
     app.home = false;
-    // 光标停在最后一段中间。
     let last = app.doc.blocks.len() - 1;
     app.editor.active = last;
     app.editor.last_cursor = 2;
+    let before = app.doc.source().to_string();
 
+    // 新版行为：点击「元数据」先打开编辑弹窗，不立刻改文档。
     app.execute(Command::FrontMatter, &ctx);
+    let modal = app.yfm_modal.as_ref().expect("应打开元数据弹窗");
+    assert!(!modal.editing, "没有 Front Matter 时应是插入模式");
+    assert_eq!(app.doc.source(), before, "提交前文档不应被修改");
+
+    let st = modal.state.clone();
+    app.commit_yfm(&ctx, false, &st);
     assert!(
         matches!(app.doc.blocks[0], crate::ast::Block::FrontMatter { .. }),
         "插到文档最前面的必须是 FrontMatter 块，实际 {:?}",
         app.doc.blocks[0]
     );
-    assert_eq!(
-        app.doc.blocks[0].source(),
-        "---\ntitle: 未命名\n---",
-        "模板内容不变"
-    );
-    assert!(
-        app.doc.source().starts_with("---\ntitle: 未命名\n---"),
-        "Front Matter 必须在文件第一行，实际 {:?}",
-        app.doc.source()
-    );
-    // 原文一个字都不能丢。
+    assert!(app.doc.source().starts_with("---\ntitle: "), "Front Matter 必须在文件第一行，实际 {:?}", app.doc.source());
     for para in ["第一段", "第二段", "第三段"] {
         assert!(app.doc.source().contains(para), "{para} 应保留");
     }
-    assert_eq!(app.editor.active, 0, "光标应挪到 Front Matter 上");
-    assert_eq!(
-        app.editor.last_cursor,
-        "title: 未命名".chars().count(),
-        "光标应落在 yaml 末尾，方便直接改标题"
-    );
+    assert_eq!(app.editor.active, 0, "提交后视图应落在 Front Matter 卡片");
 
-    // 再点一次：不重复插入（第二段 `---…---` 不再是元数据），只把光标送回去。
-    let before = app.doc.source();
-    app.editor.active = last;
-    app.editor.last_cursor = 0;
+    // 已有 Front Matter 时再次打开：进入编辑模式，提交不重复插入。
+    let inserted = app.doc.source();
     app.execute(Command::FrontMatter, &ctx);
-    assert_eq!(app.doc.source(), before, "已有 Front Matter 时不应再插一段");
-    assert_eq!(app.editor.active, 0, "应把光标送回已有的 Front Matter");
+    let modal = app.yfm_modal.as_ref().expect("已有元数据也应打开弹窗");
+    assert!(modal.editing);
+    let mut st = modal.state.clone();
+    st.title = "改过的标题".to_string();
+    app.commit_yfm(&ctx, true, &st);
+    assert_eq!(
+        app.doc.blocks.iter().filter(|b| matches!(b, crate::ast::Block::FrontMatter { .. })).count(),
+        1,
+        "已有 Front Matter 时不应再插一段"
+    );
+    assert!(app.doc.source().contains("title: \"改过的标题\""), "编辑应写回已有块");
+    assert_ne!(app.doc.source(), inserted);
 }
 
 /// 关闭有未保存修改的标签页：先弹主题化「是否保存」确认窗，不直接丢弃；

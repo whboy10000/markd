@@ -83,6 +83,9 @@ fn svg_source(name: &str) -> Option<&'static str> {
         "newline" => r#"<polyline points="9 10 4 15 9 20"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/>"#,
         "comment" => r#"<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>"#,
         "code" => r#"<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>"#,
+        "meta" => {
+            r#"<rect x="3.5" y="3" width="17" height="18" rx="3.2"/><path d="M3.5 8.2h17"/><path d="M6.8 5.6h2.4M12 5.6h5.2"/><path d="M7.2 12h2.6M12.6 12h4.2M7.2 16h3.4M14.6 16h2.2"/>"#
+        }
         "code_block" => {
             r#"<rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="9 9 7 12 9 15"/><polyline points="15 9 17 12 15 15"/>"#
         }
@@ -794,6 +797,7 @@ mod tests {
             "newline",
             "comment",
             "code",
+            "meta",
             "code_block",
             "code_group",
             "alert",

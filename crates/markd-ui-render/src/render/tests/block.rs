@@ -663,17 +663,10 @@ fn front_matter_renders_like_a_code_block() {
         source: "---\n---".to_string().into(),
     };
     let (texts, _) = render_texts_and_rects(&fm);
-    // 功能栏：固定 yaml 标签 + 三个按钮，静止态就在。
-    for want in ["yaml", "折叠", "删除", "复制"] {
-        assert!(
-            texts.iter().any(|t| t == want),
-            "Front Matter 应像代码块一样常驻功能栏，缺 `{want}`：{texts:?}"
-        );
-    }
-    assert!(
-        !texts.iter().any(|t| t == "input YAML Front Matter."),
-        "Front Matter 不该再有输入框占位文字：{texts:?}"
-    );
+    assert!(texts.iter().any(|t| t == "文档元数据"), "Front Matter 应渲染为元数据卡片：{texts:?}");
+    assert!(!texts.iter().any(|t| t == "YAML FRONT MATTER"), "卡片只显示中文，不再露出英文副标：{texts:?}");
+    assert!(!texts.iter().any(|t| t == "yaml"), "不再画旧代码块功能栏");
+    assert!(!texts.iter().any(|t| t == "input YAML Front Matter."));
 }
 
 fn has(items: &[(String, egui::Pos2, usize)], text: &str) -> bool {
@@ -692,107 +685,23 @@ fn front_matter_has_constant_header_like_code_block() {
     };
     let mut images = ImageCache::new();
     let mut actions: Vec<Action> = Vec::new();
-
-    // 1) 静止态：yaml 功能栏与代码区都在，yaml 仍按语法分段着色。
     let rest = panel_frame(&ctx, &fm, &mut images, &mut actions, None, None);
-    let code = rest
-        .iter()
-        .find(|(t, _, _)| t.contains("title: 标题") && t.contains("tags: [a, b]"))
-        .expect("代码区应含两行 yaml");
-    assert_eq!(code.0, "title: 标题\ntags: [a, b]\n", "{:?}", names(&rest));
-    assert!(code.1.y > 0.0, "代码区要有正常的位置");
-    assert!(
-        code.2 > 1,
-        "yaml 代码区应按语法分多段着色，实际 section={}",
-        code.2
-    );
-    for want in ["yaml", "折叠", "删除", "复制"] {
-        assert!(
-            has(&rest, want),
-            "Front Matter 静止态就该有功能栏，缺 `{want}`：{:?}",
-            names(&rest)
-        );
+    for want in ["文档元数据", "标题", "# a", "# b", "编辑"] {
+        assert!(has(&rest, want), "元数据卡片缺 `{want}`：{:?}", names(&rest));
     }
-    assert!(
-        actions.is_empty(),
-        "没点任何东西时不该产生 action：{actions:?}"
-    );
-    let y_rest = code.1.y;
-
-    // 2) 指针进面板：功能栏不增行、不挪动代码区（和代码块一样稳定）。
-    let hover_point = code.1;
-    let hover = panel_frame(
-        &ctx,
-        &fm,
-        &mut images,
-        &mut actions,
-        Some(hover_point),
-        None,
-    );
-    let y_hover = hover
+    assert!(actions.is_empty(), "没点任何东西时不该产生 action：{actions:?}");
+    // 点「编辑」应发出 OpenYfmModal，而不是旧代码区的光标/选区动作。
+    let edit = rest
         .iter()
-        .find(|(t, _, _)| t.contains("title: 标题"))
-        .expect("悬停时代码区仍在")
-        .1
-        .y;
-    assert!(
-        (y_hover - y_rest).abs() < 0.5,
-        "hover 不许把代码区顶下去：静止 {y_rest}，悬停 {y_hover}"
-    );
-
-    // 3) 真点功能栏「删除」：只弹确认窗，不许顺手把选区/光标按字符锚进 yaml。
-    let del = hover
-        .iter()
-        .find(|(t, _, _)| t == "删除")
+        .find(|(t, _, _)| t == "编辑")
         .map(|(_, p, _)| *p)
-        .expect("没有删除按钮");
+        .expect("没有编辑按钮");
     actions.clear();
-    let mut items: Vec<(String, egui::Pos2, usize)> = Vec::new();
     for pressed in [true, false] {
-        items = panel_frame(
-            &ctx,
-            &fm,
-            &mut images,
-            &mut actions,
-            Some(del),
-            Some(pressed),
-        );
+        let _ = panel_frame(&ctx, &fm, &mut images, &mut actions, Some(edit), Some(pressed));
     }
     assert!(
-        actions
-            .iter()
-            .any(|a| matches!(a, Action::AskDeleteBlock(0))),
-        "点功能栏「删除」应产生 AskDeleteBlock 交给 app 层弹确认窗：{actions:?}"
+        actions.iter().any(|a| matches!(a, Action::OpenYfmModal)),
+        "点编辑应打开元数据弹窗：{actions:?}"
     );
-    assert!(
-        !actions.iter().any(|a| matches!(a, Action::CrossDrag(..))),
-        "点功能栏按钮不该同时按字符锚出选区：{actions:?}"
-    );
-    assert!(
-        !actions.iter().any(|a| matches!(a, Action::Caret(..))),
-        "点功能栏按钮不该把光标塞进代码：{actions:?}"
-    );
-    assert!(
-        items.iter().any(|(t, _, _)| t == "删除"),
-        "点击过程中功能栏不该自己消失：{:?}",
-        names(&items)
-    );
-
-    // 4) 反空转：普通代码块走同一套面板代码，静止态也必须有完整功能栏。
-    let code_block = Block::Code {
-        lang: "rust".to_string(),
-        code: "fn main() {}".to_string(),
-        source: "```rust\nfn main() {}\n```".to_string().into(),
-        quote: 0,
-    };
-    actions.clear();
-    let rest_code = panel_frame(&ctx, &code_block, &mut images, &mut actions, None, None);
-    for want in ["rust", "折叠", "删除", "复制"] {
-        assert!(
-            has(&rest_code, want),
-            "普通代码块的功能栏不许消失，缺 `{want}`：{:?}",
-            names(&rest_code)
-        );
-    }
-    assert!(actions.is_empty(), "未点击时不该产生 action：{actions:?}");
 }

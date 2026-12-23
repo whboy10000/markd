@@ -2322,7 +2322,6 @@ fn toolbar_insert_tab_front_matter_box_inserts_block() {
     }
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let p = label_pos(&shapes, "元数据").expect("插入页应有元数据盒子");
-    // 图标名写错会掉进兜底「?」图标，这里顺手验掉整排。
     assert!(
         !shapes.iter().any(|cs| match &cs.shape {
             egui::Shape::Text(t) if t.galley.text() == "?" => {
@@ -2334,21 +2333,22 @@ fn toolbar_insert_tab_front_matter_box_inserts_block() {
         "插入页有盒子落在兜底「?」图标上（图标名拼错）"
     );
     click(&ctx, &mut app, &mut frame, p);
+    assert!(app.yfm_modal.is_some(), "点击工具栏元数据应打开编辑弹窗");
+    assert_eq!(app.doc.source(), "正文", "打开弹窗时不应立刻改文档");
+
+    let st = app.yfm_modal.as_ref().unwrap().state.clone();
+    app.commit_yfm(&ctx, false, &st);
     assert!(
-        app.doc.source().contains("---\ntitle: 未命名\n---"),
-        "点按钮应插入 YAML Front Matter 模板，实际 {:?}",
+        app.doc.source().starts_with("---\ntitle: "),
+        "提交弹窗后应插入 YAML Front Matter，实际 {:?}",
         app.doc.source()
     );
     assert!(
-        app.doc
-            .blocks
-            .iter()
-            .any(|b| matches!(b, crate::ast::Block::FrontMatter { .. })),
+        app.doc.blocks.iter().any(|b| matches!(b, crate::ast::Block::FrontMatter { .. })),
         "插入后 AST 应解析出 FrontMatter 块：{:?}",
         app.doc.blocks
     );
 
-    // 其它页不该出现同名盒子，避免按钮重复。
     for tab in [ToolbarTab::Start, ToolbarTab::Tools, ToolbarTab::Advanced] {
         app.toolbar_tab = tab;
         let shapes = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]).0;

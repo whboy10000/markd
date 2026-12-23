@@ -9,6 +9,7 @@ use crate::render::{
 
 pub(crate) mod anchor_dialog;
 pub(crate) mod architecture;
+pub(crate) mod callout_picker;
 pub(crate) mod comment;
 pub(crate) mod exit_confirm;
 pub(crate) mod git_graph;
@@ -16,6 +17,7 @@ pub(crate) mod image_insert;
 pub(crate) mod link_dialog;
 pub(crate) mod mindmap;
 pub(crate) mod table_dialog;
+pub(crate) mod yfm_modal;
 use mindmap::*;
 
 /// 思维导图画布底部两条浮层（左状态条 / 右主按钮）的统一高度，
@@ -5307,6 +5309,34 @@ impl MarkdApp {
         }
 
         self.table_insert_dialog(ctx);
+        self.yfm_modal_dialog(ctx);
+        self.callout_picker_dialog(ctx);
         self.bookmark_dialog_window(ctx);
+    }
+}
+
+impl MarkdApp {
+    /// 「插入 → 内容提示」类型选择弹窗：选中一种后执行对应插入命令。
+    fn callout_picker_dialog(&mut self, ctx: &egui::Context) {
+        if !self.callout_picker_open {
+            return;
+        }
+        match callout_picker::show_callout_picker(ctx, &self.theme) {
+            callout_picker::CalloutPick::None => {}
+            callout_picker::CalloutPick::Cancel => {
+                self.callout_picker_open = false;
+            }
+            callout_picker::CalloutPick::Pick(kind) => {
+                self.callout_picker_open = false;
+                let cmd = match kind {
+                    crate::ast::CalloutKind::Note => Command::NoteBox,
+                    crate::ast::CalloutKind::Tip => Command::TipBox,
+                    crate::ast::CalloutKind::Important => Command::ImportantBox,
+                    crate::ast::CalloutKind::Caution => Command::CautionBox,
+                    crate::ast::CalloutKind::Warning => Command::WarningBox,
+                };
+                self.execute(cmd, ctx);
+            }
+        }
     }
 }

@@ -8,3 +8,4 @@ description = "Markd Markdown AST 解析与源码往返"
 [dependencies]
 memmap2.workspace = true
 pulldown-cmark.workspace = true
+serde.workspace = true

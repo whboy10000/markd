@@ -862,11 +862,6 @@ pub(super) fn dropdown_menu_header(
     });
 }
 
-/// 内容提示菜单头：与 Mermaid 菜单头同形，只换 logo 与标题。
-pub(super) fn callout_menu_header(ui: &mut egui::Ui, theme: &crate::theme::Theme) {
-    dropdown_menu_header(ui, theme, "callout", "内容提示框");
-}
-
 /// 按功能名画一个简洁的线性图标。只用 ASCII 字形和 painter 图元，
 /// 不依赖 emoji / 扩展符号字体，避免不同平台上缺字变成豆腐块。
 /// 工具条选项卡左侧的线条图标：按参考网页的 24×24 viewBox 坐标绘制，

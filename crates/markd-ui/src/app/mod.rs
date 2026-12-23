@@ -940,6 +940,10 @@ pub struct MarkdApp {
     architecture_dialog: ArchitectureDialog,
     /// Mermaid 工作室弹窗（独立 viewport 窗口：分类 + 配置选项卡 + 实时代码）。
     mermaid_dialog: MermaidDialog,
+    /// 编辑文档元数据（YAML Front Matter）弹窗。
+    yfm_modal: Option<dialogs::yfm_modal::YfmModal>,
+    /// 「插入 → 内容提示」类型选择弹窗是否打开。
+    callout_picker_open: bool,
     /// 插入思维导图弹窗（缩进大纲 + 实时树预览）。
     mindmap_dialog: MindMapDialog,
     /// 插入 Git 图弹窗（提交事件列表 + 实时提交历史预览）。

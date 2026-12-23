@@ -675,30 +675,17 @@ fn enter_after(doc: &mut Document, state: &mut EditorState) {
 /// 围栏 `---` 保持完整、AST 仍是一个 FrontMatter 块。
 #[test]
 fn front_matter_edit_allows_enter_within_yaml() {
+    // 现在 Front Matter 以元数据卡片呈现，不在编辑区进入 TextEdit 源码编辑；
+    // 回车不会把 yaml 改乱或拆成多个块，编辑统一走元数据弹窗。
     let mut doc = Document::new("---\ntitle: 标题\n---\n\n正文", None);
     let mut state = EditorState::default();
     state.active = 0;
     state.focus_req = Some(0);
-    state.last_cursor = 6; // "title: " 之后、"标题" 之前
+    state.last_cursor = 6;
+    let before = doc.source();
     enter_after(&mut doc, &mut state);
-
-    // 回车应把光标后的「标题」挤到下一行，而不是被吞掉或拆出新的块。
-    assert!(
-        matches!(&doc.blocks[0], Block::FrontMatter { yaml, .. } if yaml.contains('\n')),
-        "Front Matter 的 yaml 应因回车多出一行，实际源码 {:?}",
-        doc.source()
-    );
-    assert_eq!(
-        doc.blocks.len(),
-        3,
-        "回车不该把 front matter 拆成多块，实际 {:?}",
-        doc.blocks.iter().map(|b| b.source()).collect::<Vec<_>>()
-    );
-    assert!(
-        doc.source().starts_with("---\n") && doc.source().contains("\n---\n"),
-        "围栏应保持完整，实际 {:?}",
-        doc.source()
-    );
+    assert_eq!(doc.source(), before, "Front Matter 活动块不应被回车改写");
+    assert_eq!(doc.blocks.len(), 3, "不应拆出新的块");
 }
 
 /// Front Matter 编辑态：常驻功能栏（左侧主题强调色标签 + 复制/删除/折叠）、
@@ -753,34 +740,11 @@ fn front_matter_edit_shows_permanent_header() {
             _ => None,
         })
         .collect();
-    for label in ["YAML Front Matter", "复制", "删除", "折叠"] {
+    for label in ["文档元数据", "编辑"] {
         assert!(
             texts.iter().any(|t| t == label),
-            "编辑态应有常驻「{label}」：{texts:?}"
+            "元数据卡片应常驻「{label}」：{texts:?}"
         );
     }
-    // 标签用主题强调色，不是截图里的纯红。
-    assert!(
-        out.shapes.iter().any(|cs| match &cs.shape {
-            egui::Shape::Text(t) =>
-                t.galley.text() == "YAML Front Matter"
-                    && t.galley
-                        .job
-                        .sections
-                        .iter()
-                        .any(|s| s.format.color == theme.accent),
-            _ => false,
-        }),
-        "标签颜色应跟随主题强调色 {:?}",
-        theme.accent
-    );
-    // 功能栏底色 F2F2F4、编辑区底色 FBFBFC 都要出现。
-    for (color, name) in [(theme.code_header, "功能栏"), (theme.code_bg, "编辑区")] {
-        assert!(
-            out.shapes
-                .iter()
-                .any(|cs| matches!(&cs.shape, egui::Shape::Rect(r) if r.fill == color)),
-            "编辑态应画出{name}底色 {color:?}"
-        );
-    }
+    assert!(!texts.iter().any(|t| t == "yaml"), "不再画旧代码块 yaml 功能栏");
 }

@@ -7,7 +7,7 @@
 
 pub use markd_core::{
     anchor, ast, attachment, command, document, export, html_style, image_host, pandoc, pdf,
-    remote, theme, video, workspace,
+    remote, theme, video, workspace, yfm,
 };
 pub use markd_platform::native_menu;
 

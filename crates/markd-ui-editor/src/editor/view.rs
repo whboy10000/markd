@@ -600,10 +600,19 @@ pub fn show_editor(
     let drag_in_progress =
         ctx.input(|i| i.pointer.primary_down() && i.pointer.is_decidedly_dragging());
 
+    // Front Matter 活动块是元数据卡片（不进入 TextEdit 编辑），结构性的
+    // 回车/退格不能拿它当普通文本块去拆块或并块，编辑走元数据弹窗。
+    let active_is_yfm = matches!(
+        doc.blocks.get(active),
+        Some(crate::ast::Block::FrontMatter { .. })
+    );
     let key_state = ctx.input(|i| {
         (
-            i.key_pressed(Key::Enter) && !i.modifiers.command && !i.modifiers.ctrl,
-            i.key_pressed(Key::Backspace),
+            i.key_pressed(Key::Enter)
+                && !i.modifiers.command
+                && !i.modifiers.ctrl
+                && !active_is_yfm,
+            i.key_pressed(Key::Backspace) && !active_is_yfm,
             i.key_pressed(Key::ArrowUp),
             i.key_pressed(Key::ArrowDown),
             i.key_pressed(Key::Tab),
@@ -611,6 +620,7 @@ pub fn show_editor(
         )
     });
     let (enter, backspace, up, down, tab, shift) = key_state;
+
     // 松开鼠标即清掉按下锚点：只在一次拖拽期间有效。
     if !ctx.input(|i| i.pointer.primary_down()) {
         state.press_hit = None;
@@ -1041,7 +1051,10 @@ pub fn show_editor(
                         // 指针会突然落到块间空档里，选区就此断掉（用户反馈的
                         // 「从标题拖到段落，有时候只选中一部分」）。
                         // 活动块自己的选区高亮由下面统一补画（selection_shapes）。
-                        let editing = is_active && !state.read_only && !fold_titles_only;
+                        let editing = is_active
+                            && !state.read_only
+                            && !fold_titles_only
+                            && !matches!(block, Block::FrontMatter { .. });
 
                         // 代码块/图表/表格/图片等不经过 text_response，没有自己的文字
                         // 选区高亮。它们多半画在不透明面板里（panel_frame 自带底色），

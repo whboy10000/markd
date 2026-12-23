@@ -329,9 +329,8 @@ impl MarkdApp {
             Command::Footnote => {
                 editor::insert_template(&mut self.doc, &mut self.editor, "[^1]: 脚注内容")
             }
-            // Front Matter 只有出现在文件第一行才是元数据，所以不走 insert_template
-            // （那个是「插在活动块后面」），改由专用命令强制放到文档最前面。
-            Command::FrontMatter => editor::insert_front_matter(&mut self.doc, &mut self.editor),
+            // 元数据按钮：像参考页一样先打开「编辑文档元数据」弹窗，确认后再写回文档开头。
+            Command::FrontMatter => self.open_yfm_modal(ctx),
             Command::Snapshot => {
                 self.snapshots.capture(&self.doc);
                 self.snapshots.open = true;

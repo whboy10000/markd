@@ -994,7 +994,7 @@ fn toolbar_code_boxes_are_flat_in_code_formula_tab() {
     );
 }
 
-/// 内容提示下拉：按钮上 logo 下文字+箭头，菜单顶部 logo 区、下方五项左文字右图标；
+/// 内容提示按钮：点开主题化选择弹窗，弹窗内列出五种提示框及中文说明；
 /// 点其中一项应写入对应 marker，而不是仍走原来两个独立按钮。
 #[test]
 fn toolbar_callout_dropdown_inserts_selected_kind() {
@@ -1064,7 +1064,7 @@ fn toolbar_callout_dropdown_inserts_selected_kind() {
     click(&ctx, &mut app, &mut frame, btn);
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     for label in [
-        "内容提示框",
+        "选择内容提示类型",
         "提醒内容",
         "建议内容",
         "重要内容",
@@ -1092,11 +1092,11 @@ fn toolbar_callout_dropdown_inserts_selected_kind() {
             _ => None,
         })
     };
-    let header_y = center_y(&shapes, "内容提示框").expect("菜单顶部 logo 标题");
+    let header_y = center_y(&shapes, "选择内容提示类型").expect("弹窗标题");
     for label in ["提醒内容", "建议内容", "重要内容", "注意内容", "警告内容"] {
         assert!(
             center_y(&shapes, label).expect("菜单选项") > header_y,
-            "「{label}」应排在 logo 标题下方"
+            "「{label}」应排在弹窗标题下方"
         );
     }
 

@@ -90,8 +90,10 @@ fn front_matter_first_line_for_empty_and_leading_blank_docs() {
         app.home = false;
         app.editor.active = app.doc.blocks.len().saturating_sub(1);
         app.execute(Command::FrontMatter, &ctx);
+        let st = app.yfm_modal.as_ref().expect("应打开元数据弹窗").state.clone();
+        app.commit_yfm(&ctx, false, &st);
         assert!(
-            app.doc.source().starts_with("---\ntitle: 未命名\n---"),
+            app.doc.source().starts_with("---\ntitle: "),
             "源 {src:?} 的 Front Matter 必须在第一行，实际 {:?}",
             app.doc.source()
         );
@@ -121,25 +123,16 @@ fn front_matter_edit_mode_reveals_fence_lines() {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let fences = |shapes: &[egui::epaint::ClippedShape]| -> Vec<(egui::Pos2, egui::Vec2)> {
-        shapes
-            .iter()
-            .filter_map(|cs| match &cs.shape {
-                egui::Shape::Text(t) if t.galley.text().trim() == "---" => {
-                    Some((t.pos, t.galley.size()))
-                }
-                _ => None,
-            })
-            .collect()
-    };
+    // 新版元数据以卡片展示，不再把 yaml 源码/围栏直接铺在编辑区。
     assert!(
-        fences(&shapes).is_empty(),
-        "渲染态不该露出围栏，实际画了 {:?}",
-        fences(&shapes)
+        shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == "文档元数据")),
+        "Front Matter 应渲染为文档元数据卡片"
     );
-
-    // 点 yaml 正文进入编辑态
-    let at = point_of_key(&shapes, "title", EDITOR_TOP, 0);
+    assert!(
+        !shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text().trim() == "---")),
+        "卡片模式不该露出围栏源码"
+    );
+    let at = point_of_key(&shapes, "编辑", EDITOR_TOP, 0);
     run_real_frame(
         &ctx,
         &mut app,
@@ -147,51 +140,56 @@ fn front_matter_edit_mode_reveals_fence_lines() {
         vec![egui::Event::PointerMoved(at), pointer_button(at, true)],
     );
     run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(at, false)]);
-    for _ in 0..3 {
-        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
-    }
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert_eq!(app.editor.active, 0, "点 yaml 正文应进入 Front Matter 块");
-    let mut fs = fences(&shapes);
-    fs.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
-    assert_eq!(fs.len(), 2, "编辑态应露出上下两条围栏，实际 {fs:?}");
-    // 三行必须严丝合缝：围栏底 = 正文顶、正文底 = 闭合围栏顶，行高一致。
-    let (body_at, body) = editor_galley(&shapes, "title", EDITOR_TOP);
-    assert!(
-        (fs[0].0.y + fs[0].1.y - body_at.y).abs() < 1.0,
-        "顶部围栏底缘应贴住正文顶：围栏 {:?}，正文顶 {}",
-        fs[0],
-        body_at.y
-    );
-    assert!(
-        (fs[1].0.y - (body_at.y + body.size().y)).abs() < 1.0,
-        "闭合围栏顶缘应贴住正文底：围栏 {:?}，正文底 {}",
-        fs[1],
-        body_at.y + body.size().y
-    );
-    assert!(
-        (fs[0].1.y - body.size().y).abs() < 0.5,
-        "围栏与正文行高必须一致：围栏 {}，正文 {}",
-        fs[0].1.y,
-        body.size().y
-    );
-
-    // 在编辑区打字：写回后源码仍是一对围栏（只读标记不能污染缓冲）
-    run_real_frame(
-        &ctx,
-        &mut app,
-        &mut frame,
-        vec![egui::Event::Text("!".into())],
-    );
     for _ in 0..2 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
-    assert_eq!(
-        app.doc.source(),
-        "---\n!title: 测试\n---\n\n正文",
-        "编辑态打字应只改 yaml 正文，围栏由写回补回、不重复，实际 {:?}",
+    assert!(app.yfm_modal.is_some(), "点击卡片「编辑」应打开元数据弹窗");
+}
+
+/// 元数据弹窗：点底部「插入元数据」必须真的提交并关闭弹窗。
+#[test]
+fn yfm_modal_save_button_inserts_and_closes() {
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("正文", None);
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    app.execute(Command::FrontMatter, &ctx);
+    assert!(app.yfm_modal.is_some());
+    let mut pos = None;
+    for _ in 0..8 {
+        let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        if let Some(p) = shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "插入元数据" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        }) {
+            pos = Some(p);
+            break;
+        }
+    }
+    let p = pos.expect("弹窗底部应有「插入元数据」按钮");
+    for ev in [
+        vec![egui::Event::PointerMoved(p)],
+        vec![pointer_button(p, true)],
+        vec![pointer_button(p, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(app.yfm_modal.is_none(), "提交后弹窗应关闭");
+    assert!(
+        app.doc.source().starts_with("---\ntitle: "),
+        "应写入 Front Matter 到文档开头，实际 {:?}",
         app.doc.source()
     );
+    assert!(app.doc.source().contains("正文"), "正文必须保留");
 }
 
 /// 点 `#锚点` 链接：跳到本文对应标题，并把目标块滚到视野顶部。
