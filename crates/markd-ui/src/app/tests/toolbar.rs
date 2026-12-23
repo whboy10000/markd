@@ -2708,3 +2708,78 @@ fn statusbar_theme_switch_pill_toggles_theme_and_label() {
     click(&ctx, &mut app, &mut frame, p);
     assert_eq!(app.theme.kind, ThemeKind::Light, "再点一次应切回浅色主题");
 }
+
+/// 工具条格式激活态跟随主编辑区光标：引用块里的加粗文字同时点亮
+/// 「引用」和「加粗」，光标移到普通文字后「加粗」熄灭。
+#[test]
+fn toolbar_marks_current_quote_and_inline_format_following_caret() {
+    fn active_fill(shapes: &[egui::epaint::ClippedShape], label: &str) -> bool {
+        let p = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    let p = t.pos + t.galley.rect.center().to_vec2();
+                    (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("工具条应有「{label}」按钮"));
+        let rect = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r)
+                    if (r.rect.width() - TOOLBOX_WIDTH).abs() < 0.5
+                        && (r.rect.height() - TOOLBOX_HEIGHT).abs() < 0.5
+                        && r.rect.contains(p) =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("「{label}」文字应落在功能盒里"));
+        let primaries = [
+            Color32::from_rgb(0x63, 0x66, 0xf1),
+            Color32::from_rgb(0x8b, 0x93, 0xff),
+        ];
+        shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Rect(r) => r.rect.intersects(rect) && primaries.contains(&r.fill),
+            _ => false,
+        })
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("> 这里有 **加粗** 和 *斜体*", None);
+    app.editor.active = 0;
+    let buf = crate::editor::block_buffer(&app.doc.blocks[0]);
+    app.editor.last_cursor = buf.chars().position(|c| c == '加').unwrap();
+    let mut frame = eframe::Frame::_new_kittest();
+
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(active_fill(&shapes, "引用"), "引用块应点亮「引用」");
+    assert!(
+        active_fill(&shapes, "加粗"),
+        "光标在加粗文字内应点亮「加粗」"
+    );
+    assert!(!active_fill(&shapes, "斜体"), "斜体不应被误点亮");
+    assert!(
+        !active_fill(&shapes, "正文段落"),
+        "引用块不应点亮「正文段落」"
+    );
+
+    app.editor.last_cursor = buf.chars().position(|c| c == '和').unwrap();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        active_fill(&shapes, "引用"),
+        "光标移到普通文字仍应点亮「引用」"
+    );
+    assert!(
+        !active_fill(&shapes, "加粗"),
+        "光标离开加粗后应熄灭「加粗」"
+    );
+    assert!(
+        !active_fill(&shapes, "斜体"),
+        "光标在普通文字时斜体也应熄灭"
+    );
+}

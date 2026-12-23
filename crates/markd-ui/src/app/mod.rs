@@ -45,6 +45,7 @@ mod pdf_export;
 mod tabs;
 #[cfg(test)]
 mod tests;
+mod toolbar_format;
 mod toolbar_reference_icons;
 mod ui;
 mod update;
@@ -241,7 +242,9 @@ struct LinkDialog {
     text: String,
     /// (块下标, 起始字符, 结束字符)：打开弹窗时记住的选区。
     target: Option<(usize, usize, usize)>,
-    /// 打开后的第一帧把焦点交给地址输入框，直接粘贴就能用。
+    /// 打开后的第一帧把焦点交给第一个输入框（参考页 form 自动聚焦首个 input）。
+    focus_text: bool,
+    /// 校验失败（链接地址为空）时把焦点交回地址输入框。
     focus_url: bool,
 }
 

@@ -599,6 +599,14 @@ impl MarkdApp {
         let surfaces_before = self.focus_surfaces();
         let width = ui.available_width();
         let top_y = ui.cursor().min.y;
+        // 开始/高级页的格式按钮跟随主编辑区光标或选区：引用块里的加粗文字
+        // 会让「引用」「加粗」同时保持蓝紫渐变激活态。源码模式没有块内光标，
+        // 不参与联动。
+        let fmt: super::toolbar_format::ToolbarFormatState = if self.config.source_mode {
+            Default::default()
+        } else {
+            super::toolbar_format::current_format(&self.doc, &self.editor)
+        };
 
         // 工具条底面直接用面板自己的纯色卡片（update.rs 里已经铺好底色与 1pt 描边），
         // 这里不再叠点阵、半透明卡片与模糊阴影——那些层叠会让整条功能栏发灰发糊。
@@ -975,11 +983,12 @@ impl MarkdApp {
                                     }
                                     ui.add_space(TOOL_GROUP_INNER_GAP);
                                     {
-                                        let r = toolbar_box(
+                                        let r = toolbar_box_active(
                                             ui,
                                             "ref_p",
                                             "正文段落",
                                             "正文段落 (Cmd/Ctrl+0)",
+                                            fmt.paragraph,
                                         );
                                         if r.clicked() {
                                             chosen = Some(Command::Paragraph);
@@ -1004,7 +1013,13 @@ impl MarkdApp {
                                         if i > 0 {
                                             ui.add_space(TOOL_GROUP_INNER_GAP);
                                         }
-                                        let r = toolbar_box(ui, icon, label, hover);
+                                        let r = toolbar_box_active(
+                                            ui,
+                                            icon,
+                                            label,
+                                            hover,
+                                            fmt.is_heading((i + 1) as u8),
+                                        );
                                         if r.clicked() {
                                             chosen = Some(cmd);
                                         }
@@ -1047,7 +1062,15 @@ impl MarkdApp {
                                         if i > 0 {
                                             ui.add_space(TOOL_GROUP_INNER_GAP);
                                         }
-                                        let r = toolbar_box(ui, icon, label, hover);
+                                        let active = match cmd {
+                                            Command::Bold => fmt.bold,
+                                            Command::Underline => fmt.underline,
+                                            Command::Italic => fmt.italic,
+                                            Command::Strike => fmt.strike,
+                                            Command::Highlight => fmt.highlight,
+                                            _ => false,
+                                        };
+                                        let r = toolbar_box_active(ui, icon, label, hover, active);
                                         if r.clicked() {
                                             chosen = Some(cmd);
                                         }
@@ -1055,11 +1078,12 @@ impl MarkdApp {
                                     ui.add_space(TOOL_GROUP_INNER_GAP);
 
                                     // 字体颜色：按钮下方展开调色板。
-                                    let r = toolbar_box(
+                                    let r = toolbar_box_active(
                                         ui,
                                         "ref_color",
                                         "字体颜色",
                                         "字体颜色：点击展开调色板；选中文字后点色块应用，点「自动」恢复默认",
+                                        fmt.color,
                                     );
                                     if r.clicked() && !r.double_clicked() {
                                         self.toggle_font_color_dialog();
@@ -1082,11 +1106,12 @@ impl MarkdApp {
                                     // 第 4 组：列表 + 引用。
                                     group_capsule(ui, 2);
                                     {
-                                        let r = toolbar_box(
+                                        let r = toolbar_box_active(
                                             ui,
                                             "ref_list",
                                             "列表",
                                             "列表：无序 / 有序 / 任务（Cmd/Ctrl+Option+U/O/X）",
+                                            fmt.list,
                                         );
                                         if let Some(pick) =
                                             list_picker::list_picker_popup(&r, &self.theme)
@@ -1107,11 +1132,12 @@ impl MarkdApp {
                                     }
                                     ui.add_space(TOOL_GROUP_INNER_GAP);
                                     {
-                                        let r = toolbar_box(
+                                        let r = toolbar_box_active(
                                             ui,
                                             "ref_quote",
                                             "引用",
                                             "引用块 (Cmd/Ctrl+Option+Q)",
+                                            fmt.quote,
                                         );
                                         if r.clicked() && !r.double_clicked() {
                                             chosen = Some(Command::Quote);
@@ -1578,7 +1604,13 @@ impl MarkdApp {
                                         if i > 0 {
                                             ui.add_space(TOOL_GROUP_INNER_GAP);
                                         }
-                                        let r = toolbar_box(ui, icon, label, hover);
+                                        let active = match cmd {
+                                            Command::Code => fmt.inline_code,
+                                            Command::CodeBlock => fmt.code_block,
+                                            Command::CodeGroup => fmt.code_group,
+                                            _ => false,
+                                        };
+                                        let r = toolbar_box_active(ui, icon, label, hover, active);
                                         if r.clicked() {
                                             chosen = Some(cmd);
                                         }

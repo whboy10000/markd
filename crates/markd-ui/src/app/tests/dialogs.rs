@@ -995,14 +995,14 @@ fn sidebar_click_toggles_and_switches() {
 }
 
 /// 模态对话框要开在视口正中，而不是 egui 级联出来的左上角。
-/// 走真实帧：「插入表格」由命令弹出、「插入链接」由链接工具弹出。
+/// 走真实帧：「插入表格」由命令弹出、「插入超链接」由链接工具弹出。
 /// 对话框外框用它的三处文字（标题 +「插入」+「取消」）的并集近似；
 /// 菜单栏的「插入」在窗口顶部 80px 内，按 y 排除，标题取最后一个同名文字。
 #[test]
 fn modal_dialogs_open_at_viewport_center() {
     let openers: Vec<(&str, fn(&mut MarkdApp))> = vec![
         ("插入表格", |a| a.table_dialog = true),
-        ("插入链接", |a| a.link_dialog.open = true),
+        ("插入超链接", |a| a.link_dialog.open = true),
     ];
     for (title, open) in openers {
         let ctx = egui::Context::default();
@@ -1029,7 +1029,7 @@ fn modal_dialogs_open_at_viewport_center() {
                 // 只取最靠后的一个（弹层在菜单之后绘制）
                 found.iter().all(|s| s != "标题")
             } else {
-                in_body && matches!(text.as_str(), "插入" | "取消") && found.len() < 3
+                in_body && matches!(text.as_str(), "插入" | "取消" | "确定") && found.len() < 3
             };
             if take {
                 box_rect = box_rect.union(t.galley.rect.translate(t.pos.to_vec2()));
@@ -1058,6 +1058,71 @@ fn modal_dialogs_open_at_viewport_center() {
             off.y
         );
     }
+}
+
+/// 参考页 `linkDlg()` 1:1 复现：标题/两个标签/占位符/按钮齐全，打开后焦点
+/// 在「链接文字」输入框；填地址点「确定」按 Markdown 链接写回文档。
+#[test]
+fn hyperlink_dialog_matches_reference_and_inserts_link() {
+    fn text_center(shapes: &[egui::epaint::ClippedShape], want: &str) -> Option<egui::Pos2> {
+        shapes.iter().rev().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == want => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    }
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("前文", None);
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    app.open_link_dialog();
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for label in ["插入超链接", "链接文字", "链接地址", "取消", "确定"] {
+        assert!(
+            text_center(&shapes, label).is_some(),
+            "超链接弹窗缺少参考页文字「{label}」"
+        );
+    }
+    assert!(
+        text_center(&shapes, "https://example.com").is_some(),
+        "链接地址输入框应带参考页占位符 https://example.com"
+    );
+
+    // 打开后的首帧焦点在第一个 input（链接文字），直接敲字应进文字框而不是地址框。
+    let (_, _) = run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("官网".into())],
+    );
+    assert_eq!(
+        app.link_dialog.text, "官网",
+        "首屏焦点应在「链接文字」输入框"
+    );
+    assert!(app.link_dialog.url.is_empty(), "文字不应误写进链接地址");
+
+    app.link_dialog.url = "https://example.com".to_string();
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let ok = text_center(&shapes, "确定").expect("应有确定按钮");
+    for ev in [
+        vec![egui::Event::PointerMoved(ok)],
+        vec![pointer_button(ok, true)],
+        vec![pointer_button(ok, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(!app.link_dialog.open, "点确定后弹窗应关闭");
+    assert!(
+        app.doc.source().contains("[官网](https://example.com)"),
+        "应写回 Markdown 链接，实际：{:?}",
+        app.doc.source()
+    );
 }
 
 /// 插入选项卡的「视频」盒子：点开弹窗，粘贴 B 站链接后插入 ```video 围栏；

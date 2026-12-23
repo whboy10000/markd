@@ -314,6 +314,18 @@ fn toolbar_box_with_icon(
     hover: &str,
     paint_icon: impl FnOnce(&mut egui::Ui, egui::Rect, Color32),
 ) -> egui::Response {
+    toolbar_box_with_icon_active(ui, label, hover, false, paint_icon)
+}
+
+/// 带持久激活态的功能盒子：光标/选区落在对应格式里时保持蓝紫渐变实底，
+/// 与点击后的短时 `picked` 动画共用同一套视觉。
+fn toolbar_box_with_icon_active(
+    ui: &mut egui::Ui,
+    label: &str,
+    hover: &str,
+    active: bool,
+    paint_icon: impl FnOnce(&mut egui::Ui, egui::Rect, Color32),
+) -> egui::Response {
     let pal = ToolbarPalette::for_ui(ui);
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(TOOLBOX_WIDTH, TOOLBOX_HEIGHT),
@@ -325,7 +337,8 @@ fn toolbar_box_with_icon(
             ui.ctx().data_mut(|d| d.insert_temp(resp.id, now));
         }
         let picked_at: f64 = ui.ctx().data(|d| d.get_temp(resp.id)).unwrap_or(-10.0);
-        let picked = (resp.is_pointer_button_down_on() || resp.clicked()) && !resp.double_clicked()
+        let picked = active
+            || (resp.is_pointer_button_down_on() || resp.clicked()) && !resp.double_clicked()
             || (now - picked_at) < 0.75;
         if (now - picked_at) < 0.75 {
             ui.ctx()
@@ -531,6 +544,20 @@ pub(super) fn toolbar_box(
     hover: &str,
 ) -> egui::Response {
     toolbar_box_with_icon(ui, label, hover, |ui, icon_rect, fg| {
+        toolbar_icon(ui.painter(), icon_rect, fg, icon);
+    })
+}
+
+/// 与 [`toolbar_box`] 同样的按钮，但带持久激活态：用于开始/高级页的格式按钮，
+/// 由当前光标或选区自动高亮，不依赖点击后的短时动画。
+pub(super) fn toolbar_box_active(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    hover: &str,
+    active: bool,
+) -> egui::Response {
+    toolbar_box_with_icon_active(ui, label, hover, active, |ui, icon_rect, fg| {
         toolbar_icon(ui.painter(), icon_rect, fg, icon);
     })
 }

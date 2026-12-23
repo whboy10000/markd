@@ -23,27 +23,27 @@ enum ImageDialogAction {
 }
 
 /// 与参考页 CSS 变量一一对应的弹窗调色板。
-struct ImPalette {
-    card: Color32,
-    card_border: Color32,
-    line: Color32,
-    pill: Color32,
-    pill_line: Color32,
-    hover_bg: Color32,
-    ink: Color32,
-    ink_soft: Color32,
-    muted: Color32,
-    primary: Color32,
-    primary2: Color32,
-    glow: Color32,
-    ok: Color32,
-    err: Color32,
-    mask: Color32,
-    dark: bool,
+pub(super) struct ImPalette {
+    pub(super) card: Color32,
+    pub(super) card_border: Color32,
+    pub(super) line: Color32,
+    pub(super) pill: Color32,
+    pub(super) pill_line: Color32,
+    pub(super) hover_bg: Color32,
+    pub(super) ink: Color32,
+    pub(super) ink_soft: Color32,
+    pub(super) muted: Color32,
+    pub(super) primary: Color32,
+    pub(super) primary2: Color32,
+    pub(super) glow: Color32,
+    pub(super) ok: Color32,
+    pub(super) err: Color32,
+    pub(super) mask: Color32,
+    pub(super) dark: bool,
 }
 
 impl ImPalette {
-    fn new(dark: bool) -> Self {
+    pub(super) fn new(dark: bool) -> Self {
         let rgba = Color32::from_rgba_unmultiplied;
         if dark {
             Self {
@@ -86,7 +86,7 @@ impl ImPalette {
         }
     }
 
-    fn rgba(&self, c: Color32, alpha: u8) -> Color32 {
+    pub(super) fn rgba(&self, c: Color32, alpha: u8) -> Color32 {
         Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
     }
 }
@@ -832,7 +832,13 @@ fn lerp_rgb(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 /// 参考页 135° 渐变（左上 → 右下），逐行条带 + 圆角底。
-fn paint_gradient(painter: &egui::Painter, rect: egui::Rect, radius: u8, c0: Color32, c1: Color32) {
+pub(super) fn paint_gradient(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: u8,
+    c0: Color32,
+    c1: Color32,
+) {
     let r = radius as f32;
     let rows = rect.height().round().max(1.0) as usize;
     for i in 0..rows {
@@ -862,7 +868,7 @@ fn paint_gradient(painter: &egui::Painter, rect: egui::Rect, radius: u8, c0: Col
     }
 }
 
-fn paint_soft_shadow(
+pub(super) fn paint_soft_shadow(
     painter: &egui::Painter,
     rect: egui::Rect,
     radius: u8,
@@ -1248,7 +1254,12 @@ fn paint_clear_button(
     );
 }
 
-fn paint_close_button(painter: &egui::Painter, rect: egui::Rect, pal: &ImPalette, hovered: bool) {
+pub(super) fn paint_close_button(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    pal: &ImPalette,
+    hovered: bool,
+) {
     if hovered {
         painter.rect_filled(rect, egui::CornerRadius::same(9), pal.pill);
     }
@@ -1262,7 +1273,7 @@ fn paint_close_button(painter: &egui::Painter, rect: egui::Rect, pal: &ImPalette
     );
 }
 
-fn paint_secondary_button(
+pub(super) fn paint_secondary_button(
     painter: &egui::Painter,
     rect: egui::Rect,
     label: &str,
@@ -1296,7 +1307,7 @@ fn paint_secondary_button(
     );
 }
 
-fn paint_primary_button(
+pub(super) fn paint_primary_button(
     painter: &egui::Painter,
     rect: egui::Rect,
     label: &str,
@@ -1341,7 +1352,7 @@ fn paint_primary_button(
 }
 
 #[derive(Clone, Copy)]
-enum IconKind {
+pub(super) enum IconKind {
     Image,
     Upload,
     Link,
@@ -1351,7 +1362,7 @@ enum IconKind {
     File,
 }
 
-fn paint_icon(
+pub(super) fn paint_icon(
     painter: &egui::Painter,
     rect: egui::Rect,
     kind: IconKind,

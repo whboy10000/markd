@@ -3310,8 +3310,15 @@ pub fn show_editor(
     }
 
     if !state.read_only {
+        let prev_cursor = state.last_cursor;
+        let prev_sel = state.sel;
         state.last_cursor = cursor_idx;
         state.sel = selection;
+        // 工具条在编辑区之前绘制，光标/选区本帧变了就立刻排下一帧，
+        // 否则格式激活态要等到下一次输入或光标闪烁才跟着变。
+        if state.last_cursor != prev_cursor || state.sel != prev_sel {
+            ctx.request_repaint();
+        }
         if let Some((a, z)) = selection {
             state.last_sel = Some((active, a, z));
         }

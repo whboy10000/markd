@@ -10,6 +10,7 @@ use crate::render::{
 pub(crate) mod architecture;
 pub(crate) mod git_graph;
 pub(crate) mod image_insert;
+pub(crate) mod link_dialog;
 pub(crate) mod mindmap;
 use mindmap::*;
 
@@ -799,56 +800,7 @@ impl MarkdApp {
             self.exit_confirm(ctx);
         }
 
-        if self.link_dialog.open {
-            let mut open = true;
-            let mut insert = false;
-            let mut cancel = false;
-            egui::Window::new("插入链接")
-                .collapsible(false)
-                .resizable(false)
-                .open(&mut open)
-                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.label("链接地址");
-                    let url_resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.link_dialog.url)
-                            .hint_text("粘贴链接，如 https://example.com")
-                            .desired_width(380.0),
-                    );
-                    if self.link_dialog.focus_url {
-                        url_resp.request_focus();
-                        self.link_dialog.focus_url = false;
-                    }
-                    if url_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        insert = true;
-                    }
-                    ui.add_space(6.0);
-                    ui.label("显示文字（留空则直接显示链接地址）");
-                    let text_resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.link_dialog.text)
-                            .hint_text("默认使用选中的文字")
-                            .desired_width(380.0),
-                    );
-                    if text_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        insert = true;
-                    }
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("插入").clicked() {
-                            insert = true;
-                        }
-                        if ui.button("取消").clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
-            if insert {
-                self.confirm_link_dialog();
-            }
-            if cancel || !open {
-                self.link_dialog.open = false;
-            }
-        }
+        self.link_dialog_modal(ctx);
 
         if self.anchor_dialog.open {
             // 列表按需加载：打开弹窗、切目标文件时重算一次（弹窗一开就不再编辑正文）。

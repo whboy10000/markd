@@ -629,7 +629,8 @@ impl MarkdApp {
             url: String::new(),
             text,
             target,
-            focus_url: true,
+            focus_text: true,
+            focus_url: false,
         };
     }
 
@@ -637,7 +638,7 @@ impl MarkdApp {
     pub(super) fn confirm_link_dialog(&mut self) {
         let url = self.link_dialog.url.trim().to_string();
         if url.is_empty() {
-            self.status = "请先粘贴或输入链接地址".to_string();
+            self.status = "请输入链接地址".to_string();
             self.link_dialog.focus_url = true;
             return;
         }
