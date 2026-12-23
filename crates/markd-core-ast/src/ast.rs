@@ -77,6 +77,8 @@ pub enum DiagramKind {
     GitGraph,
     /// 原生架构图：```architecture 围栏，正文是 @node / @edge 指令。
     Architecture,
+    /// 活表：```livetable 围栏，正文是一行 JSON（模板/字段/记录）。
+    LiveTable,
 }
 
 /// 代码组里的一个语言标签：语言名 + 该标签下的代码。
@@ -830,6 +832,49 @@ fn find_bytes(b: &[u8], from: usize, pat: &[u8]) -> Option<usize> {
         .map(|p| from + p)
 }
 
+/// 行内代码：`start` 处是一段连续反引号，找**同长度**的闭合反引号串。
+/// 返回（正文切片、正文相对 `start` 的字节偏移、闭合串之后的位置）。
+/// 多反引号包裹时按 CommonMark 去掉正文首尾各一个空格（正文非全空白时），
+/// 这样选中文本自身带反引号时可以用 `` … `` 包起来。
+fn backtick_code_span<'a>(s: &'a str, start: usize) -> Option<(&'a str, usize, usize)> {
+    let b = s.as_bytes();
+    if b.get(start) != Some(&b'`') {
+        return None;
+    }
+    let mut n = 0usize;
+    while start + n < b.len() && b[start + n] == b'`' {
+        n += 1;
+    }
+    let mut j = start + n;
+    while j < b.len() {
+        if b[j] == b'`' {
+            let run_start = j;
+            let mut k = j;
+            while k < b.len() && b[k] == b'`' {
+                k += 1;
+            }
+            if k - run_start == n {
+                let mut inner_start = start + n;
+                let mut inner_end = run_start;
+                if n > 1
+                    && inner_end > inner_start + 1
+                    && b[inner_start] == b' '
+                    && b[inner_end - 1] == b' '
+                    && s[inner_start..inner_end].trim().len() > 0
+                {
+                    inner_start += 1;
+                    inner_end -= 1;
+                }
+                return Some((&s[inner_start..inner_end], inner_start - start, k));
+            }
+            j = k;
+        } else {
+            j += 1;
+        }
+    }
+    None
+}
+
 /// `[label](url)` / `![alt](url)` 的标签区间与 ')' 之后的位置。
 fn link_span(b: &[u8], open: usize) -> Option<(usize, usize, usize)> {
     let close = find_byte(b, open + 1, b']')?;
@@ -844,6 +889,11 @@ fn link_span(b: &[u8], open: usize) -> Option<(usize, usize, usize)> {
 /// 但不构建行内树、不做 `Vec<char>` 分配。共享源码模式靠它给出正确统计。
 pub trait PlainSink {
     fn push_plain(&mut self, s: &str);
+    /// 带「源码里的字节起点」的推送。默认忽略偏移；下标映射的接收器靠它记录
+    /// 每个所见字符对应源码中的位置（`plain_inline_offsets`）。
+    fn push_plain_at(&mut self, s: &str, _byte_off: usize) {
+        self.push_plain(s);
+    }
 }
 
 impl PlainSink for String {
@@ -852,32 +902,63 @@ impl PlainSink for String {
     }
 }
 
+/// 所见纯文本 + 每个字符在源码里的字节起点。`text` 与 `plain_inline(src)`
+/// 完全一致；`offsets[k]` 是第 k 个所见字符对应的源码字节偏移。
+pub fn plain_inline_offsets(src: &str) -> (String, Vec<usize>) {
+    struct Mapped {
+        text: String,
+        offsets: Vec<usize>,
+    }
+    impl PlainSink for Mapped {
+        fn push_plain(&mut self, s: &str) {
+            self.push_plain_at(s, 0);
+        }
+        fn push_plain_at(&mut self, s: &str, mut byte_off: usize) {
+            for ch in s.chars() {
+                self.text.push(ch);
+                self.offsets.push(byte_off);
+                byte_off += ch.len_utf8();
+            }
+        }
+    }
+    let mut out = Mapped {
+        text: String::new(),
+        offsets: Vec::new(),
+    };
+    plain_inline_at(src, 0, &mut out);
+    (out.text, out.offsets)
+}
+
 pub fn plain_inline<S: PlainSink>(s: &str, out: &mut S) {
+    plain_inline_at(s, 0, out);
+}
+
+fn plain_inline_at<S: PlainSink>(s: &str, base: usize, out: &mut S) {
     let b = s.as_bytes();
     let mut i = 0usize;
     while i < b.len() {
         let c = b[i];
         if c == b'\\' && i + 1 < b.len() {
             let e = utf8_end(b, i + 1);
-            out.push_plain(&s[i + 1..e]);
+            out.push_plain_at(&s[i + 1..e], base + i + 1);
             i = e;
             continue;
         }
         if c == b'\n' {
-            out.push_plain(" ");
+            out.push_plain_at(" ", base + i);
             i += 1;
             continue;
         }
         if c == b'`' {
-            if let Some(end) = find_byte(b, i + 1, b'`') {
-                out.push_plain(&s[i + 1..end]);
-                i = end + 1;
+            if let Some((inner, inner_off, end)) = backtick_code_span(s, i) {
+                out.push_plain_at(inner, base + i + inner_off);
+                i = end;
                 continue;
             }
         }
         if c == b'!' && b.get(i + 1) == Some(&b'[') {
             if let Some((a, z, mut end)) = link_span(b, i + 1) {
-                out.push_plain(&s[a..z]);
+                out.push_plain_at(&s[a..z], base + a);
                 // 图片后的 {width=300} 属性整块吃掉，与 image_width_attr 一致。
                 if b.get(end) == Some(&b'{') {
                     if let Some(close) = find_byte(b, end + 1, b'}') {
@@ -892,20 +973,20 @@ pub fn plain_inline<S: PlainSink>(s: &str, out: &mut S) {
             if b.get(i + 1) == Some(&b'[') {
                 if let Some(end) = find_bytes(b, i + 2, b"]]") {
                     // 颜色后缀（`|blue` / `#rrggbb` / `none`）不算正文，和行内树同口径。
-                    out.push_plain(wiki_content(&s[i + 2..end]));
+                    out.push_plain_at(wiki_content(&s[i + 2..end]), base + i + 2);
                     i = end + 2;
                     continue;
                 }
             }
             if b.get(i + 1) == Some(&b'^') {
                 if let Some(end) = find_byte(b, i + 2, b']') {
-                    out.push_plain(&s[i + 2..end]);
+                    out.push_plain_at(&s[i + 2..end], base + i + 2);
                     i = end + 1;
                     continue;
                 }
             }
             if let Some((a, z, end)) = link_span(b, i) {
-                plain_inline(&s[a..z], out);
+                plain_inline_at(&s[a..z], base + a, out);
                 i = end;
                 continue;
             }
@@ -914,8 +995,8 @@ pub fn plain_inline<S: PlainSink>(s: &str, out: &mut S) {
             if let Some(end) = find_byte(b, i + 1, b'$') {
                 let span = &s[i..=end];
                 match inline_math_tex(span) {
-                    Some(tex) => out.push_plain(&tex),
-                    None => out.push_plain(&s[i + 1..end]),
+                    Some(tex) => out.push_plain_at(&tex, base + i + 1),
+                    None => out.push_plain_at(&s[i + 1..end], base + i + 1),
                 }
                 i = end + 1;
                 continue;
@@ -923,7 +1004,7 @@ pub fn plain_inline<S: PlainSink>(s: &str, out: &mut S) {
         }
         if (c == b'*' || c == b'_') && b.get(i + 1) == Some(&c) {
             if let Some(end) = find_bytes(b, i + 2, &[c, c]) {
-                plain_inline(&s[i + 2..end], out);
+                plain_inline_at(&s[i + 2..end], base + i + 2, out);
                 i = end + 2;
                 continue;
             }
@@ -931,7 +1012,7 @@ pub fn plain_inline<S: PlainSink>(s: &str, out: &mut S) {
         if c == b'<' {
             // 硬换行标签吃掉，与 parse_inline 同口径：`inline_plain` 里 Break 是一个空格。
             if let Some(n) = break_tag_bytes(b, i) {
-                out.push_plain(" ");
+                out.push_plain_at(" ", base + i);
                 i += n;
                 continue;
             }
@@ -942,14 +1023,15 @@ pub fn plain_inline<S: PlainSink>(s: &str, out: &mut S) {
             }
             // <span style=…>…</span>：标签不进纯文本，正文继续按行内规则剥离。
             if let Some((_tag, inner, next)) = span_tag_bytes(s, i) {
-                plain_inline(&s[inner], out);
+                let start = inner.start;
+                plain_inline_at(&s[inner], base + i + start, out);
                 i = next;
                 continue;
             }
             // <u>…</u> 与带颜色的 <u style="text-decoration-color:#ef4444">…</u>
             if let Some(after) = underline_open_bytes(s, i) {
                 if let Some(end) = find_bytes(b, after, b"</u>") {
-                    plain_inline(&s[after..end], out);
+                    plain_inline_at(&s[after..end], base + after, out);
                     i = end + 4;
                     continue;
                 }
@@ -957,7 +1039,7 @@ pub fn plain_inline<S: PlainSink>(s: &str, out: &mut S) {
             // <em>…</em>
             if b.get(i + 1..i + 4) == Some(b"em>") {
                 if let Some(end) = find_bytes(b, i + 4, b"</em>") {
-                    plain_inline(&s[i + 4..end], out);
+                    plain_inline_at(&s[i + 4..end], base + i + 4, out);
                     i = end + 5;
                     continue;
                 }
@@ -965,7 +1047,7 @@ pub fn plain_inline<S: PlainSink>(s: &str, out: &mut S) {
             // <strong>…</strong>
             if b.get(i + 1..i + 8) == Some(b"strong>") {
                 if let Some(end) = find_bytes(b, i + 8, b"</strong>") {
-                    plain_inline(&s[i + 8..end], out);
+                    plain_inline_at(&s[i + 8..end], base + i + 8, out);
                     i = end + 9;
                     continue;
                 }
@@ -973,14 +1055,14 @@ pub fn plain_inline<S: PlainSink>(s: &str, out: &mut S) {
         }
         if c == b'~' && b.get(i + 1) == Some(&b'~') {
             if let Some(end) = find_bytes(b, i + 2, b"~~") {
-                plain_inline(&s[i + 2..end], out);
+                plain_inline_at(&s[i + 2..end], base + i + 2, out);
                 i = end + 2;
                 continue;
             }
         }
         if c == b'=' && b.get(i + 1) == Some(&b'=') {
             if let Some(end) = find_bytes(b, i + 2, b"==") {
-                plain_inline(&s[i + 2..end], out);
+                plain_inline_at(&s[i + 2..end], base + i + 2, out);
                 i = end + 2;
                 continue;
             }
@@ -988,7 +1070,7 @@ pub fn plain_inline<S: PlainSink>(s: &str, out: &mut S) {
         if c == b'*' || c == b'_' {
             if let Some(end) = find_byte(b, i + 1, c) {
                 if end > i + 1 {
-                    plain_inline(&s[i + 1..end], out);
+                    plain_inline_at(&s[i + 1..end], base + i + 1, out);
                     i = end + 1;
                     continue;
                 }
@@ -998,14 +1080,14 @@ pub fn plain_inline<S: PlainSink>(s: &str, out: &mut S) {
             if let Some(end) = find_byte(b, i + 1, b'>') {
                 let inside = &s[i + 1..end];
                 if inside.starts_with("http://") || inside.starts_with("https://") {
-                    plain_inline(inside, out);
+                    plain_inline_at(inside, base + i + 1, out);
                     i = end + 1;
                     continue;
                 }
             }
         }
         let e = utf8_end(b, i);
-        out.push_plain(&s[i..e]);
+        out.push_plain_at(&s[i..e], base + i);
         i = e;
     }
 }
@@ -1416,11 +1498,46 @@ fn parse_inline_slow(s: &str) -> Vec<Inline> {
             continue;
         }
         if ch == '`' {
-            if let Some(end) = find_seq(&c, i + 1, &['`']) {
-                let inner: String = c[i + 1..end].iter().collect();
+            // 连续 n 个反引号开启行内代码，必须用同样长度的反引号串闭合；
+            // 选中的文字自己带反引号时，写入端会用双反引号包起来。
+            let mut n = 1usize;
+            while i + n < c.len() && c[i + n] == '`' {
+                n += 1;
+            }
+            let mut j = i + n;
+            let mut found = None;
+            while j < c.len() {
+                if c[j] == '`' {
+                    let rs = j;
+                    let mut k = j;
+                    while k < c.len() && c[k] == '`' {
+                        k += 1;
+                    }
+                    if k - rs == n {
+                        found = Some((rs, k));
+                        break;
+                    }
+                    j = k;
+                } else {
+                    j += 1;
+                }
+            }
+            if let Some((rs, k)) = found {
+                let mut inner_start = i + n;
+                let mut inner_end = rs;
+                if n > 1
+                    && inner_end > inner_start + 1
+                    && c[inner_start] == ' '
+                    && c[inner_end - 1] == ' '
+                    && c[inner_start..inner_end].iter().any(|&x| x != ' ')
+                {
+                    inner_start += 1;
+                    inner_end -= 1;
+                }
+                let inner: String = c[inner_start..inner_end].iter().collect();
                 flush!();
                 out.push(Inline::Code(inner));
-                i = end + 1;
+                i = k;
                 continue;
             }
         }
@@ -2562,6 +2679,12 @@ fn parse_with_lines(
             } else if lang == "gitgraph" {
                 Block::Diagram {
                     kind: DiagramKind::GitGraph,
+                    code,
+                    source,
+                }
+            } else if lang == "livetable" || lang == "live-table" {
+                Block::Diagram {
+                    kind: DiagramKind::LiveTable,
                     code,
                     source,
                 }

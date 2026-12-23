@@ -20,12 +20,12 @@ use crate::theme::Theme;
 pub(super) const JUMP_BUTTON_SIZE: f32 = 46.0;
 /// 按钮圆角（`border-radius:15px`）。
 const RADIUS: f32 = 15.0;
-/// 按钮右缘距编辑区卡片右缘（`right:26px`）。
-const EDGE_RIGHT: f32 = 26.0;
-/// 右下按钮下缘距编辑区卡片下缘（`bottom:24px`）。
-const EDGE_BOTTOM: f32 = 24.0;
-/// 右上按钮上缘距编辑区卡片上缘（`top:24px`）。
-const EDGE_TOP: f32 = 24.0;
+/// 按钮右缘距编辑区卡片右缘：尽量贴近右上 / 右下角（仅留 4pt 呼吸间隙）。
+const EDGE_RIGHT: f32 = 4.0;
+/// 右下按钮下缘距编辑区卡片下缘：尽量贴近右下角。
+const EDGE_BOTTOM: f32 = 4.0;
+/// 右上按钮上缘距编辑区卡片上缘：尽量贴近右上角。
+const EDGE_TOP: f32 = 4.0;
 /// 感应区：指针距右缘 / 下缘 / 上缘 150pt 以内（参考页 `HOT_ZONE=150`）。
 const HOT_ZONE: f32 = 150.0;
 /// 编辑区 CentralPanel Frame 的右 / 上 / 下内边距（见 `update.rs` 的 `inner_margin`），
@@ -374,6 +374,19 @@ impl ButtonState {
         self.shine_start = None;
     }
 
+    /// 由配置 / 右键菜单关闭：连点击窗口、悬停态和提示气泡一起清掉，
+    /// 避免关掉后反应仍留着 `click_until` 导致按钮在感应区里继续可交互。
+    fn force_hide(&mut self, now: f64) {
+        self.hide(now);
+        self.hide_at = None;
+        self.click_until = None;
+        self.hovered = false;
+        self.was_in_zone = false;
+        self.hover.retarget(0.0, now);
+        self.press.retarget(0.0, now, PRESS_SECS);
+        self.tip.retarget(0.0, now);
+    }
+
     fn anims_running(&self, now: f64) -> bool {
         self.presence.running(now)
             || self.hover.running(now)
@@ -397,8 +410,10 @@ pub(super) fn show_jump_buttons(
     editor_inner: egui::Rect,
     scroll: ScrollInfo,
     theme: &Theme,
+    show_start: &mut bool,
+    show_end: &mut bool,
     state: &mut JumpButtons,
-) -> JumpRequest {
+) -> (JumpRequest, bool) {
     let ctx = ui.ctx();
     let now = ctx.input(|i| i.time);
     let pointer = ctx.input(|i| i.pointer.hover_pos());
@@ -444,21 +459,41 @@ pub(super) fn show_jump_buttons(
 
     let pal = JumpPalette::for_theme(theme);
     let mut req = JumpRequest::default();
+    let mut prefs_changed = false;
     let mut wake: Option<f64> = None;
 
     for kind in [Kind::ToStart, Kind::ToEnd] {
-        let (st, base, in_zone, at_target) = match kind {
+        let (st, base, in_zone, at_target, allowed) = match kind {
             Kind::ToStart => (
                 &mut state.start,
                 base_start,
                 in_zone_start,
                 scroll.offset <= 2.0,
+                &mut *show_start,
             ),
             Kind::ToEnd => {
                 let at_end = scroll.content_h <= scroll.viewport_h
                     || scroll.offset + scroll.viewport_h >= scroll.content_h - 2.0;
-                (&mut state.end, base_end, in_zone_end, at_end)
+                (
+                    &mut state.end,
+                    base_end,
+                    in_zone_end,
+                    at_end,
+                    &mut *show_end,
+                )
             }
+        };
+
+        // 设置或右键菜单里关掉之后：连悬停 / 点击窗口一起清掉，不再响应感应区。
+        if !*allowed {
+            if st.visible || st.click_until.is_some() || st.hovered || st.hide_at.is_some() {
+                st.force_hide(now);
+            }
+            continue;
+        }
+        let item_label = match kind {
+            Kind::ToStart => "回到开头",
+            Kind::ToEnd => "前往结尾",
         };
 
         // ---- 感应区事件（reader pointermove / pointerleave）----
@@ -486,6 +521,38 @@ pub(super) fn show_jump_buttons(
             );
             if resp.hovered() {
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            // 右键菜单：切换「默认显示」或直接隐藏此按钮（持久化到配置）。
+            resp.context_menu(|ui| {
+                ui.set_min_width(236.0);
+                let mut checked = *allowed;
+                if ui
+                    .checkbox(&mut checked, format!("默认显示「{item_label}」按钮"))
+                    .changed()
+                {
+                    *allowed = checked;
+                    prefs_changed = true;
+                    if !checked {
+                        st.force_hide(now);
+                    }
+                    ui.close();
+                }
+                if ui.button(format!("隐藏「{item_label}」按钮")).clicked() {
+                    *allowed = false;
+                    prefs_changed = true;
+                    st.force_hide(now);
+                    ui.close();
+                }
+                ui.separator();
+                ui.label(
+                    egui::RichText::new("可在「设置 → 个性化」中重新开启")
+                        .small()
+                        .color(theme.dim),
+                );
+            });
+            if !*allowed {
+                st.force_hide(now);
+                continue;
             }
             (
                 resp.hovered(),
@@ -582,7 +649,7 @@ pub(super) fn show_jump_buttons(
     if let Some(t) = wake {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64((t - now).max(0.0)));
     }
-    req
+    (req, prefs_changed)
 }
 
 // ------------------------------------------------------------------ 绘制：按钮

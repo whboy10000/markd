@@ -1,7 +1,7 @@
 //! 行内文本控件：标签排版、表格单元格对齐、双击选词。
 
-use super::*;
 use super::annotation::Annotation;
+use super::*;
 
 /// 用显式宽度排版成 galley 再交给 Label，并把 galley 一并返回供点击命中测试。
 /// `Label` 默认按 Ui 的 wrap 模式决定宽度，横向布局（引用/列表）里会退化成
@@ -266,25 +266,45 @@ pub fn bookmark_marker_rects(
     origin: egui::Pos2,
     ids: &[String],
 ) -> Vec<(String, egui::Rect)> {
-    let slots: Vec<(String, usize, usize)> = if ids.is_empty() {
-        crate::anchor::bookmark_tag_spans(galley.text())
-            .into_iter()
-            .map(|s| (s.id, s.char_start, s.char_end))
-            .collect()
-    } else {
-        let positions: Vec<usize> = galley
-            .text()
-            .chars()
-            .enumerate()
-            .filter_map(|(i, c)| (c == crate::render::BOOKMARK_SLOT_CHAR).then_some(i))
-            .collect();
-        ids.iter()
-            .cloned()
-            .zip(positions)
-            .map(|(id, p)| (id, p, p + 1))
-            .collect()
-    };
     let mut out = Vec::new();
+    if !ids.is_empty() {
+        // 渲染态：直接按占位字形的实际位置算槽位中心。不能用 `pos_from_cursor`：
+        // epaint 把 `extra_letter_spacing` 加在字形之前，游标位置会吞掉前一个槽位
+        // 的字距，两个相邻书签的矩形会一宽一窄、负 4px 叠在一起（本机实测）。
+        // 槽位 = 上一个字形右缘 → 当前占位字形右缘（含前置字距），总宽 24px。
+        let mut idx = 0usize;
+        for row in &galley.rows {
+            let mut prev_end: Option<f32> = None;
+            for g in &row.glyphs {
+                let gx0 = row.pos.x + g.pos.x;
+                if g.chr == crate::render::BOOKMARK_SLOT_CHAR {
+                    if let Some(id) = ids.get(idx) {
+                        let x0 = prev_end.unwrap_or(gx0);
+                        let x1 = gx0 + g.advance_width;
+                        let cx = (x0 + x1) * 0.5;
+                        let cy = row.pos.y + row.row.height() * 0.5;
+                        out.push((
+                            id.clone(),
+                            egui::Rect::from_center_size(
+                                egui::pos2(origin.x + cx, origin.y + cy),
+                                egui::vec2(18.0, 18.0),
+                            ),
+                        ));
+                    }
+                    idx += 1;
+                }
+                prev_end = Some(gx0 + g.advance_width);
+            }
+        }
+        return out;
+    }
+
+    // 编辑态：galley 文本里保留 `<a id="markd-bookmark-…"></a>` 标签源码，
+    // 按字符跨度定位整段标签，标记居中于该槽位。
+    let slots: Vec<(String, usize, usize)> = crate::anchor::bookmark_tag_spans(galley.text())
+        .into_iter()
+        .map(|s| (s.id, s.char_start, s.char_end))
+        .collect();
     for (id, start, end) in slots {
         let mut acc = 0usize;
         for row in &galley.rows {
@@ -487,7 +507,12 @@ fn apply_heading_style(
 ) {
     let mix = |a: Color32, b: Color32, t: f32| {
         let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-        Color32::from_rgba_unmultiplied(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()), f(a.a(), b.a()))
+        Color32::from_rgba_unmultiplied(
+            f(a.r(), b.r()),
+            f(a.g(), b.g()),
+            f(a.b(), b.b()),
+            f(a.a(), b.a()),
+        )
     };
     let underline = mix(theme.accent, color, 0.58);
     for sec in &mut job.sections {
@@ -497,8 +522,8 @@ fn apply_heading_style(
             // 行内代码保留等宽字族，但继承标题字号与下划线。
             f.font_id.size = style.size * 0.88;
         } else {
-            let was_bold = style.bold
-                || matches!(fam, FontFamily::Name(n) if n.as_ref() == "markd-bold");
+            let was_bold =
+                style.bold || matches!(fam, FontFamily::Name(n) if n.as_ref() == "markd-bold");
             f.font_id.family = FontFamily::Name(
                 crate::theme::heading_family_name(&style.cjk, &style.latin, was_bold).into(),
             );
@@ -540,8 +565,8 @@ pub fn apply_paragraph_layout(
         if *fam == FontFamily::Monospace {
             f.font_id.size = style.size * 0.88;
         } else {
-            let was_bold = style.bold
-                || matches!(fam, FontFamily::Name(n) if n.as_ref() == "markd-bold");
+            let was_bold =
+                style.bold || matches!(fam, FontFamily::Name(n) if n.as_ref() == "markd-bold");
             f.font_id.family = FontFamily::Name(
                 crate::theme::heading_family_name(&style.cjk, &style.latin, was_bold).into(),
             );
@@ -826,8 +851,7 @@ pub fn text_response(
         };
         if let Some(rect) = rect {
             let now = ui.ctx().input(|i| i.time);
-            let (tip_rect, tip_clicked) =
-                show_annotation_tip(ui.ctx(), theme, ann, rect);
+            let (tip_rect, tip_clicked) = show_annotation_tip(ui.ctx(), theme, ann, rect);
             ui.ctx()
                 .data_mut(|d| d.insert_temp(peek_key, (ann.clone(), tip_rect, now)));
             if tip_clicked {

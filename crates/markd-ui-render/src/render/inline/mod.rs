@@ -9,8 +9,8 @@ mod tag;
 mod widget;
 
 pub use self::annotation::{
-    annotation_at, annotation_marker_rect, annotation_pin_rect, annotation_rect,
-    annotation_shapes, collect_annotation_ranges, same_annotation, show_annotation_tip,
+    annotation_at, annotation_marker_rect, annotation_pin_rect, annotation_rect, annotation_shapes,
+    collect_annotation_ranges, same_annotation, show_annotation_tip,
 };
 pub use self::widget::*;
 pub use self::{job::*, link::*, tag::*};

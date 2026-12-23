@@ -27,7 +27,6 @@ mod bookmark;
 mod context;
 mod dialogs;
 mod emoji_picker;
-mod tag_pop;
 mod feedback;
 mod files;
 mod font_color_picker;
@@ -43,9 +42,11 @@ pub(crate) mod menu;
 mod mermaid_dialog;
 mod mindmap_export;
 mod paint;
+mod selection_bar;
 mod pandoc_export;
 mod pdf_export;
 mod tabs;
+mod tag_pop;
 #[cfg(test)]
 mod tests;
 mod toolbar_format;
@@ -849,6 +850,12 @@ pub struct MarkdApp {
     editor: EditorState,
     /// 编辑区右下角「回到开头」/ 右上角「前往结尾」悬浮按钮的动画与感应区状态。
     jump_buttons: jump_buttons::JumpButtons,
+    /// 选中文字后的轻量快捷工具栏（与参考网页 `.selbar` 对齐）。
+    selbar: markd_ui_selbar::State,
+    /// 上一帧编辑区滚动偏移：滚动时收起快捷栏，直到选区变化。
+    selbar_scroll: f32,
+    /// 选中文字快捷栏的锚点缓存：点工具栏/调色板导致编辑框暂时失焦时仍能保持原位。
+    selbar_anchor: Option<egui::Rect>,
     images: ImageCache,
     /// 侧栏文件树图标纹理缓存（SVG 在首次显示时栅格化）。
     icons: crate::icons::IconCache,
@@ -942,8 +949,12 @@ pub struct MarkdApp {
     mermaid_dialog: MermaidDialog,
     /// 编辑文档元数据（YAML Front Matter）弹窗。
     yfm_modal: Option<dialogs::yfm_modal::YfmModal>,
+    /// 「开始 → 列表」样式选择弹窗状态。
+    list_picker: list_picker::ListPickerState,
     /// 「插入 → 内容提示」类型选择弹窗是否打开。
     callout_picker_open: bool,
+    /// 「插入 → 活表」模板选择 / 调整 / 自定义字段弹窗状态。
+    live_table_picker: markd_ui_livetable::PickerState,
     /// 插入思维导图弹窗（缩进大纲 + 实时树预览）。
     mindmap_dialog: MindMapDialog,
     /// 插入 Git 图弹窗（提交事件列表 + 实时提交历史预览）。

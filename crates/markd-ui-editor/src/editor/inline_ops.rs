@@ -34,6 +34,24 @@ pub fn clear_color(doc: &mut Document, state: &mut EditorState) {
     wrap_impl(doc, state, "", "", true, Some("color:"));
 }
 
+/// 高亮背景色专用：换色时剥掉外层已有的 background span 再包新色，
+/// 避免 `<span background><span background>…` 层层嵌套。写法与字体颜色一致，
+/// 都是标准 `<span style="…">`，导出与渲染态共用同一套行内 Span 解析。
+pub fn wrap_background(
+    doc: &mut Document,
+    state: &mut EditorState,
+    open: &str,
+    close: &str,
+    whole_block: bool,
+) {
+    wrap_impl(doc, state, open, close, whole_block, Some("background:"));
+}
+
+/// 清除高亮背景：只剥掉带 `background:` 的 span，不影响字体颜色。
+pub fn clear_background(doc: &mut Document, state: &mut EditorState) {
+    wrap_impl(doc, state, "", "", true, Some("background:"));
+}
+
 /// 字体颜色专用：换色时剥掉外层已有的任意颜色 span 再包上新色，避免
 /// `<span 紫><span 黄>文字</span></span>` 层层嵌套（嵌套后内层闭合标签
 /// 又因选区映射被跳过、退格删不掉）。同色时仍按「取消」处理。
@@ -88,9 +106,9 @@ fn wrap_impl(
     let Some(b) = doc.blocks.get(idx) else {
         return;
     };
-    // 代码组编辑的是单个标签的代码，选区下标与整份源码不对应；
-    // 行内标记对代码也没有意义，直接忽略。
-    if matches!(b, Block::CodeGroup { .. }) {
+    // 代码块 / 公式 / 表格 / 代码组没有行内标记语义（缓冲区下标与正文也不一致），
+    // 直接忽略：光标停在代码块时点行内代码按钮，绝不能改坏围栏或把代码包进反引号。
+    if !supports_inline_markup(b) {
         return;
     }
     let text = block_buffer(b);
@@ -100,10 +118,6 @@ fn wrap_impl(
         return; // 空行没有可加粗的内容
     }
 
-    let open_c = open.chars().count();
-    let close_c = close.chars().count();
-    let open_chars: Vec<char> = open.chars().collect();
-    let close_chars: Vec<char> = close.chars().collect();
     let sel_opt = state.sel.or_else(|| {
         state
             .last_sel
@@ -120,6 +134,22 @@ fn wrap_impl(
     });
     let a = a.min(len);
     let z = z.min(len);
+    // 行内代码：选中文字自带反引号时自动升级为双反引号（首尾是反引号再加空格），
+    // 否则单反引号会把内容截断、看起来像跟相邻代码块连在一起。
+    let base_open = open;
+    let base_close = close;
+    let (open_owned, close_owned) = if open == "`" && close == "`" {
+        let seg: String = chars[a..z].iter().collect();
+        inline_code_markers(&seg)
+    } else {
+        (open.to_string(), close.to_string())
+    };
+    let open = open_owned.as_str();
+    let close = close_owned.as_str();
+    let open_c = open.chars().count();
+    let close_c = close.chars().count();
+    let open_chars: Vec<char> = open.chars().collect();
+    let close_chars: Vec<char> = close.chars().collect();
     // 点按钮前光标的缓冲区位置：整块加标记时它要跟着平移，视觉上才不动。
     let caret_before = state.last_cursor.min(len);
 
@@ -131,11 +161,16 @@ fn wrap_impl(
     // inline_cell_source，** 已被剥掉，看前后缀永远判不出「已经加粗」。
     // 统一口径：把「去掉外层标记的文本」再包一层重建源码，若与当前源码相同
     // 就说明整块已带该标记，再点一次是取消。
-    let whole_plain = strip_outer_pair(&text, open, close);
+    let whole_plain = strip_outer_pair(&text, base_open, base_close);
+    let code_whole_inner =
+        (base_open == "`" && base_close == "`" && sel_opt.is_none() && a == 0 && z == len)
+            .then(|| inline_code_whole_inner(&text))
+            .flatten();
     let whole_already = sel_opt.is_none()
         && a == 0
         && z == len
-        && rebuild_source(b, &format!("{open}{whole_plain}{close}")) == b.source();
+        && (code_whole_inner.is_some()
+            || rebuild_source(b, &format!("{base_open}{whole_plain}{base_close}")) == b.source());
 
     let mut removing = (sel_opt.is_some() && already) || (sel_opt.is_none() && whole_already);
 
@@ -203,7 +238,7 @@ fn wrap_impl(
     } else if removing && sel_opt.is_none() {
         // 整块取消：标题/列表的缓冲区本来就是纯文本，段落/引用则剥掉外层标记；
         // 内层其它标记（链接、行内代码）都留在 whole_plain 里不丢。
-        whole_plain
+        code_whole_inner.unwrap_or(whole_plain)
     } else if removing {
         let mut t: String = chars[..a].iter().collect();
         t.extend(&chars[a + open_c..z - close_c]);
@@ -554,6 +589,145 @@ fn enclosing_color_span_range(
 }
 
 /// 剥掉文本最外层的 `open`/`close` 一对标记；没有完整包住时原样返回。
+/// 能承载行内样式标记的块：正文类块。代码块 / 图表 / 元数据 / 公式 / 表格 /
+/// 代码组走各自的源码结构，不能被反引号或 HTML 标签包裹。
+fn supports_inline_markup(b: &Block) -> bool {
+    matches!(
+        b,
+        Block::Paragraph { .. }
+            | Block::Heading { .. }
+            | Block::Quote { .. }
+            | Block::ListItem { .. }
+            | Block::Div { .. }
+            | Block::Footnote { .. }
+            | Block::Blank { .. }
+    )
+}
+
+/// 行内代码的定界符：内容里有连续 `n` 个反引号时用 `n + 1` 个；
+/// 内容以反引号开头或结尾时两端各补一个空格（解析时按 CommonMark 去掉），
+/// 避免定界符和内容里的反引号粘成更长的一串。
+fn inline_code_markers(seg: &str) -> (String, String) {
+    let mut max_run = 0usize;
+    let mut run = 0usize;
+    for ch in seg.chars() {
+        if ch == '`' {
+            run += 1;
+            max_run = max_run.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let ticks = (max_run + 1).max(1);
+    let delim = "`".repeat(ticks);
+    if seg.starts_with('`') || seg.ends_with('`') {
+        (format!("{delim} "), format!(" {delim}"))
+    } else {
+        (delim.clone(), delim)
+    }
+}
+
+/// 把所见文本的下标区间 `pt0..pt1` 精确映射回编辑缓冲区（Markdown 源码）的
+/// 字符区间。段落里夹着已有的行内代码 / 加粗 / 链接 / 标签时，所见文本是剥掉
+/// 标记后的样子，直接拿所见子串去缓冲区里搜是搜不到的（旧实现会静默跳过，
+/// 表现为「有时候点行内代码完全没反应，光标还留在代码块里」）。
+///
+/// 映射只在缓冲区的纯文本与 `plain_chars` 完全一致时生效；其它特殊块
+/// （提示框、脚注等）返回 None，由调用方回退到旧的内容搜索。
+fn mapped_plain_range(
+    b: &Block,
+    buf: &str,
+    plain_chars: &[char],
+    pt0: usize,
+    pt1: usize,
+) -> Option<(usize, usize)> {
+    if pt0 >= pt1 {
+        return None;
+    }
+    // 标题 / 列表项的缓冲区来自 inline_cell_source（保留 span 等标签），
+    // 普通段落与引用的缓冲区就是行内 Markdown 源码——都交给同一个扫描器。
+    if !matches!(
+        b,
+        Block::Paragraph { .. }
+            | Block::Heading { .. }
+            | Block::Quote { .. }
+            | Block::ListItem { .. }
+    ) {
+        return None;
+    }
+    let (mapped, byte_offsets) = crate::ast::plain_inline_offsets(buf);
+    let mapped_chars: Vec<char> = mapped.chars().collect();
+    if mapped_chars.len() != plain_chars.len()
+        || mapped_chars.iter().zip(plain_chars).any(|(a, b)| a != b)
+        || byte_offsets.len() != plain_chars.len()
+    {
+        return None;
+    }
+    let buf_chars: Vec<char> = buf.chars().collect();
+    let mut char_starts: Vec<usize> = Vec::with_capacity(buf_chars.len());
+    let mut off = 0usize;
+    for ch in &buf_chars {
+        char_starts.push(off);
+        off += ch.len_utf8();
+    }
+    let to_char = |byte: usize| -> usize {
+        match char_starts.binary_search(&byte) {
+            Ok(i) => i,
+            Err(i) => i.saturating_sub(1),
+        }
+    };
+    let b0 = to_char(byte_offsets[pt0]).min(buf_chars.len());
+    let b1 = (to_char(byte_offsets[pt1 - 1]) + 1).min(buf_chars.len());
+    (b0 < b1).then_some((b0, b1))
+}
+
+/// 整段文本恰好是一段行内代码时，返回去掉定界符后的源码正文（用于再点一次取消）。
+/// 支持多反引号定界符与首尾补空格。
+fn inline_code_whole_inner(text: &str) -> Option<String> {
+    let b = text.as_bytes();
+    if b.first() != Some(&b'`') || b.last() != Some(&b'`') {
+        return None;
+    }
+    let mut n = 0usize;
+    while n < b.len() && b[n] == b'`' {
+        n += 1;
+    }
+    let mut m = 0usize;
+    while m < b.len() && b[b.len() - 1 - m] == b'`' {
+        m += 1;
+    }
+    if n != m || n * 2 > b.len() {
+        return None;
+    }
+    let mut inner_start = n;
+    let mut inner_end = b.len() - n;
+    // 正文里若还夹着同长度的反引号串，这段文本就不是「整段一段代码」。
+    let mut j = inner_start;
+    while j < inner_end {
+        if b[j] == b'`' {
+            let rs = j;
+            while j < inner_end && b[j] == b'`' {
+                j += 1;
+            }
+            if j - rs == n {
+                return None;
+            }
+        } else {
+            j += 1;
+        }
+    }
+    if n > 1
+        && inner_end > inner_start + 1
+        && b[inner_start] == b' '
+        && b[inner_end - 1] == b' '
+        && text[inner_start..inner_end].trim().len() > 0
+    {
+        inner_start += 1;
+        inner_end -= 1;
+    }
+    Some(text[inner_start..inner_end].to_string())
+}
+
 fn strip_outer_pair(text: &str, open: &str, close: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let oc = open.chars().count();
@@ -629,8 +803,6 @@ pub(super) fn wrap_cross_sel(doc: &mut Document, state: &mut EditorState, open: 
     if s >= doc.blocks.len() || e >= doc.blocks.len() {
         return;
     }
-    let open_c = open.chars().count();
-    let close_c = close.chars().count();
 
     let mut edits: Vec<(usize, String)> = Vec::new();
     let mut first_caret: Option<usize> = None;
@@ -640,6 +812,12 @@ pub(super) fn wrap_cross_sel(doc: &mut Document, state: &mut EditorState, open: 
     let mut wrapped_sel: Option<(usize, usize, usize)> = None;
     for i in s..=e {
         let Some(b) = doc.blocks.get(i) else { continue };
+        // 跨块拖选可能越过相邻的代码块 / 图表 / 公式 / 表格：这些块没有行内
+        // 标记语义，跳过它们，绝不能把反引号塞进围栏正文里（看起来就像普通
+        // 段落跟代码块「关联」在一起了）。
+        if !supports_inline_markup(b) {
+            continue;
+        }
         let buf = block_buffer(b);
         let plain = b.plain();
         let plain_chars: Vec<char> = plain.chars().collect();
@@ -649,19 +827,37 @@ pub(super) fn wrap_cross_sel(doc: &mut Document, state: &mut EditorState, open: 
         if pt0 >= pt1 {
             continue;
         }
-        // 用选中文字的内容在 buf 中定位（标记夹在文字之间，按下标映射会错位）。
-        // 必须按「在这段纯文本里是第几次出现」来选，不能永远取第一次：
-        // 长段落里同一个词常重复多次，选后面那次却包住前面那次，光标会被
-        // 带到块首——块高于视口时，视口就跟着跳上去。
-        let seg: String = plain_chars[pt0..pt1].iter().collect();
-        let seg_chars: Vec<char> = seg.chars().collect();
         let buf_chars: Vec<char> = buf.chars().collect();
-        let prefix: String = plain_chars[..pt0].iter().collect();
-        let ordinal = prefix.matches(&seg).count();
-        let b0 = find_nth_match(&buf_chars, &seg_chars, ordinal)
-            .or_else(|| find_nth_match(&buf_chars, &seg_chars, 0));
-        let Some(b0) = b0 else { continue };
-        let b1 = b0 + seg_chars.len();
+        // 优先按所见文本 → 源码的逐字符映射精确定位；段落里夹着已有行内代码 /
+        // 加粗 / 链接 / 标签时，所见子串在源码里并不是连续文本，旧的内容搜索
+        // 会搜不到而静默跳过（表现为点击完全没反应、光标还留在原活动块）。
+        let (b0, b1) = if let Some(range) = mapped_plain_range(b, &buf, &plain_chars, pt0, pt1) {
+            range
+        } else {
+            // 兜底：用选中文字的内容在 buf 中定位，并按「在这段纯文本里是第几次
+            // 出现」来选（长段落里同一个词常重复多次，不能永远取第一次）。
+            let seg: String = plain_chars[pt0..pt1].iter().collect();
+            let seg_chars: Vec<char> = seg.chars().collect();
+            let prefix: String = plain_chars[..pt0].iter().collect();
+            let ordinal = prefix.matches(&seg).count();
+            let Some(b0) = find_nth_match(&buf_chars, &seg_chars, ordinal)
+                .or_else(|| find_nth_match(&buf_chars, &seg_chars, 0))
+            else {
+                continue;
+            };
+            (b0, b0 + seg_chars.len())
+        };
+        // 行内代码按选中内容挑选定界符（内含反引号时升级成双反引号）。
+        let (open_owned, close_owned) = if open == "`" && close == "`" {
+            let seg_in_buf: String = buf_chars[b0..b1].iter().collect();
+            inline_code_markers(&seg_in_buf)
+        } else {
+            (open.to_string(), close.to_string())
+        };
+        let open = open_owned.as_str();
+        let close = close_owned.as_str();
+        let open_c = open.chars().count();
+        let close_c = close.chars().count();
         // 选中片段外围已带同样标记 → 这次是取消。下划线还要认外层任意
         // `<u>` / `<u style="…">` 开标签（换色或取消都按已有下划线处理）。
         let mut outer_open_len = 0usize;
@@ -1120,7 +1316,11 @@ pub fn set_wiki_tag_color(
 }
 
 /// 读某块里第 `ordinal` 枚标签的内容与源码后缀（弹窗副标题 / 当前色块）。
-pub fn wiki_tag_info(doc: &Document, block: usize, ordinal: usize) -> Option<(String, Option<String>)> {
+pub fn wiki_tag_info(
+    doc: &Document,
+    block: usize,
+    ordinal: usize,
+) -> Option<(String, Option<String>)> {
     let b = doc.blocks.get(block)?;
     let text = block_buffer(b);
     let chars: Vec<char> = text.chars().collect();

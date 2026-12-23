@@ -76,6 +76,9 @@ fn svg_source(name: &str) -> Option<&'static str> {
         "file" => {
             r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>"#
         }
+        "live" => {
+            r#"<rect x="3" y="4" width="18" height="15.6" rx="3.4"/><path d="M3 9h18M9 9v10.6"/><path d="M13.5 10.1l-2.3 4.1h2.1l-.5 3.7 2.6-4.4h-2.1l.2-3.4z" fill="currentColor" stroke="none"/>"#
+        }
         "table" => {
             r#"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/>"#
         }
@@ -205,7 +208,9 @@ fn paint_text_or_svg(painter: &egui::Painter, rect: Rect, fg: Color32, short: &s
                 },
             );
             let galley = painter.layout_job(job);
-            let pos = Align2::CENTER_CENTER.align_size_within_rect(galley.size(), icon_box).min;
+            let pos = Align2::CENTER_CENTER
+                .align_size_within_rect(galley.size(), icon_box)
+                .min;
             painter.galley(pos, galley, fg);
         }
         _ => {

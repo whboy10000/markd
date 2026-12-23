@@ -311,12 +311,7 @@ impl MarkdApp {
             Command::GitGraph => self.open_git_graph_dialog(),
             Command::Toc => {
                 // 对齐参考页 toc()：至少两个标题才生成目录，目录只收录 1–2 级标题。
-                let headings = self
-                    .doc
-                    .outline()
-                    .iter()
-                    .filter(|it| it.level <= 2)
-                    .count();
+                let headings = self.doc.outline().iter().filter(|it| it.level <= 2).count();
                 if headings < 2 {
                     self.notify(ctx, "至少需要两个标题才能生成目录".to_string());
                 } else {

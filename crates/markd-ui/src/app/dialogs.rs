@@ -5311,11 +5311,21 @@ impl MarkdApp {
         self.table_insert_dialog(ctx);
         self.yfm_modal_dialog(ctx);
         self.callout_picker_dialog(ctx);
+        self.live_table_picker_dialog(ctx);
+        self.list_picker_dialog(ctx);
         self.bookmark_dialog_window(ctx);
     }
 }
 
 impl MarkdApp {
+    /// 「插入 → 活表」弹窗：模板选择 → （可选调整 / 自定义字段配置）→ 插入。
+    fn live_table_picker_dialog(&mut self, ctx: &egui::Context) {
+        if let Some(src) = self.live_table_picker.show(ctx, &self.theme) {
+            crate::editor::insert_template(&mut self.doc, &mut self.editor, &src);
+            self.on_changed();
+        }
+    }
+
     /// 「插入 → 内容提示」类型选择弹窗：选中一种后执行对应插入命令。
     fn callout_picker_dialog(&mut self, ctx: &egui::Context) {
         if !self.callout_picker_open {

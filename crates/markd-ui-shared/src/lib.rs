@@ -20,6 +20,10 @@ pub fn table_sel_rect(sel: TableSel) -> ((usize, usize), (usize, usize)) {
 
 /// 本帧的表格单元格选区：编辑器在块循环之前挂进来，渲染层拿它给选中的格子叠底色
 /// （只有它知道每格的矩形）。一个键装整份选区，按下标自己比对，避免逐块留键。
+/// 空行（`Block::Blank`）的固定行高：渲染态与活动编辑态共用，
+/// 保证点击空行只出现光标，不会因编辑态变高把下方文字整体顶下去。
+pub const BLANK_ROW_HEIGHT: f32 = 9.0;
+
 pub const TABLE_SEL_KEY: &str = "markd_table_sel_frame";
 
 /// 上面那个键对应的 `Id`（编辑器与渲染层必须用同一个）。
@@ -78,6 +82,8 @@ pub enum Action {
     TableOp(usize, TableOp),
     /// 请求删除某个代码块：app 层弹确认窗，确定后整块删除。
     AskDeleteBlock(usize),
+    /// 活表内嵌块被编辑：块下标 + 新的 ```livetable 围栏源码。
+    LiveTableSource(usize, String),
     /// 打开「编辑文档元数据」弹窗（卡片按钮或工具栏元数据按钮）。
     OpenYfmModal,
     /// 移除文档开头的 YAML Front Matter 块。

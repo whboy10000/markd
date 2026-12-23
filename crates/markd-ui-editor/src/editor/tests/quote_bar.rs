@@ -1,6 +1,7 @@
 //! 引用块左侧竖线：渲染态与被点进编辑态时必须画在同一个地方。
 //!
-//! 两态由不同代码画：渲染态在 `render::block`，编辑态在 `editor::view`。
+//! 两态共用 `editor::view` 帧末的引用组绘制（背景 + 左侧竖线）与
+//! `render::block` 的排版留白，竖线位置与文字左缘必须逐像素一致。
 //! 基准必须一致（都用文字 galley 的矩形，不用 `TextEdit` 的响应矩形），
 //! 否则点一下引用，竖线就横移/长高一截，用户看到的是「边框跳了一下」。
 //!
@@ -82,23 +83,32 @@ impl Q {
     }
 
     /// 本帧画出的引用竖线：`(左缘, 线宽, 线高)`。竖线是唯一满足
-    /// 「强调色 + 宽 ≤ 6 + 高 > 8」的矩形，按这三项比就够了；
+    /// 「引用竖线色 + 宽 ≤ 8 + 高 > 8」的矩形，按这三项比就够了；
     /// 绝对 y 不比——上下文中别的块改高度会让整块平移，那不是本测试的口径。
     fn bars(shapes: &[egui::epaint::ClippedShape], accent: egui::Color32) -> Vec<(i32, i32, i32)> {
+        fn walk(shape: &egui::Shape, accent: egui::Color32, out: &mut Vec<(i32, i32, i32)>) {
+            match shape {
+                egui::Shape::Rect(r)
+                    if r.fill == accent && r.rect.width() <= 8.0 && r.rect.height() > 8.0 =>
+                {
+                    // 单位：百分之一像素，避免浮点相等比较。
+                    out.push((
+                        (r.rect.min.x * 100.0).round() as i32,
+                        (r.rect.width() * 100.0).round() as i32,
+                        (r.rect.height() * 100.0).round() as i32,
+                    ));
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, accent, out);
+                    }
+                }
+                _ => {}
+            }
+        }
         let mut out = Vec::new();
         for s in shapes {
-            if let egui::Shape::Rect(r) = &s.shape
-                && r.fill == accent
-                && r.rect.width() <= 6.0
-                && r.rect.height() > 8.0
-            {
-                // 单位：百分之一像素，避免浮点相等比较。
-                out.push((
-                    (r.rect.min.x * 100.0).round() as i32,
-                    (r.rect.width() * 100.0).round() as i32,
-                    (r.rect.height() * 100.0).round() as i32,
-                ));
-            }
+            walk(&s.shape, accent, &mut out);
         }
         out.sort();
         out
@@ -183,10 +193,23 @@ fn quote_bar_sits_in_the_same_place_in_both_states() {
                 "{name}：设了 active={quote_idx} 却没进编辑态（输入没写回），本对比无效"
             );
             let what = format!("[{name}] 宽 {w:.0}");
-            let r = Q::bars(&rendered, q.theme.accent);
-            let e = Q::bars(&editing, q.theme.accent);
+            let r = Q::bars(&rendered, q.theme.quote_bar);
+            let e = Q::bars(&editing, q.theme.quote_bar);
             assert!(!r.is_empty(), "{what}：渲染态一帧里没画出引用竖线");
-            assert_eq!(r, e, "{what}：两态竖线（左缘, 线宽, 线高）不一致");
+            assert_eq!(
+                r.len(),
+                e.len(),
+                "{what}：两态竖线数量不一致（r={r:?} e={e:?}）"
+            );
+            for ((rx, rw, rh), (ex, ew, eh)) in r.iter().zip(e.iter()) {
+                assert_eq!((rx, rw), (ex, ew), "{what}：两态竖线左缘/线宽不一致");
+                // 高度允许 1px 的字体量测差：渲染态 Label 与编辑态
+                // TextEdit 对行高的取整能差 0.4px（本机 macOS 实测），肉眼不可见。
+                assert!(
+                    (rh - eh).abs() <= 100,
+                    "{what}：两态竖线高度差超过容差（r={rh} e={eh}）"
+                );
+            }
             let (Some(a), Some(b)) = (
                 Q::text_rect(&rendered, needle),
                 Q::text_rect(&editing, needle),

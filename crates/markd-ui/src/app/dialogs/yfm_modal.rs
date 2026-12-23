@@ -4,11 +4,11 @@
 //! 左侧四段表单（核心信息 / 分类与检索 / 发布与模板 / 自定义属性）+
 //! 右侧实时预览卡片与 YAML 源码 + 底部取消 / 插入·更新按钮。
 
-use super::image_insert::paint_soft_shadow;
 use super::super::paint::{
     paint_crisp_rounded_fill, paint_crisp_rounded_stroke, paint_gradient_rounded,
 };
 use super::super::*;
+use super::image_insert::paint_soft_shadow;
 use crate::render::{YfmIcon, draw_yfm_icon, yfm_preview_card};
 use crate::yfm::{YfmCustom, YfmState};
 use egui::{Align, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, Sense, Stroke, Vec2};
@@ -257,11 +257,7 @@ fn dashed_rect(painter: &egui::Painter, rect: Rect, radius: f32, color: Color32)
     // 圆角弧线
     for (cx, cy, a0) in [
         (rect.left() + r, rect.top() + r, std::f32::consts::PI),
-        (
-            rect.right() - r,
-            rect.top() + r,
-            std::f32::consts::PI * 1.5,
-        ),
+        (rect.right() - r, rect.top() + r, std::f32::consts::PI * 1.5),
         (rect.right() - r, rect.bottom() - r, 0.0),
         (
             rect.left() + r,
@@ -286,9 +282,16 @@ fn section_header(ui: &mut egui::Ui, pal: &YfmPal, title: &str, hint: &str) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, tg.size().y.max(15.0)), Sense::hover());
     let p = ui.painter();
-    p.galley(Pos2::new(rect.left(), rect.center().y - tg.size().y * 0.5), tg, pal.ink);
     p.galley(
-        Pos2::new(rect.right() - hg.size().x, rect.center().y - hg.size().y * 0.5),
+        Pos2::new(rect.left(), rect.center().y - tg.size().y * 0.5),
+        tg,
+        pal.ink,
+    );
+    p.galley(
+        Pos2::new(
+            rect.right() - hg.size().x,
+            rect.center().y - hg.size().y * 0.5,
+        ),
         hg,
         pal.muted,
     );
@@ -319,7 +322,13 @@ fn text_field(
     mono_style: bool,
 ) -> egui::Response {
     let id = ui.make_persistent_id(("yfm_field", id_salt));
-    let font = if title_style { bold(13.0) } else if mono_style { mono(10.5) } else { FontId::proportional(11.5) };
+    let font = if title_style {
+        bold(13.0)
+    } else if mono_style {
+        mono(10.5)
+    } else {
+        FontId::proportional(11.5)
+    };
     let frame = egui::Frame::new()
         .fill(pal.card)
         .stroke(Stroke::new(1.0, pal.line_strong))
@@ -349,7 +358,12 @@ fn text_field(
     let rect = resp.rect.expand2(Vec2::new(10.0, 4.0));
     if resp.has_focus() {
         let p = ui.painter();
-        p.rect_stroke(rect, 9.0, Stroke::new(1.0, pal.a), egui::StrokeKind::Outside);
+        p.rect_stroke(
+            rect,
+            9.0,
+            Stroke::new(1.0, pal.a),
+            egui::StrokeKind::Outside,
+        );
         p.rect_stroke(
             rect.expand(4.0),
             12.0,
@@ -408,12 +422,7 @@ fn chip_style(kind: usize, pal: &YfmPal) -> Color32 {
     }
 }
 
-fn chip_input(
-    ui: &mut egui::Ui,
-    pal: &YfmPal,
-    modal: &mut YfmModal,
-    kind: usize,
-) -> bool {
+fn chip_input(ui: &mut egui::Ui, pal: &YfmPal, modal: &mut YfmModal, kind: usize) -> bool {
     let placeholder = match kind {
         0 => "输入标签后按回车，如 Rust, EGUI",
         1 => "输入分类后按回车，如 技术笔记",
@@ -439,7 +448,9 @@ fn chip_input(
             let vec = chip_vec_mut(&mut modal.state, kind);
             for (i, val) in vec.iter().enumerate() {
                 let f = bold(10.0);
-                let g = ui.painter().layout_no_wrap(val.clone(), f, chip_style(kind, pal));
+                let g = ui
+                    .painter()
+                    .layout_no_wrap(val.clone(), f, chip_style(kind, pal));
                 let w = (g.size().x + 8.0 + 18.0).max(34.0);
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 23.0), Sense::hover());
                 let p = ui.painter();
@@ -466,11 +477,7 @@ fn chip_input(
                     Pos2::new(rect.right() - 18.0, rect.top() + 3.5),
                     Vec2::splat(16.0),
                 );
-                let xr = ui.interact(
-                    x_rect,
-                    input_id.with(("chip_del", kind, i)),
-                    Sense::click(),
-                );
+                let xr = ui.interact(x_rect, input_id.with(("chip_del", kind, i)), Sense::click());
                 if xr.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     ui.painter().circle_filled(
@@ -479,7 +486,8 @@ fn chip_input(
                         YfmPal::alpha(pal.y_ink, 0.15),
                     );
                 }
-                let xc = YfmPal::alpha(chip_style(kind, pal), if xr.hovered() { 1.0 } else { 0.55 });
+                let xc =
+                    YfmPal::alpha(chip_style(kind, pal), if xr.hovered() { 1.0 } else { 0.55 });
                 draw_yfm_icon(
                     ui.painter(),
                     YfmIcon::X,
@@ -561,8 +569,7 @@ fn chip_input(
         );
     }
     if box_resp.response.clicked() {
-        ui.ctx()
-            .memory_mut(|m| m.request_focus(input_id));
+        ui.ctx().memory_mut(|m| m.request_focus(input_id));
     }
     changed
 }
@@ -580,16 +587,15 @@ fn status_segmented(ui: &mut egui::Ui, pal: &YfmPal, state: &mut YfmState) -> bo
     );
     let inner = rect.shrink(3.0);
     let bw = (inner.width() - 2.0) * 0.5;
-    for (i, (label, val)) in [("已发布", "published"), ("草稿", "draft")].iter().enumerate() {
+    for (i, (label, val)) in [("已发布", "published"), ("草稿", "draft")]
+        .iter()
+        .enumerate()
+    {
         let br = Rect::from_min_size(
             Pos2::new(inner.left() + i as f32 * (bw + 2.0), inner.top()),
             Vec2::new(bw, inner.height()),
         );
-        let resp = ui.interact(
-            br,
-            ui.make_persistent_id(("yfm_status", i)),
-            Sense::click(),
-        );
+        let resp = ui.interact(br, ui.make_persistent_id(("yfm_status", i)), Sense::click());
         let on = state.status == *val;
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -723,7 +729,8 @@ fn custom_row(
     );
     if dr.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        ui.painter().rect_filled(del_rect, 7.0, YfmPal::alpha(pal.err, 0.09));
+        ui.painter()
+            .rect_filled(del_rect, 7.0, YfmPal::alpha(pal.err, 0.09));
     }
     draw_yfm_icon(
         ui.painter(),
@@ -744,7 +751,11 @@ fn gradient_button(
     icon: Option<YfmIcon>,
     font_size: f32,
 ) -> bool {
-    let resp = ui.interact(rect, ui.make_persistent_id(("yfm_gbtn", id)), Sense::click());
+    let resp = ui.interact(
+        rect,
+        ui.make_persistent_id(("yfm_gbtn", id)),
+        Sense::click(),
+    );
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -771,10 +782,7 @@ fn gradient_button(
         draw_yfm_icon(
             ui.painter(),
             ic,
-            Rect::from_center_size(
-                Pos2::new(start_x + 6.5, r.center().y),
-                Vec2::splat(13.0),
-            ),
+            Rect::from_center_size(Pos2::new(start_x + 6.5, r.center().y), Vec2::splat(13.0)),
             Color32::WHITE,
         );
     }
@@ -789,7 +797,12 @@ fn gradient_button(
     resp.clicked()
 }
 
-fn yaml_markup(ui: &mut egui::Ui, pal: &YfmPal, yaml: &str, max_w: f32) -> std::sync::Arc<egui::Galley> {
+fn yaml_markup(
+    ui: &mut egui::Ui,
+    pal: &YfmPal,
+    yaml: &str,
+    max_w: f32,
+) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
     let line_h = 10.0 * 1.75;
@@ -1788,8 +1801,6 @@ pub(super) fn show_yfm_modal(
     ctx.request_repaint_after(std::time::Duration::from_millis(80));
     action
 }
-
-
 
 impl MarkdApp {
     /// 打开「编辑文档元数据」弹窗：已有 FrontMatter 则读出来编辑，否则用默认值新建。

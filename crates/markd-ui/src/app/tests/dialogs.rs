@@ -10822,7 +10822,10 @@ fn table_insert_dialog_matches_reference_and_enter_inserts_table() {
         "取消",
         "确定",
     ] {
-        assert!(labels.iter().any(|s| s == want), "插入表格弹窗缺少「{want}」");
+        assert!(
+            labels.iter().any(|s| s == want),
+            "插入表格弹窗缺少「{want}」"
+        );
     }
     let enter = egui::Event::Key {
         key: egui::Key::Enter,
@@ -10834,7 +10837,10 @@ fn table_insert_dialog_matches_reference_and_enter_inserts_table() {
     run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![enter]);
     assert!(!app.table_dialog, "Enter 后弹窗应关闭");
     let src = app.doc.source();
-    let table_lines: Vec<&str> = src.lines().filter(|l| l.trim_start().starts_with('|')).collect();
+    let table_lines: Vec<&str> = src
+        .lines()
+        .filter(|l| l.trim_start().starts_with('|'))
+        .collect();
     assert_eq!(table_lines.len(), 5, "默认应生成表头 + 3 行数据：{src}");
     assert!(table_lines[0].contains("标题"), "表头应写「标题」：{src}");
     assert!(

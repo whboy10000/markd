@@ -6,10 +6,10 @@
 //! - 渲染态点击标签 → 先进入编辑显露 `[[…]]` 部分源码，同时打开本弹窗（锚在标签下方）；
 //! - Esc / 点 × / 点外部关闭；自定义色块打开独立的取色面板，实时应用到标签。
 
-use egui::{Color32, Pos2, Rect, Vec2};
 use super::paint::{ToolbarPalette, lerp_color, paint_gradient_rounded};
 use super::*;
 use crate::render::{TAG_PRESETS, TagChoice, rgb_to_hex};
+use egui::{Color32, Pos2, Rect, Vec2};
 
 const W: f32 = 312.0;
 const H: f32 = 180.0;
@@ -243,16 +243,37 @@ fn rounded_rect_outline(rect: Rect, radius: f32, steps: usize) -> Vec<Pos2> {
     let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
     let mut pts = Vec::new();
     let corners = [
-        (Pos2::new(rect.right() - r, rect.top() + r), -std::f32::consts::FRAC_PI_2),
+        (
+            Pos2::new(rect.right() - r, rect.top() + r),
+            -std::f32::consts::FRAC_PI_2,
+        ),
         (Pos2::new(rect.right() - r, rect.bottom() - r), 0.0),
-        (Pos2::new(rect.left() + r, rect.bottom() - r), std::f32::consts::FRAC_PI_2),
-        (Pos2::new(rect.left() + r, rect.top() + r), std::f32::consts::PI),
+        (
+            Pos2::new(rect.left() + r, rect.bottom() - r),
+            std::f32::consts::FRAC_PI_2,
+        ),
+        (
+            Pos2::new(rect.left() + r, rect.top() + r),
+            std::f32::consts::PI,
+        ),
     ];
     let edge = [
-        (Pos2::new(rect.left() + r, rect.top()), Pos2::new(rect.right() - r, rect.top())),
-        (Pos2::new(rect.right(), rect.top() + r), Pos2::new(rect.right(), rect.bottom() - r)),
-        (Pos2::new(rect.right() - r, rect.bottom()), Pos2::new(rect.left() + r, rect.bottom())),
-        (Pos2::new(rect.left(), rect.bottom() - r), Pos2::new(rect.left(), rect.top() + r)),
+        (
+            Pos2::new(rect.left() + r, rect.top()),
+            Pos2::new(rect.right() - r, rect.top()),
+        ),
+        (
+            Pos2::new(rect.right(), rect.top() + r),
+            Pos2::new(rect.right(), rect.bottom() - r),
+        ),
+        (
+            Pos2::new(rect.right() - r, rect.bottom()),
+            Pos2::new(rect.left() + r, rect.bottom()),
+        ),
+        (
+            Pos2::new(rect.left(), rect.bottom() - r),
+            Pos2::new(rect.left(), rect.top() + r),
+        ),
     ];
     for i in 0..4 {
         let (a, b) = edge[i];
@@ -272,11 +293,11 @@ fn rounded_rect_outline(rect: Rect, radius: f32, steps: usize) -> Vec<Pos2> {
 
 fn conic_color(t: f32) -> Color32 {
     let stops: [(f32, [f32; 3]); 6] = [
-        (0.0, [244.0, 63.0, 94.0]),   // rose #f43f5e
-        (0.2, [245.0, 158.0, 11.0]),  // amber #f59e0b
-        (0.4, [34.0, 197.0, 94.0]),   // green #22c55e
-        (0.6, [14.0, 165.0, 233.0]),  // sky #0ea5e9
-        (0.8, [139.0, 92.0, 246.0]),  // violet #8b5cf6
+        (0.0, [244.0, 63.0, 94.0]),  // rose #f43f5e
+        (0.2, [245.0, 158.0, 11.0]), // amber #f59e0b
+        (0.4, [34.0, 197.0, 94.0]),  // green #22c55e
+        (0.6, [14.0, 165.0, 233.0]), // sky #0ea5e9
+        (0.8, [139.0, 92.0, 246.0]), // violet #8b5cf6
         (1.0, [244.0, 63.0, 94.0]),
     ];
     let t = t.rem_euclid(1.0);
@@ -295,11 +316,7 @@ fn conic_color(t: f32) -> Color32 {
     Color32::from_rgb(244, 63, 94)
 }
 
-fn paint_custom_swatch(
-    painter: &egui::Painter,
-    rect: Rect,
-    pal: &TpPal,
-) {
+fn paint_custom_swatch(painter: &egui::Painter, rect: Rect, pal: &TpPal) {
     // 外圈：圆角矩形轮廓的 conic-gradient 彩虹环（rose→amber→green→sky→violet）。
     let outer = rounded_rect_outline(rect, 10.0, 10);
     let inner = rounded_rect_outline(rect.shrink(4.0), 6.0, 10);
@@ -311,25 +328,46 @@ fn paint_custom_swatch(
         let j = (i + 1) % n;
         let t0 = (i as f32 / n as f32 + start_shift).rem_euclid(1.0);
         let t1 = (j as f32 / n as f32 + start_shift).rem_euclid(1.0);
-        let c0 = if j == 0 { conic_color(0.9999) } else { conic_color(t0) };
-        let c1 = if j == 0 { conic_color(1.0) } else { conic_color(t1) };
+        let c0 = if j == 0 {
+            conic_color(0.9999)
+        } else {
+            conic_color(t0)
+        };
+        let c1 = if j == 0 {
+            conic_color(1.0)
+        } else {
+            conic_color(t1)
+        };
         let base = mesh.vertices.len() as u32;
         // egui 的 Mesh 颜色是顶点色，不支持直接透明，环外面用不了透明；
         // 直接画实心环（外圈到内圈），内圈随后用卡片色盖掉。
         let uv = egui::epaint::WHITE_UV;
-        mesh.vertices.push(egui::epaint::Vertex { pos: outer[i], uv, color: c0 });
-        mesh.vertices.push(egui::epaint::Vertex { pos: outer[j], uv, color: c1 });
-        mesh.vertices.push(egui::epaint::Vertex { pos: inner[j], uv, color: c1 });
-        mesh.vertices.push(egui::epaint::Vertex { pos: inner[i], uv, color: c0 });
-        mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: outer[i],
+            uv,
+            color: c0,
+        });
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: outer[j],
+            uv,
+            color: c1,
+        });
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: inner[j],
+            uv,
+            color: c1,
+        });
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: inner[i],
+            uv,
+            color: c0,
+        });
+        mesh.indices
+            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
     painter.add(egui::Shape::mesh(mesh));
     // 内嵌卡片（inset 4, radius 6）+ 中间「+」
-    painter.rect_filled(
-        rect.shrink(4.0),
-        egui::CornerRadius::same(6),
-        pal.card,
-    );
+    painter.rect_filled(rect.shrink(4.0), egui::CornerRadius::same(6), pal.card);
     painter.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -351,15 +389,33 @@ fn paint_dashed_rounded_border(painter: &egui::Painter, rect: Rect, color: Color
     let stroke = egui::Stroke::new(1.0, color);
     let mut x = x0;
     while x < x1 {
-        painter.line_segment([Pos2::new(x, y0), Pos2::new((x + dash).min(x1), y0)], stroke);
-        painter.line_segment([Pos2::new(x, y1), Pos2::new((x + dash).min(x1), y1)], stroke);
+        painter.line_segment(
+            [Pos2::new(x, y0), Pos2::new((x + dash).min(x1), y0)],
+            stroke,
+        );
+        painter.line_segment(
+            [Pos2::new(x, y1), Pos2::new((x + dash).min(x1), y1)],
+            stroke,
+        );
         x += dash + gap;
     }
     let mut y = rect.top() + r * 0.4;
     let ye = rect.bottom() - r * 0.4;
     while y < ye {
-        painter.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.left(), (y + dash).min(ye))], stroke);
-        painter.line_segment([Pos2::new(rect.right(), y), Pos2::new(rect.right(), (y + dash).min(ye))], stroke);
+        painter.line_segment(
+            [
+                Pos2::new(rect.left(), y),
+                Pos2::new(rect.left(), (y + dash).min(ye)),
+            ],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(rect.right(), y),
+                Pos2::new(rect.right(), (y + dash).min(ye)),
+            ],
+            stroke,
+        );
         y += dash + gap;
     }
 }
@@ -413,8 +469,10 @@ pub(super) fn show(
     } else {
         Rect::from_min_size(screen.center(), Vec2::new(1.0, 1.0))
     };
-    let left = (anchor.center().x - W * 0.5)
-        .clamp(screen.left() + 10.0, (screen.right() - W - 10.0).max(screen.left() + 10.0));
+    let left = (anchor.center().x - W * 0.5).clamp(
+        screen.left() + 10.0,
+        (screen.right() - W - 10.0).max(screen.left() + 10.0),
+    );
     let mut top = anchor.bottom() + 11.0;
     let mut above = false;
     if top + H > screen.bottom() - 10.0 && anchor.top() - 11.0 - H > 6.0 {
@@ -439,7 +497,10 @@ pub(super) fn show(
         st.start_close(now, true);
     }
     // 点弹窗 / 取色面板 / 锚点（标签或工具条按钮）之外：关闭，不抢焦点。
-    let press = ctx.input(|i| i.pointer.any_pressed()).then(|| ctx.input(|i| i.pointer.press_origin())).flatten();
+    let press = ctx
+        .input(|i| i.pointer.any_pressed())
+        .then(|| ctx.input(|i| i.pointer.press_origin()))
+        .flatten();
     if st.closing_at.is_none()
         && let Some(p) = press
     {
@@ -583,7 +644,11 @@ pub(super) fn show(
                     arrow_center + Vec2::new(ah - 1.0, 0.0),
                 ]
             };
-            painter.add(egui::Shape::convex_polygon(mask, pal.card, egui::Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(
+                mask,
+                pal.card,
+                egui::Stroke::NONE,
+            ));
 
             // ---------- 头部 ----------
             let ix = full.left();
@@ -686,7 +751,10 @@ pub(super) fn show(
             let cc = close_rect.center();
             let d = 3.0f32;
             let rot = |dx: f32, dy: f32| -> Pos2 {
-                cc + Vec2::new(dx * ang.cos() - dy * ang.sin(), dx * ang.sin() + dy * ang.cos())
+                cc + Vec2::new(
+                    dx * ang.cos() - dy * ang.sin(),
+                    dx * ang.sin() + dy * ang.cos(),
+                )
             };
             let cstroke = egui::Stroke::new(1.6, ccol);
             painter.line_segment([rot(-d, -d), rot(d, d)], cstroke);
@@ -728,21 +796,17 @@ pub(super) fn show(
                 let speed = if hovered { 16.0 } else { 10.0 };
                 st.anim[i] += (target_scale - st.anim[i]) * (dt * speed).min(1.0);
                 let scale = if st.anim[i] <= 0.0 { 1.0 } else { st.anim[i] };
-                let lift = if hovered { -2.0 * ((scale - 1.0) / 0.06).clamp(0.0, 1.0) } else { 0.0 };
+                let lift = if hovered {
+                    -2.0 * ((scale - 1.0) / 0.06).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
                 let draw_rect = Rect::from_center_size(
                     rect.center() + Vec2::new(0.0, lift),
                     rect.size() * scale,
                 );
                 let selected = i == active_idx;
-                draw_swatch(
-                    &painter,
-                    &pal,
-                    i,
-                    draw_rect,
-                    selected,
-                    hovered,
-                    &st.choice,
-                );
+                draw_swatch(&painter, &pal, i, draw_rect, selected, hovered, &st.choice);
                 if resp.clicked() {
                     clicked = Some(i);
                 }
@@ -851,7 +915,8 @@ pub(super) fn show(
             );
             let tail_x = kbd_rect.right() + 4.0;
             let tail = "关闭 · 点击即生效";
-            let tail_gal = painter.layout_no_wrap(tail.into(), egui::FontId::proportional(10.0), pal.muted);
+            let tail_gal =
+                painter.layout_no_wrap(tail.into(), egui::FontId::proportional(10.0), pal.muted);
             let tail_x = (full.right() - 13.0 - tail_gal.size().x).max(tail_x);
             painter.galley(
                 Pos2::new(tail_x, fy - tail_gal.size().y * 0.5),
@@ -863,7 +928,8 @@ pub(super) fn show(
     // ---------- 自定义取色面板 ----------
     if st.custom_picker && !closing {
         let pick_w = 244.0;
-        let pick_x = (popup.right() - pick_w).clamp(screen.left() + 10.0, screen.right() - pick_w - 10.0);
+        let pick_x =
+            (popup.right() - pick_w).clamp(screen.left() + 10.0, screen.right() - pick_w - 10.0);
         let mut pick_y = popup.bottom() + 8.0;
         if pick_y + 270.0 > screen.bottom() - 8.0 {
             pick_y = (popup.top() - 8.0 - 260.0).max(screen.top() + 8.0);
@@ -881,9 +947,12 @@ pub(super) fn show(
                     .show(ui, |ui| {
                         ui.set_width(pick_w - 20.0);
                         ui.label(
-                            egui::RichText::new(format!("自定义颜色 {}", rgb_to_hex(st.custom_rgb)))
-                                .size(11.5)
-                                .color(pal.ink),
+                            egui::RichText::new(format!(
+                                "自定义颜色 {}",
+                                rgb_to_hex(st.custom_rgb)
+                            ))
+                            .size(11.5)
+                            .color(pal.ink),
                         );
                         ui.add_space(4.0);
                         if egui::color_picker::color_picker_color32(
@@ -907,13 +976,7 @@ pub(super) fn show(
     if let Some(i) = clicked {
         match i {
             0 => apply_choice(st, doc, editor_state, config, TagChoice::None),
-            1..=9 => apply_choice(
-                st,
-                doc,
-                editor_state,
-                config,
-                TagChoice::Preset(i - 1),
-            ),
+            1..=9 => apply_choice(st, doc, editor_state, config, TagChoice::Preset(i - 1)),
             _ => {
                 if matches!(st.choice, TagChoice::Custom(_)) {
                     st.custom_picker = !st.custom_picker;
@@ -965,7 +1028,10 @@ fn apply_choice(
 
 fn fit_text(painter: &egui::Painter, text: &str, size: f32, max_w: f32) -> String {
     let font = egui::FontId::proportional(size);
-    let full = painter.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x;
+    let full = painter
+        .layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE)
+        .size()
+        .x;
     if full <= max_w {
         return text.to_string();
     }
@@ -975,7 +1041,10 @@ fn fit_text(painter: &egui::Painter, text: &str, size: f32, max_w: f32) -> Strin
     while lo < hi {
         let mid = (lo + hi + 1) / 2;
         let s: String = chars[..mid].iter().collect::<String>() + "…";
-        let w = painter.layout_no_wrap(s, font.clone(), Color32::WHITE).size().x;
+        let w = painter
+            .layout_no_wrap(s, font.clone(), Color32::WHITE)
+            .size()
+            .x;
         if w <= max_w {
             lo = mid;
         } else {
@@ -1020,7 +1089,10 @@ fn draw_swatch(
         let dx = (SWATCH_W * 0.5 - 7.0) * 0.55;
         let dy = dx * 0.5317;
         painter.line_segment(
-            [Pos2::new(cc.x - dx, cc.y + dy), Pos2::new(cc.x + dx, cc.y - dy)],
+            [
+                Pos2::new(cc.x - dx, cc.y + dy),
+                Pos2::new(cc.x + dx, cc.y - dy),
+            ],
             egui::Stroke::new(1.0, pal.border),
         );
         let font = egui::FontId::proportional(10.0);
@@ -1115,8 +1187,7 @@ impl MarkdApp {
     pub(super) fn tag_toolbar_click(&mut self, anchor: egui::Rect, ctx: &egui::Context) {
         let choice = TagChoice::from_config(&self.config.tag_color);
         let suffix = choice.suffix();
-        let Some(info) = editor::insert_wiki_tag(&mut self.doc, &mut self.editor, &suffix)
-        else {
+        let Some(info) = editor::insert_wiki_tag(&mut self.doc, &mut self.editor, &suffix) else {
             self.status = "当前块不支持插入标签".to_string();
             return;
         };

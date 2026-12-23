@@ -175,8 +175,8 @@ pub fn paint_table_rounded_frame(
         let arc = |cx: f32, cy: f32, start_deg: f32, end_deg: f32| -> Vec<Pos2> {
             (0..=steps)
                 .map(|k| {
-                    let a = (start_deg + (end_deg - start_deg) * k as f32 / steps as f32)
-                        .to_radians();
+                    let a =
+                        (start_deg + (end_deg - start_deg) * k as f32 / steps as f32).to_radians();
                     Pos2::new(cx + r * a.cos(), cy + r * a.sin())
                 })
                 .collect()
@@ -216,13 +216,7 @@ fn text_size(ui: &Ui, text: &str, font: &FontId) -> f32 {
         .x
 }
 
-fn paint_text(
-    p: &egui::Painter,
-    pos: Pos2,
-    text: &str,
-    font: FontId,
-    color: Color32,
-) -> Vec2 {
+fn paint_text(p: &egui::Painter, pos: Pos2, text: &str, font: FontId, color: Color32) -> Vec2 {
     let g = p.layout_no_wrap(text.to_owned(), font, color);
     let size = g.size();
     p.galley(pos, g, color);
@@ -323,7 +317,10 @@ fn paint_gear_icon(p: &egui::Painter, rect: Rect, color: Color32, angle: f32) {
     for i in 0..8 {
         let a = angle + i as f32 * std::f32::consts::TAU / 8.0;
         let d = Vec2::new(a.cos(), a.sin());
-        p.line_segment([c + d * (r * 0.58), c + d * (r * 0.88)], Stroke::new(1.7, color));
+        p.line_segment(
+            [c + d * (r * 0.58), c + d * (r * 0.88)],
+            Stroke::new(1.7, color),
+        );
     }
 }
 
@@ -332,7 +329,10 @@ fn paint_info_icon(p: &egui::Painter, rect: Rect, color: Color32) {
     let r = rect.width().min(rect.height()) * 0.5;
     let sw = Stroke::new(1.35, color);
     p.circle_stroke(c, r * 0.78, sw);
-    p.line_segment([c + Vec2::new(0.0, r * 0.08), c + Vec2::new(0.0, r * 0.5)], sw);
+    p.line_segment(
+        [c + Vec2::new(0.0, r * 0.08), c + Vec2::new(0.0, r * 0.5)],
+        sw,
+    );
     p.circle_filled(c - Vec2::new(0.0, r * 0.32), 0.95, color);
 }
 
@@ -340,8 +340,14 @@ fn paint_arrow_right(p: &egui::Painter, rect: Rect, color: Color32) {
     let c = rect.center();
     let h = rect.height() * 0.28;
     let w = rect.width() * 0.30;
-    p.line_segment([c + Vec2::new(-w, -h), c + Vec2::new(w, 0.0)], Stroke::new(1.4, color));
-    p.line_segment([c + Vec2::new(-w, h), c + Vec2::new(w, 0.0)], Stroke::new(1.4, color));
+    p.line_segment(
+        [c + Vec2::new(-w, -h), c + Vec2::new(w, 0.0)],
+        Stroke::new(1.4, color),
+    );
+    p.line_segment(
+        [c + Vec2::new(-w, h), c + Vec2::new(w, 0.0)],
+        Stroke::new(1.4, color),
+    );
 }
 
 // ---------------- 工具条交互 ----------------
@@ -375,14 +381,16 @@ pub struct TableBarOut {
     pub notify: Option<String>,
 }
 
-fn interact_btn(
-    ui: &mut Ui,
-    rect: Rect,
-    id: Id,
-    enabled: bool,
-    tip: &str,
-) -> (bool, bool) {
-    let resp = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
+fn interact_btn(ui: &mut Ui, rect: Rect, id: Id, enabled: bool, tip: &str) -> (bool, bool) {
+    let resp = ui.interact(
+        rect,
+        id,
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
     if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         resp.clone().on_hover_text(tip);
@@ -403,12 +411,7 @@ fn paint_btn_bg(
         p.rect_filled(rect, 8.0, c);
     } else if hovered {
         p.rect_filled(rect, 8.0, pal.hover);
-        p.rect_stroke(
-            rect,
-            8.0,
-            Stroke::new(1.0, pal.line),
-            StrokeKind::Inside,
-        );
+        p.rect_stroke(rect, 8.0, Stroke::new(1.0, pal.line), StrokeKind::Inside);
     }
 }
 
@@ -427,11 +430,7 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
     let width = ui.available_width().max(360.0);
     let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(width, 44.0), Sense::hover());
     let p = ui.painter().clone();
-    let bar_fill = mix(
-        pal.card,
-        pal.primary,
-        if pal.dark { 0.045 } else { 0.035 },
-    );
+    let bar_fill = mix(pal.card, pal.primary, if pal.dark { 0.045 } else { 0.035 });
     p.rect_filled(
         bar_rect,
         CornerRadius {
@@ -458,16 +457,17 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
     let lead_icon = Rect::from_center_size(Pos2::new(x + 9.5, cy), Vec2::splat(15.0));
     paint_table_icon(&p, lead_icon, pal.ink_soft);
     let lead_g = p.layout_no_wrap("表格".to_owned(), bold(11.0), pal.ink_soft);
-    p.galley(Pos2::new(x + 22.0, cy - lead_g.size().y / 2.0), lead_g.clone(), pal.ink_soft);
+    p.galley(
+        Pos2::new(x + 22.0, cy - lead_g.size().y / 2.0),
+        lead_g.clone(),
+        pal.ink_soft,
+    );
     x += 22.0 + lead_g.size().x + 6.0;
 
     // 分隔条
     let sep = |x: &mut f32| {
         p.line_segment(
-            [
-                Pos2::new(*x + 5.5, cy - 7.5),
-                Pos2::new(*x + 5.5, cy + 7.5),
-            ],
+            [Pos2::new(*x + 5.5, cy - 7.5), Pos2::new(*x + 5.5, cy + 7.5)],
             Stroke::new(1.0, pal.line_strong),
         );
         *x += 11.0;
@@ -479,7 +479,7 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         .active
         .filter(|(r, c)| *r < params.rows && *c < params.cols);
     let active_col = active.map(|(_, c)| c);
-        let data_rows = params.rows.saturating_sub(1);
+    let data_rows = params.rows.saturating_sub(1);
 
     // +行 / −行 / +列 / −列
     let draw_op_btn = |ui: &mut Ui,
@@ -587,7 +587,9 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         out.notify = Some("已删除一行".to_string());
     }
     if draw_op_btn(ui, &mut x, "add_col", true, "列", true, col_add_tip) {
-        let target = active_col.unwrap_or(params.cols.saturating_sub(1)).min(params.cols.saturating_sub(1));
+        let target = active_col
+            .unwrap_or(params.cols.saturating_sub(1))
+            .min(params.cols.saturating_sub(1));
         out.op = Some(TableOp::InsertCol(target));
         out.notify = Some("已在右侧插入一列".to_string());
     }
@@ -600,7 +602,9 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         params.cols > 1,
         col_del_tip,
     ) {
-        let target = active_col.unwrap_or(params.cols.saturating_sub(1)).min(params.cols.saturating_sub(1));
+        let target = active_col
+            .unwrap_or(params.cols.saturating_sub(1))
+            .min(params.cols.saturating_sub(1));
         out.op = Some(TableOp::DeleteCol(target));
         out.notify = Some("已删除一列".to_string());
     }
@@ -729,7 +733,11 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         copy_rect,
         copy_id,
         true,
-        if copied { "已复制" } else { "复制表格内容（含表头）" },
+        if copied {
+            "已复制"
+        } else {
+            "复制表格内容（含表头）"
+        },
     );
     if copied {
         p.rect_filled(copy_rect, 8.0, pal.green_soft);
@@ -749,10 +757,7 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         );
         let g = p.layout_no_wrap("已复制".to_owned(), copy_font.clone(), pal.green);
         p.galley(
-            Pos2::new(
-                copy_rect.left() + 8.0 + 13.0 + 4.0,
-                cy - g.size().y / 2.0,
-            ),
+            Pos2::new(copy_rect.left() + 8.0 + 13.0 + 4.0, cy - g.size().y / 2.0),
             g,
             pal.green,
         );
@@ -768,10 +773,7 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         );
         let g = p.layout_no_wrap("复制".to_owned(), copy_font.clone(), pal.ink_soft);
         p.galley(
-            Pos2::new(
-                copy_rect.left() + 8.0 + 13.0 + 4.0,
-                cy - g.size().y / 2.0,
-            ),
+            Pos2::new(copy_rect.left() + 8.0 + 13.0 + 4.0, cy - g.size().y / 2.0),
             g,
             pal.ink_soft,
         );
@@ -784,13 +786,8 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
 
     // 删除表格
     let del_id = Id::unique(("tbl_bar_del", params.idx));
-    let (del_hover, del_click) = interact_btn(
-        ui,
-        del_rect,
-        del_id,
-        true,
-        "删除表格（可在设置中重新插入）",
-    );
+    let (del_hover, del_click) =
+        interact_btn(ui, del_rect, del_id, true, "删除表格（可在设置中重新插入）");
     if del_hover {
         p.rect_filled(del_rect, 8.0, pal.danger_soft);
         p.rect_stroke(
@@ -811,10 +808,7 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
     );
     let g = p.layout_no_wrap("删除表格".to_owned(), copy_font.clone(), del_color);
     p.galley(
-        Pos2::new(
-            del_rect.left() + 8.0 + 13.0 + 4.0,
-            cy - g.size().y / 2.0,
-        ),
+        Pos2::new(del_rect.left() + 8.0 + 13.0 + 4.0, cy - g.size().y / 2.0),
         g,
         del_color,
     );
@@ -871,13 +865,7 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
     }
 
     if pop_open {
-        table_settings_pop(
-            &ctx,
-            &pal,
-            params.idx,
-            gear_rect,
-            &mut out,
-        );
+        table_settings_pop(&ctx, &pal, params.idx, gear_rect, &mut out);
     }
 
     out
@@ -899,13 +887,7 @@ fn job_wrapped(text: &str, font: FontId, color: Color32, max_w: f32, lh: f32) ->
     job
 }
 
-fn paint_switch(
-    ui: &mut Ui,
-    rect: Rect,
-    id: Id,
-    on: bool,
-    pal: &TablePalette,
-) -> bool {
+fn paint_switch(ui: &mut Ui, rect: Rect, id: Id, on: bool, pal: &TablePalette) -> bool {
     let resp = ui.interact(rect, id, Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -921,7 +903,14 @@ fn paint_switch(
     p.rect_stroke(
         rect,
         10.0,
-        Stroke::new(1.0, if on { Color32::TRANSPARENT } else { pal.pill_line }),
+        Stroke::new(
+            1.0,
+            if on {
+                Color32::TRANSPARENT
+            } else {
+                pal.pill_line
+            },
+        ),
         StrokeKind::Inside,
     );
     let knob_x = rect.left() + 2.0 + (rect.width() - 16.0) * t + 7.0;
@@ -969,13 +958,9 @@ fn table_settings_pop(
             frame.show(ui, |ui| {
                 ui.set_width(274.0);
                 // 头部
-                let (head_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(274.0, 30.0), Sense::hover());
+                let (head_rect, _) = ui.allocate_exact_size(Vec2::new(274.0, 30.0), Sense::hover());
                 let hp = ui.painter().clone();
-                let icon_rect = Rect::from_min_size(
-                    head_rect.min,
-                    Vec2::splat(30.0),
-                );
+                let icon_rect = Rect::from_min_size(head_rect.min, Vec2::splat(30.0));
                 hp.rect_filled(icon_rect, 9.0, pal.primary_soft);
                 paint_table_icon(
                     &hp,
@@ -1000,13 +985,8 @@ fn table_settings_pop(
                     Pos2::new(head_rect.right() - 34.0, head_rect.center().y - 10.0),
                     Vec2::new(34.0, 20.0),
                 );
-                let toggled = paint_switch(
-                    ui,
-                    sw_rect,
-                    Id::unique(("tbl_pop_switch", idx)),
-                    true,
-                    pal,
-                );
+                let toggled =
+                    paint_switch(ui, sw_rect, Id::unique(("tbl_pop_switch", idx)), true, pal);
                 if toggled {
                     out.set_show = Some(false);
                     ctx.data_mut(|d| d.remove::<usize>(pop_key()));
@@ -1022,12 +1002,9 @@ fn table_settings_pop(
                     19.0,
                 );
                 let desc_g = ui.painter().layout_job(desc_job);
-                let (desc_rect, _) = ui.allocate_exact_size(
-                    Vec2::new(274.0, desc_g.size().y),
-                    Sense::hover(),
-                );
-                ui.painter()
-                    .galley(desc_rect.min, desc_g, pal.ink_soft);
+                let (desc_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(274.0, desc_g.size().y), Sense::hover());
+                ui.painter().galley(desc_rect.min, desc_g, pal.ink_soft);
                 ui.add_space(10.0);
 
                 // 提示框
@@ -1040,10 +1017,8 @@ fn table_settings_pop(
                 );
                 let note_g = ui.painter().layout_job(note_job);
                 let note_h = (note_g.size().y.max(13.0) + 16.0).max(32.0);
-                let (note_rect, _) = ui.allocate_exact_size(
-                    Vec2::new(274.0, note_h),
-                    Sense::hover(),
-                );
+                let (note_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(274.0, note_h), Sense::hover());
                 let np = ui.painter().clone();
                 np.rect_filled(note_rect, 9.0, pal.pill);
                 np.rect_stroke(
@@ -1071,8 +1046,7 @@ fn table_settings_pop(
                 ui.add_space(8.0);
 
                 // 底部分隔线与「在设置中管理」
-                let (foot_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(274.0, 33.0), Sense::hover());
+                let (foot_rect, _) = ui.allocate_exact_size(Vec2::new(274.0, 33.0), Sense::hover());
                 let fp = ui.painter().clone();
                 fp.line_segment(
                     [
@@ -1081,11 +1055,7 @@ fn table_settings_pop(
                     ],
                     Stroke::new(1.0, pal.line),
                 );
-                let link_w = 7.0
-                    + text_size(ui, "在设置中管理", &bold(11.0))
-                    + 4.0
-                    + 10.0
-                    + 7.0;
+                let link_w = 7.0 + text_size(ui, "在设置中管理", &bold(11.0)) + 4.0 + 10.0 + 7.0;
                 let link_rect = Rect::from_min_size(
                     Pos2::new(foot_rect.right() - link_w, foot_rect.top() + 7.0),
                     Vec2::new(link_w, 26.0),
@@ -1147,11 +1117,7 @@ pub fn table_tsv(rows: &[Vec<String>]) -> String {
     rows.iter()
         .map(|row| {
             row.iter()
-                .map(|cell| {
-                    cell.split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                })
+                .map(|cell| cell.split_whitespace().collect::<Vec<_>>().join(" "))
                 .collect::<Vec<_>>()
                 .join("\t")
         })

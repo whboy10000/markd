@@ -368,12 +368,15 @@ fn register_emoji_color(fonts: &mut egui::FontDefinitions) -> Option<String> {
             continue;
         };
         // 先校验一下确实是可解析的 sfnt（ttc 的 index=0 即第一个 face）。
-        let blob: egui::epaint::text::FontData = egui::FontData::from_blob(std::sync::Arc::new(mmap), 0);
+        let blob: egui::epaint::text::FontData =
+            egui::FontData::from_blob(std::sync::Arc::new(mmap), 0);
         if blob.bytes().len() < 12 {
             continue;
         }
         let key = "markd_emoji_color".to_string();
-        fonts.font_data.insert(key.clone(), std::sync::Arc::new(blob));
+        fonts
+            .font_data
+            .insert(key.clone(), std::sync::Arc::new(blob));
         return Some(key);
     }
     None
@@ -507,22 +510,29 @@ fn definitions() -> egui::FontDefinitions {
         .get(&proportional)
         .cloned()
         .unwrap_or_default();
-    let mono_list = fonts
-        .families
-        .get(&monospace)
-        .cloned()
-        .unwrap_or_default();
-    let mut cjk_heading_key: std::collections::HashMap<&'static str, String> = std::collections::HashMap::new();
+    let mono_list = fonts.families.get(&monospace).cloned().unwrap_or_default();
+    let mut cjk_heading_key: std::collections::HashMap<&'static str, String> =
+        std::collections::HashMap::new();
     if fonts.font_data.contains_key("markd_pingfang") {
         cjk_heading_key.insert("pf", "markd_pingfang".to_string());
     }
     for (slug, key, keys) in [
         ("song", "markd_heading_song", &["simsun", "songti"][..]),
-        ("kai", "markd_heading_kai", &["kaiti", "stkaiti", "simkai"][..]),
+        (
+            "kai",
+            "markd_heading_kai",
+            &["kaiti", "stkaiti", "simkai"][..],
+        ),
         (
             "shserif",
             "markd_heading_shserif",
-            &["sourcehanserifsc", "sourcehanserif", "notoserifsc", "notoserifcjk", "stsong"][..],
+            &[
+                "sourcehanserifsc",
+                "sourcehanserif",
+                "notoserifsc",
+                "notoserifcjk",
+                "stsong",
+            ][..],
         ),
     ] {
         if let Some(bytes) = find_font(&files, keys) {
@@ -530,12 +540,21 @@ fn definitions() -> egui::FontDefinitions {
             cjk_heading_key.insert(slug, key.to_string());
         }
     }
-    let mut latin_heading_key: std::collections::HashMap<&'static str, String> = std::collections::HashMap::new();
+    let mut latin_heading_key: std::collections::HashMap<&'static str, String> =
+        std::collections::HashMap::new();
     for (slug, key, keys) in [
         ("georgia", "markd_heading_georgia", &["georgia"][..]),
-        ("times", "markd_heading_times", &["timesnewroman", "times"][..]),
+        (
+            "times",
+            "markd_heading_times",
+            &["timesnewroman", "times"][..],
+        ),
         ("arial", "markd_heading_arial", &["arial"][..]),
-        ("helv", "markd_heading_helv", &["helveticaneue", "helvetica"][..]),
+        (
+            "helv",
+            "markd_heading_helv",
+            &["helveticaneue", "helvetica"][..],
+        ),
     ] {
         if let Some(bytes) = find_font(&files, keys) {
             register(&mut fonts, key, bytes);
@@ -575,13 +594,7 @@ fn definitions() -> egui::FontDefinitions {
                     list = prop_list.clone();
                 }
                 let fam = egui::FontFamily::Name(
-                    format!(
-                        "markd-h{}-{}-{}",
-                        if bold { "b" } else { "r" },
-                        cjk,
-                        latin
-                    )
-                    .into(),
+                    format!("markd-h{}-{}-{}", if bold { "b" } else { "r" }, cjk, latin).into(),
                 );
                 fonts.families.insert(fam, list);
             }

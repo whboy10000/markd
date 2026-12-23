@@ -1,0 +1,406 @@
+//! 编辑帧末的按键处理：跨块选区输入、代码组/语言切换、行首退格、自动配对、
+//! 普通写回以及回车/上下箭头/Tab 等结构性按键。
+//!
+//! 这些逻辑都在块循环、空白点击与选区聚合之后执行，只依赖文档、编辑器状态与
+//! 本帧收集到的按键/编辑结果，因此从主绘制流程独立出来，行为保持不变。
+
+use super::super::*;
+
+pub(in crate::editor) struct PostKeyInput {
+    pub enter: bool,
+    pub backspace: bool,
+    pub up: bool,
+    pub down: bool,
+    pub tab: bool,
+    pub shift: bool,
+    pub active: usize,
+    pub active_multiline: bool,
+    pub active_buf: String,
+    pub edit_kind: EditKind,
+    pub changed: bool,
+    pub buf_was_empty: bool,
+    pub buf_ended_nl: bool,
+    pub pre_buf: String,
+    pub cursor_idx: usize,
+    pub typed_pair: Option<String>,
+    pub table_edit_src: Option<String>,
+    pub lang_change: Option<String>,
+    pub group_tab_switch: Option<usize>,
+    pub group_lang_change: Option<String>,
+    pub group_add_tab: bool,
+    pub group_remove_tab: bool,
+    pub list_tab: Option<bool>,
+    pub new_active: Option<usize>,
+}
+
+pub(in crate::editor) fn handle_post_keys(
+    ctx: &egui::Context,
+    doc: &mut Document,
+    state: &mut EditorState,
+    inp: PostKeyInput,
+) -> EditorEvent {
+    let PostKeyInput {
+        enter,
+        backspace,
+        up,
+        down,
+        tab,
+        shift,
+        active,
+        active_multiline,
+        mut active_buf,
+        edit_kind,
+        mut changed,
+        buf_was_empty,
+        buf_ended_nl,
+        pre_buf,
+        cursor_idx,
+        typed_pair,
+        table_edit_src,
+        mut lang_change,
+        group_tab_switch,
+        group_lang_change,
+        group_add_tab,
+        group_remove_tab,
+        list_tab,
+        new_active,
+    } = inp;
+    let mut pair_insert: Option<(usize, String)> = None;
+    // ---------------- 结构性按键（回车 / 退格 / Tab）----------------
+    // 终端持有键盘焦点时（read_only = true），按键全部归终端：
+    // 编辑区不再处理回车/退格/Tab，否则在终端里按回车，编辑区的段落也跟着换行。
+    if state.read_only {
+        return EditorEvent::None;
+    }
+
+    // ---------------- 跨块选区：输入替换 / 退格删除 ----------------
+    // 拖选出的跨块选区存在时，键盘输入优先作用于选区（Typora 行为）：
+    // 打字 → 删除选中内容并插入新文字；退格 → 删除选中内容；
+    // 选区由拖选建立时编辑框已失焦，不会与 TextEdit 的输入处理冲突。
+    if state.cross_sel.is_some() {
+        let typed: Option<String> = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Text(t) => Some(t.clone()),
+                _ => None,
+            })
+        });
+        if backspace || typed.is_some() {
+            apply_cross_sel_edit(doc, state, typed.as_deref());
+            ctx.request_repaint();
+            return EditorEvent::Changed;
+        }
+    }
+
+    // ---------------- 代码组：增删标签 / 切换标签 / 改当前标签语言 ----------------
+    // 三种操作前都要先把当前标签的最新代码写回，否则刚输入的内容会丢。
+    if group_add_tab || group_remove_tab {
+        if let EditKind::CodeGroup { items, tab } = &edit_kind {
+            let mut items = items.clone();
+            if let Some(it) = items.get_mut(*tab) {
+                it.code = active_buf.clone();
+            }
+            let next_tab = if group_add_tab {
+                items.push(crate::ast::CodeGroupItem {
+                    lang: String::new(),
+                    code: String::new(),
+                });
+                items.len() - 1
+            } else if items.len() > 1 {
+                items.remove(*tab);
+                (*tab).min(items.len() - 1)
+            } else {
+                // 只剩一个标签：按钮已禁用，这里兜底不改文档。
+                return EditorEvent::None;
+            };
+            doc.record();
+            doc.edit_block(active, &crate::ast::code_group_source(&items));
+            state.code_group_tab.insert(active, next_tab);
+            state.focus_req = Some(active);
+            state.caret_req = Some((active, 0));
+            state.last_cursor = 0;
+            state.sel = None;
+            state.last_sel = None;
+            ctx.request_repaint();
+            return EditorEvent::Changed;
+        }
+    }
+    // 切标签前必须先写回当前标签的代码，否则刚输入的内容会丢。
+    if let Some(next) = group_tab_switch {
+        if changed {
+            doc.maybe_record();
+            doc.edit_block(active, &edit_kind.rebuild(&active_buf));
+        }
+        state.code_group_tab.insert(active, next);
+        state.focus_req = Some(active);
+        state.caret_req = Some((active, 0));
+        state.last_cursor = 0;
+        state.sel = None;
+        state.last_sel = None;
+        ctx.request_repaint();
+        return if changed {
+            EditorEvent::Changed
+        } else {
+            EditorEvent::None
+        };
+    }
+    if let (EditKind::CodeGroup { items, tab }, Some(lang)) = (&edit_kind, group_lang_change) {
+        let mut items = items.clone();
+        if let Some(it) = items.get_mut(*tab) {
+            // 缓冲里是本帧最新的代码，一起写回，避免换语言时丢字。
+            it.code = active_buf.clone();
+            it.lang = lang;
+        }
+        doc.record();
+        doc.edit_block(active, &crate::ast::code_group_source(&items));
+        state.focus_req = Some(active);
+        state.caret_req = Some((active, state.last_cursor.min(active_buf.chars().count())));
+        state.sel = None;
+        ctx.request_repaint();
+        return EditorEvent::Changed;
+    }
+
+    // ---------------- 代码块换语言 ----------------
+    // 先把本帧可能发生的文本修改按旧语言写回，再整体重建源码换语言，
+    // 避免旧的 edit_kind 把新语言覆盖回去。
+    if let Some(new_lang) = lang_change.take() {
+        if changed {
+            doc.maybe_record();
+            let src = edit_kind.rebuild(&active_buf);
+            doc.edit_block(active, &src);
+        }
+        let mut code = active_buf.trim_end_matches('\n').to_string();
+        code.push('\n');
+        doc.record();
+        doc.edit_block(active, &format!("```{new_lang}\n{code}```"));
+        return EditorEvent::Changed;
+    }
+
+    // ---------------- 行首退格：并回上一块 ----------------
+    // 放在写回之前：以前这段在 `if changed { return }` 之后，删空那块文本的那一帧
+    // 会直接提前返回，导致「行首退格」永远执行不到。
+    // 围栏块（代码块/图表/代码组）例外：并块会把 ` ``` ` 连同代码一起塞进上一段，
+    // 用户只想删第一行行首前那一个字符，结果整块代码掉成普通文字。
+    // 这类块的退格保持光标不动，退出走空块连按两次回车或块头「删除」。
+    if backspace
+        && active > 0
+        && state.sel.is_none()
+        && (buf_was_empty || state.last_cursor == 0)
+        && !edit_kind.is_fenced()
+    {
+        merge_into_previous_block(doc, state, &active_buf);
+        return EditorEvent::Changed;
+    }
+
+    // ---------------- 代码块末尾空行回车：退出代码块 ----------------
+    // 光标在末尾空行上再按一次回车，退出代码块编辑（Typora 行为）：
+    // 去掉末尾空行写回，在下方插入普通段落块并聚焦。判定条件：
+    // 1) 本帧按了回车且 TextEdit 真的处理了它（changed 为真要求持有焦点）；
+    // 2) 按键前缓冲已以换行结尾（末行是空行）——第一次回车只是新建行，不会命中；
+    // 3) 本帧的改动恰好是在末尾追加一个换行且光标仍在缓冲末尾，
+    //    排除「同帧打字 + 回车」「行中间回车」的误判。
+    if enter
+        && changed
+        && matches!(edit_kind, EditKind::Code { .. } | EditKind::Diagram(_))
+        && buf_ended_nl
+        && state.sel.is_none()
+        && cursor_idx == active_buf.chars().count()
+        && active_buf == format!("{pre_buf}\n")
+    {
+        let code = active_buf.trim_end_matches('\n').to_string();
+        doc.record();
+        if code.is_empty() {
+            // 空代码块退出：整块直接变成普通段落，不再插入新块
+            doc.edit_block(active, "");
+        } else {
+            doc.edit_block(active, &edit_kind.rebuild(&code));
+            doc.insert_block_after(active, "");
+            state.active = active + 1;
+        }
+        state.blank_marker = Some(state.active);
+        state.focus_req = Some(state.active);
+        state.scroll_req = Some(state.active);
+        state.scroll_top = false;
+        state.last_cursor = 0;
+        state.sel = None;
+        return EditorEvent::Changed;
+    }
+
+    // ---------------- 自动配对（括号与引号） ----------------
+    if changed && state.auto_pair {
+        if let Some(close) = &typed_pair {
+            let pos = cursor_idx.min(active_buf.chars().count());
+            pair_insert = Some((pos, close.clone()));
+        }
+    }
+    if let Some((pos, close)) = pair_insert {
+        active_buf = insert_at_char(&active_buf, pos, &close);
+        changed = true;
+    }
+
+    // ---------------- 普通输入写回 ----------------
+    // 只在本帧真的改到了字时写回：egui 对「空代码块里按一次退格」这类没删掉
+    // 任何东西的按键也报 changed，照写会把 "```rust\n```" 重排成带空行的等价
+    // 源码，白白把文档标脏、撤销栈多塞一步空操作。
+    // 表格要比对草稿重建出的源码：单元格里编辑的是草稿，`active_buf` 那份整块源码
+    // 从头到尾没动过，照老口径判断会把每一次按键都当成「没改到字」而丢掉。
+    let text_differs = match &table_edit_src {
+        Some(src) => doc
+            .blocks
+            .get(active)
+            .map(|b| b.source() != src.as_str())
+            .unwrap_or(true),
+        None => doc
+            .blocks
+            .get(active)
+            .map(|b| block_editable_text(b) != active_buf)
+            .unwrap_or(true),
+    };
+    if changed && text_differs {
+        doc.maybe_record();
+        let src = table_edit_src.clone().unwrap_or_else(|| {
+            // 删空了就落成空段落：不要把标题的 #、列表的 - 这些残留标记
+            // 当正文写回去，否则下一次退格只会在标记里删字符，永远合并不回上一行。
+            // 围栏块反过来：` ``` ` 是块语义本身，正文删空（或只剩空格/缩进）
+            // 也要把围栏写回去，否则「删掉最后一个字符」那一帧就把整块代码打回段落。
+            if active_buf.trim().is_empty() && !edit_kind.is_fenced() {
+                String::new()
+            } else {
+                edit_kind.rebuild(&active_buf)
+            }
+        });
+        doc.edit_block(active, &src);
+        return EditorEvent::Changed;
+    }
+
+    // ---------------- 结构性按键 ----------------
+    if let Some(i) = new_active {
+        if i != active {
+            state.active = i;
+            state.focus_req = Some(i);
+            state.last_cursor = 0;
+            ctx.request_repaint();
+        }
+    }
+
+    if enter && !active_multiline {
+        let buf = active_buf.clone();
+        let pos = state.last_cursor.min(buf.chars().count());
+        let (left, right) = split_at_char(&buf, pos);
+        // 列表项（含任务项）/ 引用块：编辑缓冲已去掉行首标记，不能用
+        // inherited_marker(buf)，要从 EditKind 拿到当前标记来继承。
+        // Typora 行为：非空项回车继承同类标记；空项再回车退出该块级格式。
+        let (marker, exit_prefix) = match &edit_kind {
+            EditKind::List {
+                indent,
+                marker,
+                checked,
+                ..
+            } => {
+                // 已勾选的任务项回车，新项从「未勾选」开始（Typora 行为）；
+                // 有序列表回车时序号自动 +1。
+                let inherited = if checked == &Some(true) {
+                    replace_task_checkbox(marker)
+                } else if checked.is_none() {
+                    next_ordered_marker(marker)
+                } else {
+                    marker.clone()
+                };
+                let prefix = format!("{}{} ", " ".repeat(*indent), inherited);
+                if buf.trim().is_empty() {
+                    // 空列表项回车：当前块去掉标记变普通段落，不再插入新块
+                    (String::new(), true)
+                } else {
+                    (prefix, false)
+                }
+            }
+            EditKind::Quote { level } => {
+                if buf.trim().is_empty() {
+                    // 空引用回车：当前块去掉 `>` 变普通段落，不再插入新块
+                    (String::new(), true)
+                } else {
+                    // 新行继承相同引用层级（连续 `>`）。
+                    (format!("{} ", ">".repeat((*level).max(1))), false)
+                }
+            }
+            EditKind::Source => (inherited_marker(&buf), false),
+            _ => (String::new(), false),
+        };
+        doc.record();
+        if exit_prefix {
+            // 退出列表 / 引用：当前空块直接写回正文（无标记），光标留在原块
+            doc.edit_block(active, buf.trim_end());
+            state.focus_req = Some(active);
+            state.last_cursor = 0;
+            return EditorEvent::Changed;
+        }
+        doc.edit_block(active, &edit_kind.rebuild(&left));
+        doc.insert_block_after(active, &format!("{}{}", marker, right));
+        state.active = active + 1;
+        state.blank_marker = Some(state.active);
+        state.focus_req = Some(state.active);
+        state.scroll_req = Some(state.active);
+        state.scroll_top = false;
+        state.last_cursor = marker.chars().count();
+        return EditorEvent::Changed;
+    }
+
+    if up && state.last_cursor == 0 && active > 0 {
+        state.active = active - 1;
+        state.focus_req = Some(state.active);
+        state.last_cursor = 0;
+        ctx.request_repaint();
+    }
+    if down && state.active + 1 < doc.blocks.len() {
+        state.active = active + 1;
+        state.focus_req = Some(state.active);
+        state.last_cursor = 0;
+        ctx.request_repaint();
+    }
+    if tab {
+        if let Some(shift_tab) = list_tab {
+            // 列表项：Tab 增加一级缩进（成为子列表），Shift+Tab 退回上一级。
+            if let EditKind::List {
+                indent,
+                marker,
+                checked,
+            } = &edit_kind
+            {
+                let step = state.tab_size.max(1);
+                let new_indent = if shift_tab {
+                    indent.saturating_sub(step)
+                } else {
+                    indent + step
+                };
+                if new_indent != *indent {
+                    doc.record();
+                    let ek = EditKind::List {
+                        indent: new_indent,
+                        marker: marker.clone(),
+                        checked: *checked,
+                    };
+                    doc.edit_block(active, &ek.rebuild(&active_buf));
+                    // 保持焦点与光标：缩进只改源码前缀，正文缓冲不变。
+                    state.focus_req = Some(active);
+                    return EditorEvent::Changed;
+                }
+            }
+        } else if !matches!(edit_kind, EditKind::List { .. }) {
+            let cur = active_buf.clone();
+            let indent = " ".repeat(state.tab_size.max(1));
+            let updated = if shift {
+                cur.strip_prefix(indent.as_str())
+                    .unwrap_or(&cur)
+                    .to_string()
+            } else {
+                format!("{indent}{cur}")
+            };
+            if updated != cur {
+                doc.record();
+                doc.edit_block(active, &updated);
+                return EditorEvent::Changed;
+            }
+        }
+    }
+
+    EditorEvent::None
+}

@@ -5,11 +5,11 @@
 //! 页签（常用 + 9 组，5 列两行）、虚拟化 8 列表情网格（270pt 高）、底部预览与
 //! 肤色选择。支持搜索评分、最近使用、肤色变体、插入后闪光动画。
 
+use super::MarkdApp;
 use super::paint::{ToolbarPalette, lerp_color, paint_gradient_rounded};
+use crate::editor;
 use crate::theme::Theme;
 use egui::{Align2, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Stroke, Vec2};
-use super::MarkdApp;
-use crate::editor;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -90,9 +90,10 @@ fn norm_emoji(s: &str) -> String {
 impl EmojiData {
     fn load() -> Self {
         // 编译期嵌入：不依赖运行目录，桌面/测试都能直接用。
-        let raw: RawData =
-            serde_json::from_str(include_str!("../../../../assets/emoji-icons/emoji-data.json"))
-                .expect("emoji-data.json 应能解析");
+        let raw: RawData = serde_json::from_str(include_str!(
+            "../../../../assets/emoji-icons/emoji-data.json"
+        ))
+        .expect("emoji-data.json 应能解析");
         let mut items: Vec<RawItem> = Vec::new();
         let mut groups: Vec<EmojiGroup> = Vec::new();
         let mut by_norm = HashMap::new();
@@ -307,7 +308,6 @@ impl EmojiPickerState {
         self.open
     }
 
-
     fn add_recent(&mut self, idx: usize) {
         let d = data();
         let Some(it) = d.items.get(idx) else { return };
@@ -423,7 +423,11 @@ fn build_view(d: &EmojiData, tab: &str, query: &str, recent: &[String]) -> EpVie
         let mut rows = Vec::new();
         chunk_rows(&mut rows, &shown);
         let count_text = if all.len() > SEARCH_CAP {
-            format!("找到 {} 个 · 显示前 {} 个", fmt_thousands(all.len()), SEARCH_CAP)
+            format!(
+                "找到 {} 个 · 显示前 {} 个",
+                fmt_thousands(all.len()),
+                SEARCH_CAP
+            )
         } else {
             format!("找到 {} 个匹配表情", fmt_thousands(all.len()))
         };
@@ -463,13 +467,13 @@ fn build_view(d: &EmojiData, tab: &str, query: &str, recent: &[String]) -> EpVie
                 recent_idxs.len(),
                 hot_rest.len()
             );
-            first = recent_idxs.first().copied().or_else(|| hot_rest.first().copied());
+            first = recent_idxs
+                .first()
+                .copied()
+                .or_else(|| hot_rest.first().copied());
         } else {
             chunk_rows(&mut rows, &hot_rest);
-            count_text = format!(
-                "{} 个 Emoji · 点击插入到光标处",
-                fmt_thousands(d.total)
-            );
+            count_text = format!("{} 个 Emoji · 点击插入到光标处", fmt_thousands(d.total));
             first = hot_rest.first().copied();
         }
     } else {
@@ -523,12 +527,7 @@ fn mono_bold() -> FontFamily {
     FontFamily::Name("markd-code-bold".into())
 }
 
-fn ellipsis_job(
-    text: &str,
-    font: FontId,
-    color: Color32,
-    max_w: f32,
-) -> egui::text::LayoutJob {
+fn ellipsis_job(text: &str, font: FontId, color: Color32, max_w: f32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.wrap = egui::text::TextWrapping {
         max_width: max_w,
@@ -548,7 +547,14 @@ fn ellipsis_job(
     job
 }
 
-fn paint_x(painter: &egui::Painter, center: Pos2, half: f32, color: Color32, wide: f32, angle: f32) {
+fn paint_x(
+    painter: &egui::Painter,
+    center: Pos2,
+    half: f32,
+    color: Color32,
+    wide: f32,
+    angle: f32,
+) {
     let stroke = Stroke::new(wide, color);
     let (s, c) = angle.sin_cos();
     let rot = |p: Vec2| Vec2::new(p.x * c - p.y * s, p.x * s + p.y * c);
@@ -566,7 +572,10 @@ fn paint_search_icon(painter: &egui::Painter, center: Pos2, size: f32, color: Co
     let c = center + Vec2::new(-2.0 * s, -2.0 * s);
     painter.circle_stroke(c, 7.0 * s, stroke);
     painter.line_segment(
-        [center + Vec2::new(3.5 * s, 3.5 * s), center + Vec2::new(8.0 * s, 8.0 * s)],
+        [
+            center + Vec2::new(3.5 * s, 3.5 * s),
+            center + Vec2::new(8.0 * s, 8.0 * s),
+        ],
         stroke,
     );
 }
@@ -668,7 +677,9 @@ pub(super) fn show(
 
     let d = data();
     let pal = EpPalette::new(theme);
-    let screen = ctx.input(|i| i.raw.screen_rect).unwrap_or_else(|| ctx.content_rect());
+    let screen = ctx
+        .input(|i| i.raw.screen_rect)
+        .unwrap_or_else(|| ctx.content_rect());
     let w = POPUP_W.min(screen.width() - 24.0).max(300.0);
     let h = POPUP_H;
     let anchor = if st.anchor.is_positive() {
@@ -732,8 +743,10 @@ pub(super) fn show(
     }
 
     // 视觉缩放 + 平移：用层变换同时作用于绘制与输入坐标。
-    let layer_id =
-        egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("markd_emoji_picker"));
+    let layer_id = egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("markd_emoji_picker"),
+    );
     let ox = popup.center().x;
     let oy = if above { popup.bottom() } else { popup.top() };
     let transform = egui::emath::TSTransform {
@@ -773,13 +786,49 @@ pub(super) fn show(
 
             // ---------- 阴影 + 箭头 + 弹体 ----------
             if pal.dark {
-                shadow_blob(&painter, full.shrink(4.0).translate(Vec2::new(0.0, 26.0)), 20, 48.0, pal.shadow_big);
-                shadow_blob(&painter, full.shrink(2.0).translate(Vec2::new(0.0, 10.0)), 20, 22.0, pal.shadow_mid);
-                shadow_blob(&painter, full.translate(Vec2::new(0.0, 2.0)), 20, 8.0, pal.shadow_small);
+                shadow_blob(
+                    &painter,
+                    full.shrink(4.0).translate(Vec2::new(0.0, 26.0)),
+                    20,
+                    48.0,
+                    pal.shadow_big,
+                );
+                shadow_blob(
+                    &painter,
+                    full.shrink(2.0).translate(Vec2::new(0.0, 10.0)),
+                    20,
+                    22.0,
+                    pal.shadow_mid,
+                );
+                shadow_blob(
+                    &painter,
+                    full.translate(Vec2::new(0.0, 2.0)),
+                    20,
+                    8.0,
+                    pal.shadow_small,
+                );
             } else {
-                shadow_blob(&painter, full.shrink(6.0).translate(Vec2::new(0.0, 24.0)), 20, 46.0, pal.shadow_big);
-                shadow_blob(&painter, full.shrink(2.0).translate(Vec2::new(0.0, 10.0)), 20, 20.0, pal.shadow_mid);
-                shadow_blob(&painter, full.translate(Vec2::new(0.0, 2.0)), 20, 7.0, pal.shadow_small);
+                shadow_blob(
+                    &painter,
+                    full.shrink(6.0).translate(Vec2::new(0.0, 24.0)),
+                    20,
+                    46.0,
+                    pal.shadow_big,
+                );
+                shadow_blob(
+                    &painter,
+                    full.shrink(2.0).translate(Vec2::new(0.0, 10.0)),
+                    20,
+                    20.0,
+                    pal.shadow_mid,
+                );
+                shadow_blob(
+                    &painter,
+                    full.translate(Vec2::new(0.0, 2.0)),
+                    20,
+                    7.0,
+                    pal.shadow_small,
+                );
             }
             let ah = ah_half();
             let arrow_tip = if above {
@@ -802,7 +851,11 @@ pub(super) fn show(
                     arrow_tip + Vec2::new(-ah, 0.0),
                 ]
             };
-            painter.add(egui::Shape::convex_polygon(diamond.clone(), pal.card, Stroke::NONE));
+            painter.add(egui::Shape::convex_polygon(
+                diamond.clone(),
+                pal.card,
+                Stroke::NONE,
+            ));
             let border_stroke = Stroke::new(1.0, pal.border);
             painter.line_segment([diamond[3], diamond[0]], border_stroke);
             painter.line_segment([diamond[0], diamond[1]], border_stroke);
@@ -902,11 +955,7 @@ pub(super) fn show(
                     count_max,
                 );
                 let galley = painter.layout_job(job);
-                painter.galley(
-                    Pos2::new(ttl_x, iy + 14.0 + 2.0 + 20.0),
-                    galley,
-                    pal.muted,
-                );
+                painter.galley(Pos2::new(ttl_x, iy + 14.0 + 2.0 + 20.0), galley, pal.muted);
             }
             // 关闭按钮：悬停旋转 90° + 药丸底 + 主题色
             let close_resp = ui.interact(
@@ -960,11 +1009,7 @@ pub(super) fn show(
             // 底色（先画，位于文字下层）
             painter.rect_filled(search, CornerRadius::same(12), pal.pill);
             if focused_before {
-                painter.rect_filled(
-                    search,
-                    CornerRadius::same(12),
-                    pal.card_bright(),
-                );
+                painter.rect_filled(search, CornerRadius::same(12), pal.card_bright());
             }
             let text_rect = Rect::from_min_max(
                 Pos2::new(search.left() + 35.0, search.top()),
@@ -1102,17 +1147,14 @@ pub(super) fn show(
             let tabs_w = inner.width() - 28.0;
             let tab_w = (tabs_w - 4.0 * 4.0) / 5.0;
             let tab_h = 29.0;
-            let tab_defs: Vec<(String, String, String)> = std::iter::once((
-                "hot".to_string(),
-                "常用".to_string(),
-                "✨".to_string(),
-            ))
-            .chain(
-                d.groups
-                    .iter()
-                    .map(|g| (g.id.clone(), g.name.clone(), g.icon.clone())),
-            )
-            .collect();
+            let tab_defs: Vec<(String, String, String)> =
+                std::iter::once(("hot".to_string(), "常用".to_string(), "✨".to_string()))
+                    .chain(
+                        d.groups
+                            .iter()
+                            .map(|g| (g.id.clone(), g.name.clone(), g.icon.clone())),
+                    )
+                    .collect();
             for (n, (id, name, icon)) in tab_defs.iter().enumerate() {
                 let row = n / 5;
                 let col = n % 5;
@@ -1178,7 +1220,11 @@ pub(super) fn show(
                     painter.rect_filled(rect, CornerRadius::same(9), c);
                 }
                 let tcol = if active {
-                    if pal.dark { pal.tab_on_dark } else { pal.primary }
+                    if pal.dark {
+                        pal.tab_on_dark
+                    } else {
+                        pal.primary
+                    }
                 } else {
                     lerp_color(pal.ink_soft, pal.primary, hover)
                 };
@@ -1268,252 +1314,250 @@ pub(super) fn show(
                 scroll_area = scroll_area.vertical_scroll_offset(0.0);
                 st.scroll_to_top = false;
             }
-            ui.scope_builder(
-                egui::UiBuilder::new().max_rect(scroll_outer),
-                |ui| {
-                    ui.set_clip_rect(scroll_outer.intersect(ui.clip_rect()));
-                    ui.style_mut().spacing.scroll = scroll_style;
-                    ui.style_mut().visuals.widgets.inactive.bg_fill = pal.border;
-                    ui.style_mut().visuals.widgets.inactive.weak_bg_fill = pal.border;
-                    ui.style_mut().visuals.widgets.hovered.bg_fill = pal.primary;
-                    ui.style_mut().visuals.widgets.active.bg_fill = pal.primary;
-                    ui.style_mut().visuals.widgets.inactive.corner_radius = CornerRadius::same(4);
-                    ui.style_mut().visuals.widgets.hovered.corner_radius = CornerRadius::same(4);
-                    ui.style_mut().visuals.widgets.active.corner_radius = CornerRadius::same(4);
-                    scroll_area.show_viewport(ui, |ui, viewport| {
-                        ui.set_height(total_h);
-                        let grid_painter = ui.painter().with_clip_rect(scroll_outer.intersect(ui.clip_rect()));
-                        let content_top = ui.max_rect().top();
-                        let left0 = scroll_outer.left() + GRID_PAD_X;
-                        if let Some(q) = &view.empty_query {
-                            let area = Rect::from_min_size(
-                                Pos2::new(scroll_outer.left(), content_top + 2.0),
-                                Vec2::new(scroll_outer.width(), 244.0),
-                            );
-                            // 参考页 .ep-empty：纵向居中、gap 5、padding 20。
-                            let cx = area.center().x;
-                            let top = area.top() + 20.0;
-                            let usable = area.height() - 40.0;
-                            let icon_h = 36.0;
-                            let title_h = 18.0;
-                            let hint_lh = 11.5 * 1.7;
-                            let total = icon_h + 4.0 + title_h + 5.0 + hint_lh * 2.0;
-                            let y0 = top + ((usable - total) * 0.5).max(0.0);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_outer), |ui| {
+                ui.set_clip_rect(scroll_outer.intersect(ui.clip_rect()));
+                ui.style_mut().spacing.scroll = scroll_style;
+                ui.style_mut().visuals.widgets.inactive.bg_fill = pal.border;
+                ui.style_mut().visuals.widgets.inactive.weak_bg_fill = pal.border;
+                ui.style_mut().visuals.widgets.hovered.bg_fill = pal.primary;
+                ui.style_mut().visuals.widgets.active.bg_fill = pal.primary;
+                ui.style_mut().visuals.widgets.inactive.corner_radius = CornerRadius::same(4);
+                ui.style_mut().visuals.widgets.hovered.corner_radius = CornerRadius::same(4);
+                ui.style_mut().visuals.widgets.active.corner_radius = CornerRadius::same(4);
+                scroll_area.show_viewport(ui, |ui, viewport| {
+                    ui.set_height(total_h);
+                    let grid_painter = ui
+                        .painter()
+                        .with_clip_rect(scroll_outer.intersect(ui.clip_rect()));
+                    let content_top = ui.max_rect().top();
+                    let left0 = scroll_outer.left() + GRID_PAD_X;
+                    if let Some(q) = &view.empty_query {
+                        let area = Rect::from_min_size(
+                            Pos2::new(scroll_outer.left(), content_top + 2.0),
+                            Vec2::new(scroll_outer.width(), 244.0),
+                        );
+                        // 参考页 .ep-empty：纵向居中、gap 5、padding 20。
+                        let cx = area.center().x;
+                        let top = area.top() + 20.0;
+                        let usable = area.height() - 40.0;
+                        let icon_h = 36.0;
+                        let title_h = 18.0;
+                        let hint_lh = 11.5 * 1.7;
+                        let total = icon_h + 4.0 + title_h + 5.0 + hint_lh * 2.0;
+                        let y0 = top + ((usable - total) * 0.5).max(0.0);
+                        grid_painter.text(
+                            Pos2::new(cx, y0 + icon_h * 0.5),
+                            Align2::CENTER_CENTER,
+                            "🙈",
+                            FontId::proportional(34.0),
+                            pal.muted,
+                        );
+                        grid_painter.text(
+                            Pos2::new(cx, y0 + icon_h + 4.0 + title_h * 0.5),
+                            Align2::CENTER_CENTER,
+                            format!("没有找到「{q}」"),
+                            FontId::new(13.0, FontFamily::Name("markd-bold".into())),
+                            pal.ink_soft,
+                        );
+                        let hy = y0 + icon_h + 4.0 + title_h + 5.0;
+                        for (li, line) in [
+                            "换个关键词试试，例如「开心」「爱心」「cat」或",
+                            "「:fire:」",
+                        ]
+                        .iter()
+                        .enumerate()
+                        {
                             grid_painter.text(
-                                Pos2::new(cx, y0 + icon_h * 0.5),
+                                Pos2::new(cx, hy + hint_lh * (li as f32 + 0.5)),
                                 Align2::CENTER_CENTER,
-                                "🙈",
-                                FontId::proportional(34.0),
+                                *line,
+                                FontId::proportional(11.5),
                                 pal.muted,
                             );
-                            grid_painter.text(
-                                Pos2::new(cx, y0 + icon_h + 4.0 + title_h * 0.5),
-                                Align2::CENTER_CENTER,
-                                format!("没有找到「{q}」"),
-                                FontId::new(13.0, FontFamily::Name("markd-bold".into())),
-                                pal.ink_soft,
-                            );
-                            let hy = y0 + icon_h + 4.0 + title_h + 5.0;
-                            for (li, line) in [
-                                "换个关键词试试，例如「开心」「爱心」「cat」或",
-                                "「:fire:」",
-                            ]
-                            .iter()
-                            .enumerate()
-                            {
-                                grid_painter.text(
-                                    Pos2::new(cx, hy + hint_lh * (li as f32 + 0.5)),
-                                    Align2::CENTER_CENTER,
-                                    *line,
-                                    FontId::proportional(11.5),
-                                    pal.muted,
-                                );
-                            }
-                            return;
                         }
+                        return;
+                    }
 
-                        let mut y = 2.0_f32;
-                        let mut first_sec = true;
-                        let mut hovered_cell: Option<(usize, Rect)> = None;
-                        let mut flash_cell: Option<(usize, Rect)> = None;
-                        let vmin = viewport.min.y;
-                        let vmax = viewport.max.y;
-                        for r in &view.rows {
-                            let rh = row_h(r, first_sec);
-                            let ry = y;
-                            let visible = ry + rh >= vmin - 2.0 && ry <= vmax + 2.0;
-                            if visible {
-                                let screen_y = content_top + ry;
-                                match r {
-                                    EpRow::Section(title) => {
-                                        let sec_rect = Rect::from_min_size(
-                                            Pos2::new(left0, screen_y),
-                                            Vec2::new(GRID_W, rh),
+                    let mut y = 2.0_f32;
+                    let mut first_sec = true;
+                    let mut hovered_cell: Option<(usize, Rect)> = None;
+                    let mut flash_cell: Option<(usize, Rect)> = None;
+                    let vmin = viewport.min.y;
+                    let vmax = viewport.max.y;
+                    for r in &view.rows {
+                        let rh = row_h(r, first_sec);
+                        let ry = y;
+                        let visible = ry + rh >= vmin - 2.0 && ry <= vmax + 2.0;
+                        if visible {
+                            let screen_y = content_top + ry;
+                            match r {
+                                EpRow::Section(title) => {
+                                    let sec_rect = Rect::from_min_size(
+                                        Pos2::new(left0, screen_y),
+                                        Vec2::new(GRID_W, rh),
+                                    );
+                                    let text_y = sec_rect.center().y + 0.5;
+                                    let mut job = egui::text::LayoutJob::default();
+                                    job.append(
+                                        title,
+                                        0.0,
+                                        egui::text::TextFormat {
+                                            font_id: FontId::new(
+                                                10.5,
+                                                FontFamily::Name("markd-bold".into()),
+                                            ),
+                                            color: pal.muted,
+                                            extra_letter_spacing: 0.5,
+                                            ..Default::default()
+                                        },
+                                    );
+                                    let gal = grid_painter.layout_job(job);
+                                    let tx = sec_rect.left() + 7.0;
+                                    let ty = text_y - gal.size().y * 0.5;
+                                    let tw = gal.size().x;
+                                    grid_painter.galley(Pos2::new(tx, ty), gal, pal.muted);
+                                    let line_y = text_y.round();
+                                    grid_painter.line_segment(
+                                        [
+                                            Pos2::new(tx + tw + 8.0, line_y),
+                                            Pos2::new(sec_rect.right() - 7.0, line_y),
+                                        ],
+                                        Stroke::new(1.0, pal.line),
+                                    );
+                                }
+                                EpRow::Chunk(idxs) => {
+                                    for (col, &idx) in idxs.iter().enumerate() {
+                                        let cell = Rect::from_min_size(
+                                            Pos2::new(
+                                                left0 + col as f32 * (CELL_W + CELL_GAP),
+                                                screen_y,
+                                            ),
+                                            Vec2::new(CELL_W, CELL_H),
                                         );
-                                        let text_y = sec_rect.center().y + 0.5;
-                                        let mut job = egui::text::LayoutJob::default();
-                                        job.append(
-                                            title,
-                                            0.0,
-                                            egui::text::TextFormat {
-                                                font_id: FontId::new(
-                                                    10.5,
-                                                    FontFamily::Name("markd-bold".into()),
-                                                ),
-                                                color: pal.muted,
-                                                extra_letter_spacing: 0.5,
-                                                ..Default::default()
+                                        if st.flash.is_some_and(|(fi, _)| fi == idx) {
+                                            flash_cell = Some((idx, cell));
+                                        }
+                                        let resp = ui.interact(
+                                            cell,
+                                            ui.scope_id().with(("markd_ep_emoji", idx)),
+                                            if closing {
+                                                egui::Sense::hover()
+                                            } else {
+                                                egui::Sense::click()
                                             },
                                         );
-                                        let gal = grid_painter.layout_job(job);
-                                        let tx = sec_rect.left() + 7.0;
-                                        let ty = text_y - gal.size().y * 0.5;
-                                        let tw = gal.size().x;
-                                        grid_painter.galley(Pos2::new(tx, ty), gal, pal.muted);
-                                        let line_y = text_y.round();
-                                        grid_painter.line_segment(
-                                            [
-                                                Pos2::new(tx + tw + 8.0, line_y),
-                                                Pos2::new(sec_rect.right() - 7.0, line_y),
-                                            ],
-                                            Stroke::new(1.0, pal.line),
-                                        );
-                                    }
-                                    EpRow::Chunk(idxs) => {
-                                        for (col, &idx) in idxs.iter().enumerate() {
-                                            let cell = Rect::from_min_size(
-                                                Pos2::new(
-                                                    left0 + col as f32 * (CELL_W + CELL_GAP),
-                                                    screen_y,
-                                                ),
-                                                Vec2::new(CELL_W, CELL_H),
-                                            );
-                                            if st.flash.is_some_and(|(fi, _)| fi == idx) {
-                                                flash_cell = Some((idx, cell));
-                                            }
-                                            let resp = ui.interact(
-                                                cell,
-                                                ui.scope_id().with(("markd_ep_emoji", idx)),
-                                                if closing {
-                                                    egui::Sense::hover()
-                                                } else {
-                                                    egui::Sense::click()
-                                                },
-                                            );
-                                            if resp.hovered() {
-                                                hovered_cell = Some((idx, cell));
-                                                st.preview = Some(idx);
-                                            }
-                                            if resp.clicked() && !closing {
-                                                clicked_item = Some(idx);
-                                                st.preview = Some(idx);
-                                            }
-                                            if hovered_cell.as_ref().is_some_and(|(hi, _)| *hi == idx)
-                                                || st.flash.is_some_and(|(fi, _)| fi == idx)
-                                            {
-                                                continue;
-                                            }
-                                            grid_painter.text(
-                                                cell.center(),
-                                                Align2::CENTER_CENTER,
-                                                d.glyph(idx, st.tone),
-                                                FontId::proportional(24.0),
-                                                pal.ink,
-                                            );
+                                        if resp.hovered() {
+                                            hovered_cell = Some((idx, cell));
+                                            st.preview = Some(idx);
                                         }
+                                        if resp.clicked() && !closing {
+                                            clicked_item = Some(idx);
+                                            st.preview = Some(idx);
+                                        }
+                                        if hovered_cell.as_ref().is_some_and(|(hi, _)| *hi == idx)
+                                            || st.flash.is_some_and(|(fi, _)| fi == idx)
+                                        {
+                                            continue;
+                                        }
+                                        grid_painter.text(
+                                            cell.center(),
+                                            Align2::CENTER_CENTER,
+                                            d.glyph(idx, st.tone),
+                                            FontId::proportional(24.0),
+                                            pal.ink,
+                                        );
                                     }
                                 }
                             }
-                            if matches!(r, EpRow::Section(_)) {
-                                first_sec = false;
-                            }
-                            y += rh + CELL_GAP;
                         }
+                        if matches!(r, EpRow::Section(_)) {
+                            first_sec = false;
+                        }
+                        y += rh + CELL_GAP;
+                    }
 
-                        // 悬停格：后画，盖在相邻格上（对齐 z-index:1）。
-                        if let Some((idx, cell)) = hovered_cell {
-                            let hover_t = ctx.animate_bool_with_time(
-                                egui::Id::unique(("markd_ep_hover", idx)),
-                                !closing,
-                                0.16,
+                    // 悬停格：后画，盖在相邻格上（对齐 z-index:1）。
+                    if let Some((idx, cell)) = hovered_cell {
+                        let hover_t = ctx.animate_bool_with_time(
+                            egui::Id::unique(("markd_ep_hover", idx)),
+                            !closing,
+                            0.16,
+                        );
+                        let hover_e = crate::editor::cubic_bezier_ease(hover_t, BOUNCE);
+                        let scale = 1.0 + 0.17 * hover_e;
+                        if hover_t > 0.001 {
+                            let srect = Rect::from_center_size(cell.center(), cell.size() * scale);
+                            shadow_blob(
+                                &painter,
+                                srect.translate(Vec2::new(0.0, 6.0)),
+                                11,
+                                15.0,
+                                Color32::from_rgba_unmultiplied(
+                                    pal.hover_shadow.r(),
+                                    pal.hover_shadow.g(),
+                                    pal.hover_shadow.b(),
+                                    (pal.hover_shadow.a() as f32 * hover_t).round() as u8,
+                                ),
                             );
-                            let hover_e = crate::editor::cubic_bezier_ease(hover_t, BOUNCE);
-                            let scale = 1.0 + 0.17 * hover_e;
-                            if hover_t > 0.001 {
-                                let srect =
-                                    Rect::from_center_size(cell.center(), cell.size() * scale);
-                                shadow_blob(
-                                    &painter,
-                                    srect.translate(Vec2::new(0.0, 6.0)),
-                                    11,
-                                    15.0,
-                                    Color32::from_rgba_unmultiplied(
-                                        pal.hover_shadow.r(),
-                                        pal.hover_shadow.g(),
-                                        pal.hover_shadow.b(),
-                                        (pal.hover_shadow.a() as f32 * hover_t).round() as u8,
-                                    ),
-                                );
-                                let c = Color32::from_rgba_unmultiplied(
-                                    pal.pill.r(),
-                                    pal.pill.g(),
-                                    pal.pill.b(),
-                                    (pal.pill.a() as f32 * hover_t).round() as u8,
-                                );
-                                grid_painter.rect_filled(srect, CornerRadius::same(11), c);
-                            }
-                            grid_painter.text(
-                                cell.center(),
-                                Align2::CENTER_CENTER,
-                                d.glyph(idx, st.tone),
-                                FontId::proportional(24.0 * scale),
-                                pal.ink,
+                            let c = Color32::from_rgba_unmultiplied(
+                                pal.pill.r(),
+                                pal.pill.g(),
+                                pal.pill.b(),
+                                (pal.pill.a() as f32 * hover_t).round() as u8,
                             );
+                            grid_painter.rect_filled(srect, CornerRadius::same(11), c);
                         }
-                        // 闪光格：epPop 0.42s（.72 → 1.28 → 1，主色底渐隐）。
-                        if let Some((idx, cell)) = flash_cell {
-                            let t = st.flash.map(|(_, t0)| t0).unwrap_or(now);
-                            let p = ((now - t) / 0.42).clamp(0.0, 1.0);
-                            if p < 1.0 {
-                                ctx.request_repaint_after(std::time::Duration::from_millis(8));
+                        grid_painter.text(
+                            cell.center(),
+                            Align2::CENTER_CENTER,
+                            d.glyph(idx, st.tone),
+                            FontId::proportional(24.0 * scale),
+                            pal.ink,
+                        );
+                    }
+                    // 闪光格：epPop 0.42s（.72 → 1.28 → 1，主色底渐隐）。
+                    if let Some((idx, cell)) = flash_cell {
+                        let t = st.flash.map(|(_, t0)| t0).unwrap_or(now);
+                        let p = ((now - t) / 0.42).clamp(0.0, 1.0);
+                        if p < 1.0 {
+                            ctx.request_repaint_after(std::time::Duration::from_millis(8));
+                        } else {
+                            st.flash = None;
+                        }
+                        let seg =
+                            |x: f32| crate::editor::cubic_bezier_ease(x.clamp(0.0, 1.0), BOUNCE);
+                        let pf = p as f32;
+                        let fs = if pf < 0.45 {
+                            0.72 + (1.28 - 0.72) * seg(pf / 0.45)
+                        } else {
+                            1.28 + (1.0 - 1.28) * seg((pf - 0.45) / 0.55)
+                        };
+                        let peak = 0.16
+                            * if pf < 0.45 {
+                                pf / 0.45
                             } else {
-                                st.flash = None;
-                            }
-                            let seg =
-                                |x: f32| crate::editor::cubic_bezier_ease(x.clamp(0.0, 1.0), BOUNCE);
-                            let pf = p as f32;
-                            let fs = if pf < 0.45 {
-                                0.72 + (1.28 - 0.72) * seg(pf / 0.45)
-                            } else {
-                                1.28 + (1.0 - 1.28) * seg((pf - 0.45) / 0.55)
+                                (1.0 - (pf - 0.45) / 0.55).max(0.0)
                             };
-                            let peak = 0.16
-                                * if pf < 0.45 {
-                                    pf / 0.45
-                                } else {
-                                    (1.0 - (pf - 0.45) / 0.55).max(0.0)
-                                };
-                            let srect = Rect::from_center_size(cell.center(), cell.size() * fs);
-                            if peak > 0.001 {
-                                let c = Color32::from_rgba_unmultiplied(
-                                    pal.primary.r(),
-                                    pal.primary.g(),
-                                    pal.primary.b(),
-                                    (peak * 255.0).round() as u8,
-                                );
-                                grid_painter.rect_filled(srect, CornerRadius::same(11), c);
-                            }
-                            grid_painter.text(
-                                cell.center(),
-                                Align2::CENTER_CENTER,
-                                d.glyph(idx, st.tone),
-                                FontId::proportional(24.0 * fs),
-                                pal.ink,
+                        let srect = Rect::from_center_size(cell.center(), cell.size() * fs);
+                        if peak > 0.001 {
+                            let c = Color32::from_rgba_unmultiplied(
+                                pal.primary.r(),
+                                pal.primary.g(),
+                                pal.primary.b(),
+                                (peak * 255.0).round() as u8,
                             );
+                            grid_painter.rect_filled(srect, CornerRadius::same(11), c);
                         }
-                    });
-                },
-            );
+                        grid_painter.text(
+                            cell.center(),
+                            Align2::CENTER_CENTER,
+                            d.glyph(idx, st.tone),
+                            FontId::proportional(24.0 * fs),
+                            pal.ink,
+                        );
+                    }
+                });
+            });
 
             // 网格鼠标离开所有表情 → 预览回到首项（参考页 resetEmojiPreview）
             let grid_hovered = ctx.input(|i| {
@@ -1603,11 +1647,8 @@ pub(super) fn show(
             let btn_d = 23.0;
             let btn_gap = 2.0;
             let tone_total = 6.0 * btn_d + 5.0 * btn_gap;
-            let label_gal = painter.layout_no_wrap(
-                "肤色".to_string(),
-                FontId::proportional(10.0),
-                pal.muted,
-            );
+            let label_gal =
+                painter.layout_no_wrap("肤色".to_string(), FontId::proportional(10.0), pal.muted);
             let label_w = label_gal.size().x;
             let group_w = label_w + 4.0 + tone_total;
             let gx = foot.right() - 13.0 - group_w;
@@ -1677,9 +1718,8 @@ pub(super) fn show(
     // 搜索框 Enter：插入第一个结果（与参考页一致）
     if clicked_item.is_none()
         && !closing
-        && ctx.memory(|m| {
-            m.has_focus(egui::Id::unique("markd_emoji_picker").with("markd_ep_search"))
-        })
+        && ctx
+            .memory(|m| m.has_focus(egui::Id::unique("markd_emoji_picker").with("markd_ep_search")))
         && ctx.input(|i| i.key_pressed(egui::Key::Enter))
     {
         clicked_item = view.first;
@@ -1806,6 +1846,12 @@ mod tests {
         st.add_recent(idx);
         assert_eq!(st.recent.len(), RECENT_CAP);
         assert!(st.recent[0] == d.items[idx].emoji);
-        assert_eq!(st.recent.iter().filter(|e| **e == d.items[idx].emoji).count(), 1);
+        assert_eq!(
+            st.recent
+                .iter()
+                .filter(|e| **e == d.items[idx].emoji)
+                .count(),
+            1
+        );
     }
 }

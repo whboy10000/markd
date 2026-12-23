@@ -107,8 +107,7 @@ pub fn focus_after_table_op(
         _ => return,
     };
     state.table_focus = Some((row, col));
-    state.table_focus_select_all =
-        matches!(op, TableOp::InsertRow(_) | TableOp::InsertCol(_));
+    state.table_focus_select_all = matches!(op, TableOp::InsertRow(_) | TableOp::InsertCol(_));
     state.table_focus_caret = keep_caret.then_some(caret);
 }
 

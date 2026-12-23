@@ -29,6 +29,8 @@ fn code_block_renders_with_copy_button() {
             folded: &folded,
             group_tab: 0,
             code_wrap: false,
+            quote_first: true,
+            quote_last: true,
         };
         let _ = render_block(ui, 0, &block, &mut env, false);
         assert!(actions.is_empty(), "未点击时不应产生 action");
@@ -62,6 +64,8 @@ fn architecture_block_renders_from_fence() {
             folded: &folded,
             group_tab: 0,
             code_wrap: false,
+            quote_first: true,
+            quote_last: true,
         };
         let _ = render_block(ui, 0, &block, &mut env, false);
         assert!(actions.is_empty(), "未点击时不应产生 action");
@@ -116,6 +120,8 @@ fn folded_code_block_renders_collapsed() {
                         folded: &set,
                         group_tab: 0,
                         code_wrap: false,
+                        quote_first: true,
+                        quote_last: true,
                     };
                     height = render_block(ui, 0, &block, &mut env, false).rect.height();
                 });
@@ -173,6 +179,8 @@ fn code_block_fold_button_clickable() {
                         folded: &folded,
                         group_tab: 0,
                         code_wrap: false,
+                        quote_first: true,
+                        quote_last: true,
                     };
                     let _ = render_block(ui, 0, &block, &mut env, false);
                 });
@@ -220,6 +228,8 @@ fn code_block_fold_button_clickable() {
                         folded: &folded,
                         group_tab: 0,
                         code_wrap: false,
+                        quote_first: true,
+                        quote_last: true,
                     };
                     let _ = render_block(ui, 0, &block, &mut env, false);
                 });
@@ -253,6 +263,8 @@ fn code_block_fold_button_clickable() {
                         folded: &folded,
                         group_tab: 0,
                         code_wrap: false,
+                        quote_first: true,
+                        quote_last: true,
                     };
                     let _ = render_block(ui, 0, &block, &mut env, false);
                 });
@@ -308,6 +320,8 @@ fn diagram_fold_button_does_not_activate_block() {
                         folded: &folded,
                         group_tab: 0,
                         code_wrap: false,
+                        quote_first: true,
+                        quote_last: true,
                     };
                     let _ = render_block(ui, 0, &block, &mut env, false);
                 });
@@ -356,6 +370,8 @@ fn diagram_fold_button_does_not_activate_block() {
                         folded: &folded,
                         group_tab: 0,
                         code_wrap: false,
+                        quote_first: true,
+                        quote_last: true,
                     };
                     let resp = render_block(ui, 0, &block, &mut env, false);
                     block_clicked = resp.clicked();
@@ -390,6 +406,8 @@ fn diagram_fold_button_does_not_activate_block() {
                         folded: &folded,
                         group_tab: 0,
                         code_wrap: false,
+                        quote_first: true,
+                        quote_last: true,
                     };
                     let resp = render_block(ui, 0, &block, &mut env, false);
                     block_clicked = resp.clicked();
@@ -449,6 +467,8 @@ fn diagram_delete_button_requests_confirm() {
                         folded: &folded,
                         group_tab: 0,
                         code_wrap: false,
+                        quote_first: true,
+                        quote_last: true,
                     };
                     let _ = render_block(ui, 0, &block, &mut env, false);
                 });
@@ -494,6 +514,8 @@ fn diagram_delete_button_requests_confirm() {
                         folded: &folded,
                         group_tab: 0,
                         code_wrap: false,
+                        quote_first: true,
+                        quote_last: true,
                     };
                     let resp = render_block(ui, 0, &block, &mut env, false);
                     block_clicked |= resp.clicked();
@@ -557,6 +579,8 @@ fn panel_frame(
                     folded: &folded,
                     group_tab: 0,
                     code_wrap: false,
+                    quote_first: true,
+                    quote_last: true,
                 };
                 let _ = render_block(ui, 0, block, &mut env, false);
             });
@@ -611,6 +635,8 @@ fn render_texts_and_rects(block: &Block) -> (Vec<String>, Vec<(egui::Color32, eg
                     folded: &folded,
                     group_tab: 0,
                     code_wrap: false,
+                    quote_first: true,
+                    quote_last: true,
                 };
                 let _ = render_block(ui, 0, block, &mut env, false);
             });
@@ -663,8 +689,14 @@ fn front_matter_renders_like_a_code_block() {
         source: "---\n---".to_string().into(),
     };
     let (texts, _) = render_texts_and_rects(&fm);
-    assert!(texts.iter().any(|t| t == "文档元数据"), "Front Matter 应渲染为元数据卡片：{texts:?}");
-    assert!(!texts.iter().any(|t| t == "YAML FRONT MATTER"), "卡片只显示中文，不再露出英文副标：{texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "文档元数据"),
+        "Front Matter 应渲染为元数据卡片：{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "YAML FRONT MATTER"),
+        "卡片只显示中文，不再露出英文副标：{texts:?}"
+    );
     assert!(!texts.iter().any(|t| t == "yaml"), "不再画旧代码块功能栏");
     assert!(!texts.iter().any(|t| t == "input YAML Front Matter."));
 }
@@ -687,9 +719,16 @@ fn front_matter_has_constant_header_like_code_block() {
     let mut actions: Vec<Action> = Vec::new();
     let rest = panel_frame(&ctx, &fm, &mut images, &mut actions, None, None);
     for want in ["文档元数据", "标题", "# a", "# b", "编辑"] {
-        assert!(has(&rest, want), "元数据卡片缺 `{want}`：{:?}", names(&rest));
+        assert!(
+            has(&rest, want),
+            "元数据卡片缺 `{want}`：{:?}",
+            names(&rest)
+        );
     }
-    assert!(actions.is_empty(), "没点任何东西时不该产生 action：{actions:?}");
+    assert!(
+        actions.is_empty(),
+        "没点任何东西时不该产生 action：{actions:?}"
+    );
     // 点「编辑」应发出 OpenYfmModal，而不是旧代码区的光标/选区动作。
     let edit = rest
         .iter()
@@ -698,7 +737,14 @@ fn front_matter_has_constant_header_like_code_block() {
         .expect("没有编辑按钮");
     actions.clear();
     for pressed in [true, false] {
-        let _ = panel_frame(&ctx, &fm, &mut images, &mut actions, Some(edit), Some(pressed));
+        let _ = panel_frame(
+            &ctx,
+            &fm,
+            &mut images,
+            &mut actions,
+            Some(edit),
+            Some(pressed),
+        );
     }
     assert!(
         actions.iter().any(|a| matches!(a, Action::OpenYfmModal)),

@@ -63,8 +63,7 @@ impl MarkdApp {
             .order(egui::Order::Foreground)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
-                let (r, resp) =
-                    ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                let (r, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
                 ui.painter().rect_filled(r, 0.0, pal.mask);
                 resp.clicked()
             });
@@ -106,11 +105,9 @@ impl MarkdApp {
                 let inner = frame.show(ui, |ui| {
                     ui.set_width(CONTENT_W);
                     // ---- 头部：标题 + 说明（右侧给 × 留 34px）----
-                    let title_g = ui.painter().layout_no_wrap(
-                        "插入表格".to_owned(),
-                        bold(16.0),
-                        pal.ink,
-                    );
+                    let title_g =
+                        ui.painter()
+                            .layout_no_wrap("插入表格".to_owned(), bold(16.0), pal.ink);
                     let (title_rect, _) = ui.allocate_exact_size(
                         egui::Vec2::new(CONTENT_W, title_g.size().y),
                         egui::Sense::hover(),
@@ -129,8 +126,7 @@ impl MarkdApp {
                         egui::Vec2::new(CONTENT_W, sub_g.size().y),
                         egui::Sense::hover(),
                     );
-                    ui.painter()
-                        .galley(sub_rect.min, sub_g, pal.muted);
+                    ui.painter().galley(sub_rect.min, sub_g, pal.muted);
                     ui.add_space(16.0);
 
                     // ---- 行数（含表头） ----
@@ -141,35 +137,32 @@ impl MarkdApp {
                                  focus: &mut bool|
                      -> egui::Response {
                         ui.add_space(10.0);
-                        let lg = ui.painter().layout_no_wrap(
-                            label.to_owned(),
-                            bold(12.0),
-                            pal.ink_soft,
-                        );
+                        let lg =
+                            ui.painter()
+                                .layout_no_wrap(label.to_owned(), bold(12.0), pal.ink_soft);
                         let (lr, _) = ui.allocate_exact_size(
                             egui::Vec2::new(CONTENT_W, lg.size().y),
                             egui::Sense::hover(),
                         );
                         ui.painter().galley(lr.min, lg, pal.ink_soft);
                         ui.add_space(7.0);
-                        let resp = ui.push_id(id_salt, |ui| {
-                            let edit = egui::TextEdit::singleline(text)
-                                .font(egui::FontId::proportional(13.0))
-                                .text_color(pal.ink)
-                                .frame(
-                                    egui::Frame::NONE
-                                        .fill(pal.hover_bg)
-                                        .inner_margin(egui::Margin {
+                        let resp = ui
+                            .push_id(id_salt, |ui| {
+                                let edit = egui::TextEdit::singleline(text)
+                                    .font(egui::FontId::proportional(13.0))
+                                    .text_color(pal.ink)
+                                    .frame(egui::Frame::NONE.fill(pal.hover_bg).inner_margin(
+                                        egui::Margin {
                                             left: 13,
                                             right: 13,
                                             top: 11,
                                             bottom: 11,
-                                        }),
-                                )
-                                .desired_width(CONTENT_W);
-                            ui.add(edit)
-                        })
-                        .inner;
+                                        },
+                                    ))
+                                    .desired_width(CONTENT_W);
+                                ui.add(edit)
+                            })
+                            .inner;
                         if *focus {
                             resp.request_focus();
                         }
@@ -261,11 +254,7 @@ impl MarkdApp {
                     );
                     let cancel_id = egui::Id::unique("table_dialog_cancel_btn");
                     let ok_id = egui::Id::unique("table_dialog_ok_btn");
-                    let c_resp = ui.interact(
-                        cancel_rect,
-                        cancel_id,
-                        egui::Sense::click(),
-                    );
+                    let c_resp = ui.interact(cancel_rect, cancel_id, egui::Sense::click());
                     let o_resp = ui.interact(ok_rect, ok_id, egui::Sense::click());
                     let p = ui.painter();
                     if c_resp.hovered() || o_resp.hovered() {
@@ -384,7 +373,12 @@ impl MarkdApp {
 
         if confirm && !cancel {
             let parse = |s: &str, fallback: i32| -> i32 {
-                let v = s.trim().parse::<i32>().ok().filter(|n| *n != 0).unwrap_or(fallback);
+                let v = s
+                    .trim()
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|n| *n != 0)
+                    .unwrap_or(fallback);
                 v
             };
             let r = parse(&self.table_rows_text, 3).clamp(2, 20) as usize;

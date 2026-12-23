@@ -186,8 +186,10 @@ fn code_panel(
     // 引用内的代码块：左侧留出缩进 + 竖线位置，代码面板整体右移，
     // 竖线按面板实际高度画，和引用文字连成一条。
     let hr = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
         if quote > 0 {
-            ui.add_space(quote.min(4) as f32 * 8.0 + 11.0);
+            // 与引用正文同一缩进口径：层级缩进 + 竖线宽 + 18px 内边距。
+            ui.add_space(quote.min(4) as f32 * 8.0 + theme.quote_bar_width + super::QUOTE_PAD_X);
         }
         // 外层横向布局会传染给面板内容：显式回到纵向，否则功能栏
         // 和代码会被并排放置、代码列被挤成一条很窄的竖条。
@@ -267,14 +269,17 @@ fn code_panel(
             .inner;
         if quote > 0 {
             let rect = r.response.rect;
+            let bw = theme.quote_bar_width;
+            let bar_x = rect.left() - (bw + super::QUOTE_PAD_X);
             ui.painter().rect_filled(
                 Rect::from_min_max(
-                    Pos2::new(rect.left() - 11.0, rect.top()),
-                    Pos2::new(rect.left() - 8.0, rect.bottom()),
+                    Pos2::new(bar_x, rect.top()),
+                    Pos2::new(bar_x + bw, rect.bottom()),
                 ),
                 1.0,
-                theme.accent,
+                theme.quote_bar,
             );
+            ui.add_space(super::QUOTE_PAD_X);
         }
         r
     });
@@ -522,7 +527,8 @@ fn callout_panel(
                     })
                     .inner;
                 ui.add_space(3.0);
-                let body = text_response(ui, content, theme, theme.body, color, false, env, idx, None);
+                let body =
+                    text_response(ui, content, theme, theme.body, color, false, env, idx, None);
                 ui.add_space(2.0);
                 title.union(body)
             })
@@ -552,124 +558,426 @@ fn toc_panel(
     idx: usize,
 ) -> egui::Response {
     const PAD_X: f32 = 20.0;
-    const PAD_Y: f32 = 16.0;
-    const RADIUS: f32 = 14.0;
-    const TITLE_SIZE: f32 = 12.5;
-    const ITEM_SIZE: f32 = 13.0;
-    const LINE_HEIGHT: f32 = 1.85;
-    const ITEM_PAD_Y: f32 = 3.0;
-    const LV2_INDENT: f32 = 16.0;
-    const TITLE_GAP: f32 = 8.0;
+    const PAD_Y: f32 = 15.0;
+    const RADIUS: u8 = 16;
+    const TITLE_SIZE: f32 = 13.0;
+    const HEAD_W: f32 = 28.0;
     const OUTER_GAP: f32 = 9.0;
 
-    let items: Vec<OutlineItem> = env
-        .outline
-        .iter()
-        .filter(|it| it.level <= 2)
-        .cloned()
-        .collect();
+    // 目录收录 1–3 级标题：一级、二级始终展示，三级挂到最近的上级标题下，
+    // 默认折叠，点父级右侧的箭头展开 / 收起，避免长文档目录一屏放不下。
+    #[derive(Clone)]
+    struct TocGroup {
+        parent: OutlineItem,
+        children: Vec<OutlineItem>,
+    }
+    let mut groups: Vec<TocGroup> = Vec::new();
+    for it in env.outline.iter() {
+        if it.level <= 2 {
+            groups.push(TocGroup {
+                parent: it.clone(),
+                children: Vec::new(),
+            });
+        } else if it.level == 3 {
+            if let Some(g) = groups.last_mut() {
+                g.children.push(it.clone());
+            }
+        }
+    }
 
-    // 参考页 `.md-toc{margin:18px 0}`：项目里 Markdown 空行本身会渲染 9px 的
-    // Blank 块，这里再补 9px，与上下段落之间合计正好约 18px。
+    // 展开状态按「目录块下标 + 父标题块下标」存进 egui 临时数据，跟文档滚动持久。
+    let open_key = ui.make_persistent_id(("markd_toc_open", idx));
+    let mut open_set: std::collections::HashSet<usize> = ui
+        .data_mut(|d| d.get_temp::<std::collections::HashSet<usize>>(open_key))
+        .unwrap_or_default();
+
     ui.add_space(OUTER_GAP);
     let card_w = ui.available_width().max(1.0);
     let inner_w = (card_w - PAD_X * 2.0).max(1.0);
 
-    // 标题：12.5px / 700 / letter-spacing:.5 / line-height 继承 1.85。
+    // 标题：「目录」+ 左侧主题色竖条 + 右侧条目数胶囊。
     let mut title_job = LayoutJob::default();
     title_job.wrap.max_width = inner_w;
     title_job.append(
         "目录",
         0.0,
         TextFormat {
-            font_id: FontId::new(
-                TITLE_SIZE,
-                FontFamily::Name("markd-bold".into()),
-            ),
+            font_id: FontId::new(TITLE_SIZE, FontFamily::Name("markd-bold".into())),
             color: theme.heading,
-            extra_letter_spacing: 0.5,
-            line_height: Some(TITLE_SIZE * LINE_HEIGHT),
+            extra_letter_spacing: 0.4,
+            line_height: Some(HEAD_W),
             ..Default::default()
         },
     );
     let title_galley = ui.fonts_mut(|f| f.layout_job(title_job));
-    let title_h = title_galley.size().y;
+    let count_text = format!(
+        "{} 项",
+        env.outline.iter().filter(|it| it.level <= 3).count()
+    );
+    let mut count_job = LayoutJob::default();
+    count_job.append(
+        &count_text,
+        0.0,
+        TextFormat {
+            font_id: FontId::new(10.5, FontFamily::Proportional),
+            color: theme.accent,
+            line_height: Some(20.0),
+            ..Default::default()
+        },
+    );
+    let count_galley = ui.fonts_mut(|f| f.layout_job(count_job));
+    let count_w = count_galley.size().x + 16.0;
 
-    // 先量出所有条目的换行高度，再一次性占出整张卡片：
-    // 长标题像网页链接一样在卡片内自然换行，行高仍按 1.85 行距计算。
-    let mut rows: Vec<(usize, f32, std::sync::Arc<egui::Galley>, f32)> = Vec::new();
-    for item in &items {
-        let indent = if item.level >= 2 { LV2_INDENT } else { 0.0 };
-        let wrap_w = (inner_w - indent).max(1.0);
-        let mut job = LayoutJob::default();
-        job.wrap.max_width = wrap_w;
-        job.append(
-            &item.title,
-            0.0,
-            TextFormat {
-                font_id: FontId::new(ITEM_SIZE, FontFamily::Proportional),
-                color: theme.quote,
-                line_height: Some(ITEM_SIZE * LINE_HEIGHT),
-                ..Default::default()
-            },
-        );
-        let galley = ui.fonts_mut(|f| f.layout_job(job));
-        let row_h = galley.size().y + ITEM_PAD_Y * 2.0;
-        rows.push((item.block, indent, galley, row_h));
+    // 预排版全部条目，并计算每个父分组展开到哪一档。
+    struct RowLayout {
+        item: OutlineItem,
+        indent: f32,
+        toggle: bool,
+        galley: std::sync::Arc<egui::Galley>,
+        h: f32,
     }
-    let rows_h: f32 = rows.iter().map(|r| r.3).sum();
-    let title_gap = if rows.is_empty() { 0.0 } else { TITLE_GAP };
-    let card_h = PAD_Y * 2.0 + title_h + title_gap + rows_h;
+    let layout_row =
+        |ui: &mut egui::Ui, it: &OutlineItem, indent: f32, toggle: bool, w: f32| -> RowLayout {
+            let lh = match it.level {
+                1 => 1.65,
+                2 => 1.68,
+                _ => 1.62,
+            };
+            let size = match it.level {
+                1 => 13.5,
+                2 => 13.0,
+                _ => 12.2,
+            };
+            let text_left = if it.level == 1 { 15.0 } else { 14.0 };
+            let right_reserve = if toggle { 24.0 } else { 0.0 };
+            let mut job = LayoutJob::default();
+            job.wrap.max_width = (w - indent - text_left - right_reserve).max(24.0);
+            let family = if it.level == 1 {
+                FontFamily::Name("markd-bold".into())
+            } else {
+                FontFamily::Proportional
+            };
+            job.append(
+                &it.title,
+                0.0,
+                TextFormat {
+                    font_id: FontId::new(size, family),
+                    color: theme.quote,
+                    line_height: Some(size * lh),
+                    ..Default::default()
+                },
+            );
+            let galley = ui.fonts_mut(|f| f.layout_job(job));
+            let pad = match it.level {
+                1 => 7.0,
+                2 => 6.0,
+                _ => 5.0,
+            };
+            let h = (galley.size().y + pad * 2.0).max(if it.level == 1 { 34.0 } else { 30.0 });
+            RowLayout {
+                item: it.clone(),
+                indent,
+                toggle,
+                galley,
+                h,
+            }
+        };
 
-    let (card, base_resp) =
-        ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::hover());
+    // 先算展开进度（带动画），再算总高度。
+    let mut row_plans: Vec<(RowLayout, Vec<(RowLayout, usize, f32)>, bool)> = Vec::new();
+    let mut total_rows_h = 0.0f32;
+    for g in &groups {
+        let has_children = !g.children.is_empty();
+        let open = has_children && open_set.contains(&g.parent.block);
+        let t = if has_children {
+            ui.ctx().animate_bool_with_time(
+                ui.make_persistent_id(("toc_open", idx, g.parent.block)),
+                open,
+                0.18,
+            )
+        } else {
+            0.0
+        };
+        let indent = match g.parent.level {
+            1 => 0.0,
+            _ => 18.0,
+        };
+        let mut kids = Vec::new();
+        let mut kid_sum = 0.0f32;
+        for c in &g.children {
+            let r = layout_row(ui, c, 38.0, false, inner_w);
+            kid_sum += r.h;
+            kids.push((r, g.parent.block, t));
+        }
+        let parent = layout_row(ui, &g.parent, indent, has_children, inner_w);
+        // 折叠的三级条目不计入卡片高度，展开动画期间按进度平滑增高。
+        total_rows_h += parent.h + kid_sum * t;
+        row_plans.push((parent, kids, open));
+    }
+    let header_h = HEAD_W + 8.0;
+    let card_h = PAD_Y * 2.0
+        + header_h
+        + if groups.is_empty() {
+            24.0
+        } else {
+            total_rows_h + 12.0
+        };
+
+    let (card, base_resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::hover());
     let painter = ui.painter().clone();
-    // `.md-toc{padding:16px 20px;border:1px solid var(--line);border-radius:14px;
-    // background:var(--table-head);}`
+    // 卡片：柔和圆角 + 主题色描边过渡；比纯 table-head 更轻盈。
+    let card_bg = theme.table_head;
     painter.rect(
         card,
-        egui::CornerRadius::same(RADIUS as u8),
-        theme.table_head,
+        egui::CornerRadius::same(RADIUS),
+        card_bg,
         Stroke::new(1.0, theme.border),
         egui::StrokeKind::Inside,
     );
-    // CSS letter-spacing 加在字符之后；egui 的 extra_letter_spacing 连首字前也会
-    // 加一份，所以整体左移 0.5px 让「目」的墨迹仍贴着内容左缘。
+    // 顶部细主题装饰线，给目录卡片一点层次感。
+    let strip_w = (inner_w * 0.22).clamp(34.0, 92.0);
+    let strip = Rect::from_min_size(
+        Pos2::new(card.left() + PAD_X, card.top() + 0.0),
+        Vec2::new(strip_w, 2.0),
+    );
+    painter.rect_filled(strip, egui::CornerRadius::same(1), theme.accent);
+
+    let head_top = card.top() + PAD_Y;
+    // 左侧竖条
+    let bar = Rect::from_min_size(
+        Pos2::new(card.left() + PAD_X, head_top + 7.0),
+        Vec2::new(3.0, 14.0),
+    );
+    painter.rect_filled(bar, egui::CornerRadius::same(2), theme.accent);
     painter.galley(
-        Pos2::new(card.left() + PAD_X - 0.5, card.top() + PAD_Y),
+        Pos2::new(card.left() + PAD_X + 10.0, head_top),
         title_galley,
         theme.heading,
     );
+    // 右侧计数胶囊
+    let badge = Rect::from_min_size(
+        Pos2::new(
+            card.right() - PAD_X - count_w,
+            head_top + (HEAD_W - 20.0) * 0.5,
+        ),
+        Vec2::new(count_w, 20.0),
+    );
+    painter.rect_filled(
+        badge,
+        egui::CornerRadius::same(10),
+        theme.accent.lerp_to_gamma(theme.table_head, 0.88),
+    );
+    painter.galley(
+        Pos2::new(badge.left() + 8.0, badge.top()),
+        count_galley,
+        theme.accent,
+    );
 
-    let mut y = card.top() + PAD_Y + title_h + title_gap;
-    for (k, (block, indent, galley, row_h)) in rows.into_iter().enumerate() {
-        let row = Rect::from_min_size(
-            Pos2::new(card.left() + PAD_X, y),
-            Vec2::new(inner_w, row_h),
+    // 分隔线
+    let div_y = head_top + header_h - 2.0;
+    painter.line_segment(
+        [
+            Pos2::new(card.left() + PAD_X, div_y),
+            Pos2::new(card.right() - PAD_X, div_y),
+        ],
+        Stroke::new(1.0, theme.border),
+    );
+
+    let mut y = div_y + 8.0;
+    if groups.is_empty() {
+        let mut job = LayoutJob::default();
+        job.append(
+            "文档中暂无标题，添加一级或二级标题后会自动生成目录",
+            0.0,
+            TextFormat {
+                font_id: FontId::new(12.0, FontFamily::Proportional),
+                color: theme.dim,
+                ..Default::default()
+            },
         );
-        let id = ui.make_persistent_id(("toc_item", idx, k));
-        let item_resp = ui.interact(row, id, Sense::click());
-        if item_resp.hovered() {
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        painter.galley(Pos2::new(card.left() + PAD_X, y), g, theme.dim);
+    }
+
+    let mut toggle_req: Option<usize> = None;
+    let mut jump_req: Option<usize> = None;
+    for (gi, (parent, kids, open)) in row_plans.into_iter().enumerate() {
+        // 父级（一级 / 二级）行
+        let row = Rect::from_min_size(
+            Pos2::new(card.left() + PAD_X - 6.0, y),
+            Vec2::new(inner_w + 12.0, parent.h),
+        );
+        let resp_id = ui.make_persistent_id(("toc_parent", idx, gi, parent.item.block));
+        let resp = ui.interact(row, resp_id, Sense::click());
+        if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        // 参考 `.paper a{transition:.15s}`：颜色从 paper-soft 平滑过渡到 primary。
         let hover_t = ui
             .ctx()
-            .animate_bool_with_time(id.with("hover"), item_resp.hovered(), 0.15);
-        let color = theme.quote.lerp_to_gamma(theme.accent, hover_t);
+            .animate_bool_with_time(resp_id.with("hover"), resp.hovered(), 0.14);
+        if hover_t > 0.01 {
+            let bg = theme
+                .accent
+                .lerp_to_gamma(card_bg, 0.88)
+                .gamma_multiply(hover_t);
+            painter.rect_filled(row, egui::CornerRadius::same(9), bg);
+        }
+        let base_color = if parent.item.level == 1 {
+            theme.heading
+        } else {
+            theme.quote
+        };
+        let color = base_color.lerp_to_gamma(theme.accent, hover_t);
+        let text_x =
+            row.left() + 6.0 + parent.indent + if parent.item.level == 1 { 15.0 } else { 14.0 };
+        let text_y = y + (parent.h - parent.galley.size().y) * 0.5;
         painter.galley_with_override_text_color(
-            Pos2::new(row.left() + indent, y + ITEM_PAD_Y),
-            galley,
+            Pos2::new(text_x, text_y),
+            parent.galley.clone(),
             color,
         );
-        if item_resp.clicked() {
-            env.actions.push(Action::Jump(block));
+
+        // 左侧小圆点 / 空心圆点
+        let dot_c = Pos2::new(
+            row.left() + 6.0 + parent.indent + if parent.item.level == 1 { 3.0 } else { 3.0 },
+            y + parent.h * 0.5,
+        );
+        if parent.item.level == 1 {
+            painter.circle_filled(dot_c, 3.0, theme.accent.lerp_to_gamma(color, 0.25));
+        } else {
+            painter.circle_filled(dot_c, 2.6, card_bg);
+            painter.circle_stroke(
+                dot_c,
+                2.6,
+                Stroke::new(1.4, theme.dim.lerp_to_gamma(theme.quote, 0.45)),
+            );
         }
-        y += row_h;
+
+        // 折叠箭头：只给有三级子标题的父级画，展开时旋转 90°。
+        let mut toggle_rect = Rect::NOTHING;
+        if parent.toggle {
+            let t = ui.ctx().animate_bool_with_time(
+                ui.make_persistent_id(("toc_open_anim", idx, parent.item.block)),
+                open,
+                0.18,
+            );
+            let chev_c = Pos2::new(row.right() - 17.0, y + parent.h * 0.5);
+            toggle_rect = Rect::from_center_size(chev_c, Vec2::new(26.0, parent.h.min(26.0)));
+            if resp.hovered() && toggle_rect.contains(resp.hover_pos().unwrap_or(Pos2::ZERO)) {
+                painter.rect_filled(
+                    toggle_rect,
+                    egui::CornerRadius::same(7),
+                    theme.accent.lerp_to_gamma(card_bg, 0.85),
+                );
+            }
+            let chev_color = theme.dim.lerp_to_gamma(theme.accent, t);
+            let a = t * std::f32::consts::FRAC_PI_2;
+            let rot = |dx: f32, dy: f32| -> Pos2 {
+                let (s, c) = (a.sin(), a.cos());
+                chev_c + Vec2::new(dx * c - dy * s, dx * s + dy * c)
+            };
+            let p1 = rot(-2.6, -4.0);
+            let p2 = rot(1.2, 0.0);
+            let p3 = rot(-2.6, 4.0);
+            painter.line_segment([p1, p2], Stroke::new(1.6, chev_color));
+            painter.line_segment([p2, p3], Stroke::new(1.6, chev_color));
+        }
+
+        if resp.clicked() {
+            let on_toggle =
+                parent.toggle && toggle_rect.contains(resp.hover_pos().unwrap_or(Pos2::ZERO));
+            if on_toggle {
+                toggle_req = Some(parent.item.block);
+            } else {
+                jump_req = Some(parent.item.block);
+            }
+        }
+        y += parent.h;
+
+        // 三级子标题
+        if !kids.is_empty() {
+            let t = ui.ctx().animate_bool_with_time(
+                ui.make_persistent_id(("toc_open_anim", idx, kids[0].1)),
+                open,
+                0.18,
+            );
+            if t > 0.005 {
+                let block_h: f32 = kids.iter().map(|(r, _, _)| r.h).sum();
+                let clip = Rect::from_min_size(
+                    Pos2::new(card.left() + PAD_X, y),
+                    Vec2::new(inner_w, block_h * t),
+                );
+                painter.with_clip_rect(clip.intersect(card)).line_segment(
+                    [
+                        Pos2::new(card.left() + PAD_X + 26.0, y),
+                        Pos2::new(card.left() + PAD_X + 26.0, y + block_h * t - 2.0),
+                    ],
+                    Stroke::new(1.0, theme.border),
+                );
+                let mut ky = y;
+                for (ki, (kid, _, _)) in kids.iter().enumerate() {
+                    let row = Rect::from_min_size(
+                        Pos2::new(card.left() + PAD_X - 6.0, ky),
+                        Vec2::new(inner_w + 12.0, kid.h),
+                    );
+                    let kid_id = ui.make_persistent_id(("toc_child", idx, gi, ki, kid.item.block));
+                    let kresp = ui.interact(row, kid_id, Sense::click());
+                    let kt = ui.ctx().animate_bool_with_time(
+                        kid_id.with("hover"),
+                        kresp.hovered(),
+                        0.14,
+                    );
+                    if kt > 0.01 {
+                        let bg = theme
+                            .accent
+                            .lerp_to_gamma(card_bg, 0.90)
+                            .gamma_multiply(kt * t);
+                        painter.rect_filled(row, egui::CornerRadius::same(9), bg);
+                    }
+                    let kcolor = theme
+                        .dim
+                        .lerp_to_gamma(theme.quote, 0.55)
+                        .lerp_to_gamma(theme.accent, kt);
+                    let tx = row.left() + 6.0 + kid.indent + 14.0;
+                    let ty = ky + (kid.h - kid.galley.size().y) * 0.5;
+                    let clipped = painter.with_clip_rect(clip.intersect(card));
+                    clipped.galley_with_override_text_color(
+                        Pos2::new(tx, ty),
+                        kid.galley.clone(),
+                        kcolor.gamma_multiply(t),
+                    );
+                    // 三级条目前的小横线
+                    clipped.line_segment(
+                        [
+                            Pos2::new(row.left() + 6.0 + kid.indent - 2.0, ky + kid.h * 0.5),
+                            Pos2::new(row.left() + 6.0 + kid.indent + 6.0, ky + kid.h * 0.5),
+                        ],
+                        Stroke::new(1.2, theme.dim.gamma_multiply(t)),
+                    );
+                    if kresp.hovered() && t > 0.5 {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if kresp.clicked() && t > 0.7 {
+                        jump_req = Some(kid.item.block);
+                    }
+                    ky += kid.h;
+                }
+                y += block_h * t;
+            }
+        }
     }
+
+    if let Some(block) = toggle_req {
+        if !open_set.remove(&block) {
+            open_set.insert(block);
+        }
+        ui.data_mut(|d| d.insert_temp(open_key, open_set));
+    }
+    if let Some(block) = jump_req {
+        env.actions.push(Action::Jump(block));
+    }
+
     ui.add_space(OUTER_GAP);
-    // 返回整张卡片的 hover 响应（不含 click）：参考页 `.md-toc` 是 contenteditable=false，
-    // 点目录条目只跳转，不能再把目录块切进 Markdown 源码编辑态。
     base_resp
 }
 
@@ -806,25 +1114,63 @@ pub fn render_block(
                     .inner
             }
             Block::Quote { level, content, .. } => {
-                ui.horizontal(|ui| {
-                    ui.add_space((*level).min(4) as f32 * 8.0);
-                    // 竖线不再预先占一个固定高度的矩形：先给正文留出「线宽 + 间距」，
-                    // 拿到文字实际高度后再补画竖线，软换行后的每一行都能被竖线贯穿。
-                    ui.add_space(11.0);
-                    let resp =
-                        text_response(ui, content, theme, theme.body, theme.quote, true, env, idx, None);
-                    let r = resp.rect;
-                    ui.painter().rect_filled(
-                        Rect::from_min_max(
-                            Pos2::new(r.left() - 11.0, r.top()),
-                            Pos2::new(r.left() - 8.0, r.bottom()),
-                        ),
-                        1.0,
-                        theme.accent,
-                    );
-                    resp
-                })
-                .inner
+                // 对齐参考网页 `blockquote`：左侧竖线 + 18px/13px 内边距 + 右侧圆角背景。
+                // 连续引用行由编辑器按「同级别连续块」合成一个背景/竖线组；
+                // 这里只负责第一行上内边距、最后一行下内边距与文字起始缩进。
+                let indent = (*level).min(4) as f32 * 8.0;
+                let pad_left = indent + theme.quote_bar_width + super::QUOTE_PAD_X;
+                let first = env.quote_first;
+                let last = env.quote_last;
+                let outer = ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    if first {
+                        ui.add_space(super::QUOTE_PAD_Y);
+                    }
+                    let r = ui
+                        .horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            ui.add_space(pad_left);
+                            let avail = (ui.available_width() - super::QUOTE_PAD_X).max(80.0);
+                            let resp = ui
+                                .allocate_ui_with_layout(
+                                    Vec2::new(avail, 0.0),
+                                    egui::Layout::top_down(egui::Align::LEFT),
+                                    |ui| {
+                                        ui.set_width(avail);
+                                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                        text_response(
+                                            ui,
+                                            content,
+                                            theme,
+                                            theme.body,
+                                            theme.quote,
+                                            true,
+                                            env,
+                                            idx,
+                                            None,
+                                        )
+                                    },
+                                )
+                                .inner;
+                            resp
+                        })
+                        .inner;
+                    if last {
+                        ui.add_space(super::QUOTE_PAD_Y);
+                    }
+                    r
+                });
+                let mut resp = outer.inner;
+                // 用文字实际矩形外扩首尾内边距作为引用块区域：`ui.vertical`
+                // 的 response 在光标已被外层顶下时会把父 Ui 的 min_rect 算进来，
+                // 竖线高度会凭空多出一截（编辑态没有），两态就对不上了。
+                if first {
+                    resp.rect.min.y -= super::QUOTE_PAD_Y;
+                }
+                if last {
+                    resp.rect.max.y += super::QUOTE_PAD_Y;
+                }
+                resp
             }
             Block::ListItem { item, .. } => {
                 let indent = (item.indent.min(12) as f32) * 8.0;
@@ -888,7 +1234,17 @@ pub fn render_block(
                             }
                         }
                     }
-                    text_response(ui, &item.content, theme, theme.body, color, false, env, idx, None)
+                    text_response(
+                        ui,
+                        &item.content,
+                        theme,
+                        theme.body,
+                        color,
+                        false,
+                        env,
+                        idx,
+                        None,
+                    )
                 })
                 .inner
             }
@@ -1155,10 +1511,8 @@ pub fn render_block(
                                 let mut rects = Vec::new();
                                 for ci in 0..cols {
                                     let cell = head.get(ci).cloned().unwrap_or_default();
-                                    let a = align
-                                        .get(ci)
-                                        .copied()
-                                        .unwrap_or(crate::ast::Align::Left);
+                                    let a =
+                                        align.get(ci).copied().unwrap_or(crate::ast::Align::Left);
                                     let active_col = active_cell.map(|(_, c)| c) == Some(ci);
                                     let active_here = active_cell == Some((0, ci));
                                     let base = pal.mix(
@@ -1229,10 +1583,8 @@ pub fn render_block(
                                             .copied()
                                             .unwrap_or(crate::ast::Align::Left);
                                         let active_here = active_cell == Some((ri, ci));
-                                        let active_row =
-                                            active_cell.map(|(r, _)| r) == Some(ri);
-                                        let active_col =
-                                            active_cell.map(|(_, c)| c) == Some(ci);
+                                        let active_row = active_cell.map(|(r, _)| r) == Some(ri);
+                                        let active_col = active_cell.map(|(_, c)| c) == Some(ci);
                                         let fill = if active_here {
                                             pal.mix(pal.paper, pal.primary, 0.06)
                                         } else if active_row {
@@ -1311,15 +1663,8 @@ pub fn render_block(
                             let left = first.first().map(|r| r.left()).unwrap_or(0.0);
                             let right = first.last().map(|r| r.right()).unwrap_or(0.0);
                             for i in 1..row_rects.len() {
-                                let y = row_rects[i]
-                                    .first()
-                                    .map(|r| r.top())
-                                    .unwrap_or(grid_top);
-                                let color = if i == 1 {
-                                    pal.line_strong
-                                } else {
-                                    pal.line
-                                };
+                                let y = row_rects[i].first().map(|r| r.top()).unwrap_or(grid_top);
+                                let color = if i == 1 { pal.line_strong } else { pal.line };
                                 p.line_segment(
                                     [Pos2::new(left, y), Pos2::new(right, y)],
                                     Stroke::new(1.0, color),
@@ -1329,10 +1674,7 @@ pub fn render_block(
                                 for k in 1..first.len() {
                                     let x = first[k].left();
                                     p.line_segment(
-                                        [
-                                            Pos2::new(x, grid_top),
-                                            Pos2::new(x, grid_bottom),
-                                        ],
+                                        [Pos2::new(x, grid_top), Pos2::new(x, grid_bottom)],
                                         Stroke::new(1.0, pal.line),
                                     );
                                 }
@@ -1340,10 +1682,8 @@ pub fn render_block(
                         }
                         // 活动单元格描边（渲染态跟随最近悬停/点击的单元格）。
                         if let Some((ri, ci)) = active_cell
-                            && let Some(rect) = row_rects
-                                .get(ri)
-                                .and_then(|row| row.get(ci))
-                                .copied()
+                            && let Some(rect) =
+                                row_rects.get(ri).and_then(|row| row.get(ci)).copied()
                         {
                             p.rect_stroke(
                                 rect.shrink(1.0),
@@ -1380,17 +1720,9 @@ pub fn render_block(
                 }
                 if copy_req {
                     let mut grid_s: Vec<Vec<String>> = Vec::new();
-                    grid_s.push(
-                        head.iter()
-                            .map(|c| crate::ast::inline_plain(c))
-                            .collect(),
-                    );
+                    grid_s.push(head.iter().map(|c| crate::ast::inline_plain(c)).collect());
                     for row in rows {
-                        grid_s.push(
-                            row.iter()
-                                .map(|c| crate::ast::inline_plain(c))
-                                .collect(),
-                        );
+                        grid_s.push(row.iter().map(|c| crate::ast::inline_plain(c)).collect());
                     }
                     env.ctx.copy_text(table_tsv(&grid_s));
                     env.actions
@@ -1404,8 +1736,7 @@ pub fn render_block(
                     for (ri, rects) in row_rects.iter().enumerate() {
                         if let Some(ci) = rects.iter().position(|x| x.contains(p)) {
                             let end = p.x > rects[ci].center().x;
-                            env.actions
-                                .push(Action::TableCellClick(idx, ri, ci, end));
+                            env.actions.push(Action::TableCellClick(idx, ri, ci, end));
                             break;
                         }
                     }
@@ -1414,8 +1745,7 @@ pub fn render_block(
                 if let Some(hp) = ui.input(|i| i.pointer.hover_pos())
                     && let Some(hit) = hit_cell(&row_rects, hp)
                 {
-                    ui.ctx()
-                        .memory_mut(|m| m.data.insert_temp(cell_key, hit));
+                    ui.ctx().memory_mut(|m| m.data.insert_temp(cell_key, hit));
                 }
                 // 表格内按住拖动：只把经过的那几格交给编辑器选。
                 if let Some(range) = table_drag_range(
@@ -1506,6 +1836,19 @@ pub fn render_block(
             Block::Diagram {
                 kind: dkind, code, ..
             } => {
+                if *dkind == DiagramKind::LiveTable {
+                    let outcome = markd_ui_livetable::render_block(ui, theme, idx, code);
+                    if let Some(src) = outcome.source {
+                        env.actions.push(Action::LiveTableSource(idx, src));
+                    }
+                    if outcome.remove {
+                        env.actions.push(Action::AskDeleteBlock(idx));
+                    }
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::Vec2::new(0.0, 0.0), Sense::hover());
+                    let _ = rect;
+                    return resp;
+                }
                 let folded = env.folded.contains(&idx);
                 // 折叠动画：与代码块一致。
                 let openness = env.ctx.animate_value_with_time(
@@ -1829,8 +2172,10 @@ pub fn render_block(
             }
             Block::Toc { .. } => toc_panel(ui, theme, env, idx),
             Block::Blank { .. } => {
-                let (_, resp) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 9.0), Sense::click());
+                let (_, resp) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), crate::BLANK_ROW_HEIGHT),
+                    Sense::click(),
+                );
                 resp
             }
         }

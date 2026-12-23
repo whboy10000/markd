@@ -31,6 +31,8 @@ fn table_resizes_with_available_width() {
             folded: &folded,
             group_tab: 0,
             code_wrap: false,
+            quote_first: true,
+            quote_last: true,
         };
         let resp = render_block(ui, 0, &block, &mut env, false);
         let w = resp.rect.width();
@@ -94,6 +96,8 @@ fn clicking_link_requires_command_or_ctrl() {
                             folded: &folded,
                             group_tab: 0,
                             code_wrap: false,
+                            quote_first: true,
+                            quote_last: true,
                         };
                         rect = render_block(ui, 0, &link, &mut env, false).rect;
                     });
@@ -181,6 +185,8 @@ fn clicking_text_places_caret() {
                         folded: &folded,
                         group_tab: 0,
                         code_wrap: false,
+                        quote_first: true,
+                        quote_last: true,
                     };
                     rect = render_block(ui, 0, block, &mut env, false).rect;
                 });
@@ -264,6 +270,8 @@ fn clicking_row_blank_places_caret_at_line_end() {
                         folded: &folded,
                         group_tab: 0,
                         code_wrap: false,
+                        quote_first: true,
+                        quote_last: true,
                     };
                     rect = render_block(ui, 0, block, &mut env, false).rect;
                 });
@@ -343,6 +351,8 @@ fn table_text_matches_body_size_and_contrast_is_crisper() {
                     folded: &folded,
                     group_tab: 0,
                     code_wrap: false,
+                    quote_first: true,
+                    quote_last: true,
                 };
                 let _ = render_block(ui, 0, &block, &mut env, false);
             });
@@ -351,34 +361,28 @@ fn table_text_matches_body_size_and_contrast_is_crisper() {
     out.textures_delta.clear();
     let size_of = |text: &str| -> Option<f32> {
         out.shapes.iter().find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == text => t
-                .galley
-                .job
-                .sections
-                .first()
-                .map(|s| s.format.font_id.size),
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                t.galley.job.sections.first().map(|s| s.format.font_id.size)
+            }
             _ => None,
         })
     };
-    assert_eq!(
-        size_of("名称"),
-        Some(theme.body),
-        "表头字号应与正文一致"
-    );
+    assert_eq!(size_of("名称"), Some(theme.body), "表头字号应与正文一致");
     assert_eq!(
         size_of("内容"),
         Some(theme.body),
         "表格正文字号应与正文一致"
     );
     let pal = table_palette(&theme);
-    assert!(pal.line.a() > 24, "网格线应更清晰，实际 alpha={}", pal.line.a());
+    assert!(
+        pal.line.a() > 24,
+        "网格线应更清晰，实际 alpha={}",
+        pal.line.a()
+    );
     assert!(
         pal.line_strong.a() > 42,
         "表头分隔线应更清晰，实际 alpha={}",
         pal.line_strong.a()
     );
-    assert!(
-        pal.ink_soft.r() < 0x59,
-        "次要文字应加深以提高对比度"
-    );
+    assert!(pal.ink_soft.r() < 0x59, "次要文字应加深以提高对比度");
 }

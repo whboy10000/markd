@@ -65,6 +65,8 @@ fn long_paragraph_wraps_in_editor_column() {
                             folded: &folded,
                             group_tab: 0,
                             code_wrap: false,
+                            quote_first: true,
+                            quote_last: true,
                         };
                         quote_size = render::render_block(ui, 0, &quote, &mut env, false)
                             .rect

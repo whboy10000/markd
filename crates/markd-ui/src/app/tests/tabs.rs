@@ -214,7 +214,11 @@ fn front_matter_always_inserts_at_document_start() {
         "插到文档最前面的必须是 FrontMatter 块，实际 {:?}",
         app.doc.blocks[0]
     );
-    assert!(app.doc.source().starts_with("---\ntitle: "), "Front Matter 必须在文件第一行，实际 {:?}", app.doc.source());
+    assert!(
+        app.doc.source().starts_with("---\ntitle: "),
+        "Front Matter 必须在文件第一行，实际 {:?}",
+        app.doc.source()
+    );
     for para in ["第一段", "第二段", "第三段"] {
         assert!(app.doc.source().contains(para), "{para} 应保留");
     }
@@ -229,11 +233,18 @@ fn front_matter_always_inserts_at_document_start() {
     st.title = "改过的标题".to_string();
     app.commit_yfm(&ctx, true, &st);
     assert_eq!(
-        app.doc.blocks.iter().filter(|b| matches!(b, crate::ast::Block::FrontMatter { .. })).count(),
+        app.doc
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, crate::ast::Block::FrontMatter { .. }))
+            .count(),
         1,
         "已有 Front Matter 时不应再插一段"
     );
-    assert!(app.doc.source().contains("title: \"改过的标题\""), "编辑应写回已有块");
+    assert!(
+        app.doc.source().contains("title: \"改过的标题\""),
+        "编辑应写回已有块"
+    );
     assert_ne!(app.doc.source(), inserted);
 }
 
@@ -283,7 +294,10 @@ fn closing_dirty_tab_asks_before_discarding() {
     // 弹窗 Area 首帧用于定尺寸，第二帧后形状稳定。
     run_frame_with_windows(&ctx, &mut app, vec![]);
     let shapes = run_frame_with_windows(&ctx, &mut app, vec![]);
-    assert!(text_center(&shapes, "是否保存修改？").is_some(), "应弹出确认标题");
+    assert!(
+        text_center(&shapes, "是否保存修改？").is_some(),
+        "应弹出确认标题"
+    );
     assert!(text_center(&shapes, "保存").is_some());
     assert!(text_center(&shapes, "不保存").is_some());
     assert!(text_center(&shapes, "取消").is_some());

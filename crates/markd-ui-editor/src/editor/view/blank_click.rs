@@ -1,0 +1,240 @@
+//! 编辑区空白点击：几何判定（点空白 / 点未点亮空行 / 右键菜单）与落光标逻辑。
+//!
+//! 判定完全绕开 egui 的事命中测试，只看本帧指针与块矩形，因此即使 ScrollArea
+//! 或悬浮滚动条吃掉了点击事件，编辑区空白处仍然能稳定落光标。
+
+use super::super::*;
+
+pub(in crate::editor) struct BlankHit {
+    pub pointer: Option<egui::Pos2>,
+    pub primary_clicked: bool,
+    pub blank_pos: Option<egui::Pos2>,
+    pub blank_block: Option<usize>,
+    pub blank_clicked: bool,
+    pub right_click_pos: Option<egui::Pos2>,
+}
+
+/// 计算本帧的空白点击落点与右键落点（不修改任何状态）。
+pub(in crate::editor) fn detect_blank_hit(
+    ui: &egui::Ui,
+    ctx: &egui::Context,
+    state: &EditorState,
+    doc: &Document,
+    block_rects: &[(usize, egui::Rect)],
+    bg: &egui::Response,
+    vbar: bool,
+    scrollbar_alpha: f32,
+    scroll_inner: egui::Rect,
+) -> BlankHit {
+    // 空白点击判定：不依赖哪个控件抢到这次点击，直接看指针落点。
+    // 条件：在编辑区范围内、不在任何块（含块里的链接/按钮）上、且事件归属
+    // 编辑区这一层（弹窗/对话框盖在上面时不算）。滚动条那一条也要排除。
+    let pointer = ctx.input(|i| i.pointer.interact_pos());
+    let primary_clicked = ctx.input(|i| i.pointer.primary_clicked());
+    // 悬浮层（角落跳转按钮）覆盖的区域：几何判定要避开，避免「点按钮」同时被当成点正文空白。
+    let guard = state.pointer_guard;
+    let on_guard = |p: egui::Pos2| guard.is_some_and(|g| g.contains(p));
+    let bar_zone = if vbar && scrollbar_alpha > 0.0 {
+        scroll_bar_zone(ui, scroll_inner)
+    } else {
+        egui::Rect::NOTHING
+    };
+    let blank_pos = pointer.filter(|p| {
+        ui.max_rect().contains(*p)
+            && !on_guard(*p)
+            && !bar_zone.contains(*p)
+            && !block_rects.iter().any(|(_, r)| r.contains(*p))
+            && ctx
+                .layer_id_at(*p)
+                .is_none_or(|layer| layer == ui.layer_id())
+    });
+    // 已存在但还没被点亮的空行（Block::Blank）：它没有编辑控件，点击矩形内部
+    // 同样不能吞掉事件。按空白处理并激活这一行本身，而不是甩到文档最后。
+    let blank_block_pos = pointer
+        .filter(|p| {
+            ui.max_rect().contains(*p)
+                && !on_guard(*p)
+                && !bar_zone.contains(*p)
+                && ctx
+                    .layer_id_at(*p)
+                    .is_none_or(|layer| layer == ui.layer_id())
+        })
+        .and_then(|p| {
+            block_rects
+                .iter()
+                .find(|(i, r)| {
+                    doc.blocks
+                        .get(*i)
+                        .is_some_and(|b| matches!(b, Block::Blank { .. }))
+                        && r.contains(p)
+                })
+                .map(|(i, _)| *i)
+        });
+    // bg 是兜底：极端情况下拿不到指针坐标，但底层热区仍然命中了。
+    // bg 是整块编辑区的兜底热区：点在代码块功能栏/分隔线/列表圆点等块内留白时，
+    // 没有具体控件消费点击，bg 就会命中。这类点击必须排除，否则会被当成
+    // 「点空白」把光标甩到文档末尾（用户反馈的「代码块里没法写代码」）。
+    let bg_blank =
+        bg.clicked() && pointer.is_none_or(|p| !block_rects.iter().any(|(_, r)| r.contains(p)));
+    let blank_clicked =
+        (primary_clicked && (blank_pos.is_some() || blank_block_pos.is_some())) || bg_blank;
+    let right_click_pos = pointer.filter(|p| {
+        (ui.max_rect().contains(*p) || ui.clip_rect().contains(*p))
+            && !on_guard(*p)
+            && !bar_zone.contains(*p)
+            && ctx
+                .layer_id_at(*p)
+                .is_none_or(|layer| layer == ui.layer_id())
+    });
+
+    BlankHit {
+        pointer,
+        primary_clicked,
+        blank_pos,
+        blank_block: blank_block_pos,
+        blank_clicked,
+        right_click_pos,
+    }
+}
+
+/// 点在编辑区空白或未点亮空行时：按落点就近激活、插入或复用空段落，并把光标放过去。
+pub(in crate::editor) fn apply_blank_click(
+    ctx: &egui::Context,
+    doc: &mut Document,
+    state: &mut EditorState,
+    block_rects: &[(usize, egui::Rect)],
+    hit: &BlankHit,
+    tab_key: u64,
+) {
+    let BlankHit {
+        pointer,
+        blank_pos,
+        blank_block: blank_block_pos,
+        blank_clicked,
+        ..
+    } = *hit;
+    if blank_clicked {
+        state.editor_clicked = true;
+        // 可复用的空行：已有 Blank 块 / 空段落，不需要再插一块。
+        let reusable_empty = |blocks: &[Block], i: usize| {
+            matches!(blocks.get(i), Some(Block::Blank { .. }))
+                || matches!(
+                    blocks.get(i),
+                    Some(Block::Paragraph { content, .. }) if content.is_empty()
+                )
+        };
+        let mut target: Option<usize> = blank_block_pos;
+        let mut insert_after: Option<usize> = None;
+        let mut prefer_start = false;
+        if target.is_none()
+            && let Some(p) = blank_pos.or(pointer)
+        {
+            // ① 指针竖直落在某个块的行高内、只是横向在页边距：直接激活该块。
+            if let Some((i, _)) = block_rects
+                .iter()
+                .find(|(_, r)| p.y >= r.top() && p.y <= r.bottom())
+            {
+                target = Some(*i);
+            } else {
+                let above = block_rects
+                    .iter()
+                    .filter(|(_, r)| r.bottom() <= p.y)
+                    .max_by(|a, b| a.1.bottom().total_cmp(&b.1.bottom()));
+                let below = block_rects
+                    .iter()
+                    .filter(|(_, r)| r.top() >= p.y)
+                    .min_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+                // ② 空档紧邻已有的空行（例如标题与空行之间那几像素行距）：
+                // 直接点亮那一行，光标就出现在两块中间，不额外插空块。
+                let blank_near = match (above, below) {
+                    (Some(a), Some(b)) => {
+                        if reusable_empty(&doc.blocks, a.0) && reusable_empty(&doc.blocks, b.0) {
+                            if p.y - a.1.bottom() <= b.1.top() - p.y {
+                                Some(a.0)
+                            } else {
+                                Some(b.0)
+                            }
+                        } else if reusable_empty(&doc.blocks, a.0) {
+                            Some(a.0)
+                        } else if reusable_empty(&doc.blocks, b.0) {
+                            Some(b.0)
+                        } else {
+                            None
+                        }
+                    }
+                    (Some(a), None) if reusable_empty(&doc.blocks, a.0) => Some(a.0),
+                    (None, Some(b)) if reusable_empty(&doc.blocks, b.0) => Some(b.0),
+                    _ => None,
+                };
+                if let Some(i) = blank_near {
+                    target = Some(i);
+                } else if let Some((bi, br)) = below {
+                    // ③ 空档在下一块上方（两块之间没有空行，或首块上方留白）：
+                    // 不再插空段落把下面整行顶下去，直接把光标落到最近的块里。
+                    // 离上一块底边更近则落到上一块末尾，否则落到下一块行首。
+                    let above_closer =
+                        above.is_some_and(|(_, ar)| p.y - ar.bottom() < br.top() - p.y);
+                    if above_closer && let Some((ai, _)) = above {
+                        target = Some(*ai);
+                    } else {
+                        target = Some(*bi);
+                        prefer_start = true;
+                    }
+                } else if let Some((ai, _)) = above {
+                    // ④ 正文下方空白：在最后一块之后补一个空段落，
+                    // 让编辑区域（空行 + 光标）立即出现，而不是把光标甩回旧块末尾。
+                    insert_after = Some(*ai);
+                } else if !doc.blocks.is_empty() {
+                    // 编辑区里一块都没有时退回到最后一块。
+                    target = Some(doc.blocks.len() - 1);
+                }
+            }
+        }
+        let mut inserted = false;
+        if let Some(ai) = insert_after {
+            doc.record();
+            doc.insert_block_after(ai, "");
+            target = Some(ai + 1);
+            inserted = true;
+        }
+        let target = target.unwrap_or_else(|| doc.blocks.len().saturating_sub(1));
+        // 空行/新插入的段落/上方空档落点从行首开始；旧块兜底仍放到末尾方便继续写。
+        let caret = if inserted || prefer_start || reusable_empty(&doc.blocks, target) {
+            0
+        } else {
+            doc.blocks
+                .get(target)
+                .map(|b| block_buffer(b).chars().count())
+                .unwrap_or(0)
+        };
+        state.active = target;
+        if inserted {
+            state.blank_marker = Some(target);
+        }
+        state.focus_req = Some(target);
+        state.caret_req = Some((target, caret));
+        state.last_cursor = caret;
+        state.sel = None;
+        state.last_sel = None;
+        state.pending_caret = None;
+        // 注意：这里今天不再主动请求滚动。点击正文下方空白时，新空段紧贴在
+        // 最后一块后面，原本就落在点击位置附近；再调 `scroll_to_rect` 把整行
+        // 9px 空行完整塞进视口，会让上方段落整体上移一截（用户反馈的
+        // 「点文字下方，上面的段落往上跑一下」）。光标所在行首已经可见，
+        // 保持视口不动即可。
+        // 立即把焦点设过去，不等下一帧的 TextEdit 重新请求：
+        // 中间任何一帧都不会出现「没有光标」的空窗。
+        ctx.memory_mut(|m| m.request_focus(Id::unique(("block_edit", tab_key, target))));
+        state.clicked = true;
+        // 空白点击：清除跨块选区（拖选才产生它）
+        state.cross_sel = None;
+        ctx.request_repaint();
+        trace_blank(
+            &blank_pos,
+            &format!(
+                "block {target} caret {caret} inserted={inserted} (blocks={})",
+                doc.blocks.len()
+            ),
+        );
+    }
+}

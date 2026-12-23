@@ -3,8 +3,8 @@
 //! 工作区文件系统：目录扫描、Markdown 读写、配置持久化、路径解析。
 
 use markd_core_theme::theme::{
-    ColorOverrides, HeadingStyle, ParagraphStyle, ThemeKind, default_heading_styles,
-    default_paragraph_style,
+    ColorOverrides, HeadingStyle, ParagraphStyle, QuoteStyle, ThemeKind, default_heading_styles,
+    default_paragraph_style, default_quote_style,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -35,12 +35,7 @@ pub enum Language {
 
 impl Language {
     /// 下拉里的显示顺序，对齐参考页：简体中文 / 繁體中文 / English / 日本語。
-    pub const ALL: [Language; 4] = [
-        Language::ZhCn,
-        Language::ZhTw,
-        Language::En,
-        Language::Ja,
-    ];
+    pub const ALL: [Language; 4] = [Language::ZhCn, Language::ZhTw, Language::En, Language::Ja];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -190,6 +185,12 @@ pub struct Config {
     /// 编辑区是否显示行号（源码模式整栏行号 + 混合模式逐块行号）。
     #[serde(default = "default_show_line_numbers")]
     pub show_line_numbers: bool,
+    /// 右下角「回到开头」悬浮按钮：默认显示，指针进入角落感应区时出现。
+    #[serde(default = "default_true")]
+    pub show_jump_to_start: bool,
+    /// 右上角「前往结尾」悬浮按钮：默认显示，指针进入角落感应区时出现。
+    #[serde(default = "default_true")]
+    pub show_jump_to_end: bool,
     /// 编辑区空行左侧的紫色标记点（标记最新空行位置）。
     #[serde(default = "default_true")]
     pub show_blank_line_marker: bool,
@@ -277,6 +278,9 @@ pub struct Config {
     /// 正文普通段落样式（设置 → 段落）。旧配置缺字段时回落到参考页默认值。
     #[serde(default = "default_paragraph_style")]
     pub paragraph: ParagraphStyle,
+    /// 引用块外观（竖线颜色/粗细、背景强度、右侧圆角），设置 → 引用。
+    #[serde(default = "default_quote_style")]
+    pub quote_style: QuoteStyle,
 
     /// 用户设置的思维导图默认样式：存一整行 `@style ...` 文本。
     /// None 表示未设置，新建导图时用系统默认样式。
@@ -470,6 +474,8 @@ impl Default for Config {
             show_toolbar: false,
             compact_toolbar: false,
             show_line_numbers: false,
+            show_jump_to_start: true,
+            show_jump_to_end: true,
             show_blank_line_marker: true,
             auto_pair: true,
             tab_size: 2,
@@ -541,6 +547,7 @@ impl Default for Config {
             image_host_cos_secret_id: String::new(),
             image_host_cos_secret_key: String::new(),
             color_overrides: ColorOverrides::default(),
+            quote_style: default_quote_style(),
             underline_color: default_underline_color(),
             emoji_tone: 0,
             emoji_recent: Vec::new(),

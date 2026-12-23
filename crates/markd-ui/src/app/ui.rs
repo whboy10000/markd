@@ -918,7 +918,7 @@ impl MarkdApp {
                                     &[3, 6, 6, 2, 1]
                                 } else if insert {
                                     // 图片/链接/锚点/书签/标签/表情/视频/文件；表格/分隔线/换行；脚注/批注/目录；HTML/内容提示/元数据
-                                    &[8, 3, 3, 3]
+                                    &[8, 3, 3, 4]
                                 } else if charts {
                                     &[4]
                                 } else if advanced {
@@ -1139,20 +1139,8 @@ impl MarkdApp {
                                             "列表：无序 / 有序 / 任务（Cmd/Ctrl+Option+U/O/X）",
                                             fmt.list,
                                         );
-                                        if let Some(pick) =
-                                            list_picker::list_picker_popup(&r, &self.theme)
-                                        {
-                                            editor::apply_prefix(
-                                                &mut self.doc,
-                                                &mut self.editor,
-                                                &pick.prefix,
-                                            );
-                                            self.on_changed();
-                                            self.status = if pick.prefix.is_empty() {
-                                                "已取消列表样式".to_string()
-                                            } else {
-                                                format!("已应用列表样式：{}", pick.label)
-                                            };
+                                        if r.clicked() && !r.double_clicked() {
+                                            self.open_list_picker(ui.ctx());
                                             upper_clicked = true;
                                         }
                                     }
@@ -1342,8 +1330,8 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                     ui.add_space(group_gap);
 
-                                    // 第 4 组：HTML 内嵌 / 内容提示 / YAML Front Matter。
-                                    group_capsule(ui, 3);
+                                    // 第 4 组：HTML 内嵌 / 内容提示 / 活表 / YAML Front Matter。
+                                    group_capsule(ui, 4);
                                     let r = toolbar_box(
                                         ui,
                                         "ref_code",
@@ -1365,6 +1353,16 @@ impl MarkdApp {
                                     );
                                     if r.clicked() {
                                         self.callout_picker_open = true;
+                                    }
+                                    ui.add_space(inner_gap);
+                                    let r = toolbar_box(
+                                        ui,
+                                        "ref_live",
+                                        "活表",
+                                        "插入活表 · 动态数据块模板",
+                                    );
+                                    if r.clicked() {
+                                        self.live_table_picker.open();
                                     }
                                     ui.add_space(inner_gap);
                                     let r = toolbar_box(

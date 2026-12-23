@@ -2298,8 +2298,10 @@ dependencies = [
  "markd-ui-features",
  "markd-ui-icons",
  "markd-ui-image-insert",
+ "markd-ui-livetable",
  "markd-ui-mermaid",
  "markd-ui-render",
+ "markd-ui-selbar",
  "markd-ui-settings",
  "markd-ui-shared",
  "markd-ui-terminal",
@@ -2403,6 +2405,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "markd-ui-livetable"
+version = "2026.12.21"
+dependencies = [
+ "egui",
+ "markd-core-theme",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "markd-ui-mermaid"
 version = "2026.12.21"
 dependencies = [
@@ -2433,6 +2445,7 @@ dependencies = [
  "markd-platform",
  "markd-ui-architecture",
  "markd-ui-chart",
+ "markd-ui-livetable",
  "markd-ui-mermaid",
  "markd-ui-shared",
  "ratex-font",
@@ -2442,6 +2455,13 @@ dependencies = [
  "ratex-render",
  "ratex-types",
  "regex",
+]
+
+[[package]]
+name = "markd-ui-selbar"
+version = "2026.12.21"
+dependencies = [
+ "egui",
 ]
 
 [[package]]

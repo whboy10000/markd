@@ -115,6 +115,8 @@ fn video_frame(
                         folded: &folded,
                         group_tab: 0,
                         code_wrap: false,
+                        quote_first: true,
+                        quote_last: true,
                     };
                     rect = render_block(ui, 0, block, &mut env, false).rect;
                 });

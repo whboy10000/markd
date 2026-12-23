@@ -1095,3 +1095,31 @@ fn inline_underline_with_color_parses_and_plain_matches() {
         r##"<u style="text-decoration-color:#ef4444">"##
     );
 }
+
+/// 多反引号行内代码：内容自身带反引号时用同长度的闭合串包裹，
+/// 解析、所见纯文本与源码偏移映射都要一致。
+#[test]
+fn inline_code_multi_backtick_and_offsets() {
+    for (src, code) in [("``a`b``", "a`b"), ("`` `a` ``", "`a`")] {
+        let v = parse_inline(src);
+        assert!(
+            matches!(v.as_slice(), [Inline::Code(t)] if t == code),
+            "{src} 应解析成单个行内代码：{v:?}"
+        );
+        assert_eq!(inline_plain(&v), code, "{src} 所见文本");
+        let mut scanned = String::new();
+        plain_inline(src, &mut scanned);
+        assert_eq!(scanned, code, "{src} 纯文本扫描");
+    }
+    let src = "甲**粗**`码`乙";
+    let (plain, offsets) = plain_inline_offsets(src);
+    assert_eq!(plain, "甲粗码乙");
+    let src_chars: Vec<char> = src.chars().collect();
+    for (plain_ch, byte_off) in plain.chars().zip(offsets.iter()) {
+        let at = src[..*byte_off].chars().count();
+        assert_eq!(
+            src_chars[at], plain_ch,
+            "所见字符 {plain_ch:?} 应映射到源码里的同一字符"
+        );
+    }
+}

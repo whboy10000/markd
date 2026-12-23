@@ -54,6 +54,8 @@ fn render_blocks(blocks: &[Block], max_width: f32) -> Vec<egui::Shape> {
                     folded: &folded,
                     group_tab: 0,
                     code_wrap: false,
+                    quote_first: true,
+                    quote_last: true,
                 };
                 for (i, b) in blocks.iter().enumerate() {
                     let _ = render_block(ui, i, b, &mut env, false);

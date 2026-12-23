@@ -181,10 +181,9 @@ impl TagChoice {
         match self {
             TagChoice::Preset(0) => String::new(),
             TagChoice::None => "|none".to_string(),
-            TagChoice::Preset(i) => format!(
-                "|{}",
-                TAG_PRESETS.get(*i).map(|p| p.id).unwrap_or("violet")
-            ),
+            TagChoice::Preset(i) => {
+                format!("|{}", TAG_PRESETS.get(*i).map(|p| p.id).unwrap_or("violet"))
+            }
             TagChoice::Custom(rgb) => format!("|{}", rgb_to_hex(*rgb)),
         }
     }
@@ -312,12 +311,7 @@ pub struct WikiRange {
     pub spec: Option<String>,
 }
 
-fn walk_wiki(
-    inlines: &[Inline],
-    pos: &mut usize,
-    ordinal: &mut usize,
-    out: &mut Vec<WikiRange>,
-) {
+fn walk_wiki(inlines: &[Inline], pos: &mut usize, ordinal: &mut usize, out: &mut Vec<WikiRange>) {
     for inl in inlines {
         match inl {
             Inline::Text(t) | Inline::Code(t) => *pos += t.chars().count(),
@@ -387,9 +381,7 @@ pub fn tag_content_rows(
         if lo >= hi {
             continue;
         }
-        let x0 = galley
-            .pos_from_cursor(egui::text::CCursor::new(lo))
-            .left();
+        let x0 = galley.pos_from_cursor(egui::text::CCursor::new(lo)).left();
         let x1 = galley
             .pos_from_cursor(egui::text::CCursor::new(hi))
             .left()
@@ -410,7 +402,8 @@ pub fn tag_content_rows(
         } else {
             (row.pos.y, row.pos.y + row.row.size.y)
         };
-        let rect = Rect::from_min_max(Pos2::new(x0, ty), Pos2::new(x1, by)).translate(origin.to_vec2());
+        let rect =
+            Rect::from_min_max(Pos2::new(x0, ty), Pos2::new(x1, by)).translate(origin.to_vec2());
         let mid = Pos2::new((x0 + x1) * 0.5, ty + (by - ty) * 0.5) + origin.to_vec2();
         out.push((rect, mid));
     }
@@ -468,12 +461,8 @@ pub fn tag_bg_shapes(
             if lo >= hi {
                 continue;
             }
-            let x0 = galley
-                .pos_from_cursor(egui::text::CCursor::new(lo))
-                .left();
-            let x1 = galley
-                .pos_from_cursor(egui::text::CCursor::new(hi))
-                .left();
+            let x0 = galley.pos_from_cursor(egui::text::CCursor::new(lo)).left();
+            let x1 = galley.pos_from_cursor(egui::text::CCursor::new(hi)).left();
             // 横向内边距按到相邻非空白字形的实际空隙钳制（中文无空格时不会压到邻字），
             // 行首也不越过行左缘。
             let prev_edge = row.glyphs[..lo.saturating_sub(rs).min(row.glyphs.len())]
@@ -486,12 +475,8 @@ pub fn tag_bg_shapes(
                 .find(|g| !g.chr.is_whitespace())
                 .map(|g| g.pos.x);
             let left_room = (x0 - row.pos.x).max(0.0);
-            let gap_l = prev_edge
-                .map(|e| (x0 - e).max(0.0))
-                .unwrap_or(PAD_X);
-            let gap_r = next_edge
-                .map(|e| (e - x1).max(0.0))
-                .unwrap_or(PAD_X);
+            let gap_l = prev_edge.map(|e| (x0 - e).max(0.0)).unwrap_or(PAD_X);
+            let gap_r = next_edge.map(|e| (e - x1).max(0.0)).unwrap_or(PAD_X);
             // 紧贴中文标点/文字时字形间空隙可能为 0：至少给 2.5px 视觉留白
             // （不超过行左缘），否则胶囊会像贴死在字上。
             let pad_l = PAD_X.min(gap_l.max(2.5)).min(left_room);
@@ -524,12 +509,7 @@ pub fn tag_bg_shapes(
                     offset: [0, 3],
                     blur: 9,
                     spread: 0,
-                    color: Color32::from_rgba_unmultiplied(
-                        ink.r(),
-                        ink.g(),
-                        ink.b(),
-                        122,
-                    ),
+                    color: Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), 122),
                 };
                 shapes.push(egui::Shape::Rect(shadow.as_shape(rect, radius)));
             }

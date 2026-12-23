@@ -92,6 +92,8 @@ fn cross_sel_highlight_covers_last_char_and_sits_behind_text() {
                     folded: &folded,
                     group_tab: 0,
                     code_wrap: false,
+                    quote_first: true,
+                    quote_last: true,
                 };
                 let _ = render_block(ui, 0, &block, &mut env, false);
             });
@@ -823,7 +825,11 @@ fn bookmark_tag_reserves_hidden_slot_and_marker_rect() {
         .expect("标签应是独立分段");
     assert!(tag_section.format.font_id.size <= 0.5);
     assert_eq!(tag_section.format.color, egui::Color32::TRANSPARENT);
-    assert!(tag_section.format.extra_letter_spacing > 0.0);
+    // 0.1px 透明字实际推进约 2px，n 个字符比 24px 宽得多，需要负字距压回槽宽。
+    assert!(
+        tag_section.format.extra_letter_spacing < 0.0,
+        "长书签标签应用负字距压缩到 24px 槽位"
+    );
     let galley_edit = ctx.fonts_mut(|f| f.layout_job(job_edit));
     let rects_edit = bookmark_marker_rects(&galley_edit, egui::pos2(0.0, 0.0), &[]);
     assert_eq!(rects_edit.len(), 1, "编辑态应能从 galley 扫描出书签标签");
@@ -946,4 +952,76 @@ fn edit_job_hides_colored_underline_tag_and_underlines_with_color() {
         "编辑态下划线颜色应取标签里的 style 颜色"
     );
     assert_eq!(body.format.color, theme.text, "文字颜色不变");
+}
+
+/// 同位置插入两个书签：两个 18px 标记必须各占一个 24px 槽位、不重叠；
+/// 渲染态与编辑态的槽位宽度和间距一致（之前渲染态负 3px 叠在一起、编辑态
+/// 标签被 0.1px 字的 2px 实际推进撑到 80px 宽）。
+#[test]
+fn adjacent_bookmark_slots_do_not_overlap_in_both_states() {
+    let theme = Theme::get(ThemeKind::Light);
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |_root| {});
+    out.textures_delta.clear();
+    let tag1 = "<a id=\"markd-bookmark-1\"></a>";
+    let tag2 = "<a id=\"markd-bookmark-2\"></a>";
+    let src = format!("前{tag1}{tag2}后");
+    let inlines = crate::ast::parse_inline(&src);
+    let ids = bookmark_ids_in_inlines(&inlines);
+    assert_eq!(ids.len(), 2);
+    let mut math = MathBuild {
+        ctx: &ctx,
+        images: &mut ImageCache::new(),
+        max_width: 600.0,
+        runs: Vec::new(),
+        unit: None,
+    };
+    let job = build_layout_with_math(&inlines, &theme, 15.0, theme.text, false, &mut math);
+    let galley = ctx.fonts_mut(|f| f.layout_job(job));
+    let rects = bookmark_marker_rects(&galley, egui::pos2(0.0, 0.0), &ids);
+    assert_eq!(rects.len(), 2);
+    let gap = rects[1].1.left() - rects[0].1.right();
+    assert!(gap >= 5.5, "渲染态两个书签应留出呼吸间距，实际 gap={gap}");
+    assert!(
+        (rects[1].1.center().x - rects[0].1.center().x - 24.0).abs() < 0.1,
+        "渲染态相邻书签槽位中心应恰好相距 24px：{:?}",
+        rects.iter().map(|(_, r)| r.center().x).collect::<Vec<_>>()
+    );
+
+    let job_edit = inline_job(&src, &theme, 15.0, theme.text, 600.0, Some(0), None);
+    let galley_edit = ctx.fonts_mut(|f| f.layout_job(job_edit));
+    let rects_edit = bookmark_marker_rects(&galley_edit, egui::pos2(0.0, 0.0), &[]);
+    assert_eq!(rects_edit.len(), 2);
+    let gap_edit = rects_edit[1].1.left() - rects_edit[0].1.right();
+    assert!(
+        gap_edit >= 5.0,
+        "编辑态两个书签应留出呼吸间距，实际 gap={gap_edit}"
+    );
+    assert!(
+        (galley_edit.rect.width() - galley.rect.width()).abs() <= 2.0,
+        "两态书签槽位总宽应一致：render={} edit={}",
+        galley.rect.width(),
+        galley_edit.rect.width()
+    );
+
+    // 段首书签也要有完整槽位，不能因为首字形不吃字距而压到后面的字上。
+    let src0 = format!("{tag1}后");
+    let in0 = crate::ast::parse_inline(&src0);
+    let ids0 = bookmark_ids_in_inlines(&in0);
+    let mut math0 = MathBuild {
+        ctx: &ctx,
+        images: &mut ImageCache::new(),
+        max_width: 600.0,
+        runs: Vec::new(),
+        unit: None,
+    };
+    let job0 = build_layout_with_math(&in0, &theme, 15.0, theme.text, false, &mut math0);
+    let g0 = ctx.fonts_mut(|f| f.layout_job(job0));
+    let r0 = bookmark_marker_rects(&g0, egui::pos2(0.0, 0.0), &ids0);
+    assert_eq!(r0.len(), 1);
+    assert!(
+        r0[0].1.min.x >= 0.0 && r0[0].1.max.x <= 26.0,
+        "段首书签标记应完整落在自身槽位内，实际 {:?}",
+        r0[0].1
+    );
 }

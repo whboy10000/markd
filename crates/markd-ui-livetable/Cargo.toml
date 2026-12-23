@@ -1,0 +1,12 @@
+[package]
+name = "markd-ui-livetable"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 活表（Live Table）：动态数据块模板、弹窗与内嵌块渲染"
+
+[dependencies]
+egui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+markd-core-theme.workspace = true

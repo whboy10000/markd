@@ -251,7 +251,7 @@ fn paint_list_glyph(painter: &egui::Painter, c: Pos2, color: Color32, style: &st
         "circle" | "checkbox" => {
             painter.circle_stroke(c, 3.1 * k, stroke);
         }
-        "square" => {
+        "square" | "solid" => {
             painter.rect_filled(
                 Rect::from_center_size(c, vec2(5.4 * k, 5.4 * k)),
                 0.5,
@@ -307,7 +307,7 @@ fn paint_list_glyph(painter: &egui::Painter, c: Pos2, color: Color32, style: &st
             painter.line_segment([v(-2.8, -4.2), v(2.2, 0.0)], stroke);
             painter.line_segment([v(2.2, 0.0), v(-2.8, 4.2)], stroke);
         }
-        "check" | "check-mark" => {
+        "check" | "check2" | "check-mark" => {
             painter.line_segment([v(-4.4, 0.0), v(-1.2, 3.4)], stroke);
             painter.line_segment([v(-1.2, 3.4), v(4.8, -4.0)], stroke);
         }
@@ -397,6 +397,17 @@ fn paint_list_glyph(painter: &egui::Painter, c: Pos2, color: Color32, style: &st
                 painter.circle_filled(v(dx, dy), 1.35 * k, color);
             }
         }
+        // 参考页列表样式「点阵」：⠿ 的 2×3 圆点阵。
+        "grid" => {
+            for dy in [-3.2, 0.0, 3.2] {
+                for dx in [-2.0, 2.0] {
+                    painter.circle_filled(v(dx, dy), 1.05 * k, color);
+                }
+            }
+        }
+        "dot" => {
+            painter.circle_filled(c, 3.0 * k, color);
+        }
         _ => {
             painter.circle_filled(c, 3.0 * k, color);
         }
@@ -446,13 +457,13 @@ pub fn task_list_marker(
     let (r, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let c = r.center();
     let p = ui.painter();
+    let k = size / 12.0;
     if style.is_empty() || style == "checkbox" {
         let box_rect = Rect::from_center_size(c, Vec2::splat(8.0 * size / 12.0));
         let stroke = Stroke::new(1.4, color);
         if checked {
             p.rect_filled(box_rect, 1.2, color);
             let white = Stroke::new(1.3, Color32::WHITE);
-            let k = size / 12.0;
             p.line_segment(
                 [pos2(c.x - 2.3 * k, c.y), pos2(c.x - 0.5 * k, c.y + 1.8 * k)],
                 white,
@@ -467,10 +478,23 @@ pub fn task_list_marker(
         } else {
             p.rect_stroke(box_rect, 1.2, stroke, egui::StrokeKind::Outside);
         }
+    } else if style == "dot" {
+        // 参考页「圆点」任务样式：未完成空心圆，完成时实心圆内留白点（不再叠对勾）。
+        if checked {
+            p.circle_filled(c, 3.3 * k, color);
+            p.circle_filled(c, 1.35 * k, Color32::WHITE);
+        } else {
+            p.circle_stroke(c, 3.3 * k, Stroke::new((1.4 * k).max(1.0), color));
+        }
     } else {
         paint_list_glyph(p, c, color, style, size);
-        if checked {
-            let k = size / 12.0;
+        // 参考页里轻盈对勾 / 星 / 心 / 定位本身已是标记符号，完成态不再叠一层对勾。
+        let overlay = checked
+            && matches!(
+                style,
+                "square-outline" | "circle" | "diamond-outline" | "square" | "solid" | "disc"
+            );
+        if overlay {
             let check = Stroke::new(1.2, theme_check_color(color));
             p.line_segment(
                 [pos2(c.x - 2.6 * k, c.y), pos2(c.x - 0.6 * k, c.y + 2.0 * k)],

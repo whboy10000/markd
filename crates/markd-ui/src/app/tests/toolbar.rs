@@ -342,7 +342,8 @@ fn toolbar_buttons_are_independent_icon_text_boxes() {
     );
 }
 
-/// 列表按钮弹出样式选择器：三类页签 + 预设样式卡片，点默认样式仍套用对应前缀。
+/// 列表按钮打开「列表样式」弹窗：1:1 对齐参考页的标题 / 三页签 / 5 列卡片 /
+/// 底部说明与按钮；点卡片只选中，点「应用样式」才真正写入列表前缀。
 #[test]
 fn toolbar_list_dropdown_applies_selected_prefix() {
     fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
@@ -354,7 +355,6 @@ fn toolbar_list_dropdown_applies_selected_prefix() {
             _ => None,
         })
     }
-
     fn any_text(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
         shapes.iter().find_map(|cs| match &cs.shape {
             egui::Shape::Text(t) if t.galley.text() == label => {
@@ -363,7 +363,6 @@ fn toolbar_list_dropdown_applies_selected_prefix() {
             _ => None,
         })
     }
-
     fn click(ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2) {
         for ev in [
             vec![egui::Event::PointerMoved(p)],
@@ -372,7 +371,7 @@ fn toolbar_list_dropdown_applies_selected_prefix() {
         ] {
             run_real_frame(ctx, app, frame, ev);
         }
-        for _ in 0..2 {
+        for _ in 0..30 {
             run_real_frame(ctx, app, frame, vec![]);
         }
     }
@@ -388,29 +387,15 @@ fn toolbar_list_dropdown_applies_selected_prefix() {
             "「{label}」已并入列表下拉，不该再单独占一个盒子"
         );
     }
-    let btn = label_pos(&shapes, "列表").expect("开始页应有「列表」下拉按钮");
-    let btn_rect = shapes
-        .iter()
-        .find_map(|cs| match &cs.shape {
-            egui::Shape::Rect(r)
-                if (r.rect.width() - TOOLBOX_WIDTH).abs() < 0.5
-                    && (r.rect.height() - TOOLBOX_HEIGHT).abs() < 0.5
-                    && r.rect.contains(btn) =>
-            {
-                Some(r.rect)
-            }
-            _ => None,
-        })
-        .expect("列表下拉应与内容提示用同尺寸盒子");
     assert!(
-        btn.y > btn_rect.top() + TOOLBOX_HEIGHT * 0.5,
-        "下半区写文字，上半区留给 logo"
+        label_pos(&shapes, "列表").is_some(),
+        "开始页应有「列表」按钮"
     );
 
-    for (label, want) in [
-        ("无序列表", "- "),
-        ("有序列表", "1. "),
-        ("任务列表", "- [ ] "),
+    for (label, default_card, want) in [
+        ("无序列表", "圆点", "- "),
+        ("有序列表", "阿拉伯数字", "1. "),
+        ("任务列表", "经典勾选", "- [ ] "),
     ] {
         app.new_document();
         for _ in 0..3 {
@@ -423,38 +408,60 @@ fn toolbar_list_dropdown_applies_selected_prefix() {
             vec![egui::Event::Text("甲".into())],
         );
         let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-        let btn = label_pos(&shapes, "列表").expect("列表下拉按钮");
+        let btn = label_pos(&shapes, "列表").expect("列表按钮");
         click(&ctx, &mut app, &mut frame, btn);
         let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        // 头部、页签、底部说明与按钮都是参考页文案。
+        assert!(any_text(&shapes, "列表样式").is_some(), "弹窗标题");
+        assert!(
+            any_text(&shapes, "为无序、有序和任务列表选择更清晰的视觉样式。").is_some(),
+            "弹窗副标题"
+        );
         for item in ["无序列表", "有序列表", "任务列表"] {
             assert!(
                 any_text(&shapes, item).is_some(),
                 "样式选择器应显示「{item}」页签"
             );
         }
-        // 先切到目标列表类型的页签；点页签不应关闭弹窗。
+        assert!(
+            any_text(
+                &shapes,
+                "应用到当前列表；未选中列表时，会在光标处创建新列表。"
+            )
+            .is_some(),
+            "底部说明"
+        );
+        assert!(any_text(&shapes, "取消").is_some(), "取消按钮");
+        assert!(any_text(&shapes, "应用样式").is_some(), "应用按钮");
+
+        // 切换到目标页签；点页签不应关闭弹窗。
         let tab = any_text(&shapes, label).expect("样式分类页签");
         click(&ctx, &mut app, &mut frame, tab);
         let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-        let section = match label {
-            "无序列表" => "预设样式",
-            "有序列表" => "编号",
-            "任务列表" => "任务列表样式",
+        let (section, current) = match label {
+            "无序列表" => ("预设样式", "当前：圆点"),
+            "有序列表" => ("编号样式", "当前：阿拉伯数字"),
+            "任务列表" => ("任务列表样式", "当前：经典勾选"),
             _ => unreachable!(),
         };
         assert!(
             any_text(&shapes, section).is_some(),
             "切换「{label}」页签后应展示「{section}」分区"
         );
-        if label == "无序列表" {
-            assert!(
-                any_text(&shapes, "其他样式").is_none(),
-                "无序列表只保留预设样式，不再展示「其他样式」"
-            );
-            assert!(any_text(&shapes, "空心星形").is_some());
-        }
-        let default_card = any_text(&shapes, "默认").expect("默认样式卡片");
-        click(&ctx, &mut app, &mut frame, default_card);
+        assert!(any_text(&shapes, current).is_some(), "当前样式：{current}");
+
+        // 点默认卡片只选中，不关闭也不写入文档。
+        let card = any_text(&shapes, default_card).expect("默认样式卡片");
+        click(&ctx, &mut app, &mut frame, card);
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        assert_eq!(
+            app.doc.source(),
+            "甲",
+            "点卡片只选中，等待点「应用样式」才写入"
+        );
+        assert!(any_text(&shapes, "应用样式").is_some(), "弹窗应保持打开");
+        let apply = any_text(&shapes, "应用样式").expect("应用样式按钮");
+        click(&ctx, &mut app, &mut frame, apply);
         assert!(
             app.doc.source().starts_with(want),
             "点「{label}」默认样式应把当前段转成 {want} 前缀，实际 {:?}",
@@ -463,7 +470,7 @@ fn toolbar_list_dropdown_applies_selected_prefix() {
     }
 }
 
-/// 弹窗里非默认的样式卡片也要真正落到源码：实心方块、中文数字、空心方块任务。
+/// 弹窗里非默认的样式卡片也要在点「应用样式」后落到源码。
 #[test]
 fn toolbar_list_picker_applies_non_default_style_cards() {
     fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
@@ -491,36 +498,9 @@ fn toolbar_list_picker_applies_non_default_style_cards() {
         ] {
             run_real_frame(ctx, app, frame, ev);
         }
-        for _ in 0..2 {
+        for _ in 0..30 {
             run_real_frame(ctx, app, frame, vec![]);
         }
-    }
-    fn style_cards(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
-        let mut cards: Vec<egui::Rect> = shapes
-            .iter()
-            .filter_map(|cs| match &cs.shape {
-                egui::Shape::Rect(r)
-                    if (r.rect.width() - 108.0).abs() < 0.5
-                        && (r.rect.height() - 86.0).abs() < 0.5 =>
-                {
-                    Some(r.rect)
-                }
-                _ => None,
-            })
-            .collect();
-        cards.sort_by(|a, b| {
-            a.top()
-                .partial_cmp(&b.top())
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(
-                    a.left()
-                        .partial_cmp(&b.left())
-                        .unwrap_or(std::cmp::Ordering::Equal),
-                )
-        });
-        // 每张卡片有底色填充和描边两个 Rect（坐标相同），去重后才是一张卡。
-        cards.dedup_by(|a, b| (a.left() - b.left()).abs() < 0.5 && (a.top() - b.top()).abs() < 0.5);
-        cards
     }
 
     let ctx = egui::Context::default();
@@ -528,12 +508,12 @@ fn toolbar_list_picker_applies_non_default_style_cards() {
     app.home = false;
     let mut frame = eframe::Frame::_new_kittest();
 
-    // 卡片顺序：无序第 3 张 = 实心方块；有序第 2 张 = 中文数字；
-    // 任务第 2 张 = 空心方块。
-    for (tab, card_idx, want) in [
-        ("无序列表", 2usize, "-:square 甲"),
-        ("有序列表", 1, "1.:cn 甲"),
-        ("任务列表", 1, "- [ ]:square-outline 甲"),
+    for (tab, card_name, want) in [
+        ("无序列表", "方块", "-:square 甲"),
+        ("无序列表", "点阵", "-:grid 甲"),
+        ("有序列表", "中文数字", "1.:cn 甲"),
+        ("任务列表", "方框", "- [ ]:square-outline 甲"),
+        ("任务列表", "轻盈对勾", "- [ ]:check2 甲"),
     ] {
         app.new_document();
         for _ in 0..3 {
@@ -554,21 +534,112 @@ fn toolbar_list_picker_applies_non_default_style_cards() {
         click(&ctx, &mut app, &mut frame, tab_pos);
 
         let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-        let cards = style_cards(&shapes);
-        assert!(
-            cards.len() > card_idx,
-            "「{tab}」页应有第 {} 张样式卡片，实际 {} 张",
-            card_idx + 1,
-            cards.len()
-        );
-        click(&ctx, &mut app, &mut frame, cards[card_idx].center());
+        let card_pos = any_text(&shapes, card_name).expect("目标样式卡片");
+        click(&ctx, &mut app, &mut frame, card_pos);
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        assert_eq!(app.doc.source(), "甲", "仅选中样式时不应修改正文");
+        let apply = any_text(&shapes, "应用样式").expect("应用样式按钮");
+        click(&ctx, &mut app, &mut frame, apply);
         assert!(
             app.doc.source().starts_with(want),
-            "点「{tab}」第 {} 张卡片应写入 {want:?}，实际 {:?}",
-            card_idx + 1,
+            "「{tab} / {card_name}」应写入 {want:?}，实际 {:?}",
             app.doc.source()
         );
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        assert!(
+            any_text(&shapes, "应用样式").is_none(),
+            "应用后弹窗必须关闭"
+        );
     }
+}
+
+/// 取消 / 点遮罩 / 点关闭都不改正文；打开弹窗时按当前列表类型与样式定位。
+#[test]
+fn toolbar_list_picker_cancel_and_detects_current_list() {
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+    }
+    fn any_text(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    }
+    fn click(ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2) {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            run_real_frame(ctx, app, frame, ev);
+        }
+        for _ in 0..30 {
+            run_real_frame(ctx, app, frame, vec![]);
+        }
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("- [ ]:heart 甲", None);
+    app.editor.active = 0;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    click(
+        &ctx,
+        &mut app,
+        &mut frame,
+        label_pos(&shapes, "列表").expect("列表按钮"),
+    );
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        any_text(&shapes, "任务列表样式").is_some(),
+        "当前块是任务列表时应直接选中任务页签"
+    );
+    assert!(
+        any_text(&shapes, "当前：喜欢").is_some(),
+        "当前任务列表样式是 heart，应显示「当前：喜欢」"
+    );
+
+    // 取消：关闭且不改正文。
+    click(
+        &ctx,
+        &mut app,
+        &mut frame,
+        any_text(&shapes, "取消").expect("取消按钮"),
+    );
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(any_text(&shapes, "应用样式").is_none(), "取消后弹窗关闭");
+    assert_eq!(app.doc.source(), "- [ ]:heart 甲");
+
+    // 点遮罩关闭。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    click(
+        &ctx,
+        &mut app,
+        &mut frame,
+        label_pos(&shapes, "列表").expect("列表按钮"),
+    );
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(any_text(&shapes, "应用样式").is_some());
+    click(&ctx, &mut app, &mut frame, egui::pos2(16.0, 16.0));
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        any_text(&shapes, "应用样式").is_none(),
+        "点击遮罩后弹窗关闭"
+    );
+    assert_eq!(app.doc.source(), "- [ ]:heart 甲");
 }
 
 /// 正文段落与一级到六级标题已拆成七个独立盒子，不再收在「标题」下拉里。
@@ -2344,7 +2415,10 @@ fn toolbar_insert_tab_front_matter_box_inserts_block() {
         app.doc.source()
     );
     assert!(
-        app.doc.blocks.iter().any(|b| matches!(b, crate::ast::Block::FrontMatter { .. })),
+        app.doc
+            .blocks
+            .iter()
+            .any(|b| matches!(b, crate::ast::Block::FrontMatter { .. })),
         "插入后 AST 应解析出 FrontMatter 块：{:?}",
         app.doc.blocks
     );
@@ -2679,7 +2753,15 @@ fn toolbar_comment_button_inserts_annotation_span() {
     click(&ctx, &mut app, &mut frame, box_pos);
     assert!(app.comment_dialog.open, "点批注应打开管理弹窗");
     assert!(
-        matches!(app.comment_dialog.target, CommentTarget::Selection { block: 0, a: 2, z: 4, .. }),
+        matches!(
+            app.comment_dialog.target,
+            CommentTarget::Selection {
+                block: 0,
+                a: 2,
+                z: 4,
+                ..
+            }
+        ),
         "打开时应捕获选中的文字作为文字批注目标，实际：{:?}",
         app.comment_dialog.target
     );
@@ -2687,10 +2769,19 @@ fn toolbar_comment_button_inserts_annotation_span() {
     app.comment_dialog.input = "这里需要补充说明 A > B".to_string();
     app.apply_new_comment(&ctx);
     let src = app.doc.source();
-    assert!(app.comment_dialog.open, "添加批注后弹窗保持打开（对齐参考页）");
+    assert!(
+        app.comment_dialog.open,
+        "添加批注后弹窗保持打开（对齐参考页）"
+    );
     assert!(app.comment_dialog.input.is_empty(), "添加后清空输入框");
-    assert!(src.contains("data-note=\"这里需要补充说明 A &gt; B\""), "应转义批注正文：{src}");
-    assert!(src.contains("data-tag=\"批注\""), "默认标签应是「批注」：{src}");
+    assert!(
+        src.contains("data-note=\"这里需要补充说明 A &gt; B\""),
+        "应转义批注正文：{src}"
+    );
+    assert!(
+        src.contains("data-tag=\"批注\""),
+        "默认标签应是「批注」：{src}"
+    );
     assert!(!src.find("这段").is_none(), "源文应保留");
     let cid_a = src.find("data-cid=\"").unwrap() + "data-cid=\"".len();
     let cid_z = src[cid_a..].find('"').unwrap() + cid_a;
@@ -2700,13 +2791,22 @@ fn toolbar_comment_button_inserts_annotation_span() {
     // 编辑正文：只改 data-note，保持文字和标签不变。
     app.comment_dialog.edit_text = "修改后的批注".to_string();
     app.apply_edit_comment(&ctx, &cid);
-    assert!(app.doc.source().contains("data-note=\"修改后的批注\""), "编辑后应更新正文");
-    assert!(app.doc.source().contains(">文字</span>"), "编辑不应破坏包裹的文字");
+    assert!(
+        app.doc.source().contains("data-note=\"修改后的批注\""),
+        "编辑后应更新正文"
+    );
+    assert!(
+        app.doc.source().contains(">文字</span>"),
+        "编辑不应破坏包裹的文字"
+    );
 
     // 删除文字批注：只剥标签，保留正文。
     app.apply_delete_comment(&ctx, &cid);
     assert_eq!(app.doc.source(), "这段文字", "删除文字批注应保留原文字");
-    assert!(matches!(app.comment_dialog.target, CommentTarget::Caret { .. }));
+    assert!(matches!(
+        app.comment_dialog.target,
+        CommentTarget::Caret { .. }
+    ));
 
     // 光标位置新建位置批注：空 span + data-pin。
     app.editor.last_cursor = 2;
@@ -2715,15 +2815,24 @@ fn toolbar_comment_button_inserts_annotation_span() {
     app.editor.cross_sel = None;
     app.open_comment_manager();
     assert!(
-        matches!(app.comment_dialog.target, CommentTarget::Caret { block: 0, pos: 2 }),
+        matches!(
+            app.comment_dialog.target,
+            CommentTarget::Caret { block: 0, pos: 2 }
+        ),
         "光标位置应捕获为位置批注目标，实际：{:?}",
         app.comment_dialog.target
     );
     app.comment_dialog.input = "位置批注".to_string();
     app.apply_new_comment(&ctx);
     let src = app.doc.source();
-    assert!(src.contains("data-pin=\"1\"></span>"), "位置批注应写入空 span + data-pin：{src}");
-    assert!(src.contains("data-note=\"位置批注\""), "位置批注正文应写入 data-note：{src}");
+    assert!(
+        src.contains("data-pin=\"1\"></span>"),
+        "位置批注应写入空 span + data-pin：{src}"
+    );
+    assert!(
+        src.contains("data-note=\"位置批注\""),
+        "位置批注正文应写入 data-note：{src}"
+    );
 }
 
 /// 「AI」选项卡不再是空白占位：4 个能力按钮收进一组胶囊，点击打开右侧 AI 面板。
@@ -3235,6 +3344,9 @@ fn toc_command_requires_two_headings_and_keeps_toc_rendered() {
         .iter()
         .position(|b| matches!(b, crate::ast::Block::Toc { .. }))
         .expect("应解析出 Toc 块");
-    assert_ne!(app.editor.active, toc_idx, "目录块应保持渲染态而非源码编辑态");
+    assert_ne!(
+        app.editor.active, toc_idx,
+        "目录块应保持渲染态而非源码编辑态"
+    );
     assert_eq!(app.status, "目录");
 }

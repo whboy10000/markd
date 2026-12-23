@@ -17,10 +17,15 @@ fn wiki_class(spec: Option<&str>) -> String {
     match spec {
         None => "wiki-violet".to_string(),
         Some(s) if s == "none" => "wiki-none".to_string(),
-        Some(s) if s.starts_with('#') => format!("wiki-custom\" style=\"background:{s};color:{}", ast::parse_hex_rgb(s).map(|[r,g,b]| {
-            let l = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0;
-            if l > 0.62 { "#111827" } else { "#ffffff" }
-        }).unwrap_or("#ffffff")),
+        Some(s) if s.starts_with('#') => format!(
+            "wiki-custom\" style=\"background:{s};color:{}",
+            ast::parse_hex_rgb(s)
+                .map(|[r, g, b]| {
+                    let l = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0;
+                    if l > 0.62 { "#111827" } else { "#ffffff" }
+                })
+                .unwrap_or("#ffffff")
+        ),
         Some(s) => format!("wiki-{s}"),
     }
 }

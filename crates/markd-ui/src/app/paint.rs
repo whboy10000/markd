@@ -431,6 +431,40 @@ pub(super) fn paint_gradient_rounded(
     submit_mesh(painter, mesh);
 }
 
+/// 竖直方向的圆角渐变（参考页 `linear-gradient(180deg, top, bottom)`）。
+pub(super) fn paint_vertical_gradient_rounded(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: u8,
+    top: Color32,
+    bottom: Color32,
+) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let rect = snap_rect_to_pixels(rect, painter.ctx().pixels_per_point());
+    let pts = rounded_contour(rect, radius as f32);
+    let h = rect.height().max(1.0);
+    let color_at = |p: egui::Pos2| {
+        let v = ((p.y - rect.top()) / h).clamp(0.0, 1.0);
+        lerp_color(top, bottom, v)
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.push(egui::epaint::Vertex::untextured(
+        rect.center(),
+        color_at(rect.center()),
+    ));
+    for &p in &pts {
+        mesh.vertices
+            .push(egui::epaint::Vertex::untextured(p, color_at(p)));
+    }
+    let n = pts.len() as u32;
+    for i in 0..n {
+        mesh.indices.extend_from_slice(&[0, 1 + i, 1 + (i + 1) % n]);
+    }
+    submit_mesh(painter, mesh);
+}
+
 /// 下半区的功能盒子骨架：与参考页统一的「圆角 11 + 悬停上浮 2pt + 白底/描边/
 /// 柔和投影」，图标 20pt、标签 11pt 居中；静止态保留一层透明同尺寸矩形，
 /// 让布局测试仍能按 TOOLBOX_WIDTH × TOOLBOX_HEIGHT 找到功能盒。

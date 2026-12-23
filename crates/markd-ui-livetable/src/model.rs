@@ -1,0 +1,1788 @@
+//! 活表数据模型：模板元信息、示例数据、字段 Schema 与安全公式求值。
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+pub const LT_LIMIT: usize = 5;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TemplateMeta {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub cat: &'static str,
+    pub unit: &'static str,
+    pub desc: &'static str,
+    pub tags: &'static str,
+}
+
+pub fn all_templates() -> Vec<TemplateMeta> {
+    vec![
+        TemplateMeta {
+            id: "cus",
+            name: "自定义表格",
+            cat: "custom",
+            unit: "行",
+            desc: "自定义表头字段与类型，支持文本、浮点数、日期、布尔与计算列。",
+            tags: "自定义 字段 计算列 表格",
+        },
+        TemplateMeta {
+            id: "task",
+            name: "任务追踪",
+            cat: "eff",
+            unit: "条",
+            desc: "任务、负责人、工时与状态一表掌控，优先级与完成率实时汇总。",
+            tags: "任务 项目 工时 优先级 状态",
+        },
+        TemplateMeta {
+            id: "fin",
+            name: "记账",
+            cat: "life",
+            unit: "笔",
+            desc: "按日期记录收支分类与备注，分类占比、笔均与总额自动统计。",
+            tags: "记账 支出 分类 金额 预算",
+        },
+        TemplateMeta {
+            id: "fit",
+            name: "打卡",
+            cat: "life",
+            unit: "项",
+            desc: "每日打卡项、时长与完成状态，连续打卡天数与节奏图实时生成。",
+            tags: "打卡 习惯 时长 连续",
+        },
+        TemplateMeta {
+            id: "wl",
+            name: "清单",
+            cat: "eff",
+            unit: "部",
+            desc: "想看的电影、在追的剧集与评分，类型偏好与平均分一目了然。",
+            tags: "片单 电影 剧集 评分 状态",
+        },
+        TemplateMeta {
+            id: "dev",
+            name: "设备监控",
+            cat: "dev",
+            unit: "台",
+            desc: "设备 IP、在线状态与 CPU / 内存负载，异常离线设备一眼识别。",
+            tags: "设备 监控 服务器 CPU 内存",
+        },
+        TemplateMeta {
+            id: "cfg",
+            name: "配置速查",
+            cat: "dev",
+            unit: "项",
+            desc: "集中管理常用配置项默认值、说明与开关状态，按类型统计。",
+            tags: "配置 参数 默认值 速查",
+        },
+        TemplateMeta {
+            id: "rct",
+            name: "菜谱换算",
+            cat: "life",
+            unit: "种",
+            desc: "食材基础用量按份数自动换算，食材构成与等效克重占比图即时更新。",
+            tags: "菜谱 食材 换算 份数",
+        },
+    ]
+}
+
+pub fn template_meta(id: &str) -> Option<TemplateMeta> {
+    all_templates().into_iter().find(|m| m.id == id)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct Column {
+    pub key: String,
+    pub label: String,
+    #[serde(rename = "type")]
+    pub ty: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub formula: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ExtraField {
+    pub key: String,
+    pub label: String,
+    #[serde(rename = "type")]
+    pub ty: String,
+    #[serde(default)]
+    pub default: Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TableSpec {
+    pub template: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default = "default_servings")]
+    pub servings: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<Column>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_fields: Vec<ExtraField>,
+    #[serde(default)]
+    pub rows: Vec<Map<String, Value>>,
+}
+
+fn default_servings() -> f32 {
+    2.0
+}
+
+impl Default for TableSpec {
+    fn default() -> Self {
+        Self {
+            template: "task".into(),
+            title: String::new(),
+            servings: 2.0,
+            columns: Vec::new(),
+            extra_fields: Vec::new(),
+            rows: Vec::new(),
+        }
+    }
+}
+
+impl TableSpec {
+    pub fn from_json(src: &str) -> Option<Self> {
+        serde_json::from_str::<TableSpec>(src.trim()).ok()
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| "{}".into())
+    }
+
+    /// 文档围栏源码（不含围栏本身，Document::edit_block 接收整块源码）。
+    pub fn to_fence(&self) -> String {
+        format!("```livetable\n{}\n```", self.to_json())
+    }
+
+    pub fn display_title(&self) -> String {
+        let t = self.title.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+        if self.template == "cus" {
+            return "自定义表格".into();
+        }
+        template_meta(&self.template)
+            .map(|m| m.name.to_string())
+            .unwrap_or_else(|| "活表".into())
+    }
+
+    pub fn new_from_template(id: &str) -> Self {
+        let mut spec = TableSpec {
+            template: id.to_string(),
+            title: String::new(),
+            servings: 2.0,
+            columns: Vec::new(),
+            extra_fields: Vec::new(),
+            rows: seed_rows(id),
+        };
+        if id == "cus" {
+            spec.columns = preset_columns("budget");
+            spec.rows = preset_rows("budget");
+        }
+        spec
+    }
+
+    pub fn str_field(&self, row: &Map<String, Value>, key: &str) -> String {
+        match row.get(key) {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            Some(Value::Bool(b)) => (*b).to_string(),
+            _ => String::new(),
+        }
+    }
+
+    pub fn num_field(&self, row: &Map<String, Value>, key: &str) -> f64 {
+        match row.get(key) {
+            Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
+            Some(Value::String(s)) => s.parse().unwrap_or(0.0),
+            Some(Value::Bool(b)) => {
+                if *b {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            _ => 0.0,
+        }
+    }
+
+    pub fn bool_field(&self, row: &Map<String, Value>, key: &str) -> bool {
+        match row.get(key) {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0) != 0.0,
+            Some(Value::String(s)) => matches!(s.as_str(), "true" | "1" | "是" | "on"),
+            _ => false,
+        }
+    }
+
+    pub fn set_str(&mut self, row: usize, key: &str, val: impl Into<String>) {
+        if let Some(r) = self.rows.get_mut(row) {
+            r.insert(key.to_string(), Value::String(val.into()));
+        }
+    }
+    pub fn set_num(&mut self, row: usize, key: &str, val: f64) {
+        if let Some(r) = self.rows.get_mut(row) {
+            r.insert(key.to_string(), json!((val * 100.0).round() / 100.0));
+        }
+    }
+    pub fn set_bool(&mut self, row: usize, key: &str, val: bool) {
+        if let Some(r) = self.rows.get_mut(row) {
+            r.insert(key.to_string(), Value::Bool(val));
+        }
+    }
+}
+
+fn row(pairs: &[(&str, Value)]) -> Map<String, Value> {
+    let mut m = Map::new();
+    for (k, v) in pairs {
+        m.insert((*k).to_string(), v.clone());
+    }
+    m
+}
+
+pub fn seed_rows(id: &str) -> Vec<Map<String, Value>> {
+    match id {
+        "task" => vec![
+            row(&[
+                ("id", "t1".into()),
+                ("name", "重构编辑器工具栏图标".into()),
+                ("project", "Markd 桌面端".into()),
+                ("user", "林墨".into()),
+                ("hours", json!(8)),
+                ("priority", "高".into()),
+                ("status", "进行中".into()),
+                ("due", "2026-12-24".into()),
+            ]),
+            row(&[
+                ("id", "t2".into()),
+                ("name", "接入图床上传".into()),
+                ("project", "Markd 桌面端".into()),
+                ("user", "周予".into()),
+                ("hours", json!(5)),
+                ("priority", "中".into()),
+                ("status", "进行中".into()),
+                ("due", "2026-12-25".into()),
+            ]),
+            row(&[
+                ("id", "t3".into()),
+                ("name", "导出 HTML 样式校准".into()),
+                ("project", "Markd 桌面端".into()),
+                ("user", "林墨".into()),
+                ("hours", json!(3.5)),
+                ("priority", "中".into()),
+                ("status", "已完成".into()),
+                ("due", "2026-12-20".into()),
+            ]),
+            row(&[
+                ("id", "t4".into()),
+                ("name", "命令面板搜索排序".into()),
+                ("project", "Markd 桌面端".into()),
+                ("user", "陈知".into()),
+                ("hours", json!(4)),
+                ("priority", "低".into()),
+                ("status", "待办".into()),
+                ("due", "2026-12-27".into()),
+            ]),
+            row(&[
+                ("id", "t5".into()),
+                ("name", "表格工具栏细节调整".into()),
+                ("project", "Markd 桌面端".into()),
+                ("user", "周予".into()),
+                ("hours", json!(6)),
+                ("priority", "高".into()),
+                ("status", "进行中".into()),
+                ("due", "2026-12-23".into()),
+            ]),
+            row(&[
+                ("id", "t6".into()),
+                ("name", "发布 2026.12 测试版".into()),
+                ("project", "发布计划".into()),
+                ("user", "陈知".into()),
+                ("hours", json!(2)),
+                ("priority", "高".into()),
+                ("status", "待办".into()),
+                ("due", "2026-12-30".into()),
+            ]),
+            row(&[
+                ("id", "t7".into()),
+                ("name", "更新主页截图与文案".into()),
+                ("project", "官网".into()),
+                ("user", "林墨".into()),
+                ("hours", json!(3)),
+                ("priority", "中".into()),
+                ("status", "已完成".into()),
+                ("due", "2026-12-18".into()),
+            ]),
+            row(&[
+                ("id", "t8".into()),
+                ("name", "终端快捷键冲突排查".into()),
+                ("project", "Markd 桌面端".into()),
+                ("user", "陈知".into()),
+                ("hours", json!(2.5)),
+                ("priority", "中".into()),
+                ("status", "已完成".into()),
+                ("due", "2026-12-19".into()),
+            ]),
+            row(&[
+                ("id", "t9".into()),
+                ("name", "夜间主题对比度检查".into()),
+                ("project", "Markd 桌面端".into()),
+                ("user", "周予".into()),
+                ("hours", json!(1.5)),
+                ("priority", "低".into()),
+                ("status", "待办".into()),
+                ("due", "2026-12-28".into()),
+            ]),
+            row(&[
+                ("id", "t10".into()),
+                ("name", "整理用户反馈清单".into()),
+                ("project", "发布计划".into()),
+                ("user", "林墨".into()),
+                ("hours", json!(2)),
+                ("priority", "中".into()),
+                ("status", "进行中".into()),
+                ("due", "2026-12-26".into()),
+            ]),
+        ],
+        "fin" => vec![
+            row(&[
+                ("id", "f1".into()),
+                ("date", "2026-12-02".into()),
+                ("category", "餐饮".into()),
+                ("amount", json!(68.5)),
+                ("note", "午餐 · 牛肉面".into()),
+            ]),
+            row(&[
+                ("id", "f2".into()),
+                ("date", "2026-12-03".into()),
+                ("category", "交通".into()),
+                ("amount", json!(12.0)),
+                ("note", "地铁通勤".into()),
+            ]),
+            row(&[
+                ("id", "f3".into()),
+                ("date", "2026-12-05".into()),
+                ("category", "购物".into()),
+                ("amount", json!(329.0)),
+                ("note", "机械键盘键帽".into()),
+            ]),
+            row(&[
+                ("id", "f4".into()),
+                ("date", "2026-12-06".into()),
+                ("category", "餐饮".into()),
+                ("amount", json!(42.0)),
+                ("note", "咖啡与面包".into()),
+            ]),
+            row(&[
+                ("id", "f5".into()),
+                ("date", "2026-12-08".into()),
+                ("category", "娱乐".into()),
+                ("amount", json!(59.0)),
+                ("note", "周末电影票".into()),
+            ]),
+            row(&[
+                ("id", "f6".into()),
+                ("date", "2026-12-10".into()),
+                ("category", "居住".into()),
+                ("amount", json!(2400.0)),
+                ("note", "十二月房租".into()),
+            ]),
+            row(&[
+                ("id", "f7".into()),
+                ("date", "2026-12-12".into()),
+                ("category", "餐饮".into()),
+                ("amount", json!(128.0)),
+                ("note", "朋友聚餐".into()),
+            ]),
+            row(&[
+                ("id", "f8".into()),
+                ("date", "2026-12-14".into()),
+                ("category", "交通".into()),
+                ("amount", json!(36.5)),
+                ("note", "打车回家".into()),
+            ]),
+            row(&[
+                ("id", "f9".into()),
+                ("date", "2026-12-16".into()),
+                ("category", "购物".into()),
+                ("amount", json!(89.0)),
+                ("note", "桌面理线套装".into()),
+            ]),
+            row(&[
+                ("id", "f10".into()),
+                ("date", "2026-11-18".into()),
+                ("category", "餐饮".into()),
+                ("amount", json!(56.0)),
+                ("note", "工作日晚餐".into()),
+            ]),
+            row(&[
+                ("id", "f11".into()),
+                ("date", "2026-11-22".into()),
+                ("category", "娱乐".into()),
+                ("amount", json!(35.0)),
+                ("note", "音乐会员续费".into()),
+            ]),
+            row(&[
+                ("id", "f12".into()),
+                ("date", "2026-11-25".into()),
+                ("category", "交通".into()),
+                ("amount", json!(18.0)),
+                ("note", "公交卡充值".into()),
+            ]),
+            row(&[
+                ("id", "f13".into()),
+                ("date", "2026-11-28".into()),
+                ("category", "其他".into()),
+                ("amount", json!(20.0)),
+                ("note", "快递与杂项".into()),
+            ]),
+        ],
+        "fit" => vec![
+            row(&[
+                ("id", "h1".into()),
+                ("date", "2026-12-18".into()),
+                ("name", "晨跑 3 公里".into()),
+                ("duration", json!(25)),
+                ("done", json!(true)),
+            ]),
+            row(&[
+                ("id", "h2".into()),
+                ("date", "2026-12-18".into()),
+                ("name", "阅读 20 页".into()),
+                ("duration", json!(30)),
+                ("done", json!(true)),
+            ]),
+            row(&[
+                ("id", "h3".into()),
+                ("date", "2026-12-19".into()),
+                ("name", "无氧训练".into()),
+                ("duration", json!(40)),
+                ("done", json!(true)),
+            ]),
+            row(&[
+                ("id", "h4".into()),
+                ("date", "2026-12-19".into()),
+                ("name", "背单词 50 个".into()),
+                ("duration", json!(15)),
+                ("done", json!(false)),
+            ]),
+            row(&[
+                ("id", "h5".into()),
+                ("date", "2026-12-20".into()),
+                ("name", "晨跑 3 公里".into()),
+                ("duration", json!(26)),
+                ("done", json!(true)),
+            ]),
+            row(&[
+                ("id", "h6".into()),
+                ("date", "2026-12-21".into()),
+                ("name", "拉伸放松".into()),
+                ("duration", json!(12)),
+                ("done", json!(false)),
+            ]),
+            row(&[
+                ("id", "h7".into()),
+                ("date", "2026-12-22".into()),
+                ("name", "阅读 20 页".into()),
+                ("duration", json!(35)),
+                ("done", json!(true)),
+            ]),
+            row(&[
+                ("id", "h8".into()),
+                ("date", "2026-12-23".into()),
+                ("name", "无氧训练".into()),
+                ("duration", json!(42)),
+                ("done", json!(true)),
+            ]),
+            row(&[
+                ("id", "h9".into()),
+                ("date", "2026-12-23".into()),
+                ("name", "喝够 8 杯水".into()),
+                ("duration", json!(5)),
+                ("done", json!(true)),
+            ]),
+            row(&[
+                ("id", "h10".into()),
+                ("date", "2026-12-24".into()),
+                ("name", "晨跑 3 公里".into()),
+                ("duration", json!(24)),
+                ("done", json!(false)),
+            ]),
+        ],
+        "wl" => vec![
+            row(&[
+                ("id", "w1".into()),
+                ("name", "沙丘 2".into()),
+                ("type", "电影".into()),
+                ("rating", json!(8.6)),
+                ("status", "已看完".into()),
+            ]),
+            row(&[
+                ("id", "w2".into()),
+                ("name", "三体".into()),
+                ("type", "剧集".into()),
+                ("rating", json!(9.0)),
+                ("status", "在看".into()),
+            ]),
+            row(&[
+                ("id", "w3".into()),
+                ("name", "奥本海默".into()),
+                ("type", "电影".into()),
+                ("rating", json!(8.8)),
+                ("status", "已看完".into()),
+            ]),
+            row(&[
+                ("id", "w4".into()),
+                ("name", "漫长的季节".into()),
+                ("type", "剧集".into()),
+                ("rating", json!(9.2)),
+                ("status", "已看完".into()),
+            ]),
+            row(&[
+                ("id", "w5".into()),
+                ("name", "葬送的芙莉莲".into()),
+                ("type", "动画".into()),
+                ("rating", json!(8.9)),
+                ("status", "在看".into()),
+            ]),
+            row(&[
+                ("id", "w6".into()),
+                ("name", "星际穿越".into()),
+                ("type", "电影".into()),
+                ("rating", json!(8.7)),
+                ("status", "想看".into()),
+            ]),
+            row(&[
+                ("id", "w7".into()),
+                ("name", "黑神话·悟空".into()),
+                ("type", "游戏".into()),
+                ("rating", json!(0)),
+                ("status", "想看".into()),
+            ]),
+            row(&[
+                ("id", "w8".into()),
+                ("name", "地球脉动".into()),
+                ("type", "纪录片".into()),
+                ("rating", json!(9.4)),
+                ("status", "已看完".into()),
+            ]),
+            row(&[
+                ("id", "w9".into()),
+                ("name", "进击的巨人".into()),
+                ("type", "动画".into()),
+                ("rating", json!(8.5)),
+                ("status", "在看".into()),
+            ]),
+        ],
+        "dev" => vec![
+            row(&[
+                ("id", "d1".into()),
+                ("name", "web-prod-01".into()),
+                ("ip", "10.0.1.11".into()),
+                ("status", "在线".into()),
+                ("cpu", json!(32)),
+                ("mem", json!(58)),
+            ]),
+            row(&[
+                ("id", "d2".into()),
+                ("name", "web-prod-02".into()),
+                ("ip", "10.0.1.12".into()),
+                ("status", "在线".into()),
+                ("cpu", json!(46)),
+                ("mem", json!(61)),
+            ]),
+            row(&[
+                ("id", "d3".into()),
+                ("name", "db-master".into()),
+                ("ip", "10.0.2.10".into()),
+                ("status", "在线".into()),
+                ("cpu", json!(72)),
+                ("mem", json!(81)),
+            ]),
+            row(&[
+                ("id", "d4".into()),
+                ("name", "db-replica".into()),
+                ("ip", "10.0.2.11".into()),
+                ("status", "维护中".into()),
+                ("cpu", json!(8)),
+                ("mem", json!(34)),
+            ]),
+            row(&[
+                ("id", "d5".into()),
+                ("name", "cache-redis".into()),
+                ("ip", "10.0.3.20".into()),
+                ("status", "在线".into()),
+                ("cpu", json!(21)),
+                ("mem", json!(44)),
+            ]),
+            row(&[
+                ("id", "d6".into()),
+                ("name", "build-runner".into()),
+                ("ip", "10.0.4.30".into()),
+                ("status", "离线".into()),
+                ("cpu", json!(0)),
+                ("mem", json!(0)),
+            ]),
+            row(&[
+                ("id", "d7".into()),
+                ("name", "gateway".into()),
+                ("ip", "10.0.0.5".into()),
+                ("status", "在线".into()),
+                ("cpu", json!(38)),
+                ("mem", json!(52)),
+            ]),
+        ],
+        "cfg" => vec![
+            row(&[
+                ("id", "c1".into()),
+                ("name", "server.port".into()),
+                ("value", "8080".into()),
+                ("on", json!(true)),
+                ("desc", "Spring Boot / HTTP 服务端口".into()),
+            ]),
+            row(&[
+                ("id", "c2".into()),
+                ("name", "mysql.url".into()),
+                ("value", "jdbc:mysql://127.0.0.1:3306/app".into()),
+                ("on", json!(true)),
+                ("desc", "MySQL 数据库连接地址".into()),
+            ]),
+            row(&[
+                ("id", "c3".into()),
+                ("name", "mysql.pool.size".into()),
+                ("value", "20".into()),
+                ("on", json!(false)),
+                ("desc", "数据库连接池最大连接数".into()),
+            ]),
+            row(&[
+                ("id", "c4".into()),
+                ("name", "logging.level".into()),
+                ("value", "INFO".into()),
+                ("on", json!(true)),
+                ("desc", "日志输出级别".into()),
+            ]),
+            row(&[
+                ("id", "c5".into()),
+                ("name", "cache.enabled".into()),
+                ("value", "true".into()),
+                ("on", json!(true)),
+                ("desc", "是否启用本地缓存".into()),
+            ]),
+            row(&[
+                ("id", "c6".into()),
+                ("name", "jvm.xmx".into()),
+                ("value", "2g".into()),
+                ("on", json!(false)),
+                ("desc", "JVM 最大堆内存".into()),
+            ]),
+            row(&[
+                ("id", "c7".into()),
+                ("name", "upload.max-file-size".into()),
+                ("value", "50MB".into()),
+                ("on", json!(true)),
+                ("desc", "单文件上传大小上限".into()),
+            ]),
+            row(&[
+                ("id", "c8".into()),
+                ("name", "cors.allowed-origins".into()),
+                ("value", "*".into()),
+                ("on", json!(false)),
+                ("desc", "跨域允许来源".into()),
+            ]),
+            row(&[
+                ("id", "c9".into()),
+                ("name", "feature.dark-mode".into()),
+                ("value", "true".into()),
+                ("on", json!(true)),
+                ("desc", "是否开放深色主题".into()),
+            ]),
+            row(&[
+                ("id", "c10".into()),
+                ("name", "rate-limit.qps".into()),
+                ("value", "100".into()),
+                ("on", json!(false)),
+                ("desc", "接口限流每秒请求数".into()),
+            ]),
+        ],
+        "rct" => vec![
+            row(&[
+                ("id", "r1".into()),
+                ("name", "鸡蛋".into()),
+                ("unit", "个".into()),
+                ("base", json!(4.0)),
+            ]),
+            row(&[
+                ("id", "r2".into()),
+                ("name", "低筋面粉".into()),
+                ("unit", "g".into()),
+                ("base", json!(120.0)),
+            ]),
+            row(&[
+                ("id", "r3".into()),
+                ("name", "牛奶".into()),
+                ("unit", "ml".into()),
+                ("base", json!(160.0)),
+            ]),
+            row(&[
+                ("id", "r4".into()),
+                ("name", "细砂糖".into()),
+                ("unit", "g".into()),
+                ("base", json!(80.0)),
+            ]),
+            row(&[
+                ("id", "r5".into()),
+                ("name", "黄油".into()),
+                ("unit", "g".into()),
+                ("base", json!(60.0)),
+            ]),
+            row(&[
+                ("id", "r6".into()),
+                ("name", "淡奶油".into()),
+                ("unit", "ml".into()),
+                ("base", json!(100.0)),
+            ]),
+            row(&[
+                ("id", "r7".into()),
+                ("name", "可可粉".into()),
+                ("unit", "g".into()),
+                ("base", json!(30.0)),
+            ]),
+            row(&[
+                ("id", "r8".into()),
+                ("name", "蜂蜜".into()),
+                ("unit", "g".into()),
+                ("base", json!(20.0)),
+            ]),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// 自定义字段类型：(id, 中文名, 颜色)。
+pub const CUS_TYPES: [(&str, &str, &str); 5] = [
+    ("text", "字符串", "#6b21a8"),
+    ("number", "浮点数", "#7e22ce"),
+    ("date", "日期", "#9333ea"),
+    ("bool", "布尔", "#7c3aed"),
+    ("calc", "计算列", "#a21caf"),
+];
+
+pub fn cus_type_label(t: &str) -> &'static str {
+    CUS_TYPES
+        .iter()
+        .find(|(id, ..)| *id == t)
+        .map(|(_, l, _)| *l)
+        .unwrap_or("字符串")
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CusPreset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub desc: &'static str,
+    pub title: &'static str,
+    pub labels: Vec<(&'static str, &'static str, &'static str)>,
+    pub rows: Vec<Vec<Value>>,
+}
+
+pub fn cus_presets() -> Vec<CusPreset> {
+    vec![
+        CusPreset {
+            id: "budget",
+            name: "预算管理",
+            desc: "预算、支出与结余自动计算",
+            title: "预算管理",
+            labels: vec![
+                ("项目", "text", ""),
+                ("预算", "number", ""),
+                ("支出", "number", ""),
+                ("日期", "date", ""),
+                ("已结清", "bool", ""),
+                ("结余", "calc", "{预算} - {支出}"),
+            ],
+            rows: vec![
+                vec![
+                    "年度服务器续费".into(),
+                    json!(8000),
+                    json!(6120),
+                    "2026-12-05".into(),
+                    json!(true),
+                ],
+                vec![
+                    "团队设计工具订阅".into(),
+                    json!(3600),
+                    json!(3600),
+                    "2026-12-08".into(),
+                    json!(true),
+                ],
+                vec![
+                    "Q4 市场投放".into(),
+                    json!(15000),
+                    json!(12800),
+                    "2026-12-12".into(),
+                    json!(false),
+                ],
+                vec![
+                    "办公设备采购".into(),
+                    json!(9500),
+                    json!(8760),
+                    "2026-12-15".into(),
+                    json!(false),
+                ],
+                vec![
+                    "差旅与交通".into(),
+                    json!(4200),
+                    json!(2980),
+                    "2026-12-18".into(),
+                    json!(true),
+                ],
+                vec![
+                    "培训与学习".into(),
+                    json!(3000),
+                    json!(1450),
+                    "2026-12-20".into(),
+                    json!(false),
+                ],
+                vec![
+                    "外包开发费用".into(),
+                    json!(12000),
+                    json!(9600),
+                    "2026-12-22".into(),
+                    json!(false),
+                ],
+                vec![
+                    "团建活动".into(),
+                    json!(2500),
+                    json!(1880),
+                    "2026-12-23".into(),
+                    json!(true),
+                ],
+                vec![
+                    "云存储与 CDN".into(),
+                    json!(5400),
+                    json!(4930),
+                    "2026-12-24".into(),
+                    json!(false),
+                ],
+                vec![
+                    "备用金".into(),
+                    json!(2000),
+                    json!(0),
+                    "2026-12-28".into(),
+                    json!(false),
+                ],
+            ],
+        },
+        CusPreset {
+            id: "orders",
+            name: "订单明细",
+            desc: "单价 × 数量自动算出金额",
+            title: "订单明细",
+            labels: vec![
+                ("商品", "text", ""),
+                ("单价", "number", ""),
+                ("数量", "number", ""),
+                ("下单日期", "date", ""),
+                ("已发货", "bool", ""),
+                ("金额", "calc", "{单价} * {数量}"),
+            ],
+            rows: vec![
+                vec![
+                    "机械键盘键帽".into(),
+                    json!(299),
+                    json!(1),
+                    "2026-12-10".into(),
+                    json!(true),
+                ],
+                vec![
+                    "4K 显示器".into(),
+                    json!(1899),
+                    json!(2),
+                    "2026-12-11".into(),
+                    json!(true),
+                ],
+                vec![
+                    "USB-C 扩展坞".into(),
+                    json!(329),
+                    json!(1),
+                    "2026-12-13".into(),
+                    json!(false),
+                ],
+                vec![
+                    "降噪耳机".into(),
+                    json!(999),
+                    json!(1),
+                    "2026-12-15".into(),
+                    json!(true),
+                ],
+                vec![
+                    "人体工学椅".into(),
+                    json!(1499),
+                    json!(1),
+                    "2026-12-17".into(),
+                    json!(false),
+                ],
+                vec![
+                    "移动固态硬盘".into(),
+                    json!(699),
+                    json!(2),
+                    "2026-12-18".into(),
+                    json!(true),
+                ],
+                vec![
+                    "桌面理线套装".into(),
+                    json!(89),
+                    json!(3),
+                    "2026-12-20".into(),
+                    json!(false),
+                ],
+                vec![
+                    "笔记本支架".into(),
+                    json!(129),
+                    json!(1),
+                    "2026-12-21".into(),
+                    json!(true),
+                ],
+            ],
+        },
+        CusPreset {
+            id: "study",
+            name: "学习计划",
+            desc: "课时进度与剩余课时统计",
+            title: "学习计划",
+            labels: vec![
+                ("课程", "text", ""),
+                ("计划课时", "number", ""),
+                ("已完成课时", "number", ""),
+                ("截止日期", "date", ""),
+                ("已达标", "bool", ""),
+                ("剩余课时", "calc", "{计划课时} - {已完成课时}"),
+            ],
+            rows: vec![
+                vec![
+                    "Rust 所有权与生命周期".into(),
+                    json!(12),
+                    json!(8),
+                    "2026-12-20".into(),
+                    json!(true),
+                ],
+                vec![
+                    "算法与数据结构".into(),
+                    json!(20),
+                    json!(11),
+                    "2026-12-28".into(),
+                    json!(false),
+                ],
+                vec![
+                    "现代前端工程化".into(),
+                    json!(10),
+                    json!(10),
+                    "2026-12-10".into(),
+                    json!(true),
+                ],
+                vec![
+                    "数据库系统原理".into(),
+                    json!(16),
+                    json!(6),
+                    "2026-12-30".into(),
+                    json!(false),
+                ],
+                vec![
+                    "产品设计心理学".into(),
+                    json!(8),
+                    json!(3),
+                    "2026-12-26".into(),
+                    json!(false),
+                ],
+                vec![
+                    "英语口语训练".into(),
+                    json!(24),
+                    json!(15),
+                    "2026-12-31".into(),
+                    json!(false),
+                ],
+                vec![
+                    "写作与表达".into(),
+                    json!(6),
+                    json!(6),
+                    "2026-12-12".into(),
+                    json!(true),
+                ],
+                vec![
+                    "摄影后期基础".into(),
+                    json!(9),
+                    json!(2),
+                    "2026-12-29".into(),
+                    json!(false),
+                ],
+            ],
+        },
+    ]
+}
+
+pub fn preset_columns(preset: &str) -> Vec<Column> {
+    let p = cus_presets()
+        .into_iter()
+        .find(|p| p.id == preset)
+        .unwrap_or_else(|| cus_presets().remove(0));
+    p.labels
+        .iter()
+        .enumerate()
+        .map(|(i, (label, ty, formula))| Column {
+            key: format!("c{}", i + 1),
+            label: (*label).to_string(),
+            ty: (*ty).to_string(),
+            formula: (*formula).to_string(),
+        })
+        .collect()
+}
+
+pub fn preset_rows(preset: &str) -> Vec<Map<String, Value>> {
+    let p = cus_presets()
+        .into_iter()
+        .find(|p| p.id == preset)
+        .unwrap_or_else(|| cus_presets().remove(0));
+    p.rows
+        .iter()
+        .map(|vals| {
+            let mut m = Map::new();
+            for (i, v) in vals.iter().enumerate() {
+                m.insert(format!("c{}", i + 1), v.clone());
+            }
+            m
+        })
+        .collect()
+}
+
+/// 把 Schema + 预设行转换成表格行（按列 key 填值）。
+pub fn rows_from_preset(preset: &str) -> Vec<Map<String, Value>> {
+    preset_rows(preset)
+}
+
+// ---------------------------------------------------------------------------
+// 安全公式解析（1:1 移植参考页 ltCusTokenize / ltCusEval）
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+enum Tok {
+    Num(f64),
+    Str(String),
+    Ref(String),
+    Id(String),
+    Op(String),
+}
+
+fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
+    let chars: Vec<char> = src.chars().collect();
+    let mut toks = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if ch.is_ascii_digit()
+            || (ch == '.' && chars.get(i + 1).is_some_and(|c| c.is_ascii_digit()))
+        {
+            let mut j = i;
+            while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == '.') {
+                j += 1;
+            }
+            let s: String = chars[i..j].iter().collect();
+            let n: f64 = s.parse().map_err(|_| "数字格式有误".to_string())?;
+            if !n.is_finite() {
+                return Err("数字格式有误".into());
+            }
+            toks.push(Tok::Num(n));
+            i = j;
+            continue;
+        }
+        if ch == '{' {
+            let mut j = i + 1;
+            let mut nm = String::new();
+            let mut closed = false;
+            while j < chars.len() {
+                if chars[j] == '}' {
+                    closed = true;
+                    break;
+                }
+                nm.push(chars[j]);
+                j += 1;
+            }
+            if !closed {
+                return Err("缺少右花括号 }".into());
+            }
+            let nm = nm.trim().to_string();
+            if nm.is_empty() {
+                return Err("字段引用为空".into());
+            }
+            toks.push(Tok::Ref(nm));
+            i = j + 1;
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            let mut j = i + 1;
+            let mut s = String::new();
+            let mut closed = false;
+            while j < chars.len() {
+                if chars[j] == '\\' && j + 1 < chars.len() {
+                    s.push(chars[j + 1]);
+                    j += 2;
+                    continue;
+                }
+                if chars[j] == ch {
+                    closed = true;
+                    j += 1;
+                    break;
+                }
+                s.push(chars[j]);
+                j += 1;
+            }
+            if !closed {
+                return Err("字符串缺少结束引号".into());
+            }
+            toks.push(Tok::Str(s));
+            i = j;
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || ch == '_' || ('\u{4e00}'..='\u{9fa5}').contains(&ch) {
+            let mut j = i + 1;
+            while j < chars.len() {
+                let c = chars[j];
+                if c.is_ascii_alphanumeric() || c == '_' || ('\u{4e00}'..='\u{9fa5}').contains(&c) {
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            toks.push(Tok::Id(chars[i..j].iter().collect()));
+            i = j;
+            continue;
+        }
+        let two: String = chars[i..(i + 2).min(chars.len())].iter().collect();
+        if ["&&", "||", "==", "!=", ">=", "<="].contains(&two.as_str()) {
+            toks.push(Tok::Op(two));
+            i += 2;
+            continue;
+        }
+        if "+-*/%^()<>,?:!".contains(ch) {
+            toks.push(Tok::Op(ch.to_string()));
+            i += 1;
+            continue;
+        }
+        return Err(format!("无法识别的字符「{}」", ch));
+    }
+    Ok(toks)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Val {
+    Num(f64),
+    Str(String),
+    Bool(bool),
+}
+
+impl Val {
+    pub fn num(&self) -> f64 {
+        match self {
+            Val::Num(n) => *n,
+            Val::Bool(b) => {
+                if *b {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Val::Str(s) => {
+                if s.is_empty() {
+                    0.0
+                } else {
+                    s.parse().unwrap_or(0.0)
+                }
+            }
+        }
+    }
+    pub fn truthy(&self) -> bool {
+        match self {
+            Val::Num(n) => *n != 0.0,
+            Val::Bool(b) => *b,
+            Val::Str(s) => !s.is_empty() && s != "0",
+        }
+    }
+    pub fn eq(&self, o: &Val) -> bool {
+        match (self, o) {
+            (Val::Num(a), Val::Num(b)) => a == b,
+            (Val::Bool(a), Val::Bool(b)) => a == b,
+            (Val::Str(a), Val::Str(b)) => a == b,
+            _ => self.num() == o.num(),
+        }
+    }
+}
+
+struct Parser {
+    toks: Vec<Tok>,
+    p: usize,
+    ctx: std::collections::HashMap<String, Val>,
+}
+
+impl Parser {
+    fn peek(&self) -> Option<&Tok> {
+        self.toks.get(self.p)
+    }
+    fn is_op(&self, v: &str) -> bool {
+        matches!(self.peek(), Some(Tok::Op(o)) if o == v)
+    }
+    fn eat_op(&mut self, v: &str) -> Result<(), String> {
+        if !self.is_op(v) {
+            return Err(format!("缺少「{}」", v));
+        }
+        self.p += 1;
+        Ok(())
+    }
+
+    fn ternary(&mut self) -> Result<Val, String> {
+        let c = self.or()?;
+        if self.is_op("?") {
+            self.p += 1;
+            let a = self.ternary()?;
+            self.eat_op(":")?;
+            let b = self.ternary()?;
+            return Ok(if c.truthy() { a } else { b });
+        }
+        Ok(c)
+    }
+    fn or(&mut self) -> Result<Val, String> {
+        let mut v = self.and()?;
+        while self.is_op("||") {
+            self.p += 1;
+            let r = self.and()?;
+            v = Val::Bool(v.truthy() || r.truthy());
+        }
+        Ok(v)
+    }
+    fn and(&mut self) -> Result<Val, String> {
+        let mut v = self.eq()?;
+        while self.is_op("&&") {
+            self.p += 1;
+            let r = self.eq()?;
+            v = Val::Bool(v.truthy() && r.truthy());
+        }
+        Ok(v)
+    }
+    fn eq(&mut self) -> Result<Val, String> {
+        let mut v = self.cmp()?;
+        while self.is_op("==") || self.is_op("!=") {
+            let neg = self.is_op("!=");
+            self.p += 1;
+            let r = self.cmp()?;
+            v = Val::Bool(if neg { !v.eq(&r) } else { v.eq(&r) });
+        }
+        Ok(v)
+    }
+    fn cmp(&mut self) -> Result<Val, String> {
+        let mut v = self.add()?;
+        loop {
+            let op = match self.peek() {
+                Some(Tok::Op(o)) if [">", "<", ">=", "<="].contains(&o.as_str()) => o.clone(),
+                _ => break,
+            };
+            self.p += 1;
+            let r = self.add()?;
+            let (a, b) = (v.num(), r.num());
+            v = Val::Bool(match op.as_str() {
+                ">" => a > b,
+                "<" => a < b,
+                ">=" => a >= b,
+                _ => a <= b,
+            });
+        }
+        Ok(v)
+    }
+    fn add(&mut self) -> Result<Val, String> {
+        let mut v = self.mul()?;
+        loop {
+            let op = match self.peek() {
+                Some(Tok::Op(o)) if o == "+" || o == "-" => o.clone(),
+                _ => break,
+            };
+            self.p += 1;
+            let r = self.mul()?;
+            let n = if op == "+" {
+                v.num() + r.num()
+            } else {
+                v.num() - r.num()
+            };
+            v = Val::Num(n);
+        }
+        Ok(v)
+    }
+    fn mul(&mut self) -> Result<Val, String> {
+        let mut v = self.unary()?;
+        loop {
+            let op = match self.peek() {
+                Some(Tok::Op(o)) if ["*", "/", "%"].contains(&o.as_str()) => o.clone(),
+                _ => break,
+            };
+            self.p += 1;
+            let r = self.unary()?;
+            let n = match op.as_str() {
+                "*" => v.num() * r.num(),
+                "/" => v.num() / r.num(),
+                _ => v.num() % r.num(),
+            };
+            v = Val::Num(n);
+        }
+        Ok(v)
+    }
+    fn unary(&mut self) -> Result<Val, String> {
+        if self.is_op("-") {
+            self.p += 1;
+            return Ok(Val::Num(-self.unary()?.num()));
+        }
+        if self.is_op("+") {
+            self.p += 1;
+            return Ok(Val::Num(self.unary()?.num()));
+        }
+        if self.is_op("!") {
+            self.p += 1;
+            return Ok(Val::Bool(!self.unary()?.truthy()));
+        }
+        self.pow()
+    }
+    fn pow(&mut self) -> Result<Val, String> {
+        let b = self.primary()?;
+        if self.is_op("^") {
+            self.p += 1;
+            return Ok(Val::Num(b.num().powf(self.unary()?.num())));
+        }
+        Ok(b)
+    }
+    fn args(&mut self) -> Result<Vec<Val>, String> {
+        let mut args = Vec::new();
+        if self.is_op(")") {
+            return Ok(args);
+        }
+        loop {
+            args.push(self.ternary()?);
+            if self.is_op(",") {
+                self.p += 1;
+                continue;
+            }
+            break;
+        }
+        Ok(args)
+    }
+    fn primary(&mut self) -> Result<Val, String> {
+        let tk = self.toks.get(self.p).cloned().ok_or("公式不完整")?;
+        self.p += 1;
+        match tk {
+            Tok::Num(n) => Ok(Val::Num(n)),
+            Tok::Str(s) => Ok(Val::Str(s)),
+            Tok::Ref(nm) => self
+                .ctx
+                .get(&nm)
+                .cloned()
+                .ok_or_else(|| format!("找不到字段「{}」", nm)),
+            Tok::Id(id) => {
+                let fname = id.to_uppercase();
+                if self.is_op("(") {
+                    self.p += 1;
+                    let args = self.args()?;
+                    if !self.is_op(")") {
+                        return Err(format!("函数 {} 缺少右括号", id));
+                    }
+                    self.p += 1;
+                    let n: Vec<f64> = args.iter().map(|a| a.num()).collect();
+                    let res = match fname.as_str() {
+                        "ROUND" => {
+                            let d = n.get(1).copied().unwrap_or(0.0).round().clamp(0.0, 6.0);
+                            let f = 10f64.powf(d);
+                            (n[0] * f).round() / f
+                        }
+                        "ABS" => n[0].abs(),
+                        "FLOOR" => n[0].floor(),
+                        "CEIL" | "CEILING" => n[0].ceil(),
+                        "SQRT" => n[0].sqrt(),
+                        "MIN" => n.iter().copied().fold(f64::INFINITY, f64::min),
+                        "MAX" => n.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                        "POW" => n[0].powf(n.get(1).copied().unwrap_or(1.0)),
+                        "IF" => {
+                            return Ok(if args[0].truthy() {
+                                args.get(1).cloned().unwrap_or(Val::Num(0.0))
+                            } else {
+                                args.get(2).cloned().unwrap_or(Val::Num(0.0))
+                            });
+                        }
+                        "DAYS" => {
+                            let a = parse_date(if let Some(Val::Str(s)) = args.get(0) {
+                                s
+                            } else {
+                                ""
+                            });
+                            let b = parse_date(if let Some(Val::Str(s)) = args.get(1) {
+                                s
+                            } else {
+                                ""
+                            });
+                            match (a, b) {
+                                (Some(a), Some(b)) => (a - b) as f64,
+                                _ => 0.0,
+                            }
+                        }
+                        _ => return Err(format!("不支持的函数 {}", id)),
+                    };
+                    return Ok(Val::Num(res));
+                }
+                match fname.as_str() {
+                    "TRUE" => Ok(Val::Bool(true)),
+                    "FALSE" => Ok(Val::Bool(false)),
+                    "PI" => Ok(Val::Num(std::f64::consts::PI)),
+                    _ => Err(format!("未知标识「{}」", id)),
+                }
+            }
+            Tok::Op(op) if op == "(" => {
+                let v = self.ternary()?;
+                if !self.is_op(")") {
+                    return Err("缺少右括号 )".into());
+                }
+                self.p += 1;
+                Ok(v)
+            }
+            Tok::Op(op) => Err(format!("无法解析「{}」", op)),
+        }
+    }
+}
+
+fn parse_date(s: &str) -> Option<i64> {
+    // YYYY-MM-DD → 自 1970-01-01 起的天数（Howard Hinnant 算法）
+    let d: Vec<i64> = s.trim().split('-').filter_map(|p| p.parse().ok()).collect();
+    if d.len() < 3 {
+        return None;
+    }
+    let (mut y, m, day) = (d[0], d[1], d[2]);
+    y -= if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146097 + doe - 719468)
+}
+
+pub fn eval_formula(
+    src: &str,
+    ctx: &std::collections::HashMap<String, Val>,
+) -> Result<Val, String> {
+    let toks = tokenize(src)?;
+    let mut p = Parser {
+        toks,
+        p: 0,
+        ctx: ctx.clone(),
+    };
+    let v = p.ternary()?;
+    if p.p < p.toks.len() {
+        return Err("公式存在多余内容".into());
+    }
+    Ok(v)
+}
+
+pub fn calc_values(
+    cols: &[Column],
+    raw: &Map<String, Value>,
+) -> std::collections::HashMap<String, Result<Val, String>> {
+    use std::collections::HashMap;
+    fn get(
+        key: &str,
+        cols: &[Column],
+        raw: &Map<String, Value>,
+        cache: &mut HashMap<String, Result<Val, String>>,
+        busy: &mut Vec<String>,
+    ) -> Result<Val, String> {
+        if let Some(v) = cache.get(key) {
+            return v.clone();
+        }
+        if busy.iter().any(|k| k == key) {
+            return Err("计算列存在循环引用".into());
+        }
+        busy.push(key.to_string());
+        let mut ctx: HashMap<String, Val> = HashMap::new();
+        for c in cols {
+            if c.ty == "calc" {
+                continue;
+            }
+            let v = raw.get(&c.key).cloned().unwrap_or(Value::Null);
+            let val = match c.ty.as_str() {
+                "number" => Val::Num(
+                    v.as_f64()
+                        .unwrap_or_else(|| v.as_str().and_then(|s| s.parse().ok()).unwrap_or(0.0)),
+                ),
+                "bool" => Val::Bool(v.as_bool().unwrap_or(false)),
+                "date" | "text" => Val::Str(v.as_str().map(|s| s.to_string()).unwrap_or_default()),
+                _ => Val::Str(String::new()),
+            };
+            ctx.insert(c.label.clone(), val.clone());
+            ctx.insert(c.key.clone(), val);
+        }
+        for c in cols {
+            if c.ty == "calc" && c.key != key {
+                if let Ok(v) = get(&c.key, cols, raw, cache, busy) {
+                    ctx.insert(c.label.clone(), v.clone());
+                    ctx.insert(c.key.clone(), v);
+                }
+            }
+        }
+        let formula = cols
+            .iter()
+            .find(|c| c.key == key)
+            .map(|c| c.formula.clone())
+            .unwrap_or_default();
+        let res = eval_formula(&formula, &ctx);
+        busy.pop();
+        cache.insert(key.to_string(), res.clone());
+        res
+    }
+    let mut cache = HashMap::new();
+    let mut out = HashMap::new();
+    for c in cols {
+        if c.ty != "calc" {
+            continue;
+        }
+        let mut busy = Vec::new();
+        let mut tmp = HashMap::new();
+        let v = get(&c.key, cols, raw, &mut tmp, &mut busy);
+        for (k, val) in tmp {
+            cache.entry(k).or_insert(val);
+        }
+        out.insert(c.key.clone(), v);
+    }
+    out
+}
+
+pub fn validate_schema(title: &str, cols: &[Column]) -> Vec<String> {
+    let mut errs = Vec::new();
+    if title.trim().is_empty() {
+        errs.push("请填写表格标题".to_string());
+    }
+    if cols.is_empty() {
+        errs.push("至少需要一个字段".to_string());
+    }
+    let labels: Vec<&str> = cols.iter().map(|c| c.label.trim()).collect();
+    if labels.iter().any(|l| l.is_empty()) {
+        errs.push("字段名不能为空".to_string());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut dups = Vec::new();
+    for l in &labels {
+        if !l.is_empty() && !seen.insert(*l) {
+            dups.push(*l);
+        }
+    }
+    if !dups.is_empty() {
+        errs.push(format!("字段名重复：「{}」", dups.join("」「")));
+    }
+    if !cols.iter().any(|c| c.ty != "calc") {
+        errs.push("至少保留一个可输入字段（字符串 / 浮点数 / 日期 / 布尔）".to_string());
+    }
+    for c in cols {
+        if c.ty == "calc" && c.formula.trim().is_empty() {
+            errs.push(format!(
+                "计算列「{}」需要填写公式",
+                if c.label.is_empty() {
+                    "未命名"
+                } else {
+                    &c.label
+                }
+            ));
+        }
+    }
+    if !errs.is_empty() {
+        return errs;
+    }
+    let calc_cols: Vec<&Column> = cols.iter().filter(|c| c.ty == "calc").collect();
+    if !calc_cols.is_empty() {
+        let mut dummy = Map::new();
+        for c in cols {
+            match c.ty.as_str() {
+                "number" => {
+                    dummy.insert(c.key.clone(), json!(1));
+                }
+                "date" => {
+                    dummy.insert(c.key.clone(), json!("2026-01-01"));
+                }
+                "bool" => {
+                    dummy.insert(c.key.clone(), json!(true));
+                }
+                "text" => {
+                    dummy.insert(c.key.clone(), json!("a"));
+                }
+                _ => {}
+            }
+        }
+        let out = calc_values(cols, &dummy);
+        for c in calc_cols {
+            match out.get(&c.key) {
+                Some(Err(e)) => errs.push(format!("计算列「{}」：{}", c.label, e)),
+                Some(Ok(Val::Num(n))) if !n.is_finite() => {
+                    errs.push(format!("计算列「{}」：结果不是有效数字", c.label));
+                }
+                _ => {}
+            }
+        }
+    }
+    errs.sort();
+    errs.dedup();
+    errs
+}
+
+// ---------------------------------------------------------------------------
+// 数字格式化（1:1 移植参考页）
+// ---------------------------------------------------------------------------
+
+pub fn fmt_money(n: f64) -> String {
+    let s = format!("{:.2}", n.abs());
+    let (int_part, frac) = s.split_once('.').unwrap_or((&s, "00"));
+    let mut out = String::new();
+    let bytes = int_part.as_bytes();
+    for (i, b) in bytes.iter().enumerate() {
+        if i > 0 && (bytes.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(*b as char);
+    }
+    let sign = if n < 0.0 { "-" } else { "" };
+    format!("{}{}.{}", sign, out, frac)
+}
+
+pub fn fmt_short_money(n: f64) -> String {
+    let r = (n * 10.0).round() / 10.0;
+    if (r.fract()).abs() < 1e-9 {
+        fmt_money(r).trim_end_matches(".00").to_string()
+    } else {
+        format!("{:.1}", r)
+    }
+}
+
+pub fn fmt_num(n: f64) -> String {
+    let v = (n * 10.0).round() / 10.0;
+    if (v.fract()).abs() < 1e-9 {
+        format!("{}", v as i64)
+    } else {
+        format!("{:.1}", v)
+    }
+}
+
+pub fn moneyish(label: &str) -> bool {
+    label
+        .chars()
+        .any(|c| "价额费预算支出成本收入结余金额余额单价总价工资花费".contains(c))
+}
+
+pub fn cus_fmt_num(n: f64, label: &str) -> String {
+    if !n.is_finite() {
+        return "—".into();
+    }
+    let rounded = (n * 100.0).round() / 100.0;
+    let s = if (rounded.fract()).abs() < 1e-9 {
+        fmt_money(rounded).trim_end_matches(".00").to_string()
+    } else {
+        let two = fmt_money(rounded);
+        two.trim_end_matches('0').to_string()
+    };
+    if moneyish(label) {
+        format!("¥{}", s)
+    } else {
+        s
+    }
+}
+
+pub fn cus_compact(n: f64, label: &str) -> String {
+    let abs = n.abs();
+    let sign = if n < 0.0 { "-" } else { "" };
+    let pre = if moneyish(label) { "¥" } else { "" };
+    if abs >= 100_000_000.0 {
+        format!("{}{}{:.1}亿", pre, sign, abs / 100_000_000.0)
+    } else if abs >= 10_000.0 {
+        let d = if abs >= 100_000.0 { 0 } else { 1 };
+        format!("{}{}{:.prec$}万", pre, sign, abs / 10_000.0, prec = d)
+    } else {
+        cus_fmt_num(n, label)
+    }
+}
+
+pub fn cus_format_value(col: &Column, v: Option<&Result<Val, String>>) -> String {
+    match v {
+        Some(Err(_)) | None => "—".into(),
+        Some(Ok(val)) => match col.ty.as_str() {
+            "bool" => {
+                if val.truthy() {
+                    "是".into()
+                } else {
+                    "否".into()
+                }
+            }
+            "calc" | "number" => match val {
+                Val::Bool(b) => {
+                    if *b {
+                        "是".into()
+                    } else {
+                        "否".into()
+                    }
+                }
+                _ => cus_fmt_num(val.num(), &col.label),
+            },
+            "date" => match val {
+                Val::Str(s) if !s.is_empty() => s.clone(),
+                Val::Str(_) => "—".into(),
+                _ => val.num().to_string(),
+            },
+            _ => match val {
+                Val::Str(s) => {
+                    if s.is_empty() {
+                        "—".into()
+                    } else {
+                        s.clone()
+                    }
+                }
+                Val::Num(n) => fmt_num(*n),
+                Val::Bool(b) => {
+                    if *b {
+                        "是".into()
+                    } else {
+                        "否".into()
+                    }
+                }
+            },
+        },
+    }
+}
+
+pub fn cfg_kind(v: &Value) -> &'static str {
+    let s = match v {
+        Value::String(s) => s.trim().to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    let low = s.to_lowercase();
+    if ["true", "false", "on", "off", "yes", "no"].contains(&low.as_str()) {
+        return "bool";
+    }
+    let num = low.split_whitespace().next().unwrap_or("");
+    let unit = low.split_whitespace().nth(1).unwrap_or("");
+    let units = [
+        "", "ms", "s", "m", "h", "d", "%", "b", "kb", "mb", "gb", "tb", "k", "w", "px", "em",
+        "rem", "g", "ml", "mb",
+    ];
+    if !num.is_empty()
+        && num
+            .chars()
+            .enumerate()
+            .all(|(i, c)| c.is_ascii_digit() || (c == '-' && i == 0) || c == '.')
+        && units.contains(&unit)
+    {
+        return "num";
+    }
+    "text"
+}

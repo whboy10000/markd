@@ -1423,3 +1423,262 @@ fn underline_command_uses_configured_color_and_updates_toolbar_accent() {
         "下划线命令要写设置里选中的颜色（小写 hex）"
     );
 }
+
+/// 回归（用户实际路径）：光标停在代码块里时，用鼠标拖选上面含已有行内代码
+/// 的一段文字，再点「行内代码」。
+///
+/// 旧实现拿所见文本去源码缓冲区里搜连续子串，段落里夹着反引号标记就搜不到，
+/// 静默跳过且不改活动块——表现为「代码块还亮着，选中的段落完全没反应」。
+#[test]
+fn inline_code_after_dragging_paragraph_while_code_block_active() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new(
+        "这是把`行内代码`和普通段落关联起来的文字\n\n```rust\nlet x = 1;\n```",
+        None,
+    );
+    app.home = false;
+    app.editor.active = 2;
+    app.editor.focus_req = Some(2);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let (pos, size) = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("这是把") && t.pos.y > EDITOR_TOP => {
+                Some((t.pos, t.galley.size()))
+            }
+            _ => None,
+        })
+        .expect("应渲染普通段落");
+    let start = pos + egui::vec2(2.0, size.y * 0.5);
+    let end = pos + egui::vec2(size.x - 2.0, size.y * 0.5);
+    drag_select(&ctx, &mut app, &mut frame, start, end);
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(app.editor.active, 2, "拖选前活动块应是代码块");
+    assert!(app.editor.cross_sel.is_some(), "拖选应建立跨块选区");
+
+    app.toolbar_tab = ToolbarTab::Advanced;
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let btn = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t)
+                if t.galley.text() == "行内代码"
+                    && t.pos.y > TOOLBOX_AREA_TOP
+                    && t.pos.y < TOP_BARS_HEIGHT =>
+            {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("高级页应有行内代码按钮");
+    for ev in [
+        vec![egui::Event::PointerMoved(btn)],
+        vec![pointer_button(btn, true)],
+        vec![pointer_button(btn, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    assert_eq!(
+        app.doc.blocks[0].source(),
+        "``这是把`行内代码`和普通段落关联起来的文字``",
+        "选中文字自身含反引号时应升级为双反引号包裹，不能静默跳过"
+    );
+    assert_eq!(
+        app.doc.blocks[2].source(),
+        "```rust\nlet x = 1;\n```",
+        "代码块不能被行内标记改动"
+    );
+    assert_eq!(app.editor.active, 0, "应用后活动块应切到被改动的段落");
+}
+
+/// 回归：点击文字上方空档/已有空行时只落光标，不能把下面整行顶下去。
+/// 旧实现里空行（Block::Blank）激活后按普通 TextEdit 行高排版（9px → 20px），
+/// 点一下就整行下移 11px；块间没有空行时还会插新空段把下一块顶下去。
+#[test]
+fn blank_click_above_paragraph_keeps_line_position() {
+    fn paragraph_top(shapes: &[egui::epaint::ClippedShape]) -> f32 {
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text().contains("这是最基础的提示词") && t.pos.y > EDITOR_TOP =>
+                {
+                    Some(t.pos.y)
+                }
+                _ => None,
+            })
+            .expect("应渲染段落")
+    }
+    for (src, click_dy) in [
+        (
+            "标题\n\n这是最基础的提示词模板类型，适用于简单的文本生成场景。",
+            -8.0,
+        ),
+        (
+            "标题\n\n这是最基础的提示词模板类型，适用于简单的文本生成场景。",
+            -3.0,
+        ),
+        (
+            "# 标题\n这是最基础的提示词模板类型，适用于简单的文本生成场景。",
+            -2.0,
+        ),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.doc = Document::new(src, None);
+        app.home = false;
+        let mut frame = eframe::Frame::_new_kittest();
+        for _ in 0..4 {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+        let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        let before_y = paragraph_top(&shapes);
+        let before_blocks = app.doc.blocks.len();
+        let click = egui::pos2(80.0, before_y + click_dy);
+        for ev in [
+            vec![egui::Event::PointerMoved(click)],
+            vec![pointer_button(click, true)],
+            vec![pointer_button(click, false)],
+        ] {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+        }
+        for _ in 0..4 {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+        let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        let after_y = paragraph_top(&shapes);
+        assert_eq!(
+            app.doc.blocks.len(),
+            before_blocks,
+            "点击文字上方空档不应插入新块：{src:?}"
+        );
+        assert!(
+            (after_y - before_y).abs() < 0.6,
+            "点击文字上方空档不应让整行跳动：{before_y} -> {after_y}（{src:?}）"
+        );
+    }
+}
+
+/// 滚到文档底部后点最后一块下方空白：应补出空行并聚焦，但视口与上方文字
+/// 都不能位移（之前 `scroll_to_rect` 会把整段内容顶上去 12px）。
+#[test]
+fn blank_click_below_content_at_bottom_keeps_scroll_and_text_position() {
+    use crate::ast::Block;
+    for last in [None, Some("### 1.4.1 基本用法"), Some("> 引用结语")] {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let mut lines: Vec<String> = (0..30).map(|i| format!("PARA_{i:02} 内容内容")).collect();
+        let last_text = last.unwrap_or("PARA_29 内容内容");
+        if last.is_some() {
+            lines.pop();
+            lines.push(last_text.to_string());
+        }
+        app.doc = Document::new(&lines.join("\n\n"), None);
+        app.home = false;
+        let mut frame = eframe::Frame::_new_kittest();
+        for _ in 0..4 {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -2500.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Default::default(),
+        };
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(egui::pos2(400.0, 400.0)), wheel],
+        );
+        for _ in 0..20 {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+        let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        let needle = match last {
+            None => "PARA_29",
+            Some(t) if t.contains("基本用法") => "1.4.1 基本用法",
+            Some(_) => "引用结语",
+        };
+        let text_y = |shapes: &[egui::epaint::ClippedShape]| -> f32 {
+            shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::Shape::Text(t)
+                        if t.pos.y > EDITOR_TOP && t.galley.text().contains(needle) =>
+                    {
+                        Some(t.pos.y)
+                    }
+                    _ => None,
+                })
+                .min_by(|a, b| a.total_cmp(b))
+                .expect("应渲染最后一块文字")
+        };
+        let before_y = text_y(&shapes);
+        let before_offset = app.editor.scroll_offset;
+        let before_blocks = app.doc.blocks.len();
+        let last_rect = app
+            .editor
+            .last_block_rects
+            .iter()
+            .max_by_key(|(i, _)| *i)
+            .map(|(_, r)| *r)
+            .expect("应有块矩形");
+        let click = egui::pos2(last_rect.0 + 28.0, last_rect.3 + 6.0);
+        for ev in [
+            vec![egui::Event::PointerMoved(click)],
+            vec![pointer_button(click, true)],
+            vec![pointer_button(click, false)],
+        ] {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+        }
+        for _ in 0..6 {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+        let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        let after_y = text_y(&shapes);
+        assert_eq!(
+            app.doc.blocks.len(),
+            before_blocks + 1,
+            "文末点空白应补一个空段：{last:?}"
+        );
+        let active = app.editor.active;
+        assert!(
+            matches!(app.doc.blocks.get(active), Some(Block::Blank { .. })),
+            "新空段应被激活：active={active}：{last:?}"
+        );
+        assert!(
+            (app.editor.scroll_offset - before_offset).abs() < 0.6,
+            "点文末下方空白不应滚动视口：{} -> {}（{last:?}）",
+            before_offset,
+            app.editor.scroll_offset
+        );
+        assert!(
+            (after_y - before_y).abs() < 0.6,
+            "点文末下方空白不应让上方文字跳动：{before_y} -> {after_y}（{last:?}）"
+        );
+        let blank_rect = app
+            .editor
+            .last_block_rects
+            .iter()
+            .find(|(i, _)| *i == active)
+            .map(|(_, r)| *r)
+            .expect("新空段应有矩形");
+        assert!(
+            blank_rect.1 >= 0.0 && blank_rect.3 <= 760.0,
+            "新空段应完整落在编辑区视口内：{blank_rect:?}（{last:?}）"
+        );
+    }
+}

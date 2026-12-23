@@ -35,8 +35,8 @@ mod yfm;
 
 pub use self::{attachment::*, diagram::*, frames::*, video::*, yfm::*};
 pub use self::{block::*, inline::*, language::*, lists::*, media::*, syntax::*, table_bar::*};
-pub use markd_ui_shared::Action;
 pub use markd_ui_shared::math::*;
+pub use markd_ui_shared::{Action, BLANK_ROW_HEIGHT};
 
 /// 这次指针事件是否归属当前 UI 层。
 ///
@@ -51,6 +51,10 @@ pub fn pointer_on_ui_layer(ui: &egui::Ui, p: Pos2) -> bool {
         .layer_id_at(p)
         .is_none_or(|layer| layer == ui.layer_id())
 }
+
+/// 引用块内边距（对齐参考网页 `blockquote{padding:13px 18px}`）。
+pub const QUOTE_PAD_X: f32 = 18.0;
+pub const QUOTE_PAD_Y: f32 = 13.0;
 
 pub struct RenderEnv<'a> {
     pub theme: &'a Theme,
@@ -70,4 +74,7 @@ pub struct RenderEnv<'a> {
     pub group_tab: usize,
     /// 代码块 / 代码组是否自动换行（全局偏好，由配置注入）。
     pub code_wrap: bool,
+    /// 引用块是否是连续引用组的第一 / 最后一行（首行加上内边距、末行加下内边距）。
+    pub quote_first: bool,
+    pub quote_last: bool,
 }

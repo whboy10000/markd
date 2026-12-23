@@ -243,7 +243,10 @@ impl eframe::App for MarkdApp {
             let panel_frame = if outline_panel_active {
                 egui::Frame::NONE
                     .fill(sidebar::outline_bg_color(&self.theme))
-                    .stroke(egui::Stroke::new(1.0, self.theme.border))
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        sidebar::outline_border_color(&self.theme),
+                    ))
                     .corner_radius(egui::CornerRadius::same(12))
                     .outer_margin(egui::Margin {
                         // 左缘贴住窗口左边（卡片左边框即窗口左缘），上/下各外移 1pt
@@ -445,11 +448,14 @@ impl eframe::App for MarkdApp {
                 let (reserve_start, reserve_end) =
                     super::jump_buttons::reserve_rects(ui.max_rect());
                 let mut guard: Option<egui::Rect> = None;
-                if self.jump_buttons.start_active() {
+                if self.config.show_jump_to_start && self.jump_buttons.start_active() {
                     guard = Some(reserve_start);
                 }
-                if self.jump_buttons.end_active() {
+                if self.config.show_jump_to_end && self.jump_buttons.end_active() {
                     guard = Some(guard.map_or(reserve_end, |g| g.union(reserve_end)));
+                }
+                for r in [self.selbar.last_bar_rect, self.selbar.last_pal_rect].into_iter().flatten() {
+                    guard = Some(guard.map_or(r, |g| g.union(r)));
                 }
                 self.editor.pointer_guard = guard;
                 self.editor.table_bar_hidden = !self.config.table_quick_bar;
@@ -474,7 +480,7 @@ impl eframe::App for MarkdApp {
                 );
                 // 右下角「回到开头」/ 右上角「前往结尾」悬浮按钮：点击后交给编辑器的
                 // 平滑滚动动画，下面两帧起由 view.rs / source_mode.rs 逐帧推进。
-                let jump = super::jump_buttons::show_jump_buttons(
+                let (jump, jump_prefs_changed) = super::jump_buttons::show_jump_buttons(
                     ui,
                     ui.max_rect(),
                     super::jump_buttons::ScrollInfo {
@@ -483,8 +489,13 @@ impl eframe::App for MarkdApp {
                         viewport_h: self.editor.scroll_viewport_h,
                     },
                     &self.theme,
+                    &mut self.config.show_jump_to_start,
+                    &mut self.config.show_jump_to_end,
                     &mut self.jump_buttons,
                 );
+                if jump_prefs_changed {
+                    self.config.save();
+                }
                 if jump.to_start {
                     self.editor.scroll_to_top_req = true;
                 }
@@ -669,6 +680,19 @@ impl eframe::App for MarkdApp {
                     // Mermaid 块右上「编辑」：打开 Mermaid 工作室编辑态继续改。
                     self.open_mermaid_dialog_for(i);
                 }
+                Action::LiveTableSource(i, src) => {
+                    if matches!(
+                        self.doc.blocks.get(i),
+                        Some(crate::ast::Block::Diagram {
+                            kind: crate::ast::DiagramKind::LiveTable,
+                            ..
+                        })
+                    ) {
+                        self.doc.record();
+                        self.doc.edit_block(i, &src);
+                        self.on_changed();
+                    }
+                }
                 Action::AskDeleteBlock(i) => {
                     // 请求删除代码块：弹确认窗，确定才真正删除（取消不删）。
                     self.code_delete_confirm = Some(i);
@@ -677,7 +701,10 @@ impl eframe::App for MarkdApp {
                     self.open_yfm_modal(&ctx);
                 }
                 Action::RemoveFrontMatter(i) => {
-                    if matches!(self.doc.blocks.get(i), Some(crate::ast::Block::FrontMatter { .. })) {
+                    if matches!(
+                        self.doc.blocks.get(i),
+                        Some(crate::ast::Block::FrontMatter { .. })
+                    ) {
                         self.doc.record();
                         if self.doc.blocks.len() > 1 {
                             self.doc.remove_block(i);
@@ -957,6 +984,7 @@ impl eframe::App for MarkdApp {
                 self.table_delete_confirm = None;
             }
         }
+        self.selection_bar_overlay(&ctx);
         self.show_toast(&ctx);
         self.workspace_context_menu(&ctx);
         self.workspace_upload_window(&ctx);

@@ -681,7 +681,10 @@ fn appearance_tab_has_theme_accent_and_compact_rows() {
         "用于选中态、开关与主要按钮。",
         "减小按钮间距，一屏显示更多工具。",
     ] {
-        assert!(ts.iter().any(|t| t == desc), "外观页缺少说明「{desc}」：{ts:?}");
+        assert!(
+            ts.iter().any(|t| t == desc),
+            "外观页缺少说明「{desc}」：{ts:?}"
+        );
     }
     assert!(
         !ts.iter().any(|t| t == "自定义颜色"),
@@ -746,16 +749,20 @@ fn appearance_accent_dots_write_color_override() {
         .iter()
         .filter_map(|cs| match &cs.shape {
             egui::Shape::Mesh(m) if m.vertices.len() == 29 => {
-                let r = egui::Rect::from_points(
-                    &m.vertices.iter().map(|v| v.pos).collect::<Vec<_>>(),
-                );
+                let r =
+                    egui::Rect::from_points(&m.vertices.iter().map(|v| v.pos).collect::<Vec<_>>());
                 Some(r.center())
             }
             _ => None,
         })
         .collect();
     centers.sort_by(|a, b| a.x.total_cmp(&b.x));
-    assert_eq!(centers.len(), 6, "应画出 6 个强调色圆点，实际 {}", centers.len());
+    assert_eq!(
+        centers.len(),
+        6,
+        "应画出 6 个强调色圆点，实际 {}",
+        centers.len()
+    );
     assert!(
         centers.windows(2).all(|w| (w[1].y - w[0].y).abs() < 0.1),
         "六个圆点应在同一行：{centers:?}"
@@ -1609,7 +1616,10 @@ fn heading_page_tabs_stepper_and_reset_update_config() {
     let cur = h.idle(&mut s, &mut cfg, 2);
     let ts = texts(&cur);
     assert!(ts.iter().any(|t| t == "H2 · 二级标题"), "{ts:?}");
-    assert!(ts.iter().any(|t| t == "二级标题 · Markd Heading 2"), "{ts:?}");
+    assert!(
+        ts.iter().any(|t| t == "二级标题 · Markd Heading 2"),
+        "{ts:?}"
+    );
     assert_eq!(cfg.heading_styles[1].size, 21.0);
 
     // 点「px」左侧的 + 按钮：字号 +0.5。
@@ -1617,8 +1627,18 @@ fn heading_page_tabs_stepper_and_reset_update_config() {
     let plus = px + egui::vec2(-18.0, 6.0);
     let ev = vec![
         egui::Event::PointerMoved(plus),
-        egui::Event::PointerButton { pos: plus, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
-        egui::Event::PointerButton { pos: plus, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() },
+        egui::Event::PointerButton {
+            pos: plus,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos: plus,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
     ];
     h.frame(&mut s, &mut cfg, ev);
     h.idle(&mut s, &mut cfg, 2);
@@ -1667,7 +1687,10 @@ fn paragraph_page_renders_groups_controls_and_preview() {
         "中",
         "Aa",
     ] {
-        assert!(ts.iter().any(|t| t == expected), "段落页应显示「{expected}」：{ts:?}");
+        assert!(
+            ts.iter().any(|t| t == expected),
+            "段落页应显示「{expected}」：{ts:?}"
+        );
     }
 }
 
@@ -1704,11 +1727,7 @@ fn paragraph_controls_update_config_and_reset() {
     assert_eq!(cfg.paragraph.size, 16.0, "点 + 后段落字号应加 0.5");
 
     // 字形按钮逐个切换。
-    for (label, check) in [
-        ("加粗", 0u8),
-        ("下划线", 1u8),
-        ("斜体", 2u8),
-    ] {
+    for (label, check) in [("加粗", 0u8), ("下划线", 1u8), ("斜体", 2u8)] {
         let cur = h.idle(&mut s, &mut cfg, 1);
         let ev = click_at(&cur, label);
         h.frame(&mut s, &mut cfg, ev);
@@ -1800,7 +1819,6 @@ fn heading_font_dropdown_writes_config() {
     assert_eq!(cfg.heading_styles[0].cjk, "宋体");
 }
 
-
 /// 「个性化」页三个数值项：收进同一张分组卡片，用加减步进器并收紧行距。
 #[test]
 fn personalize_uses_compact_plus_minus_steppers() {
@@ -1811,14 +1829,34 @@ fn personalize_uses_compact_plus_minus_steppers() {
     let mut h = Frames::new();
     let before = h.idle(&mut s, &mut cfg, 3);
     let ts = texts(&before);
-    for want in ["界面缩放", "1.00", "文件栏宽度", "189", "大纲宽度", "302", "倍", "pt"] {
-        assert!(ts.iter().any(|t| t == want), "个性化页缺少「{want}」：{ts:?}");
+    for want in [
+        "界面缩放",
+        "1.00",
+        "文件栏宽度",
+        "189",
+        "大纲宽度",
+        "302",
+        "倍",
+        "pt",
+    ] {
+        assert!(
+            ts.iter().any(|t| t == want),
+            "个性化页缺少「{want}」：{ts:?}"
+        );
     }
     let y1 = find_y(&before, "界面缩放").expect("界面缩放");
     let y2 = find_y(&before, "文件栏宽度").expect("文件栏宽度");
     let y3 = find_y(&before, "大纲宽度").expect("大纲宽度");
-    assert!(y2 - y1 < 62.0, "三行应比普通设置行更紧凑，实测 {:.1}", y2 - y1);
-    assert!(y3 - y2 < 62.0, "三行应比普通设置行更紧凑，实测 {:.1}", y3 - y2);
+    assert!(
+        y2 - y1 < 62.0,
+        "三行应比普通设置行更紧凑，实测 {:.1}",
+        y2 - y1
+    );
+    assert!(
+        y3 - y2 < 62.0,
+        "三行应比普通设置行更紧凑，实测 {:.1}",
+        y3 - y2
+    );
 
     // 「倍」左侧的 +：界面缩放 1.00 → 1.05。
     let unit = find_pos(&before, "倍").expect("倍单位");
@@ -1840,7 +1878,11 @@ fn personalize_uses_compact_plus_minus_steppers() {
     ];
     h.frame(&mut s, &mut cfg, ev);
     h.idle(&mut s, &mut cfg, 2);
-    assert!((cfg.ui_scale - 1.05).abs() < 0.001, "点 + 后应变为 1.05，实测 {}", cfg.ui_scale);
+    assert!(
+        (cfg.ui_scale - 1.05).abs() < 0.001,
+        "点 + 后应变为 1.05，实测 {}",
+        cfg.ui_scale
+    );
 
     // 文件栏宽度那行「pt」左侧的 −：189 → 179。
     let cur = h.idle(&mut s, &mut cfg, 1);
@@ -1863,5 +1905,9 @@ fn personalize_uses_compact_plus_minus_steppers() {
     ];
     h.frame(&mut s, &mut cfg, ev);
     h.idle(&mut s, &mut cfg, 2);
-    assert!((cfg.sidebar_width - 179.0).abs() < 0.001, "点 − 后应变为 179，实测 {}", cfg.sidebar_width);
+    assert!(
+        (cfg.sidebar_width - 179.0).abs() < 0.001,
+        "点 − 后应变为 179，实测 {}",
+        cfg.sidebar_width
+    );
 }

@@ -129,6 +129,13 @@ pub struct EditorState {
     /// 最近一次有效选区：(块下标, 起, 止)。点工具条按钮时编辑框已经失焦、`sel` 被清空，
     /// 加粗/斜体/行内代码这些按钮靠它才能作用在刚选中的文字上。
     pub last_sel: Option<(usize, usize, usize)>,
+    /// 当前选区在屏幕上的定位矩形（选中文字快捷工具栏的锚点）。
+    /// 由编辑视图每帧根据块矩形与选区状态更新，没有选区时为 `None`。
+    pub selbar_anchor: Option<egui::Rect>,
+    /// 锚点所属的选区起点块，避免跨块选择切换时沿用旧锚点。
+    pub selbar_anchor_block: Option<usize>,
+    /// 本次拖选的按下起点：用来把快捷栏锚在选区中点的上方。
+    pub selbar_drag_start: Option<egui::Pos2>,
     /// 终端持有键盘焦点时置 true：编辑区不渲染可编辑控件，避免把焦点抢回来。
     pub read_only: bool,
     /// 本帧是否点击了某个块（app 用它把焦点从终端交还给编辑区）。

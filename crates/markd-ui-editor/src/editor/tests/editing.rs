@@ -746,5 +746,8 @@ fn front_matter_edit_shows_permanent_header() {
             "元数据卡片应常驻「{label}」：{texts:?}"
         );
     }
-    assert!(!texts.iter().any(|t| t == "yaml"), "不再画旧代码块 yaml 功能栏");
+    assert!(
+        !texts.iter().any(|t| t == "yaml"),
+        "不再画旧代码块 yaml 功能栏"
+    );
 }

@@ -223,10 +223,7 @@ fn blank_click_on_existing_blank_line_activates_it() {
         .last_block_rects
         .iter()
         .find(|(i, _)| *i == blank_idx)
-        .map(|(_, r)| egui::Rect::from_min_max(
-            egui::pos2(r.0, r.1),
-            egui::pos2(r.2, r.3),
-        ))
+        .map(|(_, r)| egui::Rect::from_min_max(egui::pos2(r.0, r.1), egui::pos2(r.2, r.3)))
         .expect("空行块应有布局矩形");
     let len = doc.blocks.len();
     click_blank(
@@ -612,8 +609,9 @@ fn blank_active_line_draws_caret_line_marker() {
         vec![],
     );
     let has_marker = shapes.iter().any(|cs| match &cs.shape {
-        egui::Shape::Circle(c) => (c.radius - 2.6).abs() < 0.1
-            && c.fill == render::table_palette(&theme).primary,
+        egui::Shape::Circle(c) => {
+            (c.radius - 2.6).abs() < 0.1 && c.fill == render::table_palette(&theme).primary
+        }
         _ => false,
     });
     assert!(has_marker, "空白编辑区当前行左侧应绘制主色小圆点标记");
@@ -675,10 +673,7 @@ fn blank_marker_stays_on_latest_line_after_clicking_previous_line() {
         .last_block_rects
         .iter()
         .find(|(i, _)| *i == 0)
-        .map(|(_, (l, t, r, b))| egui::Rect::from_min_max(
-            egui::pos2(*l, *t),
-            egui::pos2(*r, *b),
-        ))
+        .map(|(_, (l, t, r, b))| egui::Rect::from_min_max(egui::pos2(*l, *t), egui::pos2(*r, *b)))
         .expect("上一行应有布局矩形");
     let pos = egui::pos2(prev_rect.left() + 120.0, prev_rect.center().y);
     run_editor_frame(
@@ -721,7 +716,10 @@ fn blank_marker_stays_on_latest_line_after_clicking_previous_line() {
         &mut actions,
         vec![],
     );
-    assert!(state.active < latest || state.active == 0, "点击上一行后 active 应离开最新行");
+    assert!(
+        state.active < latest || state.active == 0,
+        "点击上一行后 active 应离开最新行"
+    );
     assert_eq!(
         state.blank_marker,
         Some(latest),
@@ -738,8 +736,9 @@ fn blank_marker_stays_on_latest_line_after_clicking_previous_line() {
         vec![],
     );
     let marker_y = shapes.iter().find_map(|cs| match &cs.shape {
-        egui::Shape::Circle(c) if (c.radius - 2.6).abs() < 0.1
-            && c.fill == render::table_palette(&theme).primary => {
+        egui::Shape::Circle(c)
+            if (c.radius - 2.6).abs() < 0.1 && c.fill == render::table_palette(&theme).primary =>
+        {
             Some(c.center.y)
         }
         _ => None,
@@ -781,9 +780,7 @@ fn blank_marker_can_be_hidden_by_setting() {
     let marker_color = render::table_palette(&theme).primary;
     let has_marker = |shapes: &[egui::epaint::ClippedShape]| {
         shapes.iter().any(|cs| match &cs.shape {
-            egui::Shape::Circle(c) => {
-                (c.radius - 2.6).abs() < 0.1 && c.fill == marker_color
-            }
+            egui::Shape::Circle(c) => (c.radius - 2.6).abs() < 0.1 && c.fill == marker_color,
             _ => false,
         })
     };

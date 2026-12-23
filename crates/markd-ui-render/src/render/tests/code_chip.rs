@@ -249,6 +249,8 @@ fn heading_style_is_consumed_by_rendering() {
                     folded: &folded,
                     group_tab: 0,
                     code_wrap: false,
+                    quote_first: true,
+                    quote_last: true,
                 };
                 for (i, b) in blocks.iter().enumerate() {
                     let _ = render_block(ui, i, b, &mut env, false);
@@ -276,7 +278,11 @@ fn heading_style_is_consumed_by_rendering() {
             })
         })
         .expect("标题文本应被渲染");
-    assert_eq!(galley.job.halign, egui::Align::Center, "对齐应进入 LayoutJob");
+    assert_eq!(
+        galley.job.halign,
+        egui::Align::Center,
+        "对齐应进入 LayoutJob"
+    );
     let sec = galley
         .job
         .sections
@@ -340,6 +346,8 @@ fn paragraph_style_is_consumed_by_rendering() {
                     folded: &folded,
                     group_tab: 0,
                     code_wrap: false,
+                    quote_first: true,
+                    quote_last: true,
                 };
                 for (i, b) in blocks.iter().enumerate() {
                     let _ = render_block(ui, i, b, &mut env, false);
@@ -352,7 +360,9 @@ fn paragraph_style_is_consumed_by_rendering() {
         .shapes
         .iter()
         .find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text().contains("正文段落") => Some(t.galley.clone()),
+            egui::Shape::Text(t) if t.galley.text().contains("正文段落") => {
+                Some(t.galley.clone())
+            }
             egui::Shape::Vec(v) => v.iter().find_map(|s| match s {
                 egui::Shape::Text(t) if t.galley.text().contains("正文段落") => {
                     Some(t.galley.clone())
@@ -362,7 +372,11 @@ fn paragraph_style_is_consumed_by_rendering() {
             _ => None,
         })
         .expect("段落文本应被渲染");
-    assert_eq!(galley.job.halign, egui::Align::Center, "对齐应进入 LayoutJob");
+    assert_eq!(
+        galley.job.halign,
+        egui::Align::Center,
+        "对齐应进入 LayoutJob"
+    );
     let sec = galley
         .job
         .sections

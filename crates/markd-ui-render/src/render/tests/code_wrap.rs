@@ -69,6 +69,8 @@ fn render_frame(
                     folded,
                     group_tab: 0,
                     code_wrap,
+                    quote_first: true,
+                    quote_last: true,
                 };
                 let _ = render_block(ui, 0, block, &mut env, false);
             });
@@ -384,6 +386,8 @@ fn code_group_wrap_button_and_layout_follow_preference() {
                     folded: &empty,
                     group_tab: 1,
                     code_wrap: true,
+                    quote_first: true,
+                    quote_last: true,
                 };
                 let _ = render_block(ui, 0, &block, &mut env, false);
             });

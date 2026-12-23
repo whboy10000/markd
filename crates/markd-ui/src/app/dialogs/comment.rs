@@ -90,7 +90,10 @@ pub(crate) enum CommentTarget {
 
 impl CommentTarget {
     fn can_add(&self) -> bool {
-        matches!(self, CommentTarget::Selection { .. } | CommentTarget::Caret { .. })
+        matches!(
+            self,
+            CommentTarget::Selection { .. } | CommentTarget::Caret { .. }
+        )
     }
 }
 
@@ -342,7 +345,10 @@ fn pin_context(buf: &str, spans: &[SpanRaw], target_open: usize) -> String {
     let bchars: Vec<char> = before.chars().collect();
     let achars: Vec<char> = after.chars().collect();
     let b = if bchars.len() > 26 {
-        format!("…{}", bchars[bchars.len() - 26..].iter().collect::<String>())
+        format!(
+            "…{}",
+            bchars[bchars.len() - 26..].iter().collect::<String>()
+        )
     } else {
         before
     };
@@ -605,14 +611,11 @@ impl MarkdApp {
         };
 
         // 2) 编辑态选区：优先 sel，其次最近一次有效选区 last_sel。
-        let edit_sel = st
-            .sel
-            .filter(|(a, z)| z > a)
-            .or_else(|| {
-                st.last_sel
-                    .filter(|(blk, a, z)| *blk == active && z > a)
-                    .map(|(_, a, z)| (a, z))
-            });
+        let edit_sel = st.sel.filter(|(a, z)| z > a).or_else(|| {
+            st.last_sel
+                .filter(|(blk, a, z)| *blk == active && z > a)
+                .map(|(_, a, z)| (a, z))
+        });
         if let Some((a, z)) = edit_sel {
             if !comment_block_supported(b) {
                 return CommentTarget::Blocked {
@@ -659,10 +662,7 @@ impl MarkdApp {
                 reason: "光标位于已有批注中，请移动到正文中的其他位置。".to_string(),
             };
         }
-        CommentTarget::Caret {
-            block: active,
-            pos,
-        }
+        CommentTarget::Caret { block: active, pos }
     }
 
     /// 根据当前目标重新捕获一次（新增批注后目标会变成新标记之后的插入点）。
@@ -738,7 +738,10 @@ impl MarkdApp {
                 (block, new_buf, pos + open_len + 7, pos, 0usize)
             }
             _ => {
-                self.notify(ctx, "请先在正文中选中文字，或将光标放到要批注的位置".to_string());
+                self.notify(
+                    ctx,
+                    "请先在正文中选中文字，或将光标放到要批注的位置".to_string(),
+                );
                 return;
             }
         };
@@ -779,12 +782,8 @@ impl MarkdApp {
         };
         let buf = crate::editor::block_buffer(b);
         let chars = chars_of(&buf);
-        let new_open = canonical_open_tag(
-            &entry.id,
-            &note,
-            &entry.tag,
-            entry.kind == CommentKind::Pin,
-        );
+        let new_open =
+            canonical_open_tag(&entry.id, &note, &entry.tag, entry.kind == CommentKind::Pin);
         let old_len = entry.open_end.saturating_sub(entry.open_start);
         let new_len = new_open.chars().count();
         let mut new_buf = String::new();
@@ -832,8 +831,7 @@ impl MarkdApp {
         new_buf.extend(chars[entry.full_end..].iter());
         let new_len = new_buf.chars().count();
         let old_len = chars.len();
-        let caret_after = current_single_caret(&self.editor, entry.block)
-            .map(|p| p.min(new_len));
+        let caret_after = current_single_caret(&self.editor, entry.block).map(|p| p.min(new_len));
         write_block_buffer(
             &mut self.doc,
             entry.block,
@@ -868,7 +866,10 @@ impl MarkdApp {
         self.comment_dialog.open = false;
         self.comment_dialog.editing = None;
         let (a, z) = match entry.kind {
-            CommentKind::Quote => (entry.inner_start, entry.inner_end.max(entry.inner_start + 1)),
+            CommentKind::Quote => (
+                entry.inner_start,
+                entry.inner_end.max(entry.inner_start + 1),
+            ),
             CommentKind::Pin => (entry.open_start, entry.full_end),
         };
         self.editor.active = entry.block;
@@ -912,10 +913,7 @@ fn shift_target_after_edit(
     };
     match target {
         CommentTarget::Selection {
-            block: tb,
-            a,
-            z,
-            ..
+            block: tb, a, z, ..
         } if *tb == block => {
             *a = shift(*a);
             *z = shift(*z).max(*a);
@@ -932,7 +930,12 @@ fn shift_target_after_edit(
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_unmultiplied(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()), f(a.a(), b.a()))
+    Color32::from_rgba_unmultiplied(
+        f(a.r(), b.r()),
+        f(a.g(), b.g()),
+        f(a.b(), b.b()),
+        f(a.a(), b.a()),
+    )
 }
 
 fn bold_font(size: f32) -> egui::FontId {
@@ -1243,7 +1246,8 @@ fn paint_square_icon_button(
     };
     let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(14.0, 14.0));
     paint_cm_icon(p, icon_rect, icon, color);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 /// 定制圆角输入框：底/边由自绘负责，TextEdit 透明无边框；聚焦时套主题色光圈。
@@ -1283,7 +1287,11 @@ fn comment_textarea(
             .desired_rows(rows)
             .font(mono_font(font_size))
             .text_color(text_color)
-            .hint_text(egui::RichText::new(hint).color(hint_color).font(mono_font(font_size))),
+            .hint_text(
+                egui::RichText::new(hint)
+                    .color(hint_color)
+                    .font(mono_font(font_size)),
+            ),
     );
     let focus = resp.has_focus();
     let p = ui.painter();
@@ -1408,12 +1416,7 @@ impl MarkdApp {
         );
         let close_id = ui.make_persistent_id("cm_modal_close");
         let close_resp = ui.interact(close_rect, close_id, Sense::click());
-        paint_close_button(
-            ui.painter(),
-            close_rect,
-            pal,
-            close_resp.hovered(),
-        );
+        paint_close_button(ui.painter(), close_rect, pal, close_resp.hovered());
         if close_resp.clicked() {
             *action = CmAction::Close;
         }
@@ -1434,10 +1437,7 @@ impl MarkdApp {
         // 底部：顶部分隔线 + 左侧定位提示 + 右侧「关闭」。
         let y0 = ui.cursor().top();
         ui.painter().line_segment(
-            [
-                egui::pos2(cols.left(), y0),
-                egui::pos2(cols.right(), y0),
-            ],
+            [egui::pos2(cols.left(), y0), egui::pos2(cols.right(), y0)],
             egui::Stroke::new(1.0, pal.line),
         );
         ui.add_space(14.0);
@@ -1580,14 +1580,7 @@ impl MarkdApp {
                 for (i, entry) in comments.iter().enumerate() {
                     let selected = focus_id.as_deref() == Some(entry.id.as_str());
                     let is_editing = editing.as_deref() == Some(entry.id.as_str());
-                    let inner_action = self.comment_card_ui(
-                        ui,
-                        entry,
-                        i,
-                        is_editing,
-                        pal,
-                        action,
-                    );
+                    let inner_action = self.comment_card_ui(ui, entry, i, is_editing, pal, action);
                     if let Some(rect) = inner_action.rect
                         && selected
                         && scroll_focus
@@ -1686,7 +1679,8 @@ impl MarkdApp {
             );
             let btn_top = head.center().y - 11.5;
             let bx = head.right() - actions_w;
-            let jump_rect = egui::Rect::from_min_size(egui::pos2(bx, btn_top), egui::vec2(23.0, 23.0));
+            let jump_rect =
+                egui::Rect::from_min_size(egui::pos2(bx, btn_top), egui::vec2(23.0, 23.0));
             let edit_rect =
                 egui::Rect::from_min_size(egui::pos2(bx + 24.0, btn_top), egui::vec2(23.0, 23.0));
             let del_rect =
@@ -1745,10 +1739,8 @@ impl MarkdApp {
                 let save_key = resp.has_focus()
                     && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
                 ui.add_space(8.0);
-                let (row, _) = ui.allocate_exact_size(
-                    egui::vec2(content_w.max(120.0), 27.0),
-                    Sense::hover(),
-                );
+                let (row, _) =
+                    ui.allocate_exact_size(egui::vec2(content_w.max(120.0), 27.0), Sense::hover());
                 let save_rect = egui::Rect::from_min_size(
                     egui::pos2(row.right() - 56.0, row.top()),
                     egui::vec2(56.0, 27.0),
@@ -1757,9 +1749,9 @@ impl MarkdApp {
                     egui::pos2(save_rect.left() - 8.0 - 52.0, row.top()),
                     egui::vec2(52.0, 27.0),
                 );
-                let cancel = paint_action_button(ui, cancel_rect, "取消", false, true, pal).clicked();
-                let save =
-                    paint_action_button(ui, save_rect, "保存", true, true, pal).clicked();
+                let cancel =
+                    paint_action_button(ui, cancel_rect, "取消", false, true, pal).clicked();
+                let save = paint_action_button(ui, save_rect, "保存", true, true, pal).clicked();
                 if save || save_key {
                     inner_action = CmAction::SaveEdit(entry.id.clone());
                 } else if cancel {
@@ -1797,19 +1789,10 @@ impl MarkdApp {
                 };
                 let qw = (content_w - 16.0).max(60.0);
                 let q = clamp_lines(ui.painter(), &entry.quote, 11.0, qw, 17.6, 2);
-                let g = layout_text(
-                    ui.painter(),
-                    &q,
-                    mono_font(11.0),
-                    txt,
-                    qw,
-                    17.6,
-                );
+                let g = layout_text(ui.painter(), &q, mono_font(11.0), txt, qw, 17.6);
                 let qh = g.size().y + 10.0;
-                let (qrect, _) = ui.allocate_exact_size(
-                    egui::vec2(content_w.max(120.0), qh),
-                    Sense::hover(),
-                );
+                let (qrect, _) =
+                    ui.allocate_exact_size(egui::vec2(content_w.max(120.0), qh), Sense::hover());
                 let p = ui.painter();
                 p.rect_filled(
                     qrect,
@@ -1826,11 +1809,7 @@ impl MarkdApp {
                     0.0,
                     bar,
                 );
-                p.galley(
-                    egui::pos2(qrect.left() + 8.0, qrect.top() + 5.0),
-                    g,
-                    txt,
-                );
+                p.galley(egui::pos2(qrect.left() + 8.0, qrect.top() + 5.0), g, txt);
 
                 ui.add_space(7.0);
                 let tw = content_w.max(120.0);
@@ -1843,10 +1822,8 @@ impl MarkdApp {
                     19.8,
                 );
                 let tsize = tg.size();
-                let (trect, _) = ui.allocate_exact_size(
-                    egui::vec2(tw, tsize.y.max(18.0)),
-                    Sense::hover(),
-                );
+                let (trect, _) =
+                    ui.allocate_exact_size(egui::vec2(tw, tsize.y.max(18.0)), Sense::hover());
                 ui.painter().galley(trect.left_top(), tg, pal.ink);
             }
         });
@@ -1854,8 +1831,7 @@ impl MarkdApp {
         let rect = frame_resp.response.rect;
         // 悬停 / 选中态：覆盖一层强调色描边与柔和光圈。
         let pointer = ui.ctx().pointer_hover_pos();
-        let hovered = pointer.is_some_and(|p| rect.contains(p))
-            && ui.rect_contains_pointer(rect);
+        let hovered = pointer.is_some_and(|p| rect.contains(p)) && ui.rect_contains_pointer(rect);
         let p = ui.painter();
         if selected {
             paint_crisp_rounded_stroke(p, rect, 12, 1.5, pal.primary.gamma_multiply(0.85));
@@ -1955,12 +1931,9 @@ impl MarkdApp {
                 0u8,
                 "caret",
             ),
-            CommentTarget::Info { reason } => (
-                "正在查看已有批注".to_string(),
-                reason.clone(),
-                0u8,
-                "caret",
-            ),
+            CommentTarget::Info { reason } => {
+                ("正在查看已有批注".to_string(), reason.clone(), 0u8, "caret")
+            }
             CommentTarget::Blocked { reason } => (
                 "此位置暂不能添加批注".to_string(),
                 reason.clone(),
@@ -1988,8 +1961,7 @@ impl MarkdApp {
         let body_h = body_g.size().y;
         let inner_h = (25.0_f32).max(14.0 + 3.0 + body_h);
         let box_h = inner_h + 18.0;
-        let (tbox, _) =
-            child.allocate_exact_size(egui::vec2(inner_w, box_h), Sense::hover());
+        let (tbox, _) = child.allocate_exact_size(egui::vec2(inner_w, box_h), Sense::hover());
         {
             let p = child.painter();
             let (bg, border, icon_color, title_color) = match tone {
@@ -2079,9 +2051,9 @@ impl MarkdApp {
 
         // 渐变主按钮：目标不可用时置灰。
         let enabled = target.can_add();
-        let (brect, _) =
-            child.allocate_exact_size(egui::vec2(inner_w, 37.0), Sense::hover());
-        let clicked = paint_action_button(&mut child, brect, "添加批注", true, enabled, pal).clicked();
+        let (brect, _) = child.allocate_exact_size(egui::vec2(inner_w, 37.0), Sense::hover());
+        let clicked =
+            paint_action_button(&mut child, brect, "添加批注", true, enabled, pal).clicked();
         if (clicked || submit_key) && enabled {
             *action = CmAction::Add;
         }

@@ -10,14 +10,29 @@ const MATH_PAD: f32 = 1.0;
 pub const BOOKMARK_SLOT_CHAR: char = '\u{E3F1}';
 /// 书签槽位在行内占的宽度（px）：18px 标记 + 左右各 3px 呼吸位。
 pub const BOOKMARK_SLOT_WIDTH: f32 = 24.0;
+/// 0.1px 透明占位字在 epaint 里的实际推进量：字号太小会被栅格层按像素取整到 2px。
+/// 以前按 0.05 估算，两个相邻书签的槽位只有 26px 且标记矩形把间距算到前一个字上，
+/// 结果两个 18px 标记负 3px 叠在一起。
+const BOOKMARK_TINY_ADVANCE: f32 = 2.0;
+/// 段首书签前垫一个透明零宽字，让书签占位段不是整段第一个字形——
+/// epaint 不会给段落首字形加 `extra_letter_spacing`，否则段首书签只剩 2px 宽。
+const BOOKMARK_SLOT_PAD_CHAR: char = '\u{200B}';
 
-/// 渲染态书签槽位格式：0.1px 透明字，额外字距把总宽撑到 24px。
+/// 渲染态书签槽位格式：0.1px 透明字 + 字距，占位段总宽 = 24px。
 /// 字号极小所以不会撑高行距（与公式占位同一口径）。
 pub fn bookmark_slot_placeholder_format() -> TextFormat {
     TextFormat {
         font_id: FontId::new(0.1, FontFamily::Proportional),
         color: Color32::TRANSPARENT,
-        extra_letter_spacing: BOOKMARK_SLOT_WIDTH - 0.05,
+        extra_letter_spacing: (BOOKMARK_SLOT_WIDTH - BOOKMARK_TINY_ADVANCE).max(0.0),
+        ..Default::default()
+    }
+}
+
+fn bookmark_slot_pad_format() -> TextFormat {
+    TextFormat {
+        font_id: FontId::new(0.1, FontFamily::Proportional),
+        color: Color32::TRANSPARENT,
         ..Default::default()
     }
 }
@@ -32,9 +47,9 @@ pub fn bookmark_slot_tag_format(tag: &str) -> TextFormat {
         color: Color32::TRANSPARENT,
         ..Default::default()
     };
-    // epaint 的 extra_letter_spacing 加在段内每个字符前（含第一个），
-    // 总推进量 = n·(unit + spacing)；取 unit≈0.05 让总宽≈24px。
-    f.extra_letter_spacing = (BOOKMARK_SLOT_WIDTH / n - 0.05).max(0.0);
+    // 每个 0.1px 透明字实际推进 2px，n 个字符天然占 2n px（比 24px 宽得多）；
+    // 用负字距把总推进量压回 24px：n·(2 + spacing) = BOOKMARK_SLOT_WIDTH。
+    f.extra_letter_spacing = BOOKMARK_SLOT_WIDTH / n - BOOKMARK_TINY_ADVANCE;
     f
 }
 
@@ -390,15 +405,17 @@ pub fn append_inline(
             job.append(&format!("[{}]", id), 0.0, f);
         }
         Inline::Span { tag, content } => {
-            // 内嵌 HTML：`<span style="color:red; font-size:18px">` 就地换颜色与字号，
-            // 认不出的属性沿用外层样式（读取是纯函数，定值测过）。标签本身不占字符位，
-            // 与 `collect_link_ranges` 的计数口径一致。
+            // 内嵌 HTML：`<span style="color:red; background:#fde68a; font-size:18px">`
+            // 就地换颜色、背景与字号，认不出的属性沿用外层样式（读取是纯函数，
+            // 定值测过）。标签本身不占字符位，与 `collect_link_ranges` 的计数口径一致。
             let st = crate::html_style::style_of(tag, size);
             let size = st.font_size_px.unwrap_or(size);
             let color = st
                 .color
                 .map(|[r, g, b]| Color32::from_rgb(r, g, b))
                 .unwrap_or(color);
+            let bg = st.background.map(|[r, g, b]| Color32::from_rgb(r, g, b));
+            let sec_start = job.sections.len();
             for x in content {
                 append_inline(
                     job,
@@ -415,6 +432,19 @@ pub fn append_inline(
                     math.as_deref_mut(),
                 );
             }
+            if let Some(bg) = bg {
+                let lum = 0.299 * bg.r() as f32 + 0.587 * bg.g() as f32 + 0.114 * bg.b() as f32;
+                let fg = if lum < 140.0 {
+                    Color32::from_rgb(0xf8, 0xfa, 0xfc)
+                } else {
+                    Color32::from_rgb(0x1f, 0x29, 0x37)
+                };
+                let start = sec_start.min(job.sections.len());
+                for sec in &mut job.sections[start..] {
+                    sec.format.background = bg;
+                    sec.format.color = fg;
+                }
+            }
         }
         // 显式锚点只是跳转落点：导出时原样写回源码，渲染态不占字符位。
         // 书签例外：留一个 24px 透明槽位，后面由 draw_bookmark_markers 叠画主题强调色标记。
@@ -423,6 +453,13 @@ pub fn append_inline(
                 .iter()
                 .any(|id| crate::anchor::is_bookmark_id(id))
             {
+                if job.text.is_empty() || job.text.ends_with('\n') {
+                    job.append(
+                        &BOOKMARK_SLOT_PAD_CHAR.to_string(),
+                        0.0,
+                        bookmark_slot_pad_format(),
+                    );
+                }
                 job.append(
                     &BOOKMARK_SLOT_CHAR.to_string(),
                     0.0,
@@ -588,8 +625,14 @@ pub fn inline_job(
     // 在光标进入其内部时露出这一对标记（部分源码模式），方便看清哪些字加了
     // 格式、哪些没加、以及标记落点。
     let mut lone: Vec<usize> = Vec::new();
-    // 所有反引号位置，用于判断光标是否落在某个行内代码内部。
-    let mut tick: Vec<usize> = Vec::new();
+    // 每个反引号 run 起始处的长度（连续 n 个反引号是一组定界符）。
+    let mut tick_run_len: Vec<usize> = vec![0; chars.len()];
+    // 成对的行内代码反引号 run 起止位置（开、闭 run 的起始下标）。
+    let mut tick_pairs: Vec<(usize, usize)> = Vec::new();
+    // 没有同长度闭合串的落单反引号 run。
+    let mut tick_lone: Vec<usize> = Vec::new();
+    // 夹在一对同长度反引号之间、作为代码正文出现的不同长度反引号 run。
+    let mut tick_content: Vec<usize> = Vec::new();
     // 成对加粗 run 的起始下标（每两个一组：开标记、闭标记）。
     let bold_runs: Vec<usize>;
     // 成对 `<em>` / `</em>` 的起始下标（同样两两一组）。斜体按钮写的就是这套
@@ -606,6 +649,7 @@ pub fn inline_job(
         let mut tilde: Vec<usize> = Vec::new();
         let mut eq: Vec<usize> = Vec::new();
         let mut em: Vec<usize> = Vec::new();
+        let mut ticks_raw: Vec<(usize, usize)> = Vec::new();
         let mut i = 0usize;
         while i < chars.len() {
             match chars[i] {
@@ -627,8 +671,10 @@ pub fn inline_job(
                     i += 2;
                 }
                 '`' => {
-                    tick.push(i);
-                    i += 1;
+                    let n = chars[i..].iter().take_while(|&&x| x == '`').count();
+                    tick_run_len[i] = n;
+                    ticks_raw.push((i, n));
+                    i += n;
                 }
                 '<' if tag_at(&chars, i, "<em>") => {
                     em.push(i);
@@ -651,7 +697,31 @@ pub fn inline_job(
         mark_lone(&bold, &mut lone);
         mark_lone(&tilde, &mut lone);
         mark_lone(&eq, &mut lone);
-        mark_lone(&tick, &mut lone);
+        // 反引号定界符必须「同长度」配对：``a`b`` 的开闭都是双反引号，
+        // 中间那个单反引号只是代码正文。找不到同长度闭合串的 run 落单当普通文字。
+        let mut used = vec![false; ticks_raw.len()];
+        for idx in 0..ticks_raw.len() {
+            if used[idx] {
+                continue;
+            }
+            let (start, len) = ticks_raw[idx];
+            if let Some(j) = (idx + 1..ticks_raw.len()).find(|&j| !used[j] && ticks_raw[j].1 == len)
+            {
+                used[idx] = true;
+                // 开闭之间长度不同的反引号 run 是代码正文，不参与定界符配对，
+                // 渲染时也不能切换 `code` 状态。
+                for k in idx + 1..j {
+                    if !used[k] {
+                        used[k] = true;
+                        tick_content.push(ticks_raw[k].0);
+                    }
+                }
+                used[j] = true;
+                tick_pairs.push((start, ticks_raw[j].0));
+            } else {
+                tick_lone.push(start);
+            }
+        }
         bold_runs = bold;
         em_tags = em;
         strike_runs = tilde;
@@ -666,8 +736,7 @@ pub fn inline_job(
     let mut reveal_strike: Vec<usize> = Vec::new();
     let mut reveal_highlight: Vec<usize> = Vec::new();
     if let Some(c) = cursor {
-        for pair in tick.chunks_exact(2) {
-            let (a, b) = (pair[0], pair[1]);
+        for &(a, b) in &tick_pairs {
             if a < c && c <= b {
                 reveal_tick.push(a);
                 reveal_tick.push(b);
@@ -889,18 +958,30 @@ pub fn inline_job(
             continue;
         }
         if c == '`' {
-            let f = if lone.contains(&i) {
+            let n = tick_run_len.get(i).copied().unwrap_or(1).max(1);
+            if tick_content.contains(&i) {
+                // 代码正文里的反引号：按当前 code 样式原样显示，不切换状态。
+                let f = fmt_now(code, italic, bold, strike, highlight, underline);
+                for _ in 0..n {
+                    push(&mut job, c, &f);
+                }
+                i += n;
+                continue;
+            }
+            let f = if tick_lone.contains(&i) {
                 fmt_now(code, italic, bold, strike, highlight, underline)
             } else if reveal_tick.contains(&i) {
-                // 光标在代码内：这一对反引号按代码样式显示，和正文连成一片，
+                // 光标在代码内：这一组反引号按代码样式显示，和正文连成一片，
                 // 用户可以直接删改这段源码。
                 fmt_now(true, italic, bold, strike, highlight, underline)
             } else {
                 marker.clone()
             };
-            push(&mut job, c, &f);
+            for _ in 0..n {
+                push(&mut job, c, &f);
+            }
             code = !code;
-            i += 1;
+            i += n;
             continue;
         }
         if c == '*' {
@@ -963,9 +1044,7 @@ pub fn inline_job(
         if c == '['
             && !code
             && chars.get(i + 1) == Some(&'[')
-            && let Some(rel) = chars[i + 2..]
-                .windows(2)
-                .position(|w| w == [']', ']'])
+            && let Some(rel) = chars[i + 2..].windows(2).position(|w| w == [']', ']'])
         {
             let close = i + 2 + rel;
             let end = close + 1;

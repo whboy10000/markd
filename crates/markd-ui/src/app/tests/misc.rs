@@ -90,7 +90,12 @@ fn front_matter_first_line_for_empty_and_leading_blank_docs() {
         app.home = false;
         app.editor.active = app.doc.blocks.len().saturating_sub(1);
         app.execute(Command::FrontMatter, &ctx);
-        let st = app.yfm_modal.as_ref().expect("应打开元数据弹窗").state.clone();
+        let st = app
+            .yfm_modal
+            .as_ref()
+            .expect("应打开元数据弹窗")
+            .state
+            .clone();
         app.commit_yfm(&ctx, false, &st);
         assert!(
             app.doc.source().starts_with("---\ntitle: "),
@@ -125,11 +130,15 @@ fn front_matter_edit_mode_reveals_fence_lines() {
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     // 新版元数据以卡片展示，不再把 yaml 源码/围栏直接铺在编辑区。
     assert!(
-        shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == "文档元数据")),
+        shapes
+            .iter()
+            .any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == "文档元数据")),
         "Front Matter 应渲染为文档元数据卡片"
     );
     assert!(
-        !shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text().trim() == "---")),
+        !shapes
+            .iter()
+            .any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text().trim() == "---")),
         "卡片模式不该露出围栏源码"
     );
     let at = point_of_key(&shapes, "编辑", EDITOR_TOP, 0);

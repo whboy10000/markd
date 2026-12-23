@@ -374,3 +374,86 @@ fn replace_image_url_rewrites_link() {
     // 找不到旧地址时不改文档。
     assert!(!replace_image_url(&mut doc, "imgs/missing.png", "x"));
 }
+
+/// 回归：光标停在代码块里，跨块选区选中的段落夹着已有的行内代码 / 加粗，
+/// 点「行内代码」必须按所见文字精确映射回源码再包裹，并切换到被改动的段落。
+#[test]
+fn inline_code_cross_sel_maps_through_existing_markup() {
+    let mut doc = Document::new(
+        "这是把`行内代码`和**粗体**关联起来的文字\n\n```rust\nlet x = 1;\n```",
+        None,
+    );
+    let plain_len = doc.blocks[0].plain().chars().count();
+    let mut st = EditorState {
+        active: 2,
+        cross_sel: Some((0, 0, 0, plain_len)),
+        ..Default::default()
+    };
+    wrap(&mut doc, &mut st, "`", "`", true);
+    assert_eq!(
+        doc.blocks[0].source(),
+        "``这是把`行内代码`和**粗体**关联起来的文字``",
+        "夹着既有标记时也要精确包裹整段，并用双反引号避免截断"
+    );
+    assert_eq!(
+        doc.blocks[2].source(),
+        "```rust\nlet x = 1;\n```",
+        "活动代码块不能被改动"
+    );
+    assert_eq!(st.active, 0, "应用后活动块应切到被改动的段落");
+}
+
+/// 回归：跨块选区越过相邻代码块时，只给正文段落加行内代码，不能把反引号
+/// 塞进代码块正文（否则看起来普通段落跟代码块「关联」在一起了）。
+#[test]
+fn inline_code_cross_sel_skips_adjacent_code_block() {
+    let mut doc = Document::new("普通段落\n\n```rust\nlet x = 1;\n```", None);
+    let code_len = doc.blocks[2].plain().chars().count();
+    let mut st = EditorState {
+        active: 2,
+        cross_sel: Some((0, 0, 2, code_len)),
+        ..Default::default()
+    };
+    wrap(&mut doc, &mut st, "`", "`", true);
+    assert_eq!(doc.blocks[0].source(), "`普通段落`");
+    assert_eq!(
+        doc.blocks[2].source(),
+        "```rust\nlet x = 1;\n```",
+        "代码块围栏与正文都不能被行内标记改写"
+    );
+    assert_eq!(st.active, 0);
+}
+
+/// 光标停在代码块里且没有选区时点行内代码：什么都不该改（尤其不能把代码
+/// 正文包进反引号）。
+#[test]
+fn inline_code_ignores_active_code_block() {
+    let mut doc = Document::new("段落\n\n```rust\nlet x = 1;\n```", None);
+    let before = doc.source();
+    let mut st = EditorState {
+        active: 2,
+        ..Default::default()
+    };
+    wrap(&mut doc, &mut st, "`", "`", true);
+    assert_eq!(doc.source(), before, "代码块不能被行内代码包裹");
+    assert_eq!(st.active, 2);
+}
+
+/// 段落本身带反引号时整块包裹用双反引号，再点一次要能取消回原文。
+#[test]
+fn inline_code_double_ticks_toggle_whole_block() {
+    let mut doc = Document::new("这是把`行内代码`关联起来的文字", None);
+    let mut st = EditorState::default();
+    wrap(&mut doc, &mut st, "`", "`", true);
+    assert_eq!(
+        doc.source(),
+        "``这是把`行内代码`关联起来的文字``",
+        "整块内容含反引号时用双反引号"
+    );
+    wrap(&mut doc, &mut st, "`", "`", true);
+    assert_eq!(
+        doc.source(),
+        "这是把`行内代码`关联起来的文字",
+        "第二次点击应取消包裹、还原原文"
+    );
+}

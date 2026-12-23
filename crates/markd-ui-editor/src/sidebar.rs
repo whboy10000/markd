@@ -232,16 +232,16 @@ fn outline_row_progress(
 /// 大纲滚动条跟随主题：默认 egui 滚动条会取近似纯黑的控件前景色（拖动时更黑），
 /// 在浅色主题里像一根突兀的黑条。这里与主界面侧栏用同一套口径：轨道用卡片底色，
 /// 滑块按 `theme.dim` 的透明度分静止 / 悬停 / 拖动三档，拖动时也只是柔和的灰色。
-fn apply_outline_scroll_style(ui: &mut egui::Ui, theme: &Theme) {
+fn apply_outline_scroll_style(ui: &mut egui::Ui, pal: &OutlinePalette) {
     let visuals = ui.visuals_mut();
-    visuals.extreme_bg_color = theme.bg;
-    visuals.widgets.inactive.fg_stroke.color = theme.dim.gamma_multiply(0.32);
-    visuals.widgets.hovered.fg_stroke.color = theme.dim.gamma_multiply(0.55);
-    visuals.widgets.active.fg_stroke.color = theme.dim.gamma_multiply(0.75);
+    visuals.extreme_bg_color = pal.bg;
+    visuals.widgets.inactive.fg_stroke.color = pal.line_strong;
+    visuals.widgets.hovered.fg_stroke.color = pal.line_strong;
+    visuals.widgets.active.fg_stroke.color = pal.line_strong;
     let scroll = &mut ui.spacing_mut().scroll;
     scroll.floating = true;
-    scroll.floating_width = 3.0;
-    scroll.bar_width = 8.0;
+    scroll.floating_width = 6.0;
+    scroll.bar_width = 10.0;
     scroll.floating_allocated_width = 0.0;
 }
 
@@ -281,52 +281,57 @@ pub struct OutlinePalette {
 }
 
 impl OutlinePalette {
+    /// 严格对齐参考页 `:root` / `body[data-theme="dark"]` 变量：
+    /// 主色固定紫色系（浅色 #6366f1→#8b5cf6，深色 #8b93ff→#a78bfa），
+    /// 不跟随 VS Code 蓝色 accent；背景取 `--foot-bg` 的浅紫灰底。
     pub fn from_theme(theme: &Theme) -> Self {
         let dark = theme.kind.is_dark();
-        let primary = theme.accent;
-        Self {
-            dark,
-            // 浅色主题：侧栏卡片固定纯白（= theme.bg，默认 #FFFFFF），深色仍按参考页调和。
-            bg: if dark {
-                mix_color(theme.bg, theme.panel, 0.62)
-            } else {
-                theme.bg
-            },
-            line: theme.border,
-            line_strong: if dark {
-                fade_color(theme.dim, 0.32)
-            } else {
-                fade_color(theme.dim, 0.28)
-            },
-            card_bg: theme.bg,
-            pill: if dark {
-                mix_color(theme.bg, theme.panel, 1.0)
-            } else {
-                mix_color(theme.bg, theme.panel, 0.95)
-            },
-            hover_bg: if dark {
-                mix_color(theme.bg, theme.text, 0.075)
-            } else {
-                theme.bg
-            },
-            pill_line: if dark {
-                mix_color(theme.border, theme.dim, 0.35)
-            } else {
-                mix_color(theme.border, primary, 0.10)
-            },
-            primary,
-            primary2: shift_hue(primary, 26.0),
-            glow: fade_color(primary, if dark { 0.26 } else { 0.15 }),
-            ink: theme.text,
-            ink_soft: mix_color(theme.text, theme.dim, 0.42),
-            muted: theme.dim,
+        let rgba = egui::Color32::from_rgba_unmultiplied;
+        if dark {
+            Self {
+                dark,
+                bg: egui::Color32::from_rgb(19, 24, 40),
+                line: rgba(255, 255, 255, 18),
+                line_strong: rgba(255, 255, 255, 33),
+                card_bg: egui::Color32::from_rgb(22, 28, 47),
+                pill: rgba(255, 255, 255, 15),
+                hover_bg: egui::Color32::from_rgb(35, 43, 70),
+                pill_line: rgba(255, 255, 255, 26),
+                primary: egui::Color32::from_rgb(139, 147, 255),
+                primary2: egui::Color32::from_rgb(167, 139, 250),
+                glow: rgba(139, 147, 255, 71),
+                ink: egui::Color32::from_rgb(231, 235, 245),
+                ink_soft: egui::Color32::from_rgb(170, 180, 204),
+                muted: egui::Color32::from_rgb(107, 119, 150),
+            }
+        } else {
+            Self {
+                dark,
+                bg: egui::Color32::from_rgb(248, 249, 253),
+                line: rgba(20, 30, 60, 18),
+                line_strong: rgba(20, 30, 60, 31),
+                card_bg: egui::Color32::WHITE,
+                pill: egui::Color32::from_rgb(239, 242, 249),
+                hover_bg: egui::Color32::WHITE,
+                pill_line: rgba(20, 30, 60, 23),
+                primary: egui::Color32::from_rgb(99, 102, 241),
+                primary2: egui::Color32::from_rgb(139, 92, 246),
+                glow: rgba(99, 102, 241, 46),
+                ink: egui::Color32::from_rgb(27, 34, 51),
+                ink_soft: egui::Color32::from_rgb(90, 100, 120),
+                muted: egui::Color32::from_rgb(154, 163, 184),
+            }
         }
     }
 }
-
 /// 侧栏面板背景色（供 `Panel::left` 的 Frame 与面板内部背景保持一致，避免色差）。
 pub fn outline_bg_color(theme: &Theme) -> egui::Color32 {
     OutlinePalette::from_theme(theme).bg
+}
+
+/// 侧栏外框描边色：参考页 `--line`（淡紫灰透明线）。
+pub fn outline_border_color(theme: &Theme) -> egui::Color32 {
+    OutlinePalette::from_theme(theme).line
 }
 
 fn mix_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
@@ -347,46 +352,6 @@ fn lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
 /// 预乘 alpha 衰减（RGB 与 A 同步缩放，用于淡入淡出叠加）。
 fn fade_color(c: egui::Color32, factor: f32) -> egui::Color32 {
     c.gamma_multiply(factor.clamp(0.0, 1.0))
-}
-
-fn shift_hue(c: egui::Color32, degrees: f32) -> egui::Color32 {
-    let r = c.r() as f32 / 255.0;
-    let g = c.g() as f32 / 255.0;
-    let b = c.b() as f32 / 255.0;
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let delta = max - min;
-    if delta < 1e-5 {
-        return c;
-    }
-    let mut h = if max == r {
-        ((g - b) / delta).rem_euclid(6.0)
-    } else if max == g {
-        (b - r) / delta + 2.0
-    } else {
-        (r - g) / delta + 4.0
-    } * 60.0;
-    h = (h + degrees).rem_euclid(360.0) / 60.0;
-    let s = delta / max;
-    let v = max;
-    let i = h.floor() as i32;
-    let f = h - i as f32;
-    let p = v * (1.0 - s);
-    let q = v * (1.0 - s * f);
-    let t = v * (1.0 - s * (1.0 - f));
-    let (r2, g2, b2) = match i.rem_euclid(6) {
-        0 => (v, t, p),
-        1 => (q, v, p),
-        2 => (p, v, t),
-        3 => (p, q, v),
-        4 => (t, p, v),
-        _ => (v, p, q),
-    };
-    egui::Color32::from_rgb(
-        (r2 * 255.0).round() as u8,
-        (g2 * 255.0).round() as u8,
-        (b2 * 255.0).round() as u8,
-    )
 }
 
 fn outline_font(size: f32, bold: bool, has_bold_family: bool) -> egui::FontId {
@@ -737,11 +702,28 @@ fn single_line_galley(
     })
 }
 
-/// 参考页大纲层级缩进：lv1 = 13px、lv2 = 24px、lv3 = 36px，更高层级每次再 +11px。
-fn outline_indent(level: u8) -> f32 {
-    const PADS: [f32; 6] = [13.0, 24.0, 36.0, 47.0, 58.0, 69.0];
-    let idx = level.saturating_sub(1) as usize;
-    PADS[idx.min(PADS.len() - 1)]
+/// 参考页 `.ol-children{padding-left:13px}`：每多一层祖先缩进 +13px。
+fn outline_indent(depth: usize) -> f32 {
+    depth as f32 * 13.0
+}
+
+/// 按参考页 `buildOutlineTree` 的栈规则算每个大纲条目的树深度与父条目的下标。
+/// 注意深度按「祖先层数」算（H1 下直接 H3 也只缩进一层），不是按 level 差。
+fn outline_depths_and_parents(outline: &[OutlineItem]) -> (Vec<usize>, Vec<Option<usize>>) {
+    let mut depths = vec![0usize; outline.len()];
+    let mut parents = vec![None; outline.len()];
+    let mut stack: Vec<(u8, usize)> = Vec::new();
+    for (i, item) in outline.iter().enumerate() {
+        while stack.last().is_some_and(|(lv, _)| *lv >= item.level) {
+            stack.pop();
+        }
+        if let Some(&(_, p)) = stack.last() {
+            parents[i] = Some(p);
+            depths[i] = depths[p] + 1;
+        }
+        stack.push((item.level, i));
+    }
+    (depths, parents)
 }
 
 fn outline_font_size(level: u8) -> f32 {
@@ -825,6 +807,11 @@ pub fn outline_panel_ex(
     paint_top_glow_wash(painter, outer.shrink(0.5), pal.glow, 0.85, 10.5);
 
     let foldable = foldable_outline_items(outline);
+    let (depths, parents) = outline_depths_and_parents(outline);
+    let last_click_id = ui.scope_id().with("outline_last_click");
+    let last_click = ctx
+        .data(|d| d.get_temp::<Option<usize>>(last_click_id))
+        .flatten();
     let can_fold_all = !foldable.is_empty();
     let all_col = all_outline_collapsed(outline, folded);
     let has_bold_family = ctx.fonts(|f| {
@@ -868,11 +855,7 @@ pub fn outline_panel_ex(
         icon_rect = icon_rect.shrink(27.0 * (1.0 - scale_down) * 0.5);
     }
     let disabled_alpha = if can_fold_all { 1.0 } else { 0.45 };
-    let default_btn_bg = if pal.dark {
-        pal.hover_bg
-    } else {
-        mix_color(pal.hover_bg, pal.primary, 0.08)
-    };
+    let default_btn_bg = pal.hover_bg;
 
     if can_fold_all {
         if grad_t > 0.01 {
@@ -1024,7 +1007,7 @@ pub fn outline_panel_ex(
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         child.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-        apply_outline_scroll_style(&mut child, theme);
+        apply_outline_scroll_style(&mut child, &pal);
         child.set_width(list_inner.width());
         egui::ScrollArea::vertical()
             .id_salt("outline_list_scroll")
@@ -1052,14 +1035,20 @@ pub fn outline_panel_ex(
                     let alpha = mult[i].clamp(0.0, 1.0);
                     let interact_ok = mult[i] > 0.98;
 
+                    let indent = outline_indent(depths[i]);
+                    let shift_x = -7.0 * (1.0 - alpha);
+                    // 参考页 `.ol-children{padding-left:13px}`：整行（含悬停/选中底色）
+                    // 从所属层级缩进后的左缘开始，右侧仍贴到列表内缘。
                     let row_rect = egui::Rect::from_min_max(
-                        egui::pos2(full_rect.left(), row_y + 1.0),
+                        egui::pos2(full_rect.left() + indent + shift_x, row_y + 1.0),
                         egui::pos2(full_rect.right(), (row_y + slot_h - 1.0).max(row_y + 2.0)),
                     );
-                    // 展开/折叠按钮位置保持不变：仍在行右侧原位。
-                    let fold_center = egui::pos2(row_rect.right() - 12.0, row_rect.center().y);
+                    // 参考页 `.ol-caret`：行首 18px 宽的箭头按钮，叶子节点留同位占位。
+                    let fold_center = egui::pos2(row_rect.left() + 9.0, row_rect.center().y);
                     let fold_rect =
-                        egui::Rect::from_center_size(fold_center, egui::vec2(18.0, 22.0));
+                        egui::Rect::from_center_size(fold_center, egui::vec2(18.0, 24.0));
+                    let link_left = row_rect.left() + 18.0 + 2.0;
+                    let link_right = row_rect.right() - 8.0;
 
                     let slot_id = ui.scope_id().with(("outline_row_slot", i));
                     let (slot_resp, fold_resp) = if interact_ok {
@@ -1138,33 +1127,39 @@ pub fn outline_panel_ex(
                         );
                     }
                     if active_t > 0.02 {
+                        // 参考页 `.ol-link::before`：贴在链接左侧的 3×14 渐变竖条。
                         let bh = 14.0 * active_t * alpha;
                         let bar = egui::Rect::from_center_size(
-                            egui::pos2(row_rect.left() + 4.5, row_rect.center().y),
+                            egui::pos2(link_left + 1.5, row_rect.center().y),
                             egui::vec2(3.0, bh),
                         );
-                        paint_gradient_rounded_dir(&rp, bar, 1.5, pal.primary, pal.primary2, true);
+                        paint_gradient_rounded_dir(
+                            &rp,
+                            bar,
+                            1.5,
+                            fade_color(pal.primary, alpha),
+                            fade_color(pal.primary2, alpha),
+                            true,
+                        );
                     }
 
-                    let pad_left = outline_indent(item.level);
                     let fsize = outline_font_size(item.level);
-                    let right_reserve = if has_child { 24.0 } else { 9.0 };
-                    let shift_x = -7.0 * (1.0 - alpha);
-                    let text_x = row_rect.left() + pad_left + shift_x;
-                    let text_max_w = (row_rect.right() - right_reserve - text_x).max(1.0);
+                    // link 内边距 padding: 7px 8px 7px 11px，文字起点在箭头右侧 11px。
+                    let text_x = link_left + 11.0;
+                    let text_max_w = (link_right - 8.0 - text_x).max(1.0);
                     let base_color = if item.level == 1 {
                         pal.ink_soft
                     } else {
                         pal.muted
                     };
-                    let text_color = lerp_color(base_color, pal.primary, hover_t.max(active_t));
+                    let text_color = fade_color(
+                        lerp_color(base_color, pal.primary, hover_t.max(active_t)),
+                        alpha,
+                    );
                     let text_painter = rp.with_clip_rect(
                         egui::Rect::from_min_max(
-                            egui::pos2(row_rect.left(), row_rect.top() - 2.0),
-                            egui::pos2(
-                                row_rect.right() - right_reserve + 4.0,
-                                row_rect.bottom() + 2.0,
-                            ),
+                            egui::pos2(link_left, row_rect.top() - 2.0),
+                            egui::pos2(link_right, row_rect.bottom() + 2.0),
                         )
                         .intersect(slot_clip),
                     );
@@ -1227,6 +1222,8 @@ pub fn outline_panel_ex(
                                     "折叠子标题"
                                 });
                             if fr.clicked() {
+                                // 参考页：点箭头只切换折叠并清空「上次点击的标题」。
+                                ctx.data_mut(|d| d.insert_temp(last_click_id, None::<usize>));
                                 fold_toggles.push(i);
                                 caret_clicked = true;
                             }
@@ -1237,6 +1234,23 @@ pub fn outline_panel_ex(
                     }
                     if let Some(sr) = slot_resp {
                         if sr.clicked() && !caret_clicked {
+                            // 严格对齐参考页 `.ol-link` 点击语义：
+                            // · 第一次点（或换了一个标题）：定位；若该节点已折叠则先展开子标题；
+                            // · 再次点同一标题：父标题折叠/展开自己的子标题；末级标题折叠/展开所属父标题。
+                            let is_repeat = last_click == Some(item.block);
+                            ctx.data_mut(|d| {
+                                d.insert_temp(last_click_id, Some(item.block));
+                            });
+                            if !is_repeat && is_folded {
+                                fold_toggles.push(i);
+                            }
+                            if is_repeat {
+                                if has_child {
+                                    fold_toggles.push(i);
+                                } else if let Some(p) = parents[i] {
+                                    fold_toggles.push(p);
+                                }
+                            }
                             actions.push(SideAction::Jump(item.block));
                         }
                         if sr.secondary_clicked() {
@@ -1268,7 +1282,7 @@ pub fn outline_panel_ex(
             sw: 11,
             se: 11,
         },
-        mix_color(pal.bg, pal.hover_bg, 0.55),
+        mix_color(pal.bg, pal.card_bg, 0.55),
     );
     fp.rect_filled(
         egui::Rect::from_min_size(foot_rect.min, egui::vec2(foot_rect.width(), 1.0)),
@@ -1385,6 +1399,7 @@ mod tests {
     fn outline_scrollbar_uses_theme_colors() {
         let ctx = egui::Context::default();
         let theme = crate::theme::Theme::get(crate::theme::ThemeKind::Light);
+        let pal = OutlinePalette::from_theme(&theme);
         let mut out = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -1394,28 +1409,19 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                apply_outline_scroll_style(ui, &theme);
+                apply_outline_scroll_style(ui, &pal);
                 let visuals = ui.visuals();
-                assert_eq!(visuals.extreme_bg_color, theme.bg);
-                assert_eq!(
-                    visuals.widgets.inactive.fg_stroke.color,
-                    theme.dim.gamma_multiply(0.32)
-                );
-                assert_eq!(
-                    visuals.widgets.hovered.fg_stroke.color,
-                    theme.dim.gamma_multiply(0.55)
-                );
-                assert_eq!(
-                    visuals.widgets.active.fg_stroke.color,
-                    theme.dim.gamma_multiply(0.75)
-                );
+                assert_eq!(visuals.extreme_bg_color, pal.bg);
+                assert_eq!(visuals.widgets.inactive.fg_stroke.color, pal.line_strong);
+                assert_eq!(visuals.widgets.hovered.fg_stroke.color, pal.line_strong);
+                assert_eq!(visuals.widgets.active.fg_stroke.color, pal.line_strong);
                 assert_ne!(
                     visuals.widgets.active.fg_stroke.color,
                     egui::Color32::BLACK,
                     "拖动中的滑块不应是纯黑"
                 );
                 assert!(ui.spacing().scroll.floating);
-                assert_eq!(ui.spacing().scroll.floating_width, 3.0);
+                assert_eq!(ui.spacing().scroll.floating_width, 6.0);
             },
         );
         out.textures_delta.clear();
@@ -1475,6 +1481,7 @@ mod tests {
         ctx: egui::Context,
         theme: crate::theme::Theme,
         time: f64,
+        toggles: Vec<usize>,
     }
 
     impl Harness {
@@ -1483,6 +1490,7 @@ mod tests {
                 ctx: egui::Context::default(),
                 theme: crate::theme::Theme::get(crate::theme::ThemeKind::Light),
                 time: 0.0,
+                toggles: Vec::new(),
             }
         }
 
@@ -1503,13 +1511,18 @@ mod tests {
                 ..Default::default()
             };
             let mut actions = Vec::new();
-            let mut toggles = Vec::new();
-            let Self { ctx, theme, .. } = self;
+            let Self {
+                ctx,
+                theme,
+                toggles,
+                ..
+            } = self;
+            toggles.clear();
             let mut out = ctx.run_ui(input, |ui| {
                 egui::Panel::left("sidebar")
                     .exact_size(220.0)
                     .show(ui, |ui| {
-                        outline_panel(ui, outline, theme, &mut actions, folded, &mut toggles)
+                        outline_panel(ui, outline, theme, &mut actions, folded, toggles)
                     });
             });
             let texts = painted_texts(&out.shapes);
@@ -1680,26 +1693,103 @@ mod tests {
         }
     }
 
+    /// 参考页链接点击语义：第一次点只定位（折叠态则先展开）；再次点同一标题才折叠，
+    /// 第三次再点同一标题展开；末级标题再次点击折叠所属父级。
+    #[test]
+    fn outline_row_repeat_click_toggles_like_reference() {
+        let outline = vec![
+            item(1, "章", 0),
+            item(2, "节", 1),
+            item(3, "小节", 2),
+            item(1, "另一章", 3),
+        ];
+        let mut folded = HashSet::new();
+        let mut h = Harness::new();
+        let shown = h.scroll_and_settle(&outline, &folded, 0.0);
+        let find = |shown: &[(String, egui::Rect)], title: &str| -> egui::Pos2 {
+            shown
+                .iter()
+                .find(|(t, _)| t == title)
+                .map(|(_, r)| r.center())
+                .expect("应画出标题")
+        };
+        // 点行首箭头：第一次点就折叠，且不跳转。
+        let row = shown
+            .iter()
+            .find(|(t, _)| t == "章")
+            .map(|(_, r)| *r)
+            .expect("应画出父标题");
+        let caret = egui::pos2(row.left() - 22.0, row.center().y);
+        let (_, actions) = h.click(&outline, &folded, caret);
+        assert!(actions.is_empty(), "点箭头不应跳转");
+        assert_eq!(h.toggles, vec![0], "点箭头第一次就应折叠");
+        // 第一次点父标题文字：只跳转，不折叠。
+        let pos = find(&shown, "章");
+        let (_, actions) = h.click(&outline, &folded, pos);
+        assert_eq!(actions, vec![SideAction::Jump(0)]);
+        assert!(h.toggles.is_empty(), "第一次点标题只定位");
+        // 再次点同一标题：折叠父标题。
+        let (_, actions) = h.click(&outline, &folded, pos);
+        assert_eq!(actions, vec![SideAction::Jump(0)]);
+        assert_eq!(h.toggles, vec![0], "再次点同一父标题应折叠");
+        folded.insert(0);
+        // 折叠态第一次再点：先展开。
+        let shown = h.scroll_and_settle(&outline, &folded, 0.0);
+        let (_, actions) = h.click(&outline, &folded, find(&shown, "章"));
+        assert_eq!(actions, vec![SideAction::Jump(0)]);
+        assert_eq!(h.toggles, vec![0], "折叠态点击应先展开");
+        folded.remove(&0);
+        // 点末级「小节」两次：第二次折叠它所属的父级「节」。
+        // 重置上次点击记录以免受前一次「章」影响。
+        h.frame(&outline, &folded, Vec::new());
+        let shown = h.scroll_and_settle(&outline, &folded, 0.0);
+        let leaf = find(&shown, "小节");
+        let (_, _) = h.click(&outline, &folded, leaf);
+        assert!(h.toggles.is_empty(), "末级标题第一次只定位");
+        let (_, _) = h.click(&outline, &folded, leaf);
+        assert_eq!(h.toggles, vec![1], "再次点末级标题应折叠所属父级");
+    }
+
     #[test]
     fn outline_palette_and_typography_follow_reference() {
         let light = crate::theme::Theme::get(crate::theme::ThemeKind::Light);
         let dark = crate::theme::Theme::get(crate::theme::ThemeKind::Dark);
         for t in [&light, &dark] {
             let pal = OutlinePalette::from_theme(t);
-            assert_eq!(pal.primary, t.accent);
+            assert!(pal.primary.b() > pal.primary.r(), "大纲强调色应为紫色系");
+            assert_ne!(pal.primary, t.accent, "不能再用 VS Code 蓝色 accent");
             assert_ne!(pal.primary2, pal.primary, "渐变副色应与主色有层次差");
             assert_eq!(pal.bg, outline_bg_color(t));
+            assert_eq!(pal.line, outline_border_color(t));
         }
         let lp = OutlinePalette::from_theme(&light);
-        assert_eq!(lp.bg, light.bg, "浅色大纲卡片底色应为纯白（theme.bg）");
+        assert_eq!(
+            lp.primary,
+            egui::Color32::from_rgb(99, 102, 241),
+            "浅色主色应严格等于参考页 #6366f1"
+        );
+        assert_eq!(lp.primary2, egui::Color32::from_rgb(139, 92, 246));
+        assert_eq!(
+            lp.bg,
+            egui::Color32::from_rgb(248, 249, 253),
+            "浅色大纲底色应严格等于参考页 --foot-bg #f8f9fd"
+        );
         assert_ne!(
             lp.hover_bg, lp.pill,
             "浅色选中卡片（纯白）应与悬停胶囊底色有区分"
         );
+        assert_eq!(outline_indent(0), 0.0);
         assert_eq!(outline_indent(1), 13.0);
-        assert_eq!(outline_indent(2), 24.0);
-        assert_eq!(outline_indent(3), 36.0);
-        assert!(outline_indent(5) > outline_indent(4));
+        assert_eq!(outline_indent(2), 26.0);
+        let outline = vec![
+            item(1, "章", 0),
+            item(2, "节", 1),
+            item(2, "节二", 2),
+            item(3, "小节", 3),
+        ];
+        let (depths, parents) = outline_depths_and_parents(&outline);
+        assert_eq!(depths, vec![0, 1, 1, 2]);
+        assert_eq!(parents, vec![None, Some(0), Some(0), Some(2)]);
         assert_eq!(outline_font_size(1), 12.5);
         assert_eq!(outline_font_size(2), 12.0);
         assert_eq!(outline_font_size(3), 11.5);

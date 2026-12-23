@@ -77,7 +77,8 @@ impl MarkdApp {
         theme.mono = config.font_size;
         theme.line_height = config.line_height.clamp(1.0, 2.4);
         theme.heading_styles = config.heading_styles.clone();
-    theme.paragraph = config.paragraph.clone();
+        theme.paragraph = config.paragraph.clone();
+        theme.apply_quote_style(&config.quote_style);
         theme.apply(&cc.egui_ctx);
         // 放宽「点击」判定：鼠标/触控板轻微抖动（默认 6px）、按得稍久（默认 0.8s）
         // 都会被当成拖动，表现就是工具条按钮「点一次没反应、要点两次」。
@@ -181,6 +182,9 @@ impl MarkdApp {
             theme,
             editor: EditorState::default(),
             jump_buttons: Default::default(),
+            selbar: Default::default(),
+            selbar_scroll: 0.0,
+            selbar_anchor: None,
             images: ImageCache::new(),
             icons: crate::icons::IconCache::default(),
             home_tree_root: root.clone(),
@@ -218,7 +222,9 @@ impl MarkdApp {
             toast: None,
             about: false,
             yfm_modal: None,
+            list_picker: Default::default(),
             callout_picker_open: false,
+            live_table_picker: markd_ui_livetable::PickerState::default(),
             table_dialog: false,
             table_rows_text: "4".to_string(),
             table_cols_text: "3".to_string(),
@@ -317,6 +323,7 @@ impl MarkdApp {
         self.theme.line_height = self.config.line_height.clamp(1.0, 2.4);
         self.theme.heading_styles = self.config.heading_styles.clone();
         self.theme.paragraph = self.config.paragraph.clone();
+        self.theme.apply_quote_style(&self.config.quote_style);
         self.theme_dirty = true;
     }
 
@@ -530,9 +537,7 @@ impl MarkdApp {
             return;
         }
         let name = self.unsaved_label(i);
-        let choice = super::dialogs::exit_confirm::show_close_tab_confirm(
-            ctx, &self.theme, &name,
-        );
+        let choice = super::dialogs::exit_confirm::show_close_tab_confirm(ctx, &self.theme, &name);
         match choice {
             super::dialogs::exit_confirm::ExitConfirmChoice::None => {}
             super::dialogs::exit_confirm::ExitConfirmChoice::Cancel => {
@@ -550,10 +555,9 @@ impl MarkdApp {
                 self.save();
                 let saved = i < self.tabs.len()
                     && !self.tab_dirty(i)
-                    && self
-                        .tabs
-                        .get(i)
-                        .is_some_and(|t| t.path.is_some() || t.state.as_ref().is_some_and(|s| s.doc.path.is_some()));
+                    && self.tabs.get(i).is_some_and(|t| {
+                        t.path.is_some() || t.state.as_ref().is_some_and(|s| s.doc.path.is_some())
+                    });
                 if saved {
                     self.close_tab_confirm = None;
                     self.close_tab_now(i);

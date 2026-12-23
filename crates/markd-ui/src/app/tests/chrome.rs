@@ -2155,8 +2155,8 @@ fn home_nav_row_keeps_gap_from_floating_scrollbar() {
 }
 
 /// 悬浮跳转按钮（参考页 `back-to-top-preview.html`）：右下角「回到开头」/ 右上角「前往结尾」
-/// 尺寸与边距对齐参考页（46×46，右 26 / 下 24 / 上 24），各自感应区出现、悬停后点击发起平滑滚动、
-/// 指针离开后收起，且点击不穿透成正文落点。
+/// 尺寸对齐参考页（46×46），边距收紧到 4pt 尽量贴住右上 / 右下角，各自感应区出现、
+/// 悬停后点击发起平滑滚动、指针离开后收起，且点击不穿透成正文落点。
 #[test]
 fn editor_jump_buttons_show_in_zones_click_scrolls_smoothly_and_hide() {
     let ctx = egui::Context::default();
@@ -2198,7 +2198,7 @@ fn editor_jump_buttons_show_in_zones_click_scrolls_smoothly_and_hide() {
     );
     assert!(
         start.right() > 1230.0 && (800.0 - start.bottom() - 24.0).abs() < 60.0,
-        "右下按钮应贴近编辑区右侧与底部（右 26 / 下 24 相对卡片），实际 {start:?}"
+        "右下按钮应紧贴编辑区右侧与底部（仅留 4pt 间隙），实际 {start:?}"
     );
 
     // 先把文档滚到中后段（指针放在正文中间滚轮）。
@@ -2381,6 +2381,181 @@ fn editor_jump_buttons_show_in_zones_click_scrolls_smoothly_and_hide() {
         !app.jump_buttons.end_visible(),
         "指针离开右上角后应隐藏前往结尾按钮"
     );
+}
+
+/// 跳转按钮的右键菜单：可以右键直接隐藏、也能切换「默认显示」；设置里的两个开关
+/// 关掉后，即使指针进入角落感应区也不再出现。
+#[test]
+fn editor_jump_buttons_right_click_hides_and_settings_toggle_controls_visibility() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    let mut src = String::new();
+    for i in 0..260 {
+        src.push_str(&format!("- 条目 {i}：验证悬浮跳转按钮的右键隐藏。\n"));
+    }
+    app.doc = Document::new(&src, None);
+    app.outline = app.doc.outline();
+    let mut frame = eframe::Frame::_new_kittest();
+    let away = egui::pos2(400.0, 400.0);
+
+    // 指针滚到中段，方便同时让「回到开头」显示。
+    for _ in 0..3 {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(away)],
+        );
+    }
+    for _ in 0..8 {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![
+                egui::Event::PointerMoved(away),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -600.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+    }
+    assert!(app.config.show_jump_to_start, "默认应显示回到开头按钮");
+    assert!(app.config.show_jump_to_end, "默认应显示前往结尾按钮");
+    let start = app.jump_buttons.last_start_rect;
+    let zone_start = egui::pos2(start.left() - 30.0, start.top() - 30.0);
+    for _ in 0..3 {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(zone_start)],
+        );
+    }
+    assert!(app.jump_buttons.start_visible());
+
+    // 右键按钮 → 打开菜单（按下帧只登记，松开后打开）。
+    let center = start.center();
+    for _ in 0..2 {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(center)],
+        );
+    }
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![
+            egui::Event::PointerMoved(center),
+            egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Secondary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+        ],
+    );
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
+    );
+    // 菜单首帧 sizing，下一帧才绘制。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    fn find_text(shape: &egui::Shape, needle: &str, out: &mut Option<egui::Pos2>) {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+                *out = Some(t.pos + t.galley.rect.center().to_vec2());
+            }
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    find_text(s, needle, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut hide_pos = None;
+    for cs in &shapes {
+        find_text(&cs.shape, "隐藏「回到开头」按钮", &mut hide_pos);
+    }
+    let hide_pos = hide_pos.expect("右键菜单应显示「隐藏「回到开头」按钮」");
+    for pressed in [true, false] {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![
+                egui::Event::PointerMoved(hide_pos),
+                pointer_button(hide_pos, pressed),
+            ],
+        );
+    }
+    for _ in 0..4 {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(zone_start)],
+        );
+    }
+    assert!(
+        !app.config.show_jump_to_start,
+        "点击「隐藏」应把回到开头按钮的默认显示关掉"
+    );
+    assert!(
+        !app.jump_buttons.start_visible(),
+        "隐藏后指针停在右下角感应区也不应再出现"
+    );
+
+    // 设置里关掉右上角按钮：进入右上角感应区也不显示；再打开后恢复。
+    let end = app.jump_buttons.last_end_rect;
+    let zone_end = egui::pos2(end.left() - 30.0, end.bottom() + 30.0);
+    app.config.show_jump_to_end = false;
+    for _ in 0..3 {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(zone_end)],
+        );
+    }
+    assert!(
+        !app.jump_buttons.end_visible(),
+        "设置关闭后右上角按钮不应出现"
+    );
+    app.config.show_jump_to_end = true;
+    for _ in 0..3 {
+        run_real_frame_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(zone_end)],
+        );
+    }
+    assert!(
+        app.jump_buttons.end_visible(),
+        "设置重新打开后右上角按钮应恢复出现"
+    );
+
+    // 恢复默认，避免影响本机配置。
+    app.config.show_jump_to_start = true;
+    app.config.show_jump_to_end = true;
+    app.config.save();
 }
 
 /// 工作空间右键上传：默认目标服务器与目录优先取「之前下载它的来源」，

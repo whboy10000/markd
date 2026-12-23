@@ -42,7 +42,11 @@ pub enum HeadingAlign {
 }
 
 impl HeadingAlign {
-    pub const ALL: [HeadingAlign; 3] = [HeadingAlign::Left, HeadingAlign::Center, HeadingAlign::Right];
+    pub const ALL: [HeadingAlign; 3] = [
+        HeadingAlign::Left,
+        HeadingAlign::Center,
+        HeadingAlign::Right,
+    ];
     pub fn key(self) -> &'static str {
         match self {
             HeadingAlign::Left => "left",
@@ -149,7 +153,14 @@ pub fn default_heading_styles() -> [HeadingStyle; 6] {
         align: HeadingAlign::Left,
         lh,
     };
-    [mk(29.0, 1.35), mk(21.0, 1.35), mk(17.0, 1.35), mk(15.0, 1.35), mk(13.5, 1.85), mk(12.5, 1.85)]
+    [
+        mk(29.0, 1.35),
+        mk(21.0, 1.35),
+        mk(17.0, 1.35),
+        mk(15.0, 1.35),
+        mk(13.5, 1.85),
+        mk(12.5, 1.85),
+    ]
 }
 
 /// 正文普通段落的用户样式（设置 → 段落；存配置、由渲染与编辑层消费）。
@@ -227,6 +238,71 @@ impl Default for ParagraphStyle {
     }
 }
 
+/// 引用块外观：左侧竖线颜色 / 粗细、背景强度与右侧圆角。
+/// 默认值对齐参考网页 `blockquote`：3.5px 紫色竖线、18px/13px 内边距（内边距固定在渲染层）、
+/// 浅色 `#f6f7ff` / 深色 `rgba(139,147,255,.08)` 背景、右侧 12px 圆角。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QuoteStyle {
+    /// 左侧竖线颜色；None 跟随主题默认紫色。
+    #[serde(default)]
+    pub bar_color: Option<[u8; 3]>,
+    /// 左侧竖线粗细（1–8px，步进 0.5）。
+    #[serde(default = "default_quote_bar_width")]
+    pub bar_width: f32,
+    /// 背景强度百分比（0–100）。
+    #[serde(default = "default_quote_bg_opacity")]
+    pub bg_opacity: f32,
+    /// 右侧圆角（0–24px）。
+    #[serde(default = "default_quote_radius")]
+    pub radius: f32,
+}
+
+fn default_quote_bar_width() -> f32 {
+    3.5
+}
+fn default_quote_bg_opacity() -> f32 {
+    100.0
+}
+fn default_quote_radius() -> f32 {
+    12.0
+}
+
+pub fn default_quote_style() -> QuoteStyle {
+    QuoteStyle {
+        bar_color: None,
+        bar_width: default_quote_bar_width(),
+        bg_opacity: default_quote_bg_opacity(),
+        radius: default_quote_radius(),
+    }
+}
+
+impl Default for QuoteStyle {
+    fn default() -> Self {
+        default_quote_style()
+    }
+}
+
+impl QuoteStyle {
+    pub fn clamp_width(v: f32) -> f32 {
+        if !v.is_finite() {
+            return default_quote_bar_width();
+        }
+        ((v * 2.0).round() / 2.0).clamp(1.0, 8.0)
+    }
+    pub fn clamp_opacity(v: f32) -> f32 {
+        if !v.is_finite() {
+            return default_quote_bg_opacity();
+        }
+        v.round().clamp(0.0, 100.0)
+    }
+    pub fn clamp_radius(v: f32) -> f32 {
+        if !v.is_finite() {
+            return default_quote_radius();
+        }
+        v.round().clamp(0.0, 24.0)
+    }
+}
+
 #[derive(Clone)]
 pub struct Theme {
     pub kind: ThemeKind,
@@ -246,6 +322,11 @@ pub struct Theme {
     pub paragraph: ParagraphStyle,
     pub link: Color32,
     pub quote: Color32,
+    /// 引用块左侧竖线颜色 / 粗细、背景色与右侧圆角（配置注入，渲染层消费）。
+    pub quote_bar: Color32,
+    pub quote_bg: Color32,
+    pub quote_bar_width: f32,
+    pub quote_radius: f32,
     pub table_head: Color32,
     /// 表格线（外框 + 行列分隔线）。浅色主题固定 #F3F3F3，比通用 border 更浅一档。
     pub table_line: Color32,
@@ -710,6 +791,16 @@ impl Theme {
             heading,
             link,
             quote,
+            quote_bar: match kind {
+                ThemeKind::Light => rgb(99, 102, 241),
+                ThemeKind::Dark => rgb(139, 147, 255),
+            },
+            quote_bg: match kind {
+                ThemeKind::Light => rgb(246, 247, 255),
+                ThemeKind::Dark => Color32::from_rgba_unmultiplied(139, 147, 255, 20),
+            },
+            quote_bar_width: default_quote_bar_width(),
+            quote_radius: default_quote_radius(),
             table_head,
             selection,
             highlight,
@@ -735,6 +826,27 @@ impl Theme {
         let mut theme = Self::get(kind);
         overrides.apply_to(&mut theme);
         theme
+    }
+
+    /// 把「引用」页的用户样式注入主题：默认竖线颜色随主题是紫色，
+    /// 用户自定义后覆盖；背景强度按百分比缩放默认背景的透明度。
+    pub fn apply_quote_style(&mut self, style: &QuoteStyle) {
+        self.quote_bar = style
+            .bar_color
+            .map(|c| Color32::from_rgb(c[0], c[1], c[2]))
+            .unwrap_or(match self.kind {
+                ThemeKind::Light => rgb(99, 102, 241),
+                ThemeKind::Dark => rgb(139, 147, 255),
+            });
+        self.quote_bar_width = QuoteStyle::clamp_width(style.bar_width);
+        self.quote_radius = QuoteStyle::clamp_radius(style.radius);
+        let (r, g, b, a) = match self.kind {
+            ThemeKind::Light => (246, 247, 255, 255),
+            ThemeKind::Dark => (139, 147, 255, 20),
+        };
+        let opacity = QuoteStyle::clamp_opacity(style.bg_opacity) / 100.0;
+        self.quote_bg =
+            Color32::from_rgba_unmultiplied(r, g, b, (a as f32 * opacity).round() as u8);
     }
 
     /// 加粗文字的强调色：中文加粗只靠字重不够醒目，

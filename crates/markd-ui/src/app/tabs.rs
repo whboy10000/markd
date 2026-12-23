@@ -982,6 +982,39 @@ impl MarkdApp {
         }
     }
 
+    /// 选中文字快捷栏的高亮色块：写 `<span style="background:#RRGGBB">`。
+    /// 与字体颜色共用 `wrap_impl` 的「同类 span 替换」逻辑，重复点同色即取消。
+    pub(super) fn apply_highlight_rgb(&mut self, rgb: [u8; 3]) {
+        let [r, g, b] = rgb;
+        let open = format!("<span style=\"background:#{r:02x}{g:02x}{b:02x}\">");
+        let before = self.doc.source();
+        editor::wrap_background(&mut self.doc, &mut self.editor, &open, "</span>", true);
+        if self.doc.source() == before {
+            self.status = "先选中文字，或把光标放进段落/标题/列表再设高亮".to_string();
+        } else {
+            self.on_changed();
+            self.status = format!("已应用高亮颜色 #{r:02X}{g:02X}{b:02X}");
+            if self.editor.focus_req.is_none() {
+                self.editor.focus_req = Some(self.editor.active);
+            }
+        }
+    }
+
+    /// 高亮调色板的「清除高亮」：剥掉带 background 的行内 span。
+    pub(super) fn clear_highlight(&mut self) {
+        let before = self.doc.source();
+        editor::clear_background(&mut self.doc, &mut self.editor);
+        if self.doc.source() == before {
+            self.status = "当前文字没有自定义高亮".to_string();
+        } else {
+            self.on_changed();
+            self.status = "已清除高亮".to_string();
+            if self.editor.focus_req.is_none() {
+                self.editor.focus_req = Some(self.editor.active);
+            }
+        }
+    }
+
     /// 调色板根部的「自动」：剥掉颜色 span，恢复默认字体颜色。
     pub(super) fn clear_font_color(&mut self) {
         self.font_color_dialog.open = false;

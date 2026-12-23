@@ -154,23 +154,30 @@ fn collect_inline_ranges(text: &str) -> Vec<FmtRange> {
     let cs: Vec<char> = text.chars().collect();
     let mut ranges = Vec::new();
     let mut stack: Vec<OpenFmt> = Vec::new();
+    // 当前行内代码的开定界符长度（单反引号 / 双反引号…），闭合必须同长度。
+    let mut code_ticks = 0usize;
     let mut i = 0usize;
     while i < cs.len() {
         let ch = cs[i];
 
-        // 行内代码内部不再识别强调/标签标记，只等反引号闭合。
+        // 行内代码内部不再识别强调/标签标记，只等同长度的反引号闭合。
         if matches!(
             stack.last().map(|o| o.kind),
             Some(OpenKind::Fmt(InlineFmt::Code))
         ) {
             if ch == '`' {
-                pop_matching(
-                    &mut stack,
-                    |o| o.kind == OpenKind::Fmt(InlineFmt::Code),
-                    i,
-                    i + 1,
-                    &mut ranges,
-                );
+                let n = cs[i..].iter().take_while(|&&c| c == '`').count();
+                if n == code_ticks {
+                    pop_matching(
+                        &mut stack,
+                        |o| o.kind == OpenKind::Fmt(InlineFmt::Code),
+                        i,
+                        i + n,
+                        &mut ranges,
+                    );
+                }
+                i += n;
+                continue;
             }
             i += 1;
             continue;
@@ -181,12 +188,14 @@ fn collect_inline_ranges(text: &str) -> Vec<FmtRange> {
             continue;
         }
         if ch == '`' {
+            let n = cs[i..].iter().take_while(|&&c| c == '`').count();
+            code_ticks = n;
             stack.push(OpenFmt {
                 kind: OpenKind::Fmt(InlineFmt::Code),
                 full_start: i,
-                content_start: i + 1,
+                content_start: i + n,
             });
-            i += 1;
+            i += n;
             continue;
         }
         if ch == '*' || ch == '_' {
@@ -489,6 +498,25 @@ mod tests {
 
         let got = state_for("普通 `代码` 文字", 0);
         assert!(!got.inline_code);
+    }
+
+    #[test]
+    fn inline_code_double_backticks_keep_toolbar_state() {
+        // 内容自带反引号时写入端会用双反引号包裹；中间的单个反引号是代码正文，
+        // 不能把行内代码状态提前关掉。
+        let src = "``这是把`行内代码`关联``尾";
+        let at = src.chars().position(|c| c == '行').unwrap();
+        assert!(
+            state_for(src, at).inline_code,
+            "双反引号内的正文应命中行内代码"
+        );
+        let at = src.chars().position(|c| c == '尾').unwrap();
+        assert!(!state_for(src, at).inline_code, "闭合后的普通文字不应命中");
+
+        // 首尾带反引号时会补空格，解析仍应认成一段代码。
+        let src = "`` `a` ``";
+        let at = src.chars().position(|c| c == 'a').unwrap();
+        assert!(state_for(src, at).inline_code);
     }
 
     #[test]

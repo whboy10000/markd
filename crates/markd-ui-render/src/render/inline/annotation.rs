@@ -219,12 +219,7 @@ fn paint_bubble_icon(
 }
 
 /// 位置批注的黄色聊天气泡徽标（参考页 `.md-comment-pin`）。
-fn paint_pin_badge(
-    shapes: &mut Vec<egui::Shape>,
-    rect: egui::Rect,
-    theme: &Theme,
-    hovered: bool,
-) {
+fn paint_pin_badge(shapes: &mut Vec<egui::Shape>, rect: egui::Rect, theme: &Theme, hovered: bool) {
     let dark = theme.kind.is_dark();
     let fill = match (hovered, dark) {
         (false, false) => rgba(250, 204, 21, 87),
@@ -237,15 +232,16 @@ fn paint_pin_badge(
     } else {
         rgba(217, 119, 6, 107)
     };
-    let icon = if dark { rgb(250, 204, 21) } else { rgb(161, 98, 7) };
+    let icon = if dark {
+        rgb(250, 204, 21)
+    } else {
+        rgb(161, 98, 7)
+    };
 
     let mut r = rect;
     if hovered {
         // transform: translateY(-2px) scale(1.06)
-        r = egui::Rect::from_center_size(
-            r.center() + egui::vec2(0.0, -2.0),
-            r.size() * 1.06,
-        );
+        r = egui::Rect::from_center_size(r.center() + egui::vec2(0.0, -2.0), r.size() * 1.06);
         // 外圈柔光：box-shadow 0 0 0 3px rgba(…,.16)
         let glow = if dark {
             rgba(250, 204, 21, 41)
@@ -280,10 +276,7 @@ fn paint_pin_badge(
     // 徽标内图标不能在 shapes 之外用 painter；构造 Shape::Vec 画折线（坐标按 r 中心）。
     let s = 11.0 / 24.0;
     let p = |x: f32, y: f32| -> egui::Pos2 {
-        egui::pos2(
-            r.center().x + (x - 12.0) * s,
-            r.center().y + (y - 12.0) * s,
-        )
+        egui::pos2(r.center().x + (x - 12.0) * s, r.center().y + (y - 12.0) * s)
     };
     let pts = vec![
         p(21.0, 15.0),
@@ -296,10 +289,7 @@ fn paint_pin_badge(
         p(21.0, 5.0),
         p(21.0, 15.0),
     ];
-    shapes.push(egui::Shape::line(
-        pts,
-        egui::Stroke::new(1.35, icon),
-    ));
+    shapes.push(egui::Shape::line(pts, egui::Stroke::new(1.35, icon)));
 }
 
 /// 把批注区间按 galley 逐行拆成矩形，画新版黄色高亮与底部实线。
@@ -376,10 +366,7 @@ pub fn annotation_shapes(
             };
             let y = bg.bottom();
             shapes.push(egui::Shape::line_segment(
-                [
-                    egui::pos2(bg.left(), y),
-                    egui::pos2(bg.right(), y),
-                ],
+                [egui::pos2(bg.left(), y), egui::pos2(bg.right(), y)],
                 egui::Stroke::new(2.0, border),
             ));
         }
@@ -411,19 +398,16 @@ fn fit_line(
         if g.size().x <= max_w || s.chars().count() <= 1 {
             return g;
         }
-        let mut t: String = s.chars().take(s.chars().count().saturating_sub(2)).collect();
+        let mut t: String = s
+            .chars()
+            .take(s.chars().count().saturating_sub(2))
+            .collect();
         t.push('…');
         s = t;
     }
 }
 
-fn paint_dashed_line(
-    painter: &egui::Painter,
-    x0: f32,
-    x1: f32,
-    y: f32,
-    color: egui::Color32,
-) {
+fn paint_dashed_line(painter: &egui::Painter, x0: f32, x1: f32, y: f32, color: egui::Color32) {
     let mut x = x0;
     while x < x1 {
         let xe = (x + 3.0).min(x1);
@@ -469,7 +453,8 @@ pub fn show_annotation_tip(
     let note_chars = ann.note.chars().count().max(1);
     let body_lines = note_chars.div_ceil(23).clamp(1, 6) as f32;
     let body_h = (body_lines * 22.36).min(132.0);
-    let est_h = 24.0 + 27.0 + 9.0 + if has_quote { 30.0 + 9.0 } else { 0.0 } + body_h + 10.0 + 8.0 + 20.0;
+    let est_h =
+        24.0 + 27.0 + 9.0 + if has_quote { 30.0 + 9.0 } else { 0.0 } + body_h + 10.0 + 8.0 + 20.0;
 
     let above = anchor.top() - screen.top() - GAP - EDGE;
     let below = screen.bottom() - anchor.bottom() - GAP - EDGE;
@@ -544,7 +529,11 @@ pub fn show_annotation_tip(
             } else {
                 rgba(217, 119, 6, 71)
             };
-            let badge_icon = if dark { rgb(253, 224, 71) } else { rgb(180, 83, 9) };
+            let badge_icon = if dark {
+                rgb(253, 224, 71)
+            } else {
+                rgb(180, 83, 9)
+            };
             painter.rect_filled(badge, 9.0, badge_fill);
             painter.rect_stroke(
                 badge,
@@ -554,9 +543,8 @@ pub fn show_annotation_tip(
             );
             paint_bubble_icon(&painter, badge.center(), 14.0, badge_icon, 1.6);
 
-            let title_galley = ui.fonts_mut(|f| {
-                f.layout_no_wrap("批注".to_string(), bold_font(12.5), theme.text)
-            });
+            let title_galley =
+                ui.fonts_mut(|f| f.layout_no_wrap("批注".to_string(), bold_font(12.5), theme.text));
             let tx = badge.right() + 8.0;
             painter.galley(
                 egui::pos2(tx, hdr.center().y - title_galley.size().y * 0.5),
@@ -564,8 +552,16 @@ pub fn show_annotation_tip(
                 theme.text,
             );
 
-            let kind_text = if ann.pin { "位置批注" } else { "文字批注" };
-            let kind_fg = if dark { rgb(250, 204, 21) } else { rgb(161, 98, 7) };
+            let kind_text = if ann.pin {
+                "位置批注"
+            } else {
+                "文字批注"
+            };
+            let kind_fg = if dark {
+                rgb(250, 204, 21)
+            } else {
+                rgb(161, 98, 7)
+            };
             let kind_bg = if dark {
                 rgba(250, 204, 21, 26)
             } else {
@@ -576,15 +572,11 @@ pub fn show_annotation_tip(
             } else {
                 rgba(217, 119, 6, 56)
             };
-            let kind_galley = ui.fonts_mut(|f| {
-                f.layout_no_wrap(kind_text.to_string(), bold_font(9.5), kind_fg)
-            });
+            let kind_galley =
+                ui.fonts_mut(|f| f.layout_no_wrap(kind_text.to_string(), bold_font(9.5), kind_fg));
             let pill_w = kind_galley.size().x + 14.0;
             let pill = egui::Rect::from_min_size(
-                egui::pos2(
-                    tx + title_galley.size().x + 7.0,
-                    hdr.center().y - 9.5,
-                ),
+                egui::pos2(tx + title_galley.size().x + 7.0, hdr.center().y - 9.5),
                 egui::vec2(pill_w, 19.0),
             );
             painter.rect_filled(pill, 20.0, kind_bg);
@@ -595,7 +587,10 @@ pub fn show_annotation_tip(
                 egui::StrokeKind::Inside,
             );
             painter.galley(
-                egui::pos2(pill.left() + 7.0, pill.center().y - kind_galley.size().y * 0.5),
+                egui::pos2(
+                    pill.left() + 7.0,
+                    pill.center().y - kind_galley.size().y * 0.5,
+                ),
                 kind_galley.clone(),
                 kind_fg,
             );
@@ -659,8 +654,10 @@ pub fn show_annotation_tip(
             );
             let body_galley = ui.fonts_mut(|f| f.layout_job(job));
             if body_galley.size().y <= 132.0 {
-                let (br, _) =
-                    ui.allocate_exact_size(egui::vec2(body_w, body_galley.size().y.max(1.0)), egui::Sense::hover());
+                let (br, _) = ui.allocate_exact_size(
+                    egui::vec2(body_w, body_galley.size().y.max(1.0)),
+                    egui::Sense::hover(),
+                );
                 ui.painter().galley(br.min, body_galley, body_color);
             } else {
                 egui::ScrollArea::vertical()
@@ -669,7 +666,8 @@ pub fn show_annotation_tip(
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_width(body_w);
-                        let (br, _) = ui.allocate_exact_size(body_galley.size(), egui::Sense::hover());
+                        let (br, _) =
+                            ui.allocate_exact_size(body_galley.size(), egui::Sense::hover());
                         ui.painter().galley(br.min, body_galley, body_color);
                     });
             }

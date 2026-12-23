@@ -180,11 +180,17 @@ pub fn split_list(s: &str) -> Vec<String> {
 }
 
 fn is_true_word(s: &str) -> bool {
-    matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "yes" | "on" | "1")
+    matches!(
+        s.trim().to_ascii_lowercase().as_str(),
+        "true" | "yes" | "on" | "1"
+    )
 }
 
 fn is_false_word(s: &str) -> bool {
-    matches!(s.trim().to_ascii_lowercase().as_str(), "false" | "no" | "off" | "0")
+    matches!(
+        s.trim().to_ascii_lowercase().as_str(),
+        "false" | "no" | "off" | "0"
+    )
 }
 
 /// 解析 Front Matter YAML 正文（不含 `---` 围栏也行，围栏行会被忽略）。
@@ -238,11 +244,7 @@ pub fn parse_yaml(txt: &str) -> YfmState {
                     split_list(&rest[1..rest.len() - 1])
                 } else {
                     let v = unquote(rest);
-                    if v.is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![v]
-                    }
+                    if v.is_empty() { Vec::new() } else { vec![v] }
                 };
                 match key {
                     "tags" => st.tags = values,
@@ -400,8 +402,24 @@ fn plain_scalar(s: &str) -> Option<String> {
     if let Some(c) = s.chars().next()
         && matches!(
             c,
-            '-' | '?' | ':' | ',' | '[' | ']' | '{' | '}' | '#' | '&' | '*' | '!' | '|' | '>'
-                | '\'' | '"' | '%' | '@' | '`'
+            '-' | '?'
+                | ':'
+                | ','
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '#'
+                | '&'
+                | '*'
+                | '!'
+                | '|'
+                | '>'
+                | '\''
+                | '"'
+                | '%'
+                | '@'
+                | '`'
         )
     {
         return None;
@@ -481,7 +499,11 @@ impl YfmState {
         }
         out.push(format!(
             "draft: {}",
-            if st.status == "draft" { "true" } else { "false" }
+            if st.status == "draft" {
+                "true"
+            } else {
+                "false"
+            }
         ));
         if !st.tags.is_empty() {
             out.push("tags:".to_string());

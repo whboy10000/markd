@@ -73,6 +73,10 @@ pub(super) fn test_app() -> MarkdApp {
         theme,
         editor: EditorState::default(),
         jump_buttons: Default::default(),
+        selbar: Default::default(),
+        selbar_scroll: 0.0,
+        selbar_anchor: None,
+        live_table_picker: Default::default(),
         images: crate::render::ImageCache::new(),
         icons: crate::icons::IconCache::default(),
         root: None,
@@ -117,6 +121,7 @@ pub(super) fn test_app() -> MarkdApp {
         toast: None,
         about: false,
         yfm_modal: None,
+        list_picker: Default::default(),
         callout_picker_open: false,
         table_dialog: false,
         table_rows_text: "4".to_string(),
@@ -147,7 +152,7 @@ pub(super) fn test_app() -> MarkdApp {
         link_rx: None,
         last_autosave: now_secs(),
         exit_dialog: false,
-            close_tab_confirm: None,
+        close_tab_confirm: None,
         code_delete_confirm: None,
         table_delete_confirm: None,
         image_uploads: Vec::new(),
@@ -213,7 +218,7 @@ pub(super) fn run_real_frame_ext_tall(
     frame: &mut eframe::Frame,
     events: Vec<egui::Event>,
 ) -> (Vec<egui::epaint::ClippedShape>, String) {
-    run_real_frame_ext_with_size(ctx, app, frame, events, 1280.0, 940.0)
+    run_real_frame_ext_with_size(ctx, app, frame, events, 1280.0, 1000.0)
 }
 
 pub(super) fn run_real_frame_tall(

@@ -88,20 +88,23 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 fn paint_chevron(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
     let stroke = egui::Stroke::new(1.6, color);
     painter.line_segment(
-        [center + egui::vec2(-2.5, -4.5), center + egui::vec2(2.0, 0.0)],
+        [
+            center + egui::vec2(-2.5, -4.5),
+            center + egui::vec2(2.0, 0.0),
+        ],
         stroke,
     );
     painter.line_segment(
-        [center + egui::vec2(2.0, 0.0), center + egui::vec2(-2.5, 4.5)],
+        [
+            center + egui::vec2(2.0, 0.0),
+            center + egui::vec2(-2.5, 4.5),
+        ],
         stroke,
     );
 }
 
 /// 绘制提示类型选择弹窗。未选中时返回 `None` 继续显示。
-pub(crate) fn show_callout_picker(
-    ctx: &egui::Context,
-    theme: &crate::theme::Theme,
-) -> CalloutPick {
+pub(crate) fn show_callout_picker(ctx: &egui::Context, theme: &crate::theme::Theme) -> CalloutPick {
     let pal = ImPalette::new(theme.kind.is_dark());
     let screen = ctx.content_rect();
     let mut pick = CalloutPick::None;
@@ -112,8 +115,7 @@ pub(crate) fn show_callout_picker(
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
-            let (rect, resp) =
-                ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
             ui.painter().rect_filled(rect, 0.0, pal.mask);
             if resp.clicked() {
                 cancel = true;
@@ -220,12 +222,19 @@ pub(crate) fn show_callout_picker(
             let list_top = shown_rect.top() + 20.0 + header_h + 10.0;
             for (i, skin) in SKINS.iter().enumerate() {
                 let raw = egui::Rect::from_min_size(
-                    egui::pos2(shown_rect.left() + PAD_X, list_top + i as f32 * (ROW_H + ROW_GAP)),
+                    egui::pos2(
+                        shown_rect.left() + PAD_X,
+                        list_top + i as f32 * (ROW_H + ROW_GAP),
+                    ),
                     egui::vec2(CONTENT_W, ROW_H),
                 );
                 let id = egui::Id::unique(("callout_picker_row", i));
                 let resp = ui.interact(raw, id, egui::Sense::click());
-                let hover_t = ctx.animate_bool_with_time(egui::Id::unique(("callout_picker_row_hover", i)), resp.hovered(), 0.14);
+                let hover_t = ctx.animate_bool_with_time(
+                    egui::Id::unique(("callout_picker_row_hover", i)),
+                    resp.hovered(),
+                    0.14,
+                );
                 if hover_t > 0.0 && hover_t < 1.0 {
                     ctx.request_repaint();
                 }
@@ -315,10 +324,7 @@ pub(crate) fn show_callout_picker(
                 // 右侧箭头：悬停时染成强调色并向右微移
                 paint_chevron(
                     p,
-                    egui::pos2(
-                        rect.right() - 18.0 + hover_t * 2.0,
-                        rect.center().y,
-                    ),
+                    egui::pos2(rect.right() - 18.0 + hover_t * 2.0, rect.center().y),
                     mix(pal.muted, accent, hover_t),
                 );
 

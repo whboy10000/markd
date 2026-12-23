@@ -403,13 +403,7 @@ impl BodyModel {
     fn text(&mut self, pos: Pos2, galley: Arc<egui::Galley>) {
         self.ops.push(BodyOp::Text { pos, galley });
     }
-    fn rect(
-        &mut self,
-        rect: Rect,
-        radius: f32,
-        fill: Option<Color32>,
-        stroke: Option<Color32>,
-    ) {
+    fn rect(&mut self, rect: Rect, radius: f32, fill: Option<Color32>, stroke: Option<Color32>) {
         self.ops.push(BodyOp::Rect {
             rect,
             radius,
@@ -460,12 +454,7 @@ impl BodyModel {
                 BodyOp::Icon { kind, rect, color } => {
                     draw_yfm_icon(painter, *kind, rect.translate(origin.to_vec2()), *color);
                 }
-                BodyOp::Line {
-                    a,
-                    b,
-                    color,
-                    width,
-                } => {
+                BodyOp::Line { a, b, color, width } => {
                     painter.line_segment(
                         [*a + origin.to_vec2(), *b + origin.to_vec2()],
                         egui::Stroke::new(*width, *color),
@@ -550,7 +539,14 @@ impl Pal {
     }
 }
 
-fn build_body(ui: &egui::Ui, _theme: &Theme, pal: &Pal, st: &YfmState, w: f32, compact: bool) -> BodyModel {
+fn build_body(
+    ui: &egui::Ui,
+    _theme: &Theme,
+    pal: &Pal,
+    st: &YfmState,
+    w: f32,
+    compact: bool,
+) -> BodyModel {
     let painter = ui.painter().clone();
     let mut m = BodyModel::new();
     let inner_w = w.max(80.0);
@@ -608,7 +604,10 @@ fn build_body(ui: &egui::Ui, _theme: &Theme, pal: &Pal, st: &YfmState, w: f32, c
         radius: 2.5,
         fill: pill_fg,
     });
-    let status_text_pos = egui::pos2(pill_rect.left() + 16.0, pill_rect.center().y - sg.size().y * 0.5);
+    let status_text_pos = egui::pos2(
+        pill_rect.left() + 16.0,
+        pill_rect.center().y - sg.size().y * 0.5,
+    );
     m.text(status_text_pos, sg);
     y += row_h;
 
@@ -667,7 +666,10 @@ fn build_body(ui: &egui::Ui, _theme: &Theme, pal: &Pal, st: &YfmState, w: f32, c
             let icon_color = mix(pal.muted, pal.ink, 0.68);
             m.icon(
                 ic,
-                Rect::from_min_size(egui::pos2(cx, cy + (text_size - icon) * 0.5), egui::vec2(icon, icon)),
+                Rect::from_min_size(
+                    egui::pos2(cx, cy + (text_size - icon) * 0.5),
+                    egui::vec2(icon, icon),
+                ),
                 icon_color,
             );
             let text_x = cx + icon + 4.0;
@@ -676,17 +678,9 @@ fn build_body(ui: &egui::Ui, _theme: &Theme, pal: &Pal, st: &YfmState, w: f32, c
                     egui::pos2(text_x - 5.0, cy - 1.0),
                     egui::vec2(g.size().x + 10.0, g.size().y + 2.0),
                 );
-                m.rect(
-                    cr,
-                    5.0,
-                    Some(mix(pal.paper, pal.ink, 0.06)),
-                    None,
-                );
+                m.rect(cr, 5.0, Some(mix(pal.paper, pal.ink, 0.06)), None);
             }
-            m.text(
-                egui::pos2(text_x, cy + (text_size - g.size().y) * 0.5),
-                g,
-            );
+            m.text(egui::pos2(text_x, cy + (text_size - g.size().y) * 0.5), g);
             cx += item_w + row_gap;
         }
         y = cy + icon;
@@ -769,10 +763,7 @@ fn build_body(ui: &egui::Ui, _theme: &Theme, pal: &Pal, st: &YfmState, w: f32, c
                 font(if compact { 8.0 } else { 9.0 }, true),
                 lab_color,
             );
-            m.text(
-                egui::pos2(icon_sz + 4.0, row_top + 2.5),
-                lg,
-            );
+            m.text(egui::pos2(icon_sz + 4.0, row_top + 2.5), lg);
             let chips_x = lab_w + if compact { 6.0 } else { 8.0 };
             let chips_w = inner_w - chips_x;
             let mut cx = 0.0f32;
@@ -802,10 +793,8 @@ fn build_body(ui: &egui::Ui, _theme: &Theme, pal: &Pal, st: &YfmState, w: f32, c
                     cx = 0.0;
                     chip_y += chip_h + 4.0;
                 }
-                let cr = Rect::from_min_size(
-                    egui::pos2(chips_x + cx, chip_y),
-                    egui::vec2(cw, chip_h),
-                );
+                let cr =
+                    Rect::from_min_size(egui::pos2(chips_x + cx, chip_y), egui::vec2(cw, chip_h));
                 match kind {
                     0 => {
                         m.rect(
@@ -918,11 +907,7 @@ fn header_tools(
                       flag: &mut bool| {
         let rect = Rect::from_min_size(egui::pos2(x - w, cy - btn_h * 0.5), egui::vec2(w, btn_h));
         x -= w + 4.0;
-        let resp = ui.interact(
-            rect,
-            ui.scope_id().with(("yfm_btn", id)),
-            Sense::click(),
-        );
+        let resp = ui.interact(rect, ui.scope_id().with(("yfm_btn", id)), Sense::click());
         let hovered = resp.hovered();
         if hovered {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -957,18 +942,19 @@ fn header_tools(
             pal.ink_soft
         };
         if let Some(label) = label {
-            let g = ui.painter().layout_no_wrap(
-                label.to_string(),
-                font(9.5, true),
-                fg,
-            );
+            let g = ui
+                .painter()
+                .layout_no_wrap(label.to_string(), font(9.5, true), fg);
             let icon_r = Rect::from_min_size(
                 egui::pos2(rect.left() + 8.0, cy - 5.5),
                 egui::vec2(11.0, 11.0),
             );
             draw_yfm_icon(ui.painter(), kind, icon_r, fg);
-            ui.painter()
-                .galley(egui::pos2(icon_r.right() + 4.0, cy - g.size().y * 0.5), g, fg);
+            ui.painter().galley(
+                egui::pos2(icon_r.right() + 4.0, cy - g.size().y * 0.5),
+                g,
+                fg,
+            );
         } else if let Some(angle) = rotate {
             // 折叠箭头旋转过渡：-90° 表示已折叠。
             let c = rect.center();
@@ -1006,19 +992,25 @@ fn header_tools(
         out,
         &mut remove,
     );
-    let anim = ui.ctx().animate_bool_with_time(
-        ui.scope_id().with("yfm_chev_anim"),
-        !collapsed,
-        0.22,
-    );
-    let angle = if anim >= 0.999 { 0.0 } else { -std::f32::consts::FRAC_PI_2 * (1.0 - anim) };
+    let anim =
+        ui.ctx()
+            .animate_bool_with_time(ui.scope_id().with("yfm_chev_anim"), !collapsed, 0.22);
+    let angle = if anim >= 0.999 {
+        0.0
+    } else {
+        -std::f32::consts::FRAC_PI_2 * (1.0 - anim)
+    };
     button(
         ui,
         "collapse",
         YfmIcon::Chev,
         25.0,
         None,
-        if collapsed { "展开元数据" } else { "折叠元数据" },
+        if collapsed {
+            "展开元数据"
+        } else {
+            "折叠元数据"
+        },
         false,
         Some(angle),
         out,
@@ -1124,21 +1116,22 @@ pub fn yfm_card_ui(
                 ),
                 egui::vec2(ic_size, ic_size),
             );
-            gradient_rounded(
-                p,
-                ic_rect,
-                if compact { 7.0 } else { 9.0 },
-                YFM_A,
-                YFM_A2,
-            );
+            gradient_rounded(p, ic_rect, if compact { 7.0 } else { 9.0 }, YFM_A, YFM_A2);
             let icon_rect = Rect::from_center_size(
                 ic_rect.center(),
-                egui::vec2(if compact { 12.5 } else { 15.0 }, if compact { 12.5 } else { 15.0 }),
+                egui::vec2(
+                    if compact { 12.5 } else { 15.0 },
+                    if compact { 12.5 } else { 15.0 },
+                ),
             );
             draw_yfm_icon(p, YfmIcon::Meta, icon_rect, Color32::WHITE);
 
             let title_size = if compact { 11.0 } else { 12.5 };
-            let tg = p.layout_no_wrap("文档元数据".to_string(), font(title_size, true), pal.ink_main);
+            let tg = p.layout_no_wrap(
+                "文档元数据".to_string(),
+                font(title_size, true),
+                pal.ink_main,
+            );
             let title_x = ic_rect.right() + if compact { 7.0 } else { 9.0 };
             let title_y = head_rect.center().y - tg.size().y * 0.5;
             p.galley(egui::pos2(title_x, title_y), tg.clone(), pal.ink_main);
@@ -1155,10 +1148,8 @@ pub fn yfm_card_ui(
             if !collapsed {
                 let model = build_body(ui, theme, &pal, &st, inner_w, compact);
                 let body_h = model.size.y + pad_t + pad_b;
-                let (body_rect, _) = ui.allocate_exact_size(
-                    egui::vec2(card_w, body_h),
-                    Sense::hover(),
-                );
+                let (body_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(card_w, body_h), Sense::hover());
                 model.paint(
                     ui.painter(),
                     egui::pos2(body_rect.left() + pad_l, body_rect.top() + pad_t),
@@ -1228,8 +1219,7 @@ pub fn yfm_panel(
     }
     if out.copy {
         env.ctx.copy_text(st.to_yaml());
-        env.actions
-            .push(Action::Notify("已复制元数据".to_string()));
+        env.actions.push(Action::Notify("已复制元数据".to_string()));
     }
     if out.toggle {
         ui.ctx()
@@ -1239,5 +1229,9 @@ pub fn yfm_panel(
     if out.remove {
         env.actions.push(Action::RemoveFrontMatter(idx));
     }
-    ui.interact(out.rect, ui.scope_id().with(("yfm_panel", idx)), Sense::hover())
+    ui.interact(
+        out.rect,
+        ui.scope_id().with(("yfm_panel", idx)),
+        Sense::hover(),
+    )
 }
