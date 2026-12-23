@@ -87,6 +87,11 @@ impl PressHit {
 #[derive(Default)]
 pub struct EditorState {
     pub active: usize,
+    /// 空行小圆点标记所在的块（最新创建的空行）。与 `active` / 光标解耦：
+    /// 用回车新建空行后即使点击上一行，标记仍停在最新空行。
+    pub blank_marker: Option<usize>,
+    /// 空行标记是否隐藏（由 app 从 Config.show_blank_line_marker 注入）；默认显示。
+    pub blank_marker_hidden: bool,
     pub focus_req: Option<usize>,
     pub scroll_req: Option<usize>,
     /// true = 把目标块对齐到视口顶部（大纲跳转）；false = 只做最小滚动（新建/换行）。

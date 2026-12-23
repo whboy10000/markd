@@ -190,6 +190,9 @@ pub struct Config {
     /// 编辑区是否显示行号（源码模式整栏行号 + 混合模式逐块行号）。
     #[serde(default = "default_show_line_numbers")]
     pub show_line_numbers: bool,
+    /// 编辑区空行左侧的紫色标记点（标记最新空行位置）。
+    #[serde(default = "default_true")]
+    pub show_blank_line_marker: bool,
 
     // ---- 设置弹窗里的可调项（全部带 serde 默认值，兼容旧配置） ----
     #[serde(default = "default_true")]
@@ -464,6 +467,7 @@ impl Default for Config {
             show_toolbar: false,
             compact_toolbar: false,
             show_line_numbers: false,
+            show_blank_line_marker: true,
             auto_pair: true,
             tab_size: 2,
             highlight_code: true,

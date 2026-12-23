@@ -10,6 +10,7 @@ use crate::render::{
 pub(crate) mod anchor_dialog;
 pub(crate) mod architecture;
 pub(crate) mod comment;
+pub(crate) mod exit_confirm;
 pub(crate) mod git_graph;
 pub(crate) mod image_insert;
 pub(crate) mod link_dialog;

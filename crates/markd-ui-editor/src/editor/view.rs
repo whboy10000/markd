@@ -890,6 +890,19 @@ pub fn show_editor(
                 doc.ensure_inline(idx);
             }
             let blocks = &doc.blocks;
+            // 空行标记追踪「最新空行」而不是光标所在行：块被删光/下标失效时
+            // 清理；首次进入空白文档时把初始空段落登记为最新空行。
+            if state.blank_marker.is_some_and(|m| m >= blocks.len()) {
+                state.blank_marker = None;
+            }
+            if state.blank_marker.is_none()
+                && blocks.get(active).is_some_and(|b| {
+                    matches!(b, Block::Blank { .. } | Block::Paragraph { .. })
+                        && b.plain().trim().is_empty()
+                })
+            {
+                state.blank_marker = Some(active);
+            }
             // 行号栏底色 + 右缘分隔线：画在滚动视口的裁剪区里，固定在屏幕上，
             // 不随正文滚动移动，和逐块绘制的行号数字（按 viewport_left 定位）对齐。
             if show_line_numbers {
@@ -2820,28 +2833,6 @@ pub fn show_editor(
                                         0.0,
                                         theme.line_highlight(),
                                     );
-                                    // 空白编辑区只有很浅的整行底色，连按回车后分不清
-                                    // 最新光标在哪一行。给空段落 / 空行当前行加一个小圆点
-                                    // 标记（主色圆点 + 柔光外圈），始终贴在最新一行左侧。
-                                    let blank_line_active = active_buf.trim().is_empty()
-                                        && matches!(
-                                            block,
-                                            Block::Blank { .. } | Block::Paragraph { .. }
-                                        );
-                                    if blank_line_active {
-                                        let cx = (left - 11.0).max(clip.left() + 5.0);
-                                        let cy = top + h * 0.5;
-                                        let center = egui::Pos2::new(cx, cy);
-                                        let a = theme.accent;
-                                        ui.painter().circle_filled(
-                                            center,
-                                            5.5,
-                                            egui::Color32::from_rgba_unmultiplied(
-                                                a.r(), a.g(), a.b(), 36,
-                                            ),
-                                        );
-                                        ui.painter().circle_filled(center, 2.6, a);
-                                    }
                                 }
                             }
                             let resp = out.response;
@@ -3202,6 +3193,33 @@ pub fn show_editor(
                             .map(|b| b.source().split('\n').count() as u32)
                             .unwrap_or(1);
                         state.layout.measure(idx, adv, lines);
+                    }
+                    // 空白编辑区的空行小圆点标记：贴在「最新空行」左侧，不跟随光标。
+                    // 即使鼠标点了上一行让 active 移走，标记仍停留在最新空行上。
+                    if !state.blank_marker_hidden
+                        && let Some(m) = state.blank_marker
+                        && blocks.get(m).is_some_and(|b| {
+                            matches!(b, Block::Blank { .. } | Block::Paragraph { .. })
+                                && b.plain().trim().is_empty()
+                        })
+                        && let Some(&(_, rect)) =
+                            block_rects.iter().find(|(i, _)| *i == m)
+                    {
+                        let view_clip = ui.clip_rect();
+                        let body_left = view_clip.left() + gutter_w + pad;
+                        let cx = (body_left - 11.0).max(view_clip.left() + 5.0);
+                        let cy = rect.center().y;
+                        let center = egui::Pos2::new(cx, cy);
+                        // 用应用主题的紫色主色（#6366f1 系），不要用默认 VS Code 蓝色 accent。
+                        let a = render::table_palette(theme).primary;
+                        ui.painter().circle_filled(
+                            center,
+                            5.5,
+                            egui::Color32::from_rgba_unmultiplied(
+                                a.r(), a.g(), a.b(), 36,
+                            ),
+                        );
+                        ui.painter().circle_filled(center, 2.6, a);
                     }
                     // 连续引用的竖线要连成一条：egui 会在相邻块之间自动留
                     // item_spacing，单块各自的竖线在块间距处会断开。这里用同色
@@ -3910,6 +3928,9 @@ pub fn show_editor(
                 .unwrap_or(0)
         };
         state.active = target;
+        if inserted {
+            state.blank_marker = Some(target);
+        }
         state.focus_req = Some(target);
         state.caret_req = Some((target, caret));
         state.last_cursor = caret;
@@ -4096,6 +4117,7 @@ pub fn show_editor(
             doc.insert_block_after(active, "");
             state.active = active + 1;
         }
+        state.blank_marker = Some(state.active);
         state.focus_req = Some(state.active);
         state.scroll_req = Some(state.active);
         state.scroll_top = false;
@@ -4215,6 +4237,7 @@ pub fn show_editor(
         doc.edit_block(active, &edit_kind.rebuild(&left));
         doc.insert_block_after(active, &format!("{}{}", marker, right));
         state.active = active + 1;
+        state.blank_marker = Some(state.active);
         state.focus_req = Some(state.active);
         state.scroll_req = Some(state.active);
         state.scroll_top = false;

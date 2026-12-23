@@ -917,8 +917,8 @@ impl MarkdApp {
                                     // 导航/折叠正文/段落；1-6 级标题；行内格式 6 个；列表/引用；AI助手
                                     &[3, 6, 6, 2, 1]
                                 } else if insert {
-                                    // 图片/链接/锚点/书签/标签/表情/视频/文件；表格/分隔线/换行；脚注/批注/目录；HTML/内容提示
-                                    &[8, 3, 3, 2]
+                                    // 图片/链接/锚点/书签/标签/表情/视频/文件；表格/分隔线/换行；脚注/批注/目录；HTML/内容提示/元数据
+                                    &[8, 3, 3, 3]
                                 } else if charts {
                                     &[4]
                                 } else if advanced {
@@ -928,8 +928,8 @@ impl MarkdApp {
                                     // 源码/专注/打字机/即时渲染/全屏
                                     &[5]
                                 } else if tools {
-                                    // PDF/Pandoc/图片上云；文档比对/英文比对；YFM/查找和替换
-                                    &[3, 2, 2]
+                                    // PDF/Pandoc/图片上云；文档比对/英文比对；查找和替换
+                                    &[3, 2, 1]
                                 } else if ai {
                                     // AI 续写/润色/翻译/总结
                                     &[4]
@@ -1342,8 +1342,8 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                     ui.add_space(group_gap);
 
-                                    // 第 4 组：HTML 内嵌 / 内容提示。
-                                    group_capsule(ui, 2);
+                                    // 第 4 组：HTML 内嵌 / 内容提示 / YAML Front Matter。
+                                    group_capsule(ui, 3);
                                     let r = toolbar_box(
                                         ui,
                                         "ref_code",
@@ -1426,6 +1426,16 @@ impl MarkdApp {
                                             }
                                         }
                                     });
+                                    ui.add_space(inner_gap);
+                                    let r = toolbar_box(
+                                        ui,
+                                        "code",
+                                        "元数据",
+                                        "元数据（YAML Front Matter）：在文档开头插入 --- 围栏",
+                                    );
+                                    if r.clicked() {
+                                        chosen = Some(Command::FrontMatter);
+                                    }
                                     ui.add_space(pad_x);
                                 }
 
@@ -1584,18 +1594,8 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                     ui.add_space(group_gap);
 
-                                    // 第 3 组：YAML Front Matter 与查找替换。
-                                    group_capsule(ui, 2);
-                                    let r = toolbar_box(
-                                        ui,
-                                        "code",
-                                        "YFM",
-                                        "YAML Front Matter：在文档开头插入 --- 围栏",
-                                    );
-                                    if r.clicked() {
-                                        chosen = Some(Command::FrontMatter);
-                                    }
-                                    ui.add_space(inner_gap);
+                                    // 第 3 组：查找和替换。
+                                    group_capsule(ui, 1);
                                     let r = toolbar_box(
                                         ui,
                                         "search",

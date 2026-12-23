@@ -4168,6 +4168,14 @@ impl Settings {
                     focus,
                     &mut cfg.show_line_numbers,
                 );
+                changed |= bool_row(
+                    ui,
+                    theme,
+                    "显示空行标记点",
+                    "在最新空行的左侧显示紫色小圆点，方便看清当前正在编辑哪一行。",
+                    focus,
+                    &mut cfg.show_blank_line_marker,
+                );
                 section(ui, theme, "表格", "");
                 changed |= bool_row(
                     ui,

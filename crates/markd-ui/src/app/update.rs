@@ -454,6 +454,7 @@ impl eframe::App for MarkdApp {
                 self.editor.pointer_guard = guard;
                 self.editor.table_bar_hidden = !self.config.table_quick_bar;
                 self.editor.table_tab_nav_off = !self.config.table_tab_nav;
+                self.editor.blank_marker_hidden = !self.config.show_blank_line_marker;
                 let ev = editor::show_editor(
                     ui,
                     &mut self.doc,

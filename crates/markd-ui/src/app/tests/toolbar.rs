@@ -1606,15 +1606,15 @@ fn toolbar_button_boxes_are_centered() {
         "宽窗口里开始页盒子组应居中，实际中心 {start_center}"
     );
 
-    // 插入页 16 个盒子（4 个图表入口已迁到图表页，新增「标签」「表情」占位），1280 宽下仍应居中。
+    // 插入页 17 个盒子（4 个图表入口已迁到图表页，新增「标签」「表情」占位与「元数据」），1280 宽下仍应居中。
     app.toolbar_tab = ToolbarTab::Insert;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let insert_rects = box_rects(&shapes);
     assert_bottom_gap(&insert_rects, "插入页");
     assert_eq!(
         insert_rects.len(),
-        16,
-        "插入页应有 16 个盒子，实际 {}",
+        17,
+        "插入页应有 17 个盒子，实际 {}",
         insert_rects.len()
     );
     let insert_center = center(&insert_rects);
@@ -1658,15 +1658,15 @@ fn toolbar_button_boxes_are_centered() {
         "高级页盒子组也应居中，实际中心 {advanced_center}"
     );
 
-    // 工具页：两个导出 + 图片上云 + 两个比对占位 + YAML Front Matter + 查找和替换，共 7 个盒子。
+    // 工具页：两个导出 + 图片上云 + 两个比对占位 + 查找和替换，共 6 个盒子。
     app.toolbar_tab = ToolbarTab::Tools;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let tools_rects = box_rects(&shapes);
     assert_bottom_gap(&tools_rects, "工具页");
     assert_eq!(
         tools_rects.len(),
-        7,
-        "工具页应有 7 个盒子，实际 {}",
+        6,
+        "工具页应有 6 个盒子，实际 {}",
         tools_rects.len()
     );
     let tools_center = center(&tools_rects);
@@ -2284,10 +2284,10 @@ fn toolbar_tools_compare_buttons_are_placeholders() {
     );
 }
 
-/// 「工具」选项卡的「YAML Front Matter」盒子：点击真的插入 front matter 围栏，
-/// 且只出现在工具页（开始/插入页不该冒出同一个按钮）。
+/// 「插入」选项卡的「YAML Front Matter」盒子：点击真的插入 front matter 围栏，
+/// 且只出现在插入页（开始/工具页不该冒出同一个按钮）。
 #[test]
-fn toolbar_tools_tab_front_matter_box_inserts_block() {
+fn toolbar_insert_tab_front_matter_box_inserts_block() {
     fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
         shapes.iter().find_map(|cs| match &cs.shape {
             egui::Shape::Text(t) if t.galley.text() == label => {
@@ -2316,12 +2316,12 @@ fn toolbar_tools_tab_front_matter_box_inserts_block() {
     let mut app = test_app();
     app.home = false;
     app.doc = Document::new("正文", None);
-    app.toolbar_tab = ToolbarTab::Tools;
+    app.toolbar_tab = ToolbarTab::Insert;
     for _ in 0..3 {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let p = label_pos(&shapes, "YFM").expect("工具页应有 YFM 盒子");
+    let p = label_pos(&shapes, "元数据").expect("插入页应有元数据盒子");
     // 图标名写错会掉进兜底「?」图标，这里顺手验掉整排。
     assert!(
         !shapes.iter().any(|cs| match &cs.shape {
@@ -2331,7 +2331,7 @@ fn toolbar_tools_tab_front_matter_box_inserts_block() {
             }
             _ => false,
         }),
-        "工具页有盒子落在兜底「?」图标上（图标名拼错）"
+        "插入页有盒子落在兜底「?」图标上（图标名拼错）"
     );
     click(&ctx, &mut app, &mut frame, p);
     assert!(
@@ -2349,12 +2349,12 @@ fn toolbar_tools_tab_front_matter_box_inserts_block() {
     );
 
     // 其它页不该出现同名盒子，避免按钮重复。
-    for tab in [ToolbarTab::Start, ToolbarTab::Insert, ToolbarTab::Advanced] {
+    for tab in [ToolbarTab::Start, ToolbarTab::Tools, ToolbarTab::Advanced] {
         app.toolbar_tab = tab;
         let shapes = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]).0;
         assert!(
-            label_pos(&shapes, "YFM").is_none(),
-            "{tab:?} 页不该有 YFM 按钮"
+            label_pos(&shapes, "元数据").is_none(),
+            "{tab:?} 页不该有元数据按钮"
         );
     }
 }

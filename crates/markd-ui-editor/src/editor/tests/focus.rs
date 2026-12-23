@@ -612,8 +612,201 @@ fn blank_active_line_draws_caret_line_marker() {
         vec![],
     );
     let has_marker = shapes.iter().any(|cs| match &cs.shape {
-        egui::Shape::Circle(c) => (c.radius - 2.6).abs() < 0.1 && c.fill == theme.accent,
+        egui::Shape::Circle(c) => (c.radius - 2.6).abs() < 0.1
+            && c.fill == render::table_palette(&theme).primary,
         _ => false,
     });
     assert!(has_marker, "空白编辑区当前行左侧应绘制主色小圆点标记");
+}
+
+/// 空行标记必须始终停在「最新创建的空行」上，而不是跟随光标/active：
+/// 连续回车到新行后，再点上一行，标记不能跟着回到上一行。
+#[allow(deprecated)]
+#[test]
+fn blank_marker_stays_on_latest_line_after_clicking_previous_line() {
+    let mut doc = Document::new("", None);
+    let mut state = EditorState::default();
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    // 回车新建下一行（最新空行）。
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let latest = doc.blocks.len() - 1;
+    assert!(latest >= 1, "回车后应至少有上一行和最新空行两块");
+    assert_eq!(state.blank_marker, Some(latest), "标记应登记在最新空行");
+
+    // 点击上一行，让光标/active 回到上一行。
+    let prev_rect = state
+        .last_block_rects
+        .iter()
+        .find(|(i, _)| *i == 0)
+        .map(|(_, (l, t, r, b))| egui::Rect::from_min_max(
+            egui::pos2(*l, *t),
+            egui::pos2(*r, *b),
+        ))
+        .expect("上一行应有布局矩形");
+    let pos = egui::pos2(prev_rect.left() + 120.0, prev_rect.center().y);
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+        ],
+    );
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
+    );
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    assert!(state.active < latest || state.active == 0, "点击上一行后 active 应离开最新行");
+    assert_eq!(
+        state.blank_marker,
+        Some(latest),
+        "点击上一行后标记仍应停在最新空行，而不是跟随光标"
+    );
+
+    let shapes = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let marker_y = shapes.iter().find_map(|cs| match &cs.shape {
+        egui::Shape::Circle(c) if (c.radius - 2.6).abs() < 0.1
+            && c.fill == render::table_palette(&theme).primary => {
+            Some(c.center.y)
+        }
+        _ => None,
+    });
+    let (_, (_, lt, _, lb)) = state
+        .last_block_rects
+        .iter()
+        .find(|(i, _)| *i == latest)
+        .copied()
+        .expect("最新空行应有布局矩形");
+    let marker_y = marker_y.expect("应绘制最新空行的标记点");
+    assert!(
+        (marker_y - (lt + lb) * 0.5).abs() < 6.0,
+        "标记点应画在最新空行上，而不是上一行"
+    );
+}
+
+/// 设置关闭「显示空行标记点」后，编辑区不再绘制紫色小圆点；默认开启。
+#[allow(deprecated)]
+#[test]
+fn blank_marker_can_be_hidden_by_setting() {
+    let mut doc = Document::new("", None);
+    let mut state = EditorState::default();
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    let marker_color = render::table_palette(&theme).primary;
+    let has_marker = |shapes: &[egui::epaint::ClippedShape]| {
+        shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Circle(c) => {
+                (c.radius - 2.6).abs() < 0.1 && c.fill == marker_color
+            }
+            _ => false,
+        })
+    };
+    let shown = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    assert!(has_marker(&shown), "默认应显示空行标记点");
+
+    state.blank_marker_hidden = true;
+    let hidden = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    assert!(!has_marker(&hidden), "关闭设置后不应再绘制空行标记点");
 }

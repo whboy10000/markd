@@ -376,6 +376,7 @@ impl MarkdApp {
         self.editor.auto_pair = self.config.auto_pair;
         self.editor.table_bar_hidden = !self.config.table_quick_bar;
         self.editor.table_tab_nav_off = !self.config.table_tab_nav;
+        self.editor.blank_marker_hidden = !self.config.show_blank_line_marker;
         crate::render::set_table_bar_visible(ctx, self.config.table_quick_bar);
         // 下划线按钮 U 图标的底线颜色跟着设置走。
         let rgb = crate::ast::parse_hex_rgb(&self.config.underline_color_hex())
@@ -515,40 +516,17 @@ impl MarkdApp {
         dialog.save_file().map(with_md_ext)
     }
 
-    /// 关闭窗口前的「有未保存文件」确认弹窗。
+    /// 关闭窗口前的「有未保存文件」确认弹窗（自绘卡片，跟应用主题一致）。
     pub(super) fn exit_confirm(&mut self, ctx: &egui::Context) {
         let names: Vec<String> = self
             .unsaved_tabs()
             .iter()
             .map(|&i| self.unsaved_label(i))
             .collect();
-        let mut open = true;
-        let mut save = false;
-        let mut discard = false;
-        let mut cancel = false;
-        egui::Window::new("有未保存的修改")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.label("以下文件还没有保存到磁盘：");
-                for n in &names {
-                    ui.label(format!("· {}", n));
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("保存并退出").clicked() {
-                        save = true;
-                    }
-                    if ui.button("不保存").clicked() {
-                        discard = true;
-                    }
-                    if ui.button("取消").clicked() {
-                        cancel = true;
-                    }
-                });
-            });
+        let choice = super::dialogs::exit_confirm::show_exit_confirm(ctx, &self.theme, &names);
+        let save = choice == super::dialogs::exit_confirm::ExitConfirmChoice::Save;
+        let discard = choice == super::dialogs::exit_confirm::ExitConfirmChoice::Discard;
+        let cancel = choice == super::dialogs::exit_confirm::ExitConfirmChoice::Cancel;
         if save {
             if self.save_all_for_exit() {
                 self.exit_dialog = false;
@@ -566,7 +544,7 @@ impl MarkdApp {
             self.config.save();
             workspace::clear_cache();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else if cancel || !open {
+        } else if cancel {
             self.exit_dialog = false;
         }
     }
