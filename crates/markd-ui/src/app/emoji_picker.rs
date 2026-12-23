@@ -21,7 +21,6 @@ const HEAD_H: f32 = 60.0; // padding 14 + 36 + 10
 const SEARCH_H: f32 = 38.0;
 const TABS_H: f32 = 80.0; // 10 + (29*2 + 4) + 8
 const SCROLL_H: f32 = 270.0;
-const FOOT_H: f32 = 48.0; // 1 border + 8 + 30 + 9
 const GRID_COLS: usize = 8;
 const CELL_H: f32 = 40.0;
 const CELL_GAP: f32 = 2.0;
@@ -308,9 +307,6 @@ impl EmojiPickerState {
         self.open
     }
 
-    pub(super) fn anchor_rect(&self) -> Option<Rect> {
-        (self.open && self.anchor.is_positive()).then_some(self.anchor)
-    }
 
     fn add_recent(&mut self, idx: usize) {
         let d = data();
@@ -737,7 +733,7 @@ pub(super) fn show(
 
     // 视觉缩放 + 平移：用层变换同时作用于绘制与输入坐标。
     let layer_id =
-        egui::LayerId::new(egui::Order::Foreground, egui::Id::new("markd_emoji_picker"));
+        egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("markd_emoji_picker"));
     let ox = popup.center().x;
     let oy = if above { popup.bottom() } else { popup.top() };
     let transform = egui::emath::TSTransform {
@@ -765,7 +761,7 @@ pub(super) fn show(
 
     let mut clicked_item: Option<usize> = None;
 
-    egui::Area::new(egui::Id::new("markd_emoji_picker"))
+    egui::Area::new(egui::Id::unique("markd_emoji_picker"))
         .order(egui::Order::Foreground)
         .fixed_pos(popup.min)
         .interactable(!closing)
@@ -915,7 +911,7 @@ pub(super) fn show(
             // 关闭按钮：悬停旋转 90° + 药丸底 + 主题色
             let close_resp = ui.interact(
                 close_rect,
-                ui.id().with("markd_ep_close"),
+                ui.scope_id().with("markd_ep_close"),
                 if closing {
                     egui::Sense::hover()
                 } else {
@@ -926,7 +922,7 @@ pub(super) fn show(
                 0.0
             } else {
                 ctx.animate_bool_with_time(
-                    egui::Id::new("markd_ep_close_anim"),
+                    egui::Id::unique("markd_ep_close_anim"),
                     close_resp.hovered(),
                     0.26,
                 )
@@ -958,7 +954,7 @@ pub(super) fn show(
                 Pos2::new(ix + 14.0, iy + HEAD_H),
                 Vec2::new((inner.width() - 28.0).max(10.0), SEARCH_H),
             );
-            let search_id = ui.id().with("markd_ep_search");
+            let search_id = ui.scope_id().with("markd_ep_search");
             let was_focused = ctx.memory(|m| m.has_focus(search_id));
             let focused_before = was_focused || st.focus_search;
             // 底色（先画，位于文字下层）
@@ -1008,7 +1004,7 @@ pub(super) fn show(
             if has_q {
                 let clear_resp = ui.interact(
                     clear_rect,
-                    ui.id().with("markd_ep_clear"),
+                    ui.scope_id().with("markd_ep_clear"),
                     if closing {
                         egui::Sense::hover()
                     } else {
@@ -1016,7 +1012,7 @@ pub(super) fn show(
                     },
                 );
                 let hov = ctx.animate_bool_with_time(
-                    egui::Id::new("markd_ep_clear_anim"),
+                    egui::Id::unique("markd_ep_clear_anim"),
                     clear_resp.hovered(),
                     0.18,
                 );
@@ -1041,7 +1037,7 @@ pub(super) fn show(
             }
             // 搜索图标（聚焦变主题色）
             let icon_t =
-                ctx.animate_bool_with_time(egui::Id::new("markd_ep_sic"), focused, 0.18);
+                ctx.animate_bool_with_time(egui::Id::unique("markd_ep_sic"), focused, 0.18);
             paint_search_icon(
                 &painter,
                 Pos2::new(search.left() + 19.5, search.center().y),
@@ -1129,7 +1125,7 @@ pub(super) fn show(
                 );
                 let resp = ui.interact(
                     rect,
-                    ui.id().with(("markd_ep_tab", id.as_str())),
+                    ui.scope_id().with(("markd_ep_tab", id.as_str())),
                     if closing {
                         egui::Sense::hover()
                     } else {
@@ -1141,7 +1137,7 @@ pub(super) fn show(
                     0.0
                 } else {
                     ctx.animate_bool_with_time(
-                        egui::Id::new(("markd_ep_tab_h", id.as_str())),
+                        egui::Id::unique(("markd_ep_tab_h", id.as_str())),
                         resp.hovered(),
                         0.16,
                     )
@@ -1397,7 +1393,7 @@ pub(super) fn show(
                                             }
                                             let resp = ui.interact(
                                                 cell,
-                                                ui.id().with(("markd_ep_emoji", idx)),
+                                                ui.scope_id().with(("markd_ep_emoji", idx)),
                                                 if closing {
                                                     egui::Sense::hover()
                                                 } else {
@@ -1437,7 +1433,7 @@ pub(super) fn show(
                         // 悬停格：后画，盖在相邻格上（对齐 z-index:1）。
                         if let Some((idx, cell)) = hovered_cell {
                             let hover_t = ctx.animate_bool_with_time(
-                                egui::Id::new(("markd_ep_hover", idx)),
+                                egui::Id::unique(("markd_ep_hover", idx)),
                                 !closing,
                                 0.16,
                             );
@@ -1629,7 +1625,7 @@ pub(super) fn show(
                 );
                 let resp = ui.interact(
                     rect,
-                    ui.id().with(("markd_ep_tone", i)),
+                    ui.scope_id().with(("markd_ep_tone", i)),
                     if closing {
                         egui::Sense::hover()
                     } else {
@@ -1640,7 +1636,7 @@ pub(super) fn show(
                     0.0
                 } else {
                     ctx.animate_bool_with_time(
-                        egui::Id::new(("markd_ep_tone_h", i)),
+                        egui::Id::unique(("markd_ep_tone_h", i)),
                         resp.hovered(),
                         0.15,
                     )
@@ -1682,7 +1678,7 @@ pub(super) fn show(
     if clicked_item.is_none()
         && !closing
         && ctx.memory(|m| {
-            m.has_focus(egui::Id::new("markd_emoji_picker").with("markd_ep_search"))
+            m.has_focus(egui::Id::unique("markd_emoji_picker").with("markd_ep_search"))
         })
         && ctx.input(|i| i.key_pressed(egui::Key::Enter))
     {

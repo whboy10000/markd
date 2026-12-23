@@ -1123,66 +1123,6 @@ impl MarkdApp {
         }
     }
 
-    /// 打开「批注」弹窗：先把选中的文字和选区记下来，避免点工具条失焦后选区被清掉。
-    /// 默认标签用「批注」，用户可改成「设计要点」这类短标签，气泡顶部会显示它。
-    pub(super) fn open_comment_dialog(&mut self) {
-        let sel = editor::selection_text(&self.doc, &self.editor);
-        let target = sel.map(|(idx, a, z, _)| (idx, a, z));
-        self.comment_dialog = CommentDialog {
-            open: true,
-            tag: "批注".to_string(),
-            note: String::new(),
-            target,
-            focus_note: true,
-        };
-    }
-
-    /// 批注弹窗点「插入」：写 `<span data-note="…" data-tag="…">文字</span>`。
-    ///
-    /// 走 `editor::wrap_annotation`（换色那条路的批注版）：只选了可见文字时
-    /// 扩展到整段已有批注再替换，不会层层嵌套；同标签同内容再点一次即取消。
-    /// 属性内容用 `html_style::escape_attr` 转义——`>` 会骗过 AST 的标签收尾，
-    /// 引号会截断属性，换行会破坏单行标签。
-    pub(super) fn confirm_comment_dialog(&mut self) {
-        let note = self.comment_dialog.note.trim().to_string();
-        if note.is_empty() {
-            self.status = "请先写批注内容".to_string();
-            self.comment_dialog.focus_note = true;
-            return;
-        }
-        let tag = {
-            let t = self.comment_dialog.tag.trim();
-            if t.is_empty() {
-                "批注".to_string()
-            } else {
-                t.to_string()
-            }
-        };
-        let open = format!(
-            "<span data-note=\"{}\" data-tag=\"{}\">",
-            crate::html_style::escape_attr(&note),
-            crate::html_style::escape_attr(&tag),
-        );
-        // 点工具条会让编辑框失焦、实时 sel 被清空；用打开时记住的选区恢复，
-        // 这样即便 last_sel 被别的操作覆盖，批注也落在用户当初选的那段文字上。
-        if let Some((idx, a, z)) = self.comment_dialog.target {
-            if self.doc.blocks.get(idx).is_some() {
-                self.editor.active = idx;
-                self.editor.sel = Some((a, z));
-                self.editor.last_sel = Some((idx, a, z));
-            }
-        }
-        let before = self.doc.source();
-        editor::wrap_annotation(&mut self.doc, &mut self.editor, &open, "</span>", true);
-        self.comment_dialog.open = false;
-        if self.doc.source() == before {
-            self.status = "先选中文字，或把光标放进段落/标题/列表再插入批注".to_string();
-        } else {
-            self.on_changed();
-            self.status = format!("已插入批注：{tag}");
-        }
-    }
-
     /// 打开「插入 HTML 内嵌」弹窗：预填最常用的文字样式模板，四个预设可随时替换。
     pub(super) fn open_html_dialog(&mut self) {
         self.html_dialog = HtmlDialog {

@@ -957,176 +957,212 @@ pub fn render_block(
                 source,
                 ..
             } => {
-                // 表格随窗口浮动：列宽平分可用宽度（扣除内边距与列间距），
-                // 窗口变宽表就变宽；窄窗口下自动收窄并让单元格内文字换行。
-                // 列宽公式与编辑态（editor.rs 表格编辑分支）完全一致，
-                // 保证点击进入编辑时列宽不变、表格不跳。
-                // 列数按「所有行里最宽的一行」计算。只看表头会在数据行比表头
-                // 多列时把整张表按 1 列排版：col_w 拿到整页宽度，第二列之后
-                // 全被推到屏幕外，看起来就像「表格只显示一列」。
+                // 表格块按 table-block-preview.html 的样式绘制：外框 16px 圆角、
+                // 顶部 44px 快捷工具条、单线分隔、表头淡靛蓝底、当前列/活动格高亮。
+                // 列宽仍平分可用宽度，与编辑态公式一致，切换编辑时表格不跳。
+                let pal = table_palette(theme);
                 let cols = head
                     .len()
                     .max(rows.iter().map(|r| r.len()).max().unwrap_or(0))
                     .max(1);
-                // 再按版心宽度兜底：横向布局里 available_width 偶尔会拿到
-                // 远超正文宽度的值，若不夹住，col_w 会被放大成整页宽，
-                // 第二列之后直接被推出可视区域。
-                let avail = (ui.available_width().min(env.max_width) - 12.0).max(60.0);
-                let gap = ui.spacing().item_spacing.x * cols.saturating_sub(1) as f32;
-                // 列多时允许继续缩小，保证整表落在版心内，而不是把后面的列
-                // 直接挤出可视区域。
-                let col_w = ((avail - gap) / cols as f32).max(28.0);
-                // 记录每个单元格的矩形，用于画「单线」分隔（不是每格一个框）
-                let mut row_rects: Vec<Vec<egui::Rect>> = Vec::new();
-                let mut copied = false;
-                let mut op: Option<markd_ui_shared::TableOp> = None;
+                let avail = ui.available_width().min(env.max_width).max(120.0);
+                let col_w = (avail / cols as f32).max(28.0);
                 let cell_key = egui::Id::unique(("table_cell_ref", idx));
-                // 功能区背景：浅色主题用指定的 #F2F2F4，深色主题沿用 panel
-                let tb_fill = if theme.kind == crate::theme::ThemeKind::Light {
-                    Color32::from_rgb(0xF2, 0xF2, 0xF4)
-                } else {
-                    theme.panel
-                };
-                let r = egui::Frame::NONE
-                    .fill(theme.bg)
-                    .stroke(Stroke::new(1.0, theme.table_line))
-                    .corner_radius(4.0)
-                    .inner_margin(6.0)
+                let active_cell = ui
+                    .ctx()
+                    .memory(|m| m.data.get_temp::<(usize, usize)>(cell_key))
+                    .filter(|(r, c)| *r <= rows.len() && *c < cols);
+                let show_bar = table_bar_visible(env.ctx);
+                let text_size = (theme.body * 0.80).clamp(11.0, 18.0);
+                let head_size = (theme.body * 0.70).clamp(10.0, 15.0);
+                let mut row_rects: Vec<Vec<egui::Rect>> = Vec::new();
+                let mut op: Option<markd_ui_shared::TableOp> = None;
+                let mut copy_req = false;
+                let mut delete_req = false;
+                let mut bar_notify: Option<String> = None;
+                let mut bar_show: Option<bool> = None;
+                let mut bar_settings = false;
+                let r = egui::Frame::new()
+                    .fill(pal.paper)
+                    .corner_radius(16.0)
+                    .inner_margin(egui::Margin::ZERO)
                     .show(ui, |ui| {
-                        ui.set_min_width(col_w * cols as f32 + gap);
-                        // ---- 第一区：功能区（常驻，不随悬停出现/消失）----
-                        // 行/列操作以最后悬停的单元格为基准（Grid 渲染后写入记忆）；
-                        // 复制与删除表格固定在最右侧右上角。
-                        egui::Frame::NONE
-                            .fill(tb_fill)
-                            .corner_radius(3.0)
-                            .inner_margin(4.0)
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.style_mut().spacing.item_spacing.x = 4.0;
-                                    let (hr, hc) = ui
-                                        .ctx()
-                                        .memory(|m| m.data.get_temp::<(usize, usize)>(cell_key))
-                                        .unwrap_or((0, 0));
-                                    let btn = |ui: &mut egui::Ui, label: &str, active: bool| {
-                                        let txt =
-                                            egui::RichText::new(label).size(theme.body * 0.85);
-                                        let txt =
-                                            if active { txt.color(theme.accent) } else { txt };
-                                        ui.button(txt).clicked()
-                                    };
-                                    let all = |a: crate::ast::Align| align.iter().all(|x| *x == a);
-                                    use crate::ast::Align;
-                                    use markd_ui_shared::TableOp;
-                                    if btn(ui, "+ 行", false) {
-                                        op = Some(TableOp::InsertRow(hr));
-                                    }
-                                    if btn(ui, "− 行", false) {
-                                        op = Some(TableOp::DeleteRow(hr));
-                                    }
-                                    if btn(ui, "+ 列", false) {
-                                        op = Some(TableOp::InsertCol(hc));
-                                    }
-                                    if btn(ui, "− 列", false) {
-                                        op = Some(TableOp::DeleteCol(hc));
-                                    }
-                                    ui.separator();
-                                    if btn(ui, "左对齐", all(Align::Left)) {
-                                        op = Some(TableOp::SetAlign(Align::Left));
-                                    }
-                                    if btn(ui, "居中", all(Align::Center)) {
-                                        op = Some(TableOp::SetAlign(Align::Center));
-                                    }
-                                    if btn(ui, "右对齐", all(Align::Right)) {
-                                        op = Some(TableOp::SetAlign(Align::Right));
-                                    }
-                                    // 最右侧右上角：删除表格（最右）+ 复制
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui
-                                                .button(
-                                                    egui::RichText::new("删除表格")
-                                                        .size(theme.body * 0.85),
-                                                )
-                                                .clicked()
-                                            {
-                                                // 交给 app 层弹确认窗，避免误点直接丢数据。
-                                                env.actions.push(Action::AskDeleteTable(idx));
-                                            }
-                                            if ui
-                                                .button(
-                                                    egui::RichText::new("复制")
-                                                        .size(theme.body * 0.85),
-                                                )
-                                                .clicked()
-                                            {
-                                                copied = true;
-                                            }
-                                        },
-                                    );
-                                });
-                            });
-                        ui.add_space(4.0);
-                        // ---- 第二区：表头行；第三区：数据行（文字按列对齐）----
+                        ui.set_min_width(col_w * cols as f32);
+                        ui.spacing_mut().item_spacing = Vec2::new(0.0, 0.0);
+                        if show_bar {
+                            let out = table_bar(
+                                ui,
+                                theme,
+                                TableBarParams {
+                                    idx,
+                                    rows: rows.len() + 1,
+                                    cols,
+                                    active: active_cell,
+                                    aligns: align,
+                                    show_bar: true,
+                                },
+                            );
+                            if out.op.is_some() {
+                                op = out.op;
+                            }
+                            if out.copy {
+                                copy_req = true;
+                            }
+                            if out.delete {
+                                delete_req = true;
+                            }
+                            if let Some(v) = out.set_show {
+                                bar_show = Some(v);
+                                set_table_bar_visible(env.ctx, v);
+                            }
+                            if out.open_settings {
+                                bar_settings = true;
+                            }
+                            if out.notify.is_some() {
+                                bar_notify = out.notify;
+                            }
+                        }
                         egui::Grid::new(("md_table", idx))
+                            .spacing(Vec2::new(0.0, 0.0))
                             .min_col_width(col_w)
                             .max_col_width(col_w)
                             .show(ui, |ui| {
-                                // 表头行：最深一档底色，文字按列对齐
+                                // ---- 表头行 ----
                                 let mut rects = Vec::new();
-                                for (ci, c) in head.iter().enumerate() {
+                                for ci in 0..cols {
+                                    let cell = head.get(ci).cloned().unwrap_or_default();
+                                    let a = align
+                                        .get(ci)
+                                        .copied()
+                                        .unwrap_or(crate::ast::Align::Left);
+                                    let active_col = active_cell.map(|(_, c)| c) == Some(ci);
+                                    let active_here = active_cell == Some((0, ci));
+                                    let base = pal.mix(
+                                        pal.paper,
+                                        pal.primary,
+                                        if pal.dark { 0.06 } else { 0.05 },
+                                    );
+                                    let fill = if active_here {
+                                        pal.mix(base, pal.primary, 0.05)
+                                    } else if active_col {
+                                        pal.mix(base, pal.primary, 0.035)
+                                    } else {
+                                        base
+                                    };
                                     let fr = egui::Frame::NONE
-                                        .fill(theme.table_head)
-                                        .inner_margin(3.0)
+                                        .fill(fill)
+                                        .inner_margin(egui::Margin {
+                                            left: 13,
+                                            right: 13,
+                                            top: 8,
+                                            bottom: 8,
+                                        })
                                         .show(ui, |ui| {
-                                            ui.set_min_width(col_w - 6.0);
-                                            align_cell_label(
-                                                ui,
-                                                build_layout(
-                                                    c,
+                                            let inner = (col_w - 26.0).max(2.0);
+                                            ui.set_min_width(inner);
+                                            ui.set_min_height(19.0);
+                                            if crate::ast::inline_plain(&cell).trim().is_empty() {
+                                                let mut job = LayoutJob::default();
+                                                job.append(
+                                                    "—",
+                                                    0.0,
+                                                    egui::text::TextFormat {
+                                                        font_id: FontId::proportional(head_size),
+                                                        color: pal.alpha(pal.muted, 0.5),
+                                                        ..Default::default()
+                                                    },
+                                                );
+                                                align_cell_label(ui, job, inner, a, theme);
+                                            } else {
+                                                align_cell_label(
+                                                    ui,
+                                                    build_layout(
+                                                        &cell,
+                                                        theme,
+                                                        head_size,
+                                                        pal.ink_soft,
+                                                        true,
+                                                    ),
+                                                    inner,
+                                                    a,
                                                     theme,
-                                                    theme.body * 0.95,
-                                                    theme.heading,
-                                                    true,
-                                                ),
-                                                col_w - 6.0,
-                                                align
-                                                    .get(ci)
-                                                    .copied()
-                                                    .unwrap_or(crate::ast::Align::Left),
-                                                theme,
-                                            );
+                                                );
+                                            }
                                         });
                                     rects.push(fr.response.rect);
                                 }
                                 row_rects.push(rects);
                                 ui.end_row();
-                                // 数据行：正文底色（表头一档颜色就够分了），文字按列对齐
-                                for row in rows {
+
+                                // ---- 数据行 ----
+                                for (row_i, row) in rows.iter().enumerate() {
+                                    let ri = row_i + 1;
                                     let mut rects = Vec::new();
-                                    for (ci, c) in row.iter().enumerate() {
+                                    for ci in 0..cols {
+                                        let cell = row.get(ci).cloned().unwrap_or_default();
+                                        let a = align
+                                            .get(ci)
+                                            .copied()
+                                            .unwrap_or(crate::ast::Align::Left);
+                                        let active_here = active_cell == Some((ri, ci));
+                                        let active_row =
+                                            active_cell.map(|(r, _)| r) == Some(ri);
+                                        let active_col =
+                                            active_cell.map(|(_, c)| c) == Some(ci);
+                                        let fill = if active_here {
+                                            pal.mix(pal.paper, pal.primary, 0.06)
+                                        } else if active_row {
+                                            pal.mix(pal.paper, pal.primary, 0.05)
+                                        } else if active_col {
+                                            pal.mix(pal.paper, pal.primary, 0.026)
+                                        } else {
+                                            pal.paper
+                                        };
+                                        let text_color =
+                                            if ci == 0 { pal.ink } else { pal.ink_soft };
+                                        let plain = crate::ast::inline_plain(&cell);
+                                        let empty = plain.trim().is_empty();
                                         let fr = egui::Frame::NONE
-                                            .fill(theme.bg)
-                                            .inner_margin(3.0)
+                                            .fill(fill)
+                                            .inner_margin(egui::Margin {
+                                                left: 13,
+                                                right: 13,
+                                                top: 8,
+                                                bottom: 8,
+                                            })
                                             .show(ui, |ui| {
-                                                ui.set_min_width(col_w - 6.0);
-                                                align_cell_label(
-                                                    ui,
-                                                    build_layout(
-                                                        c,
+                                                let inner = (col_w - 26.0).max(2.0);
+                                                ui.set_min_width(inner);
+                                                ui.set_min_height((36.0_f32 - 16.0).max(12.0));
+                                                if empty {
+                                                    let mut job = LayoutJob::default();
+                                                    job.append(
+                                                        "—",
+                                                        0.0,
+                                                        egui::text::TextFormat {
+                                                            font_id: FontId::proportional(
+                                                                text_size,
+                                                            ),
+                                                            color: pal.alpha(pal.muted, 0.5),
+                                                            ..Default::default()
+                                                        },
+                                                    );
+                                                    align_cell_label(ui, job, inner, a, theme);
+                                                } else {
+                                                    align_cell_label(
+                                                        ui,
+                                                        build_layout(
+                                                            &cell,
+                                                            theme,
+                                                            text_size,
+                                                            text_color,
+                                                            ci == 0,
+                                                        ),
+                                                        inner,
+                                                        a,
                                                         theme,
-                                                        theme.body * 0.95,
-                                                        color,
-                                                        false,
-                                                    ),
-                                                    col_w - 6.0,
-                                                    align
-                                                        .get(ci)
-                                                        .copied()
-                                                        .unwrap_or(crate::ast::Align::Left),
-                                                    theme,
-                                                );
+                                                    );
+                                                }
                                             });
                                         rects.push(fr.response.rect);
                                     }
@@ -1134,112 +1170,130 @@ pub fn render_block(
                                     ui.end_row();
                                 }
                             });
-                    });
-                // 分隔线：行与行、列与列之间只画一条线（不是每个单元格一个盒子）。
-                // 注意 shrink2 是「每边减去全额」：frame 内边距 6px，这里必须用 6
-                // 才是真正的内容区；之前误用 12 导致所有分隔线整体内移 6px，
-                // 列分隔线切进第二列的文字（文字与单元格"融合"的元凶）。
-                let content = r.response.rect.shrink2(egui::vec2(6.0, 6.0));
-                let stroke = Stroke::new(1.0, theme.table_line);
-                let p = ui.painter();
-                // 标题行底色铺满整行：单元格之间（item_spacing）和两端露出的缝隙
-                // 用标题色补齐，只盖缝隙不盖文字。
-                if let Some(row) = row_rects.first()
-                    && row.len() == cols
-                {
-                    let top = row.iter().map(|x| x.top()).fold(f32::MAX, f32::min);
-                    let bottom = row.iter().map(|x| x.bottom()).fold(f32::MIN, f32::max);
-                    for k in 1..cols {
-                        let left = row[k - 1].right();
-                        let right = row[k].left();
-                        if right > left {
-                            p.rect_filled(
-                                Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom)),
+
+                        // 单线分隔：表头底边 line_strong，其余行分隔 line；列线 line。
+                        let p = ui.painter();
+                        let grid_top = row_rects
+                            .first()
+                            .and_then(|r| r.first())
+                            .map(|r| r.top())
+                            .unwrap_or(0.0);
+                        let grid_bottom = row_rects
+                            .last()
+                            .and_then(|r| r.first())
+                            .map(|r| r.bottom())
+                            .unwrap_or(0.0);
+                        if let Some(first) = row_rects.first() {
+                            let left = first.first().map(|r| r.left()).unwrap_or(0.0);
+                            let right = first.last().map(|r| r.right()).unwrap_or(0.0);
+                            for i in 1..row_rects.len() {
+                                let y = row_rects[i]
+                                    .first()
+                                    .map(|r| r.top())
+                                    .unwrap_or(grid_top);
+                                let color = if i == 1 {
+                                    pal.line_strong
+                                } else {
+                                    pal.line
+                                };
+                                p.line_segment(
+                                    [Pos2::new(left, y), Pos2::new(right, y)],
+                                    Stroke::new(1.0, color),
+                                );
+                            }
+                            if let Some(first) = row_rects.first() {
+                                for k in 1..first.len() {
+                                    let x = first[k].left();
+                                    p.line_segment(
+                                        [
+                                            Pos2::new(x, grid_top),
+                                            Pos2::new(x, grid_bottom),
+                                        ],
+                                        Stroke::new(1.0, pal.line),
+                                    );
+                                }
+                            }
+                        }
+                        // 活动单元格描边（渲染态跟随最近悬停/点击的单元格）。
+                        if let Some((ri, ci)) = active_cell
+                            && let Some(rect) = row_rects
+                                .get(ri)
+                                .and_then(|row| row.get(ci))
+                                .copied()
+                        {
+                            p.rect_stroke(
+                                rect.shrink(1.0),
                                 0.0,
-                                theme.table_head,
+                                Stroke::new(1.5, pal.alpha(pal.primary, 0.62)),
+                                egui::StrokeKind::Inside,
                             );
                         }
-                    }
-                    // 行两端的缝隙：对齐分隔线用的 content 宽度
-                    if content.left() < row[0].left() {
-                        p.rect_filled(
-                            Rect::from_min_max(
-                                Pos2::new(content.left(), top),
-                                Pos2::new(row[0].left(), bottom),
-                            ),
-                            0.0,
-                            theme.table_head,
+                    });
+                // 子单元格底色/线条会盖掉 Frame 的圆角描边：在内容之上裁圆角并重描外框。
+                paint_table_rounded_frame(
+                    ui.painter(),
+                    r.response.rect,
+                    16.0,
+                    theme.bg,
+                    Stroke::new(1.0, pal.line_strong),
+                );
+
+                // 工具条动作交给 app 层统一处理。
+                if let Some(op_done) = op {
+                    env.actions.push(Action::TableOp(idx, op_done));
+                }
+                if delete_req {
+                    env.actions.push(Action::AskDeleteTable(idx));
+                }
+                if let Some(v) = bar_show {
+                    env.actions.push(Action::SetTableQuickBar(v));
+                }
+                if bar_settings {
+                    env.actions.push(Action::OpenTableSettings);
+                }
+                if let Some(msg) = bar_notify {
+                    env.actions.push(Action::Notify(msg));
+                }
+                if copy_req {
+                    let mut grid_s: Vec<Vec<String>> = Vec::new();
+                    grid_s.push(
+                        head.iter()
+                            .map(|c| crate::ast::inline_plain(c))
+                            .collect(),
+                    );
+                    for row in rows {
+                        grid_s.push(
+                            row.iter()
+                                .map(|c| crate::ast::inline_plain(c))
+                                .collect(),
                         );
                     }
-                    if content.right() > row[cols - 1].right() {
-                        p.rect_filled(
-                            Rect::from_min_max(
-                                Pos2::new(row[cols - 1].right(), top),
-                                Pos2::new(content.right(), bottom),
-                            ),
-                            0.0,
-                            theme.table_head,
-                        );
-                    }
+                    env.ctx.copy_text(table_tsv(&grid_s));
+                    env.actions
+                        .push(Action::Notify("已复制表格内容（含表头）".to_string()));
                 }
-                for i in 1..row_rects.len() {
-                    let next_top = row_rects[i].first().map(|x| x.top());
-                    let prev_bottom = row_rects[i - 1]
-                        .iter()
-                        .map(|x| x.bottom())
-                        .fold(f32::MIN, f32::max);
-                    if let Some(t) = next_top {
-                        let y = (t + prev_bottom) / 2.0;
-                        p.line_segment(
-                            [Pos2::new(content.left(), y), Pos2::new(content.right(), y)],
-                            stroke,
-                        );
-                    }
-                }
-                // 列分隔线的纵向范围只覆盖表格网格（第一行顶到最后一行底）：
-                // 内容区顶部现在是右上角的复制按钮行，不能让线穿过去。
-                let grid_top = row_rects
-                    .first()
-                    .and_then(|r| r.first())
-                    .map(|x| x.top())
-                    .unwrap_or(content.top());
-                let grid_bottom = row_rects
-                    .last()
-                    .and_then(|r| r.first())
-                    .map(|x| x.bottom())
-                    .unwrap_or(content.bottom());
-                // 列分隔线与编辑态一致：取相邻单元格实际矩形间隙的中点，
-                // 不能按 col_w+gap 估算——gap 是所有列间距之和，列数多时
-                // 分隔线会逐列右移，压到左对齐的文字上（文字与边框重合）。
-                if let Some(first) = row_rects.first()
-                    && first.len() == cols
-                {
-                    for k in 1..cols {
-                        let x = (first[k - 1].right() + first[k].left()) / 2.0;
-                        p.line_segment([Pos2::new(x, grid_top), Pos2::new(x, grid_bottom)], stroke);
-                    }
-                }
-                // 点击了哪个单元格：进入编辑态时直接聚焦那一格，光标落在
-                // 点击位置附近（点在文字右半边 → 光标到末尾），不再固定跳到第一格。
+
+                // 点击单元格进入编辑态并聚焦该格。
                 if r.response.clicked()
                     && let Some(p) = ui.input(|i| i.pointer.interact_pos())
                 {
                     for (ri, rects) in row_rects.iter().enumerate() {
                         if let Some(ci) = rects.iter().position(|x| x.contains(p)) {
                             let end = p.x > rects[ci].center().x;
-                            env.actions.push(Action::TableCellClick(idx, ri, ci, end));
+                            env.actions
+                                .push(Action::TableCellClick(idx, ri, ci, end));
                             break;
                         }
                     }
                 }
-                // 悬停单元格时更新基准 (hr,hc)：功能区的行/列操作按最近悬停定位
+                // 悬停单元格时更新基准 (hr,hc)。
                 if let Some(hp) = ui.input(|i| i.pointer.hover_pos())
                     && let Some(hit) = hit_cell(&row_rects, hp)
                 {
-                    ui.ctx().memory_mut(|m| m.data.insert_temp(cell_key, hit));
+                    ui.ctx()
+                        .memory_mut(|m| m.data.insert_temp(cell_key, hit));
                 }
-                // 表格内按住拖动：只把经过的那几格交给编辑器选（拖出表格边界才整块选中，
-                // 由 view.rs 的跨块拖选接管）。以前一拖就是整张表，想复制一行都办不到。
+                // 表格内按住拖动：只把经过的那几格交给编辑器选。
                 if let Some(range) = table_drag_range(
                     &row_rects,
                     ui.input(|i| i.pointer.press_origin()),
@@ -1248,7 +1302,7 @@ pub fn render_block(
                 ) {
                     env.actions.push(Action::TableDrag(idx, range));
                 }
-                // 选中格子的底色：选区由编辑器持有，每帧挂进 ctx（见 view.rs）。
+                // 选中格子的底色。
                 if let Some(sel) = ui
                     .ctx()
                     .memory(|m| m.data.get_temp::<markd_ui_shared::TableSel>(table_sel_id()))
@@ -1256,13 +1310,7 @@ pub fn render_block(
                 {
                     paint_table_sel(ui, theme, &row_rects, markd_ui_shared::table_sel_rect(sel));
                 }
-                if let Some(op) = op {
-                    env.actions.push(Action::TableOp(idx, op));
-                }
-                if copied {
-                    env.ctx.copy_text(source.as_str().to_string());
-                    env.actions.push(Action::Notify("复制成功".to_string()));
-                }
+                let _ = source;
                 r.response.interact(Sense::click())
             }
             Block::Rule { .. } => {

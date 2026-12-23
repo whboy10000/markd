@@ -9,10 +9,12 @@ use crate::render::{
 
 pub(crate) mod anchor_dialog;
 pub(crate) mod architecture;
+pub(crate) mod comment;
 pub(crate) mod git_graph;
 pub(crate) mod image_insert;
 pub(crate) mod link_dialog;
 pub(crate) mod mindmap;
+pub(crate) mod table_dialog;
 use mindmap::*;
 
 /// 思维导图画布底部两条浮层（左状态条 / 右主按钮）的统一高度，
@@ -948,64 +950,8 @@ impl MarkdApp {
             self.handle_font_color_action(action);
         }
 
-        // 批注：标签（气泡顶部小字）+ 正文，写 <span data-note=… data-tag=…>。
-        if self.comment_dialog.open {
-            let mut open = true;
-            let mut insert = false;
-            let mut cancel = false;
-            egui::Window::new("插入批注")
-                .collapsible(false)
-                .resizable(false)
-                .open(&mut open)
-                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.label(
-                        RichText::new("给选中文字加批注，预览时鼠标悬停即可展开")
-                            .size(12.0)
-                            .color(self.theme.dim),
-                    );
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label("标签");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.comment_dialog.tag)
-                                .desired_width(200.0)
-                                .hint_text("批注"),
-                        );
-                    });
-                    ui.add_space(4.0);
-                    let note_resp = ui.add(
-                        egui::TextEdit::multiline(&mut self.comment_dialog.note)
-                            .desired_rows(5)
-                            .desired_width(420.0)
-                            .hint_text("写下这条批注的内容…"),
-                    );
-                    if self.comment_dialog.focus_note {
-                        note_resp.request_focus();
-                        self.comment_dialog.focus_note = false;
-                    }
-                    ui.add_space(4.0);
-                    let submit =
-                        ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
-                    ui.horizontal(|ui| {
-                        if ui.button("插入").clicked() {
-                            insert = true;
-                        }
-                        if ui.button("取消").clicked() {
-                            cancel = true;
-                        }
-                    });
-                    if submit {
-                        insert = true;
-                    }
-                });
-            if insert {
-                self.confirm_comment_dialog();
-            }
-            if cancel || !open {
-                self.comment_dialog.open = false;
-            }
-        }
+        // 批注管理弹窗：列表 / 新建 / 编辑 / 删除 / 点击定位。
+        self.comment_manager_modal(ctx);
 
         if self.html_dialog.open {
             let mut open = true;
@@ -5358,41 +5304,7 @@ impl MarkdApp {
             }
         }
 
-        if self.table_dialog {
-            let mut open = true;
-            let mut confirm = false;
-            let mut cancel = false;
-            egui::Window::new("插入表格")
-                .collapsible(false)
-                .resizable(false)
-                .open(&mut open)
-                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("行数");
-                        ui.add(egui::DragValue::new(&mut self.table_rows).range(1..=100));
-                        ui.label("列数");
-                        ui.add(egui::DragValue::new(&mut self.table_cols).range(1..=20));
-                    });
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("插入").clicked() {
-                            confirm = true;
-                        }
-                        if ui.button("取消").clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
-            if confirm {
-                let src = table_template(self.table_rows, self.table_cols);
-                editor::insert_template(&mut self.doc, &mut self.editor, &src);
-                self.on_changed();
-            }
-            if confirm || cancel || !open {
-                self.table_dialog = false;
-            }
-        }
+        self.table_insert_dialog(ctx);
         self.bookmark_dialog_window(ctx);
     }
 }

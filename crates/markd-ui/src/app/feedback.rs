@@ -206,7 +206,7 @@ impl MarkdApp {
         let screen = ctx.viewport_rect();
         let pos = egui::pos2(screen.center().x, screen.top() + screen.height() * 0.40);
         #[allow(deprecated)]
-        egui::Area::new(egui::Id::new("toast"))
+        egui::Area::new(egui::Id::unique("toast"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .pivot(egui::Align2::CENTER_BOTTOM)

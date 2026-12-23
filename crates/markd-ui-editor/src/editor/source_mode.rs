@@ -365,7 +365,7 @@ pub(super) fn show_source_mode(
 
         // TextEdit 的 cursor 在 ctx.memory 里按 id 存；进帧前把全文坐标
         // 换算成片段坐标，帧末再换回全文坐标，保证跨片段滚动时光标不跳。
-        let te_id = Id::new(("source_editor", tab_key));
+        let te_id = Id::unique(("source_editor", tab_key));
         if let Some(mut ts) = egui::TextEdit::load_state(ui.ctx(), te_id)
             && let Some(range) = ts.cursor.char_range()
         {
@@ -441,7 +441,7 @@ pub(super) fn show_source_mode(
                 clip.max,
             ));
             let te = TextEdit::multiline(&mut chunk)
-                .id(Id::new(("source_editor", tab_key)))
+                .id(Id::unique(("source_editor", tab_key)))
                 .font(egui::TextStyle::Monospace)
                 .desired_width(edit_w)
                 .frame(egui::Frame::NONE)
@@ -604,7 +604,7 @@ pub(super) fn show_source_mode(
         state.context_menu = Some(p);
     }
     if let Some(p) = blank {
-        let id = Id::new(("source_editor", tab_key));
+        let id = Id::unique(("source_editor", tab_key));
         // 字符数取缓存值（它是本帧开始时整篇源码的长度）。同一帧里既改文本
         // 又点空白不可能发生，所以这点滞后不会落到用户身上。
         let end = egui::text::CCursor::new(state.source.chars);

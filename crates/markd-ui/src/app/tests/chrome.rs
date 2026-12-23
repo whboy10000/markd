@@ -661,7 +661,7 @@ fn home_view_only_has_actions_search_and_recent_table() {
 
     // 点「云盘」分组头展开：只展开云盘，本地仍保持折叠。
     let p = center_in(&shapes, "云盘");
-    let mut shapes = click_sidebar_text(&ctx, &mut app, &mut frame, p);
+    click_sidebar_text(&ctx, &mut app, &mut frame, p);
     assert_eq!(
         app.home_nav_groups,
         [true, true, false],
@@ -669,7 +669,7 @@ fn home_view_only_has_actions_search_and_recent_table() {
     );
 
     // 展开后导航变长，滚到底部检查后续导航项与默认标签。
-    shapes = scroll_sidebar(&ctx, &mut app, &mut frame);
+    let shapes = scroll_sidebar(&ctx, &mut app, &mut frame);
     for text in [
         "我的云文档",
         "知识库",
@@ -692,13 +692,13 @@ fn home_view_only_has_actions_search_and_recent_table() {
 
     // 点「本地」分组头展开：桌面/文稿出现。
     let p = center_in(&shapes, "本地");
-    let mut shapes = click_sidebar_text(&ctx, &mut app, &mut frame, p);
+    click_sidebar_text(&ctx, &mut app, &mut frame, p);
     assert_eq!(
         app.home_nav_groups,
         [true, true, true],
         "点击「本地」分组头应展开本地分组"
     );
-    shapes = scroll_sidebar(&ctx, &mut app, &mut frame);
+    let shapes = scroll_sidebar(&ctx, &mut app, &mut frame);
     for text in ["桌面", "文稿"] {
         assert!(has_in(&shapes, text), "展开本地后应渲染「{text}」");
     }
@@ -1446,7 +1446,7 @@ fn titlebar_click_keeps_scroll_and_focus() {
     );
     assert_eq!(
         ctx.memory(|m| m.focused()),
-        Some(egui::Id::new(("block_edit", 0u64, 0usize))),
+        Some(egui::Id::unique(("block_edit", 0u64, 0usize))),
         "点击前应让块 0 持有焦点"
     );
 
@@ -1471,7 +1471,7 @@ fn titlebar_click_keeps_scroll_and_focus() {
     );
     assert_eq!(
         ctx.memory(|m| m.focused()),
-        Some(egui::Id::new(("block_edit", 0u64, 0usize))),
+        Some(egui::Id::unique(("block_edit", 0u64, 0usize))),
         "点标题栏后光标所在块应继续持有焦点"
     );
 }

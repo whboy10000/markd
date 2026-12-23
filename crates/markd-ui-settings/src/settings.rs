@@ -146,6 +146,16 @@ const SEARCH: &[(&str, &str, Page)] = &[
     ("Tab 宽度", "缩进 制表位", Page::Editor),
     ("输入括号/引号时自动补全", "自动配对 括号", Page::Editor),
     ("显示行号栏", "行号 源码", Page::Editor),
+    (
+        "表格快捷工具条",
+        "表格 工具条 快捷操作 齿轮 开关",
+        Page::Editor,
+    ),
+    (
+        "单元格 Tab 导航",
+        "表格 单元格 tab 导航 下一格",
+        Page::Editor,
+    ),
     ("自动保存", "保存 定时", Page::Editor),
     ("自动保存间隔", "秒 时间", Page::Editor),
     ("源码模式", "markdown 纯文本 切换", Page::Editor),
@@ -2883,6 +2893,12 @@ impl Settings {
         self.goto(ctx, Some(Page::Shortcuts));
     }
 
+    /// 表格快捷工具条齿轮浮层的「在设置中管理」：打开设置编辑页并定位到表格分组。
+    pub fn open_table_settings(&mut self, ctx: &egui::Context) {
+        self.focus = Some("表格快捷工具条".to_string());
+        self.goto(ctx, Some(Page::Editor));
+    }
+
     fn goto(&mut self, ctx: &egui::Context, page: Option<Page>) {
         if let Some(p) = page {
             self.page = Some(p);
@@ -4151,6 +4167,23 @@ impl Settings {
                     "控制行号数字：源码 / 即时渲染 / 专注 / 打字机。源码模式的行号栏底色始终保留，只隐藏数字；其余模式关闭后正文占满编辑区。",
                     focus,
                     &mut cfg.show_line_numbers,
+                );
+                section(ui, theme, "表格", "");
+                changed |= bool_row(
+                    ui,
+                    theme,
+                    "表格快捷工具条",
+                    "显示在表格上方的操作条。包含 +行 / −行 / +列 / −列、对齐、复制与删除表格等快捷操作。",
+                    focus,
+                    &mut cfg.table_quick_bar,
+                );
+                changed |= bool_row(
+                    ui,
+                    theme,
+                    "单元格 Tab 导航",
+                    "按 Tab 在单元格之间移动焦点，Shift + Tab 返回上一格。",
+                    focus,
+                    &mut cfg.table_tab_nav,
                 );
                 section(ui, theme, "保存", "");
                 changed |= bool_row(

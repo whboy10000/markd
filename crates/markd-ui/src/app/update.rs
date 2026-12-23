@@ -220,7 +220,7 @@ impl eframe::App for MarkdApp {
                 egui::pos2(r.max.x, r.min.y + 6.0),
             );
             #[allow(deprecated)]
-            let resize_id = egui::Id::new("terminal_resize");
+            let resize_id = egui::Id::unique("terminal_resize");
             let drag = root_ui.interact(handle, resize_id, egui::Sense::drag());
             if drag.hovered() || drag.dragged() {
                 ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
@@ -292,7 +292,7 @@ impl eframe::App for MarkdApp {
                 egui::pos2(r.max.x + 8.0, r.max.y),
             );
             #[allow(deprecated)]
-            let resize_id = egui::Id::new("sidebar_resize");
+            let resize_id = egui::Id::unique("sidebar_resize");
             let drag = root_ui.interact(handle, resize_id, egui::Sense::drag());
             if drag.hovered() || drag.dragged() {
                 ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -357,7 +357,7 @@ impl eframe::App for MarkdApp {
                 egui::pos2(r.min.x + 8.0, r.max.y),
             );
             #[allow(deprecated)]
-            let resize_id = egui::Id::new("ai_panel_resize");
+            let resize_id = egui::Id::unique("ai_panel_resize");
             let drag = root_ui.interact(handle, resize_id, egui::Sense::drag());
             if drag.hovered() || drag.dragged() {
                 ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -452,6 +452,8 @@ impl eframe::App for MarkdApp {
                     guard = Some(guard.map_or(reserve_end, |g| g.union(reserve_end)));
                 }
                 self.editor.pointer_guard = guard;
+                self.editor.table_bar_hidden = !self.config.table_quick_bar;
+                self.editor.table_tab_nav_off = !self.config.table_tab_nav;
                 let ev = editor::show_editor(
                     ui,
                     &mut self.doc,
@@ -575,6 +577,9 @@ impl eframe::App for MarkdApp {
                 Action::BookmarkClick(id) => {
                     self.open_bookmark_dialog(Some(id));
                 }
+                Action::CommentClick(id) => {
+                    self.open_comment_manager_for(id);
+                }
                 Action::Jump(i) => {
                     self.editor.active = i.min(self.doc.blocks.len().saturating_sub(1));
                     self.editor.scroll_req = Some(self.editor.active);
@@ -669,6 +674,16 @@ impl eframe::App for MarkdApp {
                 Action::AskDeleteTable(i) => {
                     // 请求删除表格：同样先弹确认窗，避免误点丢数据。
                     self.table_delete_confirm = Some(i);
+                }
+                Action::SetTableQuickBar(v) => {
+                    self.config.table_quick_bar = v;
+                    self.editor.table_bar_hidden = !v;
+                    crate::render::set_table_bar_visible(&ctx, v);
+                    self.config.save();
+                    ctx.request_repaint();
+                }
+                Action::OpenTableSettings => {
+                    self.settings.open_table_settings(&ctx);
                 }
                 // 跨块拖选已在 show_editor 帧末聚合进 cross_sel，不会到达这里
                 Action::CrossDrag(..) => {}

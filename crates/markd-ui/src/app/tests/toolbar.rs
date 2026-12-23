@@ -1,5 +1,6 @@
 use super::harness::*;
 use super::*;
+use crate::app::dialogs::comment::CommentTarget;
 
 /// 代码块编辑态换语言必须一次点击完成：
 /// 光标在代码块内（TextEdit 持有焦点）→ 点一次语言下拉（弹层打开）→
@@ -1160,7 +1161,7 @@ fn toolbar_fold_body_titles_only_and_section_expand_work() {
         let mut out = ctx.run_ui(input, |root| {
             let mut root = egui::Ui::new(
                 root.ctx().clone(),
-                egui::Id::new("body_fold_test_root"),
+                egui::Id::unique("body_fold_test_root"),
                 egui::UiBuilder::new(),
             );
             app.ui(&mut root, frame);
@@ -2198,7 +2199,7 @@ fn toolbar_clicks_keep_editor_focus_and_caret() {
         );
         assert_eq!(
             ctx.memory(|m| m.focused()),
-            Some(egui::Id::new(("block_edit", 0u64, 20usize))),
+            Some(egui::Id::unique(("block_edit", 0u64, 20usize))),
             "{name}: 光标所在块应继续持有焦点（光标闪烁）"
         );
         if passive {
@@ -2278,7 +2279,7 @@ fn toolbar_tools_compare_buttons_are_placeholders() {
     );
     assert_eq!(
         ctx.memory(|m| m.focused()),
-        Some(egui::Id::new(("block_edit", 0u64, 0usize))),
+        Some(egui::Id::unique(("block_edit", 0u64, 0usize))),
         "点占位按钮后编辑区仍应持有焦点"
     );
 }
@@ -2676,31 +2677,53 @@ fn toolbar_comment_button_inserts_annotation_span() {
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let box_pos = label_pos_after(&shapes, "批注", TOOLBOX_AREA_TOP).expect("插入页应有批注盒");
     click(&ctx, &mut app, &mut frame, box_pos);
-    assert!(app.comment_dialog.open, "点批注应打开弹窗");
-    assert_eq!(app.comment_dialog.tag, "批注", "默认标签应是「批注」");
-
-    app.comment_dialog.tag = "重点".to_string();
-    app.comment_dialog.note = "这里需要补充说明 A > B".to_string();
-    app.confirm_comment_dialog();
-    assert!(!app.comment_dialog.open, "确认后应关弹窗");
-    assert_eq!(
-        app.doc.source(),
-        "这段<span data-note=\"这里需要补充说明 A &gt; B\" data-tag=\"重点\">文字</span>",
-        "应写入转义后的批注 span"
+    assert!(app.comment_dialog.open, "点批注应打开管理弹窗");
+    assert!(
+        matches!(app.comment_dialog.target, CommentTarget::Selection { block: 0, a: 2, z: 4, .. }),
+        "打开时应捕获选中的文字作为文字批注目标，实际：{:?}",
+        app.comment_dialog.target
     );
 
-    // 同标签同内容再应用一次（重新选中批注的可见文字）应取消批注。
+    app.comment_dialog.input = "这里需要补充说明 A > B".to_string();
+    app.apply_new_comment(&ctx);
     let src = app.doc.source();
-    let byte_a = src.find('>').unwrap() + 1; // 开标签结束
-    let a = src[..byte_a].chars().count();
-    let z = a + "文字".chars().count();
-    app.editor.sel = Some((a, z)); // 跳过开标签，选「文字」
-    app.editor.last_sel = Some((0, a, z));
-    app.open_comment_dialog();
-    app.comment_dialog.tag = "重点".to_string();
-    app.comment_dialog.note = "这里需要补充说明 A > B".to_string();
-    app.confirm_comment_dialog();
-    assert_eq!(app.doc.source(), "这段文字", "相同批注再应用应取消");
+    assert!(app.comment_dialog.open, "添加批注后弹窗保持打开（对齐参考页）");
+    assert!(app.comment_dialog.input.is_empty(), "添加后清空输入框");
+    assert!(src.contains("data-note=\"这里需要补充说明 A &gt; B\""), "应转义批注正文：{src}");
+    assert!(src.contains("data-tag=\"批注\""), "默认标签应是「批注」：{src}");
+    assert!(!src.find("这段").is_none(), "源文应保留");
+    let cid_a = src.find("data-cid=\"").unwrap() + "data-cid=\"".len();
+    let cid_z = src[cid_a..].find('"').unwrap() + cid_a;
+    let cid = src[cid_a..cid_z].to_string();
+    assert!(!cid.is_empty(), "新批注应写入稳定 data-cid");
+
+    // 编辑正文：只改 data-note，保持文字和标签不变。
+    app.comment_dialog.edit_text = "修改后的批注".to_string();
+    app.apply_edit_comment(&ctx, &cid);
+    assert!(app.doc.source().contains("data-note=\"修改后的批注\""), "编辑后应更新正文");
+    assert!(app.doc.source().contains(">文字</span>"), "编辑不应破坏包裹的文字");
+
+    // 删除文字批注：只剥标签，保留正文。
+    app.apply_delete_comment(&ctx, &cid);
+    assert_eq!(app.doc.source(), "这段文字", "删除文字批注应保留原文字");
+    assert!(matches!(app.comment_dialog.target, CommentTarget::Caret { .. }));
+
+    // 光标位置新建位置批注：空 span + data-pin。
+    app.editor.last_cursor = 2;
+    app.editor.sel = None;
+    app.editor.last_sel = None;
+    app.editor.cross_sel = None;
+    app.open_comment_manager();
+    assert!(
+        matches!(app.comment_dialog.target, CommentTarget::Caret { block: 0, pos: 2 }),
+        "光标位置应捕获为位置批注目标，实际：{:?}",
+        app.comment_dialog.target
+    );
+    app.comment_dialog.input = "位置批注".to_string();
+    app.apply_new_comment(&ctx);
+    let src = app.doc.source();
+    assert!(src.contains("data-pin=\"1\"></span>"), "位置批注应写入空 span + data-pin：{src}");
+    assert!(src.contains("data-note=\"位置批注\""), "位置批注正文应写入 data-note：{src}");
 }
 
 /// 「AI」选项卡不再是空白占位：4 个能力按钮收进一组胶囊，点击打开右侧 AI 面板。

@@ -35,29 +35,28 @@ pub(super) fn sidebar_click(visible: bool, tab: SideTab, target: SideTab) -> (bo
     }
 }
 
-/// 生成 rows×cols 的空表格（含表头与分隔行）。
+/// 生成 `rows`（含表头）× `cols` 的 Markdown 表格：表头为「标题」、数据行为空。
 pub(super) fn table_template(rows: usize, cols: usize) -> String {
-    let cols = cols.max(1);
-    let rows = rows.max(1);
+    let cols = cols.clamp(1, 10);
+    let rows = rows.clamp(2, 20);
     let mut s = String::new();
     s.push('|');
-    for c in 1..=cols {
-        s.push_str(&format!(" 列{c} |"));
+    for _ in 0..cols {
+        s.push_str(" 标题 |");
     }
     s.push('\n');
     s.push('|');
     for _ in 0..cols {
         s.push_str(" --- |");
     }
-    s.push('\n');
-    for _ in 0..rows {
+    for _ in 1..rows {
+        s.push('\n');
         s.push('|');
         for _ in 0..cols {
             s.push_str("  |");
         }
-        s.push('\n');
     }
-    s.trim_end().to_string()
+    s
 }
 
 /// 菜单栏结构对齐 Typora：文件 / 编辑 / 段落 / 格式 / 视图 / 主题 / 窗口 / 帮助。

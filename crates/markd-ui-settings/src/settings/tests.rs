@@ -784,7 +784,7 @@ fn appearance_accent_dots_write_color_override() {
         "点第二个蓝点应写入蓝色强调色覆盖"
     );
 
-    let before = h.idle(&mut s, &mut cfg, 2);
+    h.idle(&mut s, &mut cfg, 2);
     let p = centers[0];
     let click = vec![
         egui::Event::PointerMoved(p),

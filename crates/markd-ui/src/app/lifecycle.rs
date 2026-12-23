@@ -218,8 +218,9 @@ impl MarkdApp {
             toast: None,
             about: false,
             table_dialog: false,
-            table_rows: 3,
-            table_cols: 3,
+            table_rows_text: "4".to_string(),
+            table_cols_text: "3".to_string(),
+            table_dialog_focus: false,
             link_dialog: LinkDialog::default(),
             anchor_dialog: AnchorDialog::default(),
             bookmark_dialog: BookmarkDialog::default(),
@@ -236,7 +237,7 @@ impl MarkdApp {
             font_color_dialog: FontColorDialog::default(),
             emoji_picker: emoji_picker::EmojiPickerState::default(),
             tag_pop: tag_pop::TagPopState::default(),
-            comment_dialog: CommentDialog::default(),
+            comment_dialog: super::dialogs::comment::CommentManager::default(),
             pandoc_dialog: PandocExportDialog::default(),
             file_downloads: Vec::new(),
             pandoc: pandoc_export::PandocExport::new(),
@@ -373,6 +374,9 @@ impl MarkdApp {
         ctx.set_zoom_factor(self.config.ui_scale.clamp(0.8, 1.6));
         self.editor.tab_size = self.config.tab_size.max(1);
         self.editor.auto_pair = self.config.auto_pair;
+        self.editor.table_bar_hidden = !self.config.table_quick_bar;
+        self.editor.table_tab_nav_off = !self.config.table_tab_nav;
+        crate::render::set_table_bar_visible(ctx, self.config.table_quick_bar);
         // 下划线按钮 U 图标的底线颜色跟着设置走。
         let rgb = crate::ast::parse_hex_rgb(&self.config.underline_color_hex())
             .unwrap_or([0x11, 0x18, 0x27]);

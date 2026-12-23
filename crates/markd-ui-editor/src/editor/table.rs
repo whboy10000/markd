@@ -61,6 +61,17 @@ pub fn table_op_on_grid(
             }
             true
         }
+        TableOp::SetAlignCol(c, a) => {
+            if c < cols {
+                while align.len() <= c {
+                    align.push(Align::Left);
+                }
+                align[c] = a;
+                true
+            } else {
+                false
+            }
+        }
         TableOp::Delete => false,
     }
 }
@@ -96,6 +107,8 @@ pub fn focus_after_table_op(
         _ => return,
     };
     state.table_focus = Some((row, col));
+    state.table_focus_select_all =
+        matches!(op, TableOp::InsertRow(_) | TableOp::InsertCol(_));
     state.table_focus_caret = keep_caret.then_some(caret);
 }
 

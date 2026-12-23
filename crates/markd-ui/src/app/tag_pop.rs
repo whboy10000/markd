@@ -469,7 +469,7 @@ pub(super) fn show(
         ctx.request_repaint_after(std::time::Duration::from_millis(8));
     }
 
-    let layer_id = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("markd_tag_pop"));
+    let layer_id = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("markd_tag_pop"));
     let ox = popup.center().x;
     let oy = if above { popup.bottom() } else { popup.top() };
     let transform = egui::emath::TSTransform {
@@ -496,7 +496,7 @@ pub(super) fn show(
 
     // 每帧缓慢把动画进度推向目标（悬停 / 关闭按钮）。
     let primary_down = ctx.input(|i| i.pointer.primary_down());
-    egui::Area::new(egui::Id::new("markd_tag_pop"))
+    egui::Area::new(egui::Id::unique("markd_tag_pop"))
         .order(egui::Order::Foreground)
         .fixed_pos(popup.min)
         .interactable(!closing)
@@ -664,7 +664,7 @@ pub(super) fn show(
             );
             let close_resp = ui.interact(
                 close_rect,
-                egui::Id::new("markd_tag_pop_close"),
+                egui::Id::unique("markd_tag_pop_close"),
                 egui::Sense::click(),
             );
             let target_close = if close_resp.hovered() { 1.0 } else { 0.0 };
@@ -710,7 +710,7 @@ pub(super) fn show(
                 let rect = Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(SWATCH_W, SWATCH_H));
                 let resp = ui.interact(
                     rect.expand(2.0),
-                    egui::Id::new(("markd_tag_sw", i)),
+                    egui::Id::unique(("markd_tag_sw", i)),
                     egui::Sense::click(),
                 );
                 let hovered = resp.hovered();
@@ -869,7 +869,7 @@ pub(super) fn show(
             pick_y = (popup.top() - 8.0 - 260.0).max(screen.top() + 8.0);
         }
         let mut c32 = Color32::from_rgb(st.custom_rgb[0], st.custom_rgb[1], st.custom_rgb[2]);
-        egui::Area::new(egui::Id::new("markd_tag_custom_picker"))
+        egui::Area::new(egui::Id::unique("markd_tag_custom_picker"))
             .order(egui::Order::Foreground)
             .fixed_pos(Pos2::new(pick_x, pick_y))
             .show(ctx, |ui| {
@@ -896,7 +896,7 @@ pub(super) fn show(
                     });
             });
         st.picker_rect = ctx
-            .memory(|m| m.area_rect(egui::Id::new("markd_tag_custom_picker")))
+            .memory(|m| m.area_rect(egui::Id::unique("markd_tag_custom_picker")))
             .unwrap_or(Rect::NOTHING);
     }
 

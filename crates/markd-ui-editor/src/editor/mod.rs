@@ -148,6 +148,14 @@ pub struct EditorState {
     /// 在表格里按住拖动产生，Cmd+C 复制选中的单元格；与 `cross_sel` 互斥
     /// （每帧开始处统一保证）。
     pub table_sel: Option<selection::TableSel>,
+    /// 表格快捷工具条是否隐藏（由 app 从 Config.table_quick_bar 注入）。
+    pub table_bar_hidden: bool,
+    /// 单元格 Tab 导航是否关闭（由 app 从 Config.table_tab_nav 注入）。
+    pub table_tab_nav_off: bool,
+    /// 上一帧是否有表格单元格持有键盘焦点（Tab/Enter 导航只在此时接管）。
+    pub table_keyboard_focus: bool,
+    /// 下一次聚焦表格单元格时全选其内容（Tab / Enter / 插入行列后）。
+    pub table_focus_select_all: bool,
     /// 点击进入编辑时，光标应落在的位置（相对块左上角）。
     pub pending_caret: Option<egui::Vec2>,
     /// 查找/替换跳转要求选中的文字：(块下标, 起始字符, 结束字符)，用后清零。

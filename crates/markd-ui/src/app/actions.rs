@@ -219,7 +219,7 @@ impl MarkdApp {
             }
             Command::Highlight => editor::wrap(&mut self.doc, &mut self.editor, "==", "==", true),
             Command::FontColor => self.open_font_color_dialog(),
-            Command::Comment => self.open_comment_dialog(),
+            Command::Comment => self.open_comment_manager(),
             Command::Code => editor::wrap(&mut self.doc, &mut self.editor, "`", "`", true),
             // 换行按钮：段落插真实换行（编辑态立刻断行），其余块插 `<br>` 标签。
             // 表格走单元格草稿，普通块直接改块源码；两种写法导出 HTML 都是 `<br/>`。
@@ -279,7 +279,7 @@ impl MarkdApp {
             Command::CautionBox => self.insert_callout(crate::ast::CalloutKind::Caution),
             Command::WarningBox => self.insert_callout(crate::ast::CalloutKind::Warning),
             // 和 Typora 一样：先问几行几列，再插入
-            Command::Table => self.table_dialog = true,
+            Command::Table => self.open_table_dialog(),
             Command::Math => {
                 editor::insert_template(&mut self.doc, &mut self.editor, "$$\nE = mc^2\n$$")
             }

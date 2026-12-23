@@ -43,6 +43,8 @@ pub enum TableOp {
     DeleteCol(usize),
     /// 整表所有列设置为同一种对齐
     SetAlign(markd_core_ast::ast::Align),
+    /// 只设置某一列（含表头）的对齐
+    SetAlignCol(usize, markd_core_ast::ast::Align),
     /// 删除整张表格（变成空段落）
     Delete,
 }
@@ -86,6 +88,10 @@ pub enum Action {
     EditMermaid(usize),
     /// 请求删除整张表格：app 层弹确认窗，确定后才删除。
     AskDeleteTable(usize),
+    /// 表格快捷工具条显示开关（齿轮浮层 / 设置页）。
+    SetTableQuickBar(bool),
+    /// 从表格齿轮浮层跳到主设置「编辑」页的表格分组。
+    OpenTableSettings,
     /// 折叠/展开某个代码块（渲染态右上角的折叠按钮）。
     FoldToggle(usize),
     /// 跨块拖选进展：(块下标, 字符下标, 是否拖动开始)。
@@ -109,6 +115,8 @@ pub enum Action {
     PreviewFile(String),
     /// 点击正文里的书签标记：打开「我的书签」弹窗并选中该书签。
     BookmarkClick(String),
+    /// 点击正文里的批注文字/标记：打开批注管理弹窗；带 id 时聚焦对应批注。
+    CommentClick(String),
     /// 点击渲染态正文里的行内标签：块下标、本块第几枚标签、当前配色后缀、
     /// 标签在屏幕上的矩形（弹窗锚点）。同时会先上报一条 `Caret` 进入编辑并露出源码。
     OpenTagPop {

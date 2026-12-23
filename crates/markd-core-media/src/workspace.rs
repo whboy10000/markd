@@ -255,6 +255,12 @@ pub struct Config {
     pub toc_enabled: bool,
     #[serde(default = "default_true")]
     pub footnote_enabled: bool,
+    /// 表格快捷工具条（显示在表格上方）。关闭后可在设置里重新开启。
+    #[serde(default = "default_true")]
+    pub table_quick_bar: bool,
+    /// 表格单元格 Tab / Shift+Tab 导航。
+    #[serde(default = "default_true")]
+    pub table_tab_nav: bool,
     #[serde(default)]
     pub auto_number_heading: bool,
     #[serde(default)]
@@ -484,6 +490,8 @@ impl Default for Config {
             mermaid_enabled: true,
             toc_enabled: true,
             footnote_enabled: true,
+            table_quick_bar: true,
+            table_tab_nav: true,
             auto_number_heading: false,
             confirm_on_exit: false,
             heading_styles: default_heading_styles(),

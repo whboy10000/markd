@@ -1,6 +1,7 @@
 //! 行内文本控件：标签排版、表格单元格对齐、双击选词。
 
 use super::*;
+use super::annotation::Annotation;
 
 /// 用显式宽度排版成 galley 再交给 Label，并把 galley 一并返回供点击命中测试。
 /// `Label` 默认按 Ui 的 wrap 模式决定宽度，横向布局（引用/列表）里会退化成
@@ -749,19 +750,52 @@ pub fn text_response(
             Some((band_left, band_right)),
         );
     }
-    // 批注：虚线下划线 + 右上角小圆点垫在文字下层；鼠标停在批注正文上时
-    // 弹气泡。悬停判定用「指针字符下标落在批注区间内」，与链接同口径；
-    // 正在拖选 / 指针不在本层时不弹，免得盖住选区或弹层上的点击。
+    // 批注：新版黄色高亮 + 2px 底边，位置批注画黄色聊天气泡徽标；悬停弹 318px
+    // 新版预览卡。预览卡本身可交互——鼠标从批注移到卡片上时用短暂的上下文状态
+    // 保持同一条批注的预览（对齐参考页 130ms 显示 / 160ms 隐藏的悬停接力），
+    // 点预览卡直接打开管理弹窗。
     let mut annotations = Vec::new();
     let mut ann_pos = 0usize;
     collect_annotation_ranges(inlines, &mut annotations, &mut ann_pos);
+    let peek_key = egui::Id::unique("markd_annotation_peek_state");
+    // 命中口径：鼠标压在文字批注的正文上，或压在位置批注的聊天气泡徽标上。
+    let ann_hit_at = |p: egui::Pos2| -> Option<&Annotation> {
+        let idx = galley.cursor_from_pos(p - text_origin).index.0;
+        annotations.iter().find(|a| {
+            let marker_hit = annotation_marker_rect(&galley, text_origin, a)
+                .is_some_and(|r| r.expand(3.0).contains(p));
+            let text_hit = !a.pin && a.end > a.start && idx >= a.start && idx <= a.end;
+            marker_hit || text_hit
+        })
+    };
     let hovered_ann = if annotations.is_empty() || pointer_down || env.cross_sel.is_some() {
         None
     } else {
-        pointer
+        let direct = pointer
             .filter(|p| resp.rect.contains(*p))
             .filter(|p| pointer_on_ui_layer(ui, *p))
-            .and_then(|p| annotation_at(inlines, galley.cursor_from_pos(p - text_origin).index.0))
+            .and_then(ann_hit_at)
+            .cloned();
+        if direct.is_some() {
+            direct
+        } else {
+            pointer.and_then(|p| {
+                let state = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<(Annotation, egui::Rect, f64)>(peek_key));
+                state.and_then(|(ann, rect, t)| {
+                    let now = ui.ctx().input(|i| i.time);
+                    if now - t <= 0.28 && rect.contains(p) {
+                        annotations
+                            .iter()
+                            .find(|a| same_annotation(a, &ann))
+                            .cloned()
+                    } else {
+                        None
+                    }
+                })
+            })
+        }
     };
     let mut bg_shapes = annotation_shapes(
         &galley,
@@ -784,10 +818,44 @@ pub fn text_response(
     if !bg_shapes.is_empty() {
         ui.painter().set(bg_slot, egui::Shape::Vec(bg_shapes));
     }
-    if let Some(ann) = &hovered_ann
-        && let Some(rect) = annotation_rect(&galley, text_origin, ann)
+    if let Some(ann) = &hovered_ann {
+        let rect = if ann.pin {
+            annotation_pin_rect(&galley, text_origin, ann)
+        } else {
+            annotation_rect(&galley, text_origin, ann)
+        };
+        if let Some(rect) = rect {
+            let now = ui.ctx().input(|i| i.time);
+            let (tip_rect, tip_clicked) =
+                show_annotation_tip(ui.ctx(), theme, ann, rect);
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(peek_key, (ann.clone(), tip_rect, now)));
+            if tip_clicked {
+                env.actions.push(Action::CommentClick(ann.id.clone()));
+                return resp;
+            }
+        }
+    }
+    // 点击批注正文/标记：打开批注管理弹窗并聚焦这条批注（对齐参考页
+    // `cmNormalizeComments(); commentManager(cm.dataset.cid)`）。必须在普通
+    // 点击进入编辑态之前处理，否则点批注会直接把块切成 TextEdit。
+    let ann_clicked = if annotations.is_empty()
+        || pointer_down
+        || env.cross_sel.is_some()
+        || !ui.input(|i| i.pointer.primary_clicked())
     {
-        show_annotation_tip(ui.ctx(), theme, ann, rect);
+        None
+    } else {
+        pointer
+            .filter(|p| resp.rect.contains(*p))
+            .filter(|p| pointer_on_ui_layer(ui, *p))
+            .and_then(ann_hit_at)
+            .filter(|a| !a.note.trim().is_empty())
+            .cloned()
+    };
+    if let Some(ann) = ann_clicked {
+        env.actions.push(Action::CommentClick(ann.id.clone()));
+        return resp;
     }
     // 书签标记：叠在文字上层并独立感应点击；命中后直接打开书签弹窗，
     // 不再把这次点击当成「激活块 / 放光标」。

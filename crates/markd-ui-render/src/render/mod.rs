@@ -27,12 +27,13 @@ mod language;
 mod lists;
 mod media;
 mod syntax;
+mod table_bar;
 #[cfg(test)]
 mod tests;
 mod video;
 
 pub use self::{attachment::*, diagram::*, frames::*, video::*};
-pub use self::{block::*, inline::*, language::*, lists::*, media::*, syntax::*};
+pub use self::{block::*, inline::*, language::*, lists::*, media::*, syntax::*, table_bar::*};
 pub use markd_ui_shared::Action;
 pub use markd_ui_shared::math::*;
 

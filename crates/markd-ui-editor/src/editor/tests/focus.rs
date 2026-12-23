@@ -129,10 +129,11 @@ fn blank_click_refocuses_in_app_like_layout() {
     );
 }
 
-/// 多块文档：无论点正文下方还是页边空白，光标都落到最后一行（最后一块末尾）。
+/// 多块文档点正文下方空白：立即在下方插入一个空段落并把光标放进去，
+/// 而不是把光标甩回旧块末尾；再点页边/空白不会反复堆空块。
 #[allow(deprecated)]
 #[test]
-fn blank_click_below_content_focuses_last_block_end() {
+fn blank_click_below_content_inserts_caret_in_blank_area() {
     let mut doc = Document::new("a\n\nb", None);
     let mut state = EditorState::default();
     let theme = Theme::get(crate::theme::ThemeKind::Light);
@@ -149,29 +150,151 @@ fn blank_click_below_content_focuses_last_block_end() {
         vec![],
     );
 
-    // 点正文下方、点正文左侧的空白，结果都一样：光标落在最后一行（最后一块末尾）。
-    let last = doc.blocks.len() - 1;
-    for pos in [egui::pos2(400.0, 800.0), egui::pos2(20.0, 300.0)] {
-        click_blank(
+    let before = doc.blocks.len();
+    click_blank(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        egui::pos2(400.0, 800.0),
+    );
+    assert_eq!(
+        doc.blocks.len(),
+        before + 1,
+        "正文下方空白点击应补出一个空段落作为编辑区"
+    );
+    let target = doc.blocks.len() - 1;
+    assert!(
+        matches!(doc.blocks[target], Block::Blank { .. }),
+        "新补出的块应是空行/空段落，实际 {:?}",
+        doc.blocks[target]
+    );
+    assert_eq!(state.active, target, "焦点块应是新补出的空段落");
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique(("block_edit", 1, target))),
+        "新空段的 TextEdit 必须立即持有键盘焦点"
+    );
+    assert_eq!(state.last_cursor, 0, "新空段光标应在行首");
+
+    // 已有最后一块是空行时，再点空白复用它，不继续插新块。
+    let len = doc.blocks.len();
+    click_blank(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        egui::pos2(20.0, 300.0),
+    );
+    assert_eq!(doc.blocks.len(), len, "已存在空行时不应重复插入空块");
+    assert_eq!(state.active, target);
+    assert_eq!(state.last_cursor, 0);
+}
+
+/// 点击两块之间已有的空行：直接点亮这一行并出现光标，不改文档块数。
+#[allow(deprecated)]
+#[test]
+fn blank_click_on_existing_blank_line_activates_it() {
+    let mut doc = Document::new("第一段\n\n第二段", None);
+    let mut state = EditorState::default();
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let blank_idx = doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, Block::Blank { .. }))
+        .expect("两段之间应有一个空行块");
+    let rect = state
+        .last_block_rects
+        .iter()
+        .find(|(i, _)| *i == blank_idx)
+        .map(|(_, r)| egui::Rect::from_min_max(
+            egui::pos2(r.0, r.1),
+            egui::pos2(r.2, r.3),
+        ))
+        .expect("空行块应有布局矩形");
+    let len = doc.blocks.len();
+    click_blank(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        rect.center(),
+    );
+    assert_eq!(doc.blocks.len(), len, "点击已有空行不应改文档块数");
+    assert_eq!(state.active, blank_idx, "应激活被点击的空行块");
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique(("block_edit", 1, blank_idx))),
+        "空行的 TextEdit 必须立即持有焦点"
+    );
+    assert_eq!(state.last_cursor, 0, "空行光标应在行首");
+}
+
+/// 表格在文末时点表格下方空白：立即在表格后出现新空段并聚焦，
+/// 不再把光标留在表格单元格里没有反应。
+#[allow(deprecated)]
+#[test]
+fn blank_click_below_table_inserts_editable_paragraph() {
+    let mut doc = Document::new("| 标题 | 标题 |\n| --- | --- |\n| hhh |  |", None);
+    let mut state = EditorState::default();
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        run_editor_frame(
             &ctx,
             &mut doc,
             &mut state,
             &theme,
             &mut images,
             &mut actions,
-            pos,
-        );
-        assert_eq!(state.active, last, "点空白 {pos:?} 应回到最后一块");
-        assert_eq!(
-            ctx.memory(|m| m.focused()),
-            Some(egui::Id::unique(("block_edit", 1, last))),
-            "点空白 {pos:?} 后最后一块的 TextEdit 必须持有键盘焦点"
-        );
-        assert_eq!(
-            state.last_cursor, 1,
-            "点空白 {pos:?} 光标应停在最后一块末尾"
+            vec![],
         );
     }
+    let bottom = state
+        .last_block_rects
+        .iter()
+        .map(|(_, r)| r.3)
+        .fold(0.0f32, f32::max);
+    let len = doc.blocks.len();
+    click_blank(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        egui::pos2(400.0, bottom + 80.0),
+    );
+    assert_eq!(doc.blocks.len(), len + 1, "表格下方点击应补出一个空段落");
+    let target = doc.blocks.len() - 1;
+    assert!(matches!(doc.blocks[target], Block::Blank { .. }));
+    assert_eq!(state.active, target);
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique(("block_edit", 1, target))),
+        "表格下方新空段必须立即拿到焦点"
+    );
+    assert_eq!(state.last_cursor, 0);
 }
 
 /// 源码模式：点编辑框外的空白，光标跳到文档末尾（最后一行）并重新聚焦。
@@ -456,4 +579,41 @@ fn outline_jump_sets_active_block_and_consumes_scroll_request() {
         state.scroll_req.is_none(),
         "滚动请求应被 show_editor 消费，否则点大纲不会滚动"
     );
+}
+
+/// 空白编辑区/连续回车后的空行当前行要有小圆点标记，方便看出最新一行在哪。
+#[allow(deprecated)]
+#[test]
+fn blank_active_line_draws_caret_line_marker() {
+    let mut doc = Document::new("", None);
+    let mut state = EditorState::default();
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    let shapes = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let has_marker = shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::Circle(c) => (c.radius - 2.6).abs() < 0.1 && c.fill == theme.accent,
+        _ => false,
+    });
+    assert!(has_marker, "空白编辑区当前行左侧应绘制主色小圆点标记");
 }

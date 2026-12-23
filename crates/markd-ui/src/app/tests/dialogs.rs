@@ -1561,7 +1561,7 @@ fn toolbar_button_opening_dialog_keeps_its_focus() {
     assert!(app.find.open, "点「查找和替换」应打开查找面板");
     assert_ne!(
         ctx.memory(|m| m.focused()),
-        Some(egui::Id::new(("block_edit", 0u64, 0usize))),
+        Some(egui::Id::unique(("block_edit", 0u64, 0usize))),
         "打开面板后焦点应留在面板，不能被编辑区抢回"
     );
 }
@@ -10076,7 +10076,7 @@ fn architecture_jump_style_dropdown_updates_logic_and_style() {
     );
 
     // 重新点开下拉选择交点样式「弧线」。
-    let mut shapes = frame_shapes(&ctx, &mut app, &mut frame);
+    let shapes = frame_shapes(&ctx, &mut app, &mut frame);
     let btn = find_text(&shapes, "跳线样式").expect("应有「跳线样式」按钮");
     click_at(&ctx, &mut app, &mut frame, btn.center());
     let shapes = frame_shapes(&ctx, &mut app, &mut frame);
@@ -10789,4 +10789,56 @@ fn architecture_notice_shows_as_toast_and_auto_dismisses() {
         _ => false,
     });
     assert!(!has_toast, "自动消失后不应再绘制提示文字");
+}
+
+/// 插入表格弹窗：标题、说明、两个数字输入与按钮按参考页呈现；
+/// 默认 4 行×3 列，按 Enter 直接生成含表头 + 3 行空白数据的 Markdown 表格。
+#[test]
+fn table_insert_dialog_matches_reference_and_enter_inserts_table() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("前文", None);
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    app.open_table_dialog();
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        let (s, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        shapes = s;
+    }
+    let labels: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    for want in [
+        "插入表格",
+        "选择行数与列数，插入后可直接在单元格中输入。",
+        "行数（含表头）",
+        "列数",
+        "取消",
+        "确定",
+    ] {
+        assert!(labels.iter().any(|s| s == want), "插入表格弹窗缺少「{want}」");
+    }
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![enter]);
+    assert!(!app.table_dialog, "Enter 后弹窗应关闭");
+    let src = app.doc.source();
+    let table_lines: Vec<&str> = src.lines().filter(|l| l.trim_start().starts_with('|')).collect();
+    assert_eq!(table_lines.len(), 5, "默认应生成表头 + 3 行数据：{src}");
+    assert!(table_lines[0].contains("标题"), "表头应写「标题」：{src}");
+    assert!(
+        table_lines[1].replace(' ', "").contains("---"),
+        "第二行应为分隔行：{src}"
+    );
 }

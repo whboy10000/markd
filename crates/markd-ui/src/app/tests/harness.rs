@@ -117,8 +117,9 @@ pub(super) fn test_app() -> MarkdApp {
         toast: None,
         about: false,
         table_dialog: false,
-        table_rows: 3,
-        table_cols: 3,
+        table_rows_text: "4".to_string(),
+        table_cols_text: "3".to_string(),
+        table_dialog_focus: false,
         link_dialog: Default::default(),
         anchor_dialog: Default::default(),
         bookmark_dialog: Default::default(),
@@ -209,7 +210,7 @@ pub(super) fn run_real_frame_ext_tall(
     frame: &mut eframe::Frame,
     events: Vec<egui::Event>,
 ) -> (Vec<egui::epaint::ClippedShape>, String) {
-    run_real_frame_ext_with_size(ctx, app, frame, events, 1280.0, 840.0)
+    run_real_frame_ext_with_size(ctx, app, frame, events, 1280.0, 940.0)
 }
 
 pub(super) fn run_real_frame_tall(

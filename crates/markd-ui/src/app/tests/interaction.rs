@@ -1304,7 +1304,7 @@ fn ctrl_a_selects_whole_document_including_blank_lines() {
     }
     assert_eq!(
         ctx.memory(|m| m.focused()),
-        Some(egui::Id::new(("block_edit", 0u64, 0usize))),
+        Some(egui::Id::unique(("block_edit", 0u64, 0usize))),
         "活动块编辑框应先获得焦点"
     );
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, cmd_a_events());
@@ -1381,7 +1381,7 @@ fn ctrl_a_in_source_mode_highlights_blank_line_full_width() {
     app.doc = Document::new("第一行\n\n第三行", None);
     app.editor.active = 0;
     let mut frame = eframe::Frame::_new_kittest();
-    let source_id = egui::Id::new(("source_editor", 0u64));
+    let source_id = egui::Id::unique(("source_editor", 0u64));
     ctx.memory_mut(|m| m.request_focus(source_id));
     for _ in 0..3 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);

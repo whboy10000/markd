@@ -70,7 +70,7 @@ pub fn language_combo(
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     current: &str,
 ) -> Option<String> {
-    let id = egui::Id::new(id_salt);
+    let id = egui::Id::unique(id_salt);
     let mut picked: Option<String> = None;
     let inner = egui::ComboBox::from_id_salt(id)
         .selected_text(if current.is_empty() {

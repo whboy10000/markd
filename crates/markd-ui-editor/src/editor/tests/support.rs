@@ -100,6 +100,38 @@ pub(super) fn click_blank(
     }
 }
 
+/// 与 `run_editor_frame` 同输入，但把本帧绘制形状返回给断言用。
+#[allow(deprecated, clippy::too_many_arguments)]
+pub(super) fn run_editor_frame_shapes(
+    ctx: &egui::Context,
+    doc: &mut Document,
+    state: &mut EditorState,
+    theme: &Theme,
+    images: &mut ImageCache,
+    actions: &mut Vec<crate::render::Action>,
+    events: Vec<egui::Event>,
+) -> Vec<egui::epaint::ClippedShape> {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 900.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    let outline = doc.outline();
+    let mut out = ctx.run_ui(input, |root| {
+        egui::CentralPanel::default().show(root, |ui| {
+            let _ = show_editor(
+                ui, doc, state, theme, ctx, images, None, &outline, false, false, false, false, 1,
+                actions,
+            );
+        });
+    });
+    out.textures_delta.clear();
+    out.shapes
+}
+
 /// 模拟真实 app 的面板结构（menubar/toolbar/tabbar/sidebar + CentralPanel）跑一帧。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_app_like_frame(
