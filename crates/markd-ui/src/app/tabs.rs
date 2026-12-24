@@ -183,6 +183,8 @@ impl MarkdApp {
             .path
             .as_ref()
             .map(|p| p.to_string_lossy().to_string());
+        // 换了一篇文档：上一页的选区快捷栏与锚点都不能带过来。
+        self.reset_selection_bar();
     }
 
     /// 标签标题：已保存的用文件名，未保存的用「未命名-N」。
@@ -236,6 +238,9 @@ impl MarkdApp {
             return;
         }
         self.home = false;
+        // 从主界面点回当前标签、或切到别的标签：先收起快捷栏，
+        // 载入的新页签若带有旧选区，也等用户重新选区后才再次出现。
+        self.reset_selection_bar();
         if i == self.active {
             return;
         }
@@ -273,6 +278,7 @@ impl MarkdApp {
             self.stats_cache = Default::default();
             self.active = 0;
             self.home = true;
+            self.reset_selection_bar();
             self.status = "已关闭全部标签".to_string();
             return;
         }

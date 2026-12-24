@@ -20,6 +20,39 @@ enum MenuIcon {
     Upload,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImageMenuGlyph {
+    Browser,
+    Upload,
+    Folder,
+    Scale,
+    Code,
+    Trash,
+    Cut,
+    Copy,
+    CopyImage,
+    SaveAs,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImageSubmenu {
+    Scale,
+    Syntax,
+}
+
+enum ImageMenuAction {
+    OpenExternal,
+    Upload,
+    CopyTo,
+    ScaleWidth(Option<u32>),
+    Convert(ImageSyntax),
+    Delete,
+    Cut,
+    CopySyntax,
+    CopyImage,
+    SaveAs,
+}
+
 enum ContextAction {
     Cut,
     Copy,
@@ -884,100 +917,709 @@ impl MarkdApp {
         }
     }
 
-    /// 图片专用右键菜单：本地图片「上传到云端」，云端图片「上传覆盖」。
-    /// 与通用编辑区菜单互斥，同一个位置只弹这一个。
+    /// 图片专用右键菜单：打开 / 上传 / 复制到 / 缩放 / 转换语法 / 删除 /
+    /// 剪切 / 拷贝 / 拷贝图片 / 另存为。紫色品牌化卡片 + 图标行 + 悬浮子菜单。
     fn image_context_menu(&mut self, ctx: &egui::Context) {
-        let Some((url, pos)) = self.image_ctx_menu.clone() else {
+        let Some(target) = self.image_ctx_menu.clone() else {
             return;
         };
         // 通用菜单本帧可能也记了右键位置，图片菜单优先时直接丢掉它。
         self.editor.context_menu = None;
+        let Some((block, no, alt, url, width)) = self.image_menu_resolve(&target) else {
+            self.image_ctx_menu = None;
+            return;
+        };
         let remote = crate::image_host::is_remote(&url);
-        let label = if remote {
-            "上传覆盖"
+        let local_path = if remote {
+            None
         } else {
-            "上传到云端"
+            self.image_menu_local_path(&url)
         };
-        let hint = if remote {
-            "重新下载当前云端图片并上传，成功后更新文档链接"
+        let thumb = if remote {
+            self.images.remote_texture(ctx, &url)
         } else {
-            "把这张本地图片上传到图床，文档链接换成云端地址"
+            local_path
+                .as_deref()
+                .and_then(|p| self.images.texture(ctx, p))
         };
-        let theme = self.theme.clone();
-        let tab_key = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
-        let mut close = false;
+        let natural_size = local_path
+            .as_deref()
+            .and_then(|p| image::open(p).ok().map(|i| (i.width(), i.height())))
+            .or_else(|| {
+                thumb.as_ref().map(|t| {
+                    let s = t.size();
+                    (s[0] as u32, s[1] as u32)
+                })
+            });
+        let syntax = source_image_syntax(self.doc.blocks.get(block).map(|b| b.source()).unwrap_or_default(), no)
+            .unwrap_or(ImageSyntax::Markdown);
 
-        let area = egui::Area::new(Id::unique(("image_context_menu", tab_key)))
+        let theme = self.theme.clone();
+        let dark = theme.kind.is_dark();
+        let accent = theme.brand_purple();
+        let accent2 = theme.brand_purple2();
+        let soft = Color32::from_rgba_unmultiplied(
+            accent.r(),
+            accent.g(),
+            accent.b(),
+            if dark { 42 } else { 22 },
+        );
+        let soft_hover = Color32::from_rgba_unmultiplied(
+            accent.r(),
+            accent.g(),
+            accent.b(),
+            if dark { 74 } else { 40 },
+        );
+        let danger = if dark {
+            Color32::from_rgb(248, 113, 113)
+        } else {
+            Color32::from_rgb(220, 38, 38)
+        };
+        let danger_hover = Color32::from_rgba_unmultiplied(
+            danger.r(),
+            danger.g(),
+            danger.b(),
+            if dark { 42 } else { 24 },
+        );
+        let shadow = egui::epaint::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_rgba_unmultiplied(0, 0, 0, if dark { 110 } else { 46 }),
+        };
+        let tab_key = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
+        let open_id = Id::unique(("image_ctx_sub_open", tab_key));
+        let sub_rect_id = Id::unique(("image_ctx_sub_rect", tab_key));
+        let prev_open = ctx
+            .data(|d| d.get_temp::<u8>(open_id))
+            .and_then(|v| match v {
+                1 => Some(ImageSubmenu::Scale),
+                2 => Some(ImageSubmenu::Syntax),
+                _ => None,
+            });
+        let prev_sub_rect = ctx.data(|d| d.get_temp::<egui::Rect>(sub_rect_id));
+
+        let title = if !alt.trim().is_empty() {
+            alt.trim().to_string()
+        } else {
+            image_menu_file_name(&url)
+        };
+        let mut title_short: String = title.chars().take(18).collect();
+        if title.chars().count() > 18 {
+            title_short.push('…');
+        }
+        let kind = if remote {
+            "云端图片".to_string()
+        } else if local_path.is_some() {
+            "本地图片".to_string()
+        } else {
+            "本地图片 · 未找到".to_string()
+        };
+        let mut subtitle = kind;
+        if let Some((w, h)) = natural_size {
+            subtitle.push_str(&format!(" · {w}×{h}"));
+        }
+        if let Some(w) = width {
+            subtitle.push_str(&format!(" · 宽 {w}px"));
+        }
+
+        let mut chosen: Option<ImageMenuAction> = None;
+        let mut row_scale_rect: Option<egui::Rect> = None;
+        let mut row_convert_rect: Option<egui::Rect> = None;
+        let mut row_scale_top = target.pos.y;
+        let mut row_convert_top = target.pos.y;
+
+        let area = egui::Area::new(Id::unique(("image_ctx_menu", tab_key)))
             .order(egui::Order::Foreground)
-            .fixed_pos(pos)
+            .fixed_pos(target.pos)
             .constrain(true)
             .show(ctx, |ui| {
                 egui::Frame::menu(ui.style())
                     .fill(theme.panel)
                     .stroke(Stroke::new(1.0, theme.border))
-                    .corner_radius(8.0)
+                    .corner_radius(12.0)
                     .inner_margin(6.0)
+                    .shadow(shadow)
                     .show(ui, |ui| {
-                        ui.set_width(212.0);
+                        ui.set_width(244.0);
                         ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
 
+                        // 顶部预览：缩略图 + 文件名 + 来源/尺寸信息。
                         let (head, _) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), 22.0),
+                            egui::vec2(ui.available_width(), 52.0),
                             Sense::hover(),
                         );
-                        let short: String = url.chars().take(30).collect();
-                        let short = if url.chars().count() > 30 {
-                            format!("{short}…")
+                        let thumb_rect = egui::Rect::from_min_size(
+                            Pos2::new(head.left() + 6.0, head.center().y - 20.0),
+                            Vec2::new(44.0, 40.0),
+                        );
+                        ui.painter().rect_filled(
+                            thumb_rect,
+                            egui::CornerRadius::same(8),
+                            soft,
+                        );
+                        if let Some(tex) = &thumb {
+                            let ts = tex.size_vec2();
+                            let scale = (thumb_rect.width() / ts.x.max(1.0))
+                                .min(thumb_rect.height() / ts.y.max(1.0));
+                            let draw = egui::Rect::from_center_size(
+                                thumb_rect.center(),
+                                Vec2::new(ts.x * scale, ts.y * scale),
+                            );
+                            ui.painter()
+                                .with_clip_rect(thumb_rect.shrink(1.0))
+                                .image(
+                                    tex.id(),
+                                    draw,
+                                    egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
                         } else {
-                            short
-                        };
+                            paint_image_menu_glyph(
+                                ui.painter(),
+                                egui::Rect::from_center_size(thumb_rect.center(), Vec2::splat(20.0)),
+                                ImageMenuGlyph::CopyImage,
+                                accent2,
+                            );
+                        }
+                        ui.painter().rect_stroke(
+                            thumb_rect,
+                            egui::CornerRadius::same(8),
+                            Stroke::new(1.0, theme.border),
+                            egui::StrokeKind::Inside,
+                        );
+                        let tx = thumb_rect.right() + 10.0;
                         ui.painter().text(
-                            Pos2::new(head.left() + 8.0, head.center().y),
+                            Pos2::new(tx, head.top() + 17.0),
                             Align2::LEFT_CENTER,
-                            short,
-                            FontId::proportional(11.0),
+                            title_short,
+                            FontId::proportional(12.5),
+                            theme.text,
+                        );
+                        ui.painter().text(
+                            Pos2::new(tx, head.top() + 35.0),
+                            Align2::LEFT_CENTER,
+                            subtitle,
+                            FontId::proportional(10.5),
                             theme.dim,
                         );
 
                         menu_separator(ui, &theme);
 
-                        let row = menu_row(
-                            ui,
-                            Some(MenuIcon::Upload),
-                            label,
-                            None,
-                            false,
-                            true,
-                            false,
-                            &theme,
-                        );
-                        if row.clicked() {
-                            self.reupload_image(&url, ctx);
-                            close = true;
-                            ui.close();
+                        let paint_row =
+                            |ui: &mut egui::Ui,
+                             glyph: ImageMenuGlyph,
+                             label: &str,
+                             danger_row: bool,
+                             arrow: bool|
+                             -> egui::Response {
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), 30.0),
+                                    Sense::click(),
+                                );
+                                let hovered = resp.hovered();
+                                if hovered {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        egui::CornerRadius::same(7),
+                                        if danger_row { danger_hover } else { soft_hover },
+                                    );
+                                    ui.painter().rect_filled(
+                                        egui::Rect::from_min_size(
+                                            Pos2::new(rect.left() + 2.0, rect.top() + 7.0),
+                                            egui::vec2(2.0, 16.0),
+                                        ),
+                                        egui::CornerRadius::same(1),
+                                        if danger_row { danger } else { accent },
+                                    );
+                                }
+                                let tc = if danger_row {
+                                    danger
+                                } else if hovered {
+                                    accent2
+                                } else {
+                                    theme.text
+                                };
+                                let ic = if danger_row {
+                                    danger
+                                } else if hovered {
+                                    accent
+                                } else {
+                                    theme.dim
+                                };
+                                paint_image_menu_glyph(
+                                    ui.painter(),
+                                    egui::Rect::from_center_size(
+                                        Pos2::new(rect.left() + 20.0, rect.center().y),
+                                        Vec2::splat(15.0),
+                                    ),
+                                    glyph,
+                                    ic,
+                                );
+                                ui.painter().text(
+                                    Pos2::new(rect.left() + 37.0, rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    label,
+                                    FontId::proportional(13.0),
+                                    tc,
+                                );
+                                if arrow {
+                                    let c = Pos2::new(rect.right() - 14.0, rect.center().y);
+                                    let sc = if hovered { accent2 } else { theme.dim };
+                                    ui.painter().line_segment(
+                                        [c + Vec2::new(-1.6, -3.2), c + Vec2::new(1.6, 0.0)],
+                                        Stroke::new(1.4, sc),
+                                    );
+                                    ui.painter().line_segment(
+                                        [c + Vec2::new(1.6, 0.0), c + Vec2::new(-1.6, 3.2)],
+                                        Stroke::new(1.4, sc),
+                                    );
+                                }
+                                if hovered {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                resp
+                            };
+
+                        if paint_row(ui, ImageMenuGlyph::Browser, "在浏览器中打开图片…", false, false)
+                            .clicked()
+                        {
+                            chosen = Some(ImageMenuAction::OpenExternal);
+                        }
+                        if paint_row(ui, ImageMenuGlyph::Upload, "上传图片", false, false).clicked()
+                        {
+                            chosen = Some(ImageMenuAction::Upload);
+                        }
+                        if paint_row(ui, ImageMenuGlyph::Folder, "复制图片到…", false, false).clicked()
+                        {
+                            chosen = Some(ImageMenuAction::CopyTo);
+                        }
+                        let r = paint_row(ui, ImageMenuGlyph::Scale, "缩放图片", false, true);
+                        row_scale_rect = Some(r.rect);
+                        row_scale_top = r.rect.top();
+                        let r = paint_row(ui, ImageMenuGlyph::Code, "转换图片语法", false, true);
+                        row_convert_rect = Some(r.rect);
+                        row_convert_top = r.rect.top();
+                        if paint_row(ui, ImageMenuGlyph::Trash, "删除图片", true, false).clicked()
+                        {
+                            chosen = Some(ImageMenuAction::Delete);
                         }
 
-                        let (tip, _) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), 24.0),
-                            Sense::hover(),
-                        );
-                        ui.painter().text(
-                            Pos2::new(tip.left() + 8.0, tip.center().y),
-                            Align2::LEFT_CENTER,
-                            hint,
-                            FontId::proportional(10.0),
-                            theme.dim,
-                        );
+                        menu_separator(ui, &theme);
+
+                        if paint_row(ui, ImageMenuGlyph::Cut, "剪切", false, false).clicked() {
+                            chosen = Some(ImageMenuAction::Cut);
+                        }
+                        if paint_row(ui, ImageMenuGlyph::Copy, "拷贝", false, false).clicked() {
+                            chosen = Some(ImageMenuAction::CopySyntax);
+                        }
+                        if paint_row(ui, ImageMenuGlyph::CopyImage, "拷贝图片", false, false).clicked()
+                        {
+                            chosen = Some(ImageMenuAction::CopyImage);
+                        }
+
+                        menu_separator(ui, &theme);
+
+                        if paint_row(ui, ImageMenuGlyph::SaveAs, "将图像另存为…", false, false)
+                            .clicked()
+                        {
+                            chosen = Some(ImageMenuAction::SaveAs);
+                        }
                     });
             });
+        let main_rect = area.response.rect;
+        let pointer = ctx.input(|i| i.pointer.interact_pos());
+        let hover_sub = if pointer.is_some_and(|p| row_scale_rect.is_some_and(|r| r.contains(p))) {
+            Some(ImageSubmenu::Scale)
+        } else if pointer.is_some_and(|p| row_convert_rect.is_some_and(|r| r.contains(p))) {
+            Some(ImageSubmenu::Syntax)
+        } else {
+            None
+        };
+        let in_prev_sub = pointer
+            .zip(prev_sub_rect)
+            .is_some_and(|(p, r)| r.contains(p));
+        let open_sub = if let Some(s) = hover_sub {
+            Some(s)
+        } else if in_prev_sub {
+            prev_open
+        } else {
+            None
+        };
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                open_id,
+                match open_sub {
+                    Some(ImageSubmenu::Scale) => 1u8,
+                    Some(ImageSubmenu::Syntax) => 2u8,
+                    None => 0u8,
+                },
+            );
+        });
 
-        let rect = area.response.rect;
+        let mut sub_rect = egui::Rect::NOTHING;
+        if let Some(sub) = open_sub {
+            let (anchor_y, sub_w) = match sub {
+                ImageSubmenu::Scale => (row_scale_top - 6.0, 176.0),
+                ImageSubmenu::Syntax => (row_convert_top - 6.0, 176.0),
+            };
+            let sub_area = egui::Area::new(Id::unique(("image_ctx_submenu", tab_key)))
+                .order(egui::Order::Foreground)
+                .fixed_pos(Pos2::new(main_rect.right() + 4.0, anchor_y))
+                .constrain(true)
+                .show(ctx, |ui| {
+                    egui::Frame::menu(ui.style())
+                        .fill(theme.panel)
+                        .stroke(Stroke::new(1.0, theme.border))
+                        .corner_radius(10.0)
+                        .inner_margin(6.0)
+                        .shadow(shadow)
+                        .show(ui, |ui| {
+                            ui.set_width(sub_w);
+                            ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+                            let paint_sub_row =
+                                |ui: &mut egui::Ui,
+                                 label: &str,
+                                 checked: bool,
+                                 hint: Option<&str>|
+                                 -> egui::Response {
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), 29.0),
+                                        Sense::click(),
+                                    );
+                                    let hovered = resp.hovered();
+                                    if hovered {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            egui::CornerRadius::same(6),
+                                            soft_hover,
+                                        );
+                                    }
+                                    let tc = if hovered { accent2 } else { theme.text };
+                                    ui.painter().text(
+                                        Pos2::new(rect.left() + 10.0, rect.center().y),
+                                        Align2::LEFT_CENTER,
+                                        label,
+                                        FontId::proportional(12.5),
+                                        tc,
+                                    );
+                                    if let Some(h) = hint {
+                                        ui.painter().text(
+                                            Pos2::new(rect.right() - 10.0, rect.center().y),
+                                            Align2::RIGHT_CENTER,
+                                            h,
+                                            FontId::proportional(10.5),
+                                            theme.dim,
+                                        );
+                                    }
+                                    if checked {
+                                        let c = Pos2::new(rect.right() - 11.0, rect.center().y);
+                                        ui.painter().line_segment(
+                                            [c + Vec2::new(-4.0, 0.0), c + Vec2::new(-1.0, 3.0)],
+                                            Stroke::new(1.6, accent),
+                                        );
+                                        ui.painter().line_segment(
+                                            [c + Vec2::new(-1.0, 3.0), c + Vec2::new(4.5, -3.5)],
+                                            Stroke::new(1.6, accent),
+                                        );
+                                    }
+                                    if hovered {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    resp
+                                };
+                            match sub {
+                                ImageSubmenu::Scale => {
+                                    let nat = natural_size
+                                        .map(|(w, _)| w)
+                                        .or(width)
+                                        .unwrap_or(600)
+                                        .max(1);
+                                    for (label, pct) in [
+                                        ("25%", 25u32),
+                                        ("50%", 50),
+                                        ("75%", 75),
+                                        ("100%", 100),
+                                    ] {
+                                        let target_w = ((nat as f64 * pct as f64) / 100.0)
+                                            .round()
+                                            .max(16.0) as u32;
+                                        let checked = width == Some(target_w);
+                                        if paint_sub_row(ui, label, checked, None).clicked() {
+                                            chosen =
+                                                Some(ImageMenuAction::ScaleWidth(Some(target_w)));
+                                        }
+                                    }
+                                    let fit_w = ((ctx.viewport_rect().width() * 0.55).round()
+                                        as u32)
+                                        .max(120);
+                                    if paint_sub_row(ui, "适应窗口", width == Some(fit_w), None)
+                                        .clicked()
+                                    {
+                                        chosen = Some(ImageMenuAction::ScaleWidth(Some(fit_w)));
+                                    }
+                                    if paint_sub_row(ui, "原始大小", width.is_none(), None)
+                                        .clicked()
+                                    {
+                                        chosen = Some(ImageMenuAction::ScaleWidth(None));
+                                    }
+                                }
+                                ImageSubmenu::Syntax => {
+                                    for syn in [ImageSyntax::Markdown, ImageSyntax::Html] {
+                                        let label = match syn {
+                                            ImageSyntax::Markdown => "Markdown 图片",
+                                            ImageSyntax::Html => "HTML 图片",
+                                        };
+                                        if paint_sub_row(ui, label, syntax == syn, None).clicked()
+                                        {
+                                            chosen = Some(ImageMenuAction::Convert(syn));
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                });
+            sub_rect = sub_area.response.rect;
+        }
+        ctx.data_mut(|d| d.insert_temp(sub_rect_id, sub_rect));
+
         let clicked_outside = ctx.input(|i| i.pointer.primary_clicked())
-            && ctx
-                .input(|i| i.pointer.interact_pos())
-                .is_some_and(|p| !rect.contains(p));
-        if close || clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            && pointer.is_some_and(|p| !main_rect.contains(p) && !sub_rect.contains(p));
+        let escaped = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if chosen.is_some() || clicked_outside || escaped {
             self.image_ctx_menu = None;
+            ctx.data_mut(|d| {
+                d.insert_temp(open_id, 0u8);
+                d.remove::<egui::Rect>(sub_rect_id);
+            });
+        }
+        if let Some(action) = chosen {
+            self.run_image_menu_action(ctx, block, no, &url, action);
+        }
+    }
+
+    /// 图片右键菜单的目标解析：优先使用事件带来的 (块号, 序号)；文档已改动导致
+    /// 对不上时按 URL 在文档里找第一张相同的图，避免菜单对着空白文档操作。
+    fn image_menu_resolve(
+        &self,
+        target: &ImageMenuTarget,
+    ) -> Option<(usize, usize, String, String, Option<u32>)> {
+        fn image_in_block(
+            block: &Block,
+            no: usize,
+        ) -> Option<(String, String, Option<u32>)> {
+            let Block::Paragraph { content, .. } = block else {
+                return None;
+            };
+            content
+                .iter()
+                .filter_map(|i| match i {
+                    crate::ast::Inline::Image { alt, url, width } => {
+                        Some((alt.clone(), url.clone(), *width))
+                    }
+                    _ => None,
+                })
+                .nth(no)
+        }
+        if let Some(b) = self.doc.blocks.get(target.block) {
+            if let Some((alt, url, width)) = image_in_block(b, target.no) {
+                if url == target.url {
+                    return Some((target.block, target.no, alt, url, width));
+                }
+            }
+        }
+        for (bi, b) in self.doc.blocks.iter().enumerate() {
+            let Block::Paragraph { content, .. } = b else {
+                continue;
+            };
+            for (ni, inl) in content
+                .iter()
+                .filter(|i| matches!(i, crate::ast::Inline::Image { .. }))
+                .enumerate()
+            {
+                if let crate::ast::Inline::Image { alt, url, width } = inl {
+                    if url == &target.url {
+                        return Some((bi, ni, alt.clone(), url.clone(), *width));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn image_menu_local_path(&self, url: &str) -> Option<PathBuf> {
+        if crate::image_host::is_remote(url) {
+            return None;
+        }
+        let base = self.doc.path.as_deref().and_then(|p| p.parent());
+        crate::workspace::resolve(base, url).filter(|p| p.is_file())
+    }
+
+    fn image_menu_read_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+        if crate::image_host::is_remote(url) {
+            crate::image_host::fetch_remote_bytes(url)
+        } else {
+            let path = self
+                .image_menu_local_path(url)
+                .ok_or_else(|| format!("找不到本地图片：{url}"))?;
+            std::fs::read(&path).map_err(|e| format!("读取图片失败：{e}"))
+        }
+    }
+
+    fn apply_image_source_edit(&mut self, block: usize, edit: ImageSourceEdit) {
+        self.doc.record();
+        match edit {
+            ImageSourceEdit::Replace(src) => {
+                self.doc.edit_block(block, &src);
+            }
+            ImageSourceEdit::Remove => {
+                let was_before_active = block < self.editor.active;
+                if self.doc.blocks.len() <= 1 {
+                    self.doc.edit_block(0, "");
+                } else {
+                    self.doc.remove_block(block);
+                    if was_before_active && self.editor.active > 0 {
+                        self.editor.active -= 1;
+                    }
+                    let n = self.doc.blocks.len();
+                    self.editor.active = self.editor.active.min(n.saturating_sub(1));
+                }
+            }
+        }
+        self.on_changed();
+    }
+
+    fn run_image_menu_action(
+        &mut self,
+        ctx: &egui::Context,
+        block: usize,
+        no: usize,
+        url: &str,
+        action: ImageMenuAction,
+    ) {
+        match action {
+            ImageMenuAction::OpenExternal => {
+                if crate::image_host::is_remote(url) {
+                    super::tabs::open_external_url(url);
+                    self.status = format!("已在浏览器中打开图片：{url}");
+                } else if let Some(path) = self.image_menu_local_path(url) {
+                    match super::tabs::open_with_default_app(&path) {
+                        Ok(()) => self.status = format!("已打开图片：{}", path.display()),
+                        Err(e) => self.notify(ctx, format!("打开图片失败：{e}")),
+                    }
+                } else {
+                    self.notify(ctx, format!("找不到本地图片：{url}"));
+                }
+            }
+            ImageMenuAction::Upload => {
+                self.reupload_image(url, ctx);
+            }
+            ImageMenuAction::CopyTo => {
+                let Some(dir) = rfd::FileDialog::new()
+                    .set_title("复制图片到…")
+                    .pick_folder()
+                else {
+                    return;
+                };
+                let name = image_menu_file_name(url);
+                let dest = unique_image_dest(&dir, &name);
+                match self.image_menu_read_bytes(url) {
+                    Ok(bytes) => match std::fs::write(&dest, bytes) {
+                        Ok(()) => {
+                            self.status = format!("已复制图片到：{}", dest.display());
+                            self.notify(ctx, format!("已复制图片到：{}", dest.display()));
+                        }
+                        Err(e) => self.notify(ctx, format!("复制图片失败：{e}")),
+                    },
+                    Err(e) => self.notify(ctx, e),
+                }
+            }
+            ImageMenuAction::ScaleWidth(width) => {
+                if let Some(src) = set_image_width_source(&self.doc, block, no, width) {
+                    self.apply_image_source_edit(block, ImageSourceEdit::Replace(src));
+                    self.status = match width {
+                        Some(w) => format!("图片宽度：{w}px"),
+                        None => "图片已恢复原始大小".to_string(),
+                    };
+                    ctx.request_repaint();
+                }
+            }
+            ImageMenuAction::Convert(syntax) => {
+                if let Some(src) = convert_image_syntax_source(&self.doc, block, no, syntax) {
+                    self.apply_image_source_edit(block, ImageSourceEdit::Replace(src));
+                    self.status = format!("已转换为 {} 图片语法", syntax.label());
+                    ctx.request_repaint();
+                }
+            }
+            ImageMenuAction::Delete => {
+                if let Some(edit) = delete_image_source(&self.doc, block, no) {
+                    self.apply_image_source_edit(block, edit);
+                    self.status = "已删除图片".to_string();
+                    ctx.request_repaint();
+                }
+            }
+            ImageMenuAction::Cut => {
+                if let Some(token) = image_source_token(&self.doc, block, no) {
+                    if let Some(edit) = delete_image_source(&self.doc, block, no) {
+                        ctx.copy_text(token);
+                        self.apply_image_source_edit(block, edit);
+                        self.status = "已剪切图片".to_string();
+                        self.notify(ctx, "已剪切图片".to_string());
+                        ctx.request_repaint();
+                    }
+                }
+            }
+            ImageMenuAction::CopySyntax => {
+                if let Some(token) = image_source_token(&self.doc, block, no) {
+                    ctx.copy_text(token);
+                    self.status = "已拷贝图片语法".to_string();
+                    self.notify(ctx, "已拷贝图片语法".to_string());
+                }
+            }
+            ImageMenuAction::CopyImage => match self.image_menu_read_bytes(url) {
+                Ok(bytes) => match image::load_from_memory(&bytes) {
+                    Ok(dyn_img) => {
+                        let rgba = dyn_img.to_rgba8();
+                        let (w, h) = rgba.dimensions();
+                        let res = arboard::Clipboard::new().and_then(|mut clip| {
+                            clip.set_image(arboard::ImageData {
+                                width: w as usize,
+                                height: h as usize,
+                                bytes: std::borrow::Cow::Owned(rgba.into_raw()),
+                            })
+                        });
+                        match res {
+                            Ok(()) => {
+                                self.status = "已拷贝图片到剪贴板".to_string();
+                                self.notify(ctx, "已拷贝图片到剪贴板".to_string());
+                            }
+                            Err(e) => self.notify(ctx, format!("拷贝图片失败：{e}")),
+                        }
+                    }
+                    Err(e) => self.notify(ctx, format!("图片无法解码：{e}")),
+                },
+                Err(e) => self.notify(ctx, e),
+            },
+            ImageMenuAction::SaveAs => {
+                let name = image_menu_file_name(url);
+                let Some(path) = rfd::FileDialog::new()
+                    .set_title("将图像另存为…")
+                    .set_file_name(&name)
+                    .save_file()
+                else {
+                    return;
+                };
+                match self.image_menu_read_bytes(url) {
+                    Ok(bytes) => match std::fs::write(&path, bytes) {
+                        Ok(()) => {
+                            self.status = format!("图片已另存为：{}", path.display());
+                            self.notify(ctx, format!("图片已另存为：{}", path.display()));
+                        }
+                        Err(e) => self.notify(ctx, format!("保存图片失败：{e}")),
+                    },
+                    Err(e) => self.notify(ctx, e),
+                }
+            }
         }
     }
 
@@ -1992,6 +2634,211 @@ fn paint_icon_kind(painter: &egui::Painter, rect: Rect, icon: MenuIcon, color: C
             );
             painter.line_segment(
                 [Pos2::new(c.x + 3.0, c.y - 2.0), Pos2::new(c.x, c.y - 5.0)],
+                s,
+            );
+        }
+    }
+}
+
+/// 图片右键菜单顶部 / 另存为用的默认文件名：从 URL 末尾取，去掉查询串并做百分号解码。
+fn image_menu_file_name(url: &str) -> String {
+    let clean = url.split(['?', '#']).next().unwrap_or(url);
+    let raw = clean.rsplit('/').next().unwrap_or("image.png");
+    let decoded = markd_core::percent_decode(raw);
+    let name = decoded.trim();
+    if name.is_empty() {
+        "image.png".to_string()
+    } else if name.contains('.') {
+        name.to_string()
+    } else {
+        format!("{name}.png")
+    }
+}
+
+/// 目标目录里已有同名文件时自动追加 `-1`、`-2`…，不覆盖用户原文件。
+fn unique_image_dest(dir: &std::path::Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, e),
+        _ => (name, ""),
+    };
+    for i in 1..10000 {
+        let file = if ext.is_empty() {
+            format!("{stem}-{i}")
+        } else {
+            format!("{stem}-{i}.{ext}")
+        };
+        let p = dir.join(file);
+        if !p.exists() {
+            return p;
+        }
+    }
+    dir.join(if ext.is_empty() {
+        format!("{stem}-copy")
+    } else {
+        format!("{stem}-copy.{ext}")
+    })
+}
+
+/// 图片右键菜单行图标（统一 15px 线性风格，颜色跟随主题紫色/危险红）。
+fn paint_image_menu_glyph(
+    painter: &egui::Painter,
+    rect: Rect,
+    glyph: ImageMenuGlyph,
+    color: Color32,
+) {
+    let c = rect.center();
+    let s = Stroke::new(1.35, color);
+    match glyph {
+        ImageMenuGlyph::Browser => {
+            painter.circle_stroke(c, 5.5, s);
+            painter.line_segment(
+                [Pos2::new(c.x - 5.5, c.y), Pos2::new(c.x + 5.5, c.y)],
+                Stroke::new(1.0, color),
+            );
+            painter.line_segment(
+                [Pos2::new(c.x, c.y - 5.5), Pos2::new(c.x, c.y + 5.5)],
+                Stroke::new(1.0, color),
+            );
+        }
+        ImageMenuGlyph::Upload => {
+            paint_icon_kind(painter, rect, MenuIcon::Upload, color);
+        }
+        ImageMenuGlyph::Folder => {
+            let r = Rect::from_min_size(Pos2::new(c.x - 5.5, c.y - 3.5), Vec2::new(11.0, 8.0));
+            painter.rect_stroke(
+                r,
+                egui::CornerRadius::same(2),
+                s,
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - 5.5, c.y - 3.5),
+                    Pos2::new(c.x - 5.5, c.y - 5.0),
+                ],
+                s,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - 5.5, c.y - 5.0),
+                    Pos2::new(c.x - 1.5, c.y - 5.0),
+                ],
+                s,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - 1.5, c.y - 5.0),
+                    Pos2::new(c.x - 0.5, c.y - 3.5),
+                ],
+                s,
+            );
+        }
+        ImageMenuGlyph::Scale => {
+            // 对角双向箭头
+            let a = Pos2::new(c.x - 4.5, c.y + 4.5);
+            let b = Pos2::new(c.x + 4.5, c.y - 4.5);
+            painter.line_segment([a, b], s);
+            painter.line_segment([a, a + Vec2::new(3.5, 0.0)], s);
+            painter.line_segment([a, a + Vec2::new(0.0, -3.5)], s);
+            painter.line_segment([b, b + Vec2::new(-3.5, 0.0)], s);
+            painter.line_segment([b, b + Vec2::new(0.0, 3.5)], s);
+        }
+        ImageMenuGlyph::Code => {
+            // </>
+            let lc = Pos2::new(c.x - 4.6, c.y);
+            painter.line_segment([lc + Vec2::new(2.2, -3.4), lc + Vec2::new(-1.4, 0.0)], s);
+            painter.line_segment([lc + Vec2::new(-1.4, 0.0), lc + Vec2::new(2.2, 3.4)], s);
+            let rc = Pos2::new(c.x + 4.6, c.y);
+            painter.line_segment([rc + Vec2::new(-2.2, -3.4), rc + Vec2::new(1.4, 0.0)], s);
+            painter.line_segment([rc + Vec2::new(1.4, 0.0), rc + Vec2::new(-2.2, 3.4)], s);
+            painter.line_segment(
+                [
+                    Pos2::new(c.x + 1.6, c.y - 4.5),
+                    Pos2::new(c.x - 1.6, c.y + 4.5),
+                ],
+                Stroke::new(1.2, color),
+            );
+        }
+        ImageMenuGlyph::Trash => paint_trash_icon(painter, rect, color),
+        ImageMenuGlyph::Cut => paint_icon_kind(painter, rect, MenuIcon::Cut, color),
+        ImageMenuGlyph::Copy => paint_icon_kind(painter, rect, MenuIcon::Copy, color),
+        ImageMenuGlyph::CopyImage => {
+            let r = Rect::from_min_size(Pos2::new(c.x - 5.5, c.y - 4.5), Vec2::new(11.0, 9.0));
+            painter.rect_stroke(
+                r,
+                egui::CornerRadius::same(2),
+                s,
+                egui::StrokeKind::Inside,
+            );
+            painter.circle_filled(Pos2::new(c.x - 2.0, c.y - 1.6), 1.1, color);
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - 4.5, c.y + 3.0),
+                    Pos2::new(c.x - 1.0, c.y - 0.4),
+                ],
+                Stroke::new(1.2, color),
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - 1.0, c.y - 0.4),
+                    Pos2::new(c.x + 1.6, c.y + 2.0),
+                ],
+                Stroke::new(1.2, color),
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x + 0.4, c.y + 3.4),
+                    Pos2::new(c.x + 2.8, c.y + 1.0),
+                ],
+                Stroke::new(1.2, color),
+            );
+        }
+        ImageMenuGlyph::SaveAs => {
+            // 向下箭头 + 托盘
+            painter.line_segment(
+                [
+                    Pos2::new(c.x, c.y - 5.0),
+                    Pos2::new(c.x, c.y + 1.8),
+                ],
+                s,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - 2.8, c.y - 0.8),
+                    Pos2::new(c.x, c.y + 2.0),
+                ],
+                s,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x + 2.8, c.y - 0.8),
+                    Pos2::new(c.x, c.y + 2.0),
+                ],
+                s,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - 5.2, c.y + 4.8),
+                    Pos2::new(c.x + 5.2, c.y + 4.8),
+                ],
+                s,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - 5.2, c.y + 4.8),
+                    Pos2::new(c.x - 5.2, c.y + 2.6),
+                ],
+                s,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x + 5.2, c.y + 4.8),
+                    Pos2::new(c.x + 5.2, c.y + 2.6),
+                ],
                 s,
             );
         }

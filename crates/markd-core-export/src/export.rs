@@ -42,6 +42,8 @@ fn inline_plain_len(i: &Inline) -> usize {
         | Inline::Emph(v)
         | Inline::Strike(v)
         | Inline::Highlight(v)
+        | Inline::Sup(v)
+        | Inline::Sub(v)
         | Inline::Link { label: v, .. } => v.iter().map(inline_plain_len).sum(),
         Inline::Underline { content, .. } => content.iter().map(inline_plain_len).sum(),
         Inline::Image { alt, .. } => alt.chars().count(),
@@ -102,6 +104,14 @@ fn inline_html_range(v: &[Inline], start: usize, end: usize) -> String {
             )),
             Inline::Highlight(ch) => out.push_str(&format!(
                 "<mark>{}</mark>",
+                inline_html_range(ch, local_lo, local_hi)
+            )),
+            Inline::Sup(ch) => out.push_str(&format!(
+                "<sup>{}</sup>",
+                inline_html_range(ch, local_lo, local_hi)
+            )),
+            Inline::Sub(ch) => out.push_str(&format!(
+                "<sub>{}</sub>",
                 inline_html_range(ch, local_lo, local_hi)
             )),
             Inline::Link { label, url } => out.push_str(&format!(
@@ -202,6 +212,16 @@ pub fn inline_markdown_range(v: &[Inline], start: usize, end: usize) -> String {
                 out.push_str(&inline_markdown_range(ch, local_lo, local_hi));
                 out.push_str("~~");
             }
+            Inline::Sup(ch) => {
+                out.push_str("<sup>");
+                out.push_str(&inline_markdown_range(ch, local_lo, local_hi));
+                out.push_str("</sup>");
+            }
+            Inline::Sub(ch) => {
+                out.push_str("<sub>");
+                out.push_str(&inline_markdown_range(ch, local_lo, local_hi));
+                out.push_str("</sub>");
+            }
             Inline::Underline { color, content } => {
                 out.push_str(&markd_core_ast::ast::underline_open_html(color.as_deref()));
                 out.push_str(&inline_markdown_range(content, local_lo, local_hi));
@@ -264,6 +284,8 @@ fn inline_html(v: &[Inline]) -> String {
                 inline_html(content)
             )),
             Inline::Highlight(x) => s.push_str(&format!("<mark>{}</mark>", inline_html(x))),
+            Inline::Sup(x) => s.push_str(&format!("<sup>{}</sup>", inline_html(x))),
+            Inline::Sub(x) => s.push_str(&format!("<sub>{}</sub>", inline_html(x))),
             Inline::Code(t) => s.push_str(&format!("<code>{}</code>", esc(t))),
             Inline::Link { label, url } => {
                 s.push_str(&format!(
@@ -533,9 +555,47 @@ pub fn to_html(title: &str, source: &str, dark: bool) -> String {
                 out.push_str("</div>\n");
             }
             Block::Table {
-                head, rows, align, ..
+                caption,
+                head,
+                rows,
+                align,
+                ..
+            } => {
+                let cap = caption.trim();
+                if cap.is_empty() {
+                    out.push_str("<table>");
+                } else {
+                    out.push_str(&format!(
+                        "<table data-caption=\"{}\"><caption>{}</caption>",
+                        esc(cap),
+                        esc(cap)
+                    ));
+                }
+                out.push_str("<thead><tr>");
+                for (i, c) in head.iter().enumerate() {
+                    let a = align.get(i).copied().unwrap_or(Align::Left);
+                    out.push_str(&format!(
+                        "<th style=\"text-align:{}\">{}</th>",
+                        align_attr(a),
+                        inline_html(c)
+                    ));
+                }
+                out.push_str("</tr></thead><tbody>");
+                for row in rows {
+                    out.push_str("<tr>");
+                    for (i, c) in row.iter().enumerate() {
+                        let a = align.get(i).copied().unwrap_or(Align::Left);
+                        out.push_str(&format!(
+                            "<td style=\"text-align:{}\">{}</td>",
+                            align_attr(a),
+                            inline_html(c)
+                        ));
+                    }
+                    out.push_str("</tr>");
+                }
+                out.push_str("</tbody></table>\n");
             }
-            | Block::LiveTable {
+            Block::LiveTable {
                 head, rows, align, ..
             } => {
                 out.push_str("<table><thead><tr>");
@@ -635,6 +695,7 @@ pre{{padding:16px;border-radius:8px;overflow:auto;line-height:1.5}}
 pre code{{padding:0;background:none}}
 blockquote{{margin:1em 0;padding:.4em 1em;border-left:4px solid}}
 table{{border-collapse:collapse;width:100%;margin:1em 0}}
+caption{{caption-side:top;padding:0 0 8px;text-align:center;font-weight:600;line-height:1.5}}
 th,td{{border:1px solid #ddd;padding:8px 12px}} th{{font-weight:600}}
 hr{{border:none;border-top:1px solid #ddd;margin:2em 0}}
 img{{max-width:100%}} .md-tag{{display:inline;padding:1px 8px 2px 7px;margin:0 1.5px;border-radius:8px;background:var(--tag-bg,#f0ebff);color:var(--tag-ink,#5a3cc8);font-weight:600;font-size:.93em;line-height:1.35;letter-spacing:.15px;box-decoration-break:clone;-webkit-box-decoration-break:clone;box-shadow:inset 0 0 0 1px rgba(90,60,200,.14),0 1px 1.5px rgba(25,35,80,.05)}} .md-tag .tag-hash{{font-weight:700;opacity:.6;margin-right:1.5px}} .md-tag.tag-violet{{--tag-bg:#f0ebff;--tag-ink:#5a3cc8}} .md-tag.tag-blue{{--tag-bg:#e7f3ff;--tag-ink:#1c5fa8}} .md-tag.tag-teal{{--tag-bg:#e4f7f3;--tag-ink:#0e6b63}} .md-tag.tag-green{{--tag-bg:#e8f7ed;--tag-ink:#1b7844}} .md-tag.tag-amber{{--tag-bg:#fff4da;--tag-ink:#8a5a00}} .md-tag.tag-orange{{--tag-bg:#ffede1;--tag-ink:#a34a1c}} .md-tag.tag-rose{{--tag-bg:#ffe9ec;--tag-ink:#a62945}} .md-tag.tag-pink{{--tag-bg:#fceaf4;--tag-ink:#a02a6c}} .md-tag.tag-slate{{--tag-bg:#eef1f6;--tag-ink:#44546b}} .md-tag.tag-none{{padding:0 2px;margin:0;background:transparent;color:inherit;box-shadow:none}} .md-tag.tag-custom{{--tag-bg:#8b5cf6;--tag-ink:#fff}} @media (prefers-color-scheme:dark){{.md-tag.tag-violet{{--tag-bg:rgba(139,92,246,.24);--tag-ink:#e5dcff}} .md-tag.tag-blue{{--tag-bg:rgba(56,189,248,.2);--tag-ink:#dbf1ff}} .md-tag.tag-teal{{--tag-bg:rgba(45,212,191,.2);--tag-ink:#d3faf4}} .md-tag.tag-green{{--tag-bg:rgba(74,222,128,.2);--tag-ink:#d9f9e4}} .md-tag.tag-amber{{--tag-bg:rgba(251,191,36,.22);--tag-ink:#ffefc4}} .md-tag.tag-orange{{--tag-bg:rgba(251,146,60,.22);--tag-ink:#ffe3d1}} .md-tag.tag-rose{{--tag-bg:rgba(251,113,133,.22);--tag-ink:#ffdde3}} .md-tag.tag-pink{{--tag-bg:rgba(244,114,182,.22);--tag-ink:#ffdcf0}} .md-tag.tag-slate{{--tag-bg:rgba(148,163,184,.24);--tag-ink:#e8edf5}}}}
@@ -753,9 +814,47 @@ fn block_html(b: &Block, blocks: &[Block]) -> String {
             out.push_str("</div>\n");
         }
         Block::Table {
-            head, rows, align, ..
+            caption,
+            head,
+            rows,
+            align,
+            ..
+        } => {
+            let cap = caption.trim();
+            if cap.is_empty() {
+                out.push_str("<table>");
+            } else {
+                out.push_str(&format!(
+                    "<table data-caption=\"{}\"><caption>{}</caption>",
+                    esc(cap),
+                    esc(cap)
+                ));
+            }
+            out.push_str("<thead><tr>");
+            for (i, c) in head.iter().enumerate() {
+                let a = align.get(i).copied().unwrap_or(Align::Left);
+                out.push_str(&format!(
+                    "<th style=\"text-align:{}\">{}</th>",
+                    align_attr(a),
+                    inline_html(c)
+                ));
+            }
+            out.push_str("</tr></thead><tbody>");
+            for row in rows {
+                out.push_str("<tr>");
+                for (i, c) in row.iter().enumerate() {
+                    let a = align.get(i).copied().unwrap_or(Align::Left);
+                    out.push_str(&format!(
+                        "<td style=\"text-align:{}\">{}</td>",
+                        align_attr(a),
+                        inline_html(c)
+                    ));
+                }
+                out.push_str("</tr>");
+            }
+            out.push_str("</tbody></table>");
         }
-        | Block::LiveTable {
+        Block::LiveTable {
             head, rows, align, ..
         } => {
             out.push_str("<table><thead><tr>");
@@ -1139,6 +1238,17 @@ mod tests {
         assert!(toc.contains("二级"), "{toc}");
         assert!(!toc.contains("三级"), "目录不应包含三级标题：{toc}");
         assert!(h.contains("id=\"三级\""), "三级标题仍需保留锚点 id");
+    }
+
+    #[test]
+    fn html_renders_table_caption_as_centered_caption() {
+        let src = ": 核心 交付进度\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n";
+        let h = to_html("T", src, false);
+        assert!(
+            h.contains("<table data-caption=\"核心 交付进度\"><caption>核心 交付进度</caption>"),
+            "{h}"
+        );
+        assert!(h.contains("caption{caption-side:top"), "{h}");
     }
 
     #[test]

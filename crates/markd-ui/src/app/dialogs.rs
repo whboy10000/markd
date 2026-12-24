@@ -191,6 +191,9 @@ impl MarkdApp {
                 self.apply_outline_mode(super::lifecycle::OutlineScene::Settings);
             }
             self.config.save();
+            // 设置窗口是独立副视口：改表格样式 / 工具条等属性后，
+            // 主动让主窗口重画一帧，编辑区里的真实表格立即同步新样式。
+            ctx.request_repaint();
         }
 
         // ---------------- 文件树右键菜单 ----------------

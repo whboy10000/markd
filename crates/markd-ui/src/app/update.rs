@@ -72,6 +72,7 @@ impl eframe::App for MarkdApp {
         }
         // 图床上传完成：把本地图片链接替换成公网 URL。
         self.poll_image_uploads(&ctx);
+        self.poll_clipboard_image_saves(&ctx);
         // 远程附件下载完成：摘掉卡片的「下载中…」并打开文件。
         self.poll_file_downloads(&ctx);
         // 云文件（FTP）后台线程事件。双击打开的远程 .md 下载完成后自动开成标签页。
@@ -131,6 +132,12 @@ impl eframe::App for MarkdApp {
         // 设置里的编辑器选项每帧同步到编辑器状态
         self.editor.tab_size = self.config.tab_size.max(1);
         self.editor.auto_pair = self.config.auto_pair;
+        self.editor.margin_left = self.config.editor_margin_left;
+        self.editor.margin_right = self.config.editor_margin_right;
+        // 工具条不可见 / 折叠 / 全屏 / 首页时，边距悬浮面板不应继续悬在界面上。
+        if self.home || self.fullscreen || !self.config.show_toolbar || self.toolbar_collapsed {
+            self.margin_popup = None;
+        }
         // 插入图片弹窗开着时，先把剪贴板截图/粘贴事件拦截到弹窗预览，避免漏进后台编辑器。
         self.intercept_image_dialog_paste(&ctx);
         self.handle_shortcuts(&ctx);
@@ -428,6 +435,11 @@ impl eframe::App for MarkdApp {
                     bottom: -1,
                 });
         }
+        // 表格标题弹窗先于编辑区处理键盘事件：弹窗打开时 Enter / Esc 归弹窗，
+        // 避免主编辑区先把回车吃掉导致「确定」「移除标题」不生效。
+        if self.table_caption_dialog.is_some() {
+            self.table_caption_dialog(&ctx);
+        }
         let mut central_rect = egui::Rect::NOTHING;
         let (event, actions, home_act) = egui::CentralPanel::default()
             .frame(central_frame)
@@ -686,6 +698,12 @@ impl eframe::App for MarkdApp {
                         .map(|(_, r, c, _)| (r, c));
                     self.apply_table_operation(&ctx, i, op, origin);
                 }
+                Action::TableColumnWidths(i, widths) => {
+                    if editor::apply_table_column_widths(&mut self.doc, i, &widths) {
+                        self.on_changed();
+                        ctx.request_repaint();
+                    }
+                }
                 Action::TableOpAt(i, row, col, op) => {
                     self.apply_table_operation(&ctx, i, op, Some((row, col)));
                 }
@@ -748,6 +766,20 @@ impl eframe::App for MarkdApp {
                 Action::AskDeleteTable(i) => {
                     // 请求删除表格：同样先弹确认窗，避免误点丢数据。
                     self.table_delete_confirm = Some(i);
+                }
+                Action::OpenTableCaption(i) => {
+                    if let Some(crate::ast::Block::Table { caption, .. }) =
+                        self.doc.blocks.get(i)
+                    {
+                        self.table_caption_dialog = Some(
+                            crate::app::dialogs::table_dialog::TableCaptionDialogState {
+                                idx: i,
+                                text: caption.clone(),
+                                focus: true,
+                            },
+                        );
+                        ctx.request_repaint();
+                    }
                 }
                 Action::SetTableQuickBar(v) => {
                     self.config.table_quick_bar = v;
@@ -917,11 +949,16 @@ impl eframe::App for MarkdApp {
                         );
                     }
                 }
-                Action::ImageContextMenu(url, pos) => {
+                Action::ImageContextMenu(block, no, url, pos) => {
                     // 图片自己的右键优先：编辑区本帧也会记录右键位置，清掉它避免两个菜单叠加。
                     self.editor.context_menu = None;
                     self.table_ctx_menu = None;
-                    self.image_ctx_menu = Some((url, pos));
+                    self.image_ctx_menu = Some(ImageMenuTarget {
+                        block,
+                        no,
+                        url,
+                        pos,
+                    });
                 }
                 Action::ResizeImage(bi, no, width) => {
                     // 拖动图片右下角缩放：把新宽度写成 `{width=N}` 属性。
@@ -1019,7 +1056,7 @@ impl eframe::App for MarkdApp {
                 self.table_delete_confirm = None;
             }
         }
-        self.selection_bar_overlay(&ctx);
+        self.selection_bar_overlay(&ctx, central_rect, show_home);
         self.show_toast(&ctx);
         self.workspace_context_menu(&ctx);
         self.workspace_upload_window(&ctx);

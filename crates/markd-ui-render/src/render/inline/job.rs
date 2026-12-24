@@ -354,6 +354,36 @@ pub fn append_inline(
                 );
             }
         }
+        Inline::Sup(v) | Inline::Sub(v) => {
+            // 上下标：缩到正文的 72%，上标贴行顶、下标贴行底，借助 epaint 的
+            // TextFormat.valign 获得真正的基线抬升 / 下沉。
+            let start = job.sections.len();
+            for x in v {
+                append_inline(
+                    job,
+                    x,
+                    theme,
+                    size * 0.72,
+                    color,
+                    bold,
+                    italic,
+                    strike,
+                    underline,
+                    highlight,
+                    linked,
+                    math.as_deref_mut(),
+                );
+            }
+            let valign = if matches!(inl, Inline::Sup(_)) {
+                egui::Align::TOP
+            } else {
+                egui::Align::BOTTOM
+            };
+            let end = start.min(job.sections.len());
+            for sec in &mut job.sections[start..end] {
+                sec.format.valign = valign;
+            }
+        }
         Inline::Code(t) => {
             // 行内代码样式对齐方案 B / C：字号缩到 0.88，圆角代码片由
             // inline_code_bg_shapes 单独绘制（TextFormat 的背景画不了圆角）。
@@ -780,6 +810,8 @@ pub fn inline_job(
         }
     }
 
+    // 0 = 正常，1 = 上标，-1 = 下标（`<sup>` / `<sub>` 隐藏标签并切换字号与对齐）。
+    let script = std::cell::Cell::new(0i8);
     let fmt_now = |code: bool,
                    italic: bool,
                    bold: bool,
@@ -795,9 +827,14 @@ pub fn inline_job(
         if code {
             inline_code_format(theme, size)
         } else {
+            let (fsize, valign) = match script.get() {
+                1 => (size * 0.72, egui::Align::TOP),
+                -1 => (size * 0.72, egui::Align::BOTTOM),
+                _ => (size, egui::Align::BOTTOM),
+            };
             TextFormat {
                 font_id: FontId::new(
-                    size,
+                    fsize,
                     if bold {
                         bold_family.clone()
                     } else {
@@ -805,6 +842,7 @@ pub fn inline_job(
                     },
                 ),
                 color,
+                valign,
                 italics: italic,
                 background: if highlight {
                     theme.highlight_bg()
@@ -956,6 +994,40 @@ pub fn inline_job(
             }
             underline = None;
             i += 4;
+            continue;
+        }
+        // `<sup>` / `<sub>`：快捷栏上下标按钮写的就是这一对。隐藏标签并把中间
+        // 文字缩小、上移 / 下移；标签用透明标记槽吃掉，保持所见字符换算一致。
+        if c == '<' && !code && tag_at(&chars, i, "<sup>") {
+            for &ch in &chars[i..i + 5] {
+                push(&mut job, ch, &marker);
+            }
+            script.set(1);
+            i += 5;
+            continue;
+        }
+        if c == '<' && !code && tag_at(&chars, i, "</sup>") {
+            for &ch in &chars[i..i + 6] {
+                push(&mut job, ch, &marker);
+            }
+            script.set(0);
+            i += 6;
+            continue;
+        }
+        if c == '<' && !code && tag_at(&chars, i, "<sub>") {
+            for &ch in &chars[i..i + 5] {
+                push(&mut job, ch, &marker);
+            }
+            script.set(-1);
+            i += 5;
+            continue;
+        }
+        if c == '<' && !code && tag_at(&chars, i, "</sub>") {
+            for &ch in &chars[i..i + 6] {
+                push(&mut job, ch, &marker);
+            }
+            script.set(0);
+            i += 6;
             continue;
         }
         // `<br>`：所见文本里它是一个空格，标签本身不该占位置。

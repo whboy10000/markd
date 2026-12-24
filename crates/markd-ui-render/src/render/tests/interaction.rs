@@ -9,6 +9,7 @@ fn table_resizes_with_available_width() {
     let outline: Vec<OutlineItem> = Vec::new();
     let mk = |s: &str| vec![Inline::Text(s.to_string())];
     let block = Block::Table {
+        caption: String::new(),
         head: vec![mk("名称"), mk("说明"), mk("状态")],
         rows: vec![vec![mk("a"), mk("b"), mk("c")]],
         align: vec![Align::Left, Align::Left, Align::Left],
@@ -322,6 +323,7 @@ fn table_text_matches_body_size_and_contrast_is_crisper() {
     let outline: Vec<OutlineItem> = Vec::new();
     let mk = |s: &str| vec![Inline::Text(s.to_string())];
     let block = Block::Table {
+        caption: String::new(),
         head: vec![mk("名称"), mk("说明")],
         rows: vec![vec![mk("内容"), mk("状态")]],
         align: vec![Align::Left, Align::Left],
@@ -391,6 +393,7 @@ fn long_table_block(rows: usize) -> Block {
     use crate::ast::Align;
     let mk = |s: String| vec![Inline::Text(s)];
     Block::Table {
+        caption: String::new(),
         head: vec![mk("编号".to_string()), mk("名称".to_string())],
         rows: (0..rows)
             .map(|i| vec![mk(format!("R{i}")), mk(format!("行{i}"))])
@@ -593,6 +596,7 @@ fn smart_column_width_gives_long_column_more_room() {
     let theme = Theme::get(ThemeKind::Light);
     let mk = |s: &str| vec![Inline::Text(s.to_string())];
     let block = Block::Table {
+        caption: String::new(),
         head: vec![mk("A"), mk("很长的内容说明标题列")],
         rows: vec![vec![mk("1"), mk("这是一段明显更长的单元格内容")]],
         align: vec![Align::Left, Align::Left],
@@ -621,6 +625,88 @@ fn smart_column_width_gives_long_column_more_room() {
         smart_x < equal_x - 40.0,
         "智能列宽应把第一列压窄、第二列起点提前: smart={smart_x} equal={equal_x}"
     );
+}
+
+/// 拖拽表格列分隔线：左右拖应实时改变相邻两列宽度，松手后上报 `TableColumnWidths`。
+#[test]
+fn dragging_table_column_separator_resizes_and_commits() {
+    use crate::ast::Align;
+    let theme = Theme::get(ThemeKind::Light);
+    let ctx = egui::Context::default();
+    let mut display = TableDisplayConfig::default();
+    display.smart_width = false;
+    display.partial_display = false;
+    set_table_display(&ctx, display);
+    set_table_bar_visible(&ctx, false);
+    let mk = |s: &str| vec![Inline::Text(s.to_string())];
+    let block = Block::Table {
+        caption: String::new(),
+        head: vec![mk("A"), mk("B")],
+        rows: vec![vec![mk("1"), mk("2")]],
+        align: vec![Align::Center, Align::Center],
+        source: String::new().into(),
+    };
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 300.0));
+    let (shapes, _) = draw_table_collect(&ctx, &theme, &block, screen, vec![], None);
+    // 找表头两个等宽单元格填充矩形，第一列右缘就是列分隔线。
+    let mut header_rects: Vec<egui::Rect> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if r.fill != egui::Color32::TRANSPARENT
+                    && r.rect.width() > 250.0
+                    && r.rect.height() > 20.0
+                    && r.rect.height() < 60.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    let top = header_rects
+        .iter()
+        .map(|r| r.top())
+        .fold(f32::INFINITY, f32::min);
+    header_rects.retain(|r| (r.top() - top).abs() < 1.0);
+    header_rects.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    assert_eq!(header_rects.len(), 2, "应找到表头两列矩形");
+    let boundary = header_rects[0].right();
+    let y = header_rects[0].center().y;
+    let pos = egui::Pos2::new(boundary, y);
+    let moved = egui::Pos2::new(boundary + 90.0, y);
+    let btn = |p: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+        pos: p,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut actions = Vec::new();
+    let mut run = |events: Vec<egui::Event>| {
+        let (_, a) = draw_table_collect(&ctx, &theme, &block, screen, events, None);
+        actions.extend(a);
+    };
+    // 先悬停一帧，让指针进入手柄命中带。
+    run(vec![egui::Event::PointerMoved(pos)]);
+    assert!(
+        table_col_resize_busy(&ctx, 0),
+        "悬停在列分隔线上时应进入可拖拽状态"
+    );
+    run(vec![btn(pos, true)]);
+    run(vec![egui::Event::PointerMoved(egui::Pos2::new(boundary + 40.0, y))]);
+    run(vec![egui::Event::PointerMoved(moved)]);
+    run(vec![btn(moved, false), egui::Event::PointerMoved(moved)]);
+    let committed = actions.iter().find_map(|a| match a {
+        Action::TableColumnWidths(0, widths) => Some(widths.clone()),
+        _ => None,
+    });
+    let widths = committed.unwrap_or_else(|| panic!("松手后应上报列宽：{actions:?}"));
+    assert_eq!(widths.len(), 2);
+    assert!(
+        widths[0] > widths[1] + 60.0,
+        "向右拖分隔线后第一列应明显变宽：{widths:?}"
+    );
+    let sum: f32 = widths.iter().sum();
+    assert!((sum - 784.0).abs() < 2.0, "两列总宽应保持铺满：{widths:?}");
 }
 
 /// 表格单元格内右键应上报 TableContextMenu（块下标、表头含行的行号、列号、屏幕坐标）。
@@ -656,3 +742,45 @@ fn right_click_in_cell_reports_table_context_menu_target() {
     );
 }
 
+
+
+/// 表格外框 / 工具条必须与正文网格同宽：父 Ui 比 `env.max_width` 宽时，
+/// 外框不能再被工具条撑到父宽度，否则正文右侧会多出一段空白。
+#[test]
+fn table_frame_and_grid_share_the_same_width() {
+    use crate::ast::Align;
+    let theme = Theme::get(ThemeKind::Light);
+    let mk = |s: &str| vec![Inline::Text(s.to_string())];
+    let block = Block::Table {
+        caption: String::new(),
+        head: vec![mk("列1"), vec![], mk("列3")],
+        rows: vec![vec![], vec![], vec![]],
+        align: vec![Align::Left, Align::Left, Align::Left],
+        source: String::new().into(),
+    };
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 500.0));
+    let _ = draw_table_once(&ctx, &theme, &block, screen, vec![], None);
+    let shapes = draw_table_once(&ctx, &theme, &block, screen, vec![], None);
+    let mut card: Option<egui::Rect> = None;
+    let mut header_right = 0.0f32;
+    for cs in &shapes {
+        if let egui::Shape::Rect(r) = &cs.shape {
+            let rect = r.rect;
+            if rect.height() > 100.0 && rect.width() > 100.0 && rect.width() < screen.width() {
+                card = Some(card.map_or(rect, |c| c.union(rect)));
+            }
+            if (rect.height() - 36.0).abs() < 0.5 && (rect.top() - 52.0).abs() < 0.5 {
+                header_right = header_right.max(rect.right());
+            }
+        }
+    }
+    let card = card.expect("应画出表格外框");
+    assert!(
+        (card.right() - header_right).abs() < 0.5,
+        "外框右侧 {:.1} 应与表头网格右侧 {:.1} 对齐",
+        card.right(),
+        header_right
+    );
+    assert!((card.right() - 808.0).abs() < 1.0, "外框应约束在 max_width 内，实际右缘 {:.1}", card.right());
+}

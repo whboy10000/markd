@@ -618,6 +618,7 @@ fn remap_after_block_move(state: &mut EditorState, src: usize, new_idx: usize, l
     };
     state.active = map(state.active);
     state.blank_marker = state.blank_marker.map(map);
+    state.enter_blanks = state.enter_blanks.iter().map(|&i| map(i)).collect();
     state.folded = state.folded.iter().map(|&i| map(i)).collect();
     state.code_group_tab = state
         .code_group_tab

@@ -123,6 +123,7 @@ pub(super) fn apply_cross_sel_edit(
     for i in (s + 1..=e.min(n - 1)).rev() {
         if i < doc.blocks.len() {
             doc.remove_block(i);
+            state.note_block_removed(i);
         }
     }
     // 光标落到插入文本之后——必须走 `caret_req` 强制改写活动块 TextEdit 里的

@@ -112,10 +112,8 @@ pub fn show_editor(
             let add_col = i.consume_key(
                 egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
                 Key::Enter,
-            ) || i.consume_key(
-                egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
-                Key::Enter,
-            );
+            ) || i
+                .consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, Key::Enter);
             let add_row = !add_col
                 && (i.consume_key(egui::Modifiers::COMMAND, Key::Enter)
                     || i.consume_key(egui::Modifiers::CTRL, Key::Enter));
@@ -294,7 +292,8 @@ pub fn show_editor(
         if handled {
             // 只抹掉这一条粘贴事件，别让 TextEdit 再把 TSV 原样插进单元格/段落。
             ctx.input_mut(|i| {
-                i.events.retain(|e| !matches!(e, egui::Event::Paste(t) if t == &text));
+                i.events
+                    .retain(|e| !matches!(e, egui::Event::Paste(t) if t == &text));
             });
             ctx.request_repaint();
         }
@@ -545,11 +544,44 @@ pub fn show_editor(
             // 不参与版心居中，因此全窗口 / 部分窗口、源码 / 即时渲染 / 专注 /
             // 打字机模式下栏宽都按同一张档位表取值。
             let outer_w = ui.available_width();
-            let page_w = (outer_w * 0.9).max(200.0);
             // 栏宽按**全文行数**分档（源码 / 即时渲染 / 专注 / 打字机共用同一张表），
             // 数值由 stats() 沿块求和得到，O(块数) 且不复制全文。
             let total_lines = doc.stats().lines;
             let gutter_w = gutter_width(ctx, show_line_numbers, total_lines);
+            // 默认版心占可用宽度约 90%，随窗口浮动；用户从「视图 → 边距」显式设置
+            // 左右边距后改按绝对边距排版（正文宽度 = 编辑区宽 - 左边距 - 右边距）。
+            let legacy_page_w = (outer_w * 0.9).max(200.0);
+            let legacy_pad = if show_line_numbers {
+                0.0
+            } else if focus_mode || typewriter {
+                ((outer_w - legacy_page_w) / 2.0).max(0.0)
+            } else {
+                markd_platform::display::cm_to_pt_for_window(ctx, 1.4)
+            };
+            let legacy_text_left = legacy_pad + gutter_w;
+            let legacy_body_w = (legacy_page_w - gutter_w)
+                .min(outer_w - legacy_pad - gutter_w)
+                .max(80.0);
+            let legacy_right = (outer_w - legacy_text_left - legacy_body_w).max(0.0);
+            let explicit_margins = state.margin_left.is_some() || state.margin_right.is_some();
+            let (page_w, pad, body_w) = if explicit_margins {
+                let left = state.margin_left.unwrap_or(legacy_text_left).max(0.0);
+                let right = state.margin_right.unwrap_or(legacy_right).max(0.0);
+                // 行号栏固定在编辑区最左侧：左边距小于栏宽时正文仍从栏右缘开始，避免被行号压住。
+                let text_left = if show_line_numbers {
+                    left.max(gutter_w)
+                } else {
+                    left
+                };
+                let body_w = (outer_w - text_left - right).max(80.0);
+                let pad = (text_left - gutter_w).max(0.0);
+                // 渲染层的版心宽度含行号栏，保持与默认分支同一口径。
+                (body_w + gutter_w, pad, body_w)
+            } else {
+                (legacy_page_w, legacy_pad, legacy_body_w)
+            };
+            state.applied_margin_left = pad + gutter_w;
+            state.applied_margin_right = (outer_w - (pad + gutter_w) - body_w).max(0.0);
             // 行号数字右缘距栏右边框固定物理 0.5 cm，右对齐到这条竖线。
             let gutter_pad = gutter_pad(ctx);
             // 与 paint_gutter 同一锚点（max_rect.left）：ScrollArea::vertical 的
@@ -619,18 +651,28 @@ pub fn show_editor(
                 doc.ensure_inline(idx);
             }
             let blocks = &doc.blocks;
-            // 空行标记追踪「最新空行」而不是光标所在行：块被删光/下标失效时
-            // 清理；首次进入空白文档时把初始空段落登记为最新空行。
+            // 回车新建的连续空段落：每个都按完整段落高度排版（含文档末尾的空行）；
+            // 单独的 Markdown 分隔空行仍保持 9px 紧凑占位。
+            let enter_blanks_snapshot = state.enter_blanks.clone();
+            let full_blank_at = |i: usize| {
+                matches!(blocks.get(i), Some(Block::Blank { .. }))
+                    && enter_blanks_snapshot.contains(&i)
+            };
+            // 空行标记只服务「新建空白页 / 空白文章」的占行参考：追踪最新空行而不是
+            // 光标所在行，块被删光/下标失效时清理；只有整篇仅一个初始空块时才自动
+            // 登记，拖入已有内容的文档（哪怕开头带空行）不能在文章中间冒出标记点。
             if state.blank_marker.is_some_and(|m| m >= blocks.len()) {
                 state.blank_marker = None;
             }
             if state.blank_marker.is_none()
-                && blocks.get(active).is_some_and(|b| {
+                && blocks.len() == 1
+                && active == 0
+                && blocks.get(0).is_some_and(|b| {
                     matches!(b, Block::Blank { .. } | Block::Paragraph { .. })
                         && b.plain().trim().is_empty()
                 })
             {
-                state.blank_marker = Some(active);
+                state.blank_marker = Some(0);
             }
             // 行号栏底色 + 右缘分隔线：画在滚动视口的裁剪区里，固定在屏幕上，
             // 不随正文滚动移动，和逐块绘制的行号数字（按 viewport_left 定位）对齐。
@@ -638,27 +680,19 @@ pub fn show_editor(
                 paint_gutter(ui, theme, gutter_w);
             }
             ui.horizontal_top(|ui| {
-                // 即时渲染模式（非专注 / 打字机）下，不管行号开没开，正文左缘都
-                // 固定落在距编辑区左边框约 1.4cm 的位置：显示行号时由行号栏宽度
-                // 自然给出；关闭行号时不能再按 `(outer_w - page_w) / 2` 把整块
-                // 版心居中（5% 窗口宽在 1300pt 窗口下约 65pt，比 1.4cm 宽一截，
-                // 且改行号栏宽度对它完全无效）。专注 / 打字机模式保留版心居中。
-                let pad = if show_line_numbers {
-                    0.0
-                } else if focus_mode || typewriter {
-                    ((outer_w - page_w) / 2.0).max(0.0)
-                } else {
-                    markd_platform::display::cm_to_pt_for_window(ctx, 1.4)
-                };
+                // `pad` / `body_w` 已在滚动视口开头按默认稿纸边距或用户设置的
+                // 左右边距算好：`pad + gutter_w` 就是正文左缘到编辑区左缘的距离。
                 // `add_space` 会直接推进横向游标，后面的 `ui.vertical` 不再补
                 // item_spacing；不能再手动扣 spacing，否则正文起点会比行号栏右缘
-                // 左移 7pt，既压进行号栏，又让「距左边框 1.4cm」偏小。
+                // 左移 7pt，既压进行号栏，又让左缘距离偏小。
                 ui.add_space(pad + gutter_w);
-                let body_w = (page_w - gutter_w)
-                    .min(outer_w - pad - gutter_w)
-                    .max(80.0);
                 ui.vertical(|ui| {
                     ui.set_width(body_w);
+                    // 块流间距全部由下方显式 `add_space(gap)` 控制（精确对齐参考页
+                    // 外边距），块与块之间不能再叠一层默认 item_spacing；子块内部
+                    // 布局在各自 scope 里恢复成全局默认间距。
+                    let base_item_spacing = ui.spacing().item_spacing;
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     // 拖选时把越界指针钳进视口（与 render.rs 的 text_response 一致）：
                     // 鼠标甩到可视区域外时，越界点可能落在块间空档，钳到边缘才能
                     // 持续命中块、让选区跟着自动滚动一直延伸。但按下的点必须在
@@ -728,6 +762,7 @@ pub fn show_editor(
                                 ui.scope_builder(
                                     egui::UiBuilder::new().max_rect(inner_band),
                                     |ui| {
+                                        ui.spacing_mut().item_spacing = base_item_spacing;
                                         ui.set_clip_rect(clip_rect.intersect(ui.clip_rect()));
                                         ui.set_opacity(p.clamp(0.0, 1.0));
                                         let mut env = RenderEnv {
@@ -762,8 +797,8 @@ pub fn show_editor(
                         // 也不会把这一块裁掉，只是下一帧会用实测值修正。
                         let adv = ui
                             .scope_builder(egui::UiBuilder::new().max_rect(band), |ui| {
+                            ui.spacing_mut().item_spacing = base_item_spacing;
                             let block = &blocks[idx];
-                        let compact = matches!(block, Block::ListItem { .. } | Block::Blank { .. });
                         // 引用组：同级连续 `>` 行合成一块（参考网页一个 blockquote），
                         // 首行加上内边距、末行加下内边距，中间行不加；
                         // 组内行距 4px 对齐参考页 `blockquote p{margin:4px 0}`。
@@ -867,6 +902,7 @@ pub fn show_editor(
                             }
                             out.response
                         } else if editing {
+                            let full_blank_for_active = full_blank_at(idx);
                             let out = active_text::show_active_text(active_text::ActiveTextArgs {
                                 ui,
                                 ctx,
@@ -879,6 +915,7 @@ pub fn show_editor(
                                 edit_kind: &edit_kind,
                                 active_buf: &mut active_buf,
                                 block_count: doc.blocks.len(),
+                                full_blank: full_blank_for_active,
                                 idx,
                                 tab_key,
                                 page_w,
@@ -913,6 +950,13 @@ pub fn show_editor(
                             group_remove_tab = out.group_remove_tab;
                             list_tab = out.list_tab;
                             out.response
+                        } else if matches!(block, Block::Blank { .. }) && full_blank_at(idx) {
+                            // 非活动的回车空段落：占完整段落高度，保持与作为活动块时一致。
+                            let (_, resp) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), theme.blank_edit_height()),
+                                egui::Sense::click(),
+                            );
+                            resp
                         } else {
                             let mut env = RenderEnv {
                                 theme,
@@ -947,7 +991,11 @@ pub fn show_editor(
                                 Action::CrossDrag(i, _, _) | Action::TableDrag(i, Some(_)) if *i == idx
                             )
                         });
-                        if !text_selection_block(block)
+                        // 拖表格列分隔线时不要让跨块拖选接管。
+                        let table_resize_busy = matches!(block, Block::Table { .. })
+                            && render::table_col_resize_busy(ctx, idx);
+                        if !table_resize_busy
+                            && !text_selection_block(block)
                             && !drag_reported
                             && resp.rect.is_positive()
                             // 展开的代码块且锚点就在本块的字符上：指针暂时飘到功能栏
@@ -1044,7 +1092,13 @@ pub fn show_editor(
                                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
                         }
-                        if resp.clicked() && fold_h_card.is_none() && !live_table_block {
+                        let table_resize_busy = matches!(block, Block::Table { .. })
+                            && render::table_col_resize_busy(ctx, idx);
+                        if resp.clicked()
+                            && fold_h_card.is_none()
+                            && !live_table_block
+                            && !table_resize_busy
+                        {
                             new_active = Some(idx);
                             state.clicked = true;
                             state.editor_clicked = true;
@@ -1063,48 +1117,76 @@ pub fn show_editor(
                                 blocks.get(idx + 1),
                                 Some(Block::Quote { level, .. }) if Some(*level) != quote_here
                             );
+                            // 回车新生成、正在编辑的空段落（最新空行标记所在块）按完整段落
+                            // 参与块间距计算：它前后按参考页段落外边距留白，不再当作 9px
+                            // 分隔空行被扣除，否则光标/当前行高亮会紧贴在上一段下方。
+                            let cur_full_blank = full_blank_at(idx);
+                            // 块间距是全局属性：以参考页默认 11px 为基准，用户调大/调小
+                            // 时所有块（含标题、代码块、引用、列表）的间距同步伸缩。
+                            let block_delta = theme.paragraph.spacing.max(0.0) - 11.0;
+                            let shift_gap = |v: f32| (v + block_delta).max(0.0);
                             let gap: f32 = if quote_run {
                                 // 同一引用组内的多行：对齐参考页 blockquote p 的 4px 段距。
-                                4.0
+                                shift_gap(4.0)
                             } else if quote_here.is_some() || next_starts_quote {
                                 // 引用组与外部块之间保留 16px 外边距（参考页 margin:16px 0）。
-                                16.0
-                            } else if matches!(block, Block::Paragraph { .. })
-                                && (matches!(blocks.get(idx + 1), Some(Block::Blank { .. }))
-                                    || blocks
-                                        .get(idx + 1..)
-                                        .and_then(|rest| {
-                                            rest.iter().find(|b| !matches!(b, Block::Blank { .. }))
-                                        })
-                                        .is_some_and(|b| matches!(b, Block::Paragraph { .. })))
-                            {
-                                // 普通段落接普通段落：两paragraph之间的净距离恒等于
-                                // 「设置 → 段落」的段落间距。中间的空行只是分隔符，
-                                // 它自身的高度(9)+块后距(1)要从段距里扣除，否则
-                                // 段距会被空行额外撑大（用户反馈「中间空出很大空间」）。
-                                // 但空行在文档末尾（后面没有正文）时不扣除：保持
-                                // 空行顶=段距处，落字变段落时块顶不动、光标不跳。
-                                let spacing = theme.paragraph.spacing.max(0.0);
-                                let rest = blocks.get(idx + 1..).unwrap_or(&[]);
-                                let blank_run: usize = rest
-                                    .iter()
-                                    .take_while(|b| matches!(b, Block::Blank { .. }))
-                                    .count();
-                                let has_body_after = rest
-                                    .iter()
-                                    .find(|b| !matches!(b, Block::Blank { .. }))
-                                    .is_some_and(|b| matches!(b, Block::Paragraph { .. }));
-                                if has_body_after && blank_run > 0 {
-                                    let blank_contrib =
-                                        blank_run as f32 * (render::BLANK_ROW_HEIGHT + 1.0);
-                                    (spacing - blank_contrib).max(0.0)
-                                } else {
-                                    spacing
-                                }
-                            } else if compact {
+                                shift_gap(16.0)
+                            } else if matches!(block, Block::Blank { .. }) && !cur_full_blank {
+                                // 普通分隔空行：紧凑 9px 占位，块后只留 1px。
                                 1.0
                             } else {
-                                6.0
+                                // 其余块按参考页 CSS 外边距折叠：相邻块间距 = max(上块下边距, 下块上边距)。
+                                // 中间的分隔空行不产生外边距，其 9px 高度 + 1px 块后距从目标间距里扣除，
+                                // 这样 段落-空行-段落 的净距离恒等于参考页的段落间距（11px）。
+                                let para_gap = theme.paragraph.spacing.max(0.0);
+                                let para_margins = (para_gap, para_gap);
+                                let cur_margins = if cur_full_blank {
+                                    para_margins
+                                } else {
+                                    block_vertical_margins(block, theme)
+                                };
+                                // 向后跳过普通分隔空行，找到下一个真正参与外边距折叠的块。
+                                let mut blank_run = 0usize;
+                                let mut next_idx = idx + 1;
+                                while next_idx < n
+                                    && !full_blank_at(next_idx)
+                                    && matches!(blocks.get(next_idx), Some(Block::Blank { .. }))
+                                {
+                                    blank_run += 1;
+                                    next_idx += 1;
+                                }
+                                let next_block = blocks.get(next_idx);
+                                if let Some(next) = next_block {
+                                    let next_margins = if full_blank_at(next_idx) {
+                                        para_margins
+                                    } else {
+                                        block_vertical_margins(next, theme)
+                                    };
+                                    let adjacent_list_items = matches!(
+                                        block,
+                                        Block::ListItem { .. }
+                                    ) && matches!(next, Block::ListItem { .. })
+                                        && blank_run == 0;
+                                    let target = if adjacent_list_items {
+                                        // 参考页 `.paper li{margin:6px 0}`：同列表相邻项 6px。
+                                        shift_gap(6.0)
+                                    } else {
+                                        cur_margins.1.max(next_margins.0)
+                                    };
+                                    if blank_run > 0 {
+                                        let blank_contrib = blank_run as f32
+                                            * (render::BLANK_ROW_HEIGHT + 1.0);
+                                        (target - blank_contrib).max(0.0)
+                                    } else {
+                                        target
+                                    }
+                                } else if blank_run > 0 {
+                                    // 文末空行/续写位置：保持空行顶=当前块下边距，
+                                    // 落字变段落时块顶不动、光标不跳。
+                                    cur_margins.1
+                                } else {
+                                    cur_margins.1
+                                }
                             };
                             // 最后一块保留可点击的呼吸空间：滚到最底时正文不贴视口
                             // 下沿，点击下方补空行时新空行就落在视口内，无需再滚视口
@@ -1115,7 +1197,9 @@ pub fn show_editor(
                             } else {
                                 gap
                             };
-                            ui.add_space(gap);
+                            // 子 Ui 的第一个控件会先补一遍 item_spacing.y，所以块顶相对
+                            // band 顶多出这段偏移；从块后间距里扣掉它，视觉块距才严格等于 gap。
+                            ui.add_space(gap - base_item_spacing.y);
                             // 本块这一帧实际推进了多少（含块后间距），回写排版表；
                             // 下一帧的可见区间与滚动条长度都靠它。
                             ui.cursor().min.y - band.min.y
@@ -1135,8 +1219,12 @@ pub fn show_editor(
                     }
                     // 空白编辑区的空行小圆点标记：贴在「最新空行」左侧，不跟随光标。
                     // 即使鼠标点了上一行让 active 移走，标记仍停留在最新空行上。
+                    // 标记只在「最新空行 == 文档最后一块」时绘制：空白页/空白文章里
+                    // 它自然停在末尾（占行参考）；已有内容的文章即使状态里残留了旧
+                    // 下标，也绝不把圆点画到文章中间。末尾新回车出的空行照常显示。
                     if !state.blank_marker_hidden
                         && let Some(m) = state.blank_marker
+                        && m + 1 == blocks.len()
                         && blocks.get(m).is_some_and(|b| {
                             matches!(b, Block::Blank { .. } | Block::Paragraph { .. })
                                 && b.plain().trim().is_empty()
@@ -1364,7 +1452,14 @@ pub fn show_editor(
         Some(active)
     } else {
         None
-    };
+    }
+    // 代码块（含代码组 / Front Matter）里选中的是纯代码，不弹行内格式快捷工具栏。
+    .filter(|&bi| {
+        !matches!(
+            doc.blocks.get(bi),
+            Some(Block::Code { .. } | Block::CodeGroup { .. } | Block::FrontMatter { .. })
+        )
+    });
     match sel_anchor_block {
         None => {
             state.selbar_anchor = None;
@@ -1488,4 +1583,42 @@ pub fn show_editor(
             new_active,
         },
     )
+}
+
+/// 参考页 `.paper` 各块元素的上下外边距（px），用于块间距的 CSS 外边距折叠。
+/// 段落取「设置 → 段落」的段落间距；标题、引用、列表、代码、表格、分割线等
+/// 对齐参考页 CSS 的 margin 值。
+fn block_vertical_margins(block: &Block, theme: &Theme) -> (f32, f32) {
+    let para = theme.paragraph.spacing.max(0.0);
+    // 用户调节「块间距」时，所有块的 CSS 外边距以参考页 11px 为基准同步增减；
+    // 段落自身直接用调节值，空行保持 0。
+    let delta = para - 11.0;
+    let shift = |m: (f32, f32)| {
+        (
+            (m.0 + delta).max(0.0),
+            (m.1 + delta).max(0.0),
+        )
+    };
+    match block {
+        Block::Heading { level, .. } => match level {
+            1 => shift((0.0, 8.0)),
+            2 => shift((34.0, 12.0)),
+            3 => shift((26.0, 9.0)),
+            4 => shift((20.0, 7.0)),
+            5 => shift((17.0, 6.0)),
+            6 => shift((15.0, 5.0)),
+            _ => (para, para),
+        },
+        Block::Paragraph { .. } => (para, para),
+        Block::Quote { .. } => shift((16.0, 16.0)),
+        Block::ListItem { .. } => shift((12.0, 12.0)),
+        Block::Code { .. } | Block::CodeGroup { .. } => shift((16.0, 16.0)),
+        Block::Table { .. } | Block::LiveTable { .. } => shift((18.0, 18.0)),
+        Block::Rule { .. } => shift((26.0, 26.0)),
+        Block::Diagram { .. } | Block::Math { .. } | Block::Div { .. } => shift((16.0, 16.0)),
+        Block::FrontMatter { .. } => shift((16.0, 16.0)),
+        Block::Footnote { .. } => (para, para),
+        Block::Toc { .. } => shift((16.0, 16.0)),
+        Block::Blank { .. } => (0.0, 0.0),
+    }
 }

@@ -10,6 +10,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const DEFAULT_ASSETS: &str = "imgs";
 
+/// 直接 Ctrl+V 粘贴剪贴板图片时的默认资源目录名。
+/// 对齐用户约定：自动在文档旁创建 `images/` 并把图片副本存进去，文档链接指回该副本。
+pub const CLIPBOARD_ASSETS_DIR: &str = "images";
+
 /// 剪贴板图片文件名的进程内自增序号：避免同一毫秒内多次粘贴产生同名文件。
 static PASTE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -140,6 +144,137 @@ pub fn from_clipboard(
         Err(e) if has_doc => clipboard_into(&rgba, &fallback_dir(), assets, false).map_err(|_| e),
         Err(e) => Err(e),
     }
+}
+
+/// 异步粘贴剪贴板图片的预备结果：链接与落盘位置已确定，PNG 编码与写盘交给后台线程。
+pub struct PendingClipboardImage {
+    /// 按最终路径生成的 Markdown 链接（若后台回退到用户目录，完成后用实际结果替换）。
+    pub image: InsertedImage,
+    dest: PathBuf,
+    file_name: String,
+    doc_has_dir: bool,
+    assets: String,
+    width: u32,
+    height: u32,
+    raw_rgba: Vec<u8>,
+}
+
+/// 立即准备剪贴板图片的落盘任务：像素转成非预乘 RGBA，算出 `images/image-*.png`
+/// 目标路径并生成可马上插入文档的 Markdown；真正的建目录、PNG 编码与写盘由
+/// [`finish_clipboard_image`] 在后台线程完成。
+pub fn prepare_clipboard_image(
+    size: [usize; 2],
+    pixels: &[egui::Color32],
+    doc_path: Option<&Path>,
+    assets: &str,
+    relative: bool,
+) -> std::io::Result<PendingClipboardImage> {
+    let (w, h) = (size[0], size[1]);
+    if w == 0 || h == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "剪贴板图片尺寸为空",
+        ));
+    }
+    let mut raw_rgba = Vec::with_capacity(w * h * 4);
+    for p in pixels {
+        raw_rgba.extend_from_slice(&p.to_srgba_unmultiplied());
+    }
+    if raw_rgba.len() != w.saturating_mul(h).saturating_mul(4) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "剪贴板图片尺寸与像素数不一致",
+        ));
+    }
+    let has_doc = has_doc_dir(doc_path);
+    let relative = relative && has_doc;
+    let base = if has_doc {
+        doc_dir(doc_path)
+    } else {
+        fallback_dir()
+    };
+    let assets = assets_name(assets).to_string();
+    let dir = base.join(&assets);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = PASTE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file_name = format!("image-{stamp}-{seq}.png");
+    let dest = dir.join(&file_name);
+    let link = if relative {
+        format!("{}/{}", assets.replace('\\', "/"), file_name)
+    } else {
+        dest.to_string_lossy().to_string()
+    };
+    Ok(PendingClipboardImage {
+        image: inserted(stem(&file_name), link, Some(dest.clone())),
+        dest,
+        file_name,
+        doc_has_dir: has_doc,
+        assets,
+        width: w as u32,
+        height: h as u32,
+        raw_rgba,
+    })
+}
+
+/// 在后台线程完成剪贴板图片落盘：自动创建 `images/`，编码 PNG 并原子写入。
+/// 文档目录不可写时自动回退到 `~/.markd/assets/images/` 并返回绝对路径链接。
+pub fn finish_clipboard_image(mut job: PendingClipboardImage) -> std::io::Result<InsertedImage> {
+    let rgba = image::RgbaImage::from_raw(
+        job.width,
+        job.height,
+        std::mem::take(&mut job.raw_rgba),
+    )
+    .ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "剪贴板图片尺寸与像素数不一致",
+        )
+    })?;
+    match write_png_atomic(&rgba, &job.dest) {
+        Ok(()) => Ok(job.image),
+        Err(e) if job.doc_has_dir => {
+            let dir = fallback_dir().join(&job.assets);
+            let (dest, name) = unique_path(&dir, &job.file_name);
+            write_png_atomic(&rgba, &dest).map_err(|_| e)?;
+            let link = dest.to_string_lossy().to_string();
+            Ok(inserted(stem(&name), link, Some(dest)))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// 先写同目录临时文件再 rename，避免渲染线程在 PNG 只写了一半时读到损坏文件。
+fn write_png_atomic(rgba: &image::RgbaImage, dest: &Path) -> std::io::Result<()> {
+    use image::ImageEncoder as _;
+    let parent = dest.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "图片目标路径没有父目录")
+    })?;
+    std::fs::create_dir_all(parent)?;
+    let mut tmp_name = dest
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| std::ffi::OsString::from("image.png"));
+    tmp_name.push(".part");
+    let tmp = parent.join(tmp_name);
+    let file = std::fs::File::create(&tmp)?;
+    let encoder = image::codecs::png::PngEncoder::new(file);
+    encoder
+        .write_image(
+            rgba.as_raw(),
+            rgba.width(),
+            rgba.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    // encoder 持有 File，先落盘再 rename（encoder 在 write_image 返回时已释放 File）。
+    if let Err(e) = std::fs::rename(&tmp, dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 fn clipboard_into(
@@ -345,6 +480,48 @@ mod tests {
             .to_string();
         let bytes = std::fs::read(root.join(&file)).unwrap();
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "应写成合法 PNG");
+    }
+
+    /// 异步粘贴：准备阶段立刻给出 `images/` 相对链接，后台完成时自动建目录并写出 PNG。
+    #[test]
+    fn prepared_clipboard_image_creates_images_dir_and_png() {
+        let root = temp_dir("paste-async");
+        let _dir_guard = TempDirGuard(root.clone());
+        let doc = root.join("note.md");
+        std::fs::write(&doc, "").unwrap();
+        let pixels = vec![egui::Color32::from_rgb(12, 200, 80); 4];
+
+        let job = prepare_clipboard_image(
+            [2, 2],
+            &pixels,
+            Some(&doc),
+            CLIPBOARD_ASSETS_DIR,
+            true,
+        )
+        .unwrap();
+        assert!(job.image.markdown.starts_with("![image-"), "{}", job.image.markdown);
+        assert!(
+            job.image.markdown.contains("](images/image-") && job.image.markdown.ends_with(".png)"),
+            "{}",
+            job.image.markdown
+        );
+        // 准备阶段还没写文件（真正建目录/存盘在后台）。
+        assert!(!root.join("images").exists());
+
+        let img = finish_clipboard_image(job).unwrap();
+        assert!(root.join("images").is_dir(), "应自动创建 images 目录");
+        let path = img.path.expect("应返回落盘路径");
+        assert!(path.is_file(), "PNG 应真的落盘：{path:?}");
+        assert_eq!(img.markdown, format!("![{}](images/{})", img.alt, path.file_name().unwrap().to_string_lossy()));
+        let decoded = image::open(&path).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (2, 2));
+        // 不残留临时文件。
+        let leftovers: Vec<_> = std::fs::read_dir(root.join("images"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+            .collect();
+        assert!(leftovers.is_empty(), "不应残留 .part 临时文件");
     }
 
     /// 未保存文档：图片落到 `~/.markd/assets`，链接用绝对路径。

@@ -108,6 +108,10 @@ fn svg_source(name: &str) -> Option<&'static str> {
         "maximize" => {
             r#"<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M16 21h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>"#
         }
+        "margin" => {
+            // 页面外框 + 左右两条版心边线 + 中间的正文线：表示调节左右边距。
+            r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 8v8M16 8v8"/><path d="M10.5 12h3"/>"#
+        }
         _ => return None,
     })
 }
@@ -820,6 +824,7 @@ mod tests {
             "typewriter",
             "eye",
             "maximize",
+            "margin",
         ] {
             let src = svg_source(name).unwrap();
             let ops = parse_svg(src);

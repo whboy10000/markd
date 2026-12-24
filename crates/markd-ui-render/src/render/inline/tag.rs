@@ -521,6 +521,8 @@ fn walk_wiki(inlines: &[Inline], pos: &mut usize, ordinal: &mut usize, out: &mut
             | Inline::Emph(v)
             | Inline::Strike(v)
             | Inline::Highlight(v)
+            | Inline::Sup(v)
+            | Inline::Sub(v)
             | Inline::Link { label: v, .. } => walk_wiki(v, pos, ordinal, out),
             Inline::Underline { content, .. } => walk_wiki(content, pos, ordinal, out),
             Inline::Span { content, .. } => walk_wiki(content, pos, ordinal, out),

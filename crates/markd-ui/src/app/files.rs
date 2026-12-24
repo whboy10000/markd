@@ -69,6 +69,101 @@ impl MarkdApp {
         }
     }
 
+    /// 直接 Ctrl+V 粘贴剪贴板图片：立刻把 `images/image-*.png` 的 Markdown 插入文档，
+    /// 由后台线程创建 `images/` 并编码写盘。渲染层从 images 目录加载这份副本；
+    /// 若文档目录不可写，后台自动回退到 `~/.markd/assets/images/` 并替换为绝对链接。
+    pub(super) fn insert_clipboard_image_async(
+        &mut self,
+        img: &egui::ColorImage,
+        ctx: &egui::Context,
+    ) {
+        let job = match crate::image_insert::prepare_clipboard_image(
+            img.size,
+            &img.pixels,
+            self.doc.path.as_deref(),
+            crate::image_insert::CLIPBOARD_ASSETS_DIR,
+            true,
+        ) {
+            Ok(job) => job,
+            Err(e) => {
+                self.status = format!("插入剪贴板图片失败：{e}");
+                return;
+            }
+        };
+        let old_url = job.image.url.clone();
+        let link = old_url.clone();
+        let markdown = job.image.markdown.clone();
+        editor::insert_rendered_block(&mut self.doc, &mut self.editor, &markdown);
+        self.on_changed();
+        self.status = format!("已插入剪贴板图片：{link}（正在保存到 images/…）");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tab_uid = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
+        let mode = self.config.effective_image_mode();
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            let result = crate::image_insert::finish_clipboard_image(job)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(result);
+            ctx2.request_repaint();
+        });
+        self.clipboard_image_saves.push(ClipboardImageSave {
+            tab_uid,
+            old_url,
+            mode,
+            rx,
+        });
+    }
+
+    /// 每帧收一下直接粘贴图片的后台落盘结果：通常只是通知重绘让纹理从 images/ 重新加载；
+    /// 若发生只读回退，则把文档里的相对链接替换成后台实际写入的绝对路径。
+    pub(super) fn poll_clipboard_image_saves(&mut self, ctx: &egui::Context) {
+        if self.clipboard_image_saves.is_empty() {
+            return;
+        }
+        let mut done = Vec::new();
+        self.clipboard_image_saves.retain(|job| match job.rx.try_recv() {
+            Ok(result) => {
+                done.push((
+                    job.tab_uid,
+                    job.old_url.clone(),
+                    job.mode,
+                    result,
+                ));
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+        });
+        let active_uid = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
+        for (tab_uid, old_url, mode, result) in done {
+            match result {
+                Ok(img) => {
+                    if active_uid == tab_uid && img.url != old_url {
+                        if editor::replace_image_url(&mut self.doc, &old_url, &img.url) {
+                            self.on_changed();
+                        }
+                    }
+                    let shown = img
+                        .path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| img.url.clone());
+                    self.status = format!("已保存剪贴板图片：{shown}");
+                    self.maybe_upload_image(&img, ctx, mode);
+                    ctx.request_repaint();
+                }
+                Err(e) => {
+                    self.status = format!("保存剪贴板图片失败：{e}");
+                    self.notify(ctx, format!("保存剪贴板图片失败：{e}"));
+                }
+            }
+        }
+    }
+
     /// 弹窗里的「选择本地文件…」：只把路径填回地址框，不直接落文档——
     /// 显示名可能还想改，而且用户选完也可能改主意。
     pub(super) fn pick_attachment_file(&mut self) {

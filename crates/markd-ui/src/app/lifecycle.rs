@@ -78,6 +78,9 @@ impl MarkdApp {
         theme.line_height = config.line_height.clamp(1.0, 2.4);
         theme.heading_styles = config.heading_styles.clone();
         theme.paragraph = config.paragraph.clone();
+        // 块间距 / 块内行距是编辑器全局属性：覆盖进段落样式，渲染、编辑与布局共用同一份值。
+        theme.paragraph.spacing = crate::workspace::clamp_block_spacing(config.block_spacing);
+        theme.paragraph.lh = crate::workspace::clamp_block_inner_spacing(config.block_inner_spacing);
         theme.apply_quote_style(&config.quote_style);
         theme.apply(&cc.egui_ctx);
         // 放宽「点击」判定：鼠标/触控板轻微抖动（默认 6px）、按得稍久（默认 0.8s）
@@ -226,9 +229,11 @@ impl MarkdApp {
             callout_picker_open: false,
             live_table_picker: markd_ui_livetable::PickerState::default(),
             table_dialog: false,
+            table_caption_text: String::new(),
             table_rows_text: "4".to_string(),
             table_cols_text: "3".to_string(),
             table_dialog_focus: false,
+            table_caption_dialog: None,
             link_dialog: LinkDialog::default(),
             anchor_dialog: AnchorDialog::default(),
             bookmark_dialog: BookmarkDialog::default(),
@@ -258,6 +263,7 @@ impl MarkdApp {
             code_delete_confirm: None,
             table_delete_confirm: None,
             image_uploads: Vec::new(),
+            clipboard_image_saves: Vec::new(),
             force_quit: false,
             theme_dirty: false,
             system_dark: start_dark,
@@ -277,6 +283,7 @@ impl MarkdApp {
             workspace_upload_dialog: home_upload::WorkspaceUploadDialog::default(),
             toolbar_tab: ToolbarTab::Start,
             toolbar_collapsed: false,
+            margin_popup: None,
             ai_panel_open: false,
             ai_input: String::new(),
             ai_last_sent: String::new(),
@@ -326,6 +333,10 @@ impl MarkdApp {
         self.theme.line_height = self.config.line_height.clamp(1.0, 2.4);
         self.theme.heading_styles = self.config.heading_styles.clone();
         self.theme.paragraph = self.config.paragraph.clone();
+        self.theme.paragraph.spacing =
+            crate::workspace::clamp_block_spacing(self.config.block_spacing);
+        self.theme.paragraph.lh =
+            crate::workspace::clamp_block_inner_spacing(self.config.block_inner_spacing);
         self.theme.apply_quote_style(&self.config.quote_style);
         self.theme_dirty = true;
     }

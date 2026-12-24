@@ -199,6 +199,7 @@ pub(super) fn merge_into_previous_block(doc: &mut Document, state: &mut EditorSt
     doc.record();
     doc.edit_block(active - 1, &prev);
     doc.remove_block(active);
+    state.note_block_removed(active);
     state.active = active - 1;
     state.focus_req = Some(state.active);
     state.last_cursor = prev_buf_len + cur.chars().count();

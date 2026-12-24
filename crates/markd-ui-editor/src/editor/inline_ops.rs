@@ -156,6 +156,18 @@ fn wrap_impl(
     let close_c = close.chars().count();
     let open_chars: Vec<char> = open.chars().collect();
     let close_chars: Vec<char> = close.chars().collect();
+    // 上标 / 下标：用户选中的通常只是可见文字，不含外层 `<sup>` / `<sub>` 标签。
+    // 先把选区扩到完整标签范围，下面的 `already` 才能识别成取消而不是再套一层。
+    let (a, z) = if matches!(open, "<sup>" | "<sub>")
+        && a >= open_c
+        && z + close_c <= len
+        && chars[a - open_c..a].iter().collect::<String>() == open
+        && chars[z..z + close_c].iter().collect::<String>() == close
+    {
+        (a - open_c, z + close_c)
+    } else {
+        (a, z)
+    };
     // 点按钮前光标的缓冲区位置：整块加标记时它要跟着平移，视觉上才不动。
     let caret_before = state.last_cursor.min(len);
 

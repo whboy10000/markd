@@ -751,3 +751,45 @@ fn front_matter_edit_shows_permanent_header() {
         "不再画旧代码块 yaml 功能栏"
     );
 }
+
+/// 图片源码编辑态下用鼠标拖选上方 `![...](...)` 源码（含反向拖选），
+/// 选区必须交给 TextEdit 原生处理；按退格要删除选中的图片源码，
+/// 不能像旧实现那样被原子块 cross_sel 抢占成零长度选区、退格只取消选中。
+#[test]
+fn dragging_image_source_and_backspace_deletes_image() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let src = "![Shot](a.png)";
+    for right_to_left in [true, false] {
+        let mut images = ImageCache::new();
+        let mut actions: Vec<crate::render::Action> = Vec::new();
+        let mut doc = Document::new(src, None);
+        let mut state = EditorState::default();
+        state.active = 0;
+        state.focus_req = Some(0);
+        let ctx = egui::Context::default();
+        let mut run = |doc: &mut Document, state: &mut EditorState, events: Vec<egui::Event>| {
+            run_editor_frame(&ctx, doc, state, &theme, &mut images, &mut actions, events);
+        };
+        for _ in 0..3 { run(&mut doc, &mut state, vec![]); }
+        let (l, t, ..) = state.last_block_rects.iter().find(|(i, _)| *i == 0).map(|(_, x)| *x).unwrap();
+        let (from, to) = if right_to_left {
+            (egui::pos2(l + 130.0, t + 10.0), egui::pos2(l + 2.0, t + 10.0))
+        } else {
+            (egui::pos2(l + 2.0, t + 10.0), egui::pos2(l + 130.0, t + 10.0))
+        };
+        run(&mut doc, &mut state, vec![
+            egui::Event::PointerMoved(from),
+            egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
+        ]);
+        run(&mut doc, &mut state, vec![egui::Event::PointerMoved(egui::pos2((from.x+to.x)/2.0, from.y))]);
+        run(&mut doc, &mut state, vec![egui::Event::PointerMoved(to)]);
+        run(&mut doc, &mut state, vec![egui::Event::PointerMoved(to)]);
+        run(&mut doc, &mut state, vec![egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
+        run(&mut doc, &mut state, vec![egui::Event::Key { key: egui::Key::Backspace, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        assert!(
+            doc.source().is_empty(),
+            "right_to_left={right_to_left} 退格应删除选中的图片源码，实际 {:?}",
+            doc.source()
+        );
+    }
+}

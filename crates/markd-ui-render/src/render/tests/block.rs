@@ -705,6 +705,34 @@ fn has(items: &[(String, egui::Pos2, usize)], text: &str) -> bool {
     items.iter().any(|(t, _, _)| t == text)
 }
 
+/// 元数据卡片右上角四个工具按钮（编辑 / 复制 / 折叠 / 移除）都应是无文字的
+/// 纯图标按钮，并各自占一个 26×26 的等大圆角盒子。
+#[test]
+fn front_matter_header_tools_are_four_equal_icon_boxes() {
+    let fm = Block::FrontMatter {
+        yaml: "title: 标题".to_string(),
+        source: "---\ntitle: 标题\n---".to_string().into(),
+    };
+    let (texts, rects) = render_texts_and_rects(&fm);
+    assert!(
+        !texts.iter().any(|t| t == "编辑"),
+        "右上角编辑按钮只保留图标，不应再有「编辑」文字：{texts:?}"
+    );
+    let btn = crate::render::YFM_TOOL_BTN;
+    let boxes: Vec<_> = rects
+        .iter()
+        .filter(|(_, r)| {
+            (r.width() - btn).abs() < 0.1 && (r.height() - btn).abs() < 0.1
+        })
+        .collect();
+    assert_eq!(boxes.len(), 4, "应有四个等大工具盒子：{boxes:?}");
+    let first = boxes[0].0;
+    assert!(
+        boxes.iter().all(|(fill, _)| *fill == first),
+        "四个工具盒子的静止态样式应一致：{boxes:?}"
+    );
+}
+
 /// YAML Front Matter 的面板与普通代码块一样：静止态就有完整的 yaml 功能栏
 /// （标签 + 折叠 / 删除 / 复制），不再用 hover 悬浮条；点功能栏只触发对应 action，
 /// 不会顺手把光标/选区按字符锚进 yaml。
@@ -718,7 +746,7 @@ fn front_matter_has_constant_header_like_code_block() {
     let mut images = ImageCache::new();
     let mut actions: Vec<Action> = Vec::new();
     let rest = panel_frame(&ctx, &fm, &mut images, &mut actions, None, None);
-    for want in ["文档元数据", "标题", "# a", "# b", "编辑"] {
+    for want in ["文档元数据", "标题", "# a", "# b"] {
         assert!(
             has(&rest, want),
             "元数据卡片缺 `{want}`：{:?}",
@@ -726,15 +754,27 @@ fn front_matter_has_constant_header_like_code_block() {
         );
     }
     assert!(
+        !has(&rest, "编辑"),
+        "右上角编辑按钮只保留图标，不再显示「编辑」文字：{:?}",
+        names(&rest)
+    );
+    assert!(
         actions.is_empty(),
         "没点任何东西时不该产生 action：{actions:?}"
     );
     // 点「编辑」应发出 OpenYfmModal，而不是旧代码区的光标/选区动作。
-    let edit = rest
+    // 编辑按钮现在只有铅笔图标，按卡片头部右侧的等大按钮盒子几何定位：
+    // CentralPanel 默认内边距 8 → 900 宽屏幕下卡片右缘 892，
+    // 四个 26px 按钮 + 4px 间距，编辑是右起第 4 个（索引 3）。
+    let title_y = rest
         .iter()
-        .find(|(t, _, _)| t == "编辑")
-        .map(|(_, p, _)| *p)
-        .expect("没有编辑按钮");
+        .find(|(t, _, _)| t == "文档元数据")
+        .map(|(_, p, _)| p.y)
+        .expect("没有元数据标题");
+    let edit = egui::pos2(
+        892.0 - 12.0 - (26.0 + 4.0) * 3.0 - 13.0,
+        title_y,
+    );
     actions.clear();
     for pressed in [true, false] {
         let _ = panel_frame(

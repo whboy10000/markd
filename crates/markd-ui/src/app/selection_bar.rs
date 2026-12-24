@@ -105,6 +105,8 @@ impl MarkdApp {
         out.underline = src.contains(&format!("{text}</u>")) && src.contains("<u");
         out.strike = src.contains(&format!("~~{text}~~"));
         out.inline_code = src.contains(&format!("`{text}`"));
+        out.superscript = src.contains(&format!("<sup>{text}</sup>"));
+        out.subscript = src.contains(&format!("<sub>{text}</sub>"));
         out.code_block = t.starts_with("```") || t.starts_with("~~~");
         out.unordered_list = t.starts_with("- ")
             || t.starts_with("* ")
@@ -122,13 +124,19 @@ impl MarkdApp {
         out
     }
 
-    fn apply_selbar_action(&mut self, action: selbar::Action, ctx: &egui::Context) {
+    pub(super) fn apply_selbar_action(&mut self, action: selbar::Action, ctx: &egui::Context) {
         match action {
             selbar::Action::Bold => self.execute(Command::Bold, ctx),
             selbar::Action::Italic => self.execute(Command::Italic, ctx),
             selbar::Action::Underline => self.execute(Command::Underline, ctx),
             selbar::Action::Strike => self.execute(Command::Strike, ctx),
             selbar::Action::InlineCode => self.execute(Command::Code, ctx),
+            selbar::Action::Superscript => {
+                crate::editor::wrap(&mut self.doc, &mut self.editor, "<sup>", "</sup>", true)
+            }
+            selbar::Action::Subscript => {
+                crate::editor::wrap(&mut self.doc, &mut self.editor, "<sub>", "</sub>", true)
+            }
             selbar::Action::OrderedList => self.execute(Command::Ordered, ctx),
             selbar::Action::UnorderedList => self.execute(Command::Bullet, ctx),
             selbar::Action::CodeBlock => self.execute(Command::CodeBlock, ctx),
@@ -141,8 +149,120 @@ impl MarkdApp {
         }
     }
 
+    /// 收起快捷栏、清空调色板与所有缓存锚点（不改 `last_sig`）。
+    fn hide_selection_bar(&mut self) {
+        self.selbar.dismissed = true;
+        self.selbar.close_palette();
+        self.selbar.last_bar_rect = None;
+        self.selbar.last_pal_rect = None;
+        self.selbar_anchor = None;
+        self.editor.selbar_anchor = None;
+        self.editor.selbar_anchor_block = None;
+    }
+
+    /// 切换标签 / 返回主界面 / 打开别的文档：收起快捷栏并把当前选区标记为
+    /// 「已处理」。否则新页签里残留的旧选区会在下一帧让快捷栏自己弹出来；
+    /// 等用户重新作出选区（签名变化）后才允许再次显示。
+    pub(super) fn reset_selection_bar(&mut self) {
+        self.hide_selection_bar();
+        self.selbar.last_sig = Some((self.editor.cross_sel, self.editor.last_sel));
+    }
+
+    /// 当前选区是否落在代码内容里（代码块 / 代码组 / Front Matter / 行内代码）。
+    /// 这些场景不弹出快捷格式栏：按钮对代码文本没有意义，还会挡住内容。
+    fn selection_touches_code(&self) -> bool {
+        let code_block = |bi: usize| -> bool {
+            self.doc.blocks.get(bi).is_some_and(|b| {
+                matches!(
+                    b,
+                    crate::ast::Block::Code { .. }
+                        | crate::ast::Block::CodeGroup { .. }
+                        | crate::ast::Block::FrontMatter { .. }
+                        | crate::ast::Block::Diagram { .. }
+                )
+            })
+        };
+        // 拖选产生的跨块选区按所见文本（plain）下标记录。
+        if let Some((ab, bc, hb, hc)) = self.editor.cross_sel {
+            let block_len = |bi: usize| -> usize {
+                self.doc
+                    .blocks
+                    .get(bi)
+                    .map(|b| b.plain().chars().count())
+                    .unwrap_or(0)
+            };
+            let block_in_code = |bi: usize, a: usize, z: usize| -> bool {
+                a < z
+                    && self
+                        .doc
+                        .blocks
+                        .get(bi)
+                        .is_some_and(|b| b.selection_in_code(a, z))
+            };
+            let (sb, sc, eb, ec) = if ab <= hb {
+                (ab, bc, hb, hc)
+            } else {
+                (hb, hc, ab, bc)
+            };
+            let lo = sb.min(eb);
+            let hi = sb.max(eb);
+            for bi in lo..=hi {
+                let (a, z) = if sb == eb {
+                    (sc.min(ec), sc.max(ec))
+                } else if bi == sb {
+                    (sc, block_len(bi))
+                } else if bi == eb {
+                    (0, ec)
+                } else {
+                    (0, block_len(bi))
+                };
+                if block_in_code(bi, a, z) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        // 活动块的键盘选区（Shift+方向键 / 全选）记在编辑缓冲区下标上，
+        // 不是 plain 下标：缓冲里保留着 `**` / 反引号等行内标记，直接用
+        // plain 区间判断会整体错位（选中行内代码后仍弹出快捷栏）。
+        if let Some((bi, a, z)) = self.editor.last_sel
+            && a < z
+        {
+            if code_block(bi) {
+                return true;
+            }
+            if let Some(block) = self.doc.blocks.get(bi) {
+                let buf = crate::editor::block_buffer(block);
+                if crate::ast::inline_code_ranges_in_source(&buf)
+                    .iter()
+                    .any(|(s, e)| a < *e && *s < z)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// 每帧在所有面板之后绘制选中文字快捷工具栏（Foreground 层）。
-    pub(super) fn selection_bar_overlay(&mut self, ctx: &egui::Context) {
+    ///
+    /// `editor_bounds` 是当前主编辑区（CentralPanel 内容区）；快捷栏只在
+    /// 主编辑区内显示：首页 / 主界面、只读状态、源码模式直接收起，锚点跑到
+    /// 主编辑区外也收起，工具栏定位同样被夹在 `editor_bounds` 内。
+    pub(super) fn selection_bar_overlay(
+        &mut self,
+        ctx: &egui::Context,
+        editor_bounds: egui::Rect,
+        show_home: bool,
+    ) {
+        if show_home
+            || !editor_bounds.is_positive()
+            || self.editor.read_only
+            || self.config.source_mode
+        {
+            self.reset_selection_bar();
+            return;
+        }
         // 选区一变就重新允许显示（从滚动 / Esc / 点外部收起的态恢复）。
         let sig = (self.editor.cross_sel, self.editor.last_sel);
         if self.selbar.last_sig != Some(sig) {
@@ -159,17 +279,47 @@ impl MarkdApp {
             self.selbar.close_palette();
             self.selbar_anchor = None;
         }
-        if self.config.source_mode {
-            return;
-        }
-        if let Some(a) = self.editor.selbar_anchor {
-            self.selbar_anchor = Some(a);
-        }
         let pointer = ctx.input(|i| i.pointer.interact_pos());
         let over_ui = pointer.is_some_and(|p| {
             self.selbar.last_bar_rect.is_some_and(|r| r.contains(p))
                 || self.selbar.last_pal_rect.is_some_and(|r| r.contains(p))
         });
+        // 在快捷栏 / 调色板之外按下鼠标（工具条、选项卡、菜单、状态栏或正文空白）：
+        // 立刻收起并标记 dismissed，直到选区真正变化才允许再次弹出。
+        // 注意必须消费 `primary_pressed` 这一帧：若只在按住期间做 `down` 提前返回，
+        // 松手后 `pressed_outside` 已不再成立，旧选区会让快捷栏重新冒出来（点工具条
+        // 按钮时快捷栏盖到工具条上的根因）。
+        let pressed_outside = !over_ui && ctx.input(|i| i.pointer.primary_pressed());
+        if pressed_outside {
+            // 按在主编辑区里可能是重新拖选同一段文字（选区坐标不变）：
+            // 清掉「已处理选区」基线，松手后仍能正常弹出；按在工具条 / 标题栏等
+            // 主编辑区外则保持 dismissed，直到选区真的变化才允许再显示。
+            let press_in_editor = ctx
+                .input(|i| i.pointer.press_origin().or(i.pointer.interact_pos()))
+                .is_some_and(|p| editor_bounds.contains(p));
+            self.hide_selection_bar();
+            if press_in_editor {
+                self.selbar.last_sig = None;
+            }
+            return;
+        }
+        // 选中代码内容时立即收起，并清掉缓存的旧锚点——
+        // 只同步 `Some` 会让「先选正文、再选代码」时的选区快捷栏残留不消失。
+        if self.selection_touches_code() {
+            self.hide_selection_bar();
+            return;
+        }
+        if let Some(a) = self.editor.selbar_anchor {
+            if editor_bounds.expand(1.0).contains(a.center()) {
+                self.selbar_anchor = Some(a);
+            } else {
+                // 锚点落在主编辑区外（上一页签 / 布局变化残留）：不显示。
+                self.hide_selection_bar();
+                return;
+            }
+        } else if !over_ui && self.selbar.palette.is_none() {
+            self.selbar_anchor = None;
+        }
         let live_sel =
             self.editor.cross_sel.is_some() || self.editor.sel.is_some_and(|(a, b)| a != b);
         // 点快捷栏 / 调色板可能让编辑框暂时失焦、活动块选区消失；
@@ -184,6 +334,10 @@ impl MarkdApp {
             }
             return;
         }
+        if !editor_bounds.expand(1.0).contains(anchor.center()) {
+            self.hide_selection_bar();
+            return;
+        }
         // 鼠标按住拖选期间隐藏；按在工具栏/调色板内部不算（否则点色块会被打断）。
         let down = ctx.input(|i| i.pointer.primary_down());
         if down && !over_ui {
@@ -193,7 +347,14 @@ impl MarkdApp {
         }
         let style = Self::selbar_style(&self.theme);
         let active = self.selbar_active();
-        let action = selbar::show(ctx, &mut self.selbar, anchor, active, &style);
+        let action = selbar::show_in(
+            ctx,
+            &mut self.selbar,
+            anchor,
+            active,
+            &style,
+            editor_bounds,
+        );
         if let Some(action) = action {
             self.apply_selbar_action(action, ctx);
             // 应用后把焦点还给活动块，后续还能继续用工具条或键盘操作。

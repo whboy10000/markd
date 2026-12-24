@@ -227,10 +227,9 @@ pub fn default_paragraph_style() -> ParagraphStyle {
         underline: false,
         italic: false,
         align: HeadingAlign::Left,
-        // 1.85/11 在正文里行距与段距都偏松（长段落自动换行后上下隔得很开），
-        // 收到 1.70/8：仍保留舒适留白，但段落与多行文本更紧凑。
-        lh: 1.70,
-        spacing: 8.0,
+        // 对齐参考页 `.paper > p`：行高 1.85、段距 11px（与网页 1:1）。
+        lh: 1.85,
+        spacing: 11.0,
     }
 }
 
@@ -851,21 +850,32 @@ impl Theme {
             Color32::from_rgba_unmultiplied(r, g, b, (a as f32 * opacity).round() as u8);
     }
 
-    /// 书签专用紫色主色：界面整体强调色偏紫，但 `accent` 允许用户自定义或沿用
-    /// VS Code 蓝；书签始终使用与工具栏/弹窗一致的紫色主题，不随蓝色 accent 跑偏。
-    pub fn bookmark_color(&self) -> Color32 {
+    /// 产品紫色主题主色（浅色 #6366f1 / 深色 #8b93ff）：界面整体强调色偏紫，
+    /// 但 `accent` 允许用户自定义或沿用 VS Code 蓝；书签、目录等品牌化 UI
+    /// 始终使用这套紫色，不随蓝色 accent 跑偏。
+    pub fn brand_purple(&self) -> Color32 {
         match self.kind {
             ThemeKind::Light => rgb(99, 102, 241),
             ThemeKind::Dark => rgb(139, 147, 255),
         }
     }
 
-    /// 书签紫色渐变的第二色（浅色 #8b5cf6，深色 #a78bfa）。
-    pub fn bookmark_color2(&self) -> Color32 {
+    /// 产品紫色主题第二色（浅色 #8b5cf6 / 深色 #a78bfa），用于紫色系渐变。
+    pub fn brand_purple2(&self) -> Color32 {
         match self.kind {
             ThemeKind::Light => rgb(139, 92, 246),
             ThemeKind::Dark => rgb(167, 139, 250),
         }
+    }
+
+    /// 书签专用紫色主色（与工具栏/弹窗/目录一致的品牌紫）。
+    pub fn bookmark_color(&self) -> Color32 {
+        self.brand_purple()
+    }
+
+    /// 书签紫色渐变的第二色。
+    pub fn bookmark_color2(&self) -> Color32 {
+        self.brand_purple2()
     }
 
     /// 加粗文字的强调色：中文加粗只靠字重不够醒目，
@@ -1247,8 +1257,16 @@ mod override_tests {
     #[test]
     fn paragraph_defaults_are_compact_and_drive_line_height() {
         let p = default_paragraph_style();
-        assert!((p.lh - 1.70).abs() < 0.001, "正文默认行高应为 1.70，实际 {}", p.lh);
-        assert!((p.spacing - 8.0).abs() < 0.001, "正文默认段距应为 8，实际 {}", p.spacing);
+        assert!(
+            (p.lh - 1.85).abs() < 0.001,
+            "正文默认行高应为 1.85，实际 {}",
+            p.lh
+        );
+        assert!(
+            (p.spacing - 11.0).abs() < 0.001,
+            "正文默认段距应为 11，实际 {}",
+            p.spacing
+        );
         let theme = Theme::get(ThemeKind::Light);
         assert!(
             (theme.blank_edit_height() - p.size * p.lh).abs() < 0.01,

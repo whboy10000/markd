@@ -18,6 +18,10 @@ pub enum Inline {
         content: Vec<Inline>,
     },
     Highlight(Vec<Inline>),
+    /// 上标：`<sup>…</sup>`（选区快捷栏「上标」写入）。
+    Sup(Vec<Inline>),
+    /// 下标：`<sub>…</sub>`（选区快捷栏「下标」写入）。
+    Sub(Vec<Inline>),
     Code(String),
     Link {
         label: Vec<Inline>,
@@ -339,6 +343,9 @@ pub enum Block {
         source: SourceText,
     },
     Table {
+        /// 可选表格标题（Pandoc table_captions 的 `: 标题` 行，固定位于表格上方）。
+        /// 空串表示没有标题。
+        caption: String,
         head: Vec<Vec<Inline>>,
         rows: Vec<Vec<Vec<Inline>>>,
         align: Vec<Align>,
@@ -502,7 +509,18 @@ impl Block {
                 .collect::<Vec<_>>()
                 .join("\n\n"),
             Block::Math { tex, .. } => tex.clone(),
-            Block::Table { head, rows, .. } | Block::LiveTable { head, rows, .. } => {
+            Block::Table { caption, head, rows, .. } => {
+                let mut parts: Vec<String> = Vec::new();
+                if !caption.is_empty() {
+                    parts.push(caption.clone());
+                }
+                parts.extend(head.iter().map(|c| inline_plain(c)));
+                for row in rows {
+                    parts.extend(row.iter().map(|c| inline_plain(c)));
+                }
+                parts.join(" ")
+            }
+            Block::LiveTable { head, rows, .. } => {
                 let mut parts: Vec<String> = head.iter().map(|c| inline_plain(c)).collect();
                 for row in rows {
                     parts.extend(row.iter().map(|c| inline_plain(c)));
@@ -511,6 +529,180 @@ impl Block {
             }
             _ => String::new(),
         }
+    }
+
+    /// 选区（纯文本字符区间 `a..z`）是否落在代码内容里：代码块、代码组、
+    /// Front Matter、图表围栏，或者行内代码片段。用于抑制选区上方的快捷格式栏。
+    pub fn selection_in_code(&self, a: usize, z: usize) -> bool {
+        if a >= z {
+            return false;
+        }
+        if matches!(
+            self,
+            Block::Code { .. }
+                | Block::CodeGroup { .. }
+                | Block::FrontMatter { .. }
+                | Block::Diagram { .. }
+        ) {
+            return true;
+        }
+        let ranges = self.inline_code_ranges();
+        ranges.iter().any(|(s, e)| a < *e && *s < z)
+    }
+
+    /// 块内所有行内代码 `Inline::Code` 在 `plain()` 中的字符区间。
+    pub fn inline_code_ranges(&self) -> Vec<(usize, usize)> {
+        // 快开模式下块源码共享原文、行内树尚未构建：从源码剥离标记后按
+        // 所见文本下标收集，不能直接拿源码字符位置充当 plain 下标（行首标记、
+        // 加粗/链接等隐藏标记都会让后续位置整体偏移）。
+        if self.needs_inline() {
+            return self.inline_code_ranges_from_source();
+        }
+        let mut out = Vec::new();
+        let mut cursor = 0usize;
+        match self {
+            Block::Heading { content, .. }
+            | Block::Paragraph { content, .. }
+            | Block::Div { content, .. }
+            | Block::Quote { content, .. }
+            | Block::Footnote { content, .. } => {
+                inline_code_ranges_with(content, &mut cursor, &mut out)
+            }
+            Block::ListItem { item, .. } => {
+                inline_code_ranges_with(&item.content, &mut cursor, &mut out)
+            }
+            Block::Table { caption, head, rows, .. } => {
+                if !caption.is_empty() {
+                    cursor += caption.chars().count() + 1;
+                }
+                for cell in head {
+                    inline_code_ranges_with(cell, &mut cursor, &mut out);
+                    cursor += 1;
+                }
+                for row in rows {
+                    for cell in row {
+                        inline_code_ranges_with(cell, &mut cursor, &mut out);
+                        cursor += 1;
+                    }
+                }
+            }
+            Block::LiveTable { head, rows, .. } => {
+                for cell in head {
+                    inline_code_ranges_with(cell, &mut cursor, &mut out);
+                    cursor += 1;
+                }
+                for row in rows {
+                    for cell in row {
+                        inline_code_ranges_with(cell, &mut cursor, &mut out);
+                        cursor += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// 共享源码块的行内代码区间（按 `plain()` 字符下标）。
+    fn inline_code_ranges_from_source(&self) -> Vec<(usize, usize)> {
+        let src = self.source();
+        let mut out = Vec::new();
+        let mut cursor = 0usize;
+        match self {
+            Block::Heading { .. } => {
+                if let Some((_, body)) = heading(src.trim_end()) {
+                    inline_code_ranges_in_plain(body, &mut cursor, &mut out);
+                }
+            }
+            Block::Paragraph { .. } => {
+                inline_code_ranges_in_plain(src, &mut cursor, &mut out);
+            }
+            Block::Div { tag, .. } if callout_kind(tag).is_some() => {
+                for (n, line) in src.lines().enumerate() {
+                    let Some((_, body)) = quote_level(line) else {
+                        continue;
+                    };
+                    if n == 0
+                        && let Some((_, marker)) = callout_marker(body)
+                    {
+                        let rest = body.trim_start()[marker..].trim();
+                        inline_code_ranges_in_plain(rest, &mut cursor, &mut out);
+                    } else {
+                        inline_code_ranges_in_plain(body, &mut cursor, &mut out);
+                    }
+                }
+            }
+            Block::Div { .. } => {
+                if let Some(body) = div_body(src.trim_start()) {
+                    inline_code_ranges_in_plain(body, &mut cursor, &mut out);
+                }
+            }
+            Block::Quote { .. } => {
+                if let Some((_, body)) = quote_level(src.trim_end()) {
+                    inline_code_ranges_in_plain(body, &mut cursor, &mut out);
+                }
+            }
+            Block::Footnote { .. } => {
+                if let Some((_, body)) = footnote_def(src.trim_end()) {
+                    inline_code_ranges_in_plain(body, &mut cursor, &mut out);
+                }
+            }
+            Block::ListItem { .. } => {
+                if let Some((_, _, _, body)) = list_marker(src) {
+                    inline_code_ranges_in_plain(body, &mut cursor, &mut out);
+                }
+            }
+            Block::Table { caption, .. } => {
+                let mut first = true;
+                if !caption.is_empty() {
+                    cursor += caption.chars().count();
+                    first = false;
+                }
+                let mut lines = src.lines();
+                while let Some(line) = lines.next() {
+                    if line.contains('|') {
+                        let mut emit =
+                            |line: &str, cursor: &mut usize, out: &mut Vec<(usize, usize)>| {
+                                for cell in split_cells(line) {
+                                    if !first {
+                                        *cursor += 1;
+                                    }
+                                    first = false;
+                                    inline_code_ranges_in_plain(&cell, cursor, out);
+                                }
+                            };
+                        emit(line, &mut cursor, &mut out);
+                        for line in lines.skip(1) {
+                            emit(line, &mut cursor, &mut out);
+                        }
+                        break;
+                    }
+                }
+            }
+            Block::LiveTable { .. } => {
+                let mut first = true;
+                let mut emit = |line: &str, cursor: &mut usize, out: &mut Vec<(usize, usize)>| {
+                    if line.trim_start().starts_with('^') {
+                        return;
+                    }
+                    for cell in split_cells(line) {
+                        if !first {
+                            *cursor += 1;
+                        }
+                        first = false;
+                        inline_code_ranges_in_plain(&cell, cursor, out);
+                    }
+                };
+                if let Some(head) = src.split('\n').next() {
+                    emit(head, &mut cursor, &mut out);
+                }
+                for line in src.split('\n').skip(2) {
+                    emit(line, &mut cursor, &mut out);
+                }
+            }
+            _ => {}
+        }
+        out
     }
 
     /// 共享源码（行内树尚未构建）时，直接从源码剥离标记得到纯文本。
@@ -569,7 +761,33 @@ impl Block {
                     plain_inline(body, out);
                 }
             }
-            Block::Table { .. } | Block::LiveTable { .. } => {
+            Block::Table { caption, .. } => {
+                let mut first = true;
+                if !caption.is_empty() {
+                    out.push_plain(caption);
+                    first = false;
+                }
+                let mut lines = src.lines();
+                while let Some(line) = lines.next() {
+                    if line.contains('|') {
+                        let mut emit = |line: &str, out: &mut S| {
+                            for cell in split_cells(line) {
+                                if !first {
+                                    out.push_plain(" ");
+                                }
+                                first = false;
+                                plain_inline(&cell, out);
+                            }
+                        };
+                        emit(line, out);
+                        for line in lines.skip(1) {
+                            emit(line, out);
+                        }
+                        break;
+                    }
+                }
+            }
+            Block::LiveTable { .. } => {
                 let mut first = true;
                 let mut emit = |line: &str, out: &mut S| {
                     if line.trim_start().starts_with('^') {
@@ -593,6 +811,93 @@ impl Block {
             Block::Code { code, .. } | Block::Diagram { code, .. } => out.push_plain(code),
             Block::Math { tex, .. } => out.push_plain(tex),
             _ => {}
+        }
+    }
+}
+
+/// 在一段行内 Markdown 文本（块正文 / 编辑缓冲）里找出行内代码内容区间，
+/// 下标是这段文本自身的字符下标（不是剥离标记后的 plain 下标）。
+/// 选中文字快捷栏用它判断编辑态缓冲区里是否选中了行内代码。
+pub fn inline_code_ranges_in_source(src: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let bytes = src.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'`'
+            && let Some((inner, inner_off, end)) = backtick_code_span(src, i)
+        {
+            let n = inner.chars().count();
+            if n > 0 {
+                let start = src[..i + inner_off].chars().count();
+                out.push((start, start + n));
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// 把一段行内 Markdown 的 plain 文本长度推进 `cursor`，并把其中行内代码的
+/// 可见字符区间（累加 `cursor` 后）写入 `out`。
+fn inline_code_ranges_in_plain(body: &str, cursor: &mut usize, out: &mut Vec<(usize, usize)>) {
+    let (plain, offsets) = plain_inline_offsets(body);
+    let bytes = body.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'`'
+            && let Some((inner, inner_off, end)) = backtick_code_span(body, i)
+        {
+            if !inner.is_empty() {
+                let start_b = i + inner_off;
+                let end_b = start_b + inner.len();
+                let start = offsets.iter().position(|&off| off >= start_b);
+                let end = offsets
+                    .iter()
+                    .rposition(|&off| off < end_b)
+                    .map(|p| p + 1);
+                if let (Some(s), Some(e)) = (start, end)
+                    && e > s
+                {
+                    out.push((*cursor + s, *cursor + e));
+                }
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    *cursor += plain.chars().count();
+}
+
+fn inline_code_ranges_with(
+    inlines: &[Inline],
+    cursor: &mut usize,
+    out: &mut Vec<(usize, usize)>,
+) {
+    for inline in inlines {
+        match inline {
+            Inline::Text(t) | Inline::Math(t) => *cursor += t.chars().count(),
+            Inline::Code(t) => {
+                let n = t.chars().count();
+                out.push((*cursor, *cursor + n));
+                *cursor += n;
+            }
+            Inline::Wiki(t) => *cursor += 1 + wiki_content(t).chars().count(),
+            Inline::Strong(v)
+            | Inline::Emph(v)
+            | Inline::Strike(v)
+            | Inline::Highlight(v)
+            | Inline::Sup(v)
+            | Inline::Sub(v)
+            | Inline::Link { label: v, .. }
+            | Inline::Span { content: v, .. } => inline_code_ranges_with(v, cursor, out),
+            Inline::Underline { content, .. } => inline_code_ranges_with(content, cursor, out),
+            Inline::Image { alt, .. } => *cursor += alt.chars().count(),
+            Inline::Footnote(id) => *cursor += id.chars().count(),
+            Inline::Anchor(_) => {}
+            Inline::Break => *cursor += 1,
         }
     }
 }
@@ -623,6 +928,24 @@ fn inline_plain_with(inlines: &[Inline], brk: &str, keep_span: bool) -> String {
             | Inline::Highlight(v)
             | Inline::Link { label: v, .. } => {
                 s.push_str(&inline_plain_with(v, brk, keep_span));
+            }
+            Inline::Sup(v) => {
+                if keep_span {
+                    s.push_str("<sup>");
+                }
+                s.push_str(&inline_plain_with(v, brk, keep_span));
+                if keep_span {
+                    s.push_str("</sup>");
+                }
+            }
+            Inline::Sub(v) => {
+                if keep_span {
+                    s.push_str("<sub>");
+                }
+                s.push_str(&inline_plain_with(v, brk, keep_span));
+                if keep_span {
+                    s.push_str("</sub>");
+                }
             }
             Inline::Underline { color, content } => {
                 // 表格单元格 / 标题 / 列表的编辑缓冲要保住带颜色的 `<u …>` 标签，
@@ -1203,6 +1526,14 @@ fn plain_inline_at<S: PlainSink>(s: &str, base: usize, out: &mut S) {
                 i = next;
                 continue;
             }
+            // HTML 图片标签：所见文本只保留 alt，与 Inline::Image 同口径。
+            if let Some((alt, _url, _w, next)) = html_img_tag_bytes(s, i) {
+                if !alt.is_empty() {
+                    out.push_plain_at(&alt, base + i);
+                }
+                i = next;
+                continue;
+            }
             // <u>…</u> 与带颜色的 <u style="text-decoration-color:#ef4444">…</u>
             if let Some(after) = underline_open_bytes(s, i) {
                 if let Some(end) = find_bytes(b, after, b"</u>") {
@@ -1224,6 +1555,21 @@ fn plain_inline_at<S: PlainSink>(s: &str, base: usize, out: &mut S) {
                 if let Some(end) = find_bytes(b, i + 8, b"</strong>") {
                     plain_inline_at(&s[i + 8..end], base + i + 8, out);
                     i = end + 9;
+                    continue;
+                }
+            }
+            // <sup>…</sup> / <sub>…</sub>
+            if b.get(i + 1..i + 5) == Some(b"sup>") {
+                if let Some(end) = find_bytes(b, i + 5, b"</sup>") {
+                    plain_inline_at(&s[i + 5..end], base + i + 5, out);
+                    i = end + 6;
+                    continue;
+                }
+            }
+            if b.get(i + 1..i + 5) == Some(b"sub>") {
+                if let Some(end) = find_bytes(b, i + 5, b"</sub>") {
+                    plain_inline_at(&s[i + 5..end], base + i + 5, out);
+                    i = end + 6;
                     continue;
                 }
             }
@@ -1275,6 +1621,8 @@ pub fn collect_wiki(inlines: &[Inline], out: &mut Vec<String>) {
             | Inline::Emph(v)
             | Inline::Strike(v)
             | Inline::Highlight(v)
+            | Inline::Sup(v)
+            | Inline::Sub(v)
             | Inline::Link { label: v, .. } => {
                 collect_wiki(v, out);
             }
@@ -1596,6 +1944,107 @@ fn anchor_tag_bytes(text: &str, i: usize) -> Option<usize> {
     Some(after + close.len())
 }
 
+/// 解析 HTML 图片标签 `<img src="…" alt="…" width="…" />`。
+/// 返回 (alt, src, 可选宽度)。没有 src 或不是 img 标签时返回 None。
+fn html_img_tag_chars(cs: &[char], i: usize) -> Option<(String, String, Option<u32>, usize)> {
+    let gt = find_seq(cs, i + 1, &['>'])?;
+    // 图片标签不会太长；避免把整段 HTML 当标签扫。
+    if gt - i > 2048 {
+        return None;
+    }
+    let tag: String = cs[i..=gt].iter().collect();
+    let (alt, url, width) = parse_html_img_tag(&tag)?;
+    Some((alt, url, width, gt + 1))
+}
+
+/// 字节版 [`html_img_tag_chars`]：返回 (alt, src, 宽度, 标签之后的字节下标)。
+fn html_img_tag_bytes(text: &str, i: usize) -> Option<(String, String, Option<u32>, usize)> {
+    let gt = i + text.get(i..)?.find('>')?;
+    if gt - i > 2048 {
+        return None;
+    }
+    let (alt, url, width) = parse_html_img_tag(&text[i..=gt])?;
+    Some((alt, url, width, gt + 1))
+}
+
+fn parse_html_img_tag(tag: &str) -> Option<(String, String, Option<u32>)> {
+    let inner = tag.strip_prefix('<')?.strip_suffix('>')?.trim();
+    let inner = inner.strip_suffix('/').unwrap_or(inner).trim_end();
+    let bytes = inner.as_bytes();
+    if bytes.len() < 4 || !bytes[..3].eq_ignore_ascii_case(b"img") {
+        return None;
+    }
+    // `<img` 后面必须是空白，避免把 `<image>` 之类误认成 img。
+    if !bytes.get(3).is_some_and(|b| b.is_ascii_whitespace()) {
+        return None;
+    }
+    let mut rest = inner[3..].trim_start();
+    let mut alt = String::new();
+    let mut src = String::new();
+    let mut width: Option<u32> = None;
+    while !rest.is_empty() {
+        // 属名
+        let name_end = rest
+            .find(|c: char| c.is_whitespace() || c == '=')
+            .unwrap_or(rest.len());
+        let name = rest[..name_end].to_string();
+        if name.is_empty() {
+            rest = rest.trim_start();
+            if let Some(r) = rest.strip_prefix('/') {
+                rest = r.trim_start();
+                continue;
+            }
+            break;
+        }
+        rest = rest[name_end..].trim_start();
+        let mut value = String::new();
+        if let Some(r) = rest.strip_prefix('=') {
+            rest = r.trim_start();
+            let mut chars = rest.chars();
+            if let Some(q @ ('"' | '\'')) = chars.next() {
+                let after = &rest[q.len_utf8()..];
+                if let Some(end) = after.find(q) {
+                    value = after[..end].to_string();
+                    rest = &after[end + q.len_utf8()..];
+                } else {
+                    rest = &after;
+                }
+            } else {
+                let end = rest
+                    .find(|c: char| c.is_whitespace())
+                    .unwrap_or(rest.len());
+                value = rest[..end].to_string();
+                rest = &rest[end..];
+            }
+        }
+        rest = rest.trim_start();
+        if rest.starts_with('/') {
+            rest = rest[1..].trim_start();
+        }
+        match name.to_ascii_lowercase().as_str() {
+            "src" => src = value,
+            "alt" => alt = value,
+            "width" => {
+                let v = value
+                    .trim()
+                    .trim_end_matches("px")
+                    .trim()
+                    .trim_matches(|c: char| c == '"' || c == '\'');
+                if let Ok(w) = v.parse::<u32>() {
+                    if w > 0 {
+                        width = Some(w);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if src.trim().is_empty() {
+        return None;
+    }
+    Some((alt, src, width))
+}
+
 /// 内嵌 div 的正文：剥掉 `<div …>` 与 `</div>`，供共享源码路径按行内规则继续剥离标记。
 fn div_body(text: &str) -> Option<&str> {
     let (_, after) = open_tag_at(text, "div")?;
@@ -1803,6 +2252,14 @@ fn parse_inline_slow(s: &str) -> Vec<Inline> {
                 i = next;
                 continue;
             }
+            // HTML 图片语法 `<img src="…" alt="…" />`：图片右键菜单「转换图片语法」写入，
+            // 解析成普通 Image，渲染 / 缩放 / 导出与 Markdown 图片同一条路。
+            if let Some((alt, url, width, next)) = html_img_tag_chars(&c, i) {
+                flush!();
+                out.push(Inline::Image { alt, url, width });
+                i = next;
+                continue;
+            }
         }
         if ch == '<' {
             if let Some((color, next)) = underline_open_chars(&c, i) {
@@ -1836,6 +2293,30 @@ fn parse_inline_slow(s: &str) -> Vec<Inline> {
                 flush!();
                 out.push(Inline::Strong(parse_inline(&inner)));
                 i = end + 9;
+                continue;
+            }
+        }
+        // 行内 HTML：<sup>正文</sup> / <sub>正文</sub>（选区快捷栏上下标按钮写入）。
+        if ch == '<'
+            && i + 5 <= c.len()
+            && (c[i + 1..i + 5].iter().collect::<String>() == "sup>"
+                || c[i + 1..i + 5].iter().collect::<String>() == "sub>")
+        {
+            let (is_sup, close, tag_len, close_len) = if c[i + 1..i + 5] == ['s', 'u', 'p', '>'] {
+                (true, ['<', '/', 's', 'u', 'p', '>'], 5usize, 6usize)
+            } else {
+                (false, ['<', '/', 's', 'u', 'b', '>'], 5usize, 6usize)
+            };
+            if let Some(end) = find_seq(&c, i + tag_len, &close) {
+                let inner: String = c[i + tag_len..end].iter().collect();
+                flush!();
+                let parsed = parse_inline(&inner);
+                if is_sup {
+                    out.push(Inline::Sup(parsed));
+                } else {
+                    out.push(Inline::Sub(parsed));
+                }
+                i = end + close_len;
                 continue;
             }
         }
@@ -2232,6 +2713,61 @@ fn is_live_table_meta_line(line: &str) -> bool {
         Some(after) => after.is_empty() || after.starts_with(char::is_whitespace),
         None => false,
     }
+}
+
+/// 规范化表格标题：折叠连续空白并去掉首尾空白。
+pub fn normalize_table_caption(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 从表格源码的分隔行（`| :--- | ---: |`）反推用户拖拽保存的列宽权重。
+///
+/// 分隔行里每 8px 写一个 `-`（见 `table_source_with_widths`），这里按同一比例
+/// 还原成像素口径的权重：默认等宽表格每列都是 3 个 `-`，或者手写源码里各列
+/// 连字符数相同，都返回 `None`，继续走「智能列宽」；只有用户真正拖拽过列宽
+/// （各列连字符数不同）时才返回权重，渲染/编辑两态都按同一组比例分配可用宽度，
+/// 源码也保持纯 Markdown、可读可往返。
+pub fn table_width_weights(source: &str) -> Option<Vec<f32>> {
+    let sep = source.lines().find(|line| {
+        let t = line.trim();
+        t.contains('|')
+            && t.contains('-')
+            && t.chars()
+                .all(|c| c == '|' || c == '-' || c == ':' || c.is_whitespace())
+    })?;
+    let dashes: Vec<f32> = split_cells(sep)
+        .iter()
+        .map(|c| c.chars().filter(|ch| *ch == '-').count() as f32 * 8.0)
+        .collect();
+    if dashes.len() < 2 || dashes.iter().any(|d| *d <= 0.0) {
+        return None;
+    }
+    let first = dashes[0];
+    if dashes.iter().all(|d| (*d - first).abs() < 0.01) {
+        return None;
+    }
+    Some(dashes)
+}
+
+/// 识别 Pandoc table_captions 标题行：`:` 或 `Table:` 后跟空白与标题文字。
+/// 返回规范化后的标题；不是标题行或标题为空时返回 None。
+pub fn table_caption_line(line: &str) -> Option<String> {
+    let t = line.trim_start();
+    let rest = if let Some(r) = t.strip_prefix(':') {
+        r
+    } else if t
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case("table:"))
+    {
+        &t[6..]
+    } else {
+        return None;
+    };
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let cap = normalize_table_caption(rest);
+    if cap.is_empty() { None } else { Some(cap) }
 }
 
 fn is_table_start(lines: &[&str], i: usize) -> bool {
@@ -2984,11 +3520,35 @@ fn parse_with_lines(
             i += 1;
             continue;
         }
-        if is_table_start(&lines, i) {
-            let head_cells = split_cells(lines[i]);
-            let align = parse_align(lines[i + 1]);
+        // Pandoc table_captions：表格上方紧跟（允许隔空行）的 `: 标题` / `Table: 标题`
+        // 行作为这张表格的标题，和表格合为一个块，源码原样保留用于无损往返。
+        let mut caption: Option<String> = None;
+        let mut table_at = i;
+        if let Some(cap) = table_caption_line(t) {
+            let mut tj = i + 1;
+            while tj < lines.len() && lines[tj].trim().is_empty() {
+                tj += 1;
+            }
+            if tj + 1 < lines.len() && is_table_start(&lines, tj) {
+                let mut te = tj + 2;
+                while te < lines.len()
+                    && !lines[te].trim().is_empty()
+                    && lines[te].contains('|')
+                {
+                    te += 1;
+                }
+                let is_live = lines.get(te).is_some_and(|l| is_live_table_meta_line(l));
+                if !is_live {
+                    caption = Some(cap);
+                    table_at = tj;
+                }
+            }
+        }
+        if is_table_start(&lines, table_at) {
+            let head_cells = split_cells(lines[table_at]);
+            let align = parse_align(lines[table_at + 1]);
             let mut row_cells: Vec<Vec<String>> = Vec::new();
-            let mut j = i + 2;
+            let mut j = table_at + 2;
             while j < lines.len() && !lines[j].trim().is_empty() && lines[j].contains('|') {
                 row_cells.push(split_cells(lines[j]));
                 j += 1;
@@ -3021,6 +3581,7 @@ fn parse_with_lines(
                 });
             } else {
                 out.push(Block::Table {
+                    caption: caption.unwrap_or_default(),
                     head: Vec::new(),
                     rows: Vec::new(),
                     align,

@@ -571,21 +571,47 @@ impl MarkdApp {
         );
 
         // ---- 剪贴板图片 ----
-        // Cmd/Ctrl+V 时若剪贴板里只有图片（截图、从画图/Finder 复制的图片），
-        // egui-winit 发的是 `Event::PasteImage` 而不是 `Paste(文本)`，
-        // 这里把它落盘到文档旁的资源目录并插入 Markdown 图片链接。
-        // 插入图片弹窗打开时，粘贴图片交给弹窗的「截图粘贴」页预览；
-        // 即使当前在本地/网络页，也不能越过弹窗把图片直接塞进文档。
-        if !self.image_dialog.open && !self.terminal.has_focus() {
-            let pasted = ctx.input(|i| {
-                i.events.iter().find_map(|e| match e {
-                    egui::Event::PasteImage(img) => Some(img.clone()),
+        // 在桌面 / 浏览器复制一张图片后回到编辑器直接 Ctrl/Cmd+V：
+        // - winit 可能只发 `Event::PasteImage`；
+        // - 更多时候只发 `Event::Paste(文本)`（剪贴板同时带文件路径/HTML），
+        //   或只留下 Cmd/Ctrl+V 按键事件，根本走不到图片分支。
+        // 所以这里在粘贴事件或 Cmd/Ctrl+V 按下时主动读一次系统剪贴板图片：
+        // 找到就把图片引用插入文档，并交给后台线程把副本写进 `images/`。
+        // 弹窗打开时粘贴图片交给弹窗的「截图粘贴」页预览，不越过弹窗插进文档；
+        // 终端或首页同理不拦截。
+        if !self.image_dialog.open && !self.terminal.has_focus() && !self.home {
+            let (event_image, has_paste_or_v) = ctx.input(|i| {
+                let event_image = i.events.iter().find_map(|e| match e {
+                    egui::Event::PasteImage(img) => Some(img.as_ref().clone()),
                     _ => None,
-                })
+                });
+                let has_paste = i
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_)));
+                let has_v = i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key {
+                            key: egui::Key::V,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if modifiers.command || modifiers.ctrl
+                    )
+                });
+                (event_image, has_paste || has_v)
             });
-            if let Some(img) = pasted {
-                self.insert_clipboard_image(&img, ctx);
-                return;
+            if event_image.is_some() || has_paste_or_v {
+                let img = event_image.or_else(
+                    super::dialogs::image_insert::read_clipboard_color_image,
+                );
+                if let Some(img) = img {
+                    // 消费文本粘贴 / 按键，避免编辑器再把剪贴板文字粘进正文。
+                    super::dialogs::image_insert::consume_paste_events(ctx);
+                    self.insert_clipboard_image_async(&img, ctx);
+                    return;
+                }
             }
         }
 

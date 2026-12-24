@@ -3598,3 +3598,73 @@ fn toc_context_menu_folds_expands_and_deletes() {
     assert_eq!(app.status, "已删除目录");
     assert!(app.toc_ctx_menu.is_none(), "删除后菜单应关闭");
 }
+
+/// 「视图 → 边距」：点击按钮弹出悬浮调节面板，三档预设可一键写入左右边距，
+/// 「恢复默认」清掉显式边距回到自适应版心。
+#[test]
+fn toolbar_view_margin_button_opens_popup_and_applies_presets() {
+    fn find_text(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    }
+    fn click(ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2) {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            let _ = run_real_frame_stable_ext(ctx, app, frame, ev);
+        }
+        let _ = run_real_frame_stable_ext(ctx, app, frame, vec![]);
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.new_document();
+    app.config.show_toolbar = true;
+    app.toolbar_tab = ToolbarTab::View;
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let margin_btn = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "边距" => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+        .expect("视图页应有「边距」按钮");
+
+    click(&ctx, &mut app, &mut frame, margin_btn);
+    assert!(app.margin_popup.is_some(), "点击边距按钮应打开调节面板");
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        find_text(&shapes, "调整边距").is_some(),
+        "边距面板应显示标题「调整边距」"
+    );
+    for label in ["左边距", "右边距", "紧凑", "标准", "宽松", "恢复默认"] {
+        assert!(
+            find_text(&shapes, label).is_some(),
+            "边距面板应显示「{label}」"
+        );
+    }
+
+    let compact = find_text(&shapes, "紧凑").expect("应有紧凑预设");
+    click(&ctx, &mut app, &mut frame, compact);
+    assert_eq!(app.config.editor_margin_left, Some(36.0));
+    assert_eq!(app.config.editor_margin_right, Some(36.0));
+    assert_eq!(app.editor.margin_left, Some(36.0));
+    assert_eq!(app.editor.margin_right, Some(36.0));
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let reset = find_text(&shapes, "恢复默认").expect("应有恢复默认");
+    click(&ctx, &mut app, &mut frame, reset);
+    assert_eq!(app.config.editor_margin_left, None);
+    assert_eq!(app.config.editor_margin_right, None);
+}

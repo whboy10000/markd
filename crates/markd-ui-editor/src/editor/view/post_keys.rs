@@ -214,6 +214,8 @@ pub(in crate::editor) fn handle_post_keys(
         } else {
             doc.edit_block(active, &edit_kind.rebuild(&code));
             doc.insert_block_after(active, "");
+            state.note_block_inserted(active + 1);
+            state.enter_blanks.insert(active + 1);
             state.active = active + 1;
         }
         state.blank_marker = Some(state.active);
@@ -335,6 +337,15 @@ pub(in crate::editor) fn handle_post_keys(
         }
         doc.edit_block(active, &edit_kind.rebuild(&left));
         doc.insert_block_after(active, &format!("{}{}", marker, right));
+        state.note_block_inserted(active + 1);
+        // 回车拆出来的左右空块都记为「回车空段落」：连续回车时每个空块都保持完整
+        // 段落高度，后续在最后一个空块里落字也不会让前面的空块塌回 9px。
+        if matches!(doc.blocks.get(active), Some(Block::Blank { .. })) {
+            state.enter_blanks.insert(active);
+        }
+        if matches!(doc.blocks.get(active + 1), Some(Block::Blank { .. })) {
+            state.enter_blanks.insert(active + 1);
+        }
         state.active = active + 1;
         state.blank_marker = Some(state.active);
         state.focus_req = Some(state.active);

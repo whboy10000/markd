@@ -149,6 +149,11 @@ impl ImageCache {
         if let Some(v) = self.local.get(path) {
             return v.clone();
         }
+        // 文件还没写完（例如剪贴板图片正在后台异步落盘）时不要缓存失败结果，
+        // 否则后台把 PNG 写进 images/ 后也永远不会重新解码显示。
+        if !path.is_file() {
+            return None;
+        }
         let tex = (|| {
             let img = image::open(path).ok()?.to_rgba8();
             let (w, h) = (img.width() as usize, img.height() as usize);
@@ -321,6 +326,8 @@ impl ImageCache {
 /// 返回 None 表示这次右键不落在图片上（或还没松开）。
 pub fn image_context_action(
     resp: &egui::Response,
+    block: usize,
+    no: usize,
     url: &str,
     ctx: &egui::Context,
 ) -> Option<Action> {
@@ -330,7 +337,7 @@ pub fn image_context_action(
     let pos = ctx
         .input(|i| i.pointer.interact_pos().or(i.pointer.latest_pos()))
         .unwrap_or_else(|| resp.rect.left_top());
-    Some(Action::ImageContextMenu(url.to_string(), pos))
+    Some(Action::ImageContextMenu(block, no, url.to_string(), pos))
 }
 
 pub fn image_preview(

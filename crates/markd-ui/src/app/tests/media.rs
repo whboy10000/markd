@@ -144,14 +144,14 @@ fn upload_result_replaces_remote_url_after_overwrite() {
     assert!(!app.doc.source().contains(old));
 }
 
-/// 图片右键菜单按本地/云端显示不同文案，且盖掉通用编辑区菜单。
+/// 图片右键菜单：功能项齐全、紫色主题菜单盖掉通用编辑区菜单，本地/云端都能打开。
 #[test]
-fn image_context_menu_shows_upload_label_by_url_kind() {
+fn image_context_menu_shows_all_actions_by_url_kind() {
     let ctx = egui::Context::default();
     let mut frame = eframe::Frame::_new_kittest();
     let mut app = test_app();
     app.home = false;
-    app.doc = Document::new("第一段", None);
+    app.doc = Document::new("![a](imgs/a.png)", None);
     for _ in 0..3 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
@@ -175,24 +175,229 @@ fn image_context_menu_shows_upload_label_by_url_kind() {
         out
     }
 
-    // 本地图片：只有「上传到云端」，不应同时弹通用菜单的「剪切」。
-    app.image_ctx_menu = Some(("imgs/a.png".to_string(), egui::pos2(600.0, 500.0)));
+    // 本地图片：菜单里应有截图里的全部功能项，且不弹通用菜单的「剪切」。
+    app.image_ctx_menu = Some(ImageMenuTarget {
+        block: 0,
+        no: 0,
+        url: "imgs/a.png".to_string(),
+        pos: egui::pos2(600.0, 500.0),
+    });
     // Area 首帧是 sizing pass，下一帧才真正绘制。
     let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let texts = texts_of(&shapes);
-    assert!(texts.iter().any(|t| t == "上传到云端"), "{texts:?}");
-    assert!(!texts.iter().any(|t| t == "剪切"), "图片菜单应盖掉通用菜单");
+    for label in [
+        "在浏览器中打开图片…",
+        "上传图片",
+        "复制图片到…",
+        "缩放图片",
+        "转换图片语法",
+        "删除图片",
+        "剪切",
+        "拷贝",
+        "拷贝图片",
+        "将图像另存为…",
+    ] {
+        assert!(texts.iter().any(|t| t == label), "缺少菜单项 {label}：{texts:?}");
+    }
 
-    // 云端图片：换成「上传覆盖」。
-    app.image_ctx_menu = Some((
-        "https://cdn.example.com/a.png".to_string(),
-        egui::pos2(600.0, 500.0),
-    ));
+    // 云端图片同样能打开同一套菜单（上传会走覆盖逻辑）。
+    app.doc = Document::new("![a](https://cdn.example.com/a.png)", None);
+    app.image_ctx_menu = Some(ImageMenuTarget {
+        block: 0,
+        no: 0,
+        url: "https://cdn.example.com/a.png".to_string(),
+        pos: egui::pos2(600.0, 500.0),
+    });
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let texts = texts_of(&shapes);
-    assert!(texts.iter().any(|t| t == "上传覆盖"), "{texts:?}");
-    assert!(!texts.iter().any(|t| t == "上传到云端"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "上传图片"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "拷贝图片"), "{texts:?}");
+}
+
+/// 图片语法转换 / 宽度 / 删除的源码级回归：Markdown ↔ HTML、缩放写回、删最后一张删块。
+#[test]
+fn image_menu_source_helpers_convert_scale_and_delete() {
+    let doc = Document::new("![a](imgs/a.png){width=300}", None);
+    let html = convert_image_syntax_source(&doc, 0, 0, ImageSyntax::Html).unwrap();
+    assert_eq!(html, "<img src=\"imgs/a.png\" alt=\"a\" width=\"300\" />");
+    let html_doc = Document::new(&html, None);
+    assert!(
+        matches!(
+            &html_doc.blocks[0],
+            crate::ast::Block::Paragraph { content, .. }
+                if matches!(&content[0], crate::ast::Inline::Image { url, width: Some(300), .. } if url == "imgs/a.png")
+        ),
+        "HTML 图片语法应解析成 Inline::Image：{:?}",
+        html_doc.blocks[0]
+    );
+    if let crate::ast::Block::Paragraph { content, .. } = &html_doc.blocks[0] {
+        assert_eq!(crate::ast::inline_plain(content), "a");
+    }
+    let md = convert_image_syntax_source(&html_doc, 0, 0, ImageSyntax::Markdown).unwrap();
+    assert_eq!(md, "![a](imgs/a.png){width=300}");
+
+    let scaled = set_image_width_source(&doc, 0, 0, Some(150)).unwrap();
+    assert_eq!(scaled, "![a](imgs/a.png){width=150}");
+    let reset = set_image_width_source(&doc, 0, 0, None).unwrap();
+    assert_eq!(reset, "![a](imgs/a.png)");
+    assert_eq!(
+        image_source_token(&doc, 0, 0).as_deref(),
+        Some("![a](imgs/a.png){width=300}")
+    );
+
+    assert_eq!(
+        delete_image_source(&doc, 0, 0),
+        Some(ImageSourceEdit::Remove)
+    );
+
+    // 混排段落：只摘掉图片，文字保留。
+    let mixed = Document::new("前文 ![a](imgs/a.png) 后文", None);
+    let edited = delete_image_source(&mixed, 0, 0).unwrap();
+    assert_eq!(edited, ImageSourceEdit::Replace("前文  后文".to_string()));
+    let mixed_width = set_image_width_source(&mixed, 0, 0, Some(120)).unwrap();
+    assert_eq!(mixed_width, "前文 ![a](imgs/a.png){width=120} 后文");
+}
+
+/// 真实菜单交互：悬停「缩放图片」出子菜单，点 50% 写回宽度；再转 HTML 语法、删除图片。
+#[test]
+fn image_context_menu_scale_convert_and_delete_clicks_work() {
+    use egui::{Event, PointerButton};
+
+    let root = std::env::temp_dir().join(format!(
+        "markd-image-menu-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(root.join("imgs")).unwrap();
+    image::RgbaImage::from_pixel(200, 100, image::Rgba([180, 80, 220, 255]))
+        .save(root.join("imgs/a.png"))
+        .unwrap();
+    let doc_path = root.join("note.md");
+    std::fs::write(&doc_path, "").unwrap();
+
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut app = test_app();
+    app.home = false;
+    app.config.image_insert_mode = crate::workspace::ImageInsertMode::Local;
+    app.doc = Document::new("![a](imgs/a.png){width=200}", Some(doc_path.clone()));
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        fn walk<'a>(
+            shape: &'a egui::Shape,
+            label: &str,
+            out: &mut Vec<egui::Pos2>,
+        ) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    out.push(t.pos + t.galley.rect.center().to_vec2())
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, label, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for cs in shapes {
+            walk(&cs.shape, label, &mut found);
+        }
+        found.into_iter().last()
+    }
+    let click = |app: &mut MarkdApp, frame: &mut eframe::Frame, pos: egui::Pos2| {
+        for events in [
+            vec![Event::PointerMoved(pos)],
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+            ],
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                },
+            ],
+            vec![],
+            vec![],
+        ] {
+            run_real_frame_stable_ext(&ctx, app, frame, events);
+        }
+    };
+    let open_menu = |app: &mut MarkdApp, frame: &mut eframe::Frame| {
+        app.image_ctx_menu = Some(ImageMenuTarget {
+            block: 0,
+            no: 0,
+            url: "imgs/a.png".to_string(),
+            pos: egui::pos2(120.0, 100.0),
+        });
+        let _ = run_real_frame_stable_ext(&ctx, app, frame, vec![]);
+        let (shapes, _) = run_real_frame_stable_ext(&ctx, app, frame, vec![]);
+        shapes
+    };
+
+    // 缩放：悬停行 -> 子菜单出现 -> 点 50% -> 宽度 200→100。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let _ = shapes;
+    let shapes = open_menu(&mut app, &mut frame);
+    let scale = label_pos(&shapes, "缩放图片").expect("应有缩放图片项");
+    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![Event::PointerMoved(scale)]);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let sub = label_pos(&shapes, "50%").expect("悬停缩放图片应弹出百分比子菜单");
+    click(&mut app, &mut frame, sub);
+    assert!(
+        app.doc.source().contains("{width=100}"),
+        "点 50% 应写回 100px：{}",
+        app.doc.source()
+    );
+    assert!(app.image_ctx_menu.is_none(), "点完菜单项应关闭");
+
+    // 转换语法：Markdown -> HTML，且仍解析成图片（右键菜单可再次打开）。
+    let shapes = open_menu(&mut app, &mut frame);
+    let convert = label_pos(&shapes, "转换图片语法").expect("应有转换图片语法项");
+    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![Event::PointerMoved(convert)]);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let html_item = label_pos(&shapes, "HTML 图片").expect("悬停转换语法应弹出 Markdown/HTML 子菜单");
+    click(&mut app, &mut frame, html_item);
+    assert!(
+        app.doc.source().contains("<img src=\"imgs/a.png\" alt=\"a\" width=\"100\" />"),
+        "应转换为 HTML 图片语法：{}",
+        app.doc.source()
+    );
+    assert!(
+        matches!(
+            &app.doc.blocks[0],
+            crate::ast::Block::Paragraph { content, .. }
+                if matches!(&content[0], crate::ast::Inline::Image { width: Some(100), .. })
+        ),
+        "HTML 图片应继续识别为图片块：{:?}",
+        app.doc.blocks[0]
+    );
+
+    // 删除：整块只剩这一张图时删除后回到空段落。
+    let shapes = open_menu(&mut app, &mut frame);
+    let del = label_pos(&shapes, "删除图片").expect("应有删除图片项");
+    click(&mut app, &mut frame, del);
+    assert!(!app.doc.source().contains("a.png"), "{}", app.doc.source());
+    assert!(app.doc.blocks.len() >= 1, "删最后一张图后保留一个空段落");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// 真实渲染帧里右键点图片：应打开图片专用菜单，而不是通用编辑菜单。
@@ -255,7 +460,7 @@ fn real_app_right_click_on_image_opens_image_menu() {
     assert!(
         app.image_ctx_menu
             .as_ref()
-            .is_some_and(|(url, _)| url == "imgs/a.png"),
+            .is_some_and(|t| t.url == "imgs/a.png"),
         "右键图片应记住它的 URL：{:?}",
         app.image_ctx_menu
     );
@@ -264,9 +469,9 @@ fn real_app_right_click_on_image_opens_image_menu() {
         "图片菜单优先，通用菜单不要同时出现"
     );
 
-    // 点「上传到云端」：没配图床时只应提示，菜单随之关闭。
+    // 点「上传图片」：没配图床时只应提示，菜单随之关闭。
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let item = label_pos(&shapes, "上传到云端").expect("图片菜单应渲染上传项");
+    let item = label_pos(&shapes, "上传图片").expect("图片菜单应渲染上传项");
     for events in [
         vec![egui::Event::PointerMoved(item)],
         vec![
@@ -1044,4 +1249,114 @@ fn image_dialog_host_tab_requires_configured_image_host() {
         app.status
     );
     let _ = std::fs::remove_dir_all(doc_path.parent().unwrap());
+}
+
+
+/// 主编辑器直接 Ctrl/Cmd+V 粘贴系统剪贴板图片：
+/// - 不依赖 `Event::PasteImage`，剪贴板图片可被主动读出；
+/// - 立刻写入引用 `images/image-*.png`，随后后台线程自动创建 `images/` 并写出 PNG；
+/// - 渲染层能从 images 目录加载这份副本；剪贴板文本粘贴事件不会漏进正文。
+#[test]
+fn direct_ctrl_v_image_pastes_to_images_folder_async() {
+    use crate::app::dialogs::image_insert::set_test_clipboard_image;
+
+    struct ResetClip;
+    impl Drop for ResetClip {
+        fn drop(&mut self) {
+            set_test_clipboard_image(None);
+        }
+    }
+    let _guard = ResetClip;
+
+    let root = std::env::temp_dir().join(format!(
+        "markd-direct-paste-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let doc_path = root.join("note.md");
+    std::fs::write(&doc_path, "开头").unwrap();
+
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut app = test_app();
+    app.home = false;
+    app.config.image_insert_mode = crate::workspace::ImageInsertMode::Local;
+    app.doc = Document::new("开头", Some(doc_path.clone()));
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    // 1) 只有 Cmd/Ctrl+V 按键事件（没有 Event::PasteImage）：也应读出剪贴板图片。
+    set_test_clipboard_image(Some(egui::ColorImage::new(
+        [20, 10],
+        vec![egui::Color32::from_rgb(220, 40, 40); 20 * 10],
+    )));
+    let cmd_v = egui::Event::Key {
+        key: egui::Key::V,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    };
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![cmd_v]);
+
+    let src = app.doc.source();
+    assert!(
+        src.contains("](images/image-") && src.contains(".png)"),
+        "文档应立刻写入 images/ 引用：{src}"
+    );
+    let rel = src
+        .split("](")
+        .nth(1)
+        .and_then(|s| s.split(')').next())
+        .expect("应有图片链接")
+        .to_string();
+    let saved = root.join(&rel);
+    for _ in 0..200 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        if saved.is_file() && app.clipboard_image_saves.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(root.join("images").is_dir(), "后台应自动创建 images 目录");
+    assert!(saved.is_file(), "后台应把 PNG 副本写入 images/：{}", saved.display());
+    assert!(app.clipboard_image_saves.is_empty(), "后台保存任务应已回收");
+    let decoded = image::open(&saved).expect("images 目录里的副本应可解码");
+    assert_eq!((decoded.width(), decoded.height()), (20, 10));
+    // 渲染层从 images 目录里这份副本加载纹理（显示的就是 images 里的内容）。
+    assert!(
+        app.images.texture(&ctx, &saved).is_some(),
+        "渲染缓存应能加载 images 目录中的图片副本"
+    );
+
+    // 2) winit 只发文本 Event::Paste（剪贴板带文本 + 图片）：吞掉文本，改成插图片。
+    set_test_clipboard_image(Some(egui::ColorImage::new(
+        [30, 15],
+        vec![egui::Color32::from_rgb(40, 160, 220); 30 * 15],
+    )));
+    let before = app.doc.source();
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Paste("不应该进入正文的剪贴板文字".to_string())],
+    );
+    let after = app.doc.source();
+    assert!(!after.contains("不应该进入正文的剪贴板文字"), "{after}");
+    assert_ne!(before, after, "应插入新的图片块");
+    assert_eq!(after.matches("](images/image-").count(), 2, "{after}");
+
+    // 等第二张图后台写完并回收任务。
+    for _ in 0..200 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        if app.clipboard_image_saves.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.clipboard_image_saves.is_empty());
+    let _ = std::fs::remove_dir_all(&root);
 }

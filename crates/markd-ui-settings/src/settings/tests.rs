@@ -154,6 +154,16 @@ fn render_whole_page(page: Page, cfg: &mut Config) -> Vec<egui::epaint::ClippedS
         cfg,
         egui::pos2(110.0, 380.0),
     )));
+    if page == Page::Table {
+        // 表格页顶部钉着实时预览，属性列表在下方自己的滚动区里：
+        // 鼠标滚轮要落在属性区，才能把整页属性拼齐。
+        out.extend(stitch(scroll_shots(
+            &mut h,
+            &mut s,
+            cfg,
+            egui::pos2(600.0, 460.0),
+        )));
+    }
     out
 }
 
@@ -1190,7 +1200,7 @@ fn nav_groups_match_the_planned_split() {
     for p in [General, Appearance, Shortcuts] {
         assert_eq!(p.group(), Group::General, "{}应归通用", p.title());
     }
-    for p in [Personalize, Editor] {
+    for p in [Personalize, Editor, Table] {
         assert_eq!(p.group(), Group::Features, "{}应归功能", p.title());
     }
     for p in [Files, Images, Markdown, Export] {
@@ -2060,3 +2070,99 @@ fn profile_page_validates_and_saves_mock_user() {
         "保存后左侧卡片应同步账号：{after:?}"
     );
 }
+
+
+/// 设置里「表格」是独立标签页：顶部有实时预览 + 同步主编辑区提示，下方列出
+/// 全部表格属性与它们当前状态的预览胶囊。
+#[test]
+fn table_page_has_live_preview_and_all_table_props() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Table);
+    let shapes = frames(&mut s, &mut cfg, Vec::new());
+    let ts = texts(&shapes);
+    let has = |t: &str| ts.iter().any(|x| x == t);
+    for t in [
+        "表格",
+        "实时预览",
+        "修改即时同步主编辑区",
+        "工具条：开  ·  Tab：开",
+        "斑马纹：开  ·  框线：全部框线",
+        "列宽：智能  ·  表头：冻结",
+        "折叠：前 10 行",
+    ] {
+        assert!(has(t), "表格页应显示「{t}」；当前文字：{ts:?}");
+    }
+    // 属性列表里的设置项也在表格页，而不是留在编辑器页。
+    let whole = texts(&render_whole_page(Page::Table, &mut cfg));
+    for t in [
+        "表格快捷工具条",
+        "单元格 Tab 导航",
+        "斑马纹",
+        "表格框线",
+        "智能列宽",
+        "冻结表头",
+        "长表格折叠显示",
+        "折叠时显示行数",
+    ] {
+        assert!(
+            whole.iter().any(|x| x == t),
+            "表格页应包含设置项「{t}」；当前文字：{whole:?}"
+        );
+    }
+    let editor = texts(&render_whole_page(Page::Editor, &mut cfg));
+    assert!(
+        !editor.iter().any(|x| x == "表格快捷工具条"),
+        "表格相关设置应已抽离出编辑器页：{editor:?}"
+    );
+}
+
+/// 预览实时反映当前属性：关掉开关后胶囊同步变「关」；边框切到极简后只留外框；
+/// 折叠行数小于示例行数时出现「仅显示前 N 行」折叠栏。
+#[test]
+fn table_preview_reflects_config_switches() {
+    let mut cfg = Config::default();
+    cfg.table_quick_bar = false;
+    cfg.table_tab_nav = false;
+    cfg.table_zebra = false;
+    cfg.table_border = TableBorderStyle::Minimal;
+    cfg.table_smart_width = false;
+    cfg.table_freeze_header = false;
+    cfg.table_partial_display = false;
+    let ts = texts(&render(Page::Table, &mut cfg));
+    for t in [
+        "工具条：关  ·  Tab：关",
+        "斑马纹：关  ·  框线：仅外框",
+        "列宽：等宽  ·  表头：普通",
+        "折叠：关",
+    ] {
+        assert!(ts.iter().any(|x| x == t), "预览应反映「{t}」；当前文字：{ts:?}");
+    }
+    assert!(
+        !ts.iter().any(|x| x == "仅显示前 4 行 · 展开全部"),
+        "关闭折叠后不应出现折叠栏：{ts:?}"
+    );
+
+    let mut folded = Config::default();
+    folded.table_partial_rows = 3;
+    let ts = texts(&render(Page::Table, &mut folded));
+    assert!(
+        ts.iter().any(|x| x == "折叠：前 3 行"),
+        "行数胶囊应同步为 3 行：{ts:?}"
+    );
+    assert!(
+        ts.iter().any(|x| x == "仅显示前 3 行 · 展开全部"),
+        "预览应只画前 3 行并出现折叠栏：{ts:?}"
+    );
+}
+
+/// 表格快捷工具条齿轮里的「在设置中管理」应直接落到新的表格页。
+#[test]
+fn open_table_settings_opens_table_page() {
+    let mut s = Settings::default();
+    let ctx = egui::Context::default();
+    s.open_table_settings(&ctx);
+    assert_eq!(s.page, Some(Page::Table));
+}
+

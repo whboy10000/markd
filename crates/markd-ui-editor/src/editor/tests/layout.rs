@@ -1416,3 +1416,75 @@ fn source_mode_font_follows_theme_size() {
     }
     out.textures_delta.clear();
 }
+
+/// 「视图 → 边距」：显式左右边距会把正文列左缘右推、右缘左收，
+/// 并把实际生效的边距写回 `EditorState` 供调节面板展示。
+#[test]
+fn explicit_horizontal_margins_shift_body_column_and_report_applied_values() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let src = "# 边距\n\n这一段用来验证左右边距对正文版心的影响，文字足够长从而能够观察换行宽度和左右边界的移动。";
+    let run = |left: Option<f32>, right: Option<f32>| -> (f32, f32, (f32, f32, f32, f32)) {
+        let mut images = ImageCache::new();
+        let mut actions: Vec<crate::render::Action> = Vec::new();
+        let mut doc = Document::new(src, None);
+        let mut state = EditorState::default();
+        state.margin_left = left;
+        state.margin_right = right;
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1100.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut rect = (0.0, 0.0, 0.0, 0.0);
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let c = ui.ctx().clone();
+                    let _ = show_editor(
+                        ui,
+                        &mut doc,
+                        &mut state,
+                        &theme,
+                        &c,
+                        &mut images,
+                        None,
+                        &[],
+                        false,
+                        false,
+                        false,
+                        false,
+                        1,
+                        &mut actions,
+                    );
+                });
+            });
+            out.textures_delta.clear();
+            if let Some((_, r)) = state.last_block_rects.iter().find(|(i, _)| *i == 1) {
+                rect = *r;
+            }
+        }
+        (state.applied_margin_left, state.applied_margin_right, rect)
+    };
+
+    let (def_l, def_r, def_rect) = run(None, None);
+    let (set_l, set_r, set_rect) = run(Some(140.0), Some(90.0));
+
+    assert!(def_l > 20.0 && def_r > 0.0, "默认边距应非零：{def_l}/{def_r}");
+    assert!((set_l - 140.0).abs() < 0.6, "左边距应为 140，实际 {set_l}");
+    assert!((set_r - 90.0).abs() < 0.6, "右边距应为 90，实际 {set_r}");
+    let shift = set_rect.0 - def_rect.0;
+    assert!(
+        (shift - (140.0 - def_l)).abs() < 2.0,
+        "正文左缘应随左边距右移 {:.1}，实际 {shift:.1}",
+        140.0 - def_l
+    );
+    let def_w = def_rect.2 - def_rect.0;
+    let set_w = set_rect.2 - set_rect.0;
+    assert!(
+        set_w < def_w - 50.0,
+        "显式边距应让正文列变窄：默认 {def_w:.1}，设置后 {set_w:.1}"
+    );
+}

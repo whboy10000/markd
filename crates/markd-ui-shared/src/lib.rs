@@ -82,6 +82,9 @@ pub enum Action {
     TableDrag(usize, Option<((usize, usize), (usize, usize))>),
     /// 表格工具栏的结构操作：(块下标, 操作)。
     TableOp(usize, TableOp),
+    /// 拖拽表格列分隔线后的列宽：(块下标, 各列像素宽度)。
+    /// app 层把它编码进分隔行连字符数量写回表格源码。
+    TableColumnWidths(usize, Vec<f32>),
     /// 表格悬浮加号 / 行内快捷操作：(块下标, 基准行, 基准列, 操作)。
     TableOpAt(usize, usize, usize, TableOp),
     /// 在表格单元格内右键：块下标、行、列、屏幕坐标；交给 app 画表格专用菜单。
@@ -104,6 +107,8 @@ pub enum Action {
     EditMermaid(usize),
     /// 请求删除整张表格：app 层弹确认窗，确定后才删除。
     AskDeleteTable(usize),
+    /// 打开表格标题弹窗：块下标（添加 / 编辑 / 移除可选表格标题）。
+    OpenTableCaption(usize),
     /// 表格快捷工具条显示开关（齿轮浮层 / 设置页）。
     SetTableQuickBar(bool),
     /// 代码块 / 代码组自动换行开关（全局偏好，写入配置）。
@@ -131,8 +136,8 @@ pub enum Action {
     ShiftClick(usize, usize),
     /// 拖动图片右下角缩放：(块下标, 图片序号, 新宽度像素)。
     ResizeImage(usize, usize, u32),
-    /// 右键点在某张图片上：地址 + 屏幕坐标，交给 app 画图片专用菜单。
-    ImageContextMenu(String, egui::Pos2),
+    /// 右键点在某张图片上：块下标 + 图片序号 + 地址 + 屏幕坐标，交给 app 画图片专用菜单。
+    ImageContextMenu(usize, usize, String, egui::Pos2),
     /// 点开附件卡片：本地文件直接交给系统程序，远程文件先下到本机再打开。
     PreviewFile(String),
     /// 点击正文里的书签标记：打开「我的书签」弹窗并选中该书签。

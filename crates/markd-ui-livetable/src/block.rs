@@ -3,12 +3,13 @@
 use crate::model::{
     Column, LT_LIMIT, TableSpec, Val, calc_values, cfg_kind, cus_compact, cus_fmt_num,
     cus_format_value, fmt_money, fmt_num, fmt_short_money, seed_rows, template_meta,
+    validate_schema,
 };
 use crate::palette::{
     Pal, dev_tone, fin_color, prio_tone, task_tone, template_colors, tone_color, wl_tone,
 };
 use egui::{
-    Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2,
+    Align, Align2, Color32, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2,
 };
 use markd_core_theme::theme::Theme;
 use serde_json::{Map, Value};
@@ -22,6 +23,9 @@ fn sep(ui: &mut egui::Ui, color: Color32) {
 pub struct BlockOutcome {
     pub source: Option<String>,
     pub remove: bool,
+    /// 整个活表卡片的屏幕矩形：编辑区靠它判断点击是否落在块内，
+    /// 缺失会被误判成「点空白」从而把焦点抢回普通文本块。
+    pub rect: egui::Rect,
 }
 
 #[derive(Clone)]
@@ -31,6 +35,7 @@ struct BlockState {
     search: String,
     filter: String,
     expanded: bool,
+    schema: Option<SchemaDraft>,
 }
 
 impl BlockState {
@@ -43,16 +48,48 @@ impl BlockState {
             search: String::new(),
             filter: String::new(),
             expanded: false,
+            schema: None,
         }
+    }
+}
+
+#[derive(Clone)]
+struct SchemaDraft {
+    title: String,
+    fields: Vec<Column>,
+    errors: Vec<String>,
+}
+
+impl SchemaDraft {
+    fn from_spec(spec: &TableSpec) -> Self {
+        Self {
+            title: if spec.title.trim().is_empty() {
+                spec.display_title().to_string()
+            } else {
+                spec.title.clone()
+            },
+            fields: spec.columns.clone(),
+            errors: Vec::new(),
+        }
+    }
+
+    fn next_key(&self) -> String {
+        let mut max = 0usize;
+        for f in &self.fields {
+            if let Some(n) = f.key.strip_prefix('c').and_then(|s| s.parse::<usize>().ok()) {
+                max = max.max(n);
+            }
+        }
+        format!("c{}", max + 1)
     }
 }
 
 const TASK_STATUS: [&str; 3] = ["待办", "进行中", "已完成"];
 const TASK_PRIO: [&str; 3] = ["高", "中", "低"];
 const FIN_CATS: [&str; 6] = ["餐饮", "交通", "购物", "娱乐", "居住", "其他"];
-const WL_TYPES: [&str; 5] = ["电影", "剧集", "动画", "纪录片", "游戏"];
+const WL_TYPES: [&str; 4] = ["电影", "电视剧", "书籍", "教程"];
 const WL_STATUS: [&str; 3] = ["想看", "在看", "已看完"];
-const DEV_STATUS: [&str; 3] = ["在线", "离线", "维护中"];
+const DEV_STATUS: [&str; 3] = ["在线", "维护中", "离线"];
 
 pub fn render_block(ui: &mut egui::Ui, theme: &Theme, idx: usize, code: &str) -> BlockOutcome {
     let pal = Pal::from_theme(theme);
@@ -72,63 +109,82 @@ pub fn render_block(ui: &mut egui::Ui, theme: &Theme, idx: usize, code: &str) ->
     let (accent, accent2) = template_colors(&st.spec.template);
     let id = st.spec.template.clone();
 
-    Frame::new()
+    let card_rect = Frame::new()
         .fill(pal.paper)
-        .stroke(Stroke::new(1.0, pal.line))
-        .corner_radius(14)
+        .stroke(Stroke::new(
+            1.0,
+            Pal::mix(pal.line, accent, if pal.dark { 0.30 } else { 0.18 }),
+        ))
+        .corner_radius(18)
         .inner_margin(Margin::same(0))
         .show(ui, |ui| {
             ui.set_width(width);
-            // 顶部强调线
+            // 顶部 2px 渐变强调线（参考页 .md-live::before）
             let top = ui.cursor().min;
-            ui.painter().rect_filled(
-                egui::Rect::from_min_size(top, Vec2::new(width, 2.0)),
-                CornerRadius {
-                    nw: 14,
-                    ne: 14,
-                    sw: 0,
-                    se: 0,
-                },
-                Pal::mix(accent, accent2, 0.45),
-            );
+                        let segs = 28;
+            let sw = width / segs as f32;
+            for k in 0..segs {
+                let t = (k as f32 + 0.5) / segs as f32;
+                let c = if t < 0.55 {
+                    Pal::mix(accent, accent2, t / 0.55).gamma_multiply(0.76)
+                } else {
+                    let u = ((t - 0.55) / 0.45).clamp(0.0, 1.0);
+                    Pal::mix(accent2, pal.paper, u).gamma_multiply(0.76 * (1.0 - u * 0.75))
+                };
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(
+                        egui::pos2(top.x + sw * k as f32, top.y),
+                        Vec2::new(sw + 0.5, 2.0),
+                    ),
+                    0.0,
+                    c,
+                );
+            }
 
             // ---------------- 头部 ----------------
-            Frame::new()
-                .inner_margin(Margin::symmetric(14, 10))
+            let head_slot = ui.painter().add(egui::Shape::Noop);
+            let head_resp = Frame::new()
+                .inner_margin(Margin {
+                    left: 14,
+                    right: 12,
+                    top: 11,
+                    bottom: 10,
+                })
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let (ir, _) = ui.allocate_exact_size(Vec2::new(28.0, 28.0), Sense::hover());
+                        ui.spacing_mut().item_spacing.x = 9.0;
+                        let (ir, _) = ui.allocate_exact_size(Vec2::new(30.0, 30.0), Sense::hover());
                         ui.painter().rect_filled(
                             ir,
-                            8.0,
-                            Pal::mix(pal.paper, accent, if pal.dark { 0.42 } else { 0.15 }),
+                            10.0,
+                            Pal::mix(accent, accent2, 0.45),
                         );
                         ui.painter().text(
                             ir.center(),
                             Align2::CENTER_CENTER,
                             glyph(&id),
-                            egui::FontId::proportional(14.0),
-                            accent2,
+                            egui::FontId::proportional(16.0),
+                            Color32::WHITE,
                         );
-                        ui.add_space(2.0);
-                        ui.vertical(|ui| {
+                        let kind = if id == "cus" {
+                            format!("自定义活表 · {} 个字段", st.spec.columns.len())
+                        } else if st.spec.extra_fields.is_empty() {
+                            "活表 · 动态数据块".to_string()
+                        } else {
+                            format!(
+                                "活表 · 动态数据块 · +{} 扩展字段",
+                                st.spec.extra_fields.len()
+                            )
+                        };
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
                             ui.label(
                                 RichText::new(st.spec.display_title())
-                                    .size(14.0)
+                                    .size(13.5)
                                     .strong()
                                     .color(pal.ink),
                             );
-                            let kind = if id == "cus" {
-                                format!("自定义活表 · {} 个字段", st.spec.columns.len())
-                            } else if st.spec.extra_fields.is_empty() {
-                                "活表 · 动态数据块".to_string()
-                            } else {
-                                format!(
-                                    "活表 · 动态数据块 · +{} 扩展字段",
-                                    st.spec.extra_fields.len()
-                                )
-                            };
-                            ui.label(RichText::new(kind).size(10.0).color(pal.faint));
+                            ui.label(RichText::new(kind).size(10.0).strong().color(pal.faint));
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             // 移除
@@ -139,11 +195,12 @@ pub fn render_block(ui: &mut egui::Ui, theme: &Theme, idx: usize, code: &str) ->
                             // 新增
                             let add = ui.add(
                                 egui::Button::new(
-                                    RichText::new("＋ 新增").size(11.0).strong().color(accent),
+                                    RichText::new("＋ 新增").size(11.5).strong().color(accent),
                                 )
-                                .fill(Pal::mix(pal.paper, accent, 0.10))
-                                .corner_radius(8)
-                                .min_size(Vec2::new(62.0, 26.0)),
+                                .fill(Pal::mix(pal.paper, accent, 0.08))
+                                .stroke(Stroke::new(1.0, Pal::mix(pal.line, accent, 0.22)))
+                                .corner_radius(9)
+                                .min_size(Vec2::new(68.0, 29.0)),
                             );
                             if add.clicked() {
                                 let rec = default_record(&st.spec);
@@ -155,83 +212,126 @@ pub fn render_block(ui: &mut egui::Ui, theme: &Theme, idx: usize, code: &str) ->
                                 ui.add_space(2.0);
                                 let b = ui.add(
                                     egui::Button::new(
-                                        RichText::new("字段").size(11.0).color(pal.soft),
+                                        RichText::new("⚙ 字段").size(11.5).strong().color(pal.soft),
                                     )
-                                    .fill(pal.pill)
-                                    .corner_radius(8)
-                                    .min_size(Vec2::new(46.0, 26.0)),
+                                    .fill(pal.paper)
+                                    .stroke(Stroke::new(1.0, Pal::mix(pal.line, accent, 0.20)))
+                                    .corner_radius(9)
+                                    .min_size(Vec2::new(58.0, 29.0)),
                                 );
-                                b.on_hover_text(
-                                    "编辑表头字段、类型与计算列（在源码中修改 columns）",
-                                );
+                                if b.on_hover_text("编辑表头字段、类型与计算列").clicked() {
+                                    st.schema = Some(SchemaDraft::from_spec(&st.spec));
+                                }
                             }
-                            ui.add_space(6.0);
-                            // 可编辑条数
+                            ui.add_space(5.0);
+                            // 可编辑条数（参考页 .lt-sample：纯文字、等宽数字）
+                            ui.label(
+                                RichText::new(format!("可编辑 · {} 条", st.spec.rows.len()))
+                                    .size(10.5)
+                                    .strong()
+                                    .color(pal.faint),
+                            );
+                            // LIVE 胶囊
+                            let live_fg = if pal.dark {
+                                Color32::from_rgb(196, 181, 253)
+                            } else {
+                                Color32::from_rgb(109, 40, 217)
+                            };
                             Frame::new()
-                                .fill(pal.card)
-                                .corner_radius(7)
-                                .inner_margin(Margin::symmetric(8, 4))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "可编辑 · {} 条",
-                                            st.spec.rows.len()
-                                        ))
-                                        .size(10.0)
-                                        .color(pal.soft),
-                                    );
-                                });
-                            // LIVE
-                            Frame::new()
-                                .fill(Pal::mix(pal.paper, accent, 0.10))
-                                .stroke(Stroke::new(1.0, Pal::mix(pal.line, accent, 0.3)))
+                                .fill(if pal.dark {
+                                    Color32::from_rgba_unmultiplied(139, 92, 246, 41)
+                                } else {
+                                    Color32::from_rgba_unmultiplied(124, 58, 237, 26)
+                                })
+                                .stroke(Stroke::new(
+                                    1.0,
+                                    if pal.dark {
+                                        Color32::from_rgba_unmultiplied(167, 139, 250, 61)
+                                    } else {
+                                        Color32::from_rgba_unmultiplied(124, 58, 237, 46)
+                                    },
+                                ))
                                 .corner_radius(99)
-                                .inner_margin(Margin::symmetric(8, 3))
+                                .inner_margin(Margin::symmetric(8, 2))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 5.0;
                                         let (dr, _) = ui.allocate_exact_size(
-                                            Vec2::new(6.0, 6.0),
+                                            Vec2::new(5.0, 5.0),
                                             Sense::hover(),
                                         );
-                                        ui.painter().circle_filled(dr.center(), 2.5, accent);
+                                        ui.painter().circle_filled(
+                                            dr.center(),
+                                            2.5,
+                                            Color32::from_rgb(139, 92, 246),
+                                        );
                                         ui.label(
                                             RichText::new("LIVE")
                                                 .size(9.0)
                                                 .strong()
-                                                .color(if pal.dark { accent2 } else { accent }),
+                                                .color(live_fg),
                                         );
                                     });
                                 });
                         });
                     });
                 });
+            let hr = head_resp.response.rect;
+            let hsegs = 24;
+            let hsw = hr.width() / hsegs as f32;
+            let mut grad: Vec<egui::Shape> = Vec::with_capacity(hsegs);
+            let base_tint = Pal::mix(pal.paper, accent, if pal.dark { 0.12 } else { 0.065 });
+            for k in 0..hsegs {
+                let t = (k as f32 + 0.5) / hsegs as f32;
+                let c = if t < 0.68 {
+                    base_tint
+                } else {
+                    let u = ((t - 0.68) / 0.32).clamp(0.0, 1.0);
+                    Pal::mix(base_tint, pal.paper, u)
+                };
+                grad.push(egui::Shape::rect_filled(
+                    egui::Rect::from_min_size(
+                        egui::pos2(hr.left() + hsw * k as f32, hr.top()),
+                        Vec2::new(hsw + 0.5, hr.height()),
+                    ),
+                    0.0,
+                    c,
+                ));
+            }
+            ui.painter().set(head_slot, egui::Shape::Vec(grad));
             sep(ui, pal.line);
 
             // ---------------- 主体 ----------------
             Frame::new()
-                .inner_margin(Margin::symmetric(14, 11))
+                .inner_margin(Margin {
+                    left: 13,
+                    right: 13,
+                    top: 11,
+                    bottom: 10,
+                })
                 .show(ui, |ui| {
-                    ui.set_width(width - 28.0);
+                    ui.set_width(width - 26.0);
                     // 搜索栏
-                    let inner_w = width - 28.0;
+                    let inner_w = width - 26.0;
                     let placeholder = search_placeholder(&id);
                     ui.horizontal(|ui| {
                         Frame::new()
                             .fill(pal.card)
                             .stroke(Stroke::new(1.0, pal.line))
                             .corner_radius(9)
-                            .inner_margin(Margin::symmetric(8, 4))
+                            .inner_margin(Margin::symmetric(10, 5))
                             .show(ui, |ui| {
                                 ui.set_width((inner_w - 150.0).max(160.0));
+                                ui.set_min_height(22.0);
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new("⌕").size(12.0).color(pal.faint));
+                                    ui.label(RichText::new("⌕").size(13.0).color(pal.faint));
                                     ui.add(
                                         egui::TextEdit::singleline(&mut st.search)
-                                            .hint_text(placeholder)
+                                            .hint_text(RichText::new(placeholder).size(12.0).color(pal.faint))
                                             .frame(egui::Frame::NONE)
                                             .desired_width(f32::INFINITY)
                                             .text_color(pal.ink)
-                                            .font(egui::FontId::proportional(11.0)),
+                                            .font(egui::FontId::proportional(12.0)),
                                     );
                                 });
                             });
@@ -342,19 +442,25 @@ pub fn render_block(ui: &mut egui::Ui, theme: &Theme, idx: usize, code: &str) ->
                         }
                     });
                     ui.add_space(6.0);
+                    sep(ui, Pal::mix(pal.line, accent, 0.08));
+                    ui.add_space(4.0);
                     // 底部
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("✦").size(10.0).color(accent));
-                        ui.label(RichText::new(foot_hint(&id)).size(10.0).color(pal.faint));
+                        ui.label(RichText::new("✦").size(11.0).color(accent));
+                        ui.label(RichText::new(foot_hint(&id)).size(10.5).color(pal.faint));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if id == "dev" {
                                 let b = ui.add(
                                     egui::Button::new(
-                                        RichText::new("刷新负载").size(10.0).color(pal.soft),
+                                        RichText::new("↻ 刷新负载")
+                                            .size(10.5)
+                                            .strong()
+                                            .color(accent),
                                     )
-                                    .fill(pal.card)
-                                    .stroke(Stroke::new(1.0, pal.line))
-                                    .corner_radius(7),
+                                    .fill(Pal::mix(pal.paper, accent, 0.06))
+                                    .stroke(Stroke::new(1.0, Pal::mix(pal.line, accent, 0.16)))
+                                    .corner_radius(8)
+                                    .min_size(Vec2::new(88.0, 25.0)),
                                 );
                                 if b.clicked() {
                                     let seed = ui.input(|i| i.time).to_bits();
@@ -387,11 +493,15 @@ pub fn render_block(ui: &mut egui::Ui, theme: &Theme, idx: usize, code: &str) ->
                                 };
                                 let b = ui.add(
                                     egui::Button::new(
-                                        RichText::new(label).size(10.0).color(pal.soft),
+                                        RichText::new(label)
+                                            .size(10.5)
+                                            .strong()
+                                            .color(accent),
                                     )
-                                    .fill(pal.card)
-                                    .stroke(Stroke::new(1.0, pal.line))
-                                    .corner_radius(7),
+                                    .fill(Pal::mix(pal.paper, accent, 0.06))
+                                    .stroke(Stroke::new(1.0, Pal::mix(pal.line, accent, 0.16)))
+                                    .corner_radius(8)
+                                    .min_size(Vec2::new(84.0, 25.0)),
                                 );
                                 if b.clicked() {
                                     st.expanded = !st.expanded;
@@ -400,7 +510,23 @@ pub fn render_block(ui: &mut egui::Ui, theme: &Theme, idx: usize, code: &str) ->
                         });
                     });
                 });
-        });
+        })
+        .response
+        .rect;
+
+    if let Some(mut draft) = st.schema.take() {
+        let ctx = ui.ctx().clone();
+        match show_schema_editor(&ctx, &mut draft, &pal) {
+            SchemaAction::Cancel => {}
+            SchemaAction::Stay => {
+                st.schema = Some(draft);
+            }
+            SchemaAction::Apply => {
+                apply_schema_draft(&mut st.spec, &draft);
+                dirty = true;
+            }
+        }
+    }
 
     let source = if dirty {
         let src = st.spec.to_document();
@@ -411,7 +537,345 @@ pub fn render_block(ui: &mut egui::Ui, theme: &Theme, idx: usize, code: &str) ->
         None
     };
     ui.data_mut(|d| d.insert_temp(temp_id, st));
-    BlockOutcome { source, remove }
+    BlockOutcome {
+        source,
+        remove,
+        rect: card_rect,
+    }
+}
+
+enum SchemaAction {
+    Stay,
+    Cancel,
+    Apply,
+}
+
+fn schema_type_label(ty: &str) -> &'static str {
+    match ty {
+        "number" => "浮点数",
+        "date" => "日期",
+        "bool" => "布尔",
+        "calc" => "计算列",
+        _ => "字符串",
+    }
+}
+
+fn schema_type_color(ty: &str) -> Color32 {
+    match ty {
+        "number" => Color32::from_rgb(126, 34, 206),
+        "date" => Color32::from_rgb(147, 51, 234),
+        "bool" => Color32::from_rgb(124, 58, 237),
+        "calc" => Color32::from_rgb(162, 28, 175),
+        _ => Color32::from_rgb(107, 33, 168),
+    }
+}
+
+fn schema_default(ty: &str) -> Value {
+    match ty {
+        "number" => Value::from(0),
+        "bool" => Value::Bool(false),
+        "date" => Value::String("2026-12-24".into()),
+        _ => Value::String(String::new()),
+    }
+}
+
+fn apply_schema_draft(spec: &mut TableSpec, draft: &SchemaDraft) {
+    let title = draft.title.trim().to_string();
+    spec.title = title;
+    let new_cols: Vec<Column> = draft
+        .fields
+        .iter()
+        .map(|c| Column {
+            key: c.key.clone(),
+            label: c.label.trim().to_string(),
+            ty: c.ty.clone(),
+            formula: if c.ty == "calc" {
+                c.formula.trim().to_string()
+            } else {
+                String::new()
+            },
+        })
+        .collect();
+    let old_keys: Vec<String> = spec.columns.iter().map(|c| c.key.clone()).collect();
+    let new_keys: Vec<String> = new_cols.iter().map(|c| c.key.clone()).collect();
+    for row in spec.rows.iter_mut() {
+        for old in &old_keys {
+            if !new_keys.contains(old) {
+                row.remove(old);
+            }
+        }
+        for c in &new_cols {
+            if c.ty == "calc" {
+                row.remove(&c.key);
+                continue;
+            }
+            let cur = row.get(&c.key).cloned();
+            let val = match (c.ty.as_str(), cur) {
+                (_, None) => schema_default(&c.ty),
+                ("number", Some(Value::Number(n))) => Value::Number(n),
+                ("number", Some(v)) => Value::from(
+                    v.as_str()
+                        .and_then(|s| s.trim().parse::<f64>().ok())
+                        .unwrap_or(0.0),
+                ),
+                ("bool", Some(Value::Bool(b))) => Value::Bool(b),
+                ("bool", Some(v)) => Value::Bool(matches!(
+                    v.as_str().map(|s| s.trim()).unwrap_or(""),
+                    "true" | "1" | "是"
+                )),
+                ("text" | "date", Some(Value::String(s))) => Value::String(s),
+                (_, Some(Value::String(s))) => Value::String(s),
+                (_, Some(v)) => Value::String(v.to_string()),
+            };
+            row.insert(c.key.clone(), val);
+        }
+    }
+    spec.columns = new_cols;
+}
+
+fn show_schema_editor(ctx: &egui::Context, draft: &mut SchemaDraft, pal: &Pal) -> SchemaAction {
+    let mut action = SchemaAction::Stay;
+    let accent = Color32::from_rgb(124, 58, 237);
+    let frame = Frame::NONE
+        .fill(pal.paper)
+        .stroke(Stroke::new(1.0, Pal::mix(pal.line, accent, 0.24)))
+        .corner_radius(18)
+        .inner_margin(Margin::same(20))
+        .shadow(egui::Shadow {
+            offset: [0, 18],
+            blur: 46,
+            spread: 0,
+            color: Color32::from_black_alpha(if pal.dark { 120 } else { 46 }),
+        });
+    egui::Window::new("live_schema_editor")
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .fixed_size(Vec2::new(580.0, 530.0))
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("编辑字段").size(17.0).strong().color(pal.ink));
+                ui.label(RichText::new("CUSTOM LIVE TABLE").size(9.5).strong().color(pal.faint));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("✕").size(14.0).color(pal.soft))
+                                .frame(false),
+                        )
+                        .clicked()
+                    {
+                        action = SchemaAction::Cancel;
+                    }
+                });
+            });
+            ui.label(
+                RichText::new("自由定义表头字段、类型与计算列，保存后立即同步到表格")
+                    .size(11.0)
+                    .color(pal.faint),
+            );
+            ui.add_space(12.0);
+            ui.label(RichText::new("表格标题").size(11.5).strong().color(pal.soft));
+            ui.add_space(4.0);
+            Frame::new()
+                .fill(pal.card)
+                .stroke(Stroke::new(1.0, pal.line))
+                .corner_radius(9)
+                .inner_margin(Margin::symmetric(8, 5))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut draft.title)
+                            .hint_text("例如：预算管理")
+                            .frame(Frame::NONE)
+                            .desired_width(f32::INFINITY)
+                            .text_color(pal.ink)
+                            .font(egui::FontId::proportional(13.0)),
+                    );
+                });
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("字段").size(11.5).strong().color(pal.ink));
+                ui.label(
+                    RichText::new(format!(
+                        "{} 个 · 计算列可引用其他字段，如 {{预算}} - {{支出}}",
+                        draft.fields.len()
+                    ))
+                    .size(10.0)
+                    .color(pal.faint),
+                );
+            });
+            ui.add_space(6.0);
+            let mut remove_idx: Option<usize> = None;
+            let total_fields = draft.fields.len();
+            egui::ScrollArea::vertical()
+                .max_height(250.0)
+                .show(ui, |ui| {
+                    for (i, f) in draft.fields.iter_mut().enumerate() {
+                        Frame::new()
+                            .fill(pal.card)
+                            .stroke(Stroke::new(1.0, pal.line))
+                            .corner_radius(10)
+                            .inner_margin(Margin::symmetric(8, 7))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("{}", i + 1))
+                                            .size(10.0)
+                                            .strong()
+                                            .color(pal.faint),
+                                    );
+                                    Frame::new()
+                                        .fill(pal.paper)
+                                        .stroke(Stroke::new(1.0, pal.line))
+                                        .corner_radius(7)
+                                        .inner_margin(Margin::symmetric(6, 4))
+                                        .show(ui, |ui| {
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut f.label)
+                                                    .hint_text("字段名")
+                                                    .frame(Frame::NONE)
+                                                    .desired_width(122.0)
+                                                    .text_color(pal.ink)
+                                                    .font(egui::FontId::proportional(12.5)),
+                                            );
+                                        });
+                                    let ty_color = schema_type_color(&f.ty);
+                                    egui::ComboBox::from_id_salt(("schema_ty", i))
+                                        .width(88.0)
+                                        .selected_text(
+                                            RichText::new(schema_type_label(&f.ty))
+                                                .size(12.0)
+                                                .strong()
+                                                .color(ty_color),
+                                        )
+                                        .show_ui(ui, |ui| {
+                                            for (tid, tlabel) in [
+                                                ("text", "字符串"),
+                                                ("number", "浮点数"),
+                                                ("date", "日期"),
+                                                ("bool", "布尔"),
+                                                ("calc", "计算列"),
+                                            ] {
+                                                if ui
+                                                    .selectable_label(
+                                                        f.ty == tid,
+                                                        RichText::new(tlabel).size(12.0),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    f.ty = tid.to_string();
+                                                }
+                                            }
+                                        });
+                                    if f.ty == "calc" {
+                                        Frame::new()
+                                            .fill(pal.paper)
+                                            .stroke(Stroke::new(1.0, pal.line))
+                                            .corner_radius(7)
+                                            .inner_margin(Margin::symmetric(6, 4))
+                                            .show(ui, |ui| {
+                                                ui.add(
+                                                    egui::TextEdit::singleline(&mut f.formula)
+                                                        .hint_text("{字段} + 1")
+                                                        .frame(Frame::NONE)
+                                                        .desired_width(150.0)
+                                                        .text_color(pal.ink)
+                                                        .font(egui::FontId::monospace(12.0)),
+                                                );
+                                            });
+                                    } else {
+                                        ui.add_space(170.0);
+                                    }
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let can_del = total_fields > 1;
+                                        if ui
+                                            .add_enabled(
+                                                can_del,
+                                                egui::Button::new(
+                                                    RichText::new("✕").size(12.0).color(
+                                                        if can_del {
+                                                            pal.faint
+                                                        } else {
+                                                            Pal::mix(pal.faint, pal.paper, 0.6)
+                                                        },
+                                                    ),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .clicked()
+                                        {
+                                            remove_idx = Some(i);
+                                        }
+                                    });
+                                });
+                            });
+                        ui.add_space(5.0);
+                    }
+                });
+            if let Some(i) = remove_idx {
+                if draft.fields.len() > 1 && i < draft.fields.len() {
+                    draft.fields.remove(i);
+                }
+            }
+            if draft.fields.len() < 12 {
+                let add = ui.add(
+                    egui::Button::new(RichText::new("＋ 添加字段").size(12.0).strong().color(accent))
+                        .fill(Pal::mix(pal.paper, accent, 0.08))
+                        .stroke(Stroke::new(1.0, Pal::mix(pal.paper, accent, 0.20)))
+                        .corner_radius(9)
+                        .min_size(Vec2::new(108.0, 30.0)),
+                );
+                if add.clicked() {
+                    let key = draft.next_key();
+                    draft.fields.push(Column {
+                        key,
+                        label: format!("字段 {}", draft.fields.len() + 1),
+                        ty: "text".into(),
+                        formula: String::new(),
+                    });
+                }
+            }
+            if !draft.errors.is_empty() {
+                ui.add_space(6.0);
+                for e in &draft.errors {
+                    ui.label(RichText::new(format!("• {e}")).size(11.0).color(Color32::from_rgb(225, 29, 72)));
+                }
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let save = ui.add(
+                        egui::Button::new(
+                            RichText::new("保存字段").size(12.5).strong().color(Color32::WHITE),
+                        )
+                        .fill(accent)
+                        .corner_radius(9)
+                        .min_size(Vec2::new(92.0, 34.0)),
+                    );
+                    if save.clicked() {
+                        let errs = validate_schema(&draft.title, &draft.fields);
+                        if errs.is_empty() {
+                            action = SchemaAction::Apply;
+                        } else {
+                            draft.errors = errs;
+                        }
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("取消").size(12.0).color(pal.soft))
+                                .fill(pal.pill)
+                                .corner_radius(9)
+                                .min_size(Vec2::new(64.0, 34.0)),
+                        )
+                        .clicked()
+                    {
+                        action = SchemaAction::Cancel;
+                    }
+                });
+            });
+        });
+    action
 }
 
 fn glyph(id: &str) -> &'static str {
@@ -1178,18 +1642,6 @@ fn servings_bar(ui: &mut egui::Ui, spec: &mut TableSpec, pal: &Pal, accent: Colo
         });
 }
 
-fn grid_weights(id: &str) -> Vec<f32> {
-    match id {
-        "task" => vec![2.4, 0.9, 0.65, 0.8, 0.25],
-        "fin" => vec![0.75, 0.85, 1.8, 1.0, 0.25],
-        "fit" => vec![2.2, 0.75, 0.9, 0.25],
-        "wl" => vec![2.0, 0.75, 0.7, 0.8, 0.25],
-        "dev" => vec![2.0, 0.8, 1.6, 0.25],
-        "cfg" => vec![2.0, 0.85, 0.75, 0.25],
-        "rct" => vec![1.8, 0.7, 0.85, 0.9, 0.25],
-        _ => Vec::new(),
-    }
-}
 
 fn cell_widths(id: &str, spec: &TableSpec, table_w: f32) -> Vec<f32> {
     if id == "cus" {
@@ -1197,17 +1649,17 @@ fn cell_widths(id: &str, spec: &TableSpec, table_w: f32) -> Vec<f32> {
             .columns
             .iter()
             .map(|c| match c.ty.as_str() {
-                "number" => 58.0,
-                "date" => 88.0,
-                "bool" => 46.0,
-                "calc" => 68.0,
-                _ => 112.0,
+                "number" => 68.0,
+                "date" => 96.0,
+                "bool" => 54.0,
+                "calc" => 78.0,
+                _ => 124.0,
             })
             .collect();
-        ws.push(24.0);
+        ws.push(28.0);
         let sum: f32 = ws.iter().sum::<f32>() + 8.0 * (ws.len().saturating_sub(1)) as f32;
-        if sum < table_w {
-            let extra = table_w - sum;
+        if sum < table_w - 22.0 {
+            let extra = table_w - 22.0 - sum;
             if let Some(first) = spec.columns.iter().position(|c| c.ty == "text") {
                 ws[first] += extra;
             } else {
@@ -1216,16 +1668,66 @@ fn cell_widths(id: &str, spec: &TableSpec, table_w: f32) -> Vec<f32> {
         }
         return ws;
     }
-    let weights = grid_weights(id);
-    let sum: f32 = weights.iter().sum();
-    let gaps = 8.0 * (weights.len().saturating_sub(1)) as f32;
-    let avail = (table_w - 22.0 - gaps).max(120.0);
-    weights
-        .iter()
-        .map(|w| (avail * w / sum).max(20.0))
-        .collect()
+    // 参考页 .lt-grid-* 的固定列宽：第一列自适应，其余固定宽度，末列为删除按钮。
+    let extras = spec.extra_fields.len();
+    let ncols = match id {
+        "task" => 4,
+        "fin" | "wl" | "rct" => 4,
+        "fit" | "dev" | "cfg" => 3,
+        _ => 1,
+    };
+    let gap = 8.0;
+    let total_cols = ncols + extras + 1;
+    let gaps = gap * (total_cols.saturating_sub(1)) as f32;
+    let avail = (table_w - 22.0 - gaps).max(140.0);
+    let fixed_without_flex: f32 = match id {
+        "task" => 54.0 + 54.0 + 68.0,
+        "fin" => 92.0 + 78.0 + 88.0,
+        "fit" => 76.0 + 82.0,
+        "wl" => 74.0 + 68.0 + 82.0,
+        "dev" => 78.0 + 176.0,
+        "cfg" => 84.0 + 82.0,
+        "rct" => 46.0 + 76.0 + 86.0,
+        _ => 0.0,
+    };
+    let extra_w = if extras > 0 {
+        let desired = 118.0 * extras as f32;
+        desired.min((avail - fixed_without_flex - 28.0 - 140.0).max(92.0 * extras as f32))
+    } else {
+        0.0
+    };
+    let flex = (avail - fixed_without_flex - extra_w - 28.0).max(120.0);
+    let mut out: Vec<f32> = Vec::new();
+    match id {
+        "task" => out.extend([flex, 54.0, 54.0, 68.0]),
+        "fin" => out.extend([92.0, 78.0, flex, 88.0]),
+        "fit" => out.extend([flex, 76.0, 82.0]),
+        "wl" => out.extend([flex, 74.0, 68.0, 82.0]),
+        "dev" => out.extend([flex, 78.0, 176.0]),
+        "cfg" => out.extend([flex, 84.0, 82.0]),
+        "rct" => out.extend([flex, 46.0, 76.0, 86.0]),
+        _ => out.push(flex),
+    }
+    for k in 0..extras {
+        let base = extra_w / extras as f32;
+        out.push(if k + 1 == extras {
+            extra_w - base * (extras - 1) as f32
+        } else {
+            base
+        });
+    }
+    out.push(28.0);
+    // 窄窗口兜底：整体等比缩小，避免列溢出卡片。
+    let sum: f32 = out.iter().sum::<f32>() + gaps;
+    let limit = (table_w - 22.0).max(120.0);
+    if sum > limit && sum > 0.0 {
+        let k = limit / sum;
+        for w in out.iter_mut() {
+            *w *= k;
+        }
+    }
+    out
 }
-
 fn table_frame(
     ui: &mut egui::Ui,
     st: &mut BlockState,
@@ -1310,13 +1812,20 @@ fn table_frame(
                         _ => vec![],
                     }
                 };
+                let mut heads = heads;
+                if id != "cus" && !st.spec.extra_fields.is_empty() {
+                    let del_pos = heads.len().saturating_sub(1);
+                    for f in &st.spec.extra_fields {
+                        heads.insert(del_pos, format!("◇ {}", f.label));
+                    }
+                }
                 for (i, h) in heads.iter().enumerate() {
                     let w = widths.get(i).copied().unwrap_or(60.0);
                     ui.allocate_ui_with_layout(
-                        Vec2::new(w, 26.0),
+                        Vec2::new(w, 34.0),
                         Layout::left_to_right(Align::Center),
                         |ui| {
-                            ui.label(RichText::new(h).size(9.5).strong().color(pal.faint));
+                            ui.label(RichText::new(h).size(11.0).strong().color(pal.faint));
                         },
                     );
                 }
@@ -1341,7 +1850,8 @@ fn table_frame(
                 } else {
                     HashMap::new()
                 };
-                ui.horizontal(|ui| {
+                let row_slot = ui.painter().add(egui::Shape::Noop);
+                let row_out = ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     match id.as_str() {
                         "task" => row_task(
@@ -1426,7 +1936,32 @@ fn table_frame(
                             &mut toggle_cell,
                         ),
                     }
+                    let n_extra = st.spec.extra_fields.len();
+                    if id != "cus" && n_extra > 0 {
+                        let ex_start = widths.len().saturating_sub(1 + n_extra);
+                        row_extra(
+                            ui,
+                            &mut st.spec,
+                            i,
+                            &widths[ex_start..ex_start + n_extra],
+                            pal,
+                            dirty,
+                        );
+                    }
                 });
+                if row_out.response.hovered() {
+                    let rr = row_out.response.rect.expand2(Vec2::new(6.0, 0.0));
+                    ui.painter().set(
+                        row_slot,
+                        egui::epaint::RectShape::new(
+                            rr,
+                            6.0,
+                            Pal::mix(pal.paper, *accent, if pal.dark { 0.07 } else { 0.04 }),
+                            Stroke::NONE,
+                            egui::StrokeKind::Inside,
+                        ),
+                    );
+                }
                 sep(ui, Pal::mix(pal.line, pal.paper, 0.35));
             }
             if st.spec.rows.is_empty() {
@@ -1444,9 +1979,23 @@ fn table_frame(
                 ui.vertical_centered(|ui| {
                     ui.label(
                         RichText::new("没有找到匹配的记录，换个关键词试试")
-                            .size(11.0)
+                            .size(12.0)
                             .color(pal.faint),
                     );
+                    ui.add_space(6.0);
+                    let clear = ui.add(
+                        egui::Button::new(
+                            RichText::new("清除筛选").size(11.0).strong().color(*accent),
+                        )
+                        .fill(Pal::mix(pal.paper, *accent, 0.06))
+                        .stroke(Stroke::new(1.0, Pal::mix(pal.line, *accent, 0.24)))
+                        .corner_radius(8)
+                        .min_size(Vec2::new(74.0, 25.0)),
+                    );
+                    if clear.clicked() {
+                        st.search.clear();
+                        st.filter.clear();
+                    }
                 });
                 ui.add_space(18.0);
             }
@@ -1479,53 +2028,301 @@ fn text_inp(
     pal: &Pal,
     mono: bool,
 ) -> bool {
+    let slot = ui.painter().add(egui::Shape::Noop);
     let mut te = egui::TextEdit::singleline(val)
-        .hint_text(RichText::new(hint).size(10.5).color(pal.faint))
+        .hint_text(RichText::new(hint).size(12.0).color(pal.faint))
         .frame(egui::Frame::NONE)
-        .desired_width(w)
+        .desired_width(w.max(24.0))
         .text_color(pal.ink)
         .font(if mono {
-            egui::FontId::monospace(10.5)
+            egui::FontId::monospace(12.5)
         } else {
-            egui::FontId::proportional(11.0)
+            egui::FontId::proportional(13.0)
         });
-    te = te.margin(Margin::symmetric(2, 2));
-    ui.add(te).changed()
-}
-
-fn pill(ui: &mut egui::Ui, val: &str, tone: &str, cat_color: Option<Color32>, pal: &Pal) -> bool {
-    let (fg, bg) = if let Some(c) = cat_color {
-        (c, Pal::mix(pal.paper, c, if pal.dark { 0.3 } else { 0.14 }))
+    te = te.margin(Margin::symmetric(6, 5));
+    let resp = ui.add(te);
+    let rect = resp.rect;
+    let fill = if resp.has_focus() {
+        pal.paper
+    } else if resp.hovered() {
+        Pal::mix(pal.paper, pal.accent, if pal.dark { 0.07 } else { 0.045 })
     } else {
-        tone_color(tone, pal.dark)
+        Color32::TRANSPARENT
     };
-    let r = ui.add(
-        egui::Button::new(
-            RichText::new(format!("{} ▾", val))
-                .size(10.5)
-                .strong()
-                .color(fg),
-        )
-        .fill(bg)
-        .stroke(Stroke::NONE)
-        .corner_radius(7)
-        .min_size(Vec2::new(44.0, 22.0)),
+    let stroke = if resp.has_focus() {
+        Stroke::new(1.0, pal.accent)
+    } else if resp.hovered() {
+        Stroke::new(1.0, Pal::mix(pal.line, pal.accent, 0.18))
+    } else {
+        Stroke::NONE
+    };
+    if resp.has_focus() {
+        let glow = rect.expand(1.5);
+        ui.painter().rect_stroke(
+            glow,
+            8.0,
+            Stroke::new(2.0, pal.accent.gamma_multiply(if pal.dark { 0.30 } else { 0.15 })),
+            egui::StrokeKind::Outside,
+        );
+    }
+    ui.painter().set(
+        slot,
+        egui::epaint::RectShape::new(rect, 7.0, fill, stroke, egui::StrokeKind::Inside),
     );
-    r.clicked()
+    resp.changed()
 }
+fn pill_select(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    val: &str,
+    opts: &[&str],
+    tone: &str,
+    cat_color: Option<Color32>,
+    width: f32,
+    pal: &Pal,
+) -> Option<String> {
+    let (fg, bg, border) = if let Some(c) = cat_color {
+        (
+            pal.soft,
+            Pal::mix(pal.paper, c, if pal.dark { 0.16 } else { 0.10 }),
+            Pal::mix(pal.paper, c, if pal.dark { 0.24 } else { 0.17 }),
+        )
+    } else {
+        let (fg, bg) = tone_color(tone, pal.dark);
+        let k = if pal.dark { 0.30 } else { 0.18 };
+        (fg, bg, Pal::mix(pal.paper, fg, k))
+    };
+    let w = width.max(48.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
+    let open_key = egui::Id::unique("markd_lt_open_pill");
+    let mut open = ui
+        .data(|d| d.get_temp::<Option<egui::Id>>(open_key))
+        .flatten()
+        == Some(id);
+    if resp.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(open_key, if open { Some(id) } else { None }));
+    }
+    let hovered = resp.hovered();
+    let fill = if hovered {
+        Pal::mix(bg, pal.paper, 0.05)
+    } else {
+        bg
+    };
+    ui.painter().rect(
+        rect,
+        8.0,
+        fill,
+        Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    let mut text_rect = rect;
+    if let Some(c) = cat_color {
+        let dot = egui::Pos2::new(rect.left() + 9.0, rect.center().y);
+        ui.painter().circle_filled(dot, if pal.dark { 3.0 } else { 2.5 }, c);
+        text_rect.min.x += 14.0;
+    }
+    let text_pos = egui::Pos2::new(text_rect.center().x, rect.center().y);
+    ui.painter().text(
+        text_pos,
+        Align2::CENTER_CENTER,
+        val,
+        egui::FontId::proportional(11.5),
+        fg,
+    );
+    // 右侧下拉小箭头（与参考页 .lt-pill::after 同形）
+    let ax = rect.right() - 8.0;
+    let ay = rect.center().y;
+    ui.painter().line_segment(
+        [egui::pos2(ax - 3.0, ay - 1.2), egui::pos2(ax, ay + 1.8)],
+        Stroke::new(1.5, fg.gamma_multiply(0.65)),
+    );
+    ui.painter().line_segment(
+        [egui::pos2(ax + 3.0, ay - 1.2), egui::pos2(ax, ay + 1.8)],
+        Stroke::new(1.5, fg.gamma_multiply(0.65)),
+    );
 
-fn cycle_str(cur: &str, opts: &[&str]) -> String {
-    let idx = opts.iter().position(|o| *o == cur).unwrap_or(0);
-    opts[(idx + 1) % opts.len()].to_string()
+    let mut chosen: Option<String> = None;
+    if open {
+        let popup_w = w.max(88.0);
+        let pos = egui::pos2(rect.left(), rect.bottom() + 4.0);
+        let ctx = ui.ctx().clone();
+        let area = egui::Area::new(id.with("popup"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(&ctx, |ui| {
+                let frame = Frame::new()
+                    .fill(pal.paper)
+                    .stroke(Stroke::new(1.0, Pal::mix(pal.line, pal.accent, 0.35)))
+                    .corner_radius(10)
+                    .inner_margin(Margin::same(4))
+                    .shadow(egui::Shadow {
+                        offset: [0, 8],
+                        blur: 18,
+                        spread: 0,
+                        color: Color32::from_black_alpha(if pal.dark { 90 } else { 38 }),
+                    });
+                frame.show(ui, |ui| {
+                    ui.set_width(popup_w);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for opt in opts {
+                        let selected = *opt == val;
+                        let (r, rr) = ui.allocate_exact_size(
+                            Vec2::new(popup_w, 26.0),
+                            Sense::click(),
+                        );
+                        let hov = rr.hovered();
+                        if selected || hov {
+                            ui.painter().rect_filled(
+                                r,
+                                7.0,
+                                if selected {
+                                    Pal::mix(pal.paper, fg, if pal.dark { 0.22 } else { 0.12 })
+                                } else {
+                                    pal.card
+                                },
+                            );
+                        }
+                        let mut tx = r.left() + 10.0;
+                        if let Some(c) = cat_color {
+                            let dot = egui::Pos2::new(r.left() + 9.0, r.center().y);
+                            ui.painter().circle_filled(dot, 2.5, c);
+                            tx += 10.0;
+                        }
+                        ui.painter().text(
+                            egui::pos2(tx, r.center().y),
+                            Align2::LEFT_CENTER,
+                            *opt,
+                            egui::FontId::proportional(11.5),
+                            if selected { fg } else { pal.ink },
+                        );
+                        if selected {
+                            ui.painter().text(
+                                egui::pos2(r.right() - 9.0, r.center().y),
+                                Align2::RIGHT_CENTER,
+                                "✓",
+                                egui::FontId::proportional(10.0),
+                                fg,
+                            );
+                        }
+                        if rr.clicked() {
+                            chosen = Some((*opt).to_string());
+                        }
+                    }
+                });
+            });
+        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let clicked_out = ui.input(|i| i.pointer.any_click());
+        let ptr = ui.input(|i| i.pointer.interact_pos());
+        if chosen.is_none()
+            && (escape
+                || (clicked_out
+                    && !resp.clicked()
+                    && !area.response.rect.contains(ptr.unwrap_or(egui::Pos2::ZERO))))
+        {
+            ui.data_mut(|d| d.insert_temp(open_key, None::<egui::Id>));
+            ui.ctx().request_repaint();
+        } else if chosen.is_some() {
+            ui.data_mut(|d| d.insert_temp(open_key, None::<egui::Id>));
+        }
+    }
+    chosen
 }
 
 fn del_btn(ui: &mut egui::Ui, pal: &Pal) -> bool {
-    ui.add(
-        egui::Button::new(RichText::new("🗑").size(11.0).color(pal.faint))
-            .frame(false)
-            .min_size(Vec2::new(22.0, 22.0)),
-    )
-    .clicked()
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), Sense::click());
+    let hovered = resp.hovered();
+    if hovered {
+        ui.painter().rect_filled(
+            r,
+            8.0,
+            Color32::from_rgba_unmultiplied(244, 63, 94, if pal.dark { 34 } else { 26 }),
+        );
+    }
+    let col = if hovered {
+        Color32::from_rgb(225, 29, 72)
+    } else {
+        pal.faint.gamma_multiply(0.75)
+    };
+    let c = r.center();
+    let stroke = Stroke::new(1.35, col);
+    // 垃圾桶轮廓：盖子 + 桶身 + 两条竖线（对齐参考页 ltDelBtn 的 SVG）
+    ui.painter().line_segment(
+        [egui::pos2(c.x - 5.0, c.y - 4.0), egui::pos2(c.x + 5.0, c.y - 4.0)],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [egui::pos2(c.x - 2.0, c.y - 5.6), egui::pos2(c.x + 2.0, c.y - 5.6)],
+        stroke,
+    );
+    ui.painter().rect_stroke(
+        egui::Rect::from_min_max(
+            egui::pos2(c.x - 4.0, c.y - 2.4),
+            egui::pos2(c.x + 4.0, c.y + 5.4),
+        ),
+        1.6,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().line_segment(
+        [egui::pos2(c.x - 1.4, c.y - 0.4), egui::pos2(c.x - 1.4, c.y + 3.4)],
+        Stroke::new(1.2, col),
+    );
+    ui.painter().line_segment(
+        [egui::pos2(c.x + 1.4, c.y - 0.4), egui::pos2(c.x + 1.4, c.y + 3.4)],
+        Stroke::new(1.2, col),
+    );
+    resp.clicked()
+}
+fn row_extra(
+    ui: &mut egui::Ui,
+    spec: &mut TableSpec,
+    i: usize,
+    ws: &[f32],
+    pal: &Pal,
+    dirty: &mut bool,
+) {
+    let fields = spec.extra_fields.clone();
+    for (k, f) in fields.iter().enumerate() {
+        let w = ws.get(k).copied().unwrap_or(100.0);
+        match f.ty.as_str() {
+            "bool" => {
+                let on = spec.bool_field(spec.rows.get(i).unwrap_or(&Map::new()), &f.key);
+                cell(ui, w, 40.0, |ui| {
+                    let b = ui.add(
+                        egui::Button::new(
+                            RichText::new(if on { "是" } else { "否" })
+                                .size(12.0)
+                                .strong()
+                                .color(if on { Color32::WHITE } else { pal.faint }),
+                        )
+                        .fill(if on { pal.accent } else { pal.pill })
+                        .corner_radius(8)
+                        .min_size(Vec2::new(44.0, 26.0)),
+                    );
+                    if b.clicked() {
+                        spec.set_bool(i, &f.key, !on);
+                        *dirty = true;
+                    }
+                });
+            }
+            _ => {
+                let mut val = spec.str_field(spec.rows.get(i).unwrap_or(&Map::new()), &f.key);
+                let mut ch = false;
+                cell(ui, w, 40.0, |ui| {
+                    ch = text_inp(ui, &mut val, w - 8.0, &f.label, pal, f.ty == "date");
+                });
+                if ch {
+                    if f.ty == "number" {
+                        spec.set_num(i, &f.key, val.trim().parse::<f64>().unwrap_or(0.0));
+                    } else {
+                        spec.set_str(i, &f.key, val);
+                    }
+                    *dirty = true;
+                }
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1548,7 +2345,7 @@ fn row_task(
     let priority = spec.str_field(&spec.rows[i], "priority");
     let status = spec.str_field(&spec.rows[i], "status");
     let mut ch = false;
-    cell(ui, w[0], 40.0, |ui| {
+    cell(ui, w[0], 48.0, |ui| {
         ui.vertical(|ui| {
             ch |= text_inp(ui, &mut name, w[0] - 4.0, "任务名称", pal, false);
             ui.horizontal(|ui| {
@@ -1568,24 +2365,40 @@ fn row_task(
             });
         });
     });
-    cell(ui, w[1], 40.0, |ui| {
+    cell(ui, w[1], 48.0, |ui| {
         ch |= text_inp(ui, &mut user, w[1] - 4.0, "负责人", pal, false);
     });
-    cell(ui, w[2], 40.0, |ui| {
-        if pill(ui, &priority, prio_tone(&priority), None, pal) {
-            let nv = cycle_str(&priority, &TASK_PRIO);
+    cell(ui, w[2], 48.0, |ui| {
+        if let Some(nv) = pill_select(
+            ui,
+            ui.scope_id().with(("task_prio", i)),
+            &priority,
+            &TASK_PRIO,
+            prio_tone(&priority),
+            None,
+            w[2],
+            pal,
+        ) {
             spec.set_str(i, "priority", nv);
             *dirty = true;
         }
     });
-    cell(ui, w[3], 40.0, |ui| {
-        if pill(ui, &status, task_tone(&status), None, pal) {
-            let nv = cycle_str(&status, &TASK_STATUS);
+    cell(ui, w[3], 48.0, |ui| {
+        if let Some(nv) = pill_select(
+            ui,
+            ui.scope_id().with(("task_status", i)),
+            &status,
+            &TASK_STATUS,
+            task_tone(&status),
+            None,
+            w[3],
+            pal,
+        ) {
             spec.set_str(i, "status", nv);
             *dirty = true;
         }
     });
-    cell(ui, w[4], 40.0, |ui| {
+    cell(ui, w[4], 48.0, |ui| {
         if del_btn(ui, pal) {
             *del = Some(i);
         }
@@ -1619,25 +2432,34 @@ fn row_fin(
     let mut note = spec.str_field(&spec.rows[i], "note");
     let mut amount = spec.str_field(&spec.rows[i], "amount");
     let mut ch = false;
-    cell(ui, w[0], 36.0, |ui| {
+    cell(ui, w[0], 40.0, |ui| {
         ch |= text_inp(ui, &mut date, w[0] - 2.0, "YYYY-MM-DD", pal, false);
     });
-    cell(ui, w[1], 36.0, |ui| {
-        if pill(ui, &cat, "", Some(fin_color(&cat)), pal) {
-            spec.set_str(i, "category", cycle_str(&cat, &FIN_CATS));
+    cell(ui, w[1], 40.0, |ui| {
+        if let Some(nv) = pill_select(
+            ui,
+            ui.scope_id().with(("fin_cat", i)),
+            &cat,
+            &FIN_CATS,
+            "",
+            Some(fin_color(&cat)),
+            w[1],
+            pal,
+        ) {
+            spec.set_str(i, "category", nv);
             *dirty = true;
         }
     });
-    cell(ui, w[2], 36.0, |ui| {
+    cell(ui, w[2], 40.0, |ui| {
         ch |= text_inp(ui, &mut note, w[2] - 4.0, "备注", pal, false);
     });
-    cell(ui, w[3], 36.0, |ui| {
+    cell(ui, w[3], 40.0, |ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(RichText::new("¥").size(10.5).color(pal.faint));
             ch |= text_inp(ui, &mut amount, w[3] - 18.0, "0.00", pal, false);
         });
     });
-    cell(ui, w[4], 36.0, |ui| {
+    cell(ui, w[4], 40.0, |ui| {
         if del_btn(ui, pal) {
             *del = Some(i);
         }
@@ -1669,7 +2491,7 @@ fn row_fit(
     let mut date = spec.str_field(&spec.rows[i], "date");
     let mut duration = spec.str_field(&spec.rows[i], "duration");
     let mut ch = false;
-    cell(ui, w[0], 40.0, |ui| {
+    cell(ui, w[0], 48.0, |ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
         let r = ui.add(
             egui::Button::new(
@@ -1692,18 +2514,27 @@ fn row_fit(
             ch |= text_inp(ui, &mut date, 96.0, "YYYY-MM-DD", pal, false);
         });
     });
-    cell(ui, w[1], 40.0, |ui| {
+    cell(ui, w[1], 48.0, |ui| {
         ch |= text_inp(ui, &mut duration, w[1] - 22.0, "时长", pal, false);
         ui.label(RichText::new("分").size(9.5).color(pal.faint));
     });
-    cell(ui, w[2], 40.0, |ui| {
+    cell(ui, w[2], 48.0, |ui| {
         let st = if done { "已完成" } else { "待完成" };
-        if pill(ui, st, if done { "green" } else { "gray" }, None, pal) {
-            spec.set_bool(i, "done", !done);
+        if let Some(nv) = pill_select(
+            ui,
+            ui.scope_id().with(("fit_status", i)),
+            st,
+            &["已完成", "待完成"],
+            if done { "green" } else { "gray" },
+            None,
+            w[2],
+            pal,
+        ) {
+            spec.set_bool(i, "done", nv == "已完成");
             *dirty = true;
         }
     });
-    cell(ui, w[3], 40.0, |ui| {
+    cell(ui, w[3], 48.0, |ui| {
         if del_btn(ui, pal) {
             *del = Some(i);
         }
@@ -1735,16 +2566,25 @@ fn row_wl(
     let mut rating = spec.str_field(&spec.rows[i], "rating");
     let status = spec.str_field(&spec.rows[i], "status");
     let mut ch = false;
-    cell(ui, w[0], 36.0, |ui| {
+    cell(ui, w[0], 40.0, |ui| {
         ch |= text_inp(ui, &mut name, w[0] - 4.0, "名称", pal, false);
     });
-    cell(ui, w[1], 36.0, |ui| {
-        if pill(ui, &ty, "plain", None, pal) {
-            spec.set_str(i, "type", cycle_str(&ty, &WL_TYPES));
+    cell(ui, w[1], 40.0, |ui| {
+        if let Some(nv) = pill_select(
+            ui,
+            ui.scope_id().with(("wl_type", i)),
+            &ty,
+            &WL_TYPES,
+            "gray",
+            None,
+            w[1],
+            pal,
+        ) {
+            spec.set_str(i, "type", nv);
             *dirty = true;
         }
     });
-    cell(ui, w[2], 36.0, |ui| {
+    cell(ui, w[2], 40.0, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         ui.label(RichText::new("★").size(10.0).color(
             if spec.num_field(&spec.rows[i], "rating") > 0.0 {
@@ -1755,13 +2595,22 @@ fn row_wl(
         ));
         ch |= text_inp(ui, &mut rating, w[2] - 16.0, "0", pal, false);
     });
-    cell(ui, w[3], 36.0, |ui| {
-        if pill(ui, &status, wl_tone(&status), None, pal) {
-            spec.set_str(i, "status", cycle_str(&status, &WL_STATUS));
+    cell(ui, w[3], 40.0, |ui| {
+        if let Some(nv) = pill_select(
+            ui,
+            ui.scope_id().with(("wl_status", i)),
+            &status,
+            &WL_STATUS,
+            wl_tone(&status),
+            None,
+            w[3],
+            pal,
+        ) {
+            spec.set_str(i, "status", nv);
             *dirty = true;
         }
     });
-    cell(ui, w[4], 36.0, |ui| {
+    cell(ui, w[4], 40.0, |ui| {
         if del_btn(ui, pal) {
             *del = Some(i);
         }
@@ -1794,25 +2643,40 @@ fn row_dev(
     let mut mem = spec.str_field(&spec.rows[i], "mem");
     let mut ch = false;
     let offline = status == "离线";
-    cell(ui, w[0], 40.0, |ui| {
+    cell(ui, w[0], 48.0, |ui| {
         ui.vertical(|ui| {
             ch |= text_inp(ui, &mut name, w[0] - 4.0, "设备名称", pal, false);
             ch |= text_inp(ui, &mut ip, w[0] - 4.0, "IP / 序列号", pal, true);
         });
     });
-    cell(ui, w[1], 40.0, |ui| {
-        if pill(ui, &status, dev_tone(&status), None, pal) {
-            let nv = cycle_str(&status, &DEV_STATUS);
+    cell(ui, w[1], 48.0, |ui| {
+        if let Some(nv) = pill_select(
+            ui,
+            ui.scope_id().with(("dev_status", i)),
+            &status,
+            &DEV_STATUS,
+            dev_tone(&status),
+            None,
+            w[1],
+            pal,
+        ) {
             let off = nv == "离线";
-            spec.set_str(i, "status", nv);
+            let was_off = status == "离线";
+            spec.set_str(i, "status", nv.clone());
             if off {
                 spec.set_num(i, "cpu", 0.0);
                 spec.set_num(i, "mem", 0.0);
+            } else if was_off
+                && spec.num_field(&spec.rows[i], "cpu") == 0.0
+                && spec.num_field(&spec.rows[i], "mem") == 0.0
+            {
+                spec.set_num(i, "cpu", 12.0);
+                spec.set_num(i, "mem", 28.0);
             }
             *dirty = true;
         }
     });
-    cell(ui, w[2], 40.0, |ui| {
+    cell(ui, w[2], 48.0, |ui| {
         ui.vertical(|ui| {
             for (label, val, key) in [("CPU", &mut cpu, "cpu"), ("MEM", &mut mem, "mem")] {
                 ui.horizontal(|ui| {
@@ -1841,7 +2705,7 @@ fn row_dev(
             }
         });
     });
-    cell(ui, w[3], 40.0, |ui| {
+    cell(ui, w[3], 48.0, |ui| {
         if del_btn(ui, pal) {
             *del = Some(i);
         }
@@ -1878,7 +2742,7 @@ fn row_cfg(
     let mut value = spec.str_field(&spec.rows[i], "value");
     let on = spec.bool_field(&spec.rows[i], "on");
     let mut ch = false;
-    cell(ui, w[0], 40.0, |ui| {
+    cell(ui, w[0], 48.0, |ui| {
         ui.vertical(|ui| {
             ch |= text_inp(
                 ui,
@@ -1891,27 +2755,67 @@ fn row_cfg(
             ch |= text_inp(ui, &mut desc, w[0] - 4.0, "说明 / 所属模块", pal, false);
         });
     });
-    cell(ui, w[1], 40.0, |ui| {
+    cell(ui, w[1], 48.0, |ui| {
         ch |= text_inp(ui, &mut value, w[1] - 4.0, "默认值", pal, true);
     });
-    cell(ui, w[2], 40.0, |ui| {
-        let r = ui.add(
-            egui::Button::new(
-                RichText::new(if on { "开启" } else { "关闭" })
-                    .size(10.5)
-                    .strong()
-                    .color(if on { Color32::WHITE } else { pal.faint }),
-            )
-            .fill(if on { pal.accent } else { pal.pill })
-            .corner_radius(99)
-            .min_size(Vec2::new(48.0, 23.0)),
+    cell(ui, w[2], 48.0, |ui| {
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(68.0, 26.0), Sense::click());
+        let track = egui::Rect::from_min_size(
+            egui::pos2(r.left(), r.center().y - 9.0),
+            Vec2::new(32.0, 18.0),
         );
-        if r.clicked() {
+        let track_fill = if on {
+            pal.accent
+        } else if resp.hovered() {
+            Pal::mix(pal.pill, pal.faint, 0.12)
+        } else {
+            pal.pill
+        };
+        ui.painter().rect(
+            track,
+            99.0,
+            track_fill,
+            Stroke::new(
+                1.0,
+                if on {
+                    pal.accent
+                } else {
+                    Pal::mix(pal.line, pal.faint, 0.22)
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        let kx = if on {
+            track.right() - 9.0
+        } else {
+            track.left() + 9.0
+        };
+        ui.painter().circle_filled(
+            egui::pos2(kx, track.center().y),
+            5.6,
+            Color32::WHITE,
+        );
+        ui.painter().text(
+            egui::pos2(track.right() + 6.0, r.center().y),
+            Align2::LEFT_CENTER,
+            if on { "开启" } else { "关闭" },
+            egui::FontId::proportional(11.5),
+            if on {
+                if pal.dark {
+                    Color32::from_rgb(196, 181, 253)
+                } else {
+                    Color32::from_rgb(107, 33, 168)
+                }
+            } else {
+                pal.faint
+            },
+        );
+        if resp.clicked() {
             spec.set_bool(i, "on", !on);
             *dirty = true;
         }
     });
-    cell(ui, w[3], 40.0, |ui| {
+    cell(ui, w[3], 48.0, |ui| {
         if del_btn(ui, pal) {
             *del = Some(i);
         }
@@ -1940,18 +2844,18 @@ fn row_rct(
     let mut base = spec.str_field(&spec.rows[i], "base");
     let mut ch = false;
     let factor = spec.servings.clamp(1.0, 8.0) as f64 / 2.0;
-    cell(ui, w[0], 36.0, |ui| {
+    cell(ui, w[0], 40.0, |ui| {
         ch |= text_inp(ui, &mut name, w[0] - 4.0, "食材名称", pal, false);
     });
-    cell(ui, w[1], 36.0, |ui| {
+    cell(ui, w[1], 40.0, |ui| {
         ch |= text_inp(ui, &mut unit, w[1] - 4.0, "单位", pal, false);
     });
-    cell(ui, w[2], 36.0, |ui| {
+    cell(ui, w[2], 40.0, |ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ch |= text_inp(ui, &mut base, w[2] - 6.0, "0", pal, false);
         });
     });
-    cell(ui, w[3], 36.0, |ui| {
+    cell(ui, w[3], 40.0, |ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let b = base.parse::<f64>().unwrap_or(0.0);
             let u = if unit.trim().is_empty() {
@@ -1967,7 +2871,7 @@ fn row_rct(
             );
         });
     });
-    cell(ui, w[4], 36.0, |ui| {
+    cell(ui, w[4], 40.0, |ui| {
         if del_btn(ui, pal) {
             *del = Some(i);
         }
@@ -2011,7 +2915,7 @@ fn row_cus(
                 let v = calc.get(&c.key);
                 let err = matches!(v, Some(Err(_)));
                 let disp = cus_format_value(c, v);
-                cell(ui, cw, 36.0, |ui| {
+                cell(ui, cw, 40.0, |ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let t = ui.label(RichText::new(disp).size(11.0).strong().color(if err {
                             Color32::from_rgb(200, 50, 80)
@@ -2028,7 +2932,7 @@ fn row_cus(
             }
             "bool" => {
                 let on = spec.bool_field(&row, &c.key);
-                cell(ui, cw, 36.0, |ui| {
+                cell(ui, cw, 40.0, |ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let b = ui.add(
                             egui::Button::new(
@@ -2049,7 +2953,7 @@ fn row_cus(
             }
             _ => {
                 let mut s = spec.str_field(&row, &c.key);
-                cell(ui, cw, 36.0, |ui| {
+                cell(ui, cw, 40.0, |ui| {
                     if c.ty == "number" {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if text_inp(ui, &mut s, cw - 4.0, "0", pal, false) {
@@ -2067,7 +2971,7 @@ fn row_cus(
         }
     }
     let last = w.last().copied().unwrap_or(24.0);
-    cell(ui, last, 36.0, |ui| {
+    cell(ui, last, 40.0, |ui| {
         if del_btn(ui, pal) {
             *del = Some(i);
         }

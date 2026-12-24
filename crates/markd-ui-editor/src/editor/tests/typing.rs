@@ -767,8 +767,8 @@ fn enter_keeps_above_text_and_blank_caret_matches_font_size() {
         .map(|(_, (l, t, r, b))| egui::Rect::from_min_max(egui::pos2(*l, *t), egui::pos2(*r, *b)))
         .expect("回车后应产生空行块");
     assert!(
-        (blank_rect.height() - crate::render::BLANK_ROW_HEIGHT).abs() <= 1.0,
-        "空行编辑态排版高度应保持紧凑，不能把下方内容顶下去：rect={blank_rect:?}"
+        (blank_rect.height() - theme.blank_edit_height()).abs() <= 1.0,
+        "回车新建的空块应占完整段落高度（每次回车都是一个独立块）：rect={blank_rect:?}"
     );
     let after_caret = caret_rect(&after_shapes).expect("空行编辑态也应画出自定义光标");
     assert!(

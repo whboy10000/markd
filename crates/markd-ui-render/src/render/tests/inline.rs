@@ -1258,3 +1258,27 @@ fn hash_tag_hover_changes_pill_background_and_shadow() {
     assert_eq!(fill_count(&hover, base_bg), 0);
     assert!(hover.len() > base.len(), "悬停应增加阴影与更深描边");
 }
+
+/// 编辑态 `<sup>` / `<sub>`：标签隐藏，内容缩字号并分别贴行顶 / 行底。
+#[test]
+fn inline_job_renders_superscript_and_subscript_valign() {
+    let theme = Theme::get(ThemeKind::Light);
+    let job = inline_job(
+        "x<sup>2</sup> y<sub>1</sub>",
+        &theme,
+        16.0,
+        theme.text,
+        400.0,
+        None,
+        None,
+    );
+    let sup = job.sections.iter().find(|s| {
+        s.format.valign == egui::Align::TOP && (s.format.font_id.size - 16.0 * 0.72).abs() < 0.01
+    });
+    let sub = job.sections.iter().find(|s| {
+        s.format.valign == egui::Align::BOTTOM
+            && (s.format.font_id.size - 16.0 * 0.72).abs() < 0.01
+    });
+    assert!(sup.is_some(), "上标应缩小并贴行顶");
+    assert!(sub.is_some(), "下标应缩小并贴行底");
+}

@@ -126,11 +126,18 @@ pub fn focus_after_table_op(
 pub fn apply_table_op(doc: &mut Document, idx: usize, op: TableOp) {
     use crate::ast::Block;
     let Some(Block::Table {
-        head, rows, align, ..
+        caption,
+        head,
+        rows,
+        align,
+        source,
+        ..
     }) = doc.blocks.get(idx)
     else {
         return;
     };
+    let caption = caption.clone();
+    let widths = crate::ast::table_width_weights(source.as_str());
     let head = head.clone();
     let rows = rows.clone();
     let mut align = align.clone();
@@ -152,7 +159,83 @@ pub fn apply_table_op(doc: &mut Document, idx: usize, op: TableOp) {
         return;
     }
     doc.record();
-    doc.edit_block(idx, &table_source(&grid, &align));
+    doc.edit_block(
+        idx,
+        &table_source_with_widths(&grid, &align, &caption, widths.as_deref()),
+    );
+}
+
+/// 设置 / 修改 / 移除表格标题（空串即移除）。源码按 Pandoc table_captions
+/// 写成表格上方的 `: 标题` 行，保留表格单元格现有行内格式。
+pub fn set_table_caption(doc: &mut Document, idx: usize, caption: &str) -> bool {
+    use crate::ast::Block;
+    let Some(Block::Table {
+        caption: old,
+        head,
+        rows,
+        align,
+        source,
+        ..
+    }) = doc.blocks.get(idx)
+    else {
+        return false;
+    };
+    let widths = crate::ast::table_width_weights(source.as_str());
+    let next = crate::ast::normalize_table_caption(caption);
+    if next == *old {
+        return false;
+    }
+    let align = align.clone();
+    let mut grid: Vec<Vec<String>> =
+        vec![head.iter().map(|c| crate::export::inline_markdown(c)).collect()];
+    grid.extend(rows.iter().map(|r| {
+        r.iter()
+            .map(|c| crate::export::inline_markdown(c))
+            .collect::<Vec<String>>()
+    }));
+    let src = table_source_with_widths(&grid, &align, &next, widths.as_deref());
+    doc.record();
+    doc.edit_block(idx, &src);
+    true
+}
+
+/// 拖拽分隔线调整列宽后写回文档：把像素列宽编码进 GFM 分隔行的连字符数量。
+/// 返回是否产生真实变化（用于撤销栈去重）。
+pub fn apply_table_column_widths(doc: &mut Document, idx: usize, widths: &[f32]) -> bool {
+    use crate::ast::Block;
+    let Some(Block::Table {
+        caption,
+        head,
+        rows,
+        align,
+        ..
+    }) = doc.blocks.get(idx)
+    else {
+        return false;
+    };
+    let cols = head
+        .len()
+        .max(rows.iter().map(|r| r.len()).max().unwrap_or(0))
+        .max(1);
+    if widths.len() != cols {
+        return false;
+    }
+    let caption = caption.clone();
+    let align = align.clone();
+    let mut grid: Vec<Vec<String>> =
+        vec![head.iter().map(|c| crate::export::inline_markdown(c)).collect()];
+    grid.extend(rows.iter().map(|r| {
+        r.iter()
+            .map(|c| crate::export::inline_markdown(c))
+            .collect::<Vec<String>>()
+    }));
+    let src = table_source_with_widths(&grid, &align, &caption, Some(widths));
+    if src == doc.blocks[idx].source() {
+        return false;
+    }
+    doc.record();
+    doc.edit_block(idx, &src);
+    true
 }
 
 /// 对表格执行一个操作，并同时兼容「活动表格草稿」与「静止态文档块」：
@@ -286,9 +369,41 @@ pub fn cell_source_to_draft(cell: &str) -> String {
 }
 
 pub fn table_source(grid: &[Vec<String>], align: &[crate::ast::Align]) -> String {
+    table_source_with_caption(grid, align, "")
+}
+
+/// 带可选标题的表格源码：标题非空时在表格上方写 Pandoc 兼容的 `: 标题` 行。
+pub fn table_source_with_caption(
+    grid: &[Vec<String>],
+    align: &[crate::ast::Align],
+    caption: &str,
+) -> String {
+    table_source_with_widths(grid, align, caption, None)
+}
+
+/// 把用户拖拽得到的像素列宽编码进 Markdown 分隔行的连字符数量：
+/// 每 8px 一个 `-`（至少 3 个），颜色/对齐标记不变。这样源码仍是标准 GFM 表格，
+/// 我们的解析侧按连字符比例还原列宽，其它 Markdown 渲染器也能正常识别对齐。
+fn table_separator_dashes(width: f32) -> usize {
+    (width / 8.0).round().clamp(3.0, 200.0) as usize
+}
+
+/// 带可选标题与列宽的表格源码；`widths` 非空且长度与列数一致时写进分隔行。
+pub fn table_source_with_widths(
+    grid: &[Vec<String>],
+    align: &[crate::ast::Align],
+    caption: &str,
+    widths: Option<&[f32]>,
+) -> String {
     use crate::ast::Align;
     let cols = grid.iter().map(|r| r.len()).max().unwrap_or(0);
     let mut s = String::new();
+    let cap = crate::ast::normalize_table_caption(caption);
+    if !cap.is_empty() {
+        s.push_str(": ");
+        s.push_str(&cap);
+        s.push_str("\n\n");
+    }
     let row = |cells: &Vec<String>| {
         let mut line = String::from("|");
         for c in 0..cols {
@@ -307,13 +422,33 @@ pub fn table_source(grid: &[Vec<String>], align: &[crate::ast::Align]) -> String
         s.push_str(&row(head));
         s.push('\n');
     }
+    let custom_dashes: Option<Vec<usize>> = widths
+        .filter(|w| w.len() == cols)
+        .map(|w| w.iter().map(|x| table_separator_dashes(*x)).collect());
     s.push('|');
     for c in 0..cols {
-        s.push_str(match align.get(c).copied().unwrap_or(Align::Left) {
-            Align::Left => " :--- |",
-            Align::Center => " :---: |",
-            Align::Right => " ---: |",
-        });
+        let n = custom_dashes
+            .as_ref()
+            .and_then(|d| d.get(c).copied())
+            .unwrap_or(3);
+        let dashes = "-".repeat(n);
+        match align.get(c).copied().unwrap_or(Align::Left) {
+            Align::Left => {
+                s.push_str(" :");
+                s.push_str(&dashes);
+                s.push_str(" |");
+            }
+            Align::Center => {
+                s.push_str(" :");
+                s.push_str(&dashes);
+                s.push_str(": |");
+            }
+            Align::Right => {
+                s.push(' ');
+                s.push_str(&dashes);
+                s.push_str(": |");
+            }
+        }
     }
     for r in grid.iter().skip(1) {
         s.push('\n');

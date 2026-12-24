@@ -91,6 +91,8 @@ pub struct EditorState {
     /// 空行小圆点标记所在的块（最新创建的空行）。与 `active` / 光标解耦：
     /// 用回车新建空行后即使点击上一行，标记仍停在最新空行。
     pub blank_marker: Option<usize>,
+    /// 所有回车新生成的空段落下标（按完整段落行高排版）；区别于点击/文件里的分隔空行。
+    pub enter_blanks: std::collections::BTreeSet<usize>,
     /// 空行标记是否隐藏（由 app 从 Config.show_blank_line_marker 注入）；默认显示。
     pub blank_marker_hidden: bool,
     pub focus_req: Option<usize>,
@@ -181,6 +183,14 @@ pub struct EditorState {
     pub table_tab_nav_off: bool,
     /// 代码块 / 代码组是否自动换行（由 app 从 Config.code_wrap 注入）。
     pub code_wrap: bool,
+    /// 正文左边距（pt，由 app 从 Config.editor_margin_left 注入）；`None` 表示默认自适应。
+    pub margin_left: Option<f32>,
+    /// 正文右边距（pt，由 app 从 Config.editor_margin_right 注入）；`None` 表示默认自适应。
+    pub margin_right: Option<f32>,
+    /// 上一帧实际生效的正文左边距（编辑区左缘 → 正文左缘，pt），供边距面板展示。
+    pub applied_margin_left: f32,
+    /// 上一帧实际生效的正文右边距（正文右缘 → 编辑区右缘，pt），供边距面板展示。
+    pub applied_margin_right: f32,
     /// 上一帧是否有表格单元格持有键盘焦点（Tab/Enter 导航只在此时接管）。
     pub table_keyboard_focus: bool,
     /// 下一次聚焦表格单元格时全选其内容（Tab / Enter / 插入行列后）。
@@ -281,6 +291,32 @@ pub fn scroll_ease(x: f32) -> f32 {
 }
 
 impl EditorState {
+    /// 在 `at` 位置插入了一个新块：同步回车空块集合里的下标。
+    pub fn note_block_inserted(&mut self, at: usize) {
+        self.enter_blanks = self
+            .enter_blanks
+            .iter()
+            .map(|&i| if i >= at { i + 1 } else { i })
+            .collect();
+    }
+
+    /// 删除了 `at` 位置的块：同步回车空块集合里的下标。
+    pub fn note_block_removed(&mut self, at: usize) {
+        self.enter_blanks = self
+            .enter_blanks
+            .iter()
+            .filter_map(|&i| {
+                if i == at {
+                    None
+                } else if i > at {
+                    Some(i - 1)
+                } else {
+                    Some(i)
+                }
+            })
+            .collect();
+    }
+
     /// 代码组块当前显示的标签下标（没有记录时为 0）。
     pub fn group_tab(&self, idx: usize) -> usize {
         self.code_group_tab.get(&idx).copied().unwrap_or(0)

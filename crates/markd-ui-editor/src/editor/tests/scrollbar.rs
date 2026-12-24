@@ -659,7 +659,9 @@ fn clicking_the_visible_scrollbar_is_not_a_blank_click() {
 /// 隐藏状态下滚动条不抢点击：在长文档里尚未滚动时，右缘仍可当普通空白处理。
 #[test]
 fn hidden_scrollbar_does_not_intercept_clicks() {
-    let mut b = Bar::new(&list_doc(40), 3);
+    // 起点放到第一个列表项：不同块间距下 y=120 落在哪个列表项会变化，
+    // 只要点击真正落到编辑区（而不是被隐藏滚动条拦截），active 必然前移。
+    let mut b = Bar::new(&list_doc(40), 0);
     assert!(thumb(&b.shapes).is_none(), "前提：默认隐藏");
     // 直接用按下/松开（不带 PointerMoved）；没有滚动时滚动条始终隐藏。
     let pos = egui::pos2(VIEW_RIGHT - 4.0, 120.0);
@@ -677,7 +679,7 @@ fn hidden_scrollbar_does_not_intercept_clicks() {
     }]);
     b.idle(2);
     assert!(
-        b.state.active > 3,
+        b.state.active > 0,
         "滚动条隐藏时右缘不该拦截空白点击（active={}）",
         b.state.active
     );

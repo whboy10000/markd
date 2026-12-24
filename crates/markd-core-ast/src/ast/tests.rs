@@ -1248,3 +1248,112 @@ fn wiki_spans_and_sanitize_for_hash_tags() {
     assert_eq!(&chars[sp[0].content_end..sp[0].end].iter().collect::<String>(), "{blue}");
     assert_eq!(crate::ast::sanitize_tag_body("  重点 内容！#x "), "重点-内容-x");
 }
+
+/// `<sup>` / `<sub>` 解析为独立行内节点，源码往返无损，纯文本只剩正文。
+#[test]
+fn superscript_and_subscript_parse_plain_and_roundtrip() {
+    let src = "H<sub>2</sub>O 与 x<sup>2</sup>";
+    let blocks = parse(src);
+    let block = blocks.first().expect("应解析出段落");
+    assert_eq!(block.plain(), "H2O 与 x2");
+    assert_eq!(block.source(), src);
+    assert!(matches!(
+        block,
+        Block::Paragraph { content, .. }
+            if matches!(content.as_slice(), [Inline::Text(_), Inline::Sub(_), Inline::Text(_), Inline::Sup(_), ..])
+    ));
+}
+
+
+/// Pandoc table_captions：`: 标题` 与 `Table: 标题` 都能归属到表格，
+/// 标题保留在源码里无损往返，纯文本把标题放在最前。
+#[test]
+fn table_caption_pandoc_forms_parse_roundtrip_and_plain() {
+    let src = ": 核心 模块 交付进度\n\n| A | B |\n|---|---|\n| 1 | 2 |";
+    let blocks = parse(src);
+    assert!(
+        matches!(blocks.first(), Some(Block::Table { caption, .. }) if caption == "核心 模块 交付进度"),
+        "{blocks:#?}"
+    );
+    assert_eq!(blocks[0].source(), src);
+    assert!(blocks[0].plain().starts_with("核心 模块 交付进度 "));
+
+    let alt = "Table: 另一种写法\n| A | B |\n|---|---|\n| 1 | 2 |\n";
+    let blocks = parse(alt);
+    assert!(
+        matches!(blocks.first(), Some(Block::Table { caption, .. }) if caption == "另一种写法"),
+        "{blocks:#?}"
+    );
+    assert_eq!(blocks[0].source().trim_end(), alt.trim_end());
+
+    // 冒号后没有空白、标题为空时都不当作标题行，仍按普通段落处理。
+    assert!(table_caption_line(":没有空格").is_none());
+    assert!(table_caption_line(":   ").is_none());
+    assert!(table_caption_line("Table:没有空格").is_none());
+    assert_eq!(table_caption_line(":  标题  "), Some("标题".to_string()));
+}
+
+
+/// 分隔行连字符数量 → 列宽权重：默认等宽返回 None；不等时按 `-` 数量作为比例。
+#[test]
+fn table_width_weights_from_separator_dashes() {
+    assert_eq!(
+        table_width_weights("| A | B |\n| :--- | :--- |\n| 1 | 2 |"),
+        None,
+        "等宽默认表格不应被当成自定义列宽"
+    );
+    assert_eq!(
+        table_width_weights("| A | B |\n| :------ | ---: |\n| 1 | 2 |"),
+        Some(vec![48.0, 24.0]),
+        "按分隔行每格连字符数量还原列宽比例"
+    );
+    assert_eq!(
+        table_width_weights(": 标题\n\n| A | B |\n| :----: | :--- |\n| 1 | 2 |"),
+        Some(vec![32.0, 24.0]),
+        "带 Pandoc 标题的表格同样能识别列宽权重"
+    );
+    // 对齐标记 `:` 不参与计数；单列表格没有可拖的分隔线，不返回权重。
+    assert_eq!(
+        table_width_weights("| A |\n| :-------: |\n| 1 |"),
+        None
+    );
+}
+
+/// 共享源码（行内树尚未构建）时的行内代码区间必须与普通解析路径一致，
+/// 且下标按 plain（所见文本）而不是源码字符位置；否则快捷栏会把代码后方
+/// 的普通文字误判成代码，或漏掉真正的行内代码。
+#[test]
+fn shared_inline_code_ranges_match_owned() {
+    let cases = [
+        "前文 **加粗** `code_here` 后文",
+        "# 标题 **粗** 与 `heading_code` 结尾",
+        "- 列表 **粗** 与 `list_code` 结尾",
+        "> 引用 **粗** 与 `quote_code` 结束",
+        "普通 `a` 和 **粗** 和 `` `b` `` 尾",
+        "| 列 A | 列 B |\n|---|---|\n| `x` | **y** |\n",
+    ];
+    for src in cases {
+        let owned = parse(src);
+        let shared_text = std::sync::Arc::new(SharedText::from_string(src.to_string()));
+        let shared = parse_with_inner(shared_text.as_str(), 1, true, Some(&shared_text));
+        assert!(
+            shared.iter().any(|b| b.needs_inline()),
+            "夹具应以共享源码模式解析：{src}"
+        );
+        assert_eq!(shared.len(), owned.len(), "块数不同：{src}");
+        for (i, (s, o)) in shared.iter().zip(&owned).enumerate() {
+            assert_eq!(
+                s.inline_code_ranges(),
+                o.inline_code_ranges(),
+                "第 {i} 块行内代码区间与普通路径不一致：{src}"
+            );
+            let ranges = s.inline_code_ranges();
+            for &(a, z) in &ranges {
+                let plain: Vec<char> = s.plain().chars().collect();
+                assert!(z <= plain.len(), "区间越界：{src} {ranges:?}");
+                let hit: String = plain[a..z].iter().collect();
+                assert!(!hit.is_empty(), "空行内代码区间：{src}");
+            }
+        }
+    }
+}

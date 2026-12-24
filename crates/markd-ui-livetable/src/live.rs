@@ -57,6 +57,13 @@ pub struct FieldSchema {
     /// 仅自定义模板的计算列使用：同一列各行共用的公式文本。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub formula: Option<String>,
+    /// 模板之外追加的扩展字段（随表头列一起读写）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub extra: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 impl FieldSchema {
@@ -67,6 +74,7 @@ impl FieldSchema {
             ty,
             readonly: false,
             formula: None,
+            extra: false,
         }
     }
 
@@ -243,10 +251,9 @@ pub fn template_schema(name: &str) -> Vec<FieldSchema> {
                 "类型",
                 FieldType::Enum(vec![
                     "电影".into(),
-                    "剧集".into(),
-                    "动画".into(),
-                    "纪录片".into(),
-                    "游戏".into(),
+                    "电视剧".into(),
+                    "书籍".into(),
+                    "教程".into(),
                 ]),
             ),
             FieldSchema::new("rating", "评分", FieldType::Number),
@@ -263,7 +270,7 @@ pub fn template_schema(name: &str) -> Vec<FieldSchema> {
             FieldSchema::new(
                 "status",
                 "状态",
-                FieldType::Enum(vec!["在线".into(), "离线".into(), "维护中".into()]),
+                FieldType::Enum(vec!["在线".into(), "维护中".into(), "离线".into()]),
             ),
             FieldSchema::new("cpu", "CPU", FieldType::Number),
             FieldSchema::new("mem", "内存", FieldType::Number),
@@ -450,7 +457,19 @@ impl LiveTableBlock {
             }
             s
         } else {
-            template_schema(&name)
+            let mut base = template_schema(&name);
+            for ef in &spec.extra_fields {
+                let ty = match ef.ty.as_str() {
+                    "number" | "calc" => FieldType::Number,
+                    "date" => FieldType::Date,
+                    "bool" => FieldType::Boolean,
+                    _ => FieldType::Text,
+                };
+                let mut f = FieldSchema::new(&ef.key, &ef.label, ty);
+                f.extra = true;
+                base.push(f);
+            }
+            base
         };
         let visible = visible_fields(&schema);
         let mut params = BTreeMap::new();
@@ -535,6 +554,23 @@ impl LiveTableBlock {
             rows: Vec::new(),
             cell_formulas: BTreeMap::new(),
         };
+        for f in &visible {
+            if !f.extra {
+                continue;
+            }
+            let default = self
+                .rows
+                .first()
+                .and_then(|r| r.values.get(&f.key))
+                .cloned()
+                .unwrap_or_else(|| empty_value(&f.ty));
+            spec.extra_fields.push(crate::model::ExtraField {
+                key: f.key.clone(),
+                label: f.label.clone(),
+                ty: f.ty.legacy_name().to_string(),
+                default,
+            });
+        }
         if self.template.name == "cus" {
             spec.columns = visible
                 .iter()
@@ -1122,7 +1158,9 @@ fn map_headers_to_schema(
         } else {
             // 未知额外列：按单元格推测类型
             let ty = infer_column_type(data_lines, i);
-            out.push(FieldSchema::new(&format!("custom_{}", i + 1), ht, ty));
+            let mut f = FieldSchema::new(&format!("custom_{}", i + 1), ht, ty);
+            f.extra = true;
+            out.push(f);
             cols = cols.max(i + 1);
         }
     }
@@ -2060,8 +2098,8 @@ mod tests {
             assert_eq!(r.id, format!("t{}", i + 1));
         }
         let computed = block.evaluate_computed();
-        assert!((computed["total_hours"].as_ref().unwrap() - 37.5).abs() < 1e-9);
-        assert!((computed["avg_hours"].as_ref().unwrap() - 3.75).abs() < 1e-9);
+        assert!((computed["total_hours"].as_ref().unwrap() - 50.0).abs() < 1e-9);
+        assert!((computed["avg_hours"].as_ref().unwrap() - 5.0).abs() < 1e-9);
 
         // 分布核对
         let mut status = HashMap::new();
@@ -2070,8 +2108,8 @@ mod tests {
                 .entry(r.values["status"].as_str().unwrap().to_string())
                 .or_insert(0) += 1;
         }
-        assert_eq!(status["进行中"], 4);
-        assert_eq!(status["已完成"], 3);
+        assert_eq!(status["进行中"], 3);
+        assert_eq!(status["已完成"], 4);
         assert_eq!(status["待办"], 3);
     }
 
@@ -2162,6 +2200,31 @@ mod tests {
         let spec = block.to_spec();
         assert_eq!(spec.template, "cus");
         assert_eq!(spec.columns.len(), 2);
+    }
+
+    #[test]
+    fn extra_fields_roundtrip_through_markdown() {
+        let mut spec = TableSpec::new_from_template("task");
+        spec.extra_fields.push(crate::model::ExtraField {
+            key: "note".into(),
+            label: "备注".into(),
+            ty: "text".into(),
+            default: Value::String("待补充".into()),
+        });
+        for r in &mut spec.rows {
+            r.insert("note".into(), Value::String("已有备注".into()));
+        }
+        let src = spec.to_document();
+        assert!(src.contains("| 备注 |"), "表头应包含扩展字段列：{src}");
+        let back = TableSpec::parse_document(&src).expect("应能解析回活表");
+        assert_eq!(back.extra_fields.len(), 1);
+        assert_eq!(back.extra_fields[0].label, "备注");
+        assert_eq!(back.extra_fields[0].ty, "text");
+        let key = back.extra_fields[0].key.clone();
+        assert_eq!(
+            back.rows[0].get(&key).and_then(|v| v.as_str()),
+            Some("已有备注")
+        );
     }
 
     #[test]

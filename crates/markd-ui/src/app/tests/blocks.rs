@@ -599,3 +599,150 @@ fn code_lang_search_in_rendered_mode_keeps_code_untouched() {
     );
     assert_eq!(app.editor.active, 0, "代码块不应被弹层点击激活");
 }
+
+/// 拖拽表格列分隔线：真实应用帧里按住表头两列之间的分隔线往右拖，
+/// 松手后应把新列宽写回源码（分隔行连字符比例变化），且表格仍可正常编辑。
+#[test]
+fn dragging_table_separator_in_active_table_persists_column_widths() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new(
+        "| A | B |\n| :---: | :---: |\n| 1 | 2 |",
+        None,
+    );
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let text_center = |name: &str| -> egui::Pos2 {
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == name && t.pos.y > EDITOR_TOP => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("未找到表头文字 {name}"))
+    };
+    let a = text_center("A");
+    let b = text_center("B");
+    // 居中对齐时两列表头文字中心的中点就是列分隔线。
+    let boundary = (a.x + b.x) * 0.5;
+    let y = a.y;
+    let start = egui::pos2(boundary, y);
+    let mid = egui::pos2(boundary + 40.0, y);
+    let end = egui::pos2(boundary + 80.0, y);
+
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(start)],
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(start, true)],
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(mid)],
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(end)],
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(end), pointer_button(end, false)],
+    );
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    let weights = crate::ast::table_width_weights(&app.doc.source())
+        .expect("拖拽列宽后源码分隔行应保存列宽比例");
+    assert_eq!(weights.len(), 2);
+    assert!(
+        weights[0] > weights[1] + 60.0,
+        "向右拖分隔线后第一列应更宽：{weights:?}\n{}",
+        app.doc.source()
+    );
+    assert!(
+        matches!(app.doc.blocks.first(), Some(crate::ast::Block::Table { .. })),
+        "拖拽列宽不应破坏表格块：{}",
+        app.doc.source()
+    );
+}
+
+/// 渲染态（表格未激活）也能拖列分隔线：拖拽不应误触发整块跨块选区。
+#[test]
+fn dragging_table_separator_in_rendered_table_updates_source_without_cross_selection() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new(
+        "| A | B |\n| :---: | :---: |\n| 1 | 2 |\n\n段落",
+        None,
+    );
+    app.home = false;
+    app.editor.active = 2;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let text_center = |name: &str| -> egui::Pos2 {
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == name && t.pos.y > EDITOR_TOP => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("未找到表头文字 {name}"))
+    };
+    let a = text_center("A");
+    let b = text_center("B");
+    let boundary = (a.x + b.x) * 0.5;
+    let y = a.y;
+    let start = egui::pos2(boundary, y);
+    let mid = egui::pos2(boundary + 40.0, y);
+    let end = egui::pos2(boundary + 80.0, y);
+    run_real_frame(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(start)]);
+    run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(start, true)]);
+    run_real_frame(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(mid)]);
+    run_real_frame(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(end)]);
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(end), pointer_button(end, false)],
+    );
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let weights = crate::ast::table_width_weights(&app.doc.source())
+        .expect("渲染态拖拽列宽也应写回源码");
+    assert!(
+        weights[0] > weights[1] + 60.0,
+        "向右拖分隔线后第一列应更宽：{weights:?}\n{}",
+        app.doc.source()
+    );
+    assert!(
+        app.editor.cross_sel.is_none(),
+        "拖列宽不应留下跨块选区：{:?}",
+        app.editor.cross_sel
+    );
+}

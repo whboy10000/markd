@@ -808,6 +808,94 @@ fn blank_marker_can_be_hidden_by_setting() {
     assert!(!has_marker(&hidden), "关闭设置后不应再绘制空行标记点");
 }
 
+/// 拖入/打开一篇有内容的文章（哪怕开头带空行）时，左侧当前行小圆点不能
+/// 自动出现在文章开头或中间；标记点只服务新建空白页/空白文章的占行参考。
+#[allow(deprecated)]
+#[test]
+fn opened_article_with_leading_blank_does_not_show_blank_marker() {
+    let mut doc = Document::new("\n\n这是拖入的文章第一段\n\n第二段", None);
+    let mut state = EditorState::default();
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    assert_eq!(state.blank_marker, None, "有内容的文章不应登记初始空行标记");
+    let shapes = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let marker_color = render::table_palette(&theme).primary;
+    let has_marker = shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::Circle(c) => (c.radius - 2.6).abs() < 0.1 && c.fill == marker_color,
+        _ => false,
+    });
+    assert!(!has_marker, "有内容的文章不应在开头/中间绘制空行标记点");
+}
+
+/// 即使旧状态里残留了指向文章中间空行的标记下标，也绝不能把圆点画出来；
+/// 只有末尾空行可以显示（此时它才是文档最新的续写位置）。
+#[allow(deprecated)]
+#[test]
+fn blank_marker_in_middle_of_article_is_not_drawn() {
+    let mut doc = Document::new("第一段\n\n\n\n第二段", None);
+    let middle_blank = doc
+        .blocks
+        .iter()
+        .enumerate()
+        .find(|(i, b)| *i + 1 < doc.blocks.len() && matches!(b, Block::Blank { .. }))
+        .map(|(i, _)| i)
+        .expect("文章中间应有空行块");
+    let mut state = EditorState::default();
+    state.active = middle_blank;
+    state.blank_marker = Some(middle_blank);
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    let shapes = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let marker_color = render::table_palette(&theme).primary;
+    let has_marker = shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::Circle(c) => (c.radius - 2.6).abs() < 0.1 && c.fill == marker_color,
+        _ => false,
+    });
+    assert!(!has_marker, "圆点标记不能画在文章中间的空行上");
+}
+
 /// 文档末尾空行进入编辑态时，光标与当前行高亮按「落字后的整行」铺开，
 /// 左侧小圆点标记必须跟光标垂直居中，不能贴在块自身 9px 矩形的中心（高亮左上角）。
 #[allow(deprecated)]
@@ -823,7 +911,15 @@ fn blank_marker_centers_on_trailing_caret_line() {
     let mut actions: Vec<crate::render::Action> = Vec::new();
     let ctx = egui::Context::default();
     for _ in 0..3 {
-        run_editor_frame(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
     }
     let shapes = run_editor_frame_shapes(
         &ctx,
@@ -857,4 +953,454 @@ fn blank_marker_centers_on_trailing_caret_line() {
         (marker_y - band.center().y).abs() < 0.6,
         "标记点应位于当前行高亮带中心：marker_y={marker_y}, band={band:?}"
     );
+}
+
+/// 空行进入编辑态时，自定义光标必须与当前行高亮带上下严格齐平：
+/// 空块的 galley 行高为 0，不能拿行顶直接当光标中心（会整体偏上约半个行距）。
+#[test]
+fn caret_aligns_with_line_highlight_on_blank_rows() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    for (label, active) in [("中间空行", 1usize), ("末尾空行", 2usize)] {
+        let mut doc = Document::new("Hello world\n\n", None);
+        let mut state = EditorState::default();
+        state.active = active;
+        state.focus_req = Some(active);
+        let mut images = ImageCache::new();
+        let mut actions: Vec<crate::render::Action> = Vec::new();
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            run_editor_frame(
+                &ctx,
+                &mut doc,
+                &mut state,
+                &theme,
+                &mut images,
+                &mut actions,
+                vec![],
+            );
+        }
+        let shapes = run_editor_frame_shapes(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+        let band = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r) if r.fill == theme.line_highlight() => Some(r.rect),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label} 应绘制当前行高亮带"));
+        let caret = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgb(0x7c, 0x5c, 0xff) => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label} 应绘制自定义光标"));
+        assert!(
+            (caret.top() - band.top()).abs() < 0.6 && (caret.bottom() - band.bottom()).abs() < 0.6,
+            "{label} 光标应与高亮带上下齐平：caret={caret:?}, band={band:?}"
+        );
+    }
+}
+
+/// 回车在当前段后新建一段时，新空段落必须按参考页段落外边距（11px）排版，
+/// 不能把当前行高亮带/光标压在上一段文字底部；同时空段落内光标与高亮带上下齐平。
+#[test]
+fn enter_new_blank_block_keeps_reference_paragraph_gap_and_caret_aligned() {
+    let mut doc = Document::new("dsjdjjs\n\nnext", None);
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.focus_req = Some(0);
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    state.last_cursor = "dsjdjjs".chars().count();
+    let enter = vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }];
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        enter,
+    );
+    for _ in 0..2 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    assert_eq!(state.active, 1, "回车后光标应落在新生成的空段落上");
+    let rect_of = |i: usize| {
+        state
+            .last_block_rects
+            .iter()
+            .find(|(idx, _)| *idx == i)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("缺少块 {i} 的矩形"))
+    };
+    let prev = rect_of(0);
+    let new_blank = rect_of(1);
+    // 上块底到新空段落顶的距离必须等于参考页段落间距 11px，留出呼吸空间。
+    let gap = new_blank.1 - prev.3;
+    assert!(
+        (gap - theme.paragraph.spacing).abs() < 0.6,
+        "上一段底到新段落顶应为 {:.1}px，实际 {:.1}px（prev={prev:?}, blank={new_blank:?}）",
+        theme.paragraph.spacing,
+        gap
+    );
+    let shapes = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let band = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) if r.fill == theme.line_highlight() => Some(r.rect),
+            _ => None,
+        })
+        .expect("新空段落应绘制当前行高亮带");
+    let caret = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgb(0x7c, 0x5c, 0xff) => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("新空段落应绘制自定义光标");
+    assert!(
+        band.top() >= prev.3,
+        "当前行高亮带不能压到上一段：prev_bottom={:.1}, band={band:?}",
+        prev.3
+    );
+    assert!(
+        (caret.top() - band.top()).abs() < 0.6 && (caret.bottom() - band.bottom()).abs() < 0.6,
+        "新空段落光标应与高亮带上下齐平：caret={caret:?}, band={band:?}"
+    );
+}
+
+/// 普通 Markdown 分隔空行不能把段落间距撑大：段落净距应等于参考页 11px。
+#[test]
+fn paragraph_gap_through_separator_blank_matches_reference_margin() {
+    let mut doc = Document::new("第一段abc\n\n第二段def", None);
+    let mut state = EditorState::default();
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    let rect_of = |i: usize| {
+        state
+            .last_block_rects
+            .iter()
+            .find(|(idx, _)| *idx == i)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("缺少块 {i} 的矩形"))
+    };
+    let first = rect_of(0);
+    let second = rect_of(2);
+    let gap = second.1 - first.3;
+    assert!(
+        (gap - theme.paragraph.spacing).abs() < 0.6,
+        "段落分隔空行后的净距应为 {:.1}px，实际 {:.1}px（first={first:?}, second={second:?}）",
+        theme.paragraph.spacing,
+        gap
+    );
+}
+
+/// 设置里的「块间距」属性：调节后段落之间、段落与标题等块之间的垂直距离实时跟随。
+#[test]
+fn block_spacing_setting_scales_paragraph_and_heading_gaps() {
+    let mut theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut doc = Document::new("第一段abc\n\n第二段def\n\n## 标题\n\n正文", None);
+    let mut state = EditorState::default();
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    let run = |doc: &mut Document,
+               state: &mut EditorState,
+               theme: &Theme,
+               images: &mut ImageCache,
+               actions: &mut Vec<crate::render::Action>| {
+        for _ in 0..4 {
+            run_editor_frame(&ctx, doc, state, theme, images, actions, vec![]);
+        }
+    };
+    run(&mut doc, &mut state, &theme, &mut images, &mut actions);
+    let rect_of = |state: &EditorState, i: usize| {
+        state
+            .last_block_rects
+            .iter()
+            .find(|(idx, _)| *idx == i)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("缺少块 {i} 的矩形"))
+    };
+    let p1 = rect_of(&state, 0);
+    let p2 = rect_of(&state, 2);
+    let h = rect_of(&state, 4);
+    let base_para_gap = p2.1 - p1.3;
+    let base_heading_gap = h.1 - p2.3;
+    assert!((base_para_gap - 11.0).abs() < 0.6, "默认段落间距 11px");
+
+    theme.paragraph.spacing = 25.0;
+    run(&mut doc, &mut state, &theme, &mut images, &mut actions);
+    let p1 = rect_of(&state, 0);
+    let p2 = rect_of(&state, 2);
+    let h = rect_of(&state, 4);
+    let para_gap = p2.1 - p1.3;
+    let heading_gap = h.1 - p2.3;
+    assert!(
+        (para_gap - 25.0).abs() < 0.6,
+        "块间距调到 25px 后段落净距应为 25px，实际 {para_gap:.1}px"
+    );
+    // 标题外边距按参考页 34px 随块间距整体平移：11 → 25 增加 14px。
+    assert!(
+        (heading_gap - (base_heading_gap + 14.0)).abs() < 1.0,
+        "标题间距也应随块间距同步伸缩：base={base_heading_gap:.1}, now={heading_gap:.1}"
+    );
+
+    // 调小到 0：段落间距收紧到 Markdown 分隔空行（9+1px）的最小占位，不能出现负间距重叠。
+    theme.paragraph.spacing = 0.0;
+    run(&mut doc, &mut state, &theme, &mut images, &mut actions);
+    let p1 = rect_of(&state, 0);
+    let p2 = rect_of(&state, 2);
+    let para_gap = p2.1 - p1.3;
+    assert!(
+        para_gap >= -0.6 && para_gap <= 10.6,
+        "块间距调到 0 后段落净距应收紧到最小占位且不重叠，实际 {para_gap:.1}px"
+    );
+}
+
+/// 设置里的「块内行距」属性：长段落在块内换行时，行与行之间的距离随属性实时变化。
+#[test]
+fn block_inner_spacing_setting_changes_wrapped_line_height() {
+    let mut theme = Theme::get(crate::theme::ThemeKind::Light);
+    let text = "这是一段足够长的文字，用来测试同一块内换行时的行距调节效果，它应该会折成多行才能完整显示出来。".repeat(3);
+    let mut doc = Document::new(&text, None);
+    let mut state = EditorState::default();
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    let run = |doc: &mut Document,
+               state: &mut EditorState,
+               theme: &Theme,
+               images: &mut ImageCache,
+               actions: &mut Vec<crate::render::Action>| {
+        for _ in 0..4 {
+            run_editor_frame(&ctx, doc, state, theme, images, actions, vec![]);
+        }
+    };
+    run(&mut doc, &mut state, &theme, &mut images, &mut actions);
+    let h_default = state
+        .last_block_rects
+        .iter()
+        .find(|(i, _)| *i == 0)
+        .map(|(_, r)| r.3 - r.1)
+        .expect("应有段落块");
+    theme.paragraph.lh = 2.4;
+    run(&mut doc, &mut state, &theme, &mut images, &mut actions);
+    let h_loose = state
+        .last_block_rects
+        .iter()
+        .find(|(i, _)| *i == 0)
+        .map(|(_, r)| r.3 - r.1)
+        .expect("应有段落块");
+    assert!(
+        h_loose > h_default + 4.0,
+        "块内行距调大后段落高度应明显增加：default={h_default:.1}, loose={h_loose:.1}"
+    );
+    theme.paragraph.lh = 1.3;
+    run(&mut doc, &mut state, &theme, &mut images, &mut actions);
+    let h_tight = state
+        .last_block_rects
+        .iter()
+        .find(|(i, _)| *i == 0)
+        .map(|(_, r)| r.3 - r.1)
+        .expect("应有段落块");
+    assert!(
+        h_tight < h_default - 4.0,
+        "块内行距调小后段落高度应明显减小：default={h_default:.1}, tight={h_tight:.1}"
+    );
+}
+
+/// 连续回车换行：每一次回车都是一个独立块，每个空块都占完整段落高度并保留块间距，
+/// 不能在第二次回车后把前一个空块压回 9px 紧凑空行（那样多按几次也只有一丢丢距离）。
+#[test]
+fn consecutive_enter_creates_full_height_blank_blocks_with_block_gaps() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut doc = Document::new("hahaaha", None);
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.focus_req = Some(0);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        run_editor_frame(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    }
+    state.last_cursor = "hahaaha".chars().count();
+    let enter = vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }];
+    for _ in 0..3 {
+        run_editor_frame(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, enter.clone());
+        for _ in 0..2 {
+            run_editor_frame(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+        }
+    }
+    assert_eq!(state.active, 3, "三次回车后应停在第三个新空块");
+    assert_eq!(doc.blocks.len(), 4, "原文段落 + 三个回车新建空块");
+    let rect_of = |i: usize| {
+        state
+            .last_block_rects
+            .iter()
+            .find(|(idx, _)| *idx == i)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("缺少块 {i} 的矩形"))
+    };
+    let full_h = theme.blank_edit_height();
+    for i in [1usize, 2, 3] {
+        let r = rect_of(i);
+        let h = r.3 - r.1;
+        assert!(
+            (h - full_h).abs() < 1.5,
+            "第 {i} 个回车空块应占完整段落高度 {full_h:.1}px，实际 {h:.1}px"
+        );
+    }
+    for i in [1usize, 2, 3] {
+        let prev = rect_of(i - 1);
+        let cur = rect_of(i);
+        let gap = cur.1 - prev.3;
+        assert!(
+            (gap - theme.paragraph.spacing).abs() < 0.6,
+            "块 {i} 与上一块之间应留块间距 {:.1}px，实际 {gap:.1}px（prev={prev:?}, cur={cur:?}）",
+            theme.paragraph.spacing
+        );
+    }
+}
+
+/// 连续回车后在最后一个空块里输入文字：前面由回车产生的空块仍保持完整段落高度与块间距，
+/// 不能因为最后一个空块变成普通段落，前面的空块就塌回 9px 紧凑行。
+#[test]
+fn typing_after_consecutive_enter_keeps_earlier_blank_blocks_full_height() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut doc = Document::new("hahaaha", None);
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.focus_req = Some(0);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    let idle = |doc: &mut Document,
+                state: &mut EditorState,
+                images: &mut ImageCache,
+                actions: &mut Vec<crate::render::Action>| {
+        for _ in 0..3 {
+            run_editor_frame(&ctx, doc, state, &theme, images, actions, vec![]);
+        }
+    };
+    idle(&mut doc, &mut state, &mut images, &mut actions);
+    state.last_cursor = "hahaaha".chars().count();
+    let enter = vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }];
+    for _ in 0..3 {
+        run_editor_frame(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, enter.clone());
+        idle(&mut doc, &mut state, &mut images, &mut actions);
+    }
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::Text("x".to_string())],
+    );
+    idle(&mut doc, &mut state, &mut images, &mut actions);
+    assert_eq!(doc.blocks.len(), 4);
+    assert!(matches!(doc.blocks[3], Block::Paragraph { .. }));
+    let rect_of = |i: usize| {
+        state
+            .last_block_rects
+            .iter()
+            .find(|(idx, _)| *idx == i)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| panic!("缺少块 {i} 的矩形"))
+    };
+    let full_h = theme.blank_edit_height();
+    for i in [1usize, 2] {
+        let r = rect_of(i);
+        let h = r.3 - r.1;
+        assert!(
+            (h - full_h).abs() < 1.5,
+            "落字后第 {i} 个回车空块仍应保持完整段落高度 {full_h:.1}px，实际 {h:.1}px"
+        );
+    }
+    for i in [1usize, 2, 3] {
+        let prev = rect_of(i - 1);
+        let cur = rect_of(i);
+        let gap = cur.1 - prev.3;
+        assert!(
+            (gap - theme.paragraph.spacing).abs() < 0.6,
+            "块 {i} 与上一块间距应保持 {:.1}px，实际 {gap:.1}px",
+            theme.paragraph.spacing
+        );
+    }
 }

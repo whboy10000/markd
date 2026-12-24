@@ -100,6 +100,7 @@ pub(super) fn paint_custom_caret(
         // 行尾空行以落字后的段落行中心定位，中间空行沿用当前行中心。
         let cy = forced_center_y.unwrap_or_else(|| {
             row_band
+                .filter(|(_, rh)| *rh > 0.5)
                 .map(|(t, rh)| t + rh * 0.5)
                 .unwrap_or(out.response.rect.center().y)
         });
@@ -113,10 +114,7 @@ pub(super) fn paint_custom_caret(
         let cy = out.response.rect.center().y;
         (cy - fb_h * 0.5, fb_h)
     };
-    let rect = egui::Rect::from_min_max(
-        egui::pos2(x - 1.0, top),
-        egui::pos2(x + 1.0, top + h),
-    );
+    let rect = egui::Rect::from_min_max(egui::pos2(x - 1.0, top), egui::pos2(x + 1.0, top + h));
     // 光标用偏紫的主题色（与引用竖线的靛蓝区分开），浅色/深色各取一档。
     let color = if theme.kind == crate::theme::ThemeKind::Dark {
         egui::Color32::from_rgb(0xa7, 0x8b, 0xfa)

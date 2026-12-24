@@ -214,6 +214,12 @@ pub struct Config {
     /// 编辑区是否显示行号（源码模式整栏行号 + 混合模式逐块行号）。
     #[serde(default = "default_show_line_numbers")]
     pub show_line_numbers: bool,
+    /// 正文区域到编辑区左边缘的距离（pt）。`None` 表示沿用随视图 / 窗口自适应的默认边距。
+    #[serde(default)]
+    pub editor_margin_left: Option<f32>,
+    /// 正文区域到编辑区右边缘的距离（pt）。`None` 表示沿用随视图 / 窗口自适应的默认边距。
+    #[serde(default)]
+    pub editor_margin_right: Option<f32>,
     /// 右下角「回到开头」悬浮按钮：默认显示，指针进入角落感应区时出现。
     #[serde(default = "default_true")]
     pub show_jump_to_start: bool,
@@ -325,6 +331,14 @@ pub struct Config {
     /// 正文普通段落样式（设置 → 段落）。旧配置缺字段时回落到参考页默认值。
     #[serde(default = "default_paragraph_style")]
     pub paragraph: ParagraphStyle,
+    /// 块与块之间的垂直间距（px，设置 → 编辑器 → 块间距）。
+    /// 缺字段的老配置由 `migrate_legacy_paragraph_defaults` 从 `paragraph.spacing` 继承。
+    #[serde(default = "missing_block_spacing")]
+    pub block_spacing: f32,
+    /// 块内换行的行距倍数（设置 → 编辑器 → 块内行距，1.85 = 参考页最优）。
+    /// 缺字段的老配置从 `paragraph.lh` 继承，避免覆盖用户自定义的段落行距。
+    #[serde(default = "missing_block_inner_spacing")]
+    pub block_inner_spacing: f32,
     /// 引用块外观（竖线颜色/粗细、背景强度、右侧圆角），设置 → 引用。
     #[serde(default = "default_quote_style")]
     pub quote_style: QuoteStyle,
@@ -500,6 +514,34 @@ fn default_pandoc_format() -> String {
     "html5".to_string()
 }
 
+/// 新配置默认的块间距：与参考页段落 `margin:11px 0` 对齐。
+fn default_block_spacing() -> f32 {
+    11.0
+}
+/// 新配置默认的块内行距：与参考页 `.paper` 的 `line-height:1.85` 对齐。
+fn default_block_inner_spacing() -> f32 {
+    1.85
+}
+/// serde 缺字段哨兵（-1）：由迁移逻辑从 `paragraph.spacing` 继承真实值。
+fn missing_block_spacing() -> f32 {
+    -1.0
+}
+fn missing_block_inner_spacing() -> f32 {
+    -1.0
+}
+pub fn clamp_block_spacing(v: f32) -> f32 {
+    if !v.is_finite() {
+        return default_block_spacing();
+    }
+    v.round().clamp(0.0, 48.0)
+}
+pub fn clamp_block_inner_spacing(v: f32) -> f32 {
+    if !v.is_finite() {
+        return default_block_inner_spacing();
+    }
+    ((v * 100.0).round() / 100.0).clamp(1.0, 3.0)
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -524,6 +566,8 @@ impl Default for Config {
             show_toolbar: false,
             compact_toolbar: false,
             show_line_numbers: false,
+            editor_margin_left: None,
+            editor_margin_right: None,
             show_jump_to_start: true,
             show_jump_to_end: true,
             show_blank_line_marker: true,
@@ -566,6 +610,8 @@ impl Default for Config {
             confirm_on_exit: false,
             heading_styles: default_heading_styles(),
             paragraph: default_paragraph_style(),
+            block_spacing: default_block_spacing(),
+            block_inner_spacing: default_block_inner_spacing(),
             mindmap_default_style: None,
             git_graph_window_pos: None,
             git_graph_window_size: None,
@@ -657,12 +703,12 @@ impl Config {
         Self::load_lenient(&text).migrate_legacy_paragraph_defaults()
     }
 
-    /// 旧版本会把整份段落样式写进 config.json。段落行高/段距的默认值从
-    /// 1.85 / 11 收紧到 1.70 / 8 后，若一份旧配置里的两项都还恰好等于旧默认值，
-    /// 就跟着升级到新默认值；用户自己改过的值（任意一项不同）保持不动。
+    /// 旧版本会把整份段落样式写进 config.json。段落行高/段距默认值从
+    /// 1.70 / 8 恢复为参考页的 1.85 / 11 后，若一份旧配置里的两项都还恰好
+    /// 等于旧默认值，就跟着升级到新默认值；用户自己改过的值（任意一项不同）保持不动。
     fn migrate_legacy_paragraph_defaults(mut self) -> Self {
-        const LEGACY_LH: f32 = 1.85;
-        const LEGACY_SPACING: f32 = 11.0;
+        const LEGACY_LH: f32 = 1.70;
+        const LEGACY_SPACING: f32 = 8.0;
         if (self.paragraph.lh - LEGACY_LH).abs() < 0.005
             && (self.paragraph.spacing - LEGACY_SPACING).abs() < 0.01
         {
@@ -670,6 +716,15 @@ impl Config {
             self.paragraph.lh = fresh.lh;
             self.paragraph.spacing = fresh.spacing;
         }
+        // 老配置没有独立的块间距 / 块内行距字段：从段落样式继承，保留用户自定义值。
+        if !self.block_spacing.is_finite() || self.block_spacing < 0.0 {
+            self.block_spacing = self.paragraph.spacing;
+        }
+        if !self.block_inner_spacing.is_finite() || self.block_inner_spacing < 0.0 {
+            self.block_inner_spacing = self.paragraph.lh;
+        }
+        self.block_spacing = clamp_block_spacing(self.block_spacing);
+        self.block_inner_spacing = clamp_block_inner_spacing(self.block_inner_spacing);
         self
     }
 
@@ -1182,13 +1237,19 @@ mod tests {
     #[test]
     fn legacy_paragraph_defaults_migrate_but_custom_values_stay() {
         let fresh = default_paragraph_style();
-        assert!((fresh.lh - 1.70).abs() < 0.001, "段落默认行高应收紧到 1.70");
-        assert!((fresh.spacing - 8.0).abs() < 0.001, "段落默认段距应收紧到 8");
+        assert!(
+            (fresh.lh - 1.85).abs() < 0.001,
+            "段落默认行高应恢复为参考页的 1.85"
+        );
+        assert!(
+            (fresh.spacing - 11.0).abs() < 0.001,
+            "段落默认段距应恢复为参考页的 11"
+        );
 
-        // 旧默认值（1.85 / 11）随版本升级到新默认值。
+        // 旧默认值（1.70 / 8）随版本升级到新默认值。
         let mut old = Config::default();
-        old.paragraph.lh = 1.85;
-        old.paragraph.spacing = 11.0;
+        old.paragraph.lh = 1.70;
+        old.paragraph.spacing = 8.0;
         let migrated = old.migrate_legacy_paragraph_defaults();
         assert!((migrated.paragraph.lh - fresh.lh).abs() < 0.001);
         assert!((migrated.paragraph.spacing - fresh.spacing).abs() < 0.001);
@@ -1196,17 +1257,55 @@ mod tests {
         // 用户改过任意一项（行高不是旧默认值，或段距不是旧默认值）都不动。
         let mut custom_lh = Config::default();
         custom_lh.paragraph.lh = 1.6;
-        custom_lh.paragraph.spacing = 11.0;
+        custom_lh.paragraph.spacing = 8.0;
         let kept = custom_lh.migrate_legacy_paragraph_defaults();
         assert!((kept.paragraph.lh - 1.6).abs() < 0.001);
-        assert!((kept.paragraph.spacing - 11.0).abs() < 0.001);
+        assert!((kept.paragraph.spacing - 8.0).abs() < 0.001);
 
         let mut custom_spacing = Config::default();
-        custom_spacing.paragraph.lh = 1.85;
+        custom_spacing.paragraph.lh = 1.70;
         custom_spacing.paragraph.spacing = 4.0;
         let kept = custom_spacing.migrate_legacy_paragraph_defaults();
-        assert!((kept.paragraph.lh - 1.85).abs() < 0.001);
+        assert!((kept.paragraph.lh - 1.70).abs() < 0.001);
         assert!((kept.paragraph.spacing - 4.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn block_spacing_and_inner_spacing_default_and_inherit_legacy_paragraph() {
+        let fresh = Config::default();
+        assert!((fresh.block_spacing - 11.0).abs() < 0.001);
+        assert!((fresh.block_inner_spacing - 1.85).abs() < 0.001);
+
+        // 旧配置没有 block_spacing / block_inner_spacing 字段：反序列化得到哨兵，
+        // 迁移时继承用户自定义的段落段距与行距，不覆盖用户调过的值。
+        let json = r#"{
+            "theme": "Light",
+            "paragraph": {
+                "indent": 0.0,
+                "cjk": "阿里巴巴普惠体",
+                "latin": "阿里巴巴普惠体",
+                "size": 15.5,
+                "bold": false,
+                "underline": false,
+                "italic": false,
+                "align": "left",
+                "lh": 1.6,
+                "spacing": 18.0
+            }
+        }"#;
+        let old: Config = serde_json::from_str(json).expect("老配置应能解析");
+        assert!(old.block_spacing < 0.0 && old.block_inner_spacing < 0.0);
+        let migrated = old.migrate_legacy_paragraph_defaults();
+        assert!((migrated.block_spacing - 18.0).abs() < 0.001);
+        assert!((migrated.block_inner_spacing - 1.6).abs() < 0.001);
+
+        // 新字段已存在时保持自身值，不再被段落样式覆盖。
+        let mut custom = Config::default();
+        custom.block_spacing = 24.0;
+        custom.block_inner_spacing = 2.2;
+        let kept = custom.migrate_legacy_paragraph_defaults();
+        assert!((kept.block_spacing - 24.0).abs() < 0.001);
+        assert!((kept.block_inner_spacing - 2.2).abs() < 0.001);
     }
 
     #[test]

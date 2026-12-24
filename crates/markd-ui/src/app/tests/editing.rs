@@ -79,6 +79,142 @@ fn selbar_appears_on_drag_selection_and_bold_click_applies() {
     );
 }
 
+/// 在代码块里拖选一段代码时不弹出行内格式快捷工具栏（快捷栏按钮对纯代码无意义）。
+#[test]
+fn selbar_hidden_when_selecting_code_inside_code_block() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("```rust\nlet alpha = 1;\n```", None);
+    app.home = false;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let (pos, size) = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t)
+                if t.galley.text().contains("let alpha") && t.pos.y > EDITOR_TOP =>
+            {
+                Some((t.pos, t.galley.size()))
+            }
+            _ => None,
+        })
+        .expect("应渲染代码块文本");
+    let start = pos + egui::vec2(2.0, size.y * 0.5);
+    let end = pos + egui::vec2(size.x - 2.0, size.y * 0.5);
+    drag_select(&ctx, &mut app, &mut frame, start, end);
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        app.editor.selbar_anchor.is_none(),
+        "代码块选区不应生成快捷栏锚点"
+    );
+    assert!(
+        app.selbar.last_bar_rect.is_none(),
+        "在代码块里选中代码不应弹出快捷工具栏"
+    );
+}
+
+/// 在行内代码里选中片段时同样不弹出快捷格式栏。
+#[test]
+fn selbar_hidden_when_selecting_inline_code() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("前文 `let alpha = 1;` 后文", None);
+    app.home = false;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (a, z) = app.doc.blocks[0]
+        .inline_code_ranges()
+        .into_iter()
+        .next()
+        .expect("应识别出行内代码范围");
+    assert!(a + 1 < z, "行内代码应至少两字符宽: {a}..{z}");
+    app.editor.cross_sel = Some((0, a + 1, 0, z - 1));
+    app.editor.last_sel = Some((0, a + 1, z - 1));
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        app.selbar.last_bar_rect.is_none(),
+        "行内代码选区不应弹出快捷工具栏"
+    );
+    assert!(app.selbar_anchor.is_none(), "行内代码选区不应生成快捷栏锚点");
+}
+
+/// 先选正文弹出快捷栏、再改选代码块时，快捷栏必须立即消失，不能残留旧锚点。
+#[test]
+fn selbar_hidden_after_switching_from_text_to_code_block() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("正文段落\n\n```rust\nlet beta = 2;\n```", None);
+    app.home = false;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    app.editor.cross_sel = Some((0, 0, 0, 2));
+    app.editor.last_sel = Some((0, 0, 2));
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        app.selbar.last_bar_rect.is_some(),
+        "先选正文应显示快捷栏"
+    );
+    let code_bi = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, crate::ast::Block::Code { .. }))
+        .expect("应解析出代码块");
+    app.editor.cross_sel = Some((code_bi, 0, code_bi, 3));
+    app.editor.last_sel = Some((code_bi, 0, 3));
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        app.selbar.last_bar_rect.is_none(),
+        "改选代码块后旧快捷栏必须立即消失"
+    );
+    assert!(app.selbar_anchor.is_none(), "代码块选区不应保留快捷栏锚点");
+}
+
+/// 快捷栏「上标 / 下标」按钮把选区包成 <sup>/<sub>，再点一次取消。
+#[test]
+fn selbar_superscript_and_subscript_toggle_selection() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("水分子 x2", None);
+    app.home = false;
+    app.editor.focus_req = Some(0);
+    app.editor.cross_sel = Some((0, 0, 0, 3));
+    app.apply_selbar_action(markd_ui_selbar::Action::Superscript, &ctx);
+    assert_eq!(app.doc.source(), "<sup>水分子</sup> x2");
+    app.editor.cross_sel = Some((0, 0, 0, 3));
+    app.apply_selbar_action(markd_ui_selbar::Action::Superscript, &ctx);
+    assert_eq!(app.doc.source(), "水分子 x2");
+    app.editor.cross_sel = Some((0, 4, 0, 6));
+    app.apply_selbar_action(markd_ui_selbar::Action::Subscript, &ctx);
+    assert_eq!(app.doc.source(), "水分子 <sub>x2</sub>");
+    // 活动块编辑态：选区只含可见文字（缓冲区下标 5..8），再点「上标」应取消。
+    app.doc = Document::new("<sup>水分子</sup> x2", None);
+    app.editor.cross_sel = None;
+    app.editor.active = 0;
+    app.editor.sel = Some((5, 8));
+    app.editor.last_sel = Some((0, 5, 8));
+    app.apply_selbar_action(markd_ui_selbar::Action::Superscript, &ctx);
+    assert_eq!(app.doc.source(), "水分子 x2");
+}
+
 /// 快捷栏的字体颜色按钮：点开调色板、点色块后给选中文字套上
 /// `<span style="color:#…">`，调色板随即关闭。
 #[test]
@@ -115,8 +251,8 @@ fn selbar_color_palette_applies_text_color() {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
     let bar = app.selbar.last_bar_rect.expect("拖选后应显示快捷栏");
-    // 第 9 个按钮「字体颜色」：按 6 个 40 宽 + 3 个 50 宽 + 间距/分隔线推算。
-    let color_center = egui::pos2(bar.left() + 411.0, bar.top() + 26.0);
+    // 第 11 个按钮「字体颜色」：前面 6 个按钮 + 分隔线 + 3 个按钮 + 分隔线后按宽度累加。
+    let color_center = egui::pos2(bar.left() + 470.0 + 25.0, bar.top() + 26.0);
     run_real_frame(
         &ctx,
         &mut app,
@@ -195,4 +331,392 @@ fn selbar_stays_put_when_pointer_moves_after_selection() {
             "鼠标移动后快捷栏不应漂移：before={before:?}, now={now:?}"
         );
     }
+}
+
+/// 回归：已有正文选区时点击工具条选项卡或下方功能按钮，快捷格式栏必须收起，
+/// 不能在松手后重新冒出来盖住工具条。
+#[test]
+fn selbar_dismisses_when_clicking_toolbar_tabs_and_function_buttons() {
+    fn text_pos(
+        shapes: &[egui::epaint::ClippedShape],
+        label: &str,
+        min_y: f32,
+        max_y: f32,
+    ) -> egui::Pos2 {
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    let p = t.pos + t.galley.rect.center().to_vec2();
+                    (p.y >= min_y && p.y <= max_y).then_some(p)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("未找到文字「{label}」"))
+    }
+    fn select_paragraph(
+        ctx: &egui::Context,
+        app: &mut MarkdApp,
+        frame: &mut eframe::Frame,
+    ) {
+        for _ in 0..3 {
+            run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        }
+        let (shapes, _) = run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        let (pos, size) = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text().contains("加粗这段文字") && t.pos.y > EDITOR_TOP =>
+                {
+                    Some((t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .expect("应渲染普通段落");
+        let y = pos.y + size.y * 0.5;
+        drag_select(
+            ctx,
+            app,
+            frame,
+            egui::pos2(pos.x + 2.0, y),
+            egui::pos2(pos.x + size.x - 2.0, y),
+        );
+        for _ in 0..4 {
+            run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        }
+        let bar = app
+            .selbar
+            .last_bar_rect
+            .expect("拖选文字后应先显示快捷栏");
+        assert!(bar.width() > 100.0, "快捷栏尺寸异常：{bar:?}");
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new("加粗这段文字", None);
+    app.home = false;
+    app.config.show_toolbar = true;
+    app.toolbar_tab = ToolbarTab::Start;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+
+    // 1) 点击顶部选项卡「视图」。
+    select_paragraph(&ctx, &mut app, &mut frame);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let view_tab = text_pos(
+        &shapes,
+        "视图",
+        TITLEBAR_HEIGHT,
+        TITLEBAR_HEIGHT + TOOLBAR_RESERVED_HEIGHT,
+    );
+    click_at(&ctx, &mut app, &mut frame, view_tab);
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(app.toolbar_tab, ToolbarTab::View);
+    assert!(
+        app.selbar.last_bar_rect.is_none(),
+        "点击顶部选项卡后快捷栏不应重新出现：{:?}",
+        app.selbar.last_bar_rect
+    );
+
+    // 2) 切回「开始」，重新拖选，再点底部功能按钮「引用」。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let start_tab = text_pos(
+        &shapes,
+        "开始",
+        TITLEBAR_HEIGHT,
+        TITLEBAR_HEIGHT + TOOLBAR_RESERVED_HEIGHT,
+    );
+    click_at(&ctx, &mut app, &mut frame, start_tab);
+    assert_eq!(app.toolbar_tab, ToolbarTab::Start);
+    select_paragraph(&ctx, &mut app, &mut frame);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let quote_btn = text_pos(&shapes, "引用", TOOLBOX_AREA_TOP, TOP_BARS_HEIGHT);
+    click_at(&ctx, &mut app, &mut frame, quote_btn);
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        app.selbar.last_bar_rect.is_none(),
+        "点击底部功能按钮后快捷栏不应重新出现：{:?}",
+        app.selbar.last_bar_rect
+    );
+    assert!(
+        app.doc.source().trim_start().starts_with('>'),
+        "点击「引用」应照常作用于选区，源码：{}",
+        app.doc.source()
+    );
+
+    // 3) 再选中文字，点击行内格式按钮「加粗」：操作照常生效，快捷栏仍保持收起。
+    select_paragraph(&ctx, &mut app, &mut frame);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let bold_btn = text_pos(&shapes, "加粗", TOOLBOX_AREA_TOP, TOP_BARS_HEIGHT);
+    click_at(&ctx, &mut app, &mut frame, bold_btn);
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        app.selbar.last_bar_rect.is_none(),
+        "点击行内格式按钮后快捷栏不应重新出现：{:?}",
+        app.selbar.last_bar_rect
+    );
+    assert!(
+        app.doc.source().contains("**加粗这段文字**"),
+        "点击「加粗」应把选区包成 **…**，源码：{}",
+        app.doc.source()
+    );
+}
+
+/// 快捷栏只属于主编辑区：点标题栏「主界面」或切到别的标签后必须立刻收起，
+/// 并且不能从首页回到带旧选区的标签时自己弹回来；重新拖选后才再次出现。
+#[test]
+fn selbar_hidden_on_home_and_tab_switch() {
+    fn title_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> egui::Pos2 {
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == label && t.pos.y < TITLEBAR_HEIGHT => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("标题栏上应有「{label}」"))
+    }
+    fn drag_select_text(
+        ctx: &egui::Context,
+        app: &mut MarkdApp,
+        frame: &mut eframe::Frame,
+        needle: &str,
+    ) {
+        for _ in 0..3 {
+            run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        }
+        let (shapes, _) = run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        let (pos, size) = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text().contains(needle) && t.pos.y > EDITOR_TOP =>
+                {
+                    Some((t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .expect("应渲染测试段落");
+        let y = pos.y + size.y * 0.5;
+        drag_select(
+            ctx,
+            app,
+            frame,
+            egui::pos2(pos.x + 2.0, y),
+            egui::pos2(pos.x + size.x - 2.0, y),
+        );
+        for _ in 0..4 {
+            run_real_frame_stable_ext(ctx, app, frame, vec![]);
+        }
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.new_document(); // 新建标签页一
+    app.new_document(); // 新建标签页二
+    app.switch_tab(0);
+    app.doc = Document::new("加粗这段文字", None);
+    app.editor.focus_req = Some(0);
+    app.config.show_toolbar = true;
+
+    drag_select_text(&ctx, &mut app, &mut frame, "加粗这段文字");
+    let bar = app
+        .selbar
+        .last_bar_rect
+        .expect("拖选正文后应先显示快捷栏");
+    assert!(
+        bar.top() >= TOP_BARS_HEIGHT - 2.0,
+        "快捷栏必须落在主编辑区内（工具条下方），实际 {bar:?}"
+    );
+
+    // 1) 切到另一个标签：快捷栏不能跟过去，也不能停在标题栏下方。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let tab2 = title_pos(&shapes, "新建标签页二");
+    click_at(&ctx, &mut app, &mut frame, tab2);
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(app.active, 1, "应切到第二个标签");
+    assert!(
+        app.selbar.last_bar_rect.is_none(),
+        "切换标签后快捷栏不应显示：{:?}",
+        app.selbar.last_bar_rect
+    );
+
+    // 2) 点标题栏「主界面」：快捷栏不能留在标题栏 / 首页上。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let home = title_pos(&shapes, "主界面");
+    click_at(&ctx, &mut app, &mut frame, home);
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(app.home, "应已回到主界面");
+    assert!(
+        app.selbar.last_bar_rect.is_none(),
+        "主界面上不应显示快捷栏：{:?}",
+        app.selbar.last_bar_rect
+    );
+
+    // 3) 从主界面点回原来带旧选区的标签：旧选区不能把快捷栏带回来。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let tab1 = title_pos(&shapes, "新建标签页一");
+    click_at(&ctx, &mut app, &mut frame, tab1);
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(!app.home && app.active == 0, "应回到第一个标签");
+    assert!(
+        app.selbar.last_bar_rect.is_none(),
+        "回到带旧选区的标签时快捷栏不应自己弹出：{:?}",
+        app.selbar.last_bar_rect
+    );
+
+    // 4) 用户重新拖选同一段文字（选区坐标不变）后仍应正常弹出。
+    drag_select_text(&ctx, &mut app, &mut frame, "加粗这段文字");
+    assert!(
+        app.selbar.last_bar_rect.is_some(),
+        "重新拖选正文后快捷栏应恢复显示"
+    );
+}
+
+/// 活动块内用键盘 / 原生选区选中行内代码：缓冲下标与 plain 下标错位时也不能
+/// 弹出快捷栏；改选行内代码后面的普通文字则要恢复显示。
+#[test]
+fn selbar_hidden_for_inline_code_selection_in_active_edit() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("前文 **加粗** `code_here` 后文", None);
+    app.home = false;
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    let buf = crate::editor::block_buffer(&app.doc.blocks[0]);
+    let (a, z) = crate::ast::inline_code_ranges_in_source(&buf)
+        .into_iter()
+        .next()
+        .expect("编辑缓冲里应识别出行内代码");
+    let (pa, pz) = app.doc.blocks[0]
+        .inline_code_ranges()
+        .into_iter()
+        .next()
+        .expect("plain 里应识别出行内代码");
+    assert_ne!(
+        (a, z),
+        (pa, pz),
+        "测试文本应让编辑缓冲下标与 plain 下标错位（含 ** 与反引号）"
+    );
+
+    app.editor.select_req = Some((0, a, z));
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        app.editor.last_sel.is_some(),
+        "select_req 应在活动块里建立原生选区"
+    );
+    assert!(
+        app.selbar.last_bar_rect.is_none(),
+        "选中行内代码不应弹出快捷栏：{:?}",
+        app.selbar.last_bar_rect
+    );
+    assert!(app.selbar_anchor.is_none(), "行内代码选区不应保留快捷栏锚点");
+
+    // 改选行内代码后的普通文字：不能被误判成代码。
+    let tail_start = buf.chars().count() - 2; // 「后文」
+    app.editor.select_req = Some((0, tail_start, tail_start + 2));
+    for _ in 0..5 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        app.selbar.last_bar_rect.is_some(),
+        "选中行内代码之后的普通文字应恢复快捷栏：{:?}",
+        app.selbar.last_bar_rect
+    );
+}
+
+/// 跨块拖选按 plain 下标判断：行内代码前有加粗等隐藏标记时位置会偏移，
+/// 选代码必须隐藏，选代码后面的普通文字必须显示（旧的源码下标扫描两者都会判错）。
+#[test]
+fn selbar_plain_cross_selection_handles_inline_code_offsets() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("前文 **加粗** `code_here` 后文", None);
+    app.home = false;
+    app.editor.focus_req = Some(0);
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let ranges = app.doc.blocks[0].inline_code_ranges();
+    let (a, z) = ranges.first().copied().expect("应识别出行内代码 plain 区间");
+    app.editor.cross_sel = Some((0, a, 0, z));
+    app.editor.last_sel = Some((0, a, z));
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        app.selbar.last_bar_rect.is_none(),
+        "跨块选区落在行内代码上时不应弹出快捷栏：{:?}",
+        app.selbar.last_bar_rect
+    );
+
+    let len = app.doc.blocks[0].plain().chars().count();
+    app.editor.cross_sel = Some((0, len - 2, 0, len));
+    app.editor.last_sel = Some((0, len - 2, len));
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        app.selbar.last_bar_rect.is_some(),
+        "选中行内代码之后的普通文字不应被误判为代码：{:?}",
+        app.selbar.last_bar_rect
+    );
+}
+
+/// 代码组里选中代码同样不弹出快捷栏。
+#[test]
+fn selbar_hidden_when_selecting_code_group() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("段落", None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    app.execute(Command::CodeGroup, &ctx);
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let bi = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, crate::ast::Block::CodeGroup { .. }))
+        .expect("应插入代码组");
+    app.editor.cross_sel = Some((bi, 0, bi, 4));
+    app.editor.last_sel = Some((bi, 0, 4));
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        app.selbar.last_bar_rect.is_none(),
+        "选中代码组不应弹出快捷栏：{:?}",
+        app.selbar.last_bar_rect
+    );
+    assert!(app.selbar_anchor.is_none(), "代码组选区不应保留快捷栏锚点");
 }

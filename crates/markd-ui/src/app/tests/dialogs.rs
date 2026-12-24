@@ -10816,7 +10816,8 @@ fn table_insert_dialog_matches_reference_and_enter_inserts_table() {
         .collect();
     for want in [
         "插入表格",
-        "选择行数与列数，插入后可直接在单元格中输入。",
+        "选择行数与列数；标题可选，留空则只插入纯表格，不生成标题或占位文字。",
+        "表格标题（可选）",
         "行数（含表头）",
         "列数",
         "取消",
@@ -10847,4 +10848,93 @@ fn table_insert_dialog_matches_reference_and_enter_inserts_table() {
         table_lines[1].replace(' ', "").contains("---"),
         "第二行应为分隔行：{src}"
     );
+}
+
+/// 表格标题可选：插入弹窗留空不生成标题；填写时按 `: 标题` 写入；
+/// 插入后可通过标题弹窗修改与移除，标题在加减行列后仍保留。
+#[test]
+fn table_caption_insert_edit_remove_roundtrip() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("前文", None);
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    // 1) 留空插入：不生成标题行。
+    app.open_table_dialog();
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![enter.clone()]);
+    let src = app.doc.source();
+    assert!(!src.contains(": "), "留空不应插入标题：{src}");
+
+    // 2) 填写标题插入。
+    app.open_table_dialog();
+    app.table_caption_text = "  核心 交付  ".to_string();
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![enter.clone()]);
+    let idx = app
+        .doc
+        .blocks
+        .iter()
+        .rposition(|b| matches!(b, crate::ast::Block::Table { .. }))
+        .expect("应有一张表格");
+    assert!(
+        matches!(&app.doc.blocks[idx], crate::ast::Block::Table { caption, .. } if caption == "核心 交付"),
+        "{:?}",
+        app.doc.blocks[idx]
+    );
+    assert!(app.doc.source().contains(": 核心 交付\n"), "{}", app.doc.source());
+
+    // 3) 通过标题弹窗改名。
+    app.table_caption_dialog =
+        Some(crate::app::dialogs::table_dialog::TableCaptionDialogState {
+            idx,
+            text: "更新后的标题".to_string(),
+            focus: true,
+        });
+    let (shapes, _) = {
+        let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![enter.clone()])
+    };
+    let labels: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        labels.iter().any(|s| s == "编辑表格标题"),
+        "应显示编辑标题弹窗：{labels:?}"
+    );
+    assert!(
+        matches!(&app.doc.blocks[idx], crate::ast::Block::Table { caption, .. } if caption == "更新后的标题"),
+        "{:?}",
+        app.doc.blocks[idx]
+    );
+
+    // 4) 通过标题弹窗清空并确定：移除标题。
+    app.table_caption_dialog =
+        Some(crate::app::dialogs::table_dialog::TableCaptionDialogState {
+            idx,
+            text: String::new(),
+            focus: true,
+        });
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![enter]);
+    assert!(app.table_caption_dialog.is_none(), "确定为空后弹窗应关闭");
+    assert!(
+        matches!(&app.doc.blocks[idx], crate::ast::Block::Table { caption, .. } if caption.is_empty()),
+        "{:?}",
+        app.doc.blocks[idx]
+    );
+    assert!(!app.doc.source().contains(": 更新后的标题"));
 }

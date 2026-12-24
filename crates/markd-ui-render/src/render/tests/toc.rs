@@ -109,6 +109,21 @@ fn toc_matches_reference_style_and_limits_to_two_levels() {
     assert_eq!(panel.fill, theme.table_head);
     assert_eq!(panel.stroke.color, theme.border);
     assert_eq!(panel.stroke.width, 1.0);
+    // 顶部装饰条与标题左侧竖条都用产品紫色，不能是默认偏蓝 accent。
+    let purple_rects = shapes.iter().filter_map(|cs| match &cs.shape {
+        egui::Shape::Rect(r) if r.fill == theme.brand_purple() => Some(r),
+        _ => None,
+    }).count();
+    assert!(purple_rects >= 1, "目录标题竖条应使用产品紫色");
+    let gradient = shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::Mesh(m) => {
+            let fills: Vec<_> = m.vertices.iter().map(|v| v.color).collect();
+            fills.contains(&theme.brand_purple()) && fills.contains(&theme.brand_purple2())
+        }
+        _ => false,
+    });
+    assert!(gradient, "目录顶部装饰条应使用紫色渐变 theme.brand_purple()→brand_purple2()");
+    assert_ne!(theme.brand_purple(), theme.accent, "目录紫色应独立于默认蓝色 accent");
 
     // 标题与 1–2 级条目都在，三级标题被过滤掉。
     let title = text_shape(&shapes, "目录").expect("应绘制「目录」标题");
@@ -133,7 +148,7 @@ fn toc_matches_reference_style_and_limits_to_two_levels() {
 
 /// 点击整条目录行（包括文字右侧留白）都跳到对应标题；悬停颜色平滑过渡到主题色。
 #[test]
-fn toc_rows_click_jump_and_hover_animates_to_accent() {
+fn toc_rows_click_jump_and_hover_animates_to_purple() {
     let theme = Theme::get(ThemeKind::Light);
     let ctx = egui::Context::default();
     let outline = sample_outline();
@@ -158,7 +173,7 @@ fn toc_rows_click_jump_and_hover_animates_to_accent() {
         events
     };
 
-    // 先悬停并跨过 0.15s 过渡，条目颜色应变成主题 accent。
+    // 先悬停并跨过 0.15s 过渡，条目颜色应变成产品紫色（而不是偏蓝的 accent）。
     toc_frame(
         &ctx,
         &outline,
@@ -170,7 +185,8 @@ fn toc_rows_click_jump_and_hover_animates_to_accent() {
     let base = theme.quote;
     let color = hovered.override_text_color.unwrap_or(base);
     assert_ne!(color, base, "悬停 0.2s 后目录条目颜色应发生变化");
-    assert_eq!(color, theme.accent, "悬停过渡结束应到达主题 accent");
+    assert_eq!(color, theme.brand_purple(), "悬停过渡结束应到达产品紫色");
+    assert_ne!(color, theme.accent, "目录不能沿用默认偏蓝的 accent");
 
     // 按下 + 松开触发 Jump(对应块)。
     toc_frame(&ctx, &outline, 1.3, press(far_right, true));

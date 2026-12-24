@@ -51,6 +51,29 @@ pub(in crate::editor) fn handle_selection_frame(
             egui::Pos2::new(p.x, p.y.clamp(clip.top() + 1.0, clip.bottom() - 1.0))
         }
     });
+    // 拖表格列分隔线期间，整帧让位给列宽手柄：不能在表格上建立跨块选区，
+    // 否则松手后表格仍会残留整块选区，且会抢走表格焦点。
+    let table_resize_active = doc.blocks.iter().enumerate().any(|(i, b)| {
+        matches!(b, Block::Table { .. }) && render::table_col_resize_busy(ctx, i)
+    });
+    if table_resize_active && pointer_down {
+        state.press_hit = None;
+        state.cross_sel = None;
+        state.table_sel = None;
+        state.table_drag_from = None;
+        actions.retain(|a| {
+            !matches!(
+                a,
+                Action::PressCell(..)
+                    | Action::CrossDrag(..)
+                    | Action::TableDrag(..)
+                    | Action::ShiftClick(..)
+                    | Action::WordSel(..)
+                    | Action::BlockSel(..)
+            )
+        });
+        return;
+    }
     let over_active_edit = block_rects
         .iter()
         .any(|(i, r)| *i == active && drag_pointer.is_some_and(|p| r.contains(p)));
@@ -101,11 +124,25 @@ pub(in crate::editor) fn handle_selection_frame(
             .input(|i| i.pointer.press_origin())
             .and_then(owner_of)
             .filter(|o| {
-                doc.blocks.get(*o).is_some_and(|b| {
-                    !matches!(b, Block::Blank { .. })
-                        && !text_selection_block(b)
-                        && (!line_selectable_block(b) || state.folded.contains(o))
-                })
+                // 纯图片段落处于活动编辑态时，上方露出的 Markdown 源码就是
+                // TextEdit：拖选源码必须交给 TextEdit 原生选区。若这里按
+                // 「原子块」抢先建立 cross_sel，反向拖选锚点会落在块尾并得到
+                // 零长度选区，退格只把选区清掉、源码一个字也删不掉。
+                let active_image_source = *o == active
+                    && doc.blocks.get(*o).is_some_and(|b| {
+                        matches!(b, Block::Paragraph { content, .. }
+                            if content.iter().any(|i| matches!(i, crate::ast::Inline::Image { .. }))
+                                && content.iter().all(|i| matches!(
+                                    i,
+                                    crate::ast::Inline::Image { .. } | crate::ast::Inline::Break
+                                )))
+                    });
+                !active_image_source
+                    && doc.blocks.get(*o).is_some_and(|b| {
+                        !matches!(b, Block::Blank { .. })
+                            && !text_selection_block(b)
+                            && (!line_selectable_block(b) || state.folded.contains(o))
+                    })
             })
             // 按下点落在表格单元格里（编辑态）：这一帧起就在按单元格选，
             // 不能再补「块首」锚点，否则下一帧的互斥判定会把单元格选区清掉。

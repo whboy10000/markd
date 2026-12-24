@@ -26,10 +26,16 @@ pub(in crate::editor) fn show_active_table(
     actions: &mut Vec<Action>,
 ) -> TableEditOutcome {
     // 表格：像 Typora 一样直接在表格单元格里编辑，不看管道源码。
+    let mut table_caption = String::new();
     if let Block::Table {
-        head, rows, align, ..
+        caption,
+        head,
+        rows,
+        align,
+        ..
     } = block
     {
+        table_caption = caption.clone();
         let need = !matches!(&state.table_draft, Some((i, _, _)) if *i == idx);
         if need {
             let mut grid: Vec<Vec<String>> = Vec::new();
@@ -67,8 +73,21 @@ pub(in crate::editor) fn show_active_table(
     state.table_draft_dirty = false;
     let mut changed = false;
     let mut table_edit_src: Option<String> = None;
+    // 已保存的自定义列宽权重（分隔行连字符比例）；编辑态写回源码时也要保留，
+    // 否则改一个字就会把用户拖好的列宽冲掉。
+    let source_weights = crate::ast::table_width_weights(block.source());
     let pal = render::table_palette(theme);
     let display = render::table_display(ctx);
+    if let Some((clicked, _)) = render::table_caption_ui(
+        ui,
+        theme,
+        idx,
+        &table_caption,
+        ui.available_width(),
+    ) && clicked
+    {
+        actions.push(render::Action::OpenTableCaption(idx));
+    }
     let frame = egui::Frame::new()
         .fill(pal.paper)
         .corner_radius(16.0)
@@ -110,6 +129,8 @@ pub(in crate::editor) fn show_active_table(
                         active: active_cell,
                         aligns,
                         show_bar: true,
+                        has_caption: !table_caption.trim().is_empty(),
+                        caption: table_caption.as_str(),
                     },
                 );
                 if let Some(op) = out.op {
@@ -130,6 +151,9 @@ pub(in crate::editor) fn show_active_table(
                     actions.push(render::Action::Notify(
                         "已复制表格内容（含表头）".to_string(),
                     ));
+                }
+                if out.edit_caption {
+                    actions.push(render::Action::OpenTableCaption(idx));
                 }
                 if out.delete {
                     // 交给 app 层弹确认窗，避免误点直接丢数据。
@@ -179,15 +203,18 @@ pub(in crate::editor) fn show_active_table(
                         .collect()
                 })
                 .collect();
-            let col_widths = render::table_column_widths(
+            let col_widths = render::table_column_widths_weighted(
                 ui,
                 theme,
                 cols,
                 avail_w,
                 display.smart_width,
                 &plain_grid,
+                source_weights.as_deref(),
             );
             plain_grid.clear();
+            // 拖拽分隔线期间用实时列宽覆盖，松手后写回源码。
+            let col_widths = render::table_col_drag_widths(ctx, idx, &col_widths);
             ui.set_min_width(avail_w);
             // 与渲染态一致：表格表头和正文都用正文字号，
             // 避免编辑态/渲染态切换时字号跳动，也解决小字发虚。
@@ -394,6 +421,13 @@ pub(in crate::editor) fn show_active_table(
             }
             state.table_keyboard_focus = any_cell_focus;
 
+            // 列分隔线拖拽：与渲染态共用同一套手柄；松手后把最终宽度交给 app 写回源码。
+            let resize = render::table_column_resize_ui(ui, theme, idx, &col_widths, &row_rects);
+            let resize_active = resize.active;
+            if let Some(widths) = resize.commit {
+                actions.push(Action::TableColumnWidths(idx, widths));
+            }
+
             // 单元格里拖选：只选中经过的那几格（与渲染态同一套规则），
             // 拖出表格边界才把整张表交给跨块选区，好连着上下文一起选走。
             let pointer = ui.ctx().input(|i| i.pointer.interact_pos());
@@ -408,14 +442,15 @@ pub(in crate::editor) fn show_active_table(
                     ui.ctx().memory_mut(|m| m.surrender_focus(fid));
                 }
             };
-            if pressed {
+            if pressed && !resize_active {
                 state.table_drag_from = pointer
                     .and_then(|p| table_cell_at(&row_rects, p))
                     .map(|(r, c)| (idx, r, c));
             } else if !down {
                 state.table_drag_from = None;
-            } else if let Some(range) =
-                render::table_drag_range(&row_rects, press_pt, pointer, dragging)
+            } else if !resize_active
+                && let Some(range) =
+                    render::table_drag_range(&row_rects, press_pt, pointer, dragging)
             {
                 match range {
                     Some((from, to)) => {
@@ -520,7 +555,8 @@ pub(in crate::editor) fn show_active_table(
                 }
             }
             // 单元格内右键：打开表格专用菜单。
-            if ui.ctx().input(|i| i.pointer.secondary_clicked())
+            if !resize_active
+                && ui.ctx().input(|i| i.pointer.secondary_clicked())
                 && let Some(p) = ui
                     .ctx()
                     .input(|i| i.pointer.interact_pos())
@@ -567,7 +603,12 @@ pub(in crate::editor) fn show_active_table(
     }
     if edited {
         if let Some((_, grid, aligns)) = state.table_draft.as_ref() {
-            table_edit_src = Some(table_source(grid, aligns));
+            table_edit_src = Some(table_source_with_widths(
+                grid,
+                aligns,
+                &table_caption,
+                source_weights.as_deref(),
+            ));
         }
         changed = true;
     }

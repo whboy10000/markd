@@ -1490,7 +1490,7 @@ fn png_encoded_size(img: &egui::ColorImage) -> Option<u64> {
 
 /// 从系统剪贴板读取图片：优先直接取像素，失败再尝试剪贴板文本里的本地图片文件路径
 /// （例如 Finder 里直接 ⌘C 复制一张 PNG 文件）。只在 UI 线程调用。
-fn read_clipboard_color_image() -> Option<egui::ColorImage> {
+pub(in crate::app) fn read_clipboard_color_image() -> Option<egui::ColorImage> {
     #[cfg(test)]
     {
         return TEST_CLIPBOARD_IMAGE.with(|c| c.borrow().clone());
@@ -1503,17 +1503,53 @@ fn read_clipboard_color_image() -> Option<egui::ColorImage> {
                 return Some(ci);
             }
         }
-        if let Ok(text) = clip.get_text() {
-            if let Some(path) = image_path_from_clipboard_text(&text) {
-                if let Ok(dyn_img) = image::open(&path) {
-                    let rgba = dyn_img.to_rgba8();
-                    let (w, h) = rgba.dimensions();
-                    return color_image_from_rgba_bytes(w as usize, h as usize, &rgba);
+        let text = clip.get_text().ok();
+        if let Some(text) = text.as_deref() {
+            if let Some(path) = image_path_from_clipboard_text(text) {
+                if let Some(ci) = color_image_from_image_file(&path) {
+                    return Some(ci);
+                }
+            }
+        }
+        // macOS Finder 里复制图片文件时，剪贴板里放的是 file-url（没有纯文本，也没有
+        // 位图数据），arboard 的 get_image / get_text 都读不到。此时读一次剪贴板的
+        // 文件别名，把图片文件解码出来。普通文字复制不会走到这里，不会拖慢文本粘贴。
+        if text.as_deref().map_or(true, |t| t.trim().is_empty()) {
+            #[cfg(target_os = "macos")]
+            if let Some(path) = macos_clipboard_file_path() {
+                if let Some(ci) = color_image_from_image_file(&path) {
+                    return Some(ci);
                 }
             }
         }
         None
     }
+}
+
+#[cfg(not(test))]
+fn color_image_from_image_file(path: &std::path::Path) -> Option<egui::ColorImage> {
+    let dyn_img = image::open(path).ok()?;
+    let rgba = dyn_img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    color_image_from_rgba_bytes(w as usize, h as usize, &rgba)
+}
+
+/// 读 macOS 剪贴板里的单个文件（Finder 复制图片得到的是 file URL 别名）。
+#[cfg(all(target_os = "macos", not(test)))]
+fn macos_clipboard_file_path() -> Option<std::path::PathBuf> {
+    let out = std::process::Command::new("osascript")
+        .args(["-e", "POSIX path of (the clipboard as alias)"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if path.is_empty() {
+        return None;
+    }
+    let p = std::path::PathBuf::from(path);
+    p.is_file().then_some(p)
 }
 
 fn color_image_from_rgba_bytes(w: usize, h: usize, bytes: &[u8]) -> Option<egui::ColorImage> {
@@ -1548,7 +1584,7 @@ fn image_path_from_clipboard_text(raw: &str) -> Option<std::path::PathBuf> {
     ok_ext.then_some(path)
 }
 
-fn consume_paste_events(ctx: &egui::Context) {
+pub(in crate::app) fn consume_paste_events(ctx: &egui::Context) {
     ctx.input_mut(|i| {
         i.events.retain(|e| {
             !matches!(

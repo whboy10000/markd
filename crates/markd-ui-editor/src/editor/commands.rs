@@ -578,6 +578,7 @@ pub fn insert_paragraph(doc: &mut Document, state: &mut EditorState, above: bool
         doc.insert_block_after(idx, "");
         idx + 1
     };
+    state.note_block_inserted(at);
     state.active = at;
     state.focus_req = Some(at);
     state.scroll_req = Some(at);

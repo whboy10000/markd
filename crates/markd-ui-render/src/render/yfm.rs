@@ -1115,6 +1115,13 @@ impl Default for YfmCardOut {
     }
 }
 
+/// 元数据卡片右上角四个工具按钮的统一尺寸：四个等大盒子，图标统一 12×12 居中。
+pub const YFM_TOOL_BTN: f32 = 26.0;
+pub const YFM_TOOL_GAP: f32 = 4.0;
+const YFM_TOOL_ICON: f32 = 12.0;
+/// 工具区右侧起始留白（按钮组离卡片右边缘的距离）。
+pub const YFM_TOOL_RIGHT_PAD: f32 = 12.0;
+
 fn header_tools(
     ui: &mut egui::Ui,
     card_w: f32,
@@ -1123,42 +1130,46 @@ fn header_tools(
     collapsed: bool,
     out: &mut YfmCardOut,
 ) {
-    let mut x = header_rect.right() - 12.0;
+    let mut x = header_rect.right() - YFM_TOOL_RIGHT_PAD;
     let cy = header_rect.center().y;
-    let btn_h = 25.0;
     let mut button = |ui: &mut egui::Ui,
                       id: &str,
                       kind: YfmIcon,
-                      w: f32,
-                      label: Option<&str>,
                       tooltip: &str,
                       danger: bool,
                       rotate: Option<f32>,
                       _out: &mut YfmCardOut,
                       flag: &mut bool| {
-        let rect = Rect::from_min_size(egui::pos2(x - w, cy - btn_h * 0.5), egui::vec2(w, btn_h));
-        x -= w + 4.0;
+        let rect = Rect::from_min_size(
+            egui::pos2(x - YFM_TOOL_BTN, cy - YFM_TOOL_BTN * 0.5),
+            Vec2::splat(YFM_TOOL_BTN),
+        );
+        x -= YFM_TOOL_BTN + YFM_TOOL_GAP;
         let resp = ui.interact(rect, ui.scope_id().with(("yfm_btn", id)), Sense::click());
         let hovered = resp.hovered();
+        // 四个按钮各自一个等大的圆角盒子：静止态淡底细描边，悬停加强；
+        // 删除按钮悬停时才用危险红，平时与其它三个保持一致。
+        let (bg, bd) = if hovered {
+            if danger {
+                (
+                    Color32::from_rgba_unmultiplied(244, 63, 94, 22),
+                    Color32::from_rgba_unmultiplied(244, 63, 94, 46),
+                )
+            } else {
+                (alpha(pal.ink, 0.09), alpha(pal.ink, 0.17))
+            }
+        } else {
+            (alpha(pal.ink, 0.035), alpha(pal.ink, 0.09))
+        };
+        ui.painter().rect_filled(rect, 7.0, bg);
+        ui.painter().rect_stroke(
+            rect,
+            7.0,
+            egui::Stroke::new(1.0, bd),
+            egui::StrokeKind::Inside,
+        );
         if hovered {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            let bg = if danger {
-                Color32::from_rgba_unmultiplied(244, 63, 94, 20)
-            } else {
-                alpha(pal.ink, 0.08)
-            };
-            let bd = if danger {
-                Color32::from_rgba_unmultiplied(244, 63, 94, 41)
-            } else {
-                alpha(pal.ink, 0.15)
-            };
-            ui.painter().rect_filled(rect, 7.0, bg);
-            ui.painter().rect_stroke(
-                rect,
-                7.0,
-                egui::Stroke::new(1.0, bd),
-                egui::StrokeKind::Inside,
-            );
         }
         if resp.clicked() {
             *flag = true;
@@ -1172,24 +1183,11 @@ fn header_tools(
         } else {
             pal.ink_soft
         };
-        if let Some(label) = label {
-            let g = ui
-                .painter()
-                .layout_no_wrap(label.to_string(), font(9.5, true), fg);
-            let icon_r = Rect::from_min_size(
-                egui::pos2(rect.left() + 8.0, cy - 5.5),
-                egui::vec2(11.0, 11.0),
-            );
-            draw_yfm_icon(ui.painter(), kind, icon_r, fg);
-            ui.painter().galley(
-                egui::pos2(icon_r.right() + 4.0, cy - g.size().y * 0.5),
-                g,
-                fg,
-            );
-        } else if let Some(angle) = rotate {
-            // 折叠箭头旋转过渡：-90° 表示已折叠。
-            let c = rect.center();
-            let s = 5.5f32;
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(YFM_TOOL_ICON));
+        if let Some(angle) = rotate {
+            // 折叠箭头旋转过渡：-90° 表示已折叠；外接尺寸与其它 12px 图标对齐。
+            let c = icon_rect.center();
+            let s = 4.2f32;
             let pts = [(-s, -s * 0.45), (0.0, s * 0.55), (s, -s * 0.45)];
             let cos = angle.cos();
             let sin = angle.sin();
@@ -1198,11 +1196,10 @@ fn header_tools(
             };
             ui.painter().add(egui::Shape::line(
                 pts.iter().map(|p| rot(*p)).collect(),
-                egui::Stroke::new(1.8, fg),
+                egui::Stroke::new(1.5, fg),
             ));
         } else {
-            let icon_r = Rect::from_center_size(rect.center(), egui::vec2(11.0, 11.0));
-            draw_yfm_icon(ui.painter(), kind, icon_r, fg);
+            draw_yfm_icon(ui.painter(), kind, icon_rect, fg);
         }
         let _ = tooltip;
     };
@@ -1215,8 +1212,6 @@ fn header_tools(
         ui,
         "remove",
         YfmIcon::X,
-        25.0,
-        None,
         "移除元数据",
         true,
         None,
@@ -1235,8 +1230,6 @@ fn header_tools(
         ui,
         "collapse",
         YfmIcon::Chev,
-        25.0,
-        None,
         if collapsed {
             "展开元数据"
         } else {
@@ -1251,26 +1244,17 @@ fn header_tools(
         ui,
         "copy",
         YfmIcon::Copy,
-        25.0,
-        None,
         "复制 YAML",
         false,
         None,
         out,
         &mut copy,
     );
-    let edit_w = {
-        let g = ui
-            .painter()
-            .layout_no_wrap("编辑".to_string(), font(9.5, true), pal.ink);
-        g.size().x + 8.0 + 11.0 + 4.0 + 8.0
-    };
+    // 编辑：只保留铅笔图标，不再带「编辑」文字，和其余三个盒子等宽等高。
     button(
         ui,
         "edit",
         YfmIcon::Edit,
-        edit_w,
-        Some("编辑"),
         "编辑元数据",
         false,
         None,

@@ -24,6 +24,7 @@ enum Page {
     Shortcuts,
     Personalize,
     Editor,
+    Table,
     Files,
     Images,
     Markdown,
@@ -50,12 +51,13 @@ impl Group {
     }
 }
 
-const PAGES: [Page; 12] = [
+const PAGES: [Page; 13] = [
     Page::General,
     Page::Appearance,
     Page::Shortcuts,
     Page::Personalize,
     Page::Editor,
+    Page::Table,
     Page::Heading,
     Page::Paragraph,
     Page::Quote,
@@ -77,6 +79,7 @@ impl Page {
             Page::Shortcuts => "快捷键",
             Page::Personalize => "个性化",
             Page::Editor => "编辑器",
+            Page::Table => "表格",
             Page::Files => "文件",
             Page::Images => "图像",
             Page::Markdown => "Markdown",
@@ -88,7 +91,7 @@ impl Page {
         match self {
             Page::Profile => Group::General,
             Page::General | Page::Appearance | Page::Shortcuts => Group::General,
-            Page::Personalize | Page::Editor => Group::Features,
+            Page::Personalize | Page::Editor | Page::Table => Group::Features,
             Page::Heading
             | Page::Paragraph
             | Page::Quote
@@ -111,6 +114,7 @@ impl Page {
             Page::Shortcuts => "ui:settings-shortcuts",
             Page::Personalize => "ui:settings-personalize",
             Page::Editor => "ui:settings-editor",
+            Page::Table => "ui:settings-table",
             Page::Files => "ui:settings-files",
             Page::Images => "ui:settings-images",
             Page::Markdown => "ui:settings-markdown",
@@ -195,42 +199,42 @@ const SEARCH: &[(&str, &str, Page)] = &[
     (
         "表格快捷工具条",
         "表格 工具条 快捷操作 齿轮 开关",
-        Page::Editor,
+        Page::Table,
     ),
     (
         "单元格 Tab 导航",
         "表格 单元格 tab 导航 下一格",
-        Page::Editor,
+        Page::Table,
     ),
     (
         "斑马纹",
         "表格 斑马纹 隔行 底色 条纹 zebra",
-        Page::Editor,
+        Page::Table,
     ),
     (
         "表格框线",
         "表格 边框 框线 行线 列线 外框 border",
-        Page::Editor,
+        Page::Table,
     ),
     (
         "智能列宽",
         "表格 列宽 宽度 自适应 内容宽度 智能",
-        Page::Editor,
+        Page::Table,
     ),
     (
         "冻结表头",
         "表格 表头 冻结 吸顶 滚动 sticky",
-        Page::Editor,
+        Page::Table,
     ),
     (
         "长表格折叠显示",
         "表格 长表格 折叠 展开 部分显示 前10行 隐藏行",
-        Page::Editor,
+        Page::Table,
     ),
     (
         "折叠时显示行数",
         "表格 折叠行数 前几行 显示行数 10行",
-        Page::Editor,
+        Page::Table,
     ),
     ("自动保存", "保存 定时", Page::Editor),
     ("自动保存间隔", "秒 时间", Page::Editor),
@@ -4082,7 +4086,7 @@ impl Settings {
     /// 表格快捷工具条齿轮浮层的「在设置中管理」：打开设置编辑页并定位到表格分组。
     pub fn open_table_settings(&mut self, ctx: &egui::Context) {
         self.focus = Some("表格快捷工具条".to_string());
-        self.goto(ctx, Some(Page::Editor));
+        self.goto(ctx, Some(Page::Table));
     }
 
     fn goto(&mut self, ctx: &egui::Context, page: Option<Page>) {
@@ -4205,13 +4209,20 @@ impl Settings {
             egui::CentralPanel::default()
                 .frame(block(pal.card, 30, 24))
                 .show(ui, |ui| {
-                    // 内容区必须可滚动：页面比窗口高时（外观页那 14 行取色器）
-                    // 靠这里撑出无限高度，`row` 的搜索定位也靠它 scroll_to_me。
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            changed |= self.show_content(ui, theme, cfg, page, focus.as_deref());
-                        });
+                    if page == Page::Table {
+                        // 表格页自己把实时预览钉在顶部，只让下方属性列表滚动，
+                        // 这样调参时预览始终可见。
+                        changed |= self.show_table_page(ui, theme, cfg, focus.as_deref());
+                    } else {
+                        // 内容区必须可滚动：页面比窗口高时（外观页那 14 行取色器）
+                        // 靠这里撑出无限高度，`row` 的搜索定位也靠它 scroll_to_me。
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                changed |=
+                                    self.show_content(ui, theme, cfg, page, focus.as_deref());
+                            });
+                    }
                 });
             if settings_close_button(ui.ctx(), theme, dialog_rect) {
                 close = true;
@@ -4855,6 +4866,10 @@ impl Settings {
         self.para_font_open = font_open;
         self.para_num_edit = num_edit;
         cfg.paragraph = style;
+        // 「段落」页与「编辑器」页的块间距 / 块内行距是同一组值，双向同步。
+        cfg.block_spacing = crate::workspace::clamp_block_spacing(cfg.paragraph.spacing);
+        cfg.block_inner_spacing =
+            crate::workspace::clamp_block_inner_spacing(cfg.paragraph.lh);
         changed || cfg.paragraph != before
     }
 
@@ -5437,6 +5452,167 @@ impl Settings {
             });
     }
 
+    /// 表格设置页：顶部固定实时迷你预览，下方是可滚动的表格属性列表。
+    /// 所有属性都直接写回 `Config`，由 app 层每帧 `apply_config` 同步到主编辑区的
+    /// 真实表格（`set_table_display` / `table_bar_hidden`），不需要等确认或重开文档。
+    fn show_table_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        cfg: &mut Config,
+        focus: Option<&str>,
+    ) -> bool {
+        let pal = settings_palette(theme);
+        let full_w = ui.available_width();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(RichText::new("表格").size(17.0).strong().color(pal.ink));
+            ui.label(
+                RichText::new("样式与交互 · 修改即时同步到主编辑区")
+                    .size(11.5)
+                    .color(pal.muted),
+            );
+        });
+        ui.add_space(10.0);
+        let (line_rect, _) = ui.allocate_exact_size(egui::vec2(full_w, 1.0), egui::Sense::hover());
+        ui.painter().hline(
+            line_rect.x_range(),
+            line_rect.center().y,
+            egui::Stroke::new(1.0, pal.line),
+        );
+        ui.add_space(10.0);
+
+        table_preview_card(ui, theme, cfg);
+        ui.add_space(10.0);
+
+        let mut changed = false;
+        egui::ScrollArea::vertical()
+            .id_salt("settings_table_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                section(ui, theme, "显示与交互", "");
+                changed |= setting_group(ui, theme, |ui| {
+                    let mut group_changed = false;
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "表格快捷工具条",
+                        "显示在表格上方的操作条。包含 +行 / −行 / +列 / −列、对齐、复制与删除表格等快捷操作。",
+                        focus,
+                        &mut cfg.table_quick_bar,
+                    );
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "单元格 Tab 导航",
+                        "按 Tab 在单元格之间移动焦点，Shift + Tab 返回上一格。",
+                        focus,
+                        &mut cfg.table_tab_nav,
+                    );
+                    group_changed
+                });
+
+                section(ui, theme, "外观样式", "");
+                changed |= setting_group(ui, theme, |ui| {
+                    let mut group_changed = false;
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "斑马纹",
+                        "数据行隔行铺一层很淡的主题色底纹，长表格横向阅读更不容易串行。",
+                        focus,
+                        &mut cfg.table_zebra,
+                    );
+                    let border_before = cfg.table_border;
+                    let mut picked_border = border_before;
+                    let border_id = ui.make_persistent_id("settings_table_border_seg");
+                    group_changed |= row(
+                        ui,
+                        theme,
+                        "表格框线",
+                        "控制表格内部的分隔线：全部框线 = 行线 + 列线；仅横线 = 只留行分隔；仅外框 = 极简。",
+                        focus,
+                        |ui| {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let options = [
+                                        (TableBorderStyle::All, TableBorderStyle::All.name()),
+                                        (
+                                            TableBorderStyle::Horizontal,
+                                            TableBorderStyle::Horizontal.name(),
+                                        ),
+                                        (
+                                            TableBorderStyle::Minimal,
+                                            TableBorderStyle::Minimal.name(),
+                                        ),
+                                    ];
+                                    segmented_choice(
+                                        ui,
+                                        theme,
+                                        border_id,
+                                        &options,
+                                        &mut picked_border,
+                                    )
+                                },
+                            )
+                            .inner
+                        },
+                    );
+                    if picked_border != border_before {
+                        cfg.table_border = picked_border;
+                    }
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "智能列宽",
+                        "按各列内容的实际长度分配宽度，而不是所有列平均分；关闭后回到等宽列。",
+                        focus,
+                        &mut cfg.table_smart_width,
+                    );
+                    group_changed
+                });
+
+                section(ui, theme, "长表格", "");
+                changed |= setting_group(ui, theme, |ui| {
+                    let mut group_changed = false;
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "冻结表头",
+                        "长表格向下滚动时，把表头固定在编辑区顶部，滚动到表格末尾前一直可见。",
+                        focus,
+                        &mut cfg.table_freeze_header,
+                    );
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "长表格折叠显示",
+                        "数据行超过下面的行数时先折叠，只显示前面几行；表格底部会出现展开/收起按钮。",
+                        focus,
+                        &mut cfg.table_partial_display,
+                    );
+                    group_changed |= row(
+                        ui,
+                        theme,
+                        "折叠时显示行数",
+                        "折叠状态下保留的数据行数（不含表头）。",
+                        focus,
+                        |ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut cfg.table_partial_rows)
+                                    .range(3..=50)
+                                    .suffix(" 行"),
+                            )
+                            .changed()
+                        },
+                    );
+                    group_changed
+                });
+            });
+        changed
+    }
+
     /// 右侧内容区：按当前页渲染设置表单。每行是「左标题+说明 / 右控件」。
     fn show_content(
         &mut self,
@@ -5456,6 +5632,9 @@ impl Settings {
         }
         if page == Page::Profile {
             return self.show_profile_page(ui, theme);
+        }
+        if page == Page::Table {
+            return self.show_table_page(ui, theme, cfg, focus);
         }
         let mut changed = false;
         // 页名只在内容区顶部写一次，各页里不再重复。
@@ -5625,6 +5804,7 @@ impl Settings {
             }
             Page::Paragraph => unreachable!("段落页在 show_content 开头已单独分发"),
             Page::Quote => unreachable!("引用页在 show_content 开头已单独分发"),
+            Page::Table => unreachable!("表格页在 show_content 开头已单独分发"),
             Page::Shortcuts => {
                 section(
                     ui,
@@ -5765,6 +5945,70 @@ impl Settings {
                 group_changed |= row(
                     ui,
                     theme,
+                    "块间距",
+                    "回车新建段落或块与块之间的垂直距离（px）；标题、代码块等会按各自层级同步伸缩。",
+                    focus,
+                    |ui| {
+                        let mut value = cfg.block_spacing;
+                        let stepper_changed =
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                settings_stepper(
+                                    ui,
+                                    theme,
+                                    ui.make_persistent_id("settings_stepper_block_spacing"),
+                                    &mut value,
+                                    0.0,
+                                    48.0,
+                                    1.0,
+                                    "px",
+                                    0,
+                                )
+                            })
+                            .inner;
+                        if stepper_changed {
+                            let value = crate::workspace::clamp_block_spacing(value);
+                            cfg.block_spacing = value;
+                            // 同步段落样式，保证「段落」页与渲染层看到的是同一个值。
+                            cfg.paragraph.spacing = value;
+                        }
+                        stepper_changed
+                    },
+                );
+                group_changed |= row(
+                    ui,
+                    theme,
+                    "块内行距",
+                    "同一块内长文本换行后，上一行与下一行之间的距离（字号倍数，1.85 为默认最优）。",
+                    focus,
+                    |ui| {
+                        let mut value = cfg.block_inner_spacing;
+                        let stepper_changed =
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                settings_stepper(
+                                    ui,
+                                    theme,
+                                    ui.make_persistent_id("settings_stepper_block_inner_spacing"),
+                                    &mut value,
+                                    1.0,
+                                    3.0,
+                                    0.05,
+                                    "倍",
+                                    2,
+                                )
+                            })
+                            .inner;
+                        if stepper_changed {
+                            let value = crate::workspace::clamp_block_inner_spacing(value);
+                            cfg.block_inner_spacing = value;
+                            // 同步段落样式；编辑区渲染、活动块光标和布局都会实时跟随。
+                            cfg.paragraph.lh = value;
+                        }
+                        stepper_changed
+                    },
+                );
+                group_changed |= row(
+                    ui,
+                    theme,
                     "下划线颜色",
                     "设置下划线命令的默认颜色，工具栏 U 图标底线会同步预览。",
                     focus,
@@ -5853,105 +6097,6 @@ impl Settings {
                     "开启后，代码块与代码组里的长行在容器内折行；关闭时长行保持单行并横向滚动。",
                     focus,
                     &mut cfg.code_wrap,
-                );
-                
-                    group_changed
-                });
-                section(ui, theme, "表格", "");
-                changed |= setting_group(ui, theme, |ui| {
-                    let mut group_changed = false;
-                group_changed |= bool_row(
-                    ui,
-                    theme,
-                    "表格快捷工具条",
-                    "显示在表格上方的操作条。包含 +行 / −行 / +列 / −列、对齐、复制与删除表格等快捷操作。",
-                    focus,
-                    &mut cfg.table_quick_bar,
-                );
-                group_changed |= bool_row(
-                    ui,
-                    theme,
-                    "单元格 Tab 导航",
-                    "按 Tab 在单元格之间移动焦点，Shift + Tab 返回上一格。",
-                    focus,
-                    &mut cfg.table_tab_nav,
-                );
-                group_changed |= bool_row(
-                    ui,
-                    theme,
-                    "斑马纹",
-                    "数据行隔行铺一层很淡的主题色底纹，长表格横向阅读更不容易串行。",
-                    focus,
-                    &mut cfg.table_zebra,
-                );
-                let border_before = cfg.table_border;
-                let mut picked_border = border_before;
-                let border_id = ui.make_persistent_id("settings_table_border_seg");
-                group_changed |= row(
-                    ui,
-                    theme,
-                    "表格框线",
-                    "控制表格内部的分隔线：全部框线 = 行线 + 列线；仅横线 = 只留行分隔；仅外框 = 极简。",
-                    focus,
-                    |ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let options = [
-                                (TableBorderStyle::All, TableBorderStyle::All.name()),
-                                (
-                                    TableBorderStyle::Horizontal,
-                                    TableBorderStyle::Horizontal.name(),
-                                ),
-                                (
-                                    TableBorderStyle::Minimal,
-                                    TableBorderStyle::Minimal.name(),
-                                ),
-                            ];
-                            segmented_choice(ui, theme, border_id, &options, &mut picked_border)
-                        })
-                        .inner
-                    },
-                );
-                if picked_border != border_before {
-                    cfg.table_border = picked_border;
-                }
-                group_changed |= bool_row(
-                    ui,
-                    theme,
-                    "智能列宽",
-                    "按各列内容的实际长度分配宽度，而不是所有列平均分；关闭后回到等宽列。",
-                    focus,
-                    &mut cfg.table_smart_width,
-                );
-                group_changed |= bool_row(
-                    ui,
-                    theme,
-                    "冻结表头",
-                    "长表格向下滚动时，把表头固定在编辑区顶部，滚动到表格末尾前一直可见。",
-                    focus,
-                    &mut cfg.table_freeze_header,
-                );
-                group_changed |= bool_row(
-                    ui,
-                    theme,
-                    "长表格折叠显示",
-                    "数据行超过下面的行数时先折叠，只显示前面几行；表格底部会出现展开/收起按钮。",
-                    focus,
-                    &mut cfg.table_partial_display,
-                );
-                group_changed |= row(
-                    ui,
-                    theme,
-                    "折叠时显示行数",
-                    "折叠状态下保留的数据行数（不含表头）。",
-                    focus,
-                    |ui| {
-                        ui.add(
-                            egui::DragValue::new(&mut cfg.table_partial_rows)
-                                .range(3..=50)
-                                .suffix(" 行"),
-                        )
-                        .changed()
-                    },
                 );
                 
                     group_changed
@@ -6710,6 +6855,345 @@ impl Settings {
     }
 }
 
+
+/// 表格设置页顶部的实时预览卡片：示例表格按当前 `Config` 的样式逐帧重画。
+/// 视觉与主编辑区一致（表头底色、斑马纹、框线风格、列宽策略、折叠行数），
+/// 非视觉项的开关状态以底部小胶囊列出。
+fn table_preview_card(ui: &mut egui::Ui, theme: &Theme, cfg: &Config) {
+    let pal = settings_palette(theme);
+    let full_w = ui.available_width();
+    let inner_w = (full_w - 28.0).max(120.0);
+    egui::Frame::new()
+        .fill(setting_group_fill(&pal))
+        .stroke(egui::Stroke::new(1.0, pal.line))
+        .corner_radius(14)
+        .inner_margin(egui::Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
+            let stage_w = (inner_w * 0.56).clamp(190.0, 360.0).min(inner_w);
+            let info_w = (inner_w - stage_w - 14.0).max(80.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(stage_w, PREVIEW_STAGE_H),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        ui.set_width(stage_w);
+                        ui.set_max_width(stage_w);
+                        paint_table_preview_stage(ui, theme, cfg);
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    egui::vec2(info_w, PREVIEW_STAGE_H),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        ui.set_width(info_w);
+                        ui.set_max_width(info_w);
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(
+                                RichText::new("实时预览")
+                                    .size(12.5)
+                                    .strong()
+                                    .color(pal.ink),
+                            );
+                            let (dot, _) = ui.allocate_exact_size(
+                                egui::vec2(8.0, 8.0),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().circle_filled(
+                                dot.center(),
+                                3.0,
+                                Color32::from_rgb(46, 184, 114),
+                            );
+                        });
+                        ui.label(
+                            RichText::new("修改即时同步主编辑区")
+                                .size(10.5)
+                                .color(pal.muted),
+                        );
+                        ui.add_space(2.0);
+                        let status_ink = pal.ink_soft;
+                        ui.label(
+                            RichText::new(format!(
+                                "工具条：{}  ·  Tab：{}",
+                                on_off(cfg.table_quick_bar),
+                                on_off(cfg.table_tab_nav)
+                            ))
+                            .size(10.5)
+                            .color(status_ink),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "斑马纹：{}  ·  框线：{}",
+                                on_off(cfg.table_zebra),
+                                cfg.table_border.name()
+                            ))
+                            .size(10.5)
+                            .color(status_ink),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "列宽：{}  ·  表头：{}",
+                                if cfg.table_smart_width { "智能" } else { "等宽" },
+                                if cfg.table_freeze_header { "冻结" } else { "普通" }
+                            ))
+                            .size(10.5)
+                            .color(status_ink),
+                        );
+                        ui.label(
+                            RichText::new(if cfg.table_partial_display {
+                                format!("折叠：前 {} 行", cfg.table_partial_rows.max(1))
+                            } else {
+                                "折叠：关".to_string()
+                            })
+                            .size(10.5)
+                            .color(status_ink),
+                        );
+                    },
+                );
+            });
+        });
+}
+
+/// 预览占位高度：示例表格（工具条 22 + 表头 19 + 4 行 × 17）刚好放下。
+const PREVIEW_STAGE_H: f32 = 132.0;
+
+fn on_off(v: bool) -> &'static str {
+    if v {
+        "开"
+    } else {
+        "关"
+    }
+}
+
+fn paint_table_preview_stage(ui: &mut egui::Ui, theme: &Theme, cfg: &Config) {
+    let pal = settings_palette(theme);
+    let w = ui.available_width();
+    let (stage, _) = ui.allocate_exact_size(egui::vec2(w, PREVIEW_STAGE_H), egui::Sense::hover());
+    let p = ui.painter().with_clip_rect(stage);
+    let stage_fill = if pal.dark {
+        rgba(0, 0, 0, 52)
+    } else {
+        Color32::from_rgb(235, 238, 248)
+    };
+    p.rect_filled(stage, 10.0, stage_fill);
+    p.rect_stroke(
+        stage,
+        10.0,
+        egui::Stroke::new(1.0, pal.line),
+        egui::StrokeKind::Inside,
+    );
+
+    let x0 = stage.left() + 14.0;
+    let x1 = stage.right() - 14.0;
+    let table_w = (x1 - x0).max(40.0);
+    let mut y = stage.top() + 8.0;
+
+    // 快捷工具条：开启时在预览里画一条同结构的迷你操作条。
+    if cfg.table_quick_bar {
+        let bar = egui::Rect::from_min_size(
+            egui::pos2(x0, y),
+            egui::vec2(table_w, 22.0),
+        );
+        let bar_fill = if pal.dark {
+            rgba(255, 255, 255, 14)
+        } else {
+            Color32::WHITE
+        };
+        p.rect_filled(bar, 6.0, bar_fill);
+        p.rect_stroke(
+            bar,
+            6.0,
+            egui::Stroke::new(1.0, pal.line_strong),
+            egui::StrokeKind::Inside,
+        );
+        p.text(
+            egui::pos2(bar.left() + 9.0, bar.center().y),
+            egui::Align2::LEFT_CENTER,
+            "＋行  −行  │  ＋列  −列",
+            egui::FontId::proportional(10.0),
+            pal.ink_soft,
+        );
+        if table_w > 250.0 {
+            p.text(
+                egui::pos2(bar.right() - 9.0, bar.center().y),
+                egui::Align2::RIGHT_CENTER,
+                "对齐  复制  删除",
+                egui::FontId::proportional(10.0),
+                pal.muted,
+            );
+        }
+        y = bar.bottom() + 6.0;
+    }
+
+    let head = ["阶段", "负责", "状态"];
+    let data = [
+        ["需求梳理", "产品", "已完成"],
+        ["界面设计", "设计", "进行中"],
+        ["核心开发", "研发", "进行中"],
+        ["测试上线", "测试", "待开始"],
+    ];
+    let total_data = data.len();
+    let visible = if cfg.table_partial_display {
+        cfg.table_partial_rows.max(1).min(total_data)
+    } else {
+        total_data
+    };
+    let folded = visible < total_data;
+    let header_h = 19.0_f32;
+    let row_h = 17.0_f32;
+    let footer_h = if folded { 15.0 } else { 0.0 };
+    let table_h = header_h + visible as f32 * row_h + footer_h;
+    let table = egui::Rect::from_min_size(egui::pos2(x0, y), egui::vec2(table_w, table_h));
+
+    let paper = if pal.dark {
+        Color32::from_rgb(28, 35, 60)
+    } else {
+        Color32::WHITE
+    };
+    let header_fill = mix_color(paper, pal.primary, if pal.dark { 0.14 } else { 0.08 });
+    let zebra_fill = mix_color(paper, pal.primary, if pal.dark { 0.045 } else { 0.03 });
+    let line = if pal.dark {
+        rgba(255, 255, 255, 22)
+    } else {
+        rgba(20, 30, 60, 18)
+    };
+    let strong = if pal.dark {
+        rgba(255, 255, 255, 46)
+    } else {
+        rgba(20, 30, 60, 44)
+    };
+    let grid_h = header_h + visible as f32 * row_h;
+
+    p.rect_filled(table, 9.0, paper);
+    let head_rect = egui::Rect::from_min_size(table.min, egui::vec2(table.width(), header_h));
+    p.rect_filled(
+        head_rect,
+        egui::CornerRadius {
+            nw: 9,
+            ne: 9,
+            sw: 0,
+            se: 0,
+        },
+        header_fill,
+    );
+
+    let weights: [f32; 3] = if cfg.table_smart_width {
+        [0.24, 0.42, 0.34]
+    } else {
+        [1.0 / 3.0; 3]
+    };
+    let weight_sum: f32 = weights.iter().sum();
+    let col_w: Vec<f32> = weights
+        .iter()
+        .map(|wt| table.width() * wt / weight_sum)
+        .collect();
+    let head_ink = mix_color(pal.ink, pal.primary, 0.16);
+    let head_font = egui::FontId::new(10.0, egui::FontFamily::Name("markd-bold".into()));
+    let body_font = egui::FontId::proportional(9.8);
+    let cell_pad = if table_w < 240.0 { 5.0 } else { 8.0 };
+
+    // 表头
+    let mut cx = table.left();
+    for (ci, cell) in head.iter().enumerate() {
+        p.text(
+            egui::pos2(cx + cell_pad, table.top() + header_h * 0.5),
+            egui::Align2::LEFT_CENTER,
+            *cell,
+            head_font.clone(),
+            head_ink,
+        );
+        cx += col_w[ci];
+    }
+
+    // 数据行（斑马纹只铺在第 2、4… 条数据行）
+    for i in 0..visible {
+        let ry = table.top() + header_h + i as f32 * row_h;
+        if cfg.table_zebra && i % 2 == 1 {
+            let row_rect = egui::Rect::from_min_size(
+                egui::pos2(table.left(), ry),
+                egui::vec2(table.width(), row_h),
+            );
+            p.rect_filled(row_rect, 0.0, zebra_fill);
+        }
+        let mut cx = table.left();
+        for (ci, cell) in data[i].iter().enumerate() {
+            p.text(
+                egui::pos2(cx + cell_pad, ry + row_h * 0.5),
+                egui::Align2::LEFT_CENTER,
+                *cell,
+                body_font.clone(),
+                pal.ink_soft,
+            );
+            cx += col_w[ci];
+        }
+    }
+
+    // 折叠提示（行数达不到示例数据总行数时出现）
+    if folded {
+        let fy = table.top() + header_h + visible as f32 * row_h;
+        let footer = egui::Rect::from_min_size(
+            egui::pos2(table.left(), fy),
+            egui::vec2(table.width(), footer_h),
+        );
+        p.rect_filled(footer, 0.0, mix_color(paper, pal.pill, 0.7));
+        p.text(
+            egui::pos2(table.center().x, fy + footer_h * 0.5),
+            egui::Align2::CENTER_CENTER,
+            format!("仅显示前 {visible} 行 · 展开全部"),
+            egui::FontId::proportional(9.0),
+            pal.muted,
+        );
+    }
+
+    // 框线：与主编辑区一致，外框始终在；内部线看「表格框线」。
+    if cfg.table_border != TableBorderStyle::Minimal {
+        p.line_segment(
+            [
+                egui::pos2(table.left(), table.top() + header_h),
+                egui::pos2(table.right(), table.top() + header_h),
+            ],
+            egui::Stroke::new(1.0, strong),
+        );
+        for i in 1..visible {
+            let ly = table.top() + header_h + i as f32 * row_h;
+            p.line_segment(
+                [egui::pos2(table.left(), ly), egui::pos2(table.right(), ly)],
+                egui::Stroke::new(1.0, line),
+            );
+        }
+        if folded {
+            let ly = table.top() + header_h + visible as f32 * row_h;
+            p.line_segment(
+                [egui::pos2(table.left(), ly), egui::pos2(table.right(), ly)],
+                egui::Stroke::new(1.0, line),
+            );
+        }
+    }
+    if cfg.table_border == TableBorderStyle::All {
+        let mut vx = table.left();
+        for w in col_w.iter().take(2) {
+            vx += *w;
+            p.line_segment(
+                [
+                    egui::pos2(vx, table.top()),
+                    egui::pos2(vx, table.top() + grid_h),
+                ],
+                egui::Stroke::new(1.0, line),
+            );
+        }
+    }
+    p.rect_stroke(
+        table,
+        9.0,
+        egui::Stroke::new(1.0, strong),
+        egui::StrokeKind::Inside,
+    );
+}
+
+
 #[cfg(test)]
 mod tests;
-

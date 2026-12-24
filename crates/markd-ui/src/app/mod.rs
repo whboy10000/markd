@@ -38,6 +38,7 @@ mod home_upload;
 mod jump_buttons;
 mod lifecycle;
 mod list_picker;
+mod margin_popup;
 pub(crate) mod menu;
 mod mermaid_dialog;
 mod mindmap_export;
@@ -56,6 +57,17 @@ mod update;
 mod util;
 
 use self::{graph::*, menu::*, paint::*, util::*};
+
+/// 直接 Ctrl+V 粘贴剪贴板图片的后台保存任务：先写入文档占位链接，
+/// 后台把 PNG 副本写进 `images/`；完成后（或回退路径时）回收结果。
+pub(super) struct ClipboardImageSave {
+    pub(super) tab_uid: u64,
+    pub(super) old_url: String,
+    pub(super) mode: crate::workspace::ImageInsertMode,
+    pub(super) rx: std::sync::mpsc::Receiver<
+        Result<crate::image_insert::InsertedImage, String>,
+    >,
+}
 
 const WELCOME: &str = r#"---
 title: 欢迎使用 Markd
@@ -924,11 +936,14 @@ pub struct MarkdApp {
     toast: Option<(String, f64)>,
     about: bool,
     table_dialog: bool,
-    /// 插入表格弹窗的行数 / 列数输入缓冲（默认 4 / 3）。
+    /// 插入表格弹窗的可选标题 / 行数 / 列数输入缓冲（默认空标题、4 行、3 列）。
+    table_caption_text: String,
     table_rows_text: String,
     table_cols_text: String,
-    /// 打开弹窗后首帧把焦点移到「行数」输入框。
+    /// 打开弹窗后首帧把焦点移到「表格标题」输入框。
     table_dialog_focus: bool,
+    /// 表格卡片「标题」按钮 / 点击标题打开的标题编辑弹窗。
+    table_caption_dialog: Option<crate::app::dialogs::table_dialog::TableCaptionDialogState>,
     /// 插入链接弹窗。
     link_dialog: LinkDialog,
     /// 插入锚点弹窗（本文/跨文件标题跳转、自定义 `<a id>`）。
@@ -996,6 +1011,8 @@ pub struct MarkdApp {
     table_delete_confirm: Option<usize>,
     /// 后台图床上传任务；完成后自动把本地链接替换成远程 URL。
     image_uploads: Vec<std::sync::mpsc::Receiver<ImageUpload>>,
+    /// 直接 Ctrl+V 粘贴图片的后台落盘任务：PNG 写进 `images/` 后回收。
+    clipboard_image_saves: Vec<ClipboardImageSave>,
     /// 用户已选择「不保存」，下次关闭请求直接放行。
     force_quit: bool,
     theme_dirty: bool,
@@ -1026,6 +1043,8 @@ pub struct MarkdApp {
     toolbar_tab: ToolbarTab,
     /// 工具区折叠：真时工具条只剩 0.7 cm 选项卡行，下半按钮区不画。
     toolbar_collapsed: bool,
+    /// 「视图 → 边距」悬浮调节面板的锚点（工具条按钮下缘中心）；None 表示关闭。
+    margin_popup: Option<egui::Pos2>,
     /// 右侧 AI 助手面板是否展开（由工具条「AI助手」按钮切换）。
     ai_panel_open: bool,
     /// AI 面板里的输入草稿。
@@ -1047,8 +1066,8 @@ pub struct MarkdApp {
     ctx_menu: Option<(PathBuf, egui::Pos2)>,
     /// 大纲右键菜单的显示位置（展开 / 折叠所有小节）。
     outline_ctx_menu: Option<egui::Pos2>,
-    /// 图片右键菜单：图片 URL + 显示位置；与通用编辑区菜单互斥。
-    image_ctx_menu: Option<(String, egui::Pos2)>,
+    /// 图片右键菜单：目标图片（块号 / 序号 / URL）+ 显示位置；与通用编辑区菜单互斥。
+    image_ctx_menu: Option<ImageMenuTarget>,
     /// 正文书签标记的右键菜单：书签 id + 显示位置。
     bookmark_ctx_menu: Option<(String, egui::Pos2)>,
     /// 目录卡片的右键菜单：目录块下标 + 显示位置。
@@ -1063,6 +1082,15 @@ pub struct MarkdApp {
     delete_confirm: Option<PathBuf>,
     /// 新建对话框：(父目录, 是否文件夹, 名称输入缓冲)。
     new_dialog: Option<(PathBuf, bool, String)>,
+}
+
+/// 图片右键菜单的目标：哪一块、该段里第几张图、地址以及弹出位置。
+#[derive(Clone, Debug)]
+pub(super) struct ImageMenuTarget {
+    pub(super) block: usize,
+    pub(super) no: usize,
+    pub(super) url: String,
+    pub(super) pos: egui::Pos2,
 }
 
 /// 首页上可点的入口。

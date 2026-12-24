@@ -243,9 +243,12 @@ pub fn bookmark_ids_in_inlines(inlines: &[Inline]) -> Vec<String> {
                         }
                     }
                 }
-                Inline::Strong(v) | Inline::Emph(v) | Inline::Strike(v) | Inline::Highlight(v) => {
-                    walk(v, out)
-                }
+                Inline::Strong(v)
+                | Inline::Emph(v)
+                | Inline::Strike(v)
+                | Inline::Highlight(v)
+                | Inline::Sup(v)
+                | Inline::Sub(v) => walk(v, out),
                 Inline::Underline { content, .. } => walk(content, out),
                 Inline::Link { label, .. } => walk(label, out),
                 Inline::Span { content, .. } => walk(content, out),

@@ -194,6 +194,8 @@ impl MarkdApp {
                 .clicked()
             {
                 self.home = true;
+                // 回到主界面后快捷栏不能跟着留在标题栏 / 首页上。
+                self.reset_selection_bar();
                 clicked = true;
             }
             ui.add_space(TITLEBAR_HOME_GAP);
@@ -596,6 +598,7 @@ impl MarkdApp {
         // 上半区（选项卡 / 撤销重做 / 折叠）不走 Command，单独记一次点击；
         // 下半区所有盒子都会写 chosen，帧末统一判断。
         let mut upper_clicked = false;
+        let mut margin_popup_just_opened = false;
         let surfaces_before = self.focus_surfaces();
         let width = ui.available_width();
         let ppp = ctx.pixels_per_point();
@@ -790,6 +793,7 @@ impl MarkdApp {
                         if self.toolbar_tab != tab {
                             self.font_color_dialog.open = false;
                             self.font_color_dialog.custom_open = false;
+                            self.margin_popup = None;
                         }
                         self.toolbar_tab = tab;
                         upper_clicked = true;
@@ -830,6 +834,7 @@ impl MarkdApp {
                         self.toolbar_collapsed = !self.toolbar_collapsed;
                         self.font_color_dialog.open = false;
                         self.font_color_dialog.custom_open = false;
+                        self.margin_popup = None;
                         upper_clicked = true;
                     }
                 }
@@ -937,8 +942,8 @@ impl MarkdApp {
                                     // 快照/关系图/统计；行内代码/代码块/代码组；公式下拉；沙箱代码/时光机
                                     &[3, 3, 1, 2]
                                 } else if view {
-                                    // 源码/专注/打字机/即时渲染/全屏
-                                    &[5]
+                                    // 源码/专注/打字机/即时渲染/全屏/边距
+                                    &[6]
                                 } else if tools {
                                     // PDF/Pandoc/图片上云；文档比对/英文比对；查找和替换；简繁/中英切换；出版排版/A4打印视图；文档加密
                                     &[3, 2, 1, 2, 2, 1]
@@ -1477,6 +1482,24 @@ impl MarkdApp {
                                         self.toggle_fullscreen(ctx);
                                         upper_clicked = true;
                                     }
+                                    ui.add_space(inner_gap);
+                                    let margin_open = self.margin_popup.is_some();
+                                    let r = super::paint::toolbar_box_picked(
+                                        ui,
+                                        "ref_margin",
+                                        "边距",
+                                        "调整边距：设置正文区域到编辑区左右边缘的距离",
+                                        margin_open,
+                                    );
+                                    if r.clicked() {
+                                        if margin_open {
+                                            self.margin_popup = None;
+                                        } else {
+                                            self.margin_popup = Some(r.rect.center_bottom());
+                                            margin_popup_just_opened = true;
+                                        }
+                                        upper_clicked = true;
+                                    }
                                     ui.add_space(pad_x);
                                 }
 
@@ -1789,6 +1812,30 @@ impl MarkdApp {
         if let Some(c) = chosen {
             self.execute(c, ctx);
         }
+        // 「视图 → 边距」悬浮调节面板：按钮是锚点，面板画在工具条之后的最上层。
+        if let (Some(anchor), true) = (self.margin_popup, self.toolbar_tab == ToolbarTab::View) {
+            let outcome = super::margin_popup::show(
+                ctx,
+                &self.theme,
+                &mut self.config,
+                (
+                    self.editor.applied_margin_left,
+                    self.editor.applied_margin_right,
+                ),
+                anchor,
+                margin_popup_just_opened,
+            );
+            if outcome.changed {
+                // 工具条先于编辑区绘制：这里立刻同步到 EditorState，同一帧就能看到新边距。
+                self.editor.margin_left = self.config.editor_margin_left;
+                self.editor.margin_right = self.config.editor_margin_right;
+                self.config.save();
+                ctx.request_repaint();
+            }
+            if outcome.close {
+                self.margin_popup = None;
+            }
+        }
         self.restore_editor_focus(clicked, surfaces_before);
     }
 
@@ -1875,6 +1922,7 @@ impl MarkdApp {
         let new_active = map(self.editor.active);
         self.editor.active = new_active;
         self.editor.blank_marker = self.editor.blank_marker.map(map);
+        self.editor.enter_blanks = self.editor.enter_blanks.iter().map(|&i| map(i)).collect();
         let folded: std::collections::HashSet<usize> =
             self.editor.folded.iter().map(|&i| map(i)).collect();
         self.editor.folded = folded;

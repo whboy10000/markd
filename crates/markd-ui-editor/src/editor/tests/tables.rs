@@ -715,3 +715,49 @@ fn table_live_ops_update_draft_or_document_consistently() {
     }
 }
 
+
+
+/// 拖拽列宽写回源码：分隔行连字符按宽度比例编码；标题、插入行等后续操作保留列宽。
+#[test]
+fn column_widths_round_trip_and_survive_table_ops() {
+    let mut doc = Document::new("| A | B |\n| :--- | :--- |\n| 1 | 2 |", None);
+    assert!(apply_table_column_widths(&mut doc, 0, &[520.0, 280.0]));
+    let src = doc.source();
+    assert!(
+        src.contains("| :") && src.contains("-".repeat(60).as_str()),
+        "应把 520px 写成更长的分隔行连字符：{src}"
+    );
+    let weights = crate::ast::table_width_weights(&src).expect("应能从源码还原列宽权重");
+    assert!(
+        weights[0] > weights[1] * 1.5,
+        "第一列权重应明显大于第二列：{weights:?}"
+    );
+    // 相同宽度重复写回不再产生新版本（撤销栈去重）。
+    assert!(!apply_table_column_widths(&mut doc, 0, &[520.0, 280.0]));
+
+    // 插入行 / 设置标题 / 改对齐都不能把用户拖好的列宽冲掉。
+    let mut idle = EditorState::default();
+    assert!(apply_table_op_live(
+        &mut idle,
+        &mut doc,
+        0,
+        TableOp::InsertRow(1),
+        Some((1, 0))
+    ));
+    assert!(crate::ast::table_width_weights(&doc.source()).is_some());
+    assert!(set_table_caption(&mut doc, 0, "示例表格"));
+    let src = doc.source();
+    assert!(src.starts_with(": 示例表格\n\n"), "标题仍写在上方：{src}");
+    let w = crate::ast::table_width_weights(&src).expect("标题操作应保留列宽");
+    assert!(w[0] > w[1] * 1.5, "列宽比例应保持：{w:?}");
+
+    // 删除一列后权重长度对不上，自动回退默认列宽而不是把旧比例错配到新列。
+    assert!(apply_table_op_live(
+        &mut idle,
+        &mut doc,
+        0,
+        TableOp::DeleteCol(1),
+        None
+    ));
+    assert_eq!(crate::ast::table_width_weights(&doc.source()), None);
+}

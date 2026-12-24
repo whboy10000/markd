@@ -201,6 +201,7 @@ pub(in crate::editor) fn apply_blank_click(
         if let Some(ai) = insert_after {
             doc.record();
             doc.insert_block_after(ai, "");
+            state.note_block_inserted(ai + 1);
             target = Some(ai + 1);
             inserted = true;
         }

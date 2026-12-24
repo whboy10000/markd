@@ -401,7 +401,22 @@ pub(super) fn show_source_mode(
             job.wrap.max_width = f32::INFINITY;
             ui.fonts_mut(|f| f.layout_job(job))
         };
-        let edit_w = (ui.available_width() - gutter_w).max(content_w);
+        // 源码模式同样尊重「视图 → 边距」：行号栏固定在左侧，左边距至少从栏右缘起算；
+        // 显式设置右边界距后，正文框宽度扣掉左右边距（仍不窄于最长行，保证横向可滚）。
+        let explicit_margins = state.margin_left.is_some() || state.margin_right.is_some();
+        let left_margin = state.margin_left.unwrap_or(gutter_w).max(0.0);
+        let right_margin = state.margin_right.unwrap_or(0.0).max(0.0);
+        let text_left = left_margin.max(gutter_w);
+        let extra_left = (text_left - gutter_w).max(0.0);
+        let edit_w = if explicit_margins {
+            (ui.available_width() - gutter_w - extra_left - right_margin)
+                .max(80.0)
+                .max(content_w)
+        } else {
+            (ui.available_width() - gutter_w).max(content_w)
+        };
+        state.applied_margin_left = text_left;
+        state.applied_margin_right = right_margin;
 
         // 当前光标行的整行淡色底：必须在 TextEdit 之前画才能垫在文字下层。
         // 从行号栏右侧延伸到编辑区右缘（栏恒定存在，与是否显示数字无关）。
@@ -429,6 +444,9 @@ pub(super) fn show_source_mode(
             // 裁剪掉一截、右侧又离视口右缘差同样多——就是用户反馈的
             // "行号栏把编辑区域压住了 / 显示不齐全"。
             ui.add_space(gutter_w);
+            if extra_left > 0.0 {
+                ui.add_space(extra_left);
+            }
             // 横向滚动时整段正文会随 `ScrollArea::both` 一起左移，而
             // `paint_gutter` 是滚动前画好、固定在屏幕左缘的；若不裁剪，
             // 正文会直接压在行号栏上（用户反馈"左右滑动能划过行号栏"）。

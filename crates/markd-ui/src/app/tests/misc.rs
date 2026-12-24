@@ -210,7 +210,36 @@ fn front_matter_edit_mode_reveals_fence_lines() {
             .any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text().trim() == "---")),
         "卡片模式不该露出围栏源码"
     );
-    let at = point_of_key(&shapes, "编辑", EDITOR_TOP, 0);
+    // 编辑按钮现在只有铅笔图标，不再有「编辑」文字：从元数据标题所在的
+    // 卡片矩形 + 头部四个等大按钮的几何布局反推编辑按钮中心。
+    let (title_center, card_rect) = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "文档元数据" => {
+                let c = t.pos + t.galley.rect.center().to_vec2();
+                let card = shapes
+                    .iter()
+                    .filter_map(|cs| match &cs.shape {
+                        egui::Shape::Rect(r)
+                            if r.rect.contains(c) && r.rect.width() > 300.0 =>
+                        {
+                            Some(r.rect)
+                        }
+                        _ => None,
+                    })
+                    .min_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))?;
+                Some((c, card))
+            }
+            _ => None,
+        })
+        .expect("没找到文档元数据标题与卡片矩形");
+    let at = egui::pos2(
+        card_rect.right()
+            - crate::render::YFM_TOOL_RIGHT_PAD
+            - (crate::render::YFM_TOOL_BTN + crate::render::YFM_TOOL_GAP) * 3.0
+            - crate::render::YFM_TOOL_BTN * 0.5,
+        title_center.y,
+    );
     run_real_frame(
         &ctx,
         &mut app,
@@ -221,7 +250,7 @@ fn front_matter_edit_mode_reveals_fence_lines() {
     for _ in 0..2 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
-    assert!(app.yfm_modal.is_some(), "点击卡片「编辑」应打开元数据弹窗");
+    assert!(app.yfm_modal.is_some(), "点击卡片编辑图标应打开元数据弹窗");
 }
 
 /// 元数据弹窗：点底部「插入元数据」必须真的提交并关闭弹窗。

@@ -746,6 +746,8 @@ fn toc_panel(
     const TITLE_SIZE: f32 = 13.0;
     const HEAD_W: f32 = 28.0;
     const OUTER_GAP: f32 = 9.0;
+    // 目录沿用产品紫色主题，不跟随默认偏蓝的 `theme.accent`。
+    let toc_accent = theme.brand_purple();
 
     // 目录收录 1–3 级标题：一级、二级始终展示，三级挂到最近的上级标题下，
     // 默认折叠，点父级右侧的箭头展开 / 收起，避免长文档目录一屏放不下。
@@ -813,7 +815,7 @@ fn toc_panel(
         0.0,
         TextFormat {
             font_id: FontId::new(10.5, FontFamily::Proportional),
-            color: theme.accent,
+            color: toc_accent,
             line_height: Some(20.0),
             ..Default::default()
         },
@@ -936,7 +938,23 @@ fn toc_panel(
         Pos2::new(card.left() + PAD_X, card.top() + 0.0),
         Vec2::new(strip_w, 2.0),
     );
-    painter.rect_filled(strip, egui::CornerRadius::same(1), theme.accent);
+    // 顶部装饰条走紫色渐变（#6366f1 → #8b5cf6 / 深色 #8b93ff → #a78bfa），
+    // 与书签等品牌紫 UI 保持同一套配色。
+    let mut strip_mesh = egui::Mesh::default();
+    let a = toc_accent;
+    let b = theme.brand_purple2();
+    let left = strip.left_top();
+    let right_top = strip.right_top();
+    let right_bottom = strip.right_bottom();
+    let left_bottom = strip.left_bottom();
+    let base = strip_mesh.vertices.len() as u32;
+    strip_mesh.colored_vertex(left, a);
+    strip_mesh.colored_vertex(right_top, b);
+    strip_mesh.colored_vertex(right_bottom, b);
+    strip_mesh.colored_vertex(left_bottom, a);
+    strip_mesh.add_triangle(base, base + 1, base + 2);
+    strip_mesh.add_triangle(base, base + 2, base + 3);
+    painter.add(egui::Shape::mesh(strip_mesh));
 
     let head_top = card.top() + PAD_Y;
     let head_rect = Rect::from_min_size(
@@ -969,7 +987,7 @@ fn toc_panel(
         Pos2::new(card.left() + PAD_X, head_top + 7.0),
         Vec2::new(3.0, 14.0),
     );
-    painter.rect_filled(bar, egui::CornerRadius::same(2), theme.accent);
+    painter.rect_filled(bar, egui::CornerRadius::same(2), toc_accent);
     painter.galley(
         Pos2::new(card.left() + PAD_X + 10.0, head_top),
         title_galley,
@@ -986,12 +1004,12 @@ fn toc_panel(
     painter.rect_filled(
         badge,
         egui::CornerRadius::same(10),
-        theme.accent.lerp_to_gamma(theme.table_head, 0.88),
+        toc_accent.lerp_to_gamma(theme.table_head, 0.88),
     );
     painter.galley(
         Pos2::new(badge.left() + 8.0, badge.top()),
         count_galley,
-        theme.accent,
+        toc_accent,
     );
 
     // 标题栏折叠箭头：在计数胶囊左侧，展开时朝下、折叠后朝右。
@@ -1002,11 +1020,11 @@ fn toc_panel(
         painter.rect_filled(
             fold_rect,
             egui::CornerRadius::same(7),
-            theme.accent.lerp_to_gamma(card_bg, 0.86),
+            toc_accent.lerp_to_gamma(card_bg, 0.86),
         );
     }
     let chev_color = if head_resp.hovered() {
-        theme.accent
+        toc_accent
     } else {
         theme.dim
     };
@@ -1106,7 +1124,7 @@ fn toc_panel(
             } else {
                 theme.quote
             };
-            let color = base_color.lerp_to_gamma(theme.accent, hover_t);
+            let color = base_color.lerp_to_gamma(toc_accent, hover_t);
             let text_x =
                 row.left() + 6.0 + parent.indent + if parent.item.level == 1 { 15.0 } else { 14.0 };
             let text_y = y + (parent.h - parent.galley.size().y) * 0.5;
@@ -1125,7 +1143,7 @@ fn toc_panel(
                 body_painter.circle_filled(
                     dot_c,
                     3.0,
-                    theme.accent.lerp_to_gamma(color, 0.25),
+                    toc_accent.lerp_to_gamma(color, 0.25),
                 );
             } else {
                 body_painter.circle_filled(dot_c, 2.6, card_bg);
@@ -1150,10 +1168,10 @@ fn toc_panel(
                     body_painter.rect_filled(
                         toggle_rect,
                         egui::CornerRadius::same(7),
-                        theme.accent.lerp_to_gamma(card_bg, 0.85),
+                        toc_accent.lerp_to_gamma(card_bg, 0.85),
                     );
                 }
-                let chev_color = theme.dim.lerp_to_gamma(theme.accent, t);
+                let chev_color = theme.dim.lerp_to_gamma(toc_accent, t);
                 let a = t * std::f32::consts::FRAC_PI_2;
                 let rot = |dx: f32, dy: f32| -> Pos2 {
                     let (s, c) = (a.sin(), a.cos());
@@ -1224,7 +1242,7 @@ fn toc_panel(
                         let kcolor = theme
                             .dim
                             .lerp_to_gamma(theme.quote, 0.55)
-                            .lerp_to_gamma(theme.accent, kt);
+                            .lerp_to_gamma(toc_accent, kt);
                         let tx = row.left() + 6.0 + kid.indent + 14.0;
                         let ty = ky + (kid.h - kid.galley.size().y) * 0.5;
                         let clipped = painter.with_clip_rect(clip);
@@ -1319,7 +1337,7 @@ pub fn render_block(
                         if let Some(w) = resized {
                             env.actions.push(Action::ResizeImage(idx, 0, w));
                         }
-                        if let Some(a) = image_context_action(&resp, url, env.ctx) {
+                        if let Some(a) = image_context_action(&resp, idx, 0, url, env.ctx) {
                             env.actions.push(a);
                         }
                         return resp;
@@ -1350,7 +1368,7 @@ pub fn render_block(
                             if let Some(w) = resized {
                                 env.actions.push(Action::ResizeImage(idx, no, w));
                             }
-                            if let Some(a) = image_context_action(&r, url, env.ctx) {
+                            if let Some(a) = image_context_action(&r, idx, no, url, env.ctx) {
                                 env.actions.push(a);
                             }
                             no += 1;
@@ -1725,17 +1743,21 @@ pub fn render_block(
                 if outcome.remove {
                     env.actions.push(Action::AskDeleteBlock(idx));
                 }
-                let (rect, resp) =
-                    ui.allocate_exact_size(egui::Vec2::new(0.0, 0.0), Sense::hover());
-                let _ = rect;
+                // 返回覆盖整张活表卡片的 hover 响应：编辑区据此把块记进
+                // block_rects，否则点击活表内部会被空白点击逻辑误判并抢走焦点。
+                let resp = ui.interact(
+                    outcome.rect,
+                    ui.scope_id().with(("livetable_block", idx)),
+                    Sense::hover(),
+                );
                 return resp;
             }
             Block::Table {
+                caption,
                 head,
                 rows,
                 align,
                 source,
-                ..
             } => {
                 // 表格块按 table-block-preview.html 的样式绘制：外框 16px 圆角、
                 // 顶部 44px 快捷工具条、表头淡靛蓝底、当前列/活动格高亮。
@@ -1753,14 +1775,18 @@ pub fn render_block(
                 for row in rows {
                     plain_grid.push(row.iter().map(|c| crate::ast::inline_plain(c)).collect());
                 }
-                let col_widths = table_column_widths(
+                let saved_weights = crate::ast::table_width_weights(source.as_str());
+                let col_widths = table_column_widths_weighted(
                     ui,
                     theme,
                     cols,
                     avail,
                     display.smart_width,
                     &plain_grid,
+                    saved_weights.as_deref(),
                 );
+                // 正在拖拽分隔线时用实时列宽覆盖（松手后写回源码再按权重还原）。
+                let col_widths = table_col_drag_widths(env.ctx, idx, &col_widths);
                 let cell_key = egui::Id::unique(("table_cell_ref", idx));
                 // 长表格折叠：只渲染前 N 个数据行，底部给一键展开/收起入口。
                 let visible_data_rows = table_visible_data_rows(env.ctx, idx, rows.len());
@@ -1786,12 +1812,24 @@ pub fn render_block(
                 let mut bar_settings = false;
                 let mut bar_export_csv = false;
                 let mut bar_import_csv = false;
+                let mut bar_caption = false;
+                let mut caption_clicked = false;
+                let mut caption_resp: Option<egui::Response> = None;
+                if let Some((clicked, resp)) =
+                    table_caption_ui(ui, theme, idx, caption, avail)
+                {
+                    caption_clicked = clicked;
+                    caption_resp = Some(resp);
+                }
                 let r = egui::Frame::new()
                     .fill(pal.paper)
                     .corner_radius(16.0)
                     .inner_margin(egui::Margin::ZERO)
                     .show(ui, |ui| {
+                        // 表格正文列宽按 `avail` 分配，外框和工具条也必须锁在同一宽度，
+                        // 否则工具条按父 Ui 的可用宽度撑开外框，正文右侧就会留一截空白。
                         ui.set_min_width(avail);
+                        ui.set_max_width(avail);
                         ui.spacing_mut().item_spacing = Vec2::new(0.0, 0.0);
                         if show_bar {
                             let out = table_bar(
@@ -1804,6 +1842,8 @@ pub fn render_block(
                                     active: active_cell,
                                     aligns: align,
                                     show_bar: true,
+                                    has_caption: !caption.trim().is_empty(),
+                                    caption: caption.as_str(),
                                 },
                             );
                             if out.op.is_some() {
@@ -1811,6 +1851,9 @@ pub fn render_block(
                             }
                             if out.copy {
                                 copy_req = true;
+                            }
+                            if out.edit_caption {
+                                bar_caption = true;
                             }
                             if out.delete {
                                 delete_req = true;
@@ -2137,6 +2180,13 @@ pub fn render_block(
                     Stroke::new(1.0, pal.line_strong),
                 );
 
+                // 列分隔线拖拽：悬停变左右拖拽指针，按住左右拖动调整相邻两列宽度。
+                let resize = table_column_resize_ui(ui, theme, idx, &col_widths, &row_rects);
+                let resize_active = resize.active;
+                if let Some(widths) = resize.commit {
+                    env.actions.push(Action::TableColumnWidths(idx, widths));
+                }
+
                 if footer_clicked {
                     set_table_rows_expanded(env.ctx, idx, !rows_expanded);
                     env.ctx.request_repaint();
@@ -2145,6 +2195,9 @@ pub fn render_block(
                 // 工具条动作交给 app 层统一处理。
                 if let Some(op_done) = op {
                     env.actions.push(Action::TableOp(idx, op_done));
+                }
+                if bar_caption || caption_clicked {
+                    env.actions.push(Action::OpenTableCaption(idx));
                 }
                 if delete_req {
                     env.actions.push(Action::AskDeleteTable(idx));
@@ -2180,6 +2233,9 @@ pub fn render_block(
                 // `Sense::click()`——后者会抢走表格工具条按钮与折叠栏的点击。
                 // 冻结表头覆盖层不接管点击，否则会误选被它盖住的正文行。
                 for (ri, rects) in row_rects.iter().enumerate() {
+                    if resize_active {
+                        break;
+                    }
                     for (ci, rect) in rects.iter().enumerate() {
                         let resp = ui.interact(
                             *rect,
@@ -2208,12 +2264,14 @@ pub fn render_block(
                     }
                 }
                 // 表格内按住拖动：只把经过的那几格交给编辑器选。
-                if let Some(range) = table_drag_range(
-                    &row_rects,
-                    ui.input(|i| i.pointer.press_origin()),
-                    ui.input(|i| i.pointer.interact_pos()),
-                    ui.input(|i| i.pointer.is_decidedly_dragging()),
-                ) {
+                if !resize_active
+                    && let Some(range) = table_drag_range(
+                        &row_rects,
+                        ui.input(|i| i.pointer.press_origin()),
+                        ui.input(|i| i.pointer.interact_pos()),
+                        ui.input(|i| i.pointer.is_decidedly_dragging()),
+                    )
+                {
                     env.actions.push(Action::TableDrag(idx, range));
                 }
                 // 选中格子的底色。
@@ -2246,7 +2304,8 @@ pub fn render_block(
                         .push(Action::TableOpAt(idx, r, c, op_done));
                 }
                 // 单元格内右键：交给 app 层画表格专用菜单（插入行列 / 清空 / 对齐）。
-                if ui.ctx().input(|i| i.pointer.secondary_clicked())
+                if !resize_active
+                    && ui.ctx().input(|i| i.pointer.secondary_clicked())
                     && let Some(p) = ui
                         .ctx()
                         .input(|i| i.pointer.interact_pos())
@@ -2258,7 +2317,10 @@ pub fn render_block(
                         .push(Action::TableContextMenu(idx, ri, ci, p));
                 }
                 let _ = source;
-                r.response
+                match caption_resp {
+                    Some(cr) => r.response.union(cr),
+                    None => r.response,
+                }
             }
             Block::Rule { .. } => {
                 let w = ui.available_width();
@@ -2337,9 +2399,11 @@ pub fn render_block(
                     if outcome.remove {
                         env.actions.push(Action::AskDeleteBlock(idx));
                     }
-                    let (rect, resp) =
-                        ui.allocate_exact_size(egui::Vec2::new(0.0, 0.0), Sense::hover());
-                    let _ = rect;
+                    let resp = ui.interact(
+                        outcome.rect,
+                        ui.scope_id().with(("livetable_block", idx)),
+                        Sense::hover(),
+                    );
                     return resp;
                 }
                 let folded = env.folded.contains(&idx);

@@ -1,7 +1,7 @@
 //! 选中文字后的轻量快捷工具栏（`selbar`）。
 //!
 //! 视觉与交互按参考网页 `.selbar` 1:1 复刻：胶囊玻璃底、14px 圆角、
-//! 底部小三角箭头、10 个「图标 + 文字」按钮、悬停提示、字体颜色 / 高亮
+//! 底部小三角箭头、12 个「图标 + 文字」按钮、悬停提示、字体颜色 / 高亮
 //! 两个弹出调色板。组件只负责画界面与收集动作，真正的格式化仍由
 //! `markd-ui` 映射到现有编辑器命令。
 
@@ -39,6 +39,8 @@ pub enum Action {
     Underline,
     Strike,
     InlineCode,
+    Superscript,
+    Subscript,
     OrderedList,
     UnorderedList,
     CodeBlock,
@@ -55,6 +57,8 @@ pub struct ActiveFormats {
     pub underline: bool,
     pub strike: bool,
     pub inline_code: bool,
+    pub superscript: bool,
+    pub subscript: bool,
     pub ordered_list: bool,
     pub unordered_list: bool,
     pub code_block: bool,
@@ -132,6 +136,8 @@ enum Icon {
     Underline,
     Strike,
     InlineCode,
+    Superscript,
+    Subscript,
     Ol,
     Ul,
     CodeBlock,
@@ -154,6 +160,24 @@ pub fn show(
     active: ActiveFormats,
     style: &Style,
 ) -> Option<Action> {
+    show_in(ctx, state, anchor, active, style, ctx.content_rect())
+}
+
+/// 与 [`show`] 相同，但把快捷栏（含提示与调色板）严格限制在 `bounds` 内。
+///
+/// 主编辑区是工具条 / 标题栏之下的 CentralPanel；只按整窗 `content_rect` 定位时，
+/// 选区靠近编辑区顶部会把快捷栏翻到工具条甚至标题栏上，看起来像在别的地方弹出来。
+pub fn show_in(
+    ctx: &egui::Context,
+    state: &mut State,
+    anchor: Rect,
+    active: ActiveFormats,
+    style: &Style,
+    bounds: Rect,
+) -> Option<Action> {
+    if !bounds.is_positive() {
+        return None;
+    }
     let vis_id = Id::unique("markd_selbar_visible");
     let visible = !state.dismissed;
     let t = ctx.animate_bool_with_time(vis_id, visible, 0.22);
@@ -225,6 +249,26 @@ pub fn show(
             on: active.inline_code,
         },
         Btn {
+            label: "上标",
+            tip: "上标",
+            icon: Icon::Superscript,
+            swatch: None,
+            caret: false,
+            palette: None,
+            action: Some(Action::Superscript),
+            on: active.superscript,
+        },
+        Btn {
+            label: "下标",
+            tip: "下标",
+            icon: Icon::Subscript,
+            swatch: None,
+            caret: false,
+            palette: None,
+            action: Some(Action::Subscript),
+            on: active.subscript,
+        },
+        Btn {
             label: "有序列表",
             tip: "有序列表",
             icon: Icon::Ol,
@@ -277,7 +321,7 @@ pub fn show(
     ];
 
     // 布局：左右 6、上下 5，按钮间 2；两处分隔线各占 1 + 左右 3。
-    let sep_after = [4usize, 7usize];
+    let sep_after = [6usize, 9usize];
     let mut width = 12.0f32;
     for (i, b) in buttons.iter().enumerate() {
         if i > 0 {
@@ -290,21 +334,23 @@ pub fn show(
     }
     let height = 52.0f32;
     let gap = 11.0f32;
-    let screen = ctx.content_rect();
+    let screen = bounds;
     let sel_cx = anchor.center().x;
     let left = (sel_cx - width * 0.5).clamp(
         screen.left() + 8.0,
         (screen.right() - width - 8.0).max(screen.left() + 8.0),
     );
-    let mut top = anchor.top() - height - gap;
+    let min_top = screen.top() + 8.0;
+    let max_top = (screen.bottom() - height - 8.0).max(min_top);
+    let above = anchor.top() - height - gap;
     let mut below = false;
-    if top < screen.top() + 8.0 {
+    let mut top = if above >= min_top {
+        above
+    } else {
         below = true;
-        top = anchor.bottom() + gap;
-    }
-    if top + height > screen.bottom() - 8.0 {
-        top = (screen.bottom() - height - 8.0).max(screen.top() + 8.0);
-    }
+        anchor.bottom() + gap
+    };
+    top = top.clamp(min_top, max_top);
     let arrow_x = (sel_cx - left).clamp(22.0, (width - 22.0).max(22.0));
 
     let pos = pos2(left, top);
@@ -1032,6 +1078,28 @@ fn paint_icon(p: &egui::Painter, icon: Icon, rect: Rect, fg: Color32, sw: f32) {
             path(p, rect, fg, &[(9.0, 7.2), (4.3, 12.0), (9.0, 16.8)], w);
             path(p, rect, fg, &[(15.0, 7.2), (19.7, 12.0), (15.0, 16.8)], w);
         }
+        Icon::Superscript => {
+            path(p, rect, fg, &[(3.5, 10.5), (11.5, 19.5)], w);
+            path(p, rect, fg, &[(11.5, 10.5), (3.5, 19.5)], w);
+            p.text(
+                map(rect, 18.0, 6.5),
+                Align2::CENTER_CENTER,
+                "2",
+                FontId::proportional(rect.width() * 0.40),
+                fg,
+            );
+        }
+        Icon::Subscript => {
+            path(p, rect, fg, &[(3.5, 4.8), (11.5, 13.8)], w);
+            path(p, rect, fg, &[(11.5, 4.8), (3.5, 13.8)], w);
+            p.text(
+                map(rect, 18.0, 17.5),
+                Align2::CENTER_CENTER,
+                "2",
+                FontId::proportional(rect.width() * 0.40),
+                fg,
+            );
+        }
         Icon::Ol => {
             for y in [6.0, 12.0, 18.0] {
                 path(p, rect, fg, &[(10.0, y), (19.5, y)], w);
@@ -1102,4 +1170,4 @@ fn paint_icon(p: &egui::Painter, icon: Icon, rect: Rect, fg: Color32, sw: f32) {
 }
 
 /// 方便测试/外部复用的按钮总数。
-pub const BUTTON_COUNT: usize = 10;
+pub const BUTTON_COUNT: usize = 12;

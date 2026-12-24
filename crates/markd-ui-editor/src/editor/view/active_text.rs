@@ -23,6 +23,8 @@ pub(in crate::editor) struct ActiveTextArgs<'a> {
     pub edit_kind: &'a EditKind,
     pub active_buf: &'a mut String,
     pub block_count: usize,
+    /// 回车新建的空段落（或位于连续空行段中）按完整段落行高排版。
+    pub full_blank: bool,
     pub idx: usize,
     pub tab_key: u64,
     pub page_w: f32,
@@ -74,6 +76,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         edit_kind,
         active_buf,
         block_count,
+        full_blank,
         idx,
         tab_key,
         page_w,
@@ -262,7 +265,13 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
     // 整行高度。这里提前把光标/当前行高亮放到那一行的垂直中心，落字瞬间
     // 光标不会先往下跳一截。中间空行下面还有内容，保持紧凑居中，不能盖住下一行。
     let blank_trailing = blank_active && idx + 1 >= block_count;
-    let blank_font_size = if blank_active {
+    // 回车新生成、正在编辑的空段落（最新空行标记所在块）：按参考页 contenteditable
+    // 回车后的行为，占一整行段落高度并前后保留段落间距，避免光标/高亮带紧贴上一段。
+    // 普通分隔空行（点击进入）仍维持 9px 紧凑高度，切换块不引起布局跳动。
+    // 回车新建的空段落（含连续回车产生的每一个空行、以及文档末尾新空行）都按
+    // 完整段落行高排版，块与块之间保留块间距；单个 Markdown 分隔空行仍保持紧凑。
+    let blank_full = blank_active && full_blank;
+    let blank_font_size = if blank_active && !blank_full {
         let extra = ui.spacing().extra_text_line_spacing;
         let target = (render::BLANK_ROW_HEIGHT - extra).max(1.0);
         let probe = egui::FontId::new(theme.body, egui::FontFamily::Proportional);
@@ -582,7 +591,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                             if let Some(w) = resized {
                                 actions.push(render::Action::ResizeImage(idx, no, w));
                             }
-                            if let Some(a) = render::image_context_action(&r, url, ctx) {
+                            if let Some(a) = render::image_context_action(&r, idx, no, url, ctx) {
                                 actions.push(a);
                             }
                             prev = Some(match prev.take() {
@@ -622,8 +631,13 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                     })
                     .inner
                 } else if blank_active {
+                    let blank_h = if blank_full {
+                        theme.blank_edit_height()
+                    } else {
+                        render::BLANK_ROW_HEIGHT
+                    };
                     ui.scope(|ui| {
-                        ui.spacing_mut().interact_size.y = render::BLANK_ROW_HEIGHT;
+                        ui.spacing_mut().interact_size.y = blank_h;
                         show_edit_text(ui, te, heading_marker.as_ref(), id, theme)
                     })
                     .inner
