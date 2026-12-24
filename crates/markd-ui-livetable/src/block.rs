@@ -56,7 +56,7 @@ const DEV_STATUS: [&str; 3] = ["在线", "离线", "维护中"];
 
 pub fn render_block(ui: &mut egui::Ui, theme: &Theme, idx: usize, code: &str) -> BlockOutcome {
     let pal = Pal::from_theme(theme);
-    let temp_id = egui::Id::new(("markd_livetable_block", idx));
+    let temp_id = egui::Id::unique(("markd_livetable_block", idx));
     let mut st = ui
         .data_mut(|d| d.get_temp::<BlockState>(temp_id))
         .unwrap_or_else(|| BlockState::new(code));

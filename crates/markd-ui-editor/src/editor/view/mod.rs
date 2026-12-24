@@ -1078,10 +1078,29 @@ pub fn show_editor(
                                         })
                                         .is_some_and(|b| matches!(b, Block::Paragraph { .. })))
                             {
-                                // 普通段落接普通段落：用「设置 → 段落」里的段落间距。
-                                // 段落后面紧跟的空行也按同一间距算：空行落字变成段落时
-                                // 块顶位置不动，光标不会先往下跳一截。
-                                theme.paragraph.spacing.max(0.0)
+                                // 普通段落接普通段落：两paragraph之间的净距离恒等于
+                                // 「设置 → 段落」的段落间距。中间的空行只是分隔符，
+                                // 它自身的高度(9)+块后距(1)要从段距里扣除，否则
+                                // 段距会被空行额外撑大（用户反馈「中间空出很大空间」）。
+                                // 但空行在文档末尾（后面没有正文）时不扣除：保持
+                                // 空行顶=段距处，落字变段落时块顶不动、光标不跳。
+                                let spacing = theme.paragraph.spacing.max(0.0);
+                                let rest = blocks.get(idx + 1..).unwrap_or(&[]);
+                                let blank_run: usize = rest
+                                    .iter()
+                                    .take_while(|b| matches!(b, Block::Blank { .. }))
+                                    .count();
+                                let has_body_after = rest
+                                    .iter()
+                                    .find(|b| !matches!(b, Block::Blank { .. }))
+                                    .is_some_and(|b| matches!(b, Block::Paragraph { .. }));
+                                if has_body_after && blank_run > 0 {
+                                    let blank_contrib =
+                                        blank_run as f32 * (render::BLANK_ROW_HEIGHT + 1.0);
+                                    (spacing - blank_contrib).max(0.0)
+                                } else {
+                                    spacing
+                                }
                             } else if compact {
                                 1.0
                             } else {

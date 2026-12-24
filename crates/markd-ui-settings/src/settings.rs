@@ -5746,8 +5746,20 @@ impl Settings {
                     "编辑区正文字号；代码与公式按比例缩放。",
                     focus,
                     |ui| {
-                        ui.add(egui::Slider::new(&mut cfg.font_size, 12.0..=26.0).text("pt"))
-                            .changed()
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            settings_stepper(
+                                ui,
+                                theme,
+                                ui.make_persistent_id("settings_stepper_font_size"),
+                                &mut cfg.font_size,
+                                12.0,
+                                26.0,
+                                1.0,
+                                "pt",
+                                0,
+                            )
+                        })
+                        .inner
                     },
                 );
                 group_changed |= row(
@@ -5765,8 +5777,20 @@ impl Settings {
                     "源码模式每行高度 = 字号 × 这个倍数。",
                     focus,
                     |ui| {
-                        ui.add(egui::Slider::new(&mut cfg.line_height, 1.0..=2.4).text("倍"))
-                            .changed()
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            settings_stepper(
+                                ui,
+                                theme,
+                                ui.make_persistent_id("settings_stepper_line_height"),
+                                &mut cfg.line_height,
+                                1.0,
+                                2.4,
+                                0.1,
+                                "倍",
+                                2,
+                            )
+                        })
+                        .inner
                     },
                 );
                 group_changed |= row(
@@ -5776,8 +5800,26 @@ impl Settings {
                     "一个 Tab 占的空格数。",
                     focus,
                     |ui| {
-                        ui.add(egui::DragValue::new(&mut cfg.tab_size).range(1..=8))
-                            .changed()
+                        let mut tab = cfg.tab_size as f32;
+                        let stepper_changed = ui
+                            .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                settings_stepper(
+                                    ui,
+                                    theme,
+                                    ui.make_persistent_id("settings_stepper_tab_size"),
+                                    &mut tab,
+                                    1.0,
+                                    8.0,
+                                    1.0,
+                                    "",
+                                    0,
+                                )
+                            })
+                            .inner;
+                        if stepper_changed {
+                            cfg.tab_size = tab.round().clamp(1.0, 8.0) as usize;
+                        }
+                        stepper_changed
                     },
                 );
                 group_changed |= bool_row(
