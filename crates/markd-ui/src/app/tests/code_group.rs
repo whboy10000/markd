@@ -740,10 +740,10 @@ fn mermaid_templates_cover_all_types() {
     }
 }
 
-/// 三种公式收进一个下拉盒：外观与内容提示同源，点各行插入对应模板。
+/// 高级页公式拆成三个独立按钮：行内公式 / 代码块公式 / 化学公式（图标取自参考页）。
 #[test]
-fn toolbar_formula_dropdown_applies_selected_template() {
-    let labels = ["行内公式", "LaTeX公式块", "math代码块公式"];
+fn toolbar_formula_three_buttons_split_and_insert_inline() {
+    let labels = ["行内公式", "代码块公式", "化学公式"];
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
@@ -780,7 +780,7 @@ fn toolbar_formula_dropdown_applies_selected_template() {
                 vec![egui::Event::PointerMoved(p), pointer_button(p, true)],
             );
             run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
-            for _ in 0..2 {
+            for _ in 0..3 {
                 run_real_frame(ctx, app, frame, vec![]);
             }
         };
@@ -791,80 +791,76 @@ fn toolbar_formula_dropdown_applies_selected_template() {
     for label in labels.iter().chain(std::iter::once(&"公式")) {
         assert!(
             top(&shapes, label).is_none(),
-            "插入页不该再有「{label}」入口"
+            "插入页不该有「{label}」入口"
         );
     }
 
-    // 高级页：三个独立盒子消失，换成一个同款下拉盒。
+    // 高级页：旧「公式」下拉消失，换成三个并排的独立按钮，各自占一个标准盒子。
     app.toolbar_tab = ToolbarTab::Advanced;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    for label in labels {
-        assert!(
-            top(&shapes, label).is_none(),
-            "「{label}」已并入公式下拉，不该再单独占一个盒子"
-        );
-    }
-    let btn = top(&shapes, "公式").expect("高级页应有「公式」下拉按钮");
-    let btn_rect = shapes
-        .iter()
-        .find_map(|cs| match &cs.shape {
-            egui::Shape::Rect(r)
-                if (r.rect.width() - TOOLBOX_WIDTH).abs() < 0.5
-                    && (r.rect.height() - TOOLBOX_HEIGHT).abs() < 0.5
-                    && r.rect.contains(btn) =>
-            {
-                Some(r.rect)
-            }
-            _ => None,
-        })
-        .expect("公式下拉应与内容提示用同尺寸盒子");
     assert!(
-        btn.y > btn_rect.top() + TOOLBOX_HEIGHT * 0.5,
-        "下半区写文字，上半区留给 logo"
+        top(&shapes, "公式").is_none(),
+        "旧「公式」下拉按钮应已拆成三个独立按钮"
+    );
+    let mut centers = Vec::new();
+    for label in labels {
+        let btn = top(&shapes, label).unwrap_or_else(|| panic!("高级页应有「{label}」按钮"));
+        let btn_rect = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r)
+                    if (r.rect.width() - TOOLBOX_WIDTH).abs() < 0.5
+                        && (r.rect.height() - TOOLBOX_HEIGHT).abs() < 0.5
+                        && r.rect.contains(btn) =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("「{label}」应是标准尺寸的独立按钮"));
+        assert!(
+            btn.y > btn_rect.top() + TOOLBOX_HEIGHT * 0.5,
+            "下半区写文字，上半区留给图标"
+        );
+        centers.push(btn_rect.center());
+    }
+    assert!(
+        centers.windows(2).all(|w| w[0].x < w[1].x),
+        "三个公式按钮应按 行内公式 → 代码块公式 → 化学公式 从左到右排列：{centers:?}"
     );
 
-    for (label, want) in [
-        ("行内公式", "$E = mc^2$"),
-        ("LaTeX公式块", "$$\nE = mc^2\n$$"),
-        ("math代码块公式", "```math"),
-    ] {
-        app.new_document();
-        for _ in 0..3 {
-            run_real_frame(&ctx, &mut app, &mut frame, vec![]);
-        }
-        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-        let btn = top(&shapes, "公式").expect("公式下拉按钮");
-        click(&mut app, &ctx, &mut frame, btn);
-        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-        for item in labels {
-            assert!(
-                any_text(&shapes, item).is_some(),
-                "下拉菜单应显示「{item}」"
-            );
-        }
-        let row = any_text(&shapes, label).expect("菜单选项");
-        click(&mut app, &ctx, &mut frame, row);
-        assert!(
-            app.doc.source().contains(want),
-            "点「{label}」应插入 {want:?}，实际 {:?}",
-            app.doc.source()
-        );
+    // 点「行内公式」打开行内公式弹窗，而不是立即插入：确认弹窗内容后再点「插入公式」。
+    app.new_document();
+    app.toolbar_tab = ToolbarTab::Advanced;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let inline_btn = top(&shapes, "行内公式").expect("行内公式按钮");
+    click(&mut app, &ctx, &mut frame, inline_btn);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(any_text(&shapes, "INLINE FORMULA").is_some(), "应打开行内公式弹窗");
+    assert!(any_text(&shapes, "行内效果预览").is_some(), "弹窗应包含行内效果预览");
+    assert!(any_text(&shapes, "插入公式").is_some(), "弹窗应有插入按钮");
+    let insert_btn = any_text(&shapes, "插入公式").expect("插入公式按钮");
+    click(&mut app, &ctx, &mut frame, insert_btn);
+    assert!(
+        app.doc.source().contains("$E = mc^2$"),
+        "确认插入后应写入行内公式，实际 {:?}",
+        app.doc.source()
+    );
+    assert!(!app.formula_studio.is_open(), "插入后弹窗应关闭");
 }
 
-/// 高级页「公式」弹出框：六个学段分类可切换，卡片点选后插入标准块级 $$...$$。
+/// 高级页「代码块公式」打开公式工作室：6 个学段 + 模板 + 编辑区 + 预览 + 编号开关。
 #[test]
-fn toolbar_formula_stage_categories_switch_and_insert_block_formula() {
+fn toolbar_block_formula_studio_opens_and_inserts_block_formula() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
     app.doc = Document::new("正文一段", None);
     app.home = false;
     app.toolbar_tab = ToolbarTab::Advanced;
-    app.formula_stage = crate::render::FormulaStage::HighSchool;
-    for _ in 0..3 {
-        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
-    }
     let map_text = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
         shapes.iter().find_map(|cs| match &cs.shape {
             egui::Shape::Text(t) if t.galley.text() == name => {
@@ -892,68 +888,40 @@ fn toolbar_formula_stage_categories_switch_and_insert_block_formula() {
                 run_real_frame(ctx, app, frame, vec![]);
             }
         };
-
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let formula_btn = map_text(&shapes, "公式").expect("高级页应有「公式」下拉按钮");
+    let formula_btn = map_text(&shapes, "代码块公式").expect("高级页应有「代码块公式」按钮");
     click(&mut app, &ctx, &mut frame, formula_btn);
 
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    for label in ["BLOCK FORMULA STUDIO", "TeX 编辑区", "实时预览", "显示编号", "插入公式"] {
+        assert!(has_text(&shapes, label), "代码块公式弹窗应显示「{label}」");
+    }
     for label in ["小学", "初中", "高中", "大学", "研究生", "博士"] {
-        assert!(
-            map_text(&shapes, label).is_some(),
-            "公式弹窗应显示学段分类「{label}」"
-        );
+        assert!(map_text(&shapes, label).is_some(), "公式弹窗应显示学段「{label}」");
     }
     assert!(
-        has_text(&shapes, "常用公式"),
-        "公式弹窗应有「常用公式」分类区"
-    );
-    assert!(
-        has_text(&shapes, "高中 · 共 15 个"),
-        "默认应展示高中常用公式与数量"
-    );
-    assert!(
-        has_text(&shapes, "等差数列通项"),
-        "高中分类应展示对应公式卡片"
-    );
-    assert!(
-        !has_text(&shapes, "勾股定理"),
-        "未切到初中时不该展示初中公式"
+        app.formula_studio.is_open(),
+        "点击代码块公式应打开弹窗而不是直接插入"
     );
 
-    // 逐个切换六个学段：标题数量与首条公式都应跟着变化。
-    for stage in crate::render::FormulaStage::ALL {
-        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-        let tab = map_text(&shapes, stage.label()).expect("学段标签");
-        click(&mut app, &ctx, &mut frame, tab);
-        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-        let list = crate::render::common_formulas(stage);
-        let header = format!("{} · 共 {} 个", stage.label(), list.len());
-        assert!(
-            has_text(&shapes, &header),
-            "切到{}后应显示「{header}」",
-            stage.label()
-        );
-        assert!(
-            has_text(&shapes, list[0].name),
-            "{}分类应展示首条公式「{}」",
-            stage.label(),
-            list[0].name
-        );
-    }
-
-    // 切到初中，点「勾股定理」：应在光标块之后插入标准块级公式。
+    // 切到「初中」再点模板「二次公式」：模板条应换成初中公式并选中该模板。
+    let junior = map_text(&shapes, "初中").expect("初中标签");
+    click(&mut app, &ctx, &mut frame, junior);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let middle_tab = map_text(&shapes, "初中").expect("初中标签");
-    click(&mut app, &ctx, &mut frame, middle_tab);
+    let tpl = map_text(&shapes, "二次公式").expect("初中应展示二次公式模板");
+    click(&mut app, &ctx, &mut frame, tpl);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let card = map_text(&shapes, "勾股定理").expect("初中分类应显示勾股定理卡片");
-    click(&mut app, &ctx, &mut frame, card);
 
+    // 点「插入公式」：把选中的二次公式写成标准块级公式。
+    let insert = map_text(&shapes, "插入公式").expect("插入公式按钮");
+    click(&mut app, &ctx, &mut frame, insert);
     let src = app.doc.source();
     assert!(
-        src.contains("$$\na^2 + b^2 = c^2\n$$"),
-        "点击勾股定理应插入标准块级公式，实际源码：{src:?}"
+        src.contains("$$\nx = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}\n$$"),
+        "应插入二次公式块级公式，实际：{src:?}"
     );
     assert!(
         app.doc
@@ -965,9 +933,84 @@ fn toolbar_formula_stage_categories_switch_and_insert_block_formula() {
     );
 }
 
-/// 回归：点击引用进入编辑态，左侧竖线必须停在原地——横坐标、线宽、线高
-/// 三者与渲染态逐像素相同（以前编辑态按 `TextEdit` 的响应矩形画线，
-/// 那个矩形比文字本身高 1px，点一下竖线就长大一截，表现为「边框动了一下」）。
+/// 高级页「化学公式」打开化学工作室：化学分类 + 反应式编辑区 + 化学预览。
+#[test]
+fn toolbar_chem_formula_studio_opens_and_inserts_chem_block() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("正文一段", None);
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Advanced;
+    let map_text = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let has_text = |shapes: &[egui::epaint::ClippedShape], name: &str| -> bool {
+        shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) => t.galley.text() == name,
+            _ => false,
+        })
+    };
+    let click =
+        |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame, p: egui::Pos2| {
+            run_real_frame(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerMoved(p), pointer_button(p, true)],
+            );
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
+            for _ in 0..3 {
+                run_real_frame(ctx, app, frame, vec![]);
+            }
+        };
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let chem_btn = map_text(&shapes, "化学公式").expect("高级页应有「化学公式」按钮");
+    click(&mut app, &ctx, &mut frame, chem_btn);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    for label in [
+        "CHEMISTRY REACTION STUDIO",
+        "化学反应式编辑区",
+        "实时预览",
+        "插入化学式",
+    ] {
+        assert!(has_text(&shapes, label), "化学公式弹窗应显示「{label}」");
+    }
+    for label in ["基础", "无机", "有机", "离子", "电化学", "热化学"] {
+        assert!(has_text(&shapes, &format!("{label} 4")), "化学弹窗应有分类「{label} 4」");
+    }
+    // 切到「无机」分类，点「高炉炼铁」模板后再插入。
+    let inorganic = map_text(&shapes, "无机 4").expect("无机分类");
+    click(&mut app, &ctx, &mut frame, inorganic);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let tpl = map_text(&shapes, "高炉炼铁").expect("无机分类应展示高炉炼铁");
+    click(&mut app, &ctx, &mut frame, tpl);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let insert = map_text(&shapes, "插入化学式").expect("插入化学式按钮");
+    click(&mut app, &ctx, &mut frame, insert);
+    let src = app.doc.source();
+    assert!(
+        src.contains("\\ce{Fe2O3 + 3CO ->[高温] 2Fe + 3CO2}"),
+        "应插入高炉炼铁化学公式块，实际：{src:?}"
+    );
+    assert!(
+        app.doc
+            .blocks
+            .iter()
+            .any(|b| matches!(b, crate::ast::Block::Math { .. })),
+        "插入的化学式应被解析成公式块：{:?}",
+        app.doc.blocks
+    );
+}
+
 #[test]
 fn quote_bar_geometry_is_identical_in_both_states() {
     let ctx = egui::Context::default();

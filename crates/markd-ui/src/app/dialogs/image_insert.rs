@@ -915,7 +915,7 @@ pub(super) fn paint_gradient(
     }
 }
 
-pub(super) fn paint_soft_shadow(
+pub(crate) fn paint_soft_shadow(
     painter: &egui::Painter,
     rect: egui::Rect,
     radius: u8,

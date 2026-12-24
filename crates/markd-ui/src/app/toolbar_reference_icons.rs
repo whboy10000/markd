@@ -1,7 +1,7 @@
 //! 工具条参考图标：直接复用参考页 `markdown-toolbar.html` 的 SVG 图标定义，
 //! 由 Rust 侧的轻量路径解析器转成 egui/glow 的矢量折线绘制。
 //!
-//! 用于「开始 / 插入 / 高级（行内代码/代码块/代码组）/ 视图」等选项卡，其余图标仍走原有 `toolbar_icon`。
+//! 用于「开始 / 插入 / 高级（行内代码/代码块/代码组、行内/代码块/化学公式）/ 视图」等选项卡，其余图标仍走原有 `toolbar_icon`。
 
 use egui::text::LayoutJob;
 use egui::text::TextFormat;
@@ -114,6 +114,10 @@ fn svg_source(name: &str) -> Option<&'static str> {
             // 页面外框 + 左右两条版心边线 + 中间的正文线：表示调节左右边距。
             r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 8v8M16 8v8"/><path d="M10.5 12h3"/>"#
         }
+        // 参考页化学公式按钮的烧瓶图标（原样拷贝 `ICON.flask`）。
+        "chem_formula" => {
+            r#"<path d="M9 3h6M10 3v6.1L5.1 18.3A1.6 1.6 0 0 0 6.5 20.7h11a1.6 1.6 0 0 0 1.4-2.4L14 9.1V3"/><path d="M7.4 15.2h9.2"/><circle cx="10.4" cy="17.4" r=".7" fill="currentColor" stroke="none"/><circle cx="13.7" cy="18" r=".5" fill="currentColor" stroke="none"/>"#
+        }
         _ => return None,
     })
 }
@@ -207,6 +211,9 @@ fn paint_text_or_svg(painter: &egui::Painter, rect: Rect, fg: Color32, short: &s
         }
         "fn" => text("FN", 13.0, false, false, false, 0.0),
         "toc" => text("TOC", 11.0, false, false, false, 0.5),
+        // 参考页公式三按钮里的数学文字图标：x²（15px / 700）与 ∑（20px / 600）。
+        "inline_formula" => text("x²", 15.0, false, false, false, -0.3),
+        "block_formula" => text("∑", 20.0, false, false, false, 0.0),
         "tag" => {
             // 参考页标签按钮图标：等宽粗体井号 `#`（18px, 字重 800）。
             let mut job = LayoutJob::default();
@@ -233,7 +240,12 @@ fn paint_text_or_svg(painter: &egui::Painter, rect: Rect, fg: Color32, short: &s
                 return false;
             };
             let geom = parsed_icon(short, src);
-            paint_geometry(painter, icon_box, fg, &geom);
+            if short == "chem_formula" {
+                // 参考页烧瓶 SVG 写的是 `stroke-width="1.8"`，其余线性图标为 2。
+                paint_geometry_w(painter, icon_box, fg, &geom, 1.8);
+            } else {
+                paint_geometry(painter, icon_box, fg, &geom);
+            }
         }
     }
     true

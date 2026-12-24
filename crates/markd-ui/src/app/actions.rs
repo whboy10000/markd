@@ -434,21 +434,14 @@ impl MarkdApp {
             // 和 Typora 一样：先问几行几列，再插入
             Command::Table => self.open_table_dialog(),
             // 公式模板统一由 `markd-math` crate 提供，高级选项卡 / 右键菜单 / 快捷键共用。
-            Command::Math => editor::insert_template(
-                &mut self.doc,
-                &mut self.editor,
-                crate::render::FormulaInsertKind::Display.template(),
-            ),
-            Command::MathCode => editor::insert_template(
-                &mut self.doc,
-                &mut self.editor,
-                crate::render::FormulaInsertKind::MathFence.template(),
-            ),
-            Command::InlineMath => editor::insert_template(
-                &mut self.doc,
-                &mut self.editor,
-                crate::render::FormulaInsertKind::Inline.template(),
-            ),
+            Command::Math => {
+                self.formula_studio
+                    .open(super::formula_studio::StudioKind::Block);
+            }
+            Command::InlineMath => {
+                self.formula_studio
+                    .open(super::formula_studio::StudioKind::Inline);
+            }
             // 原生菜单的「插入流程图 / Mermaid 图」复用下拉里的标准模板，
             // 两处入口插入的示例保持一致。
             Command::Flowchart => editor::insert_template(
@@ -581,6 +574,10 @@ impl MarkdApp {
     }
 
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // 公式工作室弹窗打开时，键盘输入全部交给弹窗里的输入框 / Esc / Enter。
+        if self.formula_studio.is_open() {
+            return;
+        }
         let mac = cfg!(target_os = "macos");
         let (cmd, shift, alt, ctrl) = ctx.input(|i| {
             (

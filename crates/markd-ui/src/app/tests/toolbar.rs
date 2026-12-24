@@ -840,8 +840,8 @@ fn toolbar_insert_items_are_separate_boxes() {
         "公式",
         "代码",
         "行内公式",
-        "LaTeX公式块",
-        "math代码块公式",
+        "代码块公式",
+        "化学公式",
         "行内代码",
         "代码块",
         "代码组",
@@ -966,8 +966,10 @@ fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
         assert!(toolbox_text(&shapes, label), "高级页应有「{label}」盒子");
     }
     assert!(
-        toolbox_text(&shapes, "公式"),
-        "三种公式已收进「公式」下拉盒"
+        toolbox_text(&shapes, "行内公式")
+            && toolbox_text(&shapes, "代码块公式")
+            && toolbox_text(&shapes, "化学公式"),
+        "公式已拆成行内公式 / 代码块公式 / 化学公式三个独立盒子"
     );
     assert!(!toolbox_text(&shapes, "代码"), "不该再有汇总的「代码」盒子");
 
@@ -1717,23 +1719,33 @@ fn toolbar_button_boxes_are_centered() {
         "图表页盒子组也应居中，实际中心 {charts_center}"
     );
 
-    // 「代码和公式」选项卡已隐藏，代码 3 个并入高级页，三种公式收进一个下拉，外加沙箱代码与时光机；
-    // 高级页共 9 个盒子，1280 宽下应整组居中。
+    // 「代码和公式」选项卡已隐藏，代码 3 个并入高级页，公式拆成 3 个独立按钮，
+    // 外加沙箱代码与时光机；高级页共 11 个盒子，1280 宽下应整组居中。
     app.toolbar_tab = ToolbarTab::Advanced;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let advanced_rects = box_rects(&shapes);
     assert_bottom_gap(&advanced_rects, "高级页");
     assert_eq!(
         advanced_rects.len(),
-        9,
-        "高级页应有 9 个盒子（原 3 + 代码 3 + 公式下拉 + 沙箱代码 + 时光机），实际 {}",
+        11,
+        "高级页应有 11 个盒子（代码 3 + 行内公式 + 代码块公式 + 化学公式 + 快照/关系图/统计 + 沙箱代码 + 时光机），实际 {}",
         advanced_rects.len()
     );
-    let advanced_center = center(&advanced_rects);
-    assert!(
-        (advanced_center - 640.0).abs() < 3.0,
-        "高级页盒子组也应居中，实际中心 {advanced_center}"
-    );
+    let advanced_left = advanced_rects.iter().map(|r| r.left()).fold(f32::INFINITY, f32::min);
+    let advanced_right = advanced_rects.iter().map(|r| r.right()).fold(f32::NEG_INFINITY, f32::max);
+    if advanced_left < 20.0 {
+        // 11 个盒子在 1280 宽下放不下时从左侧铺开、横向滚动，不应换行。
+        assert!(
+            advanced_right > 1250.0,
+            "高级页溢出时可见盒子应横向铺满视口，实际 {advanced_left}..{advanced_right}"
+        );
+    } else {
+        let advanced_center = center(&advanced_rects);
+        assert!(
+            (advanced_center - 640.0).abs() < 3.0,
+            "高级页盒子组也应居中，实际中心 {advanced_center}"
+        );
+    }
 
     // 工具页：两个导出 + 图片上云 + 图片瘦身 + Base64 内联 + 链接检查 + 两个比对占位 + 查找和替换 + 简繁/中英切换 + 出版排版/A4打印视图 + 文档加密，共 14 个盒子。
     app.toolbar_tab = ToolbarTab::Tools;

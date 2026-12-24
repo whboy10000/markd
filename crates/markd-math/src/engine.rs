@@ -357,13 +357,24 @@ fn path_shape(
     color: Color32,
 ) -> Option<Shape> {
     let mut builder = LyonPath::builder();
+    // `PathCommand` 可能连续发多个 MoveTo（中间没有 Close），mhchem 的可延伸箭头
+    // 画法就会这样；lyon 的 builder 不允许在未结束的子路径上再次 begin（会直接 panic）。
+    // 这里显式跟踪子路径开合：新 MoveTo 前先按「不闭合」结束上一段，Close 也只结束
+    // 当前打开的那段，末尾再收尾一次。
+    let mut open = false;
     for cmd in commands {
         match cmd {
             PathCommand::MoveTo { x: cx, y: cy } => {
+                if open {
+                    builder.end(false);
+                }
                 builder.begin(point(px + *cx as f32 * em, py + *cy as f32 * em));
+                open = true;
             }
             PathCommand::LineTo { x: cx, y: cy } => {
-                builder.line_to(point(px + *cx as f32 * em, py + *cy as f32 * em));
+                if open {
+                    builder.line_to(point(px + *cx as f32 * em, py + *cy as f32 * em));
+                }
             }
             PathCommand::CubicTo {
                 x1,
@@ -373,11 +384,13 @@ fn path_shape(
                 x: cx,
                 y: cy,
             } => {
-                builder.cubic_bezier_to(
-                    point(px + *x1 as f32 * em, py + *y1 as f32 * em),
-                    point(px + *x2 as f32 * em, py + *y2 as f32 * em),
-                    point(px + *cx as f32 * em, py + *cy as f32 * em),
-                );
+                if open {
+                    builder.cubic_bezier_to(
+                        point(px + *x1 as f32 * em, py + *y1 as f32 * em),
+                        point(px + *x2 as f32 * em, py + *y2 as f32 * em),
+                        point(px + *cx as f32 * em, py + *cy as f32 * em),
+                    );
+                }
             }
             PathCommand::QuadTo {
                 x1,
@@ -385,15 +398,23 @@ fn path_shape(
                 x: cx,
                 y: cy,
             } => {
-                builder.quadratic_bezier_to(
-                    point(px + *x1 as f32 * em, py + *y1 as f32 * em),
-                    point(px + *cx as f32 * em, py + *cy as f32 * em),
-                );
+                if open {
+                    builder.quadratic_bezier_to(
+                        point(px + *x1 as f32 * em, py + *y1 as f32 * em),
+                        point(px + *cx as f32 * em, py + *cy as f32 * em),
+                    );
+                }
             }
             PathCommand::Close => {
-                builder.close();
+                if open {
+                    builder.end(true);
+                    open = false;
+                }
             }
         }
+    }
+    if open {
+        builder.end(false);
     }
     let path = builder.build();
     if fill {

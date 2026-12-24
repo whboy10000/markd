@@ -8,7 +8,6 @@ description = "Markd 数学公式：定界符语法与转换、RaTeX 原生排�
 [dependencies]
 egui.workspace = true
 markd-core-theme.workspace = true
-pulldown-cmark.workspace = true
 ratex-parser.workspace = true
 ratex-layout.workspace = true
 ratex-render.workspace = true

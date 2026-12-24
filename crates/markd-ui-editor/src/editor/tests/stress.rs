@@ -92,7 +92,7 @@ fn code_block(i: usize) -> String {
 
 fn math_block(i: usize) -> String {
     format!(
-        "```math\n\\frac{{\\partial u}}{{\\partial t}} + \\sum_{{i={i}}}^{{N}} \\nabla^2 \\phi_i = \\int_0^1 f(x)\\,dx\n```\n\n"
+        "$$\n\\frac{{\\partial u}}{{\\partial t}} + \\sum_{{i={i}}}^{{N}} \\nabla^2 \\phi_i = \\int_0^1 f(x)\\,dx\n$$\n\n"
     )
 }
 

@@ -592,8 +592,6 @@ impl MarkdApp {
         ui.spacing_mut().item_spacing.y = 0.0;
         let pal = super::paint::ToolbarPalette::from_dark(self.theme.kind.is_dark());
         let mut chosen: Option<Command> = None;
-        // 高级页「公式」弹出框里点选的学段常用公式（动态 LaTeX，不走固定 Command）。
-        let mut chosen_formula: Option<&'static str> = None;
         // 没有业务的占位按钮（当前只有「工具」页两个比对入口）也要算一次
         // 工具条点击，好在帧末把编辑区焦点还回去。
         let mut placeholder_clicked = false;
@@ -944,8 +942,8 @@ impl MarkdApp {
                                 } else if charts {
                                     &[4]
                                 } else if advanced {
-                                    // 快照/关系图/统计；行内代码/代码块/代码组；公式下拉；沙箱代码/时光机
-                                    &[3, 3, 1, 2]
+                                    // 快照/关系图/统计；行内代码/代码块/代码组；行内公式/代码块公式/化学公式；沙箱代码/时光机
+                                    &[3, 3, 3, 2]
                                 } else if view {
                                     // 第 1 组：源码/专注/打字机/即时渲染/全屏；第 2 组：边距 + 缩略图 + 状态栏 + 滚动同步
                                     &[5, 4]
@@ -1757,7 +1755,7 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                 }
 
-                                // 「高级」页：3 / 3 / 1 / 2 四组胶囊（快照/关系图/统计；行内代码/代码块/代码组；公式；沙箱代码/时光机）。
+                                // 「高级」页：3 / 3 / 3 / 2 四组胶囊（快照/关系图/统计；行内代码/代码块/代码组；行内公式/代码块公式/化学公式；沙箱代码/时光机）。
                                 if advanced {
                                     group_capsule(ui, 3);
                                     for (i, (icon, label, cmd)) in [
@@ -1821,46 +1819,47 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                     ui.add_space(group_gap);
 
-                                    group_capsule(ui, 1);
-                                    // 三种公式收进一个下拉盒，与内容提示/列表等下拉同款。
-                                    let icon = crate::render::FORMULA_ICON;
-                                    let label = crate::render::FORMULA_LABEL;
-                                    let tip = crate::render::FORMULA_TOOLTIP;
-                                    let r = toolbar_dropdown_box(ui, icon, label, tip);
-                                    // 学段标签 / 公式卡片点击后都要保持弹层打开（切换分类不关闭），
-                                    // 因此改成点外部才关；三种基础公式与点选卡片再手动 ui.close()。
-                                    egui::Popup::menu(&r)
-                                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                                        .show(|ui| {
-                                        dropdown_menu_header(ui, &self.theme, icon, label);
-                                        ui.separator();
-                                        for (kind, cmd) in [
-                                            (crate::render::FormulaInsertKind::Inline, Command::InlineMath),
-                                            (crate::render::FormulaInsertKind::Display, Command::Math),
-                                            (crate::render::FormulaInsertKind::MathFence, Command::MathCode),
-                                        ] {
-                                            let resp = dropdown_menu_row(
-                                                ui,
-                                                kind.label(),
-                                                icon,
-                                                self.theme.accent,
-                                            );
-                                            if resp.clicked() {
-                                                chosen = Some(cmd);
-                                                ui.close();
-                                            }
-                                        }
-                                        ui.separator();
-                                        if let Some(tex) = super::formula_picker::show(
-                                            ui,
-                                            &self.theme,
-                                            &mut self.formula_stage,
-                                            &mut self.formula_cache,
-                                        ) {
-                                            chosen_formula = Some(tex);
-                                            ui.close();
-                                        }
-                                    });
+                                    // 参考网页的三按钮组：行内公式 / 代码块公式 / 化学公式，
+                                    // 图标分别用网页上的 x²、∑ 与烧瓶 SVG。
+                                    group_capsule(ui, 3);
+                                    if toolbar_box(
+                                        ui,
+                                        "ref_inline_formula",
+                                        "行内公式",
+                                        "行内公式 · 在正文中插入 $...$",
+                                    )
+                                    .clicked()
+                                    {
+                                        self.formula_studio
+                                            .open(super::formula_studio::StudioKind::Inline);
+                                        upper_clicked = true;
+                                    }
+                                    ui.add_space(inner_gap);
+                                    if toolbar_box(
+                                        ui,
+                                        "ref_block_formula",
+                                        "代码块公式",
+                                        "代码块公式 · LaTeX 可视化编辑与实时预览",
+                                    )
+                                    .clicked()
+                                    {
+                                        self.formula_studio
+                                            .open(super::formula_studio::StudioKind::Block);
+                                        upper_clicked = true;
+                                    }
+                                    ui.add_space(inner_gap);
+                                    if toolbar_box(
+                                        ui,
+                                        "ref_chem_formula",
+                                        "化学公式",
+                                        "化学公式 · 反应式可视化编辑与实时预览",
+                                    )
+                                    .clicked()
+                                    {
+                                        self.formula_studio
+                                            .open(super::formula_studio::StudioKind::Chem);
+                                        upper_clicked = true;
+                                    }
                                     ui.add_space(pad_x);
                                     ui.add_space(group_gap);
 
@@ -1929,16 +1928,9 @@ impl MarkdApp {
                     });
             },
         );
-        let clicked =
-            upper_clicked || chosen.is_some() || chosen_formula.is_some() || placeholder_clicked;
+        let clicked = upper_clicked || chosen.is_some() || placeholder_clicked;
         if let Some(c) = chosen {
             self.execute(c, ctx);
-        }
-        if let Some(tex) = chosen_formula {
-            let tpl = crate::render::block_formula_template(tex);
-            editor::insert_template(&mut self.doc, &mut self.editor, &tpl);
-            self.on_changed();
-            self.status = "已插入常用公式".to_string();
         }
         if self.toolbar_tab != ToolbarTab::View {
             self.margin_popup = None;

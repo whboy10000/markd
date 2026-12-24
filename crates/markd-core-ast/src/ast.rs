@@ -2972,8 +2972,8 @@ fn parse_align(line: &str) -> Vec<Align> {
 }
 
 /// 公式定界符识别与 LaTeX 抽取统一由 `markd-math` 负责，这里保留旧路径的
-/// `markd_core_ast::ast::{inline_math_tex, display_math_tex, math_fence_tex}` 兼容导出。
-pub use markd_math::{display_math_tex, inline_math_tex, math_fence_tex};
+/// `markd_core_ast::ast::{inline_math_tex, display_math_tex}` 兼容导出。
+pub use markd_math::{display_math_tex, inline_math_tex};
 
 /// 一条待解析的行内文本。能借用原文的一律借用（标题/引用/列表项/脚注/单行段落
 /// 都是 `src` 的切片），只有需要拼行或切格子的才 own 一份，避免多一次全文拷贝。
@@ -3590,8 +3590,6 @@ fn parse_with_lines(
                     code,
                     source,
                 }
-            } else if lang == "math" || lang == "latex" {
-                Block::Math { tex: code, source }
             } else {
                 Block::Code {
                     lang: info,

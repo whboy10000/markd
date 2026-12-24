@@ -105,7 +105,6 @@ pub(super) fn menu_commands(k: MenuKind) -> Vec<Command> {
             Command::CodeBlock,
             Command::CodeGroup,
             Command::Math,
-            Command::MathCode,
             Command::InlineMath,
             Command::Mermaid,
             Command::Flowchart,

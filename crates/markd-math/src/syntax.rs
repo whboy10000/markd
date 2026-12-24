@@ -6,8 +6,7 @@
 //! - 行内变体：`$`...`$`（美元符号包住一个反引号代码段，适合公式里含 `$` 等 Markdown 敏感字符）；
 //! - 块级：`$$...$$`，支持单行 `$$E=mc^2$$` 与多行围栏；
 //! - 兼容：`^...^` 行内公式（避开 `x^2^` / `H^2^O` 这类紧贴字母数字的写法）；
-//! - 兼容：AI 常用的 LaTeX 定界符 `\(...\)` / `\[...\]`，既可直接识别，也会在粘贴时自动转换；
-//! - 兼容：```` ```math ```` / ```` ```latex ```` 围栏。
+//! - 兼容：AI 常用的 LaTeX 定界符 `\(...\)` / `\[...\]`，既可直接识别，也会在粘贴时自动转换。
 //!
 //! 源码永远原样保留：这里只给出定界符区间与 LaTeX 文本，解析器负责把原文写回 AST 的
 //! `SourceText`，保证 `source()` 无损往返。
@@ -890,36 +889,9 @@ pub fn display_math_tex(source: &str) -> Option<String> {
     None
 }
 
-/// 从原始 Markdown 中提取 ```math / ```latex 围栏内的 LaTeX。
-///
-/// 用 pulldown-cmark 只做「围栏识别」这一件事，正文块仍由自研解析器生成，
-/// 以保留源码与 AST 的无损往返。不是数学围栏时返回 `None`。
-pub fn math_fence_tex(source: &str) -> Option<String> {
-    use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
-
-    let mut in_math = false;
-    let mut tex = String::new();
-    for ev in Parser::new(source) {
-        match ev {
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
-                let lang = info.trim().to_ascii_lowercase();
-                if lang == "math" || lang == "latex" {
-                    in_math = true;
-                    tex.clear();
-                }
-            }
-            Event::Text(t) if in_math => tex.push_str(&t),
-            Event::End(TagEnd::CodeBlock) if in_math => return Some(tex),
-            _ => {}
-        }
-    }
-    None
-}
-
-/// 从一段块级公式源码里取出用于渲染的 LaTeX（围栏 → `$$` / `\[` → 兜底 tex）。
+/// 从一段块级公式源码里取出用于渲染的 LaTeX（`$$` / `\[` → 兜底 tex）。
 pub fn block_latex(source: &str, fallback_tex: &str) -> Option<String> {
-    math_fence_tex(source)
-        .or_else(|| display_math_tex(source))
+    display_math_tex(source)
         .or_else(|| (!fallback_tex.trim().is_empty()).then(|| fallback_tex.trim().to_string()))
 }
 
@@ -1529,10 +1501,6 @@ mod tests {
         );
         assert_eq!(display_math_tex("\\[a+b\\]").as_deref(), Some("a+b"));
         assert_eq!(display_math_tex("普通文本"), None);
-
-        let fence = "```math\n\\frac{a}{b} = c\n```";
-        assert_eq!(math_fence_tex(fence).as_deref(), Some("\\frac{a}{b} = c\n"));
-        assert_eq!(math_fence_tex("```rust\nlet x = 1;\n```"), None);
     }
 
     #[test]
@@ -1580,9 +1548,7 @@ mod tests {
     }
 
     #[test]
-    fn block_latex_prefers_fence_then_display_then_fallback() {
-        let fence = "```math\nx^2\n```";
-        assert_eq!(block_latex(fence, "fallback").as_deref(), Some("x^2\n"));
+    fn block_latex_prefers_display_then_fallback() {
         assert_eq!(block_latex("$$x^2$$", "fallback").as_deref(), Some("x^2"));
         assert_eq!(
             block_latex("no delimiters", " fallback ").as_deref(),

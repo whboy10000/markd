@@ -2375,13 +2375,11 @@ pub fn render_block(
                 resp
             }
             Block::Math { tex, source } => {
-                // ```math 代码块、`$$...$$` 与遗留 `\[...\]` 块级公式都交给
-                // `markd-math` 排成原生显示列表，独占一行、居中显示。
-                let latex = crate::ast::math_fence_tex(source.as_str())
-                    .or_else(|| crate::ast::display_math_tex(source.as_str()))
-                    // 公式块里换行会在闭合围栏前留下空行，旧 pulldown-cmark 的
-                    // DisplayMath 遇到空行就不再产出事件；AST 的自研解析仍认得
-                    // 这个块，用 `tex` 兜底，保证多行源码照样渲染成公式而非裸文本。
+                // `$$...$$` 与遗留 `\[...\]` 块级公式都交给 `markd-math`
+                // 排成原生显示列表，独占一行、居中显示。
+                let latex = crate::ast::display_math_tex(source.as_str())
+                    // 多行源码里出现空行时解析器仍认得这个块，用 `tex` 兜底，
+                    // 保证多行源码照样渲染成公式而非裸文本。
                     .or_else(|| (!tex.trim().is_empty()).then(|| tex.trim().to_string()));
                 if let Some(latex) = latex {
                     let r = panel_frame(theme).show(ui, |ui| {

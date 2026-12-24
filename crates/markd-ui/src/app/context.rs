@@ -886,18 +886,12 @@ impl MarkdApp {
                                 }
                                 menu_separator(ui, &theme);
                                 let display_formula = crate::render::FormulaInsertKind::Display;
-                                let fence_formula = crate::render::FormulaInsertKind::MathFence;
                                 for (label, key, cmd) in [
                                     ("代码块", "⌥⌘C", Command::CodeBlock),
                                     (
                                         display_formula.label(),
                                         display_formula.shortcut_hint(),
                                         Command::Math,
-                                    ),
-                                    (
-                                        fence_formula.label(),
-                                        fence_formula.shortcut_hint(),
-                                        Command::MathCode,
                                     ),
                                     ("表格", "⌥⌘T", Command::Table),
                                     ("B 站视频", "", Command::Video),

@@ -1086,6 +1086,29 @@ impl eframe::App for MarkdApp {
         self.poll_font_color_eyedropper_capture(&ctx);
         self.font_color_eyedropper_overlay(&ctx);
         toolbar_tip::show(&ctx);
+        // 高级选项卡三个公式按钮的模态弹窗（行内 / 代码块 / 化学），盖在所有浮层之上。
+        match super::formula_studio::show(&ctx, &mut self.formula_studio, &self.theme, &mut self.formula_cache) {
+            super::formula_studio::StudioOutcome::Close => self.formula_studio.close(),
+            super::formula_studio::StudioOutcome::Inline(tex) => {
+                editor::insert_template(&mut self.doc, &mut self.editor, &format!("${tex}$"));
+                self.on_changed();
+                self.formula_studio.close();
+                self.status = "已插入行内公式".to_string();
+            }
+            super::formula_studio::StudioOutcome::Block(md) => {
+                editor::insert_template(&mut self.doc, &mut self.editor, &md);
+                self.on_changed();
+                self.formula_studio.close();
+                self.status = "已插入代码块公式".to_string();
+            }
+            super::formula_studio::StudioOutcome::Chem(md) => {
+                editor::insert_template(&mut self.doc, &mut self.editor, &md);
+                self.on_changed();
+                self.formula_studio.close();
+                self.status = "已插入化学公式".to_string();
+            }
+            super::formula_studio::StudioOutcome::None => {}
+        }
         self.auto_save();
         // TEMP 调试：模拟「在首页点新建文档」——CentralPanel 之后再建，下一帧才渲染编辑器
         if std::env::var("MARKD_AUTO_NEW").as_deref() == Ok("2") {

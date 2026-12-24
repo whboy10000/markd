@@ -181,17 +181,21 @@ fn heading_and_paragraph() {
     assert!(b.iter().any(|x| matches!(x, Block::Paragraph { .. })));
 }
 
-/// ```math 围栏应被识别为数学代码块，并提取出 LaTeX 正文。
+/// ```math 围栏不再享有公式特权，按普通代码块处理（保留源码无损往返）。
 #[test]
-fn math_fence_source() {
+fn math_fence_is_a_regular_code_block() {
     let src = "```math\n\\frac{a}{b} = c\n```";
-    assert_eq!(math_fence_tex(src).as_deref(), Some("\\frac{a}{b} = c\n"));
-    assert!(math_fence_tex("```rust\nfn main() {}\n```").is_none());
-    assert!(math_fence_tex("$$\nE = mc^2\n$$").is_none());
-    assert!(matches!(parse(src)[0], Block::Math { .. }));
+    let blocks = parse(src);
+    assert_eq!(blocks.len(), 1);
+    assert!(
+        matches!(&blocks[0], Block::Code { lang, .. } if lang == "math"),
+        "math 围栏应按普通代码块解析，实际 {:?}",
+        blocks[0]
+    );
+    assert_eq!(blocks[0].source(), src);
 }
 
-/// 块级公式 `$$...$$` 由 pulldown-cmark 识别为 DisplayMath。
+/// 块级公式 `$$...$$` 识别为 Math 块。
 #[test]
 fn display_math_source() {
     assert_eq!(
@@ -328,7 +332,7 @@ fn parallel_inline_matches_serial() {
     );
 }
 
-/// 行内公式由 pulldown-cmark 的 math 扩展识别，并保留在 AST 中。
+/// 行内公式识别后保留在 AST 中。
 #[test]
 fn inline_math_source() {
     assert_eq!(inline_math_tex("$x^2 + y^2$").as_deref(), Some("x^2 + y^2"));

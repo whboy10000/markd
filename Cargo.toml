@@ -56,9 +56,6 @@ sha2 = "0.10"
 md-5 = "0.10"
 # 右键菜单「粘贴」需要主动读取系统剪贴板文本（egui 只暴露写入接口）。
 arboard = "3.7.0"
-# 仅用于从原始 Markdown 中识别 ```math 围栏（其余解析仍走自研 AST，
-# 以保留源码无损往返）。
-pulldown-cmark = { version = "0.13.6", default-features = false }
 # RaTeX：把 LaTeX 公式排版并栅格化成 PNG。
 ratex-parser = "0.1.16"
 ratex-layout = "0.1.16"

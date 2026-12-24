@@ -293,7 +293,7 @@ impl MarkdApp {
             toolbar_tab: ToolbarTab::Start,
             toolbar_collapsed: false,
             margin_popup: None,
-            formula_stage: crate::render::FormulaStage::HighSchool,
+            formula_studio: Default::default(),
             formula_cache: crate::render::FormulaCache::new(),
             scroll_sync_popup: None,
             embed_dialog: EmbedDialog::default(),
