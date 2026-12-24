@@ -6,7 +6,7 @@
 //! 因此 `app` 内仍可沿用 `crate::ast`、`crate::theme`、`crate::render` 等路径。
 
 pub use markd_core::{
-    anchor, ast, attachment, command, document, export, html_style, image_host, pandoc, pdf,
+    anchor, ast, attachment, command, data_uri, document, embed, export, html_style, image_host, pandoc, pdf,
     remote, theme, video, workspace, yfm,
 };
 pub use markd_platform::native_menu;
@@ -16,7 +16,7 @@ pub use markd_ui_clipboard::clipboard;
 pub use markd_ui_editor::{editor, find, sidebar};
 pub use markd_ui_features::features;
 pub use markd_ui_icons::icons;
-pub use markd_ui_image_insert::image_insert;
+pub use markd_ui_image_insert::{image_insert, optimize};
 pub use markd_ui_livetable as livetable;
 pub use markd_ui_mermaid as mermaid;
 pub use markd_ui_render::render;

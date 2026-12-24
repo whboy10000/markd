@@ -116,6 +116,57 @@ fn file_into(
     Ok(inserted(alt, link, path))
 }
 
+/// 把解码后的图片字节（例如 Base64 内联图片还原）写进文档旁的资源目录，
+/// 返回可直接替换回文档的本地链接。只写副本，不覆盖已有文件。
+pub fn from_bytes(
+    bytes: &[u8],
+    ext: &str,
+    doc_path: Option<&Path>,
+    assets: &str,
+    relative: bool,
+) -> std::io::Result<InsertedImage> {
+    let ext = ext
+        .trim_start_matches('.')
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_lowercase();
+    let ext = if ext.is_empty() { "png".to_string() } else { ext };
+    let has_doc = has_doc_dir(doc_path);
+    let relative = relative && has_doc;
+    let base = doc_dir(doc_path);
+    match bytes_into(bytes, &ext, &base, assets, relative) {
+        Ok(v) => Ok(v),
+        Err(e) if has_doc => bytes_into(bytes, &ext, &fallback_dir(), assets, false).map_err(|_| e),
+        Err(e) => Err(e),
+    }
+}
+
+fn bytes_into(
+    bytes: &[u8],
+    ext: &str,
+    base: &Path,
+    assets: &str,
+    relative: bool,
+) -> std::io::Result<InsertedImage> {
+    let assets = assets_name(assets);
+    let dir = base.join(assets);
+    std::fs::create_dir_all(&dir)?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = PASTE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let (dest, name) = unique_path(&dir, &format!("inline-{stamp}-{seq}.{ext}"));
+    crate::optimize::write_bytes_atomic(&dest, bytes)?;
+    let link = if relative {
+        format!("{}/{}", assets.replace('\\', "/"), name)
+    } else {
+        dest.to_string_lossy().to_string()
+    };
+    Ok(inserted(stem(&name), link, Some(dest)))
+}
+
 /// 把剪贴板图片（RGBA）存进文档旁的资源目录，返回 Markdown 图片链接。
 /// 剪贴板图片没有原始文件，所以总是落盘；目录不可写时回退到用户目录。
 pub fn from_clipboard(
@@ -246,35 +297,12 @@ pub fn finish_clipboard_image(mut job: PendingClipboardImage) -> std::io::Result
     }
 }
 
-/// 先写同目录临时文件再 rename，避免渲染线程在 PNG 只写了一半时读到损坏文件。
+/// 先编码成最佳压缩 PNG，再原子写入，避免渲染线程在 PNG 只写了一半时读到损坏文件。
+/// 压缩在后台线程里跑（直接粘贴走 [`finish_clipboard_image`]），不会卡住 UI。
 fn write_png_atomic(rgba: &image::RgbaImage, dest: &Path) -> std::io::Result<()> {
-    use image::ImageEncoder as _;
-    let parent = dest.parent().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "图片目标路径没有父目录")
-    })?;
-    std::fs::create_dir_all(parent)?;
-    let mut tmp_name = dest
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_else(|| std::ffi::OsString::from("image.png"));
-    tmp_name.push(".part");
-    let tmp = parent.join(tmp_name);
-    let file = std::fs::File::create(&tmp)?;
-    let encoder = image::codecs::png::PngEncoder::new(file);
-    encoder
-        .write_image(
-            rgba.as_raw(),
-            rgba.width(),
-            rgba.height(),
-            image::ExtendedColorType::Rgba8,
-        )
+    let bytes = crate::optimize::encode_png_rgba(rgba)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    // encoder 持有 File，先落盘再 rename（encoder 在 write_image 返回时已释放 File）。
-    if let Err(e) = std::fs::rename(&tmp, dest) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(())
+    crate::optimize::write_bytes_atomic(dest, &bytes)
 }
 
 fn clipboard_into(
@@ -294,8 +322,7 @@ fn clipboard_into(
     // 也可能同时选中同一个名字；补一个进程内自增序号，保证每次都唯一。
     let seq = PASTE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (dest, name) = unique_path(&dir, &format!("image-{stamp}-{seq}.png"));
-    rgba.save(&dest)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    write_png_atomic(rgba, &dest)?;
     let link = if relative {
         format!("{}/{}", assets.replace('\\', "/"), name)
     } else {

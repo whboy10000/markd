@@ -73,6 +73,14 @@ impl eframe::App for MarkdApp {
         // 图床上传完成：把本地图片链接替换成公网 URL。
         self.poll_image_uploads(&ctx);
         self.poll_clipboard_image_saves(&ctx);
+        self.poll_local_image_optimizes(&ctx);
+        self.poll_image_slim_jobs(&ctx);
+        // Base64 内联切换完成：把文档里的旧链接替换成 data URI / 本地路径。
+        self.poll_image_inline_jobs(&ctx);
+        // 外部图片链接后台健康检查结果回收；并把失效状态发布给渲染层画红框徽标。
+        self.poll_image_health(&ctx);
+        self.tick_image_health(&ctx);
+        self.publish_image_health(&ctx);
         // 远程附件下载完成：摘掉卡片的「下载中…」并打开文件。
         self.poll_file_downloads(&ctx);
         // 云文件（FTP）后台线程事件。双击打开的远程 .md 下载完成后自动开成标签页。
@@ -137,6 +145,7 @@ impl eframe::App for MarkdApp {
         // 工具条不可见 / 折叠 / 全屏 / 首页时，边距悬浮面板不应继续悬在界面上。
         if self.home || self.fullscreen || !self.config.show_toolbar || self.toolbar_collapsed {
             self.margin_popup = None;
+            self.scroll_sync_popup = None;
         }
         // 插入图片弹窗开着时，先把剪贴板截图/粘贴事件拦截到弹窗预览，避免漏进后台编辑器。
         self.intercept_image_dialog_paste(&ctx);
@@ -212,8 +221,8 @@ impl eframe::App for MarkdApp {
         let fullscreen = self.fullscreen;
         // bottom 必须先于 left 声明：bottom 只收窄父 Ui 的 y 轴，此时 x 仍是整窗宽度，
         // 状态栏才能横跨整个窗口；若放在 left 之后，x 起点会被推到侧栏右缘而只剩中央区域。
-        // 主界面不显示底部状态栏，只有打开文档/新建标签页后才出现。
-        if !self.home && !fullscreen {
+        // 主界面不显示底部状态栏，只有打开文档/新建标签页后才出现；可在「视图 → 状态栏」关闭。
+        if !self.home && !fullscreen && self.config.show_statusbar {
             egui::Panel::bottom("statusbar").show(&mut *root_ui, |ui| self.statusbar(ui, &ctx2));
         }
         // 终端面板：位于状态栏上方、横跨整窗；高度同样由自己维护并可拖动上边缘调整。
@@ -440,6 +449,8 @@ impl eframe::App for MarkdApp {
         if self.table_caption_dialog.is_some() {
             self.table_caption_dialog(&ctx);
         }
+        // 块引用卡片要从 egui 临时数据里读全库索引导航：渲染编辑区前先按需重建并注入。
+        self.sync_embed_index(&ctx);
         let mut central_rect = egui::Rect::NOTHING;
         let (event, actions, home_act) = egui::CentralPanel::default()
             .frame(central_frame)
@@ -490,6 +501,7 @@ impl eframe::App for MarkdApp {
                     },
                 );
                 self.editor.code_wrap = self.config.code_wrap;
+                self.editor.show_minimap = self.config.show_minimap;
                 self.editor.blank_marker_hidden = !self.config.show_blank_line_marker;
                 let ev = editor::show_editor(
                     ui,
@@ -744,6 +756,12 @@ impl eframe::App for MarkdApp {
                 Action::OpenYfmModal => {
                     self.open_yfm_modal(&ctx);
                 }
+                Action::EmbedRemove(i) => {
+                    self.remove_embed_block(i);
+                }
+                Action::EmbedOpen(syntax) => {
+                    self.jump_to_embed_source(&syntax);
+                }
                 Action::RemoveFrontMatter(i) => {
                     if matches!(
                         self.doc.blocks.get(i),
@@ -982,6 +1000,8 @@ impl eframe::App for MarkdApp {
         self.bookmark_context_menu(&ctx);
         // 目录卡片的右键菜单（折叠 / 展开全部 / 删除），同样与其它菜单互斥。
         self.toc_context_menu(&ctx);
+        // 图片图注编辑弹窗。
+        self.image_caption_dialog(&ctx);
 
         if std::env::var("MARKD_TRACE_FOCUS").is_ok() {
             eprintln!(

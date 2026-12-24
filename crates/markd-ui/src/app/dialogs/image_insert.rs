@@ -11,12 +11,20 @@ thread_local! {
     /// 测试专用模拟剪贴板：避免并行测试直接访问 macOS NSPasteboard 抛异常。
     static TEST_CLIPBOARD_IMAGE: std::cell::RefCell<Option<egui::ColorImage>> =
         const { std::cell::RefCell::new(None) };
+    static TEST_CLIPBOARD_TEXT: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// 测试注入系统剪贴板图片；传 `None` 模拟空剪贴板。
 #[cfg(test)]
 pub(in crate::app) fn set_test_clipboard_image(img: Option<egui::ColorImage>) {
     TEST_CLIPBOARD_IMAGE.with(|c| *c.borrow_mut() = img);
+}
+
+/// 测试注入系统剪贴板文本；传 `None` 模拟没有文本表示。
+#[cfg(test)]
+pub(in crate::app) fn set_test_clipboard_text(text: Option<String>) {
+    TEST_CLIPBOARD_TEXT.with(|c| *c.borrow_mut() = text);
 }
 
 const BODY_W: f32 = 552.0;
@@ -1488,8 +1496,26 @@ fn png_encoded_size(img: &egui::ColorImage) -> Option<u64> {
     Some(out.len() as u64)
 }
 
-/// 从系统剪贴板读取图片：优先直接取像素，失败再尝试剪贴板文本里的本地图片文件路径
-/// （例如 Finder 里直接 ⌘C 复制一张 PNG 文件）。只在 UI 线程调用。
+/// 从系统剪贴板读取要粘贴的纯文本（eFrame 关闭 clipboard_shortcuts 后由应用层补齐
+/// `Event::Paste`，让普通文本粘贴行为与 egui-winit 原生一致）。只在 UI 线程调用。
+pub(in crate::app) fn read_clipboard_text_for_paste() -> Option<String> {
+    #[cfg(test)]
+    {
+        return TEST_CLIPBOARD_TEXT.with(|c| c.borrow().clone());
+    }
+    #[cfg(not(test))]
+    {
+        let mut clip = arboard::Clipboard::new().ok()?;
+        clip.get_text().ok()
+    }
+}
+
+/// 从系统剪贴板读取图片，覆盖桌面常见的几种复制来源：
+/// 1. 文件列表（Finder / 资源管理器 / 文件管理器里复制一张图片文件，剪贴板只有
+///    `file://` URL，既没有位图也没有纯文本）；
+/// 2. 位图数据（截图、浏览器/聊天软件里「复制图片」）；
+/// 3. 文本形式的本地图片路径（`file://` URL、带引号的路径等）。
+/// 只在 UI 线程调用。
 pub(in crate::app) fn read_clipboard_color_image() -> Option<egui::ColorImage> {
     #[cfg(test)]
     {
@@ -1498,6 +1524,18 @@ pub(in crate::app) fn read_clipboard_color_image() -> Option<egui::ColorImage> {
     #[cfg(not(test))]
     {
         let mut clip = arboard::Clipboard::new().ok()?;
+        // 先看文件列表：Finder 复制图片文件时可能只放 file URL；若先取位图，
+        // 某些来源给的是文件图标，会错误地把图标贴进文档。
+        if let Ok(paths) = clip.get().file_list() {
+            for path in paths {
+                if !is_image_file_path(&path) {
+                    continue;
+                }
+                if let Some(ci) = color_image_from_image_file(&path) {
+                    return Some(ci);
+                }
+            }
+        }
         if let Ok(data) = clip.get_image() {
             if let Some(ci) = color_image_from_rgba_bytes(data.width, data.height, &data.bytes) {
                 return Some(ci);
@@ -1511,9 +1549,8 @@ pub(in crate::app) fn read_clipboard_color_image() -> Option<egui::ColorImage> {
                 }
             }
         }
-        // macOS Finder 里复制图片文件时，剪贴板里放的是 file-url（没有纯文本，也没有
-        // 位图数据），arboard 的 get_image / get_text 都读不到。此时读一次剪贴板的
-        // 文件别名，把图片文件解码出来。普通文字复制不会走到这里，不会拖慢文本粘贴。
+        // macOS 兜底：某些应用只写文件别名（没有文件列表对象，也没有文本）。
+        // 仅在剪贴板没有可用文本时调用，普通文字粘贴不会额外拉起 osascript。
         if text.as_deref().map_or(true, |t| t.trim().is_empty()) {
             #[cfg(target_os = "macos")]
             if let Some(path) = macos_clipboard_file_path() {
@@ -1524,6 +1561,20 @@ pub(in crate::app) fn read_clipboard_color_image() -> Option<egui::ColorImage> {
         }
         None
     }
+}
+
+/// 剪贴板文件列表里的路径是否是常见位图图片（按扩展名过滤，避免对普通文档
+/// 尝试整文件解码）。
+fn is_image_file_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico"
+            )
+        })
+        .unwrap_or(false)
 }
 
 #[cfg(not(test))]
@@ -1571,17 +1622,7 @@ fn image_path_from_clipboard_text(raw: &str) -> Option<std::path::PathBuf> {
     if !path.is_file() {
         return None;
     }
-    let ok_ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| {
-            matches!(
-                e.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico"
-            )
-        })
-        .unwrap_or(false);
-    ok_ext.then_some(path)
+    is_image_file_path(&path).then_some(path)
 }
 
 pub(in crate::app) fn consume_paste_events(ctx: &egui::Context) {

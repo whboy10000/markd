@@ -1983,3 +1983,238 @@ fn cos_path_and_url_follow_the_template() {
         format!("put\n/{want}\n\n{hdr}\n")
     );
 }
+
+
+#[test]
+fn retryable_errors_cover_rate_limit_5xx_and_network_only() {
+    for e in [
+        "Gitee 返回 HTTP 429（请检查令牌权限、用户名和仓库名）",
+        "GitHub 上传失败（HTTP 502）：网关错误",
+        "七牛上传失败（HTTP 503）：服务不可用",
+        "网络请求失败：timed out",
+        "网络请求失败：connection reset by peer",
+    ] {
+        assert!(is_retryable_upload_error(e), "应重试：{e}");
+    }
+    for e in [
+        "Gitee 上传失败（HTTP 401）：Unauthorized",
+        "GitHub 上传失败（HTTP 403）：无权限",
+        "七牛上传失败（HTTP 400）：Bad Request",
+        "图床未开启",
+        "图片太大（20 MB），图床上限 10 MB",
+    ] {
+        assert!(!is_retryable_upload_error(e), "不该重试：{e}");
+    }
+}
+
+#[test]
+fn upload_retry_recovers_from_transient_failures_with_exponential_backoff() {
+    let mut calls = 0;
+    let mut delays = Vec::new();
+    let result = with_upload_retry(
+        || {
+            calls += 1;
+            match calls {
+                1 => Err("Gitee 返回 HTTP 429（请检查令牌权限、用户名和仓库名）".to_string()),
+                2 => Err("网络请求失败：timed out".to_string()),
+                _ => Ok("https://cdn.example.com/a.webp"),
+            }
+        },
+        3,
+        400,
+        |ms| delays.push(ms),
+    );
+    assert_eq!(result.unwrap(), "https://cdn.example.com/a.webp");
+    assert_eq!(calls, 3);
+    assert_eq!(delays, vec![400, 800], "应按 400ms、800ms 指数退避");
+}
+
+#[test]
+fn upload_retry_stops_immediately_on_non_retryable_error() {
+    let mut calls = 0;
+    let result: Result<(), String> = with_upload_retry(
+        || {
+            calls += 1;
+            Err("GitHub 上传失败（HTTP 403）：无权限".to_string())
+        },
+        3,
+        400,
+        |_| panic!("配置错误不该退避等待"),
+    );
+    assert!(result.is_err());
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn upload_retry_gives_up_after_max_attempts() {
+    let mut calls = 0;
+    let mut delays = Vec::new();
+    let result: Result<(), String> = with_upload_retry(
+        || {
+            calls += 1;
+            Err("OSS 上传失败（HTTP 500）：内部错误".to_string())
+        },
+        3,
+        400,
+        |ms| delays.push(ms),
+    );
+    assert!(result.unwrap_err().contains("HTTP 500"));
+    assert_eq!(calls, 3);
+    assert_eq!(delays, vec![400, 800]);
+}
+
+/// 起一个只应答一次请求的本地 HTTP 服务，返回可访问 URL。
+fn one_shot_http_server(status: &'static str) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("绑定本地端口失败");
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf);
+            let body = "ok";
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+    format!("http://{addr}/image.png")
+}
+
+#[test]
+fn link_check_accepts_2xx_and_flags_404() {
+    let ok = one_shot_http_server("200 OK");
+    assert_eq!(check_remote_image_link(&ok), ImageLinkCheck::Ok(200));
+
+    let missing = one_shot_http_server("404 Not Found");
+    let got = check_remote_image_link(&missing);
+    assert!(got.is_broken(), "{got:?}");
+    assert_eq!(got.label(), "HTTP 404");
+}
+
+
+#[test]
+fn network_probe_reports_online_when_a_target_accepts_tcp() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    assert!(
+        probe_network_addresses(&[addr], std::time::Duration::from_millis(300)),
+        "本地监听端口可连接，应判定为有网"
+    );
+    drop(listener);
+    assert!(
+        !probe_network_addresses(&[addr], std::time::Duration::from_millis(300)),
+        "端口关闭后连接失败，应判定为无网"
+    );
+}
+
+#[test]
+fn upload_retry_online_fails_fast_when_offline_and_gives_actionable_hint() {
+    let mut calls = 0;
+    let result: Result<(), String> = with_upload_retry_online(
+        || {
+            calls += 1;
+            Ok(())
+        },
+        5,
+        800,
+        5_000,
+        |_| panic!("断网不该退避等待"),
+        || false,
+    );
+    let err = result.unwrap_err();
+    assert_eq!(calls, 0, "断网时不应发起上传请求");
+    assert!(is_offline_upload_error(&err), "{err}");
+    assert!(err.contains("当前无网络连接"), "{err}");
+    assert!(err.contains("已保留本地图片"), "{err}");
+    assert!(err.contains("请检查网络"), "{err}");
+}
+
+#[test]
+fn upload_retry_online_recovers_after_transient_network_and_5xx() {
+    let mut calls = 0;
+    let mut delays = Vec::new();
+    let result = with_upload_retry_online(
+        || {
+            calls += 1;
+            match calls {
+                1 => Err("网络请求失败：connection reset by peer".to_string()),
+                2 => Err("OSS 上传失败（HTTP 503）：服务暂不可用".to_string()),
+                _ => Ok("https://cdn.example.com/a.png"),
+            }
+        },
+        5,
+        800,
+        5_000,
+        |ms| delays.push(ms),
+        || true,
+    );
+    assert_eq!(result.unwrap(), "https://cdn.example.com/a.png");
+    assert_eq!(calls, 3);
+    assert_eq!(delays, vec![800, 1600], "应按 800ms、1600ms 指数退避");
+}
+
+#[test]
+fn upload_retry_online_stops_early_when_network_drops_mid_retry() {
+    let mut calls = 0;
+    let mut probes = 0;
+    let result: Result<(), String> = with_upload_retry_online(
+        || {
+            calls += 1;
+            Err("网络请求失败：dns error".to_string())
+        },
+        5,
+        800,
+        5_000,
+        |_| panic!("已断网不该继续退避"),
+        || {
+            probes += 1;
+            probes == 1
+        },
+    );
+    let err = result.unwrap_err();
+    assert_eq!(calls, 1, "首次请求失败并探测到断网后应停止重试");
+    assert!(is_offline_upload_error(&err), "{err}");
+}
+
+#[test]
+fn upload_retry_online_exhausts_attempts_with_backoff_cap() {
+    let mut calls = 0;
+    let mut delays = Vec::new();
+    let result: Result<(), String> = with_upload_retry_online(
+        || {
+            calls += 1;
+            Err("七牛上传失败（HTTP 500）：内部错误".to_string())
+        },
+        5,
+        800,
+        5_000,
+        |ms| delays.push(ms),
+        || true,
+    );
+    let err = result.unwrap_err();
+    assert_eq!(calls, 5);
+    assert_eq!(delays, vec![800, 1600, 3200, 5000], "退避应指数增长并封顶 5 秒");
+    assert!(err.contains("已自动重试 5 次"), "{err}");
+    assert!(err.contains("HTTP 500"), "{err}");
+}
+
+#[test]
+fn upload_retry_online_does_not_retry_permanent_config_errors() {
+    let mut calls = 0;
+    let result: Result<(), String> = with_upload_retry_online(
+        || {
+            calls += 1;
+            Err("GitHub 上传失败（HTTP 403）：无权限".to_string())
+        },
+        5,
+        800,
+        5_000,
+        |_| panic!("配置错误不该退避"),
+        || true,
+    );
+    assert!(result.unwrap_err().contains("HTTP 403"));
+    assert_eq!(calls, 1);
+}

@@ -26,6 +26,8 @@ enum ImageMenuGlyph {
     Upload,
     Folder,
     Scale,
+    Align,
+    Caption,
     Code,
     Trash,
     Cut,
@@ -38,19 +40,37 @@ enum ImageMenuGlyph {
 enum ImageSubmenu {
     Scale,
     Syntax,
+    Align,
 }
 
 enum ImageMenuAction {
     OpenExternal,
     Upload,
+    ToggleInline,
+    CheckLink,
     CopyTo,
     ScaleWidth(Option<u32>),
+    SetAlign(crate::ast::Align),
+    EditCaption,
+    RemoveCaption,
     Convert(ImageSyntax),
     Delete,
     Cut,
     CopySyntax,
     CopyImage,
     SaveAs,
+}
+
+/// 右键菜单解析出的图片信息：普通段落图片或 `<figure>` 容器里的图片。
+struct ResolvedImage {
+    block: usize,
+    no: usize,
+    alt: String,
+    url: String,
+    width: Option<u32>,
+    align: crate::ast::Align,
+    has_caption: bool,
+    is_figure: bool,
 }
 
 enum ContextAction {
@@ -917,6 +937,87 @@ impl MarkdApp {
         }
     }
 
+    /// 图片图注编辑弹窗：输入 / 修改说明文字，确定后写回 `<figcaption>`；
+    /// 清空后确定等于移除图注。弹窗里用局部变量收集结果，关闭后再改文档，
+    /// 避免在闭包里同时借用 `self`。
+    pub(super) fn image_caption_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dlg) = self.image_caption_dialog.take() else {
+            return;
+        };
+        let mut open = true;
+        let mut submit = false;
+        let mut cancel = false;
+        let had_caption = self
+            .doc
+            .blocks
+            .get(dlg.block)
+            .and_then(block_figure)
+            .is_some_and(|f| !f.caption.trim().is_empty());
+        let hint = if had_caption {
+            "编辑图注文字（清空后确定可移除图注）"
+        } else {
+            "为这张图片添加图注（例如：图 1：系统整体架构）"
+        };
+        egui::Window::new("图片图注")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(340.0);
+                ui.label(hint);
+                ui.add_space(6.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut dlg.text)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("例如：图 1：系统整体架构"),
+                );
+                if dlg.focus {
+                    resp.request_focus();
+                    dlg.focus = false;
+                }
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    submit = true;
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("确定").clicked() {
+                        submit = true;
+                    }
+                    if ui.button("取消").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if submit {
+            if let Some(src) = set_image_caption_source(&self.doc, dlg.block, dlg.no, &dlg.text) {
+                let old = self
+                    .doc
+                    .blocks
+                    .get(dlg.block)
+                    .map(|b| b.source().to_string());
+                if old.as_deref() != Some(src.as_str()) {
+                    self.apply_image_source_edit(dlg.block, ImageSourceEdit::Replace(src));
+                }
+                self.status = if dlg.text.trim().is_empty() {
+                    "已移除图注".to_string()
+                } else {
+                    "已更新图片图注".to_string()
+                };
+                ctx.request_repaint();
+            } else {
+                self.notify(
+                    ctx,
+                    "请选中独立的一张图片后再添加图注（混排正文中的图片暂不支持）".to_string(),
+                );
+            }
+        } else if open && !cancel {
+            self.image_caption_dialog = Some(dlg);
+        } else {
+            ctx.request_repaint();
+        }
+    }
+
     /// 图片专用右键菜单：打开 / 上传 / 复制到 / 缩放 / 转换语法 / 删除 /
     /// 剪切 / 拷贝 / 拷贝图片 / 另存为。紫色品牌化卡片 + 图标行 + 悬浮子菜单。
     fn image_context_menu(&mut self, ctx: &egui::Context) {
@@ -925,34 +1026,63 @@ impl MarkdApp {
         };
         // 通用菜单本帧可能也记了右键位置，图片菜单优先时直接丢掉它。
         self.editor.context_menu = None;
-        let Some((block, no, alt, url, width)) = self.image_menu_resolve(&target) else {
+        let Some(resolved) = self.image_menu_resolve(&target) else {
             self.image_ctx_menu = None;
             return;
         };
-        let remote = crate::image_host::is_remote(&url);
-        let local_path = if remote {
+        let ResolvedImage {
+            block,
+            no,
+            alt,
+            url,
+            width,
+            align,
+            has_caption,
+            is_figure,
+        } = resolved;
+        let is_data = crate::data_uri::is_data_image(&url);
+        let remote = !is_data && crate::image_host::is_remote(&url);
+        let local_path = if remote || is_data {
             None
         } else {
             self.image_menu_local_path(&url)
         };
-        let thumb = if remote {
+        let thumb = if is_data {
+            match self.images.data_uri_async(ctx, &url, true) {
+                crate::render::ImageLoad::Ready(t) => Some(t),
+                _ => None,
+            }
+        } else if remote {
             self.images.remote_texture(ctx, &url)
         } else {
             local_path
                 .as_deref()
                 .and_then(|p| self.images.texture(ctx, p))
         };
+        let link_health = if remote {
+            self.image_health.get(&url).cloned()
+        } else {
+            None
+        };
+        // 只读图片文件头拿原始尺寸，不再为右键菜单整图解码。
         let natural_size = local_path
             .as_deref()
-            .and_then(|p| image::open(p).ok().map(|i| (i.width(), i.height())))
+            .and_then(|p| image::image_dimensions(p).ok())
             .or_else(|| {
                 thumb.as_ref().map(|t| {
                     let s = t.size();
                     (s[0] as u32, s[1] as u32)
                 })
             });
-        let syntax = source_image_syntax(self.doc.blocks.get(block).map(|b| b.source()).unwrap_or_default(), no)
-            .unwrap_or(ImageSyntax::Markdown);
+        let syntax = if is_figure {
+            ImageSyntax::Html
+        } else {
+            source_image_syntax(
+                self.doc.blocks.get(block).map(|b| b.source()).unwrap_or_default(),
+                no,
+            )
+            .unwrap_or(ImageSyntax::Markdown)
+        };
 
         let theme = self.theme.clone();
         let dark = theme.kind.is_dark();
@@ -990,11 +1120,13 @@ impl MarkdApp {
         let tab_key = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
         let open_id = Id::unique(("image_ctx_sub_open", tab_key));
         let sub_rect_id = Id::unique(("image_ctx_sub_rect", tab_key));
+        let pending_id = Id::unique(("image_ctx_sub_pending", tab_key));
         let prev_open = ctx
             .data(|d| d.get_temp::<u8>(open_id))
             .and_then(|v| match v {
                 1 => Some(ImageSubmenu::Scale),
                 2 => Some(ImageSubmenu::Syntax),
+                3 => Some(ImageSubmenu::Align),
                 _ => None,
             });
         let prev_sub_rect = ctx.data(|d| d.get_temp::<egui::Rect>(sub_rect_id));
@@ -1025,8 +1157,10 @@ impl MarkdApp {
 
         let mut chosen: Option<ImageMenuAction> = None;
         let mut row_scale_rect: Option<egui::Rect> = None;
+        let mut row_align_rect: Option<egui::Rect> = None;
         let mut row_convert_rect: Option<egui::Rect> = None;
         let mut row_scale_top = target.pos.y;
+        let mut row_align_top = target.pos.y;
         let mut row_convert_top = target.pos.y;
 
         let area = egui::Area::new(Id::unique(("image_ctx_menu", tab_key)))
@@ -1181,6 +1315,32 @@ impl MarkdApp {
                                 resp
                             };
 
+                        // 链接失效时菜单顶部先给一条醒目的红色警示，并说明原因（HTTP 404 等）。
+                        if let Some(crate::render::ImageLinkHealth::Failed(reason)) = &link_health
+                        {
+                            let (rect, resp) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), 34.0),
+                                Sense::hover(),
+                            );
+                            ui.painter().rect_filled(
+                                rect,
+                                egui::CornerRadius::same(7),
+                                danger_hover,
+                            );
+                            let mut short: String = reason.chars().take(22).collect();
+                            if reason.chars().count() > 22 {
+                                short.push('…');
+                            }
+                            ui.painter().text(
+                                Pos2::new(rect.left() + 10.0, rect.center().y),
+                                Align2::LEFT_CENTER,
+                                format!("⚠ 图片链接已失效 · {short}"),
+                                FontId::proportional(12.5),
+                                danger,
+                            );
+                            resp.on_hover_text(format!("链接检测失败：{reason}\n{url}"));
+                            ui.add_space(4.0);
+                        }
                         if paint_row(ui, ImageMenuGlyph::Browser, "在浏览器中打开图片…", false, false)
                             .clicked()
                         {
@@ -1194,12 +1354,61 @@ impl MarkdApp {
                         {
                             chosen = Some(ImageMenuAction::CopyTo);
                         }
+                        let inline_label = if is_data {
+                            "取消 Base64 内联（还原为本地图片）"
+                        } else {
+                            "转为 Base64 内联（data URI）"
+                        };
+                        if paint_row(ui, ImageMenuGlyph::Code, inline_label, false, false).clicked()
+                        {
+                            chosen = Some(ImageMenuAction::ToggleInline);
+                        }
+                        if remote {
+                            let (check_label, check_danger) = match &link_health {
+                                Some(crate::render::ImageLinkHealth::Checking) => {
+                                    ("正在检测图片链接…", false)
+                                }
+                                Some(crate::render::ImageLinkHealth::Failed(_)) => {
+                                    ("重新检测图片链接", true)
+                                }
+                                _ => ("检测图片链接", false),
+                            };
+                            if paint_row(
+                                ui,
+                                ImageMenuGlyph::Browser,
+                                check_label,
+                                check_danger,
+                                false,
+                            )
+                            .clicked()
+                            {
+                                chosen = Some(ImageMenuAction::CheckLink);
+                            }
+                        }
                         let r = paint_row(ui, ImageMenuGlyph::Scale, "缩放图片", false, true);
                         row_scale_rect = Some(r.rect);
                         row_scale_top = r.rect.top();
+                        let r = paint_row(ui, ImageMenuGlyph::Align, "图片对齐", false, true);
+                        row_align_rect = Some(r.rect);
+                        row_align_top = r.rect.top();
                         let r = paint_row(ui, ImageMenuGlyph::Code, "转换图片语法", false, true);
                         row_convert_rect = Some(r.rect);
                         row_convert_top = r.rect.top();
+                        let cap_label = if has_caption {
+                            "编辑图注…"
+                        } else {
+                            "添加图注…"
+                        };
+                        if paint_row(ui, ImageMenuGlyph::Caption, cap_label, false, false).clicked()
+                        {
+                            chosen = Some(ImageMenuAction::EditCaption);
+                        }
+                        if has_caption
+                            && paint_row(ui, ImageMenuGlyph::Caption, "移除图注", false, false)
+                                .clicked()
+                        {
+                            chosen = Some(ImageMenuAction::RemoveCaption);
+                        }
                         if paint_row(ui, ImageMenuGlyph::Trash, "删除图片", true, false).clicked()
                         {
                             chosen = Some(ImageMenuAction::Delete);
@@ -1233,18 +1442,98 @@ impl MarkdApp {
             Some(ImageSubmenu::Scale)
         } else if pointer.is_some_and(|p| row_convert_rect.is_some_and(|r| r.contains(p))) {
             Some(ImageSubmenu::Syntax)
+        } else if pointer.is_some_and(|p| row_align_rect.is_some_and(|r| r.contains(p))) {
+            Some(ImageSubmenu::Align)
         } else {
             None
         };
+        // 鼠标从箭头行斜着移向子菜单时，会有一两帧落在行间空隙、下一行（甚至
+        // 更下面的普通行）上；只认「正在箭头行上 / 已在子菜单矩形内」会让子菜单
+        // 在到达前就闪没。这里把「当前子菜单行 → 子菜单」之间的整片漏斗区域都
+        // 算作安全通道：只要指针还在通道里就保持当前子菜单打开。
+        let prev_row_rect = match prev_open {
+            Some(ImageSubmenu::Scale) => row_scale_rect,
+            Some(ImageSubmenu::Syntax) => row_convert_rect,
+            Some(ImageSubmenu::Align) => row_align_rect,
+            None => None,
+        };
+        let in_sub_rect = |r: egui::Rect, p: Pos2| r.expand(3.0).contains(p);
         let in_prev_sub = pointer
             .zip(prev_sub_rect)
-            .is_some_and(|(p, r)| r.contains(p));
-        let open_sub = if let Some(s) = hover_sub {
-            Some(s)
-        } else if in_prev_sub {
-            prev_open
-        } else {
-            None
+            .is_some_and(|(p, r)| r != egui::Rect::NOTHING && in_sub_rect(r, p));
+        let in_travel_corridor = match (pointer, prev_open, prev_row_rect, prev_sub_rect) {
+            (Some(p), Some(_), Some(row), Some(sub)) if sub != egui::Rect::NOTHING => {
+                let pad = 4.0;
+                let y_range_at = |x: f32| -> (f32, f32) {
+                    if sub.left() >= row.right() - 2.0 {
+                        let t = ((x - row.left()) / (sub.left() - row.left()).max(1.0))
+                            .clamp(0.0, 1.0);
+                        (
+                            row.top() + (sub.top() - row.top()) * t - pad,
+                            row.bottom() + (sub.bottom() - row.bottom()) * t + pad,
+                        )
+                    } else if sub.right() <= row.left() + 2.0 {
+                        let t = ((row.right() - x) / (row.right() - sub.right()).max(1.0))
+                            .clamp(0.0, 1.0);
+                        (
+                            row.top() + (sub.top() - row.top()) * t - pad,
+                            row.bottom() + (sub.bottom() - row.bottom()) * t + pad,
+                        )
+                    } else {
+                        (row.top().min(sub.top()) - pad, row.bottom().max(sub.bottom()) + pad)
+                    }
+                };
+                let (x0, x1) = if sub.left() >= row.right() - 2.0 {
+                    (row.left() - pad, sub.right() + pad)
+                } else {
+                    (sub.left() - pad, row.right() + pad)
+                };
+                if p.x < x0 || p.x > x1 {
+                    false
+                } else {
+                    let (y0, y1) = y_range_at(p.x);
+                    p.y >= y0 && p.y <= y1
+                }
+            }
+            _ => false,
+        };
+        // 已有一个子菜单打开时，直接滑到另一条箭头行（例如从「缩放图片」竖直
+        // 移到「转换图片语法」）先等一小会儿再切换；斜着穿过下一行奔向子菜单的
+        // 途中经过它不会立刻换内容或关掉。
+        let pending = ctx.data(|d| d.get_temp::<(u8, f64)>(pending_id));
+        let now = ctx.input(|i| i.time);
+        let mut next_pending: Option<(u8, f64)> = None;
+        let open_sub = match (hover_sub, prev_open) {
+            (Some(s), None) => Some(s),
+            (Some(s), Some(prev)) if s == prev => Some(s),
+            (Some(s), Some(prev)) => {
+                let code = match s {
+                    ImageSubmenu::Scale => 1u8,
+                    ImageSubmenu::Syntax => 2u8,
+                    ImageSubmenu::Align => 3u8,
+                };
+                let started = pending
+                    .filter(|(t, _)| *t == code)
+                    .map(|(_, started)| started)
+                    .unwrap_or(now);
+                if now - started >= 0.12 {
+                    Some(s)
+                } else {
+                    next_pending = Some((code, started));
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f32(
+                        ((0.12 - (now - started)).max(0.0)) as f32,
+                    ));
+                    Some(prev)
+                }
+            }
+            (None, Some(prev)) => {
+                if in_prev_sub || in_travel_corridor {
+                    Some(prev)
+                } else {
+                    None
+                }
+            }
+            (None, None) => None,
         };
         ctx.data_mut(|d| {
             d.insert_temp(
@@ -1252,9 +1541,18 @@ impl MarkdApp {
                 match open_sub {
                     Some(ImageSubmenu::Scale) => 1u8,
                     Some(ImageSubmenu::Syntax) => 2u8,
+                    Some(ImageSubmenu::Align) => 3u8,
                     None => 0u8,
                 },
             );
+            match next_pending {
+                Some(v) => {
+                    d.insert_temp(pending_id, v);
+                }
+                None => {
+                    d.remove::<(u8, f64)>(pending_id);
+                }
+            }
         });
 
         let mut sub_rect = egui::Rect::NOTHING;
@@ -1262,10 +1560,23 @@ impl MarkdApp {
             let (anchor_y, sub_w) = match sub {
                 ImageSubmenu::Scale => (row_scale_top - 6.0, 176.0),
                 ImageSubmenu::Syntax => (row_convert_top - 6.0, 176.0),
+                ImageSubmenu::Align => (row_align_top - 6.0, 176.0),
+            };
+            // 子菜单紧贴主菜单右缘（叠 1px，不留缝），避免指针横移时穿过空白帧；
+            // 右侧空间不够时自动翻到左侧。
+            let viewport = ctx.viewport_rect();
+            let right_x = main_rect.right() - 1.0;
+            let left_x = main_rect.left() - sub_w + 1.0;
+            let sub_x = if right_x + sub_w <= viewport.right() - 4.0 {
+                right_x
+            } else if left_x >= viewport.left() + 4.0 {
+                left_x
+            } else {
+                right_x.clamp(viewport.left() + 4.0, (viewport.right() - sub_w - 4.0).max(viewport.left() + 4.0))
             };
             let sub_area = egui::Area::new(Id::unique(("image_ctx_submenu", tab_key)))
                 .order(egui::Order::Foreground)
-                .fixed_pos(Pos2::new(main_rect.right() + 4.0, anchor_y))
+                .fixed_pos(Pos2::new(sub_x, anchor_y))
                 .constrain(true)
                 .show(ctx, |ui| {
                     egui::Frame::menu(ui.style())
@@ -1376,6 +1687,19 @@ impl MarkdApp {
                                         }
                                     }
                                 }
+                                ImageSubmenu::Align => {
+                                    for a in [
+                                        crate::ast::Align::Left,
+                                        crate::ast::Align::Center,
+                                        crate::ast::Align::Right,
+                                    ] {
+                                        if paint_sub_row(ui, align_label(a), align == a, None)
+                                            .clicked()
+                                        {
+                                            chosen = Some(ImageMenuAction::SetAlign(a));
+                                        }
+                                    }
+                                }
                             }
                         });
                 });
@@ -1391,6 +1715,7 @@ impl MarkdApp {
             ctx.data_mut(|d| {
                 d.insert_temp(open_id, 0u8);
                 d.remove::<egui::Rect>(sub_rect_id);
+                d.remove::<(u8, f64)>(pending_id);
             });
         }
         if let Some(action) = chosen {
@@ -1400,18 +1725,31 @@ impl MarkdApp {
 
     /// 图片右键菜单的目标解析：优先使用事件带来的 (块号, 序号)；文档已改动导致
     /// 对不上时按 URL 在文档里找第一张相同的图，避免菜单对着空白文档操作。
-    fn image_menu_resolve(
-        &self,
-        target: &ImageMenuTarget,
-    ) -> Option<(usize, usize, String, String, Option<u32>)> {
+    fn image_menu_resolve(&self, target: &ImageMenuTarget) -> Option<ResolvedImage> {
         fn image_in_block(
             block: &Block,
             no: usize,
-        ) -> Option<(String, String, Option<u32>)> {
+            bi: usize,
+        ) -> Option<ResolvedImage> {
+            if let Block::Div { tag, source, .. } = block
+                && crate::ast::is_figure_tag(tag)
+            {
+                let fig = crate::ast::figure_info(source.as_str())?;
+                return (no == 0).then(|| ResolvedImage {
+                    block: bi,
+                    no: 0,
+                    alt: fig.alt,
+                    url: fig.url,
+                    width: fig.width,
+                    align: fig.align,
+                    has_caption: !fig.caption.trim().is_empty(),
+                    is_figure: true,
+                });
+            }
             let Block::Paragraph { content, .. } = block else {
                 return None;
             };
-            content
+            let (alt, url, width) = content
                 .iter()
                 .filter_map(|i| match i {
                     crate::ast::Inline::Image { alt, url, width } => {
@@ -1419,29 +1757,36 @@ impl MarkdApp {
                     }
                     _ => None,
                 })
-                .nth(no)
+                .nth(no)?;
+            Some(ResolvedImage {
+                block: bi,
+                no,
+                alt,
+                url,
+                width,
+                align: crate::ast::Align::Center,
+                has_caption: false,
+                is_figure: false,
+            })
         }
-        if let Some(b) = self.doc.blocks.get(target.block) {
-            if let Some((alt, url, width)) = image_in_block(b, target.no) {
-                if url == target.url {
-                    return Some((target.block, target.no, alt, url, width));
-                }
-            }
+        if let Some(b) = self.doc.blocks.get(target.block)
+            && let Some(img) = image_in_block(b, target.no, target.block)
+            && img.url == target.url
+        {
+            return Some(img);
         }
         for (bi, b) in self.doc.blocks.iter().enumerate() {
-            let Block::Paragraph { content, .. } = b else {
-                continue;
-            };
-            for (ni, inl) in content
-                .iter()
-                .filter(|i| matches!(i, crate::ast::Inline::Image { .. }))
-                .enumerate()
+            if let Some(img) = image_in_block(b, target.no, bi)
+                && img.url == target.url
             {
-                if let crate::ast::Inline::Image { alt, url, width } = inl {
-                    if url == &target.url {
-                        return Some((bi, ni, alt.clone(), url.clone(), *width));
-                    }
-                }
+                return Some(img);
+            }
+            // 块号可能因编辑漂移（例如 figure 整个块重写）；不限定序号再找一遍。
+            if target.no != 0
+                && let Some(img) = image_in_block(b, 0, bi)
+                && img.url == target.url
+            {
+                return Some(img);
             }
         }
         None
@@ -1456,7 +1801,11 @@ impl MarkdApp {
     }
 
     fn image_menu_read_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
-        if crate::image_host::is_remote(url) {
+        if crate::data_uri::is_data_image(url) {
+            crate::data_uri::decode_data_uri(url)
+                .map(|d| d.bytes)
+                .ok_or_else(|| "Base64 内联图片无法解码".to_string())
+        } else if crate::image_host::is_remote(url) {
             crate::image_host::fetch_remote_bytes(url)
         } else {
             let path = self
@@ -1499,7 +1848,28 @@ impl MarkdApp {
     ) {
         match action {
             ImageMenuAction::OpenExternal => {
-                if crate::image_host::is_remote(url) {
+                if crate::data_uri::is_data_image(url) {
+                    match crate::data_uri::decode_data_uri(url) {
+                        Some(dec) => {
+                            use std::hash::{Hash, Hasher};
+                            let mut h = std::collections::hash_map::DefaultHasher::new();
+                            url.hash(&mut h);
+                            let ext = crate::data_uri::ext_for_mime(&dec.mime);
+                            let tmp = std::env::temp_dir()
+                                .join(format!("markd-inline-{:x}.{ext}", h.finish()));
+                            match std::fs::write(&tmp, dec.bytes) {
+                                Ok(()) => match super::tabs::open_with_default_app(&tmp) {
+                                    Ok(()) => {
+                                        self.status = format!("已打开内联图片：{}", tmp.display())
+                                    }
+                                    Err(e) => self.notify(ctx, format!("打开内联图片失败：{e}")),
+                                },
+                                Err(e) => self.notify(ctx, format!("写出内联图片失败：{e}")),
+                            }
+                        }
+                        None => self.notify(ctx, "Base64 内联图片无法解码".to_string()),
+                    }
+                } else if crate::image_host::is_remote(url) {
                     super::tabs::open_external_url(url);
                     self.status = format!("已在浏览器中打开图片：{url}");
                 } else if let Some(path) = self.image_menu_local_path(url) {
@@ -1513,6 +1883,12 @@ impl MarkdApp {
             }
             ImageMenuAction::Upload => {
                 self.reupload_image(url, ctx);
+            }
+            ImageMenuAction::ToggleInline => {
+                self.toggle_image_inline(url, ctx);
+            }
+            ImageMenuAction::CheckLink => {
+                self.check_single_image_link(url, ctx);
             }
             ImageMenuAction::CopyTo => {
                 let Some(dir) = rfd::FileDialog::new()
@@ -1544,11 +1920,52 @@ impl MarkdApp {
                     ctx.request_repaint();
                 }
             }
+            ImageMenuAction::SetAlign(align) => {
+                if let Some(src) = set_image_align_source(&self.doc, block, no, align) {
+                    let old = self.doc.blocks.get(block).map(|b| b.source().to_string());
+                    if old.as_deref() != Some(src.as_str()) {
+                        self.apply_image_source_edit(block, ImageSourceEdit::Replace(src));
+                    }
+                    self.status = format!("图片对齐：{}", align_label(align));
+                    ctx.request_repaint();
+                } else {
+                    self.notify(ctx, "请选中独立的一张图片后再调整对齐".to_string());
+                }
+            }
+            ImageMenuAction::EditCaption => {
+                let current = self
+                    .doc
+                    .blocks
+                    .get(block)
+                    .and_then(block_figure)
+                    .map(|f| f.caption)
+                    .unwrap_or_default();
+                self.image_caption_dialog = Some(ImageCaptionDialog {
+                    block,
+                    no,
+                    text: current,
+                    focus: true,
+                });
+                ctx.request_repaint();
+            }
+            ImageMenuAction::RemoveCaption => {
+                if let Some(src) = set_image_caption_source(&self.doc, block, no, "") {
+                    self.apply_image_source_edit(block, ImageSourceEdit::Replace(src));
+                    self.status = "已移除图注".to_string();
+                    ctx.request_repaint();
+                }
+            }
             ImageMenuAction::Convert(syntax) => {
                 if let Some(src) = convert_image_syntax_source(&self.doc, block, no, syntax) {
                     self.apply_image_source_edit(block, ImageSourceEdit::Replace(src));
                     self.status = format!("已转换为 {} 图片语法", syntax.label());
                     ctx.request_repaint();
+                } else {
+                    self.notify(
+                        ctx,
+                        "带图注或对齐的图片无法转换为 Markdown 语法，请先移除图注并恢复居中"
+                            .to_string(),
+                    );
                 }
             }
             ImageMenuAction::Delete => {
@@ -2642,6 +3059,13 @@ fn paint_icon_kind(painter: &egui::Painter, rect: Rect, icon: MenuIcon, color: C
 
 /// 图片右键菜单顶部 / 另存为用的默认文件名：从 URL 末尾取，去掉查询串并做百分号解码。
 fn image_menu_file_name(url: &str) -> String {
+    if crate::data_uri::is_data_image(url) {
+        let mime = url
+            .strip_prefix("data:")
+            .and_then(|r| r.split([';', ',']).next())
+            .unwrap_or("image/png");
+        return format!("inline.{}", crate::data_uri::ext_for_mime(mime));
+    }
     let clean = url.split(['?', '#']).next().unwrap_or(url);
     let raw = clean.rsplit('/').next().unwrap_or("image.png");
     let decoded = markd_core::percent_decode(raw);
@@ -2746,6 +3170,37 @@ fn paint_image_menu_glyph(
             painter.line_segment([a, a + Vec2::new(0.0, -3.5)], s);
             painter.line_segment([b, b + Vec2::new(-3.5, 0.0)], s);
             painter.line_segment([b, b + Vec2::new(0.0, 3.5)], s);
+        }
+        ImageMenuGlyph::Align => {
+            // 居中对齐：三条长短不一、左右对称的横线
+            for (dy, half) in [(-4.0, 5.0), (0.0, 3.0), (4.0, 5.0)] {
+                painter.line_segment(
+                    [
+                        Pos2::new(c.x - half, c.y + dy),
+                        Pos2::new(c.x + half, c.y + dy),
+                    ],
+                    s,
+                );
+            }
+        }
+        ImageMenuGlyph::Caption => {
+            // 小图片 + 下方图注横线
+            let r = Rect::from_min_size(Pos2::new(c.x - 5.5, c.y - 5.0), Vec2::new(11.0, 6.0));
+            painter.rect_stroke(r, egui::CornerRadius::same(1), s, egui::StrokeKind::Inside);
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - 4.5, c.y + 3.5),
+                    Pos2::new(c.x + 4.5, c.y + 3.5),
+                ],
+                Stroke::new(1.2, color),
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - 2.5, c.y + 6.0),
+                    Pos2::new(c.x + 2.5, c.y + 6.0),
+                ],
+                Stroke::new(1.0, color),
+            );
         }
         ImageMenuGlyph::Code => {
             // </>

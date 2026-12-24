@@ -1357,3 +1357,45 @@ fn shared_inline_code_ranges_match_owned() {
         }
     }
 }
+
+/// `<figure style="text-align: …">` 图片容器：解析出图片、对齐与图注，源码无损往返。
+#[test]
+fn figure_block_parses_align_caption_and_roundtrips() {
+    let src = "<figure style=\"text-align: left\">\n<img src=\"a.png\" alt=\"架构图\" width=\"320\" />\n<figcaption>图 1：说明 &amp; 注释</figcaption>\n</figure>";
+    let blocks = parse(src);
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    let Block::Div { tag, .. } = &blocks[0] else {
+        panic!("figure 应复用 Block::Div 承载：{:?}", blocks[0]);
+    };
+    assert!(is_figure_tag(tag), "{tag}");
+    assert_eq!(blocks[0].source(), src, "源码必须无损往返");
+    let info = figure_info(blocks[0].source()).expect("解析 figure 失败");
+    assert_eq!(info.url, "a.png");
+    assert_eq!(info.alt, "架构图");
+    assert_eq!(info.width, Some(320));
+    assert_eq!(info.align, Align::Left);
+    assert_eq!(info.caption, "图 1：说明 & 注释");
+    let plain = blocks[0].plain();
+    assert!(plain.contains("架构图") && plain.contains("图 1：说明 & 注释"), "{plain}");
+    // 共享源码（大文档快开）路径走 plain_from_source，口径必须一致。
+    let shared_text = std::sync::Arc::new(SharedText::from_string(src.to_string()));
+    let shared = parse_with_inner(shared_text.as_str(), 1, true, Some(&shared_text));
+    assert_eq!(shared.len(), 1);
+    assert_eq!(shared[0].plain(), plain);
+    assert_eq!(shared[0].source(), src);
+}
+
+/// 普通 `<img>` 与未带对齐样式的 figure 都走默认居中。
+#[test]
+fn figure_default_align_is_center_and_plain_img_stays_paragraph() {
+    let src = "<figure>\n<img src=\"b.png\" alt=\"图\" />\n</figure>";
+    let blocks = parse(src);
+    assert_eq!(blocks.len(), 1);
+    let info = figure_info(blocks[0].source()).unwrap();
+    assert_eq!(info.align, Align::Center);
+    assert_eq!(info.width, None);
+    assert!(info.caption.is_empty());
+
+    let blocks = parse("![图](b.png){width=240}");
+    assert!(matches!(blocks[0], Block::Paragraph { .. }));
+}

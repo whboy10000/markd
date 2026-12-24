@@ -238,6 +238,30 @@ pub fn install(ctx: &egui::Context) -> CommandQueue {
         "显示/隐藏行号",
         Command::ToggleLineNumbers,
     );
+    let m_minimap = mk(
+        &mut map,
+        "minimap",
+        "显示/隐藏文档缩略图",
+        Command::ToggleMinimap,
+    );
+    let m_statusbar = mk(
+        &mut map,
+        "statusbar",
+        "显示/隐藏状态栏",
+        Command::ToggleStatusbar,
+    );
+    let m_scroll_sync_on = mk(
+        &mut map,
+        "scroll_sync_on",
+        "滚动同步：保持同步",
+        Command::ScrollSyncOn,
+    );
+    let m_scroll_sync_off = mk(
+        &mut map,
+        "scroll_sync_off",
+        "滚动同步：保持不同步",
+        Command::ScrollSyncOff,
+    );
     let m_sidebar = mk(
         &mut map,
         "sidebar",
@@ -280,6 +304,10 @@ pub fn install(ctx: &egui::Context) -> CommandQueue {
             &m_focus,
             &m_typewriter,
             &m_line_numbers,
+            &m_minimap,
+            &m_statusbar,
+            &m_scroll_sync_on,
+            &m_scroll_sync_off,
             &m_sidebar,
             &m_outline,
             &m_header,

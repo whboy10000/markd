@@ -26,6 +26,14 @@ pub enum Command {
     ToggleFocus,
     ToggleTypewriter,
     ToggleLineNumbers,
+    /// 显示/隐藏编辑区右侧的文档缩略图（点击/拖动可快速跳转）。
+    ToggleMinimap,
+    /// 显示/隐藏窗口底部的状态栏（光标行列、文件编码、写作统计等）。
+    ToggleStatusbar,
+    /// 分屏预览滚动同步：左右两侧保持同步。
+    ScrollSyncOn,
+    /// 分屏预览滚动同步：左右两侧保持不同步（各自独立滚动）。
+    ScrollSyncOff,
     ToggleSidebar,
     ToggleOutline,
     ToggleAutoSave,
@@ -81,6 +89,12 @@ pub enum Command {
     Attachment,
     /// 把当前文档里的本地图片批量上传到图床，并把链接换成公网 URL。
     UploadImages,
+    /// 一键图片瘦身：后台并行把文档里较大的本地图片转成 WebP 并更新链接。
+    SlimImages,
+    /// 图片 Base64 内联：整篇一键切换为 data URI 内嵌（或把内联图片还原为本地文件）。
+    ToggleInlineImages,
+    /// 后台检测当前文档里的外部图片链接，失效链接在预览里醒目标记。
+    CheckImageLinks,
     /// 清除当前块的 Markdown 标记，变回普通段落（工具条橡皮擦同一动作）。
     ClearFormat,
     Quote,
@@ -147,6 +161,10 @@ impl Command {
             Command::ToggleFocus => "切换专注模式",
             Command::ToggleTypewriter => "切换打字机模式",
             Command::ToggleLineNumbers => "显示/隐藏行号",
+            Command::ToggleMinimap => "显示/隐藏文档缩略图",
+            Command::ToggleStatusbar => "显示/隐藏状态栏",
+            Command::ScrollSyncOn => "滚动同步：保持同步",
+            Command::ScrollSyncOff => "滚动同步：保持不同步",
             Command::ToggleSidebar => "显示/隐藏侧边栏",
             Command::ToggleOutline => "显示/隐藏大纲",
             Command::ToggleAutoSave => "切换自动保存",
@@ -183,6 +201,9 @@ impl Command {
             Command::Video => "插入视频（哔哩哔哩）",
             Command::Attachment => "插入文件（PDF/Word/Excel…）",
             Command::UploadImages => "一键上传文档图片到云端",
+            Command::SlimImages => "一键图片瘦身（批量转 WebP）",
+            Command::ToggleInlineImages => "图片 Base64 内联（整篇切换）",
+            Command::CheckImageLinks => "检查图片链接是否失效",
             Command::ClearFormat => "清除格式",
             Command::Quote => "引用",
             Command::Bullet => "无序列表",
@@ -244,6 +265,10 @@ impl Command {
             Command::ToggleFocus,
             Command::ToggleTypewriter,
             Command::ToggleLineNumbers,
+            Command::ToggleMinimap,
+            Command::ToggleStatusbar,
+            Command::ScrollSyncOn,
+            Command::ScrollSyncOff,
             Command::ToggleSidebar,
             Command::ToggleOutline,
             Command::ToggleAutoSave,
@@ -279,6 +304,9 @@ impl Command {
             Command::Image,
             Command::CloudImage,
             Command::UploadImages,
+            Command::SlimImages,
+            Command::ToggleInlineImages,
+            Command::CheckImageLinks,
             Command::Quote,
             Command::Bullet,
             Command::Ordered,

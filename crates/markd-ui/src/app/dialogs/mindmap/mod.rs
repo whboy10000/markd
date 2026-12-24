@@ -3,6 +3,9 @@
 //! 按界面区域拆分为多个子模块，`dialogs.rs` 仍然通过 `use mindmap::*;` 使用。
 
 use super::*;
+use crate::render::{
+    BasicStyle, BracketStyle, MindConnector, MindDir, MindShape, MindSkeleton, MindThemeKind,
+};
 
 mod canvas_style;
 mod color;
@@ -14,6 +17,7 @@ pub(crate) mod skeleton;
 mod skeleton_glyph;
 mod text_style;
 mod toolbar;
+mod window;
 
 pub(crate) use canvas_style::*;
 pub(crate) use color::*;

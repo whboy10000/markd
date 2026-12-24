@@ -74,6 +74,12 @@ fn main() -> eframe::Result<()> {
         // 也不做像素吸附，是这套 UI 里唯一依赖 MSAA 抗锯齿的内容。4x MSAA 继续保留，
         // 否则小字号公式边缘会出现锯齿。
         multisampling: 4,
+        // 剪贴板快捷键由 Markd 自己接管（见 app::actions::handle_shortcuts）：
+        // egui-winit 默认会把 ⌘/Ctrl+V 提前转成 Event::Paste，但剪贴板里只有
+        // «class furl»（在 Finder / 桌面复制图片文件）时，文本与位图两条路都读不到，
+        // 它会直接把这次粘贴按键吞掉，应用层根本收不到任何事件。关掉转换后原始
+        // 按键会正常送到应用层，由我们识别图片文件并插入。
+        clipboard_shortcuts: false,
         wgpu_options: {
             let mut cfg = eframe::WgpuConfiguration::default();
             // 性能优先：固定选高性能适配器（独显 / Apple Silicon Metal），并直接把

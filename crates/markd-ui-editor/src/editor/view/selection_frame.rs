@@ -129,14 +129,10 @@ pub(in crate::editor) fn handle_selection_frame(
                 // 「原子块」抢先建立 cross_sel，反向拖选锚点会落在块尾并得到
                 // 零长度选区，退格只把选区清掉、源码一个字也删不掉。
                 let active_image_source = *o == active
-                    && doc.blocks.get(*o).is_some_and(|b| {
-                        matches!(b, Block::Paragraph { content, .. }
-                            if content.iter().any(|i| matches!(i, crate::ast::Inline::Image { .. }))
-                                && content.iter().all(|i| matches!(
-                                    i,
-                                    crate::ast::Inline::Image { .. } | crate::ast::Inline::Break
-                                )))
-                    });
+                    && doc
+                        .blocks
+                        .get(*o)
+                        .is_some_and(crate::editor::selection::pure_image_block);
                 !active_image_source
                     && doc.blocks.get(*o).is_some_and(|b| {
                         !matches!(b, Block::Blank { .. })

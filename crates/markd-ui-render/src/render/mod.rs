@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 
 mod attachment;
 mod block;
+mod embed;
+pub use self::embed::paint_embed_glyph;
 pub use markd_ui_chart::{diagram, frames};
 mod inline;
 mod language;

@@ -156,6 +156,10 @@ pub enum Action {
         spec: Option<String>,
         rect: egui::Rect,
     },
+    /// 块引用卡片右上角「删除」：移除整块（app 层直接删，不留空块）。
+    EmbedRemove(usize),
+    /// 块引用卡片「查看来源」：按语法在索引中定位源文档与块并跳转。
+    EmbedOpen(String),
 }
 
 /// RaTeX 公式原生渲染（egui 图元），渲染层与架构图画布共用。

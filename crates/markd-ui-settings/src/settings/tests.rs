@@ -304,6 +304,30 @@ fn image_mode_row_shows_both_by_default_and_all_three_options() {
     }
 }
 
+/// 图像页应有独立的「压缩与优化」分区，四个控件默认开启 / 质量 85。
+#[test]
+fn image_compression_section_is_visible_and_defaults_are_safe() {
+    let mut cfg = Config::default();
+    assert!(cfg.image_compress_on_insert);
+    assert!(cfg.image_upload_optimize);
+    assert!(cfg.image_upload_webp);
+    assert_eq!(cfg.image_webp_quality, 85);
+    let shapes = render_whole_page(Page::Images, &mut cfg);
+    for label in [
+        "压缩与优化",
+        "插入图片时后台压缩",
+        "上传图床前自动优化",
+        "上传前转 WebP",
+        "WebP 质量",
+    ] {
+        assert!(
+            find_pos(&shapes, label).is_some(),
+            "图像页缺少「{label}」：{:?}",
+            texts(&shapes)
+        );
+    }
+}
+
 /// 图床各字段（用户名/仓库/分支/目录/令牌）应各占一行。
 #[test]
 fn image_host_fields_are_on_separate_rows() {

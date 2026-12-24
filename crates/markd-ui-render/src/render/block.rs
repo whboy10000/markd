@@ -1320,7 +1320,11 @@ pub fn render_block(
                 ui.add_space(3.0);
                 r
             }
-            Block::Paragraph { content, .. } => {
+            Block::Paragraph { content, source } => {
+                // 整段就是一条块引用 `![[文档#^块ID]]` / `![[文档#标题]]`：渲染成卡片。
+                if let Some(r) = crate::embed::parse_embed_syntax(source.as_str()) {
+                    return super::embed::embed_card(ui, theme, env, idx, &r);
+                }
                 if content.len() == 1 {
                     if let Inline::Image { alt, url, width } = &content[0] {
                         let (resp, resized) = image_preview(
@@ -1332,6 +1336,8 @@ pub fn render_block(
                             env.images,
                             env.base_dir,
                             *width,
+                            crate::ast::Align::Center,
+                            None,
                             (idx, 0),
                         );
                         if let Some(w) = resized {
@@ -1363,6 +1369,8 @@ pub fn render_block(
                                 env.images,
                                 env.base_dir,
                                 *width,
+                                crate::ast::Align::Center,
+                                None,
                                 (idx, no),
                             );
                             if let Some(w) = resized {
@@ -1397,7 +1405,34 @@ pub fn render_block(
                     Some(TextBlockStyle::Paragraph(&style)),
                 )
             }
-            Block::Div { tag, content, .. } => {
+            Block::Div { tag, content, source } => {
+                // 带图注 / 对齐的图片容器：`<figure>` 里渲染成「图片 + 图注」，
+                // 对齐方式来自标签的 text-align，宽度 / 缩放与普通图片同一条链路。
+                if crate::ast::is_figure_tag(tag)
+                    && let Some(fig) = crate::ast::figure_info(source.as_str())
+                {
+                    let caption = (!fig.caption.trim().is_empty()).then_some(fig.caption.as_str());
+                    let (resp, resized) = image_preview(
+                        ui,
+                        &fig.alt,
+                        &fig.url,
+                        theme,
+                        env.ctx,
+                        env.images,
+                        env.base_dir,
+                        fig.width,
+                        fig.align,
+                        caption,
+                        (idx, 0),
+                    );
+                    if let Some(w) = resized {
+                        env.actions.push(Action::ResizeImage(idx, 0, w));
+                    }
+                    if let Some(a) = image_context_action(&resp, idx, 0, &fig.url, env.ctx) {
+                        env.actions.push(a);
+                    }
+                    return resp;
+                }
                 // 提示框是 `> [!WARNING]` / `> [!TIP]` 解析出来的特殊 Div，先按语义画。
                 if let Some(kind) = callout_kind(tag) {
                     return callout_panel(ui, theme, env, idx, kind, content, color);

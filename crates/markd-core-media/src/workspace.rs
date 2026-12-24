@@ -208,6 +208,12 @@ pub struct Config {
     /// 编辑区上方的格式工具条；首次启动默认隐藏，可在偏好设置中打开。
     #[serde(default = "default_true")]
     pub show_toolbar: bool,
+    /// 底部状态栏（视图模式 / 光标行列 / 文件编码 / 写作统计等）；默认显示。
+    #[serde(default = "default_true")]
+    pub show_statusbar: bool,
+    /// 分屏预览滚动同步：默认保持同步，左右两侧一起滚动；关闭后各自独立滚动。
+    #[serde(default = "default_true")]
+    pub scroll_sync: bool,
     /// 紧凑工具栏：减小按钮/分组间距，一屏显示更多工具。
     #[serde(default)]
     pub compact_toolbar: bool,
@@ -220,6 +226,9 @@ pub struct Config {
     /// 正文区域到编辑区右边缘的距离（pt）。`None` 表示沿用随视图 / 窗口自适应的默认边距。
     #[serde(default)]
     pub editor_margin_right: Option<f32>,
+    /// 编辑区右侧文档缩略图（滚动条缩略图）：开启后在右缘显示整篇概览，点击/拖动可快速跳转。
+    #[serde(default)]
+    pub show_minimap: bool,
     /// 右下角「回到开头」悬浮按钮：默认显示，指针进入角落感应区时出现。
     #[serde(default = "default_true")]
     pub show_jump_to_start: bool,
@@ -263,6 +272,18 @@ pub struct Config {
     pub image_assets_dir: String,
     #[serde(default = "default_true")]
     pub image_relative: bool,
+    /// 插入本地图片复制到资源目录后，后台线程无损压缩副本（PNG 重压 / JPEG 去 EXIF）。
+    #[serde(default = "default_true")]
+    pub image_compress_on_insert: bool,
+    /// 上传图床前在后台压缩图片、清理元数据。
+    #[serde(default = "default_true")]
+    pub image_upload_optimize: bool,
+    /// 上传图床前尝试转成有损 WebP（仅在比原格式更小时采用，并同步改扩展名）。
+    #[serde(default = "default_true")]
+    pub image_upload_webp: bool,
+    /// WebP 编码质量 60–95（默认 85：肉眼几乎无损）。
+    #[serde(default = "default_image_webp_quality")]
+    pub image_webp_quality: u8,
     /// 新插入图片的模式；新配置默认「两者共存」，老配置用 `Auto` 推断。
     #[serde(default)]
     pub image_insert_mode: ImageInsertMode,
@@ -270,6 +291,9 @@ pub struct Config {
     /// 默认 false：上传成功后换成云端链接；本地副本始终保留在资源目录。
     #[serde(default)]
     pub image_both_keep_local: bool,
+    /// 后台定期检测文档里的外部图片链接（404 等失效链接会在预览里醒目标记）。
+    #[serde(default = "default_true")]
+    pub image_link_check: bool,
     #[serde(default = "default_true")]
     pub export_embed_images: bool,
     #[serde(default)]
@@ -487,6 +511,10 @@ fn default_auto_save_interval() -> u64 {
 fn default_ui_scale() -> f32 {
     1.0
 }
+fn default_image_webp_quality() -> u8 {
+    85
+}
+
 fn default_assets_dir() -> String {
     "imgs".to_string()
 }
@@ -564,10 +592,13 @@ impl Default for Config {
             ai_panel_width: 340.0,
             show_workspace_bar: false,
             show_toolbar: false,
+            show_statusbar: true,
+            scroll_sync: true,
             compact_toolbar: false,
             show_line_numbers: false,
             editor_margin_left: None,
             editor_margin_right: None,
+            show_minimap: false,
             show_jump_to_start: true,
             show_jump_to_end: true,
             show_blank_line_marker: true,
@@ -585,8 +616,13 @@ impl Default for Config {
             insert_image_to_assets: true,
             image_assets_dir: "imgs".to_string(),
             image_relative: true,
+            image_compress_on_insert: true,
+            image_upload_optimize: true,
+            image_upload_webp: true,
+            image_webp_quality: 85,
             image_insert_mode: ImageInsertMode::Both,
             image_both_keep_local: false,
+            image_link_check: true,
             export_embed_images: true,
             export_open_after: false,
             pandoc_path: default_pandoc_path(),
@@ -1684,6 +1720,11 @@ mod tests {
         .unwrap();
         assert_eq!(old.image_insert_mode, ImageInsertMode::Auto);
         assert_eq!(old.effective_image_mode(), ImageInsertMode::Local);
+        // 老配置没有压缩相关字段，反序列化后要落到新默认值而不是 false/0。
+        assert!(old.image_compress_on_insert);
+        assert!(old.image_upload_optimize);
+        assert!(old.image_upload_webp);
+        assert_eq!(old.image_webp_quality, 85);
 
         let old_with_host: Config =
             serde_json::from_str(r#"{"image_host":"gitee","image_insert_mode":"auto"}"#).unwrap();

@@ -23,6 +23,7 @@ pub mod block_drag;
 mod code_edit;
 mod edit_text;
 mod gutter;
+pub(in crate::editor) mod minimap;
 mod post_keys;
 mod scrollbar;
 mod selection_frame;
@@ -71,6 +72,10 @@ pub fn show_editor(
     tab_key: u64,
     actions: &mut Vec<Action>,
 ) -> EditorEvent {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        state.last_minimap_rect = None;
+    }
     // ---------------- 源码模式：整篇文档一个多行编辑器 ----------------
     if source_mode {
         // 源码模式里表格是纯文本，不存在活动单元格草稿；清掉旧草稿，
@@ -508,6 +513,14 @@ pub fn show_editor(
         if state.scroll_anim.is_some() {
             state.reset_scroll_area(ui, ctx, "editor_scroll");
         }
+    }
+    // 拖 / 点右侧缩略图：直接把正文跳到目标偏移（不走平滑动画，跟手）。
+    if let Some(y) = state.scroll_to_y_req.take() {
+        state.scroll_anim = None;
+        state.reset_scroll_area(ui, ctx, "editor_scroll");
+        editor_scroll = editor_scroll.vertical_scroll_offset(y.max(0.0));
+        ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+        ctx.request_repaint();
     }
     let anim_y = state.scroll_anim_offset(now);
     if let Some(y) = anim_y {
@@ -1367,6 +1380,19 @@ pub fn show_editor(
     note_scrollbar_offset(state, scroll_out.state.offset(), now);
     let scrollbar_alpha = scrollbar_opacity(state, now, ctx);
     let vbar = scroll_out.content_size.y > scroll_out.inner_rect.height() + 0.5;
+    if state.show_minimap {
+        minimap::show_hybrid(
+            ui,
+            state,
+            doc,
+            theme,
+            tab_key,
+            scroll_out.inner_rect,
+            scroll_out.content_size.y,
+            scroll_out.inner_rect.height(),
+            scroll_out.state.offset().y,
+        );
+    }
 
     // ---------------- 悬浮滚动条上的滑块与光标位置标记 ----------------
     // 位置取自排版表，不取本帧画出来的块矩形：锚点本来就是表算的，两者一致，
@@ -1430,6 +1456,12 @@ pub fn show_editor(
         state.context_menu = Some(p);
     }
 
+    // 状态栏光标行列：起始行沿用行号栏的块起始行口径，块内按活动缓冲里的换行与字符数推进。
+    {
+        let (extra_lines, col) = line_col_in_text(&active_buf, cursor_idx);
+        state.cursor_line = state.layout.lines_before(active) as usize + 1 + extra_lines;
+        state.cursor_col = col;
+    }
     if !state.read_only {
         let prev_cursor = state.last_cursor;
         let prev_sel = state.sel;
@@ -1621,4 +1653,23 @@ fn block_vertical_margins(block: &Block, theme: &Theme) -> (f32, f32) {
         Block::Toc { .. } => shift((16.0, 16.0)),
         Block::Blank { .. } => (0.0, 0.0),
     }
+}
+
+
+/// 文本内字符下标 →（从块首起的换行数，列号 1 起），供状态栏光标行列计算。
+pub(in crate::editor) fn line_col_in_text(buf: &str, cursor_chars: usize) -> (usize, usize) {
+    let mut line = 0usize;
+    let mut col = 1usize;
+    for (i, ch) in buf.chars().enumerate() {
+        if i >= cursor_chars {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
 }

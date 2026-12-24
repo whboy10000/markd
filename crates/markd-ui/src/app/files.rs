@@ -6,6 +6,8 @@ use super::*;
 pub(super) enum ImageUploadSource {
     Local { path: PathBuf, name: String },
     Remote { name: String },
+    /// Base64 内联图片：内存里解码出来的原始字节，可直接上传。
+    Embedded { bytes: Vec<u8>, name: String },
 }
 
 impl MarkdApp {
@@ -37,12 +39,125 @@ impl MarkdApp {
         match crate::image_insert::from_file(src, self.doc.path.as_deref(), copy, &assets, relative)
         {
             Ok(img) => {
+                // 复制到资源目录后，后台线程无损压缩副本（只动副本，绝不改用户原图）。
+                let copied = img.path.clone();
                 editor::insert_rendered_block(&mut self.doc, &mut self.editor, &img.markdown);
                 self.on_changed();
                 self.status = format!("已插入图片：{}", src.display());
                 self.maybe_upload_image(&img, ctx, mode);
+                if copy && self.config.image_compress_on_insert {
+                    if let Some(path) = copied {
+                        self.spawn_local_image_optimize(path, ctx);
+                    }
+                }
             }
             Err(e) => self.status = format!("插入图片失败：{e}"),
+        }
+    }
+
+    /// 一次从文件管理器拖入多张图片：按拖入顺序复制到资源目录、合成一组
+    /// Markdown 一次插入，再在按设置批量后台上传图床（顺序与拖入一致）。
+    pub(super) fn insert_dropped_images(
+        &mut self,
+        paths: Vec<PathBuf>,
+        ctx: &egui::Context,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let (copy, assets, relative) = (
+            self.config.insert_image_to_assets,
+            self.config.image_assets_dir.clone(),
+            self.config.image_relative,
+        );
+        let compress = self.config.image_compress_on_insert;
+        let mode = self.config.effective_image_mode();
+        let mut inserted = Vec::new();
+        let mut failed = 0usize;
+        let mut first_err: Option<String> = None;
+        for src in &paths {
+            match crate::image_insert::from_file(
+                src,
+                self.doc.path.as_deref(),
+                copy,
+                &assets,
+                relative,
+            ) {
+                Ok(img) => inserted.push(img),
+                Err(e) => {
+                    failed += 1;
+                    if first_err.is_none() {
+                        first_err = Some(format!("{}：{e}", src.display()));
+                    }
+                }
+            }
+        }
+        if inserted.is_empty() {
+            let msg = format!(
+                "拖拽插入图片失败：{}",
+                first_err.unwrap_or_else(|| "没有可插入的图片".to_string())
+            );
+            self.status = msg.clone();
+            self.notify(ctx, msg);
+            return;
+        }
+        let n = inserted.len();
+        let markdown = inserted
+            .iter()
+            .map(|i| i.markdown.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        editor::insert_rendered_block(&mut self.doc, &mut self.editor, &markdown);
+        self.on_changed();
+        self.status = format!("已按拖入顺序插入 {n} 张图片");
+
+        let mut upload_jobs: Vec<(String, String, PathBuf)> = Vec::new();
+        for img in &inserted {
+            if copy && compress
+                && let Some(p) = img.path.clone()
+            {
+                self.spawn_local_image_optimize(p, ctx);
+            }
+            if let Some(p) = img.path.clone() {
+                let name = p
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| img.alt.clone());
+                upload_jobs.push((img.url.clone(), name, p));
+            }
+        }
+        if failed > 0 {
+            self.notify(
+                ctx,
+                format!(
+                    "已插入 {n} 张图片，另有 {failed} 张失败：{}",
+                    first_err.unwrap_or_default()
+                ),
+            );
+        }
+        if mode.uploads() {
+            if !self.config.image_host.is_enabled() {
+                self.notify(
+                    ctx,
+                    "未配置图床平台：拖入的图片已按本地链接插入".to_string(),
+                );
+                self.status = format!("已按顺序插入 {n} 张图片（未配置图床，保留本地链接）");
+                return;
+            }
+            let Some(cfg) = self.image_host_for_upload(ctx) else {
+                return;
+            };
+            if upload_jobs.is_empty() {
+                return;
+            }
+            let replace = mode != crate::workspace::ImageInsertMode::Both
+                || !self.config.image_both_keep_local;
+            let opts = self.image_upload_options();
+            let m = upload_jobs.len();
+            self.spawn_bulk_upload(cfg, upload_jobs, opts, replace, ctx);
+            self.status = format!("已按顺序插入 {n} 张图片，正在后台上传 {m} 张到图床…");
+        } else {
+            self.status = format!("已按顺序插入 {n} 张图片");
         }
     }
 
@@ -325,7 +440,13 @@ impl MarkdApp {
         // 决定要在这里固定：上传期间用户改了设置，也不该改变这次插入的结果。
         let replace =
             mode != crate::workspace::ImageInsertMode::Both || !self.config.image_both_keep_local;
-        self.spawn_upload(cfg, img.url.clone(), img.alt.clone(), path, replace, ctx);
+        let opts = self.image_upload_options();
+        // 上传线程里用文件名做主键；alt 可能带中文标题，取落盘文件名更贴近图床模板。
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| img.alt.clone());
+        self.spawn_upload(cfg, img.url.clone(), name, path, replace, opts, ctx);
     }
 
     /// 三种上传入口共用的配置校验：没选平台 / 配置不全时只提示，不启动线程。
@@ -353,6 +474,15 @@ impl MarkdApp {
 
     /// 解析右键图片的实际来源，顺便把「本地文件不存在」挡在起线程之前。
     pub(super) fn image_upload_source(&self, url: &str) -> Result<ImageUploadSource, String> {
+        if crate::data_uri::is_data_image(url) {
+            let decoded = crate::data_uri::decode_data_uri(url)
+                .ok_or_else(|| "Base64 内联图片无法解码".to_string())?;
+            let ext = crate::data_uri::ext_for_mime(&decoded.mime);
+            return Ok(ImageUploadSource::Embedded {
+                bytes: decoded.bytes,
+                name: format!("inline.{ext}"),
+            });
+        }
         if crate::image_host::is_remote(url) {
             return Ok(ImageUploadSource::Remote {
                 name: crate::image_host::name_from_url(url),
@@ -386,13 +516,50 @@ impl MarkdApp {
         match source {
             ImageUploadSource::Local { path, name } => {
                 self.status = format!("正在上传图片到图床：{name}…");
-                self.spawn_upload(cfg, old_url, name, path, true, ctx);
+                let opts = self.image_upload_options();
+                self.spawn_upload(cfg, old_url, name, path, true, opts, ctx);
             }
             ImageUploadSource::Remote { name } => {
                 self.status = format!("正在重新上传图片到图床：{name}…");
-                self.spawn_remote_reupload(cfg, old_url, name, ctx);
+                let opts = self.image_upload_options();
+                self.spawn_remote_reupload(cfg, old_url, name, opts, ctx);
+            }
+            ImageUploadSource::Embedded { bytes, name } => {
+                self.status = format!("正在上传 Base64 内联图片到图床：{name}…");
+                let opts = self.image_upload_options();
+                self.spawn_upload_bytes(cfg, old_url, name, bytes, true, opts, ctx);
             }
         }
+    }
+
+    /// 内存里的图片字节（Base64 内联 / 粘贴等）直接上传，不再绕磁盘。
+    fn spawn_upload_bytes(
+        &mut self,
+        cfg: crate::image_host::ImageHostConfig,
+        old_url: String,
+        name: String,
+        bytes: Vec<u8>,
+        replace: bool,
+        opts: ImageUploadOptions,
+        ctx: &egui::Context,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.image_uploads.push(rx);
+        let tab_uid = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            let (out_name, out_bytes, detail) = prepare_upload_payload(&name, &bytes, opts);
+            let result = crate::image_host::upload_with_retry(&cfg, &out_name, &out_bytes);
+            let _ = tx.send(ImageUpload {
+                tab_uid,
+                old_url,
+                name: out_name,
+                detail,
+                replace,
+                result,
+            });
+            ctx2.request_repaint();
+        });
     }
 
     /// 云端图片「上传覆盖」：下载当前 URL 的内容，交给图床重新上传。
@@ -402,6 +569,7 @@ impl MarkdApp {
         cfg: crate::image_host::ImageHostConfig,
         old_url: String,
         name: String,
+        opts: ImageUploadOptions,
         ctx: &egui::Context,
     ) {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -409,12 +577,21 @@ impl MarkdApp {
         let tab_uid = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
-            let result = crate::image_host::fetch_remote_bytes(&old_url)
-                .and_then(|bytes| crate::image_host::upload(&cfg, &name, &bytes));
+            let (result, display_name, detail) =
+                match crate::image_host::fetch_remote_bytes(&old_url) {
+                    Ok(bytes) => {
+                        let (out_name, out_bytes, detail) =
+                            prepare_upload_payload(&name, &bytes, opts);
+                        let r = crate::image_host::upload_with_retry(&cfg, &out_name, &out_bytes);
+                        (r, out_name, detail)
+                    }
+                    Err(e) => (Err(e), name, None),
+                };
             let _ = tx.send(ImageUpload {
                 tab_uid,
                 old_url,
-                name,
+                name: display_name,
+                detail,
                 replace: true,
                 result,
             });
@@ -430,17 +607,11 @@ impl MarkdApp {
             return;
         };
         let base = self.doc.path.as_deref().and_then(|p| p.parent());
-        let mut urls: Vec<String> = Vec::new();
-        for b in &self.doc.blocks {
-            for inl in crate::document::block_inlines(b) {
-                collect_image_urls(inl, &mut urls);
-            }
-        }
-        urls.sort();
-        urls.dedup();
+        // 统一口径：覆盖普通段落与 `<figure>` 容器里的图片，按出现顺序去重。
+        let urls = document_image_urls(&self.doc);
         let mut jobs: Vec<(String, PathBuf)> = Vec::new();
         for url in urls {
-            if crate::image_host::is_remote(&url) {
+            if crate::image_host::is_remote(&url) || crate::data_uri::is_data_image(&url) {
                 continue;
             }
             if let Some(p) = crate::attachment::local_path(base, &url)
@@ -466,14 +637,26 @@ impl MarkdApp {
                 (url, name, path)
             })
             .collect();
-        self.spawn_bulk_upload(cfg, jobs, ctx);
+        let opts = self.image_upload_options();
+        self.spawn_bulk_upload(cfg, jobs, opts, true, ctx);
         self.status = format!("正在一键上传 {n} 张本地图片到图床，完成后替换文档链接…");
+    }
+
+    /// 把当前设置里的上传前压缩选项快照下来交给后台线程。
+    pub(super) fn image_upload_options(&self) -> ImageUploadOptions {
+        ImageUploadOptions {
+            optimize: self.config.image_upload_optimize,
+            convert_webp: self.config.image_upload_optimize && self.config.image_upload_webp,
+            quality: self.config.image_webp_quality,
+        }
     }
 
     fn spawn_bulk_upload(
         &mut self,
         cfg: crate::image_host::ImageHostConfig,
         jobs: Vec<(String, String, PathBuf)>,
+        opts: ImageUploadOptions,
+        replace: bool,
         ctx: &egui::Context,
     ) {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -481,17 +664,42 @@ impl MarkdApp {
         let tab_uid = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
-            for (old_url, name, path) in jobs {
-                let result = std::fs::read(&path)
-                    .map_err(|e| format!("读取图片失败：{e}"))
-                    .and_then(|bytes| {
-                        crate::image_host::upload(&cfg, &path.to_string_lossy(), &bytes)
+            let total = jobs.len();
+            for (idx, (old_url, name, path)) in jobs.into_iter().enumerate() {
+                let (result, display_name, detail) = match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        // 每张图独立在后台线程压缩 / 转 WebP，再带 429/5xx/弱网重试上传。
+                        let (out_name, out_bytes, detail) =
+                            prepare_upload_payload(&name, &bytes, opts);
+                        let r = crate::image_host::upload_with_retry(&cfg, &out_name, &out_bytes);
+                        (r, out_name, detail)
+                    }
+                    Err(e) => (Err(format!("读取图片失败：{e}")), name, None),
+                };
+                // 断网时不要每张图都重复弹一条失败提示：合并成一条「剩余 N 张未上传」并停止整批。
+                if let Err(e) = &result
+                    && crate::image_host::is_offline_upload_error(e)
+                {
+                    let remaining = total - idx;
+                    let _ = tx.send(ImageUpload {
+                        tab_uid,
+                        old_url,
+                        name: display_name,
+                        detail,
+                        replace,
+                        result: Err(crate::image_host::offline_upload_message(&format!(
+                            "还有 {remaining} 张图片未上传"
+                        ))),
                     });
+                    ctx2.request_repaint();
+                    break;
+                }
                 let _ = tx.send(ImageUpload {
                     tab_uid,
                     old_url,
-                    name,
-                    replace: true,
+                    name: display_name,
+                    detail,
+                    replace,
                     result,
                 });
                 ctx2.request_repaint();
@@ -508,6 +716,7 @@ impl MarkdApp {
         name: String,
         path: PathBuf,
         replace: bool,
+        opts: ImageUploadOptions,
         ctx: &egui::Context,
     ) {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -515,18 +724,247 @@ impl MarkdApp {
         let tab_uid = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
-            let result = std::fs::read(&path)
-                .map_err(|e| format!("读取图片失败：{e}"))
-                .and_then(|bytes| crate::image_host::upload(&cfg, &path.to_string_lossy(), &bytes));
+            let (result, display_name, detail) = match std::fs::read(&path) {
+                Ok(bytes) => {
+                    let (out_name, out_bytes, detail) =
+                        prepare_upload_payload(&name, &bytes, opts);
+                    let r = crate::image_host::upload_with_retry(&cfg, &out_name, &out_bytes);
+                    (r, out_name, detail)
+                }
+                Err(e) => (Err(format!("读取图片失败：{e}")), name, None),
+            };
             let _ = tx.send(ImageUpload {
                 tab_uid,
                 old_url,
-                name,
+                name: display_name,
+                detail,
                 replace,
                 result,
             });
             ctx2.request_repaint();
         });
+    }
+
+    // ---------------- 本地图片后台压缩 / 一键瘦身 ----------------
+
+    /// 插入本地图片后，把刚复制进资源目录的副本交给后台线程做无损优化；
+    /// 主线程只负责在完成后让纹理缓存失效、重新加载。
+    fn spawn_local_image_optimize(&mut self, path: PathBuf, ctx: &egui::Context) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tab_uid = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
+        self.local_image_optimizes.push(LocalImageOptimizeJob {
+            tab_uid,
+            path: path.clone(),
+            rx,
+        });
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            let result = crate::optimize::optimize_local_file_in_place(&path)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(result);
+            ctx2.request_repaint();
+        });
+    }
+
+    /// 回收本地图片的后台无损优化结果：成功后失效该路径的纹理缓存，下一帧重解码。
+    pub(super) fn poll_local_image_optimizes(&mut self, ctx: &egui::Context) {
+        if self.local_image_optimizes.is_empty() {
+            return;
+        }
+        let mut done = Vec::new();
+        self.local_image_optimizes.retain(|job| match job.rx.try_recv() {
+            Ok(result) => {
+                done.push((job.tab_uid, job.path.clone(), result));
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(30));
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+        });
+        let active_uid = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
+        for (tab_uid, path, result) in done {
+            match result {
+                Ok(Some(report)) => {
+                    // 文件已被原子替换，必须丢掉旧纹理缓存，否则界面一直显示压缩前的版本。
+                    self.images.invalidate_local(&path);
+                    if active_uid == tab_uid {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "图片".to_string());
+                        self.status = format!(
+                            "后台已无损压缩图片副本：{name}（{} → {}，省 {:.0}%）",
+                            crate::optimize::human_size(report.before),
+                            crate::optimize::human_size(report.after),
+                            report.ratio() * 100.0
+                        );
+                    }
+                    ctx.request_repaint();
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    if active_uid == tab_uid {
+                        self.status = format!("后台压缩图片失败（已保留原图）：{e}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// 一键「图片瘦身」：扫描当前文档里所有体积较大的本地图片，后台多线程并行转成
+    /// 有损 WebP（质量取设置里的 WebP 质量），完成后把文档里的图片链接换成 `.webp`。
+    ///
+    /// 原图保留（后续可自行清理）；单张转换失败或 WebP 没有更小时保持原链接。
+    pub(super) fn slim_local_images(&mut self, ctx: &egui::Context) {
+        if !self.image_slim_jobs.is_empty() {
+            self.notify(ctx, "图片瘦身正在进行中，请稍候…".to_string());
+            return;
+        }
+        let base = self.doc.path.as_deref().and_then(|p| p.parent());
+        let doc_dir = crate::image_insert::doc_dir(self.doc.path.as_deref());
+        let urls = document_image_urls(&self.doc);
+
+        let mut tasks: Vec<crate::optimize::SlimTask> = Vec::new();
+        let mut planned: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+        for url in urls {
+            if crate::image_host::is_remote(&url) || crate::data_uri::is_data_image(&url) {
+                continue;
+            }
+            let Some(src) = crate::attachment::local_path(base, &url).filter(|p| p.is_file())
+            else {
+                continue;
+            };
+            let ext = src
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            // GIF 可能是动图，SVG 是矢量，WebP 已经是目标格式，都不在瘦身范围。
+            if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "tif" | "tiff") {
+                continue;
+            }
+            let size = std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
+            if size < crate::optimize::MIN_SLIM_BYTES {
+                continue;
+            }
+            let dest = next_slim_dest(&src, &planned);
+            planned.insert(dest.clone());
+            let new_url = if Path::new(&url).is_absolute() {
+                dest.to_string_lossy().to_string()
+            } else {
+                let rel = relative_link_for_new(base.unwrap_or(&doc_dir), &dest);
+                escape_md_link(&rel)
+            };
+            tasks.push(crate::optimize::SlimTask {
+                old_url: url,
+                src,
+                dest,
+                new_url,
+            });
+        }
+        if tasks.is_empty() {
+            self.notify(
+                ctx,
+                "当前文档没有需要瘦身的大图（只处理 ≥64 KB 的本地 PNG / JPG 等图片）"
+                    .to_string(),
+            );
+            return;
+        }
+        let n = tasks.len();
+        let quality = self.config.image_webp_quality;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tab_uid = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
+        self.image_slim_jobs.push(ImageSlimJob { tab_uid, rx });
+        let ctx2 = ctx.clone();
+        self.status = format!("正在后台并行瘦身 {n} 张本地图片（转 WebP，质量 {quality}）…");
+        std::thread::spawn(move || {
+            let results = crate::optimize::run_slim_jobs_parallel(tasks, quality);
+            let _ = tx.send(results);
+            ctx2.request_repaint();
+        });
+    }
+
+    /// 回收一键瘦身结果：把成功转换的图片链接替换成 WebP 路径并汇总节省体积。
+    pub(super) fn poll_image_slim_jobs(&mut self, ctx: &egui::Context) {
+        if self.image_slim_jobs.is_empty() {
+            return;
+        }
+        let mut done = Vec::new();
+        self.image_slim_jobs.retain(|job| match job.rx.try_recv() {
+            Ok(results) => {
+                done.push((job.tab_uid, results));
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(80));
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+        });
+        if done.is_empty() {
+            return;
+        }
+        let active_uid = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
+        for (tab_uid, results) in done {
+            let same_tab = active_uid == tab_uid;
+            let mut applied = 0usize;
+            let mut converted = 0usize;
+            let mut skipped = 0usize;
+            let mut errors = 0usize;
+            let mut saved = 0u64;
+            let mut error_first: Option<String> = None;
+            for r in results {
+                if let Some(new_url) = r.new_url {
+                    converted += 1;
+                    saved += r.before.saturating_sub(r.after);
+                    if same_tab {
+                        while editor::replace_image_url(&mut self.doc, &r.old_url, &new_url) {
+                            applied += 1;
+                        }
+                    }
+                } else if let Some(e) = r.error {
+                    errors += 1;
+                    if error_first.is_none() {
+                        error_first = Some(e);
+                    }
+                } else if r.skipped.is_some() {
+                    skipped += 1;
+                }
+            }
+            if applied > 0 {
+                self.on_changed();
+            }
+            if !same_tab {
+                self.notify(
+                    ctx,
+                    "图片瘦身已完成，但期间切换了标签页，未修改当前文档链接".to_string(),
+                );
+                ctx.request_repaint();
+                continue;
+            }
+            let mut msg = format!(
+                "图片瘦身完成：{} 张转为 WebP，共节省 {}（跳过 {} 张，失败 {} 张）",
+                applied,
+                crate::optimize::human_size(saved as usize),
+                skipped,
+                errors
+            );
+            if converted > applied && applied == 0 {
+                msg = format!(
+                    "图片瘦身已生成 {} 张 WebP，但文档里的原链接未找到可替换位置",
+                    converted
+                );
+            }
+            if let Some(e) = error_first {
+                msg.push_str(&format!("；首个错误：{e}"));
+            }
+            self.status = msg.clone();
+            ctx.request_repaint();
+            if applied > 0 || errors > 0 || converted > 0 {
+                self.notify(ctx, msg);
+            }
+        }
     }
 
     /// 每帧收一下后台上传结果：按发起时固定的 `replace` 决定要不要换链接。
@@ -550,21 +988,37 @@ impl MarkdApp {
             let active_uid = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
             match u.result {
                 Ok(url) => {
+                    let note = u
+                        .detail
+                        .as_deref()
+                        .map(|d| format!("（{d}）"))
+                        .unwrap_or_default();
                     if !u.replace {
                         // 「两者共存 + 保留本地链接」：云端地址只提示，不写进文档。
-                        self.notify(ctx, format!("图片已上传到图床：{url}（文档保留本地链接）"));
+                        self.notify(
+                            ctx,
+                            format!("图片已上传到图床：{url}（文档保留本地链接）{note}"),
+                        );
                     } else if active_uid != u.tab_uid {
                         // 上传期间切到了别的标签：不擅自改当前文档，把地址提示出来。
-                        self.notify(ctx, format!("图片已上传：{url}"));
+                        self.notify(ctx, format!("图片已上传：{url}{note}"));
                     } else if editor::replace_image_url(&mut self.doc, &u.old_url, &url) {
                         self.on_changed();
-                        self.notify(ctx, format!("已上传到图床：{}", u.name));
+                        self.notify(ctx, format!("已上传到图床：{}{note}", u.name));
                     } else {
                         // 上传期间链接被手动改掉：把地址告诉用户，不强行覆盖。
-                        self.notify(ctx, format!("图片已上传：{url}"));
+                        self.notify(ctx, format!("图片已上传：{url}{note}"));
                     }
                 }
-                Err(e) => self.notify(ctx, format!("图片上传失败：{e}（已保留本地图片）")),
+                Err(e) => {
+                    // 断网/重试耗尽的文案带「已保留本地图片 + 怎么重试」提示，直接展示不再套前缀。
+                    let msg = if crate::image_host::is_offline_upload_error(&e) {
+                        e
+                    } else {
+                        format!("图片上传失败：{e}（已保留本地图片）")
+                    };
+                    self.notify(ctx, msg);
+                }
             }
         }
     }
@@ -817,25 +1271,67 @@ impl MarkdApp {
 }
 
 /// 递归收集行内图片地址（图片可能嵌在加粗、链接等行内样式里）。
-fn collect_image_urls(inl: &crate::ast::Inline, out: &mut Vec<String>) {
-    use crate::ast::Inline;
-    match inl {
-        Inline::Image { url, .. } => out.push(url.clone()),
-        Inline::Strong(v) | Inline::Emph(v) | Inline::Strike(v) | Inline::Highlight(v) => {
-            for i in v {
-                collect_image_urls(i, out);
-            }
-        }
-        Inline::Underline { content, .. } => {
-            for i in content {
-                collect_image_urls(i, out);
-            }
-        }
-        Inline::Link { label, .. } => {
-            for i in label {
-                collect_image_urls(i, out);
-            }
-        }
-        _ => {}
+/// 上传前按固定选项处理字节：返回 `(最终远端文件名, 字节, 压缩摘要)`。
+fn prepare_upload_payload(
+    name: &str,
+    bytes: &[u8],
+    opts: ImageUploadOptions,
+) -> (String, Vec<u8>, Option<String>) {
+    if !opts.optimize {
+        return (name.to_string(), bytes.to_vec(), None);
     }
+    let (out_name, out_bytes, report) =
+        crate::optimize::optimize_for_upload(name, bytes, opts.convert_webp, opts.quality);
+    let detail = if report.changed {
+        let kind = if report.converted_to_webp {
+            "已压缩并转 WebP"
+        } else {
+            "已压缩"
+        };
+        Some(format!(
+            "{kind}：{} → {}，省 {:.0}%",
+            crate::optimize::human_size(report.before),
+            crate::optimize::human_size(report.after),
+            report.ratio() * 100.0
+        ))
+    } else {
+        None
+    };
+    (out_name, out_bytes, detail)
 }
+
+/// 为 WebP 瘦身目标挑一个不冲突的文件名（同目录同主名，已存在就追加 `-1`、`-2`…）。
+fn next_slim_dest(src: &Path, planned: &std::collections::HashSet<PathBuf>) -> PathBuf {
+    let dir = src.parent().unwrap_or_else(|| Path::new(""));
+    let stem = src
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "image".to_string());
+    let mut candidate = dir.join(format!("{stem}.webp"));
+    let mut n = 1usize;
+    while candidate.exists() || planned.contains(&candidate) {
+        candidate = dir.join(format!("{stem}-{n}.webp"));
+        n += 1;
+    }
+    candidate
+}
+
+/// 新文件（还没落盘）相对文档目录的链接：先把父目录规范化，避免 macOS `/var` 与
+/// `/private/var` 前缀不一致导致相对路径算出一串 `..`。
+fn relative_link_for_new(base: &Path, dest: &Path) -> String {
+    let canon_base = base.canonicalize().unwrap_or_else(|_| base.to_path_buf());
+    let parent = dest
+        .parent()
+        .and_then(|p| p.canonicalize().ok())
+        .unwrap_or_else(|| dest.parent().unwrap_or_else(|| Path::new("")).to_path_buf());
+    let target = parent.join(dest.file_name().unwrap_or_default());
+    crate::image_insert::relative_to(&canon_base, &target)
+}
+
+/// 与 `image_insert` 的链接转义保持一致：空格 / 圆括号写成百分号编码。
+fn escape_md_link(link: &str) -> String {
+    link.replace(' ', "%20")
+        .replace('(', "%28")
+        .replace(')', "%29")
+}
+

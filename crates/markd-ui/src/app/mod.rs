@@ -35,10 +35,12 @@ mod home;
 mod home_ftp;
 mod home_guangyapan;
 mod home_upload;
+mod image_tools;
 mod jump_buttons;
 mod lifecycle;
 mod list_picker;
 mod margin_popup;
+mod scroll_sync_popup;
 pub(crate) mod menu;
 mod mermaid_dialog;
 mod mindmap_export;
@@ -67,6 +69,29 @@ pub(super) struct ClipboardImageSave {
     pub(super) rx: std::sync::mpsc::Receiver<
         Result<crate::image_insert::InsertedImage, String>,
     >,
+}
+
+/// 插入本地图片后，后台线程无损优化资源目录里副本的任务。
+pub(super) struct LocalImageOptimizeJob {
+    pub(super) tab_uid: u64,
+    pub(super) path: PathBuf,
+    pub(super) rx: std::sync::mpsc::Receiver<
+        Result<Option<crate::optimize::OptimizeReport>, String>,
+    >,
+}
+
+/// 一键图片瘦身：后台用线程作用域并行把大图转 WebP，整批完成后回传。
+pub(super) struct ImageSlimJob {
+    pub(super) tab_uid: u64,
+    pub(super) rx: std::sync::mpsc::Receiver<Vec<crate::optimize::SlimResult>>,
+}
+
+/// 上传图床前固定的压缩选项：发起上传时按设置快照，线程内不再读配置。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ImageUploadOptions {
+    pub(super) optimize: bool,
+    pub(super) convert_webp: bool,
+    pub(super) quality: u8,
 }
 
 const WELCOME: &str = r#"---
@@ -300,6 +325,29 @@ struct AnchorDialog {
     insert_node: bool,
     /// 打开后的第一帧把焦点交给「显示文字」输入框。
     focus_text: bool,
+}
+
+/// 块引用弹窗里的块类型筛选（对齐参考网页 5 项：全部 / 标题 / 段落 / 列表 / 代码）。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum EmbedFilter {
+    #[default]
+    All,
+    Heading,
+    Paragraph,
+    List,
+    Code,
+}
+
+/// 插入块引用弹窗：左侧文档、右侧搜索/筛选/块列表/实时预览/语法。
+#[derive(Debug, Default)]
+struct EmbedDialog {
+    open: bool,
+    doc: usize,
+    filter: EmbedFilter,
+    query: String,
+    /// 当前选中的条目语法 `![[doc#target]]`。
+    selected: String,
+    focus_search: bool,
 }
 
 /// 书签弹窗：显示当前光标位置 / 选中书签的位置，以及「我的书签」列表。
@@ -948,6 +996,16 @@ pub struct MarkdApp {
     link_dialog: LinkDialog,
     /// 插入锚点弹窗（本文/跨文件标题跳转、自定义 `<a id>`）。
     anchor_dialog: AnchorDialog,
+    /// 插入块引用弹窗（全库检索可引用块 + 预览 + 语法）。
+    embed_dialog: EmbedDialog,
+    /// 块引用索引（全库可嵌入块、映射与反链）；渲染层经 ctx 临时数据读取。
+    embed_index: std::sync::Arc<crate::embed::EmbedIndex>,
+    /// 上次建索引时的标签/修订签名，变化时自动刷新。
+    embed_index_sig: Vec<(u64, u64, Option<PathBuf>)>,
+    /// 强制下一帧重建索引（打开文档、插入引用、保存完成等）。
+    embed_index_dirty: bool,
+    /// 上次重建索引的时间（避免连续输入时每个按键都全库扫描）。
+    embed_index_at: std::time::Instant,
     /// 书签弹窗（位置信息 + 我的书签列表 + 添加 / 删除 / 跳转）。
     bookmark_dialog: BookmarkDialog,
     /// 下一帧打开文章时置顶右上角「我的书签」提示卡（用一次就清）。
@@ -1013,6 +1071,26 @@ pub struct MarkdApp {
     image_uploads: Vec<std::sync::mpsc::Receiver<ImageUpload>>,
     /// 直接 Ctrl+V 粘贴图片的后台落盘任务：PNG 写进 `images/` 后回收。
     clipboard_image_saves: Vec<ClipboardImageSave>,
+    /// 插入本地图片后的后台无损压缩任务：完成后让纹理缓存重新解码。
+    local_image_optimizes: Vec<LocalImageOptimizeJob>,
+    /// 当前进行中的一键图片瘦身任务（同一时间只允许跑一批）。
+    image_slim_jobs: Vec<ImageSlimJob>,
+    /// Base64 内联 / 还原任务；后台逐张完成后替换文档链接。
+    image_inline_jobs: Vec<image_tools::ImageInlineJob>,
+    /// 当前文档外部图片链接的健康状态：URL -> 检测中 / 正常 / 失效原因。
+    image_health: HashMap<String, crate::render::ImageLinkHealth>,
+    /// 正在后台检测的外链结果接收端。
+    image_health_checks: Vec<
+        std::sync::mpsc::Receiver<(String, crate::image_host::ImageLinkCheck, bool)>,
+    >,
+    /// 已起线程、尚未返回的外链集合（防重复扫描）。
+    image_health_inflight: HashSet<String>,
+    /// 上一次自动扫描时文档里的外链列表：变化时触发防抖扫描并清理过期记录。
+    image_health_last_urls: Vec<String>,
+    /// 下一次自动扫描的 egui 时间点（秒）。
+    image_health_next_scan: Option<f64>,
+    /// 当前这轮是否是手动检查（全部结束后汇总提示一次）。
+    image_health_manual_scan: bool,
     /// 用户已选择「不保存」，下次关闭请求直接放行。
     force_quit: bool,
     theme_dirty: bool,
@@ -1045,6 +1123,8 @@ pub struct MarkdApp {
     toolbar_collapsed: bool,
     /// 「视图 → 边距」悬浮调节面板的锚点（工具条按钮下缘中心）；None 表示关闭。
     margin_popup: Option<egui::Pos2>,
+    /// 「视图 → 滚动同步」悬浮选择面板的锚点；None 表示关闭。
+    scroll_sync_popup: Option<egui::Pos2>,
     /// 右侧 AI 助手面板是否展开（由工具条「AI助手」按钮切换）。
     ai_panel_open: bool,
     /// AI 面板里的输入草稿。
@@ -1068,6 +1148,8 @@ pub struct MarkdApp {
     outline_ctx_menu: Option<egui::Pos2>,
     /// 图片右键菜单：目标图片（块号 / 序号 / URL）+ 显示位置；与通用编辑区菜单互斥。
     image_ctx_menu: Option<ImageMenuTarget>,
+    /// 图片图注编辑弹窗：目标图片 + 图注输入缓冲 + 是否首次聚焦。
+    image_caption_dialog: Option<ImageCaptionDialog>,
     /// 正文书签标记的右键菜单：书签 id + 显示位置。
     bookmark_ctx_menu: Option<(String, egui::Pos2)>,
     /// 目录卡片的右键菜单：目录块下标 + 显示位置。
@@ -1082,6 +1164,15 @@ pub struct MarkdApp {
     delete_confirm: Option<PathBuf>,
     /// 新建对话框：(父目录, 是否文件夹, 名称输入缓冲)。
     new_dialog: Option<(PathBuf, bool, String)>,
+}
+
+/// 图片图注编辑弹窗状态。
+#[derive(Clone, Debug)]
+pub(super) struct ImageCaptionDialog {
+    pub(super) block: usize,
+    pub(super) no: usize,
+    pub(super) text: String,
+    pub(super) focus: bool,
 }
 
 /// 图片右键菜单的目标：哪一块、该段里第几张图、地址以及弹出位置。
@@ -1128,8 +1219,10 @@ struct ImageUpload {
     tab_uid: u64,
     /// 插入时写进文档的本地 URL（替换目标）。
     old_url: String,
-    /// 图片名（用于提示）。
+    /// 图片名（用于提示；转 WebP 后是新的远端名）。
     name: String,
+    /// 上传前压缩摘要（如“已压缩并转 WebP：3.2 MB → 600 KB”），没有优化时为 None。
+    detail: Option<String>,
     /// 上传成功后是否把本地链接换成图床 URL；false 时只提示云端地址。
     replace: bool,
     result: Result<String, String>,

@@ -793,3 +793,162 @@ fn dragging_image_source_and_backspace_deletes_image() {
         );
     }
 }
+
+#[test]
+fn image_source_drag_outside_block_backspace_deletes_whole_image() {
+    // 回归：纯图片段落编辑态的源码 TextEdit 显示完整 Markdown，而 `plain()`
+    // 只有 alt 文本。从源码中部按下、拖出块矩形外后按退格，必须整块删除图片，
+    // 不能因为按下锚点被换算成 alt 里的错误下标而把整张图片原样拼回去。
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let src = "![iShot_2026-12-08_12.37.09](https://gitee.com/domitius/markd_images/raw/master/images/2026/12/23/1797997531265-1797997511569-iShot_2026-12-08_12-37-09.png)";
+    for from_x in [2.0_f32, 80.0, 140.0] {
+        let mut images = ImageCache::new();
+        let mut actions: Vec<crate::render::Action> = Vec::new();
+        let mut doc = Document::new(src, None);
+        let mut state = EditorState::default();
+        state.active = 0;
+        state.focus_req = Some(0);
+        let ctx = egui::Context::default();
+        let mut run = |doc: &mut Document, state: &mut EditorState, events: Vec<egui::Event>| {
+            run_editor_frame(&ctx, doc, state, &theme, &mut images, &mut actions, events);
+        };
+        for _ in 0..4 {
+            run(&mut doc, &mut state, vec![]);
+        }
+        let (l, t, _, b) = state
+            .last_block_rects
+            .iter()
+            .find(|(i, _)| *i == 0)
+            .map(|(_, x)| *x)
+            .unwrap();
+        let from = egui::pos2(l + from_x, t + 8.0);
+        let mid = egui::pos2(l + from_x + 60.0, t + 8.0);
+        let to = egui::pos2(l + 120.0, b + 40.0);
+        run(&mut doc, &mut state, vec![
+            egui::Event::PointerMoved(from),
+            egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
+        ]);
+        run(&mut doc, &mut state, vec![egui::Event::PointerMoved(mid)]);
+        run(&mut doc, &mut state, vec![egui::Event::PointerMoved(to)]);
+        run(&mut doc, &mut state, vec![egui::Event::PointerMoved(to)]);
+        run(&mut doc, &mut state, vec![egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
+        run(&mut doc, &mut state, vec![egui::Event::Key { key: egui::Key::Backspace, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        assert!(
+            doc.source().is_empty(),
+            "from_x={from_x} 拖出块外后按退格应删除整张图片，实际 {:?}",
+            doc.source()
+        );
+    }
+}
+
+#[test]
+fn inserted_paragraph_above_or_below_heading_typing_keeps_layout_stable() {
+    // 回归：右键「在上方/下方插入段落」得到的空段落要按完整段落高度排版，
+    // 不能先按普通分隔空行的 9px 紧凑占位；否则第一笔输入时块高突然跳成整行，
+    // 下方标题和正文整片往下跑。每个标题级别、上下两侧都验证。
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    for level in 1..=6u8 {
+        let heading = format!("{} 标题层级{}", "#".repeat(level as usize), level);
+        let src = format!("标题上方\n\n{heading}\n\n正文内容");
+        for above in [true, false] {
+            let mut images = ImageCache::new();
+            let mut actions: Vec<crate::render::Action> = Vec::new();
+            let mut doc = Document::new(&src, None);
+            let mut state = EditorState::default();
+            state.active = 2;
+            state.focus_req = Some(2);
+            let ctx = egui::Context::default();
+            let mut run = |doc: &mut Document, state: &mut EditorState, events: Vec<egui::Event>| {
+                run_editor_frame(&ctx, doc, state, &theme, &mut images, &mut actions, events);
+            };
+            for _ in 0..4 {
+                run(&mut doc, &mut state, vec![]);
+            }
+            crate::editor::commands::insert_paragraph(&mut doc, &mut state, above);
+            for _ in 0..4 {
+                run(&mut doc, &mut state, vec![]);
+            }
+            let active = state.active;
+            let tops: Vec<(usize, f32)> = state
+                .last_block_rects
+                .iter()
+                .map(|(i, r)| (*i, r.1))
+                .collect();
+            run(
+                &mut doc,
+                &mut state,
+                vec![egui::Event::Text("哈哈哈".into())],
+            );
+            for _ in 0..4 {
+                run(&mut doc, &mut state, vec![]);
+            }
+            let after: Vec<(usize, f32)> = state
+                .last_block_rects
+                .iter()
+                .map(|(i, r)| (*i, r.1))
+                .collect();
+            let moved: Vec<_> = tops
+                .iter()
+                .zip(after.iter())
+                .filter(|(a, b)| (a.1 - b.1).abs() > 0.5)
+                .collect();
+            assert!(
+                moved.is_empty(),
+                "L{level} above={above} 输入后周围块不应位移：{moved:?}（active={active}, src={:?}）",
+                doc.source()
+            );
+        }
+    }
+}
+
+#[test]
+fn rendered_block_trailing_blank_typing_keeps_following_content_fixed() {
+    // 回归：插入图片 / 渲染块后补出的空段落同样按完整段落高度预留，
+    // 落字时不再把下方原有内容顶下去。
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new("前文\n\n后文", None);
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.focus_req = Some(0);
+    let ctx = egui::Context::default();
+    let mut run = |doc: &mut Document, state: &mut EditorState, events: Vec<egui::Event>| {
+        run_editor_frame(&ctx, doc, state, &theme, &mut images, &mut actions, events);
+    };
+    for _ in 0..4 {
+        run(&mut doc, &mut state, vec![]);
+    }
+    crate::editor::commands::insert_rendered_block(&mut doc, &mut state, "![a](a.png)");
+    for _ in 0..4 {
+        run(&mut doc, &mut state, vec![]);
+    }
+    let tops: Vec<(usize, f32)> = state
+        .last_block_rects
+        .iter()
+        .map(|(i, r)| (*i, r.1))
+        .collect();
+    run(
+        &mut doc,
+        &mut state,
+        vec![egui::Event::Text("说明".into())],
+    );
+    for _ in 0..4 {
+        run(&mut doc, &mut state, vec![]);
+    }
+    let after: Vec<(usize, f32)> = state
+        .last_block_rects
+        .iter()
+        .map(|(i, r)| (*i, r.1))
+        .collect();
+    let moved: Vec<_> = tops
+        .iter()
+        .zip(after.iter())
+        .filter(|(a, b)| (a.1 - b.1).abs() > 0.5)
+        .collect();
+    assert!(
+        moved.is_empty(),
+        "图片下方空段落落字后不应把后续内容顶下去：{moved:?} src={:?}",
+        doc.source()
+    );
+}

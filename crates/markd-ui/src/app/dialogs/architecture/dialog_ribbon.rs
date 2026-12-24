@@ -1673,7 +1673,7 @@ impl ArchitectureDialog {
         let busy = job.busy.clone();
         let result = job.result.clone();
         std::thread::spawn(move || {
-            let outcome = image_host::upload(&host_cfg, &name, &bytes);
+            let outcome = image_host::upload_with_retry(&host_cfg, &name, &bytes);
             if let Ok(mut slot) = result.lock() {
                 *slot = Some(outcome);
             }

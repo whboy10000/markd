@@ -354,7 +354,14 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
     // 在编辑态块内按下鼠标 → 记下按下位置，作为从本块
     // 拖出时的跨块选区锚点（否则锚点会变成拖出时已到行尾的光标）。
     let pressed_now = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
+    // 纯图片段落的编辑态缓冲是完整 `![alt](url)` 源码，`plain()` 却只有 alt：
+    // 两者长度/下标完全不同，不能拿源码上的按下点去算 plain 字符格并记 press_hit。
+    // 否则从源码中部起拖、指针拖出块外时会由兜底逻辑生成一个错位的 cross_sel，
+    // 它抢在 TextEdit 原生选区前面消费退格，而裁剪剩余 Markdown 时又会把整张
+    // 图片原样拼回去，表现为「源码明明选中了，按退格却删不掉」。这里不再记录
+    // 错位锚点：块内选区交给 TextEdit，拖出块外则走越界兜底按整块原子选区处理。
     if pressed_now
+        && !super::super::selection::pure_image_block(block)
         // 用锁定的按下点，不用当前指针：按下帧里指针往往已经
         // 微移了几像素（事件批处理），换算出的字符格就偏一个字。
         && let Some(p) = ui

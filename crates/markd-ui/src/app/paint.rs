@@ -2733,6 +2733,92 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                 );
             }
         }
+        // 文档缩略图：左侧正文页 + 右侧窄条概览 + 当前视口块。
+        "minimap" => {
+            let page = egui::Rect::from_center_size(c + egui::vec2(-3.0, 0.0), egui::vec2(12.0, 18.0));
+            painter.rect_stroke(
+                page,
+                egui::CornerRadius::same(2),
+                egui::Stroke::new(1.4, fg),
+                egui::StrokeKind::Inside,
+            );
+            for dy in [-5.0_f32, -1.5, 2.0] {
+                painter.line_segment(
+                    [
+                        egui::pos2(page.left() + 2.4, c.y + dy),
+                        egui::pos2(page.right() - 3.0, c.y + dy),
+                    ],
+                    egui::Stroke::new(1.2, fg),
+                );
+            }
+            let strip = egui::Rect::from_center_size(c + egui::vec2(9.0, 0.0), egui::vec2(5.0, 16.0));
+            painter.rect_filled(
+                strip,
+                egui::CornerRadius::same(1),
+                Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 64),
+            );
+            let vp = egui::Rect::from_center_size(c + egui::vec2(9.0, -2.5), egui::vec2(5.0, 6.0));
+            painter.rect_filled(vp, egui::CornerRadius::same(1), fg);
+        }
+        "statusbar" => {
+            // 窗口轮廓 + 底部高亮状态条：表示底部状态栏的显示/隐藏。
+            let win = egui::Rect::from_center_size(c + egui::vec2(0.0, -1.0), egui::vec2(20.0, 15.0));
+            painter.rect_stroke(
+                win,
+                egui::CornerRadius::same(2),
+                egui::Stroke::new(1.4, fg),
+                egui::StrokeKind::Inside,
+            );
+            let bar = egui::Rect::from_min_size(
+                egui::pos2(win.left() + 2.2, win.bottom() - 4.4),
+                egui::vec2(win.width() - 4.4, 2.4),
+            );
+            painter.rect_filled(bar, egui::CornerRadius::same(1), fg);
+            for dx in [-6.0_f32, 0.0, 6.0] {
+                painter.line_segment(
+                    [
+                        egui::pos2(c.x + dx, win.top() + 5.0),
+                        egui::pos2(c.x + dx, win.top() + 7.0),
+                    ],
+                    egui::Stroke::new(1.1, fg),
+                );
+            }
+        }
+        // 滚动同步：左右两页 + 中间双向联动箭头，表示分屏两侧滚动位置同步。
+        "scroll_sync" => {
+            let page_w = 7.4;
+            let page_h = 14.0;
+            for dx in [-5.6_f32, 5.6] {
+                let page = egui::Rect::from_center_size(c + egui::vec2(dx, 0.0), egui::vec2(page_w, page_h));
+                painter.rect_stroke(
+                    page,
+                    egui::CornerRadius::same(1),
+                    egui::Stroke::new(1.3, fg),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let y = c.y;
+            painter.line_segment(
+                [egui::pos2(c.x - 2.0, y), egui::pos2(c.x + 2.0, y)],
+                egui::Stroke::new(1.4, fg),
+            );
+            for dir in [-1.0_f32, 1.0] {
+                painter.line_segment(
+                    [
+                        egui::pos2(c.x + dir * 2.0, y),
+                        egui::pos2(c.x + dir * 0.5, y - 2.0),
+                    ],
+                    egui::Stroke::new(1.4, fg),
+                );
+                painter.line_segment(
+                    [
+                        egui::pos2(c.x + dir * 2.0, y),
+                        egui::pos2(c.x + dir * 0.5, y + 2.0),
+                    ],
+                    egui::Stroke::new(1.4, fg),
+                );
+            }
+        }
         _ => text("?", 20.0, c),
     }
 }

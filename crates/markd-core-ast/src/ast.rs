@@ -69,6 +69,108 @@ pub struct ListItem {
     pub line: String,
 }
 
+/// 带图注 / 对齐的图片容器 `<figure>…</figure>` 的解析结果。
+///
+/// 源码里用 HTML 承载（Markdown 本身没有对齐与图注语法）：
+/// ```html
+/// <figure style="text-align: center">
+/// <img src="assets/a.png" alt="说明" width="420" />
+/// <figcaption>图 1：示例</figcaption>
+/// </figure>
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FigureInfo {
+    pub tag: String,
+    pub alt: String,
+    pub url: String,
+    pub width: Option<u32>,
+    pub align: Align,
+    /// 图注原文（去掉 `<figcaption>` 外壳）；空串表示没有图注。
+    pub caption: String,
+}
+
+/// 以这个开始标签开头的是不是 `<figure>` 容器。
+pub fn is_figure_tag(tag: &str) -> bool {
+    let t = tag.trim_start();
+    let Some(rest) = t.strip_prefix('<') else {
+        return false;
+    };
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
+    name.eq_ignore_ascii_case("figure")
+}
+
+fn align_from_figure_tag(tag: &str) -> Align {
+    let lower = tag.to_ascii_lowercase();
+    let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.contains("text-align:left")
+        || compact.contains("align=\"left\"")
+        || compact.contains("align='left'")
+        || compact.contains("align=left")
+    {
+        return Align::Left;
+    }
+    if compact.contains("text-align:right")
+        || compact.contains("align=\"right\"")
+        || compact.contains("align='right'")
+        || compact.contains("align=right")
+    {
+        return Align::Right;
+    }
+    Align::Center
+}
+
+/// 解析 `<figure>` 容器：返回首张图片、对齐方式与图注原文。
+/// 找不到合法 `<img>` 时返回 None（当普通 HTML 盒子处理）。
+pub fn figure_info(source: &str) -> Option<FigureInfo> {
+    let text = source.trim_start();
+    let (tag, after) = open_tag_at(text, "figure")?;
+    let close = find_ci(text, after, "</figure>")?;
+    let body = &text[after..close];
+    let img_at = find_ci(body, 0, "<img")?;
+    let gt = body[img_at..].find('>')? + img_at;
+    let (alt, url, width) = parse_html_img_tag(&body[img_at..=gt])?;
+    let caption = find_ci(body, 0, "<figcaption")
+        .and_then(|start| {
+            let gt = body[start..].find('>')? + start;
+            let end = find_ci(body, gt + 1, "</figcaption>")?;
+            Some(html_unescape_basic(body[gt + 1..end].trim()))
+        })
+        .unwrap_or_default();
+    Some(FigureInfo {
+        tag: tag.to_string(),
+        alt,
+        url,
+        width,
+        align: align_from_figure_tag(tag),
+        caption,
+    })
+}
+
+/// 仅还原 `<figure>` 写入时转义过的基础 HTML 实体（图注回到原文再渲染 / 再编辑，
+/// 否则二次保存会把 `&amp;` 再转成 `&amp;amp;`）。
+fn html_unescape_basic(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+}
+
+/// 图注容器在所见文本里的内容：图片 alt + 图注。
+fn figure_plain_text(info: &FigureInfo) -> String {
+    let mut s = info.alt.clone();
+    if !info.caption.is_empty() {
+        if !s.is_empty() {
+            s.push('\n');
+        }
+        plain_inline(&info.caption, &mut s);
+    }
+    s
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiagramKind {
     Mermaid,
@@ -496,6 +598,9 @@ impl Block {
             return self.plain_from_source();
         }
         match self {
+            Block::Div { tag, source, .. } if is_figure_tag(tag) => {
+                figure_info(source.as_str()).map(|f| figure_plain_text(&f)).unwrap_or_default()
+            }
             Block::Heading { content, .. }
             | Block::Paragraph { content, .. }
             | Block::Div { content, .. }
@@ -632,6 +737,12 @@ impl Block {
                     }
                 }
             }
+            Block::Div { tag, .. } if is_figure_tag(tag) => {
+                if let Some(info) = figure_info(src) {
+                    cursor += info.alt.chars().count();
+                    inline_code_ranges_in_plain(&info.caption, &mut cursor, &mut out);
+                }
+            }
             Block::Div { .. } => {
                 if let Some(body) = div_body(src.trim_start()) {
                     inline_code_ranges_in_plain(body, &mut cursor, &mut out);
@@ -739,6 +850,11 @@ impl Block {
                     } else {
                         plain_inline(body, out);
                     }
+                }
+            }
+            Block::Div { tag, .. } if is_figure_tag(tag) => {
+                if let Some(info) = figure_info(src) {
+                    out.push_plain(&figure_plain_text(&info));
                 }
             }
             Block::Div { .. } => {
@@ -2078,6 +2194,30 @@ fn div_block(lines: &[&str], i: usize) -> Option<(String, String, usize)> {
     }
 }
 
+/// 从 `lines[i]` 起收一整段 `<figure …>…</figure>`：返回 (开始标签, 内部文本, 结束行下标)。
+/// 与 [`div_block`] 同口径，只在连续非空行里配对，保证按空行切片并行解析与串行一致。
+fn figure_block(lines: &[&str], i: usize) -> Option<(String, String, usize)> {
+    let head = lines.get(i)?.trim_start();
+    let (tag, after) = open_tag_at(head, "figure")?;
+    let mut body: Vec<&str> = Vec::new();
+    let mut rest = head[after..].trim_start();
+    let mut j = i;
+    loop {
+        if let Some(close) = find_ci(rest, 0, "</figure>") {
+            body.push(rest[..close].trim_end());
+            return Some((tag.to_string(), body.join("\n").trim().to_string(), j + 1));
+        }
+        if !rest.is_empty() {
+            body.push(rest);
+        }
+        j += 1;
+        rest = lines.get(j)?.trim_start();
+        if rest.is_empty() {
+            return None;
+        }
+    }
+}
+
 pub fn parse_inline(s: &str) -> Vec<Inline> {
     // 一个触发字符都没有 ⇒ 主循环只会把每个字符原样塞进 buf，结果必是单个 Text。
     // 提前返回省掉「整段转 Vec<char>」这次大分配：1000 万字里它占了解析时间的大头。
@@ -3245,6 +3385,18 @@ fn parse_with_lines(
                 source: block_source(&lines, i, i + 1, shared, || line.to_string()),
             });
             i += 1;
+            continue;
+        }
+
+        // 带图注 / 对齐的图片容器 `<figure>…</figure>`：和 div 一样复用 Block::Div 承载，
+        // 由 tag（<figure …>）区分。必须排在 div 与段落之前，否则整段 HTML 会被当普通文字。
+        if let Some((tag, _body, end)) = figure_block(lines, i) {
+            out.push(Block::Div {
+                tag,
+                content: Vec::new(),
+                source: block_source(lines, i, end, shared, || lines[i..end].join("\n")),
+            });
+            i = end;
             continue;
         }
 

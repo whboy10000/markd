@@ -599,6 +599,7 @@ impl MarkdApp {
         // 下半区所有盒子都会写 chosen，帧末统一判断。
         let mut upper_clicked = false;
         let mut margin_popup_just_opened = false;
+        let mut scroll_sync_popup_just_opened = false;
         let surfaces_before = self.focus_surfaces();
         let width = ui.available_width();
         let ppp = ctx.pixels_per_point();
@@ -794,6 +795,7 @@ impl MarkdApp {
                             self.font_color_dialog.open = false;
                             self.font_color_dialog.custom_open = false;
                             self.margin_popup = None;
+                            self.scroll_sync_popup = None;
                         }
                         self.toolbar_tab = tab;
                         upper_clicked = true;
@@ -835,6 +837,7 @@ impl MarkdApp {
                         self.font_color_dialog.open = false;
                         self.font_color_dialog.custom_open = false;
                         self.margin_popup = None;
+                        self.scroll_sync_popup = None;
                         upper_clicked = true;
                     }
                 }
@@ -934,19 +937,19 @@ impl MarkdApp {
                                     // 导航/折叠正文/段落；1-6 级标题；行内格式 6 个；列表/引用；AI助手
                                     &[3, 6, 6, 2, 1]
                                 } else if insert {
-                                    // 图片/链接/锚点/书签/标签/表情/视频/文件；表格/分隔线/换行；脚注/批注/目录；HTML/内容提示/元数据
-                                    &[8, 3, 3, 4]
+                                    // 图片/链接/块引用/锚点/书签/标签/表情/视频/文件；表格/分隔线/换行；脚注/批注/目录；HTML/内容提示/元数据
+                                    &[9, 3, 3, 4]
                                 } else if charts {
                                     &[4]
                                 } else if advanced {
                                     // 快照/关系图/统计；行内代码/代码块/代码组；公式下拉；沙箱代码/时光机
                                     &[3, 3, 1, 2]
                                 } else if view {
-                                    // 源码/专注/打字机/即时渲染/全屏/边距
-                                    &[6]
+                                    // 第 1 组：源码/专注/打字机/即时渲染/全屏；第 2 组：边距 + 缩略图 + 状态栏 + 滚动同步
+                                    &[5, 4]
                                 } else if tools {
-                                    // PDF/Pandoc/图片上云；文档比对/英文比对；查找和替换；简繁/中英切换；出版排版/A4打印视图；文档加密
-                                    &[3, 2, 1, 2, 2, 1]
+                                    // PDF/Pandoc/图片上云/图片瘦身/Base64 内联/链接检查；文档比对/英文比对；查找和替换；简繁/中英切换；出版排版/A4打印视图；文档加密
+                                    &[6, 2, 1, 2, 2, 1]
                                 } else if ai {
                                     // AI 续写/润色/翻译/总结
                                     &[4]
@@ -1199,8 +1202,8 @@ impl MarkdApp {
                                 }
 
                                 if insert {
-                                    // 第 1 组：图片（下拉样式，点击直接打开小窗）/ 超链接 / 锚点 / 书签 / 标签 / 表情 / 视频 / 文件。
-                                    group_capsule(ui, 8);
+                                    // 第 1 组：图片 / 超链接 / 块引用 / 锚点 / 书签 / 标签 / 表情 / 视频 / 文件。
+                                    group_capsule(ui, 9);
                                     // 图片入口保留点击直接弹出小窗口的行为，不画右上角下拉箭头。
                                     let r = toolbar_box(
                                         ui,
@@ -1214,6 +1217,12 @@ impl MarkdApp {
                                     }
                                     for (icon, label, hover, cmd) in [
                                         ("ref_link", "超链接", "插入超链接 (Cmd/Ctrl+K)", Some(Command::Link)),
+                                        (
+                                            "ref_embed",
+                                            "块引用",
+                                            "插入块引用：从当前文档 / 工作区挑选一个块，嵌入为随源块更新的卡片",
+                                            None,
+                                        ),
                                         (
                                             "ref_anchor",
                                             "锚点",
@@ -1277,7 +1286,10 @@ impl MarkdApp {
                                             toolbar_box(ui, icon, label, hover)
                                         };
                                         if r.clicked() {
-                                            if let Some(cmd) = cmd {
+                                            if label == "块引用" {
+                                                self.open_embed_dialog();
+                                                upper_clicked = true;
+                                            } else if let Some(cmd) = cmd {
                                                 chosen = Some(cmd);
                                             }
                                         }
@@ -1439,9 +1451,10 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                 }
 
-                                // 「视图」页：源码 / 专注 / 打字机 / 即时渲染四个互斥视图按钮 + 全屏显示，
-                                // 5 个收进一组胶囊；当前模式用蓝紫渐变高亮（参考页 `.picked`）。
+                                // 「视图」页：左侧大盒子放源码 / 专注 / 打字机 / 即时渲染 + 全屏显示；
+                                // 右侧大盒子（与左侧同一胶囊样式）放「边距」和「缩略图」两个按钮，彼此紧挨。
                                 if view {
+                                    // 第 1 组胶囊：5 个视图 / 全屏按钮。
                                     group_capsule(ui, 5);
                                     let current = self.current_view_mode();
                                     for (i, mode) in [
@@ -1482,7 +1495,12 @@ impl MarkdApp {
                                         self.toggle_fullscreen(ctx);
                                         upper_clicked = true;
                                     }
-                                    ui.add_space(inner_gap);
+                                    ui.add_space(pad_x);
+                                    ui.add_space(group_gap);
+
+                                    // 第 2 组胶囊：边距 + 文档缩略图 + 状态栏 + 滚动同步
+                                    // （大盒子样式与左侧胶囊一致，彼此紧挨）。
+                                    group_capsule(ui, 4);
                                     let margin_open = self.margin_popup.is_some();
                                     let r = super::paint::toolbar_box_picked(
                                         ui,
@@ -1496,17 +1514,61 @@ impl MarkdApp {
                                             self.margin_popup = None;
                                         } else {
                                             self.margin_popup = Some(r.rect.center_bottom());
+                                            self.scroll_sync_popup = None;
                                             margin_popup_just_opened = true;
+                                        }
+                                        upper_clicked = true;
+                                    }
+                                    ui.add_space(inner_gap);
+                                    let r = super::paint::toolbar_box_picked(
+                                        ui,
+                                        "minimap",
+                                        "缩略图",
+                                        "滚动条缩略图：在编辑区右侧显示文档缩略图，点击或拖动可快速跳转，长文档定位更高效",
+                                        self.config.show_minimap,
+                                    );
+                                    if r.clicked() {
+                                        chosen = Some(Command::ToggleMinimap);
+                                        upper_clicked = true;
+                                    }
+                                    ui.add_space(inner_gap);
+                                    let r = super::paint::toolbar_box_picked(
+                                        ui,
+                                        "statusbar",
+                                        "状态栏",
+                                        "显示或隐藏底部状态栏（视图模式、光标行列、文件编码、写作统计等）",
+                                        self.config.show_statusbar,
+                                    );
+                                    if r.clicked() {
+                                        chosen = Some(Command::ToggleStatusbar);
+                                        upper_clicked = true;
+                                    }
+                                    ui.add_space(inner_gap);
+                                    let sync_open = self.scroll_sync_popup.is_some();
+                                    let r = super::paint::toolbar_box_picked(
+                                        ui,
+                                        "scroll_sync",
+                                        "滚动同步",
+                                        "分屏预览时左右两侧的滚动位置：保持同步（一起滚动）或保持不同步（各自独立滚动）",
+                                        sync_open,
+                                    );
+                                    if r.clicked() {
+                                        if sync_open {
+                                            self.scroll_sync_popup = None;
+                                        } else {
+                                            self.scroll_sync_popup = Some(r.rect.center_bottom());
+                                            self.margin_popup = None;
+                                            scroll_sync_popup_just_opened = true;
                                         }
                                         upper_clicked = true;
                                     }
                                     ui.add_space(pad_x);
                                 }
 
-                                // 「工具」页：3 / 2 / 1 / 2 / 2 / 1 六组胶囊。
+                                // 「工具」页：6 / 2 / 1 / 2 / 2 / 1 六组胶囊。
                                 if tools {
-                                    // 第 1 组：导出与图片上云。
-                                    group_capsule(ui, 3);
+                                    // 第 1 组：导出、图片上云、图片瘦身、Base64 内联与链接检查。
+                                    group_capsule(ui, 6);
                                     let r = toolbar_box(
                                         ui,
                                         "pdf",
@@ -1537,6 +1599,41 @@ impl MarkdApp {
                                     );
                                     if r.clicked() {
                                         chosen = Some(Command::UploadImages);
+                                    }
+                                    ui.add_space(inner_gap);
+                                    // 一键瘦身：后台多线程把文档里的大图转高质量 WebP，
+                                    // 自动更新 Markdown 引用（原图保留）。
+                                    let r = toolbar_box(
+                                        ui,
+                                        "image",
+                                        "图片瘦身",
+                                        "把当前文档里较大的本地 PNG / JPG 批量转成有损 WebP（后台并行压缩），成功且更小才替换文档链接，原图保留",
+                                    );
+                                    if r.clicked() {
+                                        chosen = Some(Command::SlimImages);
+                                    }
+                                    ui.add_space(inner_gap);
+                                    // 整篇一键 Base64 内联：单文件离线分享 / 发邮件时图片不丢；
+                                    // 全部已内联时再点一次还原成资源目录里的本地图片。
+                                    let r = toolbar_box(
+                                        ui,
+                                        "code",
+                                        "Base64 内联",
+                                        "整篇图片一键转为 Base64 内嵌进 Markdown（单文件离线分享不丢图）；再点一次还原为本地图片",
+                                    );
+                                    if r.clicked() {
+                                        chosen = Some(Command::ToggleInlineImages);
+                                    }
+                                    ui.add_space(inner_gap);
+                                    // 后台检查当前文档里的外部图片链接，404 等失效链接在预览里标红。
+                                    let r = toolbar_box(
+                                        ui,
+                                        "link",
+                                        "链接检查",
+                                        "后台检查当前文档里的外部图片链接（HEAD 请求），404 等失效链接会在图片上标红提示",
+                                    );
+                                    if r.clicked() {
+                                        chosen = Some(Command::CheckImageLinks);
                                     }
                                     ui.add_space(pad_x);
                                     ui.add_space(group_gap);
@@ -1812,6 +1909,10 @@ impl MarkdApp {
         if let Some(c) = chosen {
             self.execute(c, ctx);
         }
+        if self.toolbar_tab != ToolbarTab::View {
+            self.margin_popup = None;
+            self.scroll_sync_popup = None;
+        }
         // 「视图 → 边距」悬浮调节面板：按钮是锚点，面板画在工具条之后的最上层。
         if let (Some(anchor), true) = (self.margin_popup, self.toolbar_tab == ToolbarTab::View) {
             let outcome = super::margin_popup::show(
@@ -1834,6 +1935,27 @@ impl MarkdApp {
             }
             if outcome.close {
                 self.margin_popup = None;
+            }
+        }
+        // 「视图 → 滚动同步」悬浮选择面板：保持同步 / 保持不同步，默认保持同步。
+        if let (Some(anchor), true) = (self.scroll_sync_popup, self.toolbar_tab == ToolbarTab::View) {
+            let outcome = super::scroll_sync_popup::show(
+                ctx,
+                &self.theme,
+                self.config.scroll_sync,
+                anchor,
+                scroll_sync_popup_just_opened,
+            );
+            if let Some(on) = outcome.selected {
+                let cmd = if on {
+                    Command::ScrollSyncOn
+                } else {
+                    Command::ScrollSyncOff
+                };
+                self.execute(cmd, ctx);
+            }
+            if outcome.close {
+                self.scroll_sync_popup = None;
             }
         }
         self.restore_editor_focus(clicked, surfaces_before);
@@ -2146,6 +2268,24 @@ impl MarkdApp {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(6.0);
+                // 最右：当前文件编码（应用内统一按 UTF-8 读写；带 BOM 时标明）。
+                ui.label(
+                    RichText::new(file_encoding_label(&self.doc))
+                        .size(12.0)
+                        .color(pal.ink_soft),
+                );
+                status_vsep(ui, &pal);
+                // 光标行列位置（1 起）：每帧由编辑视图按活动块 / 源码偏移刷新。
+                ui.label(
+                    RichText::new(format!(
+                        "行 {}，列 {}",
+                        self.editor.cursor_line.max(1),
+                        self.editor.cursor_col.max(1)
+                    ))
+                    .size(12.0)
+                    .color(pal.ink_soft),
+                );
+                status_vsep(ui, &pal);
                 // 最右一组：写作统计（字数 / 字符 / 行数 / 预计阅读时长），数字加千分位更易读。
                 ui.label(
                     RichText::new(format!(
@@ -2206,6 +2346,19 @@ impl MarkdApp {
         if let Some(c) = chosen {
             self.execute(c, ctx);
         }
+    }
+}
+
+/// 当前文件的编码标签：应用统一按 UTF-8 读写，首字符带 BOM 时单独标出。
+fn file_encoding_label(doc: &Document) -> &'static str {
+    if doc
+        .blocks
+        .first()
+        .is_some_and(|b| b.source().starts_with('\u{feff}'))
+    {
+        "UTF-8 BOM"
+    } else {
+        "UTF-8"
     }
 }
 

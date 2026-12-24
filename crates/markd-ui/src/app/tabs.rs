@@ -237,6 +237,7 @@ impl MarkdApp {
         if i >= self.tabs.len() {
             return;
         }
+        self.embed_index_dirty = true;
         self.home = false;
         // 从主界面点回当前标签、或切到别的标签：先收起快捷栏，
         // 载入的新页签若带有旧选区，也等用户重新选区后才再次出现。
@@ -267,6 +268,7 @@ impl MarkdApp {
         if i >= self.tabs.len() {
             return;
         }
+        self.embed_index_dirty = true;
         let was_active = i == self.active;
         let label = self.tab_label(i);
         let dirty = self.tab_dirty(i);
@@ -301,6 +303,7 @@ impl MarkdApp {
 
     /// 打开文件：已经开着的标签直接切过去，否则新建一个标签。
     pub(super) fn open_file(&mut self, path: PathBuf) {
+        self.embed_index_dirty = true;
         if let Some(i) = self
             .tabs
             .iter()
@@ -358,6 +361,7 @@ impl MarkdApp {
 
     /// 新建标签页：先在内存里建空白文档，Ctrl/Cmd+S 时才问保存路径。
     pub(super) fn new_document(&mut self) {
+        self.embed_index_dirty = true;
         self.untitled_seq += 1;
         self.stash_active();
         let editor = EditorState {
@@ -2753,5 +2757,346 @@ mod tests {
         assert_eq!(chinese_number(999), "九百九十九");
         // 超出常用范围退回阿拉伯数字，避免默认名长得离谱。
         assert_eq!(chinese_number(1000), "1000");
+    }
+}
+
+/// 文档在块引用索引 / 弹窗左侧列表里的显示名：优先文件名，其次首个标题，
+/// 都没有时退回「未命名文档」。
+fn embed_doc_name(doc: &Document, _seq: usize) -> String {
+    if let Some(p) = &doc.path
+        && let Some(stem) = p.file_stem()
+    {
+        let s = stem.to_string_lossy().trim().to_string();
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    if let Some((_, title)) = doc.blocks.iter().find_map(|b| b.heading()) {
+        let t = title.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    "未命名文档".to_string()
+}
+
+fn embed_updated_label(path: Option<&Path>) -> String {
+    let Some(path) = path else {
+        return "刚刚更新".to_string();
+    };
+    let Ok(meta) = std::fs::metadata(path) else {
+        return "刚刚更新".to_string();
+    };
+    let Ok(modified) = meta.modified() else {
+        return "刚刚更新".to_string();
+    };
+    let Ok(age) = SystemTime::now().duration_since(modified) else {
+        return "刚刚更新".to_string();
+    };
+    let secs = age.as_secs();
+    if secs < 60 {
+        "刚刚更新".to_string()
+    } else if secs < 3600 {
+        format!("{} 分钟前更新", secs / 60)
+    } else if secs < 86400 {
+        format!("{} 小时前更新", secs / 3600)
+    } else {
+        format!("{} 天前更新", secs / 86400)
+    }
+}
+
+impl MarkdApp {
+    fn embed_signature(&self) -> Vec<(u64, u64, Option<PathBuf>)> {
+        let mut sig: Vec<(u64, u64, Option<PathBuf>)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                if i == self.active {
+                    (t.uid, self.doc.rev, self.doc.path.clone())
+                } else {
+                    let rev = t.state.as_ref().map(|s| s.doc.rev).unwrap_or(0);
+                    (t.uid, rev, t.path.clone())
+                }
+            })
+            .collect();
+        sig.push((u64::MAX, 0, self.root.clone()));
+        sig
+    }
+
+    /// 重建全库块引用索引（当前文档 + 其它已打开标签 + 工作区 Markdown 文件）。
+    pub(super) fn refresh_embed_index(&mut self) {
+        let mut docs: Vec<crate::embed::EmbedDocEntry> = Vec::new();
+        let active_name = embed_doc_name(
+            &self.doc,
+            self.tabs.get(self.active).map(|t| t.seq).unwrap_or(1),
+        );
+        docs.push(crate::embed::extract_from_document(
+            &self.doc,
+            &active_name,
+            embed_updated_label(self.doc.path.as_deref()),
+        ));
+        let mut open_paths: HashSet<PathBuf> = HashSet::new();
+        if let Some(p) = &self.doc.path {
+            open_paths.insert(p.clone());
+        }
+        for (i, t) in self.tabs.iter().enumerate() {
+            if i == self.active {
+                continue;
+            }
+            if let Some(st) = &t.state {
+                let name = embed_doc_name(&st.doc, t.seq);
+                docs.push(crate::embed::extract_from_document(
+                    &st.doc,
+                    &name,
+                    embed_updated_label(st.doc.path.as_deref()),
+                ));
+                if let Some(p) = &st.doc.path {
+                    open_paths.insert(p.clone());
+                }
+            } else if let Some(p) = &t.path {
+                // 活动页 state 为 None；此处不会命中活动页（上面已跳过）。
+                open_paths.insert(p.clone());
+            }
+        }
+        if let Some(root) = self.root.clone() {
+            let mut files: Vec<PathBuf> = workspace::collect_markdown(&root)
+                .into_iter()
+                .filter(|p| !open_paths.contains(p))
+                .collect();
+            files.sort();
+            for p in files.into_iter().take(80) {
+                let Ok(text) = workspace::read(&p) else {
+                    continue;
+                };
+                let name = p
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "未命名文档".to_string());
+                docs.push(crate::embed::extract_from_text(
+                    &name,
+                    Some(p.clone()),
+                    &text,
+                    embed_updated_label(Some(&p)),
+                ));
+            }
+        }
+        // 重名文档追加序号，保证语法里的文档名能唯一映射到条目。
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for d in &mut docs {
+            let base = d.name.clone();
+            let n = seen.entry(base.clone()).or_insert(0);
+            *n += 1;
+            if *n > 1 {
+                d.name = format!("{base} ({n})");
+            }
+        }
+        self.embed_index = std::sync::Arc::new(crate::embed::build_index(docs));
+        self.embed_index_sig = self.embed_signature();
+        self.embed_index_dirty = false;
+        self.embed_index_at = std::time::Instant::now();
+    }
+
+    /// 每帧渲染前调用：按需刷新索引并把 `Arc<EmbedIndex>` 注入 egui 临时数据，
+    /// 渲染层绘制块引用卡片时从这里读取目标块内容。
+    pub(super) fn sync_embed_index(&mut self, ctx: &egui::Context) {
+        let sig = self.embed_signature();
+        let any_refs = self.embed_index.reference_count() > 0;
+        let active_typing_embed = self
+            .doc
+            .blocks
+            .get(self.editor.active)
+            .is_some_and(|b| b.source().trim_start().starts_with("![["));
+        let sig_changed = sig != self.embed_index_sig;
+        let due = self.embed_index_dirty
+            || self.embed_index_sig.is_empty()
+            || (sig_changed && (any_refs || active_typing_embed || self.embed_dialog.open));
+        if due {
+            // 连续输入时把重建压到 250ms 一次，避免每个按键都全库扫描。
+            let now = std::time::Instant::now();
+            if self.embed_index_dirty
+                || now.duration_since(self.embed_index_at).as_millis() >= 250
+            {
+                self.refresh_embed_index();
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(260));
+            }
+        }
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique(crate::embed::INDEX_CACHE_KEY),
+                std::sync::Arc::clone(&self.embed_index),
+            );
+        });
+    }
+
+    /// 打开「插入块引用」弹窗（工具条插入页按钮）。
+    pub(super) fn open_embed_dialog(&mut self) {
+        self.embed_dialog = EmbedDialog {
+            open: true,
+            doc: 0,
+            filter: EmbedFilter::All,
+            query: String::new(),
+            selected: String::new(),
+            focus_search: true,
+        };
+        self.embed_dialog.open = true;
+        self.embed_index_dirty = true;
+        self.refresh_embed_index();
+    }
+
+    /// 把一条 `![[文档#目标]]` 作为渲染态卡片插到活动块后面；
+    /// 活动块本来是空段落时直接替换它（对齐参考页行为，不留下多余空行）。
+    pub(super) fn insert_embed_syntax(&mut self, syntax: &str) {
+        let trimmed = syntax.trim();
+        if crate::embed::parse_embed_syntax(trimmed).is_none() {
+            self.status = "块引用语法无效：需要 ![[文档名#^块ID]] 或 ![[文档名#标题]]".to_string();
+            return;
+        }
+        let idx = self
+            .editor
+            .active
+            .min(self.doc.blocks.len().saturating_sub(1));
+        let active_empty = matches!(
+            self.doc.blocks.get(idx),
+            Some(crate::ast::Block::Paragraph { source, .. }) if source.as_str().trim().is_empty()
+        );
+        if active_empty {
+            self.doc.record();
+            self.doc.edit_block(idx, trimmed);
+            self.doc.insert_block_after(idx, "");
+            self.editor.note_block_inserted(idx + 1);
+            self.editor.active = idx + 1;
+            self.editor.enter_blanks.insert(idx + 1);
+            self.editor.focus_req = Some(idx + 1);
+            self.editor.scroll_req = Some(idx + 1);
+            self.editor.scroll_top = false;
+            self.editor.last_cursor = 0;
+            self.editor.sel = None;
+            self.editor.last_sel = None;
+        } else {
+            editor::insert_rendered_block(&mut self.doc, &mut self.editor, trimmed);
+        }
+        self.on_changed();
+        self.embed_index_dirty = true;
+        self.embed_dialog.open = false;
+        self.status = format!("已插入块引用 {trimmed}");
+    }
+
+    /// 弹窗每帧绘制入口（在 `windows()` 里调用）。
+    pub(super) fn embed_dialog_modal(&mut self, ctx: &egui::Context) {
+        if !self.embed_dialog.open {
+            return;
+        }
+        if self.embed_index_dirty {
+            self.refresh_embed_index();
+        }
+        let action = crate::app::dialogs::embed_dialog::show(
+            ctx,
+            &self.theme,
+            &self.embed_index,
+            self.embed_dialog.open,
+            &mut self.embed_dialog,
+        );
+        match action {
+            crate::app::dialogs::embed_dialog::EmbedDialogAction::None => {}
+            crate::app::dialogs::embed_dialog::EmbedDialogAction::Close => {
+                self.embed_dialog.open = false;
+            }
+            crate::app::dialogs::embed_dialog::EmbedDialogAction::Copy(syntax) => {
+                ctx.copy_text(syntax.clone());
+                self.status = format!("已复制块引用语法 {syntax}");
+            }
+            crate::app::dialogs::embed_dialog::EmbedDialogAction::Confirm(syntax) => {
+                self.insert_embed_syntax(&syntax);
+            }
+        }
+    }
+
+    /// 卡片右上角删除：整块移除（单块文档留空段落）。
+    pub(super) fn remove_embed_block(&mut self, idx: usize) {
+        if idx >= self.doc.blocks.len() {
+            return;
+        }
+        self.doc.record();
+        if self.doc.blocks.len() > 1 {
+            self.doc.remove_block(idx);
+            self.editor.note_block_removed(idx);
+        } else {
+            self.doc.edit_block(idx, "");
+        }
+        let n = self.doc.blocks.len();
+        self.editor.active = self.editor.active.min(n.saturating_sub(1));
+        self.on_changed();
+        self.embed_index_dirty = true;
+        self.status = "已移除块引用".to_string();
+    }
+
+    /// 卡片「查看来源」：在当前文档 / 其它标签 / 工作区文件里定位源块并跳转。
+    pub(super) fn jump_to_embed_source(&mut self, syntax: &str) {
+        let Some(r) = crate::embed::parse_embed_syntax(syntax) else {
+            return;
+        };
+        if self.embed_index.docs.is_empty() || self.embed_index_dirty {
+            self.refresh_embed_index();
+        }
+        let key = format!("{}#{}", r.doc, r.target);
+        let Some(&(di, block_idx)) = self.embed_index.locations.get(&key) else {
+            self.status = format!("找不到引用来源：{}（文档或块可能已改名 / 未在工作区）", r.target);
+            return;
+        };
+        let Some(target_doc) = self.embed_index.docs.get(di).cloned() else {
+            return;
+        };
+        let active_name = embed_doc_name(
+            &self.doc,
+            self.tabs.get(self.active).map(|t| t.seq).unwrap_or(1),
+        );
+        let is_current = target_doc.name == active_name
+            && (target_doc.path == self.doc.path || target_doc.path.is_none() && self.doc.path.is_none());
+        let find_block = |doc: &Document| -> usize {
+            if let Some(id) = r.block_id() {
+                doc.block_ids
+                    .iter()
+                    .position(|x| x == id)
+                    .unwrap_or(block_idx)
+            } else {
+                doc.blocks
+                    .iter()
+                    .position(|b| matches!(b, crate::ast::Block::Heading { .. }) && b.plain().trim() == r.target)
+                    .unwrap_or(block_idx)
+            }
+        };
+        if is_current {
+            let bi = find_block(&self.doc);
+            self.home = false;
+            self.jump_to_block(bi);
+            self.status = format!("已定位来源块 {}#{}", r.doc, r.target);
+            return;
+        }
+        // 其它已打开的未命名标签：按文档名匹配切过去。
+        if target_doc.path.is_none() {
+            let target_name = target_doc.name.clone();
+            if let Some((ti, _)) = self.tabs.iter().enumerate().find(|(i, t)| {
+                *i != self.active
+                    && t.state
+                        .as_ref()
+                        .is_some_and(|s| embed_doc_name(&s.doc, t.seq) == target_name)
+            }) {
+                self.switch_tab(ti);
+                let bi = find_block(&self.doc);
+                self.jump_to_block(bi);
+                self.status = format!("已定位来源块 {}#{}", r.doc, r.target);
+            }
+            return;
+        }
+        // 有路径的文档：open_file 会复用已打开标签页或从磁盘打开新标签。
+        if let Some(path) = target_doc.path.clone() {
+            self.open_file(path);
+            let bi = find_block(&self.doc);
+            self.jump_to_block(bi);
+            self.status = format!("已定位来源块 {}#{}", r.doc, r.target);
+        }
     }
 }

@@ -12,6 +12,25 @@ pub(super) fn cross_sel_range(sel: (usize, usize, usize, usize)) -> (usize, usiz
     }
 }
 
+/// 整段只有图片（一张或多张连续图片、含 `<br>` 换行）的段落。
+///
+/// 这类块在渲染态按原子块整块选中，在编辑态上方露出的却是完整 Markdown 源码
+/// （不是 `block.plain()` 的 alt 文本），两套字符坐标不能混用。
+pub(super) fn pure_image_block(b: &Block) -> bool {
+    match b {
+        Block::Paragraph { content, .. } => {
+            content.iter().any(|i| matches!(i, crate::ast::Inline::Image { .. }))
+                && content.iter().all(|i| {
+                    matches!(
+                        i,
+                        crate::ast::Inline::Image { .. } | crate::ast::Inline::Break
+                    )
+                })
+        }
+        _ => false,
+    }
+}
+
 /// 渲染态用 text_response 自己画文字选区的块。
 /// 其余块（代码块、图表、表格、公式、纯图片段落…）没有可映射的字符位置，
 /// 拖选时按「整块」处理。
@@ -19,12 +38,7 @@ pub(super) fn text_selection_block(b: &Block) -> bool {
     match b {
         // 纯图片段落走 image_preview，没有文字可映射，按原子块处理；
         // 图文混排的段落仍然走 text_response。
-        Block::Paragraph { content, .. } => content.iter().any(|i| {
-            !matches!(
-                i,
-                crate::ast::Inline::Image { .. } | crate::ast::Inline::Break
-            )
-        }),
+        Block::Paragraph { .. } => !pure_image_block(b),
         Block::Heading { .. }
         | Block::Quote { .. }
         | Block::ListItem { .. }
@@ -111,8 +125,22 @@ pub(super) fn apply_cross_sel_edit(
     let ec = ec.min(tail_plain.chars().count());
     // 选区两侧剩下的文字用 Markdown 源码表示（不是所见文本）：剪切中间几个字时，
     // 旁边的 `**`、`[]()` 必须原样留着，否则整行格式会被抹平。
-    let head_keep = crate::export::block_markdown_range(&doc.blocks[s], 0, sc);
-    let tail_keep = crate::export::block_markdown_range(&doc.blocks[e], ec, usize::MAX);
+    // 纯图片段落按原子块整块选中：它的 `plain()` 只是 alt 文本，不能拿所见字符
+    // 边界去裁剪 Markdown（`Inline::Image` 只要与区间相交就会整段输出，选区起止
+    // 落在 alt 中间时会原样保留整张图片，表现为退格删不掉）。被跨块选区覆盖的
+    // 纯图片块一律整块删除，端点落在块首/块尾都一样。
+    let head_image = pure_image_block(&doc.blocks[s]);
+    let tail_image = pure_image_block(&doc.blocks[e]);
+    let head_keep = if head_image {
+        String::new()
+    } else {
+        crate::export::block_markdown_range(&doc.blocks[s], 0, sc)
+    };
+    let tail_keep = if tail_image {
+        String::new()
+    } else {
+        crate::export::block_markdown_range(&doc.blocks[e], ec, usize::MAX)
+    };
     let merged = format!("{head_keep}{}{tail_keep}", insert.unwrap_or(""));
 
     doc.record();

@@ -275,6 +275,35 @@ impl MarkdApp {
                 self.config.show_line_numbers = !self.config.show_line_numbers;
                 self.config.save();
             }
+            Command::ToggleMinimap => {
+                self.config.show_minimap = !self.config.show_minimap;
+                self.config.save();
+                self.status = if self.config.show_minimap {
+                    "文档缩略图已开启：点击或拖动右侧缩略图可快速跳转".to_string()
+                } else {
+                    "文档缩略图已关闭".to_string()
+                };
+            }
+            Command::ToggleStatusbar => {
+                self.config.show_statusbar = !self.config.show_statusbar;
+                self.config.save();
+                self.status = if self.config.show_statusbar {
+                    "状态栏已显示".to_string()
+                } else {
+                    "状态栏已隐藏".to_string()
+                };
+            }
+            Command::ScrollSyncOn | Command::ScrollSyncOff => {
+                let on = matches!(cmd, Command::ScrollSyncOn);
+                self.config.scroll_sync = on;
+                self.config.save();
+                self.scroll_sync_popup = None;
+                self.status = if on {
+                    "滚动同步：保持同步（分屏预览左右两侧一起滚动）".to_string()
+                } else {
+                    "滚动同步：保持不同步（分屏预览左右两侧各自滚动）".to_string()
+                };
+            }
             Command::ToggleSidebar => {
                 let show = !self.config.show_sidebar;
                 self.config.show_sidebar = show;
@@ -375,6 +404,9 @@ impl MarkdApp {
             // 附件同理：要么选本地文件、要么粘远程链接，都要先确认才落文档。
             Command::Attachment => self.open_attachment_dialog(),
             Command::UploadImages => self.upload_local_images(ctx),
+            Command::SlimImages => self.slim_local_images(ctx),
+            Command::ToggleInlineImages => self.toggle_all_images_inline(ctx),
+            Command::CheckImageLinks => self.check_image_links_now(ctx),
             Command::ClearFormat => {
                 // 与工具条橡皮擦同一动作：当前块去掉块级/行内标记变回普通段落。
                 if editor::clear_format(&mut self.doc, &mut self.editor) {
@@ -570,6 +602,64 @@ impl MarkdApp {
             self.terminal.has_focus()
         );
 
+        // ---- 剪贴板快捷键标准化 ----
+        // 主窗口关闭了 eframe 的 `clipboard_shortcuts`（见 main.rs）：egui-winit 默认会把
+        // Cmd/Ctrl+C/X/V 提前转成 Event::Copy/Cut/Paste；但剪贴板里只有 file URL
+        // （Finder / 桌面复制图片文件）时它两路都读不到，会把这次 ⌘V 直接吞掉，
+        // 应用层收不到任何事件。现在把原始按键统一还原成虚拟事件；粘贴键在这里
+        // 先尝试读图片，不是图片再读文本补发 Event::Paste，行为与原生完全一致。
+        let (mut key_copy, mut key_cut, mut key_paste) = (false, false, false);
+        ctx.input_mut(|i| {
+            i.events.retain(|e| match e {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.command_only() => match key {
+                    egui::Key::C => {
+                        key_copy = true;
+                        false
+                    }
+                    egui::Key::X => {
+                        key_cut = true;
+                        false
+                    }
+                    egui::Key::V => {
+                        key_paste = true;
+                        false
+                    }
+                    _ => true,
+                },
+                _ => true,
+            });
+            if key_copy {
+                i.events.push(egui::Event::Copy);
+            }
+            if key_cut {
+                i.events.push(egui::Event::Cut);
+            }
+        });
+        let mut paste_key_handled = false;
+        if key_paste {
+            paste_key_handled = true;
+            // 主编辑区（非弹窗 / 非终端 / 非首页）优先按图片处理：找到图片就直接插入，
+            // 后台异步把副本写进文档旁的 images/ 目录。
+            if !self.image_dialog.open && !self.terminal.has_focus() && !self.home {
+                if let Some(img) = super::dialogs::image_insert::read_clipboard_color_image() {
+                    self.insert_clipboard_image_async(&img, ctx);
+                    return;
+                }
+            }
+            // 不是图片：按文本粘贴补发 Event::Paste（弹窗输入框、终端、首页都照常工作）。
+            if let Some(text) = super::dialogs::image_insert::read_clipboard_text_for_paste() {
+                let text = text.replace("\r\n", "\n");
+                if !text.is_empty() {
+                    ctx.input_mut(|i| i.events.push(egui::Event::Paste(text)));
+                }
+            }
+        }
+
         // ---- 剪贴板图片 ----
         // 在桌面 / 浏览器复制一张图片后回到编辑器直接 Ctrl/Cmd+V：
         // - winit 可能只发 `Event::PasteImage`；
@@ -579,7 +669,8 @@ impl MarkdApp {
         // 找到就把图片引用插入文档，并交给后台线程把副本写进 `images/`。
         // 弹窗打开时粘贴图片交给弹窗的「截图粘贴」页预览，不越过弹窗插进文档；
         // 终端或首页同理不拦截。
-        if !self.image_dialog.open && !self.terminal.has_focus() && !self.home {
+        if !paste_key_handled && !self.image_dialog.open && !self.terminal.has_focus() && !self.home
+        {
             let (event_image, has_paste_or_v) = ctx.input(|i| {
                 let event_image = i.events.iter().find_map(|e| match e {
                     egui::Event::PasteImage(img) => Some(img.as_ref().clone()),
@@ -603,9 +694,8 @@ impl MarkdApp {
                 (event_image, has_paste || has_v)
             });
             if event_image.is_some() || has_paste_or_v {
-                let img = event_image.or_else(
-                    super::dialogs::image_insert::read_clipboard_color_image,
-                );
+                let img =
+                    event_image.or_else(super::dialogs::image_insert::read_clipboard_color_image);
                 if let Some(img) = img {
                     // 消费文本粘贴 / 按键，避免编辑器再把剪贴板文字粘进正文。
                     super::dialogs::image_insert::consume_paste_events(ctx);
@@ -845,6 +935,8 @@ impl MarkdApp {
             return;
         }
         let drops: Vec<_> = ctx.input(|i| i.raw.dropped_files.clone());
+        // 多张图片先攒起来：按拖入顺序一次性生成 Markdown 并批量上传，别一张一张插。
+        let mut dropped_images: Vec<PathBuf> = Vec::new();
         for d in drops {
             let path = d.path().to_path_buf();
             if path
@@ -865,13 +957,7 @@ impl MarkdApp {
                 // 不会把上次会话残留的文件目录树带出来。
                 self.open_file(path);
             } else if workspace::is_image(&path.to_string_lossy()) {
-                let base = self.doc.path.as_ref().and_then(|p| p.parent());
-                let rel = base
-                    .and_then(|b| path.strip_prefix(b).ok())
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_else(|| path.to_string_lossy().to_string());
-                editor::insert_template(&mut self.doc, &mut self.editor, &format!("![]({})", rel));
-                self.on_changed();
+                dropped_images.push(path);
             } else if crate::attachment::is_attachment(&path.to_string_lossy()) {
                 // 拖进来的 PDF / Office 文档按附件插入：与「插入 → 文件」同一条落文档路径。
                 let url = self.attachment_target(&path.to_string_lossy());
@@ -884,6 +970,9 @@ impl MarkdApp {
                 self.on_changed();
                 self.status = format!("已插入附件 {name}（点卡片下载预览，或新标签页打开）");
             }
+        }
+        if !dropped_images.is_empty() {
+            self.insert_dropped_images(dropped_images, ctx);
         }
     }
 }

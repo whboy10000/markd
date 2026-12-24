@@ -1683,15 +1683,15 @@ fn toolbar_button_boxes_are_centered() {
         "宽窗口里开始页盒子组应居中，实际中心 {start_center}"
     );
 
-    // 插入页 18 个盒子（4 个图表入口已迁到图表页，新增「标签」「表情」占位、「元数据」与「活表」），1280 宽下仍应居中。
+    // 插入页 19 个盒子（新增「块引用」在超链接与锚点之间），1280 宽下仍应居中。
     app.toolbar_tab = ToolbarTab::Insert;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let insert_rects = box_rects(&shapes);
     assert_bottom_gap(&insert_rects, "插入页");
     assert_eq!(
         insert_rects.len(),
-        18,
-        "插入页应有 18 个盒子，实际 {}",
+        19,
+        "插入页应有 19 个盒子，实际 {}",
         insert_rects.len()
     );
     let insert_center = center(&insert_rects);
@@ -1735,15 +1735,15 @@ fn toolbar_button_boxes_are_centered() {
         "高级页盒子组也应居中，实际中心 {advanced_center}"
     );
 
-    // 工具页：两个导出 + 图片上云 + 两个比对占位 + 查找和替换 + 简繁/中英切换 + 出版排版/A4打印视图 + 文档加密，共 11 个盒子。
+    // 工具页：两个导出 + 图片上云 + 图片瘦身 + Base64 内联 + 链接检查 + 两个比对占位 + 查找和替换 + 简繁/中英切换 + 出版排版/A4打印视图 + 文档加密，共 14 个盒子。
     app.toolbar_tab = ToolbarTab::Tools;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let tools_rects = box_rects(&shapes);
     assert_bottom_gap(&tools_rects, "工具页");
     assert_eq!(
         tools_rects.len(),
-        11,
-        "工具页应有 11 个盒子，实际 {}",
+        14,
+        "工具页应有 14 个盒子，实际 {}",
         tools_rects.len()
     );
     let tools_center = center(&tools_rects);
@@ -3667,4 +3667,541 @@ fn toolbar_view_margin_button_opens_popup_and_applies_presets() {
     click(&ctx, &mut app, &mut frame, reset);
     assert_eq!(app.config.editor_margin_left, None);
     assert_eq!(app.config.editor_margin_right, None);
+}
+
+/// 「视图 → 缩略图」：按钮紧挨「边距」，两者收在同一个与左侧大字盒同款的
+/// 胶囊里；点击切换 `Config.show_minimap` 并同步到编辑器，连续点击可开/关。
+#[test]
+fn toolbar_view_minimap_button_sits_beside_margin_in_same_capsule() {
+    fn toolbar_label(shapes: &[egui::epaint::ClippedShape], label: &str) -> egui::Pos2 {
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    let p = t.pos + t.galley.rect.center().to_vec2();
+                    (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("视图页应有「{label}」按钮"))
+    }
+    fn click(ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2) {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            let _ = run_real_frame_stable_ext(ctx, app, frame, ev);
+        }
+        let _ = run_real_frame_stable_ext(ctx, app, frame, vec![]);
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.new_document();
+    app.config.show_toolbar = true;
+    app.toolbar_tab = ToolbarTab::View;
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    let margin = toolbar_label(&shapes, "边距");
+    let minimap = toolbar_label(&shapes, "缩略图");
+    // 两个按钮紧挨着、同一行：文字中心距正好是盒子宽 + 组内间距。
+    assert!(
+        (minimap.x - margin.x - (TOOLBOX_WIDTH + TOOL_GROUP_INNER_GAP)).abs() < 2.0,
+        "缩略图应紧挨在边距右侧：margin={margin:?} minimap={minimap:?}"
+    );
+    assert!((minimap.y - margin.y).abs() < 0.5, "缩略图与边距应在同一行");
+
+    // 视图页应有且仅有两个同款胶囊：左侧 5 个（模式 + 全屏），右侧 4 个（边距 + 缩略图 + 状态栏 + 滚动同步）。
+    let capsules: Vec<egui::Rect> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if r.corner_radius.nw == TOOL_GROUP_RADIUS
+                    && (r.rect.height() - (TOOLBOX_HEIGHT + 2.0 * TOOL_GROUP_PAD_Y)).abs() < 0.5
+                    && r.rect.min.y > TITLEBAR_HEIGHT
+                    && r.rect.bottom() <= TITLEBAR_HEIGHT + TOOLBAR_HEIGHT =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(capsules.len(), 2, "视图页应分为两个分组胶囊：{capsules:?}");
+    let left_cap = capsules
+        .iter()
+        .find(|r| (r.width() - (5.0 * TOOLBOX_WIDTH + 4.0 * TOOL_GROUP_INNER_GAP + 2.0 * TOOL_GROUP_PAD_X)).abs() < 1.0)
+        .expect("左侧胶囊应包住 5 个盒子");
+    let statusbar = toolbar_label(&shapes, "状态栏");
+    let scroll_sync = toolbar_label(&shapes, "滚动同步");
+    assert!(
+        (statusbar.x - minimap.x - (TOOLBOX_WIDTH + TOOL_GROUP_INNER_GAP)).abs() < 2.0,
+        "状态栏应紧挨在缩略图右侧：minimap={minimap:?} statusbar={statusbar:?}"
+    );
+    assert!((statusbar.y - minimap.y).abs() < 0.5, "状态栏与缩略图应在同一行");
+    assert!(
+        (scroll_sync.x - statusbar.x - (TOOLBOX_WIDTH + TOOL_GROUP_INNER_GAP)).abs() < 2.0,
+        "滚动同步应紧挨在状态栏右侧：statusbar={statusbar:?} scroll_sync={scroll_sync:?}"
+    );
+    assert!((scroll_sync.y - statusbar.y).abs() < 0.5, "滚动同步与状态栏应在同一行");
+    let right_cap = capsules
+        .iter()
+        .find(|r| (r.width() - (4.0 * TOOLBOX_WIDTH + 3.0 * TOOL_GROUP_INNER_GAP + 2.0 * TOOL_GROUP_PAD_X)).abs() < 1.0)
+        .expect("右侧胶囊应包住 4 个盒子（边距 + 缩略图 + 状态栏 + 滚动同步）");
+    assert!(left_cap.right() < right_cap.left(), "左右两组胶囊不能重叠");
+    assert!(
+        right_cap.left() < margin.x
+            && minimap.x < right_cap.right()
+            && statusbar.x < right_cap.right()
+            && scroll_sync.x < right_cap.right(),
+        "边距、缩略图、状态栏与滚动同步都应落在右侧同一个胶囊里：cap={right_cap:?} margin={margin:?} minimap={minimap:?} statusbar={statusbar:?} scroll_sync={scroll_sync:?}"
+    );
+
+    click(&ctx, &mut app, &mut frame, minimap);
+    assert!(app.config.show_minimap, "点击缩略图应开启配置项");
+    assert!(app.editor.show_minimap, "开启后编辑器应显示缩略图");
+    assert!(app.status.contains("缩略图"), "状态栏应提示缩略图已开启");
+
+    click(&ctx, &mut app, &mut frame, minimap);
+    assert!(!app.config.show_minimap, "再次点击应关闭缩略图");
+    assert!(!app.editor.show_minimap);
+}
+
+/// 「视图 → 滚动同步」：默认保持同步；点击按钮弹出两个选项，
+/// 点「保持不同步」写入配置并提示，再点「保持同步」恢复默认；
+/// 弹层只属于视图页，切换选项卡时自动收起。
+#[test]
+fn toolbar_view_scroll_sync_popup_defaults_to_synced_and_switches() {
+    fn find_text(shapes: &[egui::epaint::ClippedShape], label: &str) -> egui::Pos2 {
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("应显示「{label}」"))
+    }
+    fn click(ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2) {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            let _ = run_real_frame_stable_ext(ctx, app, frame, ev);
+        }
+        let _ = run_real_frame_stable_ext(ctx, app, frame, vec![]);
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.new_document();
+    app.config.show_toolbar = true;
+    app.toolbar_tab = ToolbarTab::View;
+    let mut frame = eframe::Frame::_new_kittest();
+
+    assert!(app.config.scroll_sync, "默认应保持同步");
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let sync_btn = find_text(&shapes, "滚动同步");
+    click(&ctx, &mut app, &mut frame, sync_btn);
+    assert!(app.scroll_sync_popup.is_some(), "点击滚动同步应打开双选项面板");
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(find_text(&shapes, "保持同步").y > 0.0);
+    assert!(find_text(&shapes, "保持不同步").y > 0.0);
+    assert!(
+        shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == "当前：保持同步")),
+        "默认选中项应显示为保持同步"
+    );
+
+    let off = find_text(&shapes, "保持不同步");
+    click(&ctx, &mut app, &mut frame, off);
+    assert!(!app.config.scroll_sync, "点保持不同步应关闭同步");
+    assert!(app.scroll_sync_popup.is_none(), "选择后面板应收起");
+    assert!(app.status.contains("保持不同步"), "状态栏应提示已保持不同步");
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let sync_btn = find_text(&shapes, "滚动同步");
+    click(&ctx, &mut app, &mut frame, sync_btn);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == "当前：保持不同步")),
+        "重新打开面板应显示当前为保持不同步"
+    );
+    let on = find_text(&shapes, "保持同步");
+    click(&ctx, &mut app, &mut frame, on);
+    assert!(app.config.scroll_sync, "点保持同步应恢复默认");
+    assert!(app.scroll_sync_popup.is_none());
+    assert!(app.status.contains("保持同步"));
+
+    // 打开面板后切到别的选项卡：弹层必须收起，不能悬在新选项卡上。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let sync_btn = find_text(&shapes, "滚动同步");
+    click(&ctx, &mut app, &mut frame, sync_btn);
+    assert!(app.scroll_sync_popup.is_some());
+    app.toolbar_tab = ToolbarTab::Start;
+    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(app.scroll_sync_popup.is_none(), "切换选项卡后滚动同步面板应收起");
+}
+
+/// 缩略图面板：点击 / 拖动右侧面板直接跳转正文偏移，且不穿透触发空白点击或改活动块；
+/// 源码模式下同样显示并可通过缩略图跳转。
+#[test]
+fn editor_minimap_click_and_drag_jump_scroll_without_blank_click() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    let mut src = String::new();
+    for i in 0..300 {
+        src.push_str(&format!("- 条目 {i}：用于验证右侧文档缩略图的点击与拖动跳转。\n"));
+    }
+    app.doc = Document::new(&src, None);
+    app.outline = app.doc.outline();
+    app.config.show_minimap = true;
+    app.editor.active = 0;
+    let blocks_before = app.doc.blocks.len();
+    let source_before = app.doc.source();
+    let mut frame = eframe::Frame::_new_kittest();
+    let away = egui::pos2(350.0, 420.0);
+    for _ in 0..4 {
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(away)],
+        );
+    }
+    let panel = app
+        .editor
+        .last_minimap_rect
+        .expect("开启缩略图后应在编辑区右侧画出面板");
+    assert!(
+        panel.right() > 1200.0 && panel.width() <= 62.5 && panel.height() > 300.0,
+        "缩略图应贴在编辑区右侧且足够高：{panel:?}"
+    );
+    assert_eq!(app.editor.scroll_offset, 0.0, "初始在文档顶部");
+
+    // 点击面板下方 → 视口跳到文档后段，且不穿透成正文空白点击 / 不移动活动块。
+    let low = egui::pos2(panel.center().x, panel.top() + panel.height() * 0.82);
+    for ev in [
+        vec![egui::Event::PointerMoved(low)],
+        vec![egui::Event::PointerMoved(low), pointer_button(low, true)],
+        vec![egui::Event::PointerMoved(low), pointer_button(low, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(away)],
+    );
+    let after_click = app.editor.scroll_offset;
+    assert!(
+        after_click > 400.0,
+        "点击缩略图下方应跳转到后段，实际偏移 {after_click}"
+    );
+    assert_eq!(app.editor.active, 0, "点击缩略图不穿透到正文、不改变活动块");
+    assert_eq!(app.doc.blocks.len(), blocks_before, "缩略图点击不应插入块");
+    assert_eq!(app.doc.source(), source_before, "缩略图点击不应改动文档");
+
+    // 按住面板上部拖动到下部 → 偏移继续跟着变大。
+    let high = egui::pos2(panel.center().x, panel.top() + panel.height() * 0.22);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(high), pointer_button(high, true)],
+    );
+    for frac in [0.35, 0.55, 0.78, 0.9] {
+        let p = egui::pos2(panel.center().x, panel.top() + panel.height() * frac);
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(p)],
+        );
+    }
+    let end = egui::pos2(panel.center().x, panel.top() + panel.height() * 0.9);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![
+            egui::Event::PointerMoved(end),
+            pointer_button(end, false),
+            egui::Event::PointerMoved(away),
+        ],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(away)],
+    );
+    let after_drag = app.editor.scroll_offset;
+    assert!(
+        after_drag > after_click + 100.0,
+        "向下拖动缩略图应继续跳到更后面：click={after_click} drag={after_drag}"
+    );
+    assert_eq!(app.editor.active, 0, "拖动缩略图不改变活动块");
+
+    // 源码模式：缩略图同样显示，点击可跳转。
+    app.config.source_mode = true;
+    app.config.show_minimap = true;
+    for _ in 0..4 {
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::PointerMoved(away)],
+        );
+    }
+    let source_panel = app
+        .editor
+        .last_minimap_rect
+        .expect("源码模式也应画出缩略图面板");
+    let top = egui::pos2(source_panel.center().x, source_panel.top() + 12.0);
+    for ev in [
+        vec![egui::Event::PointerMoved(top)],
+        vec![egui::Event::PointerMoved(top), pointer_button(top, true)],
+        vec![egui::Event::PointerMoved(top), pointer_button(top, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(away)],
+    );
+    assert!(
+        app.editor.scroll_offset < after_drag,
+        "源码模式下点击缩略图顶部应回到文档前段：before={after_drag} after={}",
+        app.editor.scroll_offset
+    );
+}
+
+/// 「视图 → 状态栏」：默认显示底部状态栏，并展示光标行列与当前文件编码；
+/// 点击工具条按钮隐藏状态栏，再点恢复。
+#[test]
+fn toolbar_statusbar_toggles_bottom_bar_with_cursor_and_encoding() {
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str, bottom_only: bool) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                let ok = if bottom_only {
+                    p.y > 700.0
+                } else {
+                    p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT
+                };
+                ok.then_some(p)
+            }
+            _ => None,
+        })
+    }
+    fn click(ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2) {
+        for ev in [
+            vec![egui::Event::PointerMoved(p)],
+            vec![pointer_button(p, true)],
+            vec![pointer_button(p, false)],
+        ] {
+            let _ = run_real_frame_stable_ext(ctx, app, frame, ev);
+        }
+        let _ = run_real_frame_stable_ext(ctx, app, frame, vec![]);
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.new_document();
+    app.config.show_toolbar = true;
+    app.toolbar_tab = ToolbarTab::View;
+    app.doc = Document::new("第一行\n第二行", None);
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    // 光标放在第二行「第」后面：0 基字符下标 5（第一行 3 字 + 换行 + 1 字）。
+    app.editor.last_cursor = 5;
+    app.editor.caret_req = Some((0, 5));
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    assert!(app.config.show_statusbar, "状态栏默认应显示");
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        label_pos(&shapes, "UTF-8", true).is_some(),
+        "状态栏应显示当前文件编码 UTF-8"
+    );
+    assert!(
+        label_pos(&shapes, "行 2，列 2", true).is_some(),
+        "状态栏应显示光标行列位置「行 2，列 2」，实际 cursor=({}, {})，底部文字={:?}",
+        app.editor.cursor_line,
+        app.editor.cursor_col,
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.pos.y > 700.0 => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    );
+    let status_btn = label_pos(&shapes, "状态栏", false).expect("视图页应有「状态栏」按钮");
+
+    click(&ctx, &mut app, &mut frame, status_btn);
+    assert!(!app.config.show_statusbar, "点击应关闭状态栏显示");
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        label_pos(&shapes, "UTF-8", true).is_none()
+            && label_pos(&shapes, "行 2，列 2", true).is_none()
+            && label_pos(&shapes, "源码", true).is_none(),
+        "关闭后底部状态栏应整体隐藏"
+    );
+    // 按钮仍在视图工具条原位，可再次点开。
+    let status_btn = label_pos(&shapes, "状态栏", false).expect("状态栏隐藏后按钮仍应在工具条里");
+    click(&ctx, &mut app, &mut frame, status_btn);
+    assert!(app.config.show_statusbar, "再次点击应恢复状态栏");
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        label_pos(&shapes, "UTF-8", true).is_some()
+            && label_pos(&shapes, "行 2，列 2", true).is_some(),
+        "恢复后状态栏应重新显示编码与光标行列"
+    );
+
+    // 源码模式：整篇一个 TextEdit，状态栏按全文行首表计算行列。
+    app.config.source_mode = true;
+    app.doc = Document::new("a\nbb\nccc", None);
+    let tab_key = app.tabs[app.active].uid;
+    let te_id = egui::Id::unique(("source_editor", tab_key));
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    ctx.memory_mut(|m| m.request_focus(te_id));
+    let mut ts = egui::TextEdit::load_state(&ctx, te_id).unwrap_or_default();
+    ts.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+        egui::text::CCursor::new(4),
+    )));
+    ts.store(&ctx, te_id);
+    for _ in 0..8 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let stored_cursor = egui::TextEdit::load_state(&ctx, te_id)
+        .and_then(|ts| ts.cursor.char_range())
+        .map(|r| r.primary.index.0);
+    assert!(
+        label_pos(&shapes, "行 2，列 3", true).is_some(),
+        "源码模式状态栏应显示光标行列「行 2，列 3」，实际 cursor=({}, {}) te_cursor={:?} focused={:?}",
+        app.editor.cursor_line,
+        app.editor.cursor_col,
+        stored_cursor,
+        ctx.memory(|m| m.focused())
+    );
+}
+
+#[test]
+fn embed_dialog_indexes_current_doc_and_inserts_embed_card() {
+    use crate::embed::EmbedKind;
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Insert;
+    app.doc = Document::open("# 概览\n\n## 架构\n\n这里是架构正文。\n".to_string(), None);
+    app.editor = EditorState::default();
+    app.outline = app.doc.outline();
+    let mut frame = eframe::Frame::_new_kittest();
+
+    app.open_embed_dialog();
+    assert!(app.embed_dialog.open);
+    let docs = app.embed_index.docs.clone();
+    assert!(!docs.is_empty(), "当前文档应进入块引用索引");
+    let heading = docs[0]
+        .items
+        .iter()
+        .find(|it| it.kind == EmbedKind::Heading && it.name.contains("架构"))
+        .unwrap_or_else(|| panic!("应枚举出「架构」标题章节：docs={} items={:?}", docs.len(), docs[0].items.iter().map(|i| (i.kind, i.name.clone(), i.id.clone())).collect::<Vec<_>>()));
+    assert_eq!(heading.syntax, "![[概览#架构]]");
+    assert!(
+        heading.blocks.iter().any(|b| b.plain().contains("这里是架构正文")),
+        "标题章节预览正文应包含章节正文"
+    );
+    assert!(
+        !heading.blocks.iter().any(|b| b.plain().trim() == "架构"),
+        "标题章节预览正文不应再包含标题自身"
+    );
+
+    // 弹窗真实跑一帧（搜索框、筛选、列表、预览、语法条、底部按钮都绘制）。
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(app.embed_dialog.open, "弹窗应保持打开等待确认");
+
+    // 在当前标题块后插入块引用；渲染层跑一帧不崩。
+    app.insert_embed_syntax(&heading.syntax);
+    assert!(!app.embed_dialog.open);
+    assert!(app.doc.source().contains("![[概览#架构]]"));
+    let embed_idx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| b.source().trim() == "![[概览#架构]]")
+        .expect("块引用应作为独立块插入");
+    app.embed_index_dirty = false;
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    // 卡片删除动作：整块移除。
+    app.remove_embed_block(embed_idx);
+    assert!(
+        !app.doc.source().contains("![[概览#架构]]"),
+        "删除卡片后源码里不应再保留块引用语法"
+    );
+
+    // 索引里能按文档名 + 标题查到位置（「查看来源」依赖它）。
+    app.refresh_embed_index();
+    assert!(
+        app.embed_index.locations.contains_key("概览#架构"),
+        "标题引用应登记到 locations"
+    );
+
+    // 空段落上插入：直接替换空段落而不留下多余空行。
+    app.doc = Document::open(String::new(), None);
+    app.editor = EditorState::default();
+    app.insert_embed_syntax(&heading.syntax);
+    assert_eq!(app.doc.source().trim(), "![[概览#架构]]");
+}
+
+#[test]
+fn toolbar_insert_embed_button_sits_between_link_and_anchor_and_opens_picker() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Insert;
+    app.doc = Document::open("# 概览\n\n## 架构\n\n正文。\n".to_string(), None);
+    let mut frame = eframe::Frame::_new_kittest();
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let mut rects: Vec<egui::Rect> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if (r.rect.width() - TOOLBOX_WIDTH).abs() < 0.5
+                    && (r.rect.height() - TOOLBOX_HEIGHT).abs() < 0.5 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    rects.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    assert_eq!(rects.len(), 19, "插入页含块引用共 19 个工具盒");
+    // 顺序：图片(0) / 超链接(1) / 块引用(2) / 锚点(3) …
+    let p = rects[2].center();
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(p)]);
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![pointer_button(p, true)]);
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![pointer_button(p, false)]);
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(app.embed_dialog.open, "点击「块引用」应打开块引用选择弹窗");
 }

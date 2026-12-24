@@ -60,7 +60,14 @@ pub fn insert_rendered_block(doc: &mut Document, state: &mut EditorState, markdo
     let n = crate::ast::parse(markdown).len().max(1);
     doc.insert_block_after(idx, markdown);
     doc.insert_block_after(idx + n, "");
+    // 同步已有「完整高度空段落」集合的下标：这次在 idx+1 之后一共插了 n+1 块。
+    for _ in 0..=n {
+        state.note_block_inserted(idx + 1);
+    }
     state.active = idx + n + 1;
+    // 新补的空段落就是马上要落字的编辑位：按完整段落高度预留，避免第一次输入时
+    // 块高从紧凑空行跳成整行，把下方原有内容整片顶下去。
+    state.enter_blanks.insert(state.active);
     state.focus_req = Some(state.active);
     state.scroll_req = Some(state.active);
     state.scroll_top = false;
@@ -579,6 +586,11 @@ pub fn insert_paragraph(doc: &mut Document, state: &mut EditorState, above: bool
         idx + 1
     };
     state.note_block_inserted(at);
+    // 右键「在上方/下方插入段落」得到的空段落是给用户直接落字用的：
+    // 必须从插入那一帧起就按完整段落高度 + 段落外边距排版，和落字后的
+    // Paragraph 完全同高。否则先按普通分隔空行的紧凑 9px 占位，光标/行高亮
+    // 贴着上下文字，一打字块高从 9px 跳到整行，下方标题/正文整片被顶下去。
+    state.enter_blanks.insert(at);
     state.active = at;
     state.focus_req = Some(at);
     state.scroll_req = Some(at);

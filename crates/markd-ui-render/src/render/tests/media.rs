@@ -19,44 +19,52 @@ fn image_preview_is_capped_to_viewport() {
     let mut images = ImageCache::new();
     let mut actions: Vec<Action> = Vec::new();
     let mut heights = [0.0f32; 2];
-    let mut out = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(screen),
-            ..Default::default()
-        },
-        |root| {
-            egui::CentralPanel::default().show(root, |ui| {
-                let c = ui.ctx().clone();
-                let mut env = RenderEnv {
-                    theme: &theme,
-                    ctx: &c,
-                    images: &mut images,
-                    base_dir: Some(&dir),
-                    outline: &outline,
-                    actions: &mut actions,
-                    max_width: 700.0,
-                    cross_sel: None,
-                    folded: &folded,
-                    group_tab: 0,
-                    code_wrap: false,
-                    quote_first: true,
-                    quote_last: true,
-                };
-                for (i, url) in ["tall.png", "small.png"].iter().enumerate() {
-                    let block = Block::Paragraph {
-                        content: vec![Inline::Image {
-                            alt: "图".to_string(),
-                            url: url.to_string(),
-                            width: None,
-                        }],
-                        source: format!("![图]({url})").into(),
+    // 本地图片改为后台线程异步解码：首帧先画骨架占位框，等后台解码完成后
+    // 再重排一次，拿到真实高度。这里循环跑帧直到两张图都就绪（最多 2 秒）。
+    for _ in 0..200 {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let c = ui.ctx().clone();
+                    let mut env = RenderEnv {
+                        theme: &theme,
+                        ctx: &c,
+                        images: &mut images,
+                        base_dir: Some(&dir),
+                        outline: &outline,
+                        actions: &mut actions,
+                        max_width: 700.0,
+                        cross_sel: None,
+                        folded: &folded,
+                        group_tab: 0,
+                        code_wrap: false,
+                        quote_first: true,
+                        quote_last: true,
                     };
-                    heights[i] = render_block(ui, i, &block, &mut env, false).rect.height();
-                }
-            });
-        },
-    );
-    out.textures_delta.clear();
+                    for (i, url) in ["tall.png", "small.png"].iter().enumerate() {
+                        let block = Block::Paragraph {
+                            content: vec![Inline::Image {
+                                alt: "图".to_string(),
+                                url: url.to_string(),
+                                width: None,
+                            }],
+                            source: format!("![图]({url})").into(),
+                        };
+                        heights[i] = render_block(ui, i, &block, &mut env, false).rect.height();
+                    }
+                });
+            },
+        );
+        out.textures_delta.clear();
+        if heights[0] > 300.0 && (heights[1] - 40.0).abs() < 1.5 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     assert!(heights[0] > 300.0, "大图应有一定高度：{}", heights[0]);
     assert!(
         heights[0] <= 361.0,

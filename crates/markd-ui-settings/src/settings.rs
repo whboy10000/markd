@@ -6264,6 +6264,63 @@ impl Settings {
                 section(
                     ui,
                     theme,
+                    "压缩与优化",
+                    "所有压缩都在后台线程执行，不阻塞编辑；只有结果确实更小才替换，解不开的图和 SVG / 动图会原样保留。",
+                );
+                changed |= setting_group(ui, theme, |ui| {
+                    let mut group_changed = false;
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "插入图片时后台压缩",
+                        "复制到资源目录后，后台无损重压 PNG、剥离 JPEG 的 EXIF 等元数据（只动副本，不改原图）。",
+                        focus,
+                        &mut cfg.image_compress_on_insert,
+                    );
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "上传图床前自动优化",
+                        "上传前在后台压缩并清理元数据，遇到 429 限流或网络波动会自动退避重试。",
+                        focus,
+                        &mut cfg.image_upload_optimize,
+                    );
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "后台检测外链失效",
+                        "定期检查文档里的 http(s) 图片链接（404 等失效链接会在预览里标红）；也可在工具条点「链接检查」手动扫描。",
+                        focus,
+                        &mut cfg.image_link_check,
+                    );
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "上传前转 WebP",
+                        "在「上传前自动优化」开启时生效：优先转成有损 WebP，只有比原格式更小时才采用并自动改远端扩展名。",
+                        focus,
+                        &mut cfg.image_upload_webp,
+                    );
+                    group_changed |= row(
+                        ui,
+                        theme,
+                        "WebP 质量",
+                        "上传转 WebP 与一键「图片瘦身」共用。80–85 肉眼几乎无损；越高越清晰、体积越大。",
+                        focus,
+                        |ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut cfg.image_webp_quality)
+                                    .range(40..=95)
+                                    .suffix(" %"),
+                            )
+                            .changed()
+                        },
+                    );
+                    group_changed
+                });
+                section(
+                    ui,
+                    theme,
                     "图床",
                     "云端/共存模式下，新插入的图片上传后写公网 URL；上传失败自动退回本地链接。",
                 );
@@ -6661,7 +6718,12 @@ impl Settings {
                             }
                             Some(Ok(Err(e))) => {
                                 self.host_test = None;
-                                self.host_test_status = format!("上传失败：{e}");
+                                self.host_test_status =
+                                    if crate::image_host::is_offline_upload_error(&e) {
+                                        e
+                                    } else {
+                                        format!("上传失败：{e}")
+                                    };
                             }
                             Some(Err(std::sync::mpsc::TryRecvError::Empty)) => {
                                 ui.ctx()

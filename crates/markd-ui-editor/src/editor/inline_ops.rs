@@ -1208,15 +1208,23 @@ pub fn replace_image_url(doc: &mut Document, old: &str, new: &str) -> bool {
     if old == new {
         return false;
     }
+    // 同一个 URL 可能在文档里被引用多次（例如同一张图贴了两处）：
+    // 先收集所有包含旧地址的块，再统一记录一次撤销并替换，避免只换第一处。
+    let mut hits: Vec<(usize, String)> = Vec::new();
     for i in 0..doc.blocks.len() {
-        let src = doc.blocks[i].source().to_string();
+        let src = doc.blocks[i].source();
         if src.contains(old) {
-            doc.record();
-            doc.edit_block(i, &src.replace(old, new));
-            return true;
+            hits.push((i, src.replace(old, new)));
         }
     }
-    false
+    if hits.is_empty() {
+        return false;
+    }
+    doc.record();
+    for (i, src) in hits {
+        doc.edit_block(i, &src);
+    }
+    true
 }
 
 /// 工具栏「标签」刚插入的一枚 `#内容` 的信息：弹窗定位与改色都按它来。

@@ -563,6 +563,184 @@ pub fn upload(cfg: &ImageHostConfig, original_name: &str, bytes: &[u8]) -> Resul
     }
 }
 
+/// 判断上传失败是否值得退避重试：只重试限流、超时、5xx 和网络层失败，
+/// 配置错误（401/403/404、桶名写错、校验失败）重试多少次都没用，直接返回。
+fn is_retryable_upload_error(msg: &str) -> bool {
+    if let Some(code) = http_status_in(msg) {
+        return code == 408 || code == 425 || code == 429 || (500..600).contains(&code);
+    }
+    let lower = msg.to_ascii_lowercase();
+    is_network_upload_error(msg)
+        || lower.contains("temporarily")
+        || lower.contains("rate limit")
+}
+
+/// 从错误文案里提取 `HTTP <code>` 状态码（有的话）。
+fn http_status_in(msg: &str) -> Option<u16> {
+    let pos = msg.find("HTTP ")?;
+    let digits: String = msg[pos + 5..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse::<u16>().ok()
+}
+
+/// 是否是「根本没连上服务器」一类的网络层错误（区别于已经拿到 HTTP 状态码的服务端错误）。
+fn is_network_upload_error(msg: &str) -> bool {
+    if http_status_in(msg).is_some() {
+        return false;
+    }
+    let lower = msg.to_ascii_lowercase();
+    msg.contains("网络请求失败")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("connection")
+        || lower.contains("network")
+        || lower.contains("dns")
+        || lower.contains("resolve")
+        || lower.contains("unreachable")
+        || lower.contains("temporarily")
+        || lower.contains("rate limit")
+}
+
+/// 无网络（或探测不到可用网络）时返回给用户的文案；应用层用
+/// [`is_offline_upload_error`] 判断，避免再套一层「图片上传失败」变成重复提示。
+pub fn offline_upload_message(detail: &str) -> String {
+    let detail = detail.trim();
+    if detail.is_empty() {
+        "当前无网络连接，图片上传已取消（已保留本地图片）。请检查网络连接后重试。".to_string()
+    } else {
+        format!(
+            "当前无网络连接，图片上传已取消（已保留本地图片）。请检查网络连接后重试（{detail}）。"
+        )
+    }
+}
+
+/// 上传失败文案是否属于「无网络」类，方便 UI 直接展示精简后的可操作提示。
+pub fn is_offline_upload_error(msg: &str) -> bool {
+    msg.starts_with("当前无网络连接")
+}
+
+/// 探测本机是否还有可用网络：依次尝试连接几个公共 DNS/HTTPS 地址，
+/// 任意一个能建立 TCP 连接就认为有网。用短超时避免断网时界面等待过久。
+pub fn network_available() -> bool {
+    const TARGETS: &[([u8; 4], u16)] = &[
+        ([223, 5, 5, 5], 443),
+        ([223, 6, 6, 6], 443),
+        ([114, 114, 114, 114], 53),
+        ([1, 1, 1, 1], 443),
+    ];
+    let addrs: Vec<std::net::SocketAddr> = TARGETS
+        .iter()
+        .map(|(ip, port)| std::net::SocketAddr::from((*ip, *port)))
+        .collect();
+    probe_network_addresses(&addrs, std::time::Duration::from_millis(600))
+}
+
+fn probe_network_addresses(
+    addrs: &[std::net::SocketAddr],
+    timeout: std::time::Duration,
+) -> bool {
+    addrs
+        .iter()
+        .any(|addr| std::net::TcpStream::connect_timeout(addr, timeout).is_ok())
+}
+
+/// 带退避重试的执行器：最多 `max_attempts` 次，仅对 `is_retryable_upload_error`
+/// 认定的暂时性错误重试；`sleep` 抽出来供测试注入零等待。
+#[cfg(test)]
+fn with_upload_retry<T>(
+    mut attempt: impl FnMut() -> Result<T, String>,
+    max_attempts: usize,
+    base_delay_ms: u64,
+    mut sleep: impl FnMut(u64),
+) -> Result<T, String> {
+    let max_attempts = max_attempts.max(1);
+    let mut last = String::new();
+    for i in 0..max_attempts {
+        match attempt() {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                let retryable = is_retryable_upload_error(&e);
+                last = e;
+                if !retryable || i + 1 >= max_attempts {
+                    return Err(last);
+                }
+                // 指数退避：400ms、800ms；429 限流或弱网时给服务端一点恢复时间。
+                let delay = base_delay_ms.saturating_mul(1u64 << i.min(4));
+                sleep(delay);
+            }
+        }
+    }
+    Err(last)
+}
+
+/// 带网络探测的上传重试：
+/// - 重试前先快速探测是否有网；断网直接返回 [`offline_upload_message`]，不白等网络超时；
+/// - 有网时遇到 429 / 5xx / 超时 / 连接中断按指数退避自动重传（最多 5 次，约 10.6 秒窗口）；
+/// - 重传途中发现网络断开（探测不到网络）也立刻停止并给出无网络提示；
+/// - 配置类错误（401/403/400 等）不重试，直接返回。
+fn with_upload_retry_online<T>(
+    mut attempt: impl FnMut() -> Result<T, String>,
+    max_attempts: usize,
+    base_delay_ms: u64,
+    max_delay_ms: u64,
+    mut sleep: impl FnMut(u64),
+    mut online: impl FnMut() -> bool,
+) -> Result<T, String> {
+    let max_attempts = max_attempts.max(1);
+    if !online() {
+        return Err(offline_upload_message(""));
+    }
+    let mut last = String::new();
+    for i in 0..max_attempts {
+        match attempt() {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                let retryable = is_retryable_upload_error(&e);
+                last = e;
+                if !retryable {
+                    return Err(last);
+                }
+                // 网络层失败时先探一下网络：真断网了就没必要一轮轮空等退避。
+                if is_network_upload_error(&last) && !online() {
+                    return Err(offline_upload_message(&last));
+                }
+                if i + 1 >= max_attempts {
+                    return Err(format!("已自动重试 {} 次仍失败：{}", i + 1, last));
+                }
+                // 指数退避：800ms、1.6s、3.2s、5s（封顶），给弱网/限流一点恢复时间。
+                let delay = base_delay_ms
+                    .saturating_mul(1u64 << i.min(4))
+                    .min(max_delay_ms);
+                sleep(delay);
+            }
+        }
+    }
+    Err(last)
+}
+
+/// 上传图片并在遇到 429 / 5xx / 网络波动时自动退避重试。
+///
+/// 正式上传入口：先探测网络（断网立即失败并提示用户），有网时最多重试 5 次
+/// （退避 800ms、1.6s、3.2s、5s）；重传过程中断网也会提前停止并返回无网络提示。
+/// 应用层所有图床上传（单张插入、右键重传、批量上云、测试上传）都应走这个入口，
+/// 直接调用 [`upload`] 不会重试。
+pub fn upload_with_retry(
+    cfg: &ImageHostConfig,
+    original_name: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    with_upload_retry_online(
+        || upload(cfg, original_name, bytes),
+        5,
+        800,
+        5_000,
+        |ms| std::thread::sleep(std::time::Duration::from_millis(ms)),
+        network_available,
+    )
+}
+
 /// 远端文件名：模板写了 `{filename}` 就用清理过的原名（日期与随机数由模板负责），
 /// 否则加毫秒时间戳前缀避免同名覆盖。
 fn remote_name_for(cfg: &ImageHostConfig, original: &str) -> String {
@@ -627,7 +805,7 @@ pub fn test_upload(cfg: &ImageHostConfig) -> Result<String, String> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    upload(cfg, &format!("markd-selftest-{stamp}.png"), TEST_PNG)
+    upload_with_retry(cfg, &format!("markd-selftest-{stamp}.png"), TEST_PNG)
 }
 
 /// 判断图片地址是否是 http(s) 远程地址（否则按本地文件处理）。
@@ -2465,6 +2643,79 @@ fn cos_error(status: u16, body: &str) -> String {
 
 /// 下载远程图片的原始字节；「上传覆盖」需要把云端图片重新交给图床上传。
 /// 在后台线程里调用，不要直接放到 UI 线程。
+/// 外部图片链接的健康检查结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImageLinkCheck {
+    /// 返回 2xx，链接可用。
+    Ok(u16),
+    /// 返回 4xx/5xx 或网络不可达。
+    Broken { status: Option<u16>, reason: String },
+}
+
+impl ImageLinkCheck {
+    pub fn is_broken(&self) -> bool {
+        matches!(self, ImageLinkCheck::Broken { .. })
+    }
+
+    /// 给菜单/徽标用的短说明，如「HTTP 404」「无法连接」。
+    pub fn label(&self) -> String {
+        match self {
+            ImageLinkCheck::Ok(code) => format!("HTTP {code}"),
+            ImageLinkCheck::Broken { reason, .. } => reason.clone(),
+        }
+    }
+}
+
+/// 检测一个外部图片链接是否可访问：先发 HEAD（省流量），服务器不支持 HEAD
+/// （405/501）时退回 GET 只读响应头。在后台线程里调用，不要卡住 UI。
+pub fn check_remote_image_link(url: &str) -> ImageLinkCheck {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(12)))
+        .build()
+        .into();
+    let mut status = match agent
+        .head(url)
+        .header("User-Agent", "markd-image-link-check/1.0")
+        .call()
+    {
+        Ok(resp) => Some(resp.status().as_u16()),
+        Err(ureq::Error::StatusCode(code)) => Some(code),
+        Err(e) => {
+            return ImageLinkCheck::Broken {
+                status: None,
+                reason: format!("无法连接：{e}"),
+            };
+        }
+    };
+    if matches!(status, Some(405) | Some(501)) {
+        status = match agent
+            .get(url)
+            .header("User-Agent", "markd-image-link-check/1.0")
+            .call()
+        {
+            Ok(resp) => Some(resp.status().as_u16()),
+            Err(ureq::Error::StatusCode(code)) => Some(code),
+            Err(e) => {
+                return ImageLinkCheck::Broken {
+                    status: None,
+                    reason: format!("无法连接：{e}"),
+                };
+            }
+        };
+    }
+    match status {
+        Some(code) if (200..300).contains(&code) => ImageLinkCheck::Ok(code),
+        Some(code) => ImageLinkCheck::Broken {
+            status: Some(code),
+            reason: format!("HTTP {code}"),
+        },
+        None => ImageLinkCheck::Broken {
+            status: None,
+            reason: "没有响应状态码".to_string(),
+        },
+    }
+}
+
 pub fn fetch_remote_bytes(url: &str) -> Result<Vec<u8>, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(20)))

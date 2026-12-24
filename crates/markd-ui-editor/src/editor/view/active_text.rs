@@ -586,6 +586,8 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                                 images,
                                 base_dir,
                                 *width,
+                                crate::ast::Align::Center,
+                                None,
                                 (idx, no),
                             );
                             if let Some(w) = resized {

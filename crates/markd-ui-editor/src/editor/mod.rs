@@ -91,7 +91,8 @@ pub struct EditorState {
     /// 空行小圆点标记所在的块（最新创建的空行）。与 `active` / 光标解耦：
     /// 用回车新建空行后即使点击上一行，标记仍停在最新空行。
     pub blank_marker: Option<usize>,
-    /// 所有回车新生成的空段落下标（按完整段落行高排版）；区别于点击/文件里的分隔空行。
+    /// 所有由回车 / 右键插入段落 / 渲染块后补空段等方式新生成、供用户直接落字的
+    /// 空段落下标（按完整段落行高 + 段落外边距排版）；区别于点击/文件里的普通分隔空行。
     pub enter_blanks: std::collections::BTreeSet<usize>,
     /// 空行标记是否隐藏（由 app 从 Config.show_blank_line_marker 注入）；默认显示。
     pub blank_marker_hidden: bool,
@@ -121,6 +122,9 @@ pub struct EditorState {
     /// 靠它避开悬浮层，免得点按钮时同时把光标甩到文档末尾。
     pub pointer_guard: Option<egui::Rect>,
     pub last_cursor: usize,
+    /// 当前光标在文档中的行号 / 列号（1 起），由编辑视图每帧刷新，供底部状态栏显示。
+    pub cursor_line: usize,
+    pub cursor_col: usize,
     pub sel: Option<(usize, usize)>,
     /// 表格刚成为活动块时要聚焦的单元格：(行, 列)，用一次就清。
     pub table_focus: Option<(usize, usize)>,
@@ -187,6 +191,10 @@ pub struct EditorState {
     pub margin_left: Option<f32>,
     /// 正文右边距（pt，由 app 从 Config.editor_margin_right 注入）；`None` 表示默认自适应。
     pub margin_right: Option<f32>,
+    /// 是否显示编辑区右侧的文档缩略图（由 app 从 Config.show_minimap 注入）。
+    pub show_minimap: bool,
+    /// 文档缩略图点击/拖动后的目标滚动偏移（用一次就清）。
+    pub scroll_to_y_req: Option<f32>,
     /// 上一帧实际生效的正文左边距（编辑区左缘 → 正文左缘，pt），供边距面板展示。
     pub applied_margin_left: f32,
     /// 上一帧实际生效的正文右边距（正文右缘 → 编辑区右缘，pt），供边距面板展示。
@@ -211,6 +219,9 @@ pub struct EditorState {
     /// 「拖拽网格」用它当归属块判定基准，避免用文字带近似出假阳性。
     #[cfg(any(test, feature = "test-support"))]
     pub last_block_rects: Vec<(usize, (f32, f32, f32, f32))>,
+    /// 测试专用：上一帧文档缩略图面板的屏幕矩形（未开启或窗口过小时为 None）。
+    #[cfg(any(test, feature = "test-support"))]
+    pub last_minimap_rect: Option<egui::Rect>,
     /// 格式按钮用完选区后把光标收敛成单点：(块下标, 字符下标)，用后清零。
     /// 不然文本框里存的旧选区会让刚处理过的文字一直保持选中状态。
     pub caret_req: Option<(usize, usize)>,

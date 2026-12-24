@@ -50,6 +50,20 @@ impl Default for SourceCache {
     }
 }
 
+impl SourceCache {
+    pub(in crate::editor) fn minimap_line_count(&self) -> usize {
+        self.starts.len()
+    }
+
+    pub(in crate::editor) fn minimap_line_width(&self, idx: usize) -> f32 {
+        self.line_widths.get(idx).copied().unwrap_or(0.0)
+    }
+
+    pub(in crate::editor) fn minimap_max_width(&self) -> f32 {
+        self.content_w
+    }
+}
+
 fn width_coeff(c: char) -> f32 {
     if c.is_ascii() { 0.62 } else { 1.25 }
 }
@@ -264,6 +278,8 @@ pub(super) fn show_source_mode(
     // 表现就是源码模式下鼠标滚不动；必须像下方混合模式一样包一层 ScrollArea。
     let mut changed = false;
     let mut editor_rect = egui::Rect::NOTHING;
+    // 本帧 TextEdit 报出的全文光标字符下标（状态栏行列用）。
+    let mut source_cursor: Option<usize> = None;
     // 行号栏（那条底色带）在源码模式恒定显示，与「显示行号数字」开关无关；
     // 开关只决定栏里要不要写数字。栏宽按全文行数分档（见 gutter_width）。
     let gutter_w = gutter_width(ctx, true, state.source.starts.len());
@@ -328,6 +344,14 @@ pub(super) fn show_source_mode(
         if state.scroll_anim.is_some() {
             state.reset_scroll_area(ui, ctx, "source_scroll");
         }
+    }
+    // 拖 / 点右侧缩略图：直接把源码视图跳到目标偏移。
+    if let Some(y) = state.scroll_to_y_req.take() {
+        state.scroll_anim = None;
+        state.reset_scroll_area(ui, ctx, "source_scroll");
+        source_scroll = source_scroll.vertical_scroll_offset(y.max(0.0));
+        ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+        ctx.request_repaint();
     }
     let anim_y = state.scroll_anim_offset(now);
     if let Some(y) = anim_y {
@@ -472,6 +496,7 @@ pub(super) fn show_source_mode(
             // 判断：整行被选中且没有可见字符时铺满正文区整行宽度，让空行也明显
             // 处于选中态（空行无文字，叠在 TextEdit 之后也不会遮挡内容）。
             if let Some(r) = out.cursor_range {
+                source_cursor = Some(r.primary.index.0 + char_first);
                 let (a, b) = (r.primary.index.0, r.secondary.index.0);
                 if a != b {
                     let band_left = vpl + gutter_w;
@@ -548,6 +573,19 @@ pub(super) fn show_source_mode(
         (out, byte_first, byte_last, chunk)
     });
     let (_out, byte_first, byte_last, chunk) = scroll.inner;
+    // 刷新源码模式的光标行列：行号直接对缓存的全文行首表二分，列号按行首字符偏移算。
+    if let Some(cur) = source_cursor {
+        let cur = cur.min(state.source.chars);
+        // 注意：不要覆盖 `state.last_cursor`（它属于混合模式的活动块内字符偏移），
+        // 否则从源码模式切回混合模式时光标会被当成块内偏移而跳到块尾。
+        let starts = &state.source.starts;
+        let idx = match starts.binary_search(&cur) {
+            Ok(i) => i,
+            Err(i) => i.saturating_sub(1),
+        };
+        state.cursor_line = idx + 1;
+        state.cursor_col = cur.saturating_sub(starts.get(idx).copied().unwrap_or(0)) + 1;
+    }
     state.scroll_offset = scroll.state.offset().y;
     state.scroll_content_h = scroll.content_size.y;
     state.scroll_viewport_h = scroll.inner_rect.height();
@@ -555,6 +593,18 @@ pub(super) fn show_source_mode(
     state.settle_scroll_anim(anim_y);
     note_scrollbar_offset(state, scroll.state.offset(), now);
     let scrollbar_alpha = scrollbar_opacity(state, now, ctx);
+    if state.show_minimap {
+        super::view::minimap::show_source(
+            ui,
+            state,
+            theme,
+            tab_key,
+            scroll.inner_rect,
+            scroll.content_size.y,
+            scroll.inner_rect.height(),
+            scroll.state.offset().y,
+        );
+    }
     // 只有内容真的超出一屏、且悬浮条没淡出时才画；短文档右缘 / 底部不出现任何条。
     // 光标行位置：一行 = 一个视觉行，行号乘行高即内容坐标。
     let vbar = scroll.content_size.y > scroll.inner_rect.height() + 0.5;

@@ -381,6 +381,25 @@ fn file_html(content: &[Inline]) -> Option<String> {
 
 /// 提示框的 HTML 片段：与编辑器里的左色条 + 图标 + 标题 + 正文同构。
 /// 图标用内联 SVG，不依赖字体里有没有对应符号；`inner` 是已渲染的正文 HTML。
+/// `<figure>` 图片容器导出：保留对齐与图注，宽度写成 `<img width="N" />`。
+fn figure_html(fig: &ast::FigureInfo) -> String {
+    let align = match fig.align {
+        ast::Align::Left => "left",
+        ast::Align::Center => "center",
+        ast::Align::Right => "right",
+    };
+    let mut s = format!("<figure style=\"text-align: {align}\">\n<img src=\"{}\" alt=\"{}\"", esc(&fig.url), esc(&fig.alt));
+    if let Some(w) = fig.width {
+        s.push_str(&format!(" width=\"{w}\""));
+    }
+    s.push_str(" />");
+    if !fig.caption.trim().is_empty() {
+        s.push_str(&format!("\n<figcaption>{}</figcaption>", esc(fig.caption.trim())));
+    }
+    s.push_str("\n</figure>");
+    s
+}
+
 fn callout_html(kind: CalloutKind, inner: &str) -> String {
     let class = kind.class();
     let icon = match kind {
@@ -476,8 +495,13 @@ pub fn to_html(title: &str, source: &str, dark: bool) -> String {
                     None => out.push_str(&format!("<p>{}</p>\n", inline_html(content))),
                 }
             }
-            Block::Div { tag, content, .. } => {
-                if let Some(kind) = ast::callout_kind(tag) {
+            Block::Div { tag, content, source } => {
+                if ast::is_figure_tag(tag)
+                    && let Some(fig) = ast::figure_info(source.as_str())
+                {
+                    out.push_str(&figure_html(&fig));
+                    out.push('\n');
+                } else if let Some(kind) = ast::callout_kind(tag) {
                     out.push_str(&callout_html(kind, &inline_html(content)));
                     out.push('\n');
                 } else {
@@ -748,8 +772,12 @@ fn block_html(b: &Block, blocks: &[Block]) -> String {
                 None => format!("<p>{}</p>", inline_html(content)),
             });
         }
-        Block::Div { tag, content, .. } => {
-            if let Some(kind) = ast::callout_kind(tag) {
+        Block::Div { tag, content, source } => {
+            if ast::is_figure_tag(tag)
+                && let Some(fig) = ast::figure_info(source.as_str())
+            {
+                out.push_str(&figure_html(&fig));
+            } else if let Some(kind) = ast::callout_kind(tag) {
                 out.push_str(&callout_html(kind, &inline_html(content)));
             } else {
                 // 内嵌 HTML 块：与整篇导出同一口径，标签原样、内部照常渲染。
@@ -1544,5 +1572,14 @@ a = 1
         );
         let h2 = to_html("T", "<u>普通</u>", false);
         assert!(h2.contains("<u>普通</u>"), "{h2}");
+    }
+
+    #[test]
+    fn export_figure_keeps_align_width_and_caption() {
+        let md = "<figure style=\"text-align: right\">\n<img src=\"a.png\" alt=\"图\" width=\"300\" />\n<figcaption>图 1 &amp; 说明</figcaption>\n</figure>";
+        let html = to_html("T", md, false);
+        assert!(html.contains("text-align: right"), "{html}");
+        assert!(html.contains("<img src=\"a.png\" alt=\"图\" width=\"300\" />"), "{html}");
+        assert!(html.contains("<figcaption>图 1 &amp; 说明</figcaption>"), "{html}");
     }
 }
