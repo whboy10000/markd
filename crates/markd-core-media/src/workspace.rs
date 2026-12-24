@@ -140,6 +140,35 @@ impl OutlineMode {
     }
 }
 
+/// 表格框线样式（设置 → 编辑器 → 表格）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TableBorderStyle {
+    /// 行线 + 列线 + 外框，最完整。
+    #[default]
+    All,
+    /// 只画行分隔线（表头底线加粗），不画列线。
+    Horizontal,
+    /// 极简：只保留圆角外框，内部无线。
+    Minimal,
+}
+
+impl TableBorderStyle {
+    pub const ALL: [TableBorderStyle; 3] = [
+        TableBorderStyle::All,
+        TableBorderStyle::Horizontal,
+        TableBorderStyle::Minimal,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            TableBorderStyle::All => "全部框线",
+            TableBorderStyle::Horizontal => "仅横线",
+            TableBorderStyle::Minimal => "仅外框",
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -265,6 +294,24 @@ pub struct Config {
     /// 表格单元格 Tab / Shift+Tab 导航。
     #[serde(default = "default_true")]
     pub table_tab_nav: bool,
+    /// 数据行斑马纹底色。
+    #[serde(default = "default_true")]
+    pub table_zebra: bool,
+    /// 表格内部框线样式。
+    #[serde(default)]
+    pub table_border: TableBorderStyle,
+    /// 智能列宽：按列内容长度分配宽度，而不是所有列平分。
+    #[serde(default = "default_true")]
+    pub table_smart_width: bool,
+    /// 长表格滚动时把表头冻结在可视区顶部。
+    #[serde(default = "default_true")]
+    pub table_freeze_header: bool,
+    /// 长表格先只显示前若干数据行，其余折叠，可一键展开/收起。
+    #[serde(default = "default_true")]
+    pub table_partial_display: bool,
+    /// 折叠状态下最多显示的数据行数（不含表头）。
+    #[serde(default = "default_table_partial_rows")]
+    pub table_partial_rows: usize,
     /// 代码块 / 代码组自动换行：开启时长行在容器内折行，关闭时横向滚动。
     #[serde(default)]
     pub code_wrap: bool,
@@ -408,6 +455,9 @@ pub struct Config {
 fn default_true() -> bool {
     true
 }
+fn default_table_partial_rows() -> usize {
+    10
+}
 fn default_underline_color() -> String {
     "#111827".to_string()
 }
@@ -505,6 +555,12 @@ impl Default for Config {
             footnote_enabled: true,
             table_quick_bar: true,
             table_tab_nav: true,
+            table_zebra: true,
+            table_border: TableBorderStyle::All,
+            table_smart_width: true,
+            table_freeze_header: true,
+            table_partial_display: true,
+            table_partial_rows: 10,
             code_wrap: false,
             auto_number_heading: false,
             confirm_on_exit: false,
@@ -596,9 +652,25 @@ impl Config {
             return Self::default();
         };
         if let Ok(c) = serde_json::from_str::<Config>(&text) {
-            return c;
+            return c.migrate_legacy_paragraph_defaults();
         }
-        Self::load_lenient(&text)
+        Self::load_lenient(&text).migrate_legacy_paragraph_defaults()
+    }
+
+    /// 旧版本会把整份段落样式写进 config.json。段落行高/段距的默认值从
+    /// 1.85 / 11 收紧到 1.70 / 8 后，若一份旧配置里的两项都还恰好等于旧默认值，
+    /// 就跟着升级到新默认值；用户自己改过的值（任意一项不同）保持不动。
+    fn migrate_legacy_paragraph_defaults(mut self) -> Self {
+        const LEGACY_LH: f32 = 1.85;
+        const LEGACY_SPACING: f32 = 11.0;
+        if (self.paragraph.lh - LEGACY_LH).abs() < 0.005
+            && (self.paragraph.spacing - LEGACY_SPACING).abs() < 0.01
+        {
+            let fresh = default_paragraph_style();
+            self.paragraph.lh = fresh.lh;
+            self.paragraph.spacing = fresh.spacing;
+        }
+        self
     }
 
     /// 逐字段回退。整体解析失败多半是**某一个字段**的值这个版本读不懂——
@@ -1106,6 +1178,36 @@ fn clear_dir_contents(dir: &std::path::Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_paragraph_defaults_migrate_but_custom_values_stay() {
+        let fresh = default_paragraph_style();
+        assert!((fresh.lh - 1.70).abs() < 0.001, "段落默认行高应收紧到 1.70");
+        assert!((fresh.spacing - 8.0).abs() < 0.001, "段落默认段距应收紧到 8");
+
+        // 旧默认值（1.85 / 11）随版本升级到新默认值。
+        let mut old = Config::default();
+        old.paragraph.lh = 1.85;
+        old.paragraph.spacing = 11.0;
+        let migrated = old.migrate_legacy_paragraph_defaults();
+        assert!((migrated.paragraph.lh - fresh.lh).abs() < 0.001);
+        assert!((migrated.paragraph.spacing - fresh.spacing).abs() < 0.001);
+
+        // 用户改过任意一项（行高不是旧默认值，或段距不是旧默认值）都不动。
+        let mut custom_lh = Config::default();
+        custom_lh.paragraph.lh = 1.6;
+        custom_lh.paragraph.spacing = 11.0;
+        let kept = custom_lh.migrate_legacy_paragraph_defaults();
+        assert!((kept.paragraph.lh - 1.6).abs() < 0.001);
+        assert!((kept.paragraph.spacing - 11.0).abs() < 0.001);
+
+        let mut custom_spacing = Config::default();
+        custom_spacing.paragraph.lh = 1.85;
+        custom_spacing.paragraph.spacing = 4.0;
+        let kept = custom_spacing.migrate_legacy_paragraph_defaults();
+        assert!((kept.paragraph.lh - 1.85).abs() < 0.001);
+        assert!((kept.paragraph.spacing - 4.0).abs() < 0.001);
+    }
 
     #[test]
     fn default_workspace_is_markd_under_home() {

@@ -128,7 +128,13 @@ pub(super) fn paint_reference_icon(
 }
 
 fn paint_text_or_svg(painter: &egui::Painter, rect: Rect, fg: Color32, short: &str) -> bool {
-    let icon_box = Rect::from_center_size(rect.center(), Vec2::splat(ICON_BOX));
+    let ppp = painter.ctx().pixels_per_point();
+    // 图标外框与字形落点都吸附到物理像素：H1/B 这类文字图标悬停上浮时中心是小数，
+    // 不吸附会让 18pt 粗体笔画跨像素发虚。
+    let icon_box = super::paint::snap_rect_to_pixels(
+        Rect::from_center_size(rect.center(), Vec2::splat(ICON_BOX)),
+        ppp,
+    );
     let bold = FontFamily::Name("markd-bold".into());
     let text =
         |content: &str, size: f32, italic: bool, underline: bool, strike: bool, spacing: f32| {
@@ -151,6 +157,7 @@ fn paint_text_or_svg(painter: &egui::Painter, rect: Rect, fg: Color32, short: &s
             let pos = Align2::CENTER_CENTER
                 .align_size_within_rect(galley.size(), icon_box)
                 .min;
+            let pos = super::paint::snap_pos_to_pixels(pos, ppp);
             painter.galley(pos, galley, fg);
         };
 
@@ -195,22 +202,24 @@ fn paint_text_or_svg(painter: &egui::Painter, rect: Rect, fg: Color32, short: &s
         "fn" => text("FN", 13.0, false, false, false, 0.0),
         "toc" => text("TOC", 11.0, false, false, false, 0.5),
         "tag" => {
-            // 参考页标签按钮图标：等宽粗体 `[[]]`（11.5px, 字距 -0.6, 字重 800）。
+            // 参考页标签按钮图标：等宽粗体井号 `#`（18px, 字重 800）。
             let mut job = LayoutJob::default();
             job.append(
-                "[[]]",
+                "#",
                 0.0,
                 TextFormat {
-                    font_id: FontId::new(11.5, FontFamily::Name("markd-code-bold".into())),
+                    font_id: FontId::new(18.0, FontFamily::Name("markd-code-bold".into())),
                     color: fg,
-                    extra_letter_spacing: -0.6,
+                    extra_letter_spacing: 0.0,
                     ..Default::default()
                 },
             );
             let galley = painter.layout_job(job);
-            let pos = Align2::CENTER_CENTER
+            let mut pos = Align2::CENTER_CENTER
                 .align_size_within_rect(galley.size(), icon_box)
                 .min;
+            pos.y -= 0.5;
+            let pos = super::paint::snap_pos_to_pixels(pos, ppp);
             painter.galley(pos, galley, fg);
         }
         _ => {

@@ -398,6 +398,7 @@ fn stress_pipeline() {
                 Block::Code { .. } => "code",
                 Block::CodeGroup { .. } => "codegroup",
                 Block::Table { .. } => "table",
+                Block::LiveTable { .. } => "livetable",
                 Block::Rule { .. } => "rule",
                 Block::Math { .. } => "math",
                 Block::Diagram { .. } => "diagram",

@@ -7,6 +7,8 @@
 use super::super::*;
 use super::active_overlay;
 use super::code_edit;
+use super::paint_custom_caret;
+use super::show_caretless_text_edit;
 use super::show_edit_text;
 
 pub(in crate::editor) struct ActiveTextArgs<'a> {
@@ -251,11 +253,15 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
     };
     let mut heading_marker: Option<(String, egui::FontId)> = None;
     let mut code_scroll: Option<(egui::Rect, Option<f32>)> = None;
-    // 空行（Block::Blank）激活时仍保持渲染态的 9px 行高：此前它按普通
-    // TextEdit 的整行高（约 20px）排版，点一下空行或文字上方空档，下方
-    // 整行就被顶下去 11px。这里按字体行高反推出能让 min_inner_height
-    // 恰好等于 BLANK_ROW_HEIGHT 的字号，空行只出现光标、不改变排版高度。
+    // 空行（Block::Blank）激活时仍保持渲染态的 9px 紧凑行高：内容排版高度
+    // 必须与渲染态一致，否则点一下空行/文字上方空档，下面整行就被顶下去。
+    // 光标不再依赖这里的字号：原生光标已隐藏，改由 paint_custom_caret 按当前
+    // 视觉行的真实行高画；行尾空行打第一个字时按「未来段落行」垂直居中，光标不往下滑。
     let blank_active = matches!(block, Block::Blank { .. });
+    // 空行是文档最后一块（正在续写的位置）：它落字后会变成普通段落并撑到
+    // 整行高度。这里提前把光标/当前行高亮放到那一行的垂直中心，落字瞬间
+    // 光标不会先往下跳一截。中间空行下面还有内容，保持紧凑居中，不能盖住下一行。
+    let blank_trailing = blank_active && idx + 1 >= block_count;
     let blank_font_size = if blank_active {
         let extra = ui.spacing().extra_text_line_spacing;
         let target = (render::BLANK_ROW_HEIGHT - extra).max(1.0);
@@ -472,7 +478,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                     .desired_width((ui.available_width() - 8.0).max(80.0));
                 // 行内代码的圆角底色垫在文字下层。
                 let code_bg = ui.painter().add(egui::Shape::Noop);
-                let out = te.show(ui);
+                let out = show_caretless_text_edit(ui, te);
                 let mut shapes = render::inline_code_bg_shapes(&out.galley, out.galley_pos, theme);
                 let tag_hover = ui.input(|i| i.pointer.hover_pos());
                 shapes.extend(render::tag_bg_shapes(
@@ -492,7 +498,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
             // 正文加粗、引用配色，不显示 `>` 源码标记。
             // 竖线与背景由编辑器按连续引用组统一画（见 view/mod.rs），
             // 这样编辑态/渲染态与参考网页的整块引用外观完全一致。
-            let indent_px = (*level).min(4) as f32 * 8.0;
+            let indent_px = render::quote_indent(*level);
             let pad_left = indent_px + theme.quote_bar_width + render::QUOTE_PAD_X;
             let bold_family = egui::FontFamily::Name("markd-bold".into());
             let mut quote_layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
@@ -530,7 +536,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                         .desired_width((ui.available_width() - render::QUOTE_PAD_X).max(80.0));
                     // 行内代码的圆角底色垫在文字下层。
                     let code_bg = ui.painter().add(egui::Shape::Noop);
-                    let out = te.show(ui);
+                    let out = show_caretless_text_edit(ui, te);
                     let mut shapes =
                         render::inline_code_bg_shapes(&out.galley, out.galley_pos, theme);
                     let tag_hover = ui.input(|i| i.pointer.hover_pos());
@@ -604,8 +610,8 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                     _ => 0.0,
                 };
                 // egui 0.37 的 TextEdit 会用主题里的 `interact_size.y`（默认 20px）
-                // 作为最小高度，空行只改字号压不到 9px；在局域 ui 里把它降到
-                // 空行行高，点空行/文字上方空档时排版高度才与渲染态完全一致。
+                // 作为最小高度；空行在局域 ui 里统一到紧凑的 `BLANK_ROW_HEIGHT`，
+                // 与渲染态空行高度一致，点空行/回车不会把下方内容顶下去。
                 // 标题则用与渲染态相同的 `ui.scope` 包住上下留白，块推进量一致。
                 let out = if heading_pad > 0.0 {
                     ui.scope(|ui| {
@@ -666,7 +672,42 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         changed,
         cursor_idx,
         selection,
+        blank_trailing,
     });
+    // 所有文本编辑框统一画自定义光标：高度 = 光标所在视觉行的真实行高，
+    // 与当前行高亮带上下齐平，并随字号、行距、标题/代码等样式动态变化。
+    let caret_font_size = match &edit_kind {
+        EditKind::Heading(_) => heading_style_opt
+            .as_ref()
+            .map(|s| s.size)
+            .unwrap_or(theme.body),
+        EditKind::Code { .. } | EditKind::FrontMatter | EditKind::CodeGroup { .. } => theme.mono,
+        EditKind::Diagram(_) => theme.mono,
+        EditKind::Source => {
+            if image_blocks.is_some() {
+                theme.body * 0.85
+            } else if matches!(block, Block::Paragraph { .. } | Block::Blank { .. }) {
+                theme.paragraph.size
+            } else {
+                theme.body
+            }
+        }
+        _ => theme.body,
+    };
+    // 行尾空行：光标放在落字后那一整行的垂直中心，和普通段落光标对齐；
+    // 空行本身仍占紧凑 9px，文档高度和上方内容都不受影响。
+    let forced_caret_center =
+        blank_trailing.then(|| out.response.rect.top() + theme.blank_edit_height() * 0.5);
+    paint_custom_caret(
+        ui,
+        theme,
+        state,
+        &out,
+        caret_font_size,
+        idx,
+        forced_caret_center,
+        blank_active,
+    );
     ActiveTextOut {
         response: finished.response,
         changed: finished.changed,

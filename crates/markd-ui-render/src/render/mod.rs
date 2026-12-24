@@ -56,6 +56,12 @@ pub fn pointer_on_ui_layer(ui: &egui::Ui, p: Pos2) -> bool {
 pub const QUOTE_PAD_X: f32 = 18.0;
 pub const QUOTE_PAD_Y: f32 = 13.0;
 
+/// 引用左侧竖线相对正文列左缘的缩进：顶层引用（level=1）直接顶格对齐
+/// 正文/标题左缘，不再整体右移 8px；嵌套引用每多一层才缩进 8px。
+pub fn quote_indent(level: usize) -> f32 {
+    level.saturating_sub(1).min(4) as f32 * 8.0
+}
+
 pub struct RenderEnv<'a> {
     pub theme: &'a Theme,
     pub ctx: &'a egui::Context,

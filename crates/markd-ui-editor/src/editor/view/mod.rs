@@ -19,6 +19,7 @@ use super::*;
 mod active_overlay;
 mod active_text;
 mod blank_click;
+pub mod block_drag;
 mod code_edit;
 mod edit_text;
 mod gutter;
@@ -72,6 +73,14 @@ pub fn show_editor(
 ) -> EditorEvent {
     // ---------------- 源码模式：整篇文档一个多行编辑器 ----------------
     if source_mode {
+        // 源码模式里表格是纯文本，不存在活动单元格草稿；清掉旧草稿，
+        // 免得此时按 Cmd+B 等快捷键把行内标记写进看不见的草稿里。
+        state.table_keyboard_focus = false;
+        state.table_draft = None;
+        state.table_text_sel = None;
+        state.table_cell = None;
+        state.table_focus_range = None;
+        state.table_draft_dirty = false;
         // 源码模式的行号栏底色带恒定显示；传入的开关只控制栏里是否写数字
         // （默认关闭）。混合模式则整条栏随开关显隐，两种模式此处语义不同。
         return show_source_mode(ui, doc, state, theme, ctx, show_line_numbers, tab_key);
@@ -96,6 +105,30 @@ pub fn show_editor(
         doc.blocks.get(active),
         Some(crate::ast::Block::Table { .. })
     );
+    // 表格快捷键：Ctrl/Cmd+Enter 在末尾加一行，Ctrl/Cmd+Shift+Enter 在末尾加一列。
+    // 必须先于 Tab/Enter 导航与普通 Enter 消费，避免多行 TextEdit 把组合键当换行。
+    if table_active && state.table_keyboard_focus {
+        let (cmd_shift_enter, cmd_enter) = ctx.input_mut(|i| {
+            let add_col = i.consume_key(
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                Key::Enter,
+            ) || i.consume_key(
+                egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+                Key::Enter,
+            );
+            let add_row = !add_col
+                && (i.consume_key(egui::Modifiers::COMMAND, Key::Enter)
+                    || i.consume_key(egui::Modifiers::CTRL, Key::Enter));
+            (add_col, add_row)
+        });
+        if cmd_shift_enter && table_append_col(state, active) {
+            ctx.request_repaint();
+        } else if cmd_enter && table_append_row(state, active) {
+            // 折叠态下加行要展开，否则新行落在隐藏区里看不见。
+            render::set_table_rows_expanded(ctx, active, true);
+            ctx.request_repaint();
+        }
+    }
     if table_active && !state.table_tab_nav_off && state.table_keyboard_focus {
         let shift_tab = ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, Key::Tab));
         let tab_plain = if shift_tab {
@@ -107,7 +140,7 @@ pub fn show_editor(
         if shift_tab || tab_plain || enter_key {
             let (nrows, ncols) = match doc.blocks.get(active) {
                 Some(crate::ast::Block::Table { head, rows, .. }) => (
-                    rows.len() + 1,
+                    render::table_visible_data_rows(ctx, active, rows.len()) + 1,
                     head.len()
                         .max(rows.iter().map(|r| r.len()).max().unwrap_or(0))
                         .max(1),
@@ -202,6 +235,70 @@ pub fn show_editor(
         }
         ctx.request_repaint();
     }
+
+    // ---------------- 剪贴板 TSV 互通（WPS / Excel ↔ Markdown 表格） ----------------
+    // 1) 活动表格且单元格持焦点：把 TSV 从当前格起铺开（行列不够自动扩展）；
+    // 2) 普通空段落 / 段落里粘贴：直接把 TSV 转成标准 Markdown 表格。
+    let pasted_tsv = ctx.input(|i| {
+        i.events.iter().find_map(|e| match e {
+            egui::Event::Paste(t) if looks_like_tsv(t) => Some(t.clone()),
+            _ => None,
+        })
+    });
+    if let Some(text) = pasted_tsv {
+        let table_focused = table_active
+            && state.table_keyboard_focus
+            && state
+                .table_draft
+                .as_ref()
+                .is_some_and(|(b, _, _)| *b == active);
+        let mut handled = false;
+        if table_focused {
+            let at = state
+                .table_cell
+                .filter(|(b, _, _, _)| *b == active)
+                .map(|(_, r, c, _)| (r, c))
+                .unwrap_or((0, 0));
+            handled = paste_tsv_into_table(state, active, at, &text);
+        } else if editor_focused
+            && !state.read_only
+            && matches!(
+                doc.blocks.get(active),
+                Some(Block::Paragraph { .. }) | Some(Block::Blank { .. })
+            )
+            && let Some(src) = tsv_to_markdown_table(&text)
+        {
+            let can_replace = doc
+                .blocks
+                .get(active)
+                .is_some_and(|b| b.source().trim().is_empty());
+            doc.record();
+            let target = if can_replace {
+                doc.edit_block(active, &src);
+                active
+            } else {
+                doc.insert_block_after(active, &src);
+                active + 1
+            };
+            state.active = target;
+            state.table_draft = None;
+            state.table_text_sel = None;
+            state.table_focus = Some((0, 0));
+            state.table_focus_select_all = true;
+            state.table_focus_range = None;
+            state.table_focus_caret = None;
+            state.table_draft_dirty = false;
+            state.focus_req = None;
+            handled = true;
+        }
+        if handled {
+            // 只抹掉这一条粘贴事件，别让 TextEdit 再把 TSV 原样插进单元格/段落。
+            ctx.input_mut(|i| {
+                i.events.retain(|e| !matches!(e, egui::Event::Paste(t) if t == &text));
+            });
+            ctx.request_repaint();
+        }
+    }
     let active_multiline = doc
         .blocks
         .get(active)
@@ -252,8 +349,7 @@ pub fn show_editor(
     // 表现为「间歇性选不中、选区跑到别处」。Shift+点击要扩选、工具条/视口外的
     // 点击不能动正文选区，故排除。
     let press_in_editor = ctx.input(|i| i.pointer.press_origin()).is_some_and(|p| {
-        ui.clip_rect().contains(p)
-            && state.pointer_guard.is_none_or(|g| !g.contains(p))
+        ui.clip_rect().contains(p) && state.pointer_guard.is_none_or(|g| !g.contains(p))
     });
     if ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
         && !shift
@@ -360,6 +456,9 @@ pub fn show_editor(
     let mut group_remove_tab = false;
     // 本帧每个块实际占用的矩形：(块下标, 矩形)。空白点击靠它区分「点在块上」和「点在留白」。
     let mut block_rects: Vec<(usize, egui::Rect)> = Vec::new();
+    // 本帧正文列左右缘（屏幕坐标）：块拖拽的手柄 / 导轨 / 落点线按它定位。
+    let mut content_left = 0.0f32;
+    let mut content_right = 0.0f32;
     // 连续引用组的矩形：(级别, 覆盖整组首尾内边距与块间空隙的矩形)。
     // 帧末合成一块右侧圆角背景 + 一条连续左侧竖线，画在正文下层。
     let mut quote_groups: Vec<(usize, egui::Rect)> = Vec::new();
@@ -416,6 +515,12 @@ pub fn show_editor(
         editor_scroll = editor_scroll.vertical_scroll_offset(y);
         // 清零残留的滚轮平滑分量：ScrollArea 读到非零 delta 会重启自己的滚动动画，
         // 和这里逐帧施加的偏移打架。
+        ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+        ctx.request_repaint();
+    }
+    // 块拖拽靠近视口上下边缘：直接把 ScrollArea 偏移往前推，实现自动滚动。
+    if let Some(y) = block_drag::autoscroll_offset(ctx, state) {
+        editor_scroll = editor_scroll.vertical_scroll_offset(y);
         ctx.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
         ctx.request_repaint();
     }
@@ -581,6 +686,8 @@ pub fn show_editor(
                     // 流式推进，而是各自按绝对矩形排版，这样才允许中间「跳」一块。
                     let col_x = ui.cursor().min.x;
                     let col_w = ui.available_width();
+                    content_left = col_x;
+                    content_right = col_x + col_w;
                     // 引用背景/竖线统一占一个绘制槽：排在块正文之前，保证垫在文字下层。
                     let quote_bg_slot = ui.painter().add(egui::Shape::Noop);
                     let mut y = 0.0f32;
@@ -685,6 +792,16 @@ pub fn show_editor(
                                     .get(idx + 1)
                                     .is_some_and(|b| quote_level_of(b).is_some()));
                         let is_active = idx == active;
+                        // 动态数据块（活表）始终保持交互渲染态，即使刚插入成为活动块，
+                        // 也直接展示可编辑的活表而不是把表格+元数据源码摊开。
+                        let live_table_block = matches!(
+                            block,
+                            Block::LiveTable { .. }
+                                | Block::Diagram {
+                                    kind: crate::ast::DiagramKind::LiveTable,
+                                    ..
+                                }
+                        );
                         // 活动块始终保持编辑态（TextEdit），哪怕正在跨块拖选：
                         // 一旦切回渲染态，块高/间距会变化，下方内容整体位移，
                         // 指针会突然落到块间空档里，选区就此断掉（用户反馈的
@@ -693,6 +810,7 @@ pub fn show_editor(
                         let editing = is_active
                             && !state.read_only
                             && !fold_titles_only
+                            && !live_table_block
                             && !matches!(block, Block::FrontMatter { .. });
 
                         // 代码块/图表/表格/图片等不经过 text_response，没有自己的文字
@@ -895,7 +1013,7 @@ pub fn show_editor(
                             let rect_for_list = fold_h_card.map(|(c, _)| c).unwrap_or(resp.rect);
                             block_rects.push((idx, rect_for_list));
                             if let Some(level) = quote_here {
-                                let left = col_x + level.min(4) as f32 * 8.0;
+                                let left = col_x + crate::render::quote_indent(level);
                                 let rect = egui::Rect::from_min_max(
                                     egui::pos2(left, resp.rect.top()),
                                     egui::pos2(col_x + col_w, resp.rect.bottom()),
@@ -926,10 +1044,6 @@ pub fn show_editor(
                                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                             }
                         }
-                        let live_table_block = matches!(
-                            blocks.get(idx),
-                            Some(Block::Diagram { kind: crate::ast::DiagramKind::LiveTable, .. })
-                        );
                         if resp.clicked() && fold_h_card.is_none() && !live_table_block {
                             new_active = Some(idx);
                             state.clicked = true;
@@ -956,14 +1070,17 @@ pub fn show_editor(
                                 // 引用组与外部块之间保留 16px 外边距（参考页 margin:16px 0）。
                                 16.0
                             } else if matches!(block, Block::Paragraph { .. })
-                                && blocks
-                                    .get(idx + 1..)
-                                    .and_then(|rest| {
-                                        rest.iter().find(|b| !matches!(b, Block::Blank { .. }))
-                                    })
-                                    .is_some_and(|b| matches!(b, Block::Paragraph { .. }))
+                                && (matches!(blocks.get(idx + 1), Some(Block::Blank { .. }))
+                                    || blocks
+                                        .get(idx + 1..)
+                                        .and_then(|rest| {
+                                            rest.iter().find(|b| !matches!(b, Block::Blank { .. }))
+                                        })
+                                        .is_some_and(|b| matches!(b, Block::Paragraph { .. })))
                             {
                                 // 普通段落接普通段落：用「设置 → 段落」里的段落间距。
+                                // 段落后面紧跟的空行也按同一间距算：空行落字变成段落时
+                                // 块顶位置不动，光标不会先往下跳一截。
                                 theme.paragraph.spacing.max(0.0)
                             } else if compact {
                                 1.0
@@ -1011,7 +1128,18 @@ pub fn show_editor(
                         let view_clip = ui.clip_rect();
                         let body_left = view_clip.left() + gutter_w + pad;
                         let cx = (body_left - 11.0).max(view_clip.left() + 5.0);
-                        let cy = rect.center().y;
+                        // 文档末尾的空行在编辑态会把光标与当前行高亮提前放到
+                        // 「落字后的整行」垂直中心（见 active_text.rs 的
+                        // blank_trailing / forced_caret_center），而块自身的
+                        // 紧凑高度仍是 9px；圆点必须跟着光标中心走，否则会贴在
+                        // 高亮带的左上角。中间空行与未激活空行仍按块矩形居中。
+                        let trailing_blank = m + 1 == blocks.len()
+                            && matches!(blocks.get(m), Some(Block::Blank { .. }));
+                        let cy = if trailing_blank && m == active {
+                            rect.top() + theme.blank_edit_height() * 0.5
+                        } else {
+                            rect.center().y
+                        };
                         let center = egui::Pos2::new(cx, cy);
                         // 用应用主题的紫色主色（#6366f1 系），不要用默认 VS Code 蓝色 accent。
                         let a = render::table_palette(theme).primary;
@@ -1150,6 +1278,29 @@ pub fn show_editor(
         );
     }
 
+    // 块（Block）模型：悬浮手柄 / 拖动排序 / 单击复制块引用。它在空白点击之前
+    // 处理，这样按住手柄不会同时被当成「点空白」把光标甩走。
+    let active_edit = (ctx.memory(|m| m.focused()) == Some(editor_id)).then_some(active);
+    let drag_outcome = block_drag::handle(
+        ctx,
+        doc,
+        state,
+        theme,
+        &block_rects,
+        scroll_out.inner_rect,
+        content_left,
+        content_right,
+        now,
+        ui.layer_id(),
+        active_edit,
+        actions,
+    );
+    if drag_outcome.changed {
+        // 松手移动已经改了文档：跳过本帧余下的光标/按键逻辑与过时的块矩形，
+        // 下一帧按新块序重排并画出落位闪动，避免拿旧下标写回文档。
+        return EditorEvent::Changed;
+    }
+
     let hit = blank_click::detect_blank_hit(
         ui,
         ctx,
@@ -1207,15 +1358,23 @@ pub fn show_editor(
             if let Some((_, rect)) = block_rects.iter().find(|(i, _)| *i == bi) {
                 let ptr = ctx.input(|i| i.pointer.hover_pos());
                 let down = ctx.input(|i| i.pointer.primary_down());
-                if down
-                    && let Some(origin) = ctx.input(|i| i.pointer.press_origin())
-                {
-                    state.selbar_drag_start.get_or_insert(origin);
+                if down {
+                    if let Some(origin) = ctx.input(|i| i.pointer.press_origin()) {
+                        state.selbar_drag_start.get_or_insert(origin);
+                    }
+                } else {
+                    // 松手后立刻丢弃拖选起点：下一次拖选要重新取按下位置，
+                    // 否则会拿上一次的旧起点算中点，工具栏落点跑偏。
+                    state.selbar_drag_start = None;
                 }
-                // 指针在文字块附近时用「按下点到当前点」的中点定位：
-                // 拖选结束时工具栏正好悬在选区中段上方，而不是贴着选区尾部；
-                // 指针移到快捷栏/别处后保留上一次锚点，否则工具栏会跟着指针跳。
-                let inside = ptr.filter(|p| rect.expand2(egui::vec2(24.0, 8.0)).contains(*p));
+                // 只在按住拖选期间按指针更新锚点：指针在文字块附近时用
+                // 「按下点到当前点」的中点定位，松手时工具栏正好悬在选区中段上方。
+                // 松手后即使鼠标在文字上移动也保持锚点不变——否则用户只是移动鼠标，
+                // 快捷栏就会跟着指针一路漂移。选区真的变了由 block_changed / None 兜底重算。
+                let inside = down
+                    .then_some(ptr)
+                    .flatten()
+                    .filter(|p| rect.expand2(egui::vec2(24.0, 8.0)).contains(*p));
                 if let Some(p) = inside {
                     let x = state
                         .selbar_drag_start

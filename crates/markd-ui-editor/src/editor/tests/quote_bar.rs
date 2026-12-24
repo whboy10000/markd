@@ -138,6 +138,46 @@ impl Q {
     }
 }
 
+/// 顶层引用的左侧竖线必须与普通段落/标题共用正文列左缘（顶格对齐），
+/// 不能再整体往右多缩 8px；渲染态与编辑态都要满足。
+#[test]
+fn top_level_quote_bar_is_flush_with_body_left_edge() {
+    for w in [520.0f32, 1280.0] {
+        let mut q = Q::new("> 引用一句话\n\n正文段落");
+        let mut shapes = Vec::new();
+        for _ in 0..4 {
+            shapes = q.frame(vec![], w);
+        }
+        let what = format!("渲染态 宽 {w:.0}");
+        let bar = Q::bars(&shapes, q.theme.quote_bar);
+        assert_eq!(bar.len(), 1, "{what}：应只有一条引用竖线");
+        let (para_left, _, _, _) =
+            Q::text_rect(&shapes, "正文段落").expect("夹具里应能定位正文段落");
+        assert_eq!(
+            bar[0].0, para_left,
+            "{what}：引用竖线左缘应与正文左缘对齐（bar={:?} para_left={para_left}）",
+            bar[0]
+        );
+
+        q.state.active = 0;
+        q.state.focus_req = Some(0);
+        q.state.last_cursor = 2;
+        for _ in 0..4 {
+            shapes = q.frame(vec![], w);
+        }
+        let what = format!("编辑态 宽 {w:.0}");
+        let bar = Q::bars(&shapes, q.theme.quote_bar);
+        assert_eq!(bar.len(), 1, "{what}：应只有一条引用竖线");
+        let (para_left, _, _, _) =
+            Q::text_rect(&shapes, "正文段落").expect("夹具里应能定位正文段落");
+        assert_eq!(
+            bar[0].0, para_left,
+            "{what}：引用竖线左缘应与正文左缘对齐（bar={:?} para_left={para_left}）",
+            bar[0]
+        );
+    }
+}
+
 /// `(用例名, 文档, 在引用里要找的文字)`
 fn cases() -> Vec<(&'static str, String, &'static str)> {
     let long = "很长的一句話".repeat(18);

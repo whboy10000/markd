@@ -2938,4 +2938,173 @@ fn new_document_from_home_hides_leftover_file_tree_sidebar() {
     let (show, tab, outline) =
         crate::app::menu::sidebar_click(app.config.show_sidebar, app.side_tab, SideTab::Outline);
     assert!(show && tab == SideTab::Outline && outline);
+
+}
+
+/// 侧栏大纲拖拽：在真实应用帧里把「章 A」拖到「章 B」下方松手，
+/// 整节内容跟着搬家；活动块与大纲折叠状态按章节平移映射。
+#[test]
+fn outline_drag_reorders_section_in_real_frame_and_maps_editor_state() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let src = "# 章 A\n\nA 正文\n\n# 章 B\n\nB 正文\n\n# 章 C\n\nC 正文";
+    app.home = false;
+    app.doc = Document::new(src, None);
+    app.outline = app.doc.outline();
+    app.config.show_sidebar = true;
+    app.config.show_outline = true;
+    app.side_tab = SideTab::Outline;
+    app.config.show_toolbar = true;
+    app.outline_folded.clear();
+    // 折叠「章 A」（大纲下标 0），验证重排后折叠状态跟着章节走。
+    app.outline_folded.insert(0);
+    // 活动块设到「A 正文」所在块，验证它随章节搬到新下标。
+    let a_body_idx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| b.source().contains("A 正文"))
+        .expect("应找到 A 正文块");
+    app.editor.active = a_body_idx;
+    for _ in 0..10 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    let find = |shapes: &[egui::epaint::ClippedShape], title: &str| -> egui::Pos2 {
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == title => {
+                    let r = egui::Rect::from_min_size(t.pos, t.galley.size());
+                    let c = r.center();
+                    (c.x < 340.0).then_some(c)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("侧栏应画出标题「{title}」"))
+    };
+
+    // 先展开折叠，保证三行都在；用折叠态示例改拖动：
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let a = find(&shapes, "章 A");
+    let c = find(&shapes, "章 C");
+
+    let press = |p: egui::Pos2, pressed: bool| {
+        vec![egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }]
+    };
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(a)]);
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, press(a, true));
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(a + egui::vec2(0.0, 12.0))],
+    );
+    let target = egui::pos2(70.0, c.y + 10.0);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(target)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        press(target, false),
+    );
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+
+    let after = app.doc.source();
+    let pos = |needle: &str| after.find(needle).unwrap_or_else(|| panic!("缺少 {needle}: {after}"));
+    assert!(
+        pos("# 章 B") < pos("# 章 C") && pos("# 章 C") < pos("# 章 A"),
+        "拖动后应变成 B → C → A：{after}"
+    );
+    assert!(
+        pos("# 章 A") < pos("A 正文"),
+        "A 正文必须跟章 A 一起搬走：{after}"
+    );
+    assert_eq!(app.status, "已移动章节");
+    assert!(
+        app.doc
+            .blocks
+            .get(app.editor.active)
+            .is_some_and(|b| b.source().contains("A 正文")),
+        "活动块应映射到被搬走的 A 正文，而不是留在旧下标：active={} {:?}",
+        app.editor.active,
+        app.doc.blocks.get(app.editor.active)
+    );
+    assert_eq!(
+        app.outline_folded.iter().copied().collect::<Vec<_>>(),
+        vec![2],
+        "旧章 A 的折叠态应跟到新大纲下标 2"
+    );
+    // 一步撤销回到原顺序。
+    assert!(app.doc.undo());
+    assert_eq!(app.doc.source(), src);
+}
+
+/// 活动表格草稿/折叠代码块等依赖下标的状态在章节重排后不能错位到别的块。
+#[test]
+fn outline_section_move_remaps_folded_code_and_table_state() {
+    let src = "# A\n\n```rust\nfn a() {}\n```\n\n# B\n\n| x | y |\n| --- | --- |\n| 1 | 2 |\n\n# C\n\n尾巴";
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new(src, None);
+    app.outline = app.doc.outline();
+    app.outline_folded.insert(0);
+    // 找到代码块与表格块下标。
+    let code_idx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, crate::ast::Block::Code { .. }))
+        .unwrap();
+    let table_idx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, crate::ast::Block::Table { .. }))
+        .unwrap();
+    app.editor.active = code_idx;
+    app.editor.folded.insert(code_idx);
+    app.editor.code_group_tab.insert(code_idx, 1);
+    app.editor.table_draft = Some((table_idx, vec![vec!["x".into()]], vec![]));
+    app.editor.table_draft_dirty = true;
+
+    let outline = app.doc.outline();
+    let a = outline.iter().find(|it| it.title == "A").unwrap().block;
+    let c = outline.iter().find(|it| it.title == "C").unwrap().block;
+    app.move_outline_section(crate::sidebar::OutlineMove {
+        from_block: c,
+        to_block: a,
+        after: false,
+    });
+
+    let new_src = app.doc.source();
+    assert!(new_src.starts_with("# C"), "C 应被移到最前面：{new_src}");
+    let new_code = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, crate::ast::Block::Code { .. }))
+        .unwrap();
+    assert_eq!(app.editor.active, new_code, "活动块应跟随代码块的新下标");
+    assert!(app.editor.folded.contains(&new_code), "折叠的代码块下标应跟随平移");
+    assert_eq!(app.editor.code_group_tab.get(&new_code), Some(&1));
+    assert!(
+        app.editor.table_draft.is_none() && !app.editor.table_draft_dirty,
+        "表格草稿引用旧下标，重排后必须清掉避免贴到别的块"
+    );
+    assert!(
+        !app.outline_folded.is_empty(),
+        "折叠的大纲父项应按标题块重新映射而非整棵展开"
+    );
 }

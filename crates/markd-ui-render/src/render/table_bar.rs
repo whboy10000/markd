@@ -6,6 +6,7 @@
 
 use crate::ast::Align;
 use crate::theme::{Theme, ThemeKind};
+use crate::workspace::TableBorderStyle;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
     Color32, CornerRadius, CursorIcon, FontFamily, FontId, Id, Margin, Pos2, Rect, Sense, Shape,
@@ -26,6 +27,406 @@ pub fn table_bar_visible(ctx: &egui::Context) -> bool {
 
 pub fn set_table_bar_visible(ctx: &egui::Context, visible: bool) {
     ctx.data_mut(|d| d.insert_temp(table_bar_visible_id(), visible));
+}
+
+/// 渲染层读取的表格外观/行为配置；由 app 层从 `Config` 注入到 egui 临时数据。
+/// 未注入时使用与 `Config::default()` 一致的默认值，方便渲染层单测直接跑。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableDisplayConfig {
+    pub zebra: bool,
+    pub border: TableBorderStyle,
+    pub smart_width: bool,
+    pub freeze_header: bool,
+    pub partial_display: bool,
+    pub partial_rows: usize,
+}
+
+impl Default for TableDisplayConfig {
+    fn default() -> Self {
+        Self {
+            zebra: true,
+            border: TableBorderStyle::All,
+            smart_width: true,
+            freeze_header: true,
+            partial_display: true,
+            partial_rows: 10,
+        }
+    }
+}
+
+pub fn table_display_id() -> Id {
+    Id::unique("markd_table_display_v1")
+}
+
+pub fn table_display(ctx: &egui::Context) -> TableDisplayConfig {
+    ctx.data(|d| {
+        d.get_temp::<TableDisplayConfig>(table_display_id())
+            .unwrap_or_default()
+    })
+}
+
+pub fn set_table_display(ctx: &egui::Context, cfg: TableDisplayConfig) {
+    ctx.data_mut(|d| d.insert_temp(table_display_id(), cfg));
+}
+
+fn table_expanded_id() -> Id {
+    Id::unique("markd_table_expanded_v1")
+}
+
+/// 某张长表格当前是否被用户手动展开（默认折叠，只显示前 `partial_rows` 行）。
+pub fn table_rows_expanded(ctx: &egui::Context, idx: usize) -> bool {
+    ctx.data(|d| {
+        d.get_temp::<std::collections::BTreeSet<usize>>(table_expanded_id())
+            .map(|set| set.contains(&idx))
+            .unwrap_or(false)
+    })
+}
+
+pub fn set_table_rows_expanded(ctx: &egui::Context, idx: usize, expanded: bool) {
+    ctx.data_mut(|d| {
+        let mut set = d
+            .get_temp::<std::collections::BTreeSet<usize>>(table_expanded_id())
+            .unwrap_or_default();
+        if expanded {
+            set.insert(idx);
+        } else {
+            set.remove(&idx);
+        }
+        d.insert_temp(table_expanded_id(), set);
+    });
+}
+
+/// 当前这张表实际要渲染多少数据行（不含表头）。
+/// 未开启「长表格折叠」、行数没超过阈值、或用户点了「展开全部」时返回全部行。
+pub fn table_visible_data_rows(
+    ctx: &egui::Context,
+    idx: usize,
+    total_rows: usize,
+) -> usize {
+    let cfg = table_display(ctx);
+    if !cfg.partial_display || total_rows <= cfg.partial_rows || table_rows_expanded(ctx, idx) {
+        total_rows
+    } else {
+        cfg.partial_rows.max(1).min(total_rows)
+    }
+}
+
+/// 按内容长度分配列宽（「智能列宽」）。不开启或只有一列时退回平分。
+/// 结果之和恒等于 `avail`，且每列不会细到塞不下内容；渲染态与编辑态共用同一套口径，
+/// 进入/退出编辑时列宽不跳。
+pub fn table_column_widths(
+    ui: &mut Ui,
+    theme: &Theme,
+    cols: usize,
+    avail: f32,
+    smart: bool,
+    rows_plain: &[Vec<String>],
+) -> Vec<f32> {
+    let cols = cols.max(1);
+    let avail = avail.max(60.0);
+    let equal = avail / cols as f32;
+    if !smart || cols <= 1 {
+        return vec![equal; cols];
+    }
+    let body_font = FontId::proportional(theme.body);
+    let head_font = FontId::new(theme.body, FontFamily::Name("markd-bold".into()));
+    let mut desired = vec![0.0f32; cols];
+    for (ri, row) in rows_plain.iter().enumerate() {
+        let font = if ri == 0 { &head_font } else { &body_font };
+        for (ci, text) in row.iter().enumerate().take(cols) {
+            let mut max_line = 0.0f32;
+            for line in text.replace("<br>", "\n").split('\n') {
+                if line.is_empty() {
+                    continue;
+                }
+                let w = ui
+                    .fonts_mut(|f| {
+                        f.layout_no_wrap(line.to_owned(), font.clone(), Color32::PLACEHOLDER)
+                            .size()
+                            .x
+                    });
+                max_line = max_line.max(w);
+            }
+            desired[ci] = desired[ci].max(max_line);
+        }
+    }
+    let min_w = 56.0f32.min(equal);
+    let cap = (avail * 0.56).max(min_w);
+    let wanted: Vec<f32> = desired
+        .iter()
+        .map(|w| (w + 30.0).max(64.0).min(cap))
+        .collect();
+    let sum: f32 = wanted.iter().sum();
+    if sum <= 0.0 {
+        return vec![equal; cols];
+    }
+    if sum <= avail {
+        let extra = avail - sum;
+        wanted
+            .iter()
+            .map(|w| w + extra * (w / sum))
+            .collect()
+    } else {
+        let room = (avail - min_w * cols as f32).max(0.0);
+        let weights: Vec<f32> = wanted.iter().map(|w| (w - min_w).max(0.0)).collect();
+        let wsum: f32 = weights.iter().sum();
+        if wsum <= 0.0 {
+            vec![equal; cols]
+        } else {
+            weights
+                .iter()
+                .map(|w| min_w + room * (w / wsum))
+                .collect()
+        }
+    }
+}
+
+/// 单元格底色：表头淡靛蓝、数据行可选斑马纹，再叠加当前行/列/活动格高亮。
+/// 渲染态与编辑态共用，避免切换时颜色跳。
+pub fn table_cell_fill(
+    pal: &TablePalette,
+    zebra: bool,
+    is_head: bool,
+    data_row: usize,
+    active_here: bool,
+    active_row: bool,
+    active_col: bool,
+) -> Color32 {
+    let base = if is_head {
+        pal.mix(pal.paper, pal.primary, if pal.dark { 0.09 } else { 0.065 })
+    } else if zebra && data_row % 2 == 1 {
+        pal.mix(pal.paper, pal.primary, if pal.dark { 0.035 } else { 0.022 })
+    } else {
+        pal.paper
+    };
+    if active_here {
+        pal.mix(base, pal.primary, if is_head { 0.05 } else { 0.06 })
+    } else if active_row {
+        pal.mix(base, pal.primary, if is_head { 0.02 } else { 0.05 })
+    } else if active_col {
+        pal.mix(base, pal.primary, if is_head { 0.035 } else { 0.026 })
+    } else {
+        base
+    }
+}
+
+/// 表格内部分隔线 + 活动单元格描边（渲染态与编辑态共用）。
+/// 行线从第二行顶部开始画（表头底线用 `line_strong`）；列线只在「全部框线」时画。
+pub fn paint_table_grid_lines(
+    painter: &egui::Painter,
+    pal: &TablePalette,
+    border: TableBorderStyle,
+    row_rects: &[Vec<Rect>],
+    active_cell: Option<(usize, usize)>,
+) {
+    let Some(first) = row_rects.first() else {
+        return;
+    };
+    if first.is_empty() {
+        return;
+    }
+    let left = first.first().map(|r| r.left()).unwrap_or(0.0);
+    let right = first.last().map(|r| r.right()).unwrap_or(0.0);
+    let grid_top = first.first().map(|r| r.top()).unwrap_or(0.0);
+    let grid_bottom = row_rects
+        .last()
+        .and_then(|r| r.first())
+        .map(|r| r.bottom())
+        .unwrap_or(grid_top);
+    if border != TableBorderStyle::Minimal {
+        for i in 1..row_rects.len() {
+            let Some(rect) = row_rects[i].first() else {
+                continue;
+            };
+            let color = if i == 1 { pal.line_strong } else { pal.line };
+            painter.line_segment(
+                [Pos2::new(left, rect.top()), Pos2::new(right, rect.top())],
+                Stroke::new(1.0, color),
+            );
+        }
+    }
+    if border == TableBorderStyle::All {
+        for k in 1..first.len() {
+            let x = first[k].left();
+            painter.line_segment(
+                [Pos2::new(x, grid_top), Pos2::new(x, grid_bottom)],
+                Stroke::new(1.0, pal.line),
+            );
+        }
+    }
+    if let Some((r, c)) = active_cell
+        && let Some(rect) = row_rects.get(r).and_then(|row| row.get(c)).copied()
+    {
+        painter.rect_stroke(
+            rect.shrink(1.0),
+            0.0,
+            Stroke::new(1.5, pal.alpha(pal.primary, 0.62)),
+            StrokeKind::Inside,
+        );
+    }
+}
+
+/// 冻结表头覆盖层：表头滚出视口上沿时在 `clip_top` 处重画一条静态表头。
+/// 返回覆盖层矩形（调用方可据此拦截误触底层单元格）；不满足冻结条件时返回 None。
+#[allow(clippy::too_many_arguments)]
+pub fn paint_table_sticky_header(
+    ui: &mut Ui,
+    theme: &Theme,
+    pal: &TablePalette,
+    border: TableBorderStyle,
+    head_plain: &[String],
+    aligns: &[Align],
+    col_widths: &[f32],
+    header_rect: Rect,
+    clip_top: f32,
+    active_cell: Option<(usize, usize)>,
+) -> Option<Rect> {
+    if col_widths.is_empty() || header_rect.width() <= 0.0 || header_rect.height() <= 0.0 {
+        return None;
+    }
+    let sticky_rect = Rect::from_min_size(
+        Pos2::new(header_rect.left(), clip_top),
+        Vec2::new(header_rect.width(), header_rect.height()),
+    );
+    let p = ui.painter().clone();
+    p.rect_filled(sticky_rect, 0.0, pal.paper);
+    let ink = pal.head_ink();
+    let font = FontId::new(theme.body, FontFamily::Name("markd-bold".into()));
+    let mut x = sticky_rect.left();
+    let mut galleys = Vec::with_capacity(col_widths.len());
+    for (ci, w) in col_widths.iter().enumerate() {
+        let cell_rect = Rect::from_min_size(Pos2::new(x, clip_top), Vec2::new(*w, sticky_rect.height()));
+        let active_col = active_cell.map(|(_, c)| c) == Some(ci);
+        let active_here = active_cell == Some((0, ci));
+        let fill = table_cell_fill(pal, true, true, 0, active_here, false, active_col);
+        p.rect_filled(cell_rect, 0.0, fill);
+        let inner = (*w - 26.0).max(2.0);
+        let text = head_plain.get(ci).cloned().unwrap_or_default();
+        let mut job = LayoutJob::default();
+        if text.trim().is_empty() {
+            job.append(
+                "—",
+                0.0,
+                TextFormat {
+                    font_id: FontId::proportional(theme.body),
+                    color: pal.alpha(pal.muted, 0.5),
+                    ..Default::default()
+                },
+            );
+        } else {
+            job.append(
+                &text,
+                0.0,
+                TextFormat {
+                    font_id: font.clone(),
+                    color: ink,
+                    ..Default::default()
+                },
+            );
+        }
+        job.wrap.max_width = inner;
+        job.wrap.break_anywhere = true;
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        let a = aligns.get(ci).copied().unwrap_or(Align::Left);
+        let gx = match a {
+            Align::Left => cell_rect.left() + 13.0,
+            Align::Center => cell_rect.center().x - galley.size().x / 2.0,
+            Align::Right => cell_rect.right() - 13.0 - galley.size().x,
+        };
+        let gy = cell_rect.center().y - galley.size().y / 2.0;
+        galleys.push((galley, Pos2::new(gx, gy), ink));
+        x += *w;
+    }
+    for (galley, pos, color) in galleys {
+        p.galley(pos, galley, color);
+    }
+    p.line_segment(
+        [sticky_rect.left_bottom(), sticky_rect.right_bottom()],
+        Stroke::new(1.0, pal.line_strong),
+    );
+    if border == TableBorderStyle::All {
+        let mut vx = sticky_rect.left();
+        for w in col_widths.iter().take(col_widths.len().saturating_sub(1)) {
+            vx += *w;
+            p.line_segment(
+                [Pos2::new(vx, sticky_rect.top()), Pos2::new(vx, sticky_rect.bottom())],
+                Stroke::new(1.0, pal.line),
+            );
+        }
+    }
+    Some(sticky_rect)
+}
+
+/// 长表格折叠/展开入口：表格底部一条全宽可点区域。
+/// 返回本帧是否点击；调用方负责切换展开状态并请求重绘。
+#[allow(clippy::too_many_arguments)]
+pub fn table_partial_footer(
+    ui: &mut Ui,
+    theme: &Theme,
+    pal: &TablePalette,
+    idx: usize,
+    width: f32,
+    total_rows: usize,
+    shown_rows: usize,
+    limit: usize,
+    expanded: bool,
+) -> bool {
+    let hidden = total_rows.saturating_sub(shown_rows);
+    let w = width.max(60.0);
+    let h = 38.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(Id::unique(("table_partial_hover", idx)), resp.hovered(), 0.18);
+    let p = ui.painter();
+    let base = pal.mix(
+        pal.paper,
+        pal.primary,
+        if pal.dark { 0.035 } else { 0.022 },
+    );
+    let fill = pal.mix(base, pal.primary, if pal.dark { 0.09 } else { 0.06 } * hover);
+    p.rect_filled(rect, 0.0, fill);
+    p.line_segment(
+        [rect.left_top(), rect.right_top()],
+        Stroke::new(1.0, pal.line),
+    );
+    let label = if expanded {
+        format!("收起至前 {limit} 行")
+    } else {
+        format!("已折叠 {hidden} 行 · 展开全部")
+    };
+    let color = pal.mix(pal.muted, pal.primary, hover);
+    let galley = ui.fonts_mut(|f| {
+        f.layout_no_wrap(
+            label,
+            FontId::proportional((theme.body * 0.86).max(11.0)),
+            color,
+        )
+    });
+    let text_w = galley.size().x;
+    let arrow_w = 14.0;
+    let gap = 7.0;
+    let total_w = text_w + gap + arrow_w;
+    let x0 = rect.center().x - total_w / 2.0;
+    let ty = rect.center().y - galley.size().y / 2.0;
+    p.galley(Pos2::new(x0, ty), galley, color);
+    // 展开态箭头朝上，折叠态朝下；悬停轻微上下浮动。
+    let cx = x0 + text_w + gap + arrow_w / 2.0;
+    let cy = rect.center().y + if hover > 0.5 { 0.8 } else { 0.0 };
+    let dir = if expanded { -1.0 } else { 1.0 };
+    let stroke = Stroke::new(1.5, color);
+    p.line_segment(
+        [Pos2::new(cx - 3.6, cy - 2.2 * dir), Pos2::new(cx, cy + 2.0 * dir)],
+        stroke,
+    );
+    p.line_segment(
+        [Pos2::new(cx, cy + 2.0 * dir), Pos2::new(cx + 3.6, cy - 2.2 * dir)],
+        stroke,
+    );
+    resp.clicked()
 }
 
 fn copied_key(idx: usize) -> Id {
@@ -240,38 +641,34 @@ fn paint_table_icon(p: &egui::Painter, rect: Rect, color: Color32) {
     p.line_segment([gp(o, s, 10.0, 10.0), gp(o, s, 10.0, 19.0)], sw);
 }
 
+/// 对齐图标：四条实心圆角横杠。坐标全部落在整数点上（16 网格里横杠厚 2、
+/// 间距 2、上下各留 1），在 1x / 2x 屏上都按物理像素对齐，不会像细线那样
+/// 被抗锯齿摊成半透明灰线而显得发虚。
 fn paint_align_icon(p: &egui::Painter, rect: Rect, color: Color32, a: Align) {
-    let s = rect.width().min(rect.height());
-    let o = rect.center() - Vec2::splat(s / 2.0);
-    let sw = Stroke::new((1.8 * s / 24.0).max(1.1), color);
-    let (x0, x1) = match a {
-        Align::Left => (4.0, 20.0),
-        Align::Center => (4.0, 20.0),
-        Align::Right => (4.0, 20.0),
+    let ppp = p.pixels_per_point().max(1.0);
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let left = snap(rect.center().x) - 8.0;
+    let top = snap(rect.center().y) - 8.0;
+    let bar_h = 2.0;
+    let r = 1.0;
+    let (full0, full1) = (left + 2.0, left + 14.0);
+    let (short0, short1) = match a {
+        Align::Left => (left + 2.0, left + 9.0),
+        Align::Center => (left + 4.5, left + 11.5),
+        Align::Right => (left + 7.0, left + 14.0),
     };
-    let (y0, y1, y2, y3) = (7.0, 10.6, 13.4, 17.0);
-    let line = |y: f32, xa: f32, xb: f32| {
-        p.line_segment([gp(o, s, xa, y), gp(o, s, xb, y)], sw);
-    };
-    match a {
-        Align::Left => {
-            line(y0, x0, x1);
-            line(y1, x0, 14.0);
-            line(y2, x0, x1);
-            line(y3, x0, 14.0);
-        }
-        Align::Center => {
-            line(y0, 4.0, 20.0);
-            line(y1, 7.5, 16.5);
-            line(y2, 4.0, 20.0);
-            line(y3, 7.5, 16.5);
-        }
-        Align::Right => {
-            line(y0, x0, x1);
-            line(y1, 10.0, x1);
-            line(y2, x0, x1);
-            line(y3, 10.0, x1);
-        }
+    for row in 0..4 {
+        let y = top + 1.0 + row as f32 * 4.0;
+        let (x0, x1) = if row % 2 == 0 {
+            (full0, full1)
+        } else {
+            (short0, short1)
+        };
+        p.rect_filled(
+            Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x1, y + bar_h)),
+            r,
+            color,
+        );
     }
 }
 
@@ -378,6 +775,10 @@ pub struct TableBarOut {
     pub delete: bool,
     pub set_show: Option<bool>,
     pub open_settings: bool,
+    /// 齿轮浮层里点了「导出 CSV」。
+    pub export_csv: bool,
+    /// 齿轮浮层里点了「导入 CSV」。
+    pub import_csv: bool,
     pub notify: Option<String>,
 }
 
@@ -413,6 +814,246 @@ fn paint_btn_bg(
         p.rect_filled(rect, 8.0, pal.hover);
         p.rect_stroke(rect, 8.0, Stroke::new(1.0, pal.line), StrokeKind::Inside);
     }
+}
+
+#[derive(Clone, Copy, Default)]
+struct TableEdgePlusState {
+    row: Option<usize>,
+    col: Option<usize>,
+    row_a: f32,
+    col_a: f32,
+}
+
+fn paint_edge_plus(
+    p: &egui::Painter,
+    pal: &TablePalette,
+    center: Pos2,
+    alpha: f32,
+    hovered: bool,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.01 {
+        return;
+    }
+    let r = (9.5 + if hovered { 1.0 } else { 0.0 }) * (0.82 + 0.18 * a);
+    let fill = if hovered { pal.primary2 } else { pal.primary };
+    // 柔和投影 + 纸色描边环，和表格圆角外框分开层次。
+    p.circle_filled(
+        center + Vec2::new(0.0, 1.8),
+        r + 1.4,
+        Color32::from_rgba_unmultiplied(0, 0, 0, (42.0 * a) as u8),
+    );
+    let ring = if pal.dark {
+        Color32::from_rgb(0x22, 0x2b, 0x44)
+    } else {
+        Color32::WHITE
+    };
+    p.circle_filled(center, r + 1.7, pal.alpha(ring, a));
+    if hovered {
+        p.circle_stroke(
+            center,
+            r + 3.2,
+            Stroke::new(2.0, pal.alpha(pal.primary, 0.20 * a)),
+        );
+    }
+    p.circle_filled(center, r, pal.alpha(fill, a));
+    p.circle_stroke(
+        center,
+        r,
+        Stroke::new(1.0, pal.alpha(Color32::WHITE, 0.32 * a)),
+    );
+    let white = pal.alpha(Color32::WHITE, a);
+    p.rect_filled(
+        Rect::from_center_size(center, Vec2::new(9.0, 2.1)),
+        1.05,
+        white,
+    );
+    p.rect_filled(
+        Rect::from_center_size(center, Vec2::new(2.1, 9.0)),
+        1.05,
+        white,
+    );
+}
+
+/// 表格边缘的悬浮加号：
+/// - 悬停在某一行（含左侧留白 / 冻结表头）时，行左侧浮现紫色 `+`，点击在**该行下方**插入一行；
+/// - 悬停在表头某列上沿时，列顶部浮现 `+`，点击在**该列右侧**插入一列。
+///
+/// 返回本帧点击产生的 [`TableOp`]；渲染态与编辑态共用，保证两套表格交互一致。
+pub fn table_edge_plus_menu(
+    ui: &mut Ui,
+    theme: &Theme,
+    pal: &TablePalette,
+    idx: usize,
+    row_rects: &[Vec<Rect>],
+    sticky_header: Option<Rect>,
+) -> Option<TableOp> {
+    let first_row = row_rects.first()?;
+    if first_row.is_empty() {
+        return None;
+    }
+    let cols = first_row.len();
+    let Some(last_cell) = first_row.last() else {
+        return None;
+    };
+    let actual_header = Rect::from_min_max(
+        Pos2::new(first_row[0].left(), first_row[0].top()),
+        Pos2::new(last_cell.right(), first_row[0].bottom()),
+    );
+    let header = sticky_header.unwrap_or(actual_header);
+    let left = actual_header.left();
+    let right = actual_header.right();
+    let clip = ui.clip_rect();
+    let pointer = ui.ctx().input(|i| {
+        i.pointer
+            .interact_pos()
+            .or_else(|| i.pointer.hover_pos())
+    });
+
+    let mut target_row: Option<usize> = None;
+    let mut target_col: Option<usize> = None;
+    if let Some(p) = pointer {
+        if sticky_header.is_some_and(|sr| sr.contains(p)) {
+            target_row = Some(0);
+        } else if p.x >= left - 36.0 && p.x <= right + 1.0 {
+            for (ri, rects) in row_rects.iter().enumerate() {
+                if let Some(r) = rects.first()
+                    && p.y >= r.top()
+                    && p.y <= r.bottom()
+                {
+                    target_row = Some(ri);
+                    break;
+                }
+            }
+        }
+        if p.x >= left && p.x <= right && p.y >= header.top() - 18.0 && p.y <= header.bottom() {
+            for (ci, r) in first_row.iter().enumerate() {
+                if p.x >= r.left() && p.x <= r.right() {
+                    target_col = Some(ci);
+                    break;
+                }
+            }
+        }
+    }
+
+    let key = Id::unique(("table_edge_plus_state", idx));
+    let mut st = ui
+        .ctx()
+        .data(|d| d.get_temp::<TableEdgePlusState>(key))
+        .unwrap_or_default();
+    if let Some(ri) = target_row {
+        st.row = Some(ri);
+    }
+    if let Some(ci) = target_col {
+        st.col = Some(ci);
+    }
+    if st.row.is_some_and(|r| r >= row_rects.len()) {
+        st.row = None;
+        st.row_a = 0.0;
+    }
+    if st.col.is_some_and(|c| c >= cols) {
+        st.col = None;
+        st.col_a = 0.0;
+    }
+    let dt = ui
+        .ctx()
+        .input(|i| i.stable_dt)
+        .clamp(0.001, 0.05);
+    let k = 1.0 - (-dt / 0.055).exp();
+    let mut animating = false;
+    for (a, on) in [
+        (&mut st.row_a, target_row.is_some()),
+        (&mut st.col_a, target_col.is_some()),
+    ] {
+        let target = if on { 1.0 } else { 0.0 };
+        *a += (target - *a) * k;
+        if !on && *a < 0.01 {
+            *a = 0.0;
+        }
+        if (*a - target).abs() > 0.005 {
+            animating = true;
+        }
+    }
+    if st.row_a <= 0.0 {
+        st.row = None;
+    }
+    if st.col_a <= 0.0 {
+        st.col = None;
+    }
+    if animating {
+        ui.ctx().request_repaint();
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(key, st));
+
+    let p = ui.painter().clone();
+    let mut clicked: Option<TableOp> = None;
+
+    if let Some(ri) = st.row
+        && st.row_a > 0.01
+        && let Some(rects) = row_rects.get(ri)
+        && let Some(r0) = rects.first()
+    {
+        if r0.bottom() > clip.top() + 1.0 && r0.top() < clip.bottom() - 1.0 {
+            let a = st.row_a;
+            // 行左缘亮起一条紫色细条，明确「将插到这一行下方」。
+            let guide = Rect::from_min_size(
+                Pos2::new(r0.left() + 1.2, r0.top() + 1.5),
+                Vec2::new(2.6, (r0.height() - 3.0).max(2.0)),
+            );
+            p.rect_filled(guide, 1.3, pal.alpha(pal.primary, 0.55 * a));
+            let center = Pos2::new(
+                (r0.left() - 19.0).max(clip.left() + 11.0),
+                r0.center().y,
+            );
+            let btn_rect = Rect::from_center_size(center, Vec2::splat(22.0));
+            let resp = ui.interact(
+                btn_rect,
+                Id::unique(("table_edge_row_plus", idx)),
+                Sense::click(),
+            );
+            let hovered = resp.hovered();
+            if hovered {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            paint_edge_plus(&p, pal, center, a, hovered);
+            if resp.clicked() {
+                clicked = Some(TableOp::InsertRow(ri));
+            }
+        }
+    }
+
+    if let Some(ci) = st.col
+        && st.col_a > 0.01
+        && let Some(cell) = first_row.get(ci)
+    {
+        if header.bottom() > clip.top() + 1.0 && header.top() < clip.bottom() + 1.0 {
+            let a = st.col_a;
+            // 列表头亮起一条紫色细线。
+            let guide = Rect::from_min_size(
+                Pos2::new(cell.left() + 1.5, header.top() + 1.0),
+                Vec2::new((cell.width() - 3.0).max(2.0), 2.6),
+            );
+            p.rect_filled(guide, 1.3, pal.alpha(pal.primary, 0.55 * a));
+            let center = Pos2::new(cell.center().x, header.top().max(clip.top() + 11.0));
+            let btn_rect = Rect::from_center_size(center, Vec2::splat(22.0));
+            let resp = ui.interact(
+                btn_rect,
+                Id::unique(("table_edge_col_plus", idx)),
+                Sense::click(),
+            );
+            let hovered = resp.hovered();
+            if hovered {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            paint_edge_plus(&p, pal, center, a, hovered);
+            if resp.clicked() {
+                clicked = Some(TableOp::InsertCol(ci));
+            }
+        }
+    }
+
+    let _ = theme;
+    clicked
 }
 
 /// 绘制顶部快捷工具条，返回这一帧产生的操作。
@@ -538,9 +1179,9 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
 
     // 左键列；把这些按钮的宽度算出来，供窄宽度时压缩间距
     let row_add_tip = if active.is_some_and(|(r, _)| r >= 1) {
-        "在当前行下方插入一行"
+        "在当前行下方插入一行（Ctrl/Cmd+Enter 在末尾新增一行）"
     } else {
-        "在表格末尾插入一行"
+        "在表格末尾插入一行（Ctrl/Cmd+Enter）"
     };
     let row_del_tip = if data_rows <= 1 {
         "至少保留一行数据"
@@ -550,9 +1191,9 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         "删除最后一行数据"
     };
     let col_add_tip = if active.is_some() {
-        "在当前列右侧插入一列"
+        "在当前列右侧插入一列（Ctrl/Cmd+Shift+Enter 在末尾新增一列）"
     } else {
-        "在表格右侧插入一列"
+        "在表格右侧插入一列（Ctrl/Cmd+Shift+Enter）"
     };
     let col_del_tip = if params.cols <= 1 {
         "至少保留一列数据"
@@ -618,28 +1259,27 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         .or_else(|| params.aligns.first().copied())
         .unwrap_or(Align::Left);
     let align_entries = [
-        (Align::Left, "左对齐", "左对齐"),
-        (Align::Center, "居中", "居中对齐"),
-        (Align::Right, "右对齐", "右对齐"),
+        (Align::Left, "左对齐"),
+        (Align::Center, "居中"),
+        (Align::Right, "右对齐"),
     ];
+    // 只留图标：三个 30×24 的等宽按钮，图标 16pt 居中；悬停提示仍带文字说明。
     let gap = 2.0;
-    let aw: Vec<f32> = align_entries
-        .iter()
-        .map(|(_, label, _)| 7.0 + 12.0 + 4.0 + text_size(ui, label, &bold(11.0)) + 7.0)
-        .collect();
-    let seg_w = 2.0 + 2.0 + aw.iter().sum::<f32>() + gap * 2.0;
-    let seg_rect = Rect::from_min_size(Pos2::new(x, cy - 14.0), Vec2::new(seg_w, 28.0));
-    p.rect_filled(seg_rect, 9.0, pal.pill);
+    let btn_w = 30.0;
+    let btn_h = 24.0;
+    let seg_w = 3.0 + 3.0 + btn_w * align_entries.len() as f32 + gap * 2.0;
+    let seg_rect = Rect::from_min_size(Pos2::new(x, cy - 15.0), Vec2::new(seg_w, 30.0));
+    p.rect_filled(seg_rect, 10.0, pal.pill);
     p.rect_stroke(
         seg_rect,
-        9.0,
+        10.0,
         Stroke::new(1.0, pal.pill_line),
         StrokeKind::Inside,
     );
     let mut ax = x + 3.0;
-    for (i, (al, label, toast_label)) in align_entries.iter().enumerate() {
-        let r = Rect::from_min_size(Pos2::new(ax, cy - 11.0), Vec2::new(aw[i], 22.0));
-        ax += aw[i] + gap;
+    for (i, (al, toast_label)) in align_entries.iter().enumerate() {
+        let r = Rect::from_min_size(Pos2::new(ax, cy - btn_h / 2.0), Vec2::new(btn_w, btn_h));
+        ax += btn_w + gap;
         let selected = current_align == *al;
         let id = Id::unique(("tbl_bar_align", params.idx, i));
         let tip = if active.is_some() {
@@ -659,29 +1299,23 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
             } else {
                 pal.pill_line
             };
-            p.rect_filled(r, 7.0, fill);
-            p.rect_stroke(r, 7.0, Stroke::new(1.0, stroke), StrokeKind::Inside);
+            p.rect_filled(r, 8.0, fill);
+            p.rect_stroke(r, 8.0, Stroke::new(1.0, stroke), StrokeKind::Inside);
         } else if hovered {
-            p.rect_filled(r, 7.0, pal.hover);
+            p.rect_filled(r, 8.0, pal.hover);
         }
         let color = if selected {
             pal.primary
         } else if hovered {
-            pal.ink_soft
+            pal.ink
         } else {
-            pal.muted
+            pal.ink_soft
         };
         paint_align_icon(
             &p,
-            Rect::from_center_size(Pos2::new(r.left() + 7.0 + 6.0, cy), Vec2::splat(12.0)),
+            Rect::from_center_size(r.center(), Vec2::splat(16.0)),
             color,
             *al,
-        );
-        let g = p.layout_no_wrap(label.to_string(), bold(11.0), color);
-        p.galley(
-            Pos2::new(r.left() + 7.0 + 12.0 + 4.0, cy - g.size().y / 2.0),
-            g,
-            color,
         );
         if clicked {
             if let Some(col) = active_col {
@@ -927,7 +1561,7 @@ fn table_settings_pop(
     out: &mut TableBarOut,
 ) {
     let screen = ctx.content_rect();
-    let down = gear_rect.bottom() + 230.0 < screen.bottom();
+    let down = gear_rect.bottom() + 340.0 < screen.bottom();
     let pos = if down {
         Pos2::new(gear_rect.right(), gear_rect.bottom() + 10.0)
     } else {
@@ -1045,6 +1679,84 @@ fn table_settings_pop(
                 );
                 ui.add_space(8.0);
 
+                // 数据互通：一键导出 / 导入 CSV（放在最右侧齿轮设置里）。
+                let (csv_head, _) = ui.allocate_exact_size(Vec2::new(274.0, 18.0), Sense::hover());
+                paint_text(
+                    ui.painter(),
+                    Pos2::new(csv_head.left(), csv_head.top() + 1.0),
+                    "数据互通",
+                    bold(11.0),
+                    pal.ink_soft,
+                );
+                ui.add_space(5.0);
+                let (csv_row, _) = ui.allocate_exact_size(Vec2::new(274.0, 32.0), Sense::hover());
+                let gap = 8.0;
+                let btn_w = (274.0 - gap) * 0.5;
+                let export_rect = Rect::from_min_size(csv_row.min, Vec2::new(btn_w, 32.0));
+                let import_rect = Rect::from_min_size(
+                    Pos2::new(csv_row.left() + btn_w + gap, csv_row.top()),
+                    Vec2::new(btn_w, 32.0),
+                );
+                for (rect, label, id_salt, is_export) in [
+                    (export_rect, "导出 CSV", "tbl_pop_csv_export", true),
+                    (import_rect, "导入 CSV", "tbl_pop_csv_import", false),
+                ] {
+                    let id = Id::unique((id_salt, idx));
+                    let (hov, click) = interact_btn(
+                        ui,
+                        rect,
+                        id,
+                        true,
+                        if is_export {
+                            "把当前表格导出为 CSV 文件"
+                        } else {
+                            "从本地 CSV 文件导入并替换当前表格"
+                        },
+                    );
+                    let cp = ui.painter();
+                    cp.rect_filled(
+                        rect,
+                        9.0,
+                        if hov {
+                            pal.primary_soft
+                        } else {
+                            pal.pill
+                        },
+                    );
+                    cp.rect_stroke(
+                        rect,
+                        9.0,
+                        Stroke::new(
+                            1.0,
+                            if hov {
+                                pal.alpha(pal.primary, 0.45)
+                            } else {
+                                pal.pill_line
+                            },
+                        ),
+                        StrokeKind::Inside,
+                    );
+                    let fg = if hov { pal.primary } else { pal.ink_soft };
+                    let g = cp.layout_no_wrap(label.to_owned(), bold(11.5), fg);
+                    cp.galley(
+                        Pos2::new(
+                            rect.center().x - g.size().x / 2.0,
+                            rect.center().y - g.size().y / 2.0,
+                        ),
+                        g,
+                        fg,
+                    );
+                    if click {
+                        if is_export {
+                            out.export_csv = true;
+                        } else {
+                            out.import_csv = true;
+                        }
+                        ctx.data_mut(|d| d.remove::<usize>(pop_key()));
+                    }
+                }
+                ui.add_space(8.0);
+
                 // 底部分隔线与「在设置中管理」
                 let (foot_rect, _) = ui.allocate_exact_size(Vec2::new(274.0, 33.0), Sense::hover());
                 let fp = ui.painter().clone();
@@ -1113,14 +1825,222 @@ fn table_settings_pop(
 }
 
 /// 把表格（含表头）转成制表符分隔的纯文本复制内容。
+///
+/// 单元格里的制表符、换行会破坏 TSV 的行列结构，统一折成空格；普通连续空格
+/// 不再压缩（旧实现用 `split_whitespace` 会把 `a  b` 压成 `a b`，粘回 Excel 时
+/// 丢内容）。调用方负责先把 Markdown 行内标记转成可见纯文本。
 pub fn table_tsv(rows: &[Vec<String>]) -> String {
     rows.iter()
         .map(|row| {
             row.iter()
-                .map(|cell| cell.split_whitespace().collect::<Vec<_>>().join(" "))
+                .map(|cell| {
+                    cell.replace('\t', " ")
+                        .replace('\r', " ")
+                        .replace('\n', " ")
+                        .trim()
+                        .to_string()
+                })
                 .collect::<Vec<_>>()
                 .join("\t")
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smart_column_widths_follow_content() {
+        egui::__run_test_ui(|ui| {
+            let theme = Theme::get(ThemeKind::Light);
+            let rows = vec![
+                vec!["A".to_string(), "很长的内容说明标题列".to_string()],
+                vec!["1".to_string(), "x".to_string()],
+            ];
+            let smart = table_column_widths(ui, &theme, 2, 800.0, true, &rows);
+            assert!(
+                smart[1] > smart[0] + 80.0,
+                "长内容列应明显更宽: {smart:?}"
+            );
+            let sum: f32 = smart.iter().sum();
+            assert!((sum - 800.0).abs() < 1.0, "列宽总和应铺满可用宽度: {sum}");
+            let equal = table_column_widths(ui, &theme, 2, 800.0, false, &rows);
+            assert!((equal[0] - equal[1]).abs() < 0.01, "关闭智能列宽后应等宽");
+        });
+    }
+
+    #[test]
+    fn long_table_visibility_defaults_collapsed_then_expands() {
+        let ctx = egui::Context::default();
+        set_table_display(&ctx, TableDisplayConfig::default());
+        assert_eq!(table_visible_data_rows(&ctx, 7, 35), 10);
+        assert!(!table_rows_expanded(&ctx, 7));
+        set_table_rows_expanded(&ctx, 7, true);
+        assert_eq!(table_visible_data_rows(&ctx, 7, 35), 35);
+        set_table_rows_expanded(&ctx, 7, false);
+        assert_eq!(table_visible_data_rows(&ctx, 7, 35), 10);
+        // 行数没超过阈值时不应折叠。
+        assert_eq!(table_visible_data_rows(&ctx, 7, 8), 8);
+        // 关闭部分显示后总是全部显示。
+        let mut cfg = TableDisplayConfig::default();
+        cfg.partial_display = false;
+        set_table_display(&ctx, cfg);
+        assert_eq!(table_visible_data_rows(&ctx, 7, 35), 35);
+    }
+
+    #[test]
+    fn edge_plus_buttons_report_row_and_col_inserts() {
+        let theme = Theme::get(ThemeKind::Light);
+        let row_rects = vec![
+            vec![
+                Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(100.0, 30.0)),
+                Rect::from_min_size(Pos2::new(200.0, 100.0), Vec2::new(100.0, 30.0)),
+            ],
+            vec![
+                Rect::from_min_size(Pos2::new(100.0, 130.0), Vec2::new(100.0, 30.0)),
+                Rect::from_min_size(Pos2::new(200.0, 130.0), Vec2::new(100.0, 30.0)),
+            ],
+        ];
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0));
+        let run = |events: Vec<egui::Event>| -> Option<TableOp> {
+            let mut clicked = None;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        let pal = table_palette(&theme);
+                        clicked = table_edge_plus_menu(
+                            ui,
+                            &theme,
+                            &pal,
+                            9,
+                            &row_rects,
+                            None,
+                        );
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            clicked
+        };
+        let mv = |p: Pos2| vec![egui::Event::PointerMoved(p)];
+        let btn = |p: Pos2, pressed: bool| {
+            vec![egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        // 悬停第二行 → 行左侧加号出现，点击它应要求在该行下方插入行。
+        run(Vec::new());
+        run(mv(Pos2::new(150.0, 145.0)));
+        let row_plus = Pos2::new(81.0, 145.0);
+        run(mv(row_plus));
+        run(btn(row_plus, true));
+        let clicked = run(btn(row_plus, false));
+        assert!(
+            matches!(clicked, Some(TableOp::InsertRow(1))),
+            "点击行加号应在第 1 行下方插一行，实际 {clicked:?}"
+        );
+
+        // 悬停表头第二列 → 列顶部加号出现，点击它应要求在该列右侧插入列。
+        run(Vec::new());
+        run(mv(Pos2::new(250.0, 110.0)));
+        let col_plus = Pos2::new(250.0, 100.0);
+        run(mv(col_plus));
+        run(btn(col_plus, true));
+        let clicked = run(btn(col_plus, false));
+        assert!(
+            matches!(clicked, Some(TableOp::InsertCol(1))),
+            "点击列加号应在第 1 列右侧插一列，实际 {clicked:?}"
+        );
+    }
+
+    /// 表格工具条的对齐控件只画图标（四条实心横杠），不再画「左对齐 / 居中 / 右对齐」文字。
+    #[test]
+    fn align_buttons_are_icons_only_with_solid_bars() {
+        let theme = Theme::get(ThemeKind::Light);
+        let pal = TablePalette::new(false);
+        let aligns = [Align::Left, Align::Left, Align::Left];
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 200.0));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let _ = table_bar(
+                        ui,
+                        &theme,
+                        TableBarParams {
+                            idx: 0,
+                            rows: 3,
+                            cols: 3,
+                            active: Some((1, 1)),
+                            aligns: &aligns,
+                            show_bar: true,
+                        },
+                    );
+                });
+            },
+        );
+        out.textures_delta.clear();
+        let mut flat: Vec<&egui::Shape> = Vec::new();
+        for cs in &out.shapes {
+            flatten_shape(&cs.shape, &mut flat);
+        }
+        for s in &flat {
+            if let egui::Shape::Text(t) = s {
+                let text = t.galley.text();
+                assert!(
+                    !matches!(text, "左对齐" | "居中" | "右对齐"),
+                    "对齐控件不应再绘制文字：{text}"
+                );
+            }
+        }
+        let bars = flat
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s,
+                    egui::Shape::Rect(r)
+                        if r.rect.height() == 2.0 && r.fill == pal.primary
+                )
+            })
+            .count();
+        assert_eq!(bars, 4, "选中的左对齐应画 4 条实心横杠，实际 {bars}");
+    }
+
+    fn flatten_shape<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    flatten_shape(s, out);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+
+    #[test]
+    fn zebra_stripes_only_alternate_data_rows() {
+        let pal = table_palette(&Theme::get(ThemeKind::Light));
+        let even = table_cell_fill(&pal, true, false, 0, false, false, false);
+        let odd = table_cell_fill(&pal, true, false, 1, false, false, false);
+        assert_ne!(even, odd, "斑马纹开启时奇偶数据行底色应不同");
+        let odd_off = table_cell_fill(&pal, false, false, 1, false, false, false);
+        assert_eq!(even, odd_off, "关闭斑马纹后所有数据行同色");
+        let head = table_cell_fill(&pal, true, true, 1, false, false, false);
+        assert_ne!(head, odd, "表头底色不随斑马纹变化");
+    }
 }

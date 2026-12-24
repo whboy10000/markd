@@ -1682,3 +1682,455 @@ fn blank_click_below_content_at_bottom_keeps_scroll_and_text_position() {
         );
     }
 }
+
+fn table_key_event(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+    vec![
+        egui::Event::ModifiersChanged(modifiers),
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        },
+    ]
+}
+
+/// Ctrl/Cmd+Enter 在表格末尾新增一行，Ctrl/Cmd+Shift+Enter 新增一列。
+#[test]
+fn table_shortcuts_append_row_and_column_at_end() {
+    let src = "| H0 | H1 |\n| --- | --- |\n| A | B |";
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new(src, None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(app.editor.table_keyboard_focus, "表格单元格应持有键盘焦点");
+    assert_eq!(app.editor.table_draft.as_ref().unwrap().1.len(), 2);
+
+    let cmd = egui::Modifiers {
+        command: true,
+        mac_cmd: true,
+        ..Default::default()
+    };
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        table_key_event(egui::Key::Enter, cmd),
+    );
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let grid = &app.editor.table_draft.as_ref().unwrap().1;
+    assert_eq!(grid.len(), 3, "Cmd/Ctrl+Enter 应在末尾加一行：{grid:?}");
+    assert_eq!(
+        app.editor.table_cell.map(|(b, r, c, _)| (b, r, c)),
+        Some((0, 2, 0)),
+        "焦点应落到新行"
+    );
+    assert!(app.doc.source().ends_with("|  |  |"), "源码应同步追加空行：{}", app.doc.source());
+
+    let cmd_shift = egui::Modifiers {
+        command: true,
+        mac_cmd: true,
+        shift: true,
+        ..Default::default()
+    };
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        table_key_event(egui::Key::Enter, cmd_shift),
+    );
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let grid = &app.editor.table_draft.as_ref().unwrap().1;
+    assert!(
+        grid.iter().all(|r| r.len() == 3),
+        "Cmd/Ctrl+Shift+Enter 应在末尾加一列：{grid:?}"
+    );
+    assert_eq!(
+        app.editor.table_cell.map(|(b, r, c, _)| (b, r, c)),
+        Some((0, 2, 2)),
+        "焦点应落到新列"
+    );
+    assert!(
+        app.doc.source().lines().all(|l| l.matches('|').count() == 4),
+        "源码应同步成三列：{}",
+        app.doc.source()
+    );
+}
+
+/// 表格单元格里选中文字按 Cmd/Ctrl+B：包裹 Markdown 粗体，再按一次取消。
+#[test]
+fn table_cell_bold_shortcut_wraps_and_unwraps_selection() {
+    let src = "| H |\n| --- |\n| hello |";
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new(src, None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    // 选中第二行唯一单元格里的 `ell`（字符下标 1..4）。
+    app.editor.table_cell = Some((0, 1, 0, 1));
+    app.editor.table_text_sel = Some((0, 1, 0, 1, 4));
+    let cmd = egui::Modifiers {
+        command: true,
+        mac_cmd: true,
+        ..Default::default()
+    };
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        table_key_event(egui::Key::B, cmd),
+    );
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        app.doc.source().contains("h**ell**o"),
+        "单元格应写入粗体标记：{}",
+        app.doc.source()
+    );
+    assert_eq!(
+        app.editor.table_text_sel,
+        Some((0, 1, 0, 3, 6)),
+        "选中范围应保持在 ell 上，供再次按键取消"
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        table_key_event(egui::Key::B, cmd),
+    );
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        app.doc.source().contains("| hello |"),
+        "再次按 Cmd/Ctrl+B 应取消粗体：{}",
+        app.doc.source()
+    );
+}
+
+/// 从 Excel / WPS 复制的 TSV 粘贴进活动表格时，从当前格向右下铺开并自动扩展。
+#[test]
+fn table_paste_tsv_event_fills_cells_and_extends_table() {
+    let src = "| H0 | H1 |\n| --- | --- |\n| A | B |";
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new(src, None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    app.editor.table_focus = Some((1, 0));
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Paste("甲\t乙\t丙\n丁\t戊\t己".to_string())],
+    );
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let doc_src = app.doc.source();
+    assert!(doc_src.contains("| 甲 | 乙 | 丙 |"), "第一行应写入 TSV：{doc_src}");
+    assert!(doc_src.contains("| 丁 | 戊 | 己 |"), "第二行应写入 TSV：{doc_src}");
+    assert!(
+        doc_src.contains("| H0 | H1 |  |"),
+        "表头不够的列应自动补齐：{doc_src}"
+    );
+}
+
+/// 表格最右侧齿轮设置浮层里能看到「导出 CSV / 导入 CSV」入口。
+#[test]
+fn table_settings_popup_shows_csv_entries() {
+    let src = "| H0 | H1 |\n| --- | --- |\n| A | B |";
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new(src, None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    // 从「删除表格」文字反推最右侧齿轮按钮的中心：文字在按钮左边 25px，按钮右边距齿轮 4px，
+    // 齿轮宽 28（中心 +14），合计文字右缘再往右 26px。
+    let gear = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "删除表格" => Some(egui::Pos2::new(
+                t.pos.x + t.galley.size().x + 26.0,
+                t.pos.y + t.galley.size().y / 2.0,
+            )),
+            _ => None,
+        })
+        .expect("应渲染出删除表格按钮");
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(gear)]);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(gear, true)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(gear, false)],
+    );
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    let has = |name: &str| texts.iter().any(|t| t == name);
+    assert!(has("表格快捷工具条"), "点击齿轮后浮层应打开；当前文字：{texts:?}");
+    assert!(has("数据互通"), "浮层里应有数据互通分组");
+    assert!(has("导出 CSV"), "浮层里应有导出 CSV 按钮");
+    assert!(has("导入 CSV"), "浮层里应有导入 CSV 按钮");
+}
+
+/// 长表格在真实应用帧里默认折叠到前 10 行，点底部折叠栏展开；设置项会同步进渲染层。
+#[test]
+fn long_table_collapses_and_settings_inject_in_real_frame() {
+    let mut src = String::from("前言\n\n| 编号 | 名称 |\n| --- | --- |\n");
+    for i in 0..14 {
+        src.push_str(&format!("| {i} | 行{i} |\n"));
+    }
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new(&src, None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let footer = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("已折叠 4 行") => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("长表格底部应出现折叠提示");
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(footer)]);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(footer, true)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(footer, false)],
+    );
+    // 展开后块高度变大，等一帧排版回写后再取可见文字。
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        shapes = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]).0;
+    }
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|t| t.contains("收起至前 10 行")),
+        "点击后应切到展开态并出现收起入口；当前文字：{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "行12"),
+        "展开后应能看到原先隐藏的第 11 行；当前文字：{texts:?}"
+    );
+
+    // 设置 → 表格里的外观项要注入渲染层，且「关闭部分显示」立刻恢复全部行。
+    app.config.table_zebra = false;
+    app.config.table_border = crate::workspace::TableBorderStyle::Minimal;
+    app.config.table_smart_width = false;
+    app.config.table_freeze_header = false;
+    app.config.table_partial_display = false;
+    app.config.table_partial_rows = 6;
+    app.apply_config(&ctx);
+    let display = crate::render::table_display(&ctx);
+    assert!(!display.zebra);
+    assert_eq!(display.border, crate::workspace::TableBorderStyle::Minimal);
+    assert!(!display.smart_width);
+    assert!(!display.freeze_header);
+    assert!(!display.partial_display);
+    assert_eq!(display.partial_rows, 6);
+}
+
+/// 表格单元格右键菜单：真实帧里右键单元格能打开紫色菜单，
+/// 点「清空单元格内容」会清掉对应格；再右键另一格点「在下方插入行」能新增数据行。
+#[test]
+fn table_context_menu_clear_cell_and_insert_row_in_real_frame() {
+    let src = "| 名称 | 说明 |\n| --- | --- |\n| 苹果 | 红色 |\n| 香蕉 | 黄色 |\n";
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new(src, None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    fn find_text(
+        shapes: &[egui::epaint::ClippedShape],
+        needle: &str,
+    ) -> Option<egui::Pos2> {
+        fn walk(shape: &egui::Shape, needle: &str, out: &mut Option<egui::Pos2>) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+                    *out = Some(t.pos + t.galley.rect.center().to_vec2());
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, needle, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = None;
+        for cs in shapes {
+            walk(&cs.shape, needle, &mut out);
+        }
+        out
+    }
+    let collect_texts = |shapes: &[egui::epaint::ClippedShape]| -> Vec<String> {
+        fn walk(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => {
+                    for x in v {
+                        walk(x, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for cs in shapes {
+            walk(&cs.shape, &mut out);
+        }
+        out
+    };
+
+    let click_secondary = |app: &mut MarkdApp, frame: &mut eframe::Frame, pos: egui::Pos2| {
+        run_real_frame(&ctx, app, frame, vec![egui::Event::PointerMoved(pos)]);
+        run_real_frame(
+            &ctx,
+            app,
+            frame,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run_real_frame(
+            &ctx,
+            app,
+            frame,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    };
+
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    // 右键数据行第二列「红色」：列号 ≥ 1 才能同时露出「在左侧插入列」。
+    let red = find_text(&shapes, "红色").expect("应渲染表格单元格「红色」");
+    click_secondary(&mut app, &mut frame, red);
+    assert!(
+        app.table_ctx_menu.is_some(),
+        "右键单元格应打开表格专用菜单"
+    );
+    // 菜单 Area 首帧 sizing，下一帧才真正绘制。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let texts = collect_texts(&shapes);
+    for label in [
+        "在上方插入行",
+        "在下方插入行",
+        "在左侧插入列",
+        "在右侧插入列",
+        "删除当前行",
+        "删除当前列",
+        "清空单元格内容",
+        "设置对齐方式",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == label),
+            "表格右键菜单应包含「{label}」，实际：{texts:?}"
+        );
+    }
+    let clear = find_text(&shapes, "清空单元格内容").expect("应绘制清空项");
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(clear)]);
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(clear, true)]);
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(clear, false)]);
+    // 活动表格的右键操作先改草稿并标脏，下一帧由视图层写回文档。
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    assert!(app.table_ctx_menu.is_none(), "点击菜单项后菜单应关闭");
+    assert!(
+        !app.doc.blocks[0].source().contains("红色"),
+        "清空后对应单元格不应再有「红色」：{}",
+        app.doc.blocks[0].source()
+    );
+    assert!(
+        app.doc.blocks[0].source().contains("苹果")
+            && app.doc.blocks[0].source().contains("香蕉"),
+        "清空只影响当前格，其它格应保留：{}",
+        app.doc.blocks[0].source()
+    );
+
+    // 再右键「香蕉」所在行，点「在下方插入行」，数据行应从 2 行变成 3 行。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let banana = find_text(&shapes, "香蕉").expect("应渲染表格单元格「香蕉」");
+    click_secondary(&mut app, &mut frame, banana);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let insert = find_text(&shapes, "在下方插入行").expect("应绘制「在下方插入行」");
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(insert)]);
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(insert, true)]);
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(insert, false)]);
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    match &app.doc.blocks[0] {
+        crate::ast::Block::Table { rows, .. } => {
+            assert_eq!(rows.len(), 3, "在最后一行下方插入后应有 3 个数据行");
+            assert!(app.doc.blocks[0].source().contains("香蕉"));
+        }
+        other => panic!("表格块不应被替换成其它类型：{other:?}"),
+    }
+}
+

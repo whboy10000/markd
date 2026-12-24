@@ -189,7 +189,7 @@ fn code_panel(
         ui.spacing_mut().item_spacing.x = 0.0;
         if quote > 0 {
             // 与引用正文同一缩进口径：层级缩进 + 竖线宽 + 18px 内边距。
-            ui.add_space(quote.min(4) as f32 * 8.0 + theme.quote_bar_width + super::QUOTE_PAD_X);
+            ui.add_space(super::quote_indent(quote) + theme.quote_bar_width + super::QUOTE_PAD_X);
         }
         // 外层横向布局会传染给面板内容：显式回到纵向，否则功能栏
         // 和代码会被并排放置、代码列被挤成一条很窄的竖条。
@@ -399,93 +399,146 @@ fn code_panel(
     content.union(r.response)
 }
 
-/// 提示框图标：提醒=信息圈、建议=灯泡、重要=星标、注意=三角、警告=八角警示牌。
-/// 只用线条画，避免平台缺字变豆腐块。
-fn callout_icon(painter: &egui::Painter, rect: Rect, kind: CalloutKind, color: Color32) {
-    let c = rect.center();
-    let stroke = Stroke::new(1.5, color);
+/// 提示框图标：按参考页 `markdown-toolbar.html` 的五种 SVG 线稿自绘（24 网格）。
+/// 提醒=铃铛、建议=灯泡、重要=星标、注意=三角、警告=六边形警示牌。
+/// 弹窗预览与正文里的提示块共用这一份绘制，避免两处造型不一致。
+pub fn paint_callout_icon(
+    painter: &egui::Painter,
+    rect: Rect,
+    kind: CalloutKind,
+    color: Color32,
+) {
+    let s = rect.width() / 24.0;
+    let o = rect.min;
+    let pt = |x: f32, y: f32| Pos2::new(o.x + x * s, o.y + y * s);
+    let stroke = Stroke::new((1.9 * s).max(1.0), color);
+    let poly = |pts: Vec<Pos2>, closed: bool| {
+        if closed {
+            painter.add(egui::Shape::closed_line(pts, stroke));
+        } else {
+            painter.add(egui::Shape::line(pts, stroke));
+        }
+    };
+    let cubic = |p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, n: usize| -> Vec<Pos2> {
+        (0..=n)
+            .map(|i| {
+                let t = i as f32 / n as f32;
+                let u = 1.0 - t;
+                Pos2::new(
+                    u * u * u * p0.x + 3.0 * u * u * t * p1.x + 3.0 * u * t * t * p2.x + t * t * t * p3.x,
+                    u * u * u * p0.y + 3.0 * u * u * t * p1.y + 3.0 * u * t * t * p2.y + t * t * t * p3.y,
+                )
+            })
+            .collect()
+    };
     match kind {
         CalloutKind::Note => {
-            painter.circle_stroke(c, 6.2, stroke);
-            painter.circle_filled(Pos2::new(c.x, c.y - 3.0), 1.0, color);
-            painter.line_segment(
-                [Pos2::new(c.x, c.y - 1.0), Pos2::new(c.x, c.y + 3.6)],
-                stroke,
-            );
-        }
-        CalloutKind::Important => {
-            let mut pts = Vec::with_capacity(10);
-            for i in 0..10 {
-                let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
-                let r = if i % 2 == 0 { 6.4 } else { 2.8 };
-                pts.push(c + egui::vec2(angle.cos() * r, angle.sin() * r));
+            // 铃铛：圆顶 + 两侧钟裙 + 底部横边 + 下摆小弧。
+            let mut pts = Vec::new();
+            for i in 0..=28 {
+                let a = -(i as f32 / 28.0) * std::f32::consts::PI;
+                pts.push(pt(12.0 + 6.0 * a.cos(), 8.5 + 6.0 * a.sin()));
             }
-            painter.add(egui::Shape::line(pts, stroke));
-        }
-        CalloutKind::Caution => {
-            painter.add(egui::Shape::line(
-                [
-                    c + egui::vec2(0.0, -6.2),
-                    c + egui::vec2(6.2, 5.2),
-                    c + egui::vec2(-6.2, 5.2),
-                    c + egui::vec2(0.0, -6.2),
-                ]
-                .to_vec(),
-                stroke,
-            ));
-            painter.line_segment(
-                [c + egui::vec2(0.0, -2.4), c + egui::vec2(0.0, 1.0)],
-                stroke,
-            );
-            painter.circle_filled(c + egui::vec2(0.0, 3.6), 0.9, color);
-        }
-        CalloutKind::Warning => {
-            let pts: Vec<Pos2> = (0..8)
+            let last = *pts.last().unwrap();
+            pts.extend(cubic(last, pt(6.0, 15.0), pt(3.5, 15.0), pt(3.5, 17.0), 12));
+            pts.push(pt(20.5, 17.0));
+            pts.extend(cubic(pt(20.5, 17.0), pt(20.5, 15.0), pt(18.0, 15.0), pt(18.0, 8.5), 12));
+            poly(pts, false);
+            let arc: Vec<Pos2> = (0..=14)
                 .map(|i| {
-                    let angle = std::f32::consts::PI / 8.0 + i as f32 * std::f32::consts::FRAC_PI_4;
-                    c + egui::vec2(angle.cos() * 6.6, angle.sin() * 6.6)
+                    let a = std::f32::consts::PI * (1.0 - i as f32 / 14.0);
+                    pt(12.0 + 2.2 * a.cos(), 20.5 + 2.2 * a.sin())
                 })
                 .collect();
-            painter.add(egui::Shape::line(pts, stroke));
-            painter.line_segment(
-                [c + egui::vec2(0.0, -3.2), c + egui::vec2(0.0, 0.4)],
-                stroke,
-            );
-            painter.circle_filled(c + egui::vec2(0.0, 3.2), 0.9, color);
+            poly(arc, false);
         }
         CalloutKind::Tip => {
-            // 灯泡：圆头 + 两条底座线 + 三根短光线。
-            let bulb = Pos2::new(c.x, c.y - 2.0);
-            painter.circle_stroke(bulb, 4.6, stroke);
-            painter.line_segment(
-                [
-                    Pos2::new(c.x - 2.4, c.y + 3.6),
-                    Pos2::new(c.x + 2.4, c.y + 3.6),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(c.x - 1.6, c.y + 5.8),
-                    Pos2::new(c.x + 1.6, c.y + 5.8),
-                ],
-                stroke,
-            );
-            for (dx, dy) in [(-0.8, -0.8), (0.0, -1.0), (0.8, -0.8)] {
-                painter.line_segment(
-                    [
-                        bulb + egui::vec2(dx * 6.0, dy * 6.0),
-                        bulb + egui::vec2(dx * 7.2, dy * 7.2),
-                    ],
-                    stroke,
-                );
+            let mut pts = Vec::new();
+            for i in 0..=38 {
+                let a = (-90.0 - i as f32 * 142.0 / 38.0).to_radians();
+                pts.push(pt(12.0 + 6.5 * a.cos(), 9.5 + 6.5 * a.sin()));
             }
+            let a = pts.last().copied().unwrap();
+            pts.extend(cubic(a, pt(8.6, 15.8), pt(9.0, 16.4), pt(9.4, 17.0), 6));
+            pts.push(pt(14.6, 17.0));
+            pts.extend(cubic(pt(14.6, 17.0), pt(15.1, 16.4), pt(15.3, 15.6), pt(16.0, 14.6), 6));
+            for i in 0..=26 {
+                let a = (52.0 - i as f32 * 142.0 / 26.0).to_radians();
+                pts.push(pt(12.0 + 6.5 * a.cos(), 9.5 + 6.5 * a.sin()));
+            }
+            poly(pts, false);
+            poly(vec![pt(9.2, 18.0), pt(14.8, 18.0)], false);
+            poly(vec![pt(10.2, 21.0), pt(13.8, 21.0)], false);
+        }
+        CalloutKind::Important => {
+            let pts = vec![
+                pt(12.0, 3.0),
+                pt(14.7, 8.6),
+                pt(20.9, 9.5),
+                pt(16.4, 13.8),
+                pt(17.5, 19.9),
+                pt(12.0, 17.1),
+                pt(6.5, 19.9),
+                pt(7.6, 13.8),
+                pt(3.1, 9.5),
+                pt(9.3, 8.6),
+            ];
+            poly(pts, true);
+        }
+        CalloutKind::Caution => {
+            let pts = vec![pt(12.0, 3.6), pt(2.6, 19.4), pt(21.4, 19.4)];
+            poly(pts, true);
+            poly(vec![pt(12.0, 9.2), pt(12.0, 13.6)], false);
+            painter.circle_filled(pt(12.0, 16.8), (1.05 * s).max(0.7), color);
+        }
+        CalloutKind::Warning => {
+            let pts = vec![
+                pt(8.2, 2.5),
+                pt(15.8, 2.5),
+                pt(21.5, 8.2),
+                pt(21.5, 15.8),
+                pt(15.8, 21.5),
+                pt(8.2, 21.5),
+                pt(2.5, 15.8),
+                pt(2.5, 8.2),
+            ];
+            poly(pts, true);
+            poly(vec![pt(12.0, 8.0), pt(12.0, 13.0)], false);
+            painter.circle_filled(pt(12.0, 16.4), (1.05 * s).max(0.7), color);
         }
     }
 }
 
+fn callout_mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let m = |x: u8, y: u8| -> u8 { (x as f32 + (y as f32 - x as f32) * t).round() as u8 };
+    Color32::from_rgba_unmultiplied(
+        m(a.r(), b.r()),
+        m(a.g(), b.g()),
+        m(a.b(), b.b()),
+        m(a.a(), b.a()),
+    )
+}
+
+/// 把提示块内容拆成「自定义标题 + 正文」：
+/// 插入弹窗写入的 `> [!NOTE]` 后第一行是 `**标题**`，解析后是首个 `Strong`；
+/// 没有显式标题的旧写法（`> [!NOTE]\n> 正文`）返回 `None`，标题回退到类型默认名。
+pub(crate) fn split_callout_content(
+    content: &[Inline],
+) -> (Option<Vec<Inline>>, &[Inline]) {
+    if let Some(Inline::Strong(title)) = content.first() {
+        let body = match content.get(1) {
+            Some(Inline::Break) => &content[2..],
+            _ => &content[1..],
+        };
+        return (Some(title.clone()), body);
+    }
+    (None, content)
+}
+
 /// 提示框：`> [!NOTE]` / `> [!TIP]` 等标记解析出的 Div。
-/// 外观与截图一致：左侧一条语义色竖条 + 图标 + 同色标题，正文按普通文字排版。
+/// 造型对齐参考页 `.md-callout`：整圈浅色底 + 细描边圆角卡片、左侧 3px 竖条、
+/// 26×26 图标盒、标题与正文两行；颜色随语义类型变化，浅色 / 深色都跟随主题表面。
 fn callout_panel(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -495,62 +548,192 @@ fn callout_panel(
     content: &[Inline],
     color: Color32,
 ) -> egui::Response {
-    // 语义色不进主题色表：它们是「警告/提示」的固定含义，跟用户可配的强调色无关。
-    let accent = match (kind, theme.kind.is_dark()) {
-        (CalloutKind::Note, false) => Color32::from_rgb(47, 128, 237),
-        (CalloutKind::Note, true) => Color32::from_rgb(110, 168, 254),
-        (CalloutKind::Tip, false) => Color32::from_rgb(46, 158, 91),
-        (CalloutKind::Tip, true) => Color32::from_rgb(86, 200, 128),
-        (CalloutKind::Important, false) => Color32::from_rgb(130, 80, 223),
-        (CalloutKind::Important, true) => Color32::from_rgb(179, 157, 255),
-        (CalloutKind::Caution, false) => Color32::from_rgb(217, 119, 6),
-        (CalloutKind::Caution, true) => Color32::from_rgb(245, 185, 113),
-        (CalloutKind::Warning, false) => Color32::from_rgb(220, 38, 38),
-        (CalloutKind::Warning, true) => Color32::from_rgb(248, 113, 113),
+    let dark = theme.kind.is_dark();
+    // 语义色与参考页 `.md-callout.note/tip/important/warn/danger` 的 `--co` 一致。
+    let base = match kind {
+        CalloutKind::Note => Color32::from_rgb(0x3b, 0x82, 0xf6),
+        CalloutKind::Tip => Color32::from_rgb(0x10, 0xb9, 0x81),
+        CalloutKind::Important => Color32::from_rgb(0x8b, 0x5c, 0xf6),
+        CalloutKind::Caution => Color32::from_rgb(0xf5, 0x9e, 0x0b),
+        CalloutKind::Warning => Color32::from_rgb(0xf4, 0x3f, 0x5e),
     };
-    ui.horizontal(|ui| {
-        ui.add_space(14.0);
-        let inner = ui
-            .vertical(|ui| {
-                ui.add_space(2.0);
-                let title = ui
-                    .horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                        callout_icon(ui.painter(), rect, kind, accent);
-                        ui.label(
-                            egui::RichText::new(kind.title())
-                                .size(theme.body * 0.95)
-                                .strong()
-                                .color(accent),
-                        )
-                    })
-                    .inner;
-                ui.add_space(3.0);
-                let body =
-                    text_response(ui, content, theme, theme.body, color, false, env, idx, None);
-                ui.add_space(2.0);
-                title.union(body)
-            })
-            .inner;
-        let r = inner.rect;
-        // 左侧竖条画在内容外沿：高度跟着文字实际高度走，正文换行后也贯穿到底。
-        ui.painter().rect_filled(
-            Rect::from_min_max(
-                Pos2::new(r.left() - 14.0, r.top()),
-                Pos2::new(r.left() - 11.0, r.bottom()),
-            ),
-            1.5,
-            accent,
+    let paper = theme.bg;
+    let paper_ink = theme.text;
+    let paper_soft = callout_mix(theme.text, theme.bg, 0.32);
+    let line = if dark {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+    } else {
+        Color32::from_rgba_unmultiplied(20, 30, 60, 18)
+    };
+    let bg = callout_mix(paper, base, if dark { 0.13 } else { 0.07 });
+    let border = callout_mix(base, line, if dark { 0.66 } else { 0.76 });
+    let title_color = callout_mix(base, paper_ink, 0.24);
+    let icon_bg = callout_mix(paper, base, if dark { 0.18 } else { 0.13 });
+    let icon_color = callout_mix(base, paper_ink, if dark { 0.24 } else { 0.18 });
+    let icon_ring = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 41);
+
+    let (custom_title, body_slice) = split_callout_content(content);
+    let title_text: String = match &custom_title {
+        Some(parts) => inline_plain(parts),
+        None => kind.title().to_string(),
+    };
+    let text_size = theme.body * 0.9;
+    let avail_w = ui.available_width();
+
+    let outer = egui::Frame::new()
+        .fill(bg)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(14)
+        .inner_margin(egui::Margin {
+            left: 18,
+            right: 16,
+            top: 13,
+            bottom: 13,
+        })
+        .show(ui, |ui| {
+            ui.set_width((avail_w - 36.0).max(10.0));
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 11.0;
+                let (raw_icon, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
+                let icon_rect = raw_icon.translate(Vec2::new(0.0, 1.0));
+                let ip = ui.painter();
+                ip.rect_filled(icon_rect, egui::CornerRadius::same(8), icon_bg);
+                ip.rect_stroke(
+                    icon_rect,
+                    egui::CornerRadius::same(8),
+                    Stroke::new(1.0, icon_ring),
+                    egui::StrokeKind::Inside,
+                );
+                paint_callout_icon(
+                    ip,
+                    Rect::from_center_size(icon_rect.center(), Vec2::splat(16.0)),
+                    kind,
+                    icon_color,
+                );
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    ui.label(
+                        egui::RichText::new(title_text)
+                            .size(text_size)
+                            .strong()
+                            .color(title_color),
+                    );
+                    ui.add_space(2.0);
+                    if !body_slice.is_empty() {
+                        text_response(
+                            ui,
+                            body_slice,
+                            theme,
+                            text_size,
+                            paper_soft,
+                            false,
+                            env,
+                            idx,
+                            None,
+                        );
+                    } else {
+                        ui.add_space(1.0);
+                    }
+                });
+            });
+        });
+    let rect = outer.response.rect;
+    // 左侧 3px 竖条：上下各缩 12px，右侧圆头（CSS `border-radius:0 99px 99px 0`）。
+    let bar_h = (rect.height() - 24.0).max(0.0);
+    if bar_h > 0.0 {
+        let bar = Rect::from_min_size(
+            Pos2::new(rect.left(), rect.top() + 12.0),
+            Vec2::new(3.0, bar_h),
         );
-        inner
-    })
-    .inner
+        let bar_color = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 209);
+        ui.painter().rect_filled(
+            bar,
+            egui::CornerRadius {
+                nw: 0,
+                sw: 0,
+                ne: 2,
+                se: 2,
+            },
+            bar_color,
+        );
+    }
+    let _ = color;
+    outer.response
+}
+
+/// 目录的折叠状态键：整卡折叠（标题栏箭头 / 右键菜单）与父级三级子标题展开集合。
+/// 统一使用全局 root Id，app 层右键菜单可以直接读写同一份临时状态。
+fn toc_open_key(idx: usize) -> egui::Id {
+    egui::Id::unique(("markd_toc_open", idx))
+}
+
+fn toc_fold_key(idx: usize) -> egui::Id {
+    egui::Id::unique(("markd_toc_folded", idx))
+}
+
+/// 目录整卡当前是否处于折叠状态（只保留标题行）。
+pub fn toc_is_folded(ctx: &egui::Context, idx: usize) -> bool {
+    ctx.data_mut(|d| d.get_temp::<bool>(toc_fold_key(idx)).unwrap_or(false))
+}
+
+/// 设置目录整卡折叠状态，并请求重绘让高度过渡动画立即开始。
+pub fn toc_set_folded(ctx: &egui::Context, idx: usize, folded: bool) {
+    ctx.data_mut(|d| d.insert_temp(toc_fold_key(idx), folded));
+    ctx.request_repaint();
+}
+
+/// 返回带三级子标题的父级标题块下标（按文档出现顺序）。
+fn toc_child_parents(outline: &[OutlineItem]) -> Vec<usize> {
+    let mut parents: Vec<usize> = Vec::new();
+    let mut with_child: HashSet<usize> = HashSet::new();
+    for it in outline {
+        if it.level <= 2 {
+            parents.push(it.block);
+        } else if it.level == 3 {
+            if let Some(&p) = parents.last() {
+                with_child.insert(p);
+            }
+        }
+    }
+    parents.retain(|p| with_child.contains(p));
+    parents
+}
+
+/// 右键菜单用：返回 (是否还能展开, 是否还能折叠) —— 仅在存在三级子标题时有意义。
+pub fn toc_children_fold_state(
+    ctx: &egui::Context,
+    idx: usize,
+    outline: &[OutlineItem],
+) -> (bool, bool) {
+    let parents = toc_child_parents(outline);
+    let open_set: HashSet<usize> = ctx
+        .data_mut(|d| d.get_temp::<HashSet<usize>>(toc_open_key(idx)))
+        .unwrap_or_default();
+    let can_expand = parents.iter().any(|p| !open_set.contains(p));
+    let can_collapse = parents.iter().any(|p| open_set.contains(p));
+    (can_expand, can_collapse)
+}
+
+/// 一次性展开 / 折叠目录里所有父级下的三级子标题。
+pub fn toc_set_all_children_open(
+    ctx: &egui::Context,
+    idx: usize,
+    outline: &[OutlineItem],
+    open: bool,
+) {
+    let set: HashSet<usize> = if open {
+        toc_child_parents(outline).into_iter().collect()
+    } else {
+        HashSet::new()
+    };
+    ctx.data_mut(|d| d.insert_temp(toc_open_key(idx), set));
+    ctx.request_repaint();
 }
 
 /// 目录块：对齐参考页 `.md-toc` 的完整外观（卡片底色/描边/圆角/内边距、
 /// 12.5px 粗体「目录」标题、13px 条目、二级缩进 16px、悬停主题色过渡与平滑跳转）。
-/// 只列出 1–2 级标题；其余层级不显示。
+/// 一级、二级标题始终展示，三级挂到最近的上级标题下默认折叠；整卡可折叠并支持右键菜单。
 fn toc_panel(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -585,11 +768,21 @@ fn toc_panel(
         }
     }
 
-    // 展开状态按「目录块下标 + 父标题块下标」存进 egui 临时数据，跟文档滚动持久。
-    let open_key = ui.make_persistent_id(("markd_toc_open", idx));
-    let mut open_set: std::collections::HashSet<usize> = ui
-        .data_mut(|d| d.get_temp::<std::collections::HashSet<usize>>(open_key))
+    // 展开 / 折叠状态存进全局 egui 临时数据，跟文档滚动持久；
+    // 整卡折叠由标题栏箭头和右键菜单共用同一份状态。
+    let open_key = toc_open_key(idx);
+    let fold_key = toc_fold_key(idx);
+    let mut open_set: HashSet<usize> = ui
+        .data_mut(|d| d.get_temp::<HashSet<usize>>(open_key))
         .unwrap_or_default();
+    let folded = ui
+        .data_mut(|d| d.get_temp::<bool>(fold_key))
+        .unwrap_or(false);
+    let expand_t = ui.ctx().animate_bool_with_time(
+        ui.make_persistent_id(("toc_fold_anim", idx)),
+        !folded,
+        0.18,
+    );
 
     ui.add_space(OUTER_GAP);
     let card_w = ui.available_width().max(1.0);
@@ -715,13 +908,16 @@ fn toc_panel(
         row_plans.push((parent, kids, open));
     }
     let header_h = HEAD_W + 8.0;
-    let card_h = PAD_Y * 2.0
+    let full_h = PAD_Y * 2.0
         + header_h
         + if groups.is_empty() {
             24.0
         } else {
             total_rows_h + 12.0
         };
+    // 整卡折叠后只保留标题行；展开/收起时卡片高度随动画平滑过渡。
+    let collapsed_h = PAD_Y * 2.0 + HEAD_W;
+    let card_h = collapsed_h + (full_h - collapsed_h) * expand_t;
 
     let (card, base_resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::hover());
     let painter = ui.painter().clone();
@@ -743,6 +939,31 @@ fn toc_panel(
     painter.rect_filled(strip, egui::CornerRadius::same(1), theme.accent);
 
     let head_top = card.top() + PAD_Y;
+    let head_rect = Rect::from_min_size(
+        Pos2::new(card.left() + PAD_X - 6.0, head_top - 5.0),
+        Vec2::new(inner_w + 12.0, HEAD_W + 10.0),
+    );
+    let head_resp = ui.interact(
+        head_rect,
+        ui.make_persistent_id(("toc_head", idx)),
+        Sense::click(),
+    );
+    if head_resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let head_hover = ui.ctx().animate_bool_with_time(
+        ui.make_persistent_id(("toc_head_hover", idx)),
+        head_resp.hovered(),
+        0.14,
+    );
+    if head_hover > 0.01 {
+        let bg = theme
+            .accent
+            .lerp_to_gamma(card_bg, 0.93)
+            .gamma_multiply(head_hover);
+        painter.rect_filled(head_rect, egui::CornerRadius::same(10), bg);
+    }
+
     // 左侧竖条
     let bar = Rect::from_min_size(
         Pos2::new(card.left() + PAD_X, head_top + 7.0),
@@ -773,196 +994,263 @@ fn toc_panel(
         theme.accent,
     );
 
-    // 分隔线
-    let div_y = head_top + header_h - 2.0;
-    painter.line_segment(
-        [
-            Pos2::new(card.left() + PAD_X, div_y),
-            Pos2::new(card.right() - PAD_X, div_y),
-        ],
-        Stroke::new(1.0, theme.border),
-    );
-
-    let mut y = div_y + 8.0;
-    if groups.is_empty() {
-        let mut job = LayoutJob::default();
-        job.append(
-            "文档中暂无标题，添加一级或二级标题后会自动生成目录",
-            0.0,
-            TextFormat {
-                font_id: FontId::new(12.0, FontFamily::Proportional),
-                color: theme.dim,
-                ..Default::default()
-            },
+    // 标题栏折叠箭头：在计数胶囊左侧，展开时朝下、折叠后朝右。
+    let fold_c = Pos2::new(badge.left() - 17.0, head_top + HEAD_W * 0.5);
+    let fold_rect = Rect::from_center_size(fold_c, Vec2::new(24.0, 24.0));
+    let fold_hover = fold_rect.contains(head_resp.hover_pos().unwrap_or(Pos2::ZERO));
+    if fold_hover {
+        painter.rect_filled(
+            fold_rect,
+            egui::CornerRadius::same(7),
+            theme.accent.lerp_to_gamma(card_bg, 0.86),
         );
-        let g = ui.fonts_mut(|f| f.layout_job(job));
-        painter.galley(Pos2::new(card.left() + PAD_X, y), g, theme.dim);
+    }
+    let chev_color = if head_resp.hovered() {
+        theme.accent
+    } else {
+        theme.dim
+    };
+    let fold_a = expand_t * std::f32::consts::FRAC_PI_2;
+    let fold_rot = |dx: f32, dy: f32| -> Pos2 {
+        let (s, c) = (fold_a.sin(), fold_a.cos());
+        fold_c + Vec2::new(dx * c - dy * s, dx * s + dy * c)
+    };
+    let fp1 = fold_rot(-2.6, -4.0);
+    let fp2 = fold_rot(1.2, 0.0);
+    let fp3 = fold_rot(-2.6, 4.0);
+    painter.line_segment([fp1, fp2], Stroke::new(1.6, chev_color));
+    painter.line_segment([fp2, fp3], Stroke::new(1.6, chev_color));
+
+    if head_resp.clicked() {
+        let next = !folded;
+        ui.data_mut(|d| d.insert_temp(fold_key, next));
+        ui.ctx().request_repaint();
+    }
+
+    // 分隔线（折叠时随动画淡出）。
+    let div_y = head_top + header_h - 2.0;
+    if expand_t > 0.01 {
+        painter.line_segment(
+            [
+                Pos2::new(card.left() + PAD_X, div_y),
+                Pos2::new(card.right() - PAD_X, div_y),
+            ],
+            Stroke::new(1.0, theme.border.gamma_multiply(expand_t)),
+        );
+    }
+
+    // 折叠动画期间正文区域按卡片当前底边裁切，避免条目画到卡片外面。
+    let body_top = div_y + 8.0;
+    let body_clip = Rect::from_min_max(
+        Pos2::new(card.left(), body_top),
+        Pos2::new(card.right(), (card.bottom() - 4.0).max(body_top)),
+    );
+    let body_painter = painter.with_clip_rect(body_clip);
+
+    // 右键目录卡片任意位置：弹出 app 层目录菜单（折叠 / 全部展开 / 删除）。
+    let pointer = ui.ctx().input(|i| i.pointer.interact_pos());
+    if ui.ctx().input(|i| i.pointer.secondary_clicked()) {
+        if let Some(p) = pointer {
+            if card.contains(p) {
+                env.actions.push(Action::TocContextMenu(idx, p));
+            }
+        }
     }
 
     let mut toggle_req: Option<usize> = None;
     let mut jump_req: Option<usize> = None;
-    for (gi, (parent, kids, open)) in row_plans.into_iter().enumerate() {
-        // 父级（一级 / 二级）行
-        let row = Rect::from_min_size(
-            Pos2::new(card.left() + PAD_X - 6.0, y),
-            Vec2::new(inner_w + 12.0, parent.h),
-        );
-        let resp_id = ui.make_persistent_id(("toc_parent", idx, gi, parent.item.block));
-        let resp = ui.interact(row, resp_id, Sense::click());
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        let hover_t = ui
-            .ctx()
-            .animate_bool_with_time(resp_id.with("hover"), resp.hovered(), 0.14);
-        if hover_t > 0.01 {
-            let bg = theme
-                .accent
-                .lerp_to_gamma(card_bg, 0.88)
-                .gamma_multiply(hover_t);
-            painter.rect_filled(row, egui::CornerRadius::same(9), bg);
-        }
-        let base_color = if parent.item.level == 1 {
-            theme.heading
-        } else {
-            theme.quote
-        };
-        let color = base_color.lerp_to_gamma(theme.accent, hover_t);
-        let text_x =
-            row.left() + 6.0 + parent.indent + if parent.item.level == 1 { 15.0 } else { 14.0 };
-        let text_y = y + (parent.h - parent.galley.size().y) * 0.5;
-        painter.galley_with_override_text_color(
-            Pos2::new(text_x, text_y),
-            parent.galley.clone(),
-            color,
-        );
-
-        // 左侧小圆点 / 空心圆点
-        let dot_c = Pos2::new(
-            row.left() + 6.0 + parent.indent + if parent.item.level == 1 { 3.0 } else { 3.0 },
-            y + parent.h * 0.5,
-        );
-        if parent.item.level == 1 {
-            painter.circle_filled(dot_c, 3.0, theme.accent.lerp_to_gamma(color, 0.25));
-        } else {
-            painter.circle_filled(dot_c, 2.6, card_bg);
-            painter.circle_stroke(
-                dot_c,
-                2.6,
-                Stroke::new(1.4, theme.dim.lerp_to_gamma(theme.quote, 0.45)),
+    // 整卡折叠时不绘制也不注册条目交互，避免折叠后的不可见行拦截下方正文点击。
+    if expand_t > 0.01 && body_clip.height() > 0.5 {
+        let mut y = body_top;
+        if groups.is_empty() {
+            let mut job = LayoutJob::default();
+            job.append(
+                "文档中暂无标题，添加一级或二级标题后会自动生成目录",
+                0.0,
+                TextFormat {
+                    font_id: FontId::new(12.0, FontFamily::Proportional),
+                    color: theme.dim,
+                    ..Default::default()
+                },
+            );
+            let g = ui.fonts_mut(|f| f.layout_job(job));
+            body_painter.galley(
+                Pos2::new(card.left() + PAD_X, y),
+                g,
+                theme.dim.gamma_multiply(expand_t),
             );
         }
-
-        // 折叠箭头：只给有三级子标题的父级画，展开时旋转 90°。
-        let mut toggle_rect = Rect::NOTHING;
-        if parent.toggle {
-            let t = ui.ctx().animate_bool_with_time(
-                ui.make_persistent_id(("toc_open_anim", idx, parent.item.block)),
-                open,
-                0.18,
+        for (gi, (parent, kids, open)) in row_plans.into_iter().enumerate() {
+            // 父级（一级 / 二级）行
+            let row = Rect::from_min_size(
+                Pos2::new(card.left() + PAD_X - 6.0, y),
+                Vec2::new(inner_w + 12.0, parent.h),
             );
-            let chev_c = Pos2::new(row.right() - 17.0, y + parent.h * 0.5);
-            toggle_rect = Rect::from_center_size(chev_c, Vec2::new(26.0, parent.h.min(26.0)));
-            if resp.hovered() && toggle_rect.contains(resp.hover_pos().unwrap_or(Pos2::ZERO)) {
-                painter.rect_filled(
-                    toggle_rect,
-                    egui::CornerRadius::same(7),
-                    theme.accent.lerp_to_gamma(card_bg, 0.85),
-                );
+            let resp_id = ui.make_persistent_id(("toc_parent", idx, gi, parent.item.block));
+            let resp = ui.interact(row.intersect(body_clip), resp_id, Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            let chev_color = theme.dim.lerp_to_gamma(theme.accent, t);
-            let a = t * std::f32::consts::FRAC_PI_2;
-            let rot = |dx: f32, dy: f32| -> Pos2 {
-                let (s, c) = (a.sin(), a.cos());
-                chev_c + Vec2::new(dx * c - dy * s, dx * s + dy * c)
-            };
-            let p1 = rot(-2.6, -4.0);
-            let p2 = rot(1.2, 0.0);
-            let p3 = rot(-2.6, 4.0);
-            painter.line_segment([p1, p2], Stroke::new(1.6, chev_color));
-            painter.line_segment([p2, p3], Stroke::new(1.6, chev_color));
-        }
-
-        if resp.clicked() {
-            let on_toggle =
-                parent.toggle && toggle_rect.contains(resp.hover_pos().unwrap_or(Pos2::ZERO));
-            if on_toggle {
-                toggle_req = Some(parent.item.block);
+            let hover_t = ui
+                .ctx()
+                .animate_bool_with_time(resp_id.with("hover"), resp.hovered(), 0.14);
+            if hover_t > 0.01 {
+                let bg = theme
+                    .accent
+                    .lerp_to_gamma(card_bg, 0.88)
+                    .gamma_multiply(hover_t);
+                body_painter.rect_filled(row, egui::CornerRadius::same(9), bg);
+            }
+            let base_color = if parent.item.level == 1 {
+                theme.heading
             } else {
-                jump_req = Some(parent.item.block);
-            }
-        }
-        y += parent.h;
-
-        // 三级子标题
-        if !kids.is_empty() {
-            let t = ui.ctx().animate_bool_with_time(
-                ui.make_persistent_id(("toc_open_anim", idx, kids[0].1)),
-                open,
-                0.18,
+                theme.quote
+            };
+            let color = base_color.lerp_to_gamma(theme.accent, hover_t);
+            let text_x =
+                row.left() + 6.0 + parent.indent + if parent.item.level == 1 { 15.0 } else { 14.0 };
+            let text_y = y + (parent.h - parent.galley.size().y) * 0.5;
+            body_painter.galley_with_override_text_color(
+                Pos2::new(text_x, text_y),
+                parent.galley.clone(),
+                color,
             );
-            if t > 0.005 {
-                let block_h: f32 = kids.iter().map(|(r, _, _)| r.h).sum();
-                let clip = Rect::from_min_size(
-                    Pos2::new(card.left() + PAD_X, y),
-                    Vec2::new(inner_w, block_h * t),
+
+            // 左侧小圆点 / 空心圆点
+            let dot_c = Pos2::new(
+                row.left() + 6.0 + parent.indent + 3.0,
+                y + parent.h * 0.5,
+            );
+            if parent.item.level == 1 {
+                body_painter.circle_filled(
+                    dot_c,
+                    3.0,
+                    theme.accent.lerp_to_gamma(color, 0.25),
                 );
-                painter.with_clip_rect(clip.intersect(card)).line_segment(
-                    [
-                        Pos2::new(card.left() + PAD_X + 26.0, y),
-                        Pos2::new(card.left() + PAD_X + 26.0, y + block_h * t - 2.0),
-                    ],
-                    Stroke::new(1.0, theme.border),
+            } else {
+                body_painter.circle_filled(dot_c, 2.6, card_bg);
+                body_painter.circle_stroke(
+                    dot_c,
+                    2.6,
+                    Stroke::new(1.4, theme.dim.lerp_to_gamma(theme.quote, 0.45)),
                 );
-                let mut ky = y;
-                for (ki, (kid, _, _)) in kids.iter().enumerate() {
-                    let row = Rect::from_min_size(
-                        Pos2::new(card.left() + PAD_X - 6.0, ky),
-                        Vec2::new(inner_w + 12.0, kid.h),
+            }
+
+            // 折叠箭头：只给有三级子标题的父级画，展开时旋转 90°。
+            let mut toggle_rect = Rect::NOTHING;
+            if parent.toggle {
+                let t = ui.ctx().animate_bool_with_time(
+                    ui.make_persistent_id(("toc_open_anim", idx, parent.item.block)),
+                    open,
+                    0.18,
+                );
+                let chev_c = Pos2::new(row.right() - 17.0, y + parent.h * 0.5);
+                toggle_rect = Rect::from_center_size(chev_c, Vec2::new(26.0, parent.h.min(26.0)));
+                if resp.hovered() && toggle_rect.contains(resp.hover_pos().unwrap_or(Pos2::ZERO)) {
+                    body_painter.rect_filled(
+                        toggle_rect,
+                        egui::CornerRadius::same(7),
+                        theme.accent.lerp_to_gamma(card_bg, 0.85),
                     );
-                    let kid_id = ui.make_persistent_id(("toc_child", idx, gi, ki, kid.item.block));
-                    let kresp = ui.interact(row, kid_id, Sense::click());
-                    let kt = ui.ctx().animate_bool_with_time(
-                        kid_id.with("hover"),
-                        kresp.hovered(),
-                        0.14,
-                    );
-                    if kt > 0.01 {
-                        let bg = theme
-                            .accent
-                            .lerp_to_gamma(card_bg, 0.90)
-                            .gamma_multiply(kt * t);
-                        painter.rect_filled(row, egui::CornerRadius::same(9), bg);
-                    }
-                    let kcolor = theme
-                        .dim
-                        .lerp_to_gamma(theme.quote, 0.55)
-                        .lerp_to_gamma(theme.accent, kt);
-                    let tx = row.left() + 6.0 + kid.indent + 14.0;
-                    let ty = ky + (kid.h - kid.galley.size().y) * 0.5;
-                    let clipped = painter.with_clip_rect(clip.intersect(card));
-                    clipped.galley_with_override_text_color(
-                        Pos2::new(tx, ty),
-                        kid.galley.clone(),
-                        kcolor.gamma_multiply(t),
-                    );
-                    // 三级条目前的小横线
-                    clipped.line_segment(
-                        [
-                            Pos2::new(row.left() + 6.0 + kid.indent - 2.0, ky + kid.h * 0.5),
-                            Pos2::new(row.left() + 6.0 + kid.indent + 6.0, ky + kid.h * 0.5),
-                        ],
-                        Stroke::new(1.2, theme.dim.gamma_multiply(t)),
-                    );
-                    if kresp.hovered() && t > 0.5 {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if kresp.clicked() && t > 0.7 {
-                        jump_req = Some(kid.item.block);
-                    }
-                    ky += kid.h;
                 }
-                y += block_h * t;
+                let chev_color = theme.dim.lerp_to_gamma(theme.accent, t);
+                let a = t * std::f32::consts::FRAC_PI_2;
+                let rot = |dx: f32, dy: f32| -> Pos2 {
+                    let (s, c) = (a.sin(), a.cos());
+                    chev_c + Vec2::new(dx * c - dy * s, dx * s + dy * c)
+                };
+                let p1 = rot(-2.6, -4.0);
+                let p2 = rot(1.2, 0.0);
+                let p3 = rot(-2.6, 4.0);
+                body_painter.line_segment([p1, p2], Stroke::new(1.6, chev_color));
+                body_painter.line_segment([p2, p3], Stroke::new(1.6, chev_color));
+            }
+
+            if resp.clicked() {
+                let on_toggle =
+                    parent.toggle && toggle_rect.contains(resp.hover_pos().unwrap_or(Pos2::ZERO));
+                if on_toggle {
+                    toggle_req = Some(parent.item.block);
+                } else {
+                    jump_req = Some(parent.item.block);
+                }
+            }
+            y += parent.h;
+
+            // 三级子标题
+            if !kids.is_empty() {
+                let t = ui.ctx().animate_bool_with_time(
+                    ui.make_persistent_id(("toc_open_anim", idx, kids[0].1)),
+                    open,
+                    0.18,
+                );
+                if t > 0.005 {
+                    let block_h: f32 = kids.iter().map(|(r, _, _)| r.h).sum();
+                    let clip = Rect::from_min_size(
+                        Pos2::new(card.left() + PAD_X, y),
+                        Vec2::new(inner_w, block_h * t),
+                    )
+                    .intersect(card)
+                    .intersect(body_clip);
+                    body_painter.with_clip_rect(clip).line_segment(
+                        [
+                            Pos2::new(card.left() + PAD_X + 26.0, y),
+                            Pos2::new(card.left() + PAD_X + 26.0, y + block_h * t - 2.0),
+                        ],
+                        Stroke::new(1.0, theme.border),
+                    );
+                    let mut ky = y;
+                    for (ki, (kid, _, _)) in kids.iter().enumerate() {
+                        let row = Rect::from_min_size(
+                            Pos2::new(card.left() + PAD_X - 6.0, ky),
+                            Vec2::new(inner_w + 12.0, kid.h),
+                        );
+                        let kid_id =
+                            ui.make_persistent_id(("toc_child", idx, gi, ki, kid.item.block));
+                        let kresp =
+                            ui.interact(row.intersect(clip), kid_id, Sense::click());
+                        let kt = ui.ctx().animate_bool_with_time(
+                            kid_id.with("hover"),
+                            kresp.hovered(),
+                            0.14,
+                        );
+                        if kt > 0.01 {
+                            let bg = theme
+                                .accent
+                                .lerp_to_gamma(card_bg, 0.90)
+                                .gamma_multiply(kt * t);
+                            body_painter.rect_filled(row, egui::CornerRadius::same(9), bg);
+                        }
+                        let kcolor = theme
+                            .dim
+                            .lerp_to_gamma(theme.quote, 0.55)
+                            .lerp_to_gamma(theme.accent, kt);
+                        let tx = row.left() + 6.0 + kid.indent + 14.0;
+                        let ty = ky + (kid.h - kid.galley.size().y) * 0.5;
+                        let clipped = painter.with_clip_rect(clip);
+                        clipped.galley_with_override_text_color(
+                            Pos2::new(tx, ty),
+                            kid.galley.clone(),
+                            kcolor.gamma_multiply(t),
+                        );
+                        // 三级条目前的小横线
+                        clipped.line_segment(
+                            [
+                                Pos2::new(row.left() + 6.0 + kid.indent - 2.0, ky + kid.h * 0.5),
+                                Pos2::new(row.left() + 6.0 + kid.indent + 6.0, ky + kid.h * 0.5),
+                            ],
+                            Stroke::new(1.2, theme.dim.gamma_multiply(t)),
+                        );
+                        if kresp.hovered() && t > 0.5 {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if kresp.clicked() && t > 0.7 {
+                            jump_req = Some(kid.item.block);
+                        }
+                        ky += kid.h;
+                    }
+                    y += block_h * t;
+                }
             }
         }
     }
@@ -1117,7 +1405,7 @@ pub fn render_block(
                 // 对齐参考网页 `blockquote`：左侧竖线 + 18px/13px 内边距 + 右侧圆角背景。
                 // 连续引用行由编辑器按「同级别连续块」合成一个背景/竖线组；
                 // 这里只负责第一行上内边距、最后一行下内边距与文字起始缩进。
-                let indent = (*level).min(4) as f32 * 8.0;
+                let indent = super::quote_indent(*level);
                 let pad_left = indent + theme.quote_bar_width + super::QUOTE_PAD_X;
                 let first = env.quote_first;
                 let last = env.quote_last;
@@ -1428,6 +1716,20 @@ pub fn render_block(
                 );
                 content.union(r.response)
             }
+            Block::LiveTable { source, .. } => {
+                let outcome =
+                    markd_ui_livetable::render_block(ui, theme, idx, source.as_str());
+                if let Some(src) = outcome.source {
+                    env.actions.push(Action::LiveTableSource(idx, src));
+                }
+                if outcome.remove {
+                    env.actions.push(Action::AskDeleteBlock(idx));
+                }
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::Vec2::new(0.0, 0.0), Sense::hover());
+                let _ = rect;
+                return resp;
+            }
             Block::Table {
                 head,
                 rows,
@@ -1436,38 +1738,60 @@ pub fn render_block(
                 ..
             } => {
                 // 表格块按 table-block-preview.html 的样式绘制：外框 16px 圆角、
-                // 顶部 44px 快捷工具条、单线分隔、表头淡靛蓝底、当前列/活动格高亮。
-                // 列宽仍平分可用宽度，与编辑态公式一致，切换编辑时表格不跳。
+                // 顶部 44px 快捷工具条、表头淡靛蓝底、当前列/活动格高亮。
+                // 列宽支持「智能列宽」（按内容分配，渲染态/编辑态共用同一套口径）。
                 let pal = table_palette(theme);
+                let display = table_display(env.ctx);
                 let cols = head
                     .len()
                     .max(rows.iter().map(|r| r.len()).max().unwrap_or(0))
                     .max(1);
                 let avail = ui.available_width().min(env.max_width).max(120.0);
-                let col_w = (avail / cols as f32).max(28.0);
+                // 量宽度用可见文本：隐藏行也参与，保证点「展开全部」时列宽不跳。
+                let mut plain_grid: Vec<Vec<String>> = Vec::with_capacity(rows.len() + 1);
+                plain_grid.push(head.iter().map(|c| crate::ast::inline_plain(c)).collect());
+                for row in rows {
+                    plain_grid.push(row.iter().map(|c| crate::ast::inline_plain(c)).collect());
+                }
+                let col_widths = table_column_widths(
+                    ui,
+                    theme,
+                    cols,
+                    avail,
+                    display.smart_width,
+                    &plain_grid,
+                );
                 let cell_key = egui::Id::unique(("table_cell_ref", idx));
+                // 长表格折叠：只渲染前 N 个数据行，底部给一键展开/收起入口。
+                let visible_data_rows = table_visible_data_rows(env.ctx, idx, rows.len());
+                let rows_expanded = table_rows_expanded(env.ctx, idx);
+                let has_partial = display.partial_display && rows.len() > display.partial_rows;
                 let active_cell = ui
                     .ctx()
                     .memory(|m| m.data.get_temp::<(usize, usize)>(cell_key))
-                    .filter(|(r, c)| *r <= rows.len() && *c < cols);
+                    .filter(|(r, c)| *r <= visible_data_rows && *c < cols);
                 let show_bar = table_bar_visible(env.ctx);
                 // 表格正文与表头都跟正文同字号：小字号放在表格里发虚，
                 // 放大到与正文一致后笔画更清晰，阅读密度也可接受。
                 let text_size = theme.body;
                 let head_size = theme.body;
                 let mut row_rects: Vec<Vec<egui::Rect>> = Vec::new();
+                let mut sticky_header_rect: Option<egui::Rect> = None;
+                let mut footer_clicked = false;
                 let mut op: Option<markd_ui_shared::TableOp> = None;
                 let mut copy_req = false;
                 let mut delete_req = false;
                 let mut bar_notify: Option<String> = None;
                 let mut bar_show: Option<bool> = None;
                 let mut bar_settings = false;
+                let mut bar_export_csv = false;
+                let mut bar_import_csv = false;
                 let r = egui::Frame::new()
                     .fill(pal.paper)
                     .corner_radius(16.0)
                     .inner_margin(egui::Margin::ZERO)
                     .show(ui, |ui| {
-                        ui.set_min_width(col_w * cols as f32);
+                        ui.set_min_width(avail);
                         ui.spacing_mut().item_spacing = Vec2::new(0.0, 0.0);
                         if show_bar {
                             let out = table_bar(
@@ -1498,35 +1822,40 @@ pub fn render_block(
                             if out.open_settings {
                                 bar_settings = true;
                             }
+                            if out.export_csv {
+                                bar_export_csv = true;
+                            }
+                            if out.import_csv {
+                                bar_import_csv = true;
+                            }
                             if out.notify.is_some() {
                                 bar_notify = out.notify;
                             }
                         }
                         egui::Grid::new(("md_table", idx))
                             .spacing(Vec2::new(0.0, 0.0))
-                            .min_col_width(col_w)
-                            .max_col_width(col_w)
+                            .min_col_width(0.0)
+                            .max_col_width(avail)
                             .show(ui, |ui| {
                                 // ---- 表头行 ----
                                 let mut rects = Vec::new();
                                 for ci in 0..cols {
+                                    let cell_w = col_widths[ci];
+                                    let inner = (cell_w - 26.0).max(2.0);
                                     let cell = head.get(ci).cloned().unwrap_or_default();
                                     let a =
                                         align.get(ci).copied().unwrap_or(crate::ast::Align::Left);
                                     let active_col = active_cell.map(|(_, c)| c) == Some(ci);
                                     let active_here = active_cell == Some((0, ci));
-                                    let base = pal.mix(
-                                        pal.paper,
-                                        pal.primary,
-                                        if pal.dark { 0.09 } else { 0.065 },
+                                    let fill = table_cell_fill(
+                                        &pal,
+                                        display.zebra,
+                                        true,
+                                        0,
+                                        active_here,
+                                        false,
+                                        active_col,
                                     );
-                                    let fill = if active_here {
-                                        pal.mix(base, pal.primary, 0.05)
-                                    } else if active_col {
-                                        pal.mix(base, pal.primary, 0.035)
-                                    } else {
-                                        base
-                                    };
                                     let fr = egui::Frame::NONE
                                         .fill(fill)
                                         .inner_margin(egui::Margin {
@@ -1536,8 +1865,8 @@ pub fn render_block(
                                             bottom: 8,
                                         })
                                         .show(ui, |ui| {
-                                            let inner = (col_w - 26.0).max(2.0);
                                             ui.set_min_width(inner);
+                                            ui.set_max_width(inner);
                                             ui.set_min_height((head_size * 1.25).max(20.0));
                                             if crate::ast::inline_plain(&cell).trim().is_empty() {
                                                 let mut job = LayoutJob::default();
@@ -1572,11 +1901,15 @@ pub fn render_block(
                                 row_rects.push(rects);
                                 ui.end_row();
 
-                                // ---- 数据行 ----
-                                for (row_i, row) in rows.iter().enumerate() {
+                                // ---- 数据行（长表格折叠时只画前 N 行） ----
+                                for (row_i, row) in
+                                    rows.iter().take(visible_data_rows).enumerate()
+                                {
                                     let ri = row_i + 1;
                                     let mut rects = Vec::new();
                                     for ci in 0..cols {
+                                        let cell_w = col_widths[ci];
+                                        let inner = (cell_w - 26.0).max(2.0);
                                         let cell = row.get(ci).cloned().unwrap_or_default();
                                         let a = align
                                             .get(ci)
@@ -1585,15 +1918,15 @@ pub fn render_block(
                                         let active_here = active_cell == Some((ri, ci));
                                         let active_row = active_cell.map(|(r, _)| r) == Some(ri);
                                         let active_col = active_cell.map(|(_, c)| c) == Some(ci);
-                                        let fill = if active_here {
-                                            pal.mix(pal.paper, pal.primary, 0.06)
-                                        } else if active_row {
-                                            pal.mix(pal.paper, pal.primary, 0.05)
-                                        } else if active_col {
-                                            pal.mix(pal.paper, pal.primary, 0.026)
-                                        } else {
-                                            pal.paper
-                                        };
+                                        let fill = table_cell_fill(
+                                            &pal,
+                                            display.zebra,
+                                            false,
+                                            row_i,
+                                            active_here,
+                                            active_row,
+                                            active_col,
+                                        );
                                         let text_color =
                                             if ci == 0 { pal.ink } else { pal.ink_soft };
                                         let plain = crate::ast::inline_plain(&cell);
@@ -1607,8 +1940,8 @@ pub fn render_block(
                                                 bottom: 8,
                                             })
                                             .show(ui, |ui| {
-                                                let inner = (col_w - 26.0).max(2.0);
                                                 ui.set_min_width(inner);
+                                                ui.set_max_width(inner);
                                                 ui.set_min_height((text_size * 1.25).max(20.0));
                                                 if empty {
                                                     let mut job = LayoutJob::default();
@@ -1647,8 +1980,23 @@ pub fn render_block(
                                 }
                             });
 
-                        // 单线分隔：表头底边 line_strong，其余行分隔 line；列线 line。
-                        let p = ui.painter();
+                        // 长表格折叠入口：全宽一行，点击展开全部 / 收起到前 N 行。
+                        if has_partial {
+                            footer_clicked = table_partial_footer(
+                                ui,
+                                theme,
+                                &pal,
+                                idx,
+                                avail,
+                                rows.len(),
+                                visible_data_rows,
+                                display.partial_rows.max(1),
+                                rows_expanded,
+                            );
+                        }
+
+                        // 单线分隔 + 活动单元格描边：按「框线样式」决定是否画列线/行线。
+                        let p = ui.painter().clone();
                         let grid_top = row_rects
                             .first()
                             .and_then(|r| r.first())
@@ -1659,38 +2007,125 @@ pub fn render_block(
                             .and_then(|r| r.first())
                             .map(|r| r.bottom())
                             .unwrap_or(0.0);
-                        if let Some(first) = row_rects.first() {
-                            let left = first.first().map(|r| r.left()).unwrap_or(0.0);
-                            let right = first.last().map(|r| r.right()).unwrap_or(0.0);
-                            for i in 1..row_rects.len() {
-                                let y = row_rects[i].first().map(|r| r.top()).unwrap_or(grid_top);
-                                let color = if i == 1 { pal.line_strong } else { pal.line };
-                                p.line_segment(
-                                    [Pos2::new(left, y), Pos2::new(right, y)],
-                                    Stroke::new(1.0, color),
-                                );
-                            }
-                            if let Some(first) = row_rects.first() {
-                                for k in 1..first.len() {
-                                    let x = first[k].left();
-                                    p.line_segment(
-                                        [Pos2::new(x, grid_top), Pos2::new(x, grid_bottom)],
-                                        Stroke::new(1.0, pal.line),
-                                    );
-                                }
-                            }
-                        }
-                        // 活动单元格描边（渲染态跟随最近悬停/点击的单元格）。
-                        if let Some((ri, ci)) = active_cell
-                            && let Some(rect) =
-                                row_rects.get(ri).and_then(|row| row.get(ci)).copied()
+                        paint_table_grid_lines(
+                            &p,
+                            &pal,
+                            display.border,
+                            &row_rects,
+                            active_cell,
+                        );
+
+                        // 表头冻结：表头滚出视口上沿时，在可视区顶部重画一条表头覆盖层。
+                        // 这里只画静态表头，不接管点击（点它不会误选被盖住的正文行）。
+                        if display.freeze_header
+                            && !row_rects.is_empty()
+                            && grid_top < ui.clip_rect().top() - 0.5
+                            && ui.clip_rect().top() < grid_bottom
                         {
-                            p.rect_stroke(
-                                rect.shrink(1.0),
-                                0.0,
-                                Stroke::new(1.5, pal.alpha(pal.primary, 0.62)),
-                                egui::StrokeKind::Inside,
-                            );
+                            let clip_top = ui.clip_rect().top();
+                            let first = &row_rects[0];
+                            if let (Some(left_rect), Some(right_rect)) =
+                                (first.first(), first.last())
+                            {
+                                let full_w = right_rect.right() - left_rect.left();
+                                let header_h = left_rect.height();
+                                let sticky_rect = egui::Rect::from_min_size(
+                                    Pos2::new(left_rect.left(), clip_top),
+                                    Vec2::new(full_w, header_h),
+                                );
+                                // 不透明底先盖住从下面滚过去的行。
+                                p.rect_filled(sticky_rect, 0.0, pal.paper);
+                                let mut x = left_rect.left();
+                                let mut galleys: Vec<(
+                                    std::sync::Arc<egui::Galley>,
+                                    Pos2,
+                                    Color32,
+                                )> = Vec::new();
+                                for ci in 0..cols {
+                                    let w = col_widths[ci];
+                                    let cell_rect = egui::Rect::from_min_size(
+                                        Pos2::new(x, clip_top),
+                                        Vec2::new(w, header_h),
+                                    );
+                                    let active_col = active_cell.map(|(_, c)| c) == Some(ci);
+                                    let active_here = active_cell == Some((0, ci));
+                                    let fill = table_cell_fill(
+                                        &pal,
+                                        display.zebra,
+                                        true,
+                                        0,
+                                        active_here,
+                                        false,
+                                        active_col,
+                                    );
+                                    p.rect_filled(cell_rect, 0.0, fill);
+                                    let inner = (w - 26.0).max(2.0);
+                                    let cell = head.get(ci).cloned().unwrap_or_default();
+                                    let a = align
+                                        .get(ci)
+                                        .copied()
+                                        .unwrap_or(crate::ast::Align::Left);
+                                    let ink = pal.head_ink();
+                                    let mut job = if crate::ast::inline_plain(&cell)
+                                        .trim()
+                                        .is_empty()
+                                    {
+                                        let mut job = LayoutJob::default();
+                                        job.append(
+                                            "—",
+                                            0.0,
+                                            egui::text::TextFormat {
+                                                font_id: FontId::proportional(head_size),
+                                                color: pal.alpha(pal.muted, 0.5),
+                                                ..Default::default()
+                                            },
+                                        );
+                                        job
+                                    } else {
+                                        build_layout(&cell, theme, head_size, ink, true)
+                                    };
+                                    job.wrap.max_width = inner;
+                                    job.wrap.break_anywhere = true;
+                                    let galley = ui.fonts_mut(|f| f.layout_job(job));
+                                    let gx = match a {
+                                        crate::ast::Align::Left => cell_rect.left() + 13.0,
+                                        crate::ast::Align::Center => {
+                                            cell_rect.center().x - galley.size().x / 2.0
+                                        }
+                                        crate::ast::Align::Right => {
+                                            cell_rect.right() - 13.0 - galley.size().x
+                                        }
+                                    };
+                                    let gy = cell_rect.center().y - galley.size().y / 2.0;
+                                    galleys.push((galley, Pos2::new(gx, gy), ink));
+                                    x += w;
+                                }
+                                for (galley, pos, color) in galleys {
+                                    p.galley(pos, galley, color);
+                                }
+                                // 顶部表头的底边用强分隔线；列线沿用框线设置。
+                                p.line_segment(
+                                    [
+                                        sticky_rect.left_bottom(),
+                                        sticky_rect.right_bottom(),
+                                    ],
+                                    Stroke::new(1.0, pal.line_strong),
+                                );
+                                if display.border == crate::workspace::TableBorderStyle::All {
+                                    let mut vx = left_rect.left();
+                                    for w in col_widths.iter().take(cols.saturating_sub(1)) {
+                                        vx += *w;
+                                        p.line_segment(
+                                            [
+                                                Pos2::new(vx, sticky_rect.top()),
+                                                Pos2::new(vx, sticky_rect.bottom()),
+                                            ],
+                                            Stroke::new(1.0, pal.line),
+                                        );
+                                    }
+                                }
+                                sticky_header_rect = Some(sticky_rect);
+                            }
                         }
                     });
                 // 子单元格底色/线条会盖掉 Frame 的圆角描边：在内容之上裁圆角并重描外框。
@@ -1701,6 +2136,11 @@ pub fn render_block(
                     theme.bg,
                     Stroke::new(1.0, pal.line_strong),
                 );
+
+                if footer_clicked {
+                    set_table_rows_expanded(env.ctx, idx, !rows_expanded);
+                    env.ctx.request_repaint();
+                }
 
                 // 工具条动作交给 app 层统一处理。
                 if let Some(op_done) = op {
@@ -1715,10 +2155,17 @@ pub fn render_block(
                 if bar_settings {
                     env.actions.push(Action::OpenTableSettings);
                 }
+                if bar_export_csv {
+                    env.actions.push(Action::TableExportCsv(idx));
+                }
+                if bar_import_csv {
+                    env.actions.push(Action::TableImportCsv(idx));
+                }
                 if let Some(msg) = bar_notify {
                     env.actions.push(Action::Notify(msg));
                 }
                 if copy_req {
+                    // 复制整张表（包括折叠隐藏的行），与用户预期一致。
                     let mut grid_s: Vec<Vec<String>> = Vec::new();
                     grid_s.push(head.iter().map(|c| crate::ast::inline_plain(c)).collect());
                     for row in rows {
@@ -1729,23 +2176,36 @@ pub fn render_block(
                         .push(Action::Notify("已复制表格内容（含表头）".to_string()));
                 }
 
-                // 点击单元格进入编辑态并聚焦该格。
-                if r.response.clicked()
-                    && let Some(p) = ui.input(|i| i.pointer.interact_pos())
-                {
-                    for (ri, rects) in row_rects.iter().enumerate() {
-                        if let Some(ci) = rects.iter().position(|x| x.contains(p)) {
-                            let end = p.x > rects[ci].center().x;
-                            env.actions.push(Action::TableCellClick(idx, ri, ci, end));
-                            break;
+                // 单元格点击与悬停：逐格登记交互，而不是给整张表再盖一层
+                // `Sense::click()`——后者会抢走表格工具条按钮与折叠栏的点击。
+                // 冻结表头覆盖层不接管点击，否则会误选被它盖住的正文行。
+                for (ri, rects) in row_rects.iter().enumerate() {
+                    for (ci, rect) in rects.iter().enumerate() {
+                        let resp = ui.interact(
+                            *rect,
+                            egui::Id::unique(("table_cell_hit", idx, ri, ci)),
+                            Sense::click(),
+                        );
+                        let ptr = ui.input(|i| i.pointer.interact_pos());
+                        let blocked = ptr.is_some_and(|p| {
+                            sticky_header_rect.is_some_and(|sr| sr.contains(p))
+                        });
+                        if blocked {
+                            continue;
+                        }
+                        if resp.hovered() {
+                            ui.ctx()
+                                .memory_mut(|m| m.data.insert_temp(cell_key, (ri, ci)));
+                        }
+                        if resp.clicked() {
+                            let end = resp
+                                .interact_pointer_pos()
+                                .map(|p| p.x > rect.center().x)
+                                .unwrap_or(false);
+                            env.actions
+                                .push(Action::TableCellClick(idx, ri, ci, end));
                         }
                     }
-                }
-                // 悬停单元格时更新基准 (hr,hc)。
-                if let Some(hp) = ui.input(|i| i.pointer.hover_pos())
-                    && let Some(hit) = hit_cell(&row_rects, hp)
-                {
-                    ui.ctx().memory_mut(|m| m.data.insert_temp(cell_key, hit));
                 }
                 // 表格内按住拖动：只把经过的那几格交给编辑器选。
                 if let Some(range) = table_drag_range(
@@ -1764,8 +2224,41 @@ pub fn render_block(
                 {
                     paint_table_sel(ui, theme, &row_rects, markd_ui_shared::table_sel_rect(sel));
                 }
+                // 表格边缘悬浮加号：左侧插入行 / 表头上沿插入列。
+                if let Some(op_done) = table_edge_plus_menu(
+                    ui,
+                    theme,
+                    &pal,
+                    idx,
+                    &row_rects,
+                    sticky_header_rect,
+                ) {
+                    let (r, c) = match op_done {
+                        markd_ui_shared::TableOp::InsertRow(row) => {
+                            (row, active_cell.map(|(_, c)| c).unwrap_or(0))
+                        }
+                        markd_ui_shared::TableOp::InsertCol(col) => {
+                            (active_cell.map(|(r, _)| r).unwrap_or(0), col)
+                        }
+                        _ => (0, 0),
+                    };
+                    env.actions
+                        .push(Action::TableOpAt(idx, r, c, op_done));
+                }
+                // 单元格内右键：交给 app 层画表格专用菜单（插入行列 / 清空 / 对齐）。
+                if ui.ctx().input(|i| i.pointer.secondary_clicked())
+                    && let Some(p) = ui
+                        .ctx()
+                        .input(|i| i.pointer.interact_pos())
+                        .or_else(|| ui.ctx().input(|i| i.pointer.hover_pos()))
+                    && !sticky_header_rect.is_some_and(|sr| sr.contains(p))
+                    && let Some((ri, ci)) = hit_cell(&row_rects, p)
+                {
+                    env.actions
+                        .push(Action::TableContextMenu(idx, ri, ci, p));
+                }
                 let _ = source;
-                r.response.interact(Sense::click())
+                r.response
             }
             Block::Rule { .. } => {
                 let w = ui.available_width();

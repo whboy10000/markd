@@ -300,7 +300,13 @@ pub fn bookmark_marker_rects(
     }
 
     // 编辑态：galley 文本里保留 `<a id="markd-bookmark-…"></a>` 标签源码，
-    // 按字符跨度定位整段标签，标记居中于该槽位。
+    // 标签段被负字距压进 24px 槽位。这里不能再用 `pos_from_cursor` 估算槽位：
+    // epaint 把 `extra_letter_spacing` 记在字形前，游标落点和隐藏标签的真实
+    // 占位会差出一个字距甚至一个汉字宽度，导致 18px 图标压到前一个字上。
+    // 改为直接看标签两侧的真实字形：槽位就是「前一字形右缘 → 后一字形左缘」
+    // 之间的空白，图标居中放进去；行首/行尾没有邻居时按 24px 槽位外推。
+    const MARKER: f32 = 18.0;
+    const SLOT: f32 = crate::render::BOOKMARK_SLOT_WIDTH;
     let slots: Vec<(String, usize, usize)> = crate::anchor::bookmark_tag_spans(galley.text())
         .into_iter()
         .map(|s| (s.id, s.char_start, s.char_end))
@@ -312,17 +318,43 @@ pub fn bookmark_marker_rects(
             let (rs, re) = (acc, acc + n);
             acc = re;
             if start < re && end > rs {
-                let lo = start.max(rs);
-                let hi = end.min(re).max(lo + 1);
-                let x0 = galley.pos_from_cursor(egui::text::CCursor::new(lo)).left();
-                let x1 = galley.pos_from_cursor(egui::text::CCursor::new(hi)).right();
-                let cx = (x0 + x1.max(x0 + 4.0)) * 0.5;
+                let lo = start.saturating_sub(rs);
+                let hi = end.saturating_sub(rs).max(lo + 1);
+                let glyphs = &row.glyphs;
+                let lo_g = lo.min(glyphs.len());
+                let hi_g = hi.min(glyphs.len());
+                let prev_right = lo_g
+                    .checked_sub(1)
+                    .and_then(|i| glyphs.get(i))
+                    .map(|g| row.pos.x + g.pos.x + g.advance_width);
+                let next_left = glyphs.get(hi_g).map(|g| row.pos.x + g.pos.x);
+                let (x0, x1) = match (prev_right, next_left) {
+                    // 两侧都有字形：图标放进两者之间的真实空隙，确保不压字。
+                    (Some(p), Some(n)) if n > p => (p, n),
+                    // 行尾标签：从最后一个字形右缘向右留出完整 24px 槽位。
+                    (Some(p), None) => (p, p + SLOT),
+                    // 行首标签：向左留出 24px 槽位，右缘贴第一个字形。
+                    (None, Some(n)) => (n - SLOT, n),
+                    // 整行只有标签（或异常空行）：退回标签段自身的字形范围。
+                    _ => {
+                        let tx0 = glyphs
+                            .get(lo_g)
+                            .map(|g| row.pos.x + g.pos.x)
+                            .unwrap_or(row.pos.x);
+                        let tx1 = glyphs
+                            .last()
+                            .map(|g| row.pos.x + g.pos.x + g.advance_width)
+                            .unwrap_or(tx0 + SLOT);
+                        (tx0, tx1.max(tx0 + SLOT))
+                    }
+                };
+                let cx = (x0 + x1) * 0.5;
                 let cy = row.pos.y + row.row.height() * 0.5;
                 out.push((
                     id,
                     egui::Rect::from_center_size(
                         egui::pos2(origin.x + cx, origin.y + cy),
-                        egui::vec2(18.0, 18.0),
+                        egui::vec2(MARKER, MARKER),
                     ),
                 ));
                 break;
@@ -342,10 +374,18 @@ pub fn trigger_bookmark_flash(ctx: &egui::Context, id: &str) {
     ctx.request_repaint();
 }
 
-/// 叠画书签标记并处理悬停 / 点击。返回被点击的书签 id。
+/// 书签标记本帧的交互结果：左键点击打开书签弹窗，右键弹删除菜单。
+#[derive(Default)]
+pub struct BookmarkMarkerEvents {
+    pub clicked: Option<String>,
+    pub context: Option<(String, egui::Pos2)>,
+}
+
+/// 叠画书签标记并处理悬停 / 左键点击 / 右键菜单。
 ///
-/// 标记样式对齐原型：18×18 橙色圆角方块 + 白色实心书签图标，悬停上移 2px、
-/// 放大 12% 并加深阴影；新增/跳转后播放 1.3s 外扩光环与轻微脉冲。
+/// 标记样式：18×18 紫色圆角方块 + 白色实心书签图标（紫色取自
+/// `theme.bookmark_color()`，与书签弹窗及紫色 UI 主题一致），悬停上移 2px、
+/// 放大 8% 并加深阴影；新增/跳转后播放 1.3s 外扩光环与轻微脉冲。
 pub fn draw_bookmark_markers(
     ui: &egui::Ui,
     theme: &Theme,
@@ -353,13 +393,13 @@ pub fn draw_bookmark_markers(
     origin: egui::Pos2,
     block_idx: usize,
     ids: &[String],
-) -> Option<String> {
+) -> BookmarkMarkerEvents {
     let markers = bookmark_marker_rects(galley, origin, ids);
     if markers.is_empty() {
-        return None;
+        return BookmarkMarkerEvents::default();
     }
     let now = ui.input(|i| i.time);
-    let mut clicked = None;
+    let mut events = BookmarkMarkerEvents::default();
     let mix = |a: Color32, b: Color32, t: f32| {
         let ch = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
         Color32::from_rgba_unmultiplied(
@@ -369,7 +409,7 @@ pub fn draw_bookmark_markers(
             ch(a.a(), b.a()),
         )
     };
-    let bm_color = theme.accent;
+    let bm_color = theme.bookmark_color();
     let bm_hover = if theme.kind.is_dark() {
         mix(bm_color, Color32::WHITE, 0.14)
     } else {
@@ -383,7 +423,7 @@ pub fn draw_bookmark_markers(
                 Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("点击管理书签");
+            .on_hover_text("点击管理书签 · 右键删除");
         let hovered = resp.hovered();
         let t = ui.ctx().animate_bool_with_time(
             egui::Id::unique(("bookmark_hover", block_idx, id.clone())),
@@ -410,15 +450,18 @@ pub fn draw_bookmark_markers(
                 }
             })
             .unwrap_or(0.0);
-        let scale = 1.0 + 0.12 * t + pulse;
-        let center = base_rect.center() - egui::vec2(0.0, 2.0 * t);
+        // 悬停只做小幅上移 + 轻微放大（8%），避免放大后的图标和阴影
+        // 越过 24px 槽位压到左右相邻文字上。
+        let scale = 1.0 + 0.08 * t + pulse;
+        let center = base_rect.center() - egui::vec2(0.0, 1.5 * t);
         let r = egui::Rect::from_center_size(center, egui::vec2(18.0 * scale, 18.0 * scale));
         let painter = ui.painter();
 
         // 阴影：两层层叠模拟模糊，悬停时更远更深，色调跟随主题强调色。
-        let sh = (12.0 + 14.0 * t) as u8;
+        // 外扩收窄到 1.2px，给槽位两侧留出不被阴影糊到字上的余量。
+        let sh = (10.0 + 12.0 * t) as u8;
         painter.rect_filled(
-            r.translate(egui::vec2(0.0, 2.0 + 2.0 * t)).expand(2.0),
+            r.translate(egui::vec2(0.0, 1.8 + 1.6 * t)).expand(1.2),
             egui::CornerRadius::same(8),
             Color32::from_rgba_unmultiplied(bm_color.r(), bm_color.g(), bm_color.b(), sh),
         );
@@ -490,11 +533,18 @@ pub fn draw_bookmark_markers(
             egui::Stroke::NONE,
         ));
 
-        if resp.clicked() {
-            clicked = Some(id);
+        // 右键优先：部分平台/自动化输入右键时也会带上主键标记，先判断
+        // secondary 可避免右键误弹「管理书签」弹窗盖住删除菜单。
+        if resp.secondary_clicked() {
+            let pos = ui
+                .input(|i| i.pointer.interact_pos())
+                .unwrap_or_else(|| base_rect.center());
+            events.context = Some((id.clone(), pos));
+        } else if resp.clicked() {
+            events.clicked = Some(id);
         }
     }
-    clicked
+    events
 }
 
 /// 把标题用户样式应用到已排好的行内布局：组合字族、字号、行高、
@@ -884,7 +934,12 @@ pub fn text_response(
     // 书签标记：叠在文字上层并独立感应点击；命中后直接打开书签弹窗，
     // 不再把这次点击当成「激活块 / 放光标」。
     let bookmark_ids = bookmark_ids_in_inlines(inlines);
-    if let Some(id) = draw_bookmark_markers(ui, theme, &galley, text_origin, idx, &bookmark_ids) {
+    let bookmark_hit = draw_bookmark_markers(ui, theme, &galley, text_origin, idx, &bookmark_ids);
+    if let Some((id, pos)) = bookmark_hit.context {
+        env.actions.push(Action::BookmarkContextMenu(id, pos));
+        return resp;
+    }
+    if let Some(id) = bookmark_hit.clicked {
         env.actions.push(Action::BookmarkClick(id));
         return resp;
     }
@@ -917,7 +972,7 @@ pub fn text_response(
             let cursor = galley.cursor_from_pos(local);
             let char_idx = cursor.index.0;
             // 行内标签：点击胶囊任意位置（含左右内边距）都把光标放进标签中间，
-            // 进入编辑态露出 `[[…]]` 部分源码，并通知 app 打开标签背景色弹窗。
+            // 进入编辑态保持井号胶囊样式，并通知 app 打开标签背景色弹窗。
             if let Some(wr) = wiki_at(inlines, char_idx) {
                 let rows = tag_content_rows(&galley, text_origin, wr.start, wr.end);
                 let hit = rows

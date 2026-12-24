@@ -227,8 +227,10 @@ pub fn default_paragraph_style() -> ParagraphStyle {
         underline: false,
         italic: false,
         align: HeadingAlign::Left,
-        lh: 1.85,
-        spacing: 11.0,
+        // 1.85/11 在正文里行距与段距都偏松（长段落自动换行后上下隔得很开），
+        // 收到 1.70/8：仍保留舒适留白，但段落与多行文本更紧凑。
+        lh: 1.70,
+        spacing: 8.0,
     }
 }
 
@@ -849,6 +851,23 @@ impl Theme {
             Color32::from_rgba_unmultiplied(r, g, b, (a as f32 * opacity).round() as u8);
     }
 
+    /// 书签专用紫色主色：界面整体强调色偏紫，但 `accent` 允许用户自定义或沿用
+    /// VS Code 蓝；书签始终使用与工具栏/弹窗一致的紫色主题，不随蓝色 accent 跑偏。
+    pub fn bookmark_color(&self) -> Color32 {
+        match self.kind {
+            ThemeKind::Light => rgb(99, 102, 241),
+            ThemeKind::Dark => rgb(139, 147, 255),
+        }
+    }
+
+    /// 书签紫色渐变的第二色（浅色 #8b5cf6，深色 #a78bfa）。
+    pub fn bookmark_color2(&self) -> Color32 {
+        match self.kind {
+            ThemeKind::Light => rgb(139, 92, 246),
+            ThemeKind::Dark => rgb(167, 139, 250),
+        }
+    }
+
     /// 加粗文字的强调色：中文加粗只靠字重不够醒目，
     /// 每个主题单独配一个暖色，和链接蓝、标题黑拉开距离。
     pub fn bold_color(&self) -> Color32 {
@@ -1077,6 +1096,13 @@ impl Theme {
         self.highlight
     }
 
+    /// 激活态空段落（Block::Blank）的占位高度：与普通正文段落的一行行高一致。
+    /// 只用于正在编辑的空行，普通渲染态的空行仍用紧凑的 `BLANK_ROW_HEIGHT`，
+    /// 避免整篇文档的段落间距被撑大；这样回车新建空行/落字时行高不再突变。
+    pub fn blank_edit_height(&self) -> f32 {
+        (self.paragraph.size * self.paragraph.lh).max(1.0)
+    }
+
     /// 高亮底色上的文字色。底色亮时沿用正文色，底色暗时切成近白——
     /// 否则用户把高亮调成深蓝/深灰之后，黑字会糊在底色里看不清。
     pub fn highlight_fg(&self) -> Color32 {
@@ -1215,6 +1241,18 @@ mod override_tests {
         assert_eq!(
             Theme::get(ThemeKind::Dark).highlight_bg(),
             Color32::from_rgb(92, 74, 18)
+        );
+    }
+
+    #[test]
+    fn paragraph_defaults_are_compact_and_drive_line_height() {
+        let p = default_paragraph_style();
+        assert!((p.lh - 1.70).abs() < 0.001, "正文默认行高应为 1.70，实际 {}", p.lh);
+        assert!((p.spacing - 8.0).abs() < 0.001, "正文默认段距应为 8，实际 {}", p.spacing);
+        let theme = Theme::get(ThemeKind::Light);
+        assert!(
+            (theme.blank_edit_height() - p.size * p.lh).abs() < 0.01,
+            "空行编辑高度应跟随收紧后的段落行高"
         );
     }
 

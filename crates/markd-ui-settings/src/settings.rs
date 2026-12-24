@@ -8,12 +8,14 @@ use crate::theme::{
     Theme, ThemeColor, ThemeKind, default_heading_styles, default_paragraph_style,
     default_quote_style, heading_family_name,
 };
-use crate::workspace::{Config, ImageInsertMode, Language, OutlineMode};
+use crate::workspace::{Config, ImageInsertMode, Language, OutlineMode, TableBorderStyle};
 use egui::{Color32, RichText};
 
 /// 右侧内容区的一页，同时也是左侧导航里的一项。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
+    /// 个人资料：由左侧用户卡片进入，不列在分组导航和搜索索引里。
+    Profile,
     General,
     Appearance,
     Heading,
@@ -66,6 +68,7 @@ const PAGES: [Page; 12] = [
 impl Page {
     fn title(self) -> &'static str {
         match self {
+            Page::Profile => "个人资料",
             Page::General => "常规",
             Page::Appearance => "外观",
             Page::Heading => "标题",
@@ -83,6 +86,7 @@ impl Page {
 
     fn group(self) -> Group {
         match self {
+            Page::Profile => Group::General,
             Page::General | Page::Appearance | Page::Shortcuts => Group::General,
             Page::Personalize | Page::Editor => Group::Features,
             Page::Heading
@@ -98,6 +102,7 @@ impl Page {
     /// 左侧导航的图标 key（单色 UI 图标，绘制时 tint 成主题色）。
     fn icon_key(self) -> &'static str {
         match self {
+            Page::Profile => "ui:settings-personalize",
             Page::General => "ui:settings-general",
             Page::Appearance => "ui:settings-appearance",
             Page::Heading => "ui:settings-heading",
@@ -195,6 +200,36 @@ const SEARCH: &[(&str, &str, Page)] = &[
     (
         "单元格 Tab 导航",
         "表格 单元格 tab 导航 下一格",
+        Page::Editor,
+    ),
+    (
+        "斑马纹",
+        "表格 斑马纹 隔行 底色 条纹 zebra",
+        Page::Editor,
+    ),
+    (
+        "表格框线",
+        "表格 边框 框线 行线 列线 外框 border",
+        Page::Editor,
+    ),
+    (
+        "智能列宽",
+        "表格 列宽 宽度 自适应 内容宽度 智能",
+        Page::Editor,
+    ),
+    (
+        "冻结表头",
+        "表格 表头 冻结 吸顶 滚动 sticky",
+        Page::Editor,
+    ),
+    (
+        "长表格折叠显示",
+        "表格 长表格 折叠 展开 部分显示 前10行 隐藏行",
+        Page::Editor,
+    ),
+    (
+        "折叠时显示行数",
+        "表格 折叠行数 前几行 显示行数 10行",
         Page::Editor,
     ),
     ("自动保存", "保存 定时", Page::Editor),
@@ -583,6 +618,249 @@ fn footer_primary_button(ui: &mut egui::Ui, theme: &Theme, label: &str) -> egui:
         ),
         galley,
         Color32::WHITE,
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+fn danger_color(pal: &SettingsPalette) -> Color32 {
+    if pal.dark {
+        Color32::from_rgb(248, 113, 113)
+    } else {
+        Color32::from_rgb(220, 38, 38)
+    }
+}
+
+fn success_color(pal: &SettingsPalette) -> Color32 {
+    if pal.dark {
+        Color32::from_rgb(74, 222, 128)
+    } else {
+        Color32::from_rgb(22, 163, 74)
+    }
+}
+
+/// 模拟头像的四套紫色系渐变（与 Markd 主题紫一致，不引入偏蓝的主色）。
+fn avatar_gradient(pal: &SettingsPalette, variant: u8) -> (Color32, Color32) {
+    match variant % 4 {
+        0 => (pal.primary, pal.primary2),
+        1 => (
+            Color32::from_rgb(124, 94, 245),
+            Color32::from_rgb(196, 113, 245),
+        ),
+        2 => (
+            Color32::from_rgb(143, 92, 246),
+            Color32::from_rgb(232, 121, 201),
+        ),
+        _ => (
+            Color32::from_rgb(109, 88, 230),
+            Color32::from_rgb(168, 139, 250),
+        ),
+    }
+}
+
+fn paint_user_avatar(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    pal: &SettingsPalette,
+    variant: u8,
+    initial: &str,
+) {
+    let radius = rect.width().min(rect.height()) * 0.5;
+    let (a, b) = avatar_gradient(pal, variant);
+    // 外圈柔光，让头像在浅色 / 深色卡片上都有清晰边界。
+    painter.circle_filled(rect.center(), radius + 1.5, mix_color(pal.card, b, 0.30));
+    painter.rect_filled(rect, radius, a);
+    if let Some(mesh) = rounded_gradient_mesh(rect, radius, a, b) {
+        painter.add(egui::Shape::mesh(mesh));
+    }
+    // 左上角一道淡淡的玻璃高光，避免纯色圆盘显得太平。
+    painter.circle_filled(
+        rect.center() + egui::vec2(-radius * 0.26, -radius * 0.30),
+        radius * 0.36,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+    );
+    let font = egui::FontId::new(
+        radius * 0.84,
+        egui::FontFamily::Name("markd-bold".into()),
+    );
+    let galley = painter.layout_no_wrap(initial.to_owned(), font, Color32::WHITE);
+    let pos = rect.center() - galley.size() * 0.5;
+    painter.galley(pos, galley, Color32::WHITE);
+}
+
+fn truncate_label(s: &str, max_chars: usize) -> String {
+    let n = s.chars().count();
+    if n <= max_chars {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+/// 搜索框下方的用户卡片：头像 + 昵称 + 账号，点击进入「个人资料」页。
+fn user_card(
+    ui: &mut egui::Ui,
+    pal: &SettingsPalette,
+    profile: &MockProfile,
+    selected: bool,
+) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 58.0), egui::Sense::click());
+    let hovered = resp.hovered();
+    if selected {
+        ui.painter().rect_filled(rect, 12.0, pal.pill);
+        ui.painter().rect_stroke(
+            rect,
+            12.0,
+            egui::Stroke::new(1.0, mix_color(pal.card, pal.primary, 0.42)),
+            egui::StrokeKind::Inside,
+        );
+    } else if hovered {
+        ui.painter().rect_filled(rect, 12.0, pal.pill);
+    }
+    let avatar_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 28.0, rect.center().y),
+        egui::vec2(36.0, 36.0),
+    );
+    paint_user_avatar(
+        ui.painter(),
+        avatar_rect,
+        pal,
+        profile.avatar_variant,
+        &profile_initial(&profile.nickname),
+    );
+    let text_x = rect.left() + 54.0;
+    let name = truncate_label(profile.nickname.trim(), 13);
+    let name_color = if selected || hovered {
+        pal.ink
+    } else {
+        pal.ink_soft
+    };
+    ui.painter().text(
+        egui::pos2(text_x, rect.center().y - 8.5),
+        egui::Align2::LEFT_CENTER,
+        name,
+        egui::FontId::new(14.0, egui::FontFamily::Name("markd-bold".into())),
+        name_color,
+    );
+    ui.painter().text(
+        egui::pos2(text_x, rect.center().y + 10.0),
+        egui::Align2::LEFT_CENTER,
+        format!("账号 · {}", truncate_label(&profile.account, 16)),
+        egui::FontId::proportional(11.0),
+        pal.muted,
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// 个人资料页的单行输入框：圆角描边盒子，聚焦时换成主题紫色，可带校验对勾。
+fn profile_text_field(
+    ui: &mut egui::Ui,
+    pal: &SettingsPalette,
+    id: egui::Id,
+    value: &mut String,
+    hint: &str,
+    invalid: bool,
+    show_tick: bool,
+) -> egui::Response {
+    let focused = ui.memory(|m| m.has_focus(id));
+    let border = if invalid {
+        danger_color(pal)
+    } else if focused {
+        pal.primary
+    } else {
+        pal.line_strong
+    };
+    let fill = if pal.dark {
+        Color32::from_rgb(15, 20, 36)
+    } else {
+        Color32::WHITE
+    };
+    let frame = egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, border))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(12, 8));
+    frame
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let tick_w = if show_tick { 20.0 } else { 0.0 };
+                let tw = (ui.available_width() - tick_w).max(60.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(value)
+                        .id(id)
+                        .hint_text(hint)
+                        .frame(egui::Frame::new())
+                        .margin(egui::Margin::symmetric(0, 2))
+                        .desired_width(tw)
+                        .font(egui::FontId::proportional(14.0))
+                        .text_color(pal.ink),
+                );
+                if show_tick {
+                    let (tick_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    paint_tick(ui.painter(), tick_rect.center(), success_color(pal));
+                }
+                resp
+            })
+            .inner
+        })
+        .inner
+}
+
+/// 个人资料页底部的大号渐变主按钮（对齐参考页蓝色通栏按钮，这里用 Markd 紫色渐变）。
+fn profile_primary_button(
+    ui: &mut egui::Ui,
+    pal: &SettingsPalette,
+    label: &str,
+    enabled: bool,
+) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 44.0), egui::Sense::click());
+    let hovered = enabled && resp.hovered();
+    if hovered {
+        ui.painter().add(
+            egui::epaint::RectShape::filled(
+                rect.expand(1.0),
+                egui::CornerRadius::same(13),
+                pal.primary.gamma_multiply(0.28),
+            )
+            .with_blur_width(10.0),
+        );
+    }
+    let (c1, c2) = if enabled {
+        if resp.is_pointer_button_down_on() {
+            (pal.primary.gamma_multiply(0.92), pal.primary2.gamma_multiply(0.92))
+        } else {
+            (pal.primary, pal.primary2)
+        }
+    } else {
+        (
+            mix_color(pal.card, pal.muted, 0.34),
+            mix_color(pal.card, pal.muted, 0.26),
+        )
+    };
+    paint_gradient_rounded(ui.painter(), rect, 12.0, c1, c2);
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        egui::FontId::new(15.0, egui::FontFamily::Name("markd-bold".into())),
+        Color32::WHITE,
+    );
+    ui.painter().galley(
+        egui::pos2(
+            rect.center().x - galley.size().x / 2.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        if enabled { Color32::WHITE } else { pal.muted },
     );
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1165,8 +1443,298 @@ fn settings_stepper(
     changed
 }
 
-/// 分组卡片内的一行紧凑步进设置：标题/说明在左，加减步进器在右。
-/// 行间距比普通 `row` 缩短，三行共用外框，中间用细分隔线隔开。
+/// 设置分组卡片的底色（与段落/引用页分组卡片保持一致）。
+fn setting_group_fill(pal: &SettingsPalette) -> Color32 {
+    if pal.dark {
+        rgba(255, 255, 255, 10)
+    } else {
+        Color32::from_rgb(244, 246, 252)
+    }
+}
+
+thread_local! {
+    /// 当前正在渲染的设置分组里，各行底部分隔线的绘制槽。
+    /// 分组结束时把最后一条线换回 Noop，避免卡片底边上方再叠一条横线。
+    static SETTING_GROUP_LINES: std::cell::RefCell<Vec<Vec<egui::layers::ShapeIdx>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 把一组设置项收进同一张圆角卡片盒子（类似参考图的偏好设置分组）。
+fn setting_group(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    add: impl FnOnce(&mut egui::Ui) -> bool,
+) -> bool {
+    let pal = settings_palette(theme);
+    SETTING_GROUP_LINES.with(|s| s.borrow_mut().push(Vec::new()));
+    let out = egui::Frame::new()
+        .fill(setting_group_fill(&pal))
+        .stroke(egui::Stroke::new(1.0, pal.line))
+        .corner_radius(14)
+        .inner_margin(egui::Margin::symmetric(14, 3))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            add(ui)
+        })
+        .inner;
+    let lines = SETTING_GROUP_LINES
+        .with(|s| s.borrow_mut().pop())
+        .unwrap_or_default();
+    if let Some(&last) = lines.last() {
+        ui.painter().set(last, egui::Shape::Noop);
+    }
+    out
+}
+
+/// 画一条设置行底部分隔线；在 `setting_group` 内登记，供分组结束时去掉最后一条。
+fn setting_row_line(ui: &mut egui::Ui, x0: f32, x1: f32, y: f32, stroke: egui::Stroke) {
+    let idx = ui.painter().add(egui::Shape::line_segment(
+        [egui::pos2(x0, y), egui::pos2(x1, y)],
+        stroke,
+    ));
+    SETTING_GROUP_LINES.with(|s| {
+        if let Some(top) = s.borrow_mut().last_mut() {
+            top.push(idx);
+        }
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingIcon {
+    Globe,
+    Palette,
+    Panel,
+    Type,
+    Ruler,
+    Image,
+    Table,
+    Code,
+    Export,
+    Save,
+    Shield,
+    Sliders,
+}
+
+fn setting_icon_for(title: &str) -> SettingIcon {
+    let has = |k: &str| title.contains(k);
+    if has("语言") {
+        SettingIcon::Globe
+    } else if has("主题") || has("强调色") || has("颜色") || has("外观") {
+        SettingIcon::Palette
+    } else if has("导航") || has("侧栏") || has("工作区") || has("宽度") {
+        SettingIcon::Panel
+    } else if has("字体") || has("字号") || has("缩放") || has("Tab") {
+        SettingIcon::Type
+    } else if has("行距") || has("行高") || has("间距") || has("缩进") {
+        SettingIcon::Ruler
+    } else if has("图片") || has("图床") || has("资源目录") {
+        SettingIcon::Image
+    } else if has("表格") || has("斑马") || has("框线") || has("列宽") || has("表头") || has("折叠")
+    {
+        SettingIcon::Table
+    } else if has("语法") || has("数学") || has("公式") || has("Mermaid")
+        || has("目录") || has("脚注") || has("代码") || has("Pandoc")
+    {
+        SettingIcon::Code
+    } else if has("导出") || has("PDF") || has("打印") {
+        SettingIcon::Export
+    } else if has("保存") || has("启动") || has("恢复") || has("间隔") {
+        SettingIcon::Save
+    } else if has("确认") || has("退出") || has("加密") || has("安全") {
+        SettingIcon::Shield
+    } else {
+        SettingIcon::Sliders
+    }
+}
+
+/// 左侧彩色圆角图标块，对齐参考图设置列表的图标徽标。
+fn paint_setting_icon(ui: &egui::Ui, theme: &Theme, rect: egui::Rect, title: &str) {
+    let pal = settings_palette(theme);
+    let kind = setting_icon_for(title);
+    let (c1, c2): (Color32, Color32) = match kind {
+        SettingIcon::Globe => (Color32::from_rgb(59, 130, 246), Color32::from_rgb(6, 182, 212)),
+        SettingIcon::Palette => (Color32::from_rgb(139, 92, 246), Color32::from_rgb(217, 70, 239)),
+        SettingIcon::Panel => (Color32::from_rgb(14, 165, 233), Color32::from_rgb(59, 130, 246)),
+        SettingIcon::Type => (Color32::from_rgb(99, 102, 241), Color32::from_rgb(139, 92, 246)),
+        SettingIcon::Ruler => (Color32::from_rgb(20, 184, 166), Color32::from_rgb(34, 197, 94)),
+        SettingIcon::Image => (Color32::from_rgb(16, 185, 129), Color32::from_rgb(52, 211, 153)),
+        SettingIcon::Table => (Color32::from_rgb(59, 130, 246), Color32::from_rgb(99, 102, 241)),
+        SettingIcon::Code => (Color32::from_rgb(99, 102, 241), Color32::from_rgb(168, 85, 247)),
+        SettingIcon::Export => (Color32::from_rgb(245, 158, 11), Color32::from_rgb(249, 115, 22)),
+        SettingIcon::Save => (Color32::from_rgb(16, 185, 129), Color32::from_rgb(20, 184, 166)),
+        SettingIcon::Shield => (Color32::from_rgb(244, 63, 94), Color32::from_rgb(251, 113, 133)),
+        SettingIcon::Sliders => (Color32::from_rgb(59, 130, 246), Color32::from_rgb(139, 92, 246)),
+    };
+    let shadow_a = if pal.dark { 46 } else { 24 };
+    ui.painter().rect_filled(
+        rect.translate(egui::vec2(0.0, 2.0)),
+        10.0,
+        rgba(c1.r(), c1.g(), c1.b(), shadow_a),
+    );
+    paint_gradient_rounded(ui.painter(), rect, 9.0, c1, c2);
+    // 顶部高光，让色块有轻微立体感。
+    ui.painter().line_segment(
+        [
+            egui::pos2(rect.left() + 7.0, rect.top() + 1.2),
+            egui::pos2(rect.right() - 7.0, rect.top() + 1.2),
+        ],
+        egui::Stroke::new(1.0, rgba(255, 255, 255, 68)),
+    );
+
+    let p = ui.painter();
+    let c = rect.center();
+    let white = Color32::from_rgba_unmultiplied(255, 255, 255, 240);
+    let st = egui::Stroke::new(1.55, white);
+    let line = |a: egui::Pos2, b: egui::Pos2| p.line_segment([a, b], st);
+    match kind {
+        SettingIcon::Globe => {
+            p.circle_stroke(c, 6.6, st);
+            line(c + egui::vec2(-6.6, 0.0), c + egui::vec2(6.6, 0.0));
+            line(c + egui::vec2(0.0, -6.6), c + egui::vec2(0.0, 6.6));
+            line(c + egui::vec2(-3.3, -5.7), c + egui::vec2(-3.3, 5.7));
+            line(c + egui::vec2(3.3, -5.7), c + egui::vec2(3.3, 5.7));
+        }
+        SettingIcon::Palette => {
+            p.circle_stroke(c, 6.4, st);
+            p.circle_filled(c + egui::vec2(-3.0, -1.5), 1.15, white);
+            p.circle_filled(c + egui::vec2(0.0, -4.0), 1.15, white);
+            p.circle_filled(c + egui::vec2(3.0, -1.5), 1.15, white);
+            p.circle_filled(c + egui::vec2(2.0, 3.0), 1.15, white);
+        }
+        SettingIcon::Panel => {
+            let r = egui::Rect::from_center_size(c, egui::vec2(13.0, 10.5));
+            p.rect_stroke(r, 2.5, st, egui::StrokeKind::Inside);
+            line(egui::pos2(r.left() + 4.6, r.top()), egui::pos2(r.left() + 4.6, r.bottom()));
+        }
+        SettingIcon::Type => {
+            let font = egui::FontId::new(13.0, egui::FontFamily::Name("markd-bold".into()));
+            p.text(c + egui::vec2(0.0, 0.3), egui::Align2::CENTER_CENTER, "Aa", font, white);
+        }
+        SettingIcon::Ruler => {
+            let r = egui::Rect::from_center_size(c, egui::vec2(14.0, 6.5));
+            p.rect_stroke(r, 2.0, st, egui::StrokeKind::Inside);
+            for dx in [-3.6_f32, 0.0, 3.6] {
+                let top = if dx == 0.0 { r.top() + 1.8 } else { r.top() + 2.8 };
+                line(egui::pos2(c.x + dx, top), egui::pos2(c.x + dx, r.top()));
+            }
+        }
+        SettingIcon::Image => {
+            let r = egui::Rect::from_center_size(c, egui::vec2(14.0, 11.0));
+            p.rect_stroke(r, 2.5, st, egui::StrokeKind::Inside);
+            p.circle_filled(egui::pos2(r.left() + 4.0, r.top() + 3.7), 1.25, white);
+            line(
+                egui::pos2(r.left() + 1.5, r.bottom() - 1.8),
+                egui::pos2(r.left() + 5.9, r.top() + 5.0),
+            );
+            line(
+                egui::pos2(r.left() + 5.9, r.top() + 5.0),
+                egui::pos2(r.right() - 1.5, r.bottom() - 1.8),
+            );
+        }
+        SettingIcon::Table => {
+            let r = egui::Rect::from_center_size(c, egui::vec2(14.0, 10.5));
+            p.rect_stroke(r, 2.5, st, egui::StrokeKind::Inside);
+            line(egui::pos2(r.left(), c.y), egui::pos2(r.right(), c.y));
+            line(egui::pos2(c.x - 2.8, r.top()), egui::pos2(c.x - 2.8, r.bottom()));
+        }
+        SettingIcon::Code => {
+            line(c + egui::vec2(-6.0, -4.0), c + egui::vec2(-9.2, 0.0));
+            line(c + egui::vec2(-9.2, 0.0), c + egui::vec2(-6.0, 4.0));
+            line(c + egui::vec2(6.0, -4.0), c + egui::vec2(9.2, 0.0));
+            line(c + egui::vec2(9.2, 0.0), c + egui::vec2(6.0, 4.0));
+            line(c + egui::vec2(1.8, -5.2), c + egui::vec2(-1.8, 5.2));
+        }
+        SettingIcon::Export => {
+            line(c + egui::vec2(0.0, -6.0), c + egui::vec2(0.0, 2.6));
+            line(c + egui::vec2(-3.4, -2.8), c + egui::vec2(0.0, -6.0));
+            line(c + egui::vec2(3.4, -2.8), c + egui::vec2(0.0, -6.0));
+            line(c + egui::vec2(-6.0, 4.6), c + egui::vec2(6.0, 4.6));
+        }
+        SettingIcon::Save => {
+            let r = egui::Rect::from_center_size(c, egui::vec2(12.0, 12.0));
+            p.rect_stroke(r, 2.0, st, egui::StrokeKind::Inside);
+            let inner = egui::Rect::from_center_size(
+                egui::pos2(c.x, r.top() + 3.0),
+                egui::vec2(6.0, 4.0),
+            );
+            p.rect_stroke(inner, 1.0, st, egui::StrokeKind::Inside);
+            line(egui::pos2(c.x - 2.0, r.bottom() - 2.8), egui::pos2(c.x + 2.0, r.bottom() - 2.8));
+        }
+        SettingIcon::Shield => {
+            let pts = [
+                c + egui::vec2(0.0, -7.0),
+                c + egui::vec2(5.0, -4.7),
+                c + egui::vec2(4.4, 2.2),
+                c + egui::vec2(0.0, 6.7),
+                c + egui::vec2(-4.4, 2.2),
+                c + egui::vec2(-5.0, -4.7),
+            ];
+            for w in pts.windows(2) {
+                line(w[0], w[1]);
+            }
+            line(pts[5], pts[0]);
+            line(c + egui::vec2(-2.3, 0.2), c + egui::vec2(-0.4, 2.2));
+            line(c + egui::vec2(-0.4, 2.2), c + egui::vec2(2.7, -1.6));
+        }
+        SettingIcon::Sliders => {
+            for (i, dx) in [-4.6_f32, 0.0, 4.6].iter().enumerate() {
+                let y = c.y + *dx;
+                line(egui::pos2(c.x - 7.0, y), egui::pos2(c.x + 7.0, y));
+                let knob_x = c.x + match i {
+                    0 => -2.5,
+                    1 => 3.0,
+                    _ => -0.5,
+                };
+                p.circle_filled(egui::pos2(knob_x, y), 1.75, white);
+            }
+        }
+    }
+}
+
+/// 设置项标题 + 问号帮助图标：说明文字收进悬停提示，不再铺在标题下方。
+/// 标题文字和 `?` 都绑定同一个 tooltip，鼠标移到任意一处都能看到说明。
+fn setting_help_badge(ui: &mut egui::Ui, theme: &Theme, desc: &str, lit: bool) {
+    let pal = settings_palette(theme);
+    let (rect, help_resp) = ui.allocate_exact_size(egui::vec2(15.0, 15.0), egui::Sense::hover());
+    let hovered = help_resp.hovered() || lit;
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Help);
+    }
+    let fill = if hovered {
+        mix_color(pal.pill, pal.primary, 0.18)
+    } else {
+        pal.pill
+    };
+    let stroke = if hovered { pal.primary } else { pal.line_strong };
+    let c = rect.center();
+    ui.painter().circle(c, 7.0, fill, egui::Stroke::new(1.0, stroke));
+    let ink = if hovered { pal.primary } else { pal.muted };
+    ui.painter().text(
+        c + egui::vec2(0.0, 0.3),
+        egui::Align2::CENTER_CENTER,
+        "?",
+        egui::FontId::new(10.0, egui::FontFamily::Name("markd-bold".into())),
+        ink,
+    );
+    let _ = help_resp.on_hover_text(desc);
+}
+
+fn setting_title_with_help(ui: &mut egui::Ui, theme: &Theme, title: &str, desc: &str) {
+    let pal = settings_palette(theme);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let title_resp = ui.label(RichText::new(title).strong().color(pal.ink));
+        if desc.is_empty() {
+            return;
+        }
+        let title_resp = title_resp.on_hover_text(desc);
+        ui.add_space(6.0);
+        setting_help_badge(ui, theme, desc, title_resp.hovered());
+    });
+}
+
+/// 分组卡片内的一行紧凑步进设置：图标/标题/帮助在左，加减步进器在右。
+/// 行间距比普通 `row` 缩短，多行共用外框，中间用细分隔线隔开。
 #[allow(clippy::too_many_arguments)]
 fn compact_stepper_row(
     ui: &mut egui::Ui,
@@ -1183,20 +1751,23 @@ fn compact_stepper_row(
     last: bool,
 ) -> bool {
     let pal = settings_palette(theme);
+    const BADGE: f32 = 30.0;
+    const GAP: f32 = 11.0;
     let right_w = stepper_control_width(ui, &pal, unit);
-    let left_w = (ui.available_width() - right_w - 16.0).max(120.0);
+    let left_w = (ui.available_width() - right_w - BADGE - GAP - 12.0 - 16.0).max(120.0);
     let full_w = ui.available_width();
     ui.add_space(5.0);
     let out = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
+        let (badge_rect, _) = ui.allocate_exact_size(egui::vec2(BADGE, BADGE), egui::Sense::hover());
+        paint_setting_icon(ui, theme, badge_rect, title);
+        ui.add_space(GAP);
         ui.vertical(|ui| {
             ui.set_width(left_w);
             ui.spacing_mut().item_spacing.y = 1.5;
-            ui.label(RichText::new(title).strong().color(pal.ink));
-            if !desc.is_empty() {
-                ui.label(RichText::new(desc).size(14.0).color(pal.muted));
-            }
+            setting_title_with_help(ui, theme, title, desc);
         });
+        ui.add_space(12.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             settings_stepper(
                 ui,
@@ -1225,8 +1796,10 @@ fn compact_stepper_row(
     let y = resp.rect.bottom() + 5.0;
     ui.add_space(10.0);
     if !last {
-        ui.painter().hline(
-            resp.rect.left()..=resp.rect.left() + full_w,
+        setting_row_line(
+            ui,
+            resp.rect.left(),
+            resp.rect.left() + full_w,
             y,
             egui::Stroke::new(1.0, pal.line),
         );
@@ -1234,8 +1807,8 @@ fn compact_stepper_row(
     out.inner
 }
 
-/// 一行设置项：左侧标题 + 说明，右侧控件。`focus` 命中的行滚动到位并描一圈强调色。
-/// 控件闭包只画控件本身，返回是否改动。
+/// 一行设置项：左侧图标 + 标题（说明收进悬停提示），右侧控件。
+/// `focus` 命中的行滚动到位并描一圈强调色。控件闭包只画控件本身，返回是否改动。
 fn row(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -1245,26 +1818,25 @@ fn row(
     add: impl FnOnce(&mut egui::Ui) -> bool,
 ) -> bool {
     const RIGHT_W: f32 = 250.0;
-    let left_w = (ui.available_width() - RIGHT_W - ui.spacing().item_spacing.x).max(120.0);
+    const BADGE: f32 = 30.0;
+    const GAP: f32 = 11.0;
+    const MID_GAP: f32 = 12.0;
+    let left_w = (ui.available_width() - RIGHT_W - BADGE - GAP - MID_GAP).max(120.0);
     let pal = settings_palette(theme);
     let full_w = ui.available_width();
     let mut changed = false;
-    // 左文右控件在行内垂直居中（不是顶端对齐）。上下留白比参考页收紧：
-    // 参考页 16px + 16px 在设置窗口里一行隔一行显得有些松散。
-    ui.add_space(9.0);
+    ui.add_space(8.0);
     let resp = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let (badge_rect, _) = ui.allocate_exact_size(egui::vec2(BADGE, BADGE), egui::Sense::hover());
+        paint_setting_icon(ui, theme, badge_rect, title);
+        ui.add_space(GAP);
         ui.vertical(|ui| {
             ui.set_width(left_w);
-            ui.label(RichText::new(title).strong().color(pal.ink));
-            if !desc.is_empty() {
-                // 参考页 `.row .txt span{margin-top:5px}`；egui 两条 label 自带 3px 间距。
-                ui.add_space(2.0);
-                // 描述原来用 .small()（9pt + 全局 bump 2 = 11pt），实测偏小；
-                // 提到 14pt：比 11pt 明显大，又比 15pt 的标题小一档，层次还在。
-                // 不要写 13pt——那是 egui 默认 Body 字号，字号测试要求设置里没有这个尺寸。
-                ui.label(RichText::new(desc).size(14.0).color(pal.muted));
-            }
+            ui.spacing_mut().item_spacing.y = 2.0;
+            setting_title_with_help(ui, theme, title, desc);
         });
+        ui.add_space(MID_GAP);
         ui.vertical(|ui| {
             ui.set_width(RIGHT_W);
             changed = add(ui);
@@ -1275,19 +1847,21 @@ fn row(
         resp.scroll_to_me(Some(egui::Align::Center));
         ui.painter().rect_stroke(
             resp.rect.expand(4.0),
-            8.0,
+            10.0,
             egui::Stroke::new(1.5, pal.primary),
             egui::StrokeKind::Outside,
         );
     }
     // 行底分隔线 + 紧凑底留白，并让下一行从线下开始。
-    let y = resp.rect.bottom() + 11.0;
+    let y = resp.rect.bottom() + 10.0;
     let cur = ui.cursor().top();
     if y > cur {
         ui.add_space(y - cur);
     }
-    ui.painter().hline(
-        resp.rect.left()..=resp.rect.left() + full_w,
+    setting_row_line(
+        ui,
+        resp.rect.left(),
+        resp.rect.left() + full_w,
         y,
         egui::Stroke::new(1.0, pal.line),
     );
@@ -3342,15 +3916,19 @@ fn settings_close_button(ctx: &egui::Context, theme: &Theme, dialog: egui::Rect)
     clicked
 }
 
-/// 一行标题（页内分区用），与小节说明。
+/// 一行分区标题：说明收进标题旁的 `?` 悬停提示，不再单独占一行。
 fn section(ui: &mut egui::Ui, theme: &Theme, title: &str, desc: &str) {
     let pal = settings_palette(theme);
-    // 分组标题与上一组之间略收紧；标题与说明之间本来就只留 4pt，保持不动。
     ui.add_space(12.0);
-    ui.label(RichText::new(title).size(15.0).strong().color(pal.ink));
-    if !desc.is_empty() {
-        ui.label(RichText::new(desc).size(14.0).color(pal.muted));
-    }
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let r = ui.label(RichText::new(title).size(15.0).strong().color(pal.ink));
+        if !desc.is_empty() {
+            let r = r.on_hover_text(desc);
+            ui.add_space(6.0);
+            setting_help_badge(ui, theme, desc, r.hovered());
+        }
+    });
     ui.add_space(4.0);
 }
 
@@ -3419,6 +3997,45 @@ fn host_row(
     ui.add(text).changed()
 }
 
+/// 模拟的用户资料。后续接入真实登录后，由账号服务替换这里的数据来源。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MockProfile {
+    nickname: String,
+    account: String,
+    /// 模拟头像配色档位（0..4），后续可替换成用户上传的头像图片。
+    avatar_variant: u8,
+}
+
+impl Default for MockProfile {
+    fn default() -> Self {
+        Self {
+            nickname: "Aurelianus".to_string(),
+            account: "aurelianus".to_string(),
+            avatar_variant: 0,
+        }
+    }
+}
+
+const PROFILE_ACCOUNT_MIN: usize = 4;
+const PROFILE_ACCOUNT_MAX: usize = 16;
+
+fn profile_account_valid(account: &str) -> bool {
+    let n = account.chars().count();
+    (PROFILE_ACCOUNT_MIN..=PROFILE_ACCOUNT_MAX).contains(&n)
+        && account
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn profile_initial(nickname: &str) -> String {
+    nickname
+        .trim()
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "M".to_string())
+}
+
 #[derive(Default)]
 pub struct Settings {
     pub open: bool,
@@ -3444,6 +4061,12 @@ pub struct Settings {
     host_test_status: String,
     /// 左侧导航的图标纹理缓存（SVG 首次显示时栅格化）。
     icons: crate::icons::IconCache,
+    /// 模拟的用户资料（登录功能接入前的占位数据）。
+    profile: MockProfile,
+    /// 个人资料页的编辑草稿：(昵称, 账号, 头像档位)；离开页面时丢弃未保存修改。
+    profile_draft: Option<(String, String, u8)>,
+    /// 本次编辑是否已点「完成」保存。
+    profile_saved: bool,
 }
 
 impl Settings {
@@ -3547,23 +4170,26 @@ impl Settings {
             }
             // 三个区域各自铺满卡片底色：副视口每帧清屏成透明黑，内容不铺满就会透出黑底。
             // 布局对齐参考网页：底部操作条 + 236pt 左侧导航 + 右侧内容区。
-            let footer = egui::Panel::bottom("settings_footer")
-                .frame(block(pal.foot_bg, 22, 14))
-                .show(ui, |ui| {
-                    if ui.button("恢复默认").clicked() {
-                        reset = true;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if footer_primary_button(ui, theme, "完成").clicked() {
-                            close = true;
+            // 个人资料页自带通栏「完成」按钮，不再叠一条全局底部操作条，保持与参考页一致。
+            if page != Page::Profile {
+                let footer = egui::Panel::bottom("settings_footer")
+                    .frame(block(pal.foot_bg, 22, 14))
+                    .show(ui, |ui| {
+                        if ui.button("恢复默认").clicked() {
+                            reset = true;
                         }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if footer_primary_button(ui, theme, "完成").clicked() {
+                                close = true;
+                            }
+                        });
                     });
-                });
-            ui.painter().hline(
-                footer.response.rect.x_range(),
-                footer.response.rect.top(),
-                egui::Stroke::new(1.0, pal.line),
-            );
+                ui.painter().hline(
+                    footer.response.rect.x_range(),
+                    footer.response.rect.top(),
+                    egui::Stroke::new(1.0, pal.line),
+                );
+            }
             // 左侧导航：0.37 已把 SidePanel 合并成 Panel::left。
             let nav = egui::Panel::left("settings_nav")
                 .exact_size(236.0)
@@ -3599,6 +4225,8 @@ impl Settings {
             self.heading_num_edit = None;
             self.para_font_open = None;
             self.para_num_edit = None;
+            self.profile_draft = None;
+            self.profile_saved = false;
         }
         self.open = !close;
         self.page = Some(page);
@@ -3676,6 +4304,214 @@ impl Settings {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         resp
+    }
+
+    /// 「个人资料」页（模拟）：居中标题、大头像 + 换头像角标、昵称 / 账号两项表单、
+    /// 通栏渐变「完成」按钮。当前数据只存在 `Settings` 内存里，后续接入登录后替换为真实账号。
+    fn show_profile_page(&mut self, ui: &mut egui::Ui, theme: &Theme) -> bool {
+        let pal = settings_palette(theme);
+        let full_w = ui.available_width();
+        let (mut nick, mut account, mut avatar_variant) = self.profile_draft.clone().unwrap_or_else(
+            || {
+                (
+                    self.profile.nickname.clone(),
+                    self.profile.account.clone(),
+                    self.profile.avatar_variant,
+                )
+            },
+        );
+        let mut saved = self.profile_saved;
+        let mut dirty = false;
+        let mut save_now = false;
+        let mut avatar_clicked = false;
+
+        ui.vertical_centered(|ui| {
+            // 垂直间距全部显式控制，避免默认 item_spacing 把页面撑出窗口。
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(2.0);
+            ui.label(RichText::new("个人资料").size(17.0).strong().color(pal.ink));
+            ui.add_space(26.0);
+
+            // —— 头像 + 右下角「+」角标 ——
+            let (slot, _) = ui.allocate_exact_size(egui::vec2(92.0, 92.0), egui::Sense::hover());
+            let avatar_rect = egui::Rect::from_center_size(slot.center(), egui::vec2(84.0, 84.0));
+            paint_user_avatar(
+                ui.painter(),
+                avatar_rect,
+                &pal,
+                avatar_variant,
+                &profile_initial(&nick),
+            );
+            let badge_rect = egui::Rect::from_center_size(
+                avatar_rect.right_bottom() - egui::vec2(2.0, 2.0),
+                egui::vec2(26.0, 26.0),
+            );
+            ui.painter().circle_filled(
+                badge_rect.center(),
+                14.5,
+                mix_color(pal.card, pal.primary, 0.28),
+            );
+            ui.painter().circle_filled(badge_rect.center(), 12.5, pal.primary);
+            let c = badge_rect.center();
+            let plus_stroke = egui::Stroke::new(2.0, Color32::WHITE);
+            ui.painter()
+                .line_segment([egui::pos2(c.x - 4.5, c.y), egui::pos2(c.x + 4.5, c.y)], plus_stroke);
+            ui.painter()
+                .line_segment([egui::pos2(c.x, c.y - 4.5), egui::pos2(c.x, c.y + 4.5)], plus_stroke);
+            let badge = ui.interact(
+                badge_rect,
+                ui.make_persistent_id("profile_avatar_plus"),
+                egui::Sense::click(),
+            );
+            if badge.hovered() {
+                ui.painter().circle_stroke(
+                    badge_rect.center(),
+                    15.0,
+                    egui::Stroke::new(1.0, mix_color(pal.primary, Color32::WHITE, 0.40)),
+                );
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if badge.clicked() {
+                avatar_clicked = true;
+            }
+            badge.on_hover_text("更换头像（模拟，登录后支持上传）");
+
+            ui.add_space(22.0);
+
+            // —— 表单：固定最大宽度并居中，标签 / 输入框左对齐 ——
+            let form_w = (full_w - 64.0).clamp(260.0, 520.0);
+            // 注意：desired_size 同时决定子 Ui 的裁剪矩形；给足高度，否则下面的
+            // 输入框与「完成」按钮会被裁掉且点不到（子 Ui 的 min_rect 仍按实际内容收缩）。
+            ui.allocate_ui_with_layout(
+                egui::vec2(form_w, 720.0),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    ui.set_width(form_w);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+
+                    // 昵称
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        ui.label(RichText::new("昵称").size(13.0).strong().color(pal.ink));
+                        ui.label(
+                            RichText::new("*")
+                                .size(13.0)
+                                .strong()
+                                .color(danger_color(&pal)),
+                        );
+                    });
+                    ui.add_space(6.0);
+                    let nick_invalid = nick.trim().is_empty();
+                    let nick_id = ui.make_persistent_id("profile_nick_input");
+                    let r = profile_text_field(
+                        ui,
+                        &pal,
+                        nick_id,
+                        &mut nick,
+                        "请输入昵称",
+                        nick_invalid,
+                        false,
+                    );
+                    if r.changed() {
+                        saved = false;
+                        dirty = true;
+                    }
+                    if nick_invalid {
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("昵称不能为空")
+                                .size(12.0)
+                                .color(danger_color(&pal)),
+                        );
+                    }
+
+                    ui.add_space(14.0);
+
+                    // 账号
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        ui.label(RichText::new("账号").size(13.0).strong().color(pal.ink));
+                        ui.label(
+                            RichText::new("*")
+                                .size(13.0)
+                                .strong()
+                                .color(danger_color(&pal)),
+                        );
+                    });
+                    ui.add_space(6.0);
+                    let account_valid = profile_account_valid(account.trim());
+                    let acct_id = ui.make_persistent_id("profile_account_input");
+                    let r = profile_text_field(
+                        ui,
+                        &pal,
+                        acct_id,
+                        &mut account,
+                        "字母、数字或下划线（4-16 位）",
+                        !account_valid,
+                        account_valid,
+                    );
+                    if r.changed() {
+                        saved = false;
+                        dirty = true;
+                    }
+                    let account_valid = profile_account_valid(account.trim());
+                    ui.add_space(5.0);
+                    let hint_color = if account_valid {
+                        pal.muted
+                    } else {
+                        danger_color(&pal)
+                    };
+                    ui.label(
+                        RichText::new("账号只能使用字母、数字以及下划线，长度为 4-16 个字符")
+                            .size(12.0)
+                            .color(hint_color),
+                    );
+
+                    ui.add_space(22.0);
+                    let can_save = !nick_invalid && account_valid;
+                    let btn = profile_primary_button(ui, &pal, "完成", can_save);
+                    if btn.clicked() && can_save {
+                        save_now = true;
+                        saved = true;
+                        dirty = true;
+                    }
+                    if saved {
+                        ui.add_space(10.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                RichText::new("资料已保存（模拟）")
+                                    .size(12.0)
+                                    .color(success_color(&pal)),
+                            );
+                        });
+                    }
+                    ui.add_space(16.0);
+                },
+            );
+        });
+
+        if avatar_clicked {
+            avatar_variant = (avatar_variant + 1) % 4;
+            saved = false;
+            dirty = true;
+        }
+        if save_now {
+            self.profile = MockProfile {
+                nickname: nick.trim().to_string(),
+                account: account.trim().to_string(),
+                avatar_variant,
+            };
+            self.profile_draft = Some((
+                self.profile.nickname.clone(),
+                self.profile.account.clone(),
+                avatar_variant,
+            ));
+            self.profile_saved = true;
+        } else if dirty {
+            self.profile_draft = Some((nick, account, avatar_variant));
+            self.profile_saved = saved;
+        }
+        false
     }
 
     /// 「段落」设置页：1:1 对照参考页 `paragraphPaneHTML()`。
@@ -4541,6 +5377,11 @@ impl Settings {
             }
         }
         ui.add_space(10.0);
+        // 搜索栏下方固定放用户卡片；即使正在搜索也保留，后续接入登录后由真实账号数据填充。
+        if user_card(ui, &pal, &self.profile, *page == Page::Profile).clicked() {
+            *page = Page::Profile;
+        }
+        ui.add_space(10.0);
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -4613,6 +5454,9 @@ impl Settings {
         if page == Page::Quote {
             return self.show_quote_page(ui, theme, cfg);
         }
+        if page == Page::Profile {
+            return self.show_profile_page(ui, theme);
+        }
         let mut changed = false;
         // 页名只在内容区顶部写一次，各页里不再重复。
         let pal = settings_palette(theme);
@@ -4637,43 +5481,54 @@ impl Settings {
         );
         ui.add_space(8.0);
         match page {
+            // 个人资料页已在上方提前返回。
+            Page::Profile => {}
             Page::General => {
                 let lang = cfg.language;
                 let mut picked = lang;
                 let select_id = ui.make_persistent_id("settings_language_select");
-                changed |= row(
-                    ui,
-                    theme,
-                    "语言",
-                    "界面语言。目前只导入配置文件，界面文字还没接多语言，切换后暂时不变。",
-                    focus,
-                    |ui| {
-                        // 参考页 `.row .ctl` 贴右缘。
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            language_select(ui, theme, select_id, &mut self.lang_open, &mut picked)
-                        })
-                        .inner
-                    },
-                );
+                changed |= setting_group(ui, theme, |ui| {
+                    let mut group_changed = false;
+                    group_changed |= row(
+                        ui,
+                        theme,
+                        "语言",
+                        "界面语言。目前只导入配置文件，界面文字还没接多语言，切换后暂时不变。",
+                        focus,
+                        |ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                language_select(
+                                    ui,
+                                    theme,
+                                    select_id,
+                                    &mut self.lang_open,
+                                    &mut picked,
+                                )
+                            })
+                            .inner
+                        },
+                    );
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "启动时恢复上次打开的文件",
+                        "下次启动自动打开上次的文档。",
+                        focus,
+                        &mut cfg.restore_last_file,
+                    );
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "退出前确认",
+                        "有未保存修改时，关窗前先问一句。",
+                        focus,
+                        &mut cfg.confirm_on_exit,
+                    );
+                    group_changed
+                });
                 if picked != lang {
                     cfg.language = picked;
                 }
-                changed |= bool_row(
-                    ui,
-                    theme,
-                    "启动时恢复上次打开的文件",
-                    "下次启动自动打开上次的文档。",
-                    focus,
-                    &mut cfg.restore_last_file,
-                );
-                changed |= bool_row(
-                    ui,
-                    theme,
-                    "退出前确认",
-                    "有未保存修改时，关窗前先问一句。",
-                    focus,
-                    &mut cfg.confirm_on_exit,
-                );
                 // 参考页 `.ver{margin-top:16px;font-size:11.5px}`（与描述同档）。
                 ui.add_space(16.0);
                 ui.label(
@@ -4689,19 +5544,68 @@ impl Settings {
                 let choice = theme_choice(cfg);
                 let mut picked = choice;
                 let theme_id = ui.make_persistent_id("settings_theme_seg");
-                changed |= row(
-                    ui,
-                    theme,
-                    "主题",
-                    "界面明暗，可跟随系统外观。",
-                    focus,
-                    |ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            theme_segmented(ui, theme, theme_id, &mut picked)
-                        })
-                        .inner
-                    },
-                );
+                let outline_mode = cfg.outline_mode;
+                let mut picked_outline = outline_mode;
+                let outline_id = ui.make_persistent_id("settings_outline_mode_seg");
+                let mut accent = cfg.color_overrides.get(ThemeColor::Accent);
+                let accent_before = accent;
+                let accent_id = ui.make_persistent_id("settings_accent_dots");
+                changed |= setting_group(ui, theme, |ui| {
+                    let mut group_changed = false;
+                    group_changed |= row(
+                        ui,
+                        theme,
+                        "主题",
+                        "界面明暗，可跟随系统外观。",
+                        focus,
+                        |ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                theme_segmented(ui, theme, theme_id, &mut picked)
+                            })
+                            .inner
+                        },
+                    );
+                    group_changed |= row(
+                        ui,
+                        theme,
+                        "导航窗格",
+                        "控制左侧文档大纲的显示状态；「打开」始终展开，「关闭」始终收起，「默认」按新建/拖入文件偏好决定并默认收起。",
+                        focus,
+                        |ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                outline_mode_segmented(
+                                    ui,
+                                    theme,
+                                    outline_id,
+                                    &mut picked_outline,
+                                )
+                            })
+                            .inner
+                        },
+                    );
+                    group_changed |= row(
+                        ui,
+                        theme,
+                        "强调色",
+                        "用于选中态、开关与主要按钮。",
+                        focus,
+                        |ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                accent_dots(ui, theme, accent_id, &mut accent)
+                            })
+                            .inner
+                        },
+                    );
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "紧凑工具栏",
+                        "减小按钮间距，一屏显示更多工具。",
+                        focus,
+                        &mut cfg.compact_toolbar,
+                    );
+                    group_changed
+                });
                 if picked != choice {
                     match picked {
                         ThemeChoice::System => cfg.theme_follow_system = true,
@@ -4709,52 +5613,12 @@ impl Settings {
                         ThemeChoice::Dark => cfg.set_theme(ThemeKind::Dark),
                     }
                 }
-                let outline_mode = cfg.outline_mode;
-                let mut picked_outline = outline_mode;
-                let outline_id = ui.make_persistent_id("settings_outline_mode_seg");
-                changed |= row(
-                    ui,
-                    theme,
-                    "导航窗格",
-                    "控制左侧文档大纲的显示状态；「打开」始终展开，「关闭」始终收起，「默认」按新建/拖入文件偏好决定并默认收起。",
-                    focus,
-                    |ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            outline_mode_segmented(ui, theme, outline_id, &mut picked_outline)
-                        })
-                        .inner
-                    },
-                );
                 if picked_outline != outline_mode {
                     cfg.outline_mode = picked_outline;
                 }
-                let mut accent = cfg.color_overrides.get(ThemeColor::Accent);
-                let accent_before = accent;
-                let accent_id = ui.make_persistent_id("settings_accent_dots");
-                changed |= row(
-                    ui,
-                    theme,
-                    "强调色",
-                    "用于选中态、开关与主要按钮。",
-                    focus,
-                    |ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            accent_dots(ui, theme, accent_id, &mut accent)
-                        })
-                        .inner
-                    },
-                );
                 if accent != accent_before {
                     cfg.color_overrides.set(ThemeColor::Accent, accent);
                 }
-                changed |= bool_row(
-                    ui,
-                    theme,
-                    "紧凑工具栏",
-                    "减小按钮间距，一屏显示更多工具。",
-                    focus,
-                    &mut cfg.compact_toolbar,
-                );
             }
             Page::Heading => {
                 changed |= self.show_heading_page(ui, theme, cfg);
@@ -4780,111 +5644,102 @@ impl Settings {
                     });
             }
             Page::Personalize => {
-                // 三个数值项收进一张圆角分组卡片，用「− / 数值 / ＋」步进器替代滑块：
-                // 行距与行内留白都比普通设置行更紧凑，避免三条滑块把页面拉得很散。
-                let pal = settings_palette(theme);
-                let group_fill = if pal.dark {
-                    rgba(255, 255, 255, 10)
-                } else {
-                    Color32::from_rgb(244, 246, 252)
-                };
-                changed |= egui::Frame::new()
-                    .fill(group_fill)
-                    .stroke(egui::Stroke::new(1.0, pal.line))
-                    .corner_radius(14)
-                    .inner_margin(egui::Margin::symmetric(14, 3))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        let mut card_changed = false;
-                        card_changed |= compact_stepper_row(
-                            ui,
-                            theme,
-                            "界面缩放",
-                            "整个界面的缩放倍数，包含这个窗口。",
-                            focus,
-                            &mut cfg.ui_scale,
-                            0.8,
-                            1.6,
-                            0.05,
-                            "倍",
-                            2,
-                            false,
-                        );
-                        card_changed |= compact_stepper_row(
-                            ui,
-                            theme,
-                            "文件栏宽度",
-                            "左侧文件树的宽度。",
-                            focus,
-                            &mut cfg.sidebar_width,
-                            160.0,
-                            520.0,
-                            10.0,
-                            "pt",
-                            0,
-                            false,
-                        );
-                        card_changed |= compact_stepper_row(
-                            ui,
-                            theme,
-                            "大纲宽度",
-                            "大纲栏单独一档，默认更宽，长标题不会被截断。",
-                            focus,
-                            &mut cfg.outline_width,
-                            160.0,
-                            520.0,
-                            10.0,
-                            "pt",
-                            0,
-                            true,
-                        );
-                        card_changed
-                    })
-                    .inner;
+                changed |= setting_group(ui, theme, |ui| {
+                    let mut card_changed = false;
+                    card_changed |= compact_stepper_row(
+                        ui,
+                        theme,
+                        "界面缩放",
+                        "整个界面的缩放倍数，包含这个窗口。",
+                        focus,
+                        &mut cfg.ui_scale,
+                        0.8,
+                        1.6,
+                        0.05,
+                        "倍",
+                        2,
+                        false,
+                    );
+                    card_changed |= compact_stepper_row(
+                        ui,
+                        theme,
+                        "文件栏宽度",
+                        "左侧文件树的宽度。",
+                        focus,
+                        &mut cfg.sidebar_width,
+                        160.0,
+                        520.0,
+                        10.0,
+                        "pt",
+                        0,
+                        false,
+                    );
+                    card_changed |= compact_stepper_row(
+                        ui,
+                        theme,
+                        "大纲宽度",
+                        "大纲栏单独一档，默认更宽，长标题不会被截断。",
+                        focus,
+                        &mut cfg.outline_width,
+                        160.0,
+                        520.0,
+                        10.0,
+                        "pt",
+                        0,
+                        true,
+                    );
+                    card_changed
+                });
                 section(ui, theme, "界面元素", "关掉后编辑区直接顶到窗口边缘。");
-                changed |= bool_row(
-                    ui,
-                    theme,
-                    "显示侧栏标签栏",
-                    "侧栏顶部的「文件 / 大纲」切换条。",
-                    focus,
-                    &mut cfg.show_sidebar_header,
-                );
-                changed |= bool_row(
-                    ui,
-                    theme,
-                    "显示工作区栏",
-                    "窗口顶部显示工作区名与搜索入口。",
-                    focus,
-                    &mut cfg.show_workspace_bar,
-                );
-                changed |= bool_row(
-                    ui,
-                    theme,
-                    "显示格式工具条",
-                    "编辑区上方那排加粗 / 标题 / 列表按钮。",
-                    focus,
-                    &mut cfg.show_toolbar,
-                );
-                changed |= bool_row(
-                    ui,
-                    theme,
-                    "显示右下角「回到开头」按钮",
-                    "鼠标移到编辑区右下角时出现的悬浮跳转按钮；也可在按钮上右键隐藏。",
-                    focus,
-                    &mut cfg.show_jump_to_start,
-                );
-                changed |= bool_row(
-                    ui,
-                    theme,
-                    "显示右上角「前往结尾」按钮",
-                    "鼠标移到编辑区右上角时出现的悬浮跳转按钮；也可在按钮上右键隐藏。",
-                    focus,
-                    &mut cfg.show_jump_to_end,
-                );
+                changed |= setting_group(ui, theme, |ui| {
+                    let mut group_changed = false;
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "显示侧栏标签栏",
+                        "侧栏顶部的「文件 / 大纲」切换条。",
+                        focus,
+                        &mut cfg.show_sidebar_header,
+                    );
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "显示工作区栏",
+                        "窗口顶部显示工作区名与搜索入口。",
+                        focus,
+                        &mut cfg.show_workspace_bar,
+                    );
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "显示格式工具条",
+                        "编辑区上方那排加粗 / 标题 / 列表按钮。",
+                        focus,
+                        &mut cfg.show_toolbar,
+                    );
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "显示右下角「回到开头」按钮",
+                        "鼠标移到编辑区右下角时出现的悬浮跳转按钮；也可在按钮上右键隐藏。",
+                        focus,
+                        &mut cfg.show_jump_to_start,
+                    );
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "显示右上角「前往结尾」按钮",
+                        "鼠标移到编辑区右上角时出现的悬浮跳转按钮；也可在按钮上右键隐藏。",
+                        focus,
+                        &mut cfg.show_jump_to_end,
+                    );
+                    group_changed
+                });
             }
             Page::Editor => {
-                changed |= row(
+                changed |= setting_group(ui, theme, |ui| {
+                    let mut group_changed = false;
+                group_changed |= row(
                     ui,
                     theme,
                     "字体大小（正文）",
@@ -4895,7 +5750,7 @@ impl Settings {
                             .changed()
                     },
                 );
-                changed |= row(
+                group_changed |= row(
                     ui,
                     theme,
                     "下划线颜色",
@@ -4903,7 +5758,7 @@ impl Settings {
                     focus,
                     |ui| underline_color_control(ui, theme, &mut cfg.underline_color),
                 );
-                changed |= row(
+                group_changed |= row(
                     ui,
                     theme,
                     "源码模式行距",
@@ -4914,7 +5769,7 @@ impl Settings {
                             .changed()
                     },
                 );
-                changed |= row(
+                group_changed |= row(
                     ui,
                     theme,
                     "Tab 宽度",
@@ -4925,7 +5780,7 @@ impl Settings {
                             .changed()
                     },
                 );
-                changed |= bool_row(
+                group_changed |= bool_row(
                     ui,
                     theme,
                     "输入括号/引号时自动补全",
@@ -4933,7 +5788,7 @@ impl Settings {
                     focus,
                     &mut cfg.auto_pair,
                 );
-                changed |= bool_row(
+                group_changed |= bool_row(
                     ui,
                     theme,
                     "显示行号栏",
@@ -4941,7 +5796,7 @@ impl Settings {
                     focus,
                     &mut cfg.show_line_numbers,
                 );
-                changed |= bool_row(
+                group_changed |= bool_row(
                     ui,
                     theme,
                     "显示空行标记点",
@@ -4949,7 +5804,7 @@ impl Settings {
                     focus,
                     &mut cfg.show_blank_line_marker,
                 );
-                changed |= bool_row(
+                group_changed |= bool_row(
                     ui,
                     theme,
                     "代码自动换行",
@@ -4957,8 +5812,13 @@ impl Settings {
                     focus,
                     &mut cfg.code_wrap,
                 );
+                
+                    group_changed
+                });
                 section(ui, theme, "表格", "");
-                changed |= bool_row(
+                changed |= setting_group(ui, theme, |ui| {
+                    let mut group_changed = false;
+                group_changed |= bool_row(
                     ui,
                     theme,
                     "表格快捷工具条",
@@ -4966,7 +5826,7 @@ impl Settings {
                     focus,
                     &mut cfg.table_quick_bar,
                 );
-                changed |= bool_row(
+                group_changed |= bool_row(
                     ui,
                     theme,
                     "单元格 Tab 导航",
@@ -4974,8 +5834,90 @@ impl Settings {
                     focus,
                     &mut cfg.table_tab_nav,
                 );
+                group_changed |= bool_row(
+                    ui,
+                    theme,
+                    "斑马纹",
+                    "数据行隔行铺一层很淡的主题色底纹，长表格横向阅读更不容易串行。",
+                    focus,
+                    &mut cfg.table_zebra,
+                );
+                let border_before = cfg.table_border;
+                let mut picked_border = border_before;
+                let border_id = ui.make_persistent_id("settings_table_border_seg");
+                group_changed |= row(
+                    ui,
+                    theme,
+                    "表格框线",
+                    "控制表格内部的分隔线：全部框线 = 行线 + 列线；仅横线 = 只留行分隔；仅外框 = 极简。",
+                    focus,
+                    |ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let options = [
+                                (TableBorderStyle::All, TableBorderStyle::All.name()),
+                                (
+                                    TableBorderStyle::Horizontal,
+                                    TableBorderStyle::Horizontal.name(),
+                                ),
+                                (
+                                    TableBorderStyle::Minimal,
+                                    TableBorderStyle::Minimal.name(),
+                                ),
+                            ];
+                            segmented_choice(ui, theme, border_id, &options, &mut picked_border)
+                        })
+                        .inner
+                    },
+                );
+                if picked_border != border_before {
+                    cfg.table_border = picked_border;
+                }
+                group_changed |= bool_row(
+                    ui,
+                    theme,
+                    "智能列宽",
+                    "按各列内容的实际长度分配宽度，而不是所有列平均分；关闭后回到等宽列。",
+                    focus,
+                    &mut cfg.table_smart_width,
+                );
+                group_changed |= bool_row(
+                    ui,
+                    theme,
+                    "冻结表头",
+                    "长表格向下滚动时，把表头固定在编辑区顶部，滚动到表格末尾前一直可见。",
+                    focus,
+                    &mut cfg.table_freeze_header,
+                );
+                group_changed |= bool_row(
+                    ui,
+                    theme,
+                    "长表格折叠显示",
+                    "数据行超过下面的行数时先折叠，只显示前面几行；表格底部会出现展开/收起按钮。",
+                    focus,
+                    &mut cfg.table_partial_display,
+                );
+                group_changed |= row(
+                    ui,
+                    theme,
+                    "折叠时显示行数",
+                    "折叠状态下保留的数据行数（不含表头）。",
+                    focus,
+                    |ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut cfg.table_partial_rows)
+                                .range(3..=50)
+                                .suffix(" 行"),
+                        )
+                        .changed()
+                    },
+                );
+                
+                    group_changed
+                });
                 section(ui, theme, "保存", "");
-                changed |= bool_row(
+                changed |= setting_group(ui, theme, |ui| {
+                    let mut group_changed = false;
+                group_changed |= bool_row(
                     ui,
                     theme,
                     "自动保存",
@@ -4983,7 +5925,7 @@ impl Settings {
                     focus,
                     &mut cfg.auto_save,
                 );
-                changed |= row(
+                group_changed |= row(
                     ui,
                     theme,
                     "自动保存间隔",
@@ -4998,8 +5940,13 @@ impl Settings {
                         .changed()
                     },
                 );
+                
+                    group_changed
+                });
                 section(ui, theme, "写作模式（互斥）", "");
-                changed |= bool_row(
+                changed |= setting_group(ui, theme, |ui| {
+                    let mut group_changed = false;
+                group_changed |= bool_row(
                     ui,
                     theme,
                     "源码模式",
@@ -5007,7 +5954,7 @@ impl Settings {
                     focus,
                     &mut cfg.source_mode,
                 );
-                changed |= bool_row(
+                group_changed |= bool_row(
                     ui,
                     theme,
                     "专注模式",
@@ -5015,7 +5962,7 @@ impl Settings {
                     focus,
                     &mut cfg.focus_mode,
                 );
-                changed |= bool_row(
+                group_changed |= bool_row(
                     ui,
                     theme,
                     "打字机模式",
@@ -5023,6 +5970,9 @@ impl Settings {
                     focus,
                     &mut cfg.typewriter,
                 );
+
+                    group_changed
+                });
             }
             Page::Files => {
                 section(
@@ -5553,142 +6503,158 @@ impl Settings {
             }
             Page::Markdown => {
                 section(ui, theme, "扩展语法", "关掉后相应写法按普通文本渲染。");
-                changed |= bool_row(
-                    ui,
-                    theme,
-                    "数学公式 $…$ / $$…$$",
-                    "行内与独立 LaTeX公式块。",
-                    focus,
-                    &mut cfg.math_enabled,
-                );
-                changed |= bool_row(
-                    ui,
-                    theme,
-                    "Mermaid / 流程图",
-                    "```mermaid 围栏画图。",
-                    focus,
-                    &mut cfg.mermaid_enabled,
-                );
-                changed |= bool_row(
-                    ui,
-                    theme,
-                    "目录 [TOC]",
-                    "自动生成文章目录。",
-                    focus,
-                    &mut cfg.toc_enabled,
-                );
-                changed |= bool_row(
-                    ui,
-                    theme,
-                    "脚注",
-                    "行尾 [^1] 加文末定义。",
-                    focus,
-                    &mut cfg.footnote_enabled,
-                );
+                changed |= setting_group(ui, theme, |ui| {
+                    let mut group_changed = false;
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "数学公式 $…$ / $$…$$",
+                        "行内与独立 LaTeX公式块。",
+                        focus,
+                        &mut cfg.math_enabled,
+                    );
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "Mermaid / 流程图",
+                        "```mermaid 围栏画图。",
+                        focus,
+                        &mut cfg.mermaid_enabled,
+                    );
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "目录 [TOC]",
+                        "自动生成文章目录。",
+                        focus,
+                        &mut cfg.toc_enabled,
+                    );
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "脚注",
+                        "行尾 [^1] 加文末定义。",
+                        focus,
+                        &mut cfg.footnote_enabled,
+                    );
+                    group_changed
+                });
                 section(ui, theme, "代码与标题", "");
-                changed |= bool_row(
-                    ui,
-                    theme,
-                    "代码块语法高亮",
-                    "按语言着色。",
-                    focus,
-                    &mut cfg.highlight_code,
-                );
-                changed |= bool_row(
-                    ui,
-                    theme,
-                    "标题自动编号（预览）",
-                    "预览里给标题补 1. / 1.1 这样的序号。",
-                    focus,
-                    &mut cfg.auto_number_heading,
-                );
+                changed |= setting_group(ui, theme, |ui| {
+                    let mut group_changed = false;
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "代码块语法高亮",
+                        "按语言着色。",
+                        focus,
+                        &mut cfg.highlight_code,
+                    );
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "标题自动编号（预览）",
+                        "预览里给标题补 1. / 1.1 这样的序号。",
+                        focus,
+                        &mut cfg.auto_number_heading,
+                    );
+                    group_changed
+                });
             }
             Page::Export => {
-                changed |= bool_row(
-                    ui,
-                    theme,
-                    "导出 HTML 时内嵌图片",
-                    "图片转 base64 塞进 HTML，单文件可发人；关掉则保持链接引用本地文件。",
-                    focus,
-                    &mut cfg.export_embed_images,
-                );
-                changed |= bool_row(
-                    ui,
-                    theme,
-                    "导出完成后打开文件",
-                    "导完直接用系统默认程序打开。",
-                    focus,
-                    &mut cfg.export_open_after,
-                );
+                changed |= setting_group(ui, theme, |ui| {
+                    let mut group_changed = false;
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "导出 HTML 时内嵌图片",
+                        "图片转 base64 塞进 HTML，单文件可发人；关掉则保持链接引用本地文件。",
+                        focus,
+                        &mut cfg.export_embed_images,
+                    );
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "导出完成后打开文件",
+                        "导完直接用系统默认程序打开。",
+                        focus,
+                        &mut cfg.export_open_after,
+                    );
+                    group_changed
+                });
                 section(
                     ui,
                     theme,
                     "Pandoc 导出",
                     "后台转换，不阻塞编辑；点工具条按钮后在弹窗里选本次格式。",
                 );
-                changed |= row(
-                    ui,
-                    theme,
-                    "Pandoc 输出格式",
-                    "弹窗里的默认格式；每次导出仍可单独改，不写回这里。",
-                    focus,
-                    |ui| {
-                        let current = crate::pandoc::format_by_id(&cfg.pandoc_format)
-                            .copied()
-                            .unwrap_or_else(|| *crate::pandoc::format_by_id("html5").unwrap());
-                        let mut picked = false;
-                        egui::ComboBox::from_id_salt("settings_pandoc_format")
-                            .selected_text(current.label)
-                            .width(230.0)
-                            .show_ui(ui, |ui| {
-                                let mut last_group = None;
-                                for f in crate::pandoc::FORMATS {
-                                    if last_group != Some(f.group) {
-                                        if last_group.is_some() {
-                                            ui.separator();
+                changed |= setting_group(ui, theme, |ui| {
+                    let mut group_changed = false;
+                    group_changed |= row(
+                        ui,
+                        theme,
+                        "Pandoc 输出格式",
+                        "弹窗里的默认格式；每次导出仍可单独改，不写回这里。",
+                        focus,
+                        |ui| {
+                            let current = crate::pandoc::format_by_id(&cfg.pandoc_format)
+                                .copied()
+                                .unwrap_or_else(|| *crate::pandoc::format_by_id("html5").unwrap());
+                            let mut picked = false;
+                            egui::ComboBox::from_id_salt("settings_pandoc_format")
+                                .selected_text(current.label)
+                                .width(230.0)
+                                .show_ui(ui, |ui| {
+                                    let mut last_group = None;
+                                    for f in crate::pandoc::FORMATS {
+                                        if last_group != Some(f.group) {
+                                            if last_group.is_some() {
+                                                ui.separator();
+                                            }
+                                            ui.label(RichText::new(f.group.label()).small().strong());
+                                            last_group = Some(f.group);
                                         }
-                                        ui.label(RichText::new(f.group.label()).small().strong());
-                                        last_group = Some(f.group);
+                                        if ui.selectable_label(f.id == current.id, f.label).clicked() {
+                                            cfg.pandoc_format = f.id.to_string();
+                                            picked = true;
+                                        }
                                     }
-                                    if ui.selectable_label(f.id == current.id, f.label).clicked() {
-                                        cfg.pandoc_format = f.id.to_string();
-                                        picked = true;
-                                    }
-                                }
-                            });
-                        picked
-                    },
-                );
-                changed |= host_row(
-                    ui,
-                    "Pandoc 可执行文件路径",
-                    &mut cfg.pandoc_path,
-                    260.0,
-                    "留空：优先用内置 Pandoc",
-                    false,
-                );
-                changed |= host_row(
-                    ui,
-                    "Pandoc 额外参数",
-                    &mut cfg.pandoc_extra_args,
-                    260.0,
-                    "如 --pdf-engine=xelatex",
-                    false,
-                );
-                changed |= host_row(
-                    ui,
-                    "PDF 打印浏览器路径",
-                    &mut cfg.pdf_browser_path,
-                    260.0,
-                    "留空自动检测 Chrome / Edge / Chromium",
-                    false,
-                );
-                if let Some(f) = crate::pandoc::format_by_id(&cfg.pandoc_format) {
-                    if !f.hint.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(f.hint).small().color(theme.dim));
+                                });
+                            picked
+                        },
+                    );
+                    group_changed |= host_row(
+                        ui,
+                        "Pandoc 可执行文件路径",
+                        &mut cfg.pandoc_path,
+                        260.0,
+                        "留空：优先用内置 Pandoc",
+                        false,
+                    );
+                    group_changed |= host_row(
+                        ui,
+                        "Pandoc 额外参数",
+                        &mut cfg.pandoc_extra_args,
+                        260.0,
+                        "如 --pdf-engine=xelatex",
+                        false,
+                    );
+                    group_changed |= host_row(
+                        ui,
+                        "PDF 打印浏览器路径",
+                        &mut cfg.pdf_browser_path,
+                        260.0,
+                        "留空自动检测 Chrome / Edge / Chromium",
+                        false,
+                    );
+                    if let Some(f) = crate::pandoc::format_by_id(&cfg.pandoc_format) {
+                        if !f.hint.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(f.hint).small().color(theme.dim));
+                        }
                     }
-                }
+                    group_changed
+                });
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(
@@ -5704,3 +6670,4 @@ impl Settings {
 
 #[cfg(test)]
 mod tests;
+

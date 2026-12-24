@@ -49,6 +49,8 @@ pub enum TableOp {
     SetAlign(markd_core_ast::ast::Align),
     /// 只设置某一列（含表头）的对齐
     SetAlignCol(usize, markd_core_ast::ast::Align),
+    /// 清空指定单元格内容（行/列下标含表头）
+    ClearCell(usize, usize),
     /// 删除整张表格（变成空段落）
     Delete,
 }
@@ -80,9 +82,13 @@ pub enum Action {
     TableDrag(usize, Option<((usize, usize), (usize, usize))>),
     /// 表格工具栏的结构操作：(块下标, 操作)。
     TableOp(usize, TableOp),
+    /// 表格悬浮加号 / 行内快捷操作：(块下标, 基准行, 基准列, 操作)。
+    TableOpAt(usize, usize, usize, TableOp),
+    /// 在表格单元格内右键：块下标、行、列、屏幕坐标；交给 app 画表格专用菜单。
+    TableContextMenu(usize, usize, usize, egui::Pos2),
     /// 请求删除某个代码块：app 层弹确认窗，确定后整块删除。
     AskDeleteBlock(usize),
-    /// 活表内嵌块被编辑：块下标 + 新的 ```livetable 围栏源码。
+    /// 活表内嵌块被编辑：块下标 + 新的 Markdown 源码（GFM 表格 + `^ live-table` 行）。
     LiveTableSource(usize, String),
     /// 打开「编辑文档元数据」弹窗（卡片按钮或工具栏元数据按钮）。
     OpenYfmModal,
@@ -104,6 +110,10 @@ pub enum Action {
     ToggleCodeWrap,
     /// 从表格齿轮浮层跳到主设置「编辑」页的表格分组。
     OpenTableSettings,
+    /// 一键把当前表格导出为 CSV 文件（弹出保存对话框）。
+    TableExportCsv(usize),
+    /// 从本地 CSV 文件导入并替换当前表格内容。
+    TableImportCsv(usize),
     /// 折叠/展开某个代码块（渲染态右上角的折叠按钮）。
     FoldToggle(usize),
     /// 跨块拖选进展：(块下标, 字符下标, 是否拖动开始)。
@@ -127,6 +137,10 @@ pub enum Action {
     PreviewFile(String),
     /// 点击正文里的书签标记：打开「我的书签」弹窗并选中该书签。
     BookmarkClick(String),
+    /// 右键点在某枚书签标记上：书签 id + 屏幕坐标，交给 app 画删除菜单。
+    BookmarkContextMenu(String, egui::Pos2),
+    /// 右键点在目录卡片上：目录块下标 + 屏幕坐标，交给 app 画折叠/删除菜单。
+    TocContextMenu(usize, egui::Pos2),
     /// 点击正文里的批注文字/标记：打开批注管理弹窗；带 id 时聚焦对应批注。
     CommentClick(String),
     /// 点击渲染态正文里的行内标签：块下标、本块第几枚标签、当前配色后缀、

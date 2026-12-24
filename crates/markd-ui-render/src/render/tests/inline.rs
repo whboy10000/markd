@@ -678,7 +678,7 @@ fn plain_index_skips_markup_that_stays_visible() {
     let theme = Theme::get(ThemeKind::Light);
     let cases = [
         ("甲乙<u>下划线</u>丙丁", "甲乙下划线丙丁"),
-        ("甲乙[[双链目标]]丙丁", "甲乙双链目标丙丁"),
+        ("甲乙#双链目标{blue}丙丁", "甲乙#双链目标丙丁"),
         ("甲乙$E=mc^2$丙丁", "甲乙E=mc^2丙丁"),
         ("甲乙[^注释]丙丁", "甲乙注释丙丁"),
         (
@@ -836,9 +836,10 @@ fn bookmark_tag_reserves_hidden_slot_and_marker_rect() {
     assert_eq!(rects_edit[0].0, "markd-bookmark-1");
 }
 
-/// 正文书签小方块颜色跟随主题强调色（浅色、深色），不再写死橙色。
+/// 正文书签小方块固定使用紫色主题（浅色 #6366f1 / 深色 #8b93ff），
+/// 不跟随默认偏蓝的 `theme.accent`，也不再写死橙色。
 #[test]
-fn bookmark_marker_body_follows_theme_accent() {
+fn bookmark_marker_body_uses_purple_theme() {
     for kind in [ThemeKind::Light, ThemeKind::Dark] {
         let theme = Theme::get(kind);
         let ctx = egui::Context::default();
@@ -874,7 +875,7 @@ fn bookmark_marker_body_follows_theme_accent() {
                 let mut has_old_orange = false;
                 ui.painter().for_each_shape(|cs| {
                     if let egui::Shape::Rect(r) = &cs.shape {
-                        if r.fill == theme.accent && (r.rect.width() - 18.0).abs() < 1.5 {
+                        if r.fill == theme.bookmark_color() && (r.rect.width() - 18.0).abs() < 1.5 {
                             has_accent_body = true;
                         }
                         if r.fill == egui::Color32::from_rgb(217, 134, 59) {
@@ -882,7 +883,15 @@ fn bookmark_marker_body_follows_theme_accent() {
                         }
                     }
                 });
-                assert!(has_accent_body, "正文书签标记主体应使用 theme.accent");
+                assert!(
+                    has_accent_body,
+                    "正文书签标记主体应使用 theme.bookmark_color() 紫色"
+                );
+                assert_ne!(
+                    theme.bookmark_color(),
+                    theme.accent,
+                    "书签紫色不应跟随默认偏蓝的 theme.accent"
+                );
                 assert!(!has_old_orange, "不应再画旧橙色书签标记");
             },
         );
@@ -1024,4 +1033,228 @@ fn adjacent_bookmark_slots_do_not_overlap_in_both_states() {
         "段首书签标记应完整落在自身槽位内，实际 {:?}",
         r0[0].1
     );
+}
+
+/// 编辑态书签图标必须放在标签槽位空白里，不能压到前一个汉字或后一个汉字；
+/// 行尾书签也要落在最后一个字右侧。覆盖不同字号与标签前后光标位置
+/// （之前编辑态用 pos_from_cursor 估算槽位，会在部分字号/光标下偏左压字）。
+#[test]
+fn edit_bookmark_marker_never_covers_neighboring_text() {
+    let theme = Theme::get(ThemeKind::Light);
+    let ctx = egui::Context::default();
+    let mut warm = ctx.run_ui(egui::RawInput::default(), |_root| {});
+    warm.textures_delta.clear();
+    let tag = "<a id=\"markd-bookmark-1\"></a>";
+    let srcs = [
+        format!("哈哈哈{tag}哈哈哈"),
+        format!("哈哈哈{tag}"),
+        format!("{tag}哈哈哈"),
+    ];
+    for src in &srcs {
+        let total = src.chars().count();
+        let tag_start = src.find(tag).unwrap();
+        let tag_char_start = src[..tag_start].chars().count();
+        let tag_char_end = tag_char_start + tag.chars().count();
+        for size in [15.0_f32, 16.0, 18.0] {
+            for caret in [
+                0usize,
+                tag_char_start,
+                tag_char_start + 8,
+                tag_char_end,
+                total,
+            ] {
+                let caret = caret.min(total);
+                let job = inline_job(src, &theme, size, theme.text, 700.0, Some(caret), None);
+                let galley = ctx.fonts_mut(|f| f.layout_job(job));
+                let rects = bookmark_marker_rects(&galley, egui::pos2(0.0, 0.0), &[]);
+                assert_eq!(rects.len(), 1, "src={src:?} size={size} caret={caret}");
+                let marker = rects[0].1;
+                let mut acc = 0usize;
+                for row in &galley.rows {
+                    let n = row.char_count_including_newline().0;
+                    let (rs, re) = (acc, acc + n);
+                    acc = re;
+                    if tag_char_start >= rs && tag_char_start < re {
+                        let lo = tag_char_start - rs;
+                        let hi = tag_char_end - rs;
+                        if let Some(prev) = row.glyphs.get(lo.wrapping_sub(1)) {
+                            let prev_right = row.pos.x + prev.pos.x + prev.advance_width;
+                            assert!(
+                                marker.left() >= prev_right + 2.0,
+                                "图标压到前一个字符：src={src:?} size={size} caret={caret} \
+                                 prev_right={prev_right:.2} marker={marker:?}"
+                            );
+                        }
+                        if let Some(next) = row.glyphs.get(hi) {
+                            let next_left = row.pos.x + next.pos.x;
+                            assert!(
+                                marker.right() <= next_left - 2.0,
+                                "图标压到后一个字符：src={src:?} size={size} caret={caret} \
+                                 next_left={next_left:.2} marker={marker:?}"
+                            );
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 右键点击书签标记应上报 `context`（携带书签 id 与屏幕位置），而不是
+/// 走左键的 `clicked` 打开弹窗；左键仍只上报 `clicked`。
+#[test]
+fn bookmark_marker_click_buttons_are_distinguished() {
+    let theme = Theme::get(ThemeKind::Light);
+    let ctx = egui::Context::default();
+    let mut warm = ctx.run_ui(egui::RawInput::default(), |_| {});
+    warm.textures_delta.clear();
+    let src = "前<a id=\"markd-bookmark-1\"></a>后";
+    let inlines = crate::ast::parse_inline(src);
+    let ids = bookmark_ids_in_inlines(&inlines);
+    let mut math = MathBuild {
+        ctx: &ctx,
+        images: &mut ImageCache::new(),
+        max_width: 600.0,
+        runs: Vec::new(),
+        unit: None,
+    };
+    let job = build_layout_with_math(&inlines, &theme, 15.0, theme.text, false, &mut math);
+    let galley = ctx.fonts_mut(|f| f.layout_job(job));
+    let origin = egui::pos2(20.0, 20.0);
+    let rect = bookmark_marker_rects(&galley, origin, &ids)[0].1;
+    let center = rect.center();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0));
+
+    let frame = |ctx: &egui::Context, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let mut hit = None;
+        let mut out = ctx.run_ui(raw, |root| {
+            let ui = egui::Ui::new(
+                root.ctx().clone(),
+                egui::Id::unique("bookmark_marker_click_test"),
+                egui::UiBuilder::default().max_rect(screen),
+            );
+            hit = Some(draw_bookmark_markers(&ui, &theme, &galley, origin, 0, &ids));
+        });
+        out.textures_delta.clear();
+        hit.unwrap()
+    };
+    let moved = || vec![egui::Event::PointerMoved(center)];
+    let button = |button: egui::PointerButton, pressed: bool| {
+        vec![egui::Event::PointerButton {
+            pos: center,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    };
+    // egui 的命中测试使用上一帧的控件矩形，所以先跑一帧让标记完成注册。
+    let _ = frame(&ctx, moved());
+
+    // 右键：按下帧不触发，抬起帧上报 context。
+    let down = frame(&ctx, button(egui::PointerButton::Secondary, true));
+    assert!(down.clicked.is_none() && down.context.is_none());
+    let up = frame(&ctx, button(egui::PointerButton::Secondary, false));
+    let (id, pos) = up.context.expect("右键书签应上报上下文菜单");
+    assert_eq!(id, "markd-bookmark-1");
+    assert!((pos.x - center.x).abs() < 1.0 && (pos.y - center.y).abs() < 1.0);
+    assert!(up.clicked.is_none(), "右键不应同时触发左键点击");
+
+    // 左键：只上报 clicked，不弹右键菜单。
+    let _ = frame(&ctx, button(egui::PointerButton::Primary, true));
+    let up = frame(&ctx, button(egui::PointerButton::Primary, false));
+    assert_eq!(up.clicked.as_deref(), Some("markd-bookmark-1"));
+    assert!(up.context.is_none(), "左键不应触发右键菜单");
+}
+
+
+#[test]
+fn hash_tag_uses_hash_pill_with_hidden_color_suffix() {
+    let theme = Theme::get(ThemeKind::Light);
+    let ctx = egui::Context::default();
+    let mut warm = ctx.run_ui(egui::RawInput::default(), |_| {});
+    warm.textures_delta.clear();
+    let src = "前 #重点{blue} 后";
+    let inlines = crate::ast::parse_inline(src);
+    let job = build_layout(&inlines, &theme, 15.0, theme.text, false);
+    assert_eq!(job.text, "前 #重点 后", "渲染态显示井号与内容，不显示颜色后缀");
+    let find = |key: &str| -> &egui::text::LayoutSection {
+        job.sections
+            .iter()
+            .find(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0] == key)
+            .unwrap_or_else(|| panic!("缺少分段 {key}: {:?}", job.sections))
+    };
+    let hash = find("#");
+    let body = find("重点");
+    let want_bg = egui::Color32::from_rgb(231, 243, 255);
+    let want_ink = egui::Color32::from_rgb(28, 95, 168);
+    assert_eq!(hash.format.strikethrough.width, -1.0, "`#` 标记新胶囊开始");
+    assert_eq!(hash.format.strikethrough.color, want_bg);
+    assert!(hash.format.color.a() < 255, "`#` 应比正文淡（约 0.6 透明度）");
+    assert_eq!(
+        hash.format.color,
+        egui::Color32::from_rgba_unmultiplied(want_ink.r(), want_ink.g(), want_ink.b(), 153)
+    );
+    assert_eq!(body.format.strikethrough.width, 0.0, "正文续接同一胶囊");
+    assert_eq!(body.format.strikethrough.color, want_bg);
+    assert_eq!(body.format.color, want_ink);
+    assert!((body.format.font_id.size - 15.0 * 0.93).abs() < 0.01);
+    assert!(body.format.extra_letter_spacing >= 0.14);
+
+    // 编辑态：胶囊保持显示，颜色后缀被压成 0.1px 隐藏标记，光标在标签里也不拆开。
+    let edit = inline_job(src, &theme, 15.0, theme.text, 600.0, Some(6), None);
+    let suffix = edit
+        .sections
+        .iter()
+        .find(|s| &edit.text[s.byte_range.start.0..s.byte_range.end.0] == "{blue}")
+        .expect("颜色后缀应是独立隐藏段");
+    assert!(suffix.format.font_id.size < 0.5);
+    assert_eq!(suffix.format.color, egui::Color32::TRANSPARENT);
+    let galley = ctx.fonts_mut(|f| f.layout_job(edit));
+    // 编辑态下标换算：后三个字符（{blue}）不可见，但 `#` 与内容必须可见。
+    let mut plain = String::new();
+    crate::ast::plain_inline(src, &mut plain);
+    assert_eq!(plain, "前 #重点 后");
+    assert_eq!(crate::render::plain_char_index(&galley, &plain, 7), 5);
+}
+
+#[test]
+fn hash_tag_hover_changes_pill_background_and_shadow() {
+    let theme = Theme::get(ThemeKind::Light);
+    let ctx = egui::Context::default();
+    let mut warm = ctx.run_ui(egui::RawInput::default(), |_| {});
+    warm.textures_delta.clear();
+    let inlines = crate::ast::parse_inline("#灵感{blue}");
+    let job = build_layout(&inlines, &theme, 15.0, theme.text, false);
+    let galley = ctx.fonts_mut(|f| f.layout_job(job));
+    let origin = egui::pos2(10.0, 10.0);
+    let base = crate::render::tag_bg_shapes(&galley, origin, &theme, None);
+    let hover_pos = crate::render::tag_content_rows(
+        &galley,
+        origin,
+        0,
+        1 + "灵感".chars().count(),
+    )
+    .first()
+    .map(|(r, _)| r.center())
+    .expect("应能定位标签矩形");
+    let hover = crate::render::tag_bg_shapes(&galley, origin, &theme, Some(hover_pos));
+    let fill_count = |shapes: &[egui::Shape], color: egui::Color32| -> usize {
+        shapes
+            .iter()
+            .filter(|s| matches!(s, egui::Shape::Rect(r) if r.fill == color))
+            .count()
+    };
+    let base_bg = egui::Color32::from_rgb(231, 243, 255);
+    let hover_bg = egui::Color32::from_rgb(217, 236, 255);
+    assert_eq!(fill_count(&base, base_bg), 1, "常态应有一层胶囊底色");
+    assert_eq!(fill_count(&base, hover_bg), 0);
+    assert_eq!(fill_count(&hover, hover_bg), 1, "悬停底色应切到 --bg-hover");
+    assert_eq!(fill_count(&hover, base_bg), 0);
+    assert!(hover.len() > base.len(), "悬停应增加阴影与更深描边");
 }

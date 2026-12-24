@@ -67,7 +67,7 @@ pub fn collect_annotation_ranges(inlines: &[Inline], out: &mut Vec<Annotation>, 
                 *pos += format!("[图片: {}]", txt).chars().count();
             }
             Inline::Math(t) => *pos += math_pretty(t).chars().count(),
-            Inline::Wiki(name) => *pos += crate::ast::wiki_content(name).chars().count(),
+            Inline::Wiki(name) => *pos += crate::ast::wiki_visible_len(name),
             Inline::Footnote(id) => *pos += format!("[{}]", id).chars().count(),
             Inline::Span { tag, content } => {
                 let note = crate::html_style::tag_attr(tag, "data-note")

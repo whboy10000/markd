@@ -233,3 +233,86 @@ fn toc_third_level_is_collapsible_from_parent_chevron() {
         "再次点击应折叠三级标题"
     );
 }
+
+/// 目录条目直接取自实时大纲：同一目录块在标题增删改后不需要重建，
+/// 下一帧就能看到新增标题。
+#[test]
+fn toc_reflects_live_outline_updates() {
+    let ctx = egui::Context::default();
+    let outline = sample_outline();
+    let (_, before, _, _) = toc_frame(&ctx, &outline, 0.0, vec![]);
+    assert!(
+        text_shape(&before, "新增动态标题").is_none(),
+        "新增标题前目录里不应出现它"
+    );
+
+    let mut updated = outline.clone();
+    updated.push(OutlineItem {
+        level: 2,
+        title: "新增动态标题".to_string(),
+        block: 9,
+    });
+    let (_, after, _, _) = toc_frame(&ctx, &updated, 0.2, vec![]);
+    assert!(
+        text_shape(&after, "新增动态标题").is_some(),
+        "标题新增后目录下一帧就应实时出现它"
+    );
+}
+
+/// 点击标题栏折叠整卡（条目隐藏、卡片变矮）；再次点击恢复。
+/// 右键目录卡片任意位置会上报 `TocContextMenu`，交给 app 弹快捷菜单。
+#[test]
+fn toc_header_folds_card_and_right_click_opens_menu() {
+    let ctx = egui::Context::default();
+    let outline = sample_outline();
+    let (_, shapes, card, _) = toc_frame(&ctx, &outline, 0.0, vec![]);
+    assert!(text_shape(&shapes, "第一章").is_some());
+
+    let header_pos = egui::pos2(card.left() + 80.0, card.top() + 29.0);
+    let press = |pos: egui::Pos2, down: bool| -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: down,
+                modifiers: egui::Modifiers::default(),
+            },
+        ]
+    };
+    let (actions, _, _, _) = toc_frame(&ctx, &outline, 0.1, press(header_pos, true));
+    assert!(actions.is_empty(), "按下标题栏不应立即跳转: {actions:?}");
+    toc_frame(&ctx, &outline, 0.15, press(header_pos, false));
+    // 跨过 0.18s 折叠动画后条目应消失、卡片高度明显变矮。
+    let (_, folded_shapes, folded_card, _) = toc_frame(&ctx, &outline, 0.6, vec![]);
+    assert!(
+        text_shape(&folded_shapes, "第一章").is_none(),
+        "折叠后目录条目应隐藏"
+    );
+    assert!(
+        folded_card.height() < card.height() * 0.7,
+        "折叠后卡片应只剩标题行：展开 {}，折叠 {}",
+        card.height(),
+        folded_card.height()
+    );
+
+    // 右键折叠后的卡片：上报目录菜单动作，位置为点击处。
+    let right_pos = egui::pos2(folded_card.center().x, folded_card.center().y);
+    let right_click = |down: bool| -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(right_pos),
+            egui::Event::PointerButton {
+                pos: right_pos,
+                button: egui::PointerButton::Secondary,
+                pressed: down,
+                modifiers: egui::Modifiers::default(),
+            },
+        ]
+    };
+    toc_frame(&ctx, &outline, 0.7, right_click(true));
+    let (actions, _, _, _) = toc_frame(&ctx, &outline, 0.75, right_click(false));
+    assert!(
+        actions.iter().any(|a| matches!(a, Action::TocContextMenu(0, _))),
+        "右键目录卡片应上报目录右键菜单: {actions:?}"
+    );
+}

@@ -1,9 +1,9 @@
-//! 行内标签 `[[内容]]` 的背景色弹窗：1:1 对齐参考页 `.tag-pop`（312px 圆角 18 卡片、
-//! 箭头、徽标 `[[]]`、6 列色块网格、选中 ✓ 徽标、悬停浮起、关闭按钮旋转、底部当前色）。
+//! 行内标签 `#内容` 的背景色弹窗：1:1 对齐参考页 `.tag-pop`（336px 圆角 20 卡片、
+//! 箭头、徽标 `#`、预览卡、4 列圆形色块网格、选中 ✓ 徽标、悬停浮起、关闭按钮旋转、底部当前色）。
 //!
 //! 交互：
-//! - 工具栏「标签」插入后自动弹出（锚在按钮下方），点色块即时改色并记住上次选择；
-//! - 渲染态点击标签 → 先进入编辑显露 `[[…]]` 部分源码，同时打开本弹窗（锚在标签下方）；
+//! - 工具栏「标签」插入 `#` 后自动弹出（锚在按钮下方），点色块即时改色并记住上次选择；
+//! - 渲染态点击标签 → 进入编辑（保持井号胶囊样式）并打开本弹窗（锚在标签下方）；
 //! - Esc / 点 × / 点外部关闭；自定义色块打开独立的取色面板，实时应用到标签。
 
 use super::paint::{ToolbarPalette, lerp_color, paint_gradient_rounded};
@@ -11,14 +11,13 @@ use super::*;
 use crate::render::{TAG_PRESETS, TagChoice, rgb_to_hex};
 use egui::{Color32, Pos2, Rect, Vec2};
 
-const W: f32 = 312.0;
-const H: f32 = 180.0;
-const RADIUS: f32 = 18.0;
-const SWATCH_W: f32 = 36.0;
-const SWATCH_H: f32 = 32.0;
-const SWATCH_RADIUS: f32 = 10.0;
-const COLS: usize = 6;
-const SWATCH_COUNT: usize = 11; // 无背景 + 9 预设 + 自定义
+const W: f32 = 336.0;
+const H: f32 = 358.0;
+const RADIUS: f32 = 20.0;
+const SWATCH_W: f32 = 30.0;
+const WRAP_H: f32 = 34.0;
+const COLS: usize = 4;
+const SWATCH_COUNT: usize = 11; // 9 预设 + 自定义 + 无背景（顺序与参考页一致）
 
 const EASE_OUT: (f32, f32, f32, f32) = (0.22, 1.0, 0.36, 1.0);
 
@@ -239,58 +238,6 @@ fn mono_font(size: f32, bold: bool) -> egui::FontId {
 }
 
 /// 圆角矩形的轮廓采样点（顺时针，从左上圆角之前开始），用于自绘 conic-gradient 彩虹环。
-fn rounded_rect_outline(rect: Rect, radius: f32, steps: usize) -> Vec<Pos2> {
-    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
-    let mut pts = Vec::new();
-    let corners = [
-        (
-            Pos2::new(rect.right() - r, rect.top() + r),
-            -std::f32::consts::FRAC_PI_2,
-        ),
-        (Pos2::new(rect.right() - r, rect.bottom() - r), 0.0),
-        (
-            Pos2::new(rect.left() + r, rect.bottom() - r),
-            std::f32::consts::FRAC_PI_2,
-        ),
-        (
-            Pos2::new(rect.left() + r, rect.top() + r),
-            std::f32::consts::PI,
-        ),
-    ];
-    let edge = [
-        (
-            Pos2::new(rect.left() + r, rect.top()),
-            Pos2::new(rect.right() - r, rect.top()),
-        ),
-        (
-            Pos2::new(rect.right(), rect.top() + r),
-            Pos2::new(rect.right(), rect.bottom() - r),
-        ),
-        (
-            Pos2::new(rect.right() - r, rect.bottom()),
-            Pos2::new(rect.left() + r, rect.bottom()),
-        ),
-        (
-            Pos2::new(rect.left(), rect.bottom() - r),
-            Pos2::new(rect.left(), rect.top() + r),
-        ),
-    ];
-    for i in 0..4 {
-        let (a, b) = edge[i];
-        for k in 0..steps {
-            let t = k as f32 / steps as f32;
-            pts.push(a.lerp(b, t));
-        }
-        let (c, start) = corners[i];
-        for k in 0..steps {
-            let t = k as f32 / steps as f32;
-            let ang = start + t * std::f32::consts::FRAC_PI_2;
-            pts.push(c + Vec2::new(ang.cos(), ang.sin()) * r);
-        }
-    }
-    pts
-}
-
 fn conic_color(t: f32) -> Color32 {
     let stops: [(f32, [f32; 3]); 6] = [
         (0.0, [244.0, 63.0, 94.0]),  // rose #f43f5e
@@ -317,107 +264,42 @@ fn conic_color(t: f32) -> Color32 {
 }
 
 fn paint_custom_swatch(painter: &egui::Painter, rect: Rect, pal: &TpPal) {
-    // 外圈：圆角矩形轮廓的 conic-gradient 彩虹环（rose→amber→green→sky→violet）。
-    let outer = rounded_rect_outline(rect, 10.0, 10);
-    let inner = rounded_rect_outline(rect.shrink(4.0), 6.0, 10);
-    let n = outer.len();
-    // 从 210deg（约左上偏下）开始绕一圈，近似参考页 `conic-gradient(from 210deg,…)`。
+    // 参考页 `.tp-sw.custom .tp-dot`：conic-gradient 彩虹圆环 + 内嵌卡片圆 + 居中「+」。
+    let c = rect.center();
+    let r_out = SWATCH_W * 0.5;
+    let r_in = r_out - 3.6;
+    let n = 48usize;
     let start_shift = 0.12f32;
     let mut mesh = egui::Mesh::default();
     for i in 0..n {
-        let j = (i + 1) % n;
-        let t0 = (i as f32 / n as f32 + start_shift).rem_euclid(1.0);
-        let t1 = (j as f32 / n as f32 + start_shift).rem_euclid(1.0);
-        let c0 = if j == 0 {
-            conic_color(0.9999)
-        } else {
-            conic_color(t0)
-        };
-        let c1 = if j == 0 {
-            conic_color(1.0)
-        } else {
-            conic_color(t1)
-        };
+        let a0 = std::f32::consts::TAU * i as f32 / n as f32;
+        let a1 = std::f32::consts::TAU * (i + 1) as f32 / n as f32;
+        let c0 = conic_color((i as f32 / n as f32 + start_shift).rem_euclid(1.0));
+        let c1 =
+            conic_color(((i + 1) as f32 / n as f32 + start_shift).rem_euclid(1.0));
+        let p = |a: f32, r: f32| -> Pos2 { c + Vec2::new(a.cos() * r, a.sin() * r) };
         let base = mesh.vertices.len() as u32;
-        // egui 的 Mesh 颜色是顶点色，不支持直接透明，环外面用不了透明；
-        // 直接画实心环（外圈到内圈），内圈随后用卡片色盖掉。
         let uv = egui::epaint::WHITE_UV;
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos: outer[i],
-            uv,
-            color: c0,
-        });
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos: outer[j],
-            uv,
-            color: c1,
-        });
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos: inner[j],
-            uv,
-            color: c1,
-        });
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos: inner[i],
-            uv,
-            color: c0,
-        });
+        for (pos, color) in [
+            (p(a0, r_out), c0),
+            (p(a1, r_out), c1),
+            (p(a1, r_in), c1),
+            (p(a0, r_in), c0),
+        ] {
+            mesh.vertices.push(egui::epaint::Vertex { pos, uv, color });
+        }
         mesh.indices
             .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
     painter.add(egui::Shape::mesh(mesh));
-    // 内嵌卡片（inset 4, radius 6）+ 中间「+」
-    painter.rect_filled(rect.shrink(4.0), egui::CornerRadius::same(6), pal.card);
+    painter.circle_filled(c, r_in, pal.card);
     painter.text(
-        rect.center(),
+        c,
         egui::Align2::CENTER_CENTER,
         "+",
-        egui::FontId::proportional(17.0),
+        mono_font(15.0, true),
         pal.ink,
     );
-}
-
-fn paint_dashed_rounded_border(painter: &egui::Painter, rect: Rect, color: Color32) {
-    let r = 10.0f32.min(rect.width() * 0.5).min(rect.height() * 0.5);
-    // 简化为四条虚线边（圆角处不画，视觉上足够接近参考页的虚线边框）。
-    let x0 = rect.left() + r * 0.4;
-    let x1 = rect.right() - r * 0.4;
-    let y0 = rect.top();
-    let y1 = rect.bottom();
-    let dash = 3.0;
-    let gap = 2.5;
-    let stroke = egui::Stroke::new(1.0, color);
-    let mut x = x0;
-    while x < x1 {
-        painter.line_segment(
-            [Pos2::new(x, y0), Pos2::new((x + dash).min(x1), y0)],
-            stroke,
-        );
-        painter.line_segment(
-            [Pos2::new(x, y1), Pos2::new((x + dash).min(x1), y1)],
-            stroke,
-        );
-        x += dash + gap;
-    }
-    let mut y = rect.top() + r * 0.4;
-    let ye = rect.bottom() - r * 0.4;
-    while y < ye {
-        painter.line_segment(
-            [
-                Pos2::new(rect.left(), y),
-                Pos2::new(rect.left(), (y + dash).min(ye)),
-            ],
-            stroke,
-        );
-        painter.line_segment(
-            [
-                Pos2::new(rect.right(), y),
-                Pos2::new(rect.right(), (y + dash).min(ye)),
-            ],
-            stroke,
-        );
-        y += dash + gap;
-    }
 }
 
 pub(super) struct TagPopOut {
@@ -550,9 +432,9 @@ pub(super) fn show(
     // 当前弹窗显示用的配色（目标标签被删时用最后选择的配色）
     let active_choice = st.choice.clone();
     let active_idx: usize = match &active_choice {
-        TagChoice::None => 0,
-        TagChoice::Preset(i) => 1 + (*i).min(8),
-        TagChoice::Custom(_) => 10,
+        TagChoice::Preset(i) => (*i).min(8),
+        TagChoice::Custom(_) => 9,
+        TagChoice::None => 10,
     };
 
     // 每帧缓慢把动画进度推向目标（悬停 / 关闭按钮）。
@@ -653,34 +535,34 @@ pub(super) fn show(
             // ---------- 头部 ----------
             let ix = full.left();
             let iy = full.top();
-            let badge = Rect::from_min_size(Pos2::new(ix + 13.0, iy + 13.0), Vec2::splat(36.0));
+            let badge = Rect::from_min_size(Pos2::new(ix + 14.0, iy + 14.0), Vec2::splat(34.0));
             shadow_blob(
                 &painter,
-                badge.translate(Vec2::new(0.0, 8.0)),
-                12,
-                16.0,
+                badge.translate(Vec2::new(0.0, 7.0)),
+                11,
+                14.0,
                 pal.glow,
             );
-            paint_gradient_rounded(&painter, badge, 12, pal.primary, pal.primary2);
+            paint_gradient_rounded(&painter, badge, 11, pal.primary, pal.primary2);
             painter.line_segment(
                 [
                     Pos2::new(badge.left() + 8.0, badge.top() + 1.0),
                     Pos2::new(badge.right() - 8.0, badge.top() + 1.0),
                 ],
-                egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 72)),
+                egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 78)),
             );
             painter.text(
                 badge.center(),
                 egui::Align2::CENTER_CENTER,
-                "[[]]",
-                mono_font(10.0, true),
+                "#",
+                mono_font(17.0, true),
                 Color32::WHITE,
             );
 
-            let ttl_x = badge.right() + 10.0;
+            let ttl_x = badge.right() + 11.0;
             text_at(
                 &painter,
-                Pos2::new(ttl_x, iy + 13.0 + 1.0),
+                Pos2::new(ttl_x, iy + 14.0 + 1.0),
                 egui::Align2::LEFT_TOP,
                 "标签背景色",
                 14.0,
@@ -689,9 +571,9 @@ pub(super) fn show(
             );
             let sub = if st.is_new {
                 if st.wrapped {
-                    "已包裹选中文字 · 点击色块设置背景".to_string()
+                    "已为文字加 # · 选个背景色".to_string()
                 } else {
-                    "已插入 [[]] · 点击色块设置背景".to_string()
+                    "已插入 # · 选个背景色，再输入文字".to_string()
                 }
             } else {
                 let content = target_info
@@ -710,11 +592,11 @@ pub(super) fn show(
                 }
             };
             // 副标题单行省略：超出宽度截断加省略号
-            let sub_max_w = (full.right() - 13.0 - 30.0 - ttl_x - 4.0).max(80.0);
+            let sub_max_w = (full.right() - 14.0 - 30.0 - ttl_x - 4.0).max(80.0);
             let sub_shown = fit_text(&painter, &sub, 11.0, sub_max_w);
             text_at(
                 &painter,
-                Pos2::new(ttl_x, iy + 13.0 + 18.0 + 3.0),
+                Pos2::new(ttl_x, iy + 14.0 + 18.0 + 3.0),
                 egui::Align2::LEFT_TOP,
                 &sub_shown,
                 11.0,
@@ -724,7 +606,7 @@ pub(super) fn show(
 
             // 关闭按钮 30×30（hover 底 pill、主题色、旋转 90° 带回弹）
             let close_rect = Rect::from_min_size(
-                Pos2::new(full.right() - 13.0 - 30.0, iy + 13.0 + 3.0),
+                Pos2::new(full.right() - 14.0 - 30.0, iy + 14.0 + 2.0),
                 Vec2::splat(30.0),
             );
             let close_resp = ui.interact(
@@ -763,21 +645,133 @@ pub(super) fn show(
                 close_clicked = true;
             }
 
-            // ---------- 6 列色块网格 ----------
-            let gx = full.left() + 13.0;
-            let gy = full.top() + 61.0;
-            let gap_x = 6.0;
-            let col_w = (W - 26.0 - gap_x * (COLS as f32 - 1.0)) / COLS as f32;
-            let row_h = SWATCH_H + 7.0;
+            // ---------- 预览卡 ----------
+            let prev = Rect::from_min_max(
+                Pos2::new(full.left() + 14.0, full.top() + 59.0),
+                Pos2::new(full.right() - 14.0, full.top() + 99.5),
+            );
+            painter.rect_filled(prev, egui::CornerRadius::same(13), pal.pill);
+            painter.rect_stroke(
+                prev,
+                egui::CornerRadius::same(13),
+                egui::Stroke::new(1.0, pal.line),
+                egui::StrokeKind::Inside,
+            );
+            text_at(
+                &painter,
+                Pos2::new(prev.left() + 12.0, prev.center().y),
+                egui::Align2::LEFT_CENTER,
+                "预览",
+                10.0,
+                pal.muted,
+                true,
+            );
+            let resolved = st.choice.resolve(theme, pal.ink);
+            let sample = target_info
+                .as_ref()
+                .map(|(c, _)| c.trim())
+                .filter(|c| !c.is_empty())
+                .unwrap_or("标签示例");
+            let shown_tag: String = if sample.chars().count() > 6 {
+                format!("{}…", sample.chars().take(6).collect::<String>())
+            } else {
+                sample.to_string()
+            };
+            let pv_font = egui::FontId::new(13.0, egui::FontFamily::Name("markd-bold".into()));
+            let mut pj = egui::text::LayoutJob::default();
+            let pv_ink = if resolved.none { pal.ink } else { resolved.ink };
+            pj.append(
+                "#",
+                0.0,
+                egui::TextFormat {
+                    font_id: pv_font.clone(),
+                    color: Color32::from_rgba_unmultiplied(
+                        pv_ink.r(),
+                        pv_ink.g(),
+                        pv_ink.b(),
+                        if resolved.none { 140 } else { 153 },
+                    ),
+                    ..Default::default()
+                },
+            );
+            pj.append(
+                &shown_tag,
+                0.0,
+                egui::TextFormat {
+                    font_id: pv_font,
+                    color: pv_ink,
+                    ..Default::default()
+                },
+            );
+            let pv_gal = painter.layout_job(pj);
+            let (pv_pad_l, pv_pad_r) = if resolved.none { (2.0, 2.0) } else { (7.0, 8.0) };
+            let pv_h = pv_gal.size().y + 3.0;
+            let pv_tag = Rect::from_min_size(
+                Pos2::new(prev.left() + 43.0, prev.center().y - pv_h * 0.5),
+                Vec2::new(pv_gal.size().x + pv_pad_l + pv_pad_r, pv_h),
+            );
+            if let Some(bg) = resolved.bg {
+                let sh = egui::epaint::Shadow {
+                    offset: [0, 1],
+                    blur: 2,
+                    spread: 0,
+                    color: Color32::from_rgba_unmultiplied(25, 35, 80, 13),
+                };
+                painter.add(egui::Shape::Rect(
+                    sh.as_shape(pv_tag, egui::CornerRadius::same(8)),
+                ));
+                painter.rect_filled(pv_tag, egui::CornerRadius::same(8), bg);
+                let ink_rgb = resolved.ink_rgb;
+                painter.rect_stroke(
+                    pv_tag,
+                    egui::CornerRadius::same(8),
+                    egui::Stroke::new(
+                        1.0,
+                        Color32::from_rgba_unmultiplied(
+                            ink_rgb[0],
+                            ink_rgb[1],
+                            ink_rgb[2],
+                            if pal.dark { 56 } else { 36 },
+                        ),
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            painter.galley(
+                Pos2::new(
+                    pv_tag.left() + pv_pad_l,
+                    prev.center().y - pv_gal.size().y * 0.5,
+                ),
+                pv_gal,
+                pv_ink,
+            );
+            text_at(
+                &painter,
+                Pos2::new(prev.right() - 12.0, prev.center().y),
+                egui::Align2::RIGHT_CENTER,
+                "同色系自动配色",
+                10.5,
+                pal.muted,
+                false,
+            );
+
+            // ---------- 4 列色块网格：9 预设 + 自定义 + 无背景 ----------
+            let gx = full.left() + 11.0;
+            let gy = full.top() + 111.0;
+            let gap_x = 4.0;
+            let col_w = (W - 22.0 - gap_x * (COLS as f32 - 1.0)) / COLS as f32;
+            let item_h = 60.0;
+            let row_gap = 8.0;
             let mut hovered_idx = None;
             for i in 0..SWATCH_COUNT {
                 let col = i % COLS;
                 let row = i / COLS;
-                let cx = gx + col_w * (col as f32 + 0.5);
-                let cy = gy + row as f32 * row_h + SWATCH_H * 0.5;
-                let rect = Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(SWATCH_W, SWATCH_H));
+                let item_rect = Rect::from_min_size(
+                    Pos2::new(gx + col_w * col as f32, gy + row as f32 * (item_h + row_gap)),
+                    Vec2::new(col_w, item_h),
+                );
                 let resp = ui.interact(
-                    rect.expand(2.0),
+                    item_rect,
                     egui::Id::unique(("markd_tag_sw", i)),
                     egui::Sense::click(),
                 );
@@ -789,7 +783,7 @@ pub(super) fn show(
                 let target_scale = if pressed {
                     0.95
                 } else if hovered {
-                    1.06
+                    1.07
                 } else {
                     1.0
                 };
@@ -797,49 +791,80 @@ pub(super) fn show(
                 st.anim[i] += (target_scale - st.anim[i]) * (dt * speed).min(1.0);
                 let scale = if st.anim[i] <= 0.0 { 1.0 } else { st.anim[i] };
                 let lift = if hovered {
-                    -2.0 * ((scale - 1.0) / 0.06).clamp(0.0, 1.0)
+                    -2.0 * ((scale - 1.0) / 0.07).clamp(0.0, 1.0)
                 } else {
                     0.0
                 };
+                let hov_t = ((scale - 1.0) / 0.07).clamp(0.0, 1.0);
+                if hov_t > 0.01 {
+                    painter.rect_filled(
+                        item_rect,
+                        egui::CornerRadius::same(12),
+                        lerp_color(pal.card, pal.primary, 0.07 * hov_t),
+                    );
+                }
+                let dot_center =
+                    Pos2::new(item_rect.center().x, item_rect.top() + 4.0 + WRAP_H * 0.5);
                 let draw_rect = Rect::from_center_size(
-                    rect.center() + Vec2::new(0.0, lift),
-                    rect.size() * scale,
+                    dot_center + Vec2::new(0.0, lift),
+                    Vec2::splat(SWATCH_W * scale),
                 );
                 let selected = i == active_idx;
                 draw_swatch(&painter, &pal, i, draw_rect, selected, hovered, &st.choice);
+                let name = if i < 9 {
+                    TAG_PRESETS[i].name
+                } else if i == 9 {
+                    "自定义"
+                } else {
+                    "无背景"
+                };
+                let name_color = if selected {
+                    pal.primary
+                } else if hovered {
+                    pal.ink
+                } else {
+                    pal.muted
+                };
+                text_at(
+                    &painter,
+                    Pos2::new(
+                        item_rect.center().x,
+                        item_rect.top() + 4.0 + WRAP_H + 5.0 + 7.0,
+                    ),
+                    egui::Align2::CENTER_CENTER,
+                    name,
+                    10.5,
+                    name_color,
+                    selected,
+                );
                 if resp.clicked() {
                     clicked = Some(i);
                 }
             }
             st.hovered_idx = hovered_idx;
-            // 悬停时浮起阴影 + 选中 ✓ 徽标（与参考页一致：徽标画在缩放后色块右上角）
-            if let Some(i) = hovered_idx {
-                let col = i % COLS;
-                let row = i / COLS;
-                let cx = gx + col_w * (col as f32 + 0.5);
-                let cy = gy + row as f32 * row_h + SWATCH_H * 0.5;
-                let rect = Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(SWATCH_W, SWATCH_H));
-                let scale = st.anim[i].max(1.0);
-                let draw_rect = Rect::from_center_size(
-                    rect.center() + Vec2::new(0.0, -2.0),
-                    rect.size() * scale,
-                );
-                if i == active_idx {
-                    paint_check_badge(&painter, draw_rect, &pal, i);
-                }
-            } else if active_idx < SWATCH_COUNT {
+            // 选中 ✓ 徽标（画在缩放后的色块右上角）；悬停时跟随浮起。
+            if active_idx < SWATCH_COUNT {
                 let i = active_idx;
                 let col = i % COLS;
                 let row = i / COLS;
-                let cx = gx + col_w * (col as f32 + 0.5);
-                let cy = gy + row as f32 * row_h + SWATCH_H * 0.5;
-                let rect = Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(SWATCH_W, SWATCH_H));
-                paint_check_badge(&painter, rect, &pal, i);
+                let item_rect = Rect::from_min_size(
+                    Pos2::new(gx + col_w * col as f32, gy + row as f32 * (item_h + row_gap)),
+                    Vec2::new(col_w, item_h),
+                );
+                let dot_center =
+                    Pos2::new(item_rect.center().x, item_rect.top() + 4.0 + WRAP_H * 0.5);
+                let scale = st.anim[i].max(1.0);
+                let lift = if hovered_idx == Some(i) { -2.0 } else { 0.0 };
+                let draw_rect = Rect::from_center_size(
+                    dot_center + Vec2::new(0.0, lift),
+                    Vec2::splat(SWATCH_W * scale),
+                );
+                paint_check_badge(&painter, draw_rect, &pal, i);
             }
 
             // ---------- 底部 footer ----------
             let foot = Rect::from_min_max(
-                Pos2::new(full.left() + 1.0, full.bottom() - 36.0),
+                Pos2::new(full.left() + 1.0, full.bottom() - 38.0),
                 Pos2::new(full.right() - 1.0, full.bottom() - 1.0),
             );
             painter.rect_filled(
@@ -864,7 +889,7 @@ pub(super) fn show(
                 _ => st.choice.name(),
             };
             let fy = foot.center().y + 0.5;
-            let cur_x = full.left() + 13.0;
+            let cur_x = full.left() + 14.0;
             let w_cur = painter
                 .layout_no_wrap("当前".into(), egui::FontId::proportional(11.0), pal.muted)
                 .size()
@@ -895,7 +920,7 @@ pub(super) fn show(
             let kbd_font = mono_font(9.0, true);
             let kbd_gal = painter.layout_no_wrap(kbd_text.into(), kbd_font, pal.ink_soft);
             let kbd_rect = Rect::from_min_size(
-                Pos2::new(full.right() - 13.0 - 118.0, fy - 8.5),
+                Pos2::new(full.right() - 14.0 - 118.0, fy - 8.5),
                 Vec2::new(kbd_gal.size().x + 10.0, 17.0),
             );
             painter.rect(
@@ -917,7 +942,7 @@ pub(super) fn show(
             let tail = "关闭 · 点击即生效";
             let tail_gal =
                 painter.layout_no_wrap(tail.into(), egui::FontId::proportional(10.0), pal.muted);
-            let tail_x = (full.right() - 13.0 - tail_gal.size().x).max(tail_x);
+            let tail_x = (full.right() - 14.0 - tail_gal.size().x).max(tail_x);
             painter.galley(
                 Pos2::new(tail_x, fy - tail_gal.size().y * 0.5),
                 tail_gal,
@@ -975,9 +1000,8 @@ pub(super) fn show(
     }
     if let Some(i) = clicked {
         match i {
-            0 => apply_choice(st, doc, editor_state, config, TagChoice::None),
-            1..=9 => apply_choice(st, doc, editor_state, config, TagChoice::Preset(i - 1)),
-            _ => {
+            0..=8 => apply_choice(st, doc, editor_state, config, TagChoice::Preset(i)),
+            9 => {
                 if matches!(st.choice, TagChoice::Custom(_)) {
                     st.custom_picker = !st.custom_picker;
                 } else {
@@ -986,6 +1010,7 @@ pub(super) fn show(
                     st.custom_picker = true;
                 }
             }
+            _ => apply_choice(st, doc, editor_state, config, TagChoice::None),
         }
         out.status = Some(format!("标签背景 → {}", st.choice.name()));
         out.focus_editor = true;
@@ -1063,106 +1088,122 @@ fn draw_swatch(
     hovered: bool,
     choice: &TagChoice,
 ) {
-    let radius = egui::CornerRadius::same(SWATCH_RADIUS as u8);
-    // 选中态外圈：0 0 0 4px primary + 0 0 0 2px card（先画在色块下层）
+    let _ = choice;
+    let c = rect.center();
+    let r = SWATCH_W * 0.5;
+    // 选中态双环：0 0 0 2px card + 0 0 0 4px primary。
     if selected {
-        painter.rect_stroke(
-            rect.expand(4.0),
-            egui::CornerRadius::same(SWATCH_RADIUS as u8 + 4),
-            egui::Stroke::new(2.0, pal.primary),
-            egui::StrokeKind::Middle,
-        );
-        painter.rect_stroke(
-            rect.expand(1.5),
-            egui::CornerRadius::same(SWATCH_RADIUS as u8 + 2),
-            egui::Stroke::new(2.0, pal.card),
-            egui::StrokeKind::Middle,
-        );
+        painter.circle_stroke(c, r + 4.0, egui::Stroke::new(2.0, pal.primary));
+        painter.circle_stroke(c, r + 2.0, egui::Stroke::new(2.0, pal.card));
     }
-    if idx == 0 {
-        // 无背景：虚线边框 + 斜杠 + 居中「无」
+    if idx == 10 {
+        // 无背景：透明圆 + 虚线圆边 + 斜杠（参考页 `.tp-none`）。
         if hovered {
-            painter.rect_filled(rect, radius, pal.pill);
+            painter.circle_filled(c, r, pal.pill);
         }
-        paint_dashed_rounded_border(painter, rect, pal.border);
-        let cc = rect.center();
-        let dx = (SWATCH_W * 0.5 - 7.0) * 0.55;
+        let dashes = 24usize;
+        for k in 0..dashes {
+            let a0 = std::f32::consts::TAU * k as f32 / dashes as f32;
+            let a1 = a0 + std::f32::consts::TAU / dashes as f32 * 0.55;
+            let p0 = c + Vec2::new(a0.cos(), a0.sin()) * (r - 0.5);
+            let p1 = c + Vec2::new(a1.cos(), a1.sin()) * (r - 0.5);
+            painter.line_segment([p0, p1], egui::Stroke::new(1.3, pal.border));
+        }
+        let dx = r * 0.45;
         let dy = dx * 0.5317;
         painter.line_segment(
             [
-                Pos2::new(cc.x - dx, cc.y + dy),
-                Pos2::new(cc.x + dx, cc.y - dy),
+                Pos2::new(c.x - dx, c.y + dy),
+                Pos2::new(c.x + dx, c.y - dy),
             ],
-            egui::Stroke::new(1.0, pal.border),
-        );
-        let font = egui::FontId::proportional(10.0);
-        let gal = painter.layout_no_wrap("无".into(), font, pal.muted);
-        let bg = Rect::from_center_size(cc, gal.size() + Vec2::new(4.0, 0.0));
-        painter.rect_filled(bg, egui::CornerRadius::same(3), pal.card);
-        painter.galley(
-            Pos2::new(cc.x - gal.size().x * 0.5, cc.y - gal.size().y * 0.5),
-            gal,
-            pal.muted,
+            egui::Stroke::new(1.5, pal.border),
         );
         return;
     }
-    if idx == 10 {
+    if idx == 9 {
         // 自定义：conic 彩虹环 + 内嵌卡片 + 「+」
         if hovered {
             shadow_blob(
                 painter,
-                rect.translate(Vec2::new(0.0, 6.0)),
-                10,
-                12.0,
-                Color32::from_rgba_unmultiplied(139, 92, 246, 140),
+                rect.translate(Vec2::new(0.0, 5.0)),
+                15,
+                10.0,
+                Color32::from_rgba_unmultiplied(139, 92, 246, 135),
             );
         }
         paint_custom_swatch(painter, rect, pal);
         return;
     }
-    let p = &TAG_PRESETS[idx - 1];
-    let bg = if pal.dark {
-        Color32::from_rgba_unmultiplied(p.bg_dark[0], p.bg_dark[1], p.bg_dark[2], 255)
+    let p = TAG_PRESETS.get(idx).unwrap_or(&TAG_PRESETS[0]);
+    let (bg, bg_hover, ink_rgb) = if pal.dark {
+        (
+            Color32::from_rgba_unmultiplied(p.bg_dark[0], p.bg_dark[1], p.bg_dark[2], p.bg_dark[3]),
+            Color32::from_rgba_unmultiplied(
+                p.bg_dark_hover[0],
+                p.bg_dark_hover[1],
+                p.bg_dark_hover[2],
+                p.bg_dark_hover[3],
+            ),
+            p.ink_dark,
+        )
     } else {
-        Color32::from_rgb(p.bg[0], p.bg[1], p.bg[2])
+        (
+            Color32::from_rgb(p.bg[0], p.bg[1], p.bg[2]),
+            Color32::from_rgb(p.bg_hover[0], p.bg_hover[1], p.bg_hover[2]),
+            p.ink,
+        )
     };
-    let ink_rgb = if pal.dark { p.ink_dark } else { p.ink };
     let ink = Color32::from_rgb(ink_rgb[0], ink_rgb[1], ink_rgb[2]);
+    // 常态投影 `0 2px 5px -2px rgba(28,40,100,.18)`；悬停换成同色系彩色投影。
     if hovered {
         let sw = p.swatch;
         shadow_blob(
             painter,
-            rect.translate(Vec2::new(0.0, 6.0)),
-            10,
-            12.0,
-            Color32::from_rgba_unmultiplied(sw[0], sw[1], sw[2], 150),
+            rect.translate(Vec2::new(0.0, 5.0)),
+            15,
+            10.0,
+            Color32::from_rgba_unmultiplied(sw[0], sw[1], sw[2], 145),
+        );
+    } else {
+        shadow_blob(
+            painter,
+            rect.translate(Vec2::new(0.0, 2.0)),
+            15,
+            5.0,
+            if pal.dark {
+                Color32::from_rgba_unmultiplied(0, 0, 0, 70)
+            } else {
+                Color32::from_rgba_unmultiplied(28, 40, 100, 46)
+            },
         );
     }
-    painter.rect_filled(rect, radius, bg);
-    let border_c = if pal.dark {
-        Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), 36)
-    } else {
-        Color32::from_rgba_unmultiplied(p.ink[0], p.ink[1], p.ink[2], 36)
-    };
-    painter.rect_stroke(
-        rect,
-        radius,
-        egui::Stroke::new(1.0, border_c),
-        egui::StrokeKind::Inside,
+    painter.circle_filled(c, r, if hovered { bg_hover } else { bg });
+    painter.circle_stroke(
+        c,
+        r - 0.5,
+        egui::Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied(
+                ink.r(),
+                ink.g(),
+                ink.b(),
+                if pal.dark { 55 } else { 46 },
+            ),
+        ),
     );
     painter.text(
-        rect.center(),
+        c,
         egui::Align2::CENTER_CENTER,
         "#",
-        mono_font(11.0, true),
+        mono_font(12.0, true),
         ink,
     );
-    let _ = choice;
 }
 
 fn paint_check_badge(painter: &egui::Painter, rect: Rect, pal: &TpPal, idx: usize) {
     let _ = idx;
-    let c = Pos2::new(rect.right() - 2.0, rect.top() + 1.5);
+    // 参考页 `.tp-check`：15px 圆徽标，压在色块右上角。
+    let c = Pos2::new(rect.right() - 3.0, rect.top() + 3.5);
     shadow_blob(
         painter,
         Rect::from_center_size(c + Vec2::new(0.0, 3.0), Vec2::splat(13.0)),
@@ -1171,19 +1212,26 @@ fn paint_check_badge(painter: &egui::Painter, rect: Rect, pal: &TpPal, idx: usiz
         pal.glow,
     );
     painter.circle_filled(c, 7.5, pal.primary);
-    painter.text(
-        c,
-        egui::Align2::CENTER_CENTER,
-        "✓",
-        egui::FontId::proportional(9.5),
-        Color32::WHITE,
+    painter.line_segment(
+        [
+            c + Vec2::new(-3.0, 0.4),
+            c + Vec2::new(-0.7, 2.7),
+        ],
+        egui::Stroke::new(1.5, Color32::WHITE),
+    );
+    painter.line_segment(
+        [
+            c + Vec2::new(-0.7, 2.7),
+            c + Vec2::new(3.2, -2.4),
+        ],
+        egui::Stroke::new(1.5, Color32::WHITE),
     );
 }
 
 // ============================ 应用层接入 ============================
 
 impl MarkdApp {
-    /// 工具栏「标签」按钮：按上次选中的颜色插入 `[[…]]` 并打开背景色弹窗。
+    /// 工具栏「标签」按钮：按上次选中的颜色插入井号标签并打开背景色弹窗。
     pub(super) fn tag_toolbar_click(&mut self, anchor: egui::Rect, ctx: &egui::Context) {
         let choice = TagChoice::from_config(&self.config.tag_color);
         let suffix = choice.suffix();
@@ -1205,14 +1253,14 @@ impl MarkdApp {
             now,
         );
         self.status = if info.wrapped {
-            "已插入标签，点击色块设置背景".to_string()
+            "已为文字加 # · 选个背景色".to_string()
         } else {
-            "已插入标签 [[]]，输入内容后点击色块设置背景".to_string()
+            "已插入 # · 选个背景色，再输入文字".to_string()
         };
         ctx.request_repaint();
     }
 
-    /// 渲染态点击已有标签：弹出背景色弹窗（光标已由 `Action::Caret` 放进标签里显露源码）。
+    /// 渲染态点击已有标签：弹出背景色弹窗（光标已由 `Action::Caret` 放进标签里）。
     pub(super) fn open_tag_popup_for(
         &mut self,
         block: usize,
@@ -1231,7 +1279,7 @@ impl MarkdApp {
             choice,
             now,
         );
-        // 打开弹窗时保持编辑区焦点（光标仍在标签里，源码可见）。
+        // 打开弹窗时保持编辑区焦点（光标仍在标签里，胶囊保持显示）。
         self.editor.focus_req = Some(self.editor.active);
         ctx.request_repaint();
     }

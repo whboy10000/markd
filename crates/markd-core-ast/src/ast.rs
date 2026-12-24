@@ -344,6 +344,19 @@ pub enum Block {
         align: Vec<Align>,
         source: SourceText,
     },
+    /// 动态数据块（活表）：标准 GFM 表格 + 紧随其后的 `^ live-table ...` 元数据行。
+    ///
+    /// 与普通 [`Block::Table`] 在 AST 层就分开：源码模式直接展示表格与 `^` 行，
+    /// 即时渲染模式走活表管线并隐藏 `^` 行；用户删掉 `^` 行即自动降级为普通表格。
+    /// `head` / `rows` / `align` 保留表格解析结果，供搜索统计与 HTML 导出降级展示。
+    LiveTable {
+        head: Vec<Vec<Inline>>,
+        rows: Vec<Vec<Vec<Inline>>>,
+        align: Vec<Align>,
+        /// `^` 元数据行原文（已 trim）。
+        meta: String,
+        source: SourceText,
+    },
     Rule {
         source: SourceText,
     },
@@ -384,6 +397,7 @@ impl Block {
             | Block::Code { source, .. }
             | Block::CodeGroup { source, .. }
             | Block::Table { source, .. }
+            | Block::LiveTable { source, .. }
             | Block::Rule { source }
             | Block::Math { source, .. }
             | Block::Diagram { source, .. }
@@ -410,6 +424,7 @@ impl Block {
                     | Block::Footnote { .. }
                     | Block::ListItem { .. }
                     | Block::Table { .. }
+                    | Block::LiveTable { .. }
             )
     }
 
@@ -424,6 +439,7 @@ impl Block {
             | Block::Code { source, .. }
             | Block::CodeGroup { source, .. }
             | Block::Table { source, .. }
+            | Block::LiveTable { source, .. }
             | Block::Rule { source }
             | Block::Math { source, .. }
             | Block::Diagram { source, .. }
@@ -441,6 +457,7 @@ impl Block {
             Block::Code { .. }
                 | Block::CodeGroup { .. }
                 | Block::Table { .. }
+                | Block::LiveTable { .. }
                 | Block::Diagram { .. }
                 | Block::Math { .. }
                 | Block::FrontMatter { .. }
@@ -485,7 +502,7 @@ impl Block {
                 .collect::<Vec<_>>()
                 .join("\n\n"),
             Block::Math { tex, .. } => tex.clone(),
-            Block::Table { head, rows, .. } => {
+            Block::Table { head, rows, .. } | Block::LiveTable { head, rows, .. } => {
                 let mut parts: Vec<String> = head.iter().map(|c| inline_plain(c)).collect();
                 for row in rows {
                     parts.extend(row.iter().map(|c| inline_plain(c)));
@@ -552,9 +569,12 @@ impl Block {
                     plain_inline(body, out);
                 }
             }
-            Block::Table { .. } => {
+            Block::Table { .. } | Block::LiveTable { .. } => {
                 let mut first = true;
                 let mut emit = |line: &str, out: &mut S| {
+                    if line.trim_start().starts_with('^') {
+                        return;
+                    }
                     for cell in split_cells(line) {
                         if !first {
                             out.push_plain(" ");
@@ -593,7 +613,10 @@ fn inline_plain_with(inlines: &[Inline], brk: &str, keep_span: bool) -> String {
     for i in inlines {
         match i {
             Inline::Text(t) | Inline::Code(t) | Inline::Math(t) => s.push_str(t),
-            Inline::Wiki(t) => s.push_str(wiki_content(t)),
+            Inline::Wiki(t) => {
+                s.push('#');
+                s.push_str(wiki_content(t));
+            }
             Inline::Strong(v)
             | Inline::Emph(v)
             | Inline::Strike(v)
@@ -680,11 +703,13 @@ pub fn is_wiki_color_spec(spec: &str) -> bool {
     (hex.len() == 3 || hex.len() == 6) && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// 拆 `[[内容|blue]]` 里 `[[` `]]` 中间那段：返回（内容, 颜色写法）。
-/// 只有末尾 `|` 后面是合法颜色写法时才当作颜色后缀，内容里自带的 `|` 不受影响。
+/// 拆标签原文 `内容{violet}`：返回（内容, 颜色写法）。
+/// 颜色写在末尾的 `{…}` 里（与参考页标签配色对应）；没有合法颜色后缀时整个都是内容。
 pub fn wiki_parts(inner: &str) -> (&str, Option<&str>) {
-    if let Some(pos) = inner.rfind('|') {
-        let spec = inner[pos + 1..].trim();
+    if inner.ends_with('}')
+        && let Some(pos) = inner.rfind('{')
+    {
+        let spec = inner[pos + 1..inner.len() - 1].trim();
         if is_wiki_color_spec(spec) {
             return (&inner[..pos], Some(spec));
         }
@@ -692,54 +717,201 @@ pub fn wiki_parts(inner: &str) -> (&str, Option<&str>) {
     (inner, None)
 }
 
-/// 标签在所见文本里的内容：`[[内容|blue]]` → `内容`。
+/// 标签在所见文本里的内容：`内容{violet}` → `内容`。
 pub fn wiki_content(inner: &str) -> &str {
     wiki_parts(inner).0
 }
 
-/// 源码缓冲区里的一个 `[[…]]` 标签位置（字符下标）。
+/// 标签在所见文本里的字符数：`#` + 内容（颜色后缀不显示）。
+pub fn wiki_visible_len(inner: &str) -> usize {
+    1 + wiki_content(inner).chars().count()
+}
+
+/// 井号标签前的字符必须是行首 / 空白 / 开括号 / 常见中英文标点，
+/// 避免把 `C#`、`http://a#b` 这类文字误认成标签。
+fn tag_allowed_before(prev: Option<char>) -> bool {
+    match prev {
+        None => true,
+        Some(c) => {
+            // 中文 / 全角等非 ASCII 字符后可以直接跟标签（工具栏包裹句中文字时
+            // 源码就是 `你#重点{blue}界`）；ASCII 字母数字后的 `C#`、URL 锚点不认。
+            !c.is_ascii()
+                || c.is_whitespace()
+                || matches!(
+                    c,
+                    '(' | '[' | '{' | '<' | '>' | ',' | ';' | ':' | '"' | '\'' | '=' | '|'
+                )
+        }
+    }
+}
+
+/// 标签正文的终止字符（空白、标点、括号、Markdown 结构性字符、颜色后缀的 `{`）。
+fn is_tag_body_stop(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '#' | '，'
+                | '。'
+                | '；'
+                | ';'
+                | ':'
+                | '：'
+                | '、'
+                | '('
+                | ')'
+                | '（'
+                | '）'
+                | '['
+                | ']'
+                | '【'
+                | '】'
+                | '<'
+                | '>'
+                | '{'
+                | '}'
+                | '"'
+                | '\''
+                | '!'
+                | '！'
+                | '?'
+                | '？'
+                | '.'
+                | ','
+                | '|'
+                | '*'
+                | '`'
+                | '$'
+                | '~'
+                | '='
+        )
+}
+
+/// 把一段任意文字净化成可放进 `#标签` 的正文：去首尾空白与开头 `#`，
+/// 空白 / 标点 / Markdown 结构字符折成 `-`，最多 40 个字符（对齐参考页 `tagBodyClean`）。
+pub fn sanitize_tag_body(input: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in input.trim().trim_start_matches('#').chars() {
+        if ch.is_whitespace() || is_tag_body_stop(ch) || ch.is_control() {
+            if !out.is_empty() && !last_dash {
+                out.push('-');
+                last_dash = true;
+            }
+        } else {
+            out.push(ch);
+            last_dash = ch == '-';
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    trimmed.chars().take(40).collect()
+}
+
+/// 源码缓冲区里的一个井号标签 `#内容{颜色}`（字符下标）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WikiSpan {
-    /// 第一个 `[` 的位置。
+    /// `#` 的位置。
     pub open: usize,
-    /// 内容起点（`open + 2`）。
+    /// 内容起点（`open + 1`）。
     pub content_start: usize,
-    /// 内容终点（`|颜色` 之前，或闭合 `]]` 之前）。
+    /// 内容终点（颜色后缀 `{…}` 之前）。
     pub content_end: usize,
-    /// 闭合 `]]` 里第一个 `]` 的位置。
+    /// 颜色后缀之前的位置（与 `content_end` 相同，保留旧字段名方便调用）。
     pub close: usize,
-    /// 闭合 `]]` 之后的位置（下一个字符）。
+    /// 整枚标签之后的位置（含颜色后缀）。
     pub end: usize,
 }
 
-/// 按从左到右顺序找出字符缓冲区里所有配对完整的 `[[…]]` 标签。
+/// 在字符缓冲区 `i` 处尝试解析一枚井号标签，返回 `(content_end, end)`。
+/// 要求 `#` 前是行首/空白/标点；正文 1~40 个字符；可带 `{颜色}` 后缀。
+/// 正文为空的 `#{颜色}` 也接受，用于刚插入、还没输入文字的彩色标签。
+pub fn tag_at_chars(chars: &[char], i: usize) -> Option<(usize, usize)> {
+    if chars.get(i) != Some(&'#') {
+        return None;
+    }
+    if !tag_allowed_before(i.checked_sub(1).and_then(|k| chars.get(k)).copied()) {
+        return None;
+    }
+    let mut j = i + 1;
+    let mut count = 0usize;
+    while j < chars.len() && !is_tag_body_stop(chars[j]) {
+        count += 1;
+        if count > 40 {
+            return None;
+        }
+        j += 1;
+    }
+    let content_end = j;
+    let mut end = content_end;
+    if chars.get(j) == Some(&'{') {
+        let limit = (j + 24).min(chars.len());
+        if let Some(k) = (j + 1..limit).find(|&k| chars[k] == '}') {
+            let spec: String = chars[j + 1..k].iter().collect();
+            if is_wiki_color_spec(&spec) {
+                end = k + 1;
+            }
+        }
+    }
+    if count == 0 && end == content_end {
+        return None;
+    }
+    Some((content_end, end))
+}
+
+/// 字节版井号标签解析（供不构建行内树的 `plain_inline_at` 复用），返回 `(content_end, end)`。
+fn tag_at_bytes(s: &str, i: usize) -> Option<(usize, usize)> {
+    if s.as_bytes().get(i) != Some(&b'#') {
+        return None;
+    }
+    let prev = s[..i].chars().next_back();
+    if !tag_allowed_before(prev) {
+        return None;
+    }
+    let mut content_end = i + 1;
+    let mut count = 0usize;
+    for (off, ch) in s[i + 1..].char_indices() {
+        if is_tag_body_stop(ch) {
+            break;
+        }
+        count += 1;
+        if count > 40 {
+            return None;
+        }
+        content_end = i + 1 + off + ch.len_utf8();
+    }
+    let mut end = content_end;
+    if s.as_bytes().get(content_end) == Some(&b'{') {
+        let limit = (content_end + 24).min(s.len());
+        let tail = &s[content_end + 1..limit];
+        if let Some(rel) = tail.find('}') {
+            let spec = &tail[..rel];
+            if is_wiki_color_spec(spec) {
+                end = content_end + 1 + rel + 1;
+            }
+        }
+    }
+    if count == 0 && end == content_end {
+        return None;
+    }
+    Some((content_end, end))
+}
+
+/// 按从左到右顺序找出字符缓冲区里所有井号标签 `#内容{颜色}`。
 pub fn wiki_spans(chars: &[char]) -> Vec<WikiSpan> {
     let mut out = Vec::new();
     let mut i = 0usize;
-    while i + 1 < chars.len() {
-        if chars[i] == '[' && chars[i + 1] == '[' {
-            let mut j = i + 2;
-            let mut found = None;
-            while j + 1 < chars.len() {
-                if chars[j] == ']' && chars[j + 1] == ']' {
-                    found = Some(j);
-                    break;
-                }
-                j += 1;
-            }
-            if let Some(close) = found {
-                let inner: String = chars[i + 2..close].iter().collect();
-                let content_len = wiki_content(&inner).chars().count();
-                out.push(WikiSpan {
-                    open: i,
-                    content_start: i + 2,
-                    content_end: i + 2 + content_len,
-                    close,
-                    end: close + 2,
-                });
-                i = close + 2;
-                continue;
-            }
+    while i < chars.len() {
+        if chars[i] == '#'
+            && let Some((content_end, end)) = tag_at_chars(chars, i)
+        {
+            out.push(WikiSpan {
+                open: i,
+                content_start: i + 1,
+                content_end,
+                close: content_end,
+                end,
+            });
+            i = end;
+            continue;
         }
         i += 1;
     }
@@ -969,15 +1141,18 @@ fn plain_inline_at<S: PlainSink>(s: &str, base: usize, out: &mut S) {
                 continue;
             }
         }
-        if c == b'[' {
-            if b.get(i + 1) == Some(&b'[') {
-                if let Some(end) = find_bytes(b, i + 2, b"]]") {
-                    // 颜色后缀（`|blue` / `#rrggbb` / `none`）不算正文，和行内树同口径。
-                    out.push_plain_at(wiki_content(&s[i + 2..end]), base + i + 2);
-                    i = end + 2;
-                    continue;
+        if c == b'#' {
+            if let Some((content_end, end)) = tag_at_bytes(s, i) {
+                // 所见文本保留 `#` 与内容，颜色后缀 `{…}` 不算正文，与行内树同口径。
+                out.push_plain_at("#", base + i);
+                if content_end > i + 1 {
+                    out.push_plain_at(&s[i + 1..content_end], base + i + 1);
                 }
+                i = end;
+                continue;
             }
+        }
+        if c == b'[' {
             if b.get(i + 1) == Some(&b'^') {
                 if let Some(end) = find_byte(b, i + 2, b']') {
                     out.push_plain_at(&s[i + 2..end], base + i + 2);
@@ -1174,8 +1349,8 @@ fn parse_link(c: &[char], open: usize) -> Option<(String, String, usize)> {
 }
 
 /// 行内语法的「触发字符」：主循环只在这些字符上尝试构造语法，其余一律当作文字。
-const INLINE_TRIGGERS: [u8; 11] = [
-    b'\\', b'\n', b'`', b'!', b'[', b'$', b'*', b'_', b'<', b'~', b'=',
+const INLINE_TRIGGERS: [u8; 12] = [
+    b'\\', b'\n', b'`', b'!', b'[', b'$', b'*', b'_', b'<', b'~', b'=', b'#',
 ];
 
 /// 256 格查找表，`TRIG[b]` 表示字节 `b` 是否是行内触发字符。
@@ -1551,16 +1726,17 @@ fn parse_inline_slow(s: &str) -> Vec<Inline> {
                 continue;
             }
         }
+        // 井号标签 `#内容` / `#内容{blue}`：颜色后缀藏在源码里，所见只显示 `#内容`。
+        if ch == '#'
+            && let Some((_, end)) = tag_at_chars(&c, i)
+        {
+            let inner: String = c[i + 1..end].iter().collect();
+            flush!();
+            out.push(Inline::Wiki(inner));
+            i = end;
+            continue;
+        }
         if ch == '[' {
-            if i + 2 < c.len() && c[i + 1] == '[' {
-                if let Some(end) = find_seq(&c, i + 2, &[b']' as char, b']' as char]) {
-                    let name: String = c[i + 2..end].iter().collect();
-                    flush!();
-                    out.push(Inline::Wiki(name));
-                    i = end + 2;
-                    continue;
-                }
-            }
             if i + 1 < c.len() && c[i + 1] == '^' {
                 if let Some(end) = find_seq(&c, i + 2, &[b']' as char]) {
                     let id: String = c[i + 2..end].iter().collect();
@@ -1955,7 +2131,30 @@ fn split_cells(line: &str) -> Vec<String> {
     let t = line.trim();
     let t = t.strip_prefix('|').unwrap_or(t);
     let t = t.strip_suffix('|').unwrap_or(t);
-    t.split('|').map(|c| c.trim().to_string()).collect()
+    // 按未转义的 `|` 切分；`\|` 留在单元格里，交给行内解析器还原成字面竖线，
+    // 这样从 TSV / CSV 导入含 `|` 的单元格后重建源码也不会把列劈开。
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut escaped = false;
+    for ch in t.chars() {
+        if escaped {
+            cur.push('\\');
+            cur.push(ch);
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '|' {
+            cells.push(cur.trim().to_string());
+            cur.clear();
+        } else {
+            cur.push(ch);
+        }
+    }
+    if escaped {
+        cur.push('\\');
+    }
+    cells.push(cur.trim().to_string());
+    cells
 }
 
 /// 代码组外层围栏：4 个及以上反引号 + `code-group`。
@@ -2021,6 +2220,18 @@ pub fn code_group_source(items: &[CodeGroupItem]) -> String {
     }
     out.push_str("````");
     out
+}
+
+/// 识别动态数据块的 `^ live-table ...` 元数据行：`^` 后紧跟 `live-table` 标记。
+fn is_live_table_meta_line(line: &str) -> bool {
+    let Some(rest) = line.trim_start().strip_prefix('^') else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    match rest.strip_prefix("live-table") {
+        Some(after) => after.is_empty() || after.starts_with(char::is_whitespace),
+        None => false,
+    }
 }
 
 fn is_table_start(lines: &[&str], i: usize) -> bool {
@@ -2197,6 +2408,9 @@ impl<'a> InlineJobs<'a> {
                 .collect();
             match &mut blocks[*b] {
                 Block::Table {
+                    head: h, rows: w, ..
+                }
+                | Block::LiveTable {
                     head: h, rows: w, ..
                 } => {
                     *h = head;
@@ -2683,9 +2897,13 @@ fn parse_with_lines(
                     source,
                 }
             } else if lang == "livetable" || lang == "live-table" {
-                Block::Diagram {
-                    kind: DiagramKind::LiveTable,
-                    code,
+                // 旧版 JSON 围栏仍按活表块接管，渲染层会兼容读取并在下次编辑时
+                // 升级为「GFM 表格 + ^ live-table」的可读源码形态。
+                Block::LiveTable {
+                    head: Vec::new(),
+                    rows: Vec::new(),
+                    align: Vec::new(),
+                    meta: String::new(),
                     source,
                 }
             } else if lang == "architecture" || lang == "arch" {
@@ -2775,19 +2993,41 @@ fn parse_with_lines(
                 row_cells.push(split_cells(lines[j]));
                 j += 1;
             }
+            // 标准 GFM 表格后若紧贴 `^ live-table ...`（中间无空行），整块升级为活表。
+            let live_meta = if lines
+                .get(j)
+                .is_some_and(|l| is_live_table_meta_line(l))
+            {
+                let m = lines[j].trim().to_string();
+                j += 1;
+                Some(m)
+            } else {
+                None
+            };
             let source: SourceText = block_source(&lines, i, j, shared, || lines[i..j].join("\n"));
             let head: Vec<usize> = head_cells.into_iter().map(|c| jobs.owned(c)).collect();
             let rows: Vec<Vec<usize>> = row_cells
                 .into_iter()
                 .map(|r| r.into_iter().map(|c| jobs.owned(c)).collect())
                 .collect();
-            out.push(Block::Table {
-                head: Vec::new(),
-                rows: Vec::new(),
-                align,
-                source,
-            });
-            jobs.table(out.len() - 1, head, rows);
+            let block_idx = out.len();
+            if let Some(meta) = live_meta {
+                out.push(Block::LiveTable {
+                    head: Vec::new(),
+                    rows: Vec::new(),
+                    align,
+                    meta,
+                    source,
+                });
+            } else {
+                out.push(Block::Table {
+                    head: Vec::new(),
+                    rows: Vec::new(),
+                    align,
+                    source,
+                });
+            }
+            jobs.table(block_idx, head, rows);
             i = j;
             continue;
         }

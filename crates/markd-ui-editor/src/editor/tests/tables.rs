@@ -375,3 +375,343 @@ fn table_edit_cells_follow_alignment() {
         "右对齐后编辑态单元格文字应更靠右：{center_x:.1} -> {right_x:.1}"
     );
 }
+
+#[test]
+fn cell_wrap_toggles_markdown_and_keeps_selection() {
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.table_draft = Some((
+        0,
+        vec![vec!["标题".to_string()], vec!["hello world".to_string()]],
+        vec![crate::ast::Align::Left],
+    ));
+    state.table_cell = Some((0, 1, 0, 6));
+    state.table_text_sel = Some((0, 1, 0, 6, 11));
+    assert!(table_cell_wrap(&mut state, "**", "**", true, None));
+    let cell = &state.table_draft.as_ref().unwrap().1[1][0];
+    assert_eq!(cell, "hello **world**");
+    // 选中仍落在 world 上（标记外侧），再按一次应取消。
+    assert_eq!(state.table_text_sel, Some((0, 1, 0, 8, 13)));
+    assert!(table_cell_wrap(&mut state, "**", "**", true, None));
+    let cell = &state.table_draft.as_ref().unwrap().1[1][0];
+    assert_eq!(cell, "hello world");
+    assert_eq!(state.table_text_sel, Some((0, 1, 0, 6, 11)));
+    assert!(state.table_draft_dirty);
+}
+
+#[test]
+fn cell_wrap_supports_inline_code_underline_and_link() {
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.table_draft = Some((
+        0,
+        vec![vec!["单元格".to_string()]],
+        vec![crate::ast::Align::Left],
+    ));
+    state.table_cell = Some((0, 0, 0, 0));
+    state.table_text_sel = Some((0, 0, 0, 0, 3));
+    assert!(table_cell_wrap(&mut state, "`", "`", true, None));
+    assert_eq!(state.table_draft.as_ref().unwrap().1[0][0], "`单元格`");
+    assert!(table_cell_wrap(&mut state, "`", "`", true, None));
+    assert_eq!(state.table_draft.as_ref().unwrap().1[0][0], "单元格");
+
+    assert!(table_cell_insert_link(
+        &mut state,
+        (0, 0, 0, 0, 3),
+        "官网",
+        "https://example.com"
+    ));
+    assert_eq!(
+        state.table_draft.as_ref().unwrap().1[0][0],
+        "[官网](https://example.com)"
+    );
+}
+
+#[test]
+fn table_initial_draft_keeps_rich_inline_markers() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new(
+        "| 名称 | 说明 |\n| :--- | :--- |\n| **粗体** | <em>斜体</em> <u>下划线</u> `code` [链接](https://example.com) |",
+        None,
+    );
+    let mut state = EditorState::default();
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 700.0),
+        )),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |root| {
+        egui::CentralPanel::default().show(root, |ui| {
+            let c = ui.ctx().clone();
+            let _ = show_editor(
+                ui,
+                &mut doc,
+                &mut state,
+                &theme,
+                &c,
+                &mut images,
+                None,
+                &[],
+                false,
+                false,
+                false,
+                true,
+                7,
+                &mut actions,
+            );
+        });
+    });
+    out.textures_delta.clear();
+    let grid = &state.table_draft.as_ref().expect("应建立表格草稿").1;
+    assert_eq!(grid[1][0], "**粗体**");
+    assert!(grid[1][1].contains("<em>斜体</em>"), "草稿应保留斜体标记：{}", grid[1][1]);
+    assert!(grid[1][1].contains("<u>下划线</u>"), "草稿应保留下划线标记：{}", grid[1][1]);
+    assert!(grid[1][1].contains("`code`"), "草稿应保留行内代码：{}", grid[1][1]);
+    assert!(
+        grid[1][1].contains("[链接](https://example.com)"),
+        "草稿应保留链接：{}",
+        grid[1][1]
+    );
+}
+
+#[test]
+fn tsv_paste_fills_table_and_extends_grid() {
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.table_draft = Some((
+        0,
+        vec![
+            vec!["表头1".to_string(), "表头2".to_string()],
+            vec!["旧".to_string(), "数据".to_string()],
+        ],
+        vec![crate::ast::Align::Left; 2],
+    ));
+    state.table_cell = Some((0, 1, 0, 0));
+    let tsv = "甲\t乙\t丙\n丁\t戊\t己";
+    assert!(paste_tsv_into_table(&mut state, 0, (1, 0), tsv));
+    let (_, grid, aligns) = state.table_draft.as_ref().unwrap();
+    assert_eq!(grid.len(), 3, "不够的行应自动扩展");
+    assert_eq!(grid[1], vec!["甲", "乙", "丙"]);
+    assert_eq!(grid[2], vec!["丁", "戊", "己"]);
+    assert_eq!(grid[0], vec!["表头1", "表头2", ""]);
+    assert_eq!(aligns.len(), 3, "新增列应补齐对齐信息");
+    assert_eq!(state.table_focus, Some((1, 0)));
+}
+
+#[test]
+fn tsv_to_markdown_table_builds_header_and_escapes_pipes() {
+    let tsv = "姓名\t备注\n张三\tA|B\n李四\t含 \"引号\"";
+    let md = tsv_to_markdown_table(tsv).expect("应识别为 TSV");
+    let blocks = crate::ast::parse(&md);
+    assert_eq!(blocks.len(), 1);
+    match &blocks[0] {
+        crate::ast::Block::Table { head, rows, .. } => {
+            assert_eq!(head.len(), 2);
+            assert_eq!(rows.len(), 2);
+            assert_eq!(crate::ast::inline_plain(&head[0]), "姓名");
+            assert_eq!(crate::ast::inline_plain(&rows[0][1]), "A|B");
+        }
+        other => panic!("应解析成标准表格，实际 {other:?}"),
+    }
+    assert!(tsv_to_markdown_table("普通一行文字").is_none());
+}
+
+#[test]
+fn csv_roundtrip_handles_commas_quotes_and_newlines() {
+    let rows = vec![
+        vec!["姓名".to_string(), "备注".to_string()],
+        vec!["张三".to_string(), "喜欢 A, B".to_string()],
+        vec!["李四".to_string(), "说 \"你好\"".to_string()],
+        vec!["王五".to_string(), "第一行\n第二行".to_string()],
+    ];
+    let csv = table_to_csv(&rows);
+    assert!(csv.contains("\"喜欢 A, B\""));
+    assert!(csv.contains("\"说 \"\"你好\"\"\""));
+    let parsed = parse_csv(&csv);
+    assert_eq!(parsed, rows, "CSV 解析必须与编码可逆");
+    let md = csv_to_markdown_table(&csv).expect("CSV 应能转表格源码");
+    let blocks = crate::ast::parse(&md);
+    assert!(matches!(blocks[0], crate::ast::Block::Table { .. }));
+    assert!(md.contains("<br>"), "单元格内换行应写成 <br>：{md}");
+}
+
+#[test]
+fn append_row_and_col_extend_grid() {
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.table_draft = Some((
+        0,
+        vec![
+            vec!["A".to_string(), "B".to_string()],
+            vec!["1".to_string(), "2".to_string()],
+        ],
+        vec![crate::ast::Align::Left; 2],
+    ));
+    state.table_cell = Some((0, 1, 1, 0));
+    assert!(table_append_row(&mut state, 0));
+    let (_, grid, _) = state.table_draft.as_ref().unwrap();
+    assert_eq!(grid.len(), 3);
+    assert_eq!(grid[2], vec!["", ""]);
+    assert_eq!(state.table_focus, Some((2, 1)));
+    assert!(table_append_col(&mut state, 0));
+    let (_, grid, aligns) = state.table_draft.as_ref().unwrap();
+    assert_eq!(grid[0].len(), 3);
+    assert!(grid.iter().all(|r| r.len() == 3));
+    assert_eq!(aligns.len(), 3);
+    assert_eq!(state.table_focus, Some((2, 2)));
+}
+
+/// 编辑态长表格同样只显示前 10 行，草稿仍保留全部行；展开后隐藏行重新出现。
+#[test]
+fn long_table_edit_collapses_but_keeps_full_draft() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut src = String::from("| 编号 | 名称 |\n| --- | --- |\n");
+    for i in 0..14 {
+        src.push_str(&format!("| {i} | 行{i} |\n"));
+    }
+    let mut doc = Document::new(&src, None);
+    let mut state = EditorState::default(); // active=0 → 表格编辑态
+    let ctx = egui::Context::default();
+    crate::render::set_table_rows_expanded(&ctx, 0, false);
+    let mut run = |doc: &mut Document,
+                   state: &mut EditorState|
+     -> Vec<(String, egui::Rect)> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let mut texts: Vec<(String, egui::Rect)> = Vec::new();
+        let mut out = ctx.run_ui(input, |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                let c = ui.ctx().clone();
+                let _ = show_editor(
+                    ui,
+                    doc,
+                    state,
+                    &theme,
+                    &c,
+                    &mut images,
+                    None,
+                    &[],
+                    false,
+                    false,
+                    false,
+                    true,
+                    1,
+                    &mut actions,
+                );
+            });
+        });
+        for cs in &out.shapes {
+            if let egui::Shape::Text(t) = &cs.shape {
+                texts.push((t.galley.text().to_string(), t.galley.rect));
+            }
+        }
+        out.textures_delta.clear();
+        texts
+    };
+    let _ = run(&mut doc, &mut state);
+    let texts = run(&mut doc, &mut state);
+    assert!(
+        state.table_draft.as_ref().is_some_and(|(_, grid, _)| grid.len() == 15),
+        "折叠态草稿仍要保留表头 + 14 行数据，写回不能丢数据"
+    );
+    assert!(
+        texts.iter().any(|(t, _)| t.contains("已折叠 4 行")),
+        "编辑态底部应出现折叠提示"
+    );
+    assert!(
+        !texts.iter().any(|(t, _)| t == "行13"),
+        "折叠态不应渲染第 11 行以后的数据"
+    );
+
+    crate::render::set_table_rows_expanded(&ctx, 0, true);
+    let texts = run(&mut doc, &mut state);
+    assert!(
+        texts.iter().any(|(t, _)| t == "行13"),
+        "展开后应重新渲染隐藏行"
+    );
+    assert!(
+        texts.iter().any(|(t, _)| t.contains("收起至前 10 行")),
+        "展开后底部应出现收起入口"
+    );
+}
+
+/// 右键/悬浮操作统一入口：活动表格草稿要原地修改并标脏，不能只改文档源码
+/// （否则下一次输入会用旧草稿盖掉）；静止态则直接改文档并把焦点交给新格。
+#[test]
+fn table_live_ops_update_draft_or_document_consistently() {
+    use crate::ast::Align;
+    let mut doc = Document::new("| A | B |\n| --- | --- |\n| x | y |\n", None);
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.table_draft = Some((
+        0,
+        vec![
+            vec!["A".to_string(), "B".to_string()],
+            vec!["x".to_string(), "y".to_string()],
+        ],
+        vec![Align::Left, Align::Left],
+    ));
+    state.table_cell = Some((0, 1, 0, 0));
+
+    assert!(apply_table_op_live(
+        &mut state,
+        &mut doc,
+        0,
+        TableOp::ClearCell(1, 0),
+        Some((1, 0))
+    ));
+    assert!(state.table_draft_dirty, "草稿修改后必须标脏才能写回");
+    let (_, grid, _) = state.table_draft.as_ref().unwrap();
+    assert!(grid[1][0].is_empty(), "清空应只清掉目标格");
+    assert_eq!(grid[1][1], "y");
+    assert_eq!(state.table_focus, Some((1, 0)));
+    assert!(
+        doc.blocks[0].source().contains("x"),
+        "活动草稿状态下暂不直接改文档，等视图层写回"
+    );
+
+    state.table_draft_dirty = false;
+    assert!(apply_table_op_live(
+        &mut state,
+        &mut doc,
+        0,
+        TableOp::SetAlignCol(1, Align::Center),
+        Some((1, 1))
+    ));
+    assert!(
+        state
+            .table_draft
+            .as_ref()
+            .is_some_and(|(_, _, aligns)| aligns[1] == Align::Center),
+        "对齐操作应改到活动草稿的 align 列"
+    );
+    assert!(state.table_draft_dirty);
+
+    // 静止态（无草稿）：直接写回文档，并把焦点落到插入的新行。
+    let mut idle = EditorState::default();
+    assert!(apply_table_op_live(
+        &mut idle,
+        &mut doc,
+        0,
+        TableOp::InsertRow(1),
+        Some((1, 0))
+    ));
+    assert_eq!(idle.table_focus, Some((2, 0)));
+    match &doc.blocks[0] {
+        Block::Table { rows, .. } => assert_eq!(rows.len(), 2, "静止态应新增一个数据行"),
+        other => panic!("应仍是表格块：{other:?}"),
+    }
+}
+

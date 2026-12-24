@@ -73,6 +73,39 @@ fn line_break_at_paragraph_end_keeps_second_line() {
     assert_eq!(st.focus_req, Some(0), "焦点仍在当前段落");
 }
 
+/// 在段首点按钮：`\n原文` 会解析成「空块 + 段落」，活动块 / 焦点 / 光标要一起挪到
+/// 紧随其后的原段落，不能停在空块 0（否则原段落掉进渲染态、闪一下）。
+#[test]
+fn line_break_at_paragraph_start_moves_active_to_paragraph() {
+    let mut doc = Document::new("正文", None);
+    let mut st = EditorState {
+        active: 0,
+        last_cursor: 0,
+        ..Default::default()
+    };
+    assert!(insert_line_break(&mut doc, &mut st));
+    assert_eq!(doc.source(), "\n正文");
+    assert_eq!(doc.blocks.len(), 2, "空行 + 原段落");
+    assert!(
+        matches!(doc.blocks[0], Block::Blank { .. }),
+        "第一块应是空块：{:?}",
+        doc.blocks[0]
+    );
+    assert!(
+        matches!(doc.blocks[1], Block::Paragraph { .. }),
+        "第二块应保持原段落：{:?}",
+        doc.blocks[1]
+    );
+    assert_eq!(st.active, 1, "活动块必须跟着原段落走");
+    assert_eq!(st.last_cursor, 0, "光标应落在原文字的行首");
+    assert_eq!(st.caret_req, Some((1, 0)));
+    assert_eq!(st.focus_req, Some(1));
+
+    assert!(doc.undo(), "段首换行也应可撤销");
+    assert_eq!(doc.source(), "正文");
+    assert_eq!(doc.blocks.len(), 1, "撤销后恢复单段落");
+}
+
 /// 点工具条按钮时编辑框已失焦：有选区要插在选区起点，并且用完即清，
 /// 否则下一次点击会把同一段选区再吃一遍。
 #[test]

@@ -5,6 +5,7 @@
 //! [`show_code_edit`] 中回传本帧的 TextEdit 结果与需要写回/切换的状态。
 
 use super::super::*;
+use super::show_caretless_text_edit;
 use std::sync::Arc;
 
 pub(in crate::editor) fn is_code_edit(kind: &EditKind) -> bool {
@@ -140,7 +141,7 @@ where
         // 编辑时也保持引用竖线，与渲染态一致。
         let hr = ui.horizontal(|ui| {
             if quote_level > 0 {
-                ui.add_space(quote_level.min(4) as f32 * 8.0 + 11.0);
+                ui.add_space(render::quote_indent(quote_level) + 11.0);
             }
             // 外层横向布局会传染给面板内容，显式回到纵向。
             let fr = ui
@@ -215,14 +216,14 @@ where
                         render::code_divider(ui, theme);
                         ui.add_space(6.0);
                         if state.code_wrap {
-                            te.show(ui)
+                            show_caretless_text_edit(ui, te)
                         } else {
                             ui.scope(|ui| {
                                 render::apply_code_scroll_style(ui, theme);
                                 let sc = egui::ScrollArea::horizontal()
                                     .id_salt(("code_scroll_edit", tab_key, idx))
                                     .auto_shrink([false, true])
-                                    .show(ui, |ui| te.show(ui));
+                                    .show(ui, |ui| show_caretless_text_edit(ui, te));
                                 let has_hscroll = sc.content_size.x > sc.inner_rect.width() + 0.5;
                                 let clip = sc.inner_rect.intersect(ui.clip_rect());
                                 code_scroll =
@@ -365,7 +366,7 @@ where
                 // 写回时补），这两行是**只读标记**，与行内 `**` /
                 // `==` 光标落入时露出同一个口径。
                 render::front_matter_fence(ui, theme);
-                let out = te.show(ui);
+                let out = show_caretless_text_edit(ui, te);
                 // 闭合围栏紧贴正文最后一行：它画在编辑框多留的那一行
                 // 空档上（`desired_rows` 比正文多一行，是为与渲染态
                 // 等高），因此不占布局、也不会把块再撑高一行。
@@ -503,14 +504,14 @@ where
                         render::code_divider(ui, theme);
                         ui.add_space(6.0);
                         if state.code_wrap {
-                            te.show(ui)
+                            show_caretless_text_edit(ui, te)
                         } else {
                             ui.scope(|ui| {
                                 render::apply_code_scroll_style(ui, theme);
                                 let sc = egui::ScrollArea::horizontal()
                                     .id_salt(("code_group_scroll_edit", tab_key, idx))
                                     .auto_shrink([false, true])
-                                    .show(ui, |ui| te.show(ui));
+                                    .show(ui, |ui| show_caretless_text_edit(ui, te));
                                 let has_hscroll = sc.content_size.x > sc.inner_rect.width() + 0.5;
                                 let clip = sc.inner_rect.intersect(ui.clip_rect());
                                 code_scroll =

@@ -417,7 +417,7 @@ impl GraphPanel {
                 names.sort();
                 names.dedup();
                 if names.is_empty() {
-                    ui.label("用 [[双向链接]] 连接文档后，这里会显示关系图。");
+                    ui.label("在文档里用 #标签 建立关联后，这里会显示关系图。");
                     return;
                 }
                 let n = names.len();

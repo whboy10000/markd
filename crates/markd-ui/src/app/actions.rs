@@ -9,6 +9,31 @@ impl MarkdApp {
         editor::insert_template(&mut self.doc, &mut self.editor, &template);
     }
 
+    /// 弹窗插入：把自定义标题（首行 `**标题**`）与正文写进提示块，并在后面补一个
+    /// 空段落、把光标移过去，插入后保持干净渲染态（对齐参考页 `.co-trail`）。
+    pub(super) fn insert_custom_callout(
+        &mut self,
+        kind: crate::ast::CalloutKind,
+        title: &str,
+        body: &str,
+    ) {
+        let title = title.replace(['\n', '\r'], " ").trim().to_string();
+        let mut md = format!("> {}\n> **{}**", kind.marker(), title);
+        let lines: Vec<&str> = body.lines().collect();
+        if !lines.is_empty() {
+            md.push('\n');
+            md.push_str(
+                &lines
+                    .iter()
+                    .map(|l| format!("> {l}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+        }
+        editor::insert_rendered_block(&mut self.doc, &mut self.editor, &md);
+        self.on_changed();
+    }
+
     /// 选一张本地图片，按指定模式落文档：本地图片写本地路径，云端图片上传后写公网 URL。
     fn pick_image(&mut self, ctx: &egui::Context, mode: crate::workspace::ImageInsertMode) {
         let base = crate::image_insert::doc_dir(self.doc.path.as_deref());
@@ -21,6 +46,102 @@ impl MarkdApp {
         if let Some(p) = dialog.pick_file() {
             self.insert_image_path_with_mode(&p, ctx, mode);
         }
+    }
+
+    /// 表格齿轮设置里的「导出 CSV」：把当前表格（含表头）导出成本地 CSV 文件。
+    pub(super) fn export_table_csv(&mut self, idx: usize, ctx: &egui::Context) {
+        let grid = match self.editor.table_draft.as_ref() {
+            Some((b, grid, _)) if *b == idx => editor::table_draft_plain_grid(grid),
+            _ => match self.doc.blocks.get(idx).and_then(editor::table_block_plain_grid) {
+                Some(g) => g,
+                None => {
+                    self.notify(ctx, "当前块不是表格，无法导出 CSV".to_string());
+                    return;
+                }
+            },
+        };
+        let default_name = self
+            .doc
+            .path
+            .as_deref()
+            .and_then(|p| p.file_stem())
+            .map(|s| format!("{}.csv", s.to_string_lossy()))
+            .unwrap_or_else(|| "表格.csv".to_string());
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("导出 CSV")
+            .add_filter("CSV 文件", &["csv"])
+            .set_file_name(&default_name);
+        if let Some(dir) = self.doc.path.as_deref().and_then(|p| p.parent())
+            && dir.is_dir()
+        {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.save_file() else {
+            return;
+        };
+        let mut content = String::from("\u{feff}"); // BOM：Excel 直接打开中文不乱码
+        content.push_str(&editor::table_to_csv(&grid));
+        content.push('\n');
+        match std::fs::write(&path, content) {
+            Ok(()) => self.notify(ctx, format!("已导出 CSV：{}", path.display())),
+            Err(e) => self.notify(ctx, format!("导出 CSV 失败：{e}")),
+        }
+    }
+
+    /// 表格齿轮设置里的「导入 CSV」：选本地 CSV 文件解析并替换当前表格。
+    pub(super) fn import_table_csv(&mut self, idx: usize, ctx: &egui::Context) {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("导入 CSV")
+            .add_filter("CSV / TSV 文件", &["csv", "tsv", "txt"]);
+        if let Some(dir) = self.doc.path.as_deref().and_then(|p| p.parent())
+            && dir.is_dir()
+        {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.pick_file() else {
+            return;
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.notify(ctx, format!("读取 CSV 失败：{e}"));
+                return;
+            }
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let sep_tsv = path
+            .extension()
+            .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("tsv"));
+        let src = if sep_tsv {
+            editor::tsv_to_markdown_table(&text)
+        } else {
+            editor::csv_to_markdown_table(&text)
+        };
+        let Some(src) = src else {
+            self.notify(ctx, "CSV 文件为空或没有可用数据".to_string());
+            return;
+        };
+        if !matches!(
+            self.doc.blocks.get(idx),
+            Some(crate::ast::Block::Table { .. })
+        ) {
+            self.notify(ctx, "目标位置不是表格，无法导入 CSV".to_string());
+            return;
+        }
+        self.doc.record();
+        self.doc.edit_block(idx, &src);
+        // 重建活动表格草稿并聚焦表头首格；也顺便把活动块切到这张表。
+        self.editor.active = idx;
+        self.editor.table_draft = None;
+        self.editor.table_draft_dirty = false;
+        self.editor.table_text_sel = None;
+        self.editor.table_focus = Some((0, 0));
+        self.editor.table_focus_select_all = true;
+        self.editor.table_focus_range = None;
+        self.editor.table_focus_caret = None;
+        self.editor.table_cell = Some((idx, 0, 0, 0));
+        self.on_changed();
+        self.notify(ctx, format!("已从 CSV 导入表格：{}", path.display()));
     }
 
     /// 当前处在哪一种视图模式：源码 / 专注 / 打字机互斥，全关即即时渲染。

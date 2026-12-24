@@ -13,20 +13,23 @@ fn esc(s: &str) -> String {
 }
 
 /// 标签的 CSS 颜色类：预设用 id，无背景用 `none`，自定义色直接写 `wiki-custom`（颜色走 inline style）。
-fn wiki_class(spec: Option<&str>) -> String {
+fn wiki_class(spec: Option<&str>) -> (String, String) {
     match spec {
-        None => "wiki-violet".to_string(),
-        Some(s) if s == "none" => "wiki-none".to_string(),
-        Some(s) if s.starts_with('#') => format!(
-            "wiki-custom\" style=\"background:{s};color:{}",
-            ast::parse_hex_rgb(s)
+        None => ("tag-violet".to_string(), String::new()),
+        Some(s) if s == "none" => ("tag-none".to_string(), String::new()),
+        Some(s) if s.starts_with('#') => {
+            let ink = ast::parse_hex_rgb(s)
                 .map(|[r, g, b]| {
                     let l = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0;
                     if l > 0.62 { "#111827" } else { "#ffffff" }
                 })
-                .unwrap_or("#ffffff")
-        ),
-        Some(s) => format!("wiki-{s}"),
+                .unwrap_or("#ffffff");
+            (
+                "tag-custom".to_string(),
+                format!(" style=\"--tag-bg:{s};--tag-ink:{ink}\""),
+            )
+        }
+        Some(s) => (format!("tag-{s}"), String::new()),
     }
 }
 
@@ -34,7 +37,7 @@ fn wiki_class(spec: Option<&str>) -> String {
 fn inline_plain_len(i: &Inline) -> usize {
     match i {
         Inline::Text(t) | Inline::Code(t) | Inline::Math(t) => t.chars().count(),
-        Inline::Wiki(raw) => ast::wiki_content(raw).chars().count(),
+        Inline::Wiki(raw) => ast::wiki_visible_len(raw),
         Inline::Strong(v)
         | Inline::Emph(v)
         | Inline::Strike(v)
@@ -112,9 +115,9 @@ fn inline_html_range(v: &[Inline], start: usize, end: usize) -> String {
             )),
             Inline::Wiki(name) => {
                 let (content, spec) = ast::wiki_parts(name);
-                let cls = wiki_class(spec);
+                let (cls, style) = wiki_class(spec);
                 out.push_str(&format!(
-                    "<span class=\"wiki {cls}\">{}</span>",
+                    "<span class=\"md-tag {cls}\"{style}><span class=\"tag-hash\">#</span>{}</span>",
                     esc(slice_chars(content, local_lo, local_hi))
                 ));
             }
@@ -144,6 +147,14 @@ fn inline_html_range(v: &[Inline], start: usize, end: usize) -> String {
 /// 斜体/行内代码/链接等格式。
 pub fn inline_markdown_html(src: &str) -> String {
     inline_html(&ast::parse_inline(src))
+}
+
+/// 把一段行内节点整体序列化回 Markdown 源码（保留加粗/斜体/下划线/行内代码/
+/// 链接/高亮等全部标记）。表格单元格进入编辑态时用它构造草稿，避免把单元格里的
+/// 富文本格式在首次编辑时摊平成纯文本。
+pub fn inline_markdown(v: &[Inline]) -> String {
+    let end = v.iter().map(inline_plain_len).sum();
+    inline_markdown_range(v, 0, end)
 }
 
 /// 只输出所见文本 [start, end) 区间的 **Markdown 源码**，尽量保留包裹其外的
@@ -212,7 +223,7 @@ pub fn inline_markdown_range(v: &[Inline], start: usize, end: usize) -> String {
                 let _ = local_lo;
                 out.push_str(&format!("${t}$"));
             }
-            Inline::Wiki(name) => out.push_str(&format!("[[{name}]]")),
+            Inline::Wiki(name) => out.push_str(&format!("#{name}")),
             Inline::Image { alt, url, .. } => out.push_str(&format!("![{alt}]({url})")),
             Inline::Span { tag, content } => {
                 out.push_str(tag);
@@ -273,9 +284,9 @@ fn inline_html(v: &[Inline]) -> String {
             Inline::Math(t) => s.push_str(&format!("<code class=\"math\">\\({}\\)</code>", esc(t))),
             Inline::Wiki(name) => {
                 let (content, spec) = ast::wiki_parts(name);
-                let cls = wiki_class(spec);
+                let (cls, style) = wiki_class(spec);
                 s.push_str(&format!(
-                    "<span class=\"wiki {cls}\">{}</span>",
+                    "<span class=\"md-tag {cls}\"{style}><span class=\"tag-hash\">#</span>{}</span>",
                     esc(content)
                 ));
             }
@@ -523,6 +534,9 @@ pub fn to_html(title: &str, source: &str, dark: bool) -> String {
             }
             Block::Table {
                 head, rows, align, ..
+            }
+            | Block::LiveTable {
+                head, rows, align, ..
             } => {
                 out.push_str("<table><thead><tr>");
                 for (i, c) in head.iter().enumerate() {
@@ -623,7 +637,7 @@ blockquote{{margin:1em 0;padding:.4em 1em;border-left:4px solid}}
 table{{border-collapse:collapse;width:100%;margin:1em 0}}
 th,td{{border:1px solid #ddd;padding:8px 12px}} th{{font-weight:600}}
 hr{{border:none;border-top:1px solid #ddd;margin:2em 0}}
-img{{max-width:100%}} .wiki{{display:inline;padding:1px 7px 2px;margin:0 1px;border-radius:7px;background:#ede9fe;color:#5b21b6;font-weight:650;font-size:.94em;letter-spacing:.1px;box-shadow:inset 0 0 0 1px rgba(91,33,182,.16)}} .wiki-violet{{background:#ede9fe;color:#5b21b6}} .wiki-blue{{background:#e0f2fe;color:#075985}} .wiki-teal{{background:#ccfbf1;color:#115e59}} .wiki-green{{background:#dcfce7;color:#166534}} .wiki-amber{{background:#fef3c7;color:#92400e}} .wiki-orange{{background:#ffedd5;color:#9a3412}} .wiki-rose{{background:#ffe4e6;color:#9f1239}} .wiki-pink{{background:#fce7f3;color:#9d174d}} .wiki-slate{{background:#e2e8f0;color:#334155}} .wiki-none{{padding:0 1px;background:transparent;color:inherit;box-shadow:none;font-weight:600}} .wiki-custom{{box-shadow:inset 0 0 0 1px rgba(17,24,39,.16)}}
+img{{max-width:100%}} .md-tag{{display:inline;padding:1px 8px 2px 7px;margin:0 1.5px;border-radius:8px;background:var(--tag-bg,#f0ebff);color:var(--tag-ink,#5a3cc8);font-weight:600;font-size:.93em;line-height:1.35;letter-spacing:.15px;box-decoration-break:clone;-webkit-box-decoration-break:clone;box-shadow:inset 0 0 0 1px rgba(90,60,200,.14),0 1px 1.5px rgba(25,35,80,.05)}} .md-tag .tag-hash{{font-weight:700;opacity:.6;margin-right:1.5px}} .md-tag.tag-violet{{--tag-bg:#f0ebff;--tag-ink:#5a3cc8}} .md-tag.tag-blue{{--tag-bg:#e7f3ff;--tag-ink:#1c5fa8}} .md-tag.tag-teal{{--tag-bg:#e4f7f3;--tag-ink:#0e6b63}} .md-tag.tag-green{{--tag-bg:#e8f7ed;--tag-ink:#1b7844}} .md-tag.tag-amber{{--tag-bg:#fff4da;--tag-ink:#8a5a00}} .md-tag.tag-orange{{--tag-bg:#ffede1;--tag-ink:#a34a1c}} .md-tag.tag-rose{{--tag-bg:#ffe9ec;--tag-ink:#a62945}} .md-tag.tag-pink{{--tag-bg:#fceaf4;--tag-ink:#a02a6c}} .md-tag.tag-slate{{--tag-bg:#eef1f6;--tag-ink:#44546b}} .md-tag.tag-none{{padding:0 2px;margin:0;background:transparent;color:inherit;box-shadow:none}} .md-tag.tag-custom{{--tag-bg:#8b5cf6;--tag-ink:#fff}} @media (prefers-color-scheme:dark){{.md-tag.tag-violet{{--tag-bg:rgba(139,92,246,.24);--tag-ink:#e5dcff}} .md-tag.tag-blue{{--tag-bg:rgba(56,189,248,.2);--tag-ink:#dbf1ff}} .md-tag.tag-teal{{--tag-bg:rgba(45,212,191,.2);--tag-ink:#d3faf4}} .md-tag.tag-green{{--tag-bg:rgba(74,222,128,.2);--tag-ink:#d9f9e4}} .md-tag.tag-amber{{--tag-bg:rgba(251,191,36,.22);--tag-ink:#ffefc4}} .md-tag.tag-orange{{--tag-bg:rgba(251,146,60,.22);--tag-ink:#ffe3d1}} .md-tag.tag-rose{{--tag-bg:rgba(251,113,133,.22);--tag-ink:#ffdde3}} .md-tag.tag-pink{{--tag-bg:rgba(244,114,182,.22);--tag-ink:#ffdcf0}} .md-tag.tag-slate{{--tag-bg:rgba(148,163,184,.24);--tag-ink:#e8edf5}}}}
 .video-embed{{position:relative;width:100%;padding-top:56.25%;margin:1em 0;background:#000;border-radius:8px;overflow:hidden}}
 .video-embed iframe{{position:absolute;left:0;top:0;width:100%;height:100%;border:0}}
 .file-embed{{display:flex;align-items:center;gap:.7em;flex-wrap:wrap;margin:1em 0;padding:.7em 1em;border:1px solid #ddd;border-radius:8px;background:rgba(127,127,127,.07)}}
@@ -739,6 +753,9 @@ fn block_html(b: &Block, blocks: &[Block]) -> String {
             out.push_str("</div>\n");
         }
         Block::Table {
+            head, rows, align, ..
+        }
+        | Block::LiveTable {
             head, rows, align, ..
         } => {
             out.push_str("<table><thead><tr>");

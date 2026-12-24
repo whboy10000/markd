@@ -5333,19 +5333,12 @@ impl MarkdApp {
         }
         match callout_picker::show_callout_picker(ctx, &self.theme) {
             callout_picker::CalloutPick::None => {}
-            callout_picker::CalloutPick::Cancel => {
-                self.callout_picker_open = false;
+            callout_picker::CalloutPick::Pick { kind, title, body } => {
+                // 淡出动画继续，`Closed` 才真正关掉弹窗。
+                self.insert_custom_callout(kind, &title, &body);
             }
-            callout_picker::CalloutPick::Pick(kind) => {
+            callout_picker::CalloutPick::Closed => {
                 self.callout_picker_open = false;
-                let cmd = match kind {
-                    crate::ast::CalloutKind::Note => Command::NoteBox,
-                    crate::ast::CalloutKind::Tip => Command::TipBox,
-                    crate::ast::CalloutKind::Important => Command::ImportantBox,
-                    crate::ast::CalloutKind::Caution => Command::CautionBox,
-                    crate::ast::CalloutKind::Warning => Command::WarningBox,
-                };
-                self.execute(cmd, ctx);
             }
         }
     }

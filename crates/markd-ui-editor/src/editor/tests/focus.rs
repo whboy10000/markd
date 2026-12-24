@@ -807,3 +807,54 @@ fn blank_marker_can_be_hidden_by_setting() {
     );
     assert!(!has_marker(&hidden), "关闭设置后不应再绘制空行标记点");
 }
+
+/// 文档末尾空行进入编辑态时，光标与当前行高亮按「落字后的整行」铺开，
+/// 左侧小圆点标记必须跟光标垂直居中，不能贴在块自身 9px 矩形的中心（高亮左上角）。
+#[allow(deprecated)]
+#[test]
+fn blank_marker_centers_on_trailing_caret_line() {
+    let mut doc = Document::new("正文一\n\n", None);
+    let mut state = EditorState::default();
+    let last = doc.blocks.len() - 1;
+    state.active = last;
+    state.blank_marker = Some(last);
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        run_editor_frame(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    }
+    let shapes = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let marker_y = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Circle(c) if (c.radius - 2.6).abs() < 0.1 => Some(c.center.y),
+            _ => None,
+        })
+        .expect("末尾空行应绘制小圆点标记");
+    let band = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) if r.fill == theme.line_highlight() => Some(r.rect),
+            _ => None,
+        })
+        .expect("活动空行应绘制当前行高亮带");
+    let caret_y = band.top() + theme.blank_edit_height() * 0.5;
+    assert!(
+        (marker_y - caret_y).abs() < 0.6,
+        "标记点应和光标垂直居中对齐：marker_y={marker_y}, caret_y={caret_y}, band={band:?}"
+    );
+    assert!(
+        (marker_y - band.center().y).abs() < 0.6,
+        "标记点应位于当前行高亮带中心：marker_y={marker_y}, band={band:?}"
+    );
+}

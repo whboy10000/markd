@@ -1,10 +1,10 @@
 //! 书签界面：打开文章时的右上角「我的书签」浮卡，以及点击书签标记后弹出的
 //! 位置信息 / 我的书签列表 / 添加 / 删除 / 跳转弹窗。
 //!
-//! 配色完全跟随当前 `Theme`（含用户在设置里自定义的颜色覆盖）：
-//! 卡片用 `theme.bg`、内盒用 `theme.code_bg`、正文用 `theme.text` / `theme.dim`，
-//! 强调色统一取 `theme.accent`（与正文链接/强调色一致），不再单独使用暖橙色调，
-//! 浅色、深色及自定义主题色下都能自然融入编辑器界面。
+//! 配色跟随当前 `Theme` 的明暗：卡片用 `theme.bg`、内盒用 `theme.code_bg`、
+//! 正文用 `theme.text` / `theme.dim`；强调色固定使用书签专用紫色
+//! `theme.bookmark_color()` / `theme.bookmark_color2()`（与工具栏、活表等紫色 UI 一致），
+//! 不再沿用偏蓝的默认 VS Code `accent`，也不会出现旧版暖橙色调。
 
 use super::paint::{lerp_color, paint_gradient_rounded};
 use super::*;
@@ -30,7 +30,8 @@ struct BmPalette {
 impl BmPalette {
     fn from_theme(theme: &Theme) -> Self {
         let dark = theme.kind.is_dark();
-        let accent = theme.accent;
+        let accent = theme.bookmark_color();
+        let accent2 = theme.bookmark_color2();
         let tint =
             |alpha: u8| Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), alpha);
         Self {
@@ -41,23 +42,15 @@ impl BmPalette {
             text: theme.text,
             dim: theme.dim,
             accent,
-            accent2: lerp_color(
-                accent,
-                if dark {
-                    Color32::WHITE
-                } else {
-                    Color32::from_rgb(130, 140, 255)
-                },
-                0.16,
-            ),
+            accent2,
             accent_text: if dark {
-                lerp_color(accent, Color32::WHITE, 0.12)
+                lerp_color(accent, Color32::WHITE, 0.14)
             } else {
-                lerp_color(accent, Color32::BLACK, 0.10)
+                lerp_color(accent, Color32::BLACK, 0.18)
             },
-            soft: tint(if dark { 42 } else { 24 }),
-            soft_hover: tint(if dark { 58 } else { 36 }),
-            selected_bg: tint(if dark { 34 } else { 20 }),
+            soft: tint(if dark { 48 } else { 26 }),
+            soft_hover: tint(if dark { 68 } else { 44 }),
+            selected_bg: tint(if dark { 42 } else { 22 }),
             shadow: Color32::from_black_alpha(if dark { 120 } else { 28 }),
         }
     }
@@ -157,6 +150,7 @@ impl MarkdApp {
         self.ctx_menu = None;
         self.image_ctx_menu = None;
         self.outline_ctx_menu = None;
+        self.bookmark_ctx_menu = None;
     }
 
     /// 打开文章后编辑区右上角的「我的书签」浮卡，4.5s 后淡出自动消失。
@@ -481,9 +475,9 @@ impl MarkdApp {
                                                 if pal.dark {
                                                     Color32::WHITE
                                                 } else {
-                                                    Color32::from_rgb(235, 236, 255)
+                                                    Color32::from_rgb(237, 233, 254)
                                                 },
-                                                0.25 * hover_t,
+                                                0.22 * hover_t,
                                             );
                                             paint_gradient_rounded(
                                                 ui.painter(),

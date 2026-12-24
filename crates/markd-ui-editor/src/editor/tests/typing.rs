@@ -664,3 +664,317 @@ fn enter_in_callout_block_inserts_newline_inside_box() {
         assert_eq!(doc.blocks.len(), 1, "{kind:?} 连续回车不该拆块");
     }
 }
+
+/// 空行激活时与正文首行同高，光标高度 = 实际行高；回车拆段不会推动上方文字。
+#[test]
+fn enter_keeps_above_text_and_blank_caret_matches_font_size() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    let mut doc = Document::new("第一行文字", None);
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.focus_req = Some(0);
+    for _ in 0..4 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    state.last_cursor = "第一行文字".chars().count();
+    let find_text_pos = |shapes: &[egui::epaint::ClippedShape]| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("第一行") => Some(t.pos),
+            _ => None,
+        })
+    };
+    let caret_rect = |shapes: &[egui::epaint::ClippedShape]| -> Option<egui::Rect> {
+        let color = egui::Color32::from_rgb(0x7c, 0x5c, 0xff);
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) if r.fill == color && r.rect.width() <= 2.5 => Some(r.rect),
+            _ => None,
+        })
+    };
+    let before_shapes = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let before_pos = find_text_pos(&before_shapes).expect("回车前应画出首段文字");
+    let before_caret = caret_rect(&before_shapes).expect("编辑态应画出自定义光标");
+    assert!(
+        (before_caret.height() - theme.blank_edit_height()).abs() <= 1.0,
+        "自定义光标高度应与正文实际行高一致：caret={:?} 行高={}",
+        before_caret,
+        theme.blank_edit_height()
+    );
+
+    let enter = vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }];
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        enter,
+    );
+    for _ in 0..3 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    let after_shapes = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let after_pos = find_text_pos(&after_shapes).expect("回车后首段文字仍应画出");
+    assert!(
+        (after_pos - before_pos).length() < 0.5,
+        "回车后上方文字不应跳动：before={before_pos:?} after={after_pos:?}"
+    );
+    let blank_rect = state
+        .last_block_rects
+        .iter()
+        .find(|(i, ..)| *i == 1)
+        .map(|(_, (l, t, r, b))| egui::Rect::from_min_max(egui::pos2(*l, *t), egui::pos2(*r, *b)))
+        .expect("回车后应产生空行块");
+    assert!(
+        (blank_rect.height() - crate::render::BLANK_ROW_HEIGHT).abs() <= 1.0,
+        "空行编辑态排版高度应保持紧凑，不能把下方内容顶下去：rect={blank_rect:?}"
+    );
+    let after_caret = caret_rect(&after_shapes).expect("空行编辑态也应画出自定义光标");
+    assert!(
+        (after_caret.height() - theme.blank_edit_height()).abs() <= 1.0,
+        "空行光标也应与正文实际行高一致：caret={:?} 行高={}",
+        after_caret,
+        theme.blank_edit_height()
+    );
+}
+
+/// 回归：空行上落字时，光标保持在原位置、不先往下滑一截。
+/// 空行激活态必须按一整行正文高度排版，并且块顶位置不随 Blank→Paragraph 改变。
+#[test]
+fn typing_on_blank_line_keeps_caret_position() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    let mut doc = Document::new("普通正文文字", None);
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.focus_req = Some(0);
+    for _ in 0..4 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    state.last_cursor = "普通正文文字".chars().count();
+    let enter = vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }];
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        enter,
+    );
+    for _ in 0..2 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    let caret_rect = |shapes: &[egui::epaint::ClippedShape]| -> Option<egui::Rect> {
+        let color = egui::Color32::from_rgb(0x7c, 0x5c, 0xff);
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) if r.fill == color && r.rect.width() <= 2.5 => Some(r.rect),
+            _ => None,
+        })
+    };
+    let before_shapes = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let before = caret_rect(&before_shapes).expect("空行上应显示自定义光标");
+    // 落字前空行与普通段落同高：光标已经位于整行行高的垂直中心。
+    let blank_top = state
+        .last_block_rects
+        .iter()
+        .find(|(i, _)| *i == 1)
+        .map(|(_, r)| r.1)
+        .expect("应有空行块");
+    assert!(
+        (before.center().y - (blank_top + theme.blank_edit_height() * 0.5)).abs() <= 1.5,
+        "空行光标应位于整行行高中心：caret={before:?} block_top={blank_top}"
+    );
+    state.last_cursor = 0;
+    let text = vec![egui::Event::Text("字".into())];
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        text,
+    );
+    let after_shapes = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let after = caret_rect(&after_shapes).expect("落字后应显示自定义光标");
+    assert_eq!(doc.source(), "普通正文文字\n字");
+    assert!(
+        (after.center().y - before.center().y).abs() <= 1.0,
+        "空行落字后光标不应往下滑：before={before:?} after={after:?}"
+    );
+    let after_block_top = state
+        .last_block_rects
+        .iter()
+        .find(|(i, _)| *i == 1)
+        .map(|(_, r)| r.1)
+        .expect("应有新段落块");
+    assert!(
+        (after_block_top - blank_top).abs() <= 1.0,
+        "空行变成段落时块顶不应移位：blank_top={blank_top} after_top={after_block_top}"
+    );
+}
+
+/// 回归：空行小圆点处的光标必须真的可见且会闪烁（不能像之前那样被
+/// TextEdit 内框裁成 0 宽/半截而整帧消失）。
+#[test]
+fn blank_line_caret_is_visible_and_blinks() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    let mut doc = Document::new("普通正文文字", None);
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.focus_req = Some(0);
+    for _ in 0..4 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    state.last_cursor = "普通正文文字".chars().count();
+    let enter = vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }];
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        enter,
+    );
+    let color = egui::Color32::from_rgb(0x7c, 0x5c, 0xff);
+    let mut seen_on = false;
+    let mut seen_off = false;
+    let mut visible_width = 0.0f32;
+    let mut visible_height = 0.0f32;
+    for _ in 0..80 {
+        let shapes = run_editor_frame_shapes(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+        let found = shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) if r.fill == color && r.rect.width() <= 2.5 => {
+                Some((r.rect, cs.clip_rect))
+            }
+            _ => None,
+        });
+        if let Some((rect, clip)) = found {
+            seen_on = true;
+            let clipped = rect.intersect(clip);
+            visible_width = visible_width.max(clipped.width());
+            visible_height = visible_height.max(clipped.height());
+        } else {
+            seen_off = true;
+        }
+    }
+    assert!(seen_on, "空行上应出现光标（不能整帧被裁掉）");
+    assert!(seen_off, "空行光标应会闪烁，不能常亮不灭");
+    assert!(
+        visible_width >= 1.5,
+        "空行光标不能被裁剪成看不见的细线：visible_width={visible_width}"
+    );
+    assert!(
+        visible_height >= theme.blank_edit_height() - 1.0,
+        "空行光标不能被裁短：visible_height={visible_height}, 行高={}",
+        theme.blank_edit_height()
+    );
+}

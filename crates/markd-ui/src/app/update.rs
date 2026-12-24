@@ -155,7 +155,7 @@ impl eframe::App for MarkdApp {
         }
         // 主界面只保留新建/打开、搜索和最近文档：工具条只在编辑态出现。
         if self.config.show_toolbar && !self.home && !self.fullscreen {
-            // 展开时 TOOLBAR_HEIGHT（122pt）：上半 46pt 选项卡，下半放功能胶囊，中间横线在 toolbar() 里画；
+            // 展开时 TOOLBAR_HEIGHT（122pt）：上半 42pt 选项卡，下半放功能胶囊，中间横线在 toolbar() 里画；
             // 折叠时只剩 TOOLBAR_RESERVED_HEIGHT 选项卡行（选项卡行最右侧的 chevron 切换）。
             let toolbar_h = if self.toolbar_collapsed {
                 TOOLBAR_RESERVED_HEIGHT
@@ -172,7 +172,7 @@ impl eframe::App for MarkdApp {
             let toolbar_frame = egui::Frame::side_top_panel(&root_ui.style())
                 .fill(toolbar_pal.card)
                 .corner_radius(egui::CornerRadius::same(8))
-                // 上下内/外留白都压到 0：工具条固定高度 132pt 原样落入卡片，
+                // 上下内/外留白都压到 0：工具条固定高度 122pt 原样落入卡片，
                 // 卡片下缘才不会越过工具条面板高度、与主编辑区顶边重叠。
                 .inner_margin(egui::Margin {
                     left: 8,
@@ -192,11 +192,14 @@ impl eframe::App for MarkdApp {
                 .frame(toolbar_frame)
                 .show(&mut *root_ui, |ui| self.toolbar(ui, &ctx2));
             let toolbar_rect = toolbar_panel.response.rect;
-            root_ui.painter().rect_stroke(
+            // 外框改用像素对齐的实心圆角环带：epaint 的 rect_stroke 会在 1pt 线两侧
+            // 羽化出半透明灰边，工具条边界看起来发虚；环带只靠 MSAA 抗锯齿，边缘利落。
+            super::paint::paint_crisp_rounded_stroke(
+                root_ui.painter(),
                 toolbar_rect,
-                egui::CornerRadius::same(8),
-                egui::Stroke::new(1.0, toolbar_pal.card_border),
-                egui::StrokeKind::Inside,
+                8,
+                1.0,
+                toolbar_pal.card_border,
             );
         }
         let fullscreen = self.fullscreen;
@@ -454,12 +457,26 @@ impl eframe::App for MarkdApp {
                 if self.config.show_jump_to_end && self.jump_buttons.end_active() {
                     guard = Some(guard.map_or(reserve_end, |g| g.union(reserve_end)));
                 }
-                for r in [self.selbar.last_bar_rect, self.selbar.last_pal_rect].into_iter().flatten() {
+                for r in [self.selbar.last_bar_rect, self.selbar.last_pal_rect]
+                    .into_iter()
+                    .flatten()
+                {
                     guard = Some(guard.map_or(r, |g| g.union(r)));
                 }
                 self.editor.pointer_guard = guard;
                 self.editor.table_bar_hidden = !self.config.table_quick_bar;
                 self.editor.table_tab_nav_off = !self.config.table_tab_nav;
+                crate::render::set_table_display(
+                    &ctx,
+                    crate::render::TableDisplayConfig {
+                        zebra: self.config.table_zebra,
+                        border: self.config.table_border,
+                        smart_width: self.config.table_smart_width,
+                        freeze_header: self.config.table_freeze_header,
+                        partial_display: self.config.table_partial_display,
+                        partial_rows: self.config.table_partial_rows.max(1),
+                    },
+                );
                 self.editor.code_wrap = self.config.code_wrap;
                 self.editor.blank_marker_hidden = !self.config.show_blank_line_marker;
                 let ev = editor::show_editor(
@@ -590,6 +607,44 @@ impl eframe::App for MarkdApp {
                 Action::BookmarkClick(id) => {
                     self.open_bookmark_dialog(Some(id));
                 }
+                Action::BookmarkContextMenu(id, pos) => {
+                    // 书签自己的右键菜单优先：清掉编辑区/图片/大纲本帧可能
+                    // 同时记录的菜单，避免叠出两层。
+                    self.editor.context_menu = None;
+                    self.image_ctx_menu = None;
+                    self.outline_ctx_menu = None;
+                    self.ctx_menu = None;
+                    self.toc_ctx_menu = None;
+                    self.table_ctx_menu = None;
+                    self.bookmark_ctx_menu = Some((id, pos));
+                }
+                Action::TocContextMenu(idx, pos) => {
+                    // 目录卡片右键菜单：清掉其它菜单，避免同一帧叠出多层。
+                    self.editor.context_menu = None;
+                    self.image_ctx_menu = None;
+                    self.outline_ctx_menu = None;
+                    self.ctx_menu = None;
+                    self.bookmark_ctx_menu = None;
+                    self.table_ctx_menu = None;
+                    self.toc_ctx_menu = Some((idx, pos));
+                }
+                Action::TableContextMenu(bi, ri, ci, pos) => {
+                    // 表格单元格右键：清掉其它菜单，打开表格专用菜单。
+                    self.editor.context_menu = None;
+                    self.image_ctx_menu = None;
+                    self.outline_ctx_menu = None;
+                    self.ctx_menu = None;
+                    self.bookmark_ctx_menu = None;
+                    self.toc_ctx_menu = None;
+                    self.table_ctx_menu = Some((bi, ri, ci, pos));
+                    let frame = ctx.cumulative_frame_nr();
+                    ctx.memory_mut(|m| {
+                        m.data.insert_temp(
+                            egui::Id::unique("table_ctx_open_frame"),
+                            frame,
+                        );
+                    });
+                }
                 Action::CommentClick(id) => {
                     self.open_comment_manager_for(id);
                 }
@@ -624,45 +679,15 @@ impl eframe::App for MarkdApp {
                     });
                 }
                 Action::TableOp(i, op) => {
-                    // 渲染态的结构操作也要更新聚焦请求：否则下次进入编辑态时
-                    // table_focus 还指着已经不存在的行/列，光标无处可落。
-                    let (rows_before, cols_before) = match self.doc.blocks.get(i) {
-                        Some(crate::ast::Block::Table { head, rows, .. }) => (
-                            1 + rows.len(),
-                            head.len()
-                                .max(rows.iter().map(|r| r.len()).max().unwrap_or(0)),
-                        ),
-                        _ => (0, 0),
-                    };
-                    let changed = match op {
-                        editor::TableOp::InsertRow(_) | editor::TableOp::InsertCol(_) => {
-                            rows_before > 0
-                        }
-                        editor::TableOp::DeleteRow(r) => r >= 1 && rows_before > 1,
-                        editor::TableOp::DeleteCol(c) => cols_before > 1 && c < cols_before,
-                        _ => false,
-                    };
-                    let rows_after = if matches!(op, editor::TableOp::DeleteRow(_)) {
-                        rows_before.saturating_sub(1)
-                    } else {
-                        rows_before + usize::from(matches!(op, editor::TableOp::InsertRow(_)))
-                    };
-                    let cols_after = if matches!(op, editor::TableOp::DeleteCol(_)) {
-                        cols_before.saturating_sub(1)
-                    } else {
-                        cols_before + usize::from(matches!(op, editor::TableOp::InsertCol(_)))
-                    };
-                    editor::apply_table_op(&mut self.doc, i, op);
-                    if changed {
-                        editor::focus_after_table_op(
-                            &mut self.editor,
-                            i,
-                            op,
-                            rows_after,
-                            cols_after,
-                        );
-                    }
-                    self.on_changed();
+                    let origin = self
+                        .editor
+                        .table_cell
+                        .filter(|(b, _, _, _)| *b == i)
+                        .map(|(_, r, c, _)| (r, c));
+                    self.apply_table_operation(&ctx, i, op, origin);
+                }
+                Action::TableOpAt(i, row, col, op) => {
+                    self.apply_table_operation(&ctx, i, op, Some((row, col)));
                 }
                 Action::EditMindMap(i) => {
                     // 渲染块右上「编辑」：打开画布编辑器，确认后原地替换这个块。
@@ -683,10 +708,11 @@ impl eframe::App for MarkdApp {
                 Action::LiveTableSource(i, src) => {
                     if matches!(
                         self.doc.blocks.get(i),
-                        Some(crate::ast::Block::Diagram {
-                            kind: crate::ast::DiagramKind::LiveTable,
-                            ..
-                        })
+                        Some(crate::ast::Block::LiveTable { .. })
+                            | Some(crate::ast::Block::Diagram {
+                                kind: crate::ast::DiagramKind::LiveTable,
+                                ..
+                            })
                     ) {
                         self.doc.record();
                         self.doc.edit_block(i, &src);
@@ -739,6 +765,8 @@ impl eframe::App for MarkdApp {
                 Action::OpenTableSettings => {
                     self.settings.open_table_settings(&ctx);
                 }
+                Action::TableExportCsv(i) => self.export_table_csv(i, &ctx),
+                Action::TableImportCsv(i) => self.import_table_csv(i, &ctx),
                 // 跨块拖选已在 show_editor 帧末聚合进 cross_sel，不会到达这里
                 Action::CrossDrag(..) => {}
                 // 按下点的字符格同样在帧末聚合进 press_hit，不会到达这里
@@ -892,6 +920,7 @@ impl eframe::App for MarkdApp {
                 Action::ImageContextMenu(url, pos) => {
                     // 图片自己的右键优先：编辑区本帧也会记录右键位置，清掉它避免两个菜单叠加。
                     self.editor.context_menu = None;
+                    self.table_ctx_menu = None;
                     self.image_ctx_menu = Some((url, pos));
                 }
                 Action::ResizeImage(bi, no, width) => {
@@ -910,6 +939,12 @@ impl eframe::App for MarkdApp {
         // 编辑区空白处的右键菜单：位置由编辑器在检测到空白右键时记录，
         // 这里统一绘制并分发菜单动作。
         self.editor_context_menu(&ctx);
+        // 表格单元格右键菜单（插入行列 / 清空 / 对齐），与其它菜单互斥。
+        self.table_context_menu(&ctx);
+        // 正文书签标记的右键菜单（管理 / 删除），与编辑区菜单互斥。
+        self.bookmark_context_menu(&ctx);
+        // 目录卡片的右键菜单（折叠 / 展开全部 / 删除），同样与其它菜单互斥。
+        self.toc_context_menu(&ctx);
 
         if std::env::var("MARKD_TRACE_FOCUS").is_ok() {
             eprintln!(

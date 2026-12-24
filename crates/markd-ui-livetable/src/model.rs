@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 
 pub const LT_LIMIT: usize = 5;
 
@@ -23,63 +24,63 @@ pub fn all_templates() -> Vec<TemplateMeta> {
             cat: "custom",
             unit: "行",
             desc: "自定义表头字段与类型，支持文本、浮点数、日期、布尔与计算列。",
-            tags: "自定义 字段 计算列 表格",
+            tags: "自定义 表格 字段 表头 类型 字符串 浮点数 日期 布尔 计算列 公式 求和 均值 预算 订单 学习",
         },
         TemplateMeta {
             id: "task",
             name: "任务追踪",
             cat: "eff",
             unit: "条",
-            desc: "任务、负责人、工时与状态一表掌控，优先级与完成率实时汇总。",
-            tags: "任务 项目 工时 优先级 状态",
+            desc: "把任务拆成可执行项，工时、优先级与完成进度一屏掌握。",
+            tags: "任务 工时 优先级 进度 项目 待办 完成率 协作",
         },
         TemplateMeta {
             id: "fin",
             name: "记账",
             cat: "life",
             unit: "笔",
-            desc: "按日期记录收支分类与备注，分类占比、笔均与总额自动统计。",
-            tags: "记账 支出 分类 金额 预算",
+            desc: "按月份与分类查看支出结构，金额、占比和明细即时联动。",
+            tags: "记账 账单 支出 分类 金额 预算 消费 餐饮 交通 居住",
         },
         TemplateMeta {
             id: "fit",
             name: "打卡",
             cat: "life",
             unit: "项",
-            desc: "每日打卡项、时长与完成状态，连续打卡天数与节奏图实时生成。",
-            tags: "打卡 习惯 时长 连续",
+            desc: "记录每天的小习惯，点击复选框即可切换完成情况。",
+            tags: "打卡 习惯 运动 阅读 冥想 连续 完成率 日常",
         },
         TemplateMeta {
             id: "wl",
             name: "清单",
             cat: "eff",
             unit: "部",
-            desc: "想看的电影、在追的剧集与评分，类型偏好与平均分一目了然。",
-            tags: "片单 电影 剧集 评分 状态",
+            desc: "电影、剧集、书籍与教程，统一管理想看、在看与已看完。",
+            tags: "清单 片单 书单 电影 书籍 电视剧 教程 想看 在看 已看完",
         },
         TemplateMeta {
             id: "dev",
             name: "设备监控",
             cat: "dev",
             unit: "台",
-            desc: "设备 IP、在线状态与 CPU / 内存负载，异常离线设备一眼识别。",
-            tags: "设备 监控 服务器 CPU 内存",
+            desc: "查看服务器状态与资源占用，可刷新负载观察数据变化。",
+            tags: "设备 监控 服务器 CPU 内存 在线 离线 维护 运维 集群",
         },
         TemplateMeta {
             id: "cfg",
             name: "配置速查",
             cat: "dev",
             unit: "项",
-            desc: "集中管理常用配置项默认值、说明与开关状态，按类型统计。",
-            tags: "配置 参数 默认值 速查",
+            desc: "整理框架与中间件的配置项：默认值、默认开关与说明一屏速查。",
+            tags: "配置 参数 属性 默认值 默认开启 开关 布尔 true false 说明 MySQL Spring Boot Java JVM 框架 中间件 速查",
         },
         TemplateMeta {
             id: "rct",
             name: "菜谱换算",
             cat: "life",
             unit: "种",
-            desc: "食材基础用量按份数自动换算，食材构成与等效克重占比图即时更新。",
-            tags: "菜谱 食材 换算 份数",
+            desc: "食材用量随用餐人数自动换算，调整人数后立即更新。",
+            tags: "菜谱 换算 食材 用量 人数 烘焙 做饭 厨房",
         },
     ]
 }
@@ -121,6 +122,10 @@ pub struct TableSpec {
     pub extra_fields: Vec<ExtraField>,
     #[serde(default)]
     pub rows: Vec<Map<String, Value>>,
+    /// 单元格公式覆盖：`行 id + "." + 字段 key` → 公式原文（不含前导 `=`）。
+    /// 供 Markdown 表格源码无损回写，旧 JSON 活表没有该字段时为空。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cell_formulas: BTreeMap<String, String>,
 }
 
 fn default_servings() -> f32 {
@@ -136,6 +141,7 @@ impl Default for TableSpec {
             columns: Vec::new(),
             extra_fields: Vec::new(),
             rows: Vec::new(),
+            cell_formulas: BTreeMap::new(),
         }
     }
 }
@@ -149,9 +155,31 @@ impl TableSpec {
         serde_json::to_string(self).unwrap_or_else(|_| "{}".into())
     }
 
-    /// 文档围栏源码（不含围栏本身，Document::edit_block 接收整块源码）。
+    /// 解析文档里的活表源码：新形态是 GFM 表格 + 紧随的 `^ live-table` 行；
+    /// 旧形态 ```` ```livetable ```` JSON 围栏仍兼容读取。
+    pub fn parse_document(src: &str) -> Option<Self> {
+        let t = src.trim();
+        if t.starts_with("```") {
+            let body = t
+                .lines()
+                .skip(1)
+                .take_while(|l| !l.trim_start().starts_with("```"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Self::from_json(&body);
+        }
+        crate::live::LiveTableBlock::from_markdown(t).map(|b| b.to_spec())
+    }
+
+    /// 文档落盘源码：标准 GFM 表格 + 紧随其后的 `^ live-table` 元数据行。
+    /// 源码模式下可直接阅读与编辑，不再把内部 JSON 暴露给用户。
+    pub fn to_document(&self) -> String {
+        crate::live::LiveTableBlock::from_spec(self).to_markdown()
+    }
+
+    /// 旧接口兼容：返回当前推荐的 Markdown 文档源码。
     pub fn to_fence(&self) -> String {
-        format!("```livetable\n{}\n```", self.to_json())
+        self.to_document()
     }
 
     pub fn display_title(&self) -> String {
@@ -175,6 +203,7 @@ impl TableSpec {
             columns: Vec::new(),
             extra_fields: Vec::new(),
             rows: seed_rows(id),
+            cell_formulas: BTreeMap::new(),
         };
         if id == "cus" {
             spec.columns = preset_columns("budget");

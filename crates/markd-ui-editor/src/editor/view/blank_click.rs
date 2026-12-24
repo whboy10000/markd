@@ -34,6 +34,9 @@ pub(in crate::editor) fn detect_blank_hit(
     // 悬浮层（角落跳转按钮）覆盖的区域：几何判定要避开，避免「点按钮」同时被当成点正文空白。
     let guard = state.pointer_guard;
     let on_guard = |p: egui::Pos2| guard.is_some_and(|g| g.contains(p));
+    // 块拖拽层正在占用指针（按手柄 / 拖动 / 松手落点这一帧）：空白点击与
+    // 空白右键都不应触发，否则松手瞬间会把光标甩到拖动中的块上或弹出菜单。
+    let block_drag_guard = state.block_drag.blocks_pointer(pointer);
     let bar_zone = if vbar && scrollbar_alpha > 0.0 {
         scroll_bar_zone(ui, scroll_inner)
     } else {
@@ -42,6 +45,7 @@ pub(in crate::editor) fn detect_blank_hit(
     let blank_pos = pointer.filter(|p| {
         ui.max_rect().contains(*p)
             && !on_guard(*p)
+            && !block_drag_guard
             && !bar_zone.contains(*p)
             && !block_rects.iter().any(|(_, r)| r.contains(*p))
             && ctx
@@ -54,6 +58,7 @@ pub(in crate::editor) fn detect_blank_hit(
         .filter(|p| {
             ui.max_rect().contains(*p)
                 && !on_guard(*p)
+                && !block_drag_guard
                 && !bar_zone.contains(*p)
                 && ctx
                     .layer_id_at(*p)
@@ -74,13 +79,15 @@ pub(in crate::editor) fn detect_blank_hit(
     // bg 是整块编辑区的兜底热区：点在代码块功能栏/分隔线/列表圆点等块内留白时，
     // 没有具体控件消费点击，bg 就会命中。这类点击必须排除，否则会被当成
     // 「点空白」把光标甩到文档末尾（用户反馈的「代码块里没法写代码」）。
-    let bg_blank =
-        bg.clicked() && pointer.is_none_or(|p| !block_rects.iter().any(|(_, r)| r.contains(p)));
+    let bg_blank = bg.clicked()
+        && !block_drag_guard
+        && pointer.is_none_or(|p| !block_rects.iter().any(|(_, r)| r.contains(p)));
     let blank_clicked =
         (primary_clicked && (blank_pos.is_some() || blank_block_pos.is_some())) || bg_blank;
     let right_click_pos = pointer.filter(|p| {
         (ui.max_rect().contains(*p) || ui.clip_rect().contains(*p))
             && !on_guard(*p)
+            && !block_drag_guard
             && !bar_zone.contains(*p)
             && ctx
                 .layer_id_at(*p)

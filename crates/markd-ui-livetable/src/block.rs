@@ -26,7 +26,7 @@ pub struct BlockOutcome {
 
 #[derive(Clone)]
 struct BlockState {
-    json: String,
+    source: String,
     spec: TableSpec,
     search: String,
     filter: String,
@@ -35,10 +35,10 @@ struct BlockState {
 
 impl BlockState {
     fn new(code: &str) -> Self {
-        let spec =
-            TableSpec::from_json(code).unwrap_or_else(|| TableSpec::new_from_template("task"));
+        let spec = TableSpec::parse_document(code)
+            .unwrap_or_else(|| TableSpec::new_from_template("task"));
         Self {
-            json: code.trim().to_string(),
+            source: code.trim().to_string(),
             spec,
             search: String::new(),
             filter: String::new(),
@@ -61,7 +61,7 @@ pub fn render_block(ui: &mut egui::Ui, theme: &Theme, idx: usize, code: &str) ->
         .data_mut(|d| d.get_temp::<BlockState>(temp_id))
         .unwrap_or_else(|| BlockState::new(code));
     // 外部源码变了（撤销 / 重新打开）：以文档为准重建。
-    if st.json != code.trim() {
+    if st.source != code.trim() {
         st = BlockState::new(code);
     }
 
@@ -403,7 +403,10 @@ pub fn render_block(ui: &mut egui::Ui, theme: &Theme, idx: usize, code: &str) ->
         });
 
     let source = if dirty {
-        Some(st.spec.to_fence())
+        let src = st.spec.to_document();
+        // 提前对齐本地源码快照：文档回写后下一帧 code 与它一致，不会重建状态丢焦点。
+        st.source = src.clone();
+        Some(src)
     } else {
         None
     };

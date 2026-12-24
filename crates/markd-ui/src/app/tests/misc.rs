@@ -49,6 +49,75 @@ fn paragraph_menu_exposes_video_command() {
     assert_eq!(Command::Attachment.label(), "插入文件（PDF/Word/Excel…）");
 }
 
+/// 段首点「换行」不能把原段落切成非活动块（用户反馈「光标在段落首行点换行，段落会闪一下」）：
+/// `\n原文` 会被解析成「空块 + 段落」，活动块 / 焦点必须跟着原段落一起挪到下一块，
+/// 段落全程保持编辑态，光标落在原文字的行首；后续继续打字也不能再跳回空块。
+#[test]
+fn line_break_at_paragraph_start_keeps_paragraph_active() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("第一段文字", None);
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Insert;
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    // 真实点进第一字的左半边，把光标落成段首（位置 0）。
+    let caret_pos = point_in_char(&shapes, "第一段文字", EDITOR_TOP, 0, 0.2);
+    for ev in [
+        vec![egui::Event::PointerMoved(caret_pos)],
+        vec![pointer_button(caret_pos, true)],
+        vec![pointer_button(caret_pos, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    assert_eq!(app.editor.last_cursor, 0, "点击首字左半边应把光标落到段首");
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = label_pos_for_test(&shapes, "换行");
+    for ev in [
+        vec![egui::Event::PointerMoved(p)],
+        vec![pointer_button(p, true)],
+        vec![pointer_button(p, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    assert_eq!(app.doc.source(), "\n第一段文字", "段首换行应在段首插空行");
+    assert_eq!(app.doc.blocks.len(), 2, "空行 + 原段落，结构应为两块");
+    assert_eq!(
+        app.editor.active, 1,
+        "活动块必须是原段落而不是上方空块，否则段落会闪成渲染态"
+    );
+    assert_eq!(app.editor.last_cursor, 0, "光标应落在原文字的行首");
+
+    // 原段落位置在稳定帧之间不能上下跳，且活动块不能漂回空块。
+    let mut text_ys = Vec::new();
+    for _ in 0..4 {
+        let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        let y = body_text_center(&shapes, "第一段文字")
+            .expect("段首换行后原段落仍应可见")
+            .y;
+        text_ys.push(y);
+        assert_eq!(app.editor.active, 1, "稳定帧里活动块不能漂回上方空块");
+    }
+    assert!(
+        text_ys.windows(2).all(|w| (w[0] - w[1]).abs() < 0.5),
+        "段首换行后段落位置不能来回跳动：{text_ys:?}"
+    );
+
+    // 继续在行首打字：应写进原段落开头，块结构与活动块保持稳定。
+    run_real_frame_ext(&ctx, &mut app, &mut frame, vec![egui::Event::Text("新".into())]);
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(app.doc.source(), "\n新第一段文字");
+    assert_eq!(app.editor.active, 1, "继续打字不能把活动块甩回空块");
+}
+
 /// 段落里点「换行」：绘制出的 galley 必须真的断成两行（用户报「标题能换、段落不能」）。
 #[test]
 fn paragraph_line_break_shows_two_visual_lines() {

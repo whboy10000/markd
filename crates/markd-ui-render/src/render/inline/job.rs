@@ -393,9 +393,11 @@ pub fn append_inline(
             }
         }
         Inline::Wiki(raw) => {
-            // 标签：默认只显示彩色圆角标签（`[[ ]]` 与颜色后缀都藏起来），
-            // 圆角底色由 `tag_bg_shapes` 按 section 标记叠画在文字下层。
+            // 井号标签：显示 `#` + 内容（颜色后缀藏起来），圆角底色由
+            // `tag_bg_shapes` 按 section 标记叠画在文字下层。
             let (content, spec) = crate::ast::wiki_parts(raw);
+            let hf = tag_hash_format(theme, size, color, spec);
+            job.append("#", 0.0, hf);
             let f = tag_text_format(theme, size, color, spec);
             job.append(content, 0.0, f);
         }
@@ -823,6 +825,15 @@ pub fn inline_job(
         }
     };
 
+    // 预扫描井号标签（`#内容{颜色}`），编辑态与渲染态一样始终显示为胶囊。
+    let wiki_spans = crate::ast::wiki_spans(&chars);
+    let mut wiki_at = vec![usize::MAX; chars.len()];
+    for (idx, sp) in wiki_spans.iter().enumerate() {
+        if let Some(slot) = wiki_at.get_mut(sp.open) {
+            *slot = idx;
+        }
+    }
+
     let mut i = 0usize;
     let mut bold = false;
     let mut italic = false;
@@ -1038,38 +1049,27 @@ pub fn inline_job(
             i += 2;
             continue;
         }
-        // 行内标签 `[[内容]]` / `[[内容|blue]]`：
-        // 光标不在标签上时只显示内容（彩色圆角胶囊，括号与颜色后缀用透明标记隐藏）；
-        // 光标落在标签范围内（含紧邻两侧）时露出整段源码（部分源码模式）。
-        if c == '['
+        // 行内井号标签 `#内容` / `#内容{blue}`：
+        // 始终显示为 `#` + 内容（彩色圆角胶囊），颜色后缀 `{…}` 用透明标记隐藏；
+        // 和参考页一致，光标落在标签内时胶囊样式也不拆开。
+        if c == '#'
             && !code
-            && chars.get(i + 1) == Some(&'[')
-            && let Some(rel) = chars[i + 2..].windows(2).position(|w| w == [']', ']'])
+            && let Some(&idx) = wiki_at.get(i)
+            && idx != usize::MAX
         {
-            let close = i + 2 + rel;
-            let end = close + 1;
-            let inner: String = chars[i + 2..close].iter().collect();
-            let (content, spec) = crate::ast::wiki_parts(&inner);
-            let content_len = content.chars().count();
-            let content_end = i + 2 + content_len;
-            let revealed = cursor.is_some_and(|cur| cur >= i && cur <= end + 1);
-            if revealed {
-                let plain = fmt_now(code, italic, bold, strike, highlight, underline);
-                for k in i..=end {
-                    push(&mut job, chars[k], &plain);
-                }
-            } else {
-                push(&mut job, chars[i], &marker);
-                push(&mut job, chars[i + 1], &marker);
-                let tf = tag_text_format(theme, size, color, spec);
-                for k in i + 2..content_end {
-                    push(&mut job, chars[k], &tf);
-                }
-                for k in content_end..=end {
-                    push(&mut job, chars[k], &marker);
-                }
+            let sp = wiki_spans[idx];
+            let raw: String = chars[sp.content_start..sp.end].iter().collect();
+            let (_, spec) = crate::ast::wiki_parts(&raw);
+            let hf = tag_hash_format(theme, size, color, spec);
+            push(&mut job, '#', &hf);
+            let tf = tag_text_format(theme, size, color, spec);
+            for k in sp.content_start..sp.content_end {
+                push(&mut job, chars[k], &tf);
             }
-            i = end + 1;
+            for k in sp.content_end..sp.end {
+                push(&mut job, chars[k], &marker);
+            }
+            i = sp.end;
             continue;
         }
         if c == '[' {

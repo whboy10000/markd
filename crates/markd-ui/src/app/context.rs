@@ -31,7 +31,488 @@ enum ContextAction {
     ParagraphBelow,
 }
 
+#[derive(Clone, Copy)]
+enum TableMenuChoice {
+    Op(editor::TableOp),
+    DeleteTable,
+}
+
+#[derive(Clone, Copy)]
+enum TblGlyph {
+    Plus,
+    Minus,
+    Clear,
+    Align,
+    Trash,
+}
+
 impl MarkdApp {
+    /// 统一的表格操作入口：同时兼容活动表格草稿与静止态文档块。
+    /// 右键菜单、悬浮加号和工具条都走这里，避免两套状态不同步。
+    pub(super) fn apply_table_operation(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+        op: editor::TableOp,
+        origin: Option<(usize, usize)>,
+    ) {
+        let changed =
+            editor::apply_table_op_live(&mut self.editor, &mut self.doc, idx, op, origin);
+        if !changed {
+            return;
+        }
+        let focus_op = matches!(
+            op,
+            editor::TableOp::InsertRow(_)
+                | editor::TableOp::InsertCol(_)
+                | editor::TableOp::DeleteRow(_)
+                | editor::TableOp::DeleteCol(_)
+                | editor::TableOp::ClearCell(..)
+        );
+        if focus_op
+            && let Some((fr, fc)) = self.editor.table_focus
+        {
+            ctx.memory_mut(|m| {
+                m.data.insert_temp(
+                    egui::Id::unique(("table_cell_ref", idx)),
+                    (fr, fc),
+                )
+            });
+            if let Some(Block::Table { rows, .. }) = self.doc.blocks.get(idx) {
+                let visible = crate::render::table_visible_data_rows(ctx, idx, rows.len());
+                if fr > visible {
+                    crate::render::set_table_rows_expanded(ctx, idx, true);
+                }
+            }
+        }
+        self.on_changed();
+        ctx.request_repaint();
+    }
+
+    /// 表格单元格右键菜单：插入/删除行列、清空单元格、设置对齐方式、删除表格。
+    /// 视觉与书签/目录右键菜单保持同一套紫色主题语言。
+    pub(super) fn table_context_menu(&mut self, ctx: &egui::Context) {
+        if self.home {
+            self.table_ctx_menu = None;
+            return;
+        }
+        let Some((block, row, col, pos)) = self.table_ctx_menu else {
+            return;
+        };
+        // 其它专用菜单新开时让位；通用编辑区菜单会先清掉本菜单。
+        if self.editor.context_menu.is_some()
+            || self.image_ctx_menu.is_some()
+            || self.bookmark_ctx_menu.is_some()
+            || self.toc_ctx_menu.is_some()
+        {
+            self.table_ctx_menu = None;
+            return;
+        }
+        let Some(Block::Table {
+            head,
+            rows,
+            align,
+            ..
+        }) = self.doc.blocks.get(block)
+        else {
+            self.table_ctx_menu = None;
+            return;
+        };
+        let total_rows = 1 + rows.len();
+        let cols = head
+            .len()
+            .max(rows.iter().map(|r| r.len()).max().unwrap_or(0))
+            .max(1);
+        if row >= total_rows || col >= cols {
+            self.table_ctx_menu = None;
+            return;
+        }
+        use crate::ast::Align;
+        let current_align = align.get(col).copied().unwrap_or(Align::Left);
+        let all_same_align = (0..cols)
+            .map(|c| align.get(c).copied().unwrap_or(Align::Left))
+            .all(|a| a == current_align);
+        let cell_empty = if row == 0 {
+            head.get(col)
+        } else {
+            rows.get(row - 1).and_then(|r| r.get(col))
+        }
+        .map(|c| crate::ast::inline_plain(c).trim().is_empty())
+        .unwrap_or(true);
+
+        let theme = self.theme.clone();
+        let dark = theme.kind.is_dark();
+        let accent = theme.accent;
+        let accent2 = theme.accent.lerp_to_gamma(theme.text, 0.18);
+        let soft = Color32::from_rgba_unmultiplied(
+            accent.r(),
+            accent.g(),
+            accent.b(),
+            if dark { 46 } else { 24 },
+        );
+        let soft_hover = Color32::from_rgba_unmultiplied(
+            accent.r(),
+            accent.g(),
+            accent.b(),
+            if dark { 72 } else { 42 },
+        );
+        let danger = if dark {
+            Color32::from_rgb(248, 113, 113)
+        } else {
+            Color32::from_rgb(220, 38, 38)
+        };
+        let danger_hover = Color32::from_rgba_unmultiplied(
+            danger.r(),
+            danger.g(),
+            danger.b(),
+            if dark { 42 } else { 24 },
+        );
+        let title = if row == 0 {
+            format!("表头 · 第 {} 列", col + 1)
+        } else {
+            format!("第 {} 行 · 第 {} 列", row + 1, col + 1)
+        };
+        let subtitle = format!("共 {total_rows} 行 {cols} 列 · 右键快捷操作");
+        let mut chosen: Option<TableMenuChoice> = None;
+
+        let area = egui::Area::new(Id::unique("table_ctx_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .constrain(true)
+            .show(ctx, |ui| {
+                egui::Frame::menu(ui.style())
+                    .fill(theme.panel)
+                    .stroke(Stroke::new(1.0, theme.border))
+                    .corner_radius(10.0)
+                    .inner_margin(6.0)
+                    .show(ui, |ui| {
+                        ui.set_width(236.0);
+                        ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+
+                        // 顶部摘要：紫色圆角表格图标 + 当前单元格位置。
+                        let (head_rect, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 48.0),
+                            Sense::hover(),
+                        );
+                        let icon = Rect::from_min_size(
+                            Pos2::new(head_rect.left() + 7.0, head_rect.center().y - 14.0),
+                            Vec2::splat(28.0),
+                        );
+                        ui.painter().rect_filled(
+                            icon,
+                            egui::CornerRadius::same(8),
+                            soft,
+                        );
+                        paint_table_grid_icon(
+                            ui.painter(),
+                            icon.shrink(6.5),
+                            accent2,
+                        );
+                        ui.painter().text(
+                            Pos2::new(icon.right() + 10.0, head_rect.top() + 16.0),
+                            Align2::LEFT_CENTER,
+                            &title,
+                            FontId::proportional(12.5),
+                            theme.text,
+                        );
+                        ui.painter().text(
+                            Pos2::new(icon.right() + 10.0, head_rect.top() + 33.0),
+                            Align2::LEFT_CENTER,
+                            &subtitle,
+                            FontId::proportional(10.5),
+                            theme.dim,
+                        );
+
+                        menu_separator(ui, &theme);
+
+                        let menu_row = |ui: &mut egui::Ui,
+                                        glyph: TblGlyph,
+                                        label: &str,
+                                        enabled: bool,
+                                        danger_row: bool,
+                                        arrow: bool|
+                         -> egui::Response {
+                            let (rect, resp) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), 29.0),
+                                Sense::click(),
+                            );
+                            let hovered = enabled && resp.hovered();
+                            if hovered {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    egui::CornerRadius::same(6),
+                                    if danger_row { danger_hover } else { soft_hover },
+                                );
+                                ui.painter().rect_filled(
+                                    Rect::from_min_size(
+                                        Pos2::new(rect.left() + 2.0, rect.top() + 6.5),
+                                        egui::vec2(2.0, 16.0),
+                                    ),
+                                    egui::CornerRadius::same(1),
+                                    if danger_row { danger } else { accent },
+                                );
+                            }
+                            let text_color = if danger_row {
+                                danger
+                            } else if !enabled {
+                                theme.dim.gamma_multiply(0.55)
+                            } else if hovered {
+                                accent2
+                            } else {
+                                theme.text
+                            };
+                            let icon_color = if danger_row {
+                                danger
+                            } else if !enabled {
+                                theme.dim.gamma_multiply(0.5)
+                            } else if hovered {
+                                accent
+                            } else {
+                                theme.dim
+                            };
+                            let ico = Rect::from_center_size(
+                                Pos2::new(rect.left() + 18.0, rect.center().y),
+                                Vec2::splat(14.0),
+                            );
+                            paint_table_menu_glyph(
+                                ui.painter(),
+                                ico,
+                                glyph,
+                                icon_color,
+                            );
+                            ui.painter().text(
+                                Pos2::new(rect.left() + 34.0, rect.center().y),
+                                Align2::LEFT_CENTER,
+                                label,
+                                FontId::proportional(13.0),
+                                text_color,
+                            );
+                            if arrow {
+                                ui.painter().text(
+                                    Pos2::new(rect.right() - 11.0, rect.center().y),
+                                    Align2::RIGHT_CENTER,
+                                    "›",
+                                    FontId::proportional(14.0),
+                                    if enabled { theme.dim } else { icon_color },
+                                );
+                            }
+                            if enabled && resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            resp
+                        };
+
+                        if row >= 1
+                            && menu_row(
+                                ui,
+                                TblGlyph::Plus,
+                                "在上方插入行",
+                                row >= 1,
+                                false,
+                                false,
+                            )
+                            .clicked()
+                        {
+                            chosen = Some(TableMenuChoice::Op(editor::TableOp::InsertRow(
+                                row - 1,
+                            )));
+                        }
+                        if menu_row(
+                            ui,
+                            TblGlyph::Plus,
+                            "在下方插入行",
+                            true,
+                            false,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            chosen =
+                                Some(TableMenuChoice::Op(editor::TableOp::InsertRow(row)));
+                        }
+                        if col >= 1
+                            && menu_row(
+                                ui,
+                                TblGlyph::Plus,
+                                "在左侧插入列",
+                                col >= 1,
+                                false,
+                                false,
+                            )
+                            .clicked()
+                        {
+                            chosen = Some(TableMenuChoice::Op(editor::TableOp::InsertCol(
+                                col - 1,
+                            )));
+                        }
+                        if menu_row(
+                            ui,
+                            TblGlyph::Plus,
+                            "在右侧插入列",
+                            true,
+                            false,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            chosen =
+                                Some(TableMenuChoice::Op(editor::TableOp::InsertCol(col)));
+                        }
+
+                        menu_separator(ui, &theme);
+
+                        if row >= 1
+                            && menu_row(
+                                ui,
+                                TblGlyph::Minus,
+                                "删除当前行",
+                                row >= 1,
+                                true,
+                                false,
+                            )
+                            .clicked()
+                        {
+                            chosen =
+                                Some(TableMenuChoice::Op(editor::TableOp::DeleteRow(row)));
+                        }
+                        if cols > 1
+                            && menu_row(
+                                ui,
+                                TblGlyph::Minus,
+                                "删除当前列",
+                                cols > 1,
+                                true,
+                                false,
+                            )
+                            .clicked()
+                        {
+                            chosen =
+                                Some(TableMenuChoice::Op(editor::TableOp::DeleteCol(col)));
+                        }
+                        if !cell_empty
+                            && menu_row(
+                                ui,
+                                TblGlyph::Clear,
+                                "清空单元格内容",
+                                !cell_empty,
+                                false,
+                                false,
+                            )
+                            .clicked()
+                        {
+                            chosen = Some(TableMenuChoice::Op(editor::TableOp::ClearCell(
+                                row, col,
+                            )));
+                        }
+
+                        menu_separator(ui, &theme);
+
+                        let align_resp = menu_row(
+                            ui,
+                            TblGlyph::Align,
+                            "设置对齐方式",
+                            true,
+                            false,
+                            true,
+                        );
+                        egui::Popup::menu(&align_resp)
+                            .style(menu_style(&theme))
+                            .show(|ui| {
+                                ui.set_min_width(164.0);
+                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
+                                let caption = |ui: &mut egui::Ui, text: &str| {
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        RichText::new(text)
+                                            .size(10.5)
+                                            .color(theme.dim),
+                                    );
+                                };
+                                caption(ui, "当前列");
+                                for (label, al) in [
+                                    ("左对齐", Align::Left),
+                                    ("居中", Align::Center),
+                                    ("右对齐", Align::Right),
+                                ] {
+                                    if menu_button_row(
+                                        ui,
+                                        label,
+                                        None,
+                                        current_align == al,
+                                        &theme,
+                                    ) {
+                                        chosen = Some(TableMenuChoice::Op(
+                                            editor::TableOp::SetAlignCol(col, al),
+                                        ));
+                                        ui.close();
+                                    }
+                                }
+                                menu_separator(ui, &theme);
+                                caption(ui, "整张表格");
+                                for (label, al) in [
+                                    ("整表左对齐", Align::Left),
+                                    ("整表居中", Align::Center),
+                                    ("整表右对齐", Align::Right),
+                                ] {
+                                    let checked = all_same_align && current_align == al;
+                                    if menu_button_row(ui, label, None, checked, &theme) {
+                                        chosen = Some(TableMenuChoice::Op(
+                                            editor::TableOp::SetAlign(al),
+                                        ));
+                                        ui.close();
+                                    }
+                                }
+                            });
+
+                        menu_separator(ui, &theme);
+
+                        if menu_row(
+                            ui,
+                            TblGlyph::Trash,
+                            "删除表格",
+                            true,
+                            true,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            chosen = Some(TableMenuChoice::DeleteTable);
+                        }
+                    });
+            });
+
+        let rect = area.response.rect;
+        let pointer = ctx.input(|i| i.pointer.interact_pos());
+        let clicked_outside = ctx.input(|i| i.pointer.primary_clicked())
+            && pointer.is_some_and(|p| !rect.contains(p));
+        let opened_now = ctx.cumulative_frame_nr()
+            == ctx
+                .memory(|m| {
+                    m.data
+                        .get_temp::<u64>(Id::unique("table_ctx_open_frame"))
+                })
+                .unwrap_or(u64::MAX);
+        let secondary_outside = !opened_now
+            && ctx.input(|i| i.pointer.secondary_clicked())
+            && pointer.is_some_and(|p| !rect.contains(p));
+        if chosen.is_some()
+            || clicked_outside
+            || secondary_outside
+            || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.table_ctx_menu = None;
+        }
+        match chosen {
+            Some(TableMenuChoice::Op(op)) => {
+                self.apply_table_operation(ctx, block, op, Some((row, col)));
+            }
+            Some(TableMenuChoice::DeleteTable) => {
+                self.table_delete_confirm = Some(block);
+            }
+            None => {}
+        }
+    }
+
     /// 大纲面板右键菜单：一键展开 / 折叠所有小节。
     pub(super) fn outline_context_menu(&mut self, ctx: &egui::Context) {
         if self.home
@@ -111,16 +592,31 @@ impl MarkdApp {
         if self.home {
             self.editor.context_menu = None;
             self.image_ctx_menu = None;
+            self.bookmark_ctx_menu = None;
+            self.toc_ctx_menu = None;
             return;
+        }
+        // 表格右键菜单打开时，不吃通用编辑区菜单；若本帧用户又在空白处右键，
+        // 则让通用菜单接管并收起表格菜单。
+        if self.table_ctx_menu.is_some() {
+            if self.editor.context_menu.is_some() {
+                self.table_ctx_menu = None;
+            } else {
+                return;
+            }
         }
         // 图片的右键有专用菜单（本地上传 / 云端覆盖），优先于通用编辑区菜单。
         if self.image_ctx_menu.is_some() {
+            self.bookmark_ctx_menu = None;
+            self.toc_ctx_menu = None;
             self.image_context_menu(ctx);
             return;
         }
         let Some(pos) = self.editor.context_menu else {
             return;
         };
+        // 通用编辑区菜单弹出时，收起之前可能还开着的书签菜单。
+        self.bookmark_ctx_menu = None;
         let tab_key = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
         let theme = self.theme.clone();
         let mut close = false;
@@ -485,6 +981,515 @@ impl MarkdApp {
         }
     }
 
+    /// 正文书签标记的右键菜单：顶部显示书签位置摘要，下面提供「管理书签」
+    /// 与「删除书签」。配色跟随紫色书签主题，删除项用主题化的危险红色。
+    pub(super) fn bookmark_context_menu(&mut self, ctx: &egui::Context) {
+        if self.home {
+            self.bookmark_ctx_menu = None;
+            return;
+        }
+        let Some((id, pos)) = self.bookmark_ctx_menu.clone() else {
+            return;
+        };
+        // 其他专用菜单优先时先收起自己，避免叠层。
+        if self.editor.context_menu.is_some()
+            || self.image_ctx_menu.is_some()
+            || self.table_ctx_menu.is_some()
+        {
+            self.bookmark_ctx_menu = None;
+            return;
+        }
+        let theme = self.theme.clone();
+        let dark = theme.kind.is_dark();
+        let accent = theme.bookmark_color();
+        let accent2 = theme.bookmark_color2();
+        let soft = Color32::from_rgba_unmultiplied(
+            accent.r(),
+            accent.g(),
+            accent.b(),
+            if dark { 46 } else { 24 },
+        );
+        let soft_hover = Color32::from_rgba_unmultiplied(
+            accent.r(),
+            accent.g(),
+            accent.b(),
+            if dark { 72 } else { 44 },
+        );
+        let danger = if dark {
+            Color32::from_rgb(248, 113, 113)
+        } else {
+            Color32::from_rgb(220, 38, 38)
+        };
+        let danger_hover = Color32::from_rgba_unmultiplied(
+            danger.r(),
+            danger.g(),
+            danger.b(),
+            if dark { 42 } else { 24 },
+        );
+        let Some(info) = crate::anchor::bookmarks(&self.doc.blocks)
+            .into_iter()
+            .find(|b| b.id == id)
+        else {
+            // 文档已切换 / 书签已被别处删除：不再显示过期菜单。
+            self.bookmark_ctx_menu = None;
+            return;
+        };
+        let title = format!("书签 · 第 {} 行", info.line);
+        let mut snip: String = info.snippet.chars().take(18).collect();
+        if info.snippet.chars().count() > 18 {
+            snip.push('…');
+        }
+        let subtitle = format!("列 {} · {}", info.col, snip);
+        let mut manage = false;
+        let mut delete = false;
+
+        let area = egui::Area::new(Id::unique("bookmark_ctx_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .constrain(true)
+            .show(ctx, |ui| {
+                egui::Frame::menu(ui.style())
+                    .fill(theme.panel)
+                    .stroke(Stroke::new(1.0, theme.border))
+                    .corner_radius(10.0)
+                    .inner_margin(6.0)
+                    .show(ui, |ui| {
+                        ui.set_width(220.0);
+                        ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+
+                        // 顶部摘要：紫色圆角书签图标 + 行号 / 摘要。
+                        let (head, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 48.0),
+                            Sense::hover(),
+                        );
+                        let icon = Rect::from_min_size(
+                            Pos2::new(head.left() + 7.0, head.center().y - 14.0),
+                            Vec2::splat(28.0),
+                        );
+                        ui.painter()
+                            .rect_filled(icon, egui::CornerRadius::same(8), soft);
+                        paint_bookmark_solid(ui.painter(), icon.center(), 16.0, accent2);
+                        ui.painter().text(
+                            Pos2::new(icon.right() + 10.0, head.top() + 16.0),
+                            Align2::LEFT_CENTER,
+                            &title,
+                            FontId::proportional(12.5),
+                            theme.text,
+                        );
+                        ui.painter().text(
+                            Pos2::new(icon.right() + 10.0, head.top() + 33.0),
+                            Align2::LEFT_CENTER,
+                            &subtitle,
+                            FontId::proportional(10.5),
+                            theme.dim,
+                        );
+
+                        menu_separator(ui, &theme);
+
+                        // 「管理书签」：沿用书签紫色悬浮底。
+                        let (row, resp) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 30.0),
+                            Sense::click(),
+                        );
+                        if resp.hovered() {
+                            ui.painter()
+                                .rect_filled(row, egui::CornerRadius::same(6), soft_hover);
+                        }
+                        let tint = if resp.hovered() { accent2 } else { accent };
+                        let ico = Rect::from_center_size(
+                            Pos2::new(row.left() + 17.0, row.center().y),
+                            Vec2::splat(14.0),
+                        );
+                        paint_bookmark_outline(ui.painter(), ico, tint);
+                        ui.painter().text(
+                            Pos2::new(row.left() + 34.0, row.center().y),
+                            Align2::LEFT_CENTER,
+                            "管理书签",
+                            FontId::proportional(13.0),
+                            if resp.hovered() { accent2 } else { theme.text },
+                        );
+                        if resp.clicked() {
+                            manage = true;
+                        }
+
+                        // 「删除书签」：危险色 + 垃圾桶图标。
+                        let (row, resp) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 30.0),
+                            Sense::click(),
+                        );
+                        if resp.hovered() {
+                            ui.painter().rect_filled(
+                                row,
+                                egui::CornerRadius::same(6),
+                                danger_hover,
+                            );
+                        }
+                        let ico = Rect::from_center_size(
+                            Pos2::new(row.left() + 17.0, row.center().y),
+                            Vec2::splat(14.0),
+                        );
+                        paint_trash_icon(ui.painter(), ico, danger);
+                        ui.painter().text(
+                            Pos2::new(row.left() + 34.0, row.center().y),
+                            Align2::LEFT_CENTER,
+                            "删除书签",
+                            FontId::proportional(13.0),
+                            danger,
+                        );
+                        if resp.clicked() {
+                            delete = true;
+                        }
+                    });
+            });
+
+        // 点击菜单外部 / 右键别处 / Esc 关闭。
+        let pointer = ctx.input(|i| i.pointer.interact_pos());
+        let clicked_outside = ctx.input(|i| i.pointer.primary_clicked())
+            && pointer.is_some_and(|p| !area.response.rect.contains(p));
+        let secondary_outside = ctx.input(|i| i.pointer.secondary_clicked())
+            && pointer.is_some_and(|p| !area.response.rect.contains(p));
+        if clicked_outside || secondary_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.bookmark_ctx_menu = None;
+        }
+        if manage {
+            self.bookmark_ctx_menu = None;
+            self.open_bookmark_dialog(Some(id.clone()));
+        }
+        if delete {
+            self.bookmark_ctx_menu = None;
+            if editor::remove_bookmark(&mut self.doc, &id).is_some() {
+                self.on_changed();
+                if self.bookmark_dialog.selected.as_deref() == Some(id.as_str()) {
+                    self.bookmark_dialog.selected = None;
+                }
+                self.status = "已删除书签".to_string();
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// 目录卡片的右键菜单：整卡折叠 / 展开、一键展开或折叠全部三级子标题、删除目录。
+    /// 配色跟随当前紫色主题，与书签右键菜单保持同一套视觉语言。
+    pub(super) fn toc_context_menu(&mut self, ctx: &egui::Context) {
+        if self.home {
+            self.toc_ctx_menu = None;
+            return;
+        }
+        let Some((idx, pos)) = self.toc_ctx_menu else {
+            return;
+        };
+        // 目录块已切走 / 被删除 / 变成其它块时不再显示过期菜单。
+        if !matches!(self.doc.blocks.get(idx), Some(Block::Toc { .. })) {
+            self.toc_ctx_menu = None;
+            return;
+        }
+        // 其它专用菜单优先时收起自己，避免叠层。
+        if self.editor.context_menu.is_some()
+            || self.image_ctx_menu.is_some()
+            || self.bookmark_ctx_menu.is_some()
+            || self.table_ctx_menu.is_some()
+        {
+            self.toc_ctx_menu = None;
+            return;
+        }
+
+        let theme = self.theme.clone();
+        let dark = theme.kind.is_dark();
+        let accent = theme.accent;
+        let accent2 = theme.accent.lerp_to_gamma(theme.text, 0.18);
+        let soft = Color32::from_rgba_unmultiplied(
+            accent.r(),
+            accent.g(),
+            accent.b(),
+            if dark { 46 } else { 24 },
+        );
+        let soft_hover = Color32::from_rgba_unmultiplied(
+            accent.r(),
+            accent.g(),
+            accent.b(),
+            if dark { 72 } else { 42 },
+        );
+        let danger = if dark {
+            Color32::from_rgb(248, 113, 113)
+        } else {
+            Color32::from_rgb(220, 38, 38)
+        };
+        let danger_hover = Color32::from_rgba_unmultiplied(
+            danger.r(),
+            danger.g(),
+            danger.b(),
+            if dark { 42 } else { 24 },
+        );
+
+        let count = self.outline.iter().filter(|it| it.level <= 3).count();
+        let folded = markd_ui_render::render::toc_is_folded(ctx, idx);
+        let (can_expand, can_collapse) =
+            markd_ui_render::render::toc_children_fold_state(ctx, idx, &self.outline);
+        let title = format!("目录 · {count} 项");
+        let subtitle = if folded {
+            "已折叠 · 点击标题行可展开"
+        } else {
+            "已展开 · 右键快捷操作"
+        };
+
+        let mut clicked_row: Option<usize> = None;
+        let area = egui::Area::new(Id::unique("toc_ctx_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .constrain(true)
+            .show(ctx, |ui| {
+                egui::Frame::menu(ui.style())
+                    .fill(theme.panel)
+                    .stroke(Stroke::new(1.0, theme.border))
+                    .corner_radius(10.0)
+                    .inner_margin(6.0)
+                    .show(ui, |ui| {
+                        ui.set_width(234.0);
+                        ui.style_mut().interaction.selectable_labels = false;
+                        ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+
+                        // 顶部摘要：紫色圆角目录图标 + 条目数 / 折叠状态。
+                        let (head, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 50.0),
+                            Sense::hover(),
+                        );
+                        let icon = Rect::from_min_size(
+                            Pos2::new(head.left() + 7.0, head.center().y - 14.0),
+                            Vec2::splat(28.0),
+                        );
+                        ui.painter()
+                            .rect_filled(icon, egui::CornerRadius::same(8), soft);
+                        // 目录图标：三行圆点 + 横线。
+                        for (i, (indent, short)) in
+                            [(0.0f32, 7.0f32), (2.0, 8.0), (0.0, 6.0)].into_iter().enumerate()
+                        {
+                            let cy = icon.top() + 9.0 + i as f32 * 5.0;
+                            let dot = Pos2::new(icon.left() + 8.0 + indent, cy);
+                            ui.painter().circle_filled(dot, 1.0, accent2);
+                            let line = Rect::from_min_size(
+                                Pos2::new(dot.x + 3.0, cy - 0.75),
+                                Vec2::new(short, 1.5),
+                            );
+                            ui.painter().rect_filled(
+                                line,
+                                egui::CornerRadius::same(1),
+                                accent2,
+                            );
+                        }
+                        ui.painter().text(
+                            Pos2::new(icon.right() + 10.0, head.top() + 16.0),
+                            Align2::LEFT_CENTER,
+                            &title,
+                            FontId::proportional(12.5),
+                            theme.text,
+                        );
+                        ui.painter().text(
+                            Pos2::new(icon.right() + 10.0, head.top() + 34.0),
+                            Align2::LEFT_CENTER,
+                            subtitle,
+                            FontId::proportional(10.5),
+                            theme.dim,
+                        );
+
+                        menu_separator(ui, &theme);
+
+                        let mut row = |ui: &mut egui::Ui,
+                                       row_id: usize,
+                                       label: &str,
+                                       enabled: bool,
+                                       danger_row: bool|
+                         -> bool {
+                            let (rect, resp) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), 30.0),
+                                Sense::click(),
+                            );
+                            let hovered = enabled && resp.hovered();
+                            if hovered {
+                                let bg = if danger_row { danger_hover } else { soft_hover };
+                                ui.painter().rect_filled(
+                                    rect,
+                                    egui::CornerRadius::same(6),
+                                    bg,
+                                );
+                                // 悬停时左侧亮起一小段主题色竖条，和目录卡片呼应。
+                                ui.painter().rect_filled(
+                                    Rect::from_min_size(
+                                        Pos2::new(rect.left() + 2.0, rect.top() + 7.0),
+                                        egui::vec2(2.0, 16.0),
+                                    ),
+                                    egui::CornerRadius::same(1),
+                                    if danger_row { danger } else { accent },
+                                );
+                            }
+                            let text_color = if danger_row {
+                                danger
+                            } else if !enabled {
+                                theme.dim.gamma_multiply(0.55)
+                            } else if hovered {
+                                accent
+                            } else {
+                                theme.text
+                            };
+                            let icon_color = if danger_row {
+                                danger
+                            } else if !enabled {
+                                theme.dim.gamma_multiply(0.5)
+                            } else if hovered {
+                                accent
+                            } else {
+                                theme.dim
+                            };
+                            let ico = Rect::from_center_size(
+                                Pos2::new(rect.left() + 19.0, rect.center().y),
+                                Vec2::splat(14.0),
+                            );
+                            match row_id {
+                                0 => {
+                                    // 折叠 / 展开：小卡片 + 折角箭头。
+                                    let angle = if folded {
+                                        0.0
+                                    } else {
+                                        std::f32::consts::FRAC_PI_2
+                                    };
+                                    let c = ico.center();
+                                    let (s, co) = (angle.sin(), angle.cos());
+                                    let rp = |dx: f32, dy: f32| -> Pos2 {
+                                        c + Vec2::new(dx * co - dy * s, dx * s + dy * co)
+                                    };
+                                    ui.painter().line_segment(
+                                        [rp(-2.4, -3.2), rp(0.8, 0.0)],
+                                        Stroke::new(1.5, icon_color),
+                                    );
+                                    ui.painter().line_segment(
+                                        [rp(0.8, 0.0), rp(-2.4, 3.2)],
+                                        Stroke::new(1.5, icon_color),
+                                    );
+                                }
+                                1 | 2 => {
+                                    // 展开 / 折叠全部子标题：三行列表 + 右侧小箭头。
+                                    for i in 0..3 {
+                                        let cy = ico.top() + 3.0 + i as f32 * 4.0;
+                                        let line = Rect::from_min_size(
+                                            Pos2::new(ico.left() + 1.0, cy - 0.75),
+                                            Vec2::new(if i == 1 { 7.0 } else { 9.0 }, 1.5),
+                                        );
+                                        ui.painter().rect_filled(
+                                            line,
+                                            egui::CornerRadius::same(1),
+                                            icon_color,
+                                        );
+                                    }
+                                    let c = Pos2::new(ico.right() - 2.5, ico.center().y);
+                                    if row_id == 1 {
+                                        // 展开：向下箭头。
+                                        ui.painter().line_segment(
+                                            [c + Vec2::new(-2.2, -1.2), c + Vec2::new(0.0, 1.2)],
+                                            Stroke::new(1.4, icon_color),
+                                        );
+                                        ui.painter().line_segment(
+                                            [c + Vec2::new(0.0, 1.2), c + Vec2::new(2.2, -1.2)],
+                                            Stroke::new(1.4, icon_color),
+                                        );
+                                    } else {
+                                        // 折叠：向右箭头。
+                                        ui.painter().line_segment(
+                                            [c + Vec2::new(-1.0, -2.2), c + Vec2::new(1.2, 0.0)],
+                                            Stroke::new(1.4, icon_color),
+                                        );
+                                        ui.painter().line_segment(
+                                            [c + Vec2::new(1.2, 0.0), c + Vec2::new(-1.0, 2.2)],
+                                            Stroke::new(1.4, icon_color),
+                                        );
+                                    }
+                                }
+                                _ => paint_trash_icon(ui.painter(), ico, danger),
+                            }
+                            let label_color = if !enabled {
+                                text_color
+                            } else if danger_row {
+                                danger
+                            } else {
+                                text_color
+                            };
+                            ui.painter().text(
+                                Pos2::new(rect.left() + 38.0, rect.center().y),
+                                Align2::LEFT_CENTER,
+                                label,
+                                FontId::proportional(13.0),
+                                label_color,
+                            );
+                            if enabled && resp.clicked() {
+                                clicked_row = Some(row_id);
+                            }
+                            hovered
+                        };
+
+                        let fold_label = if folded { "展开目录" } else { "折叠目录" };
+                        row(ui, 0, fold_label, true, false);
+                        row(ui, 1, "展开全部三级标题", can_expand, false);
+                        row(ui, 2, "折叠全部三级标题", can_collapse, false);
+                        menu_separator(ui, &theme);
+                        row(ui, 3, "删除目录", true, true);
+                    });
+            });
+
+        let pointer = ctx.input(|i| i.pointer.interact_pos());
+        let clicked_outside = ctx.input(|i| i.pointer.primary_clicked())
+            && pointer.is_some_and(|p| !area.response.rect.contains(p));
+        let secondary_outside = ctx.input(|i| i.pointer.secondary_clicked())
+            && pointer.is_some_and(|p| !area.response.rect.contains(p));
+        let escaped = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+
+        if clicked_row.is_some() || clicked_outside || secondary_outside || escaped {
+            self.toc_ctx_menu = None;
+        }
+        match clicked_row {
+            Some(0) => {
+                markd_ui_render::render::toc_set_folded(ctx, idx, !folded);
+                ctx.request_repaint();
+            }
+            Some(1) => {
+                markd_ui_render::render::toc_set_all_children_open(
+                    ctx,
+                    idx,
+                    &self.outline,
+                    true,
+                );
+                // 展开全部子标题时顺手把整卡展开，避免「点了展开却看不到」。
+                markd_ui_render::render::toc_set_folded(ctx, idx, false);
+                ctx.request_repaint();
+            }
+            Some(2) => {
+                markd_ui_render::render::toc_set_all_children_open(
+                    ctx,
+                    idx,
+                    &self.outline,
+                    false,
+                );
+                ctx.request_repaint();
+            }
+            Some(3) => {
+                // 删除目录块，保留撤销记录；只剩这一块时退化成空段落。
+                let was_before_active = idx < self.editor.active;
+                self.doc.record();
+                if self.doc.blocks.len() <= 1 {
+                    self.doc.edit_block(idx, "");
+                } else {
+                    self.doc.remove_block(idx);
+                }
+                let n = self.doc.blocks.len();
+                if was_before_active && self.editor.active > 0 {
+                    self.editor.active -= 1;
+                }
+                self.editor.active = self.editor.active.min(n.saturating_sub(1));
+                self.on_changed();
+                self.status = "已删除目录".to_string();
+                ctx.request_repaint();
+            }
+            _ => {}
+        }
+    }
+
     fn has_selection(&self) -> bool {
         self.editor.cross_sel.is_some()
             || self.editor.table_sel.is_some()
@@ -684,6 +1689,182 @@ fn menu_separator(ui: &mut egui::Ui, theme: &Theme) {
             Pos2::new(rect.right() - 8.0, rect.center().y),
         ],
         Stroke::new(1.0, theme.border),
+    );
+}
+
+/// 表格右键菜单顶部图标：圆角表格框 + 网格线。
+fn paint_table_grid_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let r = rect;
+    painter.rect_stroke(
+        r,
+        egui::CornerRadius::same(2),
+        Stroke::new(1.4, color),
+        egui::StrokeKind::Inside,
+    );
+    let y1 = r.top() + r.height() * 0.36;
+    let y2 = r.top() + r.height() * 0.68;
+    painter.line_segment(
+        [Pos2::new(r.left(), y1), Pos2::new(r.right(), y1)],
+        Stroke::new(1.0, color),
+    );
+    painter.line_segment(
+        [Pos2::new(r.left(), y2), Pos2::new(r.right(), y2)],
+        Stroke::new(1.0, color),
+    );
+    painter.line_segment(
+        [
+            Pos2::new(r.center().x, r.top()),
+            Pos2::new(r.center().x, r.bottom()),
+        ],
+        Stroke::new(1.0, color),
+    );
+}
+
+/// 表格右键菜单行图标。
+fn paint_table_menu_glyph(
+    painter: &egui::Painter,
+    rect: Rect,
+    glyph: TblGlyph,
+    color: Color32,
+) {
+    let c = rect.center();
+    match glyph {
+        TblGlyph::Plus => {
+            painter.line_segment(
+                [Pos2::new(c.x - 4.5, c.y), Pos2::new(c.x + 4.5, c.y)],
+                Stroke::new(1.6, color),
+            );
+            painter.line_segment(
+                [Pos2::new(c.x, c.y - 4.5), Pos2::new(c.x, c.y + 4.5)],
+                Stroke::new(1.6, color),
+            );
+        }
+        TblGlyph::Minus => {
+            painter.line_segment(
+                [Pos2::new(c.x - 4.5, c.y), Pos2::new(c.x + 4.5, c.y)],
+                Stroke::new(1.6, color),
+            );
+        }
+        TblGlyph::Clear => {
+            let r = Rect::from_center_size(c, Vec2::new(10.0, 9.0));
+            painter.rect_stroke(
+                r,
+                egui::CornerRadius::same(2),
+                Stroke::new(1.3, color),
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(r.left() + 1.5, r.bottom() - 1.5),
+                    Pos2::new(r.right() - 1.5, r.top() + 1.5),
+                ],
+                Stroke::new(1.3, color),
+            );
+        }
+        TblGlyph::Align => {
+            painter.line_segment(
+                [Pos2::new(c.x - 5.0, c.y - 4.0), Pos2::new(c.x + 5.0, c.y - 4.0)],
+                Stroke::new(1.4, color),
+            );
+            painter.line_segment(
+                [Pos2::new(c.x - 3.0, c.y), Pos2::new(c.x + 3.0, c.y)],
+                Stroke::new(1.4, color),
+            );
+            painter.line_segment(
+                [Pos2::new(c.x - 5.0, c.y + 4.0), Pos2::new(c.x - 1.0, c.y + 4.0)],
+                Stroke::new(1.4, color),
+            );
+        }
+        TblGlyph::Trash => paint_trash_icon(painter, rect, color),
+    }
+}
+
+/// 实心书签剪影（菜单顶部图标，与正文标记 / 书签弹窗同一造型）。
+fn paint_bookmark_solid(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
+    let hw = size * 0.29;
+    let top = center.y - size * 0.32;
+    let notch = center.y + size * 0.12;
+    let bottom = center.y + size * 0.32;
+    let cx = center.x;
+    painter.rect_filled(
+        Rect::from_min_max(Pos2::new(cx - hw, top), Pos2::new(cx + hw, notch)),
+        egui::CornerRadius::same(1),
+        color,
+    );
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(cx - hw, notch),
+            Pos2::new(cx, notch),
+            Pos2::new(cx - hw, bottom),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(cx + hw, notch),
+            Pos2::new(cx, notch),
+            Pos2::new(cx + hw, bottom),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+}
+
+/// 线性书签图标（菜单「管理书签」行）。
+fn paint_bookmark_outline(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let s = Stroke::new(1.35, color);
+    let pts = vec![
+        Pos2::new(c.x - 4.2, c.y - 5.2),
+        Pos2::new(c.x + 4.2, c.y - 5.2),
+        Pos2::new(c.x + 4.2, c.y + 5.2),
+        Pos2::new(c.x, c.y + 2.2),
+        Pos2::new(c.x - 4.2, c.y + 5.2),
+    ];
+    painter.add(egui::Shape::closed_line(pts, s));
+}
+
+/// 线性垃圾桶图标（菜单「删除书签」行）。
+fn paint_trash_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let s = Stroke::new(1.35, color);
+    painter.line_segment(
+        [
+            Pos2::new(c.x - 5.2, c.y - 3.8),
+            Pos2::new(c.x + 5.2, c.y - 3.8),
+        ],
+        s,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(c.x - 2.0, c.y - 5.4),
+            Pos2::new(c.x + 2.0, c.y - 5.4),
+        ],
+        s,
+    );
+    painter.rect_stroke(
+        Rect::from_min_max(
+            Pos2::new(c.x - 3.8, c.y - 3.8),
+            Pos2::new(c.x + 3.8, c.y + 5.4),
+        ),
+        egui::CornerRadius::same(1),
+        s,
+        egui::StrokeKind::Inside,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(c.x - 1.2, c.y - 1.4),
+            Pos2::new(c.x - 1.2, c.y + 3.0),
+        ],
+        s,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(c.x + 1.2, c.y - 1.4),
+            Pos2::new(c.x + 1.2, c.y + 3.0),
+        ],
+        s,
     );
 }
 

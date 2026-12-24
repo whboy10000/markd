@@ -25,6 +25,8 @@ pub(in crate::editor) struct ActiveOverlayArgs<'a> {
     pub changed: bool,
     pub cursor_idx: usize,
     pub selection: Option<(usize, usize)>,
+    /// 活动块是文档最后一块空行（续写位置）：当前行高亮按落字后的整行高度铺。
+    pub blank_trailing: bool,
 }
 
 pub(in crate::editor) struct ActiveOverlayOut {
@@ -56,6 +58,7 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
         mut changed,
         mut cursor_idx,
         mut selection,
+        blank_trailing,
     } = args;
     // 编辑态书签标记：按 galley 里的标签位置叠画，点击打开书签弹窗。
     if !matches!(
@@ -64,10 +67,13 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
             | EditKind::Diagram(_)
             | EditKind::CodeGroup { .. }
             | EditKind::FrontMatter
-    ) && let Some(id) =
-        render::draw_bookmark_markers(ui, theme, &out.galley, out.galley_pos, idx, &[])
-    {
-        actions.push(Action::BookmarkClick(id));
+    ) {
+        let hit = render::draw_bookmark_markers(ui, theme, &out.galley, out.galley_pos, idx, &[]);
+        if let Some((id, pos)) = hit.context {
+            actions.push(Action::BookmarkContextMenu(id, pos));
+        } else if let Some(id) = hit.clicked {
+            actions.push(Action::BookmarkClick(id));
+        }
     }
 
     // 图表部分源码模式：折叠后的超长 data URI 行右侧叠加一个
@@ -202,6 +208,21 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
             let r = out.response.rect;
             (r.height() > 0.0).then_some((r.top(), r.height()))
         });
+        // 行尾空行（Block::Blank）仍是紧凑 9px 占位，但落字后会变成整行段落：
+        // 当前行高亮提前按落字后的整行铺开并从块顶对齐，与光标中心一致，
+        // 落字瞬间高亮带不会突然往下跳。中间空行下面还有内容，仍按紧凑行居中。
+        let band = if blank_trailing {
+            Some((out.response.rect.top(), theme.blank_edit_height()))
+        } else {
+            band.map(|(top, h)| {
+                if matches!(block, Block::Blank { .. }) && h < theme.blank_edit_height() - 0.5 {
+                    let full = theme.blank_edit_height();
+                    (top + h * 0.5 - full * 0.5, full)
+                } else {
+                    (top, h)
+                }
+            })
+        };
         if let Some((top, h)) = band {
             let left = clip.left() + gutter_w + pad;
             let right = (left + body_w).min(clip.right() - 4.0).max(left + 1.0);

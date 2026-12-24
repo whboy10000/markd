@@ -26,7 +26,88 @@ fn alpha(c: Color32, a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a.clamp(0.0, 1.0) * 255.0) as u8)
 }
 
-fn rounded_contour(rect: Rect, radius: f32) -> Vec<Pos2> {
+/// 把矩形四边吸附到物理像素网格：1px 边框若落在半像素上，
+/// 四角圆弧会被抗锯齿摊成一层灰边，看起来发虚。
+fn snap_rect_to_pixels(rect: Rect, ppp: f32) -> Rect {
+    let s = ppp.max(1.0);
+    let snap = |v: f32| (v * s).round() / s;
+    Rect::from_min_max(
+        egui::pos2(snap(rect.left()), snap(rect.top())),
+        egui::pos2(snap(rect.right()), snap(rect.bottom())),
+    )
+}
+
+/// 顺时针圆角矩形轮廓：四个角各取 `seg` 段等分弧，并包含切点，
+/// 相邻圆角之间用直线段相连（保证圆角与直边相接处也是真切线）。
+fn rounded_outline(rect: Rect, radius: f32, seg: usize) -> Vec<Pos2> {
+    let seg = seg.max(2);
+    let r = radius.clamp(0.0, rect.width().min(rect.height()) * 0.5);
+    let mut pts = Vec::with_capacity(4 * (seg + 1));
+    if r <= 0.01 {
+        for corner in [
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+        ] {
+            for _ in 0..=seg {
+                pts.push(corner);
+            }
+        }
+        return pts;
+    }
+    let corners = [
+        (
+            egui::pos2(rect.left() + r, rect.top() + r),
+            std::f32::consts::PI,
+            std::f32::consts::PI * 1.5,
+        ),
+        (
+            egui::pos2(rect.right() - r, rect.top() + r),
+            std::f32::consts::PI * 1.5,
+            std::f32::consts::TAU,
+        ),
+        (
+            egui::pos2(rect.right() - r, rect.bottom() - r),
+            0.0,
+            std::f32::consts::FRAC_PI_2,
+        ),
+        (
+            egui::pos2(rect.left() + r, rect.bottom() - r),
+            std::f32::consts::FRAC_PI_2,
+            std::f32::consts::PI,
+        ),
+    ];
+    for (c, a0, a1) in corners {
+        for k in 0..=seg {
+            let a = a0 + (a1 - a0) * k as f32 / seg as f32;
+            pts.push(egui::pos2(c.x + r * a.cos(), c.y + r * a.sin()));
+        }
+    }
+    pts
+}
+
+/// 实心圆角矩形网格：与描边环共用同一轮廓，避免 `rect_filled` 的
+/// 向外 feathering 在清晰边框外侧留下一圈半透明灰边。
+fn rounded_fill_mesh(rect: Rect, radius: f32, color: Color32, seg: usize) -> egui::Mesh {
+    let pts = rounded_outline(rect, radius, seg);
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices
+        .push(egui::epaint::Vertex::untextured(rect.center(), color));
+    for &p in &pts {
+        mesh.vertices
+            .push(egui::epaint::Vertex::untextured(p, color));
+    }
+    let n = pts.len() as u32;
+    for i in 0..n {
+        mesh.indices.extend_from_slice(&[0, 1 + i, 1 + (i + 1) % n]);
+    }
+    mesh
+}
+
+/// 顶部两角圆角、底部直角的轮廓（元数据卡片头部底色）。
+fn rounded_top_outline(rect: Rect, radius: f32, seg: usize) -> Vec<Pos2> {
+    let seg = seg.max(2);
     let r = radius.clamp(0.0, rect.width().min(rect.height()) * 0.5);
     if r <= 0.01 {
         return vec![
@@ -36,37 +117,51 @@ fn rounded_contour(rect: Rect, radius: f32) -> Vec<Pos2> {
             rect.left_bottom(),
         ];
     }
-    const SEG: usize = 8;
-    let corners = [
+    let mut pts = Vec::with_capacity(2 * (seg + 1) + 2);
+    for (c, a0, a1) in [
         (
             egui::pos2(rect.left() + r, rect.top() + r),
             std::f32::consts::PI,
+            std::f32::consts::PI * 1.5,
         ),
         (
             egui::pos2(rect.right() - r, rect.top() + r),
             std::f32::consts::PI * 1.5,
+            std::f32::consts::TAU,
         ),
-        (egui::pos2(rect.right() - r, rect.bottom() - r), 0.0),
-        (
-            egui::pos2(rect.left() + r, rect.bottom() - r),
-            std::f32::consts::FRAC_PI_2,
-        ),
-    ];
-    let mut pts = Vec::with_capacity(4 * SEG);
-    for (c, a0) in corners {
-        for k in 0..SEG {
-            let a = a0 + std::f32::consts::FRAC_PI_2 * k as f32 / SEG as f32;
+    ] {
+        for k in 0..=seg {
+            let a = a0 + (a1 - a0) * k as f32 / seg as f32;
             pts.push(egui::pos2(c.x + r * a.cos(), c.y + r * a.sin()));
         }
     }
+    pts.push(rect.right_bottom());
+    pts.push(rect.left_bottom());
     pts
+}
+
+/// 无羽化的「上圆角下直角」实心填充网格：头部底色也沿同一清晰圆角边界收口。
+fn rounded_top_fill_mesh(rect: Rect, radius: f32, color: Color32, seg: usize) -> egui::Mesh {
+    let pts = rounded_top_outline(rect, radius, seg);
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices
+        .push(egui::epaint::Vertex::untextured(rect.center(), color));
+    for &p in &pts {
+        mesh.vertices
+            .push(egui::epaint::Vertex::untextured(p, color));
+    }
+    let n = pts.len() as u32;
+    for i in 0..n {
+        mesh.indices.extend_from_slice(&[0, 1 + i, 1 + (i + 1) % n]);
+    }
+    mesh
 }
 
 fn gradient_rounded(painter: &egui::Painter, rect: Rect, radius: f32, c0: Color32, c1: Color32) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
-    let pts = rounded_contour(rect, radius);
+    let pts = rounded_outline(rect, radius, 12);
     let w = rect.width().max(1.0);
     let h = rect.height().max(1.0);
     let color_at = |p: Pos2| {
@@ -88,6 +183,142 @@ fn gradient_rounded(painter: &egui::Painter, rect: Rect, radius: f32, c0: Color3
         mesh.indices.extend_from_slice(&[0, 1 + i, 1 + (i + 1) % n]);
     }
     painter.add(egui::Shape::mesh(mesh));
+}
+
+/// 圆角描边环：用「外轮廓 + 内缩轮廓」之间的实心三角带绘制，
+/// 不走 epaint 的 feathering 描边——细边框在圆角处不会糊成一层灰边。
+/// `rect` 需已对齐物理像素，`stroke_w` 为内侧线宽。
+fn rounded_stroke_mesh(
+    rect: Rect,
+    radius: f32,
+    stroke_w: f32,
+    color: Color32,
+    seg: usize,
+) -> egui::Mesh {
+    let outer = rounded_outline(rect, radius, seg);
+    let inner_rect = rect.shrink(stroke_w);
+    let inner_radius = (radius - stroke_w).max(0.0);
+    let inner = rounded_outline(inner_rect, inner_radius, seg);
+    let n = outer.len();
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve(n * 2);
+    mesh.indices.reserve(n * 6);
+    for &p in &outer {
+        mesh.vertices
+            .push(egui::epaint::Vertex::untextured(p, color));
+    }
+    for &p in &inner {
+        mesh.vertices
+            .push(egui::epaint::Vertex::untextured(p, color));
+    }
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let oi = i as u32;
+        let oj = j as u32;
+        let ii = (n + i) as u32;
+        let ij = (n + j) as u32;
+        mesh.indices.extend_from_slice(&[oi, ii, oj, oj, ii, ij]);
+    }
+    mesh
+}
+
+/// 左侧竖条在圆角矩形内的裁切轮廓（顺时针闭合多边形）。
+/// 相当于参考网页里 `overflow:hidden` 的圆角裁切：顶层/底层不再顶到卡片
+/// 上下直边，而是沿左上/左下圆弧收口，紧贴圆角结束。
+fn clipped_left_bar_polygon(rect: Rect, radius: f32, bar_w: f32) -> Vec<Pos2> {
+    const SEG: usize = 10;
+    let l = rect.left();
+    let t = rect.top();
+    let b = rect.bottom();
+    let r = radius.clamp(0.0, rect.width().min(rect.height()) * 0.5);
+    let bw = bar_w.clamp(0.0, rect.width());
+    if bw <= 0.0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return Vec::new();
+    }
+    if r <= 0.01 {
+        return vec![
+            egui::pos2(l, t),
+            egui::pos2(l + bw, t),
+            egui::pos2(l + bw, b),
+            egui::pos2(l, b),
+        ];
+    }
+    let mut pts = Vec::with_capacity(2 * (SEG + 1) + 2);
+    // 左上圆弧：从与竖条右边相交的圆弧点，走到左侧切点。
+    if bw <= r {
+        let a_bottom = ((bw - r) / r).clamp(-1.0, 1.0).acos();
+        let a_top = std::f32::consts::TAU - a_bottom;
+        let c = egui::pos2(l + r, t + r);
+        for k in 0..=SEG {
+            let a = a_top + (std::f32::consts::PI - a_top) * k as f32 / SEG as f32;
+            pts.push(egui::pos2(c.x + r * a.cos(), c.y + r * a.sin()));
+        }
+    } else {
+        pts.push(egui::pos2(l + bw, t));
+        let c = egui::pos2(l + r, t + r);
+        for k in 0..=SEG {
+            let a =
+                std::f32::consts::PI * 1.5 - std::f32::consts::FRAC_PI_2 * k as f32 / SEG as f32;
+            pts.push(egui::pos2(c.x + r * a.cos(), c.y + r * a.sin()));
+        }
+    }
+    // 左直边到底部左下圆角的左侧切点。
+    pts.push(egui::pos2(l, b - r));
+    let c = egui::pos2(l + r, b - r);
+    // 左下圆弧：从左侧切点走到与竖条右边相交的圆弧点（k=0 与上一点重合，跳过）。
+    if bw <= r {
+        let a_bottom = ((bw - r) / r).clamp(-1.0, 1.0).acos();
+        for k in 1..=SEG {
+            let a =
+                std::f32::consts::PI + (a_bottom - std::f32::consts::PI) * k as f32 / SEG as f32;
+            pts.push(egui::pos2(c.x + r * a.cos(), c.y + r * a.sin()));
+        }
+    } else {
+        for k in 1..=SEG {
+            let a = std::f32::consts::PI - std::f32::consts::FRAC_PI_2 * k as f32 / SEG as f32;
+            pts.push(egui::pos2(c.x + r * a.cos(), c.y + r * a.sin()));
+        }
+        pts.push(egui::pos2(l + bw, b));
+    }
+    pts
+}
+
+/// 引用参考页 `::before` 的左侧 3px 竖条：按卡片内缘圆角裁切，
+/// 并从顶部 `c0` 渐隐到底部 `c1`（`linear-gradient(180deg, ...)`）。
+fn left_bar_mesh(
+    card_rect: Rect,
+    radius: f32,
+    border_w: f32,
+    bar_w: f32,
+    c0: Color32,
+    c1: Color32,
+) -> egui::Mesh {
+    let inner = card_rect.shrink(border_w);
+    let inner_radius = (radius - border_w).max(0.0);
+    let pts = clipped_left_bar_polygon(inner, inner_radius, bar_w);
+    let mut mesh = egui::Mesh::default();
+    if pts.len() < 3 || inner.height() <= 0.0 {
+        return mesh;
+    }
+    let h = inner.height().max(1.0);
+    let color_at = |p: Pos2| {
+        let v = ((p.y - inner.top()) / h).clamp(0.0, 1.0);
+        mix(c0, c1, v)
+    };
+    // 质心作为三角扇中心；竖条中段的质心一定在轮廓内部。
+    let sum = pts.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2());
+    let center = egui::pos2(sum.x / pts.len() as f32, sum.y / pts.len() as f32);
+    mesh.vertices
+        .push(egui::epaint::Vertex::untextured(center, color_at(center)));
+    for &p in &pts {
+        mesh.vertices
+            .push(egui::epaint::Vertex::untextured(p, color_at(p)));
+    }
+    let n = pts.len() as u32;
+    for i in 0..n {
+        mesh.indices.extend_from_slice(&[0, 1 + i, 1 + (i + 1) % n]);
+    }
+    mesh
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1080,7 +1311,7 @@ pub fn yfm_card_ui(
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         ui.set_width(card_w);
         let bg_slot = ui.painter().add(egui::Shape::Noop);
-        let bar_slot = ui.painter().add(egui::Shape::Noop);
+        let ppp = ui.ctx().pixels_per_point().max(1.0);
         let inner = ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             ui.set_width(card_w);
@@ -1088,17 +1319,13 @@ pub fn yfm_card_ui(
                 ui.allocate_exact_size(egui::vec2(card_w, head_h), Sense::hover());
             let p = ui.painter();
             let header_fill = mix(pal.card_bg(), pal.a, 0.025);
-            let head_corner = if collapsed {
-                egui::CornerRadius::same(radius as u8)
+            let head_vis = snap_rect_to_pixels(head_rect, ppp);
+            let head_bg = if collapsed {
+                rounded_fill_mesh(head_vis, radius, header_fill, 20)
             } else {
-                egui::CornerRadius {
-                    nw: radius as u8,
-                    ne: radius as u8,
-                    sw: 0,
-                    se: 0,
-                }
+                rounded_top_fill_mesh(head_vis, radius, header_fill, 20)
             };
-            p.rect_filled(head_rect, head_corner, header_fill);
+            p.add(egui::Shape::mesh(head_bg));
             if !collapsed {
                 p.line_segment(
                     [
@@ -1158,27 +1385,24 @@ pub fn yfm_card_ui(
         });
         let rect = inner.response.rect;
         out.rect = rect;
-        // 先铺底色（圆角渐变 + 外描边），再画左侧 3px 紫色竖条。
-        let mut shapes = Vec::new();
-        shapes.push(egui::Shape::rect_filled(rect, radius, pal.card_bg()));
-        ui.painter().set(bg_slot, egui::Shape::Vec(shapes));
-        // 边框放到最后画：标题区浅底色不能把圆角描边盖成直角。
+        // 先把卡片矩形吸附到物理像素网格：1px 边框/圆角落在整像素上才清晰。
+        let card_rect = snap_rect_to_pixels(rect, ppp);
+        // 1pt 线宽按物理像素取整，避免半像素描边发虚。
+        let stroke_w = (ppp.round().max(1.0)) / ppp;
+        let bg = rounded_fill_mesh(card_rect, radius, pal.card_bg(), 20);
+        ui.painter().set(bg_slot, egui::Shape::mesh(bg));
+        // 左侧 3px 紫色渐变竖条：按圆角内缘裁切（对齐参考页 `overflow:hidden`），
+        // 上下端沿左上/左下圆弧收口，不再从圆角外“露头”。
+        let bar = left_bar_mesh(card_rect, radius, stroke_w, 3.0, pal.a, pal.a2);
+        if !bar.indices.is_empty() {
+            // 竖条画在内容之后、边框之前：盖住头部浅底色，又不压住外框。
+            ui.painter().add(egui::Shape::mesh(bar));
+        }
+        // 边框最后画，并改用实心三角带而非 feathering 描边：
+        // 直线与四角圆弧同宽、同色、同心，圆角曲线更利落。
         let border_slot = ui.painter().add(egui::Shape::Noop);
-        ui.painter().set(
-            border_slot,
-            egui::Shape::rect_stroke(
-                rect,
-                radius,
-                egui::Stroke::new(1.0, pal.border()),
-                egui::StrokeKind::Inside,
-            ),
-        );
-        let bar = Rect::from_min_max(
-            egui::pos2(rect.left(), rect.top() + 1.0),
-            egui::pos2(rect.left() + 3.0, rect.bottom() - 1.0),
-        );
-        gradient_rounded(ui.painter(), bar, 1.5, pal.a, pal.a2);
-        ui.painter().set(bar_slot, egui::Shape::Noop);
+        let border = rounded_stroke_mesh(card_rect, radius, stroke_w, pal.border(), 20);
+        ui.painter().set(border_slot, egui::Shape::mesh(border));
         let _ = id_salt;
     });
     out
@@ -1234,4 +1458,125 @@ pub fn yfm_panel(
         ui.scope_id().with(("yfm_panel", idx)),
         Sense::hover(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_card_rect() -> Rect {
+        snap_rect_to_pixels(
+            Rect::from_min_max(egui::pos2(10.3, 20.7), egui::pos2(410.2, 90.4)),
+            2.0,
+        )
+    }
+
+    /// 左侧竖条必须沿卡片圆角裁切：上下端从圆弧收起，不能顶到卡片直边露出来。
+    #[test]
+    fn left_bar_follows_rounded_corners_instead_of_protruding() {
+        let card = test_card_rect();
+        let radius = 16.0;
+        let border_w = 1.0;
+        let bar_w = 3.0;
+        let c0 = Color32::from_rgb(10, 20, 30);
+        let c1 = Color32::from_rgb(200, 150, 100);
+        let mesh = left_bar_mesh(card, radius, border_w, bar_w, c0, c1);
+        assert!(!mesh.indices.is_empty(), "竖条应画出网格");
+        let inner = card.shrink(border_w);
+        let r = radius - border_w;
+        // 圆弧与竖条右边（x = left + 3）的交点：y 相对顶边缩进
+        // r - sqrt(r² - (r - bar_w)²)，r=15、bar_w=3 时恰为 6px。
+        let corner_off = r - (r * r - (r - bar_w) * (r - bar_w)).max(0.0).sqrt();
+        let min_y = mesh
+            .vertices
+            .iter()
+            .map(|v| v.pos.y)
+            .fold(f32::INFINITY, f32::min);
+        let max_y = mesh
+            .vertices
+            .iter()
+            .map(|v| v.pos.y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            (min_y - (inner.top() + corner_off)).abs() < 0.05,
+            "竖条上端应沿圆角收口：min_y={min_y}, 期望={}",
+            inner.top() + corner_off
+        );
+        assert!(
+            (max_y - (inner.bottom() - corner_off)).abs() < 0.05,
+            "竖条下端应沿圆角收口：max_y={max_y}, 期望={}",
+            inner.bottom() - corner_off
+        );
+        for v in &mesh.vertices {
+            assert!(
+                v.pos.x >= inner.left() - 0.01 && v.pos.x <= inner.left() + bar_w + 0.01,
+                "竖条不应超出左侧 3px 范围：{:?}",
+                v.pos
+            );
+            assert!(
+                v.pos.y >= min_y - 0.01 && v.pos.y <= max_y + 0.01,
+                "竖条顶点应全部落在裁切后的轮廓内：{:?}",
+                v.pos
+            );
+        }
+        let top = mesh
+            .vertices
+            .iter()
+            .min_by(|a, b| a.pos.y.total_cmp(&b.pos.y))
+            .unwrap();
+        let bottom = mesh
+            .vertices
+            .iter()
+            .max_by(|a, b| a.pos.y.total_cmp(&b.pos.y))
+            .unwrap();
+        let h = inner.height();
+        assert_eq!(
+            top.color,
+            mix(c0, c1, (top.pos.y - inner.top()) / h),
+            "竖条上端应按卡片全高取竖向渐变"
+        );
+        assert_eq!(
+            bottom.color,
+            mix(c0, c1, (bottom.pos.y - inner.top()) / h),
+            "竖条下端应按卡片全高取竖向渐变"
+        );
+    }
+
+    /// 边框使用实心同色圆角带并吸附到物理像素网格，切点处线宽严格一致。
+    #[test]
+    fn rounded_border_mesh_is_pixel_snapped_and_uniform() {
+        let card = test_card_rect();
+        for edge in [card.left(), card.top(), card.right(), card.bottom()] {
+            let physical = edge * 2.0;
+            assert!(
+                (physical - physical.round()).abs() < 1e-4,
+                "卡片边框应吸附到物理像素网格：{edge}"
+            );
+        }
+        let color = Color32::from_rgb(100, 120, 200);
+        let seg = 20;
+        let mesh = rounded_stroke_mesh(card, 16.0, 1.0, color, seg);
+        assert_eq!(
+            mesh.vertices.len(),
+            8 * (seg + 1),
+            "外轮廓 + 内缩轮廓应各有 4*(seg+1) 个顶点"
+        );
+        assert!(!mesh.indices.is_empty(), "圆角描边环应有三角面");
+        assert!(
+            mesh.vertices.iter().all(|v| v.color == color),
+            "描边环应为单色实心网格，不能出现 feathering 半透明顶点"
+        );
+        let has_point = |p: Pos2| mesh.vertices.iter().any(|v| (v.pos - p).length() < 0.01);
+        // 左切点处外轮廓与内缩轮廓相距 1px。
+        assert!(has_point(egui::pos2(card.left(), card.top() + 16.0)));
+        assert!(has_point(egui::pos2(card.left() + 1.0, card.top() + 16.0)));
+        // 顶切点处的直线段端点也应落在物理像素网格上。
+        for p in [
+            egui::pos2(card.left() + 16.0, card.top()),
+            egui::pos2(card.right() - 16.0, card.top()),
+        ] {
+            assert!(has_point(p), "圆角与直边的切点应存在：{p:?}");
+            assert!((p.x * 2.0 - (p.x * 2.0).round()).abs() < 1e-4);
+        }
+    }
 }

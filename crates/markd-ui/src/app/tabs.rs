@@ -239,6 +239,7 @@ impl MarkdApp {
         if i == self.active {
             return;
         }
+        self.toc_ctx_menu = None;
         self.stash_active();
         self.load_tab(i);
     }
@@ -645,6 +646,23 @@ impl MarkdApp {
 
     /// 打开「插入链接」弹窗：先把当前选区取出来存好，确认时再写回 Markdown。
     pub(super) fn open_link_dialog(&mut self) {
+        // 活动表格里的单元格选区优先：链接写到单元格草稿，不碰正文活动块。
+        if matches!(
+            self.doc.blocks.get(self.editor.active),
+            Some(crate::ast::Block::Table { .. })
+        ) && let Some((target, text)) = editor::table_cell_link_context(&self.editor)
+        {
+            self.link_dialog = LinkDialog {
+                open: true,
+                url: String::new(),
+                text,
+                target: None,
+                table_target: Some(target),
+                focus_text: true,
+                focus_url: false,
+            };
+            return;
+        }
         let sel = editor::selection_text(&self.doc, &self.editor);
         let (text, target) = match sel {
             Some((idx, a, z, text)) => (text, Some((idx, a, z))),
@@ -655,6 +673,7 @@ impl MarkdApp {
             url: String::new(),
             text,
             target,
+            table_target: None,
             focus_text: true,
             focus_url: false,
         };
@@ -669,6 +688,14 @@ impl MarkdApp {
             return;
         }
         let label = self.link_dialog.text.clone();
+        if let Some(target) = self.link_dialog.table_target {
+            if editor::table_cell_insert_link(&mut self.editor, target, &label, &url) {
+                self.on_changed();
+                self.status = format!("已插入链接 {}", url);
+                self.link_dialog.open = false;
+            }
+            return;
+        }
         let target = self.link_dialog.target;
         if editor::insert_link(&mut self.doc, &mut self.editor, target, &label, &url) {
             self.on_changed();

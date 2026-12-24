@@ -42,9 +42,9 @@ pub(crate) mod menu;
 mod mermaid_dialog;
 mod mindmap_export;
 mod paint;
-mod selection_bar;
 mod pandoc_export;
 mod pdf_export;
+mod selection_bar;
 mod tabs;
 mod tag_pop;
 #[cfg(test)]
@@ -71,7 +71,7 @@ title: 欢迎使用 Markd
 
 ## 行内样式
 
-支持 **粗体**、*斜体*、~~删除线~~、`行内代码`、[链接](https://example.com)、$E=mc^2$ 以及 [[双向链接]]。
+支持 **粗体**、*斜体*、~~删除线~~、`行内代码`、[链接](https://example.com)、$E=mc^2$ 以及 `#标签`（点击可设置背景色）。
 
 ## 列表
 
@@ -143,13 +143,14 @@ const TAB_CHIP_MIN_WIDTH: f32 = 40.0;
 /// 标签循环内单独把它压到 3pt（用 ui.scope 隔离，不影响菜单栏其它按钮间距）。
 const TAB_CHIP_GAP: f32 = 6.0;
 
-/// 格式工具条总高度 122 pt：上半 46 pt 放选项卡，下半留 5 pt 呼吸缝 +
-/// 66 pt 功能组胶囊（内含 60 pt 功能盒）+ 5 pt 底部留白。
+/// 格式工具条总高度 122 pt：上半 42 pt 放选项卡（比原 46 pt 收紧 4 pt），
+/// 下半：分隔线到功能组胶囊顶 9 pt、胶囊 66 pt（内含 60 pt 功能盒）、底部 5 pt。
+/// 功能盒顶边距分隔线 12 pt，相较原先整体下移 3 pt，但盒高与工具条总高不变。
 const TOOLBAR_HEIGHT: f32 = 122.0;
-const TOOLBAR_RESERVED_HEIGHT: f32 = 46.0;
-/// 下半区功能盒子与选项卡下分隔线之间的呼吸缝；不能再为 0，否则盒子顶边
-/// 会正好贴着分隔线（用户反馈「盒子贴着线」）。底部留 5pt 留白。
-const TOOLBAR_BOX_TOP_GAP: f32 = 5.0;
+const TOOLBAR_RESERVED_HEIGHT: f32 = 42.0;
+/// 下半区功能盒子与选项卡下分隔线之间的呼吸缝；胶囊顶边在盒顶上方 3pt，
+/// 因此胶囊与分隔线之间留 9pt，盒子整体比旧布局下移一丢丢，底部仍留 5pt。
+const TOOLBAR_BOX_TOP_GAP: f32 = 12.0;
 /// 下半区每个功能按钮的独立盒子：宽 56.7pt、高 60pt（高度对齐参考页的 60pt）。
 const TOOLBOX_WIDTH: f32 = 56.7;
 const TOOLBOX_HEIGHT: f32 = 60.0;
@@ -245,6 +246,9 @@ struct LinkDialog {
     text: String,
     /// (块下标, 起始字符, 结束字符)：打开弹窗时记住的选区。
     target: Option<(usize, usize, usize)>,
+    /// 活动表格单元格里的选区 (块, 行, 列, 起, 止)：表格内插入链接走这条路径，
+    /// 确认时直接改写单元格草稿里的 `[文字](URL)`。
+    table_target: Option<(usize, usize, usize, usize, usize)>,
     /// 打开后的第一帧把焦点交给第一个输入框（参考页 form 自动聚焦首个 input）。
     focus_text: bool,
     /// 校验失败（链接地址为空）时把焦点交回地址输入框。
@@ -1045,6 +1049,12 @@ pub struct MarkdApp {
     outline_ctx_menu: Option<egui::Pos2>,
     /// 图片右键菜单：图片 URL + 显示位置；与通用编辑区菜单互斥。
     image_ctx_menu: Option<(String, egui::Pos2)>,
+    /// 正文书签标记的右键菜单：书签 id + 显示位置。
+    bookmark_ctx_menu: Option<(String, egui::Pos2)>,
+    /// 目录卡片的右键菜单：目录块下标 + 显示位置。
+    toc_ctx_menu: Option<(usize, egui::Pos2)>,
+    /// 表格单元格的右键菜单：(块下标, 行, 列, 显示位置)。
+    table_ctx_menu: Option<(usize, usize, usize, egui::Pos2)>,
     /// 文件剪贴板：(路径, 是否剪切)。剪切在粘贴成功后才会删除源文件。
     file_clipboard: Option<(PathBuf, bool)>,
     /// 重命名对话框：(原路径, 名称输入缓冲)。

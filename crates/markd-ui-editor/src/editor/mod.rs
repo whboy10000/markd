@@ -36,6 +36,7 @@ mod text;
 mod view;
 
 pub use self::edit_kind::*;
+pub use self::view::block_drag::{BlockDragActive, BlockDragState, BlockFlash};
 pub use self::{
     body_fold::BodyFold, commands::*, folds::*, inline_ops::*, layout::BlockLayout, selection::*,
     source_mode::SourceCache, table::*, view::*,
@@ -136,6 +137,10 @@ pub struct EditorState {
     pub selbar_anchor_block: Option<usize>,
     /// 本次拖选的按下起点：用来把快捷栏锚在选区中点的上方。
     pub selbar_drag_start: Option<egui::Pos2>,
+    /// 自定义编辑光标的闪烁计时：最近一次输入/点击/光标移动的时间（egui input time，秒）。
+    pub caret_blink_anchor: f64,
+    /// 闪烁计时对应的 (活动块, 光标字符下标)，切换时重新计时。
+    pub caret_blink_key: Option<(usize, usize)>,
     /// 终端持有键盘焦点时置 true：编辑区不渲染可编辑控件，避免把焦点抢回来。
     pub read_only: bool,
     /// 本帧是否点击了某个块（app 用它把焦点从终端交还给编辑区）。
@@ -160,6 +165,16 @@ pub struct EditorState {
     /// 在表格里按住拖动产生，Cmd+C 复制选中的单元格；与 `cross_sel` 互斥
     /// （每帧开始处统一保证）。
     pub table_sel: Option<selection::TableSel>,
+    /// 单元格内文字选区：(表格块下标, 行, 列, 起, 止)（格内字符下标）。
+    /// 由表格编辑器每帧从 TextEdit 的光标/选区刷新；点工具条或按快捷键导致
+    /// 编辑框失焦后仍保留，用来给加粗/斜体/下划线/链接等行内格式定位。
+    pub table_text_sel: Option<(usize, usize, usize, usize, usize)>,
+    /// 程序改写了 `table_draft`（单元格行内格式 / 粘贴 TSV / 快捷键加行列），
+    /// 表格编辑器下一帧必须据此把草稿写回源码。
+    pub table_draft_dirty: bool,
+    /// 聚焦单元格时选中的字符区间 `(起, 止)`：行内格式包好标记后保持选中，
+    /// 再按一次同一快捷键就能取消。用一次就清。
+    pub table_focus_range: Option<(usize, usize)>,
     /// 表格快捷工具条是否隐藏（由 app 从 Config.table_quick_bar 注入）。
     pub table_bar_hidden: bool,
     /// 单元格 Tab 导航是否关闭（由 app 从 Config.table_tab_nav 注入）。
@@ -211,6 +226,8 @@ pub struct EditorState {
     pub scrollbar_active_at: Option<f64>,
     /// 上一帧观察到的滚动偏移：用来发现键盘、大纲跳转、拖条等不经过滚轮的滚动。
     pub scrollbar_seen_offset: Option<egui::Vec2>,
+    /// 块（Block）模型拖拽：悬浮手柄、提示气泡、Ghost 卡片、落点线与闪动。
+    pub block_drag: BlockDragState,
 }
 
 /// 平滑滚动的时长（秒）：与参考页按钮「正在回到开头 / 正在前往结尾」的点击窗口

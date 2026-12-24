@@ -252,11 +252,22 @@ pub struct OutlinePanelState {
     pub active_block: Option<usize>,
 }
 
+/// 大纲拖拽重排的一次落点：把 `from_block` 标题所属整节移向 `to_block` 标题之前/之后。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutlineMove {
+    pub from_block: usize,
+    pub to_block: usize,
+    /// true = 放到目标章节整节之后；false = 放到目标标题之前。
+    pub after: bool,
+}
+
 /// 大纲面板一帧的输出。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OutlinePanelOut {
     /// 点击头部「折叠全部子标题 / 展开全部大纲」图标：Some(true) 折叠全部子标题，Some(false) 展开全部。
     pub toggle_all: Option<bool>,
+    /// 松手完成的章节拖拽重排请求；由应用层真正搬动文档块。
+    pub move_section: Option<OutlineMove>,
 }
 
 /// 参考网页 `.outline` 的配色映射：布局与色阶严格对齐，色相取当前编辑器主题。
@@ -768,6 +779,59 @@ fn active_item_pos(len: usize, mut top_of: impl FnMut(usize) -> f32, line_y: f32
     Some(lo.saturating_sub(1))
 }
 
+/// 拖拽落到哪一行、落在该行上沿还是下沿，以及该落点是否合法。
+/// 返回 `(目标大纲下标, 是否落在其后, 是否可放置)`。
+fn outline_drop_target(
+    outline: &[OutlineItem],
+    mult: &[f32],
+    tops: &[f32],
+    full_rect: egui::Rect,
+    pointer: egui::Pos2,
+    src_idx: usize,
+    row_pitch: f32,
+) -> Option<(usize, bool, bool)> {
+    if outline.is_empty() || src_idx >= outline.len() {
+        return None;
+    }
+    let src_level = outline[src_idx].level;
+    // 源章节在「大纲下标空间」里的终点：遇到同级/更高级标题即结束。
+    let src_end = outline[src_idx + 1..]
+        .iter()
+        .position(|it| it.level <= src_level)
+        .map(|off| src_idx + 1 + off)
+        .unwrap_or(outline.len());
+
+    let mut chosen: Option<(usize, bool)> = None;
+    let mut last_visible: Option<usize> = None;
+    for i in 0..outline.len() {
+        let m = mult.get(i).copied().unwrap_or(1.0);
+        if m <= 0.5 {
+            continue;
+        }
+        let top = full_rect.top() + tops.get(i).copied().unwrap_or(0.0);
+        let h = row_pitch * m;
+        last_visible = Some(i);
+        // 指针在更上面的空档：插到该行前面。
+        if pointer.y < top {
+            chosen = Some((i, false));
+            break;
+        }
+        // 落在这一行上半 → 插到它前面；下半 → 插到它后面。
+        if pointer.y < top + h * 0.5 {
+            chosen = Some((i, false));
+            break;
+        }
+        if pointer.y <= top + h {
+            chosen = Some((i, true));
+            break;
+        }
+    }
+    let (ti, after) = chosen.or_else(|| last_visible.map(|i| (i, true)))?;
+    // 不能把章节拖进自己或自己的子章节里。
+    let valid = !(ti >= src_idx && ti < src_end);
+    Some((ti, after, valid))
+}
+
 /// 大纲面板：保留虚拟化（只排版视口内的行）以支撑 6000+ 标题不卡帧，
 /// 外观与交互动效对齐参考网页 `.outline`。
 pub fn outline_panel(
@@ -995,6 +1059,20 @@ pub fn outline_panel_ex(
             (list_outer.bottom() - 12.0).max(list_outer.top() + 2.0),
         ),
     );
+    // 大纲拖拽重排状态：跨帧记在 ctx temp 里，避免因为 virtualization 跳过源行就丢状态。
+    let drag_id = ui.scope_id().with("outline_drag_state");
+    let mut drag: Option<(usize, usize)> = ctx
+        .data(|d| d.get_temp::<Option<(usize, usize)>>(drag_id))
+        .flatten();
+    if let Some((si, sb)) = drag
+        && outline.get(si).map(|it| it.block) != Some(sb)
+    {
+        drag = None;
+    }
+    let mut outline_move: Option<OutlineMove> = None;
+    // 动画 id 固定在父 ui 作用域上：滚动区内部子 Ui 的 scope_id 不适合做跨帧缓存键。
+    let ghost_anim_id = ui.scope_id().with("outline_drag_ghost");
+    let drop_ind_id = ui.scope_id().with("outline_drop_ind");
     if outline.is_empty() {
         paint_outline_empty(ui, list_inner, &pal, &ctx);
     } else {
@@ -1032,7 +1110,12 @@ pub fn outline_panel_ex(
                         .unwrap_or(false);
                     let is_folded = folded.contains(&i);
                     let is_on = active_idx == Some(i);
-                    let alpha = mult[i].clamp(0.0, 1.0);
+                    let is_drag_source = drag.is_some_and(|(si, _)| si == i);
+                    let mut alpha = mult[i].clamp(0.0, 1.0);
+                    if is_drag_source {
+                        // 原槽位压淡作为占位，避免看起来像两份标题同时存在。
+                        alpha *= 0.38;
+                    }
                     let interact_ok = mult[i] > 0.98;
 
                     let indent = outline_indent(depths[i]);
@@ -1052,7 +1135,7 @@ pub fn outline_panel_ex(
 
                     let slot_id = ui.scope_id().with(("outline_row_slot", i));
                     let (slot_resp, fold_resp) = if interact_ok {
-                        let sr = ui.interact(row_rect, slot_id, Sense::click());
+                        let sr = ui.interact(row_rect, slot_id, Sense::click_and_drag());
                         let fr = if has_child {
                             Some(ui.interact(fold_rect, slot_id.with("fold"), Sense::click()))
                         } else {
@@ -1180,6 +1263,18 @@ pub fn outline_panel_ex(
                         galley,
                         text_color,
                     );
+                    // 悬停时右缘浮出 2×3 拖拽握点：提示这一行可以按住重排章节。
+                    if hover_t > 0.01 && !is_drag_source {
+                        let grip_a = hover_t * 0.62 * alpha;
+                        let gx = row_rect.right() - 11.0;
+                        let gy = row_rect.center().y;
+                        let grip_c = fade_color(lerp_color(pal.muted, pal.primary, hover_t), grip_a);
+                        for dx in [-2.2_f32, 2.2] {
+                            for dy in [-4.2_f32, 0.0, 4.2] {
+                                rp.circle_filled(egui::pos2(gx + dx, gy + dy), 1.15, grip_c);
+                            }
+                        }
+                    }
 
                     let mut caret_clicked = false;
                     if has_child {
@@ -1233,7 +1328,14 @@ pub fn outline_panel_ex(
                         }
                     }
                     if let Some(sr) = slot_resp {
-                        if sr.clicked() && !caret_clicked {
+                        let drag_started = sr.drag_started();
+                        let clicked = sr.clicked();
+                        let secondary = sr.secondary_clicked();
+                        if drag_started {
+                            drag = Some((i, item.block));
+                            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                        }
+                        if clicked && !caret_clicked && drag.is_none() {
                             // 严格对齐参考页 `.ol-link` 点击语义：
                             // · 第一次点（或换了一个标题）：定位；若该节点已折叠则先展开子标题；
                             // · 再次点同一标题：父标题折叠/展开自己的子标题；末级标题折叠/展开所属父标题。
@@ -1253,11 +1355,249 @@ pub fn outline_panel_ex(
                             }
                             actions.push(SideAction::Jump(item.block));
                         }
-                        if sr.secondary_clicked() {
+                        if secondary {
                             actions.push(SideAction::OutlineContext);
                         }
                         sr.on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(&item.title);
+                            .on_hover_text(format!("{}\n按住拖动可重排章节", item.title));
+                    }
+                }
+
+                // ---------------- 章节拖拽：落点指示、浮动卡片、松手提交 ----------------
+                // 松手帧把动画状态复位，下次拖动才能重新淡入，而不是直接跳成 1。
+                let ghost_fade =
+                    ctx.animate_bool_with_time(ghost_anim_id, drag.is_some(), 0.12);
+                if let Some((src_idx, src_block)) = drag {
+                    let pointer = ctx.input(|i| {
+                        i.pointer
+                            .interact_pos()
+                            .or_else(|| i.pointer.hover_pos())
+                    });
+                    let primary_down = ctx.input(|i| i.pointer.primary_down());
+                    let released = ctx.input(|i| {
+                        i.pointer
+                            .button_released(egui::PointerButton::Primary)
+                    }) || !primary_down;
+                    let cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+                    let drop_at = pointer.and_then(|p| {
+                        if !list_outer.contains(p) {
+                            return None;
+                        }
+                        outline_drop_target(
+                            outline,
+                            &mult,
+                            &tops,
+                            full_rect,
+                            p,
+                            src_idx,
+                            ROW_PITCH,
+                        )
+                        .map(|(ti, after, valid)| (p, ti, after, valid))
+                    });
+                    if cancel || released {
+                        if !cancel
+                            && let Some((_, ti, after, true)) = drop_at
+                        {
+                            outline_move = Some(OutlineMove {
+                                from_block: src_block,
+                                to_block: outline[ti].block,
+                                after,
+                            });
+                        }
+                        drag = None;
+                    } else {
+                        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                        if let Some((_, ti, after, valid)) = drop_at {
+                            let top = full_rect.top() + tops[ti];
+                            let h = ROW_PITCH * mult[ti];
+                            let y = if after { top + h } else { top };
+                            let x0 = list_inner.left() + 6.0;
+                            let x1 = list_inner.right() - 4.0;
+                            let ind_key = drop_ind_id.with((ti, after));
+                            let ind_t = ctx
+                                .animate_bool_with_time(ind_key, true, 0.14)
+                                .clamp(0.06, 1.0);
+                            let pnt = ui
+                                .painter()
+                                .with_clip_rect(list_inner.intersect(ui.clip_rect()));
+                            let line = egui::Rect::from_min_max(
+                                egui::pos2(x0 + 4.0, y - 1.0),
+                                egui::pos2(x1, y + 1.0),
+                            );
+                            if valid {
+                                let glow = egui::Rect::from_min_max(
+                                    egui::pos2(x0 + 4.0, y - 3.0),
+                                    egui::pos2(x1, y + 3.0),
+                                );
+                                paint_soft_shadow(
+                                    &pnt,
+                                    glow,
+                                    2.0,
+                                    fade_color(pal.glow, 0.8 * ind_t),
+                                    0.0,
+                                    6.0,
+                                );
+                                paint_gradient_rounded_dir(
+                                    &pnt,
+                                    line,
+                                    1.0,
+                                    fade_color(pal.primary, ind_t),
+                                    fade_color(pal.primary2, ind_t),
+                                    false,
+                                );
+                                pnt.circle_filled(
+                                    egui::pos2(x0 + 4.0, y),
+                                    4.0,
+                                    fade_color(pal.primary, ind_t),
+                                );
+                                pnt.circle_filled(
+                                    egui::pos2(x0 + 4.0, y),
+                                    1.8,
+                                    fade_color(egui::Color32::WHITE, ind_t),
+                                );
+                            } else {
+                                paint_crisp_fill(
+                                    &pnt,
+                                    line,
+                                    1.0,
+                                    fade_color(pal.muted, 0.55 * ind_t),
+                                );
+                                pnt.text(
+                                    egui::pos2(x1, y - 4.0),
+                                    egui::Align2::RIGHT_BOTTOM,
+                                    "不能移到自身章节内",
+                                    egui::FontId::proportional(10.0),
+                                    fade_color(pal.muted, 0.9 * ind_t),
+                                );
+                            }
+                        }
+                        // 浮动拖拽卡片：跟手 + 软阴影 + 紫色级别徽标，松手即落到指示线位置。
+                        if let Some(p) = pointer
+                            && let Some(item) = outline.get(src_idx)
+                        {
+                            let fade = ghost_fade;
+                            let title = if item.title.trim().is_empty() {
+                                "未命名标题".to_string()
+                            } else {
+                                item.title.clone()
+                            };
+                            let g = single_line_galley(
+                                &ctx,
+                                title,
+                                outline_font(12.5, true, has_bold_family),
+                                pal.ink,
+                                168.0,
+                            );
+                            let badge = format!("H{}", item.level);
+                            let badge_galley = single_line_galley(
+                                &ctx,
+                                badge,
+                                outline_font(9.5, true, has_bold_family),
+                                pal.primary,
+                                30.0,
+                            );
+                            let badge_w = (badge_galley.size().x + 10.0).max(24.0);
+                            let card_w = (badge_w + g.size().x + 30.0).clamp(118.0, 224.0);
+                            let card_h = 32.0_f32;
+                            let screen = ctx.content_rect();
+                            let mut pos = p + egui::vec2(15.0, 15.0 + (1.0 - fade) * 4.0);
+                            pos.x = pos.x.clamp(
+                                screen.left() + 4.0,
+                                (screen.right() - card_w - 4.0).max(screen.left() + 4.0),
+                            );
+                            pos.y = pos.y.clamp(
+                                screen.top() + 4.0,
+                                (screen.bottom() - card_h - 4.0)
+                                    .max(screen.top() + 4.0),
+                            );
+                            let card = egui::Rect::from_min_size(pos, egui::vec2(card_w, card_h));
+                            let layer = egui::LayerId::new(
+                                egui::Order::Tooltip,
+                                egui::Id::unique("outline_drag_ghost"),
+                            );
+                            let gp = ctx.layer_painter(layer);
+                            let shadow = if pal.dark {
+                                egui::Color32::from_rgba_unmultiplied(
+                                    0,
+                                    0,
+                                    0,
+                                    (90.0 * fade) as u8,
+                                )
+                            } else {
+                                egui::Color32::from_rgba_unmultiplied(
+                                    40,
+                                    30,
+                                    80,
+                                    (40.0 * fade) as u8,
+                                )
+                            };
+                            paint_soft_shadow(&gp, card, 9.0, shadow, 3.0, 12.0);
+                            paint_gradient_rounded_dir(
+                                &gp,
+                                card,
+                                9.0,
+                                fade_color(
+                                    mix_color(pal.hover_bg, pal.card_bg, 0.25),
+                                    fade,
+                                ),
+                                fade_color(pal.card_bg, fade),
+                                true,
+                            );
+                            paint_crisp_stroke(
+                                &gp,
+                                card,
+                                9.0,
+                                1.0,
+                                fade_color(pal.pill_line, fade),
+                            );
+                            let bar = egui::Rect::from_min_size(
+                                egui::pos2(card.left() + 7.0, card.top() + 8.0),
+                                egui::vec2(3.0, card.height() - 16.0),
+                            );
+                            paint_gradient_rounded_dir(
+                                &gp,
+                                bar,
+                                1.5,
+                                fade_color(pal.primary, fade),
+                                fade_color(pal.primary2, fade),
+                                true,
+                            );
+                            let badge_rect = egui::Rect::from_center_size(
+                                egui::pos2(
+                                    card.left() + 18.0 + badge_w * 0.5,
+                                    card.center().y,
+                                ),
+                                egui::vec2(badge_w, 18.0),
+                            );
+                            paint_crisp_fill(
+                                &gp,
+                                badge_rect,
+                                6.0,
+                                fade_color(pal.glow, fade),
+                            );
+                            gp.galley(
+                                egui::pos2(
+                                    badge_rect.center().x - badge_galley.size().x * 0.5,
+                                    badge_rect.center().y - badge_galley.size().y * 0.5,
+                                ),
+                                badge_galley,
+                                fade_color(pal.primary, fade),
+                            );
+                            let text_x = badge_rect.right() + 7.0;
+                            let clip = egui::Rect::from_min_max(
+                                egui::pos2(text_x, card.top() + 1.0),
+                                egui::pos2(card.right() - 8.0, card.bottom() - 1.0),
+                            );
+                            gp.with_clip_rect(clip).galley(
+                                egui::pos2(
+                                    text_x,
+                                    card.center().y - g.size().y * 0.5,
+                                ),
+                                g,
+                                fade_color(pal.ink, fade),
+                            );
+                        }
+                        ctx.request_repaint();
                     }
                 }
             });
@@ -1265,6 +1605,7 @@ pub fn outline_panel_ex(
             actions.push(SideAction::OutlineContext);
         }
     }
+    ctx.data_mut(|d| d.insert_temp(drag_id, drag));
 
     // ---------------- 底部 .outline-foot（圆点 pulse + 当前章节） ----------------
     let foot_rect = egui::Rect::from_min_max(
@@ -1324,6 +1665,7 @@ pub fn outline_panel_ex(
         } else {
             None
         },
+        move_section: outline_move,
     }
 }
 
@@ -1482,6 +1824,7 @@ mod tests {
         theme: crate::theme::Theme,
         time: f64,
         toggles: Vec<usize>,
+        last_move: Option<OutlineMove>,
     }
 
     impl Harness {
@@ -1491,6 +1834,7 @@ mod tests {
                 theme: crate::theme::Theme::get(crate::theme::ThemeKind::Light),
                 time: 0.0,
                 toggles: Vec::new(),
+                last_move: None,
             }
         }
 
@@ -1515,14 +1859,19 @@ mod tests {
                 ctx,
                 theme,
                 toggles,
+                last_move,
                 ..
             } = self;
             toggles.clear();
+            *last_move = None;
             let mut out = ctx.run_ui(input, |ui| {
                 egui::Panel::left("sidebar")
                     .exact_size(220.0)
                     .show(ui, |ui| {
-                        outline_panel(ui, outline, theme, &mut actions, folded, toggles)
+                        *last_move = outline_panel(
+                            ui, outline, theme, &mut actions, folded, toggles,
+                        )
+                        .move_section;
                     });
             });
             let texts = painted_texts(&out.shapes);
@@ -1966,5 +2315,98 @@ mod tests {
         assert!((outline_ease(0.0)).abs() < 1e-6);
         assert!((outline_ease(1.0) - 1.0).abs() < 1e-6);
         assert!(outline_ease(0.5) > 0.9, "CSS (.22,1,.36,1) 前快后慢");
+    }
+
+    /// 大纲拖拽重排：按住标题行拖到另一行上半/下半松手，产出对应章节移动请求；
+    /// 拖到自己的子章节上视为非法落点，不产生请求；拖动过程中有 H 级别浮动卡片。
+    #[test]
+    fn outline_drag_reports_section_move_and_rejects_own_child() {
+        let outline = vec![
+            item(1, "章 A", 0),
+            item(2, "节 A1", 2),
+            item(1, "章 B", 5),
+        ];
+        let folded = HashSet::new();
+        let mut h = Harness::new();
+        let shown = h.scroll_and_settle(&outline, &folded, 0.0);
+        let pos = |title: &str| {
+            shown
+                .iter()
+                .find(|(t, _)| t == title)
+                .map(|(_, r)| r.center())
+                .unwrap_or_else(|| panic!("应画出「{title}」"))
+        };
+        let a = pos("章 A");
+        let b = pos("章 B");
+
+        // 按下 A，先拖过阈值离开原行，再拖到 B 的下半区（= 放到 B 之后）。
+        h.frame(&outline, &folded, vec![egui::Event::PointerMoved(a)]);
+        h.frame(
+            &outline,
+            &folded,
+            vec![egui::Event::PointerButton {
+                pos: a,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            }],
+        );
+        let _ = h.frame(&outline, &folded, vec![egui::Event::PointerMoved(a + egui::vec2(0.0, 12.0))]);
+        let target = egui::pos2(110.0, b.y + 10.0);
+        let (drag_texts, _) = h.frame(&outline, &folded, vec![egui::Event::PointerMoved(target)]);
+        assert!(
+            drag_texts.iter().filter(|(t, _)| t == "章 A").count() >= 2,
+            "拖动中除原槽位外还应有一张跟手的浮动卡片：{drag_texts:?}"
+        );
+        let (_, actions) = h.frame(
+            &outline,
+            &folded,
+            vec![egui::Event::PointerButton {
+                pos: target,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            }],
+        );
+        assert_eq!(
+            h.last_move,
+            Some(OutlineMove {
+                from_block: 0,
+                to_block: 5,
+                after: true,
+            }),
+            "拖到 B 下半区应请求把 A 整节移到 B 之后"
+        );
+        assert!(actions.is_empty(), "拖拽松手不应再触发点击跳转");
+
+        // 把 A 拖到自己的子章节 A1 上：非法落点，松手不产生移动。
+        let _ = h.frame(&outline, &folded, vec![]);
+        let (_, _) = h.frame(&outline, &folded, vec![]);
+        h.frame(&outline, &folded, vec![egui::Event::PointerMoved(a)]);
+        h.frame(
+            &outline,
+            &folded,
+            vec![egui::Event::PointerButton {
+                pos: a,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            }],
+        );
+        let _ = h.frame(&outline, &folded, vec![egui::Event::PointerMoved(a + egui::vec2(0.0, 12.0))]);
+        let a1 = pos("节 A1");
+        let bad = egui::pos2(110.0, a1.y);
+        let (_, _) = h.frame(&outline, &folded, vec![egui::Event::PointerMoved(bad)]);
+        let (_, _) = h.frame(
+            &outline,
+            &folded,
+            vec![egui::Event::PointerButton {
+                pos: bad,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            }],
+        );
+        assert_eq!(h.last_move, None, "不能把章节拖进自己的子章节内");
     }
 }

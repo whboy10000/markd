@@ -1033,8 +1033,20 @@ fn press_in_gap_then_drag_anchors() {
     let p = rig
         .aim(&mut doc, &mut st, 2, usize::MAX)
         .expect("段落末可定位");
-    let h_end = char_pos(h.0, &h.1, h.1.text().chars().count());
-    let gap = egui::pos2(h.0.x + 10.0, (h_end.y + p.0.y) * 0.5);
+    // 标题块与中间空行块之间的真实留白，按块矩形中点取，避免硬编码坐标。
+    let title = st
+        .last_block_rects
+        .iter()
+        .find(|(i, ..)| *i == 0)
+        .map(|(_, (l, t, r, b))| egui::Rect::from_min_max(egui::pos2(*l, *t), egui::pos2(*r, *b)))
+        .expect("标题块应有排版矩形");
+    let blank = st
+        .last_block_rects
+        .iter()
+        .find(|(i, ..)| *i == 1)
+        .map(|(_, (l, t, r, b))| egui::Rect::from_min_max(egui::pos2(*l, *t), egui::pos2(*r, *b)))
+        .expect("标题与段落之间应有空行块");
+    let gap = egui::pos2(h.0.x + 10.0, (title.bottom() + blank.top()) * 0.5);
     let sel = rig.drag(&mut doc, &mut st, &[gap, p.0]);
     verify(&doc, sel, (0, 2), "块间留白按下起拖").unwrap_or_else(|e| panic!("{e}"));
 }

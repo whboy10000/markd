@@ -147,11 +147,12 @@ fn render_whole_page(page: Page, cfg: &mut Config) -> Vec<egui::epaint::ClippedS
     s.page = Some(page);
     let mut h = Frames::new();
     let mut out = stitch(scroll_shots(&mut h, &mut s, cfg, egui::pos2(600.0, 200.0)));
+    // 搜索框下方新增了用户卡片，导航滚动区整体下移；取侧栏中部较稳妥的位置滚轮。
     out.extend(stitch(scroll_shots(
         &mut h,
         &mut s,
         cfg,
-        egui::pos2(110.0, 200.0),
+        egui::pos2(110.0, 380.0),
     )));
     out
 }
@@ -682,10 +683,14 @@ fn appearance_tab_has_theme_accent_and_compact_rows() {
         "减小按钮间距，一屏显示更多工具。",
     ] {
         assert!(
-            ts.iter().any(|t| t == desc),
-            "外观页缺少说明「{desc}」：{ts:?}"
+            !ts.iter().any(|t| t == desc),
+            "外观页说明应收进悬停提示，不再平铺「{desc}」：{ts:?}"
         );
     }
+    assert!(
+        ts.iter().filter(|t| t.as_str() == "?").count() >= 4,
+        "每行设置项应带问号帮助图标：{ts:?}"
+    );
     assert!(
         !ts.iter().any(|t| t == "自定义颜色"),
         "外观页按参考页不再显示自定义颜色网格：{ts:?}"
@@ -1004,13 +1009,14 @@ fn editor_tab_has_code_wrap_toggle() {
         find_y(&shapes, "代码自动换行").is_some(),
         "编辑器设置应包含代码自动换行开关"
     );
+    let ts = texts(&shapes);
     assert!(
-        find_pos(
-            &shapes,
-            "开启后，代码块与代码组里的长行在容器内折行；关闭时长行保持单行并横向滚动。"
-        )
-        .is_some(),
-        "代码自动换行应有说明文字"
+        !ts.iter().any(|t| t == "开启后，代码块与代码组里的长行在容器内折行；关闭时长行保持单行并横向滚动。"),
+        "说明文字应收进悬停提示，不再平铺在设置行下方：{ts:?}"
+    );
+    assert!(
+        ts.iter().any(|t| t == "?"),
+        "设置项应带问号帮助图标：{ts:?}"
     );
 }
 
@@ -1056,10 +1062,9 @@ fn code_wrap_switch_flips_config() {
         ..Default::default()
     };
     let mut h = Frames::new();
-    let desc = "开启后，代码块与代码组里的长行在容器内折行；关闭时长行保持单行并横向滚动。";
-    // 用说明文字定位这一行的开关（带说明的布尔行开关中心在标题下方约一行半）。
+    // 用标题文字定位这一行的开关（开关与标题同一水平中线）。
     let locate = |frame: &[egui::epaint::ClippedShape]| -> Option<egui::Rect> {
-        find_y(frame, desc).and_then(|y| switch_near(frame, y))
+        find_y(frame, "代码自动换行").and_then(|y| switch_near(frame, y))
     };
 
     let mut frame = h.idle(&mut s, &mut cfg, 1);
@@ -1554,19 +1559,65 @@ fn clicking_toggle_switch_flips_config() {
     assert!(cfg.confirm_on_exit, "点开关应把「退出前确认」翻成开");
 }
 
-/// 设置项的描述文字应是 14pt：比原来的 11pt 大，比 15pt 的标题小一档。
+/// 鼠标悬停在 ? 上时应弹出该设置项的说明文字。
 #[test]
-fn setting_descriptions_are_14pt() {
+fn hovering_help_badge_shows_the_description_tooltip() {
+    let mut cfg = Config::default();
+    let mut s = Settings {
+        open: true,
+        page: Some(Page::General),
+        ..Default::default()
+    };
+    let mut h = Frames::new();
+    for t in [egui::Theme::Light, egui::Theme::Dark] {
+        h.ctx.style_mut_of(t, |st| {
+            st.interaction.tooltip_delay = 0.0;
+            st.interaction.show_tooltips_only_when_still = false;
+        });
+    }
+    let frame = h.idle(&mut s, &mut cfg, 3);
+    let title = find_pos(&frame, "语言").expect("通用页应显示语言设置项");
+    // 找标题同一行右侧的 ? 文本形状，取它的中心作为鼠标落点。
+    let badge = frame
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t)
+                if t.galley.text() == "?" && (t.pos.y - title.y).abs() < 12.0 =>
+            {
+                Some(Rect::from_min_size(t.pos, t.galley.size()).center())
+            }
+            _ => None,
+        })
+        .expect("语言标题右侧应有 ? 帮助图标");
+    let _ = h.frame(
+        &mut s,
+        &mut cfg,
+        vec![egui::Event::PointerMoved(badge)],
+    );
+    let frame = h.idle(&mut s, &mut cfg, 3);
+    let ts = texts(&frame);
+    let desc = "界面语言。目前只导入配置文件，界面文字还没接多语言，切换后暂时不变。";
+    assert!(
+        ts.iter().any(|t| t == desc),
+        "悬停在 ? 上应弹出说明「{desc}」：{ts:?}"
+    );
+}
+
+/// 设置项说明收进悬停提示：通用页不再平铺描述文字，而是标题后跟一个 ? 帮助图标。
+#[test]
+fn setting_descriptions_are_hidden_in_help_tooltip() {
     let mut cfg = Config::default();
     let shapes = render(Page::General, &mut cfg);
+    let ts = texts(&shapes);
     let desc = "下次启动自动打开上次的文档。";
-    let size = shapes.iter().find_map(|cs| match &cs.shape {
-        egui::Shape::Text(t) if t.galley.text() == desc => {
-            t.galley.job.sections.first().map(|s| s.format.font_id.size)
-        }
-        _ => None,
-    });
-    assert_eq!(size, Some(14.0), "描述文字应是 14pt，实测 {size:?}");
+    assert!(
+        !ts.iter().any(|t| t == desc),
+        "说明文字不应再直接平铺在设置行下方：{ts:?}"
+    );
+    assert!(
+        ts.iter().filter(|t| t.as_str() == "?").count() >= 3,
+        "通用页三个设置项应各带一个 ? 帮助图标：{ts:?}"
+    );
 }
 
 /// 标题样式页：H1–H6 标签、卡片头、字体/字号/行距/对齐、开关与实时预览都要按参考页渲染。
@@ -1909,5 +1960,103 @@ fn personalize_uses_compact_plus_minus_steppers() {
         (cfg.sidebar_width - 179.0).abs() < 0.001,
         "点 − 后应变为 179，实测 {}",
         cfg.sidebar_width
+    );
+}
+
+#[test]
+fn profile_account_rules_accept_letters_digits_and_underscore() {
+    assert!(profile_account_valid("aurelianus"));
+    assert!(profile_account_valid("nova_01"));
+    assert!(profile_account_valid("abcd"));
+    assert!(profile_account_valid("a123456789012345"));
+    assert!(!profile_account_valid("abc"));
+    assert!(!profile_account_valid("a1234567890123456"));
+    assert!(!profile_account_valid("含中文123"));
+    assert!(!profile_account_valid("nova-01"));
+    assert!(!profile_account_valid("nova 01"));
+}
+
+#[test]
+fn user_card_sits_below_search_and_opens_profile_page() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    let mut h = Frames::new();
+    let before = h.idle(&mut s, &mut cfg, 3);
+    let search_y = find_y(&before, "搜索设置项…").expect("搜索框");
+    let name_pos = find_pos(&before, "Aurelianus").expect("用户卡片应显示默认昵称");
+    let sub_pos = find_pos(&before, "账号 · aurelianus").expect("用户卡片应显示账号");
+    let group_y = find_y(&before, "通用").expect("导航分组");
+    assert!(
+        name_pos.y > search_y && sub_pos.y > search_y,
+        "用户卡片应在搜索栏下方：search={search_y} name={} sub={}",
+        name_pos.y,
+        sub_pos.y
+    );
+    assert!(
+        group_y > name_pos.y + 20.0,
+        "导航分组应在用户卡片下方：card={} group={group_y}",
+        name_pos.y
+    );
+
+    let ev = click_at(&before, "Aurelianus");
+    h.frame(&mut s, &mut cfg, ev);
+    assert_eq!(s.page, Some(Page::Profile), "点用户卡片应进入个人资料页");
+    let ts = texts(&h.idle(&mut s, &mut cfg, 2));
+    for t in [
+        "个人资料",
+        "昵称",
+        "账号",
+        "完成",
+        "账号只能使用字母、数字以及下划线，长度为 4-16 个字符",
+    ] {
+        assert!(ts.iter().any(|x| x == t), "个人资料页应显示「{t}」：{ts:?}");
+    }
+    assert!(
+        !ts.iter().any(|x| x == "恢复默认"),
+        "个人资料页不显示全局底部操作条：{ts:?}"
+    );
+}
+
+#[test]
+fn profile_page_validates_and_saves_mock_user() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Profile);
+    let mut h = Frames::new();
+    let _ = h.idle(&mut s, &mut cfg, 3);
+
+    // 非法草稿：空昵称 + 太短账号，点「完成」不能写入资料。
+    s.profile_draft = Some(("   ".to_string(), "ab".to_string(), 1));
+    let invalid = h.idle(&mut s, &mut cfg, 2);
+    assert!(find_pos(&invalid, "昵称不能为空").is_some(), "空昵称要提示");
+    let ev = click_at(&invalid, "完成");
+    h.frame(&mut s, &mut cfg, ev);
+    h.idle(&mut s, &mut cfg, 1);
+    assert_eq!(s.profile.nickname, "Aurelianus", "非法资料不应保存");
+    assert!(!s.profile_saved, "非法资料不应显示已保存");
+
+    // 合法草稿：保存后更新模拟资料并在左侧卡片展示。
+    s.profile_draft = Some(("Nova".to_string(), "nova_01".to_string(), 2));
+    let valid = h.idle(&mut s, &mut cfg, 2);
+    let ev = click_at(&valid, "完成");
+    h.frame(&mut s, &mut cfg, ev);
+    assert_eq!(s.profile.nickname, "Nova");
+    assert_eq!(s.profile.account, "nova_01");
+    assert_eq!(s.profile.avatar_variant, 2);
+    assert!(s.profile_saved);
+    let after = texts(&h.idle(&mut s, &mut cfg, 1));
+    assert!(
+        after.iter().any(|t| t == "资料已保存（模拟）"),
+        "保存后应显示提示：{after:?}"
+    );
+    assert!(
+        after.iter().any(|t| t == "Nova"),
+        "保存后左侧卡片应同步昵称：{after:?}"
+    );
+    assert!(
+        after.iter().any(|t| t == "账号 · nova_01"),
+        "保存后左侧卡片应同步账号：{after:?}"
     );
 }

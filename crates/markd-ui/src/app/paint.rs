@@ -259,7 +259,7 @@ pub(super) fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 /// 把矩形四边对齐到物理像素边界，避免 1pt 边线横跨两个像素变成半透明的模糊灰线。
-fn snap_rect_to_pixels(rect: egui::Rect, ppp: f32) -> egui::Rect {
+pub(super) fn snap_rect_to_pixels(rect: egui::Rect, ppp: f32) -> egui::Rect {
     let ppp = ppp.max(0.1);
     let s = |v: f32| (v * ppp).round() / ppp;
     egui::Rect::from_min_max(
@@ -268,9 +268,25 @@ fn snap_rect_to_pixels(rect: egui::Rect, ppp: f32) -> egui::Rect {
     )
 }
 
-fn snap_pos_to_pixels(p: egui::Pos2, ppp: f32) -> egui::Pos2 {
+pub(super) fn snap_pos_to_pixels(p: egui::Pos2, ppp: f32) -> egui::Pos2 {
     let ppp = ppp.max(0.1);
     egui::pos2((p.x * ppp).round() / ppp, (p.y * ppp).round() / ppp)
+}
+
+/// 居中绘制文字并把字形排版盒左上角吸附到物理像素：`painter.text(CENTER_CENTER)`
+/// 会按 `中心 - 半宽高` 算落点，字号/行高不是整数物理像素时字形会落在半像素上发虚；
+/// 先量 galley 再对左上角取整，笔画与字体图集采样对齐，工具条标签更清晰。
+fn paint_text_centered_crisp(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) {
+    let galley = painter.layout_no_wrap(text.to_owned(), font, color);
+    let pos = center - galley.size() * 0.5;
+    let pos = snap_pos_to_pixels(pos, painter.ctx().pixels_per_point());
+    painter.galley(pos, galley, color);
 }
 
 /// 圆角矩形外轮廓采样点（屏幕顺时针，每个圆角 8 段，无重复顶点）。
@@ -375,7 +391,7 @@ pub(super) fn paint_crisp_rounded_stroke(
 }
 
 /// 像素对齐的纯色小直条（epaint 会把高度 ≤2px 的 rect_filled 转成羽化线段，细高光条必须走 Mesh）。
-fn paint_crisp_bar(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
+pub(super) fn paint_crisp_bar(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
     if color.a() == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
@@ -564,9 +580,9 @@ fn toolbar_box_with_icon_active(
         let label_center = label_center - egui::vec2(0.0, 2.0 * hover_t);
         let icon_rect = egui::Rect::from_center_size(icon_center, egui::vec2(20.0, 20.0));
         paint_icon(ui, icon_rect, icon_color);
-        ui.painter().text(
+        paint_text_centered_crisp(
+            ui.painter(),
             label_center,
-            Align2::CENTER_CENTER,
             label,
             FontId::proportional(TOOL_LABEL_SIZE),
             label_color,
@@ -644,9 +660,9 @@ pub(super) fn toolbar_toggle_box(
         let label_center = label_center - egui::vec2(0.0, 2.0 * hover_t);
         let icon_rect = egui::Rect::from_center_size(icon_center, egui::vec2(20.0, 20.0));
         toolbar_icon(&painter, icon_rect, icon_color, icon);
-        painter.text(
+        paint_text_centered_crisp(
+            &painter,
             label_center,
-            Align2::CENTER_CENTER,
             label,
             FontId::proportional(TOOL_LABEL_SIZE),
             label_color,
@@ -733,9 +749,10 @@ pub(super) fn toolbar_group_capsule(
     );
     let p = ui.painter().clone();
     let radius = egui::CornerRadius::same(super::TOOL_GROUP_RADIUS);
-    // 保留精确尺寸 Rect 作为布局/测试锚点（pill 内部色与填充一致），
-    // 边框与顶部内高光改用无羽化像素对齐网格，消除 1px 灰线发虚。
-    p.rect_filled(pill, radius, pal.pill);
+    // 胶囊底色改用像素对齐实心 Mesh 填充：epaint 的 rect_filled 会在圆角/边缘
+    // 羽化出一圈半透明过渡，浅色胶囊看起来发灰发虚；透明 Rect 保留为布局/测试锚点。
+    paint_crisp_rounded_fill(&p, pill, super::TOOL_GROUP_RADIUS, pal.pill);
+    p.rect_filled(pill, radius, Color32::TRANSPARENT);
     paint_crisp_rounded_stroke(&p, pill, super::TOOL_GROUP_RADIUS, 1.0, pal.pill_border);
     let hy = (pill.top() + 1.0).round();
     paint_crisp_bar(
@@ -808,9 +825,9 @@ fn toolbar_dropdown_box_with_icon(
         let label_center = label_center - egui::vec2(0.0, 2.0 * hover_t);
         let icon_rect = egui::Rect::from_center_size(icon_center, egui::vec2(20.0, 20.0));
         paint_icon(ui, icon_rect, fg);
-        painter.text(
+        paint_text_centered_crisp(
+            &painter,
             label_center,
-            Align2::CENTER_CENTER,
             label,
             FontId::proportional(TOOL_LABEL_SIZE),
             label_color,
@@ -2234,6 +2251,18 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
             );
         }
         "en_diff" => text("Aa", 15.0, c),
+        // 语言转换占位按钮：只做视觉区分，暂不绑定业务。
+        "zh_convert" => text("简繁", 11.0, c),
+        "zh_en" => text("中英", 11.0, c),
+        // 出版排版 / A4 打印视图占位按钮。
+        "pub_typeset" => text("排版", 11.0, c),
+        "pub_print" => text("A4", 12.0, c),
+        // 文档加密占位按钮。
+        "doc_encrypt" => text("加密", 11.0, c),
+        // 沙箱代码（云端执行）占位按钮。
+        "sandbox" => text("沙箱", 11.0, c),
+        // 时光机占位按钮。
+        "time_machine" => text("时光", 11.0, c),
         "snapshot" => {
             painter.circle_stroke(c, 11.0, stroke);
             painter.line_segment([c, c + egui::vec2(0.0, -7.0)], stroke);

@@ -4,6 +4,7 @@
 
 use markd_core_ast::ast::{self, Block, Inline};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 /// 一次块级变更：`[at, at+old_len)` 这段块被换成了 `new_len` 个块。
@@ -34,6 +35,42 @@ pub struct OutlineItem {
     pub level: u8,
     pub title: String,
     pub block: usize,
+}
+
+/// 一次章节拖拽重排的落点信息，用于把拖拽前的块下标（活动块、折叠大纲项）
+/// 精确映射到重排后的新下标。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SectionMove {
+    /// 被移动章节在旧块列表中的区间 `[old_start, old_end)`。
+    pub old_start: usize,
+    pub old_end: usize,
+    /// 移除章节后，章节首块落入的新下标。
+    pub new_start: usize,
+    /// 目标插入边界（旧块列表坐标系，`0..=blocks.len()`）。
+    pub dest: usize,
+}
+
+impl SectionMove {
+    /// 把一个旧块下标映射到移动后的新下标：章节内块跟着整体平移，
+    /// 被跨过的块向相反方向让位，其余块下标不变。
+    pub fn map_index(&self, idx: usize) -> usize {
+        let len = self.old_end - self.old_start;
+        if idx >= self.old_start && idx < self.old_end {
+            return self.new_start + (idx - self.old_start);
+        }
+        if self.dest < self.old_start {
+            // 向前搬：旧 `[dest, old_start)` 这一段整体后移 len。
+            if idx >= self.dest && idx < self.old_start {
+                return idx + len;
+            }
+        } else if self.dest > self.old_end {
+            // 向后搬：旧 `[old_end, dest)` 这一段整体前移 len。
+            if idx >= self.old_end && idx < self.dest {
+                return idx - len;
+            }
+        }
+        idx
+    }
 }
 
 fn is_cjk(c: char) -> bool {
@@ -247,9 +284,91 @@ fn diff_range(old: &[String], new: &[String]) -> (usize, usize, usize) {
     (p, old.len() - tail, new.len() - tail)
 }
 
+/// 块隐藏 ID 的全局递增序号：保证同一进程里生成的 ID 永不重复。
+static BLOCK_ID_SERIAL: AtomicU64 = AtomicU64::new(1);
+static BLOCK_ID_SEED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn base36(mut n: u64, width: usize) -> String {
+    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut out = vec![b'0'; width.max(1)];
+    let mut i = out.len();
+    while i > 0 {
+        i -= 1;
+        out[i] = DIGITS[(n % 36) as usize];
+        n /= 36;
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// `blk-` + 4 位随机前缀 + 递增序号（base36），形如 `blk-5f2i12`。
+/// 前缀在进程启动时由时钟 / pid / 栈地址混合一次生成，序号保证进程内唯一。
+fn block_id_seed() -> &'static str {
+    BLOCK_ID_SEED.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        let pid = std::process::id() as u64;
+        let stack = &nanos as *const u64 as usize as u64;
+        let mut x = nanos ^ pid.rotate_left(17) ^ stack.rotate_left(31);
+        x ^= x >> 33;
+        x = x.wrapping_mul(0xff51afd7ed558ccd);
+        x ^= x >> 33;
+        base36(x & 0x00ff_ffff, 4)
+    })
+}
+
+pub fn make_block_id() -> String {
+    let serial = BLOCK_ID_SERIAL.fetch_add(1, Ordering::Relaxed);
+    format!("blk-{}{}", block_id_seed(), base36(serial, 2))
+}
+
+fn make_block_ids(n: usize) -> Vec<String> {
+    (0..n).map(|_| make_block_id()).collect()
+}
+
+/// 一段块源码被替换后，把旧块 ID 按「源码完全一致」优先继承给新块；
+/// 数量相同的编辑退回按位置继承（改字保留原 ID）；其余才分配新 ID。
+fn map_region_ids(old_ids: &[String], old_sources: &[String], new_sources: &[String]) -> Vec<String> {
+    use std::collections::{HashMap, VecDeque};
+    if old_ids.len() != old_sources.len() || old_ids.is_empty() {
+        return make_block_ids(new_sources.len());
+    }
+    let mut buckets: HashMap<&str, VecDeque<usize>> = HashMap::new();
+    for (i, src) in old_sources.iter().enumerate() {
+        buckets.entry(src.as_str()).or_default().push_back(i);
+    }
+    let mut used = vec![false; old_ids.len()];
+    let mut out: Vec<Option<String>> = vec![None; new_sources.len()];
+    for (i, src) in new_sources.iter().enumerate() {
+        if let Some(q) = buckets.get_mut(src.as_str())
+            && let Some(oi) = q.pop_front()
+        {
+            used[oi] = true;
+            out[i] = Some(old_ids[oi].clone());
+        }
+    }
+    let mut leftover: Vec<&String> = old_ids
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !used[*i])
+        .map(|(_, id)| id)
+        .collect();
+    for slot in out.iter_mut() {
+        if slot.is_none() && old_ids.len() == new_sources.len() && !leftover.is_empty() {
+            *slot = Some(leftover.remove(0).clone());
+        }
+    }
+    out.into_iter()
+        .map(|id| id.unwrap_or_else(make_block_id))
+        .collect()
+}
+
 pub struct Document {
     pub path: Option<PathBuf>,
     pub blocks: Vec<Block>,
+    /// 与 `blocks` 一一对应的隐藏块 ID（`blk-...`），供块级引用与拖拽定位。
+    pub block_ids: Vec<String>,
     pub dirty: bool,
     /// 内容修订号：每次改动 +1。弹窗类功能（查找）用它判断要不要重算，避免每帧全量扫描。
     pub rev: u64,
@@ -281,6 +400,7 @@ impl Document {
         let btotal = sum_stats(&bstats);
         Ok(Self {
             path: Some(path.to_path_buf()),
+            block_ids: make_block_ids(blocks.len()),
             blocks,
             dirty: false,
             rev: 0,
@@ -301,6 +421,7 @@ impl Document {
         let btotal = sum_stats(&bstats);
         Self {
             path,
+            block_ids: make_block_ids(blocks.len()),
             blocks,
             dirty: false,
             rev: 0,
@@ -321,6 +442,7 @@ impl Document {
         let btotal = sum_stats(&bstats);
         Self {
             path,
+            block_ids: make_block_ids(blocks.len()),
             blocks,
             dirty: false,
             rev: 0,
@@ -361,11 +483,27 @@ impl Document {
             .join("\n")
     }
 
+    /// 某块的隐藏 ID；下标越界时返回空串。
+    pub fn block_id(&self, idx: usize) -> &str {
+        self.block_ids.get(idx).map(String::as_str).unwrap_or("")
+    }
+
+    /// 保证 `block_ids` 与 `blocks` 等长（防御旧数据 / 遗漏路径）。
+    pub fn ensure_block_ids(&mut self) {
+        if self.block_ids.len() > self.blocks.len() {
+            self.block_ids.truncate(self.blocks.len());
+        }
+        while self.block_ids.len() < self.blocks.len() {
+            self.block_ids.push(make_block_id());
+        }
+    }
+
     /// 内容变了：置脏、递增修订号，记下这次块级变更，并同步统计表。
     ///
     /// 统计表放在这里同步，而不是每个改动点各写一遍：`Change` 已经精确描述了
     /// 「哪些块被换掉、换成了几个」，任何忘记同步的改动都会在这里露出来。
     fn touch(&mut self, c: Change) {
+        self.ensure_block_ids();
         self.dirty = true;
         self.rev += 1;
         match c {
@@ -458,10 +596,15 @@ impl Document {
 
     /// 回放一步编辑；`forward == false` 即撤销它。同时告诉视图要作废哪一段。
     fn apply_op(&mut self, op: &EditOp, forward: bool) {
+        self.ensure_block_ids();
         let (from, to, at) = op.sides(forward);
         let blocks = blocks_from(to);
         let new_len = blocks.len();
         if op.is_full() {
+            let old_sources = self.srcs();
+            let old_ids = self.block_ids.clone();
+            let new_sources: Vec<String> = blocks.iter().map(|b| b.source().to_string()).collect();
+            self.block_ids = map_region_ids(&old_ids, &old_sources, &new_sources);
             self.blocks = blocks;
             self.touch(Change::Rebuild);
             return;
@@ -469,7 +612,14 @@ impl Document {
         // 下标越界只可能来自上游 bug；钳住比 panic 好，撤销栈本身仍是完整真相。
         let at = at.min(self.blocks.len());
         let end = (at + from.len()).min(self.blocks.len());
+        let old_sources: Vec<String> = self.blocks[at..end]
+            .iter()
+            .map(|b| b.source().to_string())
+            .collect();
+        let old_ids: Vec<String> = self.block_ids[at..end].to_vec();
+        let new_ids = map_region_ids(&old_ids, &old_sources, to);
         self.blocks.splice(at..end, blocks);
+        self.block_ids.splice(at..end, new_ids);
         self.touch(Change::Splice {
             at,
             old_len: end - at,
@@ -500,10 +650,14 @@ impl Document {
     }
 
     pub fn set_source(&mut self, s: &str) {
+        self.ensure_block_ids();
         let old = self.srcs();
+        let old_ids = self.block_ids.clone();
         self.blocks = ast::parse(s);
+        let new = self.srcs();
+        self.block_ids = map_region_ids(&old_ids, &old, &new);
         self.touch(Change::Rebuild);
-        self.push_srcs_op(old, self.srcs());
+        self.push_srcs_op(old, new);
     }
 
     /// 源码模式按字节区间做增量替换：只重解析被改区间覆盖到的块（并多带前后
@@ -519,6 +673,7 @@ impl Document {
                 return false;
             }
             let new_sources: Vec<String> = blocks.iter().map(|b| b.source().to_string()).collect();
+            self.block_ids = make_block_ids(blocks.len());
             self.blocks = blocks;
             self.touch(Change::Rebuild);
             self.push_op(EditOp::Splice {
@@ -602,7 +757,11 @@ impl Document {
         if old_sources == new_sources {
             return true;
         }
+        self.ensure_block_ids();
+        let old_ids: Vec<String> = self.block_ids[i0..=i1].to_vec();
+        let new_ids = map_region_ids(&old_ids, &old_sources, &new_sources);
         self.blocks.splice(i0..=i1, new_blocks);
+        self.block_ids.splice(i0..=i1, new_ids);
         self.touch(Change::Splice {
             at: i0,
             old_len,
@@ -675,14 +834,17 @@ impl Document {
         }
         // 这一块解析出了多个块（典型场景：粘贴里带空行）：只能整篇重解析，
         // 块下标从此不可信，排版缓存整篇作废。
+        self.ensure_block_ids();
         let old_all = self.srcs();
+        let old_ids = self.block_ids.clone();
         if let Some(b) = self.blocks.get_mut(idx) {
             b.set_source(new_src.to_string());
         }
         let s = self.source();
         self.blocks = ast::parse(&s);
-        self.touch(Change::Rebuild);
         let new_all = self.srcs();
+        self.block_ids = map_region_ids(&old_ids, &old_all, &new_all);
+        self.touch(Change::Rebuild);
         self.push_srcs_op(old_all, new_all);
     }
 
@@ -749,7 +911,10 @@ impl Document {
         };
         let blocks = blocks_from(&new_srcs);
         let inserted = blocks.len();
+        self.ensure_block_ids();
+        let at = at.min(self.blocks.len());
         self.blocks.splice(at..at, blocks);
+        self.block_ids.splice(at..at, make_block_ids(inserted));
         self.touch(Change::Splice {
             at,
             old_len: 0,
@@ -766,7 +931,9 @@ impl Document {
         if self.blocks.len() <= 1 || idx >= self.blocks.len() {
             return;
         }
+        self.ensure_block_ids();
         let removed = self.blocks.remove(idx);
+        self.block_ids.remove(idx);
         let old = removed.source().to_string();
         drop(removed);
         self.touch(Change::Splice {
@@ -895,6 +1062,107 @@ impl Document {
             })
             .collect()
     }
+
+    /// 移动一段连续块 `[start, end)` 到旧块列表中的 `dest` 边界之前。
+    /// `dest` 落在被移动区间内部视为无效（没有意义）。整段移动记作一条
+    /// Splice 撤销操作，Ctrl+Z 一步还原；返回移动后的新首块下标。
+    pub fn move_block_range(&mut self, start: usize, end: usize, dest: usize) -> Option<usize> {
+        let n = self.blocks.len();
+        if start >= end || end > n || dest > n {
+            return None;
+        }
+        // 已有区间内部插入 = 原地打乱自身顺序，拒绝。
+        if dest > start && dest < end {
+            return None;
+        }
+        // 插到自己前面或后面 = 没动。
+        if dest == start || dest == end {
+            return None;
+        }
+        let len = end - start;
+        let insert = if dest < start { dest } else { dest - len };
+        if insert == start {
+            return None;
+        }
+        // 受影响的旧区间：向前搬是 [dest, end)，向后搬是 [start, dest)。
+        let (region_start, region_end_old) = if dest < start {
+            (dest, end)
+        } else {
+            (start, dest)
+        };
+        let old_region: Vec<String> = self.blocks[region_start..region_end_old]
+            .iter()
+            .map(|b| b.source().to_string())
+            .collect();
+        self.ensure_block_ids();
+        let moved: Vec<Block> = self.blocks.drain(start..end).collect();
+        let moved_ids: Vec<String> = self.block_ids.drain(start..end).collect();
+        self.blocks.splice(insert..insert, moved);
+        self.block_ids.splice(insert..insert, moved_ids);
+        let region_end_new = region_start + old_region.len();
+        let new_region: Vec<String> = self.blocks[region_start..region_end_new]
+            .iter()
+            .map(|b| b.source().to_string())
+            .collect();
+        let old_len = old_region.len();
+        let new_len = new_region.len();
+        if old_region == new_region {
+            return None;
+        }
+        self.touch(Change::Splice {
+            at: region_start,
+            old_len,
+            new_len,
+        });
+        self.push_op(EditOp::Splice {
+            at: region_start,
+            old: old_region,
+            new: new_region,
+        });
+        Some(insert)
+    }
+
+    /// 按大纲标题拖拽重排章节：把 `src_block` 标题所属整节（标题到下一个
+    /// 同级/更高级标题之前的全部块）搬到 `target_block` 标题所属整节之前或之后。
+    /// 目标落在源章节内部（自己或自己的子标题）时拒绝移动。
+    pub fn move_outline_section(
+        &mut self,
+        src_block: usize,
+        target_block: usize,
+        after: bool,
+    ) -> Option<SectionMove> {
+        let outline = self.outline();
+        let si = outline.iter().position(|it| it.block == src_block)?;
+        let ti = outline.iter().position(|it| it.block == target_block)?;
+        if si == ti {
+            return None;
+        }
+        let section_end = |oi: usize| -> usize {
+            let lv = outline[oi].level;
+            outline[oi + 1..]
+                .iter()
+                .find(|it| it.level <= lv)
+                .map(|it| it.block)
+                .unwrap_or(self.blocks.len())
+        };
+        let src_end = section_end(si);
+        // 目标在源章节内部（源标题自己或它的子标题）：不能把章节搬进自己里面。
+        if target_block >= src_block && target_block < src_end {
+            return None;
+        }
+        let dest = if after {
+            section_end(ti)
+        } else {
+            target_block
+        };
+        let new_start = self.move_block_range(src_block, src_end, dest)?;
+        Some(SectionMove {
+            old_start: src_block,
+            old_end: src_end,
+            new_start,
+            dest,
+        })
+    }
 }
 
 /// 收集块中的顶层行内节点，供搜索/双链提取使用。
@@ -905,7 +1173,7 @@ pub fn block_inlines(b: &Block) -> Vec<&Inline> {
         | Block::Quote { content, .. }
         | Block::Footnote { content, .. } => content.iter().collect(),
         Block::ListItem { item, .. } => item.content.iter().collect(),
-        Block::Table { head, rows, .. } => {
+        Block::Table { head, rows, .. } | Block::LiveTable { head, rows, .. } => {
             let mut v: Vec<&Inline> = head.iter().flatten().collect();
             for row in rows {
                 v.extend(row.iter().flatten());
@@ -1315,6 +1583,97 @@ mod tests {
         assert_eq!(d.undo_depth(), 0, "30 轮无变化写入不该留下撤销步");
     }
 
+    #[test]
+    fn live_table_markdown_roundtrip_and_downgrade() {
+        let md = "| 名称 | 工时 |\n| :--- | ---: |\n| A | 8 |\n| B | 5 |\n^ live-table template=task source=inline refresh=manual";
+        let mut d = Document::new(md, None);
+        assert!(matches!(
+            d.blocks.iter().find(|b| matches!(b, Block::LiveTable { .. })),
+            Some(Block::LiveTable { source, meta, rows, .. })
+                if rows.len() == 2
+                    && source.as_str() == md
+                    && meta == "^ live-table template=task source=inline refresh=manual"
+        ));
+        assert_eq!(d.source().trim_end(), md);
+
+        // 删除 ^ 行：该块降级为普通表格。
+        let idx = d
+            .blocks
+            .iter()
+            .position(|b| matches!(b, Block::LiveTable { .. }))
+            .unwrap();
+        d.record();
+        d.edit_block(idx, "| 名称 | 工时 |\n| :--- | ---: |\n| A | 8 |\n| B | 5 |");
+        assert!(
+            matches!(d.blocks.get(idx), Some(Block::Table { rows, .. }) if rows.len() == 2),
+            "{:?}",
+            d.blocks.get(idx)
+        );
+        assert!(d.undo());
+        assert!(matches!(d.blocks.get(idx), Some(Block::LiveTable { .. })));
+    }
+
+    #[test]
+    fn move_outline_section_moves_whole_chapter_and_undo_in_one_step() {
+        let src = "# A\n\nA 正文\n\n## A1\n\nA1 正文\n\n# B\n\nB 正文\n\n# C\n\nC 正文";
+        let mut d = Document::new(src, None);
+        let before = d.source();
+        let outline = d.outline();
+        let a = outline.iter().find(|it| it.title == "A").unwrap().block;
+        let a1 = outline.iter().find(|it| it.title == "A1").unwrap().block;
+        let b = outline.iter().find(|it| it.title == "B").unwrap().block;
+        let c = outline.iter().find(|it| it.title == "C").unwrap().block;
+
+        // 把「A」整节（含正文与子章节 A1）拖到「C」整节之后。
+        let mv = d.move_outline_section(a, c, true).expect("应允许章节后移");
+        assert_eq!(mv.map_index(a), mv.new_start);
+        assert_eq!(mv.map_index(a1), mv.new_start + (a1 - a), "子标题下标应跟着章节平移");
+        let after = d.source();
+        let pos = |needle: &str| after.find(needle).unwrap_or_else(|| panic!("缺少 {needle}: {after}"));
+        assert!(pos("# B") < pos("# C") && pos("# C") < pos("# A") && pos("# A") < pos("## A1"), "{after}");
+        assert!(pos("## A1") < pos("A1 正文"), "子章节正文要跟着标题一起搬：{after}");
+        // A 正文在 A 标题之后、A1 之前。
+        assert!(pos("# A") < pos("A 正文") && pos("A 正文") < pos("## A1"), "{after}");
+        assert_eq!(after.matches("A1 正文").count(), 1, "内容不能丢失或重复");
+
+        // 一刀撤销回到原样，一刀重做再次搬走。
+        assert!(d.undo());
+        assert_eq!(d.source(), before);
+        assert!(d.redo());
+        assert_eq!(d.source(), after);
+        assert!(d.undo());
+
+        // 此时 A 仍包含子章节 A1：不能把 A 拖进自己的子章节；原地前后放置是无操作。
+        assert!(d.move_outline_section(a, a1, true).is_none());
+        assert!(d.move_outline_section(a, a, false).is_none());
+        assert!(d.move_outline_section(a, a1, false).is_none());
+
+        // 把子章节「## A1」单独拖到「B」整节之后（跨出父章节）。
+        let mv2 = d
+            .move_outline_section(a1, b, true)
+            .expect("子章节应能拖到别的章节后面");
+        let after2 = d.source();
+        let p2 = |needle: &str| after2.find(needle).unwrap();
+        assert!(
+            p2("# A") < p2("A 正文") && p2("# B") < p2("## A1") && p2("## A1") < p2("# C"),
+            "{after2}"
+        );
+        assert!(
+            mv2.map_index(a1) > mv2.map_index(b),
+            "A1 移动后下标应在 B 之后：{} vs {}",
+            mv2.map_index(a1),
+            mv2.map_index(b)
+        );
+
+        let outline2 = d.outline();
+        let b2 = outline2.iter().find(|it| it.title == "B").unwrap().block;
+        let a2 = outline2.iter().find(|it| it.title == "A").unwrap().block;
+        // 现在的顺序是 A → B（A1 以二级标题跟在 B 后，归入 B 的章节）：
+        // A 放到 B 前、B 放到 A 后都已经成立的相对顺序，应是 no-op。
+        assert!(d.move_outline_section(b2, a2, true).is_none());
+        assert!(d.move_outline_section(a2, b2, false).is_none());
+    }
+
     /// 撤销之后再打新字，重做历史必须作废（与旧实现一致）。
     #[test]
     fn new_edit_clears_redo() {
@@ -1329,4 +1688,57 @@ mod tests {
         assert!(!d.redo(), "已有新编辑，重做链应断开");
         assert_eq!(d.source(), "A\n\nB2");
     }
+    #[test]
+    fn block_ids_unique_follow_edits_moves_and_undo() {
+        use std::collections::HashSet;
+        let mut d = Document::new("# 标题\n\n第一段\n\n第二段", None);
+        assert_eq!(d.block_ids.len(), d.blocks.len());
+        let mut seen = HashSet::new();
+        for id in &d.block_ids {
+            assert!(id.starts_with("blk-"), "块 ID 前缀不对: {id}");
+            assert!(
+                id.chars().skip(4).all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+                "块 ID 只能是小写字母数字: {id}"
+            );
+            assert!(seen.insert(id.clone()), "块 ID 重复: {id}");
+        }
+
+        // 改字保留原块 ID。
+        let id_title = d.block_id(0).to_string();
+        let id_p1 = d.block_id(2).to_string();
+        d.record();
+        d.edit_block(0, "# 新标题");
+        assert_eq!(d.block_id(0), id_title);
+        assert_eq!(d.block_ids.len(), d.blocks.len());
+
+        // 插入新块：新 ID 唯一，原块 ID 后移不动。
+        d.record();
+        d.insert_block_before(0, "开头");
+        assert_ne!(d.block_id(0), id_title);
+        assert_eq!(d.block_id(1), id_title);
+        assert_eq!(d.block_id(3), id_p1);
+        assert_eq!(d.block_ids.len(), d.blocks.len());
+        assert_eq!(d.block_ids.iter().collect::<HashSet<_>>().len(), d.block_ids.len());
+
+        // 块移动：ID 跟着块走；撤销后块与 ID 一起还原。
+        d.record();
+        let new_idx = d.move_block_range(3, 4, 6).expect("段落应可移动到文末");
+        assert_eq!(new_idx, 5);
+        assert_eq!(d.block_id(5), id_p1, "移动后块 ID 必须跟着块搬走");
+        assert_eq!(d.blocks[5].plain().trim(), "第一段");
+        d.undo();
+        assert_eq!(d.block_id(3), id_p1, "撤销移动后块 ID 应回到原位");
+        assert_eq!(d.blocks[3].plain().trim(), "第一段");
+        assert_eq!(d.block_ids.len(), d.blocks.len());
+
+        // 删除 / 重做后长度与唯一性不变量仍成立。
+        d.record();
+        d.remove_block(0);
+        assert_eq!(d.block_ids.len(), d.blocks.len());
+        assert_eq!(d.block_ids.iter().collect::<HashSet<_>>().len(), d.block_ids.len());
+        d.undo();
+        assert_eq!(d.block_ids.len(), d.blocks.len());
+        assert_eq!(d.block_id(3), id_p1);
+    }
+
 }

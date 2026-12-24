@@ -415,7 +415,7 @@ fn div_keeps_every_line_in_its_galley() {
     );
 }
 
-/// 五种提示框都要画成左色条：图标 + 同色标题 + 正文，没有整圈外框。
+/// 五种提示框都要画成卡片：左色条 + 图标盒 + 同色标题 + 正文。
 #[test]
 fn callouts_paint_left_bar_icon_and_title() {
     let ctx = ctx_with_fonts();
@@ -423,27 +423,27 @@ fn callouts_paint_left_bar_icon_and_title() {
         (
             "> [!NOTE]\n> 记一笔",
             "提醒内容",
-            egui::Color32::from_rgb(47, 128, 237),
+            egui::Color32::from_rgba_unmultiplied(0x3b, 0x82, 0xf6, 209),
         ),
         (
             "> [!TIP]\n> 用快捷键",
             "建议内容",
-            egui::Color32::from_rgb(46, 158, 91),
+            egui::Color32::from_rgba_unmultiplied(0x10, 0xb9, 0x81, 209),
         ),
         (
             "> [!IMPORTANT]\n> 别跳过",
             "重要内容",
-            egui::Color32::from_rgb(130, 80, 223),
+            egui::Color32::from_rgba_unmultiplied(0x8b, 0x5c, 0xf6, 209),
         ),
         (
             "> [!CAUTION]\n> 小心地滑",
             "注意内容",
-            egui::Color32::from_rgb(217, 119, 6),
+            egui::Color32::from_rgba_unmultiplied(0xf5, 0x9e, 0x0b, 209),
         ),
         (
             "> [!WARNING]\n> 危险",
             "警告内容",
-            egui::Color32::from_rgb(220, 38, 38),
+            egui::Color32::from_rgba_unmultiplied(0xf4, 0x3f, 0x5e, 209),
         ),
     ] {
         let doc = Document::new(src, None);
@@ -471,8 +471,8 @@ fn callouts_paint_left_bar_icon_and_title() {
             .map(|(_, r)| *r)
             .unwrap_or_else(|| panic!("正文左侧要有同色竖条: {rects:?}"));
         assert!(
-            bar.right() <= body.left() && body.left() - bar.right() < 20.0,
-            "竖条应贴在正文左侧: bar={bar:?} body={body:?}"
+            bar.left() <= 12.0 && bar.right() <= body.left() && body.left() - bar.right() < 70.0,
+            "竖条应贴在卡片左缘、正文在图标盒右侧: bar={bar:?} body={body:?}"
         );
     }
 }

@@ -100,7 +100,12 @@ pub struct State {
     /// 上一帧调色板矩形。
     pub last_pal_rect: Option<Rect>,
     /// 最近一次成功绘制时的选区签名，用来判断选区是否变化。
-    pub last_sig: Option<(Option<(usize, usize, usize, usize)>, Option<(usize, usize, usize)>)>,
+    pub last_sig: Option<(
+        Option<(usize, usize, usize, usize)>,
+        Option<(usize, usize, usize)>,
+    )>,
+    /// 按钮点击后的脉冲动画：(按钮下标, 起始时间)；画几帧扩散光圈后清掉。
+    pub pulse: Option<(usize, f64)>,
 }
 
 impl State {
@@ -151,10 +156,11 @@ pub fn show(
 ) -> Option<Action> {
     let vis_id = Id::unique("markd_selbar_visible");
     let visible = !state.dismissed;
-    let t = ctx.animate_bool_with_time(vis_id, visible, 0.16);
+    let t = ctx.animate_bool_with_time(vis_id, visible, 0.22);
     if !visible || t <= 0.001 {
         state.last_bar_rect = None;
         state.last_pal_rect = None;
+        state.pulse = None;
         if state.dismissed {
             state.palette = None;
         }
@@ -162,6 +168,10 @@ pub fn show(
     }
     // 每次重新出现都从 0 渐入（animate_bool 的存储值在收起期间已被推回 0）。
     let alpha = t.clamp(0.0, 1.0);
+    // 弹性缓出：先快速弹出、再轻微回落，避免硬邦邦地平移出现。
+    let ease = 1.0 - (1.0 - alpha).powi(3);
+    let appear_y = (1.0 - ease) * 7.0;
+    let now = ctx.input(|i| i.time);
 
     let buttons: Vec<Btn> = vec![
         Btn {
@@ -282,7 +292,10 @@ pub fn show(
     let gap = 11.0f32;
     let screen = ctx.content_rect();
     let sel_cx = anchor.center().x;
-    let left = (sel_cx - width * 0.5).clamp(screen.left() + 8.0, (screen.right() - width - 8.0).max(screen.left() + 8.0));
+    let left = (sel_cx - width * 0.5).clamp(
+        screen.left() + 8.0,
+        (screen.right() - width - 8.0).max(screen.left() + 8.0),
+    );
     let mut top = anchor.top() - height - gap;
     let mut below = false;
     if top < screen.top() + 8.0 {
@@ -300,9 +313,9 @@ pub fn show(
     // 点击工具栏外部收起。
     let pressed_outside = ctx.input(|i| {
         if i.pointer.primary_pressed() {
-            i.pointer
-                .interact_pos()
-                .is_some_and(|p| !bar_rect.contains(p) && !state.last_pal_rect.is_some_and(|r| r.contains(p)))
+            i.pointer.interact_pos().is_some_and(|p| {
+                !bar_rect.contains(p) && !state.last_pal_rect.is_some_and(|r| r.contains(p))
+            })
         } else {
             false
         }
@@ -329,13 +342,27 @@ pub fn show(
     let alpha_color = |c: Color32| -> Color32 {
         Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), ((c.a() as f32) * alpha).round() as u8)
     };
+    let tint = |a: f32| -> Color32 {
+        Color32::from_rgba_unmultiplied(
+            style.primary.r(),
+            style.primary.g(),
+            style.primary.b(),
+            (a * alpha).round().clamp(0.0, 255.0) as u8,
+        )
+    };
     let ink = alpha_color(style.ink);
     let muted = alpha_color(style.muted);
     let primary = alpha_color(style.primary);
+    let accent_fg = if style.dark {
+        alpha_color(style.primary_soft)
+    } else {
+        primary
+    };
     let bg = alpha_color(style.bg);
     let border = alpha_color(style.border);
 
     let mut clicked: Option<Action> = None;
+    let mut clicked_idx: Option<usize> = None;
     let mut toggle_palette: Option<Palette> = None;
     let mut color_btn_rect: Option<Rect> = None;
     let mut hl_btn_rect: Option<Rect> = None;
@@ -343,33 +370,73 @@ pub fn show(
 
     egui::Area::new(Id::unique("markd_selbar"))
         .order(Order::Foreground)
-        .fixed_pos(pos + vec2(0.0, (1.0 - alpha) * 5.0))
+        .fixed_pos(pos + vec2(0.0, appear_y))
         .interactable(true)
         .show(ctx, |ui| {
             let rect = Rect::from_min_size(ui.min_rect().min, vec2(width, height));
             ui.allocate_rect(rect, Sense::hover());
             let p = ui.painter().clone();
 
-            // 阴影：多层圆角矩形模拟柔和投影。
+            // 紫色柔光：外扩三层半透明圆角底，再叠一层向下投影，让浮层有悬浮感。
             if alpha > 0.02 {
-                for (i, (dy, grow, a)) in [(10.0, 2.0, 16u8), (18.0, 4.0, 10u8), (26.0, 7.0, 6u8)].iter().enumerate() {
-                    let _ = i;
+                for (grow, a) in [(6.0, 5.0), (3.5, 10.0), (1.6, 16.0)] {
+                    p.rect_filled(rect.expand(grow), 15.0 + grow, tint(a));
+                }
+                let (sr, sg, sb) = if style.dark {
+                    (6, 4, 20)
+                } else {
+                    (74, 48, 152)
+                };
+                for (dy, grow, a) in [(10.0, 2.0, 24u8), (18.0, 5.0, 15u8), (27.0, 9.0, 8u8)] {
                     p.rect_filled(
-                        rect.translate(vec2(0.0, *dy)).expand(*grow),
-                        22.0 + *grow,
-                        Color32::from_rgba_unmultiplied(32, 42, 96, ((*a as f32) * alpha).round() as u8),
+                        rect.translate(vec2(0.0, dy)).expand(grow),
+                        23.0 + grow,
+                        Color32::from_rgba_unmultiplied(
+                            sr,
+                            sg,
+                            sb,
+                            ((a as f32) * alpha).round() as u8,
+                        ),
                     );
                 }
             }
-            // 容器底、描边、顶部高光。
-            p.rect_filled(rect, 14.0, bg);
-            p.rect_stroke(rect, 14.0, Stroke::new(1.0, border), StrokeKind::Inside);
+            // 容器底、外描边、内圈高光与顶部亮线，玻璃质感更细腻。
+            p.rect_filled(rect, 15.0, bg);
+            p.rect_stroke(rect, 15.0, Stroke::new(1.15, border), StrokeKind::Inside);
+            p.rect_stroke(
+                rect.shrink(1.2),
+                13.8,
+                Stroke::new(1.0, tint(16.0)),
+                StrokeKind::Inside,
+            );
             if !style.dark {
                 p.line_segment(
-                    [pos2(rect.left() + 14.0, rect.top() + 1.0), pos2(rect.right() - 14.0, rect.top() + 1.0)],
-                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, (200.0 * alpha) as u8)),
+                    [
+                        pos2(rect.left() + 16.0, rect.top() + 1.0),
+                        pos2(rect.right() - 16.0, rect.top() + 1.0),
+                    ],
+                    Stroke::new(
+                        1.0,
+                        Color32::from_rgba_unmultiplied(255, 255, 255, (220.0 * alpha) as u8),
+                    ),
+                );
+            } else {
+                p.line_segment(
+                    [
+                        pos2(rect.left() + 16.0, rect.top() + 1.0),
+                        pos2(rect.right() - 16.0, rect.top() + 1.0),
+                    ],
+                    Stroke::new(1.0, tint(28.0)),
                 );
             }
+            // 底边一条极淡的紫色光带，呼应主题色。
+            p.line_segment(
+                [
+                    pos2(rect.left() + 22.0, rect.bottom() - 1.0),
+                    pos2(rect.right() - 22.0, rect.bottom() - 1.0),
+                ],
+                Stroke::new(1.0, tint(30.0)),
+            );
             // 小三角箭头：10×10 方形旋转 45°，只画外侧两条边。
             let diag = 7.07f32;
             let (cy, tip_dir) = if below {
@@ -384,7 +451,11 @@ pub fn show(
                 pos2(cx + diag, cy),
                 pos2(cx, cy - tip_dir * diag),
             ];
-            p.add(egui::Shape::convex_polygon(diamond.clone(), bg, Stroke::NONE));
+            p.add(egui::Shape::convex_polygon(
+                diamond.clone(),
+                bg,
+                Stroke::NONE,
+            ));
             p.line_segment([diamond[0], diamond[1]], Stroke::new(1.0, border));
             p.line_segment([diamond[1], diamond[2]], Stroke::new(1.0, border));
 
@@ -395,7 +466,10 @@ pub fn show(
                     if sep_after.contains(&(i - 1)) {
                         x += 3.0;
                         p.line_segment(
-                            [pos2(x, rect.center().y - 11.0), pos2(x, rect.center().y + 11.0)],
+                            [
+                                pos2(x, rect.center().y - 11.0),
+                                pos2(x, rect.center().y + 11.0),
+                            ],
                             Stroke::new(1.0, alpha_color(style.sep)),
                         );
                         x += 1.0 + 3.0;
@@ -407,6 +481,9 @@ pub fn show(
                 let resp = ui.interact(br, ui.scope_id().with(("selbar_btn", i)), Sense::click());
                 let pal_open = b.palette.is_some() && state.palette == b.palette;
                 let hovered = resp.hovered();
+                if hovered {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
                 if b.palette == Some(Palette::Color) {
                     color_btn_rect = Some(br);
                 }
@@ -416,48 +493,114 @@ pub fn show(
                 if let Some(pl) = b.palette {
                     if resp.clicked() {
                         toggle_palette = Some(pl);
+                        clicked_idx = Some(i);
                     }
                 } else if resp.clicked() {
                     clicked = b.action;
+                    clicked_idx = Some(i);
                 }
+                // 悬停过渡：图标轻抬、底色/描边/字色连续渐变，而不是硬切。
+                let hover_t = ui.ctx().animate_bool_with_time(
+                    Id::unique(("markd_selbar_hover", i)),
+                    hovered,
+                    0.14,
+                );
+                let pressed = resp.is_pointer_button_down_on();
+                let lift = -1.6 * hover_t + if pressed { 1.0 } else { 0.0 };
+                let br_v = br.translate(vec2(0.0, lift));
                 let on = b.on || pal_open;
-                let fill = if on {
-                    alpha_color(style.on_bg)
-                } else if hovered {
-                    alpha_color(style.hover_bg)
-                } else {
-                    Color32::TRANSPARENT
-                };
-                if fill != Color32::TRANSPARENT {
-                    p.rect_filled(br, 9.0, fill);
+                // 点击脉冲：从按钮中心扩散一圈紫色光环后淡出。
+                if let Some((pi, t0)) = state.pulse
+                    && pi == i
+                {
+                    let u = (((now - t0) / 0.36).clamp(0.0, 1.0)) as f32;
+                    if u < 1.0 {
+                        let rad = br_v.width() * 0.32 + u * br_v.width() * 0.36;
+                        p.circle_filled(
+                            br_v.center(),
+                            rad * 0.82,
+                            tint(30.0 * (1.0 - u) * (1.0 - u)),
+                        );
+                        p.circle_stroke(
+                            br_v.center(),
+                            rad,
+                            Stroke::new((1.8 * (1.0 - u)).max(0.2), tint(150.0 * (1.0 - u))),
+                        );
+                    }
                 }
+                let fill_a = if on {
+                    26.0 + 18.0 * hover_t
+                } else {
+                    22.0 * hover_t
+                };
+                if fill_a > 0.3 {
+                    p.rect_filled(br_v, 10.0, tint(fill_a));
+                }
+                let ring_a = if on {
+                    62.0 + 36.0 * hover_t
+                } else {
+                    34.0 * hover_t
+                };
+                if ring_a > 0.3 {
+                    p.rect_stroke(
+                        br_v,
+                        10.0,
+                        Stroke::new(1.0, tint(ring_a)),
+                        StrokeKind::Inside,
+                    );
+                }
+                // 激活按钮底部一条紫色小横条，悬停时略微伸长。
                 if on {
-                    p.rect_stroke(br, 9.0, Stroke::new(1.0, alpha_color(style.on_border)), StrokeKind::Inside);
+                    let iw = br_v.width() * (0.40 + 0.10 * hover_t);
+                    let iy = br_v.bottom() - 2.6;
+                    p.line_segment(
+                        [
+                            pos2(br_v.center().x - iw * 0.5, iy),
+                            pos2(br_v.center().x + iw * 0.5, iy),
+                        ],
+                        Stroke::new(2.0, tint(132.0 + 48.0 * hover_t)),
+                    );
                 }
-                let fg = if on || hovered {
-                    if style.dark { alpha_color(style.primary_soft) } else { primary }
-                } else {
-                    ink
-                };
-                let icon_center = pos2(br.center().x, br.top() + 5.0 + 8.5);
-                let icon_rect = Rect::from_center_size(icon_center, vec2(16.0, 16.0));
+                let emphasis = if on { 1.0 } else { hover_t };
+                let fg = lerp_color(ink, accent_fg, emphasis);
+                let icon_center = pos2(br_v.center().x, br_v.top() + 5.0 + 8.5);
+                let icon_size = 16.0 + 1.0 * emphasis.max(hover_t);
+                let icon_rect = Rect::from_center_size(icon_center, vec2(icon_size, icon_size));
                 paint_icon(&p, b.icon, icon_rect, fg, 2.0);
                 if let Some(sw) = b.swatch {
-                    let c = Color32::from_rgba_unmultiplied(sw[0], sw[1], sw[2], (255.0 * alpha) as u8);
-                    let sw_rect = Rect::from_center_size(pos2(icon_center.x, icon_center.y + 9.0), vec2(13.0, 3.0));
+                    let c =
+                        Color32::from_rgba_unmultiplied(sw[0], sw[1], sw[2], (255.0 * alpha) as u8);
+                    let sw_center = pos2(icon_center.x, icon_center.y + 9.0);
+                    let sw_w = 12.0 + 2.5 * hover_t;
+                    let sw_rect = Rect::from_center_size(sw_center, vec2(sw_w, 3.0));
+                    p.rect_filled(
+                        sw_rect.expand2(vec2(1.5, 1.0)),
+                        2.4,
+                        Color32::from_rgba_unmultiplied(sw[0], sw[1], sw[2], (32.0 * alpha) as u8),
+                    );
                     p.rect_filled(sw_rect, 2.0, c);
                 }
                 if b.caret {
                     let c = pos2(icon_rect.right() - 0.5, icon_rect.bottom() - 0.5);
                     let d = 2.3;
                     p.add(egui::Shape::convex_polygon(
-                        vec![pos2(c.x, c.y - d), pos2(c.x + d, c.y), pos2(c.x, c.y + d), pos2(c.x - d, c.y)],
-                        Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), (170.0 * alpha) as u8),
+                        vec![
+                            pos2(c.x, c.y - d),
+                            pos2(c.x + d, c.y),
+                            pos2(c.x, c.y + d),
+                            pos2(c.x - d, c.y),
+                        ],
+                        Color32::from_rgba_unmultiplied(
+                            fg.r(),
+                            fg.g(),
+                            fg.b(),
+                            (170.0 * alpha) as u8,
+                        ),
                         Stroke::NONE,
                     ));
                 }
                 p.text(
-                    pos2(br.center().x, br.bottom() - 4.0),
+                    pos2(br_v.center().x, br_v.bottom() - 4.5),
                     Align2::CENTER_BOTTOM,
                     b.label,
                     FontId::proportional(10.0),
@@ -466,12 +609,26 @@ pub fn show(
                 if hovered && state.palette.is_none() {
                     hovered_tip = Some((br, b.tip));
                 }
-                let _ = &mut clicked;
             }
         });
 
+    if let Some((_, t0)) = state.pulse {
+        if now - t0 >= 0.38 {
+            state.pulse = None;
+        } else {
+            ctx.request_repaint();
+        }
+    }
+    if let Some(i) = clicked_idx {
+        state.pulse = Some((i, now));
+        ctx.request_repaint();
+    }
     if let Some(pl) = toggle_palette {
-        state.palette = if state.palette == Some(pl) { None } else { Some(pl) };
+        state.palette = if state.palette == Some(pl) {
+            None
+        } else {
+            Some(pl)
+        };
     }
     if clicked.is_some() {
         state.palette = None;
@@ -482,9 +639,19 @@ pub fn show(
         && state.palette.is_none()
     {
         let tip_pos = if below {
-            pos2(br.center().x.clamp(screen.left() + 40.0, screen.right() - 40.0), bar_rect.top() - 10.0)
+            pos2(
+                br.center()
+                    .x
+                    .clamp(screen.left() + 40.0, screen.right() - 40.0),
+                bar_rect.top() - 10.0,
+            )
         } else {
-            pos2(br.center().x.clamp(screen.left() + 40.0, screen.right() - 40.0), bar_rect.bottom() + 10.0)
+            pos2(
+                br.center()
+                    .x
+                    .clamp(screen.left() + 40.0, screen.right() - 40.0),
+                bar_rect.bottom() + 10.0,
+            )
         };
         egui::Area::new(Id::unique("markd_selbar_tip"))
             .order(Order::Tooltip)
@@ -492,16 +659,28 @@ pub fn show(
             .interactable(false)
             .show(ctx, |ui| {
                 let p = ui.painter().clone();
-                let galley = p.layout_no_wrap(tip.to_string(), FontId::proportional(10.5), style.tooltip_ink);
+                let galley = p.layout_no_wrap(
+                    tip.to_string(),
+                    FontId::proportional(10.5),
+                    style.tooltip_ink,
+                );
                 let size = galley.size() + vec2(16.0, 12.0);
                 let origin = if below {
                     pos2(-size.x * 0.5, -size.y)
                 } else {
                     pos2(-size.x * 0.5, 0.0)
                 };
-                let r = Rect::from_min_size(pos2(ui.min_rect().min.x + origin.x, ui.min_rect().min.y + origin.y), size);
+                let r = Rect::from_min_size(
+                    pos2(
+                        ui.min_rect().min.x + origin.x,
+                        ui.min_rect().min.y + origin.y,
+                    ),
+                    size,
+                );
                 ui.allocate_rect(r, Sense::hover());
-                p.rect_filled(r, 7.0, alpha_color(style.tooltip_bg));
+                p.rect_filled(r.translate(vec2(0.0, 3.0)).expand(1.0), 8.0, tint(26.0));
+                p.rect_filled(r, 8.0, alpha_color(style.tooltip_bg));
+                p.rect_stroke(r, 8.0, Stroke::new(1.0, tint(58.0)), StrokeKind::Inside);
                 p.galley(
                     pos2(r.left() + 8.0, r.top() + 6.0),
                     galley,
@@ -524,8 +703,10 @@ pub fn show(
             };
             let pal_w = 20.0 + colors_len as f32 * 25.0 + (colors_len as f32 - 1.0) * 7.0;
             let pal_h = 9.0 + 14.0 + 6.0 + 25.0 + 10.0;
-            let px = (btn_rect.center().x - pal_w * 0.5)
-                .clamp(screen.left() + 8.0, (screen.right() - pal_w - 8.0).max(screen.left() + 8.0));
+            let px = (btn_rect.center().x - pal_w * 0.5).clamp(
+                screen.left() + 8.0,
+                (screen.right() - pal_w - 8.0).max(screen.left() + 8.0),
+            );
             let mut py = bar_rect.bottom() + 9.0;
             if py + pal_h > screen.bottom() - 8.0 {
                 py = (bar_rect.top() - 9.0 - pal_h).max(screen.top() + 8.0);
@@ -540,38 +721,97 @@ pub fn show(
                     let r = Rect::from_min_size(ui.min_rect().min, pal_rect.size());
                     ui.allocate_rect(r, Sense::hover());
                     let p = ui.painter().clone();
-                    for (dy, grow, a) in [(8.0, 2.0, 18u8), (16.0, 5.0, 10u8)] {
+                    for (grow, a) in [(5.0, 6.0), (2.5, 11.0)] {
+                        p.rect_filled(r.expand(grow), 13.0 + grow, tint(a));
+                    }
+                    let (sr, sg, sb) = if style.dark {
+                        (6, 4, 20)
+                    } else {
+                        (74, 48, 152)
+                    };
+                    for (dy, grow, a) in [(8.0, 2.0, 22u8), (16.0, 5.0, 12u8)] {
                         p.rect_filled(
                             r.translate(vec2(0.0, dy)).expand(grow),
                             16.0 + grow,
-                            Color32::from_rgba_unmultiplied(20, 30, 70, ((a as f32) * alpha) as u8),
+                            Color32::from_rgba_unmultiplied(sr, sg, sb, ((a as f32) * alpha) as u8),
                         );
                     }
                     p.rect_filled(r, 12.0, alpha_color(style.menu_bg));
-                    p.rect_stroke(r, 12.0, Stroke::new(1.0, style.menu_border), StrokeKind::Inside);
+                    p.rect_stroke(
+                        r,
+                        12.0,
+                        Stroke::new(1.1, alpha_color(style.menu_border)),
+                        StrokeKind::Inside,
+                    );
+                    p.rect_stroke(
+                        r.shrink(1.0),
+                        11.0,
+                        Stroke::new(1.0, tint(14.0)),
+                        StrokeKind::Inside,
+                    );
                     p.text(
                         pos2(r.left() + 10.0, r.top() + 9.0),
                         Align2::LEFT_TOP,
                         title,
                         FontId::proportional(10.0),
-                        muted,
+                        lerp_color(muted, primary, 0.55),
                     );
                     let row_y = r.top() + 9.0 + 14.0 + 6.0;
                     let mut sx = r.left() + 10.0;
                     for idx in 0..6usize {
                         let sr = Rect::from_min_size(pos2(sx, row_y), vec2(25.0, 25.0));
                         sx += 32.0;
-                        let resp = ui.interact(sr, ui.scope_id().with(("selbar_sw", idx)), Sense::click());
+                        let resp =
+                            ui.interact(sr, ui.scope_id().with(("selbar_sw", idx)), Sense::click());
                         let hover = resp.hovered();
-                        let center = sr.center() + vec2(0.0, if hover { -2.0 } else { 0.0 });
-                        let radius = if hover { 13.25 } else { 12.5 };
-                        let is_none = pl == Palette::Highlight && idx == 5;
                         if hover {
-                            p.circle_stroke(center, radius + 2.0, Stroke::new(2.0, alpha_color(style.primary_soft)));
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        let pl_tag = if pl == Palette::Color { 0 } else { 1 };
+                        let hover_t = ui.ctx().animate_bool_with_time(
+                            Id::unique(("markd_selbar_sw_hover", pl_tag, idx)),
+                            hover,
+                            0.13,
+                        );
+                        let pressed = resp.is_pointer_button_down_on();
+                        let center = sr.center()
+                            + vec2(0.0, -2.4 * hover_t + if pressed { 0.8 } else { 0.0 });
+                        let radius = 12.5 + 0.85 * hover_t - if pressed { 0.7 } else { 0.0 };
+                        let is_none = pl == Palette::Highlight && idx == 5;
+                        if hover_t > 0.01 {
+                            p.circle_filled(center, radius + 5.5, tint(28.0 * hover_t));
+                            let soft = style.primary_soft;
+                            p.circle_stroke(
+                                center,
+                                radius + 2.0,
+                                Stroke::new(
+                                    2.0,
+                                    Color32::from_rgba_unmultiplied(
+                                        soft.r(),
+                                        soft.g(),
+                                        soft.b(),
+                                        (255.0 * alpha * hover_t).round() as u8,
+                                    ),
+                                ),
+                            );
+                        }
+                        let is_selected = match pl {
+                            Palette::Color => active.text_color == swatch_rgb(pl, idx),
+                            Palette::Highlight if !is_none => {
+                                active.highlight_color == swatch_rgb(pl, idx)
+                            }
+                            Palette::Highlight => false,
+                        };
+                        if is_selected {
+                            p.circle_stroke(center, radius + 1.2, Stroke::new(2.0, tint(190.0)));
                         }
                         if is_none {
                             p.circle_filled(center, radius, alpha_color(style.menu_bg));
-                            p.circle_stroke(center, radius, Stroke::new(1.0, alpha_color(style.border)));
+                            p.circle_stroke(
+                                center,
+                                radius,
+                                Stroke::new(1.0, alpha_color(style.border)),
+                            );
                             p.line_segment(
                                 [
                                     pos2(center.x - radius * 0.62, center.y + radius * 0.62),
@@ -580,16 +820,50 @@ pub fn show(
                                 Stroke::new(1.6, Color32::from_rgb(0xe1, 0x1d, 0x48)),
                             );
                         } else if let Some(rgb) = swatch_rgb(pl, idx) {
-                            let c = Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], (255.0 * alpha) as u8);
-                            p.circle_filled(center + vec2(0.0, 1.5), radius, Color32::from_rgba_unmultiplied(20, 30, 60, (26.0 * alpha) as u8));
+                            let c = Color32::from_rgba_unmultiplied(
+                                rgb[0],
+                                rgb[1],
+                                rgb[2],
+                                (255.0 * alpha) as u8,
+                            );
+                            p.circle_filled(
+                                center + vec2(0.0, 1.5),
+                                radius,
+                                Color32::from_rgba_unmultiplied(20, 10, 45, (28.0 * alpha) as u8),
+                            );
                             p.circle_filled(center, radius, c);
-                            p.circle_stroke(center, radius, Stroke::new(1.0, Color32::from_rgba_unmultiplied(20, 30, 60, (26.0 * alpha) as u8)));
+                            p.circle_stroke(
+                                center,
+                                radius,
+                                Stroke::new(
+                                    1.0,
+                                    Color32::from_rgba_unmultiplied(
+                                        20,
+                                        10,
+                                        45,
+                                        (30.0 * alpha) as u8,
+                                    ),
+                                ),
+                            );
+                            // 左上角一点白色高光，让色块更像有体积的珠子。
+                            p.circle_filled(
+                                center + vec2(-radius * 0.30, -radius * 0.34),
+                                radius * 0.22,
+                                Color32::from_rgba_unmultiplied(
+                                    255,
+                                    255,
+                                    255,
+                                    (80.0 * alpha) as u8,
+                                ),
+                            );
                         }
                         if resp.clicked() {
                             pal_action = Some(match pl {
                                 Palette::Color => Action::TextColor(swatch_rgb(pl, idx).unwrap()),
                                 Palette::Highlight if is_none => Action::ClearHighlight,
-                                Palette::Highlight => Action::Highlight(swatch_rgb(pl, idx).unwrap()),
+                                Palette::Highlight => {
+                                    Action::Highlight(swatch_rgb(pl, idx).unwrap())
+                                }
                             });
                         }
                     }
@@ -608,6 +882,21 @@ pub fn show(
         state.last_bar_rect = Some(bar_rect);
     }
     clicked.or(pal_action)
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| {
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
 }
 
 fn swatch_rgb(pl: Palette, idx: usize) -> Option<[u8; 3]> {
@@ -629,10 +918,23 @@ fn map(rect: Rect, x: f32, y: f32) -> Pos2 {
 
 fn path(p: &egui::Painter, rect: Rect, fg: Color32, pts: &[(f32, f32)], w: f32) {
     let pts: Vec<Pos2> = pts.iter().map(|&(x, y)| map(rect, x, y)).collect();
-    p.add(egui::Shape::line(pts, Stroke::new(w * rect.width() / 24.0, fg)));
+    p.add(egui::Shape::line(
+        pts,
+        Stroke::new(w * rect.width() / 24.0, fg),
+    ));
 }
 
-fn arc(p: &egui::Painter, rect: Rect, fg: Color32, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, w: f32) {
+fn arc(
+    p: &egui::Painter,
+    rect: Rect,
+    fg: Color32,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    a0: f32,
+    a1: f32,
+    w: f32,
+) {
     let n = 14;
     let mut pts = Vec::with_capacity(n + 1);
     for i in 0..=n {
@@ -648,10 +950,30 @@ fn paint_icon(p: &egui::Painter, icon: Icon, rect: Rect, fg: Color32, sw: f32) {
     match icon {
         Icon::Bold => {
             path(p, rect, fg, &[(7.0, 5.0), (13.2, 5.0)], w);
-            arc(p, rect, fg, 13.2, 8.4, 3.4, -std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2, w);
+            arc(
+                p,
+                rect,
+                fg,
+                13.2,
+                8.4,
+                3.4,
+                -std::f32::consts::FRAC_PI_2,
+                std::f32::consts::FRAC_PI_2,
+                w,
+            );
             path(p, rect, fg, &[(13.2, 11.8), (7.0, 11.8), (7.0, 5.0)], w);
             path(p, rect, fg, &[(7.0, 11.8), (14.0, 11.8)], w);
-            arc(p, rect, fg, 14.0, 15.4, 3.6, -std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2, w);
+            arc(
+                p,
+                rect,
+                fg,
+                14.0,
+                15.4,
+                3.6,
+                -std::f32::consts::FRAC_PI_2,
+                std::f32::consts::FRAC_PI_2,
+                w,
+            );
             path(p, rect, fg, &[(14.0, 19.0), (7.0, 19.0), (7.0, 11.8)], w);
         }
         Icon::Italic => {
@@ -677,14 +999,32 @@ fn paint_icon(p: &egui::Painter, icon: Icon, rect: Rect, fg: Color32, sw: f32) {
                 p,
                 rect,
                 fg,
-                &[(8.2, 8.2), (8.8, 6.8), (10.0, 5.6), (12.0, 5.0), (13.3, 5.0), (14.5, 5.7), (15.2, 6.9), (15.6, 8.2)],
+                &[
+                    (8.2, 8.2),
+                    (8.8, 6.8),
+                    (10.0, 5.6),
+                    (12.0, 5.0),
+                    (13.3, 5.0),
+                    (14.5, 5.7),
+                    (15.2, 6.9),
+                    (15.6, 8.2),
+                ],
                 w,
             );
             path(
                 p,
                 rect,
                 fg,
-                &[(15.8, 15.8), (15.2, 17.2), (14.0, 18.4), (12.0, 19.0), (10.7, 19.0), (9.5, 18.3), (8.8, 17.1), (8.4, 15.8)],
+                &[
+                    (15.8, 15.8),
+                    (15.2, 17.2),
+                    (14.0, 18.4),
+                    (12.0, 19.0),
+                    (10.7, 19.0),
+                    (9.5, 18.3),
+                    (8.8, 17.1),
+                    (8.4, 15.8),
+                ],
                 w,
             );
         }
@@ -698,7 +1038,13 @@ fn paint_icon(p: &egui::Painter, icon: Icon, rect: Rect, fg: Color32, sw: f32) {
             }
             path(p, rect, fg, &[(4.0, 6.0), (5.0, 6.0), (5.0, 10.0)], w);
             path(p, rect, fg, &[(4.0, 10.0), (6.0, 10.0)], w);
-            path(p, rect, fg, &[(6.2, 15.8), (4.0, 15.8), (6.2, 13.7), (6.2, 17.8)], w);
+            path(
+                p,
+                rect,
+                fg,
+                &[(6.2, 15.8), (4.0, 15.8), (6.2, 13.7), (6.2, 17.8)],
+                w,
+            );
         }
         Icon::Ul => {
             for y in [6.0, 12.0, 18.0] {
@@ -709,9 +1055,26 @@ fn paint_icon(p: &egui::Painter, icon: Icon, rect: Rect, fg: Color32, sw: f32) {
         }
         Icon::CodeBlock => {
             let r = Rect::from_min_max(map(rect, 3.0, 4.5), map(rect, 21.0, 19.5));
-            p.rect_stroke(r, 3.0 * rect.width() / 24.0, Stroke::new(w * 19.0 / 24.0, fg), StrokeKind::Middle);
-            path(p, rect, fg, &[(9.5, 9.0), (6.5, 12.0), (9.5, 15.0)], w * 19.0 / 20.0);
-            path(p, rect, fg, &[(14.5, 9.0), (17.5, 12.0), (14.5, 15.0)], w * 19.0 / 20.0);
+            p.rect_stroke(
+                r,
+                3.0 * rect.width() / 24.0,
+                Stroke::new(w * 19.0 / 24.0, fg),
+                StrokeKind::Middle,
+            );
+            path(
+                p,
+                rect,
+                fg,
+                &[(9.5, 9.0), (6.5, 12.0), (9.5, 15.0)],
+                w * 19.0 / 20.0,
+            );
+            path(
+                p,
+                rect,
+                fg,
+                &[(14.5, 9.0), (17.5, 12.0), (14.5, 15.0)],
+                w * 19.0 / 20.0,
+            );
         }
         Icon::Color => {
             path(p, rect, fg, &[(7.2, 15.8), (12.0, 4.3), (16.8, 15.8)], w);
@@ -722,7 +1085,14 @@ fn paint_icon(p: &egui::Painter, icon: Icon, rect: Rect, fg: Color32, sw: f32) {
                 p,
                 rect,
                 fg,
-                &[(14.8, 4.2), (19.8, 9.2), (11.2, 17.8), (6.0, 17.8), (6.0, 12.8), (14.8, 4.2)],
+                &[
+                    (14.8, 4.2),
+                    (19.8, 9.2),
+                    (11.2, 17.8),
+                    (6.0, 17.8),
+                    (6.0, 12.8),
+                    (14.8, 4.2),
+                ],
                 w * 19.0 / 20.0,
             );
             path(p, rect, fg, &[(12.8, 6.2), (17.8, 11.2)], w * 19.0 / 20.0);

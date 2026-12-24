@@ -298,6 +298,9 @@ impl MarkdApp {
             ctx_menu: None,
             outline_ctx_menu: None,
             image_ctx_menu: None,
+            bookmark_ctx_menu: None,
+            toc_ctx_menu: None,
+            table_ctx_menu: None,
             file_clipboard: None,
             rename_dialog: None,
             delete_confirm: None,
@@ -389,6 +392,17 @@ impl MarkdApp {
         self.editor.code_wrap = self.config.code_wrap;
         self.editor.blank_marker_hidden = !self.config.show_blank_line_marker;
         crate::render::set_table_bar_visible(ctx, self.config.table_quick_bar);
+        crate::render::set_table_display(
+            ctx,
+            crate::render::TableDisplayConfig {
+                zebra: self.config.table_zebra,
+                border: self.config.table_border,
+                smart_width: self.config.table_smart_width,
+                freeze_header: self.config.table_freeze_header,
+                partial_display: self.config.table_partial_display,
+                partial_rows: self.config.table_partial_rows.max(1),
+            },
+        );
         // 下划线按钮 U 图标的底线颜色跟着设置走。
         let rgb = crate::ast::parse_hex_rgb(&self.config.underline_color_hex())
             .unwrap_or([0x11, 0x18, 0x27]);

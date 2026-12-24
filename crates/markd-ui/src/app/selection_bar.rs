@@ -14,73 +14,56 @@ fn rgba(c: Color32, a: u8) -> Color32 {
 impl MarkdApp {
     fn selbar_style(theme: &Theme) -> selbar::Style {
         let dark = matches!(theme.kind, ThemeKind::Dark);
+        // 快捷栏统一走紫色主题：浅色用高饱和靛紫，深色用偏亮的薰衣草紫，
+        // 与编辑器引用条 / 强调色的紫色调一致，不再跟随默认蓝色 accent。
         let primary = if dark {
-            Color32::from_rgb(0x8b, 0x93, 0xff)
+            Color32::from_rgb(0xa7, 0x8b, 0xfa)
         } else {
-            theme.accent
+            Color32::from_rgb(0x7c, 0x5c, 0xff)
+        };
+        let soft = if dark {
+            Color32::from_rgb(0xc4, 0xb5, 0xfd)
+        } else {
+            Color32::from_rgb(0xa7, 0x8b, 0xfa)
         };
         selbar::Style {
             primary,
-            primary_soft: Color32::from_rgb(0xc7, 0xcd, 0xff),
+            primary_soft: soft,
             bg: if dark {
-                Color32::from_rgb(23, 30, 51)
+                Color32::from_rgb(0x23, 0x1c, 0x40)
             } else {
-                Color32::from_rgb(255, 255, 255)
+                Color32::from_rgb(0xff, 0xfd, 0xff)
             },
-            border: if dark {
-                rgba(Color32::from_rgb(0x8b, 0x93, 0xff), 72)
-            } else {
-                rgba(primary, 52)
-            },
+            border: rgba(primary, if dark { 104 } else { 72 }),
             ink: if dark {
-                Color32::from_rgb(0xdb, 0xe2, 0xf3)
+                Color32::from_rgb(0xf0, 0xec, 0xff)
             } else {
-                theme.text
+                Color32::from_rgb(0x24, 0x1d, 0x40)
             },
             muted: if dark {
-                Color32::from_rgb(0x8d, 0x98, 0xb3)
+                Color32::from_rgb(0xab, 0xa1, 0xca)
             } else {
-                theme.dim
+                Color32::from_rgb(0x72, 0x68, 0x91)
             },
-            hover_bg: if dark {
-                rgba(Color32::from_rgb(0x8b, 0x93, 0xff), 36)
-            } else {
-                rgba(primary, 23)
-            },
-            on_bg: if dark {
-                rgba(Color32::from_rgb(0x8b, 0x93, 0xff), 48)
-            } else {
-                rgba(primary, 26)
-            },
-            on_border: if dark {
-                rgba(Color32::from_rgb(0x8b, 0x93, 0xff), 82)
-            } else {
-                rgba(primary, 60)
-            },
+            hover_bg: rgba(primary, if dark { 44 } else { 24 }),
+            on_bg: rgba(primary, if dark { 66 } else { 34 }),
+            on_border: rgba(primary, if dark { 136 } else { 104 }),
             menu_bg: if dark {
-                Color32::from_rgb(23, 30, 51)
+                Color32::from_rgb(0x23, 0x1c, 0x40)
             } else {
-                Color32::from_rgb(255, 255, 255)
+                Color32::from_rgb(0xff, 0xfd, 0xff)
             },
-            menu_border: if dark {
-                rgba(Color32::from_rgb(0x8b, 0x93, 0xff), 72)
-            } else {
-                theme.border
-            },
-            sep: if dark {
-                rgba(Color32::from_rgb(0x8b, 0x93, 0xff), 40)
-            } else {
-                rgba(primary, 38)
-            },
+            menu_border: rgba(primary, if dark { 108 } else { 78 }),
+            sep: rgba(primary, if dark { 52 } else { 40 }),
             tooltip_bg: if dark {
-                Color32::from_rgb(0xe7, 0xeb, 0xf5)
+                Color32::from_rgb(0xf2, 0xed, 0xff)
             } else {
-                Color32::from_rgb(0x1b, 0x22, 0x33)
+                Color32::from_rgb(0x2b, 0x1e, 0x52)
             },
             tooltip_ink: if dark {
-                Color32::from_rgb(0x1b, 0x22, 0x33)
+                Color32::from_rgb(0x2b, 0x1e, 0x52)
             } else {
-                Color32::from_rgb(255, 255, 255)
+                Color32::from_rgb(0xf8, 0xf5, 0xff)
             },
             shadow: Color32::BLACK,
             dark,
@@ -117,13 +100,16 @@ impl MarkdApp {
         let src = block.source();
         let t = src.trim_start();
         out.bold = src.contains(&format!("**{text}**")) || src.contains(&format!("__{text}__"));
-        out.italic = src.contains(&format!("<em>{text}</em>")) || src.contains(&format!("*{text}*"));
+        out.italic =
+            src.contains(&format!("<em>{text}</em>")) || src.contains(&format!("*{text}*"));
         out.underline = src.contains(&format!("{text}</u>")) && src.contains("<u");
         out.strike = src.contains(&format!("~~{text}~~"));
         out.inline_code = src.contains(&format!("`{text}`"));
         out.code_block = t.starts_with("```") || t.starts_with("~~~");
-        out.unordered_list =
-            t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") || t.starts_with("- [");
+        out.unordered_list = t.starts_with("- ")
+            || t.starts_with("* ")
+            || t.starts_with("+ ")
+            || t.starts_with("- [");
         let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
         out.ordered_list = digits > 0 && t[digits..].starts_with(". ");
         out.text_color = color_before(&src, &text, "color:");
@@ -184,8 +170,8 @@ impl MarkdApp {
             self.selbar.last_bar_rect.is_some_and(|r| r.contains(p))
                 || self.selbar.last_pal_rect.is_some_and(|r| r.contains(p))
         });
-        let live_sel = self.editor.cross_sel.is_some()
-            || self.editor.sel.is_some_and(|(a, b)| a != b);
+        let live_sel =
+            self.editor.cross_sel.is_some() || self.editor.sel.is_some_and(|(a, b)| a != b);
         // 点快捷栏 / 调色板可能让编辑框暂时失焦、活动块选区消失；
         // 只要还按在浮层里就用 `last_sel` + 缓存的锚点把工具栏撑住。
         let has_sel = live_sel || (over_ui && self.editor.last_sel.is_some());

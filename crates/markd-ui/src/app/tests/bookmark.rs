@@ -152,8 +152,12 @@ fn bookmark_dialog_uses_theme_surface_and_accent() {
             "当前位置内盒底色应等于 theme.code_bg"
         );
         assert!(
-            shape_has_stroke(&shapes, theme.accent),
-            "选中书签描边应使用主题强调色 theme.accent"
+            shape_has_stroke(&shapes, theme.bookmark_color()),
+            "选中书签描边应使用书签紫色 theme.bookmark_color()"
+        );
+        assert!(
+            !shape_has_stroke(&shapes, theme.accent),
+            "书签弹窗不应退回偏蓝的默认 theme.accent"
         );
         assert!(
             !shape_has_fill(&shapes, egui::Color32::from_rgb(255, 252, 248)),
@@ -161,18 +165,78 @@ fn bookmark_dialog_uses_theme_surface_and_accent() {
         );
     }
 
-    // 自定义强调色覆盖：弹窗描边随之切换为自定义色。
-    let purple = egui::Color32::from_rgb(139, 92, 246);
+    // 即使用户把通用强调色改成别的颜色，书签界面也保持紫色主题，
+    // 不再被偏蓝 / 任意 accent 覆盖回旧配色。
+    let blue = egui::Color32::from_rgb(37, 99, 235);
     let theme = Theme::get_with_overrides(
         ThemeKind::Light,
         &ColorOverrides {
-            accent: Some([purple.r(), purple.g(), purple.b()]),
+            accent: Some([blue.r(), blue.g(), blue.b()]),
             ..Default::default()
         },
     );
+    let purple = theme.bookmark_color();
     let shapes = dialog_shapes(theme);
     assert!(
         shape_has_stroke(&shapes, purple),
-        "自定义强调色应同步到书签选中态"
+        "书签选中态应保持紫色主题"
     );
+    assert!(
+        !shape_has_stroke(&shapes, blue),
+        "书签弹窗不应被自定义蓝色 accent 覆盖"
+    );
+}
+
+/// 书签标记右键菜单：「删除书签」点击后从文档移除标签并关闭菜单；
+/// 「管理书签」保持原有弹窗入口可用。
+#[test]
+fn bookmark_context_menu_deletes_bookmark_and_closes() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("前<a id=\"markd-bookmark-1\"></a>后", None);
+    let pos = egui::pos2(80.0, 100.0);
+    app.bookmark_ctx_menu = Some(("markd-bookmark-1".to_string(), pos));
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+
+    let frame = |app: &mut MarkdApp, events: Vec<egui::Event>| {
+        let ctx2 = ctx.clone();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |_root| app.bookmark_context_menu(&ctx2),
+        );
+        out.textures_delta.clear();
+    };
+
+    // 第一帧让菜单完成布局与命中注册，再从实际菜单矩形取「删除书签」行中心：
+    // 删除项是最后一行（高 30），离菜单底边只剩 6px 内边距。
+    frame(&mut app, Vec::new());
+    let menu_rect = ctx
+        .memory(|m| m.area_rect(egui::Id::unique("bookmark_ctx_menu")))
+        .expect("右键菜单应完成布局");
+    assert!(app.bookmark_ctx_menu.is_some());
+    let delete_center = egui::pos2(menu_rect.center().x, menu_rect.bottom() - 6.0 - 15.0);
+    frame(&mut app, vec![egui::Event::PointerMoved(delete_center)]);
+    let button = |pressed: bool| {
+        vec![egui::Event::PointerButton {
+            pos: delete_center,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    };
+    frame(&mut app, button(true));
+    frame(&mut app, button(false));
+
+    assert!(
+        !app.doc.blocks[0].source().contains("markd-bookmark-1"),
+        "点击删除后文档中不应再有该标签：{}",
+        app.doc.blocks[0].source()
+    );
+    assert_eq!(app.status, "已删除书签");
+    assert!(app.bookmark_ctx_menu.is_none(), "删除后菜单应关闭");
 }

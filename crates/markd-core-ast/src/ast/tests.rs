@@ -831,7 +831,7 @@ fn warning_marker_is_case_insensitive_and_scoped() {
 
 #[test]
 fn inline_styles() {
-    let v = parse_inline("**粗** *斜* `码` [[双链]] $x^2$ [链接](https://e.com)");
+    let v = parse_inline("**粗** *斜* `码` #双链 $x^2$ [链接](https://e.com)");
     assert!(v.iter().any(|i| matches!(i, Inline::Strong(_))));
     assert!(v.iter().any(|i| matches!(i, Inline::Emph(_))));
     assert!(v.iter().any(|i| matches!(i, Inline::Code(_))));
@@ -1122,4 +1122,129 @@ fn inline_code_multi_backtick_and_offsets() {
             "所见字符 {plain_ch:?} 应映射到源码里的同一字符"
         );
     }
+}
+
+#[test]
+fn live_table_table_plus_meta_line_is_one_block() {
+    let src = "\
+| 任务名称 | 项目 | 状态 |
+| :--- | :--- | :---: |
+| 任务 A | Markd | 进行中 |
+| 任务 B | 官网 | 待办 |
+^ live-table template=task source=inline refresh=manual
+";
+    let blocks = parse(src);
+    let non_blank: Vec<&Block> = blocks
+        .iter()
+        .filter(|b| !matches!(b, Block::Blank { .. }))
+        .collect();
+    assert_eq!(non_blank.len(), 1, "{blocks:#?}");
+    match non_blank[0] {
+        Block::LiveTable {
+            head,
+            rows,
+            meta,
+            source,
+            ..
+        } => {
+            assert_eq!(head.len(), 3);
+            assert_eq!(rows.len(), 2);
+            assert_eq!(meta, "^ live-table template=task source=inline refresh=manual");
+            assert_eq!(source.as_str(), src.trim_end());
+            assert_eq!(
+                blocks[0].plain(),
+                "任务名称 项目 状态 任务 A Markd 进行中 任务 B 官网 待办"
+            );
+        }
+        other => panic!("应解析成活表块：{other:?}"),
+    }
+    // 共享源码路径同样识别成活表，且行内树在解析后补齐。
+    let shared_text = std::sync::Arc::new(SharedText::from_string(src.to_string()));
+    let shared = parse_with_inner(shared_text.as_str(), 1, true, Some(&shared_text));
+    assert!(matches!(
+        shared.first(),
+        Some(b @ Block::LiveTable { .. }) if b.needs_inline()
+    ));
+    // 共享源码的活表在补全前也能直接由源码剥离出纯文本。
+    assert_eq!(
+        shared[0].plain(),
+        "任务名称 项目 状态 任务 A Markd 进行中 任务 B 官网 待办"
+    );
+}
+
+#[test]
+fn table_without_meta_line_stays_plain_table() {
+    let src = "| A | B |\n|---|---|\n| 1 | 2 |\n";
+    let blocks = parse(src);
+    assert!(
+        matches!(blocks.first(), Some(Block::Table { .. })),
+        "{blocks:#?}"
+    );
+    assert!(blocks
+        .iter()
+        .all(|b| matches!(b, Block::Table { .. } | Block::Blank { .. })));
+}
+
+#[test]
+fn meta_line_after_blank_line_does_not_bind_table() {
+    let src = "\
+| A | B |
+|---|---|
+| 1 | 2 |
+
+^ live-table template=cus source=inline refresh=manual
+";
+    let blocks = parse(src);
+    assert!(blocks.iter().any(|b| matches!(b, Block::Table { .. })));
+    assert!(!blocks.iter().any(|b| matches!(b, Block::LiveTable { .. })));
+    assert!(blocks
+        .iter()
+        .any(|b| b.source().starts_with("^ live-table")));
+}
+
+#[test]
+fn legacy_livetable_fence_parses_as_live_table_block() {
+    let src = "```livetable\n{\"template\":\"task\",\"rows\":[]}\n```\n";
+    let blocks = parse(src);
+    assert!(
+        matches!(blocks.first(), Some(Block::LiveTable { source, .. }) if source.as_str().starts_with("```livetable")),
+        "{blocks:#?}"
+    );
+}
+
+#[test]
+fn hash_tags_parse_color_suffix_and_plain_text() {
+    let v = parse_inline("#重点 #灵感{blue} #纯文字{none} #自定义{#ff8800}");
+    let names: Vec<_> = v
+        .iter()
+        .filter_map(|i| match i {
+            Inline::Wiki(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, vec!["重点", "灵感{blue}", "纯文字{none}", "自定义{#ff8800}"]);
+    let mut plain = String::new();
+    crate::ast::plain_inline("#重点 #灵感{blue}", &mut plain);
+    assert_eq!(plain, "#重点 #灵感", "颜色后缀不算所见文本");
+}
+
+#[test]
+fn hash_tag_requires_boundary_and_stops_at_punctuation() {
+    // `C#`、URL 锚点、行内代码中的井号都不是标签；标签遇到标点结束，后面的正文保留。
+    let v = parse_inline("C# http://a#b `#代码` #标签，后面");
+    let wiki = v.iter().filter(|i| matches!(i, Inline::Wiki(_))).count();
+    assert_eq!(wiki, 1, "只有独立井号是标签: {v:?}");
+    let mut plain = String::new();
+    crate::ast::plain_inline("C# http://a#b `#代码` #标签，后面", &mut plain);
+    assert_eq!(plain, "C# http://a#b #代码 #标签，后面");
+}
+
+#[test]
+fn wiki_spans_and_sanitize_for_hash_tags() {
+    let chars: Vec<char> = "前 #标签{blue} 后 #第二".chars().collect();
+    let sp = crate::ast::wiki_spans(&chars);
+    assert_eq!(sp.len(), 2);
+    assert_eq!(&chars[sp[0].content_start..sp[0].content_end].iter().collect::<String>(), "标签");
+    assert_eq!(&chars[sp[0].content_end..sp[0].end].iter().collect::<String>(), "{blue}");
+    assert_eq!(crate::ast::sanitize_tag_body("  重点 内容！#x "), "重点-内容-x");
 }

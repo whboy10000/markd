@@ -183,7 +183,13 @@ fn toolbar_is_split_by_a_divider_after_reserved_space() {
             egui::Shape::LineSegment { points, .. }
                 if (points[0].y - divider_y).abs() < 3.0 && points[1].x - points[0].x > 1000.0 =>
             {
-                Some(points)
+                Some(*points)
+            }
+            // 分隔线现在走像素对齐的实心条带（Mesh），不再用会羽化的 line_segment。
+            egui::Shape::Mesh(m) => {
+                let b = m.calc_bounds();
+                ((b.min.y - divider_y).abs() < 3.0 && b.width() > 1000.0 && b.height() <= 2.0)
+                    .then_some([b.left_top(), b.right_top()])
             }
             _ => None,
         })
@@ -1677,15 +1683,15 @@ fn toolbar_button_boxes_are_centered() {
         "宽窗口里开始页盒子组应居中，实际中心 {start_center}"
     );
 
-    // 插入页 17 个盒子（4 个图表入口已迁到图表页，新增「标签」「表情」占位与「元数据」），1280 宽下仍应居中。
+    // 插入页 18 个盒子（4 个图表入口已迁到图表页，新增「标签」「表情」占位、「元数据」与「活表」），1280 宽下仍应居中。
     app.toolbar_tab = ToolbarTab::Insert;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let insert_rects = box_rects(&shapes);
     assert_bottom_gap(&insert_rects, "插入页");
     assert_eq!(
         insert_rects.len(),
-        17,
-        "插入页应有 17 个盒子，实际 {}",
+        18,
+        "插入页应有 18 个盒子，实际 {}",
         insert_rects.len()
     );
     let insert_center = center(&insert_rects);
@@ -1711,16 +1717,16 @@ fn toolbar_button_boxes_are_centered() {
         "图表页盒子组也应居中，实际中心 {charts_center}"
     );
 
-    // 「代码和公式」选项卡已隐藏，代码 3 个并入高级页，三种公式收进一个下拉；
-    // 高级页共 7 个盒子，1280 宽下应整组居中。
+    // 「代码和公式」选项卡已隐藏，代码 3 个并入高级页，三种公式收进一个下拉，外加沙箱代码与时光机；
+    // 高级页共 9 个盒子，1280 宽下应整组居中。
     app.toolbar_tab = ToolbarTab::Advanced;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let advanced_rects = box_rects(&shapes);
     assert_bottom_gap(&advanced_rects, "高级页");
     assert_eq!(
         advanced_rects.len(),
-        7,
-        "高级页应有 7 个盒子（原 3 + 代码 3 + 公式下拉），实际 {}",
+        9,
+        "高级页应有 9 个盒子（原 3 + 代码 3 + 公式下拉 + 沙箱代码 + 时光机），实际 {}",
         advanced_rects.len()
     );
     let advanced_center = center(&advanced_rects);
@@ -1729,15 +1735,15 @@ fn toolbar_button_boxes_are_centered() {
         "高级页盒子组也应居中，实际中心 {advanced_center}"
     );
 
-    // 工具页：两个导出 + 图片上云 + 两个比对占位 + 查找和替换，共 6 个盒子。
+    // 工具页：两个导出 + 图片上云 + 两个比对占位 + 查找和替换 + 简繁/中英切换 + 出版排版/A4打印视图 + 文档加密，共 11 个盒子。
     app.toolbar_tab = ToolbarTab::Tools;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let tools_rects = box_rects(&shapes);
     assert_bottom_gap(&tools_rects, "工具页");
     assert_eq!(
         tools_rects.len(),
-        6,
-        "工具页应有 6 个盒子，实际 {}",
+        11,
+        "工具页应有 11 个盒子，实际 {}",
         tools_rects.len()
     );
     let tools_center = center(&tools_rects);
@@ -1831,6 +1837,92 @@ fn toolbar_advanced_tab_holds_snapshot_graph_and_stats() {
     let p = label_pos(&shapes, "统计").unwrap_or_else(|| panic!("未找到「统计」"));
     click(&ctx, &mut app, &mut frame, p);
     assert!(app.stats.open, "点高级页「统计」应打开写作统计面板");
+}
+
+/// 高级页「沙箱代码」/「时光机」占位入口：点击只给「正在开发中，请稍后」提示，不改文档、不开面板。
+#[test]
+fn toolbar_advanced_sandbox_button_shows_developing_notice() {
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Advanced;
+    app.doc = Document::new("甲乙丙", None);
+    let source_before = app.doc.source().to_string();
+    let mut frame = eframe::Frame::_new_kittest();
+
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = label_pos(&shapes, "沙箱代码").expect("高级页应有「沙箱代码」盒子");
+    for ev in [
+        vec![egui::Event::PointerMoved(p)],
+        vec![pointer_button(p, true)],
+        vec![pointer_button(p, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    assert_eq!(app.status, "正在开发中，请稍后", "点击沙箱代码应给出开发中提示");
+    assert!(app.toast.is_some(), "应弹出轻提示");
+    assert_eq!(app.doc.source(), source_before, "沙箱代码占位按钮不该改动文档");
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique(("block_edit", 0u64, 0usize))),
+        "点沙箱代码后编辑区仍应持有焦点"
+    );
+}
+
+/// 高级页「时光机」占位入口：点击只给「正在开发中，请稍后」提示，不改文档、不开面板。
+#[test]
+fn toolbar_advanced_time_machine_button_shows_developing_notice() {
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Advanced;
+    app.doc = Document::new("甲乙丙", None);
+    let source_before = app.doc.source().to_string();
+    let mut frame = eframe::Frame::_new_kittest();
+
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = label_pos(&shapes, "时光机").expect("高级页应有「时光机」盒子");
+    for ev in [
+        vec![egui::Event::PointerMoved(p)],
+        vec![pointer_button(p, true)],
+        vec![pointer_button(p, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    assert_eq!(app.status, "正在开发中，请稍后", "点击时光机应给出开发中提示");
+    assert!(app.toast.is_some(), "应弹出轻提示");
+    assert_eq!(app.doc.source(), source_before, "时光机占位按钮不该改动文档");
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique(("block_edit", 0u64, 0usize))),
+        "点时光机后编辑区仍应持有焦点"
+    );
 }
 
 /// 插入选项卡的「换行」盒子：真实点击在段落光标处插裸换行（编辑态即断行），撤销可回退；
@@ -2314,7 +2406,15 @@ fn toolbar_tools_compare_buttons_are_placeholders() {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    for label in ["文档比对", "英文比对"] {
+    for label in [
+        "文档比对",
+        "英文比对",
+        "简繁切换",
+        "中英一键切换",
+        "出版排版",
+        "A4打印视图",
+        "文档加密",
+    ] {
         let p = shapes
             .iter()
             .find_map(|cs| match &cs.shape {
@@ -3349,4 +3449,152 @@ fn toc_command_requires_two_headings_and_keeps_toc_rendered() {
         "目录块应保持渲染态而非源码编辑态"
     );
     assert_eq!(app.status, "目录");
+}
+
+/// 插入目录后继续给文章新增标题：大纲刷新后，目录卡片下一帧就实时多出该项，
+/// 不需要重新插入目录。
+#[test]
+fn toc_live_updates_when_new_heading_is_added() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    // 目录放在正文段落后面：这样活动段落和目录条目同名时，也能用纵坐标判断
+    // 「新标题」是否真的出现在目录卡片内部。
+    app.doc = Document::new("# 一级标题\n\n## 二级标题\n\n新标题\n\n[TOC]", None);
+    app.home = false;
+    app.on_changed();
+    app.editor.active = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| {
+            matches!(b, crate::ast::Block::Paragraph { .. }) && b.plain().contains("新标题")
+        })
+        .expect("应找到正文段落「新标题」");
+    app.editor.focus_req = Some(app.editor.active);
+    let (before, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let toc_title_y = |shapes: &[egui::epaint::ClippedShape]| {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "目录" => Some(t.pos.y),
+            _ => None,
+        })
+    };
+    let toc_has_new = |shapes: &[egui::epaint::ClippedShape]| {
+        let title_y = toc_title_y(shapes).expect("目录标题「目录」应可见");
+        shapes.iter().any(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Text(t) if t.galley.text() == "新标题" && t.pos.y > title_y
+            )
+        })
+    };
+    assert!(
+        !toc_has_new(&before),
+        "新增标题前目录不应包含「新标题」"
+    );
+
+    // 把末尾段落变成一级标题：Command::H1 → 文档改动 → on_changed 刷新 outline。
+    app.execute(Command::H1, &ctx);
+    assert!(
+        app.outline
+            .iter()
+            .any(|it| it.level == 1 && it.title == "新标题"),
+        "新增标题后大纲应立即包含它：{:?}",
+        app.outline
+    );
+    let (after, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        toc_has_new(&after),
+        "目录应实时渲染出新增的一级标题「新标题」"
+    );
+}
+
+/// 目录右键菜单：折叠目录、展开全部三级标题、删除目录都能点中并生效。
+#[test]
+fn toc_context_menu_folds_expands_and_deletes() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("[TOC]\n\n# 一级标题\n\n## 二级标题\n\n### 三级小节", None);
+    app.on_changed();
+    let idx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, crate::ast::Block::Toc { .. }))
+        .expect("应解析出 Toc 块");
+    let pos = egui::pos2(120.0, 100.0);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+
+    let frame = |app: &mut MarkdApp, events: Vec<egui::Event>| {
+        let ctx2 = ctx.clone();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |_root| app.toc_context_menu(&ctx2),
+        );
+        out.textures_delta.clear();
+    };
+    let click = |app: &mut MarkdApp, p: egui::Pos2| {
+        frame(app, vec![egui::Event::PointerMoved(p)]);
+        let btn = |pressed: bool| {
+            vec![egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        frame(app, btn(true));
+        frame(app, btn(false));
+    };
+    let open_menu = |app: &mut MarkdApp| -> egui::Rect {
+        app.toc_ctx_menu = Some((idx, pos));
+        frame(app, Vec::new());
+        ctx.memory(|m| m.area_rect(egui::Id::unique("toc_ctx_menu")))
+            .expect("目录右键菜单应完成布局")
+    };
+
+    // 第一行：折叠目录。
+    let menu = open_menu(&mut app);
+    let fold_center = egui::pos2(menu.center().x, menu.top() + 82.0);
+    click(&mut app, fold_center);
+    assert!(
+        markd_ui_render::render::toc_is_folded(&ctx, idx),
+        "点击「折叠目录」后目录应进入折叠态"
+    );
+    assert!(app.toc_ctx_menu.is_none(), "点击菜单项后菜单应关闭");
+
+    // 第二行：展开全部三级标题（同时把整卡展开）。
+    let menu = open_menu(&mut app);
+    let expand_center = egui::pos2(menu.center().x, menu.top() + 114.0);
+    click(&mut app, expand_center);
+    assert!(
+        !markd_ui_render::render::toc_is_folded(&ctx, idx),
+        "展开全部子标题时目录应恢复展开"
+    );
+    let (can_expand, can_collapse) =
+        markd_ui_render::render::toc_children_fold_state(&ctx, idx, &app.outline);
+    assert!(
+        !can_expand && can_collapse,
+        "全部三级标题展开后状态应为「可折叠、不可再展开」"
+    );
+
+    // 最后一行：删除目录（保底 30px 行高，距菜单底边 6 + 15）。
+    let menu = open_menu(&mut app);
+    let delete_center = egui::pos2(menu.center().x, menu.bottom() - 6.0 - 15.0);
+    click(&mut app, delete_center);
+    assert!(
+        !app.doc
+            .blocks
+            .iter()
+            .any(|b| matches!(b, crate::ast::Block::Toc { .. })),
+        "点击「删除目录」后目录块应从文档移除：{:?}",
+        app.doc.source()
+    );
+    assert_eq!(app.status, "已删除目录");
+    assert!(app.toc_ctx_menu.is_none(), "删除后菜单应关闭");
 }

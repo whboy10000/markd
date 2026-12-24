@@ -598,6 +598,7 @@ impl MarkdApp {
         let mut upper_clicked = false;
         let surfaces_before = self.focus_surfaces();
         let width = ui.available_width();
+        let ppp = ctx.pixels_per_point();
         let top_y = ui.cursor().min.y;
         // 紧凑工具栏：减小组内间距（2→0）、胶囊左右内边距（4→2）与组间距（11→6），
         // 一屏能多放一个工具盒；高度与盒子尺寸不变，只收紧留白。
@@ -738,8 +739,12 @@ impl MarkdApp {
                     let badge_h = 14.0;
                     let start_x =
                         rect.center().x - (icon_base + icon_gap + label_w + extra_w) * 0.5;
-                    let icon_center =
-                        egui::pos2(start_x + icon_base * 0.5, rect.center().y - hover_t);
+                    // 图标中心与文字排版盒都吸附到物理像素：选项卡在水平居中时起点常是
+                    // 小数，未吸附会让图标竖线和 13.5pt 文字跨在半像素上发虚。
+                    let icon_center = super::paint::snap_pos_to_pixels(
+                        egui::pos2(start_x + icon_base * 0.5, rect.center().y - hover_t),
+                        ppp,
+                    );
                     super::paint::paint_toolbar_tab_icon(
                         ui.painter(),
                         icon_center,
@@ -748,11 +753,11 @@ impl MarkdApp {
                         icon,
                     );
                     let text_x = start_x + icon_base + icon_gap;
-                    ui.painter().galley(
+                    let text_pos = super::paint::snap_pos_to_pixels(
                         egui::pos2(text_x, rect.center().y - galley.size().y * 0.5),
-                        galley.clone(),
-                        color,
+                        ppp,
                     );
+                    ui.painter().galley(text_pos, galley.clone(), color);
                     if let Some(badge_galley) = badge_galley {
                         let badge_rect = egui::Rect::from_min_size(
                             egui::pos2(
@@ -761,6 +766,7 @@ impl MarkdApp {
                             ),
                             egui::vec2(badge_w, badge_h),
                         );
+                        let badge_rect = super::paint::snap_rect_to_pixels(badge_rect, ppp);
                         super::paint::paint_gradient_rounded(
                             ui.painter(),
                             badge_rect,
@@ -768,14 +774,14 @@ impl MarkdApp {
                             pal.primary2,
                             pal.primary,
                         );
-                        ui.painter().galley(
+                        let badge_text_pos = super::paint::snap_pos_to_pixels(
                             egui::pos2(
                                 badge_rect.center().x - badge_galley.size().x * 0.5,
                                 badge_rect.center().y - badge_galley.size().y * 0.5,
                             ),
-                            badge_galley,
-                            Color32::WHITE,
+                            ppp,
                         );
+                        ui.painter().galley(badge_text_pos, badge_galley, Color32::WHITE);
                     }
                     if resp
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -798,9 +804,13 @@ impl MarkdApp {
                         ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
                     // 不画底色：图标直接落在选项卡行上，与旁边工具融为一体。
                     // 反馈只靠图标提亮——悬停时 dim → text，不加圆角底板。
+                    let chevron_rect = egui::Rect::from_center_size(
+                        super::paint::snap_pos_to_pixels(rect.center(), ppp),
+                        rect.size(),
+                    );
                     toolbar_icon(
                         ui.painter(),
-                        rect,
+                        chevron_rect,
                         if resp.hovered() { pal.ink } else { pal.muted },
                         if self.toolbar_collapsed {
                             "chevron_down"
@@ -826,15 +836,17 @@ impl MarkdApp {
             },
         );
 
-        // 选项卡与工具区之间的横线，横跨整条工具条。
+        // 选项卡与工具区之间的横线，横跨整条工具条。用像素对齐实心条带代替 1pt line_segment：
+// epaint 的线会向上下各羽化半像素，在浅色卡片上呈现一条发灰的虚边。
         let line_y = top_y + TOOLBAR_RESERVED_HEIGHT;
         let line_rect = ui.clip_rect();
-        ui.painter().line_segment(
-            [
+        super::paint::paint_crisp_bar(
+            ui.painter(),
+            egui::Rect::from_min_size(
                 egui::pos2(line_rect.left(), line_y),
-                egui::pos2(line_rect.right(), line_y),
-            ],
-            egui::Stroke::new(1.0, pal.line),
+                egui::vec2(line_rect.width(), 1.0),
+            ),
+            pal.line,
         );
 
         // 滑动的渐变选项卡指示器：位置与宽度都走 egui 的数值动画，
@@ -922,14 +934,14 @@ impl MarkdApp {
                                 } else if charts {
                                     &[4]
                                 } else if advanced {
-                                    // 快照/关系图/统计；行内代码/代码块/代码组；公式下拉
-                                    &[3, 3, 1]
+                                    // 快照/关系图/统计；行内代码/代码块/代码组；公式下拉；沙箱代码/时光机
+                                    &[3, 3, 1, 2]
                                 } else if view {
                                     // 源码/专注/打字机/即时渲染/全屏
                                     &[5]
                                 } else if tools {
-                                    // PDF/Pandoc/图片上云；文档比对/英文比对；查找和替换
-                                    &[3, 2, 1]
+                                    // PDF/Pandoc/图片上云；文档比对/英文比对；查找和替换；简繁/中英切换；出版排版/A4打印视图；文档加密
+                                    &[3, 2, 1, 2, 2, 1]
                                 } else if ai {
                                     // AI 续写/润色/翻译/总结
                                     &[4]
@@ -1226,14 +1238,14 @@ impl MarkdApp {
                                     {
                                         ui.add_space(inner_gap);
                                         if label == "视频" {
-                                            // 标签按钮：插入 `[[内容]]` 并弹出背景色弹窗（插在书签与表情之间）。
+                                            // 标签按钮：插入 `#内容` 并弹出背景色弹窗（插在书签与表情之间）。
                                             ui.add_space(inner_gap);
                                             let tag_picked = self.tag_pop.is_open();
                                             let tr = super::paint::toolbar_box_picked(
                                                 ui,
                                                 "ref_tag",
                                                 "标签",
-                                                "插入标签  [[]]  ·  设置背景色",
+                                                "插入标签  #标签  ·  设置背景色",
                                                 tag_picked,
                                             );
                                             if tr.clicked() {
@@ -1268,26 +1280,32 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                     ui.add_space(group_gap);
 
-                                    // 第 2 组：表格 / 分隔线 / 换行。
-                                    group_capsule(ui, 3);
+                                    // 第 2 组：表格 / 活表 / 分隔线 / 换行（活表紧跟表格）。
+                                    group_capsule(ui, 4);
                                     for (i, (icon, label, hover, cmd)) in [
                                         (
                                             "ref_table",
                                             "表格",
                                             "插入表格 (Cmd/Ctrl+Option+T)",
-                                            Command::Table,
+                                            Some(Command::Table),
+                                        ),
+                                        (
+                                            "ref_live",
+                                            "活表",
+                                            "插入活表 · 动态数据块模板",
+                                            None,
                                         ),
                                         (
                                             "ref_hr",
                                             "分隔线",
                                             "插入分隔线 (Cmd/Ctrl+Option+-)",
-                                            Command::Rule,
+                                            Some(Command::Rule),
                                         ),
                                         (
                                             "ref_newline",
                                             "换行",
                                             "换行：段落和表格单元格直接断行，标题/引用/列表插入 <br>",
-                                            Command::LineBreak,
+                                            Some(Command::LineBreak),
                                         ),
                                     ]
                                     .into_iter()
@@ -1298,7 +1316,11 @@ impl MarkdApp {
                                         }
                                         let r = toolbar_box(ui, icon, label, hover);
                                         if r.clicked() {
-                                            chosen = Some(cmd);
+                                            if label == "活表" {
+                                                self.live_table_picker.open();
+                                            } else if let Some(cmd) = cmd {
+                                                chosen = Some(cmd);
+                                            }
                                         }
                                     }
                                     ui.add_space(pad_x);
@@ -1330,8 +1352,8 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                     ui.add_space(group_gap);
 
-                                    // 第 4 组：HTML 内嵌 / 内容提示 / 活表 / YAML Front Matter。
-                                    group_capsule(ui, 4);
+                                    // 第 4 组：HTML 内嵌 / 内容提示 / YAML Front Matter。
+                                    group_capsule(ui, 3);
                                     let r = toolbar_box(
                                         ui,
                                         "ref_code",
@@ -1353,16 +1375,6 @@ impl MarkdApp {
                                     );
                                     if r.clicked() {
                                         self.callout_picker_open = true;
-                                    }
-                                    ui.add_space(inner_gap);
-                                    let r = toolbar_box(
-                                        ui,
-                                        "ref_live",
-                                        "活表",
-                                        "插入活表 · 动态数据块模板",
-                                    );
-                                    if r.clicked() {
-                                        self.live_table_picker.open();
                                     }
                                     ui.add_space(inner_gap);
                                     let r = toolbar_box(
@@ -1468,7 +1480,7 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                 }
 
-                                // 「工具」页：3 / 2 / 2 三组胶囊。
+                                // 「工具」页：3 / 2 / 1 / 2 / 2 / 1 六组胶囊。
                                 if tools {
                                     // 第 1 组：导出与图片上云。
                                     group_capsule(ui, 3);
@@ -1544,9 +1556,76 @@ impl MarkdApp {
                                         chosen = Some(Command::Find);
                                     }
                                     ui.add_space(pad_x);
+                                    ui.add_space(group_gap);
+
+                                    // 第 4 组：语言转换占位入口（点击暂不执行任何操作）。
+                                    group_capsule(ui, 2);
+                                    if toolbar_box(
+                                        ui,
+                                        "zh_convert",
+                                        "简繁切换",
+                                        "简体 / 繁体一键切换（功能待接入）",
+                                    )
+                                    .clicked()
+                                    {
+                                        placeholder_clicked = true;
+                                    }
+                                    ui.add_space(inner_gap);
+                                    if toolbar_box(
+                                        ui,
+                                        "zh_en",
+                                        "中英一键切换",
+                                        "中文正文一键翻译为英文，代码与特殊字符保持不变（功能待接入）",
+                                    )
+                                    .clicked()
+                                    {
+                                        placeholder_clicked = true;
+                                    }
+                                    ui.add_space(pad_x);
+                                    ui.add_space(group_gap);
+
+                                    // 第 5 组：出版级排版与 A4 打印视图占位入口（点击暂不执行任何操作）。
+                                    group_capsule(ui, 2);
+                                    if toolbar_box(
+                                        ui,
+                                        "pub_typeset",
+                                        "出版排版",
+                                        "出版级排版：处理中英文全角/半角、中英混排、标点间距与严格对齐等视觉差异（功能待接入）",
+                                    )
+                                    .clicked()
+                                    {
+                                        placeholder_clicked = true;
+                                    }
+                                    ui.add_space(inner_gap);
+                                    if toolbar_box(
+                                        ui,
+                                        "pub_print",
+                                        "A4打印视图",
+                                        "A4 出版打印视图：精确页面排版、动态分页、页眉页脚、防孤行孤字，做到屏幕即纸面、打印即所见（功能待接入）",
+                                    )
+                                    .clicked()
+                                    {
+                                        placeholder_clicked = true;
+                                    }
+                                    ui.add_space(pad_x);
+                                    ui.add_space(group_gap);
+
+                                    // 第 6 组：文档加密占位入口（点击暂不执行任何操作）。
+                                    group_capsule(ui, 1);
+                                    if toolbar_box(
+                                        ui,
+                                        "doc_encrypt",
+                                        "文档加密",
+                                        "文档加密：为账号、密码等敏感笔记单独加密保存，支持每个文件独立设置密码（功能待接入）",
+                                    )
+                                    .clicked()
+                                    {
+                                        placeholder_clicked = true;
+                                    }
+                                    ui.add_space(pad_x);
                                 }
 
-                                // 「高级」页：3 / 3 / 1 三组胶囊（快照/关系图/统计；行内代码/代码块/代码组；公式）。
+                                // 「高级」页：3 / 3 / 1 / 2 四组胶囊（快照/关系图/统计；行内代码/代码块/代码组；公式；沙箱代码/时光机）。
                                 if advanced {
                                     group_capsule(ui, 3);
                                     for (i, (icon, label, cmd)) in [
@@ -1638,6 +1717,34 @@ impl MarkdApp {
                                             }
                                         }
                                     });
+                                    ui.add_space(pad_x);
+                                    ui.add_space(group_gap);
+
+                                    // 第 4 组：沙箱代码 / 时光机（能力尚未接入，点击只提示开发中）。
+                                    group_capsule(ui, 2);
+                                    if toolbar_box(
+                                        ui,
+                                        "sandbox",
+                                        "沙箱代码",
+                                        "沙箱代码：调用云端服务执行代码（正在开发中）",
+                                    )
+                                    .clicked()
+                                    {
+                                        placeholder_clicked = true;
+                                        self.notify(ctx, "正在开发中，请稍后".to_string());
+                                    }
+                                    ui.add_space(inner_gap);
+                                    if toolbar_box(
+                                        ui,
+                                        "time_machine",
+                                        "时光机",
+                                        "时光机：回到文档的历史版本（正在开发中）",
+                                    )
+                                    .clicked()
+                                    {
+                                        placeholder_clicked = true;
+                                        self.notify(ctx, "正在开发中，请稍后".to_string());
+                                    }
                                     ui.add_space(pad_x);
                                 }
 
@@ -1750,6 +1857,69 @@ impl MarkdApp {
         }
     }
 
+    /// 大纲拖拽落点 → 搬动整节文档块，并把所有依赖块下标的编辑器状态映射到新位置。
+    /// 整节移动只记一条撤销操作，Ctrl+Z 一步回到拖动前。
+    pub(super) fn move_outline_section(&mut self, mv: sidebar::OutlineMove) {
+        let old_folded_blocks: Vec<usize> = self
+            .outline_folded
+            .iter()
+            .filter_map(|&i| self.outline.get(i).map(|it| it.block))
+            .collect();
+        self.doc.record();
+        let Some(info) = self.doc.move_outline_section(mv.from_block, mv.to_block, mv.after)
+        else {
+            return;
+        };
+        let max_idx = self.doc.blocks.len().saturating_sub(1);
+        let map = |i: usize| info.map_index(i).min(max_idx);
+        let new_active = map(self.editor.active);
+        self.editor.active = new_active;
+        self.editor.blank_marker = self.editor.blank_marker.map(map);
+        let folded: std::collections::HashSet<usize> =
+            self.editor.folded.iter().map(|&i| map(i)).collect();
+        self.editor.folded = folded;
+        self.editor.code_group_tab = self
+            .editor
+            .code_group_tab
+            .drain()
+            .map(|(i, tab)| (map(i), tab))
+            .collect();
+        self.editor.focus_req = self.editor.focus_req.map(map);
+        self.editor.scroll_req = Some(new_active);
+        self.editor.scroll_top = false;
+        self.editor.sel = None;
+        self.editor.last_sel = None;
+        self.editor.cross_sel = None;
+        self.editor.press_hit = None;
+        self.editor.caret_req = None;
+        self.editor.last_cursor = 0;
+        self.editor.caret_blink_key = None;
+        self.editor.select_req = None;
+        self.editor.pending_caret = None;
+        self.editor.body_fold.invalidate_structure();
+        self.editor.table_draft = None;
+        self.editor.table_draft_dirty = false;
+        self.editor.table_cell = None;
+        self.editor.table_inline_req = None;
+        self.editor.table_drag_from = None;
+        self.editor.table_sel = None;
+        self.editor.table_text_sel = None;
+        self.editor.table_focus = None;
+        self.editor.table_focus_caret = None;
+        self.editor.table_focus_range = None;
+        self.editor.table_focus_select_all = false;
+        self.on_changed();
+        // 折叠的大纲项按「标题块跟着章节走」重新定位，不因重排整棵展开。
+        self.outline_folded = old_folded_blocks
+            .into_iter()
+            .filter_map(|old_block| {
+                let nb = map(old_block);
+                self.outline.iter().position(|it| it.block == nb)
+            })
+            .collect();
+        self.status = "已移动章节".to_string();
+    }
+
     pub(super) fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.style_mut().interaction.selectable_labels = false;
         // 页头不再写「文件 / 大纲」，也不放「收起」按钮：
@@ -1821,6 +1991,9 @@ impl MarkdApp {
                         self.outline_folded.remove(&i);
                     }
                 }
+                if let Some(mv) = out.move_section {
+                    self.move_outline_section(mv);
+                }
             }
             // 文件树，以及大纲被关闭时的回退（避免侧栏出现空白或提示文字）。
             _ => {
@@ -1869,6 +2042,7 @@ impl MarkdApp {
                     self.outline_ctx_menu = Some(pos);
                     self.ctx_menu = None;
                     self.image_ctx_menu = None;
+                    self.bookmark_ctx_menu = None;
                     self.editor.context_menu = None;
                     ui.ctx().request_repaint();
                 }

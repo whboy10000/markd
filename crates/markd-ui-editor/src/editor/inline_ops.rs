@@ -106,7 +106,13 @@ fn wrap_impl(
     let Some(b) = doc.blocks.get(idx) else {
         return;
     };
-    // 代码块 / 公式 / 表格 / 代码组没有行内标记语义（缓冲区下标与正文也不一致），
+    // 表格单元格：活动表格草稿支持行内富文本，直接包裹格内选区（或整格），
+    // 由下一帧表格编辑器把草稿写回源码。
+    if matches!(b, Block::Table { .. }) {
+        table_cell_wrap(state, open, close, whole_block, replace_marker);
+        return;
+    }
+    // 代码块 / 公式 / 代码组没有行内标记语义（缓冲区下标与正文也不一致），
     // 直接忽略：光标停在代码块时点行内代码按钮，绝不能改坏围栏或把代码包进反引号。
     if !supports_inline_markup(b) {
         return;
@@ -1101,6 +1107,22 @@ pub fn insert_line_break(doc: &mut Document, state: &mut EditorState) -> bool {
             state.focus_req = Some(idx);
             return true;
         }
+        // 段首换行：`\n原文` 会被解析成「空块 + 段落」，直接 `edit_block` 走全文重解析后
+        // active 还停在空块 0，原段落瞬间切成非活动块的渲染态——用户看到的就是段落闪一下，
+        // 光标也落到上面空行而不是原文行首。与键盘在段首按回车同口径：空块留在前面，
+        // 活动块 / 焦点 / 光标一起挪到紧随其后的原段落，原段落始终保持编辑态。
+        if p == 0 {
+            doc.record();
+            doc.edit_block(idx, "");
+            doc.insert_block_after(idx, &text);
+            state.sel = None;
+            state.last_sel = None;
+            state.active = idx + 1;
+            state.last_cursor = 0;
+            state.caret_req = Some((idx + 1, 0));
+            state.focus_req = Some(idx + 1);
+            return true;
+        }
     }
     let tag = if is_paragraph {
         LINE_BREAK_NEWLINE
@@ -1185,20 +1207,20 @@ pub fn replace_image_url(doc: &mut Document, old: &str, new: &str) -> bool {
     false
 }
 
-/// 工具栏「标签」刚插入的一枚 `[[内容]]` 的信息：弹窗定位与改色都按它来。
+/// 工具栏「标签」刚插入的一枚 `#内容` 的信息：弹窗定位与改色都按它来。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InsertedWikiTag {
     pub block: usize,
-    /// 本块第几枚标签（从 0 起，按缓冲区 `[[…]]` 顺序）。
+    /// 本块第几枚标签（从 0 起，按缓冲区 `wiki_spans` 顺序）。
     pub ordinal: usize,
     /// 是否包裹了选中文字（弹窗副标题不同）。
     pub wrapped: bool,
 }
 
-/// 工具栏「标签」：无选区插入 `[[|color]]` 并把光标放进 `[[` 之后；
-/// 有选区把选中文字包成 `[[选中内容|color]]`；起点在已有标签内部时插到该标签之后。
+/// 工具栏「标签」：无选区插入 `#`（彩色时写成 `#{color}`）并把光标放到 `#` 之后；
+/// 有选区把选中文字净化后包成 `#内容{color}`；起点在已有标签内部时插到该标签之后。
 ///
-/// `suffix` 是颜色后缀（`""` / `"|blue"` / `"|#rrggbb"` / `"|none"`），与 `TagChoice::suffix` 对应。
+/// `suffix` 是颜色后缀（`""` / `"{blue}"` / `"{#rrggbb}"` / `"{none}"`），与 `TagChoice::suffix` 对应。
 pub fn insert_wiki_tag(
     doc: &mut Document,
     state: &mut EditorState,
@@ -1239,9 +1261,10 @@ pub fn insert_wiki_tag(
     let wrapping = z > a;
     let insert = if wrapping {
         let selected: String = chars[a..z].iter().collect();
-        format!("[[{selected}{suffix}]]")
+        let body = crate::ast::sanitize_tag_body(&selected);
+        format!("#{body}{suffix}")
     } else {
-        format!("[[{suffix}]]")
+        format!("#{suffix}")
     };
     let insert_len = insert.chars().count();
     let ordinal = spans.iter().filter(|s| s.open < a).count();
@@ -1253,8 +1276,8 @@ pub fn insert_wiki_tag(
     doc.edit_block(idx, &src_out);
     state.sel = None;
     state.last_sel = None;
-    // 空标签：光标放在 `[[` 与颜色后缀之间；包裹：光标落到标签之后。
-    let caret = if wrapping { a + insert_len } else { a + 2 };
+    // 空标签：光标放在 `#` 与颜色后缀之间；包裹：光标落到标签之后。
+    let caret = if wrapping { a + insert_len } else { a + 1 };
     state.last_cursor = caret.min(out.chars().count());
     state.caret_req = Some((idx, state.last_cursor));
     state.focus_req = Some(idx);
@@ -1286,20 +1309,22 @@ pub fn set_wiki_tag_color(
         return false;
     };
     // 后缀没变就不写：避免连点同一个色块时记一堆无意义撤销。
-    let old_suffix: String = chars[sp.content_end..sp.close].iter().collect();
+    let old_suffix: String = chars[sp.content_end..sp.end].iter().collect();
     if old_suffix == suffix {
         return true;
     }
     let mut out: String = chars[..sp.content_end].iter().collect();
     out.push_str(suffix);
-    out.extend(&chars[sp.close..]);
+    out.extend(&chars[sp.end..]);
     let src_out = rebuild_source(b, &out);
     doc.record();
     doc.edit_block(block, &src_out);
     let delta = suffix.chars().count() as isize - old_suffix.chars().count() as isize;
     let adjust = |p: usize| -> usize {
-        if p >= sp.content_end {
+        if p >= sp.end {
             (p as isize + delta).max(sp.content_end as isize) as usize
+        } else if p > sp.content_end {
+            sp.content_end
         } else {
             p
         }
@@ -1325,7 +1350,7 @@ pub fn wiki_tag_info(
     let text = block_buffer(b);
     let chars: Vec<char> = text.chars().collect();
     let sp = crate::ast::wiki_spans(&chars).into_iter().nth(ordinal)?;
-    let inner: String = chars[sp.content_start..sp.close].iter().collect();
+    let inner: String = chars[sp.content_start..sp.end].iter().collect();
     let (content, spec) = crate::ast::wiki_parts(&inner);
     Some((content.to_string(), spec.map(|s| s.to_string())))
 }
@@ -1347,11 +1372,11 @@ mod wiki_tag_tests {
         let mut doc = Document::new("你好世界", None);
         let mut st = state_in_block(&doc, 0);
         st.sel = Some((1, 3));
-        let info = insert_wiki_tag(&mut doc, &mut st, "|blue").expect("应能插入标签");
+        let info = insert_wiki_tag(&mut doc, &mut st, "{blue}").expect("应能插入标签");
         assert!(info.wrapped);
-        assert_eq!(doc.source(), "你[[好世|blue]]界");
+        assert_eq!(doc.source(), "你#好世{blue}界");
         // 包裹后光标落在标签之后（紧贴后面的「界」之前）。
-        assert_eq!(st.last_cursor, 12);
+        assert_eq!(st.last_cursor, 10);
     }
 
     #[test]
@@ -1361,39 +1386,50 @@ mod wiki_tag_tests {
         st.last_cursor = 3;
         let info = insert_wiki_tag(&mut doc, &mut st, "").expect("应能插入标签");
         assert!(!info.wrapped);
-        assert_eq!(doc.source(), "前面。[[]]后面");
-        // 光标在 `[[` 与 `]]` 之间，方便直接输入标签内容。
-        assert_eq!(st.last_cursor, 5);
+        assert_eq!(doc.source(), "前面。#后面");
+        // 光标在 `#` 之后，方便直接输入标签内容。
+        assert_eq!(st.last_cursor, 4);
     }
 
     #[test]
     fn reinsert_after_existing_tag_moves_past_it() {
-        let mut doc = Document::new("前[[旧]]后", None);
+        let mut doc = Document::new("前#旧 后", None);
         let mut st = state_in_block(&doc, 0);
         // 光标落在已有标签内部。
-        st.last_cursor = 4;
+        st.last_cursor = 2;
         let info = insert_wiki_tag(&mut doc, &mut st, "").expect("应能插入标签");
-        assert_eq!(doc.source(), "前[[旧]][[]]后");
+        assert_eq!(doc.source(), "前#旧# 后");
         assert_eq!(info.ordinal, 1);
     }
 
     #[test]
     fn change_tag_color_replaces_suffix_and_keeps_content() {
-        let mut doc = Document::new("前[[重点]]后", None);
+        let mut doc = Document::new("前#重点，后", None);
         let mut st = state_in_block(&doc, 0);
         st.last_cursor = doc.source().chars().count();
-        assert!(set_wiki_tag_color(&mut doc, &mut st, 0, 0, "|blue"));
-        assert_eq!(doc.source(), "前[[重点|blue]]后");
+        assert!(set_wiki_tag_color(&mut doc, &mut st, 0, 0, "{blue}"));
+        assert_eq!(doc.source(), "前#重点{blue}，后");
         assert_eq!(
             wiki_tag_info(&doc, 0, 0),
             Some(("重点".to_string(), Some("blue".to_string())))
         );
         // 再改回默认（无后缀）。
         assert!(set_wiki_tag_color(&mut doc, &mut st, 0, 0, ""));
-        assert_eq!(doc.source(), "前[[重点]]后");
+        assert_eq!(doc.source(), "前#重点，后");
         assert_eq!(wiki_tag_info(&doc, 0, 0), Some(("重点".to_string(), None)));
         // 换自定义 hex。
-        assert!(set_wiki_tag_color(&mut doc, &mut st, 0, 0, "|#ff8800"));
-        assert_eq!(doc.source(), "前[[重点|#ff8800]]后");
+        assert!(set_wiki_tag_color(&mut doc, &mut st, 0, 0, "{#ff8800}"));
+        assert_eq!(doc.source(), "前#重点{#ff8800}，后");
+    }
+
+    #[test]
+    fn insert_tag_sanitizes_wrapped_text_to_hash_token() {
+        let mut doc = Document::new("前 重点 内容 后", None);
+        let mut st = state_in_block(&doc, 0);
+        st.sel = Some((2, 7));
+        let info = insert_wiki_tag(&mut doc, &mut st, "").expect("应能插入标签");
+        assert!(info.wrapped);
+        assert_eq!(doc.source(), "前 #重点-内容 后");
+        assert_eq!(wiki_tag_info(&doc, 0, 0), Some(("重点-内容".to_string(), None)));
     }
 }

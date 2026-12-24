@@ -1073,12 +1073,15 @@ fn toolbar_callout_dropdown_inserts_selected_kind() {
     click(&ctx, &mut app, &mut frame, btn);
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     for label in [
-        "选择内容提示类型",
+        "插入内容提示",
+        "选择提示类型",
+        "实时预览",
         "提醒内容",
         "建议内容",
         "重要内容",
         "注意内容",
         "警告内容",
+        "插入提示块",
     ] {
         assert!(
             any_text(&shapes, label).is_some(),
@@ -1101,7 +1104,7 @@ fn toolbar_callout_dropdown_inserts_selected_kind() {
             _ => None,
         })
     };
-    let header_y = center_y(&shapes, "选择内容提示类型").expect("弹窗标题");
+    let header_y = center_y(&shapes, "选择提示类型").expect("弹窗标题");
     for label in ["提醒内容", "建议内容", "重要内容", "注意内容", "警告内容"] {
         assert!(
             center_y(&shapes, label).expect("菜单选项") > header_y,
@@ -1109,12 +1112,38 @@ fn toolbar_callout_dropdown_inserts_selected_kind() {
         );
     }
 
+    // 点击选项只是切换类型，草稿区出现该类型默认标题/正文，不会立刻插入。
     let caution = any_text(&shapes, "注意内容").expect("注意内容选项");
     click(&ctx, &mut app, &mut frame, caution);
+    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(
-        app.doc.source().contains("> [!CAUTION]"),
-        "点「注意内容」应插入对应标记，实际 {:?}",
+        app.doc.source().trim().is_empty(),
+        "只选类型不该立刻写入文档，实际 {:?}",
         app.doc.source()
+    );
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        any_text(&shapes, "注意").is_some(),
+        "切到注意类型后预览/标题区应显示默认短标题"
+    );
+
+    // 再点主按钮「插入提示块」：淡出 70ms 后写入 `> [!CAUTION]` + 自定义标题/正文。
+    let insert = any_text(&shapes, "插入提示块").expect("主按钮");
+    click(&ctx, &mut app, &mut frame, insert);
+    for _ in 0..30 {
+        let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let src = app.doc.source();
+    assert!(src.contains("> [!CAUTION]"), "应插入 CAUTION 标记: {src:?}");
+    assert!(src.contains("> **注意**"), "应写入自定义标题: {src:?}");
+    assert!(src.contains("在这里提醒潜在风险"), "应写入默认正文: {src:?}");
+    assert!(
+        !app.callout_picker_open,
+        "退场动画结束后弹窗应关闭"
+    );
+    assert!(
+        app.doc.blocks.last().is_some_and(|b| b.source().trim().is_empty()),
+        "提示块后面应补一个空段落承接光标: {src:?}"
     );
 }
 

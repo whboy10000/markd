@@ -1,0 +1,483 @@
+//! 块（Block）模型拖拽回归：悬浮手柄 / 提示气泡 / 拖动重排 / 单击复制块引用。
+
+use super::*;
+
+const W: f32 = 800.0;
+const H: f32 = 900.0;
+
+fn run(
+    ctx: &egui::Context,
+    doc: &mut Document,
+    state: &mut EditorState,
+    theme: &Theme,
+    images: &mut ImageCache,
+    actions: &mut Vec<crate::render::Action>,
+    events: Vec<egui::Event>,
+) -> String {
+    run_at(ctx, doc, state, theme, images, actions, 0.0, events)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_at(
+    ctx: &egui::Context,
+    doc: &mut Document,
+    state: &mut EditorState,
+    theme: &Theme,
+    images: &mut ImageCache,
+    actions: &mut Vec<crate::render::Action>,
+    x_off: f32,
+    events: Vec<egui::Event>,
+) -> String {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(W, H),
+        )),
+        events,
+        ..Default::default()
+    };
+    let outline = doc.outline();
+    let mut out = ctx.run_ui(input, |root| {
+        egui::CentralPanel::default().show(root, |ui| {
+            let c = ui.ctx().clone();
+            let mut show = |ui: &mut egui::Ui| {
+                let _ = show_editor(
+                    ui,
+                    doc,
+                    state,
+                    theme,
+                    &c,
+                    images,
+                    None,
+                    &outline,
+                    false,
+                    false,
+                    false,
+                    false,
+                    1,
+                    actions,
+                );
+            };
+            if x_off > 0.0 {
+                let r = egui::Rect::from_min_max(
+                    ui.max_rect().left_top() + egui::vec2(x_off, 0.0),
+                    ui.max_rect().right_bottom(),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(r), &mut show);
+            } else {
+                show(ui);
+            }
+        });
+    });
+    out.textures_delta.clear();
+    out.platform_output
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn block_rect(state: &EditorState, idx: usize) -> egui::Rect {
+    let (l, t, r, b) = state
+        .last_block_rects
+        .iter()
+        .find(|(i, _)| *i == idx)
+        .map(|(_, r)| *r)
+        .unwrap_or_else(|| panic!("缺少块 {idx} 的实测矩形: {:?}", state.last_block_rects));
+    egui::Rect::from_min_max(egui::pos2(l, t), egui::pos2(r, b))
+}
+
+fn pointer_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    }
+}
+
+fn notify_texts(actions: &[crate::render::Action]) -> Vec<String> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            crate::render::Action::Notify(msg) => Some(msg.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 悬停块 → 左侧出现手柄与导轨；把手柄悬停住 → 弹出「拖动排序 #id 单击复制块引用」气泡。
+#[test]
+fn hovering_block_shows_grip_rail_and_tip_not_covering_text() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new("第一段文字\n\n第二段文字", None);
+    let mut state = EditorState::default();
+    let ctx = egui::Context::default();
+
+    run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    let r0 = block_rect(&state, 0);
+    let pos = r0.center();
+
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::PointerMoved(pos)],
+    );
+    assert_eq!(state.block_drag.hover, Some(0), "鼠标在块上应出现悬浮手柄");
+    let grip = state.block_drag.hover_grip.expect("悬停块应有手柄矩形");
+    assert!(grip.right() < r0.left(), "手柄应在正文字体左侧外侧，不能盖住文字: {grip:?} vs {r0:?}");
+    assert!(state.block_drag.hover_rail.is_some(), "悬停块应有左侧竖向导轨");
+    let rail = state.block_drag.hover_rail.unwrap();
+    assert!(rail.right() < r0.left(), "导轨也应在正文左侧: {rail:?}");
+
+    // 鼠标停住不动（无新事件）时手柄与导轨应保持，不能一帧就消失。
+    run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    assert_eq!(state.block_drag.hover, Some(0), "鼠标静止时悬浮手柄应保持");
+    let grip = state.block_drag.hover_grip.expect("静止帧手柄仍应在");
+    assert!(state.block_drag.hover_rail.is_some(), "静止帧导轨仍应在");
+
+    // 移到手柄上：气泡出现（空间不足时回退到手柄右侧）；静止帧气泡保持。
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::PointerMoved(grip.center())],
+    );
+    assert!(state.block_drag.tip_open, "指针进入手柄应打开提示气泡");
+    let tip = state.block_drag.tip_rect.expect("提示气泡应被绘制");
+    // 左侧空间不足（正文左缘只有约 1.4cm 页边距）时按网页版规则回退到手柄右侧 +10，
+    // 不与手柄重叠。
+    assert!(tip.left() >= grip.right(), "空间不足时气泡应回退到手柄右侧: {tip:?} vs {grip:?}");
+    run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    assert!(state.block_drag.tip_open, "鼠标停在手柄上时气泡应保持");
+    assert!(state.block_drag.tip_rect.is_some(), "静止帧气泡仍应被绘制");
+    let id = doc.block_id(0).to_string();
+    assert!(id.starts_with("blk-"));
+}
+
+/// 左侧有足够留白（例如打开侧栏/宽版心）时，气泡按网页版样式落在手柄左侧。
+#[test]
+fn tip_sits_left_of_grip_when_margin_has_room() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new("第一段文字\n\n第二段文字", None);
+    let mut state = EditorState::default();
+    let ctx = egui::Context::default();
+
+    run_at(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 260.0, vec![]);
+    let r0 = block_rect(&state, 0);
+    run_at(
+        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 260.0,
+        vec![egui::Event::PointerMoved(r0.center())],
+    );
+    let grip = state.block_drag.hover_grip.expect("手柄");
+    run_at(
+        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 260.0,
+        vec![egui::Event::PointerMoved(grip.center())],
+    );
+    let tip = state.block_drag.tip_rect.expect("提示气泡应被绘制");
+    assert!(state.block_drag.tip_open);
+    assert!(tip.right() <= grip.left() - 9.0, "有留白时气泡应在手柄左侧: {tip:?} vs {grip:?}");
+    assert!(tip.right() < r0.left(), "气泡不应压住正文: {tip:?} vs {r0:?}");
+}
+
+/// 单击手柄（未拖动）复制 `[[文档标题#^blk-id]]`，且不会把编辑区光标甩到被点块。
+#[test]
+fn clicking_grip_copies_block_reference_without_moving_caret() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new("第一段文字\n\n第二段文字", None);
+    let mut state = EditorState::default();
+    state.active = 2;
+    let ctx = egui::Context::default();
+
+    run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    assert_eq!(state.active, 2, "warm 后 active 应保持 2");
+    let r0 = block_rect(&state, 0);
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::PointerMoved(r0.center())],
+    );
+    assert_eq!(state.active, 2, "悬停块 0 不应改 active");
+    let grip = state.block_drag.hover_grip.expect("手柄");
+    let p = grip.center();
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::PointerMoved(p), pointer_button(p, true)],
+    );
+    assert_eq!(state.active, 2, "按下手柄不应改 active");
+    assert!(state.block_drag.drag.is_some(), "按下手柄应进入拖拽待命状态");
+    actions.clear();
+    let copied = run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![pointer_button(p, false)],
+    );
+    assert_eq!(
+        copied,
+        format!("[[未命名文档#^{}]]", doc.block_id(0)),
+        "单击手柄应复制块引用"
+    );
+    assert!(
+        notify_texts(&actions)
+            .iter()
+            .any(|m| m.starts_with("已复制块引用 #blk-")),
+        "应提示已复制块引用: {actions:?}"
+    );
+    assert_eq!(state.active, 2, "点手柄不能把光标甩到块 0");
+    assert!(state.block_drag.flash.is_some(), "复制后应闪一圈");
+    assert!(state.block_drag.drag.is_none());
+}
+
+/// 拖动手柄到文末：松手移动整块、一步撤销、提示「已移动段落 · #id」，活动块下标跟着搬。
+#[test]
+fn dragging_block_to_end_moves_it_and_undo_restores_in_one_step() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new("第一段\n\n第二段\n\n第三段", None);
+    let mut state = EditorState::default();
+    let ctx = egui::Context::default();
+    let id0 = doc.block_id(0).to_string();
+    let src_before = doc.source();
+
+    run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    let r0 = block_rect(&state, 0);
+    let r4 = block_rect(&state, 4);
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::PointerMoved(r0.center())],
+    );
+    let grip = state.block_drag.hover_grip.expect("手柄");
+    let start = grip.center();
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::PointerMoved(start), pointer_button(start, true)],
+    );
+    // 超过 5px 起拖
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::PointerMoved(start + egui::vec2(12.0, 12.0))],
+    );
+    let drag = state.block_drag.drag.as_ref().expect("拖拽中");
+    assert!(drag.moved, "移动超过 5px 应进入拖动态");
+    // 拖到文末最后一块的下半部分 → after
+    let target = egui::pos2(r4.center().x, r4.bottom() - 2.0);
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::PointerMoved(target)],
+    );
+    let drag = state.block_drag.drag.as_ref().expect("拖拽中");
+    assert_eq!(drag.target, Some(4));
+    assert!(drag.after);
+    assert!(drag.target_rect.is_some(), "应有落点指示线目标矩形");
+
+    actions.clear();
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![pointer_button(target, false)],
+    );
+    assert_ne!(doc.source(), src_before, "松手后块应被移动");
+    assert_eq!(doc.blocks.last().unwrap().plain().trim(), "第一段");
+    assert_eq!(doc.block_id(doc.blocks.len() - 1), id0, "块 ID 应跟着块搬走");
+    assert_eq!(state.active, doc.blocks.len() - 1, "活动块下标应映射到新位置");
+    assert!(state.block_drag.drag.is_none());
+    assert!(
+        notify_texts(&actions)
+            .iter()
+            .any(|m| m == &format!("已移动段落 · #{id0}")),
+        "应提示已移动段落: {actions:?}"
+    );
+    assert!(doc.undo_bytes() > 0, "整段移动应记入待撤销栈");
+    doc.undo();
+    assert_eq!(doc.source(), src_before, "一次撤销应还原块顺序");
+    assert_eq!(doc.undo_depth(), 0, "一次撤销就还原，不应留下多余步骤");
+}
+
+/// 拖拽中按 Esc 取消：文档不变、不产生通知以外的修改。
+#[test]
+fn escape_cancels_block_drag() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new("第一段\n\n第二段", None);
+    let mut state = EditorState::default();
+    let ctx = egui::Context::default();
+    let before = doc.source();
+    let rev = doc.rev;
+
+    run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    let r0 = block_rect(&state, 0);
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::PointerMoved(r0.center())],
+    );
+    let grip = state.block_drag.hover_grip.expect("手柄");
+    let p = grip.center();
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::PointerMoved(p), pointer_button(p, true)],
+    );
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![
+            egui::Event::PointerMoved(p + egui::vec2(10.0, 20.0)),
+            egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            },
+        ],
+    );
+    assert!(state.block_drag.drag.is_none(), "Esc 应取消拖拽");
+    assert_eq!(doc.source(), before);
+    assert_eq!(doc.rev, rev);
+    assert!(
+        notify_texts(&actions)
+            .iter()
+            .any(|m| m == "已取消移动"),
+        "取消应有提示: {actions:?}"
+    );
+}
+/// 回归：在下一块输入文字时，上一块的竖线不能逐字闪烁，
+/// 而应稳定转移到当前正在编辑的块上（鼠标仍停在上一块也不抢走）。
+#[test]
+fn typing_in_next_block_moves_rail_to_active_block_without_flicker() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new("上一块文字\n\n下一块文字", None);
+    assert_eq!(doc.blocks.len(), 3, "两个段落之间应有一个空行块");
+    let mut state = EditorState::default();
+    state.active = 2;
+    state.focus_req = Some(2);
+    state.last_cursor = "下一块文字".chars().count();
+    let ctx = egui::Context::default();
+
+    for _ in 0..3 {
+        run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    }
+    let r0 = block_rect(&state, 0);
+    // 鼠标停在上一块上：按旧逻辑悬停手柄/导轨会留在上一块。
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::PointerMoved(r0.center())],
+    );
+    assert_eq!(
+        state.block_drag.hover,
+        Some(2),
+        "正在编辑的块应优先持有手柄/导轨，而不是鼠标所在的上一块"
+    );
+    let rail_before = state.block_drag.hover_rail.expect("编辑中的块应有导轨");
+    let shown_at = state.block_drag.hover_shown_at;
+    let rev_before = doc.rev;
+
+    // 输入一个字：文档 rev 变化，但悬停块与淡入计时不能被重置，否则导轨每字闪一次。
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::Text("字".into())],
+    );
+    assert_ne!(doc.rev, rev_before, "输入应确实改动了文档");
+    assert_eq!(state.block_drag.hover, Some(2), "输入后导轨仍应属于当前编辑块");
+    assert_eq!(
+        state.block_drag.hover_shown_at, shown_at,
+        "输入改文档不能重置导轨淡入计时（否则会逐字闪烁）"
+    );
+    let rail_after = state.block_drag.hover_rail.expect("输入后导轨仍应在");
+    assert!(
+        (rail_after.top() - rail_before.top()).abs() <= 1.0
+            && (rail_after.height() - rail_before.height()).abs() <= 1.0,
+        "同一块内输入时导轨位置和高度应保持稳定：before={rail_before:?} after={rail_after:?}"
+    );
+    let r1 = block_rect(&state, 2);
+    assert!(
+        rail_after.top() >= r1.top() && rail_after.bottom() <= r1.bottom(),
+        "导轨应贴在当前编辑块上：rail={rail_after:?} block={r1:?}"
+    );
+
+    // 静止帧继续保持，不能一帧后消失。
+    run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    assert_eq!(state.block_drag.hover, Some(2));
+    assert_eq!(state.block_drag.hover_shown_at, shown_at);
+    assert!(state.block_drag.hover_rail.is_some());
+}

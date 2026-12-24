@@ -490,8 +490,22 @@ fn drag_beyond_viewport_autoscrolls_and_extends_selection() {
     for _ in 0..3 {
         let _ = frame(vec![], &mut doc, &mut state, &mut actions);
     }
-    // 在第二个段落（渲染态）按下。
-    let start = egui::pos2(300.0, 62.0);
+    // 在第二个段落（渲染态）按下：从画出的文字里找「段落2」，不硬编码 y。
+    let expected_block = doc
+        .blocks
+        .iter()
+        .position(|b| b.plain().contains("段落2"))
+        .expect("文档里应有「段落2」");
+    let probe = frame(vec![], &mut doc, &mut state, &mut actions);
+    let start = probe
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("段落2") => {
+                Some(t.pos + egui::vec2(10.0, t.galley.size().y * 0.5))
+            }
+            _ => None,
+        })
+        .expect("渲染态应画出「段落2」");
     let _ = frame(
         vec![
             egui::Event::PointerMoved(start),
@@ -526,7 +540,10 @@ fn drag_beyond_viewport_autoscrolls_and_extends_selection() {
     }
     let sel = state.cross_sel.expect("越界拖选后应仍有选区");
     let (start_b, end_b) = (sel.0.min(sel.2), sel.0.max(sel.2));
-    assert_eq!(start_b, 2, "锚点应保持在按下的段落，实际 {sel:?}");
+    assert_eq!(
+        start_b, expected_block,
+        "锚点应保持在按下的段落（块 {expected_block}），实际 {sel:?}"
+    );
     assert!(
         end_b > early_end + 3,
         "选区应随自动滚动继续延伸：首帧 {early_end} → 最终 {end_b}，实际 {sel:?}"

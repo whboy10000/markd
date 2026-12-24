@@ -386,3 +386,273 @@ fn table_text_matches_body_size_and_contrast_is_crisper() {
     );
     assert!(pal.ink_soft.r() < 0x59, "次要文字应加深以提高对比度");
 }
+
+fn long_table_block(rows: usize) -> Block {
+    use crate::ast::Align;
+    let mk = |s: String| vec![Inline::Text(s)];
+    Block::Table {
+        head: vec![mk("编号".to_string()), mk("名称".to_string())],
+        rows: (0..rows)
+            .map(|i| vec![mk(format!("R{i}")), mk(format!("行{i}"))])
+            .collect(),
+        align: vec![Align::Left, Align::Left],
+        source: String::new().into(),
+    }
+}
+
+fn table_shape_text_pos(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<f32> {
+    shapes.iter().find_map(|cs| match &cs.shape {
+        egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+            Some(t.pos.y + t.galley.rect.center().y)
+        }
+        _ => None,
+    })
+}
+
+fn table_shape_text_center(
+    shapes: &[egui::epaint::ClippedShape],
+    needle: &str,
+) -> Option<egui::Pos2> {
+    shapes.iter().find_map(|cs| match &cs.shape {
+        egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+            Some(t.pos + t.galley.rect.center().to_vec2())
+        }
+        _ => None,
+    })
+}
+
+fn draw_table_collect(
+    ctx: &egui::Context,
+    theme: &Theme,
+    block: &Block,
+    screen: egui::Rect,
+    events: Vec<egui::Event>,
+    scroll: Option<f32>,
+) -> (Vec<egui::epaint::ClippedShape>, Vec<Action>) {
+    let mut images = ImageCache::new();
+    let mut actions: Vec<Action> = Vec::new();
+    let outline: Vec<OutlineItem> = Vec::new();
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        },
+        |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                let ctx = ui.ctx().clone();
+                let folded: HashSet<usize> = HashSet::new();
+                let mut draw = |ui: &mut egui::Ui| {
+                    let mut env = RenderEnv {
+                        theme,
+                        ctx: &ctx,
+                        images: &mut images,
+                        base_dir: None,
+                        outline: &outline,
+                        actions: &mut actions,
+                        max_width: 800.0,
+                        cross_sel: None,
+                        folded: &folded,
+                        group_tab: 0,
+                        code_wrap: false,
+                        quote_first: true,
+                        quote_last: true,
+                    };
+                    let _ = render_block(ui, 0, block, &mut env, false);
+                };
+                if let Some(offset) = scroll {
+                    egui::ScrollArea::vertical()
+                        .id_salt("table_scroll_test")
+                        .vertical_scroll_offset(offset)
+                        .show(ui, |ui| {
+                            ui.add_space(180.0);
+                            draw(ui);
+                        });
+                } else {
+                    draw(ui);
+                }
+            });
+        },
+    );
+    out.textures_delta.clear();
+    (out.shapes, actions)
+}
+
+fn draw_table_once(
+    ctx: &egui::Context,
+    theme: &Theme,
+    block: &Block,
+    screen: egui::Rect,
+    events: Vec<egui::Event>,
+    scroll: Option<f32>,
+) -> Vec<egui::epaint::ClippedShape> {
+    draw_table_collect(ctx, theme, block, screen, events, scroll).0
+}
+
+/// 长表格默认只显示前 10 行，底部给出折叠提示；点它可展开全部，再点收起。
+#[test]
+fn long_table_collapses_to_ten_rows_and_footer_toggles() {
+    let theme = Theme::get(ThemeKind::Light);
+    let ctx = egui::Context::default();
+    set_table_display(&ctx, TableDisplayConfig::default());
+    set_table_rows_expanded(&ctx, 0, false);
+    let block = long_table_block(15);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 700.0));
+
+    let shapes = draw_table_once(&ctx, &theme, &block, screen, vec![], None);
+    assert!(
+        table_shape_text_center(&shapes, "已折叠 5 行").is_some(),
+        "长表格底部应有折叠提示"
+    );
+    assert!(
+        table_shape_text_center(&shapes, "行14").is_none(),
+        "折叠态不应渲染第 11 行以后的数据"
+    );
+    let footer = table_shape_text_center(&shapes, "已折叠 5 行").unwrap();
+
+    let press = |pos| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+        ]
+    };
+    let release = |pos| {
+        vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        }]
+    };
+    let _ = draw_table_once(&ctx, &theme, &block, screen, press(footer), None);
+    let _ = draw_table_once(&ctx, &theme, &block, screen, release(footer), None);
+    let shapes = draw_table_once(&ctx, &theme, &block, screen, vec![], None);
+    assert!(
+        table_rows_expanded(&ctx, 0),
+        "点击底部提示后应切换到展开态"
+    );
+    assert!(
+        table_shape_text_center(&shapes, "行14").is_some(),
+        "展开后应显示全部 15 行"
+    );
+    assert!(
+        table_shape_text_center(&shapes, "收起至前 10 行").is_some(),
+        "展开后底部应提供收起入口"
+    );
+
+    let footer = table_shape_text_center(&shapes, "收起至前 10 行").unwrap();
+    let _ = draw_table_once(&ctx, &theme, &block, screen, press(footer), None);
+    let _ = draw_table_once(&ctx, &theme, &block, screen, release(footer), None);
+    let shapes = draw_table_once(&ctx, &theme, &block, screen, vec![], None);
+    assert!(!table_rows_expanded(&ctx, 0), "再次点击应收起");
+    assert!(
+        table_shape_text_center(&shapes, "行14").is_none(),
+        "收起后隐藏行应再次消失"
+    );
+}
+
+/// 表头滚出视口上沿时，开启「冻结表头」会在可视区顶部重画一条表头。
+#[test]
+fn frozen_header_sticks_to_viewport_top_when_scrolled() {
+    let theme = Theme::get(ThemeKind::Light);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 300.0));
+    let block = long_table_block(12);
+
+    let mut display = TableDisplayConfig::default();
+    display.partial_display = false;
+    display.freeze_header = true;
+    let ctx = egui::Context::default();
+    set_table_display(&ctx, display);
+    let shapes = draw_table_once(&ctx, &theme, &block, screen, vec![], Some(280.0));
+    let sticky_y = table_shape_text_pos(&shapes, "编号");
+    assert!(
+        sticky_y.is_some_and(|y| y > 0.0 && y < 80.0),
+        "冻结表头应贴在视口顶部, 实际 {sticky_y:?}"
+    );
+
+    display.freeze_header = false;
+    let ctx = egui::Context::default();
+    set_table_display(&ctx, display);
+    let shapes = draw_table_once(&ctx, &theme, &block, screen, vec![], Some(280.0));
+    let header_y = table_shape_text_pos(&shapes, "编号");
+    assert!(
+        header_y.is_none_or(|y| y < 0.0 || y > 80.0),
+        "关闭冻结后不应在视口顶部重画表头, 实际 {header_y:?}"
+    );
+}
+
+/// 智能列宽：内容明显更长的列应分到更多宽度；关闭后各列等宽。
+#[test]
+fn smart_column_width_gives_long_column_more_room() {
+    use crate::ast::Align;
+    let theme = Theme::get(ThemeKind::Light);
+    let mk = |s: &str| vec![Inline::Text(s.to_string())];
+    let block = Block::Table {
+        head: vec![mk("A"), mk("很长的内容说明标题列")],
+        rows: vec![vec![mk("1"), mk("这是一段明显更长的单元格内容")]],
+        align: vec![Align::Left, Align::Left],
+        source: String::new().into(),
+    };
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 300.0));
+    let pos_of = |smart: bool| -> f32 {
+        let ctx = egui::Context::default();
+        let mut display = TableDisplayConfig::default();
+        display.smart_width = smart;
+        display.partial_display = false;
+        set_table_display(&ctx, display);
+        let shapes = draw_table_once(&ctx, &theme, &block, screen, vec![], None);
+        // 表头第二列文字起点（左对齐）即第二列的 x 起点 + 13。
+        shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("很长的内容") => Some(t.pos.x),
+                _ => None,
+            })
+            .expect("应渲染第二列表头")
+    };
+    let smart_x = pos_of(true);
+    let equal_x = pos_of(false);
+    assert!(
+        smart_x < equal_x - 40.0,
+        "智能列宽应把第一列压窄、第二列起点提前: smart={smart_x} equal={equal_x}"
+    );
+}
+
+/// 表格单元格内右键应上报 TableContextMenu（块下标、表头含行的行号、列号、屏幕坐标）。
+#[test]
+fn right_click_in_cell_reports_table_context_menu_target() {
+    let theme = Theme::get(ThemeKind::Light);
+    let ctx = egui::Context::default();
+    let mut display = TableDisplayConfig::default();
+    display.partial_display = false;
+    set_table_display(&ctx, display);
+    let block = long_table_block(3);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 500.0));
+    let shapes = draw_table_once(&ctx, &theme, &block, screen, vec![], None);
+    let cell = table_shape_text_center(&shapes, "R1").expect("应渲染第二行第一列");
+    let mv = vec![egui::Event::PointerMoved(cell)];
+    let button = |pressed: bool| {
+        vec![egui::Event::PointerButton {
+            pos: cell,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    };
+    let _ = draw_table_collect(&ctx, &theme, &block, screen, mv, None);
+    let _ = draw_table_collect(&ctx, &theme, &block, screen, button(true), None);
+    let (_, actions) = draw_table_collect(&ctx, &theme, &block, screen, button(false), None);
+    assert!(
+        actions.iter().any(|a| matches!(
+            a,
+            Action::TableContextMenu(0, 2, 0, pos) if (*pos - cell).length() < 2.0
+        )),
+        "右键第二行第一列应上报 TableContextMenu(0, 2, 0, pos)，实际：{actions:?}"
+    );
+}
+
