@@ -14,16 +14,11 @@ egui.workspace = true
 image.workspace = true
 regex.workspace = true
 markd-core.workspace = true
+markd-math.workspace = true
 markd-ui-architecture.workspace = true
 markd-ui-livetable.workspace = true
 markd-ui-chart.workspace = true
 markd-ui-shared.workspace = true
-ratex-parser.workspace = true
-ratex-layout.workspace = true
-ratex-render.workspace = true
-ratex-types.workspace = true
-ratex-font.workspace = true
-ratex-font-loader.workspace = true
 
 [dev-dependencies]
 markd-platform.workspace = true

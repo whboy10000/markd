@@ -1085,6 +1085,7 @@ impl eframe::App for MarkdApp {
         self.tag_popup_overlay(&ctx);
         self.poll_font_color_eyedropper_capture(&ctx);
         self.font_color_eyedropper_overlay(&ctx);
+        toolbar_tip::show(&ctx);
         self.auto_save();
         // TEMP 调试：模拟「在首页点新建文档」——CentralPanel 之后再建，下一帧才渲染编辑器
         if std::env::var("MARKD_AUTO_NEW").as_deref() == Ok("2") {

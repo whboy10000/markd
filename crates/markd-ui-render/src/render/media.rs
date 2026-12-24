@@ -26,15 +26,7 @@ pub enum ImageLoad {
     Failed,
 }
 
-/// RaTeX 栅格化得到的公式 PNG 及其尺寸信息（旧路径，仅保留用于缓存测试）。
-#[derive(Clone)]
-struct PngRenderedMath {
-    png: Vec<u8>,
-    size: egui::Vec2,
-    baseline: f32,
-}
-
-/// 一张已经上传到 GPU 的公式图片。
+/// 一张已经上传到 GPU 的公式图片（旧 PNG 路径的缓存值）。
 #[derive(Clone)]
 pub struct MathImage {
     pub texture: egui::TextureHandle,
@@ -44,67 +36,9 @@ pub struct MathImage {
     pub baseline: f32,
 }
 
-const MATH_FONT_SIZE: f32 = 22.0;
-const MATH_PADDING: f32 = 4.0;
-const MATH_DPR: f32 = 2.0;
-
-/// 用 RaTeX 把 LaTeX 排版并栅格化成透明底 PNG。
-/// 黑色字形 + 透明背景，绘制时再按主题 tint，这样浅色/深色可以共用同一份缓存。
-fn render_math_png(tex: &str) -> Option<PngRenderedMath> {
-    let ast = ratex_parser::parse(tex).ok()?;
-    let layout_options = ratex_layout::LayoutOptions {
-        color: ratex_types::color::Color::BLACK,
-        ..Default::default()
-    };
-    let layout = ratex_layout::layout(&ast, &layout_options);
-    let display_list = ratex_layout::to_display_list(&layout);
-    let png = ratex_render::render_to_png(
-        &display_list,
-        &ratex_render::RenderOptions {
-            font_size: MATH_FONT_SIZE,
-            padding: MATH_PADDING,
-            background_color: ratex_types::color::Color::new(0.0, 0.0, 0.0, 0.0),
-            font_dir: String::new(),
-            device_pixel_ratio: MATH_DPR,
-        },
-    )
-    .ok()?;
-
-    // RaTeX 的 height 是基线以上高度，depth 是基线以下深度。
-    let width_px = (layout.width as f32 * MATH_FONT_SIZE + MATH_PADDING * 2.0) * MATH_DPR;
-    let height_px =
-        ((layout.height + layout.depth) as f32 * MATH_FONT_SIZE + MATH_PADDING * 2.0) * MATH_DPR;
-    let baseline_px = (layout.height as f32 * MATH_FONT_SIZE + MATH_PADDING) * MATH_DPR;
-    Some(PngRenderedMath {
-        png,
-        size: egui::vec2(width_px / MATH_DPR, height_px / MATH_DPR),
-        baseline: baseline_px / MATH_DPR,
-    })
-}
-
+/// 旧 PNG 公式纹理缓存回归：同一公式第二次取纹理必须命中缓存。
 #[cfg(test)]
-mod math_tests {
-    /// RaTeX + 内嵌字体必须真的产出一张可解码的 PNG。
-    #[test]
-    fn ratex_renders_png() {
-        let math = super::render_math_png("\\frac{a}{b} = c").expect("RaTeX 渲染失败");
-        assert!(math.png.starts_with(b"\x89PNG"), "输出不是 PNG");
-        let img = image::load_from_memory(&math.png).expect("PNG 解码失败");
-        assert!(img.width() > 0 && img.height() > 0);
-        assert!(math.size.x > 0.0 && math.size.y > 0.0);
-        assert!(math.baseline > 0.0 && math.baseline < math.size.y);
-    }
-
-    /// 块级公式提取出的字符串带首尾换行，RaTeX 也必须能渲染。
-    #[test]
-    fn ratex_accepts_multiline_formula() {
-        assert!(
-            super::render_math_png("\nE = mc^2\n").is_some(),
-            "块级公式渲染失败"
-        );
-    }
-
-    /// 同一个公式第二次取纹理必须命中缓存，而不是重新渲染。
+mod math_texture_tests {
     #[test]
     fn math_texture_is_cached_by_formula() {
         let ctx = egui::Context::default();
@@ -154,9 +88,8 @@ pub struct ImageCache {
     remote: HashMap<String, Option<egui::TextureHandle>>,
     /// `math` 代码块按 LaTeX 源字符串缓存纹理；None 表示渲染失败，避免每帧重试。
     math: HashMap<String, Option<MathImage>>,
-    /// 原生显示列表公式缓存：key = (公式, 字号×100取整, 显示模式)。
-    /// 避免每帧重新解析 RaTeX 与细分字形轮廓。
-    math_native: HashMap<(String, u32, MathDisplay), Option<RenderedMath>>,
+    /// 原生显示列表公式缓存（由 `markd-math` 统一维护）。
+    math_native: markd_math::FormulaCache,
     /// 正在下载的 URL，避免同一张图重复起线程。
     pending: HashSet<String>,
     rx: Receiver<RemoteImage>,
@@ -194,7 +127,7 @@ impl ImageCache {
             local: HashMap::new(),
             remote: HashMap::new(),
             math: HashMap::new(),
-            math_native: HashMap::new(),
+            math_native: markd_math::FormulaCache::new(),
             pending: HashSet::new(),
             rx,
             tx,
@@ -395,7 +328,7 @@ impl ImageCache {
         if let Some(v) = self.math.get(tex) {
             return v.clone();
         }
-        let image = render_math_png(tex).and_then(|rendered| {
+        let image = markd_math::render_math_png(tex).and_then(|rendered| {
             let img = image::load_from_memory(&rendered.png).ok()?.to_rgba8();
             let (w, h) = (img.width() as usize, img.height() as usize);
             if w == 0 || h == 0 {
@@ -431,13 +364,12 @@ impl ImageCache {
         font_size: f32,
         display: MathDisplay,
     ) -> Option<RenderedMath> {
-        let key = (tex.to_string(), (font_size * 100.0).round() as u32, display);
-        if let Some(v) = self.math_native.get(&key) {
-            return v.clone();
-        }
-        let rendered = markd_ui_shared::math::render_formula(tex, font_size, display);
-        self.math_native.insert(key, rendered.clone());
-        rendered
+        self.math_native.shapes(tex, font_size, display)
+    }
+
+    /// 给 `markd-math` 的行内/块级绘制入口直接注入原生形状缓存。
+    pub fn math_cache(&mut self) -> &mut markd_math::FormulaCache {
+        &mut self.math_native
     }
 
     /// 远程图片纹理：命中缓存直接返回；未命中时启动后台下载（每张图只下一次）。

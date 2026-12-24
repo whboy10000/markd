@@ -790,13 +790,8 @@ fn bookmark_tag_reserves_hidden_slot_and_marker_rect() {
     let inlines = crate::ast::parse_inline(&src);
     let ids = bookmark_ids_in_inlines(&inlines);
     assert_eq!(ids, vec!["markd-bookmark-1".to_string()]);
-    let mut math = MathBuild {
-        ctx: &ctx,
-        images: &mut ImageCache::new(),
-        max_width: 600.0,
-        runs: Vec::new(),
-        unit: None,
-    };
+    let mut math_images = ImageCache::new();
+    let mut math = MathBuild::new(&ctx, math_images.math_cache(), 600.0);
     let job = build_layout_with_math(&inlines, &theme, 15.0, theme.text, false, &mut math);
     assert!(
         job.text.contains(BOOKMARK_SLOT_CHAR),
@@ -978,13 +973,8 @@ fn adjacent_bookmark_slots_do_not_overlap_in_both_states() {
     let inlines = crate::ast::parse_inline(&src);
     let ids = bookmark_ids_in_inlines(&inlines);
     assert_eq!(ids.len(), 2);
-    let mut math = MathBuild {
-        ctx: &ctx,
-        images: &mut ImageCache::new(),
-        max_width: 600.0,
-        runs: Vec::new(),
-        unit: None,
-    };
+    let mut math_images = ImageCache::new();
+    let mut math = MathBuild::new(&ctx, math_images.math_cache(), 600.0);
     let job = build_layout_with_math(&inlines, &theme, 15.0, theme.text, false, &mut math);
     let galley = ctx.fonts_mut(|f| f.layout_job(job));
     let rects = bookmark_marker_rects(&galley, egui::pos2(0.0, 0.0), &ids);
@@ -1017,13 +1007,8 @@ fn adjacent_bookmark_slots_do_not_overlap_in_both_states() {
     let src0 = format!("{tag1}后");
     let in0 = crate::ast::parse_inline(&src0);
     let ids0 = bookmark_ids_in_inlines(&in0);
-    let mut math0 = MathBuild {
-        ctx: &ctx,
-        images: &mut ImageCache::new(),
-        max_width: 600.0,
-        runs: Vec::new(),
-        unit: None,
-    };
+    let mut math0_images = ImageCache::new();
+    let mut math0 = MathBuild::new(&ctx, math0_images.math_cache(), 600.0);
     let job0 = build_layout_with_math(&in0, &theme, 15.0, theme.text, false, &mut math0);
     let g0 = ctx.fonts_mut(|f| f.layout_job(job0));
     let r0 = bookmark_marker_rects(&g0, egui::pos2(0.0, 0.0), &ids0);
@@ -1112,13 +1097,8 @@ fn bookmark_marker_click_buttons_are_distinguished() {
     let src = "前<a id=\"markd-bookmark-1\"></a>后";
     let inlines = crate::ast::parse_inline(src);
     let ids = bookmark_ids_in_inlines(&inlines);
-    let mut math = MathBuild {
-        ctx: &ctx,
-        images: &mut ImageCache::new(),
-        max_width: 600.0,
-        runs: Vec::new(),
-        unit: None,
-    };
+    let mut math_images = ImageCache::new();
+    let mut math = MathBuild::new(&ctx, math_images.math_cache(), 600.0);
     let job = build_layout_with_math(&inlines, &theme, 15.0, theme.text, false, &mut math);
     let galley = ctx.fonts_mut(|f| f.layout_job(job));
     let origin = egui::pos2(20.0, 20.0);

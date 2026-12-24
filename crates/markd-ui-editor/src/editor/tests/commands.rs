@@ -457,3 +457,43 @@ fn inline_code_double_ticks_toggle_whole_block() {
         "第二次点击应取消包裹、还原原文"
     );
 }
+
+/// 粘贴 AI 常见的 `\(...\)` / `\[...\]` 时自动转换成 Markdown 数学定界符，
+/// 普通文本（含金额 `$5`）原样粘贴。
+#[test]
+fn paste_converts_ai_latex_delimiters_but_keeps_plain_text() {
+    let mut doc = Document::new("", None);
+    let mut st = EditorState::default();
+    let pasted = "模型给出 \\(x+1\\) 与 \\[E = mc^2\\]";
+    assert!(super::commands::paste_text(&mut doc, &mut st, pasted));
+    assert_eq!(doc.source(), "模型给出 $x+1$ 与 $$E = mc^2$$");
+    assert!(
+        doc.source().contains("$x+1$"),
+        "行内 AI 定界符应转成 `$...$`: {:?}",
+        doc.source()
+    );
+
+    // 多行 `\[...\]` 转成独立块，可被解析成 Block::Math
+    let mut doc = Document::new("", None);
+    let mut st = EditorState::default();
+    let pasted = "结果：\n\\[\na = b\nc = d\n\\]";
+    assert!(super::commands::paste_text(&mut doc, &mut st, pasted));
+    assert_eq!(doc.source(), "结果：\n$$\na = b\nc = d\n$$");
+    assert!(
+        doc.blocks
+            .iter()
+            .any(|b| matches!(b, Block::Math { tex, .. } if tex == "a = b\nc = d")),
+        "转换后的块应解析成公式块: {:?}",
+        doc.blocks
+    );
+
+    // 普通文本与金额不应被改动
+    let mut doc = Document::new("", None);
+    let mut st = EditorState::default();
+    assert!(super::commands::paste_text(
+        &mut doc,
+        &mut st,
+        "价格 $5 和 $10，公式 $x$"
+    ));
+    assert_eq!(doc.source(), "价格 $5 和 $10，公式 $x$");
+}

@@ -37,7 +37,20 @@ mod yfm;
 
 pub use self::{attachment::*, diagram::*, frames::*, video::*, yfm::*};
 pub use self::{block::*, inline::*, language::*, lists::*, media::*, syntax::*, table_bar::*};
-pub use markd_ui_shared::math::*;
+// 公式能力全部来自 `markd-math` crate；这里显式重导出，保持渲染层既有路径
+// （`markd_ui_render::render::render_formula` / `MathDisplay` / `MathBuild` 等）兼容。
+pub use markd_math::{
+    ByteMathMatch, CharMathMatch, CommonFormula, DISPLAY_FONT_SIZE, DISPLAY_TEMPLATE,
+    DisplayMathBlock, FORMULA_ICON, FORMULA_LABEL, FORMULA_TOOLTIP, FormulaCache,
+    FormulaInsertKind, FormulaStage,
+    INLINE_TEMPLATE, InlineMathRun, LegacyPng, MATH_FENCE_TEMPLATE, MATH_MARKER_BASE, MathBuild,
+    MathDisplay, MathForm, MathMatch, RenderedMath, SUPPORT_CARET_MATH, block_formula_template,
+    block_latex, common_formulas, convert_latex_delimiters, display_math_tex, has_latex_delimiters, inline_math_tex,
+    math_fence_tex, math_image_shapes, math_pretty, normalize_latex_delimiters,
+    normalize_math_paste, paint_display_math, parse_display_math_block, render_formula,
+    render_math_png, scan_inline_math_bytes, scan_inline_math_chars, transform_shapes,
+    translate_shapes,
+};
 pub use markd_ui_shared::{Action, BLANK_ROW_HEIGHT};
 
 /// 这次指针事件是否归属当前 UI 层。

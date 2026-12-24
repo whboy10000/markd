@@ -229,7 +229,7 @@ fn paint_hover_shadow(painter: &egui::Painter, rect: egui::Rect, radius: u8, col
 }
 
 /// 渐变填充按钮顶边的内高光（`inset 0 1px 0 rgba(255,255,255,.22)`）。
-fn paint_inset_top_highlight(
+pub(super) fn paint_inset_top_highlight(
     painter: &egui::Painter,
     rect: egui::Rect,
     radius: u8,
@@ -588,8 +588,7 @@ fn toolbar_box_with_icon_active(
             label_color,
         );
     }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(hover)
+    super::toolbar_tip::attach(ui.ctx(), resp, rect.translate(egui::vec2(0.0, -2.0)), hover)
 }
 
 /// 带选中态的功能盒子：形状与 [`toolbar_box`] 完全一致，用于「视图」页的
@@ -673,8 +672,7 @@ pub(super) fn toolbar_toggle_box(
     } else {
         hover.to_string()
     };
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tip)
+    super::toolbar_tip::attach(ui.ctx(), resp, rect.translate(egui::vec2(0.0, -2.0)), &tip)
 }
 
 /// 下半区的功能按钮：一个独立圆角盒子，上半放自绘图标、下半放文字。
@@ -845,8 +843,7 @@ fn toolbar_dropdown_box_with_icon(
             stroke,
         );
     }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(hover)
+    super::toolbar_tip::attach(ui.ctx(), resp, rect.translate(egui::vec2(0.0, -2.0)), hover)
 }
 
 /// 下拉菜单的一行：左侧宽文字，右侧语义图标，hover 有浅底反馈。

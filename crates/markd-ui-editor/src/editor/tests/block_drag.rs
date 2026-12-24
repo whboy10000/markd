@@ -28,11 +28,42 @@ fn run_at(
     x_off: f32,
     events: Vec<egui::Event>,
 ) -> String {
+    run_inner(ctx, doc, state, theme, images, actions, x_off, None, events)
+}
+
+/// 指定时钟的帧驱动：用于验证导轨跨块滑动 / 淡入淡出的补间。
+#[allow(clippy::too_many_arguments)]
+fn run_t(
+    ctx: &egui::Context,
+    doc: &mut Document,
+    state: &mut EditorState,
+    theme: &Theme,
+    images: &mut ImageCache,
+    actions: &mut Vec<crate::render::Action>,
+    time: f64,
+    events: Vec<egui::Event>,
+) -> String {
+    run_inner(ctx, doc, state, theme, images, actions, 0.0, Some(time), events)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_inner(
+    ctx: &egui::Context,
+    doc: &mut Document,
+    state: &mut EditorState,
+    theme: &Theme,
+    images: &mut ImageCache,
+    actions: &mut Vec<crate::render::Action>,
+    x_off: f32,
+    time: Option<f64>,
+    events: Vec<egui::Event>,
+) -> String {
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
             egui::vec2(W, H),
         )),
+        time,
         events,
         ..Default::default()
     };
@@ -480,4 +511,105 @@ fn typing_in_next_block_moves_rail_to_active_block_without_flicker() {
     assert_eq!(state.block_drag.hover, Some(2));
     assert_eq!(state.block_drag.hover_shown_at, shown_at);
     assert!(state.block_drag.hover_rail.is_some());
+}
+
+
+/// 回归：逐行点击正文时，左侧紫色导轨应在上、下两行之间平滑滑动，
+/// 不能先熄灭再淡入（那会看起来「闪一下」）。
+#[test]
+fn clicking_previous_and_next_line_slides_rail_without_flash() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new("hahahaha\n\nhhhh", None);
+    assert_eq!(doc.blocks.len(), 3, "两段文字之间应有一个空行块");
+    let mut state = EditorState::default();
+    let ctx = egui::Context::default();
+
+    run_t(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 0.0, vec![]);
+    let r0 = block_rect(&state, 0);
+    let r2 = block_rect(&state, 2);
+
+    // 点击第一行：按下 → 松开，等首次淡入与稳定完成。
+    run_t(
+        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 0.05,
+        vec![egui::Event::PointerMoved(r0.center()), pointer_button(r0.center(), true)],
+    );
+    run_t(
+        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 0.08,
+        vec![pointer_button(r0.center(), false)],
+    );
+    for t in [0.14, 0.22, 0.34, 0.5, 0.62] {
+        run_t(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, t, vec![]);
+    }
+    assert_eq!(state.block_drag.hover, Some(0), "第一次点击后应悬停第一行");
+    let old_rail = state.block_drag.rail_anim.rect.expect("第一行应显示左侧导轨");
+    assert!(state.block_drag.rail_anim.alpha > 0.98, "首行导轨应已完全显现");
+    assert!(
+        old_rail.top() >= r0.top() - 1.0 && old_rail.bottom() <= r0.bottom() + 1.0,
+        "导轨应对齐第一行：rail={old_rail:?} block={r0:?}"
+    );
+
+    // 点击下一行：按下帧目标立刻切到新块，但视觉仍停在旧矩形且不熄灭。
+    run_t(
+        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 0.70,
+        vec![egui::Event::PointerMoved(r2.center()), pointer_button(r2.center(), true)],
+    );
+    assert_eq!(state.block_drag.hover, Some(2), "按下下一行后悬停目标应切到新块");
+    assert!(state.block_drag.rail_anim.rect.is_some(), "点击切换时导轨不能消失");
+    assert!(
+        state.block_drag.rail_anim.alpha > 0.98,
+        "点击切换不能把导轨透明度清零（会闪一下）"
+    );
+    let after_press = state.block_drag.rail_anim.rect.unwrap();
+    assert!(
+        (after_press.top() - old_rail.top()).abs() <= 1.0,
+        "按下当帧应从旧位置起步：before={old_rail:?} after_press={after_press:?}"
+    );
+
+    // 按住一帧：目标几何切到新块，滑动动画开始。
+    run_t(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 0.73, vec![]);
+    assert_eq!(state.block_drag.hover, Some(2), "按住期间导轨归属不应被清掉");
+    let target = state.block_drag.hover_rail.expect("新块应有目标导轨");
+    assert!(
+        target.top() > old_rail.top() + 4.0,
+        "目标导轨应位于下一行：old={old_rail:?} target={target:?}"
+    );
+
+    // 滑动中段：位置应严格位于旧位置与新位置之间，且透明度保持全亮。
+    run_t(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 0.80, vec![]);
+    let mid = state.block_drag.rail_anim.rect.expect("滑动中导轨仍应可见");
+    assert!(
+        mid.top() > old_rail.top() + 0.5 && mid.top() < target.top() - 0.5,
+        "导轨应正在从上往下滑：old={old_rail:?} mid={mid:?} target={target:?}"
+    );
+    assert!(
+        state.block_drag.rail_anim.alpha > 0.98,
+        "滑动过程中透明度不应衰减"
+    );
+
+    // 松开后继续滑动并落位：最终对齐新块，全程不出现「熄灭再亮起」。
+    run_t(
+        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 0.84,
+        vec![pointer_button(r2.center(), false)],
+    );
+    for t in [0.86, 0.92, 1.0, 1.08, 1.18, 1.3] {
+        run_t(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, t, vec![]);
+        assert!(
+            state.block_drag.rail_anim.alpha > 0.98,
+            "t={t} 时导轨不应淡出闪烁：alpha={}",
+            state.block_drag.rail_anim.alpha
+        );
+    }
+    let settled = state.block_drag.rail_anim.rect.expect("落位后导轨应仍在");
+    let final_target = state.block_drag.hover_rail.expect("最终目标导轨");
+    assert!(
+        (settled.top() - final_target.top()).abs() <= 0.5
+            && (settled.bottom() - final_target.bottom()).abs() <= 0.5,
+        "滑动结束应精确贴合新行：settled={settled:?} target={final_target:?}"
+    );
+    assert!(
+        final_target.top() >= r2.top() - 1.0 && final_target.bottom() <= r2.bottom() + 1.0,
+        "最终导轨应贴在下一行：rail={final_target:?} block={r2:?}"
+    );
 }

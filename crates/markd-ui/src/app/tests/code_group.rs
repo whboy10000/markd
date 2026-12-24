@@ -852,6 +852,119 @@ fn toolbar_formula_dropdown_applies_selected_template() {
     }
 }
 
+/// 高级页「公式」弹出框：六个学段分类可切换，卡片点选后插入标准块级 $$...$$。
+#[test]
+fn toolbar_formula_stage_categories_switch_and_insert_block_formula() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("正文一段", None);
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Advanced;
+    app.formula_stage = crate::render::FormulaStage::HighSchool;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let map_text = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    };
+    let has_text = |shapes: &[egui::epaint::ClippedShape], name: &str| -> bool {
+        shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) => t.galley.text() == name,
+            _ => false,
+        })
+    };
+    let click =
+        |app: &mut MarkdApp, ctx: &egui::Context, frame: &mut eframe::Frame, p: egui::Pos2| {
+            run_real_frame(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerMoved(p), pointer_button(p, true)],
+            );
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
+            for _ in 0..3 {
+                run_real_frame(ctx, app, frame, vec![]);
+            }
+        };
+
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let formula_btn = map_text(&shapes, "公式").expect("高级页应有「公式」下拉按钮");
+    click(&mut app, &ctx, &mut frame, formula_btn);
+
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    for label in ["小学", "初中", "高中", "大学", "研究生", "博士"] {
+        assert!(
+            map_text(&shapes, label).is_some(),
+            "公式弹窗应显示学段分类「{label}」"
+        );
+    }
+    assert!(
+        has_text(&shapes, "常用公式"),
+        "公式弹窗应有「常用公式」分类区"
+    );
+    assert!(
+        has_text(&shapes, "高中 · 共 15 个"),
+        "默认应展示高中常用公式与数量"
+    );
+    assert!(
+        has_text(&shapes, "等差数列通项"),
+        "高中分类应展示对应公式卡片"
+    );
+    assert!(
+        !has_text(&shapes, "勾股定理"),
+        "未切到初中时不该展示初中公式"
+    );
+
+    // 逐个切换六个学段：标题数量与首条公式都应跟着变化。
+    for stage in crate::render::FormulaStage::ALL {
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        let tab = map_text(&shapes, stage.label()).expect("学段标签");
+        click(&mut app, &ctx, &mut frame, tab);
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        let list = crate::render::common_formulas(stage);
+        let header = format!("{} · 共 {} 个", stage.label(), list.len());
+        assert!(
+            has_text(&shapes, &header),
+            "切到{}后应显示「{header}」",
+            stage.label()
+        );
+        assert!(
+            has_text(&shapes, list[0].name),
+            "{}分类应展示首条公式「{}」",
+            stage.label(),
+            list[0].name
+        );
+    }
+
+    // 切到初中，点「勾股定理」：应在光标块之后插入标准块级公式。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let middle_tab = map_text(&shapes, "初中").expect("初中标签");
+    click(&mut app, &ctx, &mut frame, middle_tab);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let card = map_text(&shapes, "勾股定理").expect("初中分类应显示勾股定理卡片");
+    click(&mut app, &ctx, &mut frame, card);
+
+    let src = app.doc.source();
+    assert!(
+        src.contains("$$\na^2 + b^2 = c^2\n$$"),
+        "点击勾股定理应插入标准块级公式，实际源码：{src:?}"
+    );
+    assert!(
+        app.doc
+            .blocks
+            .iter()
+            .any(|b| matches!(b, crate::ast::Block::Math { .. })),
+        "插入的公式应被解析成公式块：{:?}",
+        app.doc.blocks
+    );
+}
+
 /// 回归：点击引用进入编辑态，左侧竖线必须停在原地——横坐标、线宽、线高
 /// 三者与渲染态逐像素相同（以前编辑态按 `TextEdit` 的响应矩形画线，
 /// 那个矩形比文字本身高 1px，点一下竖线就长大一截，表现为「边框动了一下」）。
@@ -879,7 +992,7 @@ fn quote_bar_geometry_is_identical_in_both_states() {
             _ => {}
         }
     }
-    let bar = |app: &mut MarkdApp, frame: &mut eframe::Frame| -> (f32, f32, f32) {
+    let bar = |app: &mut MarkdApp, frame: &mut eframe::Frame| -> (f32, f32, f32, f32) {
         let (shapes, _) = run_real_frame_ext(&ctx, app, frame, vec![]);
         let fill = app.theme.quote_bar;
         let mut rects = Vec::new();
@@ -888,7 +1001,7 @@ fn quote_bar_geometry_is_identical_in_both_states() {
         }
         let b = rects.first().copied().expect("引用块要画左侧竖线");
         assert_eq!(rects.len(), 1, "只该有一条竖线，实际 {rects:?}");
-        (b.min.x, b.width(), b.height())
+        (b.min.x, b.min.y, b.width(), b.height())
     };
     let before = bar(&mut app, &mut frame);
 
@@ -920,13 +1033,17 @@ fn quote_bar_geometry_is_identical_in_both_states() {
         after.0, before.0,
         "点击后竖线横向位置变了：{before:?} -> {after:?}"
     );
+    assert!(
+        (after.1 - before.1).abs() <= 0.75,
+        "点击后竖线纵向跳了：{before:?} -> {after:?}"
+    );
     assert_eq!(
-        after.1, before.1,
+        after.2, before.2,
         "点击后竖线线宽变了：{before:?} -> {after:?}"
     );
     // 高度允许 ≤1px 的字体量测差（Label 与 TextEdit 行高取整不同，实测 45→46）。
     assert!(
-        (after.2 - before.2).abs() <= 1.0,
+        (after.3 - before.3).abs() <= 1.0,
         "点击后竖线高度变化超过容差：{before:?} -> {after:?}"
     );
     // 可见块高由上面的竖线高度断言覆盖（含 13px 上下内边距）；排版表 raw_height

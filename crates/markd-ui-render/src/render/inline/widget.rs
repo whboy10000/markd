@@ -180,56 +180,6 @@ pub fn inline_code_bg_shapes(
     shapes
 }
 
-/// 把 RaTeX 图片画到占位字符的位置上。
-///
-/// 两种竖向摆法：
-///
-/// - 普通短公式（`tall == false`）：用 `run.baseline` 反推图片顶部，让公式内部
-///   基线与周围文字的基线重合，读起来才像「在句子里」；
-/// - 撑高了行高的多行公式（行列式、分段函数）：在整行里垂直居中。它的行高是
-///   专门为它腾出来的，贴基线会把下半截甩到下一行上去。
-///
-/// 水平方向按 `ink_dx` 摆：占位段就是按真实墨迹宽度留的，墨迹左缘落在段内。
-pub fn math_image_shapes(
-    galley: &egui::Galley,
-    origin: egui::Pos2,
-    runs: &[super::job::InlineMathRun],
-    tint: Color32,
-    ppp: f32,
-) -> Vec<egui::Shape> {
-    let mut shapes = Vec::new();
-    for run in runs {
-        let Some(math) = &run.math else { continue };
-        'rows: for row in &galley.rows {
-            let Some(glyph) = row.glyphs.iter().find(|g| g.chr == run.marker) else {
-                continue;
-            };
-            let row_top = origin.y + row.pos.y;
-            let band = row.row.size.y;
-            let x = origin.x + row.pos.x + glyph.pos.x + run.ink_dx;
-            let top = if run.tall {
-                row_top + (band - run.size.y) * 0.5
-            } else {
-                // 占位字符的基线 = 行顶 + 字形 y 偏移；公式顶部 = 基线 − 基线高。
-                row_top + glyph.pos.y - run.baseline
-            };
-            let top_left = Pos2::new(x, top);
-            for s in markd_ui_shared::math::transform_shapes(
-                &math.shapes,
-                top_left,
-                run.scale,
-                tint,
-                ppp,
-            ) {
-                shapes.push(s);
-            }
-            break 'rows;
-        }
-    }
-    shapes
-}
-
-#[allow(clippy::too_many_arguments)]
 /// 渲染态按 `inlines` 的遍历顺序收集书签 id，与 `append_inline` 放下的
 /// 透明占位字符一一对应。
 pub fn bookmark_ids_in_inlines(inlines: &[Inline]) -> Vec<String> {
@@ -650,13 +600,8 @@ pub fn text_response(
     idx: usize,
     heading: Option<TextBlockStyle<'_>>,
 ) -> egui::Response {
-    let mut math = MathBuild {
-        ctx: env.ctx,
-        images: &mut *env.images,
-        max_width: ui.available_width().min(env.max_width),
-        runs: Vec::new(),
-        unit: None,
-    };
+    let max_width = ui.available_width().min(env.max_width);
+    let mut math = MathBuild::new(env.ctx, env.images.math_cache(), max_width);
     let mut job = build_layout_with_math(inlines, theme, size, color, bold, &mut math);
     let math_runs = std::mem::take(&mut math.runs);
     drop(math);

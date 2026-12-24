@@ -592,6 +592,8 @@ impl MarkdApp {
         ui.spacing_mut().item_spacing.y = 0.0;
         let pal = super::paint::ToolbarPalette::from_dark(self.theme.kind.is_dark());
         let mut chosen: Option<Command> = None;
+        // 高级页「公式」弹出框里点选的学段常用公式（动态 LaTeX，不走固定 Command）。
+        let mut chosen_formula: Option<&'static str> = None;
         // 没有业务的占位按钮（当前只有「工具」页两个比对入口）也要算一次
         // 工具条点击，好在帧末把编辑区焦点还回去。
         let mut placeholder_clicked = false;
@@ -1417,7 +1419,17 @@ impl MarkdApp {
                                         &mut self.icons,
                                         egui::vec2(TOOLBOX_WIDTH, TOOLBOX_HEIGHT),
                                     );
-                                    if out.response.clicked() {
+                                    let tip_anchor = out
+                                        .response
+                                        .rect
+                                        .translate(egui::vec2(0.0, -2.0));
+                                    let mermaid_resp = toolbar_tip::attach(
+                                        ui.ctx(),
+                                        out.response,
+                                        tip_anchor,
+                                        crate::mermaid::BUTTON_TOOLTIP,
+                                    );
+                                    if mermaid_resp.clicked() {
                                         self.open_mermaid_dialog();
                                     }
                                     for (icon, label, hover, cmd) in [
@@ -1811,30 +1823,42 @@ impl MarkdApp {
 
                                     group_capsule(ui, 1);
                                     // 三种公式收进一个下拉盒，与内容提示/列表等下拉同款。
-                                    let r = toolbar_dropdown_box(
-                                        ui,
-                                        "formula_compact",
-                                        "公式",
-                                        "公式：行内 / LaTeX块 / math代码块",
-                                    );
-                                    egui::Popup::menu(&r).show(|ui| {
-                                        dropdown_menu_header(ui, &self.theme, "formula_compact", "公式");
+                                    let icon = crate::render::FORMULA_ICON;
+                                    let label = crate::render::FORMULA_LABEL;
+                                    let tip = crate::render::FORMULA_TOOLTIP;
+                                    let r = toolbar_dropdown_box(ui, icon, label, tip);
+                                    // 学段标签 / 公式卡片点击后都要保持弹层打开（切换分类不关闭），
+                                    // 因此改成点外部才关；三种基础公式与点选卡片再手动 ui.close()。
+                                    egui::Popup::menu(&r)
+                                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                        .show(|ui| {
+                                        dropdown_menu_header(ui, &self.theme, icon, label);
                                         ui.separator();
-                                        for (label, cmd) in [
-                                            ("行内公式", Command::InlineMath),
-                                            ("LaTeX公式块", Command::Math),
-                                            ("math代码块公式", Command::MathCode),
+                                        for (kind, cmd) in [
+                                            (crate::render::FormulaInsertKind::Inline, Command::InlineMath),
+                                            (crate::render::FormulaInsertKind::Display, Command::Math),
+                                            (crate::render::FormulaInsertKind::MathFence, Command::MathCode),
                                         ] {
                                             let resp = dropdown_menu_row(
                                                 ui,
-                                                label,
-                                                "formula_compact",
+                                                kind.label(),
+                                                icon,
                                                 self.theme.accent,
                                             );
                                             if resp.clicked() {
                                                 chosen = Some(cmd);
                                                 ui.close();
                                             }
+                                        }
+                                        ui.separator();
+                                        if let Some(tex) = super::formula_picker::show(
+                                            ui,
+                                            &self.theme,
+                                            &mut self.formula_stage,
+                                            &mut self.formula_cache,
+                                        ) {
+                                            chosen_formula = Some(tex);
+                                            ui.close();
                                         }
                                     });
                                     ui.add_space(pad_x);
@@ -1905,9 +1929,16 @@ impl MarkdApp {
                     });
             },
         );
-        let clicked = upper_clicked || chosen.is_some() || placeholder_clicked;
+        let clicked =
+            upper_clicked || chosen.is_some() || chosen_formula.is_some() || placeholder_clicked;
         if let Some(c) = chosen {
             self.execute(c, ctx);
+        }
+        if let Some(tex) = chosen_formula {
+            let tpl = crate::render::block_formula_template(tex);
+            editor::insert_template(&mut self.doc, &mut self.editor, &tpl);
+            self.on_changed();
+            self.status = "已插入常用公式".to_string();
         }
         if self.toolbar_tab != ToolbarTab::View {
             self.margin_popup = None;

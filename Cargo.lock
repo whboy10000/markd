@@ -2213,8 +2213,8 @@ dependencies = [
 name = "markd-core-ast"
 version = "2026.12.21"
 dependencies = [
+ "markd-math",
  "memmap2",
- "pulldown-cmark",
  "serde",
 ]
 
@@ -2285,6 +2285,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "markd-math"
+version = "2026.12.21"
+dependencies = [
+ "ab_glyph",
+ "egui",
+ "image",
+ "lyon",
+ "markd-core-theme",
+ "pulldown-cmark",
+ "ratex-font",
+ "ratex-font-loader",
+ "ratex-layout",
+ "ratex-parser",
+ "ratex-render",
+ "ratex-types",
+]
+
+[[package]]
 name = "markd-platform"
 version = "2026.12.21"
 dependencies = [
@@ -2337,6 +2355,7 @@ dependencies = [
  "image",
  "lyon",
  "markd-core-media",
+ "markd-math",
  "markd-ui-icons",
  "markd-ui-shared",
  "resvg",
@@ -2459,18 +2478,13 @@ dependencies = [
  "egui",
  "image",
  "markd-core",
+ "markd-math",
  "markd-platform",
  "markd-ui-architecture",
  "markd-ui-chart",
  "markd-ui-livetable",
  "markd-ui-mermaid",
  "markd-ui-shared",
- "ratex-font",
- "ratex-font-loader",
- "ratex-layout",
- "ratex-parser",
- "ratex-render",
- "ratex-types",
  "regex",
 ]
 
@@ -2496,15 +2510,9 @@ dependencies = [
 name = "markd-ui-shared"
 version = "2026.12.21"
 dependencies = [
- "ab_glyph",
  "egui",
  "lyon",
  "markd-core-ast",
- "ratex-font",
- "ratex-font-loader",
- "ratex-layout",
- "ratex-parser",
- "ratex-types",
 ]
 
 [[package]]

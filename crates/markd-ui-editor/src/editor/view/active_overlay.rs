@@ -119,6 +119,9 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
             .set_char_range(Some(egui::text::CCursorRange::one(ccursor)));
         ts.store(ui.ctx(), id);
         cursor_idx = ccursor.index.0.min(active_buf.chars().count());
+        // 点击进入新块是单点落光标：清掉上一块可能残留的选区，
+        // 否则标题首帧会因 stale selection 误判成「有选区」而藏起 `#`。
+        selection = None;
     }
     // 查找/替换跳转：把命中的文字选中（字符下标按当前缓冲算）。
     if let Some((bi, a, b)) = state.select_req

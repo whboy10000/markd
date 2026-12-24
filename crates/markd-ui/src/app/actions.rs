@@ -433,17 +433,22 @@ impl MarkdApp {
             Command::WarningBox => self.insert_callout(crate::ast::CalloutKind::Warning),
             // 和 Typora 一样：先问几行几列，再插入
             Command::Table => self.open_table_dialog(),
-            Command::Math => {
-                editor::insert_template(&mut self.doc, &mut self.editor, "$$\nE = mc^2\n$$")
-            }
+            // 公式模板统一由 `markd-math` crate 提供，高级选项卡 / 右键菜单 / 快捷键共用。
+            Command::Math => editor::insert_template(
+                &mut self.doc,
+                &mut self.editor,
+                crate::render::FormulaInsertKind::Display.template(),
+            ),
             Command::MathCode => editor::insert_template(
                 &mut self.doc,
                 &mut self.editor,
-                "```math\n\\frac{a}{b} = c\n```",
+                crate::render::FormulaInsertKind::MathFence.template(),
             ),
-            Command::InlineMath => {
-                editor::insert_template(&mut self.doc, &mut self.editor, "$E = mc^2$")
-            }
+            Command::InlineMath => editor::insert_template(
+                &mut self.doc,
+                &mut self.editor,
+                crate::render::FormulaInsertKind::Inline.template(),
+            ),
             // 原生菜单的「插入流程图 / Mermaid 图」复用下拉里的标准模板，
             // 两处入口插入的示例保持一致。
             Command::Flowchart => editor::insert_template(

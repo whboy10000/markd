@@ -82,6 +82,7 @@ markd-core-media = { path = "crates/markd-core-media" }
 markd-core-pandoc = { path = "crates/markd-core-pandoc" }
 markd-core-remote = { path = "crates/markd-core-remote" }
 markd-core-theme = { path = "crates/markd-core-theme" }
+markd-math = { path = "crates/markd-math" }
 markd-platform = { path = "crates/markd-platform" }
 markd-ui = { path = "crates/markd-ui" }
 markd-ui-architecture = { path = "crates/markd-ui-architecture" }

@@ -8,8 +8,8 @@ use super::super::*;
 use super::active_overlay;
 use super::code_edit;
 use super::paint_custom_caret;
+use super::paint_heading_marker;
 use super::show_caretless_text_edit;
-use super::show_edit_text;
 
 pub(in crate::editor) struct ActiveTextArgs<'a> {
     pub ui: &'a mut egui::Ui,
@@ -254,7 +254,6 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         job.append(buf.as_str(), 0.0, fmt);
         ui.fonts_mut(|f| f.layout_job(job))
     };
-    let mut heading_marker: Option<(String, egui::FontId)> = None;
     let mut code_scroll: Option<(egui::Rect, Option<f32>)> = None;
     // 空行（Block::Blank）激活时仍保持渲染态的 9px 紧凑行高：内容排版高度
     // 必须与渲染态一致，否则点一下空行/文字上方空档，下面整行就被顶下去。
@@ -323,17 +322,19 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
             .desired_rows(rows)
             .desired_width(page_w);
         te = match &edit_kind {
-            EditKind::Heading(level) => {
+            EditKind::Heading(_) => {
                 let style = heading_style_opt.as_ref().unwrap();
-                let font = egui::FontId::new(style.size, style.font_family());
-                heading_marker = Some((format!("{} ", "#".repeat(*level as usize)), font.clone()));
                 let align = style.align.egui_align();
                 let align2 = match align {
                     egui::Align::Min => egui::Align2::LEFT_CENTER,
                     egui::Align::Center => egui::Align2::CENTER_CENTER,
                     egui::Align::Max => egui::Align2::RIGHT_CENTER,
                 };
-                te.layouter(&mut heading_layouter)
+                // 标题编辑框与渲染态同宽：此前为了给行首 `#` 标签腾位置，
+                // 编辑框宽度被压成剩余宽度，居中 / 右对齐标题进入编辑时会横跳；
+                // `#` 改成浮层后直接按版心宽度排版，两态文字位置完全一致。
+                te.desired_width(body_w)
+                    .layouter(&mut heading_layouter)
                     .text_color(theme.heading)
                     .align(align2)
                     .frame(egui::Frame::NONE)
@@ -574,7 +575,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                 let mut prev: Option<egui::Response> = None;
                 let out = ui
                     .vertical(|ui| {
-                        let out = show_edit_text(ui, te, heading_marker.as_ref(), id, theme);
+                        let out = show_caretless_text_edit(ui, te);
                         ui.add_space(2.0);
                         for (no, (alt, url, width)) in imgs.iter().enumerate() {
                             let (r, resized) = render::image_preview(
@@ -627,7 +628,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                 let out = if heading_pad > 0.0 {
                     ui.scope(|ui| {
                         ui.add_space(heading_pad);
-                        let out = show_edit_text(ui, te, heading_marker.as_ref(), id, theme);
+                        let out = show_caretless_text_edit(ui, te);
                         ui.add_space(heading_pad);
                         out
                     })
@@ -640,11 +641,11 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                     };
                     ui.scope(|ui| {
                         ui.spacing_mut().interact_size.y = blank_h;
-                        show_edit_text(ui, te, heading_marker.as_ref(), id, theme)
+                        show_caretless_text_edit(ui, te)
                     })
                     .inner
                 } else {
-                    show_edit_text(ui, te, heading_marker.as_ref(), id, theme)
+                    show_caretless_text_edit(ui, te)
                 };
                 let mut shapes = render::inline_code_bg_shapes(&out.galley, out.galley_pos, theme);
                 let tag_hover = ui.input(|i| i.pointer.hover_pos());
@@ -724,6 +725,19 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         forced_caret_center,
         blank_active,
     );
+    // 标题的 `#` 只在光标真正落在标题文字首位（字符下标 0）、没有选区且编辑框
+    // 持有焦点时露出。标记画在左侧页边距里、不参与布局，所以点击正文或移动光标
+    // 时文字不会跳；放在 finish_active_text 之后判断，才能用上本帧点击落下的
+    // 真实光标位置（包括 pending_caret 首帧定位），避免点击标题中部时闪一下 `#`。
+    if let EditKind::Heading(level) = &edit_kind
+        && finished.cursor_idx == 0
+        && finished.selection.is_none()
+        && state.cross_sel.is_none()
+        && out.response.response.has_focus()
+        && let Some(style) = heading_style_opt.as_ref()
+    {
+        paint_heading_marker(ui, theme, &out, *level, style, gutter_w, pad);
+    }
     ActiveTextOut {
         response: finished.response,
         changed: finished.changed,

@@ -539,6 +539,13 @@ pub fn paste_text(doc: &mut Document, state: &mut EditorState, text: &str) -> bo
     if text.is_empty() {
         return false;
     }
+    // 直接调用 API 粘贴同样做 AI LaTeX 定界符转换（与编辑区事件链路保持一致）。
+    let normalized: std::borrow::Cow<'_, str> = if crate::render::has_latex_delimiters(text) {
+        std::borrow::Cow::Owned(crate::render::normalize_math_paste(text))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    };
+    let text: &str = normalized.as_ref();
     if state.cross_sel.is_some() {
         return apply_cross_sel_edit(doc, state, Some(text));
     }

@@ -184,6 +184,8 @@ pub(super) fn test_app() -> MarkdApp {
         toolbar_tab: ToolbarTab::Start,
         toolbar_collapsed: false,
         margin_popup: None,
+        formula_stage: crate::render::FormulaStage::HighSchool,
+        formula_cache: crate::render::FormulaCache::new(),
         scroll_sync_popup: None,
         embed_dialog: EmbedDialog::default(),
         embed_index: std::sync::Arc::new(crate::embed::EmbedIndex::default()),

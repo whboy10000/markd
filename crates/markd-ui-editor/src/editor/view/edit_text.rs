@@ -1,5 +1,5 @@
-//! 编辑框小工具：标题块在编辑态额外露出行首 `#` 标记；
-//! 所有文本编辑框统一隐藏 egui 原生光标，改画与字号等高的自定义光标。
+//! 编辑框小工具：所有文本编辑框统一隐藏 egui 原生光标，改画与字号等高的自定义光标；
+//! 标题在编辑态把行首 `#` 作为左侧留白浮层绘制，只在光标落到标题文字首位时露出。
 
 use super::super::*;
 
@@ -129,43 +129,80 @@ pub(super) fn paint_custom_caret(
         .rect_filled(rect, 1.0, color);
 }
 
-/// 画出编辑框；标题块在源码标记显示态下额外补上行首 `#`。
+/// 标题编辑态的行首 `#` 浮层。
 ///
-/// 标题的可编辑缓冲刻意不含 `#`（行内格式的偏移、复制粘贴都按纯文字算），
-/// 所以这里把标记画成编辑框左侧的独立标签：光标和选区坐标仍按纯文字计算，
-/// 渲染上则与「部分源码模式」一致地露出标题级别。
-pub(super) fn show_edit_text(
-    ui: &mut egui::Ui,
-    te: egui::TextEdit<'_>,
-    heading_marker: Option<&(String, egui::FontId)>,
-    id: egui::Id,
+/// 井号不参与布局：画在标题文字左侧的页边距里，所以点击标题正文、移动光标、
+/// 甚至光标回到首位露出井号时，标题文字都不会横向跳动。调用方只在
+/// 「光标在标题文字首位（字符下标 0）且没有选区」时调用。
+pub(super) fn paint_heading_marker(
+    ui: &egui::Ui,
     theme: &Theme,
-) -> egui::widgets::text_edit::TextEditOutput {
-    let Some((marker, font)) = heading_marker else {
-        return show_caretless_text_edit(ui, te);
-    };
-    ui.horizontal_top(|ui| {
-        // 标记与正文之间留一个紧凑的空格，接近 `# 标题` 的源码间距。
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let resp = ui.add(
-            egui::Label::new(
-                egui::RichText::new(marker)
-                    .font(font.clone())
-                    .color(theme.dim),
-            )
-            .selectable(false)
-            .sense(egui::Sense::click()),
-        );
-        // 标记本身不可编辑，但点它应该像点正文行首一样把光标放到标题开头。
-        if resp.clicked() {
-            let mut ts = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-            ts.cursor.set_char_range(Some(egui::text::CCursorRange::one(
-                egui::text::CCursor::new(0),
-            )));
-            ts.store(ui.ctx(), id);
-            ui.ctx().memory_mut(|m| m.request_focus(id));
+    out: &egui::widgets::text_edit::TextEditOutput,
+    level: u8,
+    style: &crate::theme::HeadingStyle,
+    gutter_w: f32,
+    pad: f32,
+) {
+    let level = level.clamp(1, 6) as usize;
+    let marker = "#".repeat(level);
+    let color = theme.dim;
+    // 与编辑框排版用同一条字体族 / 字号 / 行距口径，井号和标题处于同一基线带。
+    let font = egui::FontId::new(style.size, style.font_family());
+    let (row_top, row_h) = out
+        .galley
+        .rows
+        .first()
+        .map(|row| (out.galley_pos.y + row.pos.y, row.row.size.y))
+        .filter(|(_, h)| *h > 0.5)
+        .unwrap_or_else(|| {
+            // 空标题的 galley 没有真实行高：按标题字号 × 行距兜底，并居中到编辑框。
+            let h = (style.size * style.lh).max(8.0);
+            (out.response.rect.center().y - h * 0.5, h)
+        });
+    // 与 `paint_custom_caret` 相同口径还原文字原点，兼容左对齐 / 居中 / 右对齐标题。
+    let origin = out.galley_pos - egui::vec2(out.galley.rect.left(), 0.0);
+    let text_x = origin.x
+        + out
+            .galley
+            .pos_from_cursor(egui::text::CCursor::new(0))
+            .center()
+            .x;
+    let clip = ui.clip_rect();
+    let gap = 6.0;
+    let right = text_x - gap;
+    let min_left = clip.left() + 2.0;
+    let available = right - min_left;
+    // 页边距被调成极窄时宁可暂不显示标记，也不能压住标题第一个字。
+    if available < 6.0 {
+        return;
+    }
+    let mut font = font;
+    let mut galley = ui.painter().layout_no_wrap(marker.clone(), font.clone(), color);
+    if galley.size().x > available {
+        let scale = (available / galley.size().x).max(0.2);
+        font.size = (font.size * scale).max(6.0);
+        galley = ui.painter().layout_no_wrap(marker, font, color);
+    }
+    if galley.size().x > available {
+        return;
+    }
+    let x = right - galley.size().x;
+    let y = row_top + (row_h - galley.size().y) * 0.5;
+    let rect = egui::Rect::from_min_size(egui::pos2(x, y), galley.size());
+    // 行号栏开启且左边距很窄时，井号会伸进行号区域：先用编辑区底色垫一小块，
+    // 让浮层像独立标签一样盖住当前行行号，避免数字与井号叠在一起。
+    if gutter_w > 0.5 {
+        let gutter_pad = super::gutter_pad(ui.ctx());
+        let number_right = origin.x - pad - gutter_pad;
+        if rect.left() < number_right {
+            ui.painter().with_clip_rect(clip).rect_filled(
+                rect.expand2(egui::vec2(4.0, 1.0)),
+                4.0,
+                theme.bg,
+            );
         }
-        show_caretless_text_edit(ui, te.desired_width(ui.available_width().max(80.0)))
-    })
-    .inner
+    }
+    ui.painter()
+        .with_clip_rect(clip)
+        .galley(rect.min, galley, color);
 }

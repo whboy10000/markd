@@ -168,6 +168,33 @@ impl MarkdApp {
         self.selbar.last_sig = Some((self.editor.cross_sel, self.editor.last_sel));
     }
 
+    /// 当前选区是否落在图片块里（单/多图段落、`<figure>` 图注块）。
+    /// 选中图片时不弹出文字行内格式快捷栏。
+    fn selection_touches_image(&self) -> bool {
+        let is_image = |bi: usize| -> bool {
+            self.doc
+                .blocks
+                .get(bi)
+                .is_some_and(|b| b.is_image_only())
+        };
+        // 跨块选区按 plain 下标记录：检查选区经过的每个块。
+        if let Some((ab, _, hb, _)) = self.editor.cross_sel {
+            let lo = ab.min(hb);
+            let hi = ab.max(hb);
+            if (lo..=hi).any(is_image) {
+                return true;
+            }
+        }
+        // 活动块的键盘 / 全选选区。
+        if let Some((bi, a, z)) = self.editor.last_sel
+            && a < z
+            && is_image(bi)
+        {
+            return true;
+        }
+        false
+    }
+
     /// 当前选区是否落在代码内容里（代码块 / 代码组 / Front Matter / 行内代码）。
     /// 这些场景不弹出快捷格式栏：按钮对代码文本没有意义，还会挡住内容。
     fn selection_touches_code(&self) -> bool {
@@ -305,7 +332,7 @@ impl MarkdApp {
         }
         // 选中代码内容时立即收起，并清掉缓存的旧锚点——
         // 只同步 `Some` 会让「先选正文、再选代码」时的选区快捷栏残留不消失。
-        if self.selection_touches_code() {
+        if self.selection_touches_code() || self.selection_touches_image() {
             self.hide_selection_bar();
             return;
         }

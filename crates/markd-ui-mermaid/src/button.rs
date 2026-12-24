@@ -143,8 +143,8 @@ fn paint_button(ui: &mut Ui, icons: &mut IconCache, size: Vec2) -> egui::Respons
             label_color,
         );
     }
+    // 悬停提示由 app 层统一接入自定义工具条浮层（避免这里退回 egui 默认提示框）。
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(BUTTON_TOOLTIP)
 }
 
 /// 在给定矩形内绘制 Mermaid 徽标（按钮、工作室标题栏共用）。

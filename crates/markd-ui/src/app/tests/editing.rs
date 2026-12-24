@@ -720,3 +720,101 @@ fn selbar_hidden_when_selecting_code_group() {
     );
     assert!(app.selbar_anchor.is_none(), "代码组选区不应保留快捷栏锚点");
 }
+
+/// 选中图片块（单/多图段落、`<figure>` 图注块）时不弹出文字格式快捷栏；
+/// 改选回正文后仍应正常恢复。
+#[test]
+fn selbar_hidden_when_selecting_image_blocks() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.doc = Document::new(
+        "正文段落\n\n![示例图片](imgs/a.png)\n\n<figure style=\"text-align: center\">\n<img src=\"imgs/b.png\" alt=\"图\" />\n<figcaption>图注</figcaption>\n</figure>",
+        None,
+    );
+    app.home = false;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    // 前置条件：先选正文，快捷栏正常出现。
+    app.editor.cross_sel = Some((0, 0, 0, 2));
+    app.editor.last_sel = Some((0, 0, 2));
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        app.selbar.last_bar_rect.is_some(),
+        "选中正文应正常显示快捷栏"
+    );
+
+    let image_bi = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, crate::ast::Block::Paragraph { .. }) && b.is_image_only())
+        .expect("应解析出图片段落");
+    let figure_bi = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, crate::ast::Block::Div { .. }) && b.is_image_only())
+        .expect("应解析出 figure 图注块");
+
+    // 图片段落选区：锚点与快捷栏都必须消失。
+    app.editor.active = image_bi;
+    app.editor.cross_sel = Some((image_bi, 0, image_bi, 4));
+    app.editor.last_sel = Some((image_bi, 0, 4));
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        app.editor.selbar_anchor.is_none(),
+        "选中图片段落不应生成快捷栏锚点"
+    );
+    assert!(
+        app.selbar.last_bar_rect.is_none(),
+        "选中图片段落不应弹出快捷栏"
+    );
+
+    // 活动块编辑态直接选中图片源码（Ctrl+A / Shift+方向键）：同样不弹。
+    app.editor.cross_sel = None;
+    app.editor.sel = Some((0, 8));
+    app.editor.last_sel = Some((image_bi, 0, 8));
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        app.editor.selbar_anchor.is_none(),
+        "编辑态选中图片源码不应生成快捷栏锚点"
+    );
+    assert!(
+        app.selbar.last_bar_rect.is_none(),
+        "编辑态选中图片源码不应弹出快捷栏"
+    );
+
+    // figure 图注块：选区经过它同样不弹。
+    app.editor.sel = None;
+    app.editor.active = figure_bi;
+    app.editor.cross_sel = Some((figure_bi, 0, figure_bi, 4));
+    app.editor.last_sel = Some((figure_bi, 0, 4));
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        app.editor.selbar_anchor.is_none() && app.selbar.last_bar_rect.is_none(),
+        "选中 figure 图注块不应弹出快捷栏"
+    );
+
+    // 改选回正文：快捷栏恢复，确认不是永久禁用。
+    app.editor.active = 0;
+    app.editor.cross_sel = Some((0, 0, 0, 2));
+    app.editor.last_sel = Some((0, 0, 2));
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        app.selbar.last_bar_rect.is_some(),
+        "改选回正文后快捷栏应恢复显示"
+    );
+}

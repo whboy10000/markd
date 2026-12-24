@@ -1399,3 +1399,152 @@ fn figure_default_align_is_center_and_plain_img_stays_paragraph() {
     let blocks = parse("![图](b.png){width=240}");
     assert!(matches!(blocks[0], Block::Paragraph { .. }));
 }
+
+/// 单行块级公式 `$$...$$` 只应占一行，不能把后续正文吞进公式。
+#[test]
+fn single_line_display_math_does_not_swallow_following_paragraph() {
+    let src = "$$E = mc^2$$\n\n后续正文";
+    let b = parse(src);
+    let solid: Vec<_> = b.iter().filter(|x| !matches!(x, Block::Blank { .. })).collect();
+    assert_eq!(solid.len(), 2, "应拆成公式块 + 段落两块: {b:?}");
+    match &b[0] {
+        Block::Math { tex, source } => {
+            assert_eq!(tex, "E = mc^2");
+            assert_eq!(source.as_str(), "$$E = mc^2$$");
+        }
+        other => panic!("首块应是公式块: {other:?}"),
+    }
+    assert!(matches!(&b[2], Block::Paragraph { content, .. } if content.iter().any(|i| matches!(i, Inline::Text(t) if t.contains("后续正文")))));
+    assert!(matches!(&b[1], Block::Blank { .. }));
+    assert_eq!(b.iter().map(|x| x.source()).collect::<Vec<_>>().join("\n"), src);
+
+    // 紧接正文（没有空行）也不能被吞
+    let b = parse("$$E = mc^2$$\n下一段");
+    let solid: Vec<_> = b.iter().filter(|x| !matches!(x, Block::Blank { .. })).collect();
+    assert_eq!(solid.len(), 2, "单行公式后的正文不应被吞: {b:?}");
+    assert!(matches!(b.last(), Some(Block::Paragraph { .. })));
+}
+
+/// 多行块级公式与 `\[...\]` 块都能解析并无损往返。
+#[test]
+fn display_math_multiline_and_latex_bracket_roundtrip() {
+    let src = "$$\na = b\nc = d\n$$";
+    let b = parse(src);
+    let solid: Vec<_> = b.iter().filter(|x| !matches!(x, Block::Blank { .. })).collect();
+    assert_eq!(solid.len(), 1, "{b:?}");
+    match &b[0] {
+        Block::Math { tex, source } => {
+            assert_eq!(tex, "a = b\nc = d");
+            assert_eq!(source.as_str(), src);
+        }
+        other => panic!("应是公式块: {other:?}"),
+    }
+
+    let src = "\\[E = mc^2\\]\n\n后文";
+    let b = parse(src);
+    let solid: Vec<_> = b.iter().filter(|x| !matches!(x, Block::Blank { .. })).collect();
+    assert_eq!(solid.len(), 2, "{b:?}");
+    match &b[0] {
+        Block::Math { tex, source } => {
+            assert_eq!(tex, "E = mc^2");
+            assert_eq!(source.as_str(), "\\[E = mc^2\\]");
+        }
+        other => panic!("应是公式块: {other:?}"),
+    }
+
+    let src = "\\[\na = b\nc = d\n\\]\n\n后文";
+    let b = parse(src);
+    let solid: Vec<_> = b.iter().filter(|x| !matches!(x, Block::Blank { .. })).collect();
+    assert_eq!(solid.len(), 2, "{b:?}");
+    match &b[0] {
+        Block::Math { tex, source } => {
+            assert_eq!(tex, "a = b\nc = d");
+            assert_eq!(source.as_str(), "\\[\na = b\nc = d\n\\]");
+        }
+        other => panic!("应是公式块: {other:?}"),
+    }
+
+    // 未闭合的 `\[` 不能吞掉后续正文
+    let b = parse("\\[\n普通正文");
+    assert!(b.iter().all(|x| !matches!(x, Block::Math { .. })), "{b:?}");
+}
+
+/// 金额里的 `$` 不能被误配成行内公式；同一行后面真正的 `$x$` 仍要识别。
+#[test]
+fn currency_dollars_stay_text_and_later_formula_still_parses() {
+    for src in ["价格 $5 和 $10", "从 $100 涨到 $200", "这是 $ 空格 $ 文本"] {
+        let v = parse_inline(src);
+        assert!(
+            !v.iter().any(|i| matches!(i, Inline::Math(_))),
+            "{src:?} 不应出现 Math: {v:?}"
+        );
+        assert_eq!(
+            Block::Paragraph {
+                content: v,
+                source: SourceText::Owned(src.to_string()),
+            }
+            .plain(),
+            src,
+            "{src:?} 的纯文本应原样保留美元符号"
+        );
+    }
+
+    let v = parse_inline("价格 $5 和 $x$ 结束");
+    assert!(
+        v.iter().any(|i| matches!(i, Inline::Math(t) if t == "x")),
+        "真正的 `$x$` 仍应解析: {v:?}"
+    );
+    assert!(
+        v.iter().any(|i| matches!(i, Inline::Text(t) if t.contains("$5"))),
+        "金额 `$5` 应保留为文本: {v:?}"
+    );
+}
+
+/// 行内公式的标准写法、GitHub 变体、`^...^` 与 AI 定界符都能解析成 Inline::Math，
+/// 且 source 原样往返、plain 与树一致。
+#[test]
+fn inline_math_forms_parse_plain_and_roundtrip() {
+    let cases = [
+        ("前 $x^2$ 后", "x^2"),
+        ("前 $$E = mc^2$$ 后", "E = mc^2"),
+        ("前 $`x + $y`$ 后", "x + $y"),
+        ("^a+b^ 与 H^2^O", "a+b"),
+        ("前 \\(x+1\\) 后", "x+1"),
+        ("前 \\[x^2\\] 后", "x^2"),
+    ];
+    for (src, tex) in cases {
+        let v = parse_inline(src);
+        assert!(
+            v.iter().any(|i| matches!(i, Inline::Math(t) if t == tex)),
+            "{src:?} 应解析出 Math({tex:?}): {v:?}"
+        );
+        let block = Block::Paragraph {
+            content: v,
+            source: SourceText::Owned(src.to_string()),
+        };
+        assert_eq!(block.source(), src, "源码必须无损往返: {src:?}");
+        assert_eq!(
+            block.plain(),
+            block.plain_from_source(),
+            "行内树与源码剥离口径不一致: {src:?}"
+        );
+    }
+
+    // 行内公式里的普通 `$` 不能被当成第二个行内公式起点
+    let v = parse_inline("价格$5");
+    assert!(v.iter().all(|i| !matches!(i, Inline::Math(_))), "{v:?}");
+}
+
+/// 完整文档混排：公式块、金额文本、行内公式、AI 定界符与普通段落一起往返。
+#[test]
+fn mixed_math_document_roundtrips_without_swallowing() {
+    let src = "开头一段，价格 $5 和 $10，公式 $x^2$。\n\n$$E = mc^2$$\n\n中间段落。\n\n$$\na = b\nc = d\n$$\n\n结尾 \\(y+1\\) 与 ^z^。";
+    let b = parse(src);
+    assert!(b.iter().any(|x| matches!(x, Block::Math { tex, .. } if tex == "E = mc^2")));
+    assert!(b.iter().any(|x| matches!(x, Block::Math { tex, .. } if tex == "a = b\nc = d")));
+    assert_eq!(b.iter().map(|x| x.source()).collect::<Vec<_>>().join("\n"), src);
+    // 公式块之外的金额文本保留了 `$`
+    let first = b[0].plain();
+    assert!(first.contains("$5") && first.contains("$10"), "{first:?}");
+    assert!(first.contains("x^2"), "行内公式纯文本应保留为可读内容: {first:?}");
+}

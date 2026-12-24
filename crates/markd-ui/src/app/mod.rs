@@ -30,6 +30,7 @@ mod emoji_picker;
 mod feedback;
 mod files;
 mod font_color_picker;
+mod formula_picker;
 mod graph;
 mod home;
 mod home_ftp;
@@ -53,6 +54,7 @@ mod tag_pop;
 #[cfg(test)]
 mod tests;
 mod toolbar_format;
+mod toolbar_tip;
 mod toolbar_reference_icons;
 mod ui;
 mod update;
@@ -1125,6 +1127,10 @@ pub struct MarkdApp {
     margin_popup: Option<egui::Pos2>,
     /// 「视图 → 滚动同步」悬浮选择面板的锚点；None 表示关闭。
     scroll_sync_popup: Option<egui::Pos2>,
+    /// 高级选项卡「公式」弹出框里最近选择的学段分类。
+    formula_stage: crate::render::FormulaStage,
+    /// 公式弹出框卡片预览的原生形状缓存（复用 RaTeX 排版结果，避免每帧重排）。
+    formula_cache: crate::render::FormulaCache,
     /// 右侧 AI 助手面板是否展开（由工具条「AI助手」按钮切换）。
     ai_panel_open: bool,
     /// AI 面板里的输入草稿。

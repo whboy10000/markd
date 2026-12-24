@@ -76,6 +76,18 @@ pub fn show_editor(
     {
         state.last_minimap_rect = None;
     }
+    // ---------------- AI LaTeX 定界符自动转换 ----------------
+    // 大模型输出常用 `\(...\)` / `\[...\]`，主流 Markdown 不认；在 TextEdit 消费
+    // 粘贴事件之前统一规范成 `$...$` / `$$...$$`，源码模式与混合模式同口径。
+    ctx.input_mut(|i| {
+        for event in i.events.iter_mut() {
+            if let egui::Event::Paste(text) = event
+                && crate::render::has_latex_delimiters(text)
+            {
+                *text = crate::render::normalize_math_paste(text);
+            }
+        }
+    });
     // ---------------- 源码模式：整篇文档一个多行编辑器 ----------------
     if source_mode {
         // 源码模式里表格是纯文本，不存在活动单元格草稿；清掉旧草稿，
@@ -1485,12 +1497,13 @@ pub fn show_editor(
     } else {
         None
     }
-    // 代码块（含代码组 / Front Matter）里选中的是纯代码，不弹行内格式快捷工具栏。
+    // 代码块（含代码组 / Front Matter）里选中的是纯代码，图片块选中的是图片：
+    // 这两类都没有「文字行内格式」可套，不弹行内格式快捷工具栏。
     .filter(|&bi| {
         !matches!(
             doc.blocks.get(bi),
             Some(Block::Code { .. } | Block::CodeGroup { .. } | Block::FrontMatter { .. })
-        )
+        ) && !doc.blocks.get(bi).is_some_and(|b| b.is_image_only())
     });
     match sel_anchor_block {
         None => {

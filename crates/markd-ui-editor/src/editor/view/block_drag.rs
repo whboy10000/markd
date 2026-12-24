@@ -19,6 +19,10 @@ const GRAB_THRESHOLD: f32 = 5.0;
 const HOVER_LOST_SECS: f64 = 0.12;
 const TIP_FADE_SECS: f64 = 0.14;
 const HOVER_FADE_SECS: f64 = 0.16;
+/// 左侧渐变导轨在块与块之间滑动的时间（与大纲/网页的丝滑缓动一致）。
+const RAIL_MOVE_SECS: f64 = 0.22;
+/// 导轨整体出现 / 消失的透明度过渡时间。
+const RAIL_FADE_SECS: f64 = 0.14;
 const GHOST_FADE_SECS: f64 = 0.12;
 const FLASH_SECS: f64 = 1.0;
 const AUTOSCROLL_EDGE: f32 = 76.0;
@@ -33,6 +37,9 @@ pub struct BlockDragState {
     pub hover_mouse_y: f32,
     pub hover_grip: Option<Rect>,
     pub hover_rail: Option<Rect>,
+    /// 左侧渐变导轨的平滑动画（只负责视觉：跨块切换时从旧矩形滑到新矩形，
+    /// 不再先消失再淡入，避免逐行点击时「闪一下」）。
+    pub rail_anim: RailAnimState,
     pub tip_open: bool,
     pub tip_shown_at: f64,
     pub tip_rect: Option<Rect>,
@@ -46,6 +53,136 @@ pub struct BlockDragState {
     /// 本帧是否吞掉编辑区空白点击 / 右键（手柄点击、拖动过程与落点那一帧）。
     pub swallow_pointer: bool,
     pub guard: Option<Rect>,
+}
+
+/// 左侧渐变导轨的跨帧动画状态。
+#[derive(Clone, Debug, Default)]
+pub struct RailAnimState {
+    /// 本帧实际绘制的矩形（位移补间的插值结果）。
+    pub rect: Option<Rect>,
+    /// 上一次收到目标几何；用于识别悬停块是否切换。
+    pub target: Option<Rect>,
+    /// 位移补间：起点、终点、起始时间。
+    pub move_from: Option<Rect>,
+    pub move_to: Option<Rect>,
+    pub move_started_at: f64,
+    /// 透明度补间（出现 / 消失）。
+    pub alpha: f32,
+    pub alpha_from: f32,
+    pub alpha_to: f32,
+    pub alpha_started_at: f64,
+}
+
+impl RailAnimState {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// 推进一帧动画并返回是否仍需继续重绘。
+    /// `target` 为 `None` 时淡出；换成新块时从当前显示矩形平滑滑向新矩形，
+    /// 透明度保持连续，不会在点击切换的瞬间熄灭再亮起。
+    fn advance(&mut self, target: Option<Rect>, now: f64) -> bool {
+        let mut animating = false;
+
+        // 1. 先推进上一帧的位移补间，得到本帧当前显示矩形。
+        if let (Some(from), Some(to)) = (self.move_from, self.move_to) {
+            let t = ((now - self.move_started_at) / RAIL_MOVE_SECS).clamp(0.0, 1.0);
+            if t >= 1.0 {
+                self.rect = Some(to);
+                self.move_from = None;
+                self.move_to = None;
+            } else {
+                self.rect = Some(lerp_rect(from, to, ease(t)));
+                animating = true;
+            }
+        }
+
+        // 2. 悬停目标切换：已有导轨时直接滑过去，绝不重置为「淡出 + 淡入」。
+        if !option_rect_close(target, self.target) {
+            self.target = target;
+            match target {
+                Some(next) => {
+                    if let Some(cur) = self.rect {
+                        if rect_close(cur, next) {
+                            self.rect = Some(next);
+                            self.move_from = None;
+                            self.move_to = None;
+                        } else {
+                            self.move_from = Some(cur);
+                            self.move_to = Some(next);
+                            self.move_started_at = now;
+                            animating = true;
+                        }
+                    } else {
+                        self.rect = Some(next);
+                        self.move_from = None;
+                        self.move_to = None;
+                    }
+                    if self.alpha < 0.999 || self.alpha_to < 0.999 {
+                        self.alpha_from = self.alpha;
+                        self.alpha_to = 1.0;
+                        self.alpha_started_at = now;
+                        animating = true;
+                    } else {
+                        self.alpha_to = 1.0;
+                    }
+                }
+                None => {
+                    // 目标消失时就地淡出，不再继续滑向已经无效的旧目标。
+                    self.move_from = None;
+                    self.move_to = None;
+                    if self.rect.is_some() && self.alpha > 0.001 {
+                        self.alpha_from = self.alpha;
+                        self.alpha_to = 0.0;
+                        self.alpha_started_at = now;
+                        animating = true;
+                    } else {
+                        self.reset();
+                    }
+                }
+            }
+        }
+
+        // 3. 推进透明度补间；淡出结束才清空矩形。
+        if self.alpha_from != self.alpha_to || (self.alpha - self.alpha_to).abs() > 0.001 {
+            let t = ((now - self.alpha_started_at) / RAIL_FADE_SECS).clamp(0.0, 1.0);
+            if t >= 1.0 {
+                self.alpha = self.alpha_to;
+                self.alpha_from = self.alpha_to;
+                if self.alpha <= 0.001 {
+                    self.reset();
+                }
+            } else {
+                let e = ease(t);
+                self.alpha = self.alpha_from + (self.alpha_to - self.alpha_from) * e;
+                animating = true;
+            }
+        }
+        animating
+    }
+}
+
+fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
+    let lerp = |x: f32, y: f32| x + (y - x) * t;
+    Rect::from_min_max(
+        Pos2::new(lerp(a.min.x, b.min.x), lerp(a.min.y, b.min.y)),
+        Pos2::new(lerp(a.max.x, b.max.x), lerp(a.max.y, b.max.y)),
+    )
+}
+
+fn rect_close(a: Rect, b: Rect) -> bool {
+    (a.min.x - b.min.x).abs() <= 0.05
+        && (a.min.y - b.min.y).abs() <= 0.05
+        && (a.max.x - b.max.x).abs() <= 0.05
+        && (a.max.y - b.max.y).abs() <= 0.05
+}
+
+fn option_rect_close(a: Option<Rect>, b: Option<Rect>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => rect_close(a, b),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -195,6 +332,7 @@ pub(super) fn handle(
         if !allow {
             st.drag = None;
             clear_hover(st);
+            st.rail_anim.reset();
             st.doc_rev = doc.rev;
         } else {
             // 文档被外部改动（输入 / 撤销 / 切文档）时取消进行中的拖拽；
@@ -266,7 +404,12 @@ pub(super) fn handle(
                 } else if over_prev_grip && prev_hover.is_some() {
                     st.hover_lost_at = None;
                 } else if st.hover.is_some() {
-                    if !layer_ok && !over_prev_grip {
+                    if primary_down && layer_ok {
+                        // 按住正文 / 拖选时保持当前块的导轨：点击另一行的那一帧
+                        // 目标已经切到新行，等松手后也由新行接管，不能在这里清空
+                        // 再重建（会先淡出再淡入，看起来就是竖线闪一下）。
+                        st.hover_lost_at = None;
+                    } else if !layer_ok && !over_prev_grip {
                         clear_hover(st);
                     } else {
                         let lost = *st.hover_lost_at.get_or_insert(now);
@@ -297,6 +440,18 @@ pub(super) fn handle(
                 } else {
                     st.hover_grip = None;
                     st.hover_rail = None;
+                    st.tip_rect = None;
+                }
+
+                // 按住正文期间只保留导轨的滑动视觉，不显示六点手柄与气泡；
+                // 松手后手柄再按当前块重新淡入，避免点击时左边突然冒出一排点。
+                // 按在手柄上的那一帧要保留手柄几何，供下面进入拖拽分支判定。
+                let press_on_grip = press_origin
+                    .zip(st.hover_grip)
+                    .is_some_and(|(p, r)| r.expand(2.0).contains(p));
+                if primary_down && !press_on_grip {
+                    st.hover_grip = None;
+                    st.tip_open = false;
                     st.tip_rect = None;
                 }
 
@@ -337,7 +492,27 @@ pub(super) fn handle(
                         st.swallow_pointer = true;
                         ctx.request_repaint();
                     } else {
-                        clear_hover(st);
+                        // 点在正文（搜索结果 / 光标逐行点击都走这里）：直接把悬停目标
+                        // 切到按下点所在块，不先 clear_hover。这样导轨会从上一块平滑
+                        // 滑到新块，而不是先熄灭再淡入。
+                        let pressed = press_origin.or(pointer).and_then(|p| {
+                            block_rects.iter().find_map(|(i, r)| {
+                                (is_draggable_block(doc.blocks.get(*i)) && r.contains(p))
+                                    .then_some(*i)
+                            })
+                        });
+                        match pressed {
+                            Some(i) => {
+                                if st.hover != Some(i) {
+                                    st.hover = Some(i);
+                                    st.hover_shown_at = now;
+                                    st.tip_open = false;
+                                    st.tip_rect = None;
+                                }
+                                st.hover_lost_at = None;
+                            }
+                            None => clear_hover(st),
+                        }
                     }
                 } else if any_pressed && !primary_pressed {
                     clear_hover(st);
@@ -1389,14 +1564,16 @@ fn paint_overlays(
         }
     }
 
-    // 悬停导轨
-    if st.drag.is_none() {
-        if let Some(rail) = st.hover_rail {
-            let t = ease(((now - st.hover_shown_at) / HOVER_FADE_SECS).clamp(0.0, 1.0));
-            paint_rail(&p_clip, rail, &pal, 0.76 * t, 0.0);
-            if t < 1.0 {
-                ctx.request_repaint();
-            }
+    // 悬停导轨：跨块切换时从旧位置平滑滑到新位置（透明度连续，不再闪现）。
+    if st.drag.is_some() {
+        st.rail_anim.reset();
+    } else {
+        let animating = st.rail_anim.advance(st.hover_rail, now);
+        if let Some(rail) = st.rail_anim.rect {
+            paint_rail(&p_clip, rail, &pal, 0.76 * st.rail_anim.alpha, 0.0);
+        }
+        if animating {
+            ctx.request_repaint();
         }
     }
 

@@ -11,6 +11,7 @@ mod commands;
 mod drag_matrix;
 mod editing;
 mod focus;
+mod heading_marker;
 mod folds;
 mod html_embed;
 mod layout;

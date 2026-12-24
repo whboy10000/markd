@@ -655,6 +655,32 @@ impl Block {
         ranges.iter().any(|(s, e)| a < *e && *s < z)
     }
 
+    /// 整块是否只承载图片：单张 / 多张连续图片的段落，或 `<figure>` 图注块。
+    /// 选中图片块时不弹「选中文字」行内格式快捷栏（图片没有行内文字格式可套）。
+    pub fn is_image_only(&self) -> bool {
+        let only_images = |c: &[Inline]| {
+            c.iter().any(|i| matches!(i, Inline::Image { .. }))
+                && c.iter()
+                    .all(|i| matches!(i, Inline::Image { .. } | Inline::Break))
+        };
+        match self {
+            Block::Paragraph {
+                content, source, ..
+            } => {
+                if !content.is_empty() {
+                    only_images(content)
+                } else {
+                    // 懒解析 / 刚编辑过的块 `content` 可能还是空的：按段落源码兜底解析一次。
+                    only_images(&parse_inline(source.as_str()))
+                }
+            }
+            Block::Div { tag, source, .. } => {
+                is_figure_tag(tag) && figure_info(source.as_str()).is_some()
+            }
+            _ => false,
+        }
+    }
+
     /// 块内所有行内代码 `Inline::Code` 在 `plain()` 中的字符区间。
     pub fn inline_code_ranges(&self) -> Vec<(usize, usize)> {
         // 快开模式下块源码共享原文、行内树尚未构建：从源码剥离标记后按
@@ -1550,6 +1576,14 @@ fn plain_inline_at<S: PlainSink>(s: &str, base: usize, out: &mut S) {
     while i < b.len() {
         let c = b[i];
         if c == b'\\' && i + 1 < b.len() {
+            // AI 常用的 `\(...\)` / `\[...\]` 定界符：与 parse_inline 同口径按公式跳过。
+            if matches!(b[i + 1], b'(' | b'[')
+                && let Some(m) = markd_math::scan_inline_math_bytes(s, i)
+            {
+                out.push_plain_at(&m.tex, base + m.content_start);
+                i = m.end;
+                continue;
+            }
             let e = utf8_end(b, i + 1);
             out.push_plain_at(&s[i + 1..e], base + i + 1);
             i = e;
@@ -1605,14 +1639,10 @@ fn plain_inline_at<S: PlainSink>(s: &str, base: usize, out: &mut S) {
                 continue;
             }
         }
-        if c == b'$' {
-            if let Some(end) = find_byte(b, i + 1, b'$') {
-                let span = &s[i..=end];
-                match inline_math_tex(span) {
-                    Some(tex) => out.push_plain_at(&tex, base + i + 1),
-                    None => out.push_plain_at(&s[i + 1..end], base + i + 1),
-                }
-                i = end + 1;
+        if c == b'$' || c == b'^' {
+            if let Some(m) = markd_math::scan_inline_math_bytes(s, i) {
+                out.push_plain_at(&m.tex, base + m.content_start);
+                i = m.end;
                 continue;
             }
         }
@@ -1813,8 +1843,8 @@ fn parse_link(c: &[char], open: usize) -> Option<(String, String, usize)> {
 }
 
 /// 行内语法的「触发字符」：主循环只在这些字符上尝试构造语法，其余一律当作文字。
-const INLINE_TRIGGERS: [u8; 12] = [
-    b'\\', b'\n', b'`', b'!', b'[', b'$', b'*', b'_', b'<', b'~', b'=', b'#',
+const INLINE_TRIGGERS: [u8; 13] = [
+    b'\\', b'\n', b'`', b'!', b'[', b'$', b'*', b'_', b'<', b'~', b'=', b'#', b'^',
 ];
 
 /// 256 格查找表，`TRIG[b]` 表示字节 `b` 是否是行内触发字符。
@@ -2250,6 +2280,18 @@ fn parse_inline_slow(s: &str) -> Vec<Inline> {
     while i < c.len() {
         let ch = c[i];
 
+        // 数学公式：`$...$`、`` $`...`$ ``、`^...^`、`\(...\)`、`\[...\]`、`$$...$$`。
+        // 必须早于通用反斜杠转义：`\(` 不能被当成「转义左括号」吞掉反斜杠。
+        if (ch == '$'
+            || ch == '^'
+            || (ch == '\\' && matches!(c.get(i + 1), Some('(') | Some('['))))
+            && let Some(m) = markd_math::scan_inline_math_chars(&c, i)
+        {
+            flush!();
+            out.push(Inline::Math(m.tex));
+            i = m.end;
+            continue;
+        }
         if ch == '\\' && i + 1 < c.len() {
             buf.push(c[i + 1]);
             i += 2;
@@ -2342,17 +2384,6 @@ fn parse_inline_slow(s: &str) -> Vec<Inline> {
                     url,
                 });
                 i = end;
-                continue;
-            }
-        }
-        if ch == '$' {
-            if let Some(end) = find_seq(&c, i + 1, &['$']) {
-                let span: String = c[i..=end].iter().collect();
-                let tex = inline_math_tex(&span)
-                    .unwrap_or_else(|| c[i + 1..end].iter().collect::<String>());
-                flush!();
-                out.push(Inline::Math(tex));
-                i = end + 1;
                 continue;
             }
         }
@@ -2940,50 +2971,9 @@ fn parse_align(line: &str) -> Vec<Align> {
         .collect()
 }
 
-/// 用 pulldown-cmark 的 math 扩展识别一段 `$...$` 行内公式。
-/// 仅用于确认语法并取出 LaTeX；正文解析仍由自研 parse_inline 完成。
-pub fn inline_math_tex(source: &str) -> Option<String> {
-    use pulldown_cmark::{Event, Options, Parser};
-    Parser::new_ext(source, Options::ENABLE_MATH).find_map(|ev| match ev {
-        Event::InlineMath(tex) => Some(tex.into_string()),
-        _ => None,
-    })
-}
-
-/// 识别块级公式 `$$...$$` 并取出其中的 LaTeX。
-pub fn display_math_tex(source: &str) -> Option<String> {
-    use pulldown_cmark::{Event, Options, Parser};
-    Parser::new_ext(source, Options::ENABLE_MATH).find_map(|ev| match ev {
-        Event::DisplayMath(tex) => Some(tex.into_string()),
-        _ => None,
-    })
-}
-
-/// 从原始 Markdown 中提取 ```math / ```latex 围栏内的 LaTeX。
-///
-/// 这里用 pulldown-cmark 只做「围栏识别」这一件事，正文块仍由自研解析器
-/// 生成，以保留源码与 AST 的无损往返。不是数学围栏时返回 `None`。
-pub fn math_fence_tex(source: &str) -> Option<String> {
-    use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
-
-    let mut in_math = false;
-    let mut tex = String::new();
-    for ev in Parser::new(source) {
-        match ev {
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
-                let lang = info.trim().to_ascii_lowercase();
-                if lang == "math" || lang == "latex" {
-                    in_math = true;
-                    tex.clear();
-                }
-            }
-            Event::Text(t) if in_math => tex.push_str(&t),
-            Event::End(TagEnd::CodeBlock) if in_math => return Some(tex),
-            _ => {}
-        }
-    }
-    None
-}
+/// 公式定界符识别与 LaTeX 抽取统一由 `markd-math` 负责，这里保留旧路径的
+/// `markd_core_ast::ast::{inline_math_tex, display_math_tex, math_fence_tex}` 兼容导出。
+pub use markd_math::{display_math_tex, inline_math_tex, math_fence_tex};
 
 /// 一条待解析的行内文本。能借用原文的一律借用（标题/引用/列表项/脚注/单行段落
 /// 都是 `src` 的切片），只有需要拼行或切格子的才 own 一份，避免多一次全文拷贝。
@@ -3614,31 +3604,16 @@ fn parse_with_lines(
             i = if j < lines.len() { j + 1 } else { j };
             continue;
         }
-        if t.starts_with("$$") {
-            let mut j = i + 1;
-            let mut body: Vec<String> = Vec::new();
-            while j < lines.len() && !lines[j].trim().starts_with("$$") {
-                body.push(lines[j].to_string());
-                j += 1;
+        if t.starts_with("$$") || t.starts_with("\\[") {
+            if let Some(block) = markd_math::parse_display_math_block(&lines, i) {
+                let end_line = block.end;
+                let tex = block.tex.clone();
+                let owned = block.source;
+                let source = block_source(&lines, i, end_line, shared, || owned);
+                out.push(Block::Math { tex, source });
+                i = end_line;
+                continue;
             }
-            let closing = lines
-                .get(j)
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "$$".to_string());
-            let mut parts = vec![line.to_string()];
-            parts.extend(body.iter().cloned());
-            parts.push(closing);
-            let source = if j < lines.len() {
-                block_source(&lines, i, j + 1, shared, || parts.join("\n"))
-            } else {
-                SourceText::Owned(parts.join("\n"))
-            };
-            out.push(Block::Math {
-                tex: body.join("\n"),
-                source,
-            });
-            i = if j < lines.len() { j + 1 } else { j };
-            continue;
         }
         if t.eq_ignore_ascii_case("[toc]") {
             out.push(Block::Toc {

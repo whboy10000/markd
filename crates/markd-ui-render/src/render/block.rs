@@ -1472,10 +1472,15 @@ pub fn render_block(
                             ui.spacing_mut().item_spacing = Vec2::ZERO;
                             ui.add_space(pad_left);
                             let avail = (ui.available_width() - super::QUOTE_PAD_X).max(80.0);
+                            // 不能用 `allocate_ui_with_layout(Vec2::new(avail, 0.0), ..)`：
+                            // 横向布局垂直居中，零高度的子 Ui 会被放进 `interact_size.y`
+                            // 行的正中，引用正文相对编辑态（TextEdit 有真实高度、顶对齐）
+                            // 往下偏约 10px；点进引用编辑时整块会向上跳一截。
+                            // 这里像编辑态一样按顶对齐起一个宽度受限的 scope，两态行高一致。
                             let resp = ui
-                                .allocate_ui_with_layout(
-                                    Vec2::new(avail, 0.0),
-                                    egui::Layout::top_down(egui::Align::LEFT),
+                                .scope_builder(
+                                    egui::UiBuilder::new()
+                                        .layout(egui::Layout::top_down(egui::Align::Min)),
                                     |ui| {
                                         ui.set_width(avail);
                                         ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -2370,43 +2375,33 @@ pub fn render_block(
                 resp
             }
             Block::Math { tex, source } => {
-                // ```math 代码块与 `$$...$$` 块级公式都交给 RaTeX 排成原生显示列表，
-                // 独占一行、居中显示。
+                // ```math 代码块、`$$...$$` 与遗留 `\[...\]` 块级公式都交给
+                // `markd-math` 排成原生显示列表，独占一行、居中显示。
                 let latex = crate::ast::math_fence_tex(source.as_str())
                     .or_else(|| crate::ast::display_math_tex(source.as_str()))
-                    // 公式块里换行会在闭合围栏前留下空行，pulldown-cmark 的
+                    // 公式块里换行会在闭合围栏前留下空行，旧 pulldown-cmark 的
                     // DisplayMath 遇到空行就不再产出事件；AST 的自研解析仍认得
                     // 这个块，用 `tex` 兜底，保证多行源码照样渲染成公式而非裸文本。
                     .or_else(|| (!tex.trim().is_empty()).then(|| tex.trim().to_string()));
                 if let Some(latex) = latex {
-                    let font_size = 22.0f32;
-                    let rendered = env
-                        .images
-                        .math_shapes(&latex, font_size, MathDisplay::Display);
                     let r = panel_frame(theme).show(ui, |ui| {
                         ui.vertical_centered(|ui| {
-                            if let Some(m) = &rendered {
-                                let max_w = (env.max_width - 16.0).max(40.0);
-                                let scale = (max_w / m.size.x.max(1.0)).min(1.0);
-                                let draw_size = m.size * scale;
-                                let (rect, _) = ui.allocate_exact_size(draw_size, Sense::hover());
-                                let painter = ui.painter().clone();
-                                for shape in markd_ui_shared::math::transform_shapes(
-                                    &m.shapes,
-                                    rect.min,
-                                    scale,
-                                    theme.text,
-                                    ui.ctx().pixels_per_point(),
-                                ) {
-                                    painter.add(shape);
-                                }
-                            } else {
+                            let max_w = env.max_width;
+                            if markd_math::paint_display_math(
+                                ui,
+                                &latex,
+                                env.images.math_cache(),
+                                theme,
+                                max_w,
+                            )
+                            .is_none()
+                            {
                                 // 渲染失败时至少把 LaTeX 原文显示出来，方便排查。
                                 let mut f = theme.mono_fmt();
                                 f.color = theme.heading;
                                 let mut job = LayoutJob::default();
                                 job.append(&latex, 0.0, f);
-                                wrapped_label(ui, job, env.max_width, Sense::hover());
+                                wrapped_label(ui, job, max_w, Sense::hover());
                             }
                         })
                     });

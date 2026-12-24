@@ -82,21 +82,15 @@ impl Q {
         out.shapes
     }
 
-    /// 本帧画出的引用竖线：`(左缘, 线宽, 线高)`。竖线是唯一满足
-    /// 「引用竖线色 + 宽 ≤ 8 + 高 > 8」的矩形，按这三项比就够了；
-    /// 绝对 y 不比——上下文中别的块改高度会让整块平移，那不是本测试的口径。
-    fn bars(shapes: &[egui::epaint::ClippedShape], accent: egui::Color32) -> Vec<(i32, i32, i32)> {
-        fn walk(shape: &egui::Shape, accent: egui::Color32, out: &mut Vec<(i32, i32, i32)>) {
+    /// 本帧画出的引用竖线矩形。竖线是唯一满足「引用竖线色 + 宽 ≤ 8 + 高 > 8」
+    /// 的矩形。
+    fn bar_rects(shapes: &[egui::epaint::ClippedShape], accent: egui::Color32) -> Vec<egui::Rect> {
+        fn walk(shape: &egui::Shape, accent: egui::Color32, out: &mut Vec<egui::Rect>) {
             match shape {
                 egui::Shape::Rect(r)
                     if r.fill == accent && r.rect.width() <= 8.0 && r.rect.height() > 8.0 =>
                 {
-                    // 单位：百分之一像素，避免浮点相等比较。
-                    out.push((
-                        (r.rect.min.x * 100.0).round() as i32,
-                        (r.rect.width() * 100.0).round() as i32,
-                        (r.rect.height() * 100.0).round() as i32,
-                    ));
+                    out.push(r.rect);
                 }
                 egui::Shape::Vec(v) => {
                     for s in v {
@@ -110,8 +104,30 @@ impl Q {
         for s in shapes {
             walk(&s.shape, accent, &mut out);
         }
-        out.sort();
+        out.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
         out
+    }
+
+    /// 本帧画出的引用竖线：`(左缘, 线宽, 线高)`，单位百分之一像素。
+    fn bars(shapes: &[egui::epaint::ClippedShape], accent: egui::Color32) -> Vec<(i32, i32, i32)> {
+        Self::bar_rects(shapes, accent)
+            .into_iter()
+            .map(|r| {
+                (
+                    (r.min.x * 100.0).round() as i32,
+                    (r.width() * 100.0).round() as i32,
+                    (r.height() * 100.0).round() as i32,
+                )
+            })
+            .collect()
+    }
+
+    /// 本帧某段文字 galley 顶端的屏幕 y 坐标。
+    fn text_top(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<f32> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains(needle) => Some(t.pos.y),
+            _ => None,
+        })
     }
 
     /// 本帧某段文字的矩形（左缘、右缘、上缘、下缘），单位同样是百分之一像素。
@@ -270,6 +286,68 @@ fn quote_bar_sits_in_the_same_place_in_both_states() {
             // （2026.11.20.4 的 CI 就是这么红的）。纵向与块高的一致性由
             // `app::tests::quote_bar_geometry_is_identical_in_both_states` 用
             // 内置回退字体钉住（含排版高度 29.0 的绝对值），那边才是确定性的。
+        }
+    }
+}
+
+/// 回归：引用块从渲染态点进编辑态时，整体（竖线、引用正文、后续段落）都不能
+/// 向上/向下跳。曾经渲染态用零高度的 `allocate_ui_with_layout` 被横向布局垂直
+/// 居中，引用正文比编辑态低约 10px；点进去时整块突然上跳，用户看到「引用跳动」。
+#[test]
+fn quote_text_and_bar_do_not_jump_vertically_between_states() {
+    for w in [520.0f32, 1280.0] {
+        for (name, src, needle) in cases() {
+            let mut q = Q::new(&src);
+            let quote_idx = q
+                .doc
+                .blocks
+                .iter()
+                .position(|b| b.source().starts_with('>'))
+                .unwrap_or_else(|| panic!("{name}：夹具里没有引用块"));
+            let mut rendered = Vec::new();
+            for _ in 0..4 {
+                rendered = q.frame(vec![], w);
+            }
+            let mut q2 = Q::new(&src);
+            q2.state.active = quote_idx;
+            q2.state.focus_req = Some(quote_idx);
+            q2.state.last_cursor = 2;
+            let mut editing = Vec::new();
+            for _ in 0..4 {
+                editing = q2.frame(vec![], w);
+            }
+            let what = format!("[{name}] 宽 {w:.0}");
+            let r_bars = Q::bar_rects(&rendered, q.theme.quote_bar);
+            let e_bars = Q::bar_rects(&editing, q.theme.quote_bar);
+            assert_eq!(r_bars.len(), e_bars.len(), "{what}：两态竖线数量不一致");
+            for (r, e) in r_bars.iter().zip(e_bars.iter()) {
+                // 顶边必须重合：引用竖线就是用户最直观看到的「整块位置」；
+                // 1px 容差只留给 Label 与 TextEdit 对行高的取整差。
+                assert!(
+                    (r.top() - e.top()).abs() <= 1.0,
+                    "{what}：点进引用后竖线顶边跳了：render={r:?} edit={e:?}"
+                );
+                assert!(
+                    (r.bottom() - e.bottom()).abs() <= 1.0,
+                    "{what}：点进引用后竖线底边跳了：render={r:?} edit={e:?}"
+                );
+            }
+            let r_text = Q::text_top(&rendered, needle).expect("渲染态找不到引用文字");
+            let e_text = Q::text_top(&editing, needle).expect("编辑态找不到引用文字");
+            assert!(
+                (r_text - e_text).abs() <= 1.0,
+                "{what}：引用文字纵向跳了：render_top={r_text} edit_top={e_text}"
+            );
+            // 引用下方的正文也不能跟着被顶走。
+            if let (Some(rp), Some(ep)) = (
+                Q::text_top(&rendered, "正文段落"),
+                Q::text_top(&editing, "正文段落"),
+            ) {
+                assert!(
+                    (rp - ep).abs() <= 1.5,
+                    "{what}：引用下方段落纵向跳了：render_top={rp} edit_top={ep}"
+                );
+            }
         }
     }
 }

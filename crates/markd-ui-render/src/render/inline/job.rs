@@ -2,9 +2,6 @@
 
 use super::*;
 
-/// 行内公式占位段左右各留的呼吸位（px），让公式不像素级贴死相邻正文。
-const MATH_PAD: f32 = 1.0;
-
 /// 渲染态书签槽位用的透明占位字符（私用区，宽 24px）。
 /// 选单个字符是为了让整个槽位在折行时保持一个不可拆分的单元。
 pub const BOOKMARK_SLOT_CHAR: char = '\u{E3F1}';
@@ -76,131 +73,6 @@ fn bookmark_anchor_len(chars: &[char], i: usize) -> Option<usize> {
     let close = window[gt + 1..].find("</a>")?;
     let end_byte = gt + 1 + close + "</a>".len();
     Some(window[..end_byte].chars().count())
-}
-
-/// 行内公式在 galley 里占用的位置信息。排版时先放一段透明占位字符，
-/// 拿到 galley 后再把 RaTeX 原生形状画到占位字符的基线上。
-pub struct InlineMathRun {
-    pub marker: char,
-    /// 原生显示列表形状（已按正文字号渲染）。
-    pub math: Option<RenderedMath>,
-    /// 缩放后的显示尺寸。
-    pub size: egui::Vec2,
-    /// 缩放后基线到公式顶部的距离。
-    pub baseline: f32,
-    /// 墨迹左缘相对占位段左端的偏移：以段内第一个占位字符为基准，
-    /// 已扣掉 `extra_letter_spacing` 的首字符位移与 RaTeX 的左侧影。
-    pub ink_dx: f32,
-    /// 应用的缩放比例。
-    pub scale: f32,
-    /// 这一行的行高是否为这条公式特意撑高过：撑高过就在行内垂直居中，
-    /// 否则按文字基线对齐（普通短公式必须贴基线，才不会看起来浮起来）。
-    pub tall: bool,
-}
-
-/// 行内公式排版上下文：负责取原生形状、算显示尺寸并记录占位字符。
-pub struct MathBuild<'a> {
-    pub ctx: &'a egui::Context,
-    pub images: &'a mut ImageCache,
-    pub max_width: f32,
-    pub runs: Vec<InlineMathRun>,
-    /// 占位字符在当前字号下的真实推进量：`(字号, 推进量)`。
-    pub unit: Option<(f32, f32)>,
-}
-
-impl MathBuild<'_> {
-    /// 量出一个占位字符排版时真正占掉的宽度。
-    ///
-    /// 占位用的是私用区字符，正文字体里没有它的字形。而 epaint 两条 API 对
-    /// 「缺字形」的处理不一致：`Fonts::glyph_width` 直接返回 `0`，真正排版走的
-    /// `glyph_info` 则退回该字体的 `.notdef` 豆腐块（约 0.5–0.6em）。按
-    /// `glyph_width` 算个数就会得到「一像素一个字符」，每个再按豆腐块宽推进，
-    /// 占位被撑成公式宽度的 6–9 倍：`$x^2$` 实测占位 144px 而墨迹只有 13.6px，
-    /// 公式两侧凭空多出大段空白，整段正文被顶到好几行去。所以用一次真实排版量。
-    ///
-    /// 豆腐块宽度只取决于字体与字号，与是哪个私用区字符无关，按字号缓存一次。
-    fn marker_unit(&mut self, sample: char, font_id: &egui::FontId, size: f32) -> f32 {
-        if let Some((s, u)) = self.unit
-            && (s - size).abs() < 0.01
-        {
-            return u;
-        }
-        let probe = format!("{sample}{sample}");
-        let unit = self.ctx.fonts_mut(|f| {
-            f.layout_no_wrap(probe, font_id.clone(), Color32::TRANSPARENT)
-                .size()
-                .x
-        }) / 2.0;
-        // 字体真给了个零宽字形时按 0.5px 兜底，免得占位彻底塌掉、正文压在公式上。
-        let unit = if unit.is_finite() { unit.max(0.5) } else { 0.5 };
-        self.unit = Some((size, unit));
-        unit
-    }
-
-    fn push(&mut self, tex: &str, job: &mut LayoutJob, theme: &Theme, size: f32) {
-        // 行内公式用正文字号渲染，与文字基线对齐。
-        let Some(math) = self.images.math_shapes(tex, size, MathDisplay::Inline) else {
-            return;
-        };
-        // 宽公式不能撑出版心。高度不再压扁到 1.45em——行列式 / 分段函数这类
-        // 多行结构压扁后既看不清，又会盖住上下行：改成让占位段的行高陪着
-        // 公式一起长，公式就待在自己那一行里。上限 3em：再高（十几行的矩阵）
-        // 就等比缩，否则整段行距会被一条公式撑得没法看。
-        let max_w = (self.max_width * 0.92).max(24.0);
-        let max_h = size * 3.0;
-        let scale = (max_h / math.size.y.max(1.0))
-            .min(max_w / math.size.x.max(1.0))
-            .min(1.0);
-        let display = math.size * scale;
-        let baseline = math.baseline * scale;
-
-        let marker = char::from_u32(0xE000 + self.runs.len() as u32).unwrap_or('\u{FFFC}');
-        let font_id = theme.fmt(size).font_id;
-        let unit = self.marker_unit(marker, &font_id, size);
-        let natural = self
-            .ctx
-            .fonts_mut(|f| f.row_height(&font_id))
-            .max(size * 1.2);
-        // 占位段宽 = 公式真实墨迹宽 + 左右各 PAD 呼吸位。RaTeX 报的 `width` 不含
-        // 左侧影，墨迹会从 x=0 以左开始，照它预留会把正文挤到公式底下；用墨迹
-        // 左缘反推偏移，公式就正好待在占位段里，与 `行内代码` 一样贴着正文——
-        // 源文里公式两侧怎么写空格就留多少，不额外塞空隙。
-        let (ink_w, ink_left) = if math.ink.is_positive() {
-            (math.ink.width() * scale, math.ink.min.x * scale)
-        } else {
-            (display.x, 0.0)
-        };
-        let reserved = (ink_w + 2.0 * MATH_PAD).max(unit);
-
-        let mut f = theme.fmt(size);
-        f.color = Color32::TRANSPARENT;
-        // epaint 的 `extra_letter_spacing` 加在段内**每个**字符之前（含第一个，
-        // 实测 epaint 0.37），所以 n 个占位字符的总推进量是 `n·(u + s)`，第一个
-        // 字符还整体右移了 s。要让占位段正好等于 reserved 并把墨迹摆正：
-        //     s = reserved/n − u                      段宽 = reserved
-        //     墨迹左缘 = 段左端 + (reserved − 墨迹宽)/2
-        // 占位字符本身透明，靠负间距重叠在一起也看不见。
-        let count = ((reserved / unit).round() as usize).clamp(2, 256);
-        let spacing = reserved / count as f32 - unit;
-        f.extra_letter_spacing = spacing;
-        let ink_dx = (reserved - ink_w) * 0.5 - spacing - ink_left;
-        // 只有当公式比正常行高还高时才撑行（上下各留 1px 净空）；
-        // 普通短公式保持原行高，否则整段文字的行距会被它带松。
-        let tall = display.y + 2.0 > natural;
-        if tall {
-            f.line_height = Some(display.y + 2.0);
-        }
-        job.append(&marker.to_string().repeat(count), 0.0, f);
-        self.runs.push(InlineMathRun {
-            marker,
-            math: Some(math),
-            size: display,
-            baseline,
-            ink_dx,
-            scale,
-            tall,
-        });
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -569,43 +441,6 @@ pub fn build_layout_with_math(
         job.append(" ", 0.0, theme.fmt(size));
     }
     job
-}
-
-pub fn math_pretty(tex: &str) -> String {
-    let mut s = tex.to_string();
-    const PAIRS: &[(&str, &str)] = &[
-        ("\\times", "×"),
-        ("\\cdot", "·"),
-        ("\\int", "∫"),
-        ("\\sum", "∑"),
-        ("\\alpha", "α"),
-        ("\\beta", "β"),
-        ("\\gamma", "γ"),
-        ("\\delta", "δ"),
-        ("\\pi", "π"),
-        ("\\infty", "∞"),
-        ("\\sqrt", "√"),
-        ("\\leq", "≤"),
-        ("\\geq", "≥"),
-        ("\\neq", "≠"),
-        ("\\rightarrow", "→"),
-        ("\\Rightarrow", "⇒"),
-        ("\\in", "∈"),
-        ("\\partial", "∂"),
-        ("\\nabla", "∇"),
-        ("\\approx", "≈"),
-        ("\\pm", "±"),
-        ("\\frac", ""),
-        ("\\left", ""),
-        ("\\right", ""),
-        ("{", ""),
-        ("}", ""),
-        ("$$", ""),
-    ];
-    for (a, b) in PAIRS {
-        s = s.replace(a, b);
-    }
-    s
 }
 
 /// 编辑态的行内排版：**缓冲区仍然是原始 Markdown**（保证光标/字节偏移正确），
