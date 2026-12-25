@@ -340,6 +340,7 @@ where
             state.folded.contains(&idx),
             fr.response.rect,
             true,
+            true,
             actions,
         );
         header_clicked |= overlay.header_clicked;

@@ -790,6 +790,7 @@ fn render_code_inner(
                 folded,
                 shell_rect,
                 lang_editable,
+                false,
                 env.actions,
             );
             if let Some(l) = overlay.new_lang {
@@ -836,6 +837,7 @@ fn render_code_inner(
             folded,
             shell_rect,
             lang_editable,
+            false,
         )
     });
     let on_float = |p: Pos2| {
@@ -926,6 +928,7 @@ fn render_code_inner(
             folded,
             shell_rect,
             lang_editable,
+            false,
             env.actions,
         );
         if let Some(l) = overlay.new_lang {

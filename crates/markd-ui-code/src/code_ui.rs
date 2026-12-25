@@ -1166,6 +1166,7 @@ fn code_float_visibility(
     idx: usize,
     g: &CodeFloatGeom,
     editable_lang: bool,
+    engaged: bool,
 ) -> (bool, bool) {
     let pointer = ctx.input(|i| i.pointer.hover_pos());
     let in_act = pointer.is_some_and(|p| g.act_hot.contains(p));
@@ -1176,13 +1177,15 @@ fn code_float_visibility(
     }
     let lang_open = editable_lang && pop_state(ctx).lang_for == Some(idx);
     let in_lang = pointer.is_some_and(|p| g.lang_hot.contains(p));
+    // 点击进入代码编辑区域后（`engaged`）语言按钮保持显示，不再要求鼠标停在右下角；
+    // 单行代码的语言按钮与操作盒并排，进入编辑态时两者一起露出。
     if g.short {
-        let both = in_act || in_lang || lang_open;
+        let both = in_act || in_lang || lang_open || engaged;
         (g.show_toolbar && both, both)
     } else {
         (
             g.show_toolbar && in_act,
-            editable_lang && (in_lang || lang_open),
+            editable_lang && (in_lang || lang_open || engaged),
         )
     }
 }
@@ -1197,6 +1200,7 @@ pub fn code_float_probe(
     folded: bool,
     shell_rect: Rect,
     editable_lang: bool,
+    engaged: bool,
 ) -> CodeFloatProbe {
     if shell_rect.width() < 40.0 || shell_rect.height() < 30.0 {
         return CodeFloatProbe::default();
@@ -1213,7 +1217,8 @@ pub fn code_float_probe(
         editable_lang,
         shell_rect,
     );
-    let (act_visible, lang_visible) = code_float_visibility(ui.ctx(), idx, &g, editable_lang);
+    let (act_visible, lang_visible) =
+        code_float_visibility(ui.ctx(), idx, &g, editable_lang, engaged);
     let mut header_rect = Rect::NOTHING;
     if act_visible {
         header_rect = header_rect.union(g.act_box);
@@ -1233,8 +1238,8 @@ pub fn code_float_probe(
 /// 绘制独立代码块的悬浮操作盒（第一行右上角）与语言按钮，并驱动设置 / 语言浮层。
 ///
 /// - 四个操作按钮默认隐藏；鼠标进入代码盒子右上角热区时才整体浮现；
-/// - 语言按钮默认隐藏；非短代码时只在鼠标进入盒子右下角时浮现；
-/// - 单行代码时操作盒与语言按钮并成同一行，鼠标移到这行的任一位置会一起浮现；
+/// - 语言按钮默认隐藏；非短代码时在鼠标进入盒子右下角，或点击进入代码编辑区域后浮现；
+/// - 单行代码时操作盒与语言按钮并成同一行，鼠标移到这行的任一位置或进入编辑态会一起浮现；
 /// - 代码从 1 行增加到 2 行及以上时，语言按钮从同一行平滑下滑到右下角，操作盒留在第一行右上角；
 /// - 折叠态 / 收起功能栏（`show_toolbar=false`）时操作盒始终隐藏。
 #[allow(clippy::too_many_arguments)]
@@ -1247,6 +1252,7 @@ pub fn code_block_overlay(
     folded: bool,
     shell_rect: Rect,
     editable_lang: bool,
+    engaged: bool,
     actions: &mut Vec<Action>,
 ) -> CodeOverlayOut {
     let ctx = ui.ctx().clone();
@@ -1272,7 +1278,7 @@ pub fn code_block_overlay(
         editable_lang,
         shell_rect,
     );
-    let (act_show, lang_show) = code_float_visibility(&ctx, idx, &geom, editable_lang);
+    let (act_show, lang_show) = code_float_visibility(&ctx, idx, &geom, editable_lang, engaged);
     out.act_rect = geom.act_box;
     out.act_visible = act_show;
     out.lang_rect = geom.lang_rect;

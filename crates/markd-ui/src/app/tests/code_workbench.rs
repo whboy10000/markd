@@ -133,7 +133,7 @@ fn code_workbench_corner_lang_button_reveals_and_searches() {
         "多行代码右上角只应浮现操作盒，不应同时显示右下角语言按钮"
     );
 
-    // 鼠标停在代码正文里（不是右下角）时，按钮保持隐藏——编辑代码时也不显示。
+    // 鼠标只停在代码正文里（不是右下角、也没有点击进入编辑）时，按钮保持隐藏。
     let body_point = lang_btn.center() + egui::vec2(-240.0, -4.0);
     run_real_frame(
         &ctx,
@@ -448,4 +448,70 @@ fn folded_code_block_hides_corner_lang_button() {
         }
     }
     assert!(shown, "代码块展开后鼠标移到右下角应恢复显示语言按钮");
+}
+
+/// 打开的代码块：点击代码编辑区域任意位置后，右下角语言按钮应保持显示；
+/// 点击块外退出编辑后恢复隐藏（即使指针不在右下角热区）。
+#[test]
+fn open_code_block_click_anywhere_reveals_lang_button() {
+    let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _cfg = ConfigGuard::new();
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.config.code_show_toolbar = true;
+    app.config.code_show_line_numbers = false;
+    app.doc = Document::new(
+        "段落\n\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```",
+        None,
+    );
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        text_pos(&shapes, "Rust").is_none(),
+        "未点击进入代码块时语言按钮应保持隐藏"
+    );
+    let code_pt = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("fn main") => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("应找到渲染态代码正文");
+    // 点击代码编辑区域任意位置（不是右下角热区）：按钮应显示并保持。
+    click_point(&ctx, &mut app, &mut frame, code_pt);
+    let mut shown = false;
+    for _ in 0..5 {
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        if text_pos(&shapes, "Rust").is_some() {
+            shown = true;
+            break;
+        }
+    }
+    assert!(shown, "点击代码块编辑区域任意位置后应显示右下角语言按钮");
+    // 点击块外段落文字：退出代码块编辑，语言按钮隐藏。
+    let (edit_shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let para_pt = edit_shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "段落" => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("应找到块外段落文字");
+    click_point(&ctx, &mut app, &mut frame, para_pt);
+    for _ in 0..4 {
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        assert!(
+            text_pos(&shapes, "Rust").is_none(),
+            "点击代码块外部后语言按钮应隐藏"
+        );
+    }
 }
