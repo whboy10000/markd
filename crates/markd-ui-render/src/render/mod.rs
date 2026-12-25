@@ -10,9 +10,7 @@
 
 use crate::ast::*;
 use crate::document::OutlineItem;
-use crate::theme::{
-    LangFamily, Theme, block_comment_for, lang_family, lang_key, line_comments_for,
-};
+use crate::theme::Theme;
 use crate::workspace;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{self, Color32, FontFamily, FontId, Pos2, Rect, Sense, Stroke, Vec2};
@@ -21,27 +19,28 @@ use std::path::{Path, PathBuf};
 
 mod attachment;
 mod block;
-mod code_ui;
-mod codeblock;
 mod embed;
-pub use self::embed::paint_embed_glyph;
-pub use markd_ui_chart::{diagram, frames};
 mod inline;
-mod language;
 mod lists;
 mod media;
-mod syntax;
-mod table_bar;
+pub use self::embed::paint_embed_glyph;
+pub use markd_ui_chart::{diagram, frames::*};
 #[cfg(test)]
 mod tests;
+mod table_bar;
 mod video;
 mod yfm;
 
-pub use self::{attachment::*, diagram::*, frames::*, video::*, yfm::*};
-pub use self::{
-    block::*, code_ui::*, codeblock::*, inline::*, language::*, lists::*, media::*, syntax::*,
-    table_bar::*,
+pub use self::{attachment::*, diagram::*, video::*, yfm::*};
+pub use self::{block::*, inline::*, lists::*, media::*, table_bar::*};
+
+// 代码域实现全部来自 `markd-ui-code`；这里把同名模块与公开项重新挂回 `render::*`，
+// 让 `markd-ui-render` / `markd-ui-editor` / `markd-ui` 的既有路径保持不变。
+pub use markd_ui_code::{code_ui, codeblock, frames, inline_code, language, syntax};
+pub use markd_ui_code::{
+    code_ui::*, codeblock::*, frames::*, inline_code::*, language::*, syntax::*,
 };
+pub use markd_ui_code::panel::{CodeRenderEnv, render_code_group, render_code_panel};
 // 公式能力全部来自 `markd-math` crate；这里显式重导出，保持渲染层既有路径
 // （`markd_ui_render::render::render_formula` / `MathDisplay` / `MathBuild` 等）兼容。
 pub use markd_math::{
@@ -60,21 +59,10 @@ pub use markd_math::{
     scan_inline_math_bytes, scan_inline_math_chars, split_tag, templates_in_topic,
     transform_shapes, translate_shapes, unwrap_ce, validate_chem, validate_tex,
 };
-pub use markd_ui_shared::{Action, BLANK_ROW_HEIGHT};
-
-/// 这次指针事件是否归属当前 UI 层。
-///
-/// `primary_clicked()` / `press_origin()` / `button_pressed()` 是全局的：
-/// 语言下拉这类弹层盖在正文上方时，点弹层里的搜索框也会置位，坐标还是弹层
-/// 的。块级「点留白聚焦 TextEdit」和渲染态「按下即锚定跨块选区」若不看层，
-/// 就会把弹层点击当成正文点击——焦点被抢回代码块，或凭空建出选区把随后
-/// 的输入吃掉（用户报的「搜 Python 时选不中搜索框，反而选了代码」）。
-/// 与帧末空白点击判定同源：只认事件归属本层的指针。
-pub fn pointer_on_ui_layer(ui: &egui::Ui, p: Pos2) -> bool {
-    ui.ctx()
-        .layer_id_at(p)
-        .is_none_or(|layer| layer == ui.layer_id())
-}
+pub use markd_ui_shared::{
+    Action, BLANK_ROW_HEIGHT, cross_sel_chars, layout_label, pointer_on_ui_layer, press_cells,
+    selection_shapes,
+};
 
 /// 引用块内边距（对齐参考网页 `blockquote{padding:13px 18px}`）。
 pub const QUOTE_PAD_X: f32 = 18.0;

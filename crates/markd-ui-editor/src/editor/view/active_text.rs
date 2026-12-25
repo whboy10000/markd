@@ -591,16 +591,15 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                     // 行内代码的圆角底色垫在文字下层。
                     let code_bg = ui.painter().add(egui::Shape::Noop);
                     let out = show_caretless_text_edit(ui, te);
-                    let mut shapes =
-                        {
-                            let styles = crate::ast::inline_code_styles_in_source(&out.galley.job.text);
-                            render::inline_code_bg_shapes_styled(
-                                &out.galley,
-                                out.galley_pos,
-                                theme,
-                                &styles,
-                            )
-                        };
+                    let mut shapes = {
+                        let styles = crate::ast::inline_code_styles_in_source(&out.galley.job.text);
+                        render::inline_code_bg_shapes_styled(
+                            &out.galley,
+                            out.galley_pos,
+                            theme,
+                            &styles,
+                        )
+                    };
                     let tag_hover = ui.input(|i| i.pointer.hover_pos());
                     shapes.extend(render::tag_bg_shapes(
                         &out.galley,
@@ -829,9 +828,10 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
 /// `boxShadow: 0 0 0 3px rgba(99,102,241,.26) → 0 0 0 0 transparent`）。
 fn paint_inline_code_flash(ui: &egui::Ui, out: &egui::text_edit::TextEditOutput, idx: usize) {
     let key = egui::Id::unique("markd_inline_code_flash");
-    let Some((block, a, z, t0)) = ui.ctx().data(|d| {
-        d.get_temp::<(usize, usize, usize, f64)>(key)
-    }) else {
+    let Some((block, a, z, t0)) = ui
+        .ctx()
+        .data(|d| d.get_temp::<(usize, usize, usize, f64)>(key))
+    else {
         return;
     };
     if block != idx || z <= a {
@@ -840,7 +840,8 @@ fn paint_inline_code_flash(ui: &egui::Ui, out: &egui::text_edit::TextEditOutput,
     let elapsed = ui.input(|i| i.time) - t0;
     if elapsed < 0.0 || elapsed > 0.38 {
         if elapsed > 0.38 {
-            ui.ctx().data_mut(|d| d.remove::<(usize, usize, usize, f64)>(key));
+            ui.ctx()
+                .data_mut(|d| d.remove::<(usize, usize, usize, f64)>(key));
         }
         return;
     }
@@ -852,7 +853,9 @@ fn paint_inline_code_flash(ui: &egui::Ui, out: &egui::text_edit::TextEditOutput,
         egui::pos2(r0.left(), r0.top()),
         egui::pos2(r1.left().max(r0.left() + 1.0), r1.bottom()),
     );
-    let rect = local.translate(out.galley_pos.to_vec2()).expand2(egui::vec2(4.0, 2.0));
+    let rect = local
+        .translate(out.galley_pos.to_vec2())
+        .expand2(egui::vec2(4.0, 2.0));
     let t = (elapsed / 0.38) as f32;
     let e = cubic_bezier_ease(t, (0.22, 1.0, 0.36, 1.0));
     let alpha = (0.26 * (1.0 - e)).clamp(0.0, 1.0);
@@ -864,5 +867,6 @@ fn paint_inline_code_flash(ui: &egui::Ui, out: &egui::text_edit::TextEditOutput,
         egui::Stroke::new(2.0, color),
         egui::StrokeKind::Outside,
     );
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(8));
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(8));
 }

@@ -380,20 +380,6 @@ pub fn append_inline(
     }
 }
 
-/// 行内代码的排版格式：字号 0.88、品红/天蓝文字、垂直居中对齐。
-/// 背景不在这里画——TextFormat 的背景只能是直角矩形，圆角代码片
-/// 由 [`inline_code_bg_shapes`] 在文字下层单独绘制。
-pub fn inline_code_format(theme: &Theme, size: f32) -> TextFormat {
-    TextFormat {
-        font_id: FontId::new(size * 0.88, FontFamily::Monospace),
-        color: theme.inline_code_fg(),
-        background: Color32::TRANSPARENT,
-        expand_bg: 0.0,
-        valign: egui::Align::Center,
-        ..Default::default()
-    }
-}
-
 pub fn build_layout(
     inlines: &[Inline],
     theme: &Theme,

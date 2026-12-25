@@ -585,11 +585,10 @@ fn code_block_tab_and_shift_tab_indent_by_four_spaces() {
     run(&mut doc, &mut state, vec![]);
     run(&mut doc, &mut state, vec![]);
     let mut ts = egui::TextEdit::load_state(&ctx, id).expect("代码编辑框应已建立状态");
-    ts.cursor
-        .set_char_range(Some(egui::text::CCursorRange::two(
-            egui::text::CCursor::new(0),
-            egui::text::CCursor::new(5),
-        )));
+    ts.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+        egui::text::CCursor::new(0),
+        egui::text::CCursor::new(5),
+    )));
     ts.store(&ctx, id);
 
     run(&mut doc, &mut state, tab(false));
@@ -611,8 +610,9 @@ fn code_block_tab_and_shift_tab_indent_by_four_spaces() {
     // 无选区：Tab 在光标处插入 4 个空格，Shift+Tab 再退回；缩进宽度固定 4，
     // 不受列表缩进设置（tab_size=2）影响。
     let mut ts = egui::TextEdit::load_state(&ctx, id).unwrap();
-    ts.cursor
-        .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(0))));
+    ts.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+        egui::text::CCursor::new(0),
+    )));
     ts.store(&ctx, id);
     let mut state = EditorState {
         active: 0,

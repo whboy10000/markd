@@ -1127,13 +1127,27 @@ impl eframe::App for MarkdApp {
         // 代码块删除确认弹窗：确定才删除，取消（或点 × 关闭）不删。
         if let Some(idx) = self.code_delete_confirm {
             let mut open = true;
-            egui::Window::new("删除代码块")
+            let is_group = matches!(
+                self.doc.blocks.get(idx),
+                Some(crate::ast::Block::CodeGroup { .. })
+            );
+            let title = if is_group {
+                "删除代码组"
+            } else {
+                "删除代码块"
+            };
+            let tip = if is_group {
+                "确定要删除这个代码组吗？删除后可以用撤销找回。"
+            } else {
+                "确定要删除这个代码块吗？删除后可以用撤销找回。"
+            };
+            egui::Window::new(title)
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(&ctx, |ui| {
-                    ui.label("确定要删除这个代码块吗？删除后可以用撤销找回。");
+                    ui.label(tip);
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if ui.button("确定删除").clicked() {

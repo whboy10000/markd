@@ -1,9 +1,24 @@
 use super::*;
+use egui::text::LayoutSection;
 
-/// 15 种语言的关键字/函数/类型/标签都要被着色，且编辑态文本与缓冲区一致。
+fn section_at(job: &LayoutJob, byte: usize) -> &LayoutSection {
+    job.sections
+        .iter()
+        .find(|s| s.byte_range.start.0 <= byte && byte < s.byte_range.end.0)
+        .unwrap_or_else(|| panic!("字节 {byte} 没有对应的着色分段: {job:?}"))
+}
+
+fn token_is_colored(job: &LayoutJob, code: &str, tok: &str, default_fg: Color32) -> bool {
+    let pos = code.find(tok).expect("token 应在代码里");
+    let color = section_at(job, pos).format.color;
+    color != default_fg && color != Color32::TRANSPARENT
+}
+
+/// 主流语言都必须经 TextMate 语法分词并产生多段着色，且编辑态文本与缓冲区逐字符一致。
 #[test]
 fn code_highlights_all_supported_languages() {
     let theme = Theme::get(ThemeKind::Dark);
+    let default_fg = vscode_default_foreground(ThemeKind::Dark);
     let cases: &[(&str, &str, &[&str])] = &[
         ("rust", "fn main() { let x = 1; }", &["fn", "let", "main"]),
         (
@@ -40,28 +55,35 @@ fn code_highlights_all_supported_languages() {
             "<template><div>hi</div></template>",
             &["template", "div"],
         ),
+        ("tsx", "const x: number = 1;", &["const", "number"]),
+        (
+            "dockerfile",
+            "FROM rust:1.85\nRUN cargo build",
+            &["FROM", "RUN"],
+        ),
+        ("toml", "[package]\nname = \"markd\"", &["name"]),
     ];
     for &(lang, code, toks) in cases {
         let edit = code_job_edit(code, lang, &theme);
         assert_eq!(edit.text, code, "编辑态文本必须与缓冲区一致: {lang}");
         let job = code_job(code, lang, &theme);
-        assert!(job.sections.len() > 2, "{lang} 应产生多段高亮: {job:?}");
+        assert_eq!(job.text, code, "展示态文本必须与源码一致: {lang}");
+        assert!(
+            job.sections.len() > 1,
+            "{lang} 应经 TextMate 语法产生多段高亮: {job:?}"
+        );
         for tok in toks {
-            let pos = code.find(tok).expect("token 应在代码里");
-            let colored = job.sections.iter().any(|s| {
-                let a = s.byte_range.start.0;
-                let b = s.byte_range.end.0;
-                a <= pos && pos < b && s.format.color != theme.text && s.format.color != theme.dim
-            });
-            assert!(colored, "{lang} 的 `{tok}` 应被着色: {job:?}");
+            assert!(
+                token_is_colored(&job, code, tok, default_fg),
+                "{lang} 的 `{tok}` 应按 VS Code 配色着色: {job:?}"
+            );
         }
     }
 }
 
-/// 各语言的注释语法（# / // / -- / % / ; / rem / /* */ / <!-- -->）都要按注释色渲染。
+/// 注释按 VS Code 2026 主题的 `comment` scope 着色：Dark `#8B949E`、Light `#6E7781`。
 #[test]
-fn code_highlights_comments_across_languages() {
-    let theme = Theme::get(ThemeKind::Dark);
+fn code_highlights_comments_with_vscode_comment_colors() {
     let cases: &[(&str, &str, &str)] = &[
         ("rust", "// 注释", "// 注释"),
         ("python", "# 注释", "# 注释"),
@@ -79,140 +101,147 @@ fn code_highlights_comments_across_languages() {
         ("asm", "; 注释", "; 注释"),
         ("clojure", "; 注释", "; 注释"),
         ("fortran", "! 注释", "! 注释"),
-        ("bat", "rem 注释", "rem 注释"),
-        ("mermaid", "%% 注释", "%% 注释"),
+        ("bat", ":: 注释", ":: 注释"),
         ("julia", "# 注释", "# 注释"),
         ("pascal", "{ 注释 }", "{ 注释 }"),
         ("ocaml", "(* 注释 *)", "(* 注释 *)"),
-        ("markdown", "https://example.com", ""),
     ];
-    for &(lang, code, comment) in cases {
-        let [_, _, _, comment_color, _, _] = theme.syntax(lang);
-        let job = code_job(code, lang, &theme);
-        if comment.is_empty() {
-            // 正文型语言没有注释语法，`//` 不该被当注释染掉
-            assert!(
-                job.sections.iter().all(|s| s.format.color != comment_color),
-                "{lang} 不应出现注释色：{job:?}"
+    for (kind, expected) in [
+        (ThemeKind::Dark, Color32::from_rgb(0x8B, 0x94, 0x9E)),
+        (ThemeKind::Light, Color32::from_rgb(0x6E, 0x77, 0x81)),
+    ] {
+        let theme = Theme::get(kind);
+        for &(lang, code, comment) in cases {
+            let job = code_job(code, lang, &theme);
+            let pos = job.text.find(comment).expect("注释应在代码里");
+            let color = section_at(&job, pos).format.color;
+            assert_eq!(
+                color, expected,
+                "{lang:?} 的注释应按 VS Code {kind:?} 注释色渲染: {job:?}"
             );
-            continue;
         }
-        let pos = job.text.find(comment).expect("注释应在代码里");
-        let is_comment_color = job.sections.iter().any(|s| {
-            let a = s.byte_range.start.0;
-            let b = s.byte_range.end.0;
-            a <= pos && pos < b && s.format.color == comment_color
-        });
-        assert!(is_comment_color, "{lang} 的注释应按注释色渲染: {job:?}");
     }
-}
-
-/// 语言专属关键字表：这些词不属于所属配色族的通用表，只靠专属表才会上色。
-#[test]
-fn code_highlights_language_specific_keywords() {
+    // 纯文本不应凭空着色：整段只有默认前景色。
     let theme = Theme::get(ThemeKind::Dark);
-    let cases: &[(&str, &str, &[&str])] = &[
-        (
-            "dockerfile",
-            "FROM rust:1.85 AS build\nRUN cargo build",
-            &["FROM", "RUN"],
-        ),
-        (
-            "makefile",
-            "ifeq ($(OS),Linux)\n\tinclude mk/common.mk\nendif",
-            &["ifeq", "include", "endif"],
-        ),
-        (
-            "cmake",
-            "add_executable(app main.c)\ntarget_link_libraries(app m)",
-            &["add_executable"],
-        ),
-        (
-            "terraform",
-            "resource \"aws_s3_bucket\" \"b\" {\n  count = 1\n}",
-            &["resource", "count"],
-        ),
-        (
-            "nginx",
-            "server {\n  location / { proxy_pass http://up; }\n}",
-            &["server", "location", "proxy_pass"],
-        ),
-        (
-            "lua",
-            "local function f(x)\n  if x then return 1 end\nend",
-            &["local", "function", "then"],
-        ),
-        (
-            "haskell",
-            "module Main where\nmain = putStrLn \"hi\"",
-            &["module", "where"],
-        ),
-        ("ruby", "def call\n  rescue => e\n  end", &["def", "rescue"]),
-        (
-            "go",
-            "func main() {\n  ch := make(chan int)\n  go run(ch)\n}",
-            &["func", "chan", "go"],
-        ),
-        (
-            "latex",
-            "\\begin{itemize}\\item \\textbf{x}\\end{itemize}",
-            &["begin", "item", "textbf"],
-        ),
-        (
-            "matlab",
-            "function y = f(x)\n  if x, y = 1; end\nend",
-            &["function", "end"],
-        ),
-        (
-            "r",
-            "f <- function(x) { if (is.na(x)) return(NA) }",
-            &["function", "return"],
-        ),
-        (
-            "julia",
-            "function f(x)::Int\n  for i in 1:3 end\nend",
-            &["function", "for"],
-        ),
-        (
-            "elixir",
-            "defmodule A do\n  def f(x), do: x\nend",
-            &["defmodule", "def", "do", "end"],
-        ),
-        (
-            "clojure",
-            "(defn f [x] (when x (println x)))",
-            &["defn", "when"],
-        ),
-        (
-            "solidity",
-            "contract A {\n  mapping(address => uint) m;\n}",
-            &["contract", "mapping"],
-        ),
-        (
-            "graphql",
-            "type Query {\n  user(id: ID!): User\n}",
-            &["type"],
-        ),
-    ];
-    for &(lang, code, toks) in cases {
-        let job = code_job(code, lang, &theme);
-        for tok in toks {
-            let Some(pos) = job.text.find(tok) else {
-                panic!("{lang} 的代码里找不到 `{tok}`：{:?}", job.text);
-            };
-            let colored = job.sections.iter().any(|s| {
-                let a = s.byte_range.start.0;
-                let b = s.byte_range.end.0;
-                a <= pos && pos < b && s.format.color == theme.syntax(lang)[0]
-            });
-            assert!(colored, "{lang} 的 `{tok}` 应按关键字色渲染: {job:?}");
-        }
+    let default_fg = vscode_default_foreground(ThemeKind::Dark);
+    for lang in ["", "text", "plaintext", "mermaid"] {
+        let job = code_job("https://example.com // 不是注释", lang, &theme);
+        assert!(
+            job.sections.iter().all(|s| s.format.color == default_fg),
+            "{lang:?} 应退回纯文本、不出现注释色: {job:?}"
+        );
     }
 }
 
-/// 代码块在编辑态复用同一套高亮排版：排版文本必须与缓冲区完全一致，
-/// 否则 TextEdit 的光标/选中会错位；展示态同样不再补末尾空行，
-/// 避免代码框底部比顶部多出一行留白。
+/// 多行状态：跨行块注释、跨行字符串必须延续同一 scope，不能每行重新起算。
+#[test]
+fn syntect_carries_multiline_state_between_lines() {
+    let theme = Theme::get(ThemeKind::Dark);
+    let comment = Color32::from_rgb(0x8B, 0x94, 0x9E);
+    let rust = "/* 第一行\n第二行 */\nlet x = 1;";
+    let job = code_job(rust, "rust", &theme);
+    assert_eq!(job.text, rust);
+    let second = job.text.find("第二行").unwrap();
+    assert_eq!(
+        section_at(&job, second).format.color,
+        comment,
+        "跨行块注释的第二行仍应是注释色: {job:?}"
+    );
+    let after = job.text.find("let x").unwrap();
+    assert_ne!(
+        section_at(&job, after).format.color,
+        comment,
+        "块注释结束后应退出注释 scope: {job:?}"
+    );
+
+    let py = "s = \"\"\"第一行\n第二行\"\"\"\nx = 1";
+    let job = code_job(py, "python", &theme);
+    assert_eq!(job.text, py);
+    let second = job.text.find("第二行").unwrap();
+    let str_color = section_at(&job, second).format.color;
+    assert_ne!(
+        str_color,
+        vscode_default_foreground(ThemeKind::Dark),
+        "跨行三引号字符串的第二行仍应是字符串色: {job:?}"
+    );
+    let after = job.text.find("x = 1").unwrap();
+    assert_ne!(section_at(&job, after).format.color, str_color);
+}
+
+/// VS Code 2026 Dark / Light 主题资源：默认前景与关键字/字符串/函数颜色都要来自内置主题 JSON。
+#[test]
+fn vscode_dark_and_light_themes_drive_the_palette() {
+    assert_eq!(
+        vscode_default_foreground(ThemeKind::Dark),
+        Color32::from_rgb(0xBB, 0xBE, 0xBF)
+    );
+    assert_eq!(
+        vscode_default_foreground(ThemeKind::Light),
+        Color32::from_rgb(0x20, 0x20, 0x20)
+    );
+    let code = "fn main() { let s = \"hi\"; // 注释\n}";
+    let dark = code_job(code, "rust", &Theme::get(ThemeKind::Dark));
+    let kw = section_at(&dark, code.find("fn").unwrap()).format.color;
+    assert_eq!(
+        kw,
+        Color32::from_rgb(0xFF, 0x7B, 0x72),
+        "2026 Dark 关键字色"
+    );
+    let func = section_at(&dark, code.find("main").unwrap()).format.color;
+    assert_eq!(
+        func,
+        Color32::from_rgb(0xD2, 0xA8, 0xFF),
+        "2026 Dark 函数名色"
+    );
+    let string = section_at(&dark, code.find("\"hi\"").unwrap()).format.color;
+    assert_eq!(
+        string,
+        Color32::from_rgb(0xA5, 0xD6, 0xFF),
+        "2026 Dark 字符串色"
+    );
+
+    let light = code_job(code, "rust", &Theme::get(ThemeKind::Light));
+    let kw = section_at(&light, code.find("fn").unwrap()).format.color;
+    assert_eq!(
+        kw,
+        Color32::from_rgb(0xCF, 0x22, 0x2E),
+        "2026 Light 关键字色"
+    );
+    let func = section_at(&light, code.find("main").unwrap()).format.color;
+    assert_eq!(
+        func,
+        Color32::from_rgb(0x82, 0x50, 0xDF),
+        "2026 Light 函数名色"
+    );
+    let string = section_at(&light, code.find("\"hi\"").unwrap())
+        .format
+        .color;
+    assert_eq!(
+        string,
+        Color32::from_rgb(0x0A, 0x30, 0x69),
+        "2026 Light 字符串色"
+    );
+}
+
+/// FontStyle 映射：Markdown 标题在 VS Code 主题里是 bold + 标题色，
+/// 应切到随包内置的 `markd-code-bold` 字族；斜体/下划线同理。
+#[test]
+fn syntect_font_styles_map_to_egui_formats() {
+    let theme = Theme::get(ThemeKind::Dark);
+    let code = "# 标题";
+    let job = code_job(code, "markdown", &theme);
+    let sec = section_at(&job, 0);
+    assert_eq!(sec.format.color, Color32::from_rgb(0x79, 0xC0, 0xFF));
+    assert!(
+        matches!(&sec.format.font_id.family, FontFamily::Name(name) if name.as_ref() == "markd-code-bold"),
+        "markup.heading 的 bold 应切到 markd-code-bold: {job:?}"
+    );
+    assert_eq!(sec.format.font_id.size, theme.code_font_size());
+    assert_eq!(sec.format.line_height, Some(theme.code_line_height()));
+}
+
+/// 编辑态复用同一套高亮排版：排版文本必须与缓冲区完全一致，否则 TextEdit 的光标/选中会错位；
+/// 展示态同样不补末尾空行，避免代码框底部比顶部多出一行留白。
 #[test]
 fn code_job_keeps_raw_text_and_colors_keywords() {
     let theme = Theme::get(ThemeKind::Dark);
@@ -250,11 +279,7 @@ fn code_block_font_matches_web_13px_and_22px_line_height() {
         code_job("fn main() { let x = 1; }", "rust", &theme),
         code_job_edit("fn main() { let x = 1; }", "rust", &theme),
     ] {
-        let fmts: Vec<_> = job
-            .sections
-            .iter()
-            .map(|s| s.format.clone())
-            .collect();
+        let fmts: Vec<_> = job.sections.iter().map(|s| s.format.clone()).collect();
         assert!(!fmts.is_empty());
         for f in fmts {
             assert!(

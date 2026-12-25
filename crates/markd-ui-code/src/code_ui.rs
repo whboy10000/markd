@@ -7,11 +7,14 @@
 //! 收起功能栏后的右上角最小控制簇，306px 设置浮层与 296px 语言搜索浮层。
 
 use super::codeblock::*;
-use super::*;
+use crate::lang_icons::{chip_badge_style, paint_lang_badge, row_badge_style};
 use egui::{
-    Align, Align2, Color32, CursorIcon, FontFamily, FontId, Order, Pos2, Rect, StrokeKind,
-    UiBuilder, Vec2,
+    Align, Align2, Color32, CursorIcon, FontFamily, FontId, Order, Pos2, Rect, Sense, Stroke,
+    StrokeKind, UiBuilder, Vec2,
 };
+use markd_core::ast::CodeGroupItem;
+use markd_core::theme::Theme;
+use markd_ui_shared::Action;
 use std::collections::HashMap;
 
 pub const CODE_PREFS_ID: &str = "markd_code_prefs";
@@ -69,6 +72,8 @@ struct CodePopState {
     copy_until: HashMap<usize, f64>,
     /// 设置轻弹窗打开时刻（秒），用于 1:1 复刻网页的缩放 / 上移 / 淡入动画。
     set_open_at: Option<f64>,
+    /// 代码组新增分组后，下一帧把标签条滚到最右，露出新标签（网页 cbgCenterActiveTab）。
+    group_tab_end: std::collections::HashSet<usize>,
 }
 
 impl Default for CodePopState {
@@ -83,6 +88,7 @@ impl Default for CodePopState {
             lang_active: -1,
             copy_until: HashMap::new(),
             set_open_at: None,
+            group_tab_end: std::collections::HashSet::new(),
         }
     }
 }
@@ -254,6 +260,7 @@ enum Ic {
     FoldAll,
     ExpandAll,
     ListLines,
+    Group,
 }
 
 fn icon_pts(o: Pos2, s: f32, x: f32, y: f32) -> Pos2 {
@@ -472,6 +479,24 @@ fn paint_ic(p: &egui::Painter, rect: Rect, ic: Ic, color: Color32) {
             seg((5.0, 7.0), (19.0, 7.0));
             seg((5.0, 12.0), (14.0, 12.0));
             seg((5.0, 17.0), (11.0, 17.0));
+        }
+        Ic::Group => {
+            // 参考网页 CB_IC.group：三层叠放的菱形分组图标。
+            let pl = |v: &[(f32, f32)]| {
+                p.add(egui::Shape::line(
+                    v.iter().map(|(x, y)| pt(*x, *y)).collect(),
+                    st,
+                ))
+            };
+            pl(&[
+                (12.0, 3.2),
+                (3.4, 7.6),
+                (12.0, 12.0),
+                (20.6, 7.6),
+                (12.0, 3.2),
+            ]);
+            pl(&[(4.0, 12.0), (12.0, 16.1), (20.0, 12.0)]);
+            pl(&[(4.0, 16.4), (12.0, 20.5), (20.0, 16.4)]);
         }
     }
 }
@@ -825,7 +850,7 @@ pub fn code_bar(
         // 收起功能栏时仍允许点击空白处进入编辑。
         out.header_rect = full;
         save_pop(&ctx, &st);
-        show_popovers(
+        if let Some(l) = show_popovers(
             &ctx,
             theme,
             idx,
@@ -834,9 +859,13 @@ pub fn code_bar(
             folded,
             editable_lang,
             &prefs,
+            None,
             &mut st,
             actions,
-        );
+        ) {
+            out.new_lang = Some(l.clone());
+            actions.push(Action::SetLang(idx, l));
+        }
         return out;
     }
 
@@ -947,25 +976,15 @@ pub fn code_bar(
         Vec2::splat(22.0),
     );
     let ic_t = if open { 1.0 } else { lht };
-    p.rect_filled(
+    // 语言图标统一走 devicon 品牌 SVG（22px 徽标，底块保持中性让 logo 本身出彩）；
+    // 展开 / 悬停只加强底块描边与底色，不再把整块染成主题色。
+    paint_lang_badge(
+        &ctx,
+        &p,
         lang_ic,
-        egui::CornerRadius::same(7),
-        lerp(cp.a_soft, cp.a, ic_t),
-    );
-    if ic_t < 0.99 {
-        p.rect_stroke(
-            lang_ic,
-            egui::CornerRadius::same(7),
-            Stroke::new(1.0, c_alpha(cp.a, 0.18 * (1.0 - ic_t))),
-            StrokeKind::Inside,
-        );
-    }
-    p.text(
-        lang_ic.center(),
-        Align2::CENTER_CENTER,
-        &meta.ic,
-        bold(8.8),
-        lerp(cp.a, Color32::WHITE, ic_t),
+        &meta.id,
+        &meta.id,
+        chip_badge_style(cp.dark, open || ic_t > 0.5),
     );
     p.text(
         Pos2::new(lang_ic.right() + 7.0, mid_y),
@@ -1158,7 +1177,7 @@ pub fn code_bar(
     }
 
     save_pop(&ctx, &st);
-    show_popovers(
+    if let Some(l) = show_popovers(
         &ctx,
         theme,
         idx,
@@ -1167,9 +1186,13 @@ pub fn code_bar(
         folded,
         editable_lang,
         &prefs,
+        None,
         &mut st,
         actions,
-    );
+    ) {
+        out.new_lang = Some(l.clone());
+        actions.push(Action::SetLang(idx, l));
+    }
     // 浮层可能改动状态，写回以便下一帧一致。
     save_pop(&ctx, &st);
     out
@@ -1178,6 +1201,826 @@ pub fn code_bar(
 // ---------------------------------------------------------------------------
 // 浮层：设置 / 语言搜索
 // ---------------------------------------------------------------------------
+
+/// 代码组顶栏绘制结果：与 [`CodeBarOut`] 同口径，另带分组切换 / 增删标签。
+pub struct CodeGroupBarOut {
+    pub copied: bool,
+    pub new_lang: Option<String>,
+    pub fold_clicked: bool,
+    pub delete_clicked: bool,
+    pub header_rect: Rect,
+    pub header_clicked: bool,
+    pub switch_tab: Option<usize>,
+    pub add_tab: bool,
+    pub remove_tab: bool,
+}
+
+impl Default for CodeGroupBarOut {
+    fn default() -> Self {
+        Self {
+            copied: false,
+            new_lang: None,
+            fold_clicked: false,
+            delete_clicked: false,
+            header_rect: Rect::NOTHING,
+            header_clicked: false,
+            switch_tab: None,
+            add_tab: false,
+            remove_tab: false,
+        }
+    }
+}
+
+const G_ACT_H: f32 = 27.0;
+const G_ACT_ICON: f32 = 12.5;
+const G_ACT_FONT: f32 = 10.5;
+const G_ACT_GAP: f32 = 4.0;
+const G_ACT_PAD: f32 = 6.0;
+
+fn group_act_w(p: &egui::Painter, label: &str, pad: f32) -> f32 {
+    G_ACT_ICON + G_ACT_GAP + text_w(p, label, bold(G_ACT_FONT)) + pad * 2.0
+}
+
+/// 代码组 44px 顶栏里的小号操作按钮（网页 `.cb-ui.cbg .cb-act`：高 27 / 字号 10.5 / 圆角 8）。
+#[allow(clippy::too_many_arguments)]
+fn draw_group_act_btn(
+    ui: &mut egui::Ui,
+    p: &egui::Painter,
+    pal: &CP,
+    rect: Rect,
+    id: egui::Id,
+    label: Option<&str>,
+    icon: Ic,
+    success: bool,
+    danger: bool,
+    active: bool,
+) -> bool {
+    let resp = ui.interact(rect, id, Sense::click());
+    let ht = ui
+        .ctx()
+        .animate_bool_with_time(id.with("gh"), resp.hovered(), 0.16);
+    let down = resp.is_pointer_button_down_on();
+    let radius = egui::CornerRadius::same(8);
+    let (bg, border, fg) = if success {
+        (
+            pal.ok_soft,
+            Some(Stroke::new(1.0, c_alpha(pal.ok, 0.28))),
+            pal.ok,
+        )
+    } else if active {
+        (
+            pal.a_soft,
+            Some(Stroke::new(1.0, c_alpha(pal.a, 0.34))),
+            pal.a,
+        )
+    } else if ht > 0.001 || down {
+        let hover_bg = if danger { pal.danger_soft } else { pal.hover };
+        let fill = lerp(
+            Color32::TRANSPARENT,
+            hover_bg,
+            if down { ht.max(0.75) } else { ht },
+        );
+        let sc = if danger { pal.danger } else { pal.line };
+        let border = Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied(sc.r(), sc.g(), sc.b(), (sc.a() as f32 * ht) as u8),
+        );
+        let fg = if danger {
+            lerp(pal.soft, pal.danger, ht)
+        } else {
+            lerp(pal.soft, pal.ink, ht)
+        };
+        (fill, Some(border), fg)
+    } else {
+        (Color32::TRANSPARENT, None, pal.soft)
+    };
+    if bg != Color32::TRANSPARENT || border.is_some() {
+        p.rect_filled(rect, radius, bg);
+        if let Some(st) = border
+            && st.width > 0.0
+            && st.color.a() > 0
+        {
+            p.rect_stroke(rect, radius, st, StrokeKind::Inside);
+        }
+    }
+    if let Some(label) = label {
+        let font = bold(G_ACT_FONT);
+        let tw = text_w(p, label, font.clone());
+        let total = G_ACT_ICON + G_ACT_GAP + tw;
+        let start = rect.center().x - total * 0.5;
+        let icon_r = Rect::from_center_size(
+            Pos2::new(start + G_ACT_ICON * 0.5, rect.center().y),
+            Vec2::splat(G_ACT_ICON),
+        );
+        paint_ic(p, icon_r, icon, fg);
+        p.text(
+            Pos2::new(start + G_ACT_ICON + G_ACT_GAP, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font,
+            fg,
+        );
+    } else {
+        paint_ic(
+            p,
+            Rect::from_center_size(rect.center(), Vec2::splat(G_ACT_ICON)),
+            icon,
+            fg,
+        );
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// 代码组顶栏的 +/− 小按钮（网页 `.cbg-ops` 内 22×22 圆角 6）。
+#[allow(clippy::too_many_arguments)]
+fn draw_group_op(
+    ui: &mut egui::Ui,
+    p: &egui::Painter,
+    pal: &CP,
+    rect: Rect,
+    id: egui::Id,
+    plus: bool,
+    enabled: bool,
+) -> bool {
+    let resp = ui.interact(rect, id, Sense::click());
+    let ht = if enabled {
+        ui.ctx()
+            .animate_bool_with_time(id.with("gh"), resp.hovered(), 0.16)
+    } else {
+        0.0
+    };
+    let down = enabled && resp.is_pointer_button_down_on();
+    let accent = if plus { pal.a } else { pal.danger };
+    let hov_bg = if plus { pal.a_soft } else { pal.danger_soft };
+    let fill = lerp(
+        Color32::TRANSPARENT,
+        hov_bg,
+        if down { ht.max(0.8) } else { ht },
+    );
+    if fill != Color32::TRANSPARENT {
+        p.rect_filled(rect, egui::CornerRadius::same(6), fill);
+    }
+    let base = if enabled {
+        lerp(pal.soft, accent, ht)
+    } else {
+        with_alpha(pal.soft, 0.30)
+    };
+    p.text(
+        Pos2::new(rect.center().x, rect.center().y - 0.5),
+        Align2::CENTER_CENTER,
+        if plus { "+" } else { "−" },
+        bold(14.5),
+        base,
+    );
+    if enabled {
+        resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+    } else {
+        false
+    }
+}
+
+fn fit_label_width(p: &egui::Painter, text: &str, font: FontId, max_w: f32) -> String {
+    if text_w(p, text, font.clone()) <= max_w {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    for ch in text.chars() {
+        out.push(ch);
+        let trial = format!("{out}…");
+        if text_w(p, &trial, font.clone()) > max_w {
+            out.pop();
+            break;
+        }
+    }
+    out.push('…');
+    out
+}
+
+/// 画代码组顶部 44px 合并功能栏：左侧分组图标 + 横向分组标签，右侧 +/−、复制、删除、折叠、设置。
+///
+/// 1:1 对齐参考网页 `markdown-toolbar.html` 的 `.cb-ui.cbg .cbg-bar-ui`：
+/// - 激活标签同时充当语言选择器（尾部 chevron，点击开合与代码块共用的语言浮层）；
+/// - 标签名重复时自动追加出现序号（`Python 1` / `Python 2`）；
+/// - 标签区域可横向滚动，激活标签与新增标签自动居中 / 滚到末尾；
+/// - 其余按钮与设置浮层复用代码块同一套状态、动效与动作。
+#[allow(clippy::too_many_arguments)]
+pub fn code_group_bar(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    idx: usize,
+    items: &[CodeGroupItem],
+    active: usize,
+    code: &str,
+    folded: bool,
+    editable_lang: bool,
+    actions: &mut Vec<Action>,
+) -> CodeGroupBarOut {
+    let ctx = ui.ctx().clone();
+    let prefs = code_prefs(&ctx);
+    let dark = theme.kind.is_dark();
+    let cp = pal(dark);
+    let w = ui.available_width();
+    let mut out = CodeGroupBarOut::default();
+    let mut st = pop_state(&ctx);
+    let now = ctx.input(|i| i.time);
+    let active = active.min(items.len().saturating_sub(1));
+    let lang = items.get(active).map(|i| i.lang.as_str()).unwrap_or("");
+    let meta = lang_meta(lang);
+    let lines = code.lines().count().max(1);
+
+    // 网页代码组即使收起代码块功能栏，也保留一条 44px 的组顶栏（标签 + 最小控制簇）。
+    let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(w, 44.0), Sense::hover());
+    out.header_rect = bar_rect;
+    let p = ui.painter().clone();
+    let bar_r = egui::CornerRadius::same(12);
+    p.add(
+        egui::epaint::Shadow {
+            offset: [0, 1],
+            blur: 2,
+            spread: 0,
+            color: if dark {
+                Color32::from_rgba_unmultiplied(0, 0, 0, 70)
+            } else {
+                Color32::from_rgba_unmultiplied(20, 30, 60, 10)
+            },
+        }
+        .as_shape(bar_rect, 12.0),
+    );
+    p.rect_filled(bar_rect, bar_r, cp.card);
+    p.rect_stroke(
+        bar_rect,
+        bar_r,
+        Stroke::new(1.0, cp.line),
+        StrokeKind::Inside,
+    );
+    let mid_y = bar_rect.center().y;
+    let ctrl_top = mid_y - G_ACT_H * 0.5;
+    let bar_off = !prefs.show_toolbar;
+
+    // ---------- 右侧操作区几何 ----------
+    let fold_label = if folded { "展开" } else { "折叠" };
+    let copy_done = st.copy_until.get(&idx).is_some_and(|t| *t > now);
+    if copy_done {
+        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+    }
+    let (
+        set_r,
+        fold_r,
+        copy_r,
+        del_r,
+        ops_plus_r,
+        ops_minus_r,
+        mini_meta_r,
+        ops_rect,
+        sep_fold_x,
+        sep_ops_x,
+        tabs_right,
+    ) = if bar_off {
+        let set_r = Rect::from_min_size(
+            Pos2::new(bar_rect.right() - 12.0 - 26.0, mid_y - 13.0),
+            Vec2::new(26.0, 26.0),
+        );
+        let fold_w = group_act_w(&p, &fold_label, 7.0);
+        let fold_r = Rect::from_min_size(
+            Pos2::new(set_r.left() - 2.0 - fold_w, mid_y - 13.0),
+            Vec2::new(fold_w, 26.0),
+        );
+        let mini = format!("{} · {} 行", meta.name, lines);
+        let mw = 6.0 + 6.0 + text_w(&p, &mini, bold(10.5)) + 3.0;
+        let mini_meta_r = Rect::from_min_size(
+            Pos2::new(fold_r.left() - 2.0 - mw, mid_y - 14.0),
+            Vec2::new(mw, 28.0),
+        );
+        let tabs_right = mini_meta_r.left() - 6.0;
+        (
+            set_r,
+            fold_r,
+            Rect::NOTHING,
+            Rect::NOTHING,
+            Rect::NOTHING,
+            Rect::NOTHING,
+            mini_meta_r,
+            Rect::NOTHING,
+            0.0,
+            0.0,
+            tabs_right,
+        )
+    } else {
+        let mut rx = bar_rect.right() - 5.0;
+        let set_r = Rect::from_min_size(Pos2::new(rx - 26.0, ctrl_top), Vec2::new(26.0, G_ACT_H));
+        rx = set_r.left() - 1.0;
+        let fold_w = group_act_w(&p, &fold_label, G_ACT_PAD);
+        let fold_r =
+            Rect::from_min_size(Pos2::new(rx - fold_w, ctrl_top), Vec2::new(fold_w, G_ACT_H));
+        rx = fold_r.left() - 3.0;
+        let sep_fold_x = rx;
+        rx -= 1.0 + 3.0;
+        let del_w = group_act_w(&p, "删除", G_ACT_PAD);
+        let del_r = Rect::from_min_size(Pos2::new(rx - del_w, ctrl_top), Vec2::new(del_w, G_ACT_H));
+        rx = del_r.left() - 1.0;
+        let copy_w = group_act_w(&p, "已复制", G_ACT_PAD);
+        let copy_r =
+            Rect::from_min_size(Pos2::new(rx - copy_w, ctrl_top), Vec2::new(copy_w, G_ACT_H));
+        rx = copy_r.left() - 1.0;
+        // cb-bar-ui：左侧分隔线（::before）+ 10px 内距，把 +/− 胶囊放在复制前。
+        let ops_r = rx - 6.0;
+        let ops_l = ops_r - 50.0;
+        let ops_rect = Rect::from_min_size(Pos2::new(ops_l, mid_y - 14.0), Vec2::new(50.0, 28.0));
+        let ops_plus_r =
+            Rect::from_min_size(Pos2::new(ops_l + 2.0, mid_y - 11.0), Vec2::splat(22.0));
+        let ops_minus_r =
+            Rect::from_min_size(Pos2::new(ops_l + 26.0, mid_y - 11.0), Vec2::splat(22.0));
+        let sep_ops_x = ops_l - 8.0;
+        let tabs_right = sep_ops_x - 5.0;
+        (
+            set_r,
+            fold_r,
+            copy_r,
+            del_r,
+            ops_plus_r,
+            ops_minus_r,
+            Rect::NOTHING,
+            ops_rect,
+            sep_fold_x,
+            sep_ops_x,
+            tabs_right,
+        )
+    };
+
+    // ---------- 左侧分组图标 ----------
+    let lead = Rect::from_min_size(
+        Pos2::new(bar_rect.left() + 6.0, mid_y - 12.0),
+        Vec2::splat(24.0),
+    );
+    p.rect_filled(lead, egui::CornerRadius::same(8), cp.a_soft);
+    p.rect_stroke(
+        lead,
+        egui::CornerRadius::same(8),
+        Stroke::new(1.0, c_alpha(cp.a, 0.18)),
+        StrokeKind::Inside,
+    );
+    paint_ic(
+        &p,
+        Rect::from_center_size(lead.center(), Vec2::splat(13.5)),
+        Ic::Group,
+        cp.a,
+    );
+    hover_tip(ui, lead, format!("代码组 · {} 个分组", items.len().max(1)));
+
+    // ---------- 分组标签（横向可滚动） ----------
+    let tabs_left = lead.right() + 4.0;
+    let tabs_rect = Rect::from_min_max(
+        Pos2::new(tabs_left, mid_y - 14.0),
+        Pos2::new(tabs_right.max(tabs_left + 8.0), mid_y + 14.0),
+    );
+    let mut name_total: HashMap<String, usize> = HashMap::new();
+    for it in items {
+        *name_total.entry(lang_meta(&it.lang).name).or_insert(0) += 1;
+    }
+    let mut name_seen: HashMap<String, usize> = HashMap::new();
+    let tab_font = bold(11.0);
+    let chev_open = st.lang_for == Some(idx);
+    let mut clicked_tab: Option<(usize, Rect, bool)> = None;
+    if !items.is_empty() {
+        ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(tabs_rect)
+                .layout(egui::Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.set_clip_rect(tabs_rect);
+                let mut sa = egui::ScrollArea::horizontal()
+                    .id_salt(("cbg_tabs", idx))
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+                if st.group_tab_end.remove(&idx) {
+                    sa = sa.horizontal_scroll_offset(1e6);
+                }
+                sa.show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        ui.set_min_height(28.0);
+                        for (i, it) in items.iter().enumerate() {
+                            let lm = lang_meta(&it.lang);
+                            let total = *name_total.get(&lm.name).unwrap_or(&1);
+                            let seen = name_seen.entry(lm.name.clone()).or_insert(0);
+                            *seen += 1;
+                            let label = if total > 1 {
+                                format!("{} {}", lm.name, *seen)
+                            } else {
+                                lm.name.clone()
+                            };
+                            let on = i == active;
+                            let shown = fit_label_width(&p, &label, tab_font.clone(), 112.0);
+                            let name_w = text_w(&p, &shown, tab_font.clone());
+                            let gap = if on { 4.0 } else { 5.0 };
+                            let tab_w = if on {
+                                5.0 + 18.0 + gap + name_w + gap + 12.0 + 6.0
+                            } else {
+                                5.0 + 18.0 + gap + name_w + 9.0
+                            };
+                            let (tab_r, _) =
+                                ui.allocate_exact_size(Vec2::new(tab_w, 26.0), Sense::hover());
+                            let tab_id = ui.make_persistent_id(("cbg_tab", idx, i));
+                            let resp = ui.interact(tab_r, tab_id, Sense::click());
+                            let ht =
+                                ctx.animate_bool_with_time(tab_id.with("h"), resp.hovered(), 0.18);
+                            let down = resp.is_pointer_button_down_on();
+                            let dr = if down { tab_r.shrink(0.6) } else { tab_r };
+                            let radius = egui::CornerRadius::same(8);
+                            if on {
+                                // 激活态：主题浅底 + 主题描边 + 柔和投影；语言浮层打开时再加深。
+                                let shadow = dr
+                                    .translate(Vec2::new(0.0, 1.5))
+                                    .shrink2(Vec2::new(1.0, 0.0));
+                                p.rect_filled(
+                                    shadow,
+                                    radius,
+                                    c_alpha(cp.a, if dark { 0.10 } else { 0.08 }),
+                                );
+                                let fill = if chev_open {
+                                    lerp(cp.a_soft, c_alpha(cp.a, 0.24), 0.45)
+                                } else {
+                                    cp.a_soft
+                                };
+                                p.rect_filled(dr, radius, fill);
+                                p.rect_stroke(
+                                    dr,
+                                    radius,
+                                    Stroke::new(
+                                        1.0,
+                                        c_alpha(cp.a, if chev_open { 0.48 } else { 0.30 }),
+                                    ),
+                                    StrokeKind::Inside,
+                                );
+                            } else if ht > 0.001 || down {
+                                p.rect_filled(
+                                    dr,
+                                    radius,
+                                    lerp(
+                                        Color32::TRANSPARENT,
+                                        cp.hover,
+                                        if down { ht.max(0.75) } else { ht },
+                                    ),
+                                );
+                            }
+                            let mut x = dr.left() + 5.0;
+                            let ic_r = Rect::from_min_size(
+                                Pos2::new(x, dr.center().y - 9.0),
+                                Vec2::splat(18.0),
+                            );
+                            paint_lang_badge(
+                                &ctx,
+                                &p,
+                                ic_r,
+                                &lm.id,
+                                &lm.id,
+                                chip_badge_style(cp.dark, on || ht > 0.45),
+                            );
+                            x = ic_r.right() + gap;
+                            let fg = if on {
+                                cp.ink
+                            } else {
+                                lerp(cp.soft, cp.ink, ht)
+                            };
+                            p.text(
+                                Pos2::new(x, dr.center().y),
+                                Align2::LEFT_CENTER,
+                                &shown,
+                                tab_font.clone(),
+                                fg,
+                            );
+                            if on {
+                                let chev_c = Pos2::new(
+                                    x + name_w + gap + 6.0,
+                                    dr.center().y + if ht > 0.5 { 0.5 } else { 0.0 },
+                                );
+                                let chev_r = Rect::from_center_size(chev_c, Vec2::splat(11.0));
+                                let chev_col =
+                                    with_alpha(fg, if chev_open { 1.0 } else { 0.54 + 0.3 * ht });
+                                if chev_open {
+                                    // 展开时箭头旋转 180°，指向浮层。
+                                    let s = 11.0 / 24.0;
+                                    let o = Pos2::new(chev_c.x - 12.0 * s, chev_c.y - 12.0 * s);
+                                    let pt =
+                                        |xx: f32, yy: f32| Pos2::new(o.x + xx * s, o.y + yy * s);
+                                    p.add(egui::Shape::line(
+                                        vec![pt(6.0, 15.0), pt(12.0, 9.0), pt(18.0, 15.0)],
+                                        Stroke::new((2.0 * s).max(1.0), chev_col),
+                                    ));
+                                } else {
+                                    paint_ic(&p, chev_r, Ic::Chev, chev_col);
+                                }
+                            }
+                            let tlines = it.code.lines().count().max(1);
+                            let tip = format!(
+                                "{label} · {tlines} 行 · 分组 {} / {} · {}",
+                                i + 1,
+                                items.len(),
+                                if on {
+                                    if editable_lang {
+                                        "点击切换语言"
+                                    } else {
+                                        "当前分组"
+                                    }
+                                } else {
+                                    "点击切换到此分组"
+                                }
+                            );
+                            hover_tip(ui, tab_r, tip);
+                            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                clicked_tab = Some((i, tab_r, on));
+                            }
+                            if on {
+                                trace_lang_button(tab_r, chev_open, false);
+                                if chev_open {
+                                    st.lang_anchor = tab_r;
+                                }
+                            }
+                        }
+                    });
+                });
+            },
+        );
+    }
+    if let Some((i, tab_r, on)) = clicked_tab {
+        out.header_clicked = true;
+        if on {
+            if editable_lang {
+                if st.lang_for == Some(idx) {
+                    close_lang(&mut st);
+                } else {
+                    close_set(&mut st);
+                    st.lang_for = Some(idx);
+                    st.lang_query.clear();
+                    st.lang_focus = true;
+                    st.lang_active = -1;
+                    st.lang_anchor = tab_r;
+                }
+            }
+        } else {
+            close_lang(&mut st);
+            close_set(&mut st);
+            out.switch_tab = Some(i);
+        }
+    }
+
+    // 代码组标签与代码块语言按钮共用 trace：点击激活标签时也记一条。
+    if let Some((i, ..)) = clicked_tab
+        && i == active
+        && editable_lang
+    {
+        trace_lang_button(st.lang_anchor, st.lang_for == Some(idx), true);
+    }
+
+    // ---------- 右侧：+ / − 分组胶囊（收起功能栏时隐藏） ----------
+    if !bar_off && ops_rect != Rect::NOTHING {
+        let radius = egui::CornerRadius::same(9);
+        p.rect_filled(ops_rect, radius, cp.pill);
+        p.rect_stroke(
+            ops_rect,
+            radius,
+            Stroke::new(1.0, cp.pill_line),
+            StrokeKind::Inside,
+        );
+        let add = draw_group_op(
+            ui,
+            &p,
+            &cp,
+            ops_plus_r,
+            ui.make_persistent_id(("cbg_plus", idx)),
+            true,
+            true,
+        );
+        let can_remove = items.len() > 1;
+        let remove = draw_group_op(
+            ui,
+            &p,
+            &cp,
+            ops_minus_r,
+            ui.make_persistent_id(("cbg_minus", idx)),
+            false,
+            can_remove,
+        );
+        hover_tip(ui, ops_plus_r, "新增分组（同一代码组可放不同语言版本）");
+        hover_tip(
+            ui,
+            ops_minus_r,
+            if can_remove {
+                "移除当前分组"
+            } else {
+                "至少保留 1 个分组"
+            },
+        );
+        if add {
+            out.header_clicked = true;
+            out.add_tab = true;
+            st.group_tab_end.insert(idx);
+            close_lang(&mut st);
+            close_set(&mut st);
+        }
+        if remove {
+            out.header_clicked = true;
+            out.remove_tab = true;
+            close_lang(&mut st);
+            close_set(&mut st);
+        }
+    }
+
+    // 顶栏内分隔线：+/- 胶囊左侧一条；折叠按钮左侧一条（收起功能栏时不画）。
+    let draw_vsep = |x: f32| {
+        p.line_segment(
+            [Pos2::new(x, mid_y - 9.0), Pos2::new(x, mid_y + 9.0)],
+            Stroke::new(1.0, with_alpha(cp.line_strong, 0.62)),
+        );
+    };
+    if !bar_off {
+        draw_vsep(sep_ops_x);
+        draw_vsep(sep_fold_x);
+    }
+
+    // ---------- 右侧操作按钮 ----------
+    let copy_label = if copy_done { "已复制" } else { "复制" };
+    let del_label = if bar_off { None } else { Some("删除") };
+    if !bar_off {
+        if draw_group_act_btn(
+            ui,
+            &p,
+            &cp,
+            set_r,
+            ui.make_persistent_id(("cbg", idx, "set")),
+            None,
+            Ic::Gear,
+            false,
+            false,
+            st.set_for == Some(idx),
+        ) {
+            out.header_clicked = true;
+            if st.set_for == Some(idx) {
+                close_set(&mut st);
+            } else {
+                close_lang(&mut st);
+                st.set_for = Some(idx);
+                st.set_anchor = set_r;
+                st.set_open_at = Some(ui.input(|i| i.time));
+            }
+        }
+        if st.set_for == Some(idx) {
+            st.set_anchor = set_r;
+        }
+        if draw_group_act_btn(
+            ui,
+            &p,
+            &cp,
+            fold_r,
+            ui.make_persistent_id(("cbg", idx, "fold")),
+            Some(fold_label),
+            Ic::Fold,
+            false,
+            false,
+            false,
+        ) {
+            out.fold_clicked = true;
+            out.header_clicked = true;
+            actions.push(Action::FoldToggle(idx));
+        }
+        if draw_group_act_btn(
+            ui,
+            &p,
+            &cp,
+            del_r,
+            ui.make_persistent_id(("cbg", idx, "del")),
+            del_label,
+            Ic::Trash,
+            false,
+            true,
+            false,
+        ) {
+            out.delete_clicked = true;
+            out.header_clicked = true;
+            actions.push(Action::AskDeleteBlock(idx));
+        }
+        if draw_group_act_btn(
+            ui,
+            &p,
+            &cp,
+            copy_r,
+            ui.make_persistent_id(("cbg", idx, "copy")),
+            Some(copy_label),
+            if copy_done { Ic::Check } else { Ic::Copy },
+            copy_done,
+            false,
+            false,
+        ) {
+            out.header_clicked = true;
+            if code.is_empty() {
+                actions.push(Action::Notify("当前分组是空的".to_string()));
+            } else {
+                out.copied = true;
+                st.copy_until.insert(idx, now + 1.45);
+                ctx.request_repaint_after(std::time::Duration::from_millis(1500));
+            }
+        }
+        hover_tip(ui, copy_r, "复制当前分组代码");
+        hover_tip(ui, del_r, "删除代码组");
+        hover_tip(
+            ui,
+            fold_r,
+            if folded {
+                "展开代码组"
+            } else {
+                "折叠代码组"
+            },
+        );
+        hover_tip(ui, set_r, "代码组设置");
+    } else {
+        // 收起功能栏：仅保留最小控制簇（语言行数 + 折叠 + 设置），标签仍在左侧。
+        let _ = mini_meta_r;
+        p.circle_filled(Pos2::new(mini_meta_r.left() + 3.0, mid_y), 3.0, cp.a);
+        p.circle_stroke(
+            Pos2::new(mini_meta_r.left() + 3.0, mid_y),
+            5.0,
+            Stroke::new(1.5, cp.a_soft),
+        );
+        p.text(
+            Pos2::new(mini_meta_r.left() + 12.0, mid_y),
+            Align2::LEFT_CENTER,
+            format!("{} · {} 行", meta.name, lines),
+            bold(10.5),
+            cp.muted,
+        );
+        if draw_group_act_btn(
+            ui,
+            &p,
+            &cp,
+            set_r,
+            ui.make_persistent_id(("cbg", idx, "mini_set")),
+            None,
+            Ic::Gear,
+            false,
+            false,
+            st.set_for == Some(idx),
+        ) {
+            out.header_clicked = true;
+            if st.set_for == Some(idx) {
+                close_set(&mut st);
+            } else {
+                close_lang(&mut st);
+                st.set_for = Some(idx);
+                st.set_anchor = set_r;
+                st.set_open_at = Some(ui.input(|i| i.time));
+            }
+        }
+        if st.set_for == Some(idx) {
+            st.set_anchor = set_r;
+        }
+        if draw_group_act_btn(
+            ui,
+            &p,
+            &cp,
+            fold_r,
+            ui.make_persistent_id(("cbg", idx, "mini_fold")),
+            Some(fold_label),
+            Ic::Fold,
+            false,
+            false,
+            false,
+        ) {
+            out.fold_clicked = true;
+            out.header_clicked = true;
+            actions.push(Action::FoldToggle(idx));
+        }
+        hover_tip(ui, set_r, "代码组设置");
+        hover_tip(
+            ui,
+            fold_r,
+            if folded {
+                "展开代码组"
+            } else {
+                "折叠代码组"
+            },
+        );
+    }
+
+    save_pop(&ctx, &st);
+    if let Some(l) = show_popovers(
+        &ctx,
+        theme,
+        idx,
+        lang,
+        code,
+        folded,
+        editable_lang,
+        &prefs,
+        Some((active, items.len())),
+        &mut st,
+        actions,
+    ) {
+        out.new_lang = Some(l);
+        out.header_clicked = true;
+    }
+    save_pop(&ctx, &st);
+    out
+}
 
 #[allow(clippy::too_many_arguments)]
 fn show_popovers(
@@ -1189,15 +2032,20 @@ fn show_popovers(
     folded: bool,
     editable_lang: bool,
     prefs: &CodePrefs,
+    group_info: Option<(usize, usize)>,
     st: &mut CodePopState,
     actions: &mut Vec<Action>,
-) {
+) -> Option<String> {
+    let mut picked = None;
     if st.lang_for == Some(idx) && editable_lang {
-        show_lang_popover(ctx, theme, idx, lang, st, actions);
+        picked = show_lang_popover(ctx, theme, idx, lang, st);
     }
     if st.set_for == Some(idx) {
-        show_set_popover(ctx, theme, idx, lang, code, folded, prefs, st, actions);
+        show_set_popover(
+            ctx, theme, idx, lang, code, folded, prefs, group_info, st, actions,
+        );
     }
+    picked
 }
 
 /// 计算浮层位置；返回 `(位置, 是否默认向下展开)`。
@@ -1327,6 +2175,7 @@ fn show_set_popover(
     code: &str,
     folded: bool,
     prefs: &CodePrefs,
+    group_info: Option<(usize, usize)>,
     st: &mut CodePopState,
     actions: &mut Vec<Action>,
 ) {
@@ -1380,11 +2229,7 @@ fn show_set_popover(
             "显示行号，左侧可标记断点。",
             prefs.show_line_numbers,
         ),
-        (
-            "自动换行",
-            "长行自动折行，打印不截断。",
-            prefs.wrap,
-        ),
+        ("自动换行", "长行自动折行，打印不截断。", prefs.wrap),
     ];
     // 左右 padding 1px，右侧 36px 开关 + 10px 间距。
     let desc_w = INNER - 2.0 - 36.0 - 10.0;
@@ -1472,16 +2317,31 @@ fn show_set_popover(
                 p.text(
                     t(40.0, 0.0),
                     Align2::LEFT_TOP,
-                    "代码块设置",
+                    if group_info.is_some() {
+                        "代码组设置"
+                    } else {
+                        "代码块设置"
+                    },
                     title_font.clone(),
                     cp.ink,
                 );
-                let sub = format!(
-                    "{} · {} 行{}",
-                    meta.name,
-                    lines,
-                    if folded { " · 已折叠" } else { "" }
-                );
+                let sub = if let Some((active, total)) = group_info {
+                    format!(
+                        "{} · 分组 {} / {} · {} 行{}",
+                        meta.name,
+                        active.min(total.saturating_sub(1)) + 1,
+                        total.max(1),
+                        lines,
+                        if folded { " · 已折叠" } else { "" }
+                    )
+                } else {
+                    format!(
+                        "{} · {} 行{}",
+                        meta.name,
+                        lines,
+                        if folded { " · 已折叠" } else { "" }
+                    )
+                };
                 p.text(
                     t(40.0, title_h + 3.0),
                     Align2::LEFT_TOP,
@@ -1528,11 +2388,7 @@ fn show_set_popover(
                         cp.ink,
                     );
                     let dg = desc_galleys[i].clone();
-                    p.galley(
-                        t(1.0, content_top + row_t_h + ROW_DESC_GAP),
-                        dg,
-                        cp.muted,
-                    );
+                    p.galley(t(1.0, content_top + row_t_h + ROW_DESC_GAP), dg, cp.muted);
                     let content_h = row_t_h + ROW_DESC_GAP + desc_galleys[i].size().y;
                     let sw_r = Rect::from_min_size(
                         t(INNER - 1.0 - 36.0, content_top + (content_h - 21.0) * 0.5),
@@ -1867,8 +2723,7 @@ fn show_lang_popover(
     idx: usize,
     lang: &str,
     st: &mut CodePopState,
-    actions: &mut Vec<Action>,
-) {
+) -> Option<String> {
     let cp = pal(theme.kind.is_dark());
     let screen = ctx.content_rect();
     let w = 296.0;
@@ -2091,12 +2946,11 @@ fn show_lang_popover(
                         c_alpha(cp.muted, 0.72),
                     );
                     body_h += 26.0;
-                    // chips 自动换行（最多 5 个）
+                    // chips 自动换行（最多 5 个）：坐标必须相对当前 ui（sect），不能用屏幕绝对 Y。
                     if !recent.is_empty() {
                         let mut cx = 4.0;
                         let mut rows = 1.0;
-                        let (wrap_r, _) = ui.allocate_exact_size(Vec2::new(w, 0.0), Sense::hover());
-                        let _ = wrap_r;
+                        let base = Pos2::new(sect.left(), sect.bottom() + 2.0);
                         let mut chip_rects: Vec<(Rect, String, String)> = Vec::new();
                         for id in &recent {
                             let lm = lang_meta(id);
@@ -2106,17 +2960,14 @@ fn show_lang_popover(
                                 rows += 1.0;
                             }
                             let r = Rect::from_min_size(
-                                Pos2::new(
-                                    pos.x + 10.0 + cx,
-                                    43.0 + 26.0 + (rows - 1.0) * 33.0 + 2.0,
-                                ),
+                                Pos2::new(base.x + cx, base.y + (rows - 1.0) * 33.0),
                                 Vec2::new(cw, 28.0),
                             );
                             chip_rects.push((r, id.clone(), lm.name.to_string()));
                             cx += cw + 5.0;
                         }
                         let chips_h = rows * 33.0 + 4.0;
-                        // 占位（chips 用绝对坐标画）
+                        // 占位（chips 用上面算好的绝对坐标画）
                         ui.allocate_exact_size(Vec2::new(w, chips_h), Sense::hover());
                         for (i, (r, id, name)) in chip_rects.iter().enumerate() {
                             let active = st.lang_active == i as i32;
@@ -2148,13 +2999,13 @@ fn show_lang_popover(
                             let ic_r =
                                 Rect::from_min_size(r.min + Vec2::new(5.0, 4.0), Vec2::splat(20.0));
                             let lm = lang_meta(id);
-                            p.rect_filled(ic_r, egui::CornerRadius::same(6), cp.a_soft);
-                            p.text(
-                                ic_r.center(),
-                                Align2::CENTER_CENTER,
-                                &lm.ic,
-                                bold(8.0),
-                                cp.a,
+                            paint_lang_badge(
+                                ctx,
+                                &p,
+                                ic_r,
+                                id,
+                                &lm.id,
+                                chip_badge_style(cp.dark, active || ht > 0.5),
                             );
                             p.text(
                                 Pos2::new(ic_r.right() + 5.0, r.center().y),
@@ -2380,16 +3231,19 @@ fn show_lang_popover(
     if outside_click(ctx, area.response.rect, anchor) {
         close = true;
     }
-    if let Some(id) = picked {
-        actions.push(Action::SetLang(idx, id));
+    let picked = if let Some(id) = picked {
         close = true;
-    }
+        Some(id)
+    } else {
+        None
+    };
     if close {
         close_lang(st);
         ctx.request_repaint();
     } else if st.lang_focus {
         ctx.request_repaint();
     }
+    picked
 }
 
 fn lang_option_row(
@@ -2409,25 +3263,22 @@ fn lang_option_row(
         ui.make_persistent_id(("cb_lang_opt", salt)),
         Sense::click(),
     );
-    let p = ui.painter();
+    let p: &egui::Painter = ui.painter();
     if cur {
         p.rect_filled(r, egui::CornerRadius::same(9), cp.a_soft);
     } else if active || resp.hovered() {
         p.rect_filled(r, egui::CornerRadius::same(9), cp.hover);
     }
     let ic_r = Rect::from_min_size(r.min + Vec2::new(6.0, 6.0), Vec2::splat(22.0));
-    if resp.hovered() || cur {
-        p.rect_filled(ic_r, egui::CornerRadius::same(7), c_alpha(cp.a, 0.14));
-    } else {
-        p.rect_filled(ic_r, egui::CornerRadius::same(7), cp.a_soft);
-    }
-    p.rect_stroke(
+    let _ = ic; // 旧的两字母缩写仅保留字段兼容，实际绘制走 devicon 图标。
+    paint_lang_badge(
+        ui.ctx(),
+        p,
         ic_r,
-        egui::CornerRadius::same(7),
-        Stroke::new(1.0, c_alpha(cp.a, 0.16)),
-        StrokeKind::Inside,
+        id,
+        id,
+        row_badge_style(cp.dark, cur || active || resp.hovered()),
     );
-    p.text(ic_r.center(), Align2::CENTER_CENTER, ic, bold(8.5), cp.a);
     p.text(
         Pos2::new(ic_r.right() + 8.0, r.center().y),
         Align2::LEFT_CENTER,

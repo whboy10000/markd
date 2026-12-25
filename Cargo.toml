@@ -37,6 +37,12 @@ muda = "0.21.2"
 # macOS 上查询显示器物理毫米数（CGDisplayScreenSize），用于「物理厘米」级 UI 尺寸换算。
 core-graphics = "0.23.2"
 regex = "1.12.4"
+# 语法高亮引擎：与 VS Code 共用同一套 TextMate 语法 + Oniguruma 正则后端
+# （fancy-regex 不支持部分语法里的子程序调用 `(?1)`，遇到会直接 panic），
+# 实现集中在 `crates/markd-ui-code/src/syntax.rs`。
+syntect = { version = "5.3.0", default-features = false, features = ["default-onig"] }
+# 把 VS Code 的 color-theme JSON 转成 syntect Theme。
+vscode-theme-syntect = "0.1.1"
 memmap2 = "0.9.5"
 winresource = "0.1.27"
 rfd = "0.18.0"
@@ -84,6 +90,7 @@ markd-platform = { path = "crates/markd-platform" }
 markd-ui = { path = "crates/markd-ui" }
 markd-ui-architecture = { path = "crates/markd-ui-architecture" }
 markd-ui-chart = { path = "crates/markd-ui-chart" }
+markd-ui-code = { path = "crates/markd-ui-code" }
 markd-ui-clipboard = { path = "crates/markd-ui-clipboard" }
 markd-ui-gitgraph = { path = "crates/markd-ui-gitgraph" }
 markd-ui-editor = { path = "crates/markd-ui-editor" }

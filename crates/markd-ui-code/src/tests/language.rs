@@ -1,27 +1,104 @@
 use super::*;
 
-/// 下拉表与核心高亮表不能脱节：别名必须与规范名解析出同一个配色族、
-/// 同一套注释语法、同一张关键字表。漏在核心表里的别名会在这里一次性全列出来。
+/// 下拉表与 syntect 语法解析不能脱节：每个别名都必须归一到规范 id，
+/// 并和规范 id 落到同一套 TextMate 语法（`flutter`/`dart`、`c++`/`cpp` 等）。
 #[test]
 fn language_aliases_resolve_like_their_id() {
     let mut bad: Vec<String> = Vec::new();
     for o in LANGUAGE_OPTIONS {
+        let canonical = canonical_language(o.id);
+        if canonical != Some(o.id) {
+            bad.push(format!("规范 id `{}` 无法归一（得到 {canonical:?}）", o.id));
+        }
         for a in o.aliases {
-            let mut check = |what: &str, same: bool| {
-                if !same {
-                    bad.push(format!("{a} → {} 的 {what}不一致", o.id));
-                }
-            };
-            check("配色族", lang_family(a) == lang_family(o.id));
-            check("行注释", line_comments_for(a) == line_comments_for(o.id));
-            check("块注释", block_comment_for(a) == block_comment_for(o.id));
-            check("关键字表", keywords_for(a) == keywords_for(o.id));
+            if canonical_language(a) != Some(o.id) {
+                bad.push(format!(
+                    "别名 `{a}` 应归一到 `{}`，实际 {:?}",
+                    o.id,
+                    canonical_language(a)
+                ));
+            }
+            if resolved_syntax_name(a) != resolved_syntax_name(o.id) {
+                bad.push(format!(
+                    "别名 `{a}` → `{}` 的语法不一致：`{}` vs `{}`",
+                    o.id,
+                    resolved_syntax_name(a),
+                    resolved_syntax_name(o.id)
+                ));
+            }
         }
     }
     assert!(
         bad.is_empty(),
-        "这些别名没进核心表（theme::lang_family / line_comments_for / block_comment_for / render::syntax::keywords_for）：\n{}",
+        "语言别名与 syntect 语法解析不一致：\n{}",
         bad.join("\n")
+    );
+}
+
+/// 主流语言必须解析到预期的 TextMate 语法，而不是全部掉回 Plain Text。
+#[test]
+fn language_options_map_to_expected_syntect_syntaxes() {
+    let cases: &[(&str, &str)] = &[
+        ("", "Plain Text"),
+        ("text", "Plain Text"),
+        ("rust", "Rust"),
+        ("rs", "Rust"),
+        ("python", "Python"),
+        ("py", "Python"),
+        ("cpp", "C++"),
+        ("c++", "C++"),
+        ("csharp", "C#"),
+        ("c#", "C#"),
+        ("javascript", "JavaScript (Babel)"),
+        ("js", "JavaScript (Babel)"),
+        ("jsx", "JavaScript (Babel)"),
+        ("typescript", "TypeScript"),
+        ("ts", "TypeScript"),
+        ("tsx", "TypeScriptReact"),
+        ("vue", "Vue Component"),
+        ("svelte", "Svelte"),
+        ("dart", "Dart"),
+        ("flutter", "Dart"),
+        ("yaml", "YAML"),
+        ("k8s", "YAML"),
+        ("toml", "TOML"),
+        ("dockerfile", "Dockerfile"),
+        ("docker", "Dockerfile"),
+        ("makefile", "Makefile"),
+        ("cmake", "CMake"),
+        ("bash", "Bourne Again Shell (bash)"),
+        ("zsh", "Bourne Again Shell (bash)"),
+        ("shell", "Bourne Again Shell (bash)"),
+        ("sql", "SQL"),
+        ("mysql", "SQL"),
+        ("html", "HTML"),
+        ("css", "CSS"),
+        ("scss", "SCSS"),
+        ("sass", "Sass"),
+        ("markdown", "Markdown"),
+        ("latex", "LaTeX"),
+        ("rust title=\"demo\"", "Rust"),
+        ("  Rust  ", "Rust"),
+        ("不存在的语言", "Plain Text"),
+    ];
+    for &(lang, want) in cases {
+        assert_eq!(resolved_syntax_name(lang), want, "`{lang}` 应解析到 {want}");
+    }
+    // 常见语言不应大面积退回纯文本：抽查表中规范 id 的命中率。
+    let mut resolved = 0usize;
+    let mut total = 0usize;
+    for o in LANGUAGE_OPTIONS {
+        if o.id.is_empty() || o.id == "text" || o.id == "plaintext" {
+            continue;
+        }
+        total += 1;
+        if resolved_syntax_name(o.id) != "Plain Text" {
+            resolved += 1;
+        }
+    }
+    assert!(
+        resolved * 100 / total >= 55,
+        "规范语言里只有 {resolved}/{total} 命中 TextMate 语法，覆盖过低"
     );
 }
 

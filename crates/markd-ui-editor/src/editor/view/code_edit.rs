@@ -94,34 +94,43 @@ where
             } else {
                 base_w
             };
-            te.font(egui::FontId::new(theme.code_font_size(), egui::FontFamily::Monospace))
-                .text_color(theme.text)
-                .layouter(code_layouter)
-                .desired_width(w)
-                .frame(egui::Frame::NONE)
-                // 正文紧贴代码面板左侧边框，不再叠加 TextEdit 默认内边距。
-                .margin(egui::Margin::ZERO)
+            te.font(egui::FontId::new(
+                theme.code_font_size(),
+                egui::FontFamily::Monospace,
+            ))
+            .text_color(theme.text)
+            .layouter(code_layouter)
+            .desired_width(w)
+            .frame(egui::Frame::NONE)
+            // 正文紧贴代码面板左侧边框，不再叠加 TextEdit 默认内边距。
+            .margin(egui::Margin::ZERO)
         }
         EditKind::FrontMatter => te
-            .font(egui::FontId::new(theme.code_font_size(), egui::FontFamily::Monospace))
+            .font(egui::FontId::new(
+                theme.code_font_size(),
+                egui::FontFamily::Monospace,
+            ))
             .text_color(theme.text)
             .layouter(code_layouter)
             .desired_width((page_w - 24.0).max(80.0))
             .frame(egui::Frame::NONE)
             .margin(egui::Margin::ZERO),
         EditKind::CodeGroup { .. } => {
-            let base_w = (page_w - 24.0).max(80.0);
+            let base_w = (page_w - 24.0 - if show_ln { 58.0 } else { 0.0 }).max(80.0);
             let w = if code_no_wrap && code_content_w > base_w {
                 code_content_w + 8.0
             } else {
                 base_w
             };
-            te.font(egui::FontId::new(theme.code_font_size(), egui::FontFamily::Monospace))
-                .text_color(theme.text)
-                .layouter(code_layouter)
-                .desired_width(w)
-                .frame(egui::Frame::NONE)
-                .margin(egui::Margin::ZERO)
+            te.font(egui::FontId::new(
+                theme.code_font_size(),
+                egui::FontFamily::Monospace,
+            ))
+            .text_color(theme.text)
+            .layouter(code_layouter)
+            .desired_width(w)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
         }
         _ => unreachable!("show_code_edit 只处理代码类编辑块"),
     };
@@ -508,22 +517,10 @@ where
         }
         (fr.inner.inner, fm_row)
     } else if let EditKind::CodeGroup { items, tab } = &edit_kind {
-        let te = build_code_te(
-            active_buf,
-            edit_kind,
-            id,
-            rows,
-            page_w,
-            code_no_wrap,
-            code_content_w,
-            show_ln,
-            theme,
-            code_layouter,
-        );
         let tab = (*tab).min(items.len().saturating_sub(1));
         let mut header_rect = egui::Rect::NOTHING;
+        let mut header_bar_clicked = false;
         let mut copied = false;
-        let mut wrap_clicked = false;
         let hr = ui.horizontal(|ui| {
             let fr = ui
                 .vertical(|ui| {
@@ -533,107 +530,133 @@ where
                         ui.make_persistent_id(("code_shell_hover", idx)),
                         shadow_scale,
                         |ui| {
-                            // 功能栏：左侧语言标签，右侧与代码块同款按钮。
-                            header_rect = render::code_header_frame(theme)
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        // 先「+ / −」增删标签，再是语言标签。
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        let (a, r) = render::code_group_tab_buttons(
-                                            ui,
-                                            theme,
-                                            items.len() > 1,
-                                        );
-                                        group_add_tab |= a;
-                                        group_remove_tab |= r;
-                                        for (i, it) in items.iter().enumerate() {
-                                            if render::code_group_tab(ui, theme, i == tab, &it.lang)
-                                            {
-                                                group_tab_switch = Some(i);
-                                            }
+                            let bar = render::code_group_bar(
+                                ui, theme, idx, items, tab, active_buf, false, true, actions,
+                            );
+                            header_rect = bar.header_rect;
+                            header_bar_clicked |= bar.header_clicked;
+                            if bar.copied {
+                                copied = true;
+                            }
+                            if bar.fold_clicked {
+                                // 折叠的是活动块：把它让给相邻块，立即退出编辑态看到折叠效果。
+                                new_active = Some(if idx + 1 < block_count {
+                                    idx + 1
+                                } else {
+                                    idx.saturating_sub(1)
+                                });
+                            }
+                            if bar.delete_clicked {
+                                new_active = Some(idx);
+                            }
+                            if let Some(t) = bar.switch_tab {
+                                group_tab_switch = Some(t);
+                            }
+                            if let Some(l) = bar.new_lang {
+                                group_lang_change = Some(l);
+                            }
+                            if bar.add_tab {
+                                group_add_tab = true;
+                            }
+                            if bar.remove_tab {
+                                group_remove_tab = true;
+                            }
+                            let te = build_code_te(
+                                active_buf,
+                                edit_kind,
+                                id,
+                                rows,
+                                page_w,
+                                code_no_wrap,
+                                code_content_w,
+                                show_ln,
+                                theme,
+                                code_layouter,
+                            );
+                            let prefs = render::code_prefs(ctx);
+                            let marks = prefs.marks.get(&idx).cloned().unwrap_or_default();
+                            ui.add_space(5.0);
+                            let mut te_out: Option<egui::text_edit::TextEditOutput> = None;
+                            let left_pad = if show_ln { 8 } else { 18 };
+                            let card = render::code_inner_card(
+                                ui,
+                                theme,
+                                egui::Margin {
+                                    left: left_pad,
+                                    right: 14,
+                                    top: 7,
+                                    bottom: 7,
+                                },
+                                |ui| {
+                                    ui.horizontal_top(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 0.0;
+                                        if show_ln {
+                                            ui.add_space(58.0);
                                         }
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.spacing_mut().item_spacing.x = 8.0;
-                                                if ui
-                                                    .button(
-                                                        egui::RichText::new("折叠")
-                                                            .size(theme.body * 0.85),
-                                                    )
-                                                    .on_hover_cursor(egui::CursorIcon::Default)
-                                                    .clicked()
-                                                {
-                                                    group_tab_switch = None;
-                                                    actions.push(render::Action::FoldToggle(idx));
-                                                    new_active = Some(if idx + 1 < block_count {
-                                                        idx + 1
-                                                    } else {
-                                                        idx.saturating_sub(1)
-                                                    });
-                                                }
-                                                if ui
-                                                    .button(
-                                                        egui::RichText::new("删除")
-                                                            .size(theme.body * 0.85),
-                                                    )
-                                                    .on_hover_cursor(egui::CursorIcon::Default)
-                                                    .clicked()
-                                                {
-                                                    actions
-                                                        .push(render::Action::AskDeleteBlock(idx));
-                                                }
-                                                if ui
-                                                    .button(
-                                                        egui::RichText::new("复制")
-                                                            .size(theme.body * 0.85),
-                                                    )
-                                                    .on_hover_cursor(egui::CursorIcon::Default)
-                                                    .clicked()
-                                                {
-                                                    copied = true;
-                                                }
-                                                if render::code_wrap_button(
-                                                    ui,
-                                                    theme,
-                                                    state.code_wrap,
-                                                ) {
-                                                    wrap_clicked = true;
-                                                    actions.push(render::Action::ToggleCodeWrap);
-                                                }
-                                                if let Some(l) = render::language_combo(
-                                                    ui,
-                                                    ("code_group_lang_edit", tab_key, idx),
-                                                    &items[tab].lang,
-                                                ) {
-                                                    group_lang_change = Some(l);
-                                                }
-                                            },
-                                        );
+                                        ui.vertical(|ui| {
+                                            let out = if state.code_wrap {
+                                                show_caretless_text_edit(ui, te)
+                                            } else {
+                                                ui.scope(|ui| {
+                                                    render::apply_code_scroll_style(ui, theme);
+                                                    let sc = egui::ScrollArea::horizontal()
+                                                        .id_salt((
+                                                            "code_group_scroll_edit",
+                                                            tab_key,
+                                                            idx,
+                                                        ))
+                                                        .auto_shrink([false, true])
+                                                        .show(ui, |ui| {
+                                                            show_caretless_text_edit(ui, te)
+                                                        });
+                                                    let has_hscroll = sc.content_size.x
+                                                        > sc.inner_rect.width() + 0.5;
+                                                    let clip =
+                                                        sc.inner_rect.intersect(ui.clip_rect());
+                                                    code_scroll = Some((
+                                                        clip,
+                                                        has_hscroll
+                                                            .then_some(sc.inner_rect.bottom()),
+                                                    ));
+                                                    sc.inner
+                                                })
+                                                .inner
+                                            };
+                                            te_out = Some(out);
+                                        });
                                     });
-                                })
-                                .response
-                                .rect;
-                            ui.add_space(6.0);
-                            render::code_divider(ui, theme);
-                            ui.add_space(6.0);
-                            if state.code_wrap {
-                                show_caretless_text_edit(ui, te)
+                                },
+                            );
+                            let code_card_rect = card.response.rect;
+                            if let Some(out) = te_out {
+                                if show_ln {
+                                    let lines = active_buf.lines().count().max(1);
+                                    let gutter_body = egui::Rect::from_min_max(
+                                        egui::pos2(
+                                            code_card_rect.left() + 2.0,
+                                            code_card_rect.top() + 8.0,
+                                        ),
+                                        egui::pos2(
+                                            code_card_rect.left() + 56.0,
+                                            code_card_rect.bottom() - 8.0,
+                                        ),
+                                    );
+                                    let line_h = theme.code_line_height();
+                                    let _ = render::paint_code_gutter(
+                                        ui,
+                                        &ui.painter().clone(),
+                                        theme,
+                                        idx,
+                                        lines,
+                                        gutter_body,
+                                        line_h,
+                                        &marks,
+                                        actions,
+                                    );
+                                }
+                                out
                             } else {
-                                ui.scope(|ui| {
-                                    render::apply_code_scroll_style(ui, theme);
-                                    let sc = egui::ScrollArea::horizontal()
-                                        .id_salt(("code_group_scroll_edit", tab_key, idx))
-                                        .auto_shrink([false, true])
-                                        .show(ui, |ui| show_caretless_text_edit(ui, te));
-                                    let has_hscroll =
-                                        sc.content_size.x > sc.inner_rect.width() + 0.5;
-                                    let clip = sc.inner_rect.intersect(ui.clip_rect());
-                                    code_scroll =
-                                        Some((clip, has_hscroll.then_some(sc.inner_rect.bottom())));
-                                    sc.inner
-                                })
-                                .inner
+                                unreachable!()
                             }
                         },
                     )
@@ -643,30 +666,26 @@ where
         });
         let fr = hr.inner;
         if copied {
-            let code = items[tab].code.clone();
-            let html = crate::export::source_html(&code);
-            crate::clipboard::copy_rich(ctx, &code, &html);
+            let html = crate::export::source_html(&active_buf);
+            crate::clipboard::copy_rich(ctx, &active_buf, &html);
             actions.push(render::Action::Notify("复制成功".to_string()));
         }
         // 点代码区留白聚焦编辑框；点标签/按钮不抢焦点。
         let code_row = hr.response.union(fr.response);
-        let popup_open = egui::Popup::is_any_open(ui.ctx());
+        let popup_open = egui::Popup::is_any_open(ui.ctx()) || render::code_popover_open(ui.ctx());
         let te_rect = fr.inner.response.response.rect;
-        let header_clicked = group_tab_switch.is_some()
+        let header_clicked = header_bar_clicked
+            || group_tab_switch.is_some()
             || group_lang_change.is_some()
             || group_add_tab
-            || group_remove_tab
-            || wrap_clicked;
+            || group_remove_tab;
         if let Some(p) = ui.input(|i| i.pointer.interact_pos())
             && ui.input(|i| i.pointer.primary_clicked())
             && code_row.rect.contains(p)
             && !te_rect.contains(p)
-            && !(header_rect.contains(p)
-                && (header_clicked || popup_open))
+            && !(header_rect.contains(p) && (header_clicked || popup_open))
             // 与代码块一致：非换行时的横向滚动条不属于编辑区。
-            && !code_scroll.is_some_and(|(_, bar)| {
-                bar.is_some_and(|bt| p.y >= bt)
-            })
+            && !code_scroll.is_some_and(|(_, bar)| bar.is_some_and(|bt| p.y >= bt))
             && render::pointer_on_ui_layer(ui, p)
         {
             let had_focus = fr.inner.response.response.has_focus();

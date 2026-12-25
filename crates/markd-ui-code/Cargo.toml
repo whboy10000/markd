@@ -1,0 +1,20 @@
+[package]
+name = "markd-ui-code"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 代码域 UI：行内代码、代码块、代码组、语言元数据与语法高亮"
+
+[features]
+# 供上层 crate 的测试读取语言下拉 / 换行按钮探针；正常构建不开启。
+test-support = []
+
+[dependencies]
+egui.workspace = true
+regex.workspace = true
+syntect.workspace = true
+# devicon 语言 SVG 在运行时栅格化成 egui 纹理（只在首次出现某语言时执行一次）。
+resvg = { version = "0.47.0", default-features = false }
+vscode-theme-syntect.workspace = true
+markd-core.workspace = true
+markd-ui-shared.workspace = true

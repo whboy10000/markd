@@ -1,6 +1,9 @@
-//! 代码块语言选择下拉（带搜索过滤）。
+//! 代码块语言表、别名归一、语言选择下拉与功能栏按钮。
 
-use super::*;
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke};
+use markd_core::theme::Theme;
+
+use crate::lang_icons::{combo_badge_style, paint_lang_badge};
 
 /// 代码组顶部的语言标签。选中的标签用正文色 + 强调色下划线，
 /// 其余标签用弱化色；返回是否被点击。
@@ -62,6 +65,59 @@ pub fn code_group_tab_buttons(ui: &mut egui::Ui, theme: &Theme, can_remove: bool
     (add, remove)
 }
 
+/// 语言下拉里的一行：左侧 devicon 品牌图标 + 右侧语言名。
+/// 自己画整行可点击区域（而不是 `selectable_label` 只包住文字），这样点图标
+/// 与点文字都能选中，选中底色也能铺满整行。
+fn combo_lang_row(ui: &mut egui::Ui, r: &LangRow, selected: bool) -> egui::Response {
+    let width = ui.available_width().max(120.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 24.0), Sense::click());
+    let visuals = ui.visuals().clone();
+    let font = ui
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Button)
+        .cloned()
+        .unwrap_or_else(|| FontId::proportional(13.0));
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(
+            rect,
+            egui::CornerRadius::same(4),
+            visuals.selection.bg_fill.gamma_multiply(0.30),
+        );
+    } else if resp.hovered() {
+        p.rect_filled(
+            rect,
+            egui::CornerRadius::same(4),
+            visuals.widgets.hovered.bg_fill,
+        );
+    }
+    let badge = Rect::from_center_size(
+        Pos2::new(rect.left() + 11.0, rect.center().y),
+        egui::vec2(16.0, 16.0),
+    );
+    paint_lang_badge(
+        ui.ctx(),
+        p,
+        badge,
+        r.text,
+        r.canonical,
+        combo_badge_style(ui, selected),
+    );
+    p.text(
+        Pos2::new(badge.right() + 6.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        lang_label(r),
+        font,
+        if selected {
+            visuals.strong_text_color()
+        } else {
+            visuals.text_color()
+        },
+    );
+    resp
+}
+
 /// 带搜索的语言选择下拉：顶部输入框实时过滤，语言按 A→Z 正序排列
 /// （纯文本排最前）。返回用户选中的语言（与 current 不同时为 Some）。
 #[allow(deprecated)]
@@ -108,7 +164,7 @@ pub fn language_combo(
                         if !lang_hit(r, &f) {
                             continue;
                         }
-                        let mut resp = ui.selectable_label(cur == r.text, lang_label(r));
+                        let mut resp = combo_lang_row(ui, r, cur == r.text);
                         // 别名行说清它和哪个规范名等价（点谁就把谁写进围栏）
                         if r.text != r.canonical {
                             resp = resp.on_hover_text(format!("与 `{}` 等价", r.canonical));
@@ -247,12 +303,31 @@ pub static COMBO_TRACE: std::sync::Mutex<
     Vec<(egui::Rect, egui::Id, bool, bool, std::thread::ThreadId)>,
 > = std::sync::Mutex::new(Vec::new());
 
+/// 围栏信息行的规范键：取第一个词、转小写、去掉 `.` 前缀（`cpp title="x"`、`{.h}` 都能认）。
+pub fn lang_key(lang: &str) -> String {
+    lang.split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches('.')
+        .to_ascii_lowercase()
+}
+
+/// 把任意写法（规范 id、别名、大小写、带参数的围栏）归一到表里的规范语言 id。
+/// 语法高亮靠它保证 `flutter` / `dart`、`c++` / `cpp` 一定解析到同一套 TextMate 语法。
+pub fn canonical_language(lang: &str) -> Option<&'static str> {
+    let key = lang_key(lang);
+    LANGUAGE_OPTIONS
+        .iter()
+        .find(|o| o.id == key || o.aliases.contains(&key.as_str()))
+        .map(|o| o.id)
+}
+
 /// 每种语言的写法登记表：`id` 是规范名，`aliases` 是其它常见写法
 /// （符号名 `c++`、框架名 `flutter`、文件名 `docker-compose`、扩展名 `py`……）。
 /// 下拉里规范名与每个别名**各占一行**，点谁就把谁写进围栏信息行；
 /// 大小写不敏感——手写 ```CPP、```C++ 与 `cpp` 一行等价。
-/// 每一项都要在 `markd-core::theme::lang_family` / `line_comments_for` /
-/// `keywords_for` 里有对应条目，`render::tests` 有用例逐条校验两张表不脱节。
+/// 每个写法都应经 [`canonical_language`] 落到同一个规范 id，再交给
+/// `crate::syntax` 解析成 syntect 的 TextMate 语法；`crate::tests` 逐条校验。
 #[derive(Clone, Copy)]
 pub struct LangOption {
     pub id: &'static str,

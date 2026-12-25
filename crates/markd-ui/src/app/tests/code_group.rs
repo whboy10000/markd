@@ -109,7 +109,7 @@ fn code_group_inserts_and_switches_tabs() {
         })
     };
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let py = find(&shapes, "python").expect("代码组应有 python 标签");
+    let py = find(&shapes, "Python").expect("代码组应有 Python 标签");
     let p = py + egui::vec2(5.0, 5.0);
     for ev in [
         vec![egui::Event::PointerMoved(p)],
@@ -171,7 +171,7 @@ fn rendered_code_group_tab_switches_displayed_language() {
         })
     };
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let py = find(&shapes, "python").expect("python 标签");
+    let py = find(&shapes, "Python").expect("Python 标签");
     let p = py + egui::vec2(5.0, 5.0);
     for ev in [
         vec![egui::Event::PointerMoved(p)],
@@ -219,7 +219,7 @@ fn rendered_code_group_tab_switches_displayed_language() {
     };
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(has(&shapes, "a = 1"), "渲染态应显示 python 代码");
-    let java = find(&shapes, "java").expect("java 标签");
+    let java = find(&shapes, "Java").expect("Java 标签");
     let p = java + egui::vec2(5.0, 5.0);
     for ev in [
         vec![egui::Event::PointerMoved(p)],
@@ -235,6 +235,85 @@ fn rendered_code_group_tab_switches_displayed_language() {
     assert_eq!(app.editor.active, 0, "点标签不应进入编辑态");
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(has(&shapes, "int a = 1;"), "渲染态应显示 java 代码");
+}
+
+/// 渲染态代码组：重复语言名自动加序号（Java 1 / Java 2）；点激活标签打开与代码块
+/// 共用的语言浮层，点非激活标签只切换分组。
+#[test]
+fn code_group_duplicate_labels_and_shared_language_popover() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let md = "段落\n\n````code-group\n```java\nint a = 1;\n```\n```java\nint b = 2;\n```\n```python\nprint(3)\n```\n````";
+    app.doc = Document::new(md, None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let find = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos),
+            _ => None,
+        })
+    };
+    let has = |shapes: &[egui::epaint::ClippedShape], needle: &str| {
+        shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) => t.galley.text().contains(needle),
+            _ => false,
+        })
+    };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            for ev in [
+                vec![egui::Event::PointerMoved(p)],
+                vec![pointer_button(p, true)],
+                vec![pointer_button(p, false)],
+            ] {
+                run_real_frame(ctx, app, frame, ev);
+            }
+            for _ in 0..2 {
+                run_real_frame(ctx, app, frame, vec![]);
+            }
+        };
+
+    let gidx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, crate::ast::Block::CodeGroup { .. }))
+        .expect("文档里应有代码组");
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(find(&shapes, "Java 1").is_some(), "重复语言名应带序号 1");
+    assert!(find(&shapes, "Java 2").is_some(), "重复语言名应带序号 2");
+    assert!(find(&shapes, "Python").is_some(), "不重复的语言名不加序号");
+
+    // 点非激活的 Java 2：只切分组，不打开语言浮层。
+    let second = find(&shapes, "Java 2").expect("Java 2 标签");
+    click(&ctx, &mut app, &mut frame, second + egui::vec2(5.0, 5.0));
+    assert_eq!(app.editor.active, 0, "点标签不应进入编辑态");
+    assert_eq!(app.editor.group_tab(gidx), 1, "应切到第二个分组");
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(!has(&shapes, "搜索语言"), "切换分组时不应打开语言浮层");
+    assert!(has(&shapes, "int b = 2;"), "应显示第二个分组的代码");
+
+    // 再点激活的 Java 2：打开与代码块共用的语言搜索浮层。
+    let active_tab = find(&shapes, "Java 2").expect("激活的 Java 2 标签");
+    click(
+        &ctx,
+        &mut app,
+        &mut frame,
+        active_tab + egui::vec2(5.0, 5.0),
+    );
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        has(&shapes, "搜索语言"),
+        "点激活标签应打开与代码块共用的语言搜索浮层"
+    );
+    assert!(
+        has(&shapes, "全部语言"),
+        "浮层应包含与代码块相同的语言列表区域"
+    );
 }
 
 /// 代码组的按钮：复制只复制当前标签的代码；折叠/展开、删除（带确认）与代码块一致。
@@ -371,56 +450,74 @@ fn code_group_language_combo_changes_active_tab() {
     }
     assert_eq!(app.editor.active, 0);
 
-    // 从测试钩子取语言下拉按钮矩形（并行测试时只取本线程的记录）。
-    crate::render::COMBO_TRACE.lock().unwrap().clear();
+    // 代码组的激活标签同时是语言入口：点击激活标签打开与代码块共用的语言浮层。
+    crate::render::CODE_LANG_TRACE.lock().unwrap().clear();
     let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let me = std::thread::current().id();
-    let (rect, popup_id, ..) = *crate::render::COMBO_TRACE
+    let rect = crate::render::CODE_LANG_TRACE
         .lock()
         .unwrap()
         .iter()
         .rev()
-        .find(|e| e.4 == me)
-        .expect("渲染态代码组应有语言下拉");
-    // 语言下拉有 460+ 行，靠滚动定位某一行太脆：先往搜索框塞关键词，
-    // 列表只剩命中项。过滤串存在下拉自己的临时内存里，键与 language_combo 一致。
-    ctx.memory_mut(|m| {
-        m.data.insert_temp(
-            egui::Id::unique(("code_group_lang", 1)).with("filter"),
-            "flutter".to_string(),
-        )
-    });
-    run_real_frame(
-        &ctx,
-        &mut app,
-        &mut frame,
-        vec![
-            egui::Event::PointerMoved(rect.center()),
-            pointer_button(rect.center(), true),
-        ],
-    );
-    run_real_frame(
-        &ctx,
-        &mut app,
-        &mut frame,
+        .find(|e| e.3 == me)
+        .map(|e| e.0)
+        .expect("渲染态代码组应有语言按钮（激活标签）");
+    for ev in [
+        vec![egui::Event::PointerMoved(rect.center())],
+        vec![pointer_button(rect.center(), true)],
         vec![pointer_button(rect.center(), false)],
-    );
-    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
-    assert!(
-        egui::Popup::is_id_open(&ctx, popup_id),
-        "语言下拉弹层应打开"
-    );
+    ] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    let open = crate::render::CODE_LANG_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.3 == me)
+        .map(|e| e.1)
+        .unwrap_or(false);
+    assert!(open, "点激活标签应打开语言浮层");
 
-    // 搜「flutter」后列表里只剩这一行（别名各自成项），点它就把围栏写成 ```flutter。
-    // 弹层里的搜索框也渲染同样的关键词文字，列表项在它之后绘制，所以取最后一个匹配。
-    let find_last = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
-        shapes.iter().rev().find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos),
+    // 点浮层顶部搜索框并输入 flutter。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let hint = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("搜索语言") => {
+                Some(t.pos + egui::vec2(3.0, 3.0))
+            }
             _ => None,
         })
-    };
+        .expect("语言浮层里应有搜索框");
+    for ev in [
+        vec![egui::Event::PointerMoved(hint)],
+        vec![pointer_button(hint, true)],
+        vec![pointer_button(hint, false)],
+    ] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("flutter".into())],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+
+    // 搜「flutter」后列表里只剩这一行（别名各自成项），点它就把围栏写成 ```flutter。
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let c = find_last(&shapes, "flutter").expect("弹层里应有 flutter 这一行");
+    let c = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t)
+                if t.galley.text().eq_ignore_ascii_case("dart") && t.pos.y > hint.y + 20.0 =>
+            {
+                Some(t.pos)
+            }
+            _ => None,
+        })
+        .expect("搜 flutter 后语言浮层里应有 dart（flutter 的规范语言）这一行");
     let p = c + egui::vec2(3.0, 3.0);
     for ev in [
         vec![egui::Event::PointerMoved(p)],
@@ -435,23 +532,24 @@ fn code_group_language_combo_changes_active_tab() {
     match &app.doc.blocks[1] {
         crate::ast::Block::CodeGroup { items, .. } => {
             assert_eq!(
-                items[0].lang, "flutter",
-                "java 标签应改成 flutter：{items:?}"
+                items[0].lang, "dart",
+                "java 标签应改成 dart（flutter 的规范语言）：{items:?}"
             );
             assert_eq!(items[1].lang, "python", "其它标签不受影响：{items:?}");
         }
         other => panic!("代码组应保留：{other:?}"),
     }
     assert!(
-        app.doc.blocks[1].source().contains("```flutter"),
+        app.doc.blocks[1].source().contains("```dart"),
         "源码围栏应更新"
     );
     // flutter 是 dart 的别名写法：围栏里是 flutter，高亮仍按 dart 走
     assert_eq!(
-        crate::theme::lang_family("flutter"),
-        crate::theme::lang_family("dart"),
-        "别名写法的高亮应与规范名等价"
+        crate::render::canonical_language("flutter"),
+        Some("dart"),
+        "别名写法应归一到规范语言"
     );
+    assert_eq!(crate::render::canonical_language("dart"), Some("dart"));
 }
 
 /// 代码组标签的增删：编辑态与渲染态都能「+」新增、「−」删除当前标签，

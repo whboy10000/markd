@@ -35,6 +35,10 @@ impl MarkdApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>) -> Self {
         // 首次启动（还没有配置文件）：不显示文件/大纲侧栏，直接进整个编辑区。
         let first_run = !Config::dir().join("config.json").is_file();
+        // 后台预热 syntect 语法 dump 与 VS Code 主题，首帧代码块高亮不再等一次性初始化。
+        markd_ui_code::warm_up_async();
+        // 后台预热 syntect 语法 dump 与 VS Code 主题，首帧代码块高亮不再等一次性初始化。
+        markd_ui_code::warm_up_async();
         let mut config = Config::load();
         if first_run {
             config.show_sidebar = false;

@@ -1,10 +1,18 @@
 //! 行内代码芯片样式解析与绘制：1:1 对齐参考网页 `markdown-toolbar.html`
 //! 的 `IC_PRESETS` / `icCustomVars`（浅色与深色两套配色）。
 
-use super::*;
-use crate::inline_code::{
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Color32, FontFamily, FontId, Pos2, Rect, Stroke, Vec2};
+use markd_core::ast::parse_hex_rgb;
+use markd_core::inline_code::{
     InlineCodeBorder, InlineCodeCustom, InlineCodePreset, InlineCodeStyle,
 };
+use markd_core::theme::Theme;
+
+/// 旧紧凑样式（普通反引号）的左右内边距。
+pub const PAD_X: f32 = 1.5;
+/// 旧紧凑样式的上下内边距：贴着等宽字形自己的字身框再放 2px。
+pub const PAD_Y: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CodeBg {
@@ -41,14 +49,19 @@ pub struct CodeVisual {
 }
 
 fn rgb(hex: &str) -> Color32 {
-    let [r, g, b] = crate::ast::parse_hex_rgb(hex).unwrap_or([0, 0, 0]);
+    let [r, g, b] = parse_hex_rgb(hex).unwrap_or([0, 0, 0]);
     Color32::from_rgb(r, g, b)
 }
 
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
+    Color32::from_rgba_unmultiplied(
+        l(a.r(), b.r()),
+        l(a.g(), b.g()),
+        l(a.b(), b.b()),
+        l(a.a(), b.a()),
+    )
 }
 
 /// 解析一条样式到具体颜色与度量。
@@ -63,8 +76,8 @@ pub fn resolve_code_visual(theme: &Theme, style: &InlineCodeStyle) -> CodeVisual
                 dashed: false,
             }),
             radius: 3.0,
-            pad_x: super::widget::PAD_X,
-            pad_y: super::widget::PAD_Y,
+            pad_x: PAD_X,
+            pad_y: PAD_Y,
             bold: false,
             shadow: CodeShadow::None,
         },
@@ -323,7 +336,9 @@ pub fn chip_surface_shapes(rect: Rect, visual: &CodeVisual, alpha: f32) -> Vec<e
     match visual.shadow {
         CodeShadow::Accent => {
             // 0 6px 14px -8px rgba(99,102,241,.72)：向下偏移的柔和紫色阴影。
-            let sh = rect.translate(Vec2::new(0.0, 3.0)).expand2(Vec2::new(1.0, 2.0));
+            let sh = rect
+                .translate(Vec2::new(0.0, 3.0))
+                .expand2(Vec2::new(1.0, 2.0));
             let mut rs = egui::epaint::RectShape::new(
                 sh,
                 egui::CornerRadius::same(radius),
@@ -390,7 +405,12 @@ pub fn paint_chip_surface(painter: &egui::Painter, rect: Rect, visual: &CodeVisu
 }
 
 fn with_alpha(c: Color32, alpha: f32) -> Color32 {
-    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (c.a() as f32 * alpha.clamp(0.0, 1.0)) as u8)
+    Color32::from_rgba_unmultiplied(
+        c.r(),
+        c.g(),
+        c.b(),
+        (c.a() as f32 * alpha.clamp(0.0, 1.0)) as u8,
+    )
 }
 
 fn rounded_rect_path(rect: Rect, r: f32) -> Vec<Pos2> {
@@ -437,11 +457,7 @@ fn preview_chip_layout(
     job.append(text, 0.0, fmt);
     let galley = ctx.fonts_mut(|f| f.layout_job(job));
     let size = galley.size();
-    let (height, glyph_off) = if let Some(gl) = galley
-        .rows
-        .first()
-        .and_then(|r| r.glyphs.first())
-    {
+    let (height, glyph_off) = if let Some(gl) = galley.rows.first().and_then(|r| r.glyphs.first()) {
         let asc = gl.font_ascent.max(0.0);
         let desc = (gl.font_height - gl.font_ascent).max(0.0);
         // 芯片高度只包住字身框（与正文 `inline_code_bg_shapes` 同口径）；
@@ -451,10 +467,7 @@ fn preview_chip_layout(
             Vec2::new(gl.pos.x, gl.pos.y - asc),
         )
     } else {
-        (
-            size.y + visual.pad_y * 2.0,
-            Vec2::ZERO,
-        )
+        (size.y + visual.pad_y * 2.0, Vec2::ZERO)
     };
     PreviewChipLayout {
         galley,
@@ -511,4 +524,153 @@ pub fn decode_preview_entities(s: &str) -> String {
     s.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&")
+}
+
+// ---------------------------------------------------------------------------
+// 行内代码 chips 的 LayoutJob 格式与底形绘制
+// ---------------------------------------------------------------------------
+
+/// 行内代码的排版格式：字号 0.88、品红/天蓝文字、垂直居中对齐。
+/// 背景不在这里画——TextFormat 的背景只能是直角矩形，圆角代码片
+/// 由 [`inline_code_bg_shapes`] 在文字下层单独绘制。
+pub fn inline_code_format(theme: &Theme, size: f32) -> TextFormat {
+    TextFormat {
+        font_id: FontId::new(size * 0.88, FontFamily::Monospace),
+        color: theme.inline_code_fg(),
+        background: Color32::TRANSPARENT,
+        expand_bg: 0.0,
+        valign: egui::Align::Center,
+        ..Default::default()
+    }
+}
+
+/// 行内代码的字符区间（基于 galley 文本的字符下标）：
+/// 等宽字族（含 `markd-code-bold`）+ 垂直居中 + 透明背景的 section 就是代码片
+/// （不能再靠文字色判断——芯片预设/自定义会换字色）。
+pub fn inline_code_ranges(galley: &egui::Galley) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    for sec in &galley.job.sections {
+        let bytes = sec.byte_range.start.0..sec.byte_range.end.0;
+        let n = galley.job.text[bytes].chars().count();
+        let f = &sec.format;
+        let mono = f.font_id.family == FontFamily::Monospace
+            || matches!(&f.font_id.family, FontFamily::Name(n) if n.as_ref() == "markd-code-bold");
+        if mono && f.valign == egui::Align::Center && f.background == Color32::TRANSPARENT {
+            out.push((pos, pos + n));
+        }
+        pos += n;
+    }
+    out
+}
+
+/// 行内代码片：按字符区间映射到每行的矩形，画圆角底色。
+///
+/// 内边距按实测定：16px 正文里源文的空格推进 4.1px，等宽字符单元 8.5px 而字母
+/// 实际墨迹只有约 3–7px（左右各有 ~2.7px 字距）。之前横向各放 3.0px，芯片边框
+/// 距相邻汉字只剩 0.3px，等于把空格吞掉、方框直接贴上正文，而代码自己的字离
+/// 边框还有 5.7px 空底——看着就是「空盒子挨着正文，字飘在中间」。收到 1.5px 后
+/// 两侧各自留出 2.6px 可见空白，芯片也不再吞掉源文空格。
+/// 竖向贴着等宽字形自己的字身框再放 2px：撑满整行会让标题里的代码片变成大方框。
+
+/// 行内代码片：按字符区间映射到每行的矩形，画圆角底色。
+/// 普通反引号沿用旧紧凑样式；`<code class="ic-chip">` 按预设/自定义样式绘制。
+pub fn inline_code_bg_shapes(
+    galley: &egui::Galley,
+    origin: egui::Pos2,
+    theme: &Theme,
+) -> Vec<egui::Shape> {
+    inline_code_bg_shapes_styled(galley, origin, theme, &[])
+}
+
+/// 与 [`inline_code_bg_shapes`] 相同，但每段代码按 `styles` 里的样式绘制
+/// （顺序与 [`inline_code_ranges`] 一致；缺省回退旧反引号紧凑样式）。
+pub fn inline_code_bg_shapes_styled(
+    galley: &egui::Galley,
+    origin: egui::Pos2,
+    theme: &Theme,
+    styles: &[InlineCodeStyle],
+) -> Vec<egui::Shape> {
+    let ranges = inline_code_ranges(galley);
+    if ranges.is_empty() {
+        return Vec::new();
+    }
+    let bg = theme.inline_code_bg();
+    let border = theme.inline_code_border();
+    let mut shapes = Vec::new();
+    let mut acc = 0usize;
+    for row in &galley.rows {
+        let n = row.char_count_including_newline().0;
+        let (rs, re) = (acc, acc + n);
+        acc = re;
+        for (ri, &(cs, ce)) in ranges.iter().enumerate() {
+            let lo = cs.max(rs);
+            let hi = ce.min(re);
+            if lo >= hi {
+                continue;
+            }
+            let style = styles.get(ri).cloned().unwrap_or(InlineCodeStyle::Legacy);
+            let visual = resolve_code_visual(theme, &style);
+            let legacy = matches!(style, InlineCodeStyle::Legacy);
+            let x0 = galley.pos_from_cursor(egui::text::CCursor::new(lo)).left();
+            let x1 = galley.pos_from_cursor(egui::text::CCursor::new(hi)).left();
+            let (pad_l, pad_r) = if legacy {
+                // 旧紧凑样式：内边距不能越过相邻字形边界（见 `code_chip_does_not_overlap_neighbors_when_no_space`）。
+                let prev_edge = row.glyphs[..lo.saturating_sub(rs).min(row.glyphs.len())]
+                    .iter()
+                    .rev()
+                    .find(|g| !g.chr.is_whitespace())
+                    .map(|g| g.pos.x + g.advance_width);
+                let next_edge = row.glyphs[hi.saturating_sub(rs).min(row.glyphs.len())..]
+                    .iter()
+                    .find(|g| !g.chr.is_whitespace())
+                    .map(|g| g.pos.x);
+                (
+                    PAD_X.min(prev_edge.map(|e| (x0 - e).max(0.0)).unwrap_or(PAD_X)),
+                    PAD_X.min(next_edge.map(|e| (e - x1).max(0.0)).unwrap_or(PAD_X)),
+                )
+            } else {
+                // 芯片样式的左右内边距已由 reserve_inline_code_padding 在排版时让出。
+                (visual.pad_x, visual.pad_x)
+            };
+            // 竖向贴着等宽字形自己的字身框（基线 ± 该字号的上伸/下延），不再撑满整行。
+            let mut top = f32::INFINITY;
+            let mut bottom = f32::NEG_INFINITY;
+            for (gi, gl) in row.glyphs.iter().enumerate() {
+                let k = rs + gi;
+                if k < lo || k >= hi {
+                    continue;
+                }
+                let desc = (gl.font_height - gl.font_ascent).max(0.0);
+                top = top.min(gl.pos.y - gl.font_ascent);
+                bottom = bottom.max(gl.pos.y + desc);
+            }
+            let pad_y = visual.pad_y;
+            let (ty, by) = if bottom > top {
+                (top - pad_y, bottom + pad_y)
+            } else {
+                // 区间里一个字形都没有（被折断到别的行等极端情况）：退回行框。
+                (1.0, row.row.size.y - 1.0)
+            };
+            let rect = Rect::from_min_max(
+                Pos2::new(x0 - pad_l, row.pos.y + ty),
+                Pos2::new(x1.max(x0) + pad_r, row.pos.y + by),
+            )
+            .translate(origin.to_vec2());
+            if legacy {
+                shapes.push(egui::Shape::rect_filled(rect, 3.0, bg));
+                if let Some(c) = border {
+                    shapes.push(egui::Shape::rect_stroke(
+                        rect,
+                        3.0,
+                        Stroke::new(1.0, c),
+                        egui::StrokeKind::Inside,
+                    ));
+                }
+            } else {
+                shapes.extend(chip_surface_shapes(rect, &visual, 1.0));
+            }
+        }
+    }
+    shapes
 }

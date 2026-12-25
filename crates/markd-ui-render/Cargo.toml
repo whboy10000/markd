@@ -7,20 +7,22 @@ description = "Markd egui 渲染层：富文本、代码块、表格、公式、
 
 [features]
 # 供上层 crate 的测试读取运行时探针；正常构建不开启，避免额外开销。
-test-support = []
+test-support = ["markd-ui-code/test-support"]
 
 [dependencies]
 egui.workspace = true
 image.workspace = true
-regex.workspace = true
 markd-core.workspace = true
 markd-math.workspace = true
 markd-ui-architecture.workspace = true
 markd-ui-livetable.workspace = true
 markd-ui-chart.workspace = true
 markd-ui-shared.workspace = true
+markd-ui-code.workspace = true
 
 [dev-dependencies]
 markd-platform.workspace = true
+# 本 crate 的回归测试直接读取代码域的语言下拉 / 换行按钮探针。
+markd-ui-code = { workspace = true, features = ["test-support"] }
 # 模板渲染回归：遍历 Mermaid 工具条下拉里的全部标准模板。
 markd-ui-mermaid.workspace = true

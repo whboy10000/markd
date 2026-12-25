@@ -1,0 +1,190 @@
+//! 渲染层与编辑器共享的文本排版 / 命中几何辅助。
+//!
+//! 这些函数只依赖 egui 与 galley 数据结构，不依赖任何业务模块；
+//! 下沉到这里后，通用渲染层（`markd-ui-render`）与代码域 UI
+//! （`markd-ui-code`）可以共用同一份口径，避免两块各自维护一套选区/命中算法。
+
+/// 用显式宽度排版成 galley 再交给 Label，并把 galley 一并返回供点击命中测试。
+/// `Label` 默认按 Ui 的 wrap 模式决定宽度，横向布局（引用/列表）里会退化成
+/// 无限宽导致长段落不换行；这里直接给定宽度，任何布局下都会换行。
+pub fn layout_label(
+    ui: &mut egui::Ui,
+    mut job: egui::text::LayoutJob,
+    max_w: f32,
+    sense: egui::Sense,
+) -> (egui::Response, std::sync::Arc<egui::Galley>) {
+    let avail = ui.available_width();
+    let w = if avail.is_finite() {
+        avail.min(max_w)
+    } else {
+        max_w
+    };
+    job.wrap.max_width = w.max(80.0);
+    job.wrap.break_anywhere = true;
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let resp = ui.add(egui::Label::new(egui::WidgetText::Galley(galley.clone())).sense(sense));
+    (resp, galley)
+}
+
+/// 这次指针事件是否归属当前 UI 层。
+///
+/// `primary_clicked()` / `press_origin()` / `button_pressed()` 是全局的：
+/// 语言下拉这类弹层盖在正文上方时，点弹层里的搜索框也会置位，坐标还是弹层
+/// 的。块级「点留白聚焦 TextEdit」和渲染态「按下即锚定跨块选区」若不看层，
+/// 就会把弹层点击当成正文点击——焦点被抢回代码块，或凭空建出选区把随后
+/// 的输入吃掉（用户报的「搜 Python 时选不中搜索框，反而选了代码」）。
+/// 与帧末空白点击判定同源：只认事件归属本层的指针。
+pub fn pointer_on_ui_layer(ui: &egui::Ui, p: egui::Pos2) -> bool {
+    ui.ctx()
+        .layer_id_at(p)
+        .is_none_or(|layer| layer == ui.layer_id())
+}
+
+/// 跨块选区在当前块里的字符区间 `[start, end)`。
+pub fn cross_sel_chars(
+    sel: Option<(usize, usize, usize, usize)>,
+    idx: usize,
+    text_len: usize,
+) -> Option<(usize, usize)> {
+    let (a, ac, b, bc) = sel?;
+    let (start_b, start_c, end_b, end_c) = if (a, ac) <= (b, bc) {
+        (a, ac, b, bc)
+    } else {
+        (b, bc, a, ac)
+    };
+    if idx < start_b || idx > end_b {
+        return None;
+    }
+    let s0 = if idx == start_b {
+        start_c.min(text_len)
+    } else {
+        0
+    };
+    let e0 = if idx == end_b {
+        end_c.min(text_len)
+    } else {
+        text_len
+    };
+    (s0 < e0).then_some((s0, e0))
+}
+
+/// 按字符区间 [start, end) 收集 galley 每一行的选区矩形。
+/// 渲染态 text_response 与编辑态活动块（自己画选区高亮）共用。
+///
+/// `band = Some((左, 右))` 时按「行带」铺色：某行的开头被选中就从行带左缘画起
+/// （覆盖列表圆点、任务复选框、缩进那片空白）；只有当该行末尾的显式换行符本身
+/// 也在选区内（`row.ends_with_newline`）时，右缘才铺到行带右缘。软折行和段落
+/// 最后一行即使文字全选中，也只铺到该行最后一个字的右缘——否则选区右边会甩出
+/// 一条几百像素宽的纯空白蓝带，看起来像多选了一整片空白。不传 `band` 时只按字形宽度画。
+pub fn selection_shapes(
+    galley: &egui::Galley,
+    origin: egui::Pos2,
+    (start, end): (usize, usize),
+    color: egui::Color32,
+    band: Option<(f32, f32)>,
+) -> Vec<egui::Shape> {
+    let text_len = galley.text().chars().count();
+    let s0 = start.min(text_len);
+    let e0 = end.min(text_len);
+    if s0 >= e0 {
+        return Vec::new();
+    }
+    // 行带坐标换到 galley 局部系（下面所有矩形都按 origin 平移）。
+    let band_local = band.map(|(l, r)| (l - origin.x, r - origin.x));
+    let mut shapes = Vec::new();
+    let mut acc = 0usize;
+    for row in &galley.rows {
+        let n = row.char_count_including_newline().0;
+        let (rs, re) = (acc, acc + n);
+        acc = re;
+        let lo = s0.clamp(rs, re);
+        let hi = e0.clamp(rs, re);
+        if hi <= lo {
+            // 整行被跨过的空行（只有换行符）：有行带就铺满整带，否则画一小段行首。
+            if s0 <= rs && e0 >= re {
+                let (x0, x1) = match band_local {
+                    Some((l, r)) => (l, r),
+                    None => (0.0, 6.0),
+                };
+                let rect = egui::Rect::from_min_max(
+                    egui::Pos2::new(x0, row.pos.y),
+                    egui::Pos2::new(x1, row.pos.y + row.row.size.y.max(1.0)),
+                )
+                .translate(origin.to_vec2());
+                shapes.push(egui::Shape::rect_filled(rect, 0.0, color));
+            }
+            continue;
+        }
+        // egui 的 pos_from_cursor 是「插入点」矩形（零宽）：索引 i
+        // 的 x 是第 i 个字符的左边界。所以选中延伸到行末时要用
+        // 边界 re（最后一字之后的插入点），不能用 re-1 的右缘——
+        // 那样每行最后一个字永远少一截、不被高亮覆盖。
+        let x0 = if lo == rs {
+            band_local.map(|(l, _)| l)
+        } else {
+            None
+        }
+        .unwrap_or_else(|| galley.pos_from_cursor(egui::text::CCursor::new(lo)).left());
+        let x1 = if e0 >= re && row.ends_with_newline {
+            band_local.map(|(_, r)| r)
+        } else {
+            None
+        }
+        .unwrap_or_else(|| galley.pos_from_cursor(egui::text::CCursor::new(hi)).left());
+        let rect = egui::Rect::from_min_max(
+            egui::Pos2::new(x0, row.pos.y),
+            egui::Pos2::new(x1.max(x0), row.pos.y + row.row.size.y),
+        )
+        .translate(origin.to_vec2());
+        shapes.push(egui::Shape::rect_filled(rect, 0.0, color));
+    }
+    shapes
+}
+
+/// 指针位置同时返回「按下字符格左界下标」与「最近插入点下标」。
+///
+/// `cursor_from_pos` 给的是最近的插入点，按在字符右半边时光标会落到该字之**后**。
+/// 拖选锚点若直接用这个光标，按下那个字就不在选区里，表现为「从前往后拖，第一个字
+/// 没选中」「从后往前拖，最后一个字没选中」。所以按下时把字符格一并记下，起拖后按
+/// 拖动方向决定锚点取格左界还是格右界。
+///
+/// 两处都按 galley 字符下标计：编辑态 galley 含隐藏标记，调用方再用
+/// `plain_char_index` 换成所见文本下标。按在行尾右侧的空白里时没有字符格，
+/// 格下标等于该行最后一个字之后的位置（`cell == caret`）。
+pub fn press_cells(galley: &egui::Galley, local: egui::Vec2) -> (usize, usize) {
+    let max = galley.text().chars().count();
+    let caret = galley.cursor_from_pos(local).index.0.min(max);
+    // 行按**竖直位置**选，不能按光标下标推：多行文本（代码块）里光标下标落在
+    // 上一行的换行符上时，按下标选行会把下一行的 x 拿去和上一行的字比，格点
+    // 一路退到行首。y 的判定与 cursor_from_pos 同口径：行内优先，否则取最近行。
+    let row_dist = |row: &egui::epaint::text::PlacedRow, y: f32| -> f32 {
+        let (top, bottom) = (row.min_y(), row.max_y());
+        if y < top {
+            top - y
+        } else if y > bottom {
+            y - bottom
+        } else {
+            0.0
+        }
+    };
+    let best = galley
+        .rows
+        .iter()
+        .map(|row| row_dist(row, local.y))
+        .fold(f32::INFINITY, f32::min);
+    let mut acc = 0usize;
+    for row in &galley.rows {
+        if row_dist(row, local.y) <= best {
+            // 字符格只在这一行里找：第一个「右缘还在指针右侧」的字就是它。
+            let x = local.x - row.pos.x;
+            let cell = row
+                .glyphs
+                .iter()
+                .position(|g| x < g.max_x())
+                .unwrap_or(row.glyphs.len());
+            return (acc + cell, caret);
+        }
+        acc += row.char_count_including_newline().0;
+    }
+    (max, max)
+}

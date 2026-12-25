@@ -1787,7 +1787,15 @@ mod inline_code_chip_tests {
         let mut st = state_at(3);
         match inline_code_context(&doc, &st) {
             InlineCodeContext::InlineCode(span) => {
-                assert_eq!((span.outer_start, span.inner_start, span.inner_end, span.outer_end), (1, 2, 3, 4));
+                assert_eq!(
+                    (
+                        span.outer_start,
+                        span.inner_start,
+                        span.inner_end,
+                        span.outer_end
+                    ),
+                    (1, 2, 3, 4)
+                );
                 assert!(unwrap_inline_code_span(&mut doc, &mut st, &span));
                 assert_eq!(doc.source(), "前旧后");
                 assert_eq!(st.sel, Some((1, 2)));
@@ -1804,7 +1812,10 @@ mod inline_code_chip_tests {
         let doc = Document::new("| 列 | 值 |\n| --- | --- |\n| a | b |", None);
         assert!(matches!(doc.blocks.first(), Some(Block::Table { .. })));
         let st = state_at(0);
-        assert_eq!(inline_code_context(&doc, &st), InlineCodeContext::Unsupported);
+        assert_eq!(
+            inline_code_context(&doc, &st),
+            InlineCodeContext::Unsupported
+        );
     }
 
     #[test]

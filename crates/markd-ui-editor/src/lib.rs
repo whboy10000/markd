@@ -10,8 +10,8 @@ pub mod find;
 pub mod sidebar;
 
 pub use markd_core::{
-    anchor, ast, attachment, document, export, html_style, image_host, inline_code, pandoc, pdf, theme, video,
-    workspace,
+    anchor, ast, attachment, document, export, html_style, image_host, inline_code, pandoc, pdf,
+    theme, video, workspace,
 };
 pub use markd_ui_clipboard::clipboard;
 pub use markd_ui_icons::icons;
