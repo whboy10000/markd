@@ -1733,7 +1733,11 @@ fn table_shortcuts_append_row_and_column_at_end() {
         Some((0, 2, 0)),
         "焦点应落到新行"
     );
-    assert!(app.doc.source().ends_with("|  |  |"), "源码应同步追加空行：{}", app.doc.source());
+    assert!(
+        app.doc.source().ends_with("|  |  |"),
+        "源码应同步追加空行：{}",
+        app.doc.source()
+    );
 
     let cmd_shift = egui::Modifiers {
         command: true,
@@ -1761,7 +1765,10 @@ fn table_shortcuts_append_row_and_column_at_end() {
         "焦点应落到新列"
     );
     assert!(
-        app.doc.source().lines().all(|l| l.matches('|').count() == 4),
+        app.doc
+            .source()
+            .lines()
+            .all(|l| l.matches('|').count() == 4),
         "源码应同步成三列：{}",
         app.doc.source()
     );
@@ -1848,8 +1855,14 @@ fn table_paste_tsv_event_fills_cells_and_extends_table() {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
     let doc_src = app.doc.source();
-    assert!(doc_src.contains("| 甲 | 乙 | 丙 |"), "第一行应写入 TSV：{doc_src}");
-    assert!(doc_src.contains("| 丁 | 戊 | 己 |"), "第二行应写入 TSV：{doc_src}");
+    assert!(
+        doc_src.contains("| 甲 | 乙 | 丙 |"),
+        "第一行应写入 TSV：{doc_src}"
+    );
+    assert!(
+        doc_src.contains("| 丁 | 戊 | 己 |"),
+        "第二行应写入 TSV：{doc_src}"
+    );
     assert!(
         doc_src.contains("| H0 | H1 |  |"),
         "表头不够的列应自动补齐：{doc_src}"
@@ -1882,13 +1895,13 @@ fn table_settings_popup_shows_csv_entries() {
             _ => None,
         })
         .expect("应渲染出删除表格按钮");
-    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(gear)]);
     run_real_frame_stable_ext(
         &ctx,
         &mut app,
         &mut frame,
-        vec![pointer_button(gear, true)],
+        vec![egui::Event::PointerMoved(gear)],
     );
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(gear, true)]);
     run_real_frame_stable_ext(
         &ctx,
         &mut app,
@@ -1904,7 +1917,10 @@ fn table_settings_popup_shows_csv_entries() {
         })
         .collect();
     let has = |name: &str| texts.iter().any(|t| t == name);
-    assert!(has("表格快捷工具条"), "点击齿轮后浮层应打开；当前文字：{texts:?}");
+    assert!(
+        has("表格快捷工具条"),
+        "点击齿轮后浮层应打开；当前文字：{texts:?}"
+    );
     assert!(has("数据互通"), "浮层里应有数据互通分组");
     assert!(has("导出 CSV"), "浮层里应有导出 CSV 按钮");
     assert!(has("导入 CSV"), "浮层里应有导入 CSV 按钮");
@@ -1936,7 +1952,12 @@ fn long_table_collapses_and_settings_inject_in_real_frame() {
             _ => None,
         })
         .expect("长表格底部应出现折叠提示");
-    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(footer)]);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(footer)],
+    );
     run_real_frame_stable_ext(
         &ctx,
         &mut app,
@@ -2002,10 +2023,7 @@ fn table_context_menu_clear_cell_and_insert_row_in_real_frame() {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
 
-    fn find_text(
-        shapes: &[egui::epaint::ClippedShape],
-        needle: &str,
-    ) -> Option<egui::Pos2> {
+    fn find_text(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<egui::Pos2> {
         fn walk(shape: &egui::Shape, needle: &str, out: &mut Option<egui::Pos2>) {
             match shape {
                 egui::Shape::Text(t) if t.galley.text().contains(needle) => {
@@ -2074,10 +2092,7 @@ fn table_context_menu_clear_cell_and_insert_row_in_real_frame() {
     // 右键数据行第二列「红色」：列号 ≥ 1 才能同时露出「在左侧插入列」。
     let red = find_text(&shapes, "红色").expect("应渲染表格单元格「红色」");
     click_secondary(&mut app, &mut frame, red);
-    assert!(
-        app.table_ctx_menu.is_some(),
-        "右键单元格应打开表格专用菜单"
-    );
+    assert!(app.table_ctx_menu.is_some(), "右键单元格应打开表格专用菜单");
     // 菜单 Area 首帧 sizing，下一帧才真正绘制。
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let texts = collect_texts(&shapes);
@@ -2097,9 +2112,24 @@ fn table_context_menu_clear_cell_and_insert_row_in_real_frame() {
         );
     }
     let clear = find_text(&shapes, "清空单元格内容").expect("应绘制清空项");
-    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(clear)]);
-    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(clear, true)]);
-    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(clear, false)]);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(clear)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(clear, true)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(clear, false)],
+    );
     // 活动表格的右键操作先改草稿并标脏，下一帧由视图层写回文档。
     run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     assert!(app.table_ctx_menu.is_none(), "点击菜单项后菜单应关闭");
@@ -2109,8 +2139,7 @@ fn table_context_menu_clear_cell_and_insert_row_in_real_frame() {
         app.doc.blocks[0].source()
     );
     assert!(
-        app.doc.blocks[0].source().contains("苹果")
-            && app.doc.blocks[0].source().contains("香蕉"),
+        app.doc.blocks[0].source().contains("苹果") && app.doc.blocks[0].source().contains("香蕉"),
         "清空只影响当前格，其它格应保留：{}",
         app.doc.blocks[0].source()
     );
@@ -2121,9 +2150,24 @@ fn table_context_menu_clear_cell_and_insert_row_in_real_frame() {
     click_secondary(&mut app, &mut frame, banana);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let insert = find_text(&shapes, "在下方插入行").expect("应绘制「在下方插入行」");
-    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(insert)]);
-    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(insert, true)]);
-    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(insert, false)]);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(insert)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(insert, true)],
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(insert, false)],
+    );
     run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     match &app.doc.blocks[0] {
         crate::ast::Block::Table { rows, .. } => {
@@ -2156,15 +2200,27 @@ fn livetable_cell_click_then_type_updates_document() {
             _ => None,
         })
         .expect("活表第一行任务名应渲染出来");
-    run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(pos)]);
+    run_real_frame_ext_tall(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(pos)],
+    );
     run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![pointer_button(pos, true)]);
     run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![pointer_button(pos, false)]);
     run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![]);
-    run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![egui::Event::Text("Z".into())]);
+    run_real_frame_ext_tall(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("Z".into())],
+    );
     run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![]);
-    assert!(app.doc.source().contains('Z'), "点击活表单元格后输入的文字必须写回文档");
+    assert!(
+        app.doc.source().contains('Z'),
+        "点击活表单元格后输入的文字必须写回文档"
+    );
 }
-
 
 #[test]
 fn livetable_pill_opens_dropdown_and_picks_option() {
@@ -2186,27 +2242,52 @@ fn livetable_pill_opens_dropdown_and_picks_option() {
         });
     }
     let pos = pos.expect("第一行优先级胶囊应渲染出来");
-    run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(pos)]);
+    run_real_frame_ext_tall(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(pos)],
+    );
     run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![pointer_button(pos, true)]);
     run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![pointer_button(pos, false)]);
     // 再空跑一帧，确认下拉菜单保持打开（不是一闪而过）。
     let (shapes, _) = run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![]);
     assert!(
-        shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == "低")),
+        shapes
+            .iter()
+            .any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == "低")),
         "点击优先级胶囊后应弹出完整下拉选项"
     );
     // 胶囊高 26、菜单内边距 4、选项高 26、间距 2：第二项「中」中心在胶囊中心下方 62。
     let target = egui::pos2(pos.x, pos.y + 13.0 + 4.0 + 4.0 + 26.0 + 2.0 + 13.0);
-    run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(target)]);
-    run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![pointer_button(target, true)]);
-    run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![pointer_button(target, false)]);
+    run_real_frame_ext_tall(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(target)],
+    );
+    run_real_frame_ext_tall(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(target, true)],
+    );
+    run_real_frame_ext_tall(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(target, false)],
+    );
     run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![]);
     let source = app.doc.source();
     let first_row = source
         .lines()
         .find(|l| l.contains("重构编辑器工具栏图标"))
         .unwrap_or("");
-    assert!(first_row.contains("| 中 |"), "选择下拉选项后应写回文档：{first_row}");
+    assert!(
+        first_row.contains("| 中 |"),
+        "选择下拉选项后应写回文档：{first_row}"
+    );
 }
 
 #[test]
@@ -2232,10 +2313,25 @@ fn livetable_cell_editable_after_paragraph_is_active() {
             _ => None,
         })
         .expect("开头段落应渲染");
-    run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(para)]);
+    run_real_frame_ext_tall(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(para)],
+    );
     run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![pointer_button(para, true)]);
-    run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![pointer_button(para, false)]);
-    let (shapes, _) = run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![egui::Event::Text("A".into())]);
+    run_real_frame_ext_tall(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(para, false)],
+    );
+    let (shapes, _) = run_real_frame_ext_tall(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("A".into())],
+    );
     let cell = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
@@ -2246,15 +2342,33 @@ fn livetable_cell_editable_after_paragraph_is_active() {
             _ => None,
         })
         .expect("活表第一行任务名应渲染");
-    run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(cell)]);
+    run_real_frame_ext_tall(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(cell)],
+    );
     run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![pointer_button(cell, true)]);
-    run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![pointer_button(cell, false)]);
-    run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![egui::Event::Text("Z".into())]);
+    run_real_frame_ext_tall(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(cell, false)],
+    );
+    run_real_frame_ext_tall(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("Z".into())],
+    );
     run_real_frame_ext_tall(&ctx, &mut app, &mut frame, vec![]);
     let out = app.doc.source();
     assert!(
         out.contains("开头") && out.contains("A") && out.contains("段落"),
         "段落编辑应保留：{out}"
     );
-    assert!(out.contains("重构编辑器Z工具栏图标"), "段落激活状态下点击活表单元格仍应能输入：{out}");
+    assert!(
+        out.contains("重构编辑器Z工具栏图标"),
+        "段落激活状态下点击活表单元格仍应能输入：{out}"
+    );
 }

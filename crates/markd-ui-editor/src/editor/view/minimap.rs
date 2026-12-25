@@ -47,12 +47,7 @@ fn panel_geometry(scroll_inner: egui::Rect) -> Option<(egui::Rect, egui::Rect)> 
 }
 
 /// 指针纵坐标（屏幕坐标）→ 内容滚动偏移：让视口中心对齐指针。
-fn pointer_to_scroll(
-    pointer_y: f32,
-    track: egui::Rect,
-    content_h: f32,
-    viewport_h: f32,
-) -> f32 {
+fn pointer_to_scroll(pointer_y: f32, track: egui::Rect, content_h: f32, viewport_h: f32) -> f32 {
     let max_scroll = (content_h - viewport_h).max(0.0);
     if max_scroll <= 0.0 || track.height() <= 0.0 {
         return 0.0;
@@ -104,7 +99,8 @@ fn begin(
 
     let pointer = ui.ctx().input(|i| i.pointer.interact_pos());
     let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
-    let dragging_panel = primary_down && (response.dragged() || pointer.is_some_and(|p| panel.contains(p)));
+    let dragging_panel =
+        primary_down && (response.dragged() || pointer.is_some_and(|p| panel.contains(p)));
     if response.clicked() || dragging_panel {
         if let Some(pos) = pointer {
             state.scroll_to_y_req = Some(pointer_to_scroll(pos.y, track, content_h, viewport_h));
@@ -156,8 +152,16 @@ pub(in crate::editor) fn show_hybrid(
     viewport_h: f32,
     offset: f32,
 ) {
-    let Some(frame) = begin(ui, state, theme, tab_key, scroll_inner, content_h, viewport_h, offset)
-    else {
+    let Some(frame) = begin(
+        ui,
+        state,
+        theme,
+        tab_key,
+        scroll_inner,
+        content_h,
+        viewport_h,
+        offset,
+    ) else {
         return;
     };
     let _ = frame.response;
@@ -258,7 +262,11 @@ fn paint_block(
                 egui::pos2(track.center().x, (y0 + y1) * 0.5),
                 egui::vec2(track.width() * 0.62, 2.0),
             );
-            p.rect_filled(rect, egui::CornerRadius::same(1), with_alpha(theme.accent, 150));
+            p.rect_filled(
+                rect,
+                egui::CornerRadius::same(1),
+                with_alpha(theme.accent, 150),
+            );
         }
         Block::Diagram { .. } => {
             paint_text_lines(
@@ -382,8 +390,16 @@ pub(in crate::editor) fn show_source(
     viewport_h: f32,
     offset: f32,
 ) {
-    let Some(frame) = begin(ui, state, theme, tab_key, scroll_inner, content_h, viewport_h, offset)
-    else {
+    let Some(frame) = begin(
+        ui,
+        state,
+        theme,
+        tab_key,
+        scroll_inner,
+        content_h,
+        viewport_h,
+        offset,
+    ) else {
         return;
     };
     let _ = frame.response;
@@ -433,7 +449,10 @@ mod tests {
     fn geometry_reserves_right_edge_and_corners() {
         let inner = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 600.0));
         let (panel, track) = panel_geometry(inner).expect("应生成缩略图面板");
-        assert!(panel.right() <= inner.right() - 10.0, "右侧应留出滚动条空间");
+        assert!(
+            panel.right() <= inner.right() - 10.0,
+            "右侧应留出滚动条空间"
+        );
         assert!(panel.top() >= 50.0 && panel.bottom() <= inner.bottom() - 50.0);
         assert!(track.width() < panel.width() && track.height() < panel.height());
         // 窗口太小时直接不画，避免挤压正文。

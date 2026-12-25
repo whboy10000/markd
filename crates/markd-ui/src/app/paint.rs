@@ -447,6 +447,48 @@ pub(super) fn paint_gradient_rounded(
     submit_mesh(painter, mesh);
 }
 
+/// 三色 135° 对角圆角渐变（化学徽章：teal → blue → purple 三档插值）。
+pub(super) fn paint_gradient3_rounded(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: u8,
+    c0: egui::Color32,
+    c1: egui::Color32,
+    c2: egui::Color32,
+) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let rect = snap_rect_to_pixels(rect, painter.ctx().pixels_per_point());
+    let pts = rounded_contour(rect, radius as f32);
+    let w = rect.width().max(1.0);
+    let h = rect.height().max(1.0);
+    let color_at = |p: egui::Pos2| {
+        let u = (p.x - rect.left()) / w;
+        let v = (p.y - rect.top()) / h;
+        let t = ((u + v) * 0.5).clamp(0.0, 1.0);
+        if t < 0.5 {
+            lerp_color(c0, c1, t * 2.0)
+        } else {
+            lerp_color(c1, c2, (t - 0.5) * 2.0)
+        }
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.push(egui::epaint::Vertex::untextured(
+        rect.center(),
+        color_at(rect.center()),
+    ));
+    for &p in &pts {
+        mesh.vertices
+            .push(egui::epaint::Vertex::untextured(p, color_at(p)));
+    }
+    let n = pts.len() as u32;
+    for i in 0..n {
+        mesh.indices.extend_from_slice(&[0, 1 + i, 1 + (i + 1) % n]);
+    }
+    submit_mesh(painter, mesh);
+}
+
 /// 竖直方向的圆角渐变（参考页 `linear-gradient(180deg, top, bottom)`）。
 pub(super) fn paint_vertical_gradient_rounded(
     painter: &egui::Painter,
@@ -2668,7 +2710,8 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
         }
         // 文档缩略图：左侧正文页 + 右侧窄条概览 + 当前视口块。
         "minimap" => {
-            let page = egui::Rect::from_center_size(c + egui::vec2(-3.0, 0.0), egui::vec2(12.0, 18.0));
+            let page =
+                egui::Rect::from_center_size(c + egui::vec2(-3.0, 0.0), egui::vec2(12.0, 18.0));
             painter.rect_stroke(
                 page,
                 egui::CornerRadius::same(2),
@@ -2684,7 +2727,8 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
                     egui::Stroke::new(1.2, fg),
                 );
             }
-            let strip = egui::Rect::from_center_size(c + egui::vec2(9.0, 0.0), egui::vec2(5.0, 16.0));
+            let strip =
+                egui::Rect::from_center_size(c + egui::vec2(9.0, 0.0), egui::vec2(5.0, 16.0));
             painter.rect_filled(
                 strip,
                 egui::CornerRadius::same(1),
@@ -2695,7 +2739,8 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
         }
         "statusbar" => {
             // 窗口轮廓 + 底部高亮状态条：表示底部状态栏的显示/隐藏。
-            let win = egui::Rect::from_center_size(c + egui::vec2(0.0, -1.0), egui::vec2(20.0, 15.0));
+            let win =
+                egui::Rect::from_center_size(c + egui::vec2(0.0, -1.0), egui::vec2(20.0, 15.0));
             painter.rect_stroke(
                 win,
                 egui::CornerRadius::same(2),
@@ -2722,7 +2767,10 @@ pub(super) fn toolbar_icon(painter: &egui::Painter, rect: egui::Rect, fg: Color3
             let page_w = 7.4;
             let page_h = 14.0;
             for dx in [-5.6_f32, 5.6] {
-                let page = egui::Rect::from_center_size(c + egui::vec2(dx, 0.0), egui::vec2(page_w, page_h));
+                let page = egui::Rect::from_center_size(
+                    c + egui::vec2(dx, 0.0),
+                    egui::vec2(page_w, page_h),
+                );
                 painter.rect_stroke(
                     page,
                     egui::CornerRadius::same(1),

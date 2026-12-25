@@ -17,6 +17,7 @@
 pub mod block;
 pub mod cache;
 pub mod chem;
+pub mod chem_render;
 pub mod engine;
 pub mod inline;
 pub mod legacy_png;
@@ -28,6 +29,7 @@ pub mod toolbar;
 pub use block::*;
 pub use cache::*;
 pub use chem::*;
+pub use chem_render::*;
 pub use engine::*;
 pub use inline::*;
 pub use legacy_png::*;

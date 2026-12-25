@@ -1,5 +1,6 @@
 //! 编辑框小工具：所有文本编辑框统一隐藏 egui 原生光标，改画与字号等高的自定义光标；
-//! 标题在编辑态把行首 `#` 作为左侧留白浮层绘制，只在光标落到标题文字首位时露出。
+//! 标题编辑态且光标落在文字首位时，把行首 `#` 作为放在光标与文字之间的前缀绘制，
+//! 标题文字整体右移让位，标记不会溢出到编辑区左侧。
 
 use super::super::*;
 
@@ -27,6 +28,7 @@ pub(super) fn paint_custom_caret(
     idx: usize,
     forced_center_y: Option<f32>,
     blank_row: bool,
+    heading_prefix_left: Option<f32>,
 ) {
     let resp = &out.response.response;
     if !resp.has_focus() {
@@ -75,7 +77,13 @@ pub(super) fn paint_custom_caret(
     let local = out.galley.pos_from_cursor(cursor);
     // 与 egui 内部绘制文字时的原点一致：减去 galley 自身包围盒的左边距。
     let origin = out.galley_pos - egui::vec2(out.galley.rect.left(), 0.0);
-    let x = origin.x + local.center().x;
+    // 标题在文字首位露出 `#` 时，插入光标固定在预留前缀的最左端
+    // （空标题没有 glyphs，pos_from_cursor 不含前导空间，统一用 helper 口径），
+    // 视觉上就是「光标 → # → 标题文字」，而不是光标跑到井号后面。
+    let x = match heading_prefix_left.filter(|_| cursor.index.0 == 0) {
+        Some(x) => x,
+        None => origin.x + local.center().x,
+    };
     // 取光标所在视觉行的真实行框（与当前行高亮带同一口径：galley 行顶 + 行高），
     // 这样光标上下边缘与行高亮带严格齐平，字号 / 行距 / 标题 / 代码样式变化时
     // 自动跟随，不再用固定的「字号 × 某倍数」猜高度。
@@ -129,19 +137,69 @@ pub(super) fn paint_custom_caret(
         .rect_filled(rect, 1.0, color);
 }
 
-/// 标题编辑态的行首 `#` 浮层。
+/// 标题行首 `#` 前缀的总宽度（井号宽度 + 与正文的间距）。
+/// 排版时作为首行 `leading_space`，让井号占据光标和标题文字之间的位置，
+/// 同时标题文字整体右移，绝不向左溢出到行号 / 侧栏区。
+pub(super) const HEADING_MARKER_GAP: f32 = 6.0;
+
+/// 标题首位 `#` 前缀左缘的 x 坐标：非空标题从实际文字起点回推预留宽度；
+/// 空标题没有字形（epaint 的空行尺寸不含 `leading_space`），按对齐方式
+/// 用编辑框宽度直接定位，保证前缀仍在版心内且不越界。
+pub(super) fn heading_prefix_left(
+    out: &egui::widgets::text_edit::TextEditOutput,
+    style: &crate::theme::HeadingStyle,
+    prefix_w: f32,
+    clip: egui::Rect,
+) -> f32 {
+    let has_glyph = out.galley.rows.iter().any(|row| !row.glyphs.is_empty());
+    let text_x = if has_glyph {
+        let origin = out.galley_pos - egui::vec2(out.galley.rect.left(), 0.0);
+        origin.x
+            + out
+                .galley
+                .pos_from_cursor(egui::text::CCursor::new(0))
+                .center()
+                .x
+    } else {
+        let r = out.response.rect;
+        match style.align {
+            crate::theme::HeadingAlign::Left => r.left() + prefix_w,
+            crate::theme::HeadingAlign::Center => r.center().x + prefix_w * 0.5,
+            crate::theme::HeadingAlign::Right => r.right(),
+        }
+    };
+    (text_x - prefix_w).max(clip.left() + 1.0)
+}
+
+pub(super) fn heading_marker_prefix_width(
+    ui: &egui::Ui,
+    level: u8,
+    style: &crate::theme::HeadingStyle,
+    theme: &Theme,
+) -> f32 {
+    let marker = "#".repeat(level.clamp(1, 6) as usize);
+    let font = egui::FontId::new(style.size, style.font_family());
+    let w = ui
+        .painter()
+        .layout_no_wrap(marker, font, theme.dim)
+        .size()
+        .x;
+    w + HEADING_MARKER_GAP
+}
+
+/// 标题编辑态的行首 `#` 标记。
 ///
-/// 井号不参与布局：画在标题文字左侧的页边距里，所以点击标题正文、移动光标、
-/// 甚至光标回到首位露出井号时，标题文字都不会横向跳动。调用方只在
-/// 「光标在标题文字首位（字符下标 0）且没有选区」时调用。
+/// 只在光标落在标题文字首位（字符下标 0）、没有选区时由调用方绘制。
+/// 标记占据排版预留的前导空间：`prefix_w` 从标题文字起点向左量，
+/// 绘制在光标之后、标题文字之前；标题文字已在布局里右移让位，
+/// 因此不会像旧实现那样画到左侧页边距 / 行号区里。
 pub(super) fn paint_heading_marker(
     ui: &egui::Ui,
     theme: &Theme,
     out: &egui::widgets::text_edit::TextEditOutput,
     level: u8,
     style: &crate::theme::HeadingStyle,
-    gutter_w: f32,
-    pad: f32,
+    prefix_left: f32,
 ) {
     let level = level.clamp(1, 6) as usize;
     let marker = "#".repeat(level);
@@ -159,49 +217,13 @@ pub(super) fn paint_heading_marker(
             let h = (style.size * style.lh).max(8.0);
             (out.response.rect.center().y - h * 0.5, h)
         });
-    // 与 `paint_custom_caret` 相同口径还原文字原点，兼容左对齐 / 居中 / 右对齐标题。
-    let origin = out.galley_pos - egui::vec2(out.galley.rect.left(), 0.0);
-    let text_x = origin.x
-        + out
-            .galley
-            .pos_from_cursor(egui::text::CCursor::new(0))
-            .center()
-            .x;
+    let galley = ui.painter().layout_no_wrap(marker, font, color);
     let clip = ui.clip_rect();
-    let gap = 6.0;
-    let right = text_x - gap;
-    let min_left = clip.left() + 2.0;
-    let available = right - min_left;
-    // 页边距被调成极窄时宁可暂不显示标记，也不能压住标题第一个字。
-    if available < 6.0 {
-        return;
-    }
-    let mut font = font;
-    let mut galley = ui.painter().layout_no_wrap(marker.clone(), font.clone(), color);
-    if galley.size().x > available {
-        let scale = (available / galley.size().x).max(0.2);
-        font.size = (font.size * scale).max(6.0);
-        galley = ui.painter().layout_no_wrap(marker, font, color);
-    }
-    if galley.size().x > available {
-        return;
-    }
-    let x = right - galley.size().x;
+    // `prefix_left` 已按文字起点 / 空标题对齐口径算好，并在视口左缘兜底，
+    // 保证标记始终落在版心内，不会溢出到行号 / 侧栏区。
+    let x = prefix_left;
     let y = row_top + (row_h - galley.size().y) * 0.5;
     let rect = egui::Rect::from_min_size(egui::pos2(x, y), galley.size());
-    // 行号栏开启且左边距很窄时，井号会伸进行号区域：先用编辑区底色垫一小块，
-    // 让浮层像独立标签一样盖住当前行行号，避免数字与井号叠在一起。
-    if gutter_w > 0.5 {
-        let gutter_pad = super::gutter_pad(ui.ctx());
-        let number_right = origin.x - pad - gutter_pad;
-        if rect.left() < number_right {
-            ui.painter().with_clip_rect(clip).rect_filled(
-                rect.expand2(egui::vec2(4.0, 1.0)),
-                4.0,
-                theme.bg,
-            );
-        }
-    }
     ui.painter()
         .with_clip_rect(clip)
         .galley(rect.min, galley, color);

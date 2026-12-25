@@ -68,7 +68,9 @@ fn svg_source(name: &str) -> Option<&'static str> {
         }
         "bookmark" => r#"<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>"#,
         // 参考页 `I.embed`：左右方括号 + 中间右箭头（块引用）。
-        "embed" => r#"<path d="M8 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3"/><path d="M16 3h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-3"/><path d="M9 12h6M12.5 9l3 3-3 3"/>"#,
+        "embed" => {
+            r#"<path d="M8 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3"/><path d="M16 3h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-3"/><path d="M9 12h6M12.5 9l3 3-3 3"/>"#
+        }
         "emoji" => {
             r#"<circle cx="12" cy="12" r="9"/><path d="M8.4 14.2c.9 1.4 2.1 2.2 3.6 2.2s2.7-.8 3.6-2.2"/><circle cx="9.2" cy="9.6" r="1" fill="currentColor" stroke="none"/><circle cx="14.8" cy="9.6" r="1" fill="currentColor" stroke="none"/>"#
         }

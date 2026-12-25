@@ -856,6 +856,111 @@ fn appearance_accent_dots_write_color_override() {
     );
 }
 
+/// 外观页「代码块背景色」：默认显示「默认渐变」，可点开面板选预设色写入覆盖并恢复默认。
+#[test]
+fn appearance_code_bg_control_picks_preset_and_resets() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Appearance);
+    let mut h = Frames::new();
+    let before = h.idle(&mut s, &mut cfg, 4);
+    assert!(
+        texts(&before).iter().any(|t| t == "代码块背景色"),
+        "外观页应有「代码块背景色」设置项"
+    );
+    find_pos(&before, "默认渐变").expect("默认按钮应显示「默认渐变」");
+    assert!(
+        texts(&before).iter().any(|t| t == "代码块阴影"),
+        "外观页应有「代码块阴影」设置项"
+    );
+
+    // 点按钮打开取色浮层
+    h.frame(&mut s, &mut cfg, click_at(&before, "默认渐变"));
+    let opened = h.idle(&mut s, &mut cfg, 2);
+    assert!(
+        texts(&opened).iter().any(|t| t == "网页渐变（默认）"),
+        "浮层应提供「网页渐变（默认）」选项"
+    );
+    let mut swatches: Vec<(Pos2, Color32)> = opened
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            // 预设色块半径 10；选中环（13 / 11.2）与主色外环不在此列。
+            egui::Shape::Circle(c) if (c.radius - 10.0).abs() < 0.4 => Some((c.center, c.fill)),
+            _ => None,
+        })
+        .collect();
+    swatches.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    swatches.dedup_by(|a, b| (a.0.x - b.0.x).abs() < 0.1 && (a.0.y - b.0.y).abs() < 0.1);
+    assert_eq!(
+        swatches.len(),
+        CODE_BG_PRESETS.len(),
+        "浮层应有 6 个预设色块：{swatches:?}"
+    );
+    // 点第二个预设 #FFFFFF
+    let p = swatches[1].0;
+    let ev = vec![
+        egui::Event::PointerMoved(p),
+        egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ];
+    h.frame(&mut s, &mut cfg, ev);
+    h.idle(&mut s, &mut cfg, 2);
+    assert_eq!(
+        cfg.color_overrides.get(ThemeColor::CodeBg),
+        Some([255, 255, 255]),
+        "点第二个预设色应写入 #FFFFFF 覆盖"
+    );
+    let picked = h.idle(&mut s, &mut cfg, 2);
+    assert!(
+        texts(&picked).iter().any(|t| t == "#FFFFFF"),
+        "按钮色值应同步为 #FFFFFF"
+    );
+    // 面板里的「恢复默认」清掉覆盖（底部操作条也有同名按钮，取最靠上的那个）
+    let reset = picked
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "恢复默认" => Some(t.pos),
+            _ => None,
+        })
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("选中覆盖后浮层应出现恢复默认");
+    let p = reset + egui::vec2(8.0, 5.0);
+    let ev = vec![
+        egui::Event::PointerMoved(p),
+        egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ];
+    h.frame(&mut s, &mut cfg, ev);
+    h.idle(&mut s, &mut cfg, 2);
+    assert_eq!(cfg.color_overrides.get(ThemeColor::CodeBg), None);
+    let reset_done = h.idle(&mut s, &mut cfg, 2);
+    assert!(
+        texts(&reset_done).iter().any(|t| t == "默认渐变"),
+        "恢复默认后按钮应回到「默认渐变」"
+    );
+}
+
 /// 紧凑工具栏开关：常规页里点一下就把配置翻成 true。
 #[test]
 fn appearance_compact_toolbar_toggle_flips_config() {
@@ -1045,7 +1150,9 @@ fn editor_tab_has_code_wrap_toggle() {
     );
     let ts = texts(&shapes);
     assert!(
-        !ts.iter().any(|t| t == "开启后，代码块与代码组里的长行在容器内折行；关闭时长行保持单行并横向滚动。"),
+        !ts.iter()
+            .any(|t| t
+                == "开启后，代码块与代码组里的长行在容器内折行；关闭时长行保持单行并横向滚动。"),
         "说明文字应收进悬停提示，不再平铺在设置行下方：{ts:?}"
     );
     assert!(
@@ -1085,11 +1192,11 @@ fn click_events(p: Pos2) -> Vec<egui::Event> {
     ]
 }
 
-/// 点击「代码自动换行」行的开关：默认关 → 点一下开 → 再点恢复关。
+/// 点击「代码自动换行」行的开关：默认开 → 点一下关 → 再点恢复开。
 #[test]
 fn code_wrap_switch_flips_config() {
     let mut cfg = Config::default();
-    assert!(!cfg.code_wrap, "自动换行默认关闭");
+    assert!(cfg.code_wrap, "自动换行默认开启");
     let mut s = Settings {
         open: true,
         page: Some(Page::Editor),
@@ -1127,14 +1234,14 @@ fn code_wrap_switch_flips_config() {
     }
     h.frame(&mut s, &mut cfg, click_events(rect.center()));
     h.frame(&mut s, &mut cfg, Vec::new());
-    assert!(cfg.code_wrap, "点开关应把代码自动换行翻成开");
+    assert!(!cfg.code_wrap, "点开关应把代码自动换行翻成关");
 
     // 点击后重新定位同一行开关（位置可能随动画微移）再点一下。
     let frame = h.idle(&mut s, &mut cfg, 8);
     let rect = locate(&frame).expect("开关后该行应仍在视口内");
     h.frame(&mut s, &mut cfg, click_events(rect.center()));
     h.frame(&mut s, &mut cfg, Vec::new());
-    assert!(!cfg.code_wrap, "再点一下应恢复关闭");
+    assert!(cfg.code_wrap, "再点一下应恢复开启");
 }
 
 /// 编辑器设置里应提供「显示行号栏」开关（用户可自行关闭行号）。
@@ -1242,6 +1349,62 @@ fn nav_groups_match_the_planned_split() {
             p.title()
         );
     }
+}
+
+/// 左侧分组标题可点击折叠：点击「功能」后该组页名从导航消失，再点恢复；
+/// 折叠后通过 open_shortcuts 跳回组内页面时，分组会自动展开。
+#[test]
+fn nav_groups_collapse_and_expand_by_clicking_headers() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::General);
+    let mut h = Frames::new();
+    let before = h.idle(&mut s, &mut cfg, 3);
+    let ts = texts(&before);
+    assert!(ts.iter().any(|t| t == "个性化"), "默认应展开：{ts:?}");
+    assert!(ts.iter().any(|t| t == "编辑器"), "默认应展开：{ts:?}");
+
+    // 折叠「功能」组：组内页名消失，组标题仍在，其他两组不受影响。
+    let ev = click_at(&before, "功能");
+    h.frame(&mut s, &mut cfg, ev);
+    let after = h.idle(&mut s, &mut cfg, 2);
+    assert!(s.collapsed_groups[1], "点击分组标题应折叠该组");
+    let ts = texts(&after);
+    assert!(
+        ts.iter().any(|t| t == "功能"),
+        "折叠后分组标题应保留：{ts:?}"
+    );
+    for gone in ["个性化", "编辑器", "表格"] {
+        assert!(
+            !ts.iter().any(|t| t == gone),
+            "折叠后不应显示「{gone}」：{ts:?}"
+        );
+    }
+    assert!(ts.iter().any(|t| t == "通用") && ts.iter().any(|t| t == "内容"));
+    assert!(ts.iter().any(|t| t == "常规"), "其他分组条目应保留：{ts:?}");
+
+    // 再点一次恢复展开。
+    let ev = click_at(&after, "功能");
+    h.frame(&mut s, &mut cfg, ev);
+    let expanded = h.idle(&mut s, &mut cfg, 2);
+    assert!(!s.collapsed_groups[1], "再点分组标题应重新展开");
+    let ts = texts(&expanded);
+    assert!(ts.iter().any(|t| t == "个性化") && ts.iter().any(|t| t == "编辑器"));
+
+    // 折叠「通用」后通过快捷入口跳转快捷键页：所在分组自动展开。
+    let ev = click_at(&expanded, "通用");
+    h.frame(&mut s, &mut cfg, ev);
+    h.idle(&mut s, &mut cfg, 2);
+    assert!(s.collapsed_groups[0], "点击通用应折叠");
+    s.open_shortcuts(&h.ctx);
+    assert_eq!(s.page, Some(Page::Shortcuts));
+    assert!(!s.collapsed_groups[0], "跳转到组内页面应自动展开所在分组");
+    let ts = texts(&h.idle(&mut s, &mut cfg, 2));
+    assert!(
+        ts.iter().any(|t| t == "快捷键"),
+        "展开后应显示快捷键页：{ts:?}"
+    );
 }
 
 /// 选中的导航项应给整行盒子刷背景，而不是只给文字上色：
@@ -1436,6 +1599,28 @@ fn general_controls_align_to_the_right_edge() {
     assert!(lang_pos.x > title_pos.x + 200.0, "语言按钮应位于右侧列");
 }
 
+/// 底部操作条：左侧「恢复默认」与右侧「完成」必须在同一水平中线上，
+/// 且整条操作栏保持紧凑（不再把内容区挤掉一大截）。
+#[test]
+fn footer_buttons_align_on_same_row_and_compact() {
+    let mut cfg = Config::default();
+    let shapes = render(Page::General, &mut cfg);
+    let reset = find_pos(&shapes, "恢复默认").expect("底部应有恢复默认按钮");
+    let done = find_pos(&shapes, "完成").expect("底部应有完成按钮");
+    assert!(
+        (reset.y - done.y).abs() <= 2.0,
+        "恢复默认与完成应在同一水平线上：reset.y={} done.y={}",
+        reset.y,
+        done.y
+    );
+    assert!(
+        done.x > reset.x + 150.0,
+        "完成按钮应靠右、恢复默认靠左：reset.x={} done.x={}",
+        reset.x,
+        done.x
+    );
+}
+
 /// 右上角有 30×30 的关闭热区：点它关闭设置窗口。
 #[test]
 fn close_button_closes_the_settings_window() {
@@ -1615,19 +1800,13 @@ fn hovering_help_badge_shows_the_description_tooltip() {
     let badge = frame
         .iter()
         .find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t)
-                if t.galley.text() == "?" && (t.pos.y - title.y).abs() < 12.0 =>
-            {
+            egui::Shape::Text(t) if t.galley.text() == "?" && (t.pos.y - title.y).abs() < 12.0 => {
                 Some(Rect::from_min_size(t.pos, t.galley.size()).center())
             }
             _ => None,
         })
         .expect("语言标题右侧应有 ? 帮助图标");
-    let _ = h.frame(
-        &mut s,
-        &mut cfg,
-        vec![egui::Event::PointerMoved(badge)],
-    );
+    let _ = h.frame(&mut s, &mut cfg, vec![egui::Event::PointerMoved(badge)]);
     let frame = h.idle(&mut s, &mut cfg, 3);
     let ts = texts(&frame);
     let desc = "界面语言。目前只导入配置文件，界面文字还没接多语言，切换后暂时不变。";
@@ -2010,6 +2189,46 @@ fn profile_account_rules_accept_letters_digits_and_underscore() {
     assert!(!profile_account_valid("nova 01"));
 }
 
+/// 侧栏搜索框应保持紧凑（约 34px 高），不能跟随全局控件高度胀到 50px。
+#[test]
+fn sidebar_search_box_is_compact() {
+    let mut cfg = Config::default();
+    let shapes = render(Page::General, &mut cfg);
+    let pal = settings_palette(&Theme::get(ThemeKind::Light));
+    fn same_rgb(a: Color32, b: Color32) -> bool {
+        let (a, b) = (a.to_srgba_unmultiplied(), b.to_srgba_unmultiplied());
+        (a[0] as i32 - b[0] as i32).abs() <= 8
+            && (a[1] as i32 - b[1] as i32).abs() <= 8
+            && (a[2] as i32 - b[2] as i32).abs() <= 8
+    }
+    // 窗口淡入动画会把图层颜色乘上系数，因此只比 RGB 不比 alpha。
+    fn pill_box(sh: &egui::Shape, pal: SettingsPalette) -> Option<(f32, f32)> {
+        match sh {
+            egui::Shape::Rect(r)
+                if same_rgb(r.fill, pal.pill) && (150.0..=260.0).contains(&r.rect.width()) =>
+            {
+                Some((r.rect.top(), r.rect.height()))
+            }
+            egui::Shape::Vec(v) => v
+                .iter()
+                .filter_map(|s| pill_box(s, pal))
+                .min_by(|a, b| a.0.total_cmp(&b.0)),
+            _ => None,
+        }
+    }
+    // 同宽的 pill 矩形还有导航选中条等，取最靠上的一个即搜索框。
+    let h = shapes
+        .iter()
+        .filter_map(|cs| pill_box(&cs.shape, pal))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .expect("应能定位到搜索框底色矩形")
+        .1;
+    assert!(
+        (30.0..=38.0).contains(&h),
+        "搜索框高度应在 34px 左右，实测 {h}"
+    );
+}
+
 #[test]
 fn user_card_sits_below_search_and_opens_profile_page() {
     let mut cfg = Config::default();
@@ -2095,7 +2314,6 @@ fn profile_page_validates_and_saves_mock_user() {
     );
 }
 
-
 /// 设置里「表格」是独立标签页：顶部有实时预览 + 同步主编辑区提示，下方列出
 /// 全部表格属性与它们当前状态的预览胶囊。
 #[test]
@@ -2161,7 +2379,10 @@ fn table_preview_reflects_config_switches() {
         "列宽：等宽  ·  表头：普通",
         "折叠：关",
     ] {
-        assert!(ts.iter().any(|x| x == t), "预览应反映「{t}」；当前文字：{ts:?}");
+        assert!(
+            ts.iter().any(|x| x == t),
+            "预览应反映「{t}」；当前文字：{ts:?}"
+        );
     }
     assert!(
         !ts.iter().any(|x| x == "仅显示前 4 行 · 展开全部"),
@@ -2189,4 +2410,3 @@ fn open_table_settings_opens_table_page() {
     s.open_table_settings(&ctx);
     assert_eq!(s.page, Some(Page::Table));
 }
-

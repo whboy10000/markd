@@ -9,6 +9,7 @@ mod blocks;
 mod bookmark;
 mod chrome;
 mod code_group;
+mod code_workbench;
 mod code_wrap;
 mod dialogs;
 mod drag;

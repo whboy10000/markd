@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 
 mod attachment;
 mod block;
+mod code_ui;
+mod codeblock;
 mod embed;
 pub use self::embed::paint_embed_glyph;
 pub use markd_ui_chart::{diagram, frames};
@@ -36,24 +38,27 @@ mod video;
 mod yfm;
 
 pub use self::{attachment::*, diagram::*, frames::*, video::*, yfm::*};
-pub use self::{block::*, inline::*, language::*, lists::*, media::*, syntax::*, table_bar::*};
+pub use self::{
+    block::*, code_ui::*, codeblock::*, inline::*, language::*, lists::*, media::*, syntax::*,
+    table_bar::*,
+};
 // 公式能力全部来自 `markd-math` crate；这里显式重导出，保持渲染层既有路径
 // （`markd_ui_render::render::render_formula` / `MathDisplay` / `MathBuild` 等）兼容。
 pub use markd_math::{
-    ByteMathMatch, CharMathMatch, CommonFormula, DISPLAY_FONT_SIZE, DISPLAY_TEMPLATE,
-    ChemCategory, ChemTemplate, CHEM_TEMPLATES, DisplayMathBlock, FORMULA_ICON, FORMULA_LABEL,
-    FORMULA_TOOLTIP, FormulaCache, FormulaInsertKind, FormulaStage, INLINE_TEMPLATE, InlineMathRun,
-    LegacyPng, MATH_MARKER_BASE, MathBuild, MathDisplay, MathForm, MathMatch, RenderedMath,
-    SUPPORT_CARET_MATH, block_formula_template, block_latex, chem_block_template, chem_tex,
-    chem_templates, common_formulas, convert_latex_delimiters, display_math_tex, chem_markdown_block,
-    chem_source_ce, formula_count, formula_markdown_block, normalize_chem, split_tag,
-    templates_in_topic, unwrap_ce, validate_chem, validate_tex, BLOCK_SYMBOLS, CHEM_SYMBOLS,
-    INLINE_TEMPLATES, TOTAL_FORMULA_TEMPLATES, FormulaTemplate, FormulaSymbol, InlineTemplate,
-    has_latex_delimiters, inline_math_tex,
-    math_image_shapes, math_pretty, normalize_latex_delimiters,
-    normalize_math_paste, paint_display_math, parse_display_math_block, render_formula,
-    render_math_png, scan_inline_math_bytes, scan_inline_math_chars, transform_shapes,
-    translate_shapes,
+    ArrowKind, BLOCK_SYMBOLS, ByteMathMatch, CHEM_SYMBOLS, CHEM_TEMPLATES, CharMathMatch,
+    ChemCategory, ChemLayout, ChemOp, ChemPalette, ChemTemplate, CommonFormula, DISPLAY_FONT_SIZE,
+    DISPLAY_TEMPLATE, DisplayMathBlock, FORMULA_ICON, FORMULA_LABEL, FORMULA_TOOLTIP, FormulaCache,
+    FormulaInsertKind, FormulaStage, FormulaSymbol, FormulaTemplate, INLINE_TEMPLATE,
+    INLINE_TEMPLATES, InlineMathRun, InlineTemplate, LegacyPng, MATH_MARKER_BASE, MathBuild,
+    MathDisplay, MathForm, MathMatch, RenderedMath, SUPPORT_CARET_MATH, TOTAL_FORMULA_TEMPLATES,
+    block_formula_template, block_latex, chem_block_template, chem_layout, chem_markdown_block,
+    chem_preview_font_size, chem_source_ce, chem_templates, chem_tex, common_formulas,
+    convert_latex_delimiters, display_math_tex, formula_count, formula_markdown_block,
+    has_latex_delimiters, inline_math_tex, is_chem_latex, math_image_shapes, math_pretty,
+    normalize_chem, normalize_latex_delimiters, normalize_math_paste, paint_display_chem,
+    paint_display_math, parse_display_math_block, render_formula, render_math_png,
+    scan_inline_math_bytes, scan_inline_math_chars, split_tag, templates_in_topic,
+    transform_shapes, translate_shapes, unwrap_ce, validate_chem, validate_tex,
 };
 pub use markd_ui_shared::{Action, BLANK_ROW_HEIGHT};
 

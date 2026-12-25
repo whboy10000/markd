@@ -54,11 +54,7 @@ impl MarkdApp {
     }
 
     /// 右键单图：本地 / 远程图 → Base64 内联；已经是 data URI 则还原成资源目录里的本地图片。
-    pub(super) fn toggle_image_inline(
-        &mut self,
-        url: &str,
-        ctx: &egui::Context,
-    ) {
+    pub(super) fn toggle_image_inline(&mut self, url: &str, ctx: &egui::Context) {
         let task = if crate::data_uri::is_data_image(url) {
             InlineImageTask::ToLocal {
                 old_url: url.to_string(),
@@ -95,9 +91,7 @@ impl MarkdApp {
             self.notify(ctx, "当前文档没有图片".to_string());
             return;
         }
-        let all_inline = urls
-            .iter()
-            .all(|u| crate::data_uri::is_data_image(u));
+        let all_inline = urls.iter().all(|u| crate::data_uri::is_data_image(u));
         let mut tasks = Vec::new();
         for url in urls {
             if crate::data_uri::is_data_image(&url) {
@@ -152,26 +146,24 @@ impl MarkdApp {
                 let (old_url, result, summary) = match task {
                     InlineImageTask::ToBase64 { old_url, source } => {
                         let loaded = match source {
-                            InlineSource::Local(path) => std::fs::read(&path).map_err(|e| {
-                                format!("读取本地图片失败：{e}")
-                            }).map(|bytes| {
-                                let name = path
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().to_string())
-                                    .unwrap_or_else(|| "image.png".to_string());
-                                (bytes, name)
-                            }),
-                            InlineSource::Remote => {
-                                crate::image_host::fetch_remote_bytes(&old_url).map(|bytes| {
+                            InlineSource::Local(path) => std::fs::read(&path)
+                                .map_err(|e| format!("读取本地图片失败：{e}"))
+                                .map(|bytes| {
+                                    let name = path
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().to_string())
+                                        .unwrap_or_else(|| "image.png".to_string());
+                                    (bytes, name)
+                                }),
+                            InlineSource::Remote => crate::image_host::fetch_remote_bytes(&old_url)
+                                .map(|bytes| {
                                     let name = crate::image_host::name_from_url(&old_url);
                                     (bytes, name)
-                                })
-                            }
+                                }),
                         };
                         let (result, summary) = match loaded {
                             Ok((bytes, name)) if !bytes.is_empty() => {
-                                let mime =
-                                    crate::data_uri::mime_for_bytes_or_name(&bytes, &name);
+                                let mime = crate::data_uri::mime_for_bytes_or_name(&bytes, &name);
                                 let uri = crate::data_uri::encode_data_uri(mime, &bytes);
                                 let summary = format!(
                                     "已转为 Base64 内联：{name}（{} → {}）",
@@ -205,14 +197,10 @@ impl MarkdApp {
                                         let summary = format!("已还原为本地图片：{}", img.url);
                                         (Ok(img.url), summary)
                                     }
-                                    Err(e) => {
-                                        (Err(format!("还原图片失败：{e}")), String::new())
-                                    }
+                                    Err(e) => (Err(format!("还原图片失败：{e}")), String::new()),
                                 }
                             }
-                            None => {
-                                (Err("Base64 内联图片无法解码".to_string()), String::new())
-                            }
+                            None => (Err("Base64 内联图片无法解码".to_string()), String::new()),
                         };
                         (old_url, result, summary)
                     }
@@ -289,10 +277,8 @@ impl MarkdApp {
                         self.image_health.remove(&r.old_url);
                         self.status = r.summary;
                     } else {
-                        self.status = format!(
-                            "图片内联切换完成，但文档里已找不到原链接：{}",
-                            r.old_url
-                        );
+                        self.status =
+                            format!("图片内联切换完成，但文档里已找不到原链接：{}", r.old_url);
                     }
                     ctx.request_repaint();
                 }

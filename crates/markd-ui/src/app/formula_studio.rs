@@ -10,12 +10,15 @@
 //! 弹窗骨架并换成青色系主题。
 
 use super::dialogs::image_insert::paint_soft_shadow;
-use super::paint::{lerp_color, paint_gradient_rounded, paint_vertical_gradient_rounded};
+use super::paint::{
+    lerp_color, paint_gradient_rounded, paint_gradient3_rounded, paint_vertical_gradient_rounded,
+};
 use crate::render::{
-    BLOCK_SYMBOLS, CHEM_SYMBOLS, ChemCategory, FormulaCache, FormulaStage, FormulaSymbol,
-    INLINE_TEMPLATES, MathDisplay, TOTAL_FORMULA_TEMPLATES, chem_source_ce, chem_templates,
-    common_formulas, formula_count, formula_markdown_block, normalize_chem, split_tag,
-    transform_shapes, validate_chem, validate_tex,
+    BLOCK_SYMBOLS, CHEM_SYMBOLS, ChemCategory, ChemPalette, FormulaCache, FormulaStage,
+    FormulaSymbol, INLINE_TEMPLATES, MathDisplay, TOTAL_FORMULA_TEMPLATES, chem_layout,
+    chem_preview_font_size, chem_source_ce, chem_templates, common_formulas, formula_count,
+    formula_markdown_block, normalize_chem, split_tag, transform_shapes, validate_chem,
+    validate_tex,
 };
 use crate::theme::Theme;
 use egui::text::{CCursor, CCursorRange};
@@ -53,6 +56,8 @@ pub(crate) struct FormulaStudio {
     chem_cat: ChemCategory,
     chem_tex: String,
     chem_num: bool,
+    /// 参考页 `.fx-mathbox.beat` 的触发时间（模板/分类/编号切换时重新播放）。
+    chem_beat_at: f64,
     // 通用
     editor_focus: bool,
     list_anim_at: f64,
@@ -74,6 +79,7 @@ impl Default for FormulaStudio {
             chem_cat: ChemCategory::Basic,
             chem_tex: String::new(),
             chem_num: false,
+            chem_beat_at: 0.0,
             editor_focus: false,
             list_anim_at: 0.0,
             copied: None,
@@ -115,6 +121,7 @@ impl FormulaStudio {
                 let first = chem_templates(self.chem_cat)[0];
                 self.chem_tex = first.raw.to_string();
                 self.chem_num = false;
+                self.chem_beat_at = 0.0;
                 self.editor_focus = true;
                 self.list_anim_at = 0.0;
             }
@@ -211,7 +218,10 @@ fn ease_out(t: f32) -> f32 {
 }
 
 fn text_w(painter: &egui::Painter, text: &str, font: FontId) -> f32 {
-    painter.layout_no_wrap(text.to_string(), font, Color32::WHITE).size().x
+    painter
+        .layout_no_wrap(text.to_string(), font, Color32::WHITE)
+        .size()
+        .x
 }
 
 /// 画一个可点击的文字/图标按钮，返回是否点击。
@@ -227,8 +237,14 @@ fn hit_button(
     danger: bool,
 ) -> bool {
     let resp = ui.interact(rect, ui.scope_id().with(("fx_btn", label)), Sense::click());
-    let t = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.15);
-    let r = if resp.hovered() && !disabled { rect.translate(Vec2::new(0.0, -1.0)) } else { rect };
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.15);
+    let r = if resp.hovered() && !disabled {
+        rect.translate(Vec2::new(0.0, -1.0))
+    } else {
+        rect
+    };
     if primary {
         let (c0, c1) = if disabled {
             (Pal::alpha(pal.a, 0.45), Pal::alpha(pal.a3, 0.45))
@@ -236,23 +252,65 @@ fn hit_button(
             (pal.a, pal.a3)
         };
         if !disabled {
-            paint_soft_shadow(painter, r, 11, Pal::alpha(pal.a, 0.28 + 0.14 * t), 5.0 + 2.0 * t, 14.0);
+            paint_soft_shadow(
+                painter,
+                r,
+                11,
+                Pal::alpha(pal.a, 0.28 + 0.14 * t),
+                5.0 + 2.0 * t,
+                14.0,
+            );
         }
         paint_gradient_rounded(painter, r, 11, c0, c1);
-        painter.text(r.center(), Align2::CENTER_CENTER, label, bold(12.5), Color32::WHITE);
+        painter.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            label,
+            bold(12.5),
+            Color32::WHITE,
+        );
     } else if danger {
-        let bg = if hover { Pal::alpha(pal.err, 0.14) } else { Color32::TRANSPARENT };
+        let bg = if hover {
+            Pal::alpha(pal.err, 0.14)
+        } else {
+            Color32::TRANSPARENT
+        };
         painter.rect_filled(r, CornerRadius::same(11), bg);
-        painter.text(r.center(), Align2::CENTER_CENTER, label, bold(12.5), if hover { pal.err } else { pal.ink_soft });
+        painter.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            label,
+            bold(12.5),
+            if hover { pal.err } else { pal.ink_soft },
+        );
     } else {
-        let bg = if hover { pal.hover_bg } else { Color32::TRANSPARENT };
+        let bg = if hover {
+            pal.hover_bg
+        } else {
+            Color32::TRANSPARENT
+        };
         painter.rect_filled(r, CornerRadius::same(11), bg);
         if hover {
-            painter.rect_stroke(r, CornerRadius::same(11), Stroke::new(1.0, pal.line), StrokeKind::Inside);
+            painter.rect_stroke(
+                r,
+                CornerRadius::same(11),
+                Stroke::new(1.0, pal.line),
+                StrokeKind::Inside,
+            );
         }
-        painter.text(r.center(), Align2::CENTER_CENTER, label, bold(11.5), if hover { pal.a } else { pal.ink_soft });
+        painter.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            label,
+            bold(11.5),
+            if hover { pal.a } else { pal.ink_soft },
+        );
     }
-    if disabled { false } else { resp.on_hover_cursor(CursorIcon::PointingHand).clicked() }
+    if disabled {
+        false
+    } else {
+        resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+    }
 }
 
 fn draw_x_icon(p: &egui::Painter, c: Pos2, r: f32, col: Color32) {
@@ -263,14 +321,29 @@ fn draw_x_icon(p: &egui::Painter, c: Pos2, r: f32, col: Color32) {
 
 fn draw_copy_icon(p: &egui::Painter, c: Pos2, col: Color32) {
     let s = Stroke::new(1.4, col);
-    p.rect_stroke(Rect::from_center_size(c + Vec2::new(-2.0, -2.0), Vec2::splat(9.0)), CornerRadius::same(2), s, StrokeKind::Middle);
-    p.rect_stroke(Rect::from_center_size(c + Vec2::new(2.0, 2.0), Vec2::splat(9.0)), CornerRadius::same(2), s, StrokeKind::Middle);
+    p.rect_stroke(
+        Rect::from_center_size(c + Vec2::new(-2.0, -2.0), Vec2::splat(9.0)),
+        CornerRadius::same(2),
+        s,
+        StrokeKind::Middle,
+    );
+    p.rect_stroke(
+        Rect::from_center_size(c + Vec2::new(2.0, 2.0), Vec2::splat(9.0)),
+        CornerRadius::same(2),
+        s,
+        StrokeKind::Middle,
+    );
 }
 
 fn draw_trash_icon(p: &egui::Painter, c: Pos2, col: Color32) {
     let s = Stroke::new(1.4, col);
     p.line_segment([c + Vec2::new(-7.0, -5.0), c + Vec2::new(7.0, -5.0)], s);
-    p.rect_stroke(Rect::from_center_size(c + Vec2::new(0.0, 2.0), Vec2::new(11.0, 11.0)), CornerRadius::same(2), s, StrokeKind::Middle);
+    p.rect_stroke(
+        Rect::from_center_size(c + Vec2::new(0.0, 2.0), Vec2::new(11.0, 11.0)),
+        CornerRadius::same(2),
+        s,
+        StrokeKind::Middle,
+    );
     p.line_segment([c + Vec2::new(-2.5, -8.0), c + Vec2::new(2.5, -8.0)], s);
 }
 
@@ -290,7 +363,12 @@ fn draw_code_icon(p: &egui::Painter, c: Pos2, col: Color32) {
 
 fn draw_layers_icon(p: &egui::Painter, c: Pos2, col: Color32) {
     let s = Stroke::new(1.4, col);
-    let top = [c + Vec2::new(0.0, -6.0), c + Vec2::new(7.0, -2.5), c + Vec2::new(0.0, 1.0), c + Vec2::new(-7.0, -2.5)];
+    let top = [
+        c + Vec2::new(0.0, -6.0),
+        c + Vec2::new(7.0, -2.5),
+        c + Vec2::new(0.0, 1.0),
+        c + Vec2::new(-7.0, -2.5),
+    ];
     p.line_segment([top[0], top[1]], s);
     p.line_segment([top[1], top[2]], s);
     p.line_segment([top[2], top[3]], s);
@@ -303,8 +381,20 @@ fn draw_spark_icon(p: &egui::Painter, c: Pos2, r: f32, col: Color32) {
     let s = Stroke::new(1.4, col);
     p.line_segment([c + Vec2::new(-r, 0.0), c + Vec2::new(r, 0.0)], s);
     p.line_segment([c + Vec2::new(0.0, -r), c + Vec2::new(0.0, r)], s);
-    p.line_segment([c + Vec2::new(-r * 0.55, -r * 0.55), c + Vec2::new(r * 0.55, r * 0.55)], s);
-    p.line_segment([c + Vec2::new(-r * 0.55, r * 0.55), c + Vec2::new(r * 0.55, -r * 0.55)], s);
+    p.line_segment(
+        [
+            c + Vec2::new(-r * 0.55, -r * 0.55),
+            c + Vec2::new(r * 0.55, r * 0.55),
+        ],
+        s,
+    );
+    p.line_segment(
+        [
+            c + Vec2::new(-r * 0.55, r * 0.55),
+            c + Vec2::new(r * 0.55, -r * 0.55),
+        ],
+        s,
+    );
 }
 
 /// 烧瓶徽标（化学弹窗头部 / 工具按钮同源图形）。
@@ -324,48 +414,107 @@ fn draw_flask_icon(p: &egui::Painter, rect: Rect, col: Color32) {
         p.line_segment([w[0], w[1]], stroke);
     }
     p.line_segment([pts[5], pts[0]], stroke);
-    p.line_segment([c + Vec2::new(-s * 0.45, s * 0.25), c + Vec2::new(s * 0.45, s * 0.25)], Stroke::new(1.4, col));
+    p.line_segment(
+        [
+            c + Vec2::new(-s * 0.45, s * 0.25),
+            c + Vec2::new(s * 0.45, s * 0.25),
+        ],
+        Stroke::new(1.4, col),
+    );
 }
 
 fn draw_badge(p: &egui::Painter, _pal: &Pal, kind: StudioKind, x: f32, y: f32) {
     let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::splat(46.0));
-    let (c0, c1) = if kind.is_chem() {
-        (Color32::from_rgb(45, 212, 191), Color32::from_rgb(139, 92, 246))
+    if kind.is_chem() {
+        let c0 = Color32::from_rgb(0x2d, 0xd4, 0xbf);
+        let c1 = Color32::from_rgb(0x5b, 0x8d, 0xef);
+        let c2 = Color32::from_rgb(0x8b, 0x5c, 0xf6);
+        paint_soft_shadow(p, rect, 15, Pal::alpha(c0, 0.40), 8.0, 18.0);
+        paint_gradient3_rounded(p, rect, 15, c0, c1, c2);
     } else {
-        (Color32::from_rgb(99, 102, 241), Color32::from_rgb(167, 139, 250))
-    };
-    paint_soft_shadow(p, rect, 15, Pal::alpha(c0, 0.38), 8.0, 18.0);
-    paint_gradient_rounded(p, rect, 15, c0, c1);
-    p.rect_stroke(rect.shrink(3.0), CornerRadius::same(13), Stroke::new(1.0, Color32::from_white_alpha(52)), StrokeKind::Inside);
+        let c0 = Color32::from_rgb(99, 102, 241);
+        let c1 = Color32::from_rgb(167, 139, 250);
+        paint_soft_shadow(p, rect, 15, Pal::alpha(c0, 0.38), 8.0, 18.0);
+        paint_gradient_rounded(p, rect, 15, c0, c1);
+    }
+    p.rect_stroke(
+        rect.shrink(3.0),
+        CornerRadius::same(13),
+        Stroke::new(1.0, Color32::from_white_alpha(52)),
+        StrokeKind::Inside,
+    );
     match kind {
         StudioKind::Inline => {
-            p.text(rect.center() + Vec2::new(0.0, 1.0), Align2::CENTER_CENTER, "x²", bold(20.0), Color32::WHITE);
+            p.text(
+                rect.center() + Vec2::new(0.0, 1.0),
+                Align2::CENTER_CENTER,
+                "x²",
+                bold(20.0),
+                Color32::WHITE,
+            );
         }
         StudioKind::Block => {
-            p.text(rect.center() + Vec2::new(0.0, 0.0), Align2::CENTER_CENTER, "∑", bold(22.0), Color32::WHITE);
+            p.text(
+                rect.center() + Vec2::new(0.0, 0.0),
+                Align2::CENTER_CENTER,
+                "∑",
+                bold(22.0),
+                Color32::WHITE,
+            );
         }
         StudioKind::Chem => draw_flask_icon(p, rect.shrink(8.0), Color32::WHITE),
     }
 }
 
-fn pill_tag(p: &egui::Painter, x: f32, cy: f32, label: &str, pal: &Pal, bg: Color32, fg: Color32, h: f32, font: FontId) -> f32 {
+fn pill_tag(
+    p: &egui::Painter,
+    x: f32,
+    cy: f32,
+    label: &str,
+    pal: &Pal,
+    bg: Color32,
+    fg: Color32,
+    h: f32,
+    font: FontId,
+) -> f32 {
     let tw = text_w(p, label, font.clone());
     let r = Rect::from_min_size(Pos2::new(x, cy - h * 0.5), Vec2::new(tw + 16.0, h));
     p.rect_filled(r, CornerRadius::same((h * 0.45) as u8), bg);
-    p.rect_stroke(r, CornerRadius::same((h * 0.45) as u8), Stroke::new(1.0, pal.pill_line), StrokeKind::Inside);
+    p.rect_stroke(
+        r,
+        CornerRadius::same((h * 0.45) as u8),
+        Stroke::new(1.0, pal.pill_line),
+        StrokeKind::Inside,
+    );
     p.text(r.center(), Align2::CENTER_CENTER, label, font, fg);
     r.width()
 }
 
 fn draw_editor_icon_btn(p: &egui::Painter, rect: Rect, hover: bool, pal: &Pal, danger: bool) {
     let bg = if hover {
-        if danger { Pal::alpha(pal.err, 0.14) } else { pal.hover_bg }
+        if danger {
+            Pal::alpha(pal.err, 0.14)
+        } else {
+            pal.hover_bg
+        }
     } else {
         Color32::TRANSPARENT
     };
     p.rect_filled(rect, CornerRadius::same(11), bg);
     if hover {
-        p.rect_stroke(rect, CornerRadius::same(11), Stroke::new(1.0, if danger { Pal::alpha(pal.err, 0.35) } else { pal.line_strong }), StrokeKind::Inside);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(11),
+            Stroke::new(
+                1.0,
+                if danger {
+                    Pal::alpha(pal.err, 0.35)
+                } else {
+                    pal.line_strong
+                },
+            ),
+            StrokeKind::Inside,
+        );
     }
 }
 
@@ -404,13 +553,37 @@ pub(crate) fn show(
             let (r, resp) = ui.allocate_exact_size(mask_rect.size(), Sense::click());
             let p = ui.painter();
             if dark {
-                p.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(4, 6, 18, (205.0 * anim) as u8));
-                p.circle_filled(r.center(), r.width() * 0.42, Color32::from_rgba_unmultiplied(99, 102, 241, (30.0 * anim) as u8));
-                p.circle_filled(r.center() + Vec2::new(r.width() * 0.18, -r.height() * 0.1), r.width() * 0.24, Color32::from_rgba_unmultiplied(139, 92, 246, (22.0 * anim) as u8));
+                p.rect_filled(
+                    r,
+                    0.0,
+                    Color32::from_rgba_unmultiplied(4, 6, 18, (205.0 * anim) as u8),
+                );
+                p.circle_filled(
+                    r.center(),
+                    r.width() * 0.42,
+                    Color32::from_rgba_unmultiplied(99, 102, 241, (30.0 * anim) as u8),
+                );
+                p.circle_filled(
+                    r.center() + Vec2::new(r.width() * 0.18, -r.height() * 0.1),
+                    r.width() * 0.24,
+                    Color32::from_rgba_unmultiplied(139, 92, 246, (22.0 * anim) as u8),
+                );
             } else {
-                p.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(15, 23, 42, (92.0 * anim) as u8));
-                p.circle_filled(r.center(), r.width() * 0.42, Color32::from_rgba_unmultiplied(99, 102, 241, (26.0 * anim) as u8));
-                p.circle_filled(r.center() + Vec2::new(r.width() * 0.18, -r.height() * 0.1), r.width() * 0.24, Color32::from_rgba_unmultiplied(139, 92, 246, (18.0 * anim) as u8));
+                p.rect_filled(
+                    r,
+                    0.0,
+                    Color32::from_rgba_unmultiplied(15, 23, 42, (92.0 * anim) as u8),
+                );
+                p.circle_filled(
+                    r.center(),
+                    r.width() * 0.42,
+                    Color32::from_rgba_unmultiplied(99, 102, 241, (26.0 * anim) as u8),
+                );
+                p.circle_filled(
+                    r.center() + Vec2::new(r.width() * 0.18, -r.height() * 0.1),
+                    r.width() * 0.24,
+                    Color32::from_rgba_unmultiplied(139, 92, 246, (18.0 * anim) as u8),
+                );
             }
             if resp.clicked() {
                 outcome = StudioOutcome::Close;
@@ -424,9 +597,18 @@ pub(crate) fn show(
     }
 
     let (card_w, card_h) = match kind {
-        StudioKind::Inline => ((screen.width() - 32.0).clamp(360.0, 660.0), 500.0_f32.min(screen.height() - 32.0)),
-        StudioKind::Block => ((screen.width() - 40.0).clamp(680.0, 1100.0), (screen.height() - 48.0).clamp(520.0, 790.0)),
-        StudioKind::Chem => ((screen.width() - 40.0).clamp(680.0, 1100.0), (screen.height() - 48.0).clamp(500.0, 748.0)),
+        StudioKind::Inline => (
+            (screen.width() - 32.0).clamp(360.0, 660.0),
+            500.0_f32.min(screen.height() - 32.0),
+        ),
+        StudioKind::Block => (
+            (screen.width() - 40.0).clamp(680.0, 1100.0),
+            (screen.height() - 48.0).clamp(520.0, 790.0),
+        ),
+        StudioKind::Chem => (
+            (screen.width() - 40.0).clamp(680.0, 1100.0),
+            (screen.height() - 48.0).clamp(500.0, 748.0),
+        ),
     };
     let y_off = (1.0 - anim) * 18.0;
     let card_pos = screen.center() + Vec2::new(0.0, y_off);
@@ -457,11 +639,32 @@ pub(crate) fn show(
                 let (card, _) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::hover());
                 let p = ui.painter().clone();
                 // 顶部渐变细线与环境光斑
-                let top_line = Rect::from_min_size(card.min + Vec2::new(card_w * 0.12, 0.5), Vec2::new(card_w * 0.76, 1.5));
-                paint_gradient_rounded(&p, top_line, 1, Pal::alpha(pal.a, 0.75), Pal::alpha(pal.a3, 0.0));
-                let glow_col = if kind.is_chem() { pal.chem_accent } else { pal.a };
-                p.circle_filled(card.min + Vec2::new(card_w * 0.12, 10.0), 150.0, Pal::alpha(glow_col, if dark { 0.07 } else { 0.045 }));
-                p.circle_filled(card.min + Vec2::new(card_w * 0.88, 30.0), 130.0, Pal::alpha(pal.a3, if dark { 0.06 } else { 0.04 }));
+                let top_line = Rect::from_min_size(
+                    card.min + Vec2::new(card_w * 0.12, 0.5),
+                    Vec2::new(card_w * 0.76, 1.5),
+                );
+                paint_gradient_rounded(
+                    &p,
+                    top_line,
+                    1,
+                    Pal::alpha(pal.a, 0.75),
+                    Pal::alpha(pal.a3, 0.0),
+                );
+                let glow_col = if kind.is_chem() {
+                    pal.chem_accent
+                } else {
+                    pal.a
+                };
+                p.circle_filled(
+                    card.min + Vec2::new(card_w * 0.12, 10.0),
+                    150.0,
+                    Pal::alpha(glow_col, if dark { 0.07 } else { 0.045 }),
+                );
+                p.circle_filled(
+                    card.min + Vec2::new(card_w * 0.88, 30.0),
+                    130.0,
+                    Pal::alpha(pal.a3, if dark { 0.06 } else { 0.04 }),
+                );
 
                 match kind {
                     StudioKind::Inline => {
@@ -469,7 +672,8 @@ pub(crate) fn show(
                         outcome = show_inline_body(ui, ctx, state, card, &pal, cache, dark);
                     }
                     StudioKind::Block | StudioKind::Chem => {
-                        outcome = show_block_like(ui, ctx, state, kind, card, &pal, cache, dark, elapsed);
+                        outcome =
+                            show_block_like(ui, ctx, state, kind, card, &pal, cache, dark, elapsed);
                     }
                 }
             });
@@ -478,19 +682,61 @@ pub(crate) fn show(
 }
 
 fn show_inline_header(p: &egui::Painter, card: Rect, _w: f32, pal: &Pal, ui: &mut egui::Ui) {
-    draw_badge(p, pal, StudioKind::Inline, card.left() + 24.0, card.top() + 20.0);
+    draw_badge(
+        p,
+        pal,
+        StudioKind::Inline,
+        card.left() + 24.0,
+        card.top() + 20.0,
+    );
     let x = card.left() + 84.0;
     p.circle_filled(Pos2::new(x + 3.0, card.top() + 26.0), 2.6, pal.a);
-    p.text(Pos2::new(x + 12.0, card.top() + 26.0), Align2::LEFT_CENTER, "INLINE FORMULA", bold(10.0), pal.a);
+    p.text(
+        Pos2::new(x + 12.0, card.top() + 26.0),
+        Align2::LEFT_CENTER,
+        "INLINE FORMULA",
+        bold(10.0),
+        pal.a,
+    );
     let title_y = card.top() + 46.0;
-    p.text(Pos2::new(x, title_y), Align2::LEFT_CENTER, "行内公式", bold(18.0), pal.ink);
+    p.text(
+        Pos2::new(x, title_y),
+        Align2::LEFT_CENTER,
+        "行内公式",
+        bold(18.0),
+        pal.ink,
+    );
     let tw = text_w(p, "行内公式", bold(18.0));
-    pill_tag(p, x + tw + 10.0, title_y, "$...$", pal, Pal::alpha(pal.a, 0.10), pal.a, 22.0, mono(11.0));
-    p.text(Pos2::new(x, card.top() + 70.0), Align2::LEFT_CENTER, "输入 LaTeX，公式会自然嵌入正文行内，与前后文字保持同一基线。", FontId::proportional(11.5), pal.muted);
-    let close = Rect::from_min_size(Pos2::new(card.right() - 24.0 - 34.0, card.top() + 22.0), Vec2::splat(34.0));
+    pill_tag(
+        p,
+        x + tw + 10.0,
+        title_y,
+        "$...$",
+        pal,
+        Pal::alpha(pal.a, 0.10),
+        pal.a,
+        22.0,
+        mono(11.0),
+    );
+    p.text(
+        Pos2::new(x, card.top() + 70.0),
+        Align2::LEFT_CENTER,
+        "输入 LaTeX，公式会自然嵌入正文行内，与前后文字保持同一基线。",
+        FontId::proportional(11.5),
+        pal.muted,
+    );
+    let close = Rect::from_min_size(
+        Pos2::new(card.right() - 24.0 - 34.0, card.top() + 22.0),
+        Vec2::splat(34.0),
+    );
     let resp = ui.interact(close, ui.scope_id().with("fx_inline_close"), Sense::click());
     draw_editor_icon_btn(p, close, resp.hovered(), pal, true);
-    draw_x_icon(p, close.center(), 6.0, if resp.hovered() { pal.err } else { pal.muted });
+    draw_x_icon(
+        p,
+        close.center(),
+        6.0,
+        if resp.hovered() { pal.err } else { pal.muted },
+    );
 }
 
 fn show_inline_body(
@@ -510,60 +756,125 @@ fn show_inline_body(
 
     // 标题行
     let y = card.top() + 104.0;
-    p.text(Pos2::new(left, y), Align2::LEFT_CENTER, "公式内容（LaTeX）", bold(11.5), pal.ink_soft);
-    p.text(Pos2::new(card.right() - 24.0, y), Align2::RIGHT_CENTER, "无需输入两侧的 $ 符号", FontId::proportional(10.5), pal.muted);
+    p.text(
+        Pos2::new(left, y),
+        Align2::LEFT_CENTER,
+        "公式内容（LaTeX）",
+        bold(11.5),
+        pal.ink_soft,
+    );
+    p.text(
+        Pos2::new(card.right() - 24.0, y),
+        Align2::RIGHT_CENTER,
+        "无需输入两侧的 $ 符号",
+        FontId::proportional(10.5),
+        pal.muted,
+    );
 
     // 输入框
     let input = Rect::from_min_size(Pos2::new(left, y + 14.0), Vec2::new(cw, 48.0));
     p.rect_filled(input, CornerRadius::same(14), pal.pill);
-    p.rect_stroke(input, CornerRadius::same(14), Stroke::new(1.0, pal.line_strong), StrokeKind::Inside);
-    p.text(Pos2::new(input.left() + 16.0, input.center().y), Align2::LEFT_CENTER, "$", mono(17.0), pal.a);
-    p.text(Pos2::new(input.right() - 16.0, input.center().y), Align2::RIGHT_CENTER, "$", mono(17.0), pal.a);
+    p.rect_stroke(
+        input,
+        CornerRadius::same(14),
+        Stroke::new(1.0, pal.line_strong),
+        StrokeKind::Inside,
+    );
+    p.text(
+        Pos2::new(input.left() + 16.0, input.center().y),
+        Align2::LEFT_CENTER,
+        "$",
+        mono(17.0),
+        pal.a,
+    );
+    p.text(
+        Pos2::new(input.right() - 16.0, input.center().y),
+        Align2::RIGHT_CENTER,
+        "$",
+        mono(17.0),
+        pal.a,
+    );
     let edit_rect = input.shrink2(Vec2::new(38.0, 6.0));
     let edit_id = egui::Id::unique("fx_inline_edit");
     let mut edit_resp = None;
-    ui.scope_builder(UiBuilder::new().max_rect(edit_rect).layout(Layout::left_to_right(Align::Center)), |ui| {
-        ui.set_clip_rect(edit_rect);
-        let out = egui::TextEdit::singleline(&mut state.inline_tex)
-            .id(edit_id)
-            .frame(egui::Frame::NONE)
-            .desired_width(edit_rect.width())
-            .font(mono(14.5))
-            .text_color(pal.ink)
-            .hint_text(egui::RichText::new("例如 E = mc^2").color(pal.muted))
-            .show(ui);
-        if state.inline_focus {
-            out.response.request_focus();
-            if out.response.has_focus() {
-                state.inline_focus = false;
-                if state.inline_select_all {
-                    state.inline_select_all = false;
-                    let len = state.inline_tex.chars().count();
-                    if let Some(mut ts) = egui::TextEdit::load_state(ctx, edit_id) {
-                        ts.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(len))));
-                        ts.store(ctx, edit_id);
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(edit_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| {
+            ui.set_clip_rect(edit_rect);
+            let out = egui::TextEdit::singleline(&mut state.inline_tex)
+                .id(edit_id)
+                .frame(egui::Frame::NONE)
+                .desired_width(edit_rect.width())
+                .font(mono(14.5))
+                .text_color(pal.ink)
+                .hint_text(egui::RichText::new("例如 E = mc^2").color(pal.muted))
+                .show(ui);
+            if state.inline_focus {
+                out.response.request_focus();
+                if out.response.has_focus() {
+                    state.inline_focus = false;
+                    if state.inline_select_all {
+                        state.inline_select_all = false;
+                        let len = state.inline_tex.chars().count();
+                        if let Some(mut ts) = egui::TextEdit::load_state(ctx, edit_id) {
+                            ts.cursor.set_char_range(Some(CCursorRange::two(
+                                CCursor::new(0),
+                                CCursor::new(len),
+                            )));
+                            ts.store(ctx, edit_id);
+                        }
                     }
                 }
             }
-        }
-        edit_resp = Some(out.response.clone());
-    });
-    let enter_pressed = edit_resp.as_ref().is_some_and(|r| r.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)))
-        || (edit_resp.as_ref().is_some_and(|r| r.has_focus()) && ctx.input(|i| i.key_pressed(egui::Key::Enter)));
+            edit_resp = Some(out.response.clone());
+        },
+    );
+    let enter_pressed = edit_resp
+        .as_ref()
+        .is_some_and(|r| r.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)))
+        || (edit_resp.as_ref().is_some_and(|r| r.has_focus())
+            && ctx.input(|i| i.key_pressed(egui::Key::Enter)));
 
     // 快捷模板 chips
     let chips_y = input.bottom() + 14.0;
     let chip_gap = 6.0;
     let chip_w = (cw - chip_gap * 5.0) / 6.0;
     for (i, tpl) in INLINE_TEMPLATES.iter().enumerate() {
-        let r = Rect::from_min_size(Pos2::new(left + i as f32 * (chip_w + chip_gap), chips_y), Vec2::new(chip_w, 27.0));
+        let r = Rect::from_min_size(
+            Pos2::new(left + i as f32 * (chip_w + chip_gap), chips_y),
+            Vec2::new(chip_w, 27.0),
+        );
         let active = state.inline_tex.trim() == tpl.tex;
         let resp = ui.interact(r, ui.scope_id().with(("fx_inline_chip", i)), Sense::click());
         let ht = ctx.animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.14);
-        let bg = if active { Pal::alpha(pal.a, 0.12) } else { lerp_color(pal.pill, pal.hover_bg, ht) };
+        let bg = if active {
+            Pal::alpha(pal.a, 0.12)
+        } else {
+            lerp_color(pal.pill, pal.hover_bg, ht)
+        };
         p.rect_filled(r, CornerRadius::same(8), bg);
-        p.rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, if active { Pal::alpha(pal.a, 0.55) } else { pal.pill_line }), StrokeKind::Inside);
-        p.text(r.center(), Align2::CENTER_CENTER, tpl.name, FontId::proportional(11.5), if active { pal.a } else { pal.ink_soft });
+        p.rect_stroke(
+            r,
+            CornerRadius::same(8),
+            Stroke::new(
+                1.0,
+                if active {
+                    Pal::alpha(pal.a, 0.55)
+                } else {
+                    pal.pill_line
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        p.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            tpl.name,
+            FontId::proportional(11.5),
+            if active { pal.a } else { pal.ink_soft },
+        );
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             state.inline_tex = tpl.tex.to_string();
             state.inline_focus = true;
@@ -573,14 +884,39 @@ fn show_inline_body(
     // 预览卡
     let pv = Rect::from_min_size(Pos2::new(left, chips_y + 27.0 + 14.0), Vec2::new(cw, 158.0));
     p.rect_filled(pv, CornerRadius::same(16), pal.table_head);
-    p.rect_stroke(pv, CornerRadius::same(16), Stroke::new(1.0, pal.line), StrokeKind::Inside);
+    p.rect_stroke(
+        pv,
+        CornerRadius::same(16),
+        Stroke::new(1.0, pal.line),
+        StrokeKind::Inside,
+    );
     draw_eye_icon(&p, Pos2::new(pv.left() + 20.0, pv.top() + 20.0), pal.muted);
-    p.text(Pos2::new(pv.left() + 34.0, pv.top() + 20.0), Align2::LEFT_CENTER, "行内效果预览", bold(11.0), pal.ink_soft);
+    p.text(
+        Pos2::new(pv.left() + 34.0, pv.top() + 20.0),
+        Align2::LEFT_CENTER,
+        "行内效果预览",
+        bold(11.0),
+        pal.ink_soft,
+    );
     let in_w = 52.0;
-    let in_r = Rect::from_min_size(Pos2::new(pv.right() - 16.0 - in_w, pv.top() + 9.0), Vec2::new(in_w, 22.0));
+    let in_r = Rect::from_min_size(
+        Pos2::new(pv.right() - 16.0 - in_w, pv.top() + 9.0),
+        Vec2::new(in_w, 22.0),
+    );
     p.rect_filled(in_r, CornerRadius::same(11), pal.pill);
-    p.rect_stroke(in_r, CornerRadius::same(11), Stroke::new(1.0, pal.pill_line), StrokeKind::Inside);
-    p.text(in_r.center(), Align2::CENTER_CENTER, "INLINE", bold(9.5), pal.a);
+    p.rect_stroke(
+        in_r,
+        CornerRadius::same(11),
+        Stroke::new(1.0, pal.pill_line),
+        StrokeKind::Inside,
+    );
+    p.text(
+        in_r.center(),
+        Align2::CENTER_CENTER,
+        "INLINE",
+        bold(9.5),
+        pal.a,
+    );
 
     let tex = state.inline_tex.trim();
     let check = validate_tex(tex);
@@ -591,7 +927,8 @@ fn show_inline_body(
             let scale = (max_w / r.size.x.max(1.0)).min(1.0);
             let size = r.size * scale;
             let origin = Pos2::new(pv.center().x - size.x * 0.5, mid_y - size.y * 0.5);
-            for shape in transform_shapes(&r.shapes, origin, scale, pal.ink, ctx.pixels_per_point()) {
+            for shape in transform_shapes(&r.shapes, origin, scale, pal.ink, ctx.pixels_per_point())
+            {
                 p.add(shape);
             }
         }
@@ -605,14 +942,37 @@ fn show_inline_body(
     let fw = 96.0;
     let total = bw + fw + aw + 12.0;
     let mut cx = pv.center().x - total * 0.5;
-    p.text(Pos2::new(cx, line_y), Align2::LEFT_CENTER, before, font.clone(), pal.muted);
+    p.text(
+        Pos2::new(cx, line_y),
+        Align2::LEFT_CENTER,
+        before,
+        font.clone(),
+        pal.muted,
+    );
     cx += bw + 6.0;
     let chip = Rect::from_min_size(Pos2::new(cx, line_y - 11.0), Vec2::new(fw, 22.0));
     p.rect_filled(chip, CornerRadius::same(7), pal.pill);
-    p.rect_stroke(chip, CornerRadius::same(7), Stroke::new(1.0, pal.pill_line), StrokeKind::Inside);
-    p.text(chip.center(), Align2::CENTER_CENTER, if tex.is_empty() { "—" } else { "公式" }, FontId::proportional(10.5), pal.ink_soft);
+    p.rect_stroke(
+        chip,
+        CornerRadius::same(7),
+        Stroke::new(1.0, pal.pill_line),
+        StrokeKind::Inside,
+    );
+    p.text(
+        chip.center(),
+        Align2::CENTER_CENTER,
+        if tex.is_empty() { "—" } else { "公式" },
+        FontId::proportional(10.5),
+        pal.ink_soft,
+    );
     cx += fw + 6.0;
-    p.text(Pos2::new(cx, line_y), Align2::LEFT_CENTER, after, font, pal.muted);
+    p.text(
+        Pos2::new(cx, line_y),
+        Align2::LEFT_CENTER,
+        after,
+        font,
+        pal.muted,
+    );
 
     // 提示行
     let hint_y = pv.bottom() + 22.0;
@@ -623,26 +983,66 @@ fn show_inline_body(
     } else {
         "在正文中保持行内大小，不打断段落节奏"
     };
-    p.text(Pos2::new(left, hint_y), Align2::LEFT_CENTER, hint, FontId::proportional(11.0), if !check.ok && !check.empty { pal.err } else { pal.muted });
-    p.text(Pos2::new(card.right() - 24.0, hint_y), Align2::RIGHT_CENTER, format!("{} 字符", tex.chars().count()), FontId::proportional(10.5), pal.muted);
+    p.text(
+        Pos2::new(left, hint_y),
+        Align2::LEFT_CENTER,
+        hint,
+        FontId::proportional(11.0),
+        if !check.ok && !check.empty {
+            pal.err
+        } else {
+            pal.muted
+        },
+    );
+    p.text(
+        Pos2::new(card.right() - 24.0, hint_y),
+        Align2::RIGHT_CENTER,
+        format!("{} 字符", tex.chars().count()),
+        FontId::proportional(10.5),
+        pal.muted,
+    );
 
     // 底部操作条
-    let foot = Rect::from_min_size(Pos2::new(card.left(), card.bottom() - 58.0), Vec2::new(w, 58.0));
-    p.line_segment([foot.left_top(), foot.right_top()], Stroke::new(1.0, pal.line));
+    let foot = Rect::from_min_size(
+        Pos2::new(card.left(), card.bottom() - 58.0),
+        Vec2::new(w, 58.0),
+    );
+    p.line_segment(
+        [foot.left_top(), foot.right_top()],
+        Stroke::new(1.0, pal.line),
+    );
     let can = check.ok && !tex.is_empty();
-    let insert_r = Rect::from_min_size(Pos2::new(card.right() - 24.0 - 96.0, foot.center().y - 18.0), Vec2::new(96.0, 36.0));
-    let cancel_r = Rect::from_min_size(Pos2::new(insert_r.left() - 10.0 - 62.0, foot.center().y - 18.0), Vec2::new(62.0, 36.0));
+    let insert_r = Rect::from_min_size(
+        Pos2::new(card.right() - 24.0 - 96.0, foot.center().y - 18.0),
+        Vec2::new(96.0, 36.0),
+    );
+    let cancel_r = Rect::from_min_size(
+        Pos2::new(insert_r.left() - 10.0 - 62.0, foot.center().y - 18.0),
+        Vec2::new(62.0, 36.0),
+    );
     if hit_button(ui, cancel_r, &p, pal, "取消", false, false, false, false) {
         return StudioOutcome::Close;
     }
-    if hit_button(ui, insert_r, &p, pal, "插入公式", false, true, !can, false) || (enter_pressed && can) {
+    if hit_button(ui, insert_r, &p, pal, "插入公式", false, true, !can, false)
+        || (enter_pressed && can)
+    {
         if can {
             outcome = StudioOutcome::Inline(tex.to_string());
         }
     }
     // 关闭按钮
-    let close = Rect::from_min_size(Pos2::new(card.right() - 24.0 - 34.0, card.top() + 22.0), Vec2::splat(34.0));
-    if ui.interact(close, ui.scope_id().with("fx_inline_close2"), Sense::click()).clicked() {
+    let close = Rect::from_min_size(
+        Pos2::new(card.right() - 24.0 - 34.0, card.top() + 22.0),
+        Vec2::splat(34.0),
+    );
+    if ui
+        .interact(
+            close,
+            ui.scope_id().with("fx_inline_close2"),
+            Sense::click(),
+        )
+        .clicked()
+    {
         return StudioOutcome::Close;
     }
     outcome
@@ -669,19 +1069,57 @@ fn show_block_like(
     let hx = card.left() + 84.0;
     let accent = if chem { pal.chem_accent } else { pal.a };
     p.circle_filled(Pos2::new(hx + 3.0, card.top() + 24.0), 2.6, accent);
-    p.text(Pos2::new(hx + 12.0, card.top() + 24.0), Align2::LEFT_CENTER, if chem { "CHEMISTRY REACTION STUDIO" } else { "BLOCK FORMULA STUDIO" }, bold(10.0), accent);
+    p.text(
+        Pos2::new(hx + 12.0, card.top() + 24.0),
+        Align2::LEFT_CENTER,
+        if chem {
+            "CHEMISTRY REACTION STUDIO"
+        } else {
+            "BLOCK FORMULA STUDIO"
+        },
+        bold(10.0),
+        accent,
+    );
     let title_y = card.top() + 44.0;
-    let title = if chem { "化学公式" } else { "代码块公式" };
+    let title = if chem {
+        "化学公式"
+    } else {
+        "代码块公式"
+    };
     let tag_label = if chem { "\\ce{...}" } else { "$$...$$" };
-    p.text(Pos2::new(hx, title_y), Align2::LEFT_CENTER, title, bold(18.0), pal.ink);
+    p.text(
+        Pos2::new(hx, title_y),
+        Align2::LEFT_CENTER,
+        title,
+        bold(18.0),
+        pal.ink,
+    );
     let tw = text_w(&p, title, bold(18.0));
-    pill_tag(&p, hx + tw + 10.0, title_y, tag_label, pal, Pal::alpha(accent, 0.09), accent, 22.0, mono(11.0));
+    pill_tag(
+        &p,
+        hx + tw + 10.0,
+        title_y,
+        tag_label,
+        pal,
+        Pal::alpha(accent, 0.09),
+        accent,
+        22.0,
+        mono(11.0),
+    );
     let desc: String = if chem {
         "左侧书写化学反应式，右侧实时预览；支持条件箭头、气体沉淀、电荷与热效应。".to_string()
     } else {
-        format!("左侧书写 TeX，右侧实时预览；按 6 个学段精选 {TOTAL_FORMULA_TEMPLATES} 个常用公式，也可以自由编辑。")
+        format!(
+            "左侧书写 TeX，右侧实时预览；按 6 个学段精选 {TOTAL_FORMULA_TEMPLATES} 个常用公式，也可以自由编辑。"
+        )
     };
-    p.text(Pos2::new(hx, card.top() + 67.0), Align2::LEFT_CENTER, desc, FontId::proportional(11.5), pal.muted);
+    p.text(
+        Pos2::new(hx, card.top() + 67.0),
+        Align2::LEFT_CENTER,
+        desc,
+        FontId::proportional(11.5),
+        pal.muted,
+    );
 
     // 右上工具按钮：复制 / 复制 Markdown / 清空 / 关闭
     let copy_label = if chem { "复制 \\ce" } else { "复制 LaTeX" };
@@ -690,8 +1128,20 @@ fn show_block_like(
     let close_r = Rect::from_min_size(Pos2::new(rx - 34.0, card.top() + 22.0), Vec2::splat(34.0));
     let close_resp = ui.interact(close_r, ui.scope_id().with("fx_close"), Sense::click());
     draw_editor_icon_btn(&p, close_r, close_resp.hovered(), pal, true);
-    draw_x_icon(&p, close_r.center(), 6.0, if close_resp.hovered() { pal.err } else { pal.muted });
-    if close_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+    draw_x_icon(
+        &p,
+        close_r.center(),
+        6.0,
+        if close_resp.hovered() {
+            pal.err
+        } else {
+            pal.muted
+        },
+    );
+    if close_resp
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .clicked()
+    {
         return StudioOutcome::Close;
     }
     rx = close_r.left() - 8.0;
@@ -701,37 +1151,108 @@ fn show_block_like(
         let resp = ui.interact(r, ui.scope_id().with(("fx_head_btn", i)), Sense::click());
         let ht = ctx.animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.14);
         let is_copy = i < 2;
-        let copied_ok = state.copied.is_some_and(|(l, until)| l == *label && now_secs(ctx) < until);
+        let copied_ok = state
+            .copied
+            .is_some_and(|(l, until)| l == *label && now_secs(ctx) < until);
+        // 悬停上浮 1px（参考页 `.fx-icon-btn:hover{transform:translateY(-1px)}`）。
+        let draw_r = if ht > 0.0 && !copied_ok {
+            r.translate(Vec2::new(0.0, -ht))
+        } else {
+            r
+        };
         let bg = if copied_ok {
             Pal::alpha(pal.ok, 0.16)
         } else if ht > 0.0 {
-            lerp_color(Color32::TRANSPARENT, pal.hover_bg, ht)
+            lerp_color(
+                if chem {
+                    Pal::alpha(pal.hover_bg, if dark { 0.55 } else { 0.86 })
+                } else {
+                    Color32::TRANSPARENT
+                },
+                pal.hover_bg,
+                ht,
+            )
+        } else if chem {
+            // 参考页 `.fx-icon-btn` 静止态：hover-bg 86% + line-strong 描边。
+            Pal::alpha(pal.hover_bg, if dark { 0.55 } else { 0.86 })
         } else {
             Color32::TRANSPARENT
         };
-        p.rect_filled(r, CornerRadius::same(10), bg);
-        if ht > 0.0 || copied_ok {
-            p.rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, if copied_ok { Pal::alpha(pal.ok, 0.35) } else { pal.line }), StrokeKind::Inside);
+        p.rect_filled(draw_r, CornerRadius::same(10), bg);
+        if ht > 0.0 || copied_ok || chem {
+            p.rect_stroke(
+                draw_r,
+                CornerRadius::same(10),
+                Stroke::new(
+                    1.0,
+                    if copied_ok {
+                        Pal::alpha(pal.ok, 0.35)
+                    } else if chem && ht > 0.0 {
+                        Pal::alpha(accent, 0.38)
+                    } else if chem {
+                        pal.line_strong
+                    } else {
+                        pal.line
+                    },
+                ),
+                StrokeKind::Inside,
+            );
         }
-        let fg = if copied_ok { pal.ok } else if ht > 0.0 { accent } else { pal.ink_soft };
-        let icon_x = r.left() + 14.0;
+        let fg = if copied_ok {
+            pal.ok
+        } else if ht > 0.0 {
+            accent
+        } else {
+            pal.ink_soft
+        };
+        let icon_x = draw_r.left() + 14.0;
         if is_copy {
             if copied_ok {
                 let s = Stroke::new(1.6, pal.ok);
-                p.line_segment([Pos2::new(icon_x - 4.0, r.center().y), Pos2::new(icon_x - 1.0, r.center().y + 3.0)], s);
-                p.line_segment([Pos2::new(icon_x - 1.0, r.center().y + 3.0), Pos2::new(icon_x + 4.0, r.center().y - 3.0)], s);
+                p.line_segment(
+                    [
+                        Pos2::new(icon_x - 4.0, draw_r.center().y),
+                        Pos2::new(icon_x - 1.0, draw_r.center().y + 3.0),
+                    ],
+                    s,
+                );
+                p.line_segment(
+                    [
+                        Pos2::new(icon_x - 1.0, draw_r.center().y + 3.0),
+                        Pos2::new(icon_x + 4.0, draw_r.center().y - 3.0),
+                    ],
+                    s,
+                );
             } else {
-                draw_copy_icon(&p, Pos2::new(icon_x, r.center().y), fg);
+                draw_copy_icon(&p, Pos2::new(icon_x, draw_r.center().y), fg);
             }
         } else {
-            draw_trash_icon(&p, Pos2::new(icon_x, r.center().y), fg);
+            draw_trash_icon(&p, Pos2::new(icon_x, draw_r.center().y), fg);
         }
-        let show = if copied_ok { if *label == "复制 Markdown" { "已复制" } else { "已复制" } } else { label };
-        p.text(Pos2::new(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, show, bold(11.5), fg);
+        let show = if copied_ok {
+            if *label == "复制 Markdown" {
+                "已复制"
+            } else {
+                "已复制"
+            }
+        } else {
+            label
+        };
+        p.text(
+            Pos2::new(draw_r.left() + 26.0, draw_r.center().y),
+            Align2::LEFT_CENTER,
+            show,
+            bold(11.5),
+            fg,
+        );
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             match i {
                 0 => {
-                    let txt = if chem { chem_source_ce(&state.chem_tex) } else { state.block_tex.trim().to_string() };
+                    let txt = if chem {
+                        chem_source_ce(&state.chem_tex)
+                    } else {
+                        state.block_tex.trim().to_string()
+                    };
                     if !txt.is_empty() {
                         ctx.copy_text(txt);
                         state.copied = Some((copy_label, now_secs(ctx) + 1.3));
@@ -778,34 +1299,100 @@ fn show_block_like(
 
     if !chem {
         let label_font = FontId::proportional(10.5);
-        p.text(Pos2::new(card.left() + 22.0, y + 17.0), Align2::LEFT_CENTER, "学段", label_font, pal.muted);
+        p.text(
+            Pos2::new(card.left() + 22.0, y + 17.0),
+            Align2::LEFT_CENTER,
+            "学段",
+            label_font,
+            pal.muted,
+        );
         let tiers_x = card.left() + 58.0;
         let tiers_w = ed_w - 36.0;
         let gap = 5.0;
         let tw = (tiers_w - gap * 5.0) / 6.0;
         let tier_rect = Rect::from_min_size(Pos2::new(tiers_x, y), Vec2::new(tiers_w, 34.0));
-        paint_vertical_gradient_rounded(&p, tier_rect, 15, Pal::alpha(accent, if dark { 0.07 } else { 0.055 }), Pal::alpha(accent, if dark { 0.035 } else { 0.025 }));
-        p.rect_stroke(tier_rect, CornerRadius::same(15), Stroke::new(1.0, pal.line), StrokeKind::Inside);
+        paint_vertical_gradient_rounded(
+            &p,
+            tier_rect,
+            15,
+            Pal::alpha(accent, if dark { 0.07 } else { 0.055 }),
+            Pal::alpha(accent, if dark { 0.035 } else { 0.025 }),
+        );
+        p.rect_stroke(
+            tier_rect,
+            CornerRadius::same(15),
+            Stroke::new(1.0, pal.line),
+            StrokeKind::Inside,
+        );
         for (i, stage) in FormulaStage::ALL.iter().enumerate() {
-            let r = Rect::from_min_size(Pos2::new(tiers_x + i as f32 * (tw + gap), y), Vec2::new(tw, 34.0));
+            let r = Rect::from_min_size(
+                Pos2::new(tiers_x + i as f32 * (tw + gap), y),
+                Vec2::new(tw, 34.0),
+            );
             let active = state.stage == *stage;
             let resp = ui.interact(r, ui.scope_id().with(("fx_tier", i)), Sense::click());
             let ht = ctx.animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.15);
             if active {
                 paint_gradient_rounded(&p, r.shrink(1.0), 14, pal.a, pal.a3);
             } else if ht > 0.0 {
-                p.rect_filled(r.shrink(1.0), CornerRadius::same(14), Pal::alpha(accent, 0.08 * ht));
+                p.rect_filled(
+                    r.shrink(1.0),
+                    CornerRadius::same(14),
+                    Pal::alpha(accent, 0.08 * ht),
+                );
             }
-            let fg = if active { Color32::WHITE } else { lerp_color(pal.ink_soft, pal.ink, ht) };
-            let badge = Rect::from_center_size(Pos2::new(r.left() + 18.0, r.center().y), Vec2::splat(21.0));
-            p.rect_filled(badge, CornerRadius::same(7), if active { Color32::from_white_alpha(44) } else { Pal::alpha(accent, 0.12) });
-            p.text(badge.center(), Align2::CENTER_CENTER, stage.badge(), bold(10.0), if active { Color32::WHITE } else { accent });
-            p.text(Pos2::new(badge.right() + 5.0, r.center().y), Align2::LEFT_CENTER, stage.label(), bold(11.0), fg);
+            let fg = if active {
+                Color32::WHITE
+            } else {
+                lerp_color(pal.ink_soft, pal.ink, ht)
+            };
+            let badge =
+                Rect::from_center_size(Pos2::new(r.left() + 18.0, r.center().y), Vec2::splat(21.0));
+            p.rect_filled(
+                badge,
+                CornerRadius::same(7),
+                if active {
+                    Color32::from_white_alpha(44)
+                } else {
+                    Pal::alpha(accent, 0.12)
+                },
+            );
+            p.text(
+                badge.center(),
+                Align2::CENTER_CENTER,
+                stage.badge(),
+                bold(10.0),
+                if active { Color32::WHITE } else { accent },
+            );
+            p.text(
+                Pos2::new(badge.right() + 5.0, r.center().y),
+                Align2::LEFT_CENTER,
+                stage.label(),
+                bold(11.0),
+                fg,
+            );
             let cnt = common_formulas(*stage).len().to_string();
             let cw2 = text_w(&p, &cnt, bold(9.0)) + 10.0;
-            let cr = Rect::from_min_size(Pos2::new(r.right() - 6.0 - cw2, r.center().y - 8.0), Vec2::new(cw2, 16.0));
-            p.rect_filled(cr, CornerRadius::same(8), if active { Color32::from_white_alpha(44) } else { Pal::alpha(accent, 0.10) });
-            p.text(cr.center(), Align2::CENTER_CENTER, cnt, bold(9.0), if active { Color32::WHITE } else { pal.muted });
+            let cr = Rect::from_min_size(
+                Pos2::new(r.right() - 6.0 - cw2, r.center().y - 8.0),
+                Vec2::new(cw2, 16.0),
+            );
+            p.rect_filled(
+                cr,
+                CornerRadius::same(8),
+                if active {
+                    Color32::from_white_alpha(44)
+                } else {
+                    Pal::alpha(accent, 0.10)
+                },
+            );
+            p.text(
+                cr.center(),
+                Align2::CENTER_CENTER,
+                cnt,
+                bold(9.0),
+                if active { Color32::WHITE } else { pal.muted },
+            );
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !active {
                 new_stage = Some(*stage);
             }
@@ -822,33 +1409,96 @@ fn show_block_like(
         state.editor_focus = true;
     }
 
-    // 分类条
-    let ribbon_h = 30.0;
-    let short_w = 168.0;
-    p.text(Pos2::new(card.left() + 22.0, y + ribbon_h * 0.5), Align2::LEFT_CENTER, "分类", FontId::proportional(10.5), pal.muted);
+    // 分类条：参考页 `.fx-cats` 是 pill 85% 底 + pill-line 描边的圆角分组容器
+    // （padding 3px、圆角 12px），里面再放 27px 高的 `.fx-cat` 胶囊。
+    let ribbon_h = 34.0;
+    let short_w = 190.0;
+    p.text(
+        Pos2::new(card.left() + 22.0, y + ribbon_h * 0.5),
+        Align2::LEFT_CENTER,
+        "分类",
+        FontId::proportional(10.5),
+        pal.muted,
+    );
     let rib_x = card.left() + 58.0;
     let rib_w = ed_w - 36.0 - short_w;
-    let rib_rect = Rect::from_min_size(Pos2::new(rib_x, y), Vec2::new(rib_w, ribbon_h));
-    scroll_strip(ui, rib_rect, ribbon_h, egui::Id::unique(if chem { "fx_chem_ribbon" } else { "fx_ribbon" }), |ui| {
+    let cat_labels: Vec<String> = if chem {
+        ChemCategory::ALL
+            .iter()
+            .map(|cat| format!("{} {}", cat.label(), chem_templates(*cat).len()))
+            .collect()
+    } else {
+        let mut v = vec![format!("全部 {}", common_formulas(state.stage).len())];
+        for tp in state.stage.topics() {
+            let cnt = formula_count(state.stage, Some(tp));
+            if cnt > 0 {
+                v.push(format!("{tp} {cnt}"));
+            }
+        }
+        v
+    };
+    let group_w: f32 = cat_labels.iter().map(|l| ribbon_pill_w(&p, l)).sum::<f32>()
+        + 5.0 * cat_labels.len().saturating_sub(1) as f32
+        + 8.0;
+    let group_rect =
+        Rect::from_min_size(Pos2::new(rib_x, y), Vec2::new(group_w.min(rib_w), ribbon_h));
+    p.rect_filled(
+        group_rect,
+        CornerRadius::same(12),
+        Pal::alpha(pal.pill, 0.85),
+    );
+    p.rect_stroke(
+        group_rect,
+        CornerRadius::same(12),
+        Stroke::new(1.0, pal.pill_line),
+        StrokeKind::Inside,
+    );
+    let rib_rect = Rect::from_min_size(
+        Pos2::new(rib_x + 4.0, y + 3.5),
+        Vec2::new((group_w - 8.0).min(rib_w - 4.0).max(20.0), 27.0),
+    );
+    scroll_strip(
+        ui,
+        rib_rect,
+        27.0,
+        egui::Id::unique(if chem { "fx_chem_ribbon" } else { "fx_ribbon" }),
+        |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 if chem {
                     for (i, cat) in ChemCategory::ALL.iter().enumerate() {
                         let active = state.chem_cat == *cat;
                         let cnt = chem_templates(*cat).len();
-                        if ribbon_pill(ui, ctx, &p, pal, accent, &format!("{} {cnt}", cat.label()), active) {
+                        if ribbon_pill(
+                            ui,
+                            ctx,
+                            &p,
+                            pal,
+                            accent,
+                            &format!("{} {cnt}", cat.label()),
+                            active,
+                        ) {
                             state.chem_cat = *cat;
                             let first = chem_templates(*cat)[0];
                             state.chem_tex = first.raw.to_string();
                             state.chem_num = false;
                             state.list_anim_at = now_secs(ctx);
+                            state.chem_beat_at = now_secs(ctx);
                             state.editor_focus = true;
                         }
                         let _ = i;
                     }
                 } else {
                     let total = common_formulas(state.stage).len();
-                    if ribbon_pill(ui, ctx, &p, pal, accent, &format!("全部 {total}"), state.topic.is_none()) {
+                    if ribbon_pill(
+                        ui,
+                        ctx,
+                        &p,
+                        pal,
+                        accent,
+                        &format!("全部 {total}"),
+                        state.topic.is_none(),
+                    ) {
                         new_topic = Some(None);
                     }
                     for tp in state.stage.topics() {
@@ -863,7 +1513,8 @@ fn show_block_like(
                     }
                 }
             });
-        });
+        },
+    );
     if let Some(tp) = new_topic {
         state.topic = tp.clone();
         let list = crate::render::templates_in_topic(state.stage, state.topic.as_deref());
@@ -874,14 +1525,83 @@ fn show_block_like(
         state.list_anim_at = now_secs(ctx);
         state.editor_focus = true;
     }
-    // 快捷键提示
-    let sc = if cfg!(target_os = "macos") { "⌘ + Enter" } else { "Ctrl + Enter" };
-    let sc_text = format!("快捷插入 {sc}");
-    let sw = text_w(&p, &sc_text, FontId::proportional(10.0)) + 16.0;
-    let sr = Rect::from_min_size(Pos2::new(card.right() - 22.0 - sw, y + ribbon_h * 0.5 - 11.0), Vec2::new(sw, 22.0));
-    p.rect_filled(sr, CornerRadius::same(7), pal.pill);
-    p.rect_stroke(sr, CornerRadius::same(7), Stroke::new(1.0, pal.pill_line), StrokeKind::Inside);
-    p.text(sr.center(), Align2::CENTER_CENTER, sc_text, FontId::proportional(10.0), pal.muted);
+    // 快捷键提示（参考页 `.fx-ribbon-meta`：说明文字 + 3 枚键帽 kbd，右对齐）
+    let kbd_font = mono(9.5);
+    let keys: &[&str] = if cfg!(target_os = "macos") {
+        &["Ctrl", "⌘", "Enter"]
+    } else {
+        &["Ctrl", "Enter"]
+    };
+    let meta_label = "快捷插入";
+    let label_w = text_w(&p, meta_label, FontId::proportional(10.5));
+    let sep_w = text_w(&p, "/", FontId::proportional(10.5)).max(5.0) + 4.0;
+    let plus_w = text_w(&p, "+", FontId::proportional(10.5)).max(5.0) + 4.0;
+    let key_ws: Vec<f32> = keys
+        .iter()
+        .map(|k| text_w(&p, k, kbd_font.clone()) + 10.0)
+        .collect();
+    let total_w = label_w
+        + 6.0
+        + key_ws[0]
+        + if keys.len() > 1 {
+            2.0 + sep_w + 2.0 + key_ws[1]
+        } else {
+            0.0
+        }
+        + 2.0
+        + plus_w
+        + 2.0
+        + key_ws[keys.len() - 1];
+    let mut sx = card.right() - 24.0 - total_w;
+    let my = y + ribbon_h * 0.5 - 9.5;
+    p.text(
+        Pos2::new(sx, my + 9.5),
+        Align2::LEFT_CENTER,
+        meta_label,
+        FontId::proportional(10.5),
+        pal.muted,
+    );
+    sx += label_w + 6.0;
+    let draw_kbd = |p: &egui::Painter, x: f32, w: f32, text: &str| {
+        let kr = Rect::from_min_size(Pos2::new(x, my), Vec2::new(w, 19.0));
+        p.rect_filled(kr, CornerRadius::same(5), pal.hover_bg);
+        p.rect_stroke(
+            kr,
+            CornerRadius::same(5),
+            Stroke::new(1.0, pal.line_strong),
+            StrokeKind::Inside,
+        );
+        p.text(
+            kr.center(),
+            Align2::CENTER_CENTER,
+            text,
+            kbd_font.clone(),
+            pal.ink_soft,
+        );
+    };
+    draw_kbd(&p, sx, key_ws[0], keys[0]);
+    sx += key_ws[0] + 2.0;
+    if keys.len() > 1 {
+        p.text(
+            Pos2::new(sx + sep_w * 0.5 - 2.0, my + 9.5),
+            Align2::CENTER_CENTER,
+            "/",
+            FontId::proportional(10.5),
+            pal.muted,
+        );
+        sx += sep_w + 2.0;
+        draw_kbd(&p, sx, key_ws[1], keys[1]);
+        sx += key_ws[1] + 2.0;
+    }
+    p.text(
+        Pos2::new(sx + plus_w * 0.5 - 2.0, my + 9.5),
+        Align2::CENTER_CENTER,
+        "+",
+        FontId::proportional(10.5),
+        pal.muted,
+    );
+    sx += plus_w + 2.0;
+    draw_kbd(&p, sx, key_ws[keys.len() - 1], keys[keys.len() - 1]);
     y += ribbon_h + 6.0;
 
     // 模板条
@@ -891,104 +1611,289 @@ fn show_block_like(
     }
     let anim = ease_out(anim_t);
     let tpl_h = 32.0;
-    draw_layers_icon(&p, Pos2::new(card.left() + 30.0, y + tpl_h * 0.5), pal.muted);
-    p.text(Pos2::new(card.left() + 42.0, y + tpl_h * 0.5), Align2::LEFT_CENTER, "模板", FontId::proportional(10.5), pal.muted);
-    let tpl_rect = Rect::from_min_size(Pos2::new(card.left() + 78.0, y + (1.0 - anim) * 3.0), Vec2::new(w - 100.0, tpl_h));
+    draw_layers_icon(
+        &p,
+        Pos2::new(card.left() + 30.0, y + tpl_h * 0.5),
+        pal.muted,
+    );
+    p.text(
+        Pos2::new(card.left() + 42.0, y + tpl_h * 0.5),
+        Align2::LEFT_CENTER,
+        "模板",
+        FontId::proportional(10.5),
+        pal.muted,
+    );
+    let tpl_rect = Rect::from_min_size(
+        Pos2::new(card.left() + 78.0, y + (1.0 - anim) * 3.0),
+        Vec2::new(w - 100.0, tpl_h),
+    );
     let saved_opacity = ui.opacity();
     ui.set_opacity(saved_opacity * (0.35 + 0.65 * anim));
     if chem {
         let list = chem_templates(state.chem_cat);
-        scroll_strip(ui, tpl_rect.expand2(Vec2::new(0.0, 3.0)), tpl_h + 4.0, egui::Id::unique(("fx_chem_tpls", state.chem_cat.label())), |ui| {
+        scroll_strip(
+            ui,
+            tpl_rect.expand2(Vec2::new(0.0, 3.0)),
+            tpl_h + 4.0,
+            egui::Id::unique(("fx_chem_tpls", state.chem_cat.label())),
+            |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     for item in list {
                         let active = normalize_chem(&state.chem_tex) == normalize_chem(item.raw);
-                        if tpl_pill(ui, ctx, &p, pal, accent, item.icon, item.name, active, true, item.note) {
+                        if tpl_pill(
+                            ui, ctx, &p, pal, accent, item.icon, item.name, active, true, item.note,
+                        ) {
                             state.chem_tex = item.raw.to_string();
                             state.chem_num = false;
+                            state.chem_beat_at = now_secs(ctx);
                             state.editor_focus = true;
                         }
                     }
                 });
-            });
+            },
+        );
     } else {
         let list = crate::render::templates_in_topic(state.stage, state.topic.as_deref());
-        scroll_strip(ui, tpl_rect.expand2(Vec2::new(0.0, 3.0)), tpl_h + 4.0, egui::Id::unique(("fx_block_tpls", state.stage.label(), state.topic.clone().unwrap_or_default())), |ui| {
+        scroll_strip(
+            ui,
+            tpl_rect.expand2(Vec2::new(0.0, 3.0)),
+            tpl_h + 4.0,
+            egui::Id::unique((
+                "fx_block_tpls",
+                state.stage.label(),
+                state.topic.clone().unwrap_or_default(),
+            )),
+            |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     for item in list {
                         let active = state.block_tex.trim() == item.tex.trim();
-                        if tpl_pill(ui, ctx, &p, pal, accent, item.icon, item.name, active, false, item.note) {
+                        if tpl_pill(
+                            ui, ctx, &p, pal, accent, item.icon, item.name, active, false,
+                            item.note,
+                        ) {
                             state.block_tex = item.tex.to_string();
                             state.block_num = false;
                             state.editor_focus = true;
                         }
                     }
                 });
-            });
+            },
+        );
     }
     ui.set_opacity(saved_opacity);
     y += tpl_h + 10.0;
 
     // ---------------- 主体两列 ----------------
     let foot_h = 58.0;
-    let body = Rect::from_min_max(Pos2::new(card.left() + 22.0, y), Pos2::new(card.right() - 22.0, card.bottom() - foot_h - 8.0));
+    let body = Rect::from_min_max(
+        Pos2::new(card.left() + 22.0, y),
+        Pos2::new(card.right() - 22.0, card.bottom() - foot_h - 8.0),
+    );
     let gap = 14.0;
     let lw = (body.width() - gap) * 1.06 / 2.0;
     let left_pane = Rect::from_min_size(body.min, Vec2::new(lw, body.height()));
     let right_pane = Rect::from_min_max(Pos2::new(body.left() + lw + gap, body.top()), body.max);
-    let pane_bg = if dark { Pal::alpha(pal.pill, 0.5) } else { pal.table_head };
+    // 参考页 `.fx-pane`：hover-bg 88% 透明底 + line-strong 描边；
+    // 预览栏额外叠 primary / primary-2 两团径向柔光与 table-head 65% 底色。
+    let pane_bg = Pal::alpha(pal.hover_bg, 0.88);
+    let preview_bg = lerp_color(pal.card, pal.table_head, 0.65);
     p.rect_filled(left_pane, CornerRadius::same(16), pane_bg);
-    p.rect_stroke(left_pane, CornerRadius::same(16), Stroke::new(1.0, pal.line), StrokeKind::Inside);
-    p.rect_filled(right_pane, CornerRadius::same(16), pane_bg);
-    p.rect_stroke(right_pane, CornerRadius::same(16), Stroke::new(1.0, pal.line), StrokeKind::Inside);
+    p.rect_stroke(
+        left_pane,
+        CornerRadius::same(16),
+        Stroke::new(1.0, pal.line_strong),
+        StrokeKind::Inside,
+    );
+    p.rect_filled(right_pane, CornerRadius::same(16), preview_bg);
+    {
+        let rp = ui.painter_at(right_pane);
+        paint_radial_glow(
+            &rp,
+            Pos2::new(
+                right_pane.left() + right_pane.width() * 0.15,
+                right_pane.top(),
+            ),
+            right_pane.width() * 0.55,
+            Pal::alpha(pal.a, if dark { 0.12 } else { 0.09 }),
+        );
+        paint_radial_glow(
+            &rp,
+            Pos2::new(right_pane.right(), right_pane.bottom()),
+            right_pane.width() * 0.55,
+            Pal::alpha(pal.a3, if dark { 0.11 } else { 0.08 }),
+        );
+    }
+    p.rect_stroke(
+        right_pane,
+        CornerRadius::same(16),
+        Stroke::new(1.0, pal.line_strong),
+        StrokeKind::Inside,
+    );
 
     // 左栏
-    let lh = 44.0;
+    let lh = 46.0;
     let lh_rect = Rect::from_min_size(left_pane.min, Vec2::new(left_pane.width(), lh));
-    p.rect_filled(lh_rect, CornerRadius { nw: 16, ne: 16, sw: 0, se: 0 }, if dark { Pal::alpha(Color32::WHITE, 0.025) } else { Pal::alpha(Color32::WHITE, 0.65) });
-    p.line_segment([lh_rect.left_bottom(), lh_rect.right_bottom()], Stroke::new(1.0, pal.line));
-    draw_code_icon(&p, Pos2::new(lh_rect.left() + 20.0, lh_rect.center().y), accent);
-    p.text(Pos2::new(lh_rect.left() + 34.0, lh_rect.center().y), Align2::LEFT_CENTER, if chem { "化学反应式编辑区" } else { "TeX 编辑区" }, bold(12.0), pal.ink);
+    p.rect_filled(
+        lh_rect,
+        CornerRadius {
+            nw: 16,
+            ne: 16,
+            sw: 0,
+            se: 0,
+        },
+        Pal::alpha(pal.card, 0.62),
+    );
+    p.line_segment(
+        [lh_rect.left_bottom(), lh_rect.right_bottom()],
+        Stroke::new(1.0, pal.line),
+    );
+    let lic = Rect::from_center_size(
+        Pos2::new(lh_rect.left() + 27.0, lh_rect.center().y),
+        Vec2::splat(24.0),
+    );
+    p.rect_filled(lic, CornerRadius::same(8), Pal::alpha(accent, 0.09));
+    draw_code_icon(&p, lic.center(), accent);
+    let title_x = lh_rect.left() + 47.0;
+    let left_title = if chem {
+        "化学反应式编辑区"
+    } else {
+        "TeX 编辑区"
+    };
+    p.text(
+        Pos2::new(title_x, lh_rect.center().y),
+        Align2::LEFT_CENTER,
+        left_title,
+        bold(12.0),
+        pal.ink,
+    );
     let tag_txt = if chem { "CHEM" } else { "LATEX" };
-    let tw2 = text_w(&p, tag_txt, bold(9.0)) + 14.0;
-    let tr = Rect::from_min_size(Pos2::new(lh_rect.left() + 158.0, lh_rect.center().y - 9.0), Vec2::new(tw2, 18.0));
-    p.rect_filled(tr, CornerRadius::same(9), pal.pill);
-    p.rect_stroke(tr, CornerRadius::same(9), Stroke::new(1.0, pal.pill_line), StrokeKind::Inside);
-    p.text(tr.center(), Align2::CENTER_CENTER, tag_txt, bold(9.0), pal.muted);
+    p.text(
+        Pos2::new(
+            title_x + text_w(&p, left_title, bold(12.0)) + 7.0,
+            lh_rect.center().y + 1.0,
+        ),
+        Align2::LEFT_CENTER,
+        tag_txt,
+        bold(9.0),
+        pal.muted,
+    );
     let center_pill = "块级 · 居中";
-    let cw3 = text_w(&p, center_pill, FontId::proportional(10.0)) + 16.0;
-    let cr3 = Rect::from_min_size(Pos2::new(lh_rect.right() - 12.0 - cw3, lh_rect.center().y - 10.0), Vec2::new(cw3, 20.0));
-    p.rect_filled(cr3, CornerRadius::same(10), pal.pill);
-    p.rect_stroke(cr3, CornerRadius::same(10), Stroke::new(1.0, pal.pill_line), StrokeKind::Inside);
-    p.text(cr3.center(), Align2::CENTER_CENTER, center_pill, FontId::proportional(10.0), pal.muted);
+    let cw3 = text_w(&p, center_pill, bold(10.0)) + 16.0;
+    let cr3 = Rect::from_min_size(
+        Pos2::new(lh_rect.right() - 13.0 - cw3, lh_rect.center().y - 10.0),
+        Vec2::new(cw3, 20.0),
+    );
+    p.rect_filled(cr3, CornerRadius::same(10), Pal::alpha(pal.ink, 0.05));
+    p.rect_stroke(
+        cr3,
+        CornerRadius::same(10),
+        Stroke::new(1.0, pal.line),
+        StrokeKind::Inside,
+    );
+    p.text(
+        cr3.center(),
+        Align2::CENTER_CENTER,
+        center_pill,
+        bold(10.0),
+        pal.ink_soft,
+    );
 
-    // 快捷符号条
+    // 快捷符号条：参考页 `.fx-symbols`（primary 2.2% 底 + 底部分隔线 +
+    // 高 24 / 圆角 7 / 7px 内边距 / hairline 描边的轻量胶囊按钮，悬停上浮 1px）。
     let sym_y = lh_rect.bottom();
-    let sym_h = 38.0;
-    p.text(Pos2::new(left_pane.left() + 14.0, sym_y + sym_h * 0.5), Align2::LEFT_CENTER, "快捷符号", FontId::proportional(9.5), pal.muted);
-    let sym_rect = Rect::from_min_size(Pos2::new(left_pane.left() + 58.0, sym_y + 7.0), Vec2::new(left_pane.width() - 66.0, 24.0));
+    let sym_h = 39.0;
+    let strip_rect = Rect::from_min_size(
+        Pos2::new(left_pane.left() + 1.0, sym_y),
+        Vec2::new(left_pane.width() - 2.0, sym_h),
+    );
+    p.rect_filled(
+        strip_rect,
+        0.0,
+        Pal::alpha(accent, if dark { 0.04 } else { 0.022 }),
+    );
+    p.line_segment(
+        [strip_rect.left_bottom(), strip_rect.right_bottom()],
+        Stroke::new(1.0, pal.line),
+    );
+    let sym_rect = Rect::from_min_max(
+        Pos2::new(strip_rect.left() + 12.0, strip_rect.top() + 7.0),
+        Pos2::new(strip_rect.right() - 12.0, strip_rect.top() + 31.0),
+    );
     let syms: &[FormulaSymbol] = if chem { &CHEM_SYMBOLS } else { &BLOCK_SYMBOLS };
-    let sym_area_id = if chem { "fx_chem_syms" } else { "fx_block_syms" };
+    let sym_area_id = if chem {
+        "fx_chem_syms"
+    } else {
+        "fx_block_syms"
+    };
     let mut sym_clicked: Option<usize> = None;
+    let sym_font = mono(10.5);
+    let lb_font = bold(9.5);
     scroll_strip(ui, sym_rect, 24.0, egui::Id::unique(sym_area_id), |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                for (i, sym) in syms.iter().enumerate() {
-                    let label = if sym.label == "条件" { "条件" } else { sym.label };
-                    let bw = (text_w(&p, label, mono(10.5)) + 12.0).max(28.0);
-                    let r = Rect::from_min_size(ui.cursor().min, Vec2::new(bw, 24.0));
-                    let resp = ui.allocate_rect(r, Sense::click());
-                    let ht = ctx.animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
-                    p.rect_filled(r, CornerRadius::same(7), lerp_color(pal.pill, Pal::alpha(accent, 0.14), ht));
-                    p.rect_stroke(r, CornerRadius::same(7), Stroke::new(1.0, if ht > 0.0 { Pal::alpha(accent, 0.45) } else { pal.pill_line }), StrokeKind::Inside);
-                    p.text(r.center(), Align2::CENTER_CENTER, label, mono(10.5), if ht > 0.0 { accent } else { pal.ink_soft });
-                    if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                        sym_clicked = Some(i);
-                    }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let lb = "快捷符号";
+            let lw = text_w(&p, lb, lb_font.clone()) + 3.0;
+            let (lr, _) = ui.allocate_exact_size(Vec2::new(lw, 24.0), Sense::hover());
+            p.text(
+                lr.left_center(),
+                Align2::LEFT_CENTER,
+                lb,
+                lb_font.clone(),
+                pal.muted,
+            );
+            for (i, sym) in syms.iter().enumerate() {
+                let label = sym.label;
+                let bw = text_w(&p, label, sym_font.clone()) + 14.0;
+                let r = Rect::from_min_size(ui.cursor().min, Vec2::new(bw, 24.0));
+                let resp = ui.allocate_rect(r, Sense::click());
+                let ht = ctx.animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.16);
+                let down = resp.is_pointer_button_down_on();
+                // :hover → translateY(-1px)；:active → scale(.95)
+                let draw_r = if down {
+                    r.expand2(Vec2::new(-bw * 0.025, -1.2))
+                } else if ht > 0.0 {
+                    r.translate(Vec2::new(0.0, -ht))
+                } else {
+                    r
+                };
+                let resting_bg = Pal::alpha(pal.card, 0.70);
+                let hover_bg = lerp_color(pal.card, accent, 0.06);
+                let bg = lerp_color(resting_bg, hover_bg, ht);
+                p.rect_filled(draw_r, CornerRadius::same(7), bg);
+                p.rect_stroke(
+                    draw_r,
+                    CornerRadius::same(7),
+                    Stroke::new(
+                        1.0,
+                        if ht > 0.0 {
+                            Pal::alpha(accent, 0.36)
+                        } else {
+                            pal.line
+                        },
+                    ),
+                    StrokeKind::Inside,
+                );
+                p.text(
+                    draw_r.center(),
+                    Align2::CENTER_CENTER,
+                    label,
+                    sym_font.clone(),
+                    lerp_color(pal.ink_soft, accent, ht),
+                );
+                let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                let resp = if sym.title.is_empty() {
+                    resp
+                } else {
+                    resp.on_hover_text(sym.title)
+                };
+                if resp.clicked() {
+                    sym_clicked = Some(i);
                 }
-            });
+            }
         });
+    });
 
     // 代码编辑区
     let hint_h = 28.0;
@@ -998,21 +1903,61 @@ fn show_block_like(
     );
     // 行号 gutter
     let gutter_w = 42.0;
-    let editor_id = egui::Id::unique(if chem { "fx_chem_editor" } else { "fx_block_editor" });
-    let tex_ref = if chem { &mut state.chem_tex } else { &mut state.block_tex };
+    let editor_id = egui::Id::unique(if chem {
+        "fx_chem_editor"
+    } else {
+        "fx_block_editor"
+    });
+    let tex_ref = if chem {
+        &mut state.chem_tex
+    } else {
+        &mut state.block_tex
+    };
+    // 代码编辑区底色：参考页 `.fx-code-wrap` 竖向渐变（化学 3.2%→card，其它 2.5%→1%）。
+    let (wrap_top, wrap_bot) = if chem {
+        (lerp_color(pal.card, accent, 0.032), pal.card)
+    } else {
+        (
+            lerp_color(pal.card, accent, 0.025),
+            lerp_color(pal.card, accent, 0.010),
+        )
+    };
+    paint_vertical_gradient_rounded(&p, edit_area, 0, wrap_top, wrap_bot);
+    // 行号 gutter：primary 3% 底 + 右侧分隔线。
+    let gutter_rect = Rect::from_min_max(
+        edit_area.min,
+        Pos2::new(edit_area.left() + gutter_w, edit_area.bottom()),
+    );
+    p.rect_filled(
+        gutter_rect,
+        0.0,
+        Pal::alpha(accent, if dark { 0.05 } else { 0.03 }),
+    );
+    p.line_segment(
+        [
+            Pos2::new(edit_area.left() + gutter_w, edit_area.top()),
+            Pos2::new(edit_area.left() + gutter_w, edit_area.bottom()),
+        ],
+        Stroke::new(1.0, pal.line),
+    );
     let lines = tex_ref.split('\n').count().max(18);
     for i in 0..lines {
         let ly = edit_area.top() + 15.0 + i as f32 * 25.0 + 8.0;
         if ly > edit_area.bottom() - 4.0 {
             break;
         }
-        p.text(Pos2::new(edit_area.left() + gutter_w - 10.0, ly), Align2::RIGHT_CENTER, format!("{}", i + 1), mono(10.5), pal.muted);
+        p.text(
+            Pos2::new(edit_area.left() + gutter_w - 9.0, ly),
+            Align2::RIGHT_CENTER,
+            format!("{}", i + 1),
+            mono(10.5),
+            Pal::alpha(pal.muted, 0.65),
+        );
     }
-    p.line_segment(
-        [Pos2::new(edit_area.left() + gutter_w, edit_area.top() + 8.0), Pos2::new(edit_area.left() + gutter_w, edit_area.bottom() - 8.0)],
-        Stroke::new(1.0, pal.line),
+    let text_area = Rect::from_min_max(
+        Pos2::new(edit_area.left() + gutter_w, edit_area.top()),
+        edit_area.max,
     );
-    let text_area = Rect::from_min_max(Pos2::new(edit_area.left() + gutter_w, edit_area.top()), edit_area.max);
     let placeholder = if chem {
         "在这里输入化学反应式，例如：\n2H2 + O2 ->[点燃] 2H2O"
     } else {
@@ -1035,27 +1980,41 @@ fn show_block_like(
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let font = mono(14.0);
-                let mut layouter = |ui: &egui::Ui, string: &dyn egui::TextBuffer, wrap_width: f32| {
-                    let mut job = egui::text::LayoutJob::default();
-                    job.wrap.max_width = if wrap_width.is_finite() { f32::INFINITY } else { wrap_width };
-                    job.append(
-                        string.as_str(),
-                        0.0,
-                        egui::text::TextFormat {
-                            font_id: font.clone(),
-                            color: pal.ink,
-                            line_height: Some(25.0),
-                            ..Default::default()
-                        },
-                    );
-                    ui.ctx().fonts_mut(|f| f.layout_job(job))
-                };
+                let mut layouter =
+                    |ui: &egui::Ui, string: &dyn egui::TextBuffer, wrap_width: f32| {
+                        let mut job = egui::text::LayoutJob::default();
+                        job.wrap.max_width = if wrap_width.is_finite() {
+                            f32::INFINITY
+                        } else {
+                            wrap_width
+                        };
+                        job.append(
+                            string.as_str(),
+                            0.0,
+                            egui::text::TextFormat {
+                                font_id: font.clone(),
+                                color: pal.ink,
+                                line_height: Some(25.0),
+                                ..Default::default()
+                            },
+                        );
+                        ui.ctx().fonts_mut(|f| f.layout_job(job))
+                    };
                 let out = egui::TextEdit::multiline(tex_ref)
                     .id(editor_id)
                     .frame(egui::Frame::NONE)
                     .desired_width(f32::INFINITY)
-                    .margin(Margin { left: 16, right: 16, top: 15, bottom: 15 })
-                    .hint_text(egui::RichText::new(placeholder).color(pal.muted).font(font.clone()))
+                    .margin(Margin {
+                        left: 16,
+                        right: 16,
+                        top: 15,
+                        bottom: 15,
+                    })
+                    .hint_text(
+                        egui::RichText::new(placeholder)
+                            .color(pal.muted)
+                            .font(font.clone()),
+                    )
                     .layouter(&mut layouter)
                     .show(ui);
                 if state.editor_focus {
@@ -1070,8 +2029,15 @@ fn show_block_like(
                 if has_focus {
                     ui.input(|i| {
                         for ev in &i.events {
-                            if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
-                                if *key == egui::Key::Enter && (modifiers.command || modifiers.ctrl) {
+                            if let egui::Event::Key {
+                                key,
+                                pressed: true,
+                                modifiers,
+                                ..
+                            } = ev
+                            {
+                                if *key == egui::Key::Enter && (modifiers.command || modifiers.ctrl)
+                                {
                                     submit_key = true;
                                 } else if *key == egui::Key::Tab {
                                     tab_key = true;
@@ -1097,7 +2063,8 @@ fn show_block_like(
         *tex_ref = next;
         let caret = (at + ins_chars.len() - sym.back.min(ins_chars.len())) as i32;
         if let Some(mut ts) = egui::TextEdit::load_state(ctx, editor_id) {
-            ts.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(caret as usize))));
+            ts.cursor
+                .set_char_range(Some(CCursorRange::one(CCursor::new(caret as usize))));
             ts.store(ctx, editor_id);
         }
         if let Some(resp) = editor_resp.as_ref() {
@@ -1112,55 +2079,140 @@ fn show_block_like(
         next.extend(chars[at..].iter());
         *tex_ref = next;
         if let Some(mut ts) = egui::TextEdit::load_state(ctx, editor_id) {
-            ts.cursor.set_char_range(Some(CCursorRange::one(CCursor::new((at + 2) as usize))));
+            ts.cursor
+                .set_char_range(Some(CCursorRange::one(CCursor::new((at + 2) as usize))));
             ts.store(ctx, editor_id);
         }
     }
 
-    // 左栏底部说明
-    let hint_y = left_pane.bottom() - hint_h * 0.5 - 2.0;
+    // 左栏底部说明（参考页 `.fx-ed-foot`：card 55% 底 + 顶部 hairline）
+    let ed_foot = Rect::from_min_max(
+        Pos2::new(left_pane.left() + 1.0, left_pane.bottom() - hint_h - 1.0),
+        Pos2::new(left_pane.right() - 1.0, left_pane.bottom() - 1.0),
+    );
+    p.rect_filled(ed_foot, 0.0, Pal::alpha(pal.card, 0.55));
+    p.line_segment(
+        [ed_foot.left_top(), ed_foot.right_top()],
+        Stroke::new(1.0, pal.line),
+    );
+    let hint_y = ed_foot.center().y;
     let left_hint = if chem {
         "支持条件箭头、可逆反应、↑↓、电荷与 ΔH"
     } else {
         "支持分式、根号、求和、矩阵与多行对齐"
     };
-    p.text(Pos2::new(left_pane.left() + 14.0, hint_y), Align2::LEFT_CENTER, left_hint, FontId::proportional(10.0), pal.muted);
-    let right_hint = if cfg!(target_os = "macos") { "Tab 缩进 · ⌘ + Enter 插入" } else { "Tab 缩进 · Ctrl + Enter 插入" };
-    p.text(Pos2::new(left_pane.right() - 14.0, hint_y), Align2::RIGHT_CENTER, right_hint, FontId::proportional(10.0), pal.muted);
+    p.text(
+        Pos2::new(left_pane.left() + 14.0, hint_y),
+        Align2::LEFT_CENTER,
+        left_hint,
+        FontId::proportional(10.0),
+        pal.muted,
+    );
+    let right_hint = if cfg!(target_os = "macos") {
+        "Tab 缩进 · ⌘ + Enter 插入"
+    } else {
+        "Tab 缩进 · Ctrl + Enter 插入"
+    };
+    p.text(
+        Pos2::new(left_pane.right() - 14.0, hint_y),
+        Align2::RIGHT_CENTER,
+        right_hint,
+        FontId::proportional(10.0),
+        pal.muted,
+    );
 
     // ---------------- 右栏：实时预览 ----------------
-    let rh_rect = Rect::from_min_size(right_pane.min, Vec2::new(right_pane.width(), 44.0));
-    p.rect_filled(rh_rect, CornerRadius { nw: 16, ne: 16, sw: 0, se: 0 }, if dark { Pal::alpha(Color32::WHITE, 0.025) } else { Pal::alpha(Color32::WHITE, 0.65) });
-    p.line_segment([rh_rect.left_bottom(), rh_rect.right_bottom()], Stroke::new(1.0, pal.line));
-    draw_eye_icon(&p, Pos2::new(rh_rect.left() + 20.0, rh_rect.center().y), accent);
-    p.text(Pos2::new(rh_rect.left() + 34.0, rh_rect.center().y), Align2::LEFT_CENTER, "实时预览", bold(12.0), pal.ink);
-    let pw = text_w(&p, "PREVIEW", bold(9.0)) + 14.0;
-    let pr = Rect::from_min_size(Pos2::new(rh_rect.left() + 132.0, rh_rect.center().y - 9.0), Vec2::new(pw, 18.0));
-    p.rect_filled(pr, CornerRadius::same(9), pal.pill);
-    p.rect_stroke(pr, CornerRadius::same(9), Stroke::new(1.0, pal.pill_line), StrokeKind::Inside);
-    p.text(pr.center(), Align2::CENTER_CENTER, "PREVIEW", bold(9.0), pal.muted);
-    let live_w = text_w(&p, "LIVE", bold(9.0)) + 26.0;
-    let lr = Rect::from_min_size(Pos2::new(rh_rect.right() - 12.0 - live_w, rh_rect.center().y - 10.0), Vec2::new(live_w, 20.0));
-    p.rect_filled(lr, CornerRadius::same(10), Pal::alpha(pal.ok, 0.10));
+    let rh_rect = Rect::from_min_size(right_pane.min, Vec2::new(right_pane.width(), 46.0));
+    p.rect_filled(
+        rh_rect,
+        CornerRadius {
+            nw: 16,
+            ne: 16,
+            sw: 0,
+            se: 0,
+        },
+        Pal::alpha(pal.card, 0.62),
+    );
+    p.line_segment(
+        [rh_rect.left_bottom(), rh_rect.right_bottom()],
+        Stroke::new(1.0, pal.line),
+    );
+    let ric = Rect::from_center_size(
+        Pos2::new(rh_rect.left() + 27.0, rh_rect.center().y),
+        Vec2::splat(24.0),
+    );
+    p.rect_filled(ric, CornerRadius::same(8), Pal::alpha(accent, 0.09));
+    draw_eye_icon(&p, ric.center(), accent);
+    let rtitle_x = rh_rect.left() + 47.0;
+    let rtitle = "实时预览";
+    p.text(
+        Pos2::new(rtitle_x, rh_rect.center().y),
+        Align2::LEFT_CENTER,
+        rtitle,
+        bold(12.0),
+        pal.ink,
+    );
+    p.text(
+        Pos2::new(
+            rtitle_x + text_w(&p, rtitle, bold(12.0)) + 7.0,
+            rh_rect.center().y + 1.0,
+        ),
+        Align2::LEFT_CENTER,
+        "PREVIEW",
+        bold(9.0),
+        pal.muted,
+    );
+    let live_w = 9.5 + text_w(&p, "LIVE", bold(9.5)) + 10.0 + 8.0;
+    let lr = Rect::from_min_size(
+        Pos2::new(rh_rect.right() - 13.0 - live_w, rh_rect.center().y - 10.0),
+        Vec2::new(live_w, 20.0),
+    );
+    p.rect_filled(lr, CornerRadius::same(10), Pal::alpha(pal.ok, 0.08));
+    p.rect_stroke(
+        lr,
+        CornerRadius::same(10),
+        Stroke::new(1.0, Pal::alpha(pal.ok, 0.18)),
+        StrokeKind::Inside,
+    );
     let pulse = 0.55 + 0.45 * (elapsed * 3.2).sin().abs();
-    p.circle_filled(Pos2::new(lr.left() + 10.0, lr.center().y), 3.0, Pal::alpha(pal.ok, pulse));
-    p.text(Pos2::new(lr.left() + 17.0, lr.center().y), Align2::LEFT_CENTER, "LIVE", bold(9.0), pal.ok);
+    p.circle_stroke(
+        Pos2::new(lr.left() + 8.0 + 3.0, lr.center().y),
+        4.4,
+        Stroke::new(1.0, Pal::alpha(pal.ok, 0.10 * pulse)),
+    );
+    p.circle_filled(Pos2::new(lr.left() + 8.0 + 3.0, lr.center().y), 3.0, pal.ok);
+    p.text(
+        Pos2::new(lr.left() + 8.0 + 9.5, lr.center().y),
+        Align2::LEFT_CENTER,
+        "LIVE",
+        bold(9.5),
+        pal.ok,
+    );
 
     let pv_foot_h = 34.0;
-    let stage_rect = Rect::from_min_max(Pos2::new(right_pane.left() + 1.0, rh_rect.bottom()), Pos2::new(right_pane.right() - 1.0, right_pane.bottom() - pv_foot_h - 1.0));
-    // 点阵背景
-    let dot_col = Pal::alpha(if chem { pal.chem_accent } else { pal.a }, if dark { 0.14 } else { 0.10 });
-    let mut gy = stage_rect.top() + 12.0;
-    while gy < stage_rect.bottom() {
-        let mut gx = stage_rect.left() + 12.0;
-        while gx < stage_rect.right() {
-            p.circle_filled(Pos2::new(gx, gy), 0.8, dot_col);
-            gx += 18.0;
+    let stage_rect = Rect::from_min_max(
+        Pos2::new(right_pane.left() + 1.0, rh_rect.bottom()),
+        Pos2::new(
+            right_pane.right() - 1.0,
+            right_pane.bottom() - pv_foot_h - 1.0,
+        ),
+    );
+    // 点阵背景：参考页 `.fx-stage` 为 primary 18% 的 1px 圆点、18px 网格，
+    // 外加 `::before` 中央透明 → 边缘 card 64% 的椭圆渐隐。
+    {
+        let sp = ui.painter_at(stage_rect);
+        let dot_col = Pal::alpha(pal.a, 0.18);
+        let mut gy = stage_rect.top() + 17.0;
+        while gy < stage_rect.bottom() {
+            let mut gx = stage_rect.left() + 17.0;
+            while gx < stage_rect.right() {
+                sp.circle_filled(Pos2::new(gx, gy), 1.0, dot_col);
+                gx += 18.0;
+            }
+            gy += 18.0;
         }
-        gy += 18.0;
+        paint_stage_vignette(&sp, stage_rect, pal.card, 0.64);
     }
-    // 中央渐隐柔光
-    p.circle_filled(stage_rect.center(), stage_rect.width() * 0.34, Pal::alpha(if dark { pal.card } else { Color32::WHITE }, if dark { 0.35 } else { 0.55 }));
 
     let tex_snapshot = tex_ref.trim().to_string();
     let tex_trim = tex_snapshot.as_str();
@@ -1179,7 +2231,11 @@ fn show_block_like(
         check_warn = c.warn;
         check_msg = c.msg;
     }
-    let show_num = if chem { state.chem_num } else { state.block_num };
+    let show_num = if chem {
+        state.chem_num
+    } else {
+        state.block_num
+    };
     let (clean, explicit_tag) = if chem {
         let norm = normalize_chem(tex_trim);
         (norm, None)
@@ -1187,25 +2243,195 @@ fn show_block_like(
         let (c, t) = split_tag(tex_trim);
         (c.trim().to_string(), t)
     };
-    let tag_text = explicit_tag.clone().or_else(|| if show_num { Some("1".to_string()) } else { None });
+    let tag_text = explicit_tag.clone().or_else(|| {
+        if show_num {
+            Some("1".to_string())
+        } else {
+            None
+        }
+    });
 
-    let alert_h = if !check_empty && (!check_ok || check_warn) { 34.0 } else { 0.0 };
-    let pv_foot_rect = Rect::from_min_max(Pos2::new(right_pane.left() + 1.0, right_pane.bottom() - pv_foot_h - 1.0), Pos2::new(right_pane.right() - 1.0, right_pane.bottom() - 1.0));
-    let preview_center = Pos2::new(stage_rect.center().x, stage_rect.center().y - alert_h * 0.35);
+    let alert_h = if !check_empty && (!check_ok || check_warn) {
+        34.0
+    } else {
+        0.0
+    };
+    let pv_foot_rect = Rect::from_min_max(
+        Pos2::new(
+            right_pane.left() + 1.0,
+            right_pane.bottom() - pv_foot_h - 1.0,
+        ),
+        Pos2::new(right_pane.right() - 1.0, right_pane.bottom() - 1.0),
+    );
+    let preview_center = Pos2::new(
+        stage_rect.center().x,
+        stage_rect.center().y - alert_h * 0.35,
+    );
 
     if check_empty {
-        let empty_box = Rect::from_center_size(preview_center + Vec2::new(0.0, -16.0), Vec2::splat(46.0));
-        p.rect_filled(empty_box, CornerRadius::same(14), pal.pill);
-        p.rect_stroke(empty_box, CornerRadius::same(14), Stroke::new(1.0, pal.pill_line), StrokeKind::Inside);
-        draw_code_icon(&p, empty_box.center(), pal.muted);
-        p.text(preview_center + Vec2::new(0.0, 22.0), Align2::CENTER_CENTER, if chem { "等待输入化学反应式" } else { "等待输入公式" }, bold(12.0), pal.ink_soft);
-        p.text(preview_center + Vec2::new(0.0, 41.0), Align2::CENTER_CENTER, if chem { "在左侧写下反应式，右侧会实时渲染" } else { "在左侧写入 LaTeX，右侧会实时渲染" }, FontId::proportional(10.5), pal.muted);
-    } else {
-        let render_tex = if chem {
-            if clean.is_empty() { String::new() } else { format!("\\ce{{{clean}}}") }
+        // 空状态：参考页 `.fx-pv-empty`（46×46 圆角 14 / primary 8% 底 /
+        // primary 30% 虚线描边 + 两行说明）。化学为 ⚗ 器皿，其它为代码块图标。
+        let empty_box =
+            Rect::from_center_size(preview_center + Vec2::new(0.0, -18.0), Vec2::splat(46.0));
+        p.rect_filled(empty_box, CornerRadius::same(14), Pal::alpha(pal.a, 0.08));
+        paint_dashed_round_rect(
+            &p,
+            empty_box,
+            14.0,
+            Stroke::new(1.0, Pal::alpha(pal.a, 0.30)),
+        );
+        if chem {
+            draw_flask_icon(&p, empty_box.shrink(11.0), pal.a);
         } else {
-            clean.clone()
-        };
+            draw_code_icon(&p, empty_box.center(), pal.muted);
+        }
+        p.text(
+            preview_center + Vec2::new(0.0, 24.0),
+            Align2::CENTER_CENTER,
+            if chem {
+                "等待输入化学反应式"
+            } else {
+                "等待输入公式"
+            },
+            bold(13.0),
+            pal.ink,
+        );
+        p.text(
+            preview_center + Vec2::new(0.0, 44.0),
+            Align2::CENTER_CENTER,
+            if chem {
+                "在左侧写下反应式，右侧会实时渲染"
+            } else {
+                "在左侧写入 LaTeX，右侧会实时渲染"
+            },
+            FontId::proportional(11.0),
+            pal.muted,
+        );
+    } else if chem
+        && (clean.is_empty() || (tex_trim.starts_with("\\ce{") && !tex_trim.ends_with('}')))
+    {
+        // 反应式尚未闭合（\ce{ 缺右花括号或内容为空）时的中间态。
+        let empty_box =
+            Rect::from_center_size(preview_center + Vec2::new(0.0, -18.0), Vec2::splat(46.0));
+        p.rect_filled(empty_box, CornerRadius::same(14), Pal::alpha(pal.a, 0.08));
+        paint_dashed_round_rect(
+            &p,
+            empty_box,
+            14.0,
+            Stroke::new(1.0, Pal::alpha(pal.a, 0.30)),
+        );
+        draw_flask_icon(&p, empty_box.shrink(11.0), pal.a);
+        p.text(
+            preview_center + Vec2::new(0.0, 24.0),
+            Align2::CENTER_CENTER,
+            "反应式尚未写完",
+            bold(13.0),
+            pal.ink,
+        );
+        p.text(
+            preview_center + Vec2::new(0.0, 44.0),
+            Align2::CENTER_CENTER,
+            "补全 \\ce{...} 后将在此预览",
+            FontId::proportional(11.0),
+            pal.muted,
+        );
+    } else if chem {
+        // ---------------- 化学式：专用排版渲染（参考页 renderChem） ----------------
+        let chem_pal = ChemPalette::new(
+            dark,
+            pal.ink,
+            pal.ink_soft,
+            pal.muted,
+            pal.a,
+            pal.a3,
+            pal.card,
+            pal.line,
+            pal.line_strong,
+        );
+
+        // 编号：斜体 15px 衬线，与玻璃卡片作为整体居中（参考页 `.fx-display` gap:16）。
+        let tag_layout = tag_text.as_ref().map(|tag| {
+            let mut job = egui::text::LayoutJob::simple(
+                format!("({tag})"),
+                FontId::proportional(15.0),
+                pal.muted,
+                f32::INFINITY,
+            );
+            for sec in &mut job.sections {
+                sec.format.italics = true;
+            }
+            p.layout_job(job)
+        });
+        let tag_w = tag_layout
+            .as_ref()
+            .map(|g| g.size().x + 16.0)
+            .unwrap_or(0.0);
+
+        // 可用内容宽度（舞台左右 24 内边距 + 玻璃卡左右 30 内边距 + 编号预留）。
+        let avail_content_w = (stage_rect.width() - 48.0 - 60.0 - tag_w).max(80.0);
+        let mut fs = chem_preview_font_size(&clean);
+        loop {
+            let probe = chem_layout(ctx, &clean, fs, &chem_pal);
+            if probe.flow_width <= avail_content_w || fs <= 11.0 {
+                break;
+            }
+            fs -= 0.5;
+        }
+        let fitted = chem_layout(ctx, &clean, fs, &chem_pal);
+        let content_w = fitted.flow_width;
+
+        // 模板 / 分类切换 / 编号开关触发 `.beat`（280ms，scale .975 → 1 轻微回弹）。
+        let now = now_secs(ctx);
+        if state.chem_beat_at <= 0.0 {
+            state.chem_beat_at = now;
+        }
+        let bt = ((now - state.chem_beat_at) as f32 / 0.28).clamp(0.0, 1.0);
+        if bt < 1.0 {
+            ctx.request_repaint();
+        }
+        let beat = ease_out_back(bt);
+        let fs_anim = fs * (0.975 + 0.025 * beat);
+        let animated = chem_layout(ctx, &clean, fs_anim, &chem_pal);
+
+        // 玻璃卡片：`min-width:240px; padding:26px 30px; border-radius:16px;
+        // background: card 86%; border: line-strong`。
+        let box_w = (content_w + 60.0).max(240.0);
+        let box_h = fs * 1.35 + 52.0;
+        let group_center_x = preview_center.x - tag_w * 0.5;
+        let glass = Rect::from_center_size(
+            Pos2::new(group_center_x, preview_center.y),
+            Vec2::new(box_w, box_h),
+        );
+        paint_soft_shadow(
+            &p,
+            glass,
+            16,
+            if dark {
+                Color32::from_rgba_unmultiplied(0, 0, 0, 120)
+            } else {
+                Color32::from_rgba_unmultiplied(30, 41, 90, 40)
+            },
+            10.0,
+            26.0,
+        );
+        p.rect_filled(glass, CornerRadius::same(16), Pal::alpha(pal.card, 0.86));
+        p.rect_stroke(
+            glass,
+            CornerRadius::same(16),
+            Stroke::new(1.0, pal.line_strong),
+            StrokeKind::Inside,
+        );
+        animated.paint_centered(&p, glass.center());
+        if let Some(galley) = tag_layout {
+            let pos = Pos2::new(
+                glass.right() + 16.0,
+                glass.center().y - galley.size().y * 0.5,
+            );
+            p.galley(pos, galley, pal.muted);
+        }
+    } else {
+        // ---------------- 数学公式：沿用 RaTeX Display 渲染 ----------------
+        let render_tex = clean.clone();
         let tag_reserved = if tag_text.is_some() { 42.0 } else { 0.0 };
         let avail_w = (stage_rect.width() - 64.0 - tag_reserved).max(60.0);
         let avail_h = (stage_rect.height() - 44.0 - alert_h).max(40.0);
@@ -1223,39 +2449,124 @@ fn show_block_like(
             }
         }
         if let Some(r) = rendered {
-            let scale = (avail_w / r.size.x.max(1.0)).min(avail_h / r.size.y.max(1.0)).min(1.0);
+            let scale = (avail_w / r.size.x.max(1.0))
+                .min(avail_h / r.size.y.max(1.0))
+                .min(1.0);
             let size = r.size * scale;
             let box_w = (size.x + 56.0).max(190.0);
             let box_h = (size.y + 48.0).max(96.0);
             let glass = Rect::from_center_size(preview_center, Vec2::new(box_w, box_h));
-            paint_soft_shadow(&p, glass, 16, if dark { Color32::from_rgba_unmultiplied(0, 0, 0, 120) } else { Color32::from_rgba_unmultiplied(30, 41, 90, 40) }, 10.0, 26.0);
-            p.rect_filled(glass, CornerRadius::same(16), if dark { Color32::from_rgba_unmultiplied(255, 255, 255, 12) } else { Color32::from_white_alpha(228) });
-            p.rect_stroke(glass, CornerRadius::same(16), Stroke::new(1.0, pal.line_strong), StrokeKind::Inside);
-            let origin = Pos2::new(glass.center().x - size.x * 0.5, glass.center().y - size.y * 0.5);
-            for shape in transform_shapes(&r.shapes, origin, scale, pal.ink, ctx.pixels_per_point()) {
+            paint_soft_shadow(
+                &p,
+                glass,
+                16,
+                if dark {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 120)
+                } else {
+                    Color32::from_rgba_unmultiplied(30, 41, 90, 40)
+                },
+                10.0,
+                26.0,
+            );
+            p.rect_filled(
+                glass,
+                CornerRadius::same(16),
+                if dark {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 12)
+                } else {
+                    Color32::from_white_alpha(228)
+                },
+            );
+            p.rect_stroke(
+                glass,
+                CornerRadius::same(16),
+                Stroke::new(1.0, pal.line_strong),
+                StrokeKind::Inside,
+            );
+            let origin = Pos2::new(
+                glass.center().x - size.x * 0.5,
+                glass.center().y - size.y * 0.5,
+            );
+            for shape in transform_shapes(&r.shapes, origin, scale, pal.ink, ctx.pixels_per_point())
+            {
                 p.add(shape);
             }
             if let Some(tag) = tag_text.as_deref() {
-                p.text(Pos2::new(glass.right() + 12.0, glass.center().y), Align2::LEFT_CENTER, format!("({tag})"), FontId::proportional(15.0), pal.ink_soft);
+                let mut job = egui::text::LayoutJob::simple(
+                    format!("({tag})"),
+                    FontId::proportional(15.0),
+                    pal.muted,
+                    f32::INFINITY,
+                );
+                for sec in &mut job.sections {
+                    sec.format.italics = true;
+                }
+                let galley = p.layout_job(job);
+                let pos = Pos2::new(
+                    glass.right() + 16.0,
+                    glass.center().y - galley.size().y * 0.5,
+                );
+                p.galley(pos, galley, pal.muted);
             }
         } else {
-            p.text(preview_center, Align2::CENTER_CENTER, "无法解析这段内容，请检查源码写法", FontId::proportional(11.5), pal.muted);
+            p.text(
+                preview_center,
+                Align2::CENTER_CENTER,
+                "无法解析这段内容，请检查源码写法",
+                FontId::proportional(11.5),
+                pal.muted,
+            );
         }
     }
 
     // 警告 / 错误提示条
     if alert_h > 0.0 {
-        let ar = Rect::from_min_size(Pos2::new(stage_rect.left() + 14.0, stage_rect.bottom() - alert_h - 8.0), Vec2::new(stage_rect.width() - 28.0, alert_h - 4.0));
+        let ar = Rect::from_min_size(
+            Pos2::new(
+                stage_rect.left() + 14.0,
+                stage_rect.bottom() - alert_h - 8.0,
+            ),
+            Vec2::new(stage_rect.width() - 28.0, alert_h - 4.0),
+        );
         let col = if check_ok { pal.warn } else { pal.err };
         p.rect_filled(ar, CornerRadius::same(9), Pal::alpha(col, 0.11));
-        p.rect_stroke(ar, CornerRadius::same(9), Stroke::new(1.0, Pal::alpha(col, 0.30)), StrokeKind::Inside);
+        p.rect_stroke(
+            ar,
+            CornerRadius::same(9),
+            Stroke::new(1.0, Pal::alpha(col, 0.30)),
+            StrokeKind::Inside,
+        );
         p.circle_filled(Pos2::new(ar.left() + 14.0, ar.center().y), 3.0, col);
-        p.text(Pos2::new(ar.left() + 24.0, ar.center().y), Align2::LEFT_CENTER, check_msg.clone(), FontId::proportional(10.5), col);
+        p.text(
+            Pos2::new(ar.left() + 24.0, ar.center().y),
+            Align2::LEFT_CENTER,
+            check_msg.clone(),
+            FontId::proportional(10.5),
+            col,
+        );
     }
 
-    // pv-foot
-    p.line_segment([pv_foot_rect.left_top(), pv_foot_rect.right_top()], Stroke::new(1.0, pal.line));
-    draw_spark_icon(&p, Pos2::new(pv_foot_rect.left() + 18.0, pv_foot_rect.center().y), 4.5, accent);
+    // pv-foot（参考页 `.fx-pv-foot`：card 68% 底 + 顶部 hairline）
+    p.rect_filled(
+        pv_foot_rect,
+        CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 16,
+            se: 16,
+        },
+        Pal::alpha(pal.card, 0.68),
+    );
+    p.line_segment(
+        [pv_foot_rect.left_top(), pv_foot_rect.right_top()],
+        Stroke::new(1.0, pal.line),
+    );
+    draw_spark_icon(
+        &p,
+        Pos2::new(pv_foot_rect.left() + 18.0, pv_foot_rect.center().y),
+        4.5,
+        accent,
+    );
     let matched: Option<(&'static str, &'static str)> = if chem {
         chem_templates(state.chem_cat)
             .into_iter()
@@ -1285,47 +2596,146 @@ fn show_block_like(
         }
     };
     let foot_text = truncate_chars(&foot_text, 42);
-    p.text(Pos2::new(pv_foot_rect.left() + 28.0, pv_foot_rect.center().y), Align2::LEFT_CENTER, foot_text, FontId::proportional(10.5), pal.muted);
-    p.text(Pos2::new(pv_foot_rect.right() - 14.0, pv_foot_rect.center().y), Align2::RIGHT_CENTER, format!("{} 字符", tex_trim.chars().count()), FontId::proportional(10.0), pal.muted);
+    p.text(
+        Pos2::new(pv_foot_rect.left() + 28.0, pv_foot_rect.center().y),
+        Align2::LEFT_CENTER,
+        foot_text,
+        FontId::proportional(10.5),
+        pal.muted,
+    );
+    p.text(
+        Pos2::new(pv_foot_rect.right() - 14.0, pv_foot_rect.center().y),
+        Align2::RIGHT_CENTER,
+        format!("{} 字符", tex_trim.chars().count()),
+        FontId::proportional(10.0),
+        pal.muted,
+    );
 
     // ---------------- 底部条 ----------------
-    let foot = Rect::from_min_size(Pos2::new(card.left(), card.bottom() - foot_h), Vec2::new(w, foot_h));
-    p.line_segment([foot.left_top(), foot.right_top()], Stroke::new(1.0, pal.line));
-    let dot_col = if check_empty { pal.muted } else if !check_ok { pal.err } else if check_warn { pal.warn } else { pal.ok };
-    p.circle_filled(Pos2::new(foot.left() + 28.0, foot.center().y), 3.5, dot_col);
-    p.text(Pos2::new(foot.left() + 38.0, foot.center().y), Align2::LEFT_CENTER, check_msg.clone(), FontId::proportional(11.0), if check_empty { pal.muted } else { dot_col });
+    // 参考页 `.fx-foot`：card 74% 底 + 顶部分隔线 + 底部随弹窗圆角收口。
+    let foot = Rect::from_min_size(
+        Pos2::new(card.left(), card.bottom() - foot_h),
+        Vec2::new(w, foot_h),
+    );
+    p.rect_filled(
+        foot,
+        CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 22,
+            se: 22,
+        },
+        Pal::alpha(pal.card, 0.74),
+    );
+    p.line_segment(
+        [foot.left_top(), foot.right_top()],
+        Stroke::new(1.0, pal.line),
+    );
+    let dot_col = if check_empty {
+        pal.muted
+    } else if !check_ok {
+        pal.err
+    } else if check_warn {
+        pal.warn
+    } else {
+        pal.ok
+    };
+    // `.fx-status i`：7px 圆点 + 3px 同色 14% 光环。
+    p.circle_filled(
+        Pos2::new(foot.left() + 30.0, foot.center().y),
+        6.0,
+        Pal::alpha(dot_col, 0.14),
+    );
+    p.circle_filled(Pos2::new(foot.left() + 30.0, foot.center().y), 3.5, dot_col);
+    p.text(
+        Pos2::new(foot.left() + 40.0, foot.center().y),
+        Align2::LEFT_CENTER,
+        check_msg.clone(),
+        bold(11.0),
+        if check_empty { pal.muted } else { dot_col },
+    );
 
     let can_insert = check_ok && !check_empty;
-    let insert_label = if chem { "插入化学式" } else { "插入公式" };
+    let insert_label = if chem {
+        "插入化学式"
+    } else {
+        "插入公式"
+    };
     let ins_w = text_w(&p, insert_label, bold(12.5)) + 32.0;
-    let ins_r = Rect::from_min_size(Pos2::new(card.right() - 24.0 - ins_w, foot.center().y - 18.0), Vec2::new(ins_w, 36.0));
-    let cancel_r = Rect::from_min_size(Pos2::new(ins_r.left() - 10.0 - 62.0, foot.center().y - 18.0), Vec2::new(62.0, 36.0));
+    let ins_r = Rect::from_min_size(
+        Pos2::new(card.right() - 24.0 - ins_w, foot.center().y - 18.0),
+        Vec2::new(ins_w, 36.0),
+    );
+    let cancel_r = Rect::from_min_size(
+        Pos2::new(ins_r.left() - 10.0 - 62.0, foot.center().y - 18.0),
+        Vec2::new(62.0, 36.0),
+    );
     // 显示编号开关
     let sw_w = 32.0;
     let sw_x = cancel_r.left() - 22.0 - sw_w;
-    let sw_r = Rect::from_center_size(Pos2::new(sw_x + sw_w * 0.5, foot.center().y), Vec2::new(sw_w, 19.0));
+    let sw_r = Rect::from_center_size(
+        Pos2::new(sw_x + sw_w * 0.5, foot.center().y),
+        Vec2::new(sw_w, 19.0),
+    );
     let sw_resp = ui.interact(sw_r, ui.scope_id().with("fx_num_switch"), Sense::click());
-    let show_num = if chem { state.chem_num } else { state.block_num };
+    let show_num = if chem {
+        state.chem_num
+    } else {
+        state.block_num
+    };
     let st = ctx.animate_bool_with_time(sw_resp.id.with("t"), show_num, 0.24);
     let track = if show_num {
         paint_gradient_rounded(&p, sw_r, 10, pal.a, pal.a3);
         sw_r
     } else {
-        p.rect_filled(sw_r, CornerRadius::same(10), if dark { Pal::alpha(Color32::WHITE, 0.10) } else { Pal::alpha(pal.ink, 0.10) });
-        p.rect_stroke(sw_r, CornerRadius::same(10), Stroke::new(1.0, pal.pill_line), StrokeKind::Inside);
+        p.rect_filled(
+            sw_r,
+            CornerRadius::same(10),
+            if dark {
+                Pal::alpha(Color32::WHITE, 0.10)
+            } else {
+                Pal::alpha(pal.ink, 0.10)
+            },
+        );
+        p.rect_stroke(
+            sw_r,
+            CornerRadius::same(10),
+            Stroke::new(1.0, pal.pill_line),
+            StrokeKind::Inside,
+        );
         sw_r
     };
     let _ = track;
-    let knob = Rect::from_center_size(Pos2::new(lerp_color_f(sw_r.left() + 9.5, sw_r.right() - 9.5, st), sw_r.center().y), Vec2::splat(13.0));
-    paint_soft_shadow(&p, knob, 7, Color32::from_rgba_unmultiplied(0, 0, 0, 70), 1.5, 5.0);
+    let knob = Rect::from_center_size(
+        Pos2::new(
+            lerp_color_f(sw_r.left() + 9.5, sw_r.right() - 9.5, st),
+            sw_r.center().y,
+        ),
+        Vec2::splat(13.0),
+    );
+    paint_soft_shadow(
+        &p,
+        knob,
+        7,
+        Color32::from_rgba_unmultiplied(0, 0, 0, 70),
+        1.5,
+        5.0,
+    );
     p.circle_filled(knob.center(), 6.5, Color32::WHITE);
     let lbl = "显示编号";
     let lw2 = text_w(&p, lbl, FontId::proportional(11.5));
-    p.text(Pos2::new(sw_r.left() - 8.0, foot.center().y), Align2::RIGHT_CENTER, lbl, FontId::proportional(11.5), pal.ink_soft);
+    p.text(
+        Pos2::new(sw_r.left() - 8.0, foot.center().y),
+        Align2::RIGHT_CENTER,
+        lbl,
+        FontId::proportional(11.5),
+        pal.ink_soft,
+    );
     let _ = lw2;
     if sw_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
         if chem {
             state.chem_num = !state.chem_num;
+            state.chem_beat_at = now_secs(ctx);
         } else {
             state.block_num = !state.block_num;
         }
@@ -1334,9 +2744,23 @@ fn show_block_like(
     if hit_button(ui, cancel_r, &p, pal, "取消", false, false, false, false) {
         return StudioOutcome::Close;
     }
-    let submit_clicked = hit_button(ui, ins_r, &p, pal, insert_label, false, true, !can_insert, false);
+    let submit_clicked = hit_button(
+        ui,
+        ins_r,
+        &p,
+        pal,
+        insert_label,
+        false,
+        true,
+        !can_insert,
+        false,
+    );
     if can_insert && (submit_clicked || submit_key || sym_clicked.is_some() && false) {
-        let tag = if chem { state.chem_num } else { state.block_num };
+        let tag = if chem {
+            state.chem_num
+        } else {
+            state.block_num
+        };
         let tag_s = if tag { Some("1") } else { None };
         outcome = if chem {
             StudioOutcome::Chem(crate::render::chem_markdown_block(tex_trim, tag_s))
@@ -1356,21 +2780,88 @@ fn ribbon_pill(
     label: &str,
     active: bool,
 ) -> bool {
-    let bw = text_w(p, label, bold(10.5)) + 20.0;
-    let r = Rect::from_min_size(ui.cursor().min, Vec2::new(bw, 26.0));
-    let resp = ui.allocate_rect(r, Sense::click());
-    let ht = ctx.animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.14);
-    let bg = if active {
-        Pal::alpha(accent, 0.12)
-    } else {
-        lerp_color(Color32::TRANSPARENT, pal.pill, ht.max(0.0))
+    // 参考页 `.fx-cat`：高 27 / 左右 10 / 圆角 9 / 11.5 粗体 + 9.5 计数胶囊；
+    // 选中态为 #6366f1 → #8b5cf6 渐变、白字、顶部内高光，悬停为 card 70% + 主色字。
+    let (main, count) = match label.rsplit_once(' ') {
+        Some((a, b)) if !b.is_empty() && b.chars().all(|c| c.is_ascii_digit()) => (a, Some(b)),
+        _ => (label, None),
     };
-    p.rect_filled(r, CornerRadius::same(13), bg);
+    let font = bold(11.5);
+    let main_w = text_w(p, main, font.clone());
+    let cnt_w = count.map(|c| text_w(p, c, bold(9.5)) + 10.0).unwrap_or(0.0);
+    let bw = main_w + if count.is_some() { 5.0 + cnt_w } else { 0.0 } + 20.0;
+    let r = Rect::from_min_size(ui.cursor().min, Vec2::new(bw, 27.0));
+    let resp = ui.allocate_rect(r, Sense::click());
+    let ht = ctx.animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.16);
     if active {
-        p.rect_stroke(r, CornerRadius::same(13), Stroke::new(1.0, Pal::alpha(accent, 0.45)), StrokeKind::Inside);
+        paint_gradient_rounded(
+            p,
+            r,
+            9,
+            Color32::from_rgb(99, 102, 241),
+            Color32::from_rgb(139, 92, 246),
+        );
+        // inset 0 1px 0 rgba(255,255,255,.24)
+        p.line_segment(
+            [
+                Pos2::new(r.left() + 9.0, r.top() + 1.0),
+                Pos2::new(r.right() - 9.0, r.top() + 1.0),
+            ],
+            Stroke::new(1.0, Color32::from_white_alpha(60)),
+        );
+    } else if ht > 0.0 {
+        p.rect_filled(r, CornerRadius::same(9), Pal::alpha(pal.card, 0.70 * ht));
     }
-    p.text(r.center(), Align2::CENTER_CENTER, label, bold(10.5), if active { accent } else { lerp_color(pal.ink_soft, pal.ink, ht) });
+    let fg = if active {
+        Color32::WHITE
+    } else {
+        lerp_color(pal.ink_soft, accent, ht)
+    };
+    let text_x = r.left() + 10.0;
+    p.text(
+        Pos2::new(text_x, r.center().y),
+        Align2::LEFT_CENTER,
+        main,
+        font,
+        fg,
+    );
+    if let Some(cnt) = count {
+        let cr = Rect::from_center_size(
+            Pos2::new(text_x + main_w + 5.0 + cnt_w * 0.5, r.center().y),
+            Vec2::new(cnt_w, 15.0),
+        );
+        p.rect_filled(
+            cr,
+            CornerRadius::same(8),
+            if active {
+                Color32::from_white_alpha(51)
+            } else {
+                Pal::alpha(pal.ink, 0.06)
+            },
+        );
+        p.text(
+            cr.center(),
+            Align2::CENTER_CENTER,
+            cnt,
+            bold(9.5),
+            if active {
+                Color32::from_white_alpha(230)
+            } else {
+                pal.muted
+            },
+        );
+    }
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+fn ribbon_pill_w(p: &egui::Painter, label: &str) -> f32 {
+    let (main, count) = match label.rsplit_once(' ') {
+        Some((a, b)) if !b.is_empty() && b.chars().all(|c| c.is_ascii_digit()) => (a, Some(b)),
+        _ => (label, None),
+    };
+    let main_w = text_w(p, main, bold(11.5));
+    let cnt_w = count.map(|c| text_w(p, c, bold(9.5)) + 10.0).unwrap_or(0.0);
+    main_w + if count.is_some() { 5.0 + cnt_w } else { 0.0 } + 20.0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1400,15 +2891,52 @@ fn tpl_pill(
     } else {
         pal.pill
     };
-    let stroke = if active { Pal::alpha(accent, 0.55) } else if ht > 0.0 { pal.line_strong } else { pal.pill_line };
+    let stroke = if active {
+        Pal::alpha(accent, 0.55)
+    } else if ht > 0.0 {
+        pal.line_strong
+    } else {
+        pal.pill_line
+    };
     p.rect_filled(r, CornerRadius::same(9), bg);
-    p.rect_stroke(r, CornerRadius::same(9), Stroke::new(1.0, stroke), StrokeKind::Inside);
-    let icon_r = Rect::from_min_size(Pos2::new(r.left() + 7.0, r.center().y - icon_h * 0.5), Vec2::new(icon_w, icon_h));
-    p.rect_filled(icon_r, CornerRadius::same(6), if active { Pal::alpha(accent, 0.18) } else { Pal::alpha(accent, 0.10) });
+    p.rect_stroke(
+        r,
+        CornerRadius::same(9),
+        Stroke::new(1.0, stroke),
+        StrokeKind::Inside,
+    );
+    let icon_r = Rect::from_min_size(
+        Pos2::new(r.left() + 7.0, r.center().y - icon_h * 0.5),
+        Vec2::new(icon_w, icon_h),
+    );
+    p.rect_filled(
+        icon_r,
+        CornerRadius::same(6),
+        if active {
+            Pal::alpha(accent, 0.18)
+        } else {
+            Pal::alpha(accent, 0.10)
+        },
+    );
     let fs = if chem { 9.5 } else { 10.0 };
-    p.text(icon_r.center(), Align2::CENTER_CENTER, icon, bold(fs), accent);
-    p.text(Pos2::new(icon_r.right() + 6.0, r.center().y), Align2::LEFT_CENTER, name, bold(11.0), if active { accent } else { pal.ink_soft });
-    let clicked = resp.clone().on_hover_cursor(CursorIcon::PointingHand).clicked();
+    p.text(
+        icon_r.center(),
+        Align2::CENTER_CENTER,
+        icon,
+        bold(fs),
+        accent,
+    );
+    p.text(
+        Pos2::new(icon_r.right() + 6.0, r.center().y),
+        Align2::LEFT_CENTER,
+        name,
+        bold(11.0),
+        if active { accent } else { pal.ink_soft },
+    );
+    let clicked = resp
+        .clone()
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .clicked();
     if resp.hovered() && !note.is_empty() {
         resp.on_hover_text(note);
     }
@@ -1424,7 +2952,6 @@ fn truncate_chars(s: &str, max: usize) -> String {
         out
     }
 }
-
 
 fn scroll_strip(
     ui: &mut egui::Ui,
@@ -1442,6 +2969,142 @@ fn scroll_strip(
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(ui, add);
     });
+}
+
+/// 径向柔光（中心纯色 → 边缘透明），用于预览栏 `::before/::after` 的
+/// primary / primary-2 两团氛围光。调用方应传入已按面板裁剪的 `Painter`。
+fn paint_radial_glow(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
+    if radius <= 0.0 || color.a() == 0 {
+        return;
+    }
+    let mut mesh = egui::Mesh::default();
+    let segs = 32u32;
+    let center_col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), color.a());
+    let rim = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
+    mesh.colored_vertex(center, center_col);
+    for i in 0..=segs {
+        let a = i as f32 / segs as f32 * std::f32::consts::TAU;
+        mesh.colored_vertex(center + Vec2::new(a.cos() * radius, a.sin() * radius), rim);
+    }
+    for i in 0..segs {
+        mesh.add_triangle(0, i + 1, i + 2);
+    }
+    painter.add(mesh);
+}
+
+/// 舞台边缘椭圆渐隐（`transparent 38%` → `card 64%` 100%）。
+fn paint_stage_vignette(painter: &egui::Painter, rect: Rect, color: Color32, max_alpha: f32) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let n = 6usize;
+    let mut mesh = egui::Mesh::default();
+    for iy in 0..=n {
+        let v = iy as f32 / n as f32 * 2.0 - 1.0;
+        for ix in 0..=n {
+            let u = ix as f32 / n as f32 * 2.0 - 1.0;
+            let d = (u * u + v * v).sqrt() / std::f32::consts::SQRT_2;
+            let t = ((d - 0.36) / 0.64).clamp(0.0, 1.0);
+            let t = t * t * (3.0 - 2.0 * t);
+            let pos = Pos2::new(
+                rect.left() + rect.width() * (ix as f32 / n as f32),
+                rect.top() + rect.height() * (iy as f32 / n as f32),
+            );
+            mesh.colored_vertex(
+                pos,
+                Color32::from_rgba_unmultiplied(
+                    color.r(),
+                    color.g(),
+                    color.b(),
+                    (max_alpha * t * 255.0).round().clamp(0.0, 255.0) as u8,
+                ),
+            );
+        }
+    }
+    let row = (n + 1) as u32;
+    for iy in 0..n as u32 {
+        for ix in 0..n as u32 {
+            let a = iy * row + ix;
+            let b = a + 1;
+            let c = a + row;
+            let dd = c + 1;
+            mesh.add_triangle(a, b, c);
+            mesh.add_triangle(b, dd, c);
+        }
+    }
+    painter.add(mesh);
+}
+
+/// 圆角虚线描边（egui 无原生虚线，沿四边直线段手绘短划）。
+fn paint_dashed_round_rect(painter: &egui::Painter, rect: Rect, radius: f32, stroke: Stroke) {
+    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
+    let dash = 4.0_f32;
+    let gap = 3.0_f32;
+    let draw_run = |a: Pos2, b: Pos2| {
+        let total = (b - a).length();
+        if total <= 0.01 {
+            return;
+        }
+        let dir = (b - a) / total;
+        let mut d = 0.0;
+        while d < total {
+            let e = (d + dash).min(total);
+            painter.line_segment([a + dir * d, a + dir * e], stroke);
+            d += dash + gap;
+        }
+    };
+    let l = rect.left() + r;
+    let rr = rect.right() - r;
+    let t = rect.top();
+    let bb = rect.bottom();
+    draw_run(Pos2::new(l, t), Pos2::new(rr, t));
+    draw_run(Pos2::new(l, bb), Pos2::new(rr, bb));
+    let tt = rect.top() + r;
+    let b2 = rect.bottom() - r;
+    draw_run(Pos2::new(rect.left(), tt), Pos2::new(rect.left(), b2));
+    draw_run(Pos2::new(rect.right(), tt), Pos2::new(rect.right(), b2));
+    // 四角圆弧短划
+    let corners = [
+        (
+            Pos2::new(rect.left() + r, rect.top() + r),
+            std::f32::consts::PI,
+            0.5 * std::f32::consts::PI,
+        ),
+        (
+            Pos2::new(rect.right() - r, rect.top() + r),
+            1.5 * std::f32::consts::PI,
+            0.5 * std::f32::consts::PI,
+        ),
+        (
+            Pos2::new(rect.right() - r, rect.bottom() - r),
+            0.0,
+            0.5 * std::f32::consts::PI,
+        ),
+        (
+            Pos2::new(rect.left() + r, rect.bottom() - r),
+            0.5 * std::f32::consts::PI,
+            0.5 * std::f32::consts::PI,
+        ),
+    ];
+    for (c, a0, span) in corners {
+        let n = 2;
+        for k in 0..n {
+            let s0 = a0 + span * k as f32 / n as f32;
+            let s1 = a0 + span * ((k as f32 + 0.62) / n as f32);
+            let p0 = c + Vec2::new(s0.cos() * r, s0.sin() * r);
+            let p1 = c + Vec2::new(s1.cos() * r, s1.sin() * r);
+            painter.line_segment([p0, p1], stroke);
+        }
+    }
+}
+
+/// CSS `cubic-bezier(.22,1,.36,1)` 风格的 ease-out-back（轻微过冲）。
+fn ease_out_back(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let c1 = 1.70158_f32;
+    let c3 = c1 + 1.0;
+    let u = t - 1.0;
+    1.0 + c3 * u * u * u + c1 * u * u
 }
 
 fn now_secs(ctx: &egui::Context) -> f64 {

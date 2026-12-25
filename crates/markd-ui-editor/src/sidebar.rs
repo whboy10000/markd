@@ -1268,7 +1268,8 @@ pub fn outline_panel_ex(
                         let grip_a = hover_t * 0.62 * alpha;
                         let gx = row_rect.right() - 11.0;
                         let gy = row_rect.center().y;
-                        let grip_c = fade_color(lerp_color(pal.muted, pal.primary, hover_t), grip_a);
+                        let grip_c =
+                            fade_color(lerp_color(pal.muted, pal.primary, hover_t), grip_a);
                         for dx in [-2.2_f32, 2.2] {
                             for dy in [-4.2_f32, 0.0, 4.2] {
                                 rp.circle_filled(egui::pos2(gx + dx, gy + dy), 1.15, grip_c);
@@ -1365,39 +1366,24 @@ pub fn outline_panel_ex(
 
                 // ---------------- 章节拖拽：落点指示、浮动卡片、松手提交 ----------------
                 // 松手帧把动画状态复位，下次拖动才能重新淡入，而不是直接跳成 1。
-                let ghost_fade =
-                    ctx.animate_bool_with_time(ghost_anim_id, drag.is_some(), 0.12);
+                let ghost_fade = ctx.animate_bool_with_time(ghost_anim_id, drag.is_some(), 0.12);
                 if let Some((src_idx, src_block)) = drag {
-                    let pointer = ctx.input(|i| {
-                        i.pointer
-                            .interact_pos()
-                            .or_else(|| i.pointer.hover_pos())
-                    });
+                    let pointer =
+                        ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
                     let primary_down = ctx.input(|i| i.pointer.primary_down());
-                    let released = ctx.input(|i| {
-                        i.pointer
-                            .button_released(egui::PointerButton::Primary)
-                    }) || !primary_down;
+                    let released = ctx
+                        .input(|i| i.pointer.button_released(egui::PointerButton::Primary))
+                        || !primary_down;
                     let cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
                     let drop_at = pointer.and_then(|p| {
                         if !list_outer.contains(p) {
                             return None;
                         }
-                        outline_drop_target(
-                            outline,
-                            &mult,
-                            &tops,
-                            full_rect,
-                            p,
-                            src_idx,
-                            ROW_PITCH,
-                        )
-                        .map(|(ti, after, valid)| (p, ti, after, valid))
+                        outline_drop_target(outline, &mult, &tops, full_rect, p, src_idx, ROW_PITCH)
+                            .map(|(ti, after, valid)| (p, ti, after, valid))
                     });
                     if cancel || released {
-                        if !cancel
-                            && let Some((_, ti, after, true)) = drop_at
-                        {
+                        if !cancel && let Some((_, ti, after, true)) = drop_at {
                             outline_move = Some(OutlineMove {
                                 from_block: src_block,
                                 to_block: outline[ti].block,
@@ -1507,8 +1493,7 @@ pub fn outline_panel_ex(
                             );
                             pos.y = pos.y.clamp(
                                 screen.top() + 4.0,
-                                (screen.bottom() - card_h - 4.0)
-                                    .max(screen.top() + 4.0),
+                                (screen.bottom() - card_h - 4.0).max(screen.top() + 4.0),
                             );
                             let card = egui::Rect::from_min_size(pos, egui::vec2(card_w, card_h));
                             let layer = egui::LayerId::new(
@@ -1517,12 +1502,7 @@ pub fn outline_panel_ex(
                             );
                             let gp = ctx.layer_painter(layer);
                             let shadow = if pal.dark {
-                                egui::Color32::from_rgba_unmultiplied(
-                                    0,
-                                    0,
-                                    0,
-                                    (90.0 * fade) as u8,
-                                )
+                                egui::Color32::from_rgba_unmultiplied(0, 0, 0, (90.0 * fade) as u8)
                             } else {
                                 egui::Color32::from_rgba_unmultiplied(
                                     40,
@@ -1536,10 +1516,7 @@ pub fn outline_panel_ex(
                                 &gp,
                                 card,
                                 9.0,
-                                fade_color(
-                                    mix_color(pal.hover_bg, pal.card_bg, 0.25),
-                                    fade,
-                                ),
+                                fade_color(mix_color(pal.hover_bg, pal.card_bg, 0.25), fade),
                                 fade_color(pal.card_bg, fade),
                                 true,
                             );
@@ -1563,18 +1540,10 @@ pub fn outline_panel_ex(
                                 true,
                             );
                             let badge_rect = egui::Rect::from_center_size(
-                                egui::pos2(
-                                    card.left() + 18.0 + badge_w * 0.5,
-                                    card.center().y,
-                                ),
+                                egui::pos2(card.left() + 18.0 + badge_w * 0.5, card.center().y),
                                 egui::vec2(badge_w, 18.0),
                             );
-                            paint_crisp_fill(
-                                &gp,
-                                badge_rect,
-                                6.0,
-                                fade_color(pal.glow, fade),
-                            );
+                            paint_crisp_fill(&gp, badge_rect, 6.0, fade_color(pal.glow, fade));
                             gp.galley(
                                 egui::pos2(
                                     badge_rect.center().x - badge_galley.size().x * 0.5,
@@ -1589,10 +1558,7 @@ pub fn outline_panel_ex(
                                 egui::pos2(card.right() - 8.0, card.bottom() - 1.0),
                             );
                             gp.with_clip_rect(clip).galley(
-                                egui::pos2(
-                                    text_x,
-                                    card.center().y - g.size().y * 0.5,
-                                ),
+                                egui::pos2(text_x, card.center().y - g.size().y * 0.5),
                                 g,
                                 fade_color(pal.ink, fade),
                             );
@@ -1868,10 +1834,9 @@ mod tests {
                 egui::Panel::left("sidebar")
                     .exact_size(220.0)
                     .show(ui, |ui| {
-                        *last_move = outline_panel(
-                            ui, outline, theme, &mut actions, folded, toggles,
-                        )
-                        .move_section;
+                        *last_move =
+                            outline_panel(ui, outline, theme, &mut actions, folded, toggles)
+                                .move_section;
                     });
             });
             let texts = painted_texts(&out.shapes);
@@ -2321,11 +2286,7 @@ mod tests {
     /// 拖到自己的子章节上视为非法落点，不产生请求；拖动过程中有 H 级别浮动卡片。
     #[test]
     fn outline_drag_reports_section_move_and_rejects_own_child() {
-        let outline = vec![
-            item(1, "章 A", 0),
-            item(2, "节 A1", 2),
-            item(1, "章 B", 5),
-        ];
+        let outline = vec![item(1, "章 A", 0), item(2, "节 A1", 2), item(1, "章 B", 5)];
         let folded = HashSet::new();
         let mut h = Harness::new();
         let shown = h.scroll_and_settle(&outline, &folded, 0.0);
@@ -2351,7 +2312,11 @@ mod tests {
                 modifiers: Default::default(),
             }],
         );
-        let _ = h.frame(&outline, &folded, vec![egui::Event::PointerMoved(a + egui::vec2(0.0, 12.0))]);
+        let _ = h.frame(
+            &outline,
+            &folded,
+            vec![egui::Event::PointerMoved(a + egui::vec2(0.0, 12.0))],
+        );
         let target = egui::pos2(110.0, b.y + 10.0);
         let (drag_texts, _) = h.frame(&outline, &folded, vec![egui::Event::PointerMoved(target)]);
         assert!(
@@ -2393,7 +2358,11 @@ mod tests {
                 modifiers: Default::default(),
             }],
         );
-        let _ = h.frame(&outline, &folded, vec![egui::Event::PointerMoved(a + egui::vec2(0.0, 12.0))]);
+        let _ = h.frame(
+            &outline,
+            &folded,
+            vec![egui::Event::PointerMoved(a + egui::vec2(0.0, 12.0))],
+        );
         let a1 = pos("节 A1");
         let bad = egui::pos2(110.0, a1.y);
         let (_, _) = h.frame(&outline, &folded, vec![egui::Event::PointerMoved(bad)]);

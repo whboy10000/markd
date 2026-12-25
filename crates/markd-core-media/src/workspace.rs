@@ -342,9 +342,33 @@ pub struct Config {
     /// 折叠状态下最多显示的数据行数（不含表头）。
     #[serde(default = "default_table_partial_rows")]
     pub table_partial_rows: usize,
-    /// 代码块 / 代码组自动换行：开启时长行在容器内折行，关闭时横向滚动。
+    /// 行内代码轻弹窗的持久化偏好：上次使用的样式 / 「我的样式」。
     #[serde(default)]
+    pub inline_code_prefs: markd_core_ast::inline_code::InlineCodePrefs,
+    /// 代码块 / 代码组自动换行：开启时长行在容器内折行，关闭时横向滚动。
+    #[serde(default = "default_true")]
     pub code_wrap: bool,
+    /// 代码块顶部功能栏默认显示；用户可在代码块设置或偏好设置里关闭。
+    #[serde(default = "default_true")]
+    pub code_show_toolbar: bool,
+    /// 代码块行号默认关闭；开启后左侧显示行号并预留断点 / 书签边距。
+    #[serde(default)]
+    pub code_show_line_numbers: bool,
+    /// 最近使用的代码块语言（新的在前，最多 5 个）。
+    #[serde(default = "default_code_recent_langs")]
+    pub code_recent_langs: Vec<String>,
+    /// 粘贴代码时是否弹出语言识别确认卡片。
+    #[serde(default = "default_true")]
+    pub code_guess_enabled: bool,
+    /// 代码块盒子底部柔和阴影的大小（百分比，默认 100 = 网页默认，0 关闭，最大 200）。
+    #[serde(default = "default_code_shadow_size")]
+    pub code_shadow_size: f32,
+    /// 折叠代码块时是否保留前 N 行预览（对齐参考网页「折叠时保留预览」，默认开启）。
+    #[serde(default = "default_true")]
+    pub code_fold_preview: bool,
+    /// 折叠时保留的预览行数（默认 10，范围 1–50）。
+    #[serde(default = "default_code_fold_preview_lines")]
+    pub code_fold_preview_lines: usize,
     #[serde(default)]
     pub auto_number_heading: bool,
     #[serde(default)]
@@ -492,6 +516,26 @@ pub struct Config {
 
 fn default_true() -> bool {
     true
+}
+fn default_code_recent_langs() -> Vec<String> {
+    vec!["python".into(), "javascript".into(), "rust".into()]
+}
+fn default_code_shadow_size() -> f32 {
+    100.0
+}
+fn default_code_fold_preview_lines() -> usize {
+    10
+}
+/// 折叠预览行数收敛到 1–50；非有限/越界值回到默认 10。
+pub fn clamp_code_fold_preview_lines(v: usize) -> usize {
+    if v == 0 { 10 } else { v.min(50) }
+}
+/// 设置页步进器的取值范围与合法性收敛：0%（关闭）到 200%（两倍）；非有限值回落到 100。
+pub fn clamp_code_shadow_size(v: f32) -> f32 {
+    if !v.is_finite() {
+        return default_code_shadow_size();
+    }
+    v.round().clamp(0.0, 200.0)
 }
 fn default_table_partial_rows() -> usize {
     10
@@ -641,7 +685,15 @@ impl Default for Config {
             table_freeze_header: true,
             table_partial_display: true,
             table_partial_rows: 10,
-            code_wrap: false,
+            inline_code_prefs: markd_core_ast::inline_code::InlineCodePrefs::default(),
+            code_wrap: true,
+            code_show_toolbar: true,
+            code_show_line_numbers: false,
+            code_recent_langs: default_code_recent_langs(),
+            code_guess_enabled: true,
+            code_shadow_size: default_code_shadow_size(),
+            code_fold_preview: true,
+            code_fold_preview_lines: default_code_fold_preview_lines(),
             auto_number_heading: false,
             confirm_on_exit: false,
             heading_styles: default_heading_styles(),
@@ -1536,26 +1588,40 @@ mod tests {
         );
         // 旧配置没有颜色覆盖字段，应安全地得到空覆盖（跟随主题默认色）。
         assert!(c.color_overrides.is_empty());
-        // 旧配置缺自动换行字段：默认关闭（保持单行横向滚动）。
-        assert!(!c.code_wrap, "老配置缺 code_wrap 应默认关闭");
-        assert!(!Config::default().code_wrap, "全新配置默认关闭自动换行");
+        // 旧配置缺自动换行字段：默认开启（长行在容器内折行）。
+        assert!(c.code_wrap, "老配置缺 code_wrap 应默认开启");
+        assert!(Config::default().code_wrap, "全新配置默认开启自动换行");
     }
 
-    /// 自动换行偏好序列化往返：开启后保存再读取仍是开启，缺字段回退默认关闭。
+    /// 自动换行偏好序列化往返：关闭后保存再读取仍是关闭，缺字段回退默认开启。
     #[test]
     fn code_wrap_config_roundtrips() {
         let mut c = Config::default();
-        assert!(!c.code_wrap);
-        c.code_wrap = true;
+        assert!(c.code_wrap);
+        c.code_wrap = false;
         let json = serde_json::to_string(&c).unwrap();
         assert!(
-            json.contains("\"code_wrap\":true"),
+            json.contains("\"code_wrap\":false"),
             "序列化应写出 code_wrap：{json}"
         );
         let back: Config = serde_json::from_str(&json).unwrap();
-        assert!(back.code_wrap, "往返后应保持自动换行开启");
+        assert!(!back.code_wrap, "往返后应保持自动换行关闭");
         let legacy: Config = serde_json::from_str("{}").unwrap();
-        assert!(!legacy.code_wrap, "缺字段时应回退为默认关闭");
+        assert!(legacy.code_wrap, "缺字段时应回退为默认开启");
+    }
+
+    /// 折叠预览偏好：默认开启、10 行；缺字段的旧配置安全回落默认值，行数收敛到 1–50。
+    #[test]
+    fn code_fold_preview_config_defaults_and_clamps() {
+        let c = Config::default();
+        assert!(c.code_fold_preview, "折叠预览默认开启");
+        assert_eq!(c.code_fold_preview_lines, 10);
+        let legacy: Config = serde_json::from_str("{}").unwrap();
+        assert!(legacy.code_fold_preview);
+        assert_eq!(legacy.code_fold_preview_lines, 10);
+        assert_eq!(clamp_code_fold_preview_lines(0), 10);
+        assert_eq!(clamp_code_fold_preview_lines(5), 5);
+        assert_eq!(clamp_code_fold_preview_lines(999), 50);
     }
 
     #[test]

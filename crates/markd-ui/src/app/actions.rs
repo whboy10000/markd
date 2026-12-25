@@ -52,7 +52,12 @@ impl MarkdApp {
     pub(super) fn export_table_csv(&mut self, idx: usize, ctx: &egui::Context) {
         let grid = match self.editor.table_draft.as_ref() {
             Some((b, grid, _)) if *b == idx => editor::table_draft_plain_grid(grid),
-            _ => match self.doc.blocks.get(idx).and_then(editor::table_block_plain_grid) {
+            _ => match self
+                .doc
+                .blocks
+                .get(idx)
+                .and_then(editor::table_block_plain_grid)
+            {
                 Some(g) => g,
                 None => {
                     self.notify(ctx, "当前块不是表格，无法导出 CSV".to_string());
@@ -370,7 +375,7 @@ impl MarkdApp {
             Command::Highlight => editor::wrap(&mut self.doc, &mut self.editor, "==", "==", true),
             Command::FontColor => self.open_font_color_dialog(),
             Command::Comment => self.open_comment_manager(),
-            Command::Code => editor::wrap(&mut self.doc, &mut self.editor, "`", "`", true),
+            Command::Code => self.inline_code_command(ctx),
             // 换行按钮：段落插真实换行（编辑态立刻断行），其余块插 `<br>` 标签。
             // 表格走单元格草稿，普通块直接改块源码；两种写法导出 HTML 都是 `<br/>`。
             Command::LineBreak => {
@@ -381,8 +386,6 @@ impl MarkdApp {
                         "换行要插在有文字的地方：先点进段落、列表或表格单元格".to_string();
                 }
             }
-            // HTML 内嵌走弹窗：片段要用户自己写，预设只是起手。
-            Command::HtmlEmbed => self.open_html_dialog(),
             Command::Link => self.open_link_dialog(),
             Command::Anchor => self.open_anchor_dialog(),
             Command::Bookmark => {
@@ -574,6 +577,12 @@ impl MarkdApp {
     }
 
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // 行内代码样式轻弹窗打开时：拦下按键交给弹窗（Esc / Enter / 方向键），
+        // 其余快捷键与文本事件全部屏蔽，避免在弹窗背后改动文档。
+        if self.inline_code_popup.is_active() {
+            self.inline_code_early_keys(ctx);
+            return;
+        }
         // 公式工作室弹窗打开时，键盘输入全部交给弹窗里的输入框 / Esc / Enter。
         if self.formula_studio.is_open() {
             return;

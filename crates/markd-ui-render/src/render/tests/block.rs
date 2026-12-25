@@ -663,7 +663,7 @@ fn render_texts_and_rects(block: &Block) -> (Vec<String>, Vec<(egui::Color32, eg
     (texts, rects)
 }
 
-/// 浅色主题的盒子背景：功能区 #F2F2F4（code_header）、编辑区 #FBFBFC（code_bg）。
+/// 浅色主题的盒子背景：功能区 #F2F2F4（code_header）、编辑区 #FBFCFF（code_bg）。
 /// 代码块与 Front Matter 共用这两个字段，改色必须在这里同步断言，不能各写各的。
 #[test]
 fn light_code_box_colors_match_the_specified_hex() {
@@ -675,9 +675,94 @@ fn light_code_box_colors_match_the_specified_hex() {
     );
     assert_eq!(
         theme.code_bg,
-        egui::Color32::from_rgb(251, 251, 252),
-        "编辑区应为 #FBFBFC"
+        egui::Color32::from_rgb(251, 252, 255),
+        "编辑区应为 #FBFCFF"
     );
+    // 代码块盒子默认对齐参考网页 pre.md-code 的 --cb-surface 竖向渐变。
+    assert_eq!(
+        theme.code_bg_top,
+        egui::Color32::from_rgb(237, 241, 253),
+        "浅色代码块渐变上端应为网页 #EDF1FD"
+    );
+    assert_eq!(
+        theme.code_bg_bottom,
+        egui::Color32::from_rgb(244, 247, 255),
+        "浅色代码块渐变下端应为网页 #F4F7FF"
+    );
+    let dark = Theme::get(ThemeKind::Dark);
+    assert_eq!(dark.code_bg_top, egui::Color32::from_rgb(13, 20, 39));
+    assert_eq!(dark.code_bg_bottom, egui::Color32::from_rgb(16, 24, 44));
+    // 外壳保留主题纯色底（code_bg）承托渐变/圆角抗锯齿，并叠网页同款渐变网格。
+    let run_shell = |theme: &Theme, scale: f32| -> egui::FullOutput {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(360.0, 240.0),
+                )),
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    crate::render::frames::code_panel_shell(
+                        ui,
+                        theme,
+                        ui.make_persistent_id("t_code_shell"),
+                        scale,
+                        |ui| {
+                            ui.label("code");
+                        },
+                    );
+                });
+            },
+        );
+        out.textures_delta.clear();
+        out
+    };
+    let has_rect_fill = |out: &egui::FullOutput, fill: egui::Color32| {
+        out.shapes
+            .iter()
+            .any(|cs| matches!(&cs.shape, egui::Shape::Rect(r) if r.fill == fill))
+    };
+    let has_gradient = |out: &egui::FullOutput| {
+        out.shapes
+            .iter()
+            .any(|cs| matches!(&cs.shape, egui::Shape::Mesh(_)))
+    };
+    let has_shadow = |out: &egui::FullOutput| {
+        out.shapes
+            .iter()
+            .any(|cs| matches!(&cs.shape, egui::Shape::Rect(r) if r.blur_width > 0.0))
+    };
+    let out = run_shell(&theme, 1.0);
+    assert!(
+        has_rect_fill(&out, theme.code_bg),
+        "外壳应保留 theme.code_bg 底色"
+    );
+    assert!(has_gradient(&out), "默认代码块盒子应绘制竖向渐变网格");
+    assert!(has_shadow(&out), "默认阴影倍率 1.0 下应绘制底部阴影");
+    // 自定义纯色：两端点=所选纯色，渐变网格退化为纯色底。
+    let over = markd_core::theme::ColorOverrides {
+        code_bg: Some([245, 243, 255]),
+        ..Default::default()
+    };
+    let custom = Theme::get_with_overrides(ThemeKind::Light, &over);
+    assert_eq!(custom.code_bg_top, egui::Color32::from_rgb(245, 243, 255));
+    assert_eq!(
+        custom.code_bg_bottom,
+        egui::Color32::from_rgb(245, 243, 255)
+    );
+    let out2 = run_shell(&custom, 1.0);
+    assert!(!has_gradient(&out2), "覆盖纯色后不再叠渐变网格");
+    assert!(
+        has_rect_fill(&out2, egui::Color32::from_rgb(245, 243, 255)),
+        "覆盖后外壳底色同步为用户所选颜色"
+    );
+    // 阴影大小 0% 时完全不画阴影。
+    let out3 = run_shell(&theme, 0.0);
+    assert!(!has_shadow(&out3), "阴影倍率 0 时不应绘制任何阴影");
+    assert!(has_gradient(&out3), "关闭阴影不影响渐变背景");
 }
 
 /// YAML Front Matter 现在和普通代码块一样：功能栏（固定 yaml 标签 + 折叠 / 删除 /
@@ -721,9 +806,7 @@ fn front_matter_header_tools_are_four_equal_icon_boxes() {
     let btn = crate::render::YFM_TOOL_BTN;
     let boxes: Vec<_> = rects
         .iter()
-        .filter(|(_, r)| {
-            (r.width() - btn).abs() < 0.1 && (r.height() - btn).abs() < 0.1
-        })
+        .filter(|(_, r)| (r.width() - btn).abs() < 0.1 && (r.height() - btn).abs() < 0.1)
         .collect();
     assert_eq!(boxes.len(), 4, "应有四个等大工具盒子：{boxes:?}");
     let first = boxes[0].0;
@@ -771,10 +854,7 @@ fn front_matter_has_constant_header_like_code_block() {
         .find(|(t, _, _)| t == "文档元数据")
         .map(|(_, p, _)| p.y)
         .expect("没有元数据标题");
-    let edit = egui::pos2(
-        892.0 - 12.0 - (26.0 + 4.0) * 3.0 - 13.0,
-        title_y,
-    );
+    let edit = egui::pos2(892.0 - 12.0 - (26.0 + 4.0) * 3.0 - 13.0, title_y);
     actions.clear();
     for pressed in [true, false] {
         let _ = panel_frame(

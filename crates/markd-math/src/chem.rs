@@ -272,16 +272,66 @@ pub fn chem_templates(cat: ChemCategory) -> Vec<&'static ChemTemplate> {
 
 /// 化学公式编辑器快捷符号（参考页 `CHEM_SYMS`）。
 pub static CHEM_SYMBOLS: [crate::studio::FormulaSymbol; 10] = [
-    crate::studio::FormulaSymbol { label: "→", insert: " -> ", back: 0, title: "不可逆反应箭头" },
-    crate::studio::FormulaSymbol { label: "⇌", insert: " <=> ", back: 0, title: "可逆反应箭头" },
-    crate::studio::FormulaSymbol { label: "条件", insert: "->[]", back: 1, title: "带条件的反应箭头" },
-    crate::studio::FormulaSymbol { label: "↑", insert: "↑", back: 0, title: "气体逸出" },
-    crate::studio::FormulaSymbol { label: "↓", insert: "↓", back: 0, title: "沉淀生成" },
-    crate::studio::FormulaSymbol { label: "Δ", insert: "Δ", back: 0, title: "加热 / 焓变" },
-    crate::studio::FormulaSymbol { label: "(g)", insert: "(g)", back: 0, title: "气态" },
-    crate::studio::FormulaSymbol { label: "(aq)", insert: "(aq)", back: 0, title: "水溶液" },
-    crate::studio::FormulaSymbol { label: "x⁺", insert: "^+", back: 0, title: "正电荷" },
-    crate::studio::FormulaSymbol { label: "x²⁻", insert: "^2-", back: 0, title: "负电荷" },
+    crate::studio::FormulaSymbol {
+        label: "→",
+        insert: " -> ",
+        back: 0,
+        title: "不可逆反应箭头",
+    },
+    crate::studio::FormulaSymbol {
+        label: "⇌",
+        insert: " <=> ",
+        back: 0,
+        title: "可逆反应箭头",
+    },
+    crate::studio::FormulaSymbol {
+        label: "条件",
+        insert: "->[]",
+        back: 1,
+        title: "带条件的反应箭头",
+    },
+    crate::studio::FormulaSymbol {
+        label: "↑",
+        insert: "↑",
+        back: 0,
+        title: "气体逸出",
+    },
+    crate::studio::FormulaSymbol {
+        label: "↓",
+        insert: "↓",
+        back: 0,
+        title: "沉淀生成",
+    },
+    crate::studio::FormulaSymbol {
+        label: "Δ",
+        insert: "Δ",
+        back: 0,
+        title: "加热 / 焓变",
+    },
+    crate::studio::FormulaSymbol {
+        label: "(g)",
+        insert: "(g)",
+        back: 0,
+        title: "气态",
+    },
+    crate::studio::FormulaSymbol {
+        label: "(aq)",
+        insert: "(aq)",
+        back: 0,
+        title: "水溶液",
+    },
+    crate::studio::FormulaSymbol {
+        label: "x⁺",
+        insert: "^+",
+        back: 0,
+        title: "正电荷",
+    },
+    crate::studio::FormulaSymbol {
+        label: "x²⁻",
+        insert: "^2-",
+        back: 0,
+        title: "负电荷",
+    },
 ];
 
 /// 把 mhchem 源码包成 RaTeX 可解析的 `\ce{...}`；已带定界的输入原样保留。

@@ -14,8 +14,8 @@ mod picker;
 
 pub use block::{BlockOutcome, render_block};
 pub use live::{
-    BlockMeta, ComputedField, FieldSchema, FieldType, LiveTableBlock, LiveTableRow, TableViewConfig,
-    TemplateRef, is_live_table_meta,
+    BlockMeta, ComputedField, FieldSchema, FieldType, LiveTableBlock, LiveTableRow,
+    TableViewConfig, TemplateRef, is_live_table_meta,
 };
 pub use modal::{AdjustState, CusDraft, CusDraftField, PickerState};
 pub use model::{TableSpec, TemplateMeta, all_templates, template_meta};

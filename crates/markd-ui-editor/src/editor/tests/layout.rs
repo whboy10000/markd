@@ -743,7 +743,11 @@ fn code_block_edit_toolbar_stays_inside_box() {
         for cs in &out.shapes {
             match &cs.shape {
                 // 盒子 = 最大的 code_bg 填充矩形
-                egui::Shape::Rect(r) if r.fill == theme.code_bg && r.rect.width() > 200.0 => {
+                egui::Shape::Rect(r)
+                    if (r.fill == theme.code_bg
+                        || r.fill == egui::Color32::from_rgb(0xff, 0xff, 0xff))
+                        && r.rect.width() > 200.0 =>
+                {
                     let area = r.rect.width() * r.rect.height();
                     let bigger = box_rect.is_none_or(|b| area > b.width() * b.height());
                     if bigger {
@@ -1472,7 +1476,10 @@ fn explicit_horizontal_margins_shift_body_column_and_report_applied_values() {
     let (def_l, def_r, def_rect) = run(None, None);
     let (set_l, set_r, set_rect) = run(Some(140.0), Some(90.0));
 
-    assert!(def_l > 20.0 && def_r > 0.0, "默认边距应非零：{def_l}/{def_r}");
+    assert!(
+        def_l > 20.0 && def_r > 0.0,
+        "默认边距应非零：{def_l}/{def_r}"
+    );
     assert!((set_l - 140.0).abs() < 0.6, "左边距应为 140，实际 {set_l}");
     assert!((set_r - 90.0).abs() < 0.6, "右边距应为 90，实际 {set_r}");
     let shift = set_rect.0 - def_rect.0;

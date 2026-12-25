@@ -15,7 +15,6 @@ pub(crate) mod exit_confirm;
 pub(crate) mod file_dialogs;
 pub(crate) mod file_tree_menu;
 pub(crate) mod git_graph;
-pub(crate) mod html_dialog;
 pub(crate) mod image_insert;
 pub(crate) mod link_dialog;
 pub(crate) mod media_dialogs;
@@ -35,10 +34,9 @@ impl MarkdApp {
         self.show_file_dialogs(ctx);
         // 3. 编辑区查找、链接/锚点/块引用与退出、关闭标签确认。
         self.show_find_and_link_dialogs(ctx);
-        // 4. 媒体插入：视频 / 附件 / 图片 / 字体颜色 / 批注 / HTML 内嵌。
+        // 4. 媒体插入：视频 / 附件 / 图片 / 字体颜色 / 批注。
         self.show_media_dialogs(ctx);
         self.show_font_color_and_comment_dialogs(ctx);
-        self.show_html_dialog(ctx);
         // 5. 图表类独立窗口：架构图 / Mermaid / Git 图 / 思维导图。
         self.show_architecture_dialog(ctx);
         self.show_mermaid_dialog(ctx);

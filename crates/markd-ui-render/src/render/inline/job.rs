@@ -261,6 +261,11 @@ pub fn append_inline(
             // inline_code_bg_shapes 单独绘制（TextFormat 的背景画不了圆角）。
             job.append(t, 0.0, inline_code_format(theme, size));
         }
+        Inline::CodeChip { text, style } => {
+            // 轻弹窗插入的带样式芯片：颜色/字重按预设或自定义样式解析，
+            // 圆角底、渐变、边框、阴影同样由 inline_code_bg_shapes_styled 绘制。
+            job.append(text, 0.0, chip_text_format(theme, size, style));
+        }
         Inline::Link { label, .. } => {
             for x in label {
                 append_inline(
@@ -407,6 +412,7 @@ pub fn build_layout(
     if inlines.is_empty() {
         job.append(" ", 0.0, theme.fmt(size));
     }
+    reserve_inline_code_padding(&mut job);
     job
 }
 
@@ -440,6 +446,7 @@ pub fn build_layout_with_math(
     if inlines.is_empty() {
         job.append(" ", 0.0, theme.fmt(size));
     }
+    reserve_inline_code_padding(&mut job);
     job
 }
 
@@ -647,6 +654,9 @@ pub fn inline_job(
 
     // 0 = 正常，1 = 上标，-1 = 下标（`<sup>` / `<sub>` 隐藏标签并切换字号与对齐）。
     let script = std::cell::Cell::new(0i8);
+    // 当前处于 `<code class="ic-chip" …>` 芯片内时保存其样式（普通反引号代码仍走 Legacy）。
+    let chip_style: std::cell::RefCell<Option<crate::inline_code::InlineCodeStyle>> =
+        std::cell::RefCell::new(None);
     let fmt_now = |code: bool,
                    italic: bool,
                    bold: bool,
@@ -660,7 +670,11 @@ pub fn inline_job(
             color
         };
         if code {
-            inline_code_format(theme, size)
+            if let Some(style) = chip_style.borrow().as_ref() {
+                chip_text_format(theme, size, style)
+            } else {
+                inline_code_format(theme, size)
+            }
         } else {
             let (fsize, valign) = match script.get() {
                 1 => (size * 0.72, egui::Align::TOP),
@@ -729,6 +743,40 @@ pub fn inline_job(
 
     while i < chars.len() {
         let c = chars[i];
+
+        // 行内代码芯片：`<code class="ic-chip" …>正文</code>`。
+        // 开/闭标签用透明标记隐藏（保留字符槽位，光标/选区下标对得上），
+        // 正文按芯片样式显示；正文里的星号/反引号/HTML 标签一律按字面文本。
+        if c == '<'
+            && !code
+            && let Some((n, style)) = crate::inline_code::chip_open_tag_chars(&chars, i)
+        {
+            for &ch in &chars[i..i + n] {
+                push(&mut job, ch, &marker);
+            }
+            code = true;
+            *chip_style.borrow_mut() = Some(style);
+            i += n;
+            continue;
+        }
+        if code
+            && chip_style.borrow().is_some()
+            && let Some(n) = crate::inline_code::chip_close_tag_chars(&chars, i)
+        {
+            for &ch in &chars[i..i + n] {
+                push(&mut job, ch, &marker);
+            }
+            code = false;
+            *chip_style.borrow_mut() = None;
+            i += n;
+            continue;
+        }
+        if code && chip_style.borrow().is_some() {
+            let f = fmt_now(true, italic, bold, strike, highlight, underline);
+            push(&mut job, c, &f);
+            i += 1;
+            continue;
+        }
 
         // 书签标签：隐藏源码、压成一个 24px 透明槽位（字形仍留在 galley 里，
         // 保证 TextEdit 的光标/选区下标与缓冲区一一对应），标记由视图层叠画。
@@ -1033,6 +1081,7 @@ pub fn inline_job(
         push(&mut job, c, &fmt);
         i += 1;
     }
+    reserve_inline_code_padding(&mut job);
     job
 }
 

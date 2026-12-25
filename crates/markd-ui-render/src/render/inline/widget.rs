@@ -43,13 +43,14 @@ pub fn align_cell_label(
     max_w: f32,
     a: crate::ast::Align,
     theme: &Theme,
+    styles: &[crate::inline_code::InlineCodeStyle],
 ) -> egui::Response {
     // 单元格里的行内代码也要有圆角代码片：占一个绘制槽，排版后填进去。
     let label = |ui: &mut egui::Ui, job: LayoutJob| -> egui::Response {
         let slot = ui.painter().add(egui::Shape::Noop);
         let (resp, galley) = layout_label(ui, job, max_w, Sense::hover());
         let hover = ui.input(|i| i.pointer.hover_pos());
-        let mut shapes = inline_code_bg_shapes(&galley, resp.rect.min, theme);
+        let mut shapes = inline_code_bg_shapes_styled(&galley, resp.rect.min, theme, styles);
         shapes.extend(tag_bg_shapes(&galley, resp.rect.min, theme, hover));
         if !shapes.is_empty() {
             ui.painter().set(slot, egui::Shape::Vec(shapes));
@@ -69,18 +70,18 @@ pub fn align_cell_label(
 }
 
 /// 行内代码的字符区间（基于 galley 文本的字符下标）：
-/// 等宽字体 + 行内代码文字色 + 透明背景的 section 就是代码片。
-fn inline_code_ranges(galley: &egui::Galley, theme: &Theme) -> Vec<(usize, usize)> {
+/// 等宽字族（含 `markd-code-bold`）+ 垂直居中 + 透明背景的 section 就是代码片
+/// （不能再靠文字色判断——芯片预设/自定义会换字色）。
+pub fn inline_code_ranges(galley: &egui::Galley) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut pos = 0usize;
     for sec in &galley.job.sections {
         let bytes = sec.byte_range.start.0..sec.byte_range.end.0;
         let n = galley.job.text[bytes].chars().count();
         let f = &sec.format;
-        if f.font_id.family == FontFamily::Monospace
-            && f.color == theme.inline_code_fg()
-            && f.background == Color32::TRANSPARENT
-        {
+        let mono = f.font_id.family == FontFamily::Monospace
+            || matches!(&f.font_id.family, FontFamily::Name(n) if n.as_ref() == "markd-code-bold");
+        if mono && f.valign == egui::Align::Center && f.background == Color32::TRANSPARENT {
             out.push((pos, pos + n));
         }
         pos += n;
@@ -100,13 +101,24 @@ pub const PAD_X: f32 = 1.5;
 pub const PAD_Y: f32 = 2.0;
 
 /// 行内代码片：按字符区间映射到每行的矩形，画圆角底色。
-/// 浅色方案 B 额外描一圈 1px 冷灰边，深色方案 C 不描边。
+/// 普通反引号沿用旧紧凑样式；`<code class="ic-chip">` 按预设/自定义样式绘制。
 pub fn inline_code_bg_shapes(
     galley: &egui::Galley,
     origin: egui::Pos2,
     theme: &Theme,
 ) -> Vec<egui::Shape> {
-    let ranges = inline_code_ranges(galley, theme);
+    inline_code_bg_shapes_styled(galley, origin, theme, &[])
+}
+
+/// 与 [`inline_code_bg_shapes`] 相同，但每段代码按 `styles` 里的样式绘制
+/// （顺序与 [`inline_code_ranges`] 一致；缺省回退旧反引号紧凑样式）。
+pub fn inline_code_bg_shapes_styled(
+    galley: &egui::Galley,
+    origin: egui::Pos2,
+    theme: &Theme,
+    styles: &[crate::inline_code::InlineCodeStyle],
+) -> Vec<egui::Shape> {
+    let ranges = inline_code_ranges(galley);
     if ranges.is_empty() {
         return Vec::new();
     }
@@ -118,32 +130,40 @@ pub fn inline_code_bg_shapes(
         let n = row.char_count_including_newline().0;
         let (rs, re) = (acc, acc + n);
         acc = re;
-        for &(cs, ce) in &ranges {
+        for (ri, &(cs, ce)) in ranges.iter().enumerate() {
             let lo = cs.max(rs);
             let hi = ce.min(re);
             if lo >= hi {
                 continue;
             }
+            let style = styles
+                .get(ri)
+                .cloned()
+                .unwrap_or(crate::inline_code::InlineCodeStyle::Legacy);
+            let visual = resolve_code_visual(theme, &style);
+            let legacy = matches!(style, crate::inline_code::InlineCodeStyle::Legacy);
             let x0 = galley.pos_from_cursor(egui::text::CCursor::new(lo)).left();
             let x1 = galley.pos_from_cursor(egui::text::CCursor::new(hi)).left();
-            // 内边距不能越过相邻字形的边界：中文正文里 `文字\`code\`文字` 不留空格
-            // 很常见，源文没有空格就没有可放色块的余地，硬放 1.5px 会压到相邻汉字
-            // 的墨迹上（实测重叠 1.2–1.5px，看着像错字）。跳过空格找最近的非空白
-            // 邻居，用它与代码区间之间的实际空隙钳住内边距。
-            let prev_edge = row.glyphs[..lo.saturating_sub(rs).min(row.glyphs.len())]
-                .iter()
-                .rev()
-                .find(|g| !g.chr.is_whitespace())
-                .map(|g| g.pos.x + g.advance_width);
-            let next_edge = row.glyphs[hi.saturating_sub(rs).min(row.glyphs.len())..]
-                .iter()
-                .find(|g| !g.chr.is_whitespace())
-                .map(|g| g.pos.x);
-            let pad_l = PAD_X.min(prev_edge.map(|e| (x0 - e).max(0.0)).unwrap_or(PAD_X));
-            let pad_r = PAD_X.min(next_edge.map(|e| (e - x1).max(0.0)).unwrap_or(PAD_X));
+            let (pad_l, pad_r) = if legacy {
+                // 旧紧凑样式：内边距不能越过相邻字形边界（见 `code_chip_does_not_overlap_neighbors_when_no_space`）。
+                let prev_edge = row.glyphs[..lo.saturating_sub(rs).min(row.glyphs.len())]
+                    .iter()
+                    .rev()
+                    .find(|g| !g.chr.is_whitespace())
+                    .map(|g| g.pos.x + g.advance_width);
+                let next_edge = row.glyphs[hi.saturating_sub(rs).min(row.glyphs.len())..]
+                    .iter()
+                    .find(|g| !g.chr.is_whitespace())
+                    .map(|g| g.pos.x);
+                (
+                    PAD_X.min(prev_edge.map(|e| (x0 - e).max(0.0)).unwrap_or(PAD_X)),
+                    PAD_X.min(next_edge.map(|e| (e - x1).max(0.0)).unwrap_or(PAD_X)),
+                )
+            } else {
+                // 芯片样式的左右内边距已由 reserve_inline_code_padding 在排版时让出。
+                (visual.pad_x, visual.pad_x)
+            };
             // 竖向贴着等宽字形自己的字身框（基线 ± 该字号的上伸/下延），不再撑满整行。
-            // 之前用整行行高（16px 正文那行是 22px），芯片比代码字形本身高出约 4px，
-            // 上下各空一截，看起来就是「一个大方框里飘着几个小字母」。
             let mut top = f32::INFINITY;
             let mut bottom = f32::NEG_INFINITY;
             for (gi, gl) in row.glyphs.iter().enumerate() {
@@ -155,8 +175,9 @@ pub fn inline_code_bg_shapes(
                 top = top.min(gl.pos.y - gl.font_ascent);
                 bottom = bottom.max(gl.pos.y + desc);
             }
+            let pad_y = visual.pad_y;
             let (ty, by) = if bottom > top {
-                (top - PAD_Y, bottom + PAD_Y)
+                (top - pad_y, bottom + pad_y)
             } else {
                 // 区间里一个字形都没有（被折断到别的行等极端情况）：退回行框。
                 (1.0, row.row.size.y - 1.0)
@@ -166,14 +187,18 @@ pub fn inline_code_bg_shapes(
                 Pos2::new(x1.max(x0) + pad_r, row.pos.y + by),
             )
             .translate(origin.to_vec2());
-            shapes.push(egui::Shape::rect_filled(rect, 3.0, bg));
-            if let Some(c) = border {
-                shapes.push(egui::Shape::rect_stroke(
-                    rect,
-                    3.0,
-                    Stroke::new(1.0, c),
-                    egui::StrokeKind::Inside,
-                ));
+            if legacy {
+                shapes.push(egui::Shape::rect_filled(rect, 3.0, bg));
+                if let Some(c) = border {
+                    shapes.push(egui::Shape::rect_stroke(
+                        rect,
+                        3.0,
+                        Stroke::new(1.0, c),
+                        egui::StrokeKind::Inside,
+                    ));
+                }
+            } else {
+                shapes.extend(chip_surface_shapes(rect, &visual, 1.0));
             }
         }
     }
@@ -521,8 +546,10 @@ fn apply_heading_style(
     for sec in &mut job.sections {
         let f = &mut sec.format;
         let fam = &f.font_id.family;
-        if *fam == FontFamily::Monospace {
-            // 行内代码保留等宽字族，但继承标题字号与下划线。
+        let code_bold =
+            matches!(fam, FontFamily::Name(n) if n.as_ref() == "markd-code-bold");
+        if *fam == FontFamily::Monospace || code_bold {
+            // 行内代码保留等宽字族（含芯片粗体），但继承标题字号与下划线。
             f.font_id.size = style.size * 0.88;
         } else {
             let was_bold =
@@ -828,7 +855,13 @@ pub fn text_response(
         hovered_ann.as_ref(),
     );
     // 代码片 / 标签胶囊垫底、选区叠在上面（同一槽位里后画的在上层）。
-    bg_shapes.extend(inline_code_bg_shapes(&galley, text_origin, theme));
+    let code_styles = crate::ast::inline_code_styles(inlines);
+    bg_shapes.extend(inline_code_bg_shapes_styled(
+        &galley,
+        text_origin,
+        theme,
+        &code_styles,
+    ));
     let tag_hover = if pointer_down || env.cross_sel.is_some() {
         None
     } else {

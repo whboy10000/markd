@@ -772,7 +772,9 @@ impl MarkdApp {
         let idx = state.idx;
         let mut changed_doc = false;
         if remove
-            || (confirm && !cancel && crate::ast::normalize_table_caption(&text).is_empty()
+            || (confirm
+                && !cancel
+                && crate::ast::normalize_table_caption(&text).is_empty()
                 && has_saved)
         {
             changed_doc = editor::set_table_caption(&mut self.doc, idx, "");

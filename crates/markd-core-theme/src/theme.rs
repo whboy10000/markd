@@ -313,6 +313,11 @@ pub struct Theme {
     pub dim: Color32,
     pub accent: Color32,
     pub code_bg: Color32,
+    /// 代码块盒子背景渐变的上端色（默认对齐网页 `--cb-surface`：浅色 #EDF1FD，深色 #0D1427）。
+    /// 用户覆盖 `ThemeColor::CodeBg` 时与 `code_bg_bottom` 一起改为所选纯色。
+    pub code_bg_top: Color32,
+    /// 代码块盒子背景渐变的下端色（浅色 #F4F7FF，深色 #10182C）。
+    pub code_bg_bottom: Color32,
     /// 代码块顶部功能栏背景：比 `code_bg` 深一档，区分「功能栏 / 显示区」。
     pub code_header: Color32,
     pub border: Color32,
@@ -542,6 +547,12 @@ impl ColorOverrides {
                 *c.field_mut(t) = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
             }
         }
+        // 用户自定义代码块背景色时按纯色覆盖整块盒子；未覆盖则保留内置网页渐变。
+        if let Some(rgb) = self.code_bg {
+            let c = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+            t.code_bg_top = c;
+            t.code_bg_bottom = c;
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -743,14 +754,14 @@ impl Theme {
             highlight,
         ) = match kind {
             // 对齐 VS Code 默认浅色（Light+）：editor #FFFFFF、侧栏 #F3F3F3、链接 #006AB1、选区 #ADD6FF
-            // 代码/Front Matter 盒子共用：编辑区 #FBFBFC，功能区 #F2F2F4（比编辑区深一档）
+            // 代码/Front Matter 盒子共用：编辑区 #FBFCFF（用户指定统一底色），功能区 #F2F2F4（比编辑区深一档）
             ThemeKind::Light => (
                 rgb(255, 255, 255),
                 rgb(243, 243, 243),
                 rgb(0, 0, 0),
                 rgb(139, 139, 139),
                 rgb(0, 106, 177),
-                rgb(251, 251, 252),
+                rgb(251, 252, 255),
                 rgb(242, 242, 244),
                 rgb(229, 229, 229),
                 rgb(0, 0, 0),
@@ -779,6 +790,16 @@ impl Theme {
                 rgb(92, 74, 18),
             ),
         };
+        // 参考网页 `pre.md-code` 的外壳渐变 `--cb-surface`：
+        // 浅色 linear-gradient(180deg,#edf1fd 0%,#f4f7ff 100%)；
+        // 深色 linear-gradient(180deg,#0d1427 0%,#10182c 100%)。
+        let (code_bg_top, code_bg_bottom) = match kind {
+            ThemeKind::Light => (
+                Color32::from_rgb(237, 241, 253),
+                Color32::from_rgb(244, 247, 255),
+            ),
+            ThemeKind::Dark => (Color32::from_rgb(13, 20, 39), Color32::from_rgb(16, 24, 44)),
+        };
         Self {
             kind,
             bg,
@@ -787,6 +808,8 @@ impl Theme {
             dim,
             accent,
             code_bg,
+            code_bg_top,
+            code_bg_bottom,
             code_header,
             border,
             heading,
@@ -1139,6 +1162,28 @@ impl Theme {
         }
     }
 
+    /// 代码块字号：对齐参考网页 `--cb-fs: 13px`（默认正文 16pt 时正好 13px）。
+    /// 跟随设置里的正文字号按比例缩放，设置页「字体大小（正文）」承诺代码同步缩放。
+    pub fn code_font_size(&self) -> f32 {
+        self.mono * (13.0 / 16.0)
+    }
+
+    /// 代码块行高：对齐参考网页 `--cb-lh: 22px`（默认正文 16pt 时正好 22px）。
+    pub fn code_line_height(&self) -> f32 {
+        self.mono * (22.0 / 16.0)
+    }
+
+    /// 代码块专用文字格式：字号 13px、行高 22px（随正文字号等比缩放）。
+    /// 不能直接用 `mono_fmt`——它给源码模式 / 行内代码用，和正文同字号。
+    pub fn code_fmt(&self) -> egui::text::TextFormat {
+        egui::text::TextFormat {
+            font_id: FontId::new(self.code_font_size(), FontFamily::Monospace),
+            color: self.text,
+            line_height: Some(self.code_line_height()),
+            ..Default::default()
+        }
+    }
+
     pub fn bold_fmt(&self, size: f32, color: Color32) -> egui::text::TextFormat {
         egui::text::TextFormat {
             // 用专门注册的 markd-bold 字族（真粗体字重），与编辑态 inline_job 一致。
@@ -1168,6 +1213,85 @@ impl Theme {
         visuals.widgets.active.bg_fill = self.selection;
         ctx.set_visuals(visuals);
     }
+}
+
+/// 构造 `rect` 内圆角竖向线性渐变的填充 Shape（上端 `top` → 下端 `bottom`）。
+/// 用三角扇网格按 y 插值颜色，避免逐条矩形拼接在圆角处露缝；边框由调用方另画。
+pub fn rounded_vertical_gradient_shape(
+    rect: egui::Rect,
+    corner_radius: f32,
+    top: Color32,
+    bottom: Color32,
+) -> egui::Shape {
+    if top == bottom {
+        return egui::Shape::rect_filled(rect, corner_radius, top);
+    }
+    let r = corner_radius
+        .max(0.0)
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5);
+    let mix = |y: f32| -> Color32 {
+        let t = ((y - rect.top()) / rect.height().max(1e-3)).clamp(0.0, 1.0);
+        let lerp = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+        Color32::from_rgb(
+            lerp(top.r(), bottom.r()),
+            lerp(top.g(), bottom.g()),
+            lerp(top.b(), bottom.b()),
+        )
+    };
+    let mut mesh = egui::epaint::Mesh::default();
+    mesh.colored_vertex(rect.center(), mix(rect.center().y));
+    let segs = 8usize;
+    let push_arc = |mesh: &mut egui::epaint::Mesh, cx: f32, cy: f32, a0: f32, a1: f32| {
+        for i in 0..=segs {
+            let a = a0 + (a1 - a0) * (i as f32 / segs as f32);
+            let p = egui::pos2(cx + r * a.cos(), cy + r * a.sin());
+            mesh.colored_vertex(p, mix(p.y));
+        }
+    };
+    use std::f32::consts::{FRAC_PI_2, PI};
+    // 顺时针：左上 → 右上 → 右下 → 左下（屏幕坐标 y 向下）。
+    push_arc(
+        &mut mesh,
+        rect.left() + r,
+        rect.top() + r,
+        PI,
+        PI + FRAC_PI_2,
+    );
+    push_arc(&mut mesh, rect.right() - r, rect.top() + r, -FRAC_PI_2, 0.0);
+    push_arc(
+        &mut mesh,
+        rect.right() - r,
+        rect.bottom() - r,
+        0.0,
+        FRAC_PI_2,
+    );
+    push_arc(&mut mesh, rect.left() + r, rect.bottom() - r, FRAC_PI_2, PI);
+    let n = mesh.vertices.len() as u32;
+    for i in 1..n {
+        let j = if i + 1 < n { i + 1 } else { 1 };
+        mesh.add_triangle(0, i, j);
+    }
+    egui::Shape::mesh(mesh)
+}
+
+/// 在 `rect` 内直接绘制圆角竖向线性渐变。
+pub fn paint_rounded_vertical_gradient(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    corner_radius: f32,
+    top: Color32,
+    bottom: Color32,
+) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    painter.add(rounded_vertical_gradient_shape(
+        rect,
+        corner_radius,
+        top,
+        bottom,
+    ));
 }
 
 #[cfg(test)]

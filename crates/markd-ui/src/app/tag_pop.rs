@@ -275,8 +275,7 @@ fn paint_custom_swatch(painter: &egui::Painter, rect: Rect, pal: &TpPal) {
         let a0 = std::f32::consts::TAU * i as f32 / n as f32;
         let a1 = std::f32::consts::TAU * (i + 1) as f32 / n as f32;
         let c0 = conic_color((i as f32 / n as f32 + start_shift).rem_euclid(1.0));
-        let c1 =
-            conic_color(((i + 1) as f32 / n as f32 + start_shift).rem_euclid(1.0));
+        let c1 = conic_color(((i + 1) as f32 / n as f32 + start_shift).rem_euclid(1.0));
         let p = |a: f32, r: f32| -> Pos2 { c + Vec2::new(a.cos() * r, a.sin() * r) };
         let base = mesh.vertices.len() as u32;
         let uv = egui::epaint::WHITE_UV;
@@ -704,7 +703,11 @@ pub(super) fn show(
                 },
             );
             let pv_gal = painter.layout_job(pj);
-            let (pv_pad_l, pv_pad_r) = if resolved.none { (2.0, 2.0) } else { (7.0, 8.0) };
+            let (pv_pad_l, pv_pad_r) = if resolved.none {
+                (2.0, 2.0)
+            } else {
+                (7.0, 8.0)
+            };
             let pv_h = pv_gal.size().y + 3.0;
             let pv_tag = Rect::from_min_size(
                 Pos2::new(prev.left() + 43.0, prev.center().y - pv_h * 0.5),
@@ -767,7 +770,10 @@ pub(super) fn show(
                 let col = i % COLS;
                 let row = i / COLS;
                 let item_rect = Rect::from_min_size(
-                    Pos2::new(gx + col_w * col as f32, gy + row as f32 * (item_h + row_gap)),
+                    Pos2::new(
+                        gx + col_w * col as f32,
+                        gy + row as f32 * (item_h + row_gap),
+                    ),
                     Vec2::new(col_w, item_h),
                 );
                 let resp = ui.interact(
@@ -848,7 +854,10 @@ pub(super) fn show(
                 let col = i % COLS;
                 let row = i / COLS;
                 let item_rect = Rect::from_min_size(
-                    Pos2::new(gx + col_w * col as f32, gy + row as f32 * (item_h + row_gap)),
+                    Pos2::new(
+                        gx + col_w * col as f32,
+                        gy + row as f32 * (item_h + row_gap),
+                    ),
                     Vec2::new(col_w, item_h),
                 );
                 let dot_center =
@@ -1112,10 +1121,7 @@ fn draw_swatch(
         let dx = r * 0.45;
         let dy = dx * 0.5317;
         painter.line_segment(
-            [
-                Pos2::new(c.x - dx, c.y + dy),
-                Pos2::new(c.x + dx, c.y - dy),
-            ],
+            [Pos2::new(c.x - dx, c.y + dy), Pos2::new(c.x + dx, c.y - dy)],
             egui::Stroke::new(1.5, pal.border),
         );
         return;
@@ -1213,17 +1219,11 @@ fn paint_check_badge(painter: &egui::Painter, rect: Rect, pal: &TpPal, idx: usiz
     );
     painter.circle_filled(c, 7.5, pal.primary);
     painter.line_segment(
-        [
-            c + Vec2::new(-3.0, 0.4),
-            c + Vec2::new(-0.7, 2.7),
-        ],
+        [c + Vec2::new(-3.0, 0.4), c + Vec2::new(-0.7, 2.7)],
         egui::Stroke::new(1.5, Color32::WHITE),
     );
     painter.line_segment(
-        [
-            c + Vec2::new(-0.7, 2.7),
-            c + Vec2::new(3.2, -2.4),
-        ],
+        [c + Vec2::new(-0.7, 2.7), c + Vec2::new(3.2, -2.4)],
         egui::Stroke::new(1.5, Color32::WHITE),
     );
 }

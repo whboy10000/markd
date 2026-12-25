@@ -8,9 +8,7 @@ use crate::model::{
 use crate::palette::{
     Pal, dev_tone, fin_color, prio_tone, task_tone, template_colors, tone_color, wl_tone,
 };
-use egui::{
-    Align, Align2, Color32, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2,
-};
+use egui::{Align, Align2, Color32, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2};
 use markd_core_theme::theme::Theme;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -40,8 +38,8 @@ struct BlockState {
 
 impl BlockState {
     fn new(code: &str) -> Self {
-        let spec = TableSpec::parse_document(code)
-            .unwrap_or_else(|| TableSpec::new_from_template("task"));
+        let spec =
+            TableSpec::parse_document(code).unwrap_or_else(|| TableSpec::new_from_template("task"));
         Self {
             source: code.trim().to_string(),
             spec,
@@ -76,7 +74,11 @@ impl SchemaDraft {
     fn next_key(&self) -> String {
         let mut max = 0usize;
         for f in &self.fields {
-            if let Some(n) = f.key.strip_prefix('c').and_then(|s| s.parse::<usize>().ok()) {
+            if let Some(n) = f
+                .key
+                .strip_prefix('c')
+                .and_then(|s| s.parse::<usize>().ok())
+            {
                 max = max.max(n);
             }
         }
@@ -121,7 +123,7 @@ pub fn render_block(ui: &mut egui::Ui, theme: &Theme, idx: usize, code: &str) ->
             ui.set_width(width);
             // 顶部 2px 渐变强调线（参考页 .md-live::before）
             let top = ui.cursor().min;
-                        let segs = 28;
+            let segs = 28;
             let sw = width / segs as f32;
             for k in 0..segs {
                 let t = (k as f32 + 0.5) / segs as f32;
@@ -154,11 +156,8 @@ pub fn render_block(ui: &mut egui::Ui, theme: &Theme, idx: usize, code: &str) ->
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 9.0;
                         let (ir, _) = ui.allocate_exact_size(Vec2::new(30.0, 30.0), Sense::hover());
-                        ui.painter().rect_filled(
-                            ir,
-                            10.0,
-                            Pal::mix(accent, accent2, 0.45),
-                        );
+                        ui.painter()
+                            .rect_filled(ir, 10.0, Pal::mix(accent, accent2, 0.45));
                         ui.painter().text(
                             ir.center(),
                             Align2::CENTER_CENTER,
@@ -219,7 +218,8 @@ pub fn render_block(ui: &mut egui::Ui, theme: &Theme, idx: usize, code: &str) ->
                                     .corner_radius(9)
                                     .min_size(Vec2::new(58.0, 29.0)),
                                 );
-                                if b.on_hover_text("编辑表头字段、类型与计算列").clicked() {
+                                if b.on_hover_text("编辑表头字段、类型与计算列").clicked()
+                                {
                                     st.schema = Some(SchemaDraft::from_spec(&st.spec));
                                 }
                             }
@@ -266,10 +266,7 @@ pub fn render_block(ui: &mut egui::Ui, theme: &Theme, idx: usize, code: &str) ->
                                             Color32::from_rgb(139, 92, 246),
                                         );
                                         ui.label(
-                                            RichText::new("LIVE")
-                                                .size(9.0)
-                                                .strong()
-                                                .color(live_fg),
+                                            RichText::new("LIVE").size(9.0).strong().color(live_fg),
                                         );
                                     });
                                 });
@@ -327,7 +324,11 @@ pub fn render_block(ui: &mut egui::Ui, theme: &Theme, idx: usize, code: &str) ->
                                     ui.label(RichText::new("⌕").size(13.0).color(pal.faint));
                                     ui.add(
                                         egui::TextEdit::singleline(&mut st.search)
-                                            .hint_text(RichText::new(placeholder).size(12.0).color(pal.faint))
+                                            .hint_text(
+                                                RichText::new(placeholder)
+                                                    .size(12.0)
+                                                    .color(pal.faint),
+                                            )
                                             .frame(egui::Frame::NONE)
                                             .desired_width(f32::INFINITY)
                                             .text_color(pal.ink)
@@ -493,10 +494,7 @@ pub fn render_block(ui: &mut egui::Ui, theme: &Theme, idx: usize, code: &str) ->
                                 };
                                 let b = ui.add(
                                     egui::Button::new(
-                                        RichText::new(label)
-                                            .size(10.5)
-                                            .strong()
-                                            .color(accent),
+                                        RichText::new(label).size(10.5).strong().color(accent),
                                     )
                                     .fill(Pal::mix(pal.paper, accent, 0.06))
                                     .stroke(Stroke::new(1.0, Pal::mix(pal.line, accent, 0.16)))
@@ -657,7 +655,12 @@ fn show_schema_editor(ctx: &egui::Context, draft: &mut SchemaDraft, pal: &Pal) -
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("编辑字段").size(17.0).strong().color(pal.ink));
-                ui.label(RichText::new("CUSTOM LIVE TABLE").size(9.5).strong().color(pal.faint));
+                ui.label(
+                    RichText::new("CUSTOM LIVE TABLE")
+                        .size(9.5)
+                        .strong()
+                        .color(pal.faint),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .add(
@@ -676,7 +679,12 @@ fn show_schema_editor(ctx: &egui::Context, draft: &mut SchemaDraft, pal: &Pal) -
                     .color(pal.faint),
             );
             ui.add_space(12.0);
-            ui.label(RichText::new("表格标题").size(11.5).strong().color(pal.soft));
+            ui.label(
+                RichText::new("表格标题")
+                    .size(11.5)
+                    .strong()
+                    .color(pal.soft),
+            );
             ui.add_space(4.0);
             Frame::new()
                 .fill(pal.card)
@@ -820,11 +828,16 @@ fn show_schema_editor(ctx: &egui::Context, draft: &mut SchemaDraft, pal: &Pal) -
             }
             if draft.fields.len() < 12 {
                 let add = ui.add(
-                    egui::Button::new(RichText::new("＋ 添加字段").size(12.0).strong().color(accent))
-                        .fill(Pal::mix(pal.paper, accent, 0.08))
-                        .stroke(Stroke::new(1.0, Pal::mix(pal.paper, accent, 0.20)))
-                        .corner_radius(9)
-                        .min_size(Vec2::new(108.0, 30.0)),
+                    egui::Button::new(
+                        RichText::new("＋ 添加字段")
+                            .size(12.0)
+                            .strong()
+                            .color(accent),
+                    )
+                    .fill(Pal::mix(pal.paper, accent, 0.08))
+                    .stroke(Stroke::new(1.0, Pal::mix(pal.paper, accent, 0.20)))
+                    .corner_radius(9)
+                    .min_size(Vec2::new(108.0, 30.0)),
                 );
                 if add.clicked() {
                     let key = draft.next_key();
@@ -839,7 +852,11 @@ fn show_schema_editor(ctx: &egui::Context, draft: &mut SchemaDraft, pal: &Pal) -
             if !draft.errors.is_empty() {
                 ui.add_space(6.0);
                 for e in &draft.errors {
-                    ui.label(RichText::new(format!("• {e}")).size(11.0).color(Color32::from_rgb(225, 29, 72)));
+                    ui.label(
+                        RichText::new(format!("• {e}"))
+                            .size(11.0)
+                            .color(Color32::from_rgb(225, 29, 72)),
+                    );
                 }
             }
             ui.add_space(10.0);
@@ -847,7 +864,10 @@ fn show_schema_editor(ctx: &egui::Context, draft: &mut SchemaDraft, pal: &Pal) -
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let save = ui.add(
                         egui::Button::new(
-                            RichText::new("保存字段").size(12.5).strong().color(Color32::WHITE),
+                            RichText::new("保存字段")
+                                .size(12.5)
+                                .strong()
+                                .color(Color32::WHITE),
                         )
                         .fill(accent)
                         .corner_radius(9)
@@ -1642,7 +1662,6 @@ fn servings_bar(ui: &mut egui::Ui, spec: &mut TableSpec, pal: &Pal, accent: Colo
         });
 }
 
-
 fn cell_widths(id: &str, spec: &TableSpec, table_w: f32) -> Vec<f32> {
     if id == "cus" {
         let mut ws: Vec<f32> = spec
@@ -2061,7 +2080,11 @@ fn text_inp(
         ui.painter().rect_stroke(
             glow,
             8.0,
-            Stroke::new(2.0, pal.accent.gamma_multiply(if pal.dark { 0.30 } else { 0.15 })),
+            Stroke::new(
+                2.0,
+                pal.accent
+                    .gamma_multiply(if pal.dark { 0.30 } else { 0.15 }),
+            ),
             egui::StrokeKind::Outside,
         );
     }
@@ -2119,7 +2142,8 @@ fn pill_select(
     let mut text_rect = rect;
     if let Some(c) = cat_color {
         let dot = egui::Pos2::new(rect.left() + 9.0, rect.center().y);
-        ui.painter().circle_filled(dot, if pal.dark { 3.0 } else { 2.5 }, c);
+        ui.painter()
+            .circle_filled(dot, if pal.dark { 3.0 } else { 2.5 }, c);
         text_rect.min.x += 14.0;
     }
     let text_pos = egui::Pos2::new(text_rect.center().x, rect.center().y);
@@ -2167,10 +2191,8 @@ fn pill_select(
                     ui.spacing_mut().item_spacing.y = 2.0;
                     for opt in opts {
                         let selected = *opt == val;
-                        let (r, rr) = ui.allocate_exact_size(
-                            Vec2::new(popup_w, 26.0),
-                            Sense::click(),
-                        );
+                        let (r, rr) =
+                            ui.allocate_exact_size(Vec2::new(popup_w, 26.0), Sense::click());
                         let hov = rr.hovered();
                         if selected || hov {
                             ui.painter().rect_filled(
@@ -2248,11 +2270,17 @@ fn del_btn(ui: &mut egui::Ui, pal: &Pal) -> bool {
     let stroke = Stroke::new(1.35, col);
     // 垃圾桶轮廓：盖子 + 桶身 + 两条竖线（对齐参考页 ltDelBtn 的 SVG）
     ui.painter().line_segment(
-        [egui::pos2(c.x - 5.0, c.y - 4.0), egui::pos2(c.x + 5.0, c.y - 4.0)],
+        [
+            egui::pos2(c.x - 5.0, c.y - 4.0),
+            egui::pos2(c.x + 5.0, c.y - 4.0),
+        ],
         stroke,
     );
     ui.painter().line_segment(
-        [egui::pos2(c.x - 2.0, c.y - 5.6), egui::pos2(c.x + 2.0, c.y - 5.6)],
+        [
+            egui::pos2(c.x - 2.0, c.y - 5.6),
+            egui::pos2(c.x + 2.0, c.y - 5.6),
+        ],
         stroke,
     );
     ui.painter().rect_stroke(
@@ -2265,11 +2293,17 @@ fn del_btn(ui: &mut egui::Ui, pal: &Pal) -> bool {
         egui::StrokeKind::Inside,
     );
     ui.painter().line_segment(
-        [egui::pos2(c.x - 1.4, c.y - 0.4), egui::pos2(c.x - 1.4, c.y + 3.4)],
+        [
+            egui::pos2(c.x - 1.4, c.y - 0.4),
+            egui::pos2(c.x - 1.4, c.y + 3.4),
+        ],
         Stroke::new(1.2, col),
     );
     ui.painter().line_segment(
-        [egui::pos2(c.x + 1.4, c.y - 0.4), egui::pos2(c.x + 1.4, c.y + 3.4)],
+        [
+            egui::pos2(c.x + 1.4, c.y - 0.4),
+            egui::pos2(c.x + 1.4, c.y + 3.4),
+        ],
         Stroke::new(1.2, col),
     );
     resp.clicked()
@@ -2790,11 +2824,8 @@ fn row_cfg(
         } else {
             track.left() + 9.0
         };
-        ui.painter().circle_filled(
-            egui::pos2(kx, track.center().y),
-            5.6,
-            Color32::WHITE,
-        );
+        ui.painter()
+            .circle_filled(egui::pos2(kx, track.center().y), 5.6, Color32::WHITE);
         ui.painter().text(
             egui::pos2(track.right() + 6.0, r.center().y),
             Align2::LEFT_CENTER,

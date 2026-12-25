@@ -13,12 +13,30 @@ pub struct InlineTemplate {
 }
 
 pub static INLINE_TEMPLATES: [InlineTemplate; 6] = [
-    InlineTemplate { name: "质能方程", tex: "E = mc^2" },
-    InlineTemplate { name: "勾股定理", tex: "a^2 + b^2 = c^2" },
-    InlineTemplate { name: "欧拉恒等式", tex: "e^{i\\pi} + 1 = 0" },
-    InlineTemplate { name: "黄金比例", tex: "\\varphi = \\frac{1 + \\sqrt{5}}{2}" },
-    InlineTemplate { name: "求和记号", tex: "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}" },
-    InlineTemplate { name: "重要极限", tex: "\\lim_{x \\to 0} \\frac{\\sin x}{x} = 1" },
+    InlineTemplate {
+        name: "质能方程",
+        tex: "E = mc^2",
+    },
+    InlineTemplate {
+        name: "勾股定理",
+        tex: "a^2 + b^2 = c^2",
+    },
+    InlineTemplate {
+        name: "欧拉恒等式",
+        tex: "e^{i\\pi} + 1 = 0",
+    },
+    InlineTemplate {
+        name: "黄金比例",
+        tex: "\\varphi = \\frac{1 + \\sqrt{5}}{2}",
+    },
+    InlineTemplate {
+        name: "求和记号",
+        tex: "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}",
+    },
+    InlineTemplate {
+        name: "重要极限",
+        tex: "\\lim_{x \\to 0} \\frac{\\sin x}{x} = 1",
+    },
 ];
 
 /// 公式编辑器快捷符号：按钮标签 + 插入文本 + 插入后光标回退字符数。
@@ -31,16 +49,66 @@ pub struct FormulaSymbol {
 }
 
 pub static BLOCK_SYMBOLS: [FormulaSymbol; 10] = [
-    FormulaSymbol { label: "\\frac", insert: "\\frac{}{}", back: 3, title: "插入 \\frac{}{}" },
-    FormulaSymbol { label: "\\sqrt", insert: "\\sqrt{}", back: 1, title: "插入 \\sqrt{}" },
-    FormulaSymbol { label: "xⁿ", insert: "^{}", back: 1, title: "插入 ^{}" },
-    FormulaSymbol { label: "xₙ", insert: "_{}", back: 1, title: "插入 _{}" },
-    FormulaSymbol { label: "\\sum", insert: "\\sum_{i=1}^{n} ", back: 0, title: "插入 \\sum_{i=1}^{n}" },
-    FormulaSymbol { label: "\\int", insert: "\\int_{a}^{b} ", back: 0, title: "插入 \\int_{a}^{b}" },
-    FormulaSymbol { label: "\\lim", insert: "\\lim_{x \\to 0} ", back: 0, title: "插入 \\lim_{x \\to 0}" },
-    FormulaSymbol { label: "±", insert: "\\pm ", back: 0, title: "插入 \\pm" },
-    FormulaSymbol { label: "π", insert: "\\pi ", back: 0, title: "插入 \\pi" },
-    FormulaSymbol { label: "α", insert: "\\alpha ", back: 0, title: "插入 \\alpha" },
+    FormulaSymbol {
+        label: "\\frac",
+        insert: "\\frac{}{}",
+        back: 3,
+        title: "插入 \\frac{}{}",
+    },
+    FormulaSymbol {
+        label: "\\sqrt",
+        insert: "\\sqrt{}",
+        back: 1,
+        title: "插入 \\sqrt{}",
+    },
+    FormulaSymbol {
+        label: "xⁿ",
+        insert: "^{}",
+        back: 1,
+        title: "插入 ^{}",
+    },
+    FormulaSymbol {
+        label: "xₙ",
+        insert: "_{}",
+        back: 1,
+        title: "插入 _{}",
+    },
+    FormulaSymbol {
+        label: "\\sum",
+        insert: "\\sum_{i=1}^{n} ",
+        back: 0,
+        title: "插入 \\sum_{i=1}^{n}",
+    },
+    FormulaSymbol {
+        label: "\\int",
+        insert: "\\int_{a}^{b} ",
+        back: 0,
+        title: "插入 \\int_{a}^{b}",
+    },
+    FormulaSymbol {
+        label: "\\lim",
+        insert: "\\lim_{x \\to 0} ",
+        back: 0,
+        title: "插入 \\lim_{x \\to 0}",
+    },
+    FormulaSymbol {
+        label: "±",
+        insert: "\\pm ",
+        back: 0,
+        title: "插入 \\pm",
+    },
+    FormulaSymbol {
+        label: "π",
+        insert: "\\pi ",
+        back: 0,
+        title: "插入 \\pi",
+    },
+    FormulaSymbol {
+        label: "α",
+        insert: "\\alpha ",
+        back: 0,
+        title: "插入 \\alpha",
+    },
 ];
 
 /// TeX 语法检查结果（对齐参考页 `validateTeX`）。
@@ -54,16 +122,36 @@ pub struct TexCheck {
 
 impl TexCheck {
     fn empty() -> Self {
-        Self { ok: false, empty: true, warn: false, msg: "等待输入公式".into() }
+        Self {
+            ok: false,
+            empty: true,
+            warn: false,
+            msg: "等待输入公式".into(),
+        }
     }
     fn err(msg: impl Into<String>) -> Self {
-        Self { ok: false, empty: false, warn: false, msg: msg.into() }
+        Self {
+            ok: false,
+            empty: false,
+            warn: false,
+            msg: msg.into(),
+        }
     }
     fn ok() -> Self {
-        Self { ok: true, empty: false, warn: false, msg: "语法检查通过".into() }
+        Self {
+            ok: true,
+            empty: false,
+            warn: false,
+            msg: "语法检查通过".into(),
+        }
     }
     fn warn(msg: impl Into<String>) -> Self {
-        Self { ok: true, empty: false, warn: true, msg: msg.into() }
+        Self {
+            ok: true,
+            empty: false,
+            warn: true,
+            msg: msg.into(),
+        }
     }
 }
 
@@ -74,7 +162,11 @@ pub fn split_tag(tex: &str) -> (String, Option<String>) {
     let mut tag: Option<String> = None;
     let mut i = 0;
     while i < chars.len() {
-        if chars[i] == '\\' && chars.get(i + 1) == Some(&'t') && chars.get(i + 2) == Some(&'a') && chars.get(i + 3) == Some(&'g') {
+        if chars[i] == '\\'
+            && chars.get(i + 1) == Some(&'t')
+            && chars.get(i + 2) == Some(&'a')
+            && chars.get(i + 3) == Some(&'g')
+        {
             let mut k = i + 4;
             if chars.get(k) == Some(&'*') {
                 k += 1;
@@ -203,7 +295,10 @@ fn count_command(tex: &str, name: &str) -> usize {
     let mut from = 0;
     while let Some(idx) = tex[from..].find(&needle) {
         let end = from + idx + needle.len();
-        let next_is_alpha = tex[end..].chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+        let next_is_alpha = tex[end..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic());
         if !next_is_alpha {
             count += 1;
         }
@@ -223,13 +318,28 @@ pub struct ChemCheck {
 
 impl ChemCheck {
     fn err(msg: impl Into<String>) -> Self {
-        Self { ok: false, empty: false, warn: false, msg: msg.into() }
+        Self {
+            ok: false,
+            empty: false,
+            warn: false,
+            msg: msg.into(),
+        }
     }
     fn ok(msg: impl Into<String>) -> Self {
-        Self { ok: true, empty: false, warn: false, msg: msg.into() }
+        Self {
+            ok: true,
+            empty: false,
+            warn: false,
+            msg: msg.into(),
+        }
     }
     fn warn(msg: impl Into<String>) -> Self {
-        Self { ok: true, empty: false, warn: true, msg: msg.into() }
+        Self {
+            ok: true,
+            empty: false,
+            warn: true,
+            msg: msg.into(),
+        }
     }
 }
 
@@ -311,7 +421,10 @@ fn replace_command(s: &str, cmd: &str, to: &str) -> String {
     while let Some(idx) = rest.find(cmd) {
         out.push_str(&rest[..idx]);
         let after = &rest[idx + cmd.len()..];
-        let next_is_alpha = after.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+        let next_is_alpha = after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic());
         if next_is_alpha {
             out.push_str(cmd);
             rest = after;
@@ -328,7 +441,12 @@ fn replace_command(s: &str, cmd: &str, to: &str) -> String {
 pub fn validate_chem(raw: &str) -> ChemCheck {
     let orig = raw.trim();
     if orig.is_empty() {
-        return ChemCheck { ok: false, empty: true, warn: false, msg: "等待输入反应式".into() };
+        return ChemCheck {
+            ok: false,
+            empty: true,
+            warn: false,
+            msg: "等待输入反应式".into(),
+        };
     }
     if orig.starts_with("\\ce{") && !orig.ends_with('}') {
         return ChemCheck::err("\\ce{...} 缺少右花括号");
@@ -433,7 +551,10 @@ pub fn formula_markdown_block(raw: &str, tag: Option<&str>) -> String {
 }
 
 /// 某学段里按主题筛选后的模板列表；主题为 `None` 表示「全部」。
-pub fn templates_in_topic(stage: FormulaStage, topic: Option<&str>) -> Vec<&'static FormulaTemplate> {
+pub fn templates_in_topic(
+    stage: FormulaStage,
+    topic: Option<&str>,
+) -> Vec<&'static FormulaTemplate> {
     common_formulas(stage)
         .iter()
         .filter(|t| topic.is_none_or(|tp| t.topic == tp))
@@ -449,7 +570,14 @@ mod tests {
         let names: Vec<_> = INLINE_TEMPLATES.iter().map(|t| t.name).collect();
         assert_eq!(
             names,
-            ["质能方程", "勾股定理", "欧拉恒等式", "黄金比例", "求和记号", "重要极限"]
+            [
+                "质能方程",
+                "勾股定理",
+                "欧拉恒等式",
+                "黄金比例",
+                "求和记号",
+                "重要极限"
+            ]
         );
         assert!(INLINE_TEMPLATES.iter().all(|t| !t.tex.trim().is_empty()));
     }
@@ -516,7 +644,10 @@ mod tests {
         assert!(validate_chem("").empty);
         assert_eq!(validate_chem("\\ce{2H2 + O2").msg, "\\ce{...} 缺少右花括号");
         assert!(validate_chem("2H2 + O2 ->[点燃] 2H2O").ok);
-        assert_eq!(validate_chem("2H2 + O2 ->[点燃 2H2O").msg, "还有 1 个条件括号 [ 未闭合");
+        assert_eq!(
+            validate_chem("2H2 + O2 ->[点燃 2H2O").msg,
+            "还有 1 个条件括号 [ 未闭合"
+        );
         assert_eq!(validate_chem("2H2O] -> O2").msg, "出现多余的右方括号 ]");
         assert_eq!(validate_chem("(2H2 + O2").msg, "还有 1 个 ( 未闭合");
         assert_eq!(validate_chem("H2 + ").msg, "表达式以运算符结尾，缺少生成物");

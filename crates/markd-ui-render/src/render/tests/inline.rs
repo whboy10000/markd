@@ -1152,7 +1152,6 @@ fn bookmark_marker_click_buttons_are_distinguished() {
     assert!(up.context.is_none(), "左键不应触发右键菜单");
 }
 
-
 #[test]
 fn hash_tag_uses_hash_pill_with_hidden_color_suffix() {
     let theme = Theme::get(ThemeKind::Light);
@@ -1162,7 +1161,10 @@ fn hash_tag_uses_hash_pill_with_hidden_color_suffix() {
     let src = "前 #重点{blue} 后";
     let inlines = crate::ast::parse_inline(src);
     let job = build_layout(&inlines, &theme, 15.0, theme.text, false);
-    assert_eq!(job.text, "前 #重点 后", "渲染态显示井号与内容，不显示颜色后缀");
+    assert_eq!(
+        job.text, "前 #重点 后",
+        "渲染态显示井号与内容，不显示颜色后缀"
+    );
     let find = |key: &str| -> &egui::text::LayoutSection {
         job.sections
             .iter()
@@ -1175,7 +1177,10 @@ fn hash_tag_uses_hash_pill_with_hidden_color_suffix() {
     let want_ink = egui::Color32::from_rgb(28, 95, 168);
     assert_eq!(hash.format.strikethrough.width, -1.0, "`#` 标记新胶囊开始");
     assert_eq!(hash.format.strikethrough.color, want_bg);
-    assert!(hash.format.color.a() < 255, "`#` 应比正文淡（约 0.6 透明度）");
+    assert!(
+        hash.format.color.a() < 255,
+        "`#` 应比正文淡（约 0.6 透明度）"
+    );
     assert_eq!(
         hash.format.color,
         egui::Color32::from_rgba_unmultiplied(want_ink.r(), want_ink.g(), want_ink.b(), 153)
@@ -1214,15 +1219,10 @@ fn hash_tag_hover_changes_pill_background_and_shadow() {
     let galley = ctx.fonts_mut(|f| f.layout_job(job));
     let origin = egui::pos2(10.0, 10.0);
     let base = crate::render::tag_bg_shapes(&galley, origin, &theme, None);
-    let hover_pos = crate::render::tag_content_rows(
-        &galley,
-        origin,
-        0,
-        1 + "灵感".chars().count(),
-    )
-    .first()
-    .map(|(r, _)| r.center())
-    .expect("应能定位标签矩形");
+    let hover_pos = crate::render::tag_content_rows(&galley, origin, 0, 1 + "灵感".chars().count())
+        .first()
+        .map(|(r, _)| r.center())
+        .expect("应能定位标签矩形");
     let hover = crate::render::tag_bg_shapes(&galley, origin, &theme, Some(hover_pos));
     let fill_count = |shapes: &[egui::Shape], color: egui::Color32| -> usize {
         shapes
@@ -1256,8 +1256,7 @@ fn inline_job_renders_superscript_and_subscript_valign() {
         s.format.valign == egui::Align::TOP && (s.format.font_id.size - 16.0 * 0.72).abs() < 0.01
     });
     let sub = job.sections.iter().find(|s| {
-        s.format.valign == egui::Align::BOTTOM
-            && (s.format.font_id.size - 16.0 * 0.72).abs() < 0.01
+        s.format.valign == egui::Align::BOTTOM && (s.format.font_id.size - 16.0 * 0.72).abs() < 0.01
     });
     assert!(sup.is_some(), "上标应缩小并贴行顶");
     assert!(sub.is_some(), "下标应缩小并贴行底");

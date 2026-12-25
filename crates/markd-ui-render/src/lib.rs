@@ -8,7 +8,8 @@
 pub mod render;
 
 pub use markd_core::{
-    anchor, ast, attachment, data_uri, document, embed, html_style, image_host, theme, video, workspace, yfm,
+    anchor, ast, attachment, data_uri, document, embed, html_style, image_host, inline_code, theme, video,
+    workspace, yfm,
 };
 pub use markd_ui_shared::{
     Action, BLANK_ROW_HEIGHT, TABLE_SEL_KEY, TableOp, TableSel, table_sel_id, table_sel_rect,

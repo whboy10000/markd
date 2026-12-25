@@ -501,10 +501,7 @@ impl LiveTableBlock {
             let mut values = Map::new();
             for f in &visible {
                 let fk = format!("{id}:{}", f.key);
-                let override_formula = spec
-                    .cell_formulas
-                    .get(&fk)
-                    .or_else(|| f.formula.as_ref());
+                let override_formula = spec.cell_formulas.get(&fk).or_else(|| f.formula.as_ref());
                 if let Some(formula) = override_formula
                     && (f.formula.is_some() || spec.cell_formulas.contains_key(&fk))
                 {
@@ -607,7 +604,9 @@ impl LiveTableBlock {
                     || f.formula.is_some();
                 if has_explicit_formula {
                     let formula_text = match raw.and_then(|v| v.as_str()) {
-                        Some(s) if s.starts_with('=') => s.trim_start_matches('=').trim().to_string(),
+                        Some(s) if s.starts_with('=') => {
+                            s.trim_start_matches('=').trim().to_string()
+                        }
                         _ => f.formula.clone().unwrap_or_default(),
                     };
                     if !formula_text.is_empty() {
@@ -935,9 +934,9 @@ impl LiveTableBlock {
         let mut out = HashMap::new();
         for c in &self.computed {
             let mut cache = HashMap::new();
-            let r = match parse_formula(&c.formula).and_then(|e| {
-                eval_expr(self, &e, None, &mut Vec::new(), &mut cache)
-            }) {
+            let r = match parse_formula(&c.formula)
+                .and_then(|e| eval_expr(self, &e, None, &mut Vec::new(), &mut cache))
+            {
                 Ok(v) => Ok(v.as_num()),
                 Err(e) => Err(e),
             };
@@ -978,7 +977,10 @@ fn parse_typed_cell(raw: &str, ty: &FieldType) -> Value {
             .unwrap_or_else(|| Value::String(raw.into())),
         FieldType::Boolean => {
             let low = raw.to_lowercase();
-            Value::Bool(matches!(low.as_str(), "true" | "1" | "是" | "on" | "✓" | "yes"))
+            Value::Bool(matches!(
+                low.as_str(),
+                "true" | "1" | "是" | "on" | "✓" | "yes"
+            ))
         }
         FieldType::Date | FieldType::Text | FieldType::Enum(_) => Value::String(raw.into()),
     }
@@ -1047,7 +1049,10 @@ fn parse_meta_line(line: &str) -> BTreeMap<String, String> {
 fn parse_params(meta: &BTreeMap<String, String>) -> BTreeMap<String, f32> {
     let mut params = BTreeMap::new();
     for (k, v) in meta {
-        if matches!(k.as_str(), "template" | "source" | "refresh" | "title" | "live-table") {
+        if matches!(
+            k.as_str(),
+            "template" | "source" | "refresh" | "title" | "live-table"
+        ) {
             continue;
         }
         if let Ok(n) = v.parse::<f32>() {
@@ -1118,7 +1123,10 @@ fn guess_template(headers: &[String]) -> Option<String> {
         let vis = visible_fields(&schema);
         let mut hits = 0usize;
         for f in &vis {
-            if headers.iter().any(|h| h == &f.label || h.eq_ignore_ascii_case(&f.key)) {
+            if headers
+                .iter()
+                .any(|h| h == &f.label || h.eq_ignore_ascii_case(&f.key))
+            {
                 hits += 1;
             }
         }
@@ -1143,9 +1151,10 @@ fn map_headers_to_schema(
     for (i, h) in headers.iter().enumerate() {
         let ht = h.trim();
         // 优先按标签 / key 匹配
-        let found = known.iter().enumerate().find(|(idx, f)| {
-            !used[*idx] && (f.label == ht || f.key.eq_ignore_ascii_case(ht))
-        });
+        let found = known
+            .iter()
+            .enumerate()
+            .find(|(idx, f)| !used[*idx] && (f.label == ht || f.key.eq_ignore_ascii_case(ht)));
         if let Some((idx, f)) = found {
             used[idx] = true;
             out.push(f.clone());
@@ -1448,10 +1457,7 @@ fn tokenize_formula(src: &str) -> Result<Vec<FTok>, String> {
             let mut j = i + 1;
             while j < chars.len() {
                 let c = chars[j];
-                if c.is_ascii_alphanumeric()
-                    || c == '_'
-                    || ('\u{4e00}'..='\u{9fa5}').contains(&c)
-                {
+                if c.is_ascii_alphanumeric() || c == '_' || ('\u{4e00}'..='\u{9fa5}').contains(&c) {
                     j += 1;
                 } else {
                     break;
@@ -1626,9 +1632,10 @@ impl FParser {
             FTok::Cell(raw) => {
                 // 字段名与单元格坐标撞名（如自定义列 c1）时优先当字段。
                 if !raw.contains('$')
-                    && self.known_fields.iter().any(|(k, l)| {
-                        k == &raw || l == &raw || k.eq_ignore_ascii_case(&raw)
-                    })
+                    && self
+                        .known_fields
+                        .iter()
+                        .any(|(k, l)| k == &raw || l == &raw || k.eq_ignore_ascii_case(&raw))
                 {
                     return Ok(Expr::ColumnRef(raw));
                 }
@@ -1732,11 +1739,7 @@ fn field_index(block: &LiveTableBlock, name: &str) -> Option<usize> {
         .position(|f| f.key == name || f.label == name)
 }
 
-fn eval_cell(
-    block: &LiveTableBlock,
-    row: usize,
-    col: usize,
-) -> Result<FVal, String> {
+fn eval_cell(block: &LiveTableBlock, row: usize, col: usize) -> Result<FVal, String> {
     let mut cache = HashMap::new();
     eval_cell_cached(block, row, col, &mut Vec::new(), &mut cache)
 }
@@ -1762,9 +1765,8 @@ fn eval_cell_cached(
     let result = match raw {
         Some(Value::String(s)) if s.starts_with('=') => {
             visiting.push((row, col));
-            let r = parse_formula_for_block(block, s).and_then(|expr| {
-                eval_expr(block, &expr, Some((row, col)), visiting, cache)
-            });
+            let r = parse_formula_for_block(block, s)
+                .and_then(|expr| eval_expr(block, &expr, Some((row, col)), visiting, cache));
             visiting.pop();
             r
         }
@@ -1772,9 +1774,8 @@ fn eval_cell_cached(
         None => match &f.formula {
             Some(formula) if !formula.trim().is_empty() => {
                 visiting.push((row, col));
-                let r = parse_formula_for_block(block, formula).and_then(|expr| {
-                    eval_expr(block, &expr, Some((row, col)), visiting, cache)
-                });
+                let r = parse_formula_for_block(block, formula)
+                    .and_then(|expr| eval_expr(block, &expr, Some((row, col)), visiting, cache));
                 visiting.pop();
                 r
             }
@@ -1800,7 +1801,11 @@ fn is_summary_row(block: &LiveTableBlock, row: usize) -> bool {
     false
 }
 
-fn resolve_cell_coord(block: &LiveTableBlock, col: i64, row: i64) -> Result<(usize, usize), String> {
+fn resolve_cell_coord(
+    block: &LiveTableBlock,
+    col: i64,
+    row: i64,
+) -> Result<(usize, usize), String> {
     let visible = visible_fields(&block.schema);
     if col < 1 || col as usize > visible.len() {
         return Err(format!("列引用超出范围：{col}"));
@@ -1829,8 +1834,7 @@ fn eval_expr(
     match expr {
         Expr::Lit(v) => Ok(v.clone()),
         Expr::FieldRef(name) => {
-            let col = field_index(block, name)
-                .ok_or_else(|| format!("找不到字段「{name}」"))?;
+            let col = field_index(block, name).ok_or_else(|| format!("找不到字段「{name}」"))?;
             match cur {
                 Some((row, _)) => {
                     let visible = visible_fields(&block.schema);
@@ -1848,12 +1852,9 @@ fn eval_expr(
             }
         }
         Expr::ColumnRef(name) => {
-            let col = field_index(block, name)
-                .ok_or_else(|| format!("找不到字段「{name}」"))?;
+            let col = field_index(block, name).ok_or_else(|| format!("找不到字段「{name}」"))?;
             match cur {
-                Some((row, _)) => {
-                    eval_cell_cached(block, row, col, visiting, cache)
-                }
+                Some((row, _)) => eval_cell_cached(block, row, col, visiting, cache),
                 None => Err(format!("字段「{name}」需要在聚合函数中使用")),
             }
         }
@@ -1904,8 +1905,12 @@ fn eval_expr(
                 "/" => Ok(FVal::Num(av.as_num() / bv.as_num())),
                 "%" => Ok(FVal::Num(av.as_num() % bv.as_num())),
                 "^" => Ok(FVal::Num(av.as_num().powf(bv.as_num()))),
-                "==" => Ok(FVal::Bool(av == bv || (av.as_num() - bv.as_num()).abs() < 1e-9)),
-                "!=" => Ok(FVal::Bool(!(av == bv || (av.as_num() - bv.as_num()).abs() < 1e-9))),
+                "==" => Ok(FVal::Bool(
+                    av == bv || (av.as_num() - bv.as_num()).abs() < 1e-9,
+                )),
+                "!=" => Ok(FVal::Bool(
+                    !(av == bv || (av.as_num() - bv.as_num()).abs() < 1e-9),
+                )),
                 ">" => Ok(FVal::Bool(av.as_num() > bv.as_num())),
                 "<" => Ok(FVal::Bool(av.as_num() < bv.as_num())),
                 ">=" => Ok(FVal::Bool(av.as_num() >= bv.as_num())),
@@ -1956,8 +1961,7 @@ fn eval_arg_numbers(
             Ok(out)
         }
         Expr::ColumnRef(name) => {
-            let col = field_index(block, name)
-                .ok_or_else(|| format!("找不到字段「{name}」"))?;
+            let col = field_index(block, name).ok_or_else(|| format!("找不到字段「{name}」"))?;
             let mut out = Vec::new();
             for ri in 0..block.rows.len() {
                 if cur.is_some_and(|(cr, cc)| cr == ri && cc == col) || is_summary_row(block, ri) {
@@ -1978,8 +1982,7 @@ fn eval_arg_numbers(
             Ok(out)
         }
         Expr::FieldRef(name) => {
-            let col = field_index(block, name)
-                .ok_or_else(|| format!("找不到字段「{name}」"))?;
+            let col = field_index(block, name).ok_or_else(|| format!("找不到字段「{name}」"))?;
             let mut out = Vec::new();
             for ri in 0..block.rows.len() {
                 if cur.is_some_and(|(cr, cc)| cr == ri && cc == col) || is_summary_row(block, ri) {
@@ -2015,9 +2018,7 @@ fn eval_call(
     cache: &mut HashMap<(usize, usize), Result<FVal, String>>,
 ) -> Result<FVal, String> {
     if name == "IF" {
-        let cond = args
-            .first()
-            .ok_or("IF 至少需要 1 个参数")?;
+        let cond = args.first().ok_or("IF 至少需要 1 个参数")?;
         let cv = eval_expr(block, cond, cur, visiting, cache)?;
         if cv.truthy() {
             return match args.get(1) {
@@ -2091,7 +2092,9 @@ mod tests {
         let keys: Vec<&str> = block.schema.iter().map(|f| f.key.as_str()).collect();
         assert_eq!(
             keys,
-            vec!["id", "name", "project", "status", "priority", "due", "hours", "user"]
+            vec![
+                "id", "name", "project", "status", "priority", "due", "hours", "user"
+            ]
         );
         assert_eq!(block.rows.len(), 10);
         for (i, r) in block.rows.iter().enumerate() {
@@ -2117,10 +2120,12 @@ mod tests {
     fn markdown_output_is_readable_gfm_with_meta_line() {
         let spec = legacy_task_spec();
         let md = spec.to_document();
-        assert!(md.starts_with(
-            "| 任务名称 | 项目 | 状态 | 优先级 | 截止日期 | 预估工时 | 负责人 |\n"
+        assert!(
+            md.starts_with("| 任务名称 | 项目 | 状态 | 优先级 | 截止日期 | 预估工时 | 负责人 |\n")
+        );
+        assert!(md.contains(
+            "| 重构编辑器工具栏图标 | Markd 桌面端 | 进行中 | 高 | 2026-12-24 | 8 | 林墨 |"
         ));
-        assert!(md.contains("| 重构编辑器工具栏图标 | Markd 桌面端 | 进行中 | 高 | 2026-12-24 | 8 | 林墨 |"));
         assert!(md.ends_with("^ live-table template=task source=inline refresh=manual"));
         assert!(!md.contains("```"));
         assert!(!md.contains("\"rows\""));
@@ -2162,9 +2167,11 @@ mod tests {
         assert!((computed["avg_hours"].as_ref().unwrap() - 3.75).abs() < 1e-9);
 
         let again = block.to_markdown();
-        assert!(again.lines().any(|l| l.contains("**合计**")
-            && l.contains("=SUM(F2:F11)")
-            && l.starts_with('|')));
+        assert!(
+            again.lines().any(|l| l.contains("**合计**")
+                && l.contains("=SUM(F2:F11)")
+                && l.starts_with('|'))
+        );
         assert!(again.ends_with("^ live-table template=task source=inline refresh=manual"));
         let reparsed = LiveTableBlock::from_markdown(&again).unwrap();
         assert_eq!(reparsed.rows.len(), 11);
@@ -2258,8 +2265,14 @@ mod tests {
             },
         ];
         spec.rows = vec![
-            json!({"id":"r1","c1":"机械键盘键帽","c2":299,"c3":1}).as_object().unwrap().clone(),
-            json!({"id":"r2","c1":"4K 显示器","c2":1899,"c3":2}).as_object().unwrap().clone(),
+            json!({"id":"r1","c1":"机械键盘键帽","c2":299,"c3":1})
+                .as_object()
+                .unwrap()
+                .clone(),
+            json!({"id":"r2","c1":"4K 显示器","c2":1899,"c3":2})
+                .as_object()
+                .unwrap()
+                .clone(),
         ];
         let md = spec.to_document();
         assert!(md.contains("title=订单明细"));

@@ -19,7 +19,9 @@ pub(super) fn cross_sel_range(sel: (usize, usize, usize, usize)) -> (usize, usiz
 pub(super) fn pure_image_block(b: &Block) -> bool {
     match b {
         Block::Paragraph { content, .. } => {
-            content.iter().any(|i| matches!(i, crate::ast::Inline::Image { .. }))
+            content
+                .iter()
+                .any(|i| matches!(i, crate::ast::Inline::Image { .. }))
                 && content.iter().all(|i| {
                     matches!(
                         i,

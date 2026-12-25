@@ -11,9 +11,7 @@
 
 use super::super::*;
 use crate::theme::ThemeKind;
-use egui::{
-    Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2,
-};
+use egui::{Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 const GRAB_THRESHOLD: f32 = 5.0;
 const HOVER_LOST_SECS: f64 = 0.12;
@@ -296,19 +294,15 @@ pub(super) fn handle(
     let primary_released = ctx.input(|i| i.pointer.primary_released());
     let any_pressed = ctx.input(|i| i.pointer.any_pressed());
     let buttons_down = ctx.input(|i| i.pointer.any_down());
-    let press_origin = ctx
-        .input(|i| i.pointer.press_origin())
-        .or(pointer);
+    let press_origin = ctx.input(|i| i.pointer.press_origin()).or(pointer);
     let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let wheel = ctx.input(|i| {
         i.events
             .iter()
             .any(|e| matches!(e, egui::Event::MouseWheel { .. }))
     });
-    let layer_ok = pointer.is_some_and(|p| {
-        ctx.layer_id_at(p)
-            .is_none_or(|layer| layer == host_layer)
-    });
+    let layer_ok =
+        pointer.is_some_and(|p| ctx.layer_id_at(p).is_none_or(|layer| layer == host_layer));
 
     enum Finish {
         Cancel,
@@ -362,7 +356,9 @@ pub(super) fn handle(
 
                 let candidate = if !buttons_down && !wheel && layer_ok {
                     pointer.and_then(|p| {
-                        if !viewport.contains(p) || state.pointer_guard.is_some_and(|g| g.contains(p)) {
+                        if !viewport.contains(p)
+                            || state.pointer_guard.is_some_and(|g| g.contains(p))
+                        {
                             return None;
                         }
                         // 正在编辑的块优先持有手柄/导轨：回车进入下一块后鼠标即使
@@ -386,9 +382,7 @@ pub(super) fn handle(
                     None
                 };
 
-                let over_prev_grip = pointer
-                    .zip(prev_grip)
-                    .is_some_and(|(p, r)| r.contains(p));
+                let over_prev_grip = pointer.zip(prev_grip).is_some_and(|(p, r)| r.contains(p));
 
                 if let Some(c) = candidate {
                     if st.hover != Some(c) {
@@ -423,13 +417,9 @@ pub(super) fn handle(
 
                 // 根据当前块矩形重新计算手柄 / 导轨位置（随滚动与块高即时贴合）。
                 if let Some(hb) = st.hover {
-                    let rect = block_rects
-                        .iter()
-                        .find(|(i, _)| *i == hb)
-                        .map(|(_, r)| *r);
-                    let geom = rect.and_then(|r| {
-                        hover_geometry(r, viewport, content_left, st.hover_mouse_y)
-                    });
+                    let rect = block_rects.iter().find(|(i, _)| *i == hb).map(|(_, r)| *r);
+                    let geom = rect
+                        .and_then(|r| hover_geometry(r, viewport, content_left, st.hover_mouse_y));
                     match geom {
                         Some((grip, rail)) => {
                             st.hover_grip = Some(grip);
@@ -546,9 +536,7 @@ pub(super) fn handle(
                             finish = Some(Finish::Click(drag.src));
                         }
                     } else {
-                        if !drag.moved
-                            && (drag.pointer - drag.start).length() >= GRAB_THRESHOLD
-                        {
+                        if !drag.moved && (drag.pointer - drag.start).length() >= GRAB_THRESHOLD {
                             drag.moved = true;
                             drag.drag_shown_at = now;
                             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -556,12 +544,8 @@ pub(super) fn handle(
                         if drag.moved {
                             let in_editor = point_in_editor(drag.pointer, viewport);
                             if in_editor {
-                                let (target, after, rect) = drop_target(
-                                    drag.src,
-                                    drag.pointer.y,
-                                    block_rects,
-                                    &doc.blocks,
-                                );
+                                let (target, after, rect) =
+                                    drop_target(drag.src, drag.pointer.y, block_rects, &doc.blocks);
                                 drag.target = target;
                                 drag.after = after;
                                 drag.target_rect = rect;
@@ -607,11 +591,7 @@ pub(super) fn handle(
             }
             ctx.request_repaint();
         }
-        Some(Finish::Drop {
-            src,
-            target,
-            after,
-        }) => {
+        Some(Finish::Drop { src, target, after }) => {
             state.block_drag.drag = None;
             clear_hover(&mut state.block_drag);
             state.block_drag.swallow_pointer = true;
@@ -1036,7 +1016,12 @@ fn bold_family(ctx: &egui::Context) -> FontFamily {
     if has { named } else { FontFamily::Proportional }
 }
 
-fn layout(ctx: &egui::Context, text: impl Into<String>, font: FontId, color: Color32) -> std::sync::Arc<egui::Galley> {
+fn layout(
+    ctx: &egui::Context,
+    text: impl Into<String>,
+    font: FontId,
+    color: Color32,
+) -> std::sync::Arc<egui::Galley> {
     ctx.fonts_mut(|f| f.layout_no_wrap(text.into(), font, color))
 }
 
@@ -1092,13 +1077,7 @@ fn paint_rail(painter: &egui::Painter, rect: Rect, pal: &Palette, opacity: f32, 
     );
 }
 
-fn paint_grip(
-    painter: &egui::Painter,
-    rect: Rect,
-    t: f32,
-    hovered: bool,
-    pal: &Palette,
-) {
+fn paint_grip(painter: &egui::Painter, rect: Rect, t: f32, hovered: bool, pal: &Palette) {
     if t <= 0.01 {
         return;
     }
@@ -1182,8 +1161,14 @@ fn paint_tip(
     } else {
         grip.right() + 10.0
     };
-    let cy = grip.center().y.clamp(screen.top() + h * 0.5 + 8.0, screen.bottom() - h * 0.5 - 8.0);
-    let rect = Rect::from_min_size(Pos2::new(left.round(), (cy - h * 0.5).round()), Vec2::new(w, h));
+    let cy = grip.center().y.clamp(
+        screen.top() + h * 0.5 + 8.0,
+        screen.bottom() - h * 0.5 - 8.0,
+    );
+    let rect = Rect::from_min_size(
+        Pos2::new(left.round(), (cy - h * 0.5).round()),
+        Vec2::new(w, h),
+    );
     let shadow = if pal.dark {
         alpha(Color32::BLACK, 0.62 * a)
     } else {
@@ -1298,9 +1283,18 @@ fn paint_ghost(
 
     let raw_x = drag.pointer.x + 10.0;
     let raw_y = drag.pointer.y + 12.0;
-    let left = raw_x.clamp(screen.left() + 6.0, (screen.right() - w - 6.0).max(screen.left() + 6.0));
-    let top = raw_y.clamp(screen.top() + 6.0, (screen.bottom() - h - 6.0).max(screen.top() + 6.0));
-    let rect = Rect::from_min_size(Pos2::new(left.round(), top.round()), Vec2::new(w.round(), h.round()));
+    let left = raw_x.clamp(
+        screen.left() + 6.0,
+        (screen.right() - w - 6.0).max(screen.left() + 6.0),
+    );
+    let top = raw_y.clamp(
+        screen.top() + 6.0,
+        (screen.bottom() - h - 6.0).max(screen.top() + 6.0),
+    );
+    let rect = Rect::from_min_size(
+        Pos2::new(left.round(), top.round()),
+        Vec2::new(w.round(), h.round()),
+    );
 
     let shadow = if pal.dark {
         alpha(Color32::BLACK, 0.62 * a)
@@ -1378,10 +1372,17 @@ fn paint_ghost(
         alpha(pal.muted, a),
     );
     let pill = Rect::from_min_size(
-        Pos2::new(text_x + g_type.size().x + 7.0 * s, meta_y + (meta_h - code_pill_h) * 0.5),
+        Pos2::new(
+            text_x + g_type.size().x + 7.0 * s,
+            meta_y + (meta_h - code_pill_h) * 0.5,
+        ),
         Vec2::new(code_pill_w, code_pill_h),
     );
-    painter.rect_filled(pill, CornerRadius::same((5.0 * s).round() as u8), alpha(pal.primary, 0.08 * a));
+    painter.rect_filled(
+        pill,
+        CornerRadius::same((5.0 * s).round() as u8),
+        alpha(pal.primary, 0.08 * a),
+    );
     painter.rect_stroke(
         pill,
         CornerRadius::same((5.0 * s).round() as u8),
@@ -1389,7 +1390,10 @@ fn paint_ghost(
         StrokeKind::Inside,
     );
     painter.galley(
-        Pos2::new(pill.left() + 5.0 * s, pill.center().y - g_code.size().y * 0.5),
+        Pos2::new(
+            pill.left() + 5.0 * s,
+            pill.center().y - g_code.size().y * 0.5,
+        ),
         g_code.clone(),
         alpha(mix(pal.ink, pal.primary, 0.70), a),
     );
@@ -1439,17 +1443,14 @@ fn paint_drop_line(
     } else {
         pal.primary
     };
-    let g = layout(
-        ctx,
-        label,
-        FontId::new(11.5, bold_family(ctx)),
-        label_color,
-    );
+    let g = layout(ctx, label, FontId::new(11.5, bold_family(ctx)), label_color);
     let pill_w = g.size().x + 20.0;
     let pill_h = g.size().y + 8.0;
     let screen = ctx.content_rect();
-    let pill_left = (line.right() - pill_w)
-        .clamp(screen.left() + 6.0, (screen.right() - pill_w - 6.0).max(screen.left() + 6.0));
+    let pill_left = (line.right() - pill_w).clamp(
+        screen.left() + 6.0,
+        (screen.right() - pill_w - 6.0).max(screen.left() + 6.0),
+    );
     // 默认贴在指示线上方；靠近屏幕顶边时改放到线下方，避免提示文字被裁掉。
     let above_top = line.top() - 8.0 - pill_h;
     let pill_top = if above_top >= screen.top() + 4.0 {
@@ -1550,11 +1551,7 @@ fn paint_overlays(
                 let clipped = dim.intersect(viewport);
                 if clipped.is_positive() {
                     // 块透明度 0.32：等价于盖一层 68% 的编辑区底色。
-                    p_clip.rect_filled(
-                        clipped,
-                        CornerRadius::same(6),
-                        alpha(theme.bg, 0.68),
-                    );
+                    p_clip.rect_filled(clipped, CornerRadius::same(6), alpha(theme.bg, 0.68));
                 }
                 if let Some(rail) = drag_rail_geometry(*src_rect, viewport, content_left) {
                     paint_rail(&p_clip, rail, &pal, 0.84, 1.0);

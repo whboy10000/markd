@@ -298,7 +298,12 @@ impl PickerState {
                                                 .desired_width(130.0)
                                                 .text_color(pal.ink),
                                         );
-                                        type_combo(ui, ui.scope_id().with(("adjty", i)), &mut f.ty, pal);
+                                        type_combo(
+                                            ui,
+                                            ui.scope_id().with(("adjty", i)),
+                                            &mut f.ty,
+                                            pal,
+                                        );
                                         ui.add(
                                             egui::TextEdit::singleline(&mut f.default)
                                                 .hint_text("默认值")
@@ -597,7 +602,12 @@ impl PickerState {
                                                 .desired_width(140.0)
                                                 .text_color(pal.ink),
                                         );
-                                        type_combo(ui, ui.scope_id().with(("custy", i)), &mut f.ty, pal);
+                                        type_combo(
+                                            ui,
+                                            ui.scope_id().with(("custy", i)),
+                                            &mut f.ty,
+                                            pal,
+                                        );
                                         if f.ty == "calc" {
                                             ui.add(
                                                 egui::TextEdit::singleline(&mut f.formula)

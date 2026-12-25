@@ -453,7 +453,7 @@ impl MarkdApp {
         // 其余标题栏点击（尤其是空白拖动区）都把焦点还给编辑区，避免
         // TextEdit 失焦后重新聚焦时把视口拉回文档开头。
         if !self.home && self.active == active_before {
-            self.restore_editor_focus(clicked, surfaces_before);
+            self.restore_editor_focus(ctx, clicked, surfaces_before);
         }
     }
 
@@ -461,7 +461,7 @@ impl MarkdApp {
     ///
     /// 工具条点击后用前后对比判断：这次点击如果打开了这类界面，就让它们保留
     /// 焦点；否则把焦点还给编辑区，光标才能继续闪烁。
-    fn focus_surfaces(&self) -> [bool; 30] {
+    fn focus_surfaces(&self) -> [bool; 29] {
         [
             self.find.open,
             self.palette.open,
@@ -472,7 +472,6 @@ impl MarkdApp {
             self.link_dialog.open,
             self.video_dialog.open,
             self.attachment_dialog.open,
-            self.html_dialog.open,
             self.pandoc_dialog.open,
             self.about,
             self.snapshots.open,
@@ -502,8 +501,19 @@ impl MarkdApp {
     /// 而且 `view.rs` 在拿不到 `cursor_range` 时会把行尾误当成新光标写回。
     /// 只要这次点击没有打开会抢焦点的弹窗、也没有命令自己指定新焦点，
     /// 就通过 `focus_req` 让下一帧的活动块 TextEdit 重新拿到焦点。
-    fn restore_editor_focus(&mut self, clicked: bool, surfaces_before: [bool; 30]) {
-        if clicked && self.focus_surfaces() == surfaces_before && self.editor.focus_req.is_none() {
+    fn restore_editor_focus(
+        &mut self,
+        ctx: &egui::Context,
+        clicked: bool,
+        surfaces_before: [bool; 29],
+    ) {
+        // 代码块语言/设置浮层打开时，它内部的输入框与控制按钮需要保留焦点，
+        // 不能把焦点抢回正文编辑区，否则在浮层输入行数时回车会落进文档正文。
+        if clicked
+            && !crate::render::code_popover_open(ctx)
+            && self.focus_surfaces() == surfaces_before
+            && self.editor.focus_req.is_none()
+        {
             self.editor.focus_req = Some(self.editor.active);
         }
     }
@@ -785,7 +795,8 @@ impl MarkdApp {
                             ),
                             ppp,
                         );
-                        ui.painter().galley(badge_text_pos, badge_galley, Color32::WHITE);
+                        ui.painter()
+                            .galley(badge_text_pos, badge_galley, Color32::WHITE);
                     }
                     if resp
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -845,7 +856,7 @@ impl MarkdApp {
         );
 
         // 选项卡与工具区之间的横线，横跨整条工具条。用像素对齐实心条带代替 1pt line_segment：
-// epaint 的线会向上下各羽化半像素，在浅色卡片上呈现一条发灰的虚边。
+        // epaint 的线会向上下各羽化半像素，在浅色卡片上呈现一条发灰的虚边。
         let line_y = top_y + TOOLBAR_RESERVED_HEIGHT;
         let line_rect = ui.clip_rect();
         super::paint::paint_crisp_bar(
@@ -901,7 +912,7 @@ impl MarkdApp {
             if let Some(c) = chosen {
                 self.execute(c, ctx);
             }
-            self.restore_editor_focus(clicked, surfaces_before);
+            self.restore_editor_focus(ctx, clicked, surfaces_before);
             return;
         }
 
@@ -937,8 +948,8 @@ impl MarkdApp {
                                     // 导航/折叠正文/段落；1-6 级标题；行内格式 6 个；列表/引用；AI助手
                                     &[3, 6, 6, 2, 1]
                                 } else if insert {
-                                    // 图片/链接/块引用/锚点/书签/标签/表情/视频/文件；表格/分隔线/换行；脚注/批注/目录；HTML/内容提示/元数据
-                                    &[9, 3, 3, 4]
+                                    // 图片/链接/块引用/锚点/书签/标签/表情/视频/文件；表格/分隔线/换行；脚注/批注/目录；内容提示/元数据
+                                    &[9, 3, 3, 2]
                                 } else if charts {
                                     &[4]
                                 } else if advanced {
@@ -1369,18 +1380,8 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                     ui.add_space(group_gap);
 
-                                    // 第 4 组：HTML 内嵌 / 内容提示 / YAML Front Matter。
-                                    group_capsule(ui, 3);
-                                    let r = toolbar_box(
-                                        ui,
-                                        "ref_code",
-                                        "HTML 内嵌",
-                                        "插入 HTML 内嵌：span 改颜色字号、div 做背景提示框、hr 分割线、br 换行",
-                                    );
-                                    if r.clicked() {
-                                        chosen = Some(Command::HtmlEmbed);
-                                    }
-                                    ui.add_space(inner_gap);
+                                    // 第 4 组：内容提示 / YAML Front Matter。
+                                    group_capsule(ui, 2);
 
                                     // 「内容提示」：普通工具盒（不带右上角下拉箭头），
                                     // 点击后弹出居中的类型选择弹窗。
@@ -1961,7 +1962,8 @@ impl MarkdApp {
             }
         }
         // 「视图 → 滚动同步」悬浮选择面板：保持同步 / 保持不同步，默认保持同步。
-        if let (Some(anchor), true) = (self.scroll_sync_popup, self.toolbar_tab == ToolbarTab::View) {
+        if let (Some(anchor), true) = (self.scroll_sync_popup, self.toolbar_tab == ToolbarTab::View)
+        {
             let outcome = super::scroll_sync_popup::show(
                 ctx,
                 &self.theme,
@@ -1981,7 +1983,7 @@ impl MarkdApp {
                 self.scroll_sync_popup = None;
             }
         }
-        self.restore_editor_focus(clicked, surfaces_before);
+        self.restore_editor_focus(ctx, clicked, surfaces_before);
     }
 
     /// 全屏显示时右上角的轻量退出按钮（WPS 风格半透明胶囊）：
@@ -2058,7 +2060,9 @@ impl MarkdApp {
             .filter_map(|&i| self.outline.get(i).map(|it| it.block))
             .collect();
         self.doc.record();
-        let Some(info) = self.doc.move_outline_section(mv.from_block, mv.to_block, mv.after)
+        let Some(info) = self
+            .doc
+            .move_outline_section(mv.from_block, mv.to_block, mv.after)
         else {
             return;
         };

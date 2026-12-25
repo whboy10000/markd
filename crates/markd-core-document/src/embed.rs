@@ -184,9 +184,10 @@ fn clip_chars(s: &str, n: usize) -> String {
 fn block_kind_and_text(block: &Block) -> Option<(EmbedKind, String, String)> {
     match block {
         Block::Heading { .. } => Some((EmbedKind::Heading, String::new(), String::new())),
-        Block::Paragraph { .. } | Block::Quote { .. } | Block::Div { .. } | Block::Footnote { .. } => {
-            Some((EmbedKind::Paragraph, String::new(), block.plain()))
-        }
+        Block::Paragraph { .. }
+        | Block::Quote { .. }
+        | Block::Div { .. }
+        | Block::Footnote { .. } => Some((EmbedKind::Paragraph, String::new(), block.plain())),
         Block::ListItem { .. } => Some((EmbedKind::List, String::new(), block.plain())),
         Block::Code { lang, .. } => Some((EmbedKind::Code, lang.clone(), block.plain())),
         Block::CodeGroup { items, .. } => {
@@ -197,13 +198,24 @@ fn block_kind_and_text(block: &Block) -> Option<(EmbedKind, String, String)> {
         Block::Math { .. } => Some((EmbedKind::Code, "math".to_string(), block.plain())),
         Block::Table { rows, .. } => {
             let cols = rows.first().map(Vec::len).unwrap_or(0);
-            Some((EmbedKind::Table, format!("{} 行 × {} 列", rows.len(), cols), block.plain()))
+            Some((
+                EmbedKind::Table,
+                format!("{} 行 × {} 列", rows.len(), cols),
+                block.plain(),
+            ))
         }
         Block::LiveTable { rows, .. } => {
             let cols = rows.first().map(Vec::len).unwrap_or(0);
-            Some((EmbedKind::Table, format!("{} 行 × {} 列", rows.len(), cols), block.plain()))
+            Some((
+                EmbedKind::Table,
+                format!("{} 行 × {} 列", rows.len(), cols),
+                block.plain(),
+            ))
         }
-        Block::Rule { .. } | Block::FrontMatter { .. } | Block::Toc { .. } | Block::Blank { .. } => None,
+        Block::Rule { .. }
+        | Block::FrontMatter { .. }
+        | Block::Toc { .. }
+        | Block::Blank { .. } => None,
     }
 }
 
@@ -313,7 +325,11 @@ pub fn extract_doc(
             } else {
                 clip_chars(&first_line, 22)
             };
-            let desc = format!("列表 · {} 项 · {}", end - start, clip_chars(&first_text, 36));
+            let desc = format!(
+                "列表 · {} 项 · {}",
+                end - start,
+                clip_chars(&first_text, 36)
+            );
             items.push(EmbedBlockEntry {
                 id,
                 kind: EmbedKind::List,
@@ -450,14 +466,12 @@ fn block_source_preview(block: &Block, idx: usize) -> String {
 }
 
 /// 从当前 Document 提取（活动文档在 `tabs` 里另存时，用这个入口）。
-pub fn extract_from_document(doc: &Document, name: &str, updated: impl Into<String>) -> EmbedDocEntry {
-    extract_doc(
-        name,
-        doc.path.clone(),
-        updated,
-        &doc.blocks,
-        &doc.block_ids,
-    )
+pub fn extract_from_document(
+    doc: &Document,
+    name: &str,
+    updated: impl Into<String>,
+) -> EmbedDocEntry {
+    extract_doc(name, doc.path.clone(), updated, &doc.blocks, &doc.block_ids)
 }
 
 /// 从磁盘上的另一篇 Markdown 文档提取（隐藏 ID 由本次解析临时生成，会话内有效）。

@@ -36,7 +36,10 @@ fn wiki_class(spec: Option<&str>) -> (String, String) {
 /// 单个行内元素对应的「所见文本」字符数（与 `ast::inline_plain` 一致）。
 fn inline_plain_len(i: &Inline) -> usize {
     match i {
-        Inline::Text(t) | Inline::Code(t) | Inline::Math(t) => t.chars().count(),
+        Inline::Text(t)
+        | Inline::Code(t)
+        | Inline::CodeChip { text: t, .. }
+        | Inline::Math(t) => t.chars().count(),
         Inline::Wiki(raw) => ast::wiki_visible_len(raw),
         Inline::Strong(v)
         | Inline::Emph(v)
@@ -85,6 +88,9 @@ fn inline_html_range(v: &[Inline], start: usize, end: usize) -> String {
                 "<code>{}</code>",
                 esc(slice_chars(t, local_lo, local_hi))
             )),
+            Inline::CodeChip { text, style } => out.push_str(&style.source_html(&esc(
+                slice_chars(text, local_lo, local_hi),
+            ))),
             Inline::Strong(ch) => out.push_str(&format!(
                 "<strong>{}</strong>",
                 inline_html_range(ch, local_lo, local_hi)
@@ -196,6 +202,9 @@ pub fn inline_markdown_range(v: &[Inline], start: usize, end: usize) -> String {
                 out.push_str(slice_chars(t, local_lo, local_hi));
                 out.push('`');
             }
+            Inline::CodeChip { text, style } => {
+                out.push_str(&style.source_html(&slice_chars(text, local_lo, local_hi)));
+            }
             Inline::Strong(ch) => {
                 out.push_str("**");
                 out.push_str(&inline_markdown_range(ch, local_lo, local_hi));
@@ -287,6 +296,9 @@ fn inline_html(v: &[Inline]) -> String {
             Inline::Sup(x) => s.push_str(&format!("<sup>{}</sup>", inline_html(x))),
             Inline::Sub(x) => s.push_str(&format!("<sub>{}</sub>", inline_html(x))),
             Inline::Code(t) => s.push_str(&format!("<code>{}</code>", esc(t))),
+            Inline::CodeChip { text, style } => {
+                s.push_str(&style.source_html(&esc(text)));
+            }
             Inline::Link { label, url } => {
                 s.push_str(&format!(
                     "<a href=\"{}\">{}</a>",
@@ -388,13 +400,20 @@ fn figure_html(fig: &ast::FigureInfo) -> String {
         ast::Align::Center => "center",
         ast::Align::Right => "right",
     };
-    let mut s = format!("<figure style=\"text-align: {align}\">\n<img src=\"{}\" alt=\"{}\"", esc(&fig.url), esc(&fig.alt));
+    let mut s = format!(
+        "<figure style=\"text-align: {align}\">\n<img src=\"{}\" alt=\"{}\"",
+        esc(&fig.url),
+        esc(&fig.alt)
+    );
     if let Some(w) = fig.width {
         s.push_str(&format!(" width=\"{w}\""));
     }
     s.push_str(" />");
     if !fig.caption.trim().is_empty() {
-        s.push_str(&format!("\n<figcaption>{}</figcaption>", esc(fig.caption.trim())));
+        s.push_str(&format!(
+            "\n<figcaption>{}</figcaption>",
+            esc(fig.caption.trim())
+        ));
     }
     s.push_str("\n</figure>");
     s
@@ -495,7 +514,11 @@ pub fn to_html(title: &str, source: &str, dark: bool) -> String {
                     None => out.push_str(&format!("<p>{}</p>\n", inline_html(content))),
                 }
             }
-            Block::Div { tag, content, source } => {
+            Block::Div {
+                tag,
+                content,
+                source,
+            } => {
                 if ast::is_figure_tag(tag)
                     && let Some(fig) = ast::figure_info(source.as_str())
                 {
@@ -772,7 +795,11 @@ fn block_html(b: &Block, blocks: &[Block]) -> String {
                 None => format!("<p>{}</p>", inline_html(content)),
             });
         }
-        Block::Div { tag, content, source } => {
+        Block::Div {
+            tag,
+            content,
+            source,
+        } => {
             if ast::is_figure_tag(tag)
                 && let Some(fig) = ast::figure_info(source.as_str())
             {
@@ -1579,7 +1606,13 @@ a = 1
         let md = "<figure style=\"text-align: right\">\n<img src=\"a.png\" alt=\"图\" width=\"300\" />\n<figcaption>图 1 &amp; 说明</figcaption>\n</figure>";
         let html = to_html("T", md, false);
         assert!(html.contains("text-align: right"), "{html}");
-        assert!(html.contains("<img src=\"a.png\" alt=\"图\" width=\"300\" />"), "{html}");
-        assert!(html.contains("<figcaption>图 1 &amp; 说明</figcaption>"), "{html}");
+        assert!(
+            html.contains("<img src=\"a.png\" alt=\"图\" width=\"300\" />"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<figcaption>图 1 &amp; 说明</figcaption>"),
+            "{html}"
+        );
     }
 }

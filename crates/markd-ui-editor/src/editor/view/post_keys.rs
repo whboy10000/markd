@@ -31,6 +31,10 @@ pub(in crate::editor) struct PostKeyInput {
     pub group_remove_tab: bool,
     pub list_tab: Option<bool>,
     pub new_active: Option<usize>,
+    /// 代码类编辑块按下的 Tab / Shift+Tab：`Some(true)` 为向左反缩进。
+    pub code_tab: Option<bool>,
+    /// 当前编辑框的 TextEdit Id，用于同步缩进后的光标/选区状态。
+    pub editor_id: egui::Id,
 }
 
 pub(in crate::editor) fn handle_post_keys(
@@ -64,12 +68,50 @@ pub(in crate::editor) fn handle_post_keys(
         group_remove_tab,
         list_tab,
         new_active,
+        code_tab,
+        editor_id,
     } = inp;
     let mut pair_insert: Option<(usize, String)> = None;
     // ---------------- 结构性按键（回车 / 退格 / Tab）----------------
     // 终端持有键盘焦点时（read_only = true），按键全部归终端：
     // 编辑区不再处理回车/退格/Tab，否则在终端里按回车，编辑区的段落也跟着换行。
     if state.read_only {
+        return EditorEvent::None;
+    }
+
+    // ---------------- 代码块 Tab / Shift+Tab 缩进 ----------------
+    // Tab 向右补 4 个空格，Shift+Tab 向左退 4 个空格；有选区时作用于选区覆盖的
+    // 每一行，并把选区跟着原文字平移，连续按缩进不会丢失选中范围。
+    if let Some(outdent) = code_tab {
+        let res = super::super::code_indent::code_indent_edit(
+            &active_buf,
+            state.sel,
+            state.last_cursor,
+            outdent,
+            super::super::code_indent::CODE_INDENT_WIDTH,
+        );
+        if res.changed {
+            doc.record();
+            doc.edit_block(active, &edit_kind.rebuild(&res.text));
+            // 把新的光标/选区写回 TextEdit 自己的状态，否则下一帧它仍按旧下标
+            // 抬起/落光标，连续按 Tab 会重复缩进同一行或选区直接消失。
+            let mut ts = egui::TextEdit::load_state(ctx, editor_id).unwrap_or_default();
+            let range = match res.selection {
+                Some((a, b)) => egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(a),
+                    egui::text::CCursor::new(b),
+                ),
+                None => egui::text::CCursorRange::one(egui::text::CCursor::new(res.cursor)),
+            };
+            ts.cursor.set_char_range(Some(range));
+            ts.store(ctx, editor_id);
+            state.last_cursor = res.cursor;
+            state.sel = res.selection;
+            state.last_sel = res.selection.map(|(a, b)| (active, a.min(b), a.max(b)));
+            ctx.request_repaint();
+            return EditorEvent::Changed;
+        }
+        // 没有可缩进/反缩进的内容也吞掉 Tab，不能再落到焦点切换或通用整块缩进。
         return EditorEvent::None;
     }
 

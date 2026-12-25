@@ -517,6 +517,126 @@ fn list_enter_and_tab_match_typora() {
     );
 }
 
+/// 代码块编辑态：Tab 向右缩进 4 个空格、Shift+Tab 向左缩进 4 个空格；
+/// 选中多行时逐行缩进并保持原文字仍在选区里（连续按 Tab 才能继续缩进）。
+#[test]
+fn code_block_tab_and_shift_tab_indent_by_four_spaces() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let ctx = egui::Context::default();
+    let tab_key = 1u64;
+    let id = egui::Id::unique(("block_edit", tab_key, 0usize));
+
+    let run = |doc: &mut Document, state: &mut EditorState, events: Vec<egui::Event>| {
+        let mut images = ImageCache::new();
+        let mut actions: Vec<crate::render::Action> = Vec::new();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 700.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                let c = ui.ctx().clone();
+                let _ = show_editor(
+                    ui,
+                    doc,
+                    state,
+                    &theme,
+                    &c,
+                    &mut images,
+                    None,
+                    &[],
+                    false,
+                    false,
+                    false,
+                    false,
+                    tab_key,
+                    &mut actions,
+                );
+            });
+        });
+        out.textures_delta.clear();
+    };
+    let tab = |shift: bool| {
+        vec![egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                shift,
+                ..Default::default()
+            },
+        }]
+    };
+
+    let mut doc = Document::new("```rust\naa\nbb\ncc\n```", None);
+    let mut state = EditorState {
+        active: 0,
+        focus_req: Some(0),
+        last_cursor: 0,
+        ..Default::default()
+    };
+    // 先空跑两帧：第一帧让代码编辑框拿到焦点，第二帧把 Tab 锁焦过滤器注册上，
+    // 再在它的 TextEdit 里放下选区 "aa\nbb"。
+    run(&mut doc, &mut state, vec![]);
+    run(&mut doc, &mut state, vec![]);
+    let mut ts = egui::TextEdit::load_state(&ctx, id).expect("代码编辑框应已建立状态");
+    ts.cursor
+        .set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(5),
+        )));
+    ts.store(&ctx, id);
+
+    run(&mut doc, &mut state, tab(false));
+    assert_eq!(
+        doc.source(),
+        "```rust\n    aa\n    bb\ncc\n```",
+        "Tab 应把选中两行各缩进 4 个空格"
+    );
+    assert_eq!(state.sel, Some((4, 13)), "缩进后选区应仍覆盖原文字");
+
+    run(&mut doc, &mut state, tab(true));
+    assert_eq!(
+        doc.source(),
+        "```rust\naa\nbb\ncc\n```",
+        "Shift+Tab 应把选中两行各退回 4 个空格"
+    );
+    assert_eq!(state.sel, Some((0, 5)), "反缩进后选区应回到原范围");
+
+    // 无选区：Tab 在光标处插入 4 个空格，Shift+Tab 再退回；缩进宽度固定 4，
+    // 不受列表缩进设置（tab_size=2）影响。
+    let mut ts = egui::TextEdit::load_state(&ctx, id).unwrap();
+    ts.cursor
+        .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(0))));
+    ts.store(&ctx, id);
+    let mut state = EditorState {
+        active: 0,
+        last_cursor: 0,
+        tab_size: 2,
+        ..state
+    };
+    run(&mut doc, &mut state, vec![]);
+    run(&mut doc, &mut state, tab(false));
+    assert_eq!(
+        doc.source(),
+        "```rust\n    aa\nbb\ncc\n```",
+        "无选区 Tab 应在光标处插入 4 个空格"
+    );
+    assert_eq!(state.last_cursor, 4);
+    run(&mut doc, &mut state, tab(true));
+    assert_eq!(
+        doc.source(),
+        "```rust\naa\nbb\ncc\n```",
+        "无选区 Shift+Tab 应把光标所在行退回 4 个空格"
+    );
+    assert_eq!(state.last_cursor, 0);
+}
+
 /// 引用按钮作用于代码块：围栏与每一行正文都补 `>`，只生成一个引用内代码块，
 /// 而不是「空代码块 + 正文段落 + 空代码块」。
 #[test]
@@ -770,22 +890,70 @@ fn dragging_image_source_and_backspace_deletes_image() {
         let mut run = |doc: &mut Document, state: &mut EditorState, events: Vec<egui::Event>| {
             run_editor_frame(&ctx, doc, state, &theme, &mut images, &mut actions, events);
         };
-        for _ in 0..3 { run(&mut doc, &mut state, vec![]); }
-        let (l, t, ..) = state.last_block_rects.iter().find(|(i, _)| *i == 0).map(|(_, x)| *x).unwrap();
+        for _ in 0..3 {
+            run(&mut doc, &mut state, vec![]);
+        }
+        let (l, t, ..) = state
+            .last_block_rects
+            .iter()
+            .find(|(i, _)| *i == 0)
+            .map(|(_, x)| *x)
+            .unwrap();
         let (from, to) = if right_to_left {
-            (egui::pos2(l + 130.0, t + 10.0), egui::pos2(l + 2.0, t + 10.0))
+            (
+                egui::pos2(l + 130.0, t + 10.0),
+                egui::pos2(l + 2.0, t + 10.0),
+            )
         } else {
-            (egui::pos2(l + 2.0, t + 10.0), egui::pos2(l + 130.0, t + 10.0))
+            (
+                egui::pos2(l + 2.0, t + 10.0),
+                egui::pos2(l + 130.0, t + 10.0),
+            )
         };
-        run(&mut doc, &mut state, vec![
-            egui::Event::PointerMoved(from),
-            egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
-        ]);
-        run(&mut doc, &mut state, vec![egui::Event::PointerMoved(egui::pos2((from.x+to.x)/2.0, from.y))]);
+        run(
+            &mut doc,
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(from),
+                egui::Event::PointerButton {
+                    pos: from,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+        run(
+            &mut doc,
+            &mut state,
+            vec![egui::Event::PointerMoved(egui::pos2(
+                (from.x + to.x) / 2.0,
+                from.y,
+            ))],
+        );
         run(&mut doc, &mut state, vec![egui::Event::PointerMoved(to)]);
         run(&mut doc, &mut state, vec![egui::Event::PointerMoved(to)]);
-        run(&mut doc, &mut state, vec![egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
-        run(&mut doc, &mut state, vec![egui::Event::Key { key: egui::Key::Backspace, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        run(
+            &mut doc,
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: to,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            }],
+        );
+        run(
+            &mut doc,
+            &mut state,
+            vec![egui::Event::Key {
+                key: egui::Key::Backspace,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
         assert!(
             doc.source().is_empty(),
             "right_to_left={right_to_left} 退格应删除选中的图片源码，实际 {:?}",
@@ -824,15 +992,43 @@ fn image_source_drag_outside_block_backspace_deletes_whole_image() {
         let from = egui::pos2(l + from_x, t + 8.0);
         let mid = egui::pos2(l + from_x + 60.0, t + 8.0);
         let to = egui::pos2(l + 120.0, b + 40.0);
-        run(&mut doc, &mut state, vec![
-            egui::Event::PointerMoved(from),
-            egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
-        ]);
+        run(
+            &mut doc,
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(from),
+                egui::Event::PointerButton {
+                    pos: from,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
         run(&mut doc, &mut state, vec![egui::Event::PointerMoved(mid)]);
         run(&mut doc, &mut state, vec![egui::Event::PointerMoved(to)]);
         run(&mut doc, &mut state, vec![egui::Event::PointerMoved(to)]);
-        run(&mut doc, &mut state, vec![egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
-        run(&mut doc, &mut state, vec![egui::Event::Key { key: egui::Key::Backspace, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        run(
+            &mut doc,
+            &mut state,
+            vec![egui::Event::PointerButton {
+                pos: to,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            }],
+        );
+        run(
+            &mut doc,
+            &mut state,
+            vec![egui::Event::Key {
+                key: egui::Key::Backspace,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
         assert!(
             doc.source().is_empty(),
             "from_x={from_x} 拖出块外后按退格应删除整张图片，实际 {:?}",
@@ -858,9 +1054,10 @@ fn inserted_paragraph_above_or_below_heading_typing_keeps_layout_stable() {
             state.active = 2;
             state.focus_req = Some(2);
             let ctx = egui::Context::default();
-            let mut run = |doc: &mut Document, state: &mut EditorState, events: Vec<egui::Event>| {
-                run_editor_frame(&ctx, doc, state, &theme, &mut images, &mut actions, events);
-            };
+            let mut run =
+                |doc: &mut Document, state: &mut EditorState, events: Vec<egui::Event>| {
+                    run_editor_frame(&ctx, doc, state, &theme, &mut images, &mut actions, events);
+                };
             for _ in 0..4 {
                 run(&mut doc, &mut state, vec![]);
             }
@@ -928,11 +1125,7 @@ fn rendered_block_trailing_blank_typing_keeps_following_content_fixed() {
         .iter()
         .map(|(i, r)| (*i, r.1))
         .collect();
-    run(
-        &mut doc,
-        &mut state,
-        vec![egui::Event::Text("说明".into())],
-    );
+    run(&mut doc, &mut state, vec![egui::Event::Text("说明".into())]);
     for _ in 0..4 {
         run(&mut doc, &mut state, vec![]);
     }

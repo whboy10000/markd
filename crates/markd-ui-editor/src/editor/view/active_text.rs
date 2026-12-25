@@ -7,6 +7,8 @@
 use super::super::*;
 use super::active_overlay;
 use super::code_edit;
+use super::heading_marker_prefix_width;
+use super::heading_prefix_left;
 use super::paint_custom_caret;
 use super::paint_heading_marker;
 use super::show_caretless_text_edit;
@@ -103,10 +105,11 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
     let block = block_ref;
     let id = Id::unique(("block_edit", tab_key, idx));
     // 标题只编辑文字、代码块只编辑代码（不含围栏），像 Typora 一样直接改。
-    // 代码块的行数 + 1 对齐渲染态：渲染态的 code_job 会在末尾
-    // 补一个换行（多一行视觉空行），编辑态用 desired_rows 预留
-    // 同样高度，点击进入/退出编辑时内容不跳。
-    let rows = if matches!(edit_kind, EditKind::Code { .. } | EditKind::FrontMatter) {
+    // 普通代码块按真实行数排版，与渲染态一样不在末尾预留空行；
+    // Front Matter 编辑态要额外画闭合 `---` 围栏，仍多预留一行放围栏。
+    let rows = if matches!(edit_kind, EditKind::Code { .. }) {
+        active_buf.lines().count().max(1)
+    } else if matches!(edit_kind, EditKind::FrontMatter) {
         active_buf.lines().count().max(1) + 1
     } else if block.is_multiline() {
         2
@@ -225,6 +228,32 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         EditKind::Heading(level) => Some(theme.heading_style(*level).clone()),
         _ => None,
     };
+    // 标题首位露出 `#` 时，必须在本帧排版前就决定是否预留行首前导空间：
+    // 用上一帧光标 + 待落光标（点击进入时）预判，真正是否露标记仍由本帧
+    // `finished.cursor_idx` 决定。预判与结果不一致（比如本帧才点/移动到首位）
+    // 时先按普通布局画，下一帧带前缀重排后再露出，避免在旧位置闪一下。
+    let (heading_prefix_w, heading_prefix_on) = match &edit_kind {
+        EditKind::Heading(level) => heading_style_opt
+            .as_ref()
+            .map(|style| {
+                let w = heading_marker_prefix_width(ui, *level, style, theme);
+                let pending_at_start = state.pending_caret.map_or(true, |p| p.x <= 2.0);
+                let focused = state.focus_req == Some(idx) || ctx.memory(|m| m.has_focus(id));
+                let on = cursor_idx == 0
+                    && selection.is_none()
+                    && state.cross_sel.is_none()
+                    && pending_at_start
+                    && focused;
+                (w, on)
+            })
+            .unwrap_or((0.0, false)),
+        _ => (0.0, false),
+    };
+    let heading_prefix_lead = if heading_prefix_on {
+        heading_prefix_w
+    } else {
+        0.0
+    };
     let mut heading_layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
         let style = heading_style_opt.as_ref().unwrap();
         let mix = |a: egui::Color32, b: egui::Color32, t: f32| {
@@ -243,7 +272,14 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         };
         let mut job = egui::text::LayoutJob::default();
         job.wrap.max_width = wrap;
-        job.halign = style.align.egui_align();
+        // epaint 0.37 的居中/右对齐会重排字形并忽略 `leading_space`；
+        // 露出 `#` 前缀时改由外层 TextEdit `.align(...)` 对「前缀 + 文字」
+        // 整个 galley 做居中/右对齐，这样前导空间在三种对齐下都生效。
+        job.halign = if heading_prefix_lead > 0.0 {
+            egui::Align::LEFT
+        } else {
+            style.align.egui_align()
+        };
         let fmt = egui::text::TextFormat {
             font_id: egui::FontId::new(style.size, style.font_family()),
             color: theme.heading,
@@ -251,7 +287,9 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
             line_height: Some(style.size * style.lh),
             ..Default::default()
         };
-        job.append(buf.as_str(), 0.0, fmt);
+        // 光标在标题首位时把 `#` 前缀当作首行前导空间：文字整体右移，
+        // 井号落在光标与文字之间，不占用左侧页边距 / 行号区。
+        job.append(buf.as_str(), heading_prefix_lead, fmt);
         ui.fonts_mut(|f| f.layout_job(job))
     };
     let mut code_scroll: Option<(egui::Rect, Option<f32>)> = None;
@@ -330,9 +368,9 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                     egui::Align::Center => egui::Align2::CENTER_CENTER,
                     egui::Align::Max => egui::Align2::RIGHT_CENTER,
                 };
-                // 标题编辑框与渲染态同宽：此前为了给行首 `#` 标签腾位置，
-                // 编辑框宽度被压成剩余宽度，居中 / 右对齐标题进入编辑时会横跳；
-                // `#` 改成浮层后直接按版心宽度排版，两态文字位置完全一致。
+                // 标题编辑框与渲染态同宽，按版心宽度排版：只有光标落到文字
+                // 首位时，layouter 才在首行追加 `#` 前缀的前导空间，正文让位；
+                // 点击标题其它位置/光标不在首位时版式与渲染态完全一致。
                 te.desired_width(body_w)
                     .layouter(&mut heading_layouter)
                     .text_color(theme.heading)
@@ -489,7 +527,13 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                 // 行内代码的圆角底色垫在文字下层。
                 let code_bg = ui.painter().add(egui::Shape::Noop);
                 let out = show_caretless_text_edit(ui, te);
-                let mut shapes = render::inline_code_bg_shapes(&out.galley, out.galley_pos, theme);
+                let styles = crate::ast::inline_code_styles_in_source(&out.galley.job.text);
+                let mut shapes = render::inline_code_bg_shapes_styled(
+                    &out.galley,
+                    out.galley_pos,
+                    theme,
+                    &styles,
+                );
                 let tag_hover = ui.input(|i| i.pointer.hover_pos());
                 shapes.extend(render::tag_bg_shapes(
                     &out.galley,
@@ -548,7 +592,15 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                     let code_bg = ui.painter().add(egui::Shape::Noop);
                     let out = show_caretless_text_edit(ui, te);
                     let mut shapes =
-                        render::inline_code_bg_shapes(&out.galley, out.galley_pos, theme);
+                        {
+                            let styles = crate::ast::inline_code_styles_in_source(&out.galley.job.text);
+                            render::inline_code_bg_shapes_styled(
+                                &out.galley,
+                                out.galley_pos,
+                                theme,
+                                &styles,
+                            )
+                        };
                     let tag_hover = ui.input(|i| i.pointer.hover_pos());
                     shapes.extend(render::tag_bg_shapes(
                         &out.galley,
@@ -647,7 +699,13 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                 } else {
                     show_caretless_text_edit(ui, te)
                 };
-                let mut shapes = render::inline_code_bg_shapes(&out.galley, out.galley_pos, theme);
+                let styles = crate::ast::inline_code_styles_in_source(&out.galley.job.text);
+                let mut shapes = render::inline_code_bg_shapes_styled(
+                    &out.galley,
+                    out.galley_pos,
+                    theme,
+                    &styles,
+                );
                 let tag_hover = ui.input(|i| i.pointer.hover_pos());
                 shapes.extend(render::tag_bg_shapes(
                     &out.galley,
@@ -715,6 +773,13 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
     // 空行本身仍占紧凑 9px，文档高度和上方内容都不受影响。
     let forced_caret_center =
         blank_trailing.then(|| out.response.rect.top() + theme.blank_edit_height() * 0.5);
+    let heading_prefix_left = if heading_prefix_on {
+        heading_style_opt
+            .as_ref()
+            .map(|style| heading_prefix_left(&out, style, heading_prefix_w, clip))
+    } else {
+        None
+    };
     paint_custom_caret(
         ui,
         theme,
@@ -724,11 +789,12 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         idx,
         forced_caret_center,
         blank_active,
+        heading_prefix_left,
     );
     // 标题的 `#` 只在光标真正落在标题文字首位（字符下标 0）、没有选区且编辑框
-    // 持有焦点时露出。标记画在左侧页边距里、不参与布局，所以点击正文或移动光标
-    // 时文字不会跳；放在 finish_active_text 之后判断，才能用上本帧点击落下的
-    // 真实光标位置（包括 pending_caret 首帧定位），避免点击标题中部时闪一下 `#`。
+    // 持有焦点时露出。标记画在光标之后、标题文字之前的前导空间里；放在
+    // finish_active_text 之后判断，才能用上本帧点击落下的真实光标位置
+    // （包括 pending_caret 首帧定位），避免点击标题中部时闪一下 `#`。
     if let EditKind::Heading(level) = &edit_kind
         && finished.cursor_idx == 0
         && finished.selection.is_none()
@@ -736,8 +802,14 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         && out.response.response.has_focus()
         && let Some(style) = heading_style_opt.as_ref()
     {
-        paint_heading_marker(ui, theme, &out, *level, style, gutter_w, pad);
+        if let Some(prefix_left) = heading_prefix_left {
+            paint_heading_marker(ui, theme, &out, *level, style, prefix_left);
+        } else {
+            // 本帧才把光标落到首位：等下一帧按带前缀的布局重排后再露出井号。
+            ui.ctx().request_repaint();
+        }
     }
+    paint_inline_code_flash(ui, &out, idx);
     ActiveTextOut {
         response: finished.response,
         changed: finished.changed,
@@ -751,4 +823,46 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         group_remove_tab,
         list_tab,
     }
+}
+
+/// 插入行内代码芯片后的 380ms 扩散描边动画（对齐网页 `inserted.animate` 的
+/// `boxShadow: 0 0 0 3px rgba(99,102,241,.26) → 0 0 0 0 transparent`）。
+fn paint_inline_code_flash(ui: &egui::Ui, out: &egui::text_edit::TextEditOutput, idx: usize) {
+    let key = egui::Id::unique("markd_inline_code_flash");
+    let Some((block, a, z, t0)) = ui.ctx().data(|d| {
+        d.get_temp::<(usize, usize, usize, f64)>(key)
+    }) else {
+        return;
+    };
+    if block != idx || z <= a {
+        return;
+    }
+    let elapsed = ui.input(|i| i.time) - t0;
+    if elapsed < 0.0 || elapsed > 0.38 {
+        if elapsed > 0.38 {
+            ui.ctx().data_mut(|d| d.remove::<(usize, usize, usize, f64)>(key));
+        }
+        return;
+    }
+    let g = &out.galley;
+    let len = g.job.text.chars().count();
+    let r0 = g.pos_from_cursor(egui::text::CCursor::new(a.min(len)));
+    let r1 = g.pos_from_cursor(egui::text::CCursor::new(z.min(len)));
+    let local = egui::Rect::from_min_max(
+        egui::pos2(r0.left(), r0.top()),
+        egui::pos2(r1.left().max(r0.left() + 1.0), r1.bottom()),
+    );
+    let rect = local.translate(out.galley_pos.to_vec2()).expand2(egui::vec2(4.0, 2.0));
+    let t = (elapsed / 0.38) as f32;
+    let e = cubic_bezier_ease(t, (0.22, 1.0, 0.36, 1.0));
+    let alpha = (0.26 * (1.0 - e)).clamp(0.0, 1.0);
+    let color = egui::Color32::from_rgba_unmultiplied(99, 102, 241, (alpha * 255.0) as u8);
+    let spread = 3.0 * (1.0 - e);
+    ui.painter().rect_stroke(
+        rect.expand(spread),
+        7.0 + spread,
+        egui::Stroke::new(2.0, color),
+        egui::StrokeKind::Outside,
+    );
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(8));
 }

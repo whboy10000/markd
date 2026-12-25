@@ -5,8 +5,8 @@
 //! 底栏虚线分隔 + 语法 + 「查看来源」。
 
 use super::*;
-use egui::RichText;
 use crate::embed::{self, EmbedIndex, EmbedRef};
+use egui::RichText;
 use std::sync::Arc;
 
 const CARD_RADIUS: u8 = 16;
@@ -53,7 +53,17 @@ pub fn paint_embed_glyph(painter: &egui::Painter, rect: Rect, color: Color32, wi
     painter.line_segment([p(12.5, 15.0), p(15.0, 12.0)], stroke);
 }
 
-fn palette(theme: &Theme) -> (Color32, Color32, Color32, Color32, Color32, Color32, Color32) {
+fn palette(
+    theme: &Theme,
+) -> (
+    Color32,
+    Color32,
+    Color32,
+    Color32,
+    Color32,
+    Color32,
+    Color32,
+) {
     // (card, line, ink, ink_soft, muted, primary, primary2)
     let dark = theme.kind.is_dark();
     let rgba = Color32::from_rgba_unmultiplied;
@@ -90,26 +100,14 @@ fn paint_copy_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
 
 fn paint_close_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
     let stroke = Stroke::new(1.45, color);
-    painter.line_segment(
-        [c + Vec2::new(-4.2, -4.2), c + Vec2::new(4.2, 4.2)],
-        stroke,
-    );
-    painter.line_segment(
-        [c + Vec2::new(-4.2, 4.2), c + Vec2::new(4.2, -4.2)],
-        stroke,
-    );
+    painter.line_segment([c + Vec2::new(-4.2, -4.2), c + Vec2::new(4.2, 4.2)], stroke);
+    painter.line_segment([c + Vec2::new(-4.2, 4.2), c + Vec2::new(4.2, -4.2)], stroke);
 }
 
 fn paint_chevron(painter: &egui::Painter, c: Pos2, color: Color32) {
     let stroke = Stroke::new(1.4, color);
-    painter.line_segment(
-        [c + Vec2::new(-2.2, -3.6), c + Vec2::new(1.4, 0.0)],
-        stroke,
-    );
-    painter.line_segment(
-        [c + Vec2::new(-2.2, 3.6), c + Vec2::new(1.4, 0.0)],
-        stroke,
-    );
+    painter.line_segment([c + Vec2::new(-2.2, -3.6), c + Vec2::new(1.4, 0.0)], stroke);
+    painter.line_segment([c + Vec2::new(-2.2, 3.6), c + Vec2::new(1.4, 0.0)], stroke);
 }
 
 fn paint_small_icon_box(
@@ -190,7 +188,11 @@ pub(super) fn embed_card(
     r: &EmbedRef,
 ) -> egui::Response {
     let (card_bg, line, ink, ink_soft, muted, primary, primary2) = palette(theme);
-    let card_bg = mix(card_bg, primary, if theme.kind.is_dark() { 0.035 } else { 0.012 });
+    let card_bg = mix(
+        card_bg,
+        primary,
+        if theme.kind.is_dark() { 0.035 } else { 0.012 },
+    );
     let accent = theme.accent;
     let hover_bg = if theme.kind.is_dark() {
         Color32::from_rgba_unmultiplied(255, 255, 255, 14)
@@ -216,7 +218,15 @@ pub(super) fn embed_card(
     let (header, _) = ui.allocate_exact_size(Vec2::new(w, HEAD_H), Sense::hover());
     {
         let p = ui.painter();
-        p.rect_filled(header, 0.0, mix(card_bg, primary, if theme.kind.is_dark() { 0.07 } else { 0.045 }));
+        p.rect_filled(
+            header,
+            0.0,
+            mix(
+                card_bg,
+                primary,
+                if theme.kind.is_dark() { 0.07 } else { 0.045 },
+            ),
+        );
         p.line_segment(
             [
                 Pos2::new(header.left() + 1.0, header.bottom() - 0.5),
@@ -225,7 +235,10 @@ pub(super) fn embed_card(
             Stroke::new(1.0, line),
         );
         // 图标盒 24×24 紫蓝渐变
-        let icon_rect = Rect::from_min_size(Pos2::new(header.left() + 15.0, header.top() + 9.0), Vec2::splat(24.0));
+        let icon_rect = Rect::from_min_size(
+            Pos2::new(header.left() + 15.0, header.top() + 9.0),
+            Vec2::splat(24.0),
+        );
         let cr = egui::CornerRadius::same(8);
         p.rect_filled(icon_rect, cr, primary);
         // 右下角叠一层 primary2 形成 135° 渐变观感
@@ -235,7 +248,12 @@ pub(super) fn embed_card(
         );
         let clip = p.with_clip_rect(tri);
         clip.rect_filled(icon_rect, cr, primary2);
-        p.rect_stroke(icon_rect, cr, Stroke::new(1.0, mix(primary, Color32::WHITE, 0.22)), egui::StrokeKind::Inside);
+        p.rect_stroke(
+            icon_rect,
+            cr,
+            Stroke::new(1.0, mix(primary, Color32::WHITE, 0.22)),
+            egui::StrokeKind::Inside,
+        );
         let glyph_rect = Rect::from_center_size(icon_rect.center(), Vec2::splat(14.0));
         paint_embed_glyph(p, glyph_rect, Color32::WHITE, 1.15);
     }
@@ -273,13 +291,20 @@ pub(super) fn embed_card(
         .x;
     let badge_w = badge_text_w.max(20.0) + 14.0;
     let badge_rect = Rect::from_min_size(
-        Pos2::new(copy_center.x - 12.0 - 8.0 - badge_w, header.center().y - 9.5),
+        Pos2::new(
+            copy_center.x - 12.0 - 8.0 - badge_w,
+            header.center().y - 9.5,
+        ),
         Vec2::new(badge_w, 19.0),
     );
     {
         let p = ui.painter();
         let bcol = if kind.is_some() { primary } else { err };
-        p.rect_filled(badge_rect, egui::CornerRadius::same(6), mix(card_bg, bcol, 0.11));
+        p.rect_filled(
+            badge_rect,
+            egui::CornerRadius::same(6),
+            mix(card_bg, bcol, 0.11),
+        );
         p.rect_stroke(
             badge_rect,
             egui::CornerRadius::same(6),
@@ -416,14 +441,21 @@ pub(super) fn embed_card(
         p.rect_filled(
             footer,
             egui::CornerRadius::same(0),
-            mix(card_bg, primary, if theme.kind.is_dark() { 0.05 } else { 0.025 }),
+            mix(
+                card_bg,
+                primary,
+                if theme.kind.is_dark() { 0.05 } else { 0.025 },
+            ),
         );
         // 顶部虚线
         let mut x = footer.left() + 1.0;
         while x < footer.right() - 1.0 {
             let x1 = (x + 4.0).min(footer.right() - 1.0);
             p.line_segment(
-                [Pos2::new(x, footer.top() + 0.5), Pos2::new(x1, footer.top() + 0.5)],
+                [
+                    Pos2::new(x, footer.top() + 0.5),
+                    Pos2::new(x1, footer.top() + 0.5),
+                ],
                 Stroke::new(1.0, line),
             );
             x += 8.0;
@@ -437,7 +469,10 @@ pub(super) fn embed_card(
         .size()
         .x;
     let open_rect = Rect::from_min_size(
-        Pos2::new(footer.right() - 11.0 - open_w - 16.0, footer.center().y - 11.0),
+        Pos2::new(
+            footer.right() - 11.0 - open_w - 16.0,
+            footer.center().y - 11.0,
+        ),
         Vec2::new(open_w + 16.0, 22.0),
     );
     let open_resp = ui.interact(
@@ -496,14 +531,14 @@ pub(super) fn embed_card(
     let painter = ui.painter();
     painter.set(
         bg_idx,
-        egui::epaint::RectShape::filled(
-            card_rect,
-            egui::CornerRadius::same(CARD_RADIUS),
-            card_bg,
-        ),
+        egui::epaint::RectShape::filled(card_rect, egui::CornerRadius::same(CARD_RADIUS), card_bg),
     );
     let border_col = if hovered {
-        mix(line, primary, if theme.kind.is_dark() { 0.30 } else { 0.38 })
+        mix(
+            line,
+            primary,
+            if theme.kind.is_dark() { 0.30 } else { 0.38 },
+        )
     } else {
         line
     };
@@ -547,7 +582,8 @@ pub(super) fn embed_card(
     // 动作：复制 / 删除 / 查看来源（正文内的点击一律不穿透成「点进源码编辑」）。
     if copy_resp.clicked() {
         ui.ctx().copy_text(syntax.clone());
-        env.actions.push(Action::Notify(format!("已复制块引用语法 {syntax}")));
+        env.actions
+            .push(Action::Notify(format!("已复制块引用语法 {syntax}")));
     }
     if remove_resp.clicked() {
         env.actions.push(Action::EmbedRemove(idx));

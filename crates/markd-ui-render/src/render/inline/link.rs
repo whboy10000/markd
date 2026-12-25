@@ -19,7 +19,7 @@ pub fn collect_link_ranges(
             | Inline::Sup(v)
             | Inline::Sub(v) => collect_link_ranges(v, out, pos),
             Inline::Underline { content, .. } => collect_link_ranges(content, out, pos),
-            Inline::Code(t) => *pos += t.chars().count(),
+            Inline::Code(t) | Inline::CodeChip { text: t, .. } => *pos += t.chars().count(),
             Inline::Link { label, url } => {
                 let start = *pos;
                 collect_link_ranges(label, out, pos);

@@ -211,17 +211,65 @@ fn code_highlights_language_specific_keywords() {
 }
 
 /// 代码块在编辑态复用同一套高亮排版：排版文本必须与缓冲区完全一致，
-/// 否则 TextEdit 的光标/选中会错位；同时应当有多段不同颜色。
+/// 否则 TextEdit 的光标/选中会错位；展示态同样不再补末尾空行，
+/// 避免代码框底部比顶部多出一行留白。
 #[test]
 fn code_job_keeps_raw_text_and_colors_keywords() {
     let theme = Theme::get(ThemeKind::Dark);
     let src = "fn main() {\n    let x = \"s\"; // 注释\n}";
-    // 编辑态：排版文本必须和缓冲区逐字符一致，否则光标/选中会错位
     let edit = code_job_edit(src, "rust", &theme);
     assert_eq!(edit.text, src);
     assert!(edit.sections.len() > 1, "应当有多个着色段");
-    // 展示态：末尾多补一个换行，当作代码框的底部留白
-    assert_eq!(code_job(src, "rust", &theme).text, format!("{src}\n"));
+    assert_eq!(
+        code_job(src, "rust", &theme).text,
+        src,
+        "展示态不应在末尾补空行"
+    );
+    assert_eq!(
+        code_job(src, "rust", &theme)
+            .sections
+            .iter()
+            .map(|s| s.byte_range.end.0)
+            .max(),
+        Some(src.len()),
+        "展示态排版文本长度应与源码完全一致"
+    );
+    assert_eq!(
+        code_job("", "rust", &theme).text,
+        " ",
+        "空代码块保留一行高度，不生成空行之外的内容"
+    );
+}
+
+/// 代码块字号/行高对齐参考网页 `--cb-fs: 13px` / `--cb-lh: 22px`（默认正文字号 16 时），
+/// 且随设置里的正文字号等比缩放；展示态与编辑态必须一致，否则编辑时光标行高会跳。
+#[test]
+fn code_block_font_matches_web_13px_and_22px_line_height() {
+    let theme = Theme::get(ThemeKind::Light);
+    for job in [
+        code_job("fn main() { let x = 1; }", "rust", &theme),
+        code_job_edit("fn main() { let x = 1; }", "rust", &theme),
+    ] {
+        let fmts: Vec<_> = job
+            .sections
+            .iter()
+            .map(|s| s.format.clone())
+            .collect();
+        assert!(!fmts.is_empty());
+        for f in fmts {
+            assert!(
+                (f.font_id.size - 13.0).abs() < 0.01,
+                "代码块字号应为 13px，实际 {}",
+                f.font_id.size
+            );
+            assert_eq!(f.line_height, Some(22.0), "代码块行高应为 22px");
+        }
+    }
+    // 正文字号调到 20 时按 13/16、22/16 等比缩放
+    let mut big = theme.clone();
+    big.mono = 20.0;
+    assert!((big.code_font_size() - 16.25).abs() < 0.01);
+    assert!((big.code_line_height() - 27.5).abs() < 0.01);
 }
 
 /// 回归：部分源码模式下超长 data URI 折叠。

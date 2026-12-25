@@ -110,7 +110,12 @@ fn line_break_at_paragraph_start_keeps_paragraph_active() {
     );
 
     // 继续在行首打字：应写进原段落开头，块结构与活动块保持稳定。
-    run_real_frame_ext(&ctx, &mut app, &mut frame, vec![egui::Event::Text("新".into())]);
+    run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("新".into())],
+    );
     for _ in 0..2 {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
@@ -220,9 +225,7 @@ fn front_matter_edit_mode_reveals_fence_lines() {
                 let card = shapes
                     .iter()
                     .filter_map(|cs| match &cs.shape {
-                        egui::Shape::Rect(r)
-                            if r.rect.contains(c) && r.rect.width() > 300.0 =>
-                        {
+                        egui::Shape::Rect(r) if r.rect.contains(c) && r.rect.width() > 300.0 => {
                             Some(r.rect)
                         }
                         _ => None,

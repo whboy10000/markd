@@ -4,10 +4,18 @@ use super::*;
 
 /// 右键上传的图片来源：本地文件，或需要重新下载的云端图片。
 pub(super) enum ImageUploadSource {
-    Local { path: PathBuf, name: String },
-    Remote { name: String },
+    Local {
+        path: PathBuf,
+        name: String,
+    },
+    Remote {
+        name: String,
+    },
     /// Base64 内联图片：内存里解码出来的原始字节，可直接上传。
-    Embedded { bytes: Vec<u8>, name: String },
+    Embedded {
+        bytes: Vec<u8>,
+        name: String,
+    },
 }
 
 impl MarkdApp {
@@ -57,11 +65,7 @@ impl MarkdApp {
 
     /// 一次从文件管理器拖入多张图片：按拖入顺序复制到资源目录、合成一组
     /// Markdown 一次插入，再在按设置批量后台上传图床（顺序与拖入一致）。
-    pub(super) fn insert_dropped_images(
-        &mut self,
-        paths: Vec<PathBuf>,
-        ctx: &egui::Context,
-    ) {
+    pub(super) fn insert_dropped_images(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
         if paths.is_empty() {
             return;
         }
@@ -113,7 +117,8 @@ impl MarkdApp {
 
         let mut upload_jobs: Vec<(String, String, PathBuf)> = Vec::new();
         for img in &inserted {
-            if copy && compress
+            if copy
+                && compress
                 && let Some(p) = img.path.clone()
             {
                 self.spawn_local_image_optimize(p, ctx);
@@ -217,8 +222,8 @@ impl MarkdApp {
         let mode = self.config.effective_image_mode();
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
-            let result = crate::image_insert::finish_clipboard_image(job)
-                .map_err(|e| e.to_string());
+            let result =
+                crate::image_insert::finish_clipboard_image(job).map_err(|e| e.to_string());
             let _ = tx.send(result);
             ctx2.request_repaint();
         });
@@ -237,22 +242,18 @@ impl MarkdApp {
             return;
         }
         let mut done = Vec::new();
-        self.clipboard_image_saves.retain(|job| match job.rx.try_recv() {
-            Ok(result) => {
-                done.push((
-                    job.tab_uid,
-                    job.old_url.clone(),
-                    job.mode,
-                    result,
-                ));
-                false
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                ctx.request_repaint_after(std::time::Duration::from_millis(16));
-                true
-            }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
-        });
+        self.clipboard_image_saves
+            .retain(|job| match job.rx.try_recv() {
+                Ok(result) => {
+                    done.push((job.tab_uid, job.old_url.clone(), job.mode, result));
+                    false
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                    true
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+            });
         let active_uid = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
         for (tab_uid, old_url, mode, result) in done {
             match result {
@@ -726,8 +727,7 @@ impl MarkdApp {
         std::thread::spawn(move || {
             let (result, display_name, detail) = match std::fs::read(&path) {
                 Ok(bytes) => {
-                    let (out_name, out_bytes, detail) =
-                        prepare_upload_payload(&name, &bytes, opts);
+                    let (out_name, out_bytes, detail) = prepare_upload_payload(&name, &bytes, opts);
                     let r = crate::image_host::upload_with_retry(&cfg, &out_name, &out_bytes);
                     (r, out_name, detail)
                 }
@@ -759,8 +759,8 @@ impl MarkdApp {
         });
         let ctx2 = ctx.clone();
         std::thread::spawn(move || {
-            let result = crate::optimize::optimize_local_file_in_place(&path)
-                .map_err(|e| e.to_string());
+            let result =
+                crate::optimize::optimize_local_file_in_place(&path).map_err(|e| e.to_string());
             let _ = tx.send(result);
             ctx2.request_repaint();
         });
@@ -772,17 +772,18 @@ impl MarkdApp {
             return;
         }
         let mut done = Vec::new();
-        self.local_image_optimizes.retain(|job| match job.rx.try_recv() {
-            Ok(result) => {
-                done.push((job.tab_uid, job.path.clone(), result));
-                false
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                ctx.request_repaint_after(std::time::Duration::from_millis(30));
-                true
-            }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
-        });
+        self.local_image_optimizes
+            .retain(|job| match job.rx.try_recv() {
+                Ok(result) => {
+                    done.push((job.tab_uid, job.path.clone(), result));
+                    false
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(30));
+                    true
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+            });
         let active_uid = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
         for (tab_uid, path, result) in done {
             match result {
@@ -841,7 +842,10 @@ impl MarkdApp {
                 .map(|e| e.to_string_lossy().to_ascii_lowercase())
                 .unwrap_or_default();
             // GIF 可能是动图，SVG 是矢量，WebP 已经是目标格式，都不在瘦身范围。
-            if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "tif" | "tiff") {
+            if !matches!(
+                ext.as_str(),
+                "png" | "jpg" | "jpeg" | "bmp" | "tif" | "tiff"
+            ) {
                 continue;
             }
             let size = std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
@@ -866,8 +870,7 @@ impl MarkdApp {
         if tasks.is_empty() {
             self.notify(
                 ctx,
-                "当前文档没有需要瘦身的大图（只处理 ≥64 KB 的本地 PNG / JPG 等图片）"
-                    .to_string(),
+                "当前文档没有需要瘦身的大图（只处理 ≥64 KB 的本地 PNG / JPG 等图片）".to_string(),
             );
             return;
         }
@@ -1334,4 +1337,3 @@ fn escape_md_link(link: &str) -> String {
         .replace('(', "%28")
         .replace(')', "%29")
 }
-

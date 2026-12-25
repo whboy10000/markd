@@ -177,10 +177,7 @@ pub(super) fn figure_snippet(
     align: crate::ast::Align,
     caption: &str,
 ) -> String {
-    let mut s = format!(
-        "<figure style=\"text-align: {}\">\n",
-        align_css(align)
-    );
+    let mut s = format!("<figure style=\"text-align: {}\">\n", align_css(align));
     s.push_str(&format!(
         "<img src=\"{}\" alt=\"{}\"",
         html_attr_escape(url),
@@ -259,9 +256,7 @@ pub(super) fn document_image_urls(doc: &Document) -> Vec<String> {
 }
 
 /// 单张纯图片段落（整段只有一张图，没有混排正文）的 (alt, url, width)。
-fn single_paragraph_image(
-    block: &crate::ast::Block,
-) -> Option<(String, String, Option<u32>)> {
+fn single_paragraph_image(block: &crate::ast::Block) -> Option<(String, String, Option<u32>)> {
     let imgs = paragraph_image_list(block)?;
     if imgs.len() == 1 {
         Some(imgs.into_iter().next().unwrap())
@@ -283,7 +278,13 @@ pub(super) fn set_image_align_source(
         if no != 0 {
             return None;
         }
-        return Some(figure_snippet(&fig.alt, &fig.url, fig.width, align, &fig.caption));
+        return Some(figure_snippet(
+            &fig.alt,
+            &fig.url,
+            fig.width,
+            align,
+            &fig.caption,
+        ));
     }
     let (alt, url, width) = single_paragraph_image(b)?;
     if no != 0 {
@@ -311,9 +312,16 @@ pub(super) fn set_image_caption_source(
             return None;
         }
         if caption.is_empty() && fig.align == crate::ast::Align::Center {
-            return Some(image_snippet(&fig.alt, &fig.url, fig.width, ImageSyntax::Html));
+            return Some(image_snippet(
+                &fig.alt,
+                &fig.url,
+                fig.width,
+                ImageSyntax::Html,
+            ));
         }
-        return Some(figure_snippet(&fig.alt, &fig.url, fig.width, fig.align, caption));
+        return Some(figure_snippet(
+            &fig.alt, &fig.url, fig.width, fig.align, caption,
+        ));
     }
     let (alt, url, width) = single_paragraph_image(b)?;
     if no != 0 {
@@ -322,7 +330,13 @@ pub(super) fn set_image_caption_source(
     if caption.is_empty() {
         return Some(b.source().to_string());
     }
-    Some(figure_snippet(&alt, &url, width, crate::ast::Align::Center, caption))
+    Some(figure_snippet(
+        &alt,
+        &url,
+        width,
+        crate::ast::Align::Center,
+        caption,
+    ))
 }
 
 /// 在块源码里找出所有图片语法的字节区间（Markdown `![alt](url){width=N}` 与 HTML `<img … />`）。
@@ -446,12 +460,15 @@ pub(super) fn set_image_width_source(
     let crate::ast::Block::Paragraph { content, .. } = b else {
         return None;
     };
-    let (alt, url, _) = content.iter().filter_map(|i| match i {
-        crate::ast::Inline::Image { alt, url, width } => {
-            Some((alt.clone(), url.clone(), *width))
-        }
-        _ => None,
-    }).nth(no)?;
+    let (alt, url, _) = content
+        .iter()
+        .filter_map(|i| match i {
+            crate::ast::Inline::Image { alt, url, width } => {
+                Some((alt.clone(), url.clone(), *width))
+            }
+            _ => None,
+        })
+        .nth(no)?;
     let snippet = image_snippet(&alt, &url, width, syntax);
     let mut out = String::with_capacity(src.len() + snippet.len());
     out.push_str(&src[..s]);

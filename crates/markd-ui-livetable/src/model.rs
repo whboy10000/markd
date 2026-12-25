@@ -668,7 +668,10 @@ pub fn seed_rows(id: &str) -> Vec<Map<String, Value>> {
                 ("name", "innodb_buffer_pool_size".into()),
                 ("value", "128M".into()),
                 ("on", json!(true)),
-                ("desc", "MySQL · InnoDB 缓冲池大小，建议设为可用内存的 60%–70%".into()),
+                (
+                    "desc",
+                    "MySQL · InnoDB 缓冲池大小，建议设为可用内存的 60%–70%".into(),
+                ),
             ]),
             row(&[
                 ("id", "c2".into()),
@@ -710,14 +713,20 @@ pub fn seed_rows(id: &str) -> Vec<Map<String, Value>> {
                 ("name", "spring.jpa.show-sql".into()),
                 ("value", "false".into()),
                 ("on", json!(false)),
-                ("desc", "Spring Boot · 在控制台打印 Hibernate 生成的 SQL".into()),
+                (
+                    "desc",
+                    "Spring Boot · 在控制台打印 Hibernate 生成的 SQL".into(),
+                ),
             ]),
             row(&[
                 ("id", "c8".into()),
                 ("name", "spring.jpa.hibernate.ddl-auto".into()),
                 ("value", "none".into()),
                 ("on", json!(true)),
-                ("desc", "Spring Boot · 启动时是否自动建表或校验表结构".into()),
+                (
+                    "desc",
+                    "Spring Boot · 启动时是否自动建表或校验表结构".into(),
+                ),
             ]),
             row(&[
                 ("id", "c9".into()),

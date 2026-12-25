@@ -142,13 +142,60 @@ impl eframe::App for MarkdApp {
         self.editor.auto_pair = self.config.auto_pair;
         self.editor.margin_left = self.config.editor_margin_left;
         self.editor.margin_right = self.config.editor_margin_right;
+        // 代码块工作台全局偏好注入渲染层（上下文内存，不走 RenderEnv 字段）。
+        crate::render::set_code_prefs(
+            &ctx,
+            crate::render::CodePrefs {
+                show_toolbar: self.config.code_show_toolbar,
+                show_line_numbers: self.config.code_show_line_numbers,
+                recent: self.config.code_recent_langs.clone(),
+                marks: self.code_marks.clone(),
+                wrap: self.config.code_wrap,
+                shadow_scale: self.config.code_shadow_size.clamp(0.0, 200.0) / 100.0,
+                fold_preview: self.config.code_fold_preview,
+                fold_preview_lines: crate::workspace::clamp_code_fold_preview_lines(
+                    self.config.code_fold_preview_lines,
+                ),
+            },
+        );
         // 工具条不可见 / 折叠 / 全屏 / 首页时，边距悬浮面板不应继续悬在界面上。
         if self.home || self.fullscreen || !self.config.show_toolbar || self.toolbar_collapsed {
             self.margin_popup = None;
             self.scroll_sync_popup = None;
+            self.inline_code_popup.close_now();
         }
         // 插入图片弹窗开着时，先把剪贴板截图/粘贴事件拦截到弹窗预览，避免漏进后台编辑器。
         self.intercept_image_dialog_paste(&ctx);
+        // 粘贴代码时根据关键词特征猜测语言，弹出底部确认卡（用户确认才切换）。
+        if self.config.code_guess_enabled
+            && self.code_guess.is_none()
+            && !self.home
+            && !self.config.source_mode
+        {
+            let pasted = ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Paste(t) if !t.trim().is_empty() => Some(t.clone()),
+                    _ => None,
+                })
+            });
+            if let Some(text) = pasted {
+                if let Some(crate::ast::Block::Code { lang, .. }) =
+                    self.doc.blocks.get(self.editor.active)
+                {
+                    if let Some(g) = crate::render::detect_language(&text) {
+                        if g.ok && crate::render::canonical_lang(lang) != Some(g.lang) {
+                            self.code_guess = Some(super::code_guess::CodeGuess {
+                                idx: self.editor.active,
+                                lines: text.lines().count().max(1),
+                                created: ctx.input(|i| i.time),
+                                guess: g,
+                            });
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+            }
+        }
         self.handle_shortcuts(&ctx);
         self.handle_dropped_files(&ctx);
 
@@ -663,10 +710,8 @@ impl eframe::App for MarkdApp {
                     self.table_ctx_menu = Some((bi, ri, ci, pos));
                     let frame = ctx.cumulative_frame_nr();
                     ctx.memory_mut(|m| {
-                        m.data.insert_temp(
-                            egui::Id::unique("table_ctx_open_frame"),
-                            frame,
-                        );
+                        m.data
+                            .insert_temp(egui::Id::unique("table_ctx_open_frame"), frame);
                     });
                 }
                 Action::CommentClick(id) => {
@@ -786,16 +831,13 @@ impl eframe::App for MarkdApp {
                     self.table_delete_confirm = Some(i);
                 }
                 Action::OpenTableCaption(i) => {
-                    if let Some(crate::ast::Block::Table { caption, .. }) =
-                        self.doc.blocks.get(i)
-                    {
-                        self.table_caption_dialog = Some(
-                            crate::app::dialogs::table_dialog::TableCaptionDialogState {
+                    if let Some(crate::ast::Block::Table { caption, .. }) = self.doc.blocks.get(i) {
+                        self.table_caption_dialog =
+                            Some(crate::app::dialogs::table_dialog::TableCaptionDialogState {
                                 idx: i,
                                 text: caption.clone(),
                                 focus: true,
-                            },
-                        );
+                            });
                         ctx.request_repaint();
                     }
                 }
@@ -810,6 +852,68 @@ impl eframe::App for MarkdApp {
                     self.config.code_wrap = !self.config.code_wrap;
                     self.editor.code_wrap = self.config.code_wrap;
                     self.config.save();
+                    ctx.request_repaint();
+                }
+                Action::SetCodeToolbar(v) => {
+                    self.config.code_show_toolbar = v;
+                    self.config.save();
+                    ctx.request_repaint();
+                }
+                Action::SetCodeLineNumbers(v) => {
+                    self.config.code_show_line_numbers = v;
+                    self.config.save();
+                    ctx.request_repaint();
+                }
+                Action::SetCodeFoldPreview(v) => {
+                    self.config.code_fold_preview = v;
+                    self.config.save();
+                    ctx.request_repaint();
+                }
+                Action::SetCodeFoldPreviewLines(n) => {
+                    self.config.code_fold_preview_lines =
+                        crate::workspace::clamp_code_fold_preview_lines(n);
+                    self.config.save();
+                    ctx.request_repaint();
+                }
+                Action::ToggleCodeMark(i, line) => {
+                    let entry = self.code_marks.entry(i).or_default();
+                    if let Some(pos) = entry.iter().position(|l| *l == line) {
+                        entry.remove(pos);
+                    } else {
+                        entry.push(line);
+                        entry.sort_unstable();
+                    }
+                    if entry.is_empty() {
+                        self.code_marks.remove(&i);
+                    }
+                    ctx.request_repaint();
+                }
+                Action::FoldAllCodes(fold) => {
+                    if fold {
+                        let indices: Vec<usize> = self
+                            .doc
+                            .blocks
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, b)| {
+                                matches!(
+                                    b,
+                                    crate::ast::Block::Code { .. }
+                                        | crate::ast::Block::Diagram { .. }
+                                        | crate::ast::Block::CodeGroup { .. }
+                                )
+                                .then_some(i)
+                            })
+                            .collect();
+                        for i in indices {
+                            self.editor.folded.insert(i);
+                        }
+                    } else {
+                        self.editor.folded.clear();
+                    }
+                    if let Some(p) = &self.doc.path {
+                        editor::save_folds(p, &self.doc, &self.editor.folded);
+                    }
                     ctx.request_repaint();
                 }
                 Action::OpenTableSettings => {
@@ -966,6 +1070,13 @@ impl eframe::App for MarkdApp {
                             }
                         );
                     }
+                    if let Some(id) = crate::render::canonical_lang(&lang) {
+                        crate::render::push_recent_lang(&mut self.config.code_recent_langs, id);
+                        self.config.save();
+                    }
+                    if self.code_guess.as_ref().is_some_and(|g| g.idx == i) {
+                        self.code_guess = None;
+                    }
                 }
                 Action::ImageContextMenu(block, no, url, pos) => {
                     // 图片自己的右键优先：编辑区本帧也会记录右键位置，清掉它避免两个菜单叠加。
@@ -1077,6 +1188,7 @@ impl eframe::App for MarkdApp {
             }
         }
         self.selection_bar_overlay(&ctx, central_rect, show_home);
+        self.inline_code_popup_overlay(&ctx);
         self.show_toast(&ctx);
         self.workspace_context_menu(&ctx);
         self.workspace_upload_window(&ctx);
@@ -1087,7 +1199,12 @@ impl eframe::App for MarkdApp {
         self.font_color_eyedropper_overlay(&ctx);
         toolbar_tip::show(&ctx);
         // 高级选项卡三个公式按钮的模态弹窗（行内 / 代码块 / 化学），盖在所有浮层之上。
-        match super::formula_studio::show(&ctx, &mut self.formula_studio, &self.theme, &mut self.formula_cache) {
+        match super::formula_studio::show(
+            &ctx,
+            &mut self.formula_studio,
+            &self.theme,
+            &mut self.formula_cache,
+        ) {
             super::formula_studio::StudioOutcome::Close => self.formula_studio.close(),
             super::formula_studio::StudioOutcome::Inline(tex) => {
                 editor::insert_template(&mut self.doc, &mut self.editor, &format!("${tex}$"));
@@ -1109,6 +1226,16 @@ impl eframe::App for MarkdApp {
             }
             super::formula_studio::StudioOutcome::None => {}
         }
+        // 粘贴代码语言识别确认卡（底部居中，20s 自动消失）。
+        match super::code_guess::show(&ctx, &self.theme, &mut self.code_guess) {
+            super::code_guess::GuessOutcome::Apply => {
+                if let Some(g) = self.code_guess.take() {
+                    self.apply_guessed_code_lang(g.idx, g.guess.lang);
+                }
+            }
+            super::code_guess::GuessOutcome::Dismiss => {}
+            super::code_guess::GuessOutcome::None => {}
+        }
         self.auto_save();
         // TEMP 调试：模拟「在首页点新建文档」——CentralPanel 之后再建，下一帧才渲染编辑器
         if std::env::var("MARKD_AUTO_NEW").as_deref() == Ok("2") {
@@ -1116,6 +1243,57 @@ impl eframe::App for MarkdApp {
             if self.frame_count == 2 {
                 self.new_document();
             }
+        }
+    }
+}
+
+impl MarkdApp {
+    /// 应用粘贴代码识别出的语言：只改写该代码块的围栏 info，并推入最近使用。
+    fn apply_guessed_code_lang(&mut self, idx: usize, lang: &str) {
+        let rebuilt = match self.doc.blocks.get(idx) {
+            Some(crate::ast::Block::Code {
+                code,
+                source,
+                quote,
+                ..
+            }) => {
+                let fence = if source.as_str().contains("~~~") {
+                    "~~~"
+                } else {
+                    "```"
+                };
+                if *quote == 0 {
+                    Some(format!("{fence}{lang}\n{code}\n{fence}"))
+                } else {
+                    let p = ">".repeat(*quote);
+                    let body: Vec<String> = code
+                        .split('\n')
+                        .map(|l| {
+                            if l.is_empty() {
+                                p.clone()
+                            } else {
+                                format!("{p} {l}")
+                            }
+                        })
+                        .collect();
+                    Some(format!(
+                        "{p} {fence}{lang}\n{}\n{p} {fence}",
+                        body.join("\n")
+                    ))
+                }
+            }
+            _ => None,
+        };
+        if let Some(src) = rebuilt {
+            self.doc.record();
+            self.doc.edit_block(idx, &src);
+            self.on_changed();
+            if let Some(id) = crate::render::canonical_lang(lang) {
+                crate::render::push_recent_lang(&mut self.config.code_recent_langs, id);
+                self.config.save();
+            }
+            let name = crate::render::lang_meta(lang).name;
+            self.status = format!("代码语言：{name}");
         }
     }
 }

@@ -22,6 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 mod body_fold;
+mod code_indent;
 mod commands;
 mod edit_kind;
 mod folds;

@@ -5,6 +5,7 @@
 pub mod anchor;
 pub mod ast;
 pub mod html_style;
+pub mod inline_code;
 pub mod yfm;
 
 /// 百分号解码：`%20` → 空格，`%E4%B8%AD` → 中文字符。

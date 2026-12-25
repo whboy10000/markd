@@ -98,49 +98,118 @@ fn code_galley(shapes: &[egui::epaint::ClippedShape], needle: &str) -> egui::Gal
         .unwrap_or_else(|| panic!("渲染输出里找不到包含「{needle}」的代码 galley"))
 }
 
-/// 代码块功能栏要有自动换行按钮：未激活时点它发 `ToggleCodeWrap`，激活态带强调色底。
+/// 功能栏只保留 复制 / 删除 / 折叠 / 设置：行号和自动换行已收进设置浮层，
+/// 不再作为顶部按钮出现。
 #[test]
-fn code_block_wrap_button_toggles_and_shows_active_state() {
+fn toolbar_has_no_line_number_or_wrap_buttons() {
     let block = long_code_block();
     let empty = HashSet::new();
-
-    // 1) 未激活：按钮存在、trace 记录 active = false；空闲时没有高亮底。
-    clear_wrap_trace();
     let ctx = egui::Context::default();
     let mut actions = Vec::new();
     let shapes = render_frame(&ctx, &block, false, &empty, vec![], &mut actions);
-    let trace = take_wrap_trace();
-    assert_eq!(trace.len(), 1, "代码块功能栏应画出一个换行按钮");
-    let (rect, active, clicked) = trace[0];
-    assert!(!active, "配置关闭时按钮应为未激活态");
-    assert!(!clicked);
-    assert!(
-        rect.width() > 10.0 && rect.height() > 10.0,
-        "按钮应有可点面积"
-    );
-    assert!(actions.is_empty(), "未点击换行按钮时不应产生 action");
-    let has_highlight = |shapes: &[egui::epaint::ClippedShape]| {
-        shapes.iter().any(|cs| match &cs.shape {
-            egui::Shape::Rect(r) => {
-                (r.rect.center() - rect.center()).length() < 1.5
-                    && (r.rect.width() - rect.width()).abs() < 1.5
-                    && (r.fill != Color32::TRANSPARENT || r.stroke.width > 0.0)
-            }
-            _ => false,
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
         })
-    };
+        .collect();
+    for label in ["复制", "删除", "折叠"] {
+        assert!(
+            texts.iter().any(|t| t == label),
+            "功能栏应保留「{label}」按钮：{texts:?}"
+        );
+    }
     assert!(
-        !has_highlight(&shapes),
-        "未激活且未悬停的换行按钮不应有高亮底"
+        !texts.iter().any(|t| t.trim() == "行号"),
+        "功能栏不应再出现「行号」按钮：{texts:?}"
     );
+    assert!(
+        !texts.iter().any(|t| t.trim() == "自动换行"),
+        "功能栏不应再出现文字换行按钮：{texts:?}"
+    );
+    assert!(
+        take_wrap_trace().is_empty(),
+        "旧版换行按钮的 trace 不应再被记录"
+    );
+}
 
-    // 2) 真实点击（按下 + 松开）产生 ToggleCodeWrap。
-    let p = rect.center();
-    render_frame(
-        &ctx,
-        &block,
+/// 折叠态：功能栏保留；中间代码卡只预览前 10 行（12 行块少显示最后 2 行），
+/// 底部出现网页同款摘要卡「已收起 2 行 / 保留前 10 行预览 · 共 12 行 / 展开全部」。
+#[test]
+fn folded_code_block_shows_partial_preview_and_summary_card() {
+    let block = twelve_line_block();
+    let folded: HashSet<usize> = [0].into_iter().collect();
+    clear_wrap_trace();
+    let ctx = egui::Context::default();
+    let mut actions = Vec::new();
+    let shapes = render_frame(&ctx, &block, false, &folded, vec![], &mut actions);
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    for label in ["展开", "删除", "复制"] {
+        assert!(
+            texts.iter().any(|t| t == label),
+            "折叠态功能栏应保留「{label}」按钮：{texts:?}"
+        );
+    }
+    assert!(
+        !texts.iter().any(|t| t.trim() == "行号"),
+        "折叠态功能栏不应再出现「行号」：{texts:?}"
+    );
+    let joined = texts.join("\n");
+    assert!(
+        joined.contains("PART_LINE_01") && joined.contains("PART_LINE_10"),
+        "折叠预览应显示前 10 行：{texts:?}"
+    );
+    assert!(
+        !joined.contains("PART_LINE_11") && !joined.contains("PART_LINE_12"),
+        "折叠预览不应排版第 11、12 行：{texts:?}"
+    );
+    assert!(
+        joined.contains("已收起 2 行"),
+        "摘要卡应显示已收起的行数：{texts:?}"
+    );
+    assert!(
+        joined.contains("保留前 10 行预览 · 共 12 行"),
+        "摘要卡应显示预览/总行数：{texts:?}"
+    );
+    assert!(
+        joined.contains("展开全部"),
+        "摘要卡应显示「展开全部」：{texts:?}"
+    );
+    assert!(
+        take_wrap_trace().is_empty(),
+        "折叠态不应再记录旧版换行按钮 trace"
+    );
+}
+
+fn text_center(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<egui::Pos2> {
+    shapes.iter().find_map(|cs| match &cs.shape {
+        egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+            Some(t.pos + t.galley.rect.center().to_vec2())
+        }
+        _ => None,
+    })
+}
+
+/// 把鼠标按下 + 松开落在 `p` 上，返回点击期间累计的 actions。
+fn click_at(
+    ctx: &egui::Context,
+    block: &Block,
+    folded: &HashSet<usize>,
+    p: egui::Pos2,
+) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let _ = render_frame(
+        ctx,
+        block,
         false,
-        &empty,
+        folded,
         vec![
             egui::Event::PointerMoved(p),
             egui::Event::PointerButton {
@@ -153,11 +222,11 @@ fn code_block_wrap_button_toggles_and_shows_active_state() {
         &mut actions,
     );
     let _ = take_wrap_trace();
-    render_frame(
-        &ctx,
-        &block,
+    let _ = render_frame(
+        ctx,
+        block,
         false,
-        &empty,
+        folded,
         vec![egui::Event::PointerButton {
             pos: p,
             button: egui::PointerButton::Primary,
@@ -167,40 +236,58 @@ fn code_block_wrap_button_toggles_and_shows_active_state() {
         &mut actions,
     );
     let _ = take_wrap_trace();
-    // 再次落一帧让 hover 状态退出，避免影响后续断言。
-    let _ = render_frame(&ctx, &block, false, &empty, vec![], &mut actions);
-    assert!(
-        actions.iter().any(|a| matches!(a, Action::ToggleCodeWrap)),
-        "点击换行按钮应发出 ToggleCodeWrap：{actions:?}"
-    );
+    actions
+}
 
-    // 3) 激活态：trace active = true，且有描边/浅底高亮。
-    clear_wrap_trace();
-    let ctx_on = egui::Context::default();
-    let mut actions_on = Vec::new();
-    let shapes_on = render_frame(&ctx_on, &block, true, &empty, vec![], &mut actions_on);
-    let trace_on = take_wrap_trace();
-    assert_eq!(trace_on.len(), 1);
-    let (rect_on, active_on, _) = trace_on[0];
-    assert!(active_on, "配置开启时按钮应为激活态");
-    assert!(has_highlight(&shapes_on), "激活态应有可见的底色/描边");
+/// 折叠摘要卡整条可点击展开（发出 FoldToggle），不会误触发正文 Caret。
+#[test]
+fn folded_summary_click_expands_block() {
+    let block = long_code_block();
+    let folded: HashSet<usize> = [0].into_iter().collect();
+    let ctx = egui::Context::default();
+    let mut actions = Vec::new();
+    let shapes = render_frame(&ctx, &block, false, &folded, vec![], &mut actions);
+    let p = text_center(&shapes, "已折叠")
+        .or_else(|| text_center(&shapes, "已收起"))
+        .expect("折叠态应显示摘要卡");
+    let actions = click_at(&ctx, &block, &folded, p);
     assert!(
-        (rect_on.width() - rect.width()).abs() < 0.01,
-        "切换激活态不应改变按钮尺寸"
+        actions.iter().any(|a| matches!(a, Action::FoldToggle(0))),
+        "点击折叠摘要卡应发出 FoldToggle：{actions:?}"
     );
 }
 
-/// 折叠态只剩「展开」按钮，删除 / 复制 / 自动换行都应收起。
+/// 折叠态的首行预览整行可点击展开，不带独立展开按钮，也不会误触发正文 Caret。
 #[test]
-fn folded_code_block_hides_wrap_button() {
-    let block = long_code_block();
+fn folded_first_line_click_expands_block() {
+    let block = twelve_line_block();
     let folded: HashSet<usize> = [0].into_iter().collect();
-    clear_wrap_trace();
     let ctx = egui::Context::default();
     let mut actions = Vec::new();
-    let _ = render_frame(&ctx, &block, false, &folded, vec![], &mut actions);
-    let trace = take_wrap_trace();
-    assert!(trace.is_empty(), "折叠态不应画出自动换行按钮：{trace:?}");
+    let shapes = render_frame(&ctx, &block, false, &folded, vec![], &mut actions);
+    let p = text_center(&shapes, "PART_LINE_01").expect("折叠态应显示首行代码");
+    let actions = click_at(&ctx, &block, &folded, p);
+    assert!(
+        actions.iter().any(|a| matches!(a, Action::FoldToggle(0))),
+        "点击首行预览应发出 FoldToggle：{actions:?}"
+    );
+    assert!(
+        !actions.iter().any(|a| matches!(a, Action::Caret(..))),
+        "首行预览点击不应被当成正文点击：{actions:?}"
+    );
+}
+
+fn twelve_line_block() -> Block {
+    let code = (1..=12)
+        .map(|i| format!("let PART_LINE_{i:02} = {i};"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Block::Code {
+        lang: "rust".to_string(),
+        source: format!("```rust\n{code}\n```").into(),
+        code,
+        quote: 0,
+    }
 }
 
 /// 关闭自动换行：代码 galley 保持单行、宽度超过 `max_width` 交给横向滚动；
@@ -397,4 +484,38 @@ fn code_group_wrap_button_and_layout_follow_preference() {
     let _ = take_wrap_trace();
     let py = code_galley(&out.shapes, "print('short')");
     assert_eq!(text_rows(&py), 1, "组内短代码不应被拆行");
+}
+
+/// 代码正文位于外壳内独立代码卡里：外壳 6px + 代码卡 18px 内边距 = 距外壳左缘 24px。
+#[test]
+fn code_body_text_hugs_panel_left_border() {
+    let block = long_code_block();
+    let empty = HashSet::new();
+    let mut actions = Vec::new();
+    let ctx = egui::Context::default();
+    let shapes = render_frame(&ctx, &block, false, &empty, vec![], &mut actions);
+    let theme = Theme::get(ThemeKind::Light);
+    let panel = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) if r.fill == theme.code_bg => Some(r.rect),
+            _ => None,
+        })
+        .filter(|r| r.width() > 200.0 && r.height() > 50.0)
+        .min_by(|a, b| a.left().total_cmp(&b.left()))
+        .expect("应画出代码面板背景矩形");
+    let text_left = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("LONG_LINE_MARKER") => Some(t.pos.x),
+            _ => None,
+        })
+        .min_by(|a, b| a.total_cmp(b))
+        .expect("应画出代码正文");
+    let gap = text_left - panel.left();
+    assert!(
+        (gap - 24.0).abs() <= 1.5,
+        "代码正文应位于独立代码卡内（期望距外壳左缘 24px，实际 {gap:.2}px，面板 left={:.2}，文字 left={text_left:.2}）",
+        panel.left()
+    );
 }

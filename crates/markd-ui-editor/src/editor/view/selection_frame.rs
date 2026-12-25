@@ -53,9 +53,10 @@ pub(in crate::editor) fn handle_selection_frame(
     });
     // 拖表格列分隔线期间，整帧让位给列宽手柄：不能在表格上建立跨块选区，
     // 否则松手后表格仍会残留整块选区，且会抢走表格焦点。
-    let table_resize_active = doc.blocks.iter().enumerate().any(|(i, b)| {
-        matches!(b, Block::Table { .. }) && render::table_col_resize_busy(ctx, i)
-    });
+    let table_resize_active =
+        doc.blocks.iter().enumerate().any(|(i, b)| {
+            matches!(b, Block::Table { .. }) && render::table_col_resize_busy(ctx, i)
+        });
     if table_resize_active && pointer_down {
         state.press_hit = None;
         state.cross_sel = None;

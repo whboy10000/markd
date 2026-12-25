@@ -469,9 +469,21 @@ fn table_initial_draft_keeps_rich_inline_markers() {
     out.textures_delta.clear();
     let grid = &state.table_draft.as_ref().expect("应建立表格草稿").1;
     assert_eq!(grid[1][0], "**粗体**");
-    assert!(grid[1][1].contains("<em>斜体</em>"), "草稿应保留斜体标记：{}", grid[1][1]);
-    assert!(grid[1][1].contains("<u>下划线</u>"), "草稿应保留下划线标记：{}", grid[1][1]);
-    assert!(grid[1][1].contains("`code`"), "草稿应保留行内代码：{}", grid[1][1]);
+    assert!(
+        grid[1][1].contains("<em>斜体</em>"),
+        "草稿应保留斜体标记：{}",
+        grid[1][1]
+    );
+    assert!(
+        grid[1][1].contains("<u>下划线</u>"),
+        "草稿应保留下划线标记：{}",
+        grid[1][1]
+    );
+    assert!(
+        grid[1][1].contains("`code`"),
+        "草稿应保留行内代码：{}",
+        grid[1][1]
+    );
     assert!(
         grid[1][1].contains("[链接](https://example.com)"),
         "草稿应保留链接：{}",
@@ -580,9 +592,7 @@ fn long_table_edit_collapses_but_keeps_full_draft() {
     let mut state = EditorState::default(); // active=0 → 表格编辑态
     let ctx = egui::Context::default();
     crate::render::set_table_rows_expanded(&ctx, 0, false);
-    let mut run = |doc: &mut Document,
-                   state: &mut EditorState|
-     -> Vec<(String, egui::Rect)> {
+    let mut run = |doc: &mut Document, state: &mut EditorState| -> Vec<(String, egui::Rect)> {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -623,7 +633,10 @@ fn long_table_edit_collapses_but_keeps_full_draft() {
     let _ = run(&mut doc, &mut state);
     let texts = run(&mut doc, &mut state);
     assert!(
-        state.table_draft.as_ref().is_some_and(|(_, grid, _)| grid.len() == 15),
+        state
+            .table_draft
+            .as_ref()
+            .is_some_and(|(_, grid, _)| grid.len() == 15),
         "折叠态草稿仍要保留表头 + 14 行数据，写回不能丢数据"
     );
     assert!(
@@ -714,8 +727,6 @@ fn table_live_ops_update_draft_or_document_consistently() {
         other => panic!("应仍是表格块：{other:?}"),
     }
 }
-
-
 
 /// 拖拽列宽写回源码：分隔行连字符按宽度比例编码；标题、插入行等后续操作保留列宽。
 #[test]

@@ -535,10 +535,7 @@ fn long_table_collapses_to_ten_rows_and_footer_toggles() {
     let _ = draw_table_once(&ctx, &theme, &block, screen, press(footer), None);
     let _ = draw_table_once(&ctx, &theme, &block, screen, release(footer), None);
     let shapes = draw_table_once(&ctx, &theme, &block, screen, vec![], None);
-    assert!(
-        table_rows_expanded(&ctx, 0),
-        "点击底部提示后应切换到展开态"
-    );
+    assert!(table_rows_expanded(&ctx, 0), "点击底部提示后应切换到展开态");
     assert!(
         table_shape_text_center(&shapes, "行14").is_some(),
         "展开后应显示全部 15 行"
@@ -614,7 +611,9 @@ fn smart_column_width_gives_long_column_more_room() {
         shapes
             .iter()
             .find_map(|cs| match &cs.shape {
-                egui::Shape::Text(t) if t.galley.text().contains("很长的内容") => Some(t.pos.x),
+                egui::Shape::Text(t) if t.galley.text().contains("很长的内容") => {
+                    Some(t.pos.x)
+                }
                 _ => None,
             })
             .expect("应渲染第二列表头")
@@ -692,7 +691,10 @@ fn dragging_table_column_separator_resizes_and_commits() {
         "悬停在列分隔线上时应进入可拖拽状态"
     );
     run(vec![btn(pos, true)]);
-    run(vec![egui::Event::PointerMoved(egui::Pos2::new(boundary + 40.0, y))]);
+    run(vec![egui::Event::PointerMoved(egui::Pos2::new(
+        boundary + 40.0,
+        y,
+    ))]);
     run(vec![egui::Event::PointerMoved(moved)]);
     run(vec![btn(moved, false), egui::Event::PointerMoved(moved)]);
     let committed = actions.iter().find_map(|a| match a {
@@ -742,8 +744,6 @@ fn right_click_in_cell_reports_table_context_menu_target() {
     );
 }
 
-
-
 /// 表格外框 / 工具条必须与正文网格同宽：父 Ui 比 `env.max_width` 宽时，
 /// 外框不能再被工具条撑到父宽度，否则正文右侧会多出一段空白。
 #[test]
@@ -782,5 +782,9 @@ fn table_frame_and_grid_share_the_same_width() {
         card.right(),
         header_right
     );
-    assert!((card.right() - 808.0).abs() < 1.0, "外框应约束在 max_width 内，实际右缘 {:.1}", card.right());
+    assert!(
+        (card.right() - 808.0).abs() < 1.0,
+        "外框应约束在 max_width 内，实际右缘 {:.1}",
+        card.right()
+    );
 }

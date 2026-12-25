@@ -6,8 +6,8 @@
 //! 状态存在 egui 临时内存里（按类型草稿 / 上次选中类型），关闭动画结束后清空。
 
 use super::super::paint::{
-    paint_crisp_bar, paint_crisp_rounded_fill, paint_crisp_rounded_stroke,
-    paint_gradient_rounded, rounded_contour, submit_mesh,
+    paint_crisp_bar, paint_crisp_rounded_fill, paint_crisp_rounded_stroke, paint_gradient_rounded,
+    rounded_contour, submit_mesh,
 };
 use super::image_insert::{ImPalette, paint_soft_shadow};
 use crate::ast::CalloutKind;
@@ -169,7 +169,12 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 fn with_alpha(c: Color32, a: f32) -> Color32 {
-    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (c.a() as f32 * a.clamp(0.0, 1.0)).round() as u8)
+    Color32::from_rgba_unmultiplied(
+        c.r(),
+        c.g(),
+        c.b(),
+        (c.a() as f32 * a.clamp(0.0, 1.0)).round() as u8,
+    )
 }
 
 fn rgb_alpha(c: Color32, a: u8) -> Color32 {
@@ -308,20 +313,13 @@ fn fill_contour_mesh(
     }
     let n = pts.len() as u32;
     for i in 0..n {
-        mesh.indices
-            .extend_from_slice(&[0, 1 + i, 1 + (i + 1) % n]);
+        mesh.indices.extend_from_slice(&[0, 1 + i, 1 + (i + 1) % n]);
     }
     submit_mesh(painter, mesh);
 }
 
 /// 径向渐变光晕（CSS `radial-gradient(circle, color 0%, transparent 70%)`）。
-fn paint_radial_glow(
-    painter: &egui::Painter,
-    center: Pos2,
-    rx: f32,
-    ry: f32,
-    inner: Color32,
-) {
+fn paint_radial_glow(painter: &egui::Painter, center: Pos2, rx: f32, ry: f32, inner: Color32) {
     let n = 48usize;
     let clear = Color32::from_rgba_unmultiplied(inner.r(), inner.g(), inner.b(), 0);
     let mut mesh = egui::Mesh::default();
@@ -413,13 +411,31 @@ fn paint_head_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
     let stroke = Stroke::new((1.9 * s).max(1.0), color);
     let mut pts = Vec::new();
     pts.push(pt(21.0, 14.5));
-    pts.extend(arc_points(pt(18.5, 14.5), 2.5 * s, 0.0, std::f32::consts::FRAC_PI_2, 8));
+    pts.extend(arc_points(
+        pt(18.5, 14.5),
+        2.5 * s,
+        0.0,
+        std::f32::consts::FRAC_PI_2,
+        8,
+    ));
     pts.push(pt(8.5, 17.0));
     pts.push(pt(4.0, 20.5));
     pts.push(pt(4.0, 5.5));
-    pts.extend(arc_points(pt(6.5, 5.5), 2.5 * s, std::f32::consts::PI, std::f32::consts::PI * 1.5, 8));
+    pts.extend(arc_points(
+        pt(6.5, 5.5),
+        2.5 * s,
+        std::f32::consts::PI,
+        std::f32::consts::PI * 1.5,
+        8,
+    ));
     pts.push(pt(18.5, 3.0));
-    pts.extend(arc_points(pt(18.5, 5.5), 2.5 * s, -std::f32::consts::FRAC_PI_2, 0.0, 8));
+    pts.extend(arc_points(
+        pt(18.5, 5.5),
+        2.5 * s,
+        -std::f32::consts::FRAC_PI_2,
+        0.0,
+        8,
+    ));
     pts.push(pt(21.0, 14.5));
     painter.add(egui::Shape::line(pts, stroke));
     painter.add(egui::Shape::line(
@@ -644,10 +660,7 @@ fn kind_skin(i: usize, pal: &ImPalette) -> (Color32, Color32, Color32, Color32) 
 }
 
 /// 绘制内容提示弹窗。`callout_picker_open` 为真期间每帧调用。
-pub(crate) fn show_callout_picker(
-    ctx: &egui::Context,
-    theme: &crate::theme::Theme,
-) -> CalloutPick {
+pub(crate) fn show_callout_picker(ctx: &egui::Context, theme: &crate::theme::Theme) -> CalloutPick {
     let now = ctx.input(|i| i.time);
     let state_key = Id::unique(STATE_ID);
     let mut st = match ctx.data(|d| d.get_temp::<PickerState>(state_key)) {
@@ -731,13 +744,7 @@ pub(crate) fn show_callout_picker(
     .clamp(0.0, 1.0);
     let e = match st.closing_at {
         Some(start) => 1.0 - ease_css(((now - start) / BOX_MS) as f32),
-        None => cubic_bezier(
-            ((now - st.opened_at) / BOX_MS) as f32,
-            0.34,
-            1.4,
-            0.64,
-            1.0,
-        ),
+        None => cubic_bezier(((now - st.opened_at) / BOX_MS) as f32, 0.34, 1.4, 0.64, 1.0),
     };
     let scale = 0.97 + 0.03 * e;
     let dy = 16.0 * (1.0 - e);
@@ -763,7 +770,10 @@ pub(crate) fn show_callout_picker(
     let stage_w = card_rect.width() - MAIN_PAD_X * 2.0 - LEFT_W - GAP;
     let stage_rect = Rect::from_min_size(Pos2::new(stage_x, side_top), Vec2::new(stage_w, side_h));
     let footer_top = card_rect.top() + HEAD_H + main_h;
-    let footer_rect = Rect::from_min_size(Pos2::new(card_rect.left(), footer_top), Vec2::new(card_rect.width(), FOOT_H));
+    let footer_rect = Rect::from_min_size(
+        Pos2::new(card_rect.left(), footer_top),
+        Vec2::new(card_rect.width(), FOOT_H),
+    );
 
     let mut card_output = egui::Area::new(card_area_id)
         .order(egui::Order::Tooltip)
@@ -794,7 +804,8 @@ pub(crate) fn show_callout_picker(
             let c_left = mix(pal.card, pal.primary, 0.08);
             let c_right = mix(pal.card, pal.primary2, 0.05);
             fill_contour_mesh(&p, &hpts, header_rect.center(), |pt| {
-                let u = ((pt.x - header_rect.left()) / header_rect.width().max(1.0)).clamp(0.0, 1.0);
+                let u =
+                    ((pt.x - header_rect.left()) / header_rect.width().max(1.0)).clamp(0.0, 1.0);
                 if u < 0.52 {
                     mix(c_left, pal.card, u / 0.52)
                 } else {
@@ -863,15 +874,7 @@ pub(crate) fn show_callout_picker(
             );
 
             let title_x = icon_rect.right() + 12.0;
-            let title_g = layout_text(
-                &p,
-                "插入内容提示",
-                bold(16.5),
-                pal.ink,
-                0.1,
-                None,
-                None,
-            );
+            let title_g = layout_text(&p, "插入内容提示", bold(16.5), pal.ink, 0.1, None, None);
             let badge_g = layout_text(
                 &p,
                 "5 种类型",
@@ -905,13 +908,7 @@ pub(crate) fn show_callout_picker(
                 Vec2::new(badge_w, badge_h),
             );
             paint_crisp_rounded_fill(&p, badge_rect, 20, rgb_alpha(pal.primary, 26));
-            paint_crisp_rounded_stroke(
-                &p,
-                badge_rect,
-                20,
-                1.0,
-                rgb_alpha(pal.primary, 46),
-            );
+            paint_crisp_rounded_stroke(&p, badge_rect, 20, 1.0, rgb_alpha(pal.primary, 46));
             p.galley(
                 Pos2::new(
                     badge_rect.center().x - badge_g.size().x * 0.5,
@@ -935,7 +932,11 @@ pub(crate) fn show_callout_picker(
                 .interact(
                     close_rect,
                     Id::unique("callout_picker_close"),
-                    if closing { Sense::hover() } else { Sense::click() },
+                    if closing {
+                        Sense::hover()
+                    } else {
+                        Sense::click()
+                    },
                 )
                 .on_hover_cursor(CursorIcon::PointingHand);
             let chov = ctx.animate_bool_with_time(
@@ -950,16 +951,9 @@ pub(crate) fn show_callout_picker(
                 close_clicked = true;
             }
             paint_crisp_rounded_fill(&p, close_rect, 10, with_alpha(pal.hover_bg, chov));
-            paint_crisp_rounded_stroke(
-                &p,
-                close_rect,
-                10,
-                1.0,
-                with_alpha(pal.line, chov),
-            );
-            let x_angle = (std::f32::consts::FRAC_PI_2
-                * cubic_bezier(chov, 0.34, 1.56, 0.64, 1.0))
-            .clamp(0.0, std::f32::consts::FRAC_PI_2 * 1.05);
+            paint_crisp_rounded_stroke(&p, close_rect, 10, 1.0, with_alpha(pal.line, chov));
+            let x_angle = (std::f32::consts::FRAC_PI_2 * cubic_bezier(chov, 0.34, 1.56, 0.64, 1.0))
+                .clamp(0.0, std::f32::consts::FRAC_PI_2 * 1.05);
             paint_close_x(
                 &p,
                 close_rect.center(),
@@ -1042,7 +1036,11 @@ pub(crate) fn show_callout_picker(
                         }
                         let (raw, resp) = ui.allocate_exact_size(
                             Vec2::new(OPT_W, ROW_H),
-                            if closing { Sense::hover() } else { Sense::click() },
+                            if closing {
+                                Sense::hover()
+                            } else {
+                                Sense::click()
+                            },
                         );
                         let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
                         let is_on = st.kind == i;
@@ -1111,10 +1109,7 @@ pub(crate) fn show_callout_picker(
                         }
                         // 图标盒（hover 时整体 scale 1.05）
                         let icon_scale = 1.0 + 0.05 * hov_t;
-                        let icon_center = Pos2::new(
-                            r.left() + 11.0 + 16.0,
-                            r.top() + 11.0 + 16.0,
-                        );
+                        let icon_center = Pos2::new(r.left() + 11.0 + 16.0, r.top() + 11.0 + 16.0);
                         let icon_size = 32.0 * icon_scale;
                         let icon_box = Rect::from_center_size(icon_center, Vec2::splat(icon_size));
                         let icon_bg = mix(
@@ -1127,13 +1122,7 @@ pub(crate) fn show_callout_picker(
                             on_t,
                         );
                         paint_crisp_rounded_fill(&p, icon_box, 10, icon_bg);
-                        paint_crisp_rounded_stroke(
-                            &p,
-                            icon_box,
-                            10,
-                            1.0,
-                            rgb_alpha(base, 36),
-                        );
+                        paint_crisp_rounded_stroke(&p, icon_box, 10, 1.0, rgb_alpha(base, 36));
                         crate::render::paint_callout_icon(
                             &p,
                             Rect::from_center_size(
@@ -1146,16 +1135,8 @@ pub(crate) fn show_callout_picker(
 
                         // 标题 + 说明（宽 217）
                         let tx = r.left() + 52.0;
-                        let title_color = mix(
-                            pal.ink,
-                            mix(co_ink, pal.ink, 0.12),
-                            on_t,
-                        );
-                        let desc_color = mix(
-                            pal.muted,
-                            mix(co_ink, pal.muted, 0.52),
-                            on_t,
-                        );
+                        let title_color = mix(pal.ink, mix(co_ink, pal.ink, 0.12), on_t);
+                        let desc_color = mix(pal.muted, mix(co_ink, pal.muted, 0.52), on_t);
                         let tg = layout_text(
                             &p,
                             meta.kind.title(),
@@ -1251,8 +1232,7 @@ pub(crate) fn show_callout_picker(
                     let w = ui.available_width();
 
                     // 预览头
-                    let (pv_head, _) =
-                        ui.allocate_exact_size(Vec2::new(w, 15.0), Sense::hover());
+                    let (pv_head, _) = ui.allocate_exact_size(Vec2::new(w, 15.0), Sense::hover());
                     let dot = Pos2::new(pv_head.left() + 5.0, pv_head.center().y);
                     p.circle_filled(dot, 5.5, rgb_alpha(pal.primary, 26));
                     p.circle_filled(dot, 3.0, pal.primary);
@@ -1266,7 +1246,10 @@ pub(crate) fn show_callout_picker(
                         None,
                     );
                     p.galley(
-                        Pos2::new(pv_head.left() + 14.0, pv_head.center().y - pv_g.size().y * 0.5),
+                        Pos2::new(
+                            pv_head.left() + 14.0,
+                            pv_head.center().y - pv_g.size().y * 0.5,
+                        ),
                         pv_g,
                         pal.ink_soft,
                     );
@@ -1361,29 +1344,14 @@ pub(crate) fn show_callout_picker(
 
                     // 标题 label 行 + 恢复默认（行高 22）
                     let (l1, _) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::hover());
-                    let lab1 = layout_text(
-                        &p,
-                        "标题",
-                        bold(11.5),
-                        pal.ink_soft,
-                        0.15,
-                        None,
-                        None,
-                    );
+                    let lab1 = layout_text(&p, "标题", bold(11.5), pal.ink_soft, 0.15, None, None);
                     p.galley(
                         Pos2::new(l1.left() + 2.0, l1.center().y - lab1.size().y * 0.5),
                         lab1,
                         pal.ink_soft,
                     );
-                    let reset_txt = layout_text(
-                        &p,
-                        "恢复默认",
-                        bold(10.0),
-                        pal.muted,
-                        0.0,
-                        None,
-                        None,
-                    );
+                    let reset_txt =
+                        layout_text(&p, "恢复默认", bold(10.0), pal.muted, 0.0, None, None);
                     let reset_w = 11.0 + 4.0 + reset_txt.size().x + 14.0;
                     let reset_rect = Rect::from_min_size(
                         Pos2::new(l1.right() - reset_w, l1.top()),
@@ -1393,7 +1361,11 @@ pub(crate) fn show_callout_picker(
                         .interact(
                             reset_rect,
                             Id::unique("callout_picker_reset"),
-                            if closing { Sense::hover() } else { Sense::click() },
+                            if closing {
+                                Sense::hover()
+                            } else {
+                                Sense::click()
+                            },
                         )
                         .on_hover_cursor(CursorIcon::PointingHand);
                     let rhov = ctx.animate_bool_with_time(
@@ -1405,13 +1377,7 @@ pub(crate) fn show_callout_picker(
                         ctx.request_repaint();
                     }
                     paint_crisp_rounded_fill(&p, reset_rect, 6, with_alpha(pal.card, rhov));
-                    paint_crisp_rounded_stroke(
-                        &p,
-                        reset_rect,
-                        6,
-                        1.0,
-                        with_alpha(pal.line, rhov),
-                    );
+                    paint_crisp_rounded_stroke(&p, reset_rect, 6, 1.0, with_alpha(pal.line, rhov));
                     let rfg = mix(pal.muted, pal.primary, rhov);
                     paint_reset_icon(
                         &p,
@@ -1482,15 +1448,8 @@ pub(crate) fn show_callout_picker(
 
                     // 正文 label 行
                     let (l2, _) = ui.allocate_exact_size(Vec2::new(w, 15.0), Sense::hover());
-                    let lab2 = layout_text(
-                        &p,
-                        "正文内容",
-                        bold(11.5),
-                        pal.ink_soft,
-                        0.15,
-                        None,
-                        None,
-                    );
+                    let lab2 =
+                        layout_text(&p, "正文内容", bold(11.5), pal.ink_soft, 0.15, None, None);
                     p.galley(
                         Pos2::new(l2.left() + 2.0, l2.center().y - lab2.size().y * 0.5),
                         lab2,
@@ -1519,8 +1478,7 @@ pub(crate) fn show_callout_picker(
                     ui.add_space(5.0);
 
                     // 正文 textarea：可见区域 73 高，内部滚动
-                    let (ta_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(w, 73.0), Sense::hover());
+                    let (ta_rect, _) = ui.allocate_exact_size(Vec2::new(w, 73.0), Sense::hover());
                     paint_crisp_rounded_fill(&p, ta_rect, 11, pal.hover_bg);
                     paint_crisp_rounded_stroke(&p, ta_rect, 11, 1.0, pal.card_border);
                     let body_id = Id::unique(BODY_ID);
@@ -1602,25 +1560,24 @@ pub(crate) fn show_callout_picker(
 
             // 主按钮：插入提示块
             let ptext = "插入提示块";
-            let pg = layout_text(
-                &p,
-                ptext,
-                bold(12.5),
-                Color32::WHITE,
-                0.0,
-                None,
-                None,
-            );
+            let pg = layout_text(&p, ptext, bold(12.5), Color32::WHITE, 0.0, None, None);
             let primary_w = 19.0 * 2.0 + 14.0 + 7.0 + pg.size().x;
             let primary_rect = Rect::from_min_size(
-                Pos2::new(card_rect.right() - MAIN_PAD_X - primary_w, footer_rect.top() + 14.0),
+                Pos2::new(
+                    card_rect.right() - MAIN_PAD_X - primary_w,
+                    footer_rect.top() + 14.0,
+                ),
                 Vec2::new(primary_w, 38.0),
             );
             let presp = ui
                 .interact(
                     primary_rect,
                     Id::unique("callout_picker_insert"),
-                    if closing { Sense::hover() } else { Sense::click() },
+                    if closing {
+                        Sense::hover()
+                    } else {
+                        Sense::click()
+                    },
                 )
                 .on_hover_cursor(CursorIcon::PointingHand);
             let phov = ctx.animate_bool_with_time(
@@ -1635,7 +1592,11 @@ pub(crate) fn show_callout_picker(
             if !closing && presp.clicked() {
                 commit_clicked = true;
             }
-            let pdy = if phov > 0.0 && !pactive { -1.0 * phov } else { 0.0 };
+            let pdy = if phov > 0.0 && !pactive {
+                -1.0 * phov
+            } else {
+                0.0
+            };
             let pscale = if pactive { 0.97 } else { 1.0 };
             let pdraw = Rect::from_center_size(
                 Pos2::new(primary_rect.center().x, primary_rect.center().y + pdy),
@@ -1671,25 +1632,24 @@ pub(crate) fn show_callout_picker(
 
             // 次按钮：取消
             let ctext = "取消";
-            let cg = layout_text(
-                &p,
-                ctext,
-                bold(12.5),
-                pal.ink_soft,
-                0.0,
-                None,
-                None,
-            );
+            let cg = layout_text(&p, ctext, bold(12.5), pal.ink_soft, 0.0, None, None);
             let cancel_w = 17.0 * 2.0 + cg.size().x;
             let cancel_rect = Rect::from_min_size(
-                Pos2::new(primary_rect.left() - 10.0 - cancel_w, footer_rect.top() + 14.0),
+                Pos2::new(
+                    primary_rect.left() - 10.0 - cancel_w,
+                    footer_rect.top() + 14.0,
+                ),
                 Vec2::new(cancel_w, 38.0),
             );
             let cresp = ui
                 .interact(
                     cancel_rect,
                     Id::unique("callout_picker_cancel"),
-                    if closing { Sense::hover() } else { Sense::click() },
+                    if closing {
+                        Sense::hover()
+                    } else {
+                        Sense::click()
+                    },
                 )
                 .on_hover_cursor(CursorIcon::PointingHand);
             let chov2 = ctx.animate_bool_with_time(
@@ -1704,14 +1664,25 @@ pub(crate) fn show_callout_picker(
             if !closing && cresp.clicked() {
                 close_clicked = true;
             }
-            let cdy = if chov2 > 0.0 && !cactive { -1.0 * chov2 } else { 0.0 };
+            let cdy = if chov2 > 0.0 && !cactive {
+                -1.0 * chov2
+            } else {
+                0.0
+            };
             let cscale = if cactive { 0.97 } else { 1.0 };
             let cdraw = Rect::from_center_size(
                 Pos2::new(cancel_rect.center().x, cancel_rect.center().y + cdy),
                 cancel_rect.size() * cscale,
             );
             if chov2 > 0.01 {
-                paint_soft_shadow(&p, cdraw, 11, rgb_alpha(pal.glow, (pal.glow.a() as f32 * chov2) as u8), 6.0, 16.0);
+                paint_soft_shadow(
+                    &p,
+                    cdraw,
+                    11,
+                    rgb_alpha(pal.glow, (pal.glow.a() as f32 * chov2) as u8),
+                    6.0,
+                    16.0,
+                );
             }
             paint_crisp_rounded_fill(&p, cdraw, 11, pal.hover_bg);
             paint_crisp_rounded_stroke(
@@ -1805,8 +1776,16 @@ pub(crate) fn show_callout_picker(
             let meta = &META[st.kind];
             let t = title_val.trim();
             let b = body_val.trim();
-            let title = if t.is_empty() { meta.short.to_string() } else { t.to_string() };
-            let body = if b.is_empty() { meta.body.to_string() } else { b.to_string() };
+            let title = if t.is_empty() {
+                meta.short.to_string()
+            } else {
+                t.to_string()
+            };
+            let body = if b.is_empty() {
+                meta.body.to_string()
+            } else {
+                b.to_string()
+            };
             ctx.data_mut(|d| d.insert_temp(Id::unique(LAST_KIND_ID), st.kind));
             st.pending = Some((st.kind, title, body));
             st.emitted = false;

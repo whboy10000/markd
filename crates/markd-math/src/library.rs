@@ -96,7 +96,6 @@ pub type CommonFormula = FormulaTemplate;
 /// 小学常用公式（网页模板 + 项目保留项）。
 
 pub static PRIMARY_FORMULAS: [FormulaTemplate; 17] = [
-
     FormulaTemplate {
         id: "circle",
         stage: FormulaStage::Primary,
@@ -255,7 +254,6 @@ pub static PRIMARY_FORMULAS: [FormulaTemplate; 17] = [
 /// 初中常用公式（网页模板 + 项目保留项）。
 
 pub static MIDDLE_FORMULAS: [FormulaTemplate; 19] = [
-
     FormulaTemplate {
         id: "quadratic",
         stage: FormulaStage::Middle,
@@ -432,7 +430,6 @@ pub static MIDDLE_FORMULAS: [FormulaTemplate; 19] = [
 /// 高中常用公式（网页模板 + 项目保留项）。
 
 pub static HIGH_SCHOOL_FORMULAS: [FormulaTemplate; 20] = [
-
     FormulaTemplate {
         id: "sine-law",
         stage: FormulaStage::HighSchool,
@@ -618,7 +615,6 @@ pub static HIGH_SCHOOL_FORMULAS: [FormulaTemplate; 20] = [
 /// 大学常用公式（网页模板 + 项目保留项）。
 
 pub static UNIVERSITY_FORMULAS: [FormulaTemplate; 30] = [
-
     FormulaTemplate {
         id: "newton-leibniz",
         stage: FormulaStage::University,
@@ -894,7 +890,6 @@ pub static UNIVERSITY_FORMULAS: [FormulaTemplate; 30] = [
 /// 研究生常用公式（网页模板 + 项目保留项）。
 
 pub static GRADUATE_FORMULAS: [FormulaTemplate; 20] = [
-
     FormulaTemplate {
         id: "gauss-int",
         stage: FormulaStage::Graduate,
@@ -1080,7 +1075,6 @@ pub static GRADUATE_FORMULAS: [FormulaTemplate; 20] = [
 /// 博士常用公式（网页模板 + 项目保留项）。
 
 pub static DOCTORAL_FORMULAS: [FormulaTemplate; 19] = [
-
     FormulaTemplate {
         id: "einstein",
         stage: FormulaStage::Doctoral,
@@ -1301,10 +1295,20 @@ mod tests {
     #[test]
     fn merged_library_keeps_web_and_project_templates() {
         assert_eq!(TOTAL_FORMULA_TEMPLATES, 125);
-        let total: usize = FormulaStage::ALL.iter().map(|s| common_formulas(*s).len()).sum();
+        let total: usize = FormulaStage::ALL
+            .iter()
+            .map(|s| common_formulas(*s).len())
+            .sum();
         assert_eq!(total, TOTAL_FORMULA_TEMPLATES);
         // 参考页模板必须全部保留。
-        for id in ["circle", "pythagoras", "sine-law", "euler", "fourier", "einstein"] {
+        for id in [
+            "circle",
+            "pythagoras",
+            "sine-law",
+            "euler",
+            "fourier",
+            "einstein",
+        ] {
             assert!(
                 FormulaStage::ALL
                     .iter()
@@ -1313,7 +1317,14 @@ mod tests {
             );
         }
         // 项目原有、参考页没有的模板也要保留。
-        for name in ["长方形面积", "欧姆定律", "双曲线标准方程", "格林公式", "拉普拉斯变换", "霍金温度"] {
+        for name in [
+            "长方形面积",
+            "欧姆定律",
+            "双曲线标准方程",
+            "格林公式",
+            "拉普拉斯变换",
+            "霍金温度",
+        ] {
             assert!(
                 FormulaStage::ALL
                     .iter()
@@ -1329,15 +1340,35 @@ mod tests {
         let mut all_ids = std::collections::HashSet::new();
         for stage in FormulaStage::ALL {
             let list = common_formulas(stage);
-            assert!(list.len() >= 10, "{} 的常用公式太少：{}", stage.label(), list.len());
+            assert!(
+                list.len() >= 10,
+                "{} 的常用公式太少：{}",
+                stage.label(),
+                list.len()
+            );
             let mut names = std::collections::HashSet::new();
             for item in list {
                 assert!(!item.name.trim().is_empty(), "{} 有空公式名", stage.label());
                 assert!(!item.tex.trim().is_empty(), "{} 为空", item.name);
-                assert!(names.insert(item.name), "{} 里公式名重复：{}", stage.label(), item.name);
+                assert!(
+                    names.insert(item.name),
+                    "{} 里公式名重复：{}",
+                    stage.label(),
+                    item.name
+                );
                 assert!(all_ids.insert(item.id), "模板 id 重复：{}", item.id);
-                assert!(stage.topics().contains(&item.topic), "{} 的主题「{}」不在分类表中", stage.label(), item.topic);
-                assert!(all_tex.insert(item.tex), "跨学段出现重复公式源码：{}（{}）", item.name, item.tex);
+                assert!(
+                    stage.topics().contains(&item.topic),
+                    "{} 的主题「{}」不在分类表中",
+                    stage.label(),
+                    item.topic
+                );
+                assert!(
+                    all_tex.insert(item.tex),
+                    "跨学段出现重复公式源码：{}（{}）",
+                    item.name,
+                    item.tex
+                );
             }
         }
     }
@@ -1347,10 +1378,24 @@ mod tests {
         for stage in FormulaStage::ALL {
             for item in common_formulas(stage) {
                 let rendered = render_formula(item.tex, 14.5, MathDisplay::Display);
-                assert!(rendered.is_some(), "{} / {} 无法解析或渲染：{}", stage.label(), item.name, item.tex);
+                assert!(
+                    rendered.is_some(),
+                    "{} / {} 无法解析或渲染：{}",
+                    stage.label(),
+                    item.name,
+                    item.tex
+                );
                 let r = rendered.unwrap();
-                assert!(r.size.x.is_finite() && r.size.y.is_finite() && r.size.x > 0.0 && r.size.y > 0.0,
-                    "{} / {} 排版尺寸异常：{:?}", stage.label(), item.name, r.size);
+                assert!(
+                    r.size.x.is_finite()
+                        && r.size.y.is_finite()
+                        && r.size.x > 0.0
+                        && r.size.y > 0.0,
+                    "{} / {} 排版尺寸异常：{:?}",
+                    stage.label(),
+                    item.name,
+                    r.size
+                );
             }
         }
     }

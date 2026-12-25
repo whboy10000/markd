@@ -67,8 +67,6 @@ pub enum Command {
     /// 硬换行：普通段落插入真实换行（编辑态即可见），标题 / 引用 / 列表 / 表格
     /// 因块级语法限制插入 `<br>` 标签。两种写法导出 HTML 都是 `<br/>`。
     LineBreak,
-    /// 内嵌 HTML：弹窗里粘贴 `<span>` / `<div>` / `<hr>` / `<br>` 片段，插进文档。
-    HtmlEmbed,
     CodeBlock,
     /// 代码组：同一个代码区用 Tab 切换多种语言。
     CodeGroup,
@@ -188,7 +186,6 @@ impl Command {
             Command::Comment => "插入批注…",
             Command::Code => "行内代码",
             Command::LineBreak => "换行",
-            Command::HtmlEmbed => "插入 HTML 内嵌（颜色/提示框/分割线）",
             Command::CodeBlock => "代码块",
             Command::CodeGroup => "代码组（多语言 Tab）",
             Command::Link => "插入链接",
@@ -292,7 +289,6 @@ impl Command {
             Command::ClearFormat,
             Command::Code,
             Command::LineBreak,
-            Command::HtmlEmbed,
             Command::CodeBlock,
             Command::CodeGroup,
             Command::Link,

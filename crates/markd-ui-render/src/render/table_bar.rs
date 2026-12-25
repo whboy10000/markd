@@ -98,11 +98,7 @@ pub fn set_table_rows_expanded(ctx: &egui::Context, idx: usize, expanded: bool) 
 
 /// 当前这张表实际要渲染多少数据行（不含表头）。
 /// 未开启「长表格折叠」、行数没超过阈值、或用户点了「展开全部」时返回全部行。
-pub fn table_visible_data_rows(
-    ctx: &egui::Context,
-    idx: usize,
-    total_rows: usize,
-) -> usize {
+pub fn table_visible_data_rows(ctx: &egui::Context, idx: usize, total_rows: usize) -> usize {
     let cfg = table_display(ctx);
     if !cfg.partial_display || total_rows <= cfg.partial_rows || table_rows_expanded(ctx, idx) {
         total_rows
@@ -161,12 +157,11 @@ pub fn table_column_widths_weighted(
                 if line.is_empty() {
                     continue;
                 }
-                let w = ui
-                    .fonts_mut(|f| {
-                        f.layout_no_wrap(line.to_owned(), font.clone(), Color32::PLACEHOLDER)
-                            .size()
-                            .x
-                    });
+                let w = ui.fonts_mut(|f| {
+                    f.layout_no_wrap(line.to_owned(), font.clone(), Color32::PLACEHOLDER)
+                        .size()
+                        .x
+                });
                 max_line = max_line.max(w);
             }
             desired[ci] = desired[ci].max(max_line);
@@ -184,10 +179,7 @@ pub fn table_column_widths_weighted(
     }
     if sum <= avail {
         let extra = avail - sum;
-        wanted
-            .iter()
-            .map(|w| w + extra * (w / sum))
-            .collect()
+        wanted.iter().map(|w| w + extra * (w / sum)).collect()
     } else {
         let room = (avail - min_w * cols as f32).max(0.0);
         let weights: Vec<f32> = wanted.iter().map(|w| (w - min_w).max(0.0)).collect();
@@ -195,10 +187,7 @@ pub fn table_column_widths_weighted(
         if wsum <= 0.0 {
             vec![equal; cols]
         } else {
-            weights
-                .iter()
-                .map(|w| min_w + room * (w / wsum))
-                .collect()
+            weights.iter().map(|w| min_w + room * (w / wsum)).collect()
         }
     }
 }
@@ -286,8 +275,7 @@ fn resize_adjacent_columns(start: &[f32], boundary: usize, delta: f32) -> Vec<f3
 /// 取当前帧的列宽：若正在拖拽某条分隔线，按本帧指针位置实时重算相邻两列宽度；
 /// 否则使用调用方传入的基准列宽（智能列宽或已保存权重）。
 pub fn table_col_drag_widths(ctx: &egui::Context, idx: usize, base: &[f32]) -> Vec<f32> {
-    let Some(mut drag) = ctx.data(|d| d.get_temp::<TableColDrag>(table_col_drag_id(idx)))
-    else {
+    let Some(mut drag) = ctx.data(|d| d.get_temp::<TableColDrag>(table_col_drag_id(idx))) else {
         return base.to_vec();
     };
     if drag.start.len() != base.len() || drag.boundary + 1 >= base.len() {
@@ -405,10 +393,7 @@ pub fn table_column_resize_ui(
             let p = ui.painter();
             let glow_a = if dragging { 0.18 } else { 0.10 };
             p.rect_filled(
-                Rect::from_min_max(
-                    Pos2::new(x - 3.5, top),
-                    Pos2::new(x + 3.5, bottom),
-                ),
+                Rect::from_min_max(Pos2::new(x - 3.5, top), Pos2::new(x + 3.5, bottom)),
                 3.5,
                 pal.alpha(pal.primary, glow_a),
             );
@@ -418,10 +403,8 @@ pub fn table_column_resize_ui(
                 pal.alpha(pal.primary, if dragging { 1.0 } else { 0.78 }),
             );
             // 表头中间加一个小握把，让「这里能拖」更直观。
-            let knob = Rect::from_center_size(
-                Pos2::new(x, cell_rect.center().y),
-                Vec2::new(4.0, 18.0),
-            );
+            let knob =
+                Rect::from_center_size(Pos2::new(x, cell_rect.center().y), Vec2::new(4.0, 18.0));
             p.rect_filled(knob, 2.0, pal.primary);
         }
         if resp.drag_stopped() {
@@ -429,8 +412,7 @@ pub fn table_column_resize_ui(
                 && state.boundary == ci
             {
                 if let Some(px) = pointer_x {
-                    state.widths =
-                        resize_adjacent_columns(&state.start, ci, px - state.press_x);
+                    state.widths = resize_adjacent_columns(&state.start, ci, px - state.press_x);
                 }
                 ctx.data_mut(|d| d.remove::<TableColDrag>(id));
                 out.commit = Some(state.widths);
@@ -571,7 +553,8 @@ pub fn paint_table_sticky_header(
     let mut x = sticky_rect.left();
     let mut galleys = Vec::with_capacity(col_widths.len());
     for (ci, w) in col_widths.iter().enumerate() {
-        let cell_rect = Rect::from_min_size(Pos2::new(x, clip_top), Vec2::new(*w, sticky_rect.height()));
+        let cell_rect =
+            Rect::from_min_size(Pos2::new(x, clip_top), Vec2::new(*w, sticky_rect.height()));
         let active_col = active_cell.map(|(_, c)| c) == Some(ci);
         let active_here = active_cell == Some((0, ci));
         let fill = table_cell_fill(pal, true, true, 0, active_here, false, active_col);
@@ -625,7 +608,10 @@ pub fn paint_table_sticky_header(
         for w in col_widths.iter().take(col_widths.len().saturating_sub(1)) {
             vx += *w;
             p.line_segment(
-                [Pos2::new(vx, sticky_rect.top()), Pos2::new(vx, sticky_rect.bottom())],
+                [
+                    Pos2::new(vx, sticky_rect.top()),
+                    Pos2::new(vx, sticky_rect.bottom()),
+                ],
                 Stroke::new(1.0, pal.line),
             );
         }
@@ -654,16 +640,18 @@ pub fn table_partial_footer(
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(Id::unique(("table_partial_hover", idx)), resp.hovered(), 0.18);
-    let p = ui.painter();
-    let base = pal.mix(
-        pal.paper,
-        pal.primary,
-        if pal.dark { 0.035 } else { 0.022 },
+    let hover = ui.ctx().animate_bool_with_time(
+        Id::unique(("table_partial_hover", idx)),
+        resp.hovered(),
+        0.18,
     );
-    let fill = pal.mix(base, pal.primary, if pal.dark { 0.09 } else { 0.06 } * hover);
+    let p = ui.painter();
+    let base = pal.mix(pal.paper, pal.primary, if pal.dark { 0.035 } else { 0.022 });
+    let fill = pal.mix(
+        base,
+        pal.primary,
+        if pal.dark { 0.09 } else { 0.06 } * hover,
+    );
     p.rect_filled(rect, 0.0, fill);
     p.line_segment(
         [rect.left_top(), rect.right_top()],
@@ -695,11 +683,17 @@ pub fn table_partial_footer(
     let dir = if expanded { -1.0 } else { 1.0 };
     let stroke = Stroke::new(1.5, color);
     p.line_segment(
-        [Pos2::new(cx - 3.6, cy - 2.2 * dir), Pos2::new(cx, cy + 2.0 * dir)],
+        [
+            Pos2::new(cx - 3.6, cy - 2.2 * dir),
+            Pos2::new(cx, cy + 2.0 * dir),
+        ],
         stroke,
     );
     p.line_segment(
-        [Pos2::new(cx, cy + 2.0 * dir), Pos2::new(cx + 3.6, cy - 2.2 * dir)],
+        [
+            Pos2::new(cx, cy + 2.0 * dir),
+            Pos2::new(cx + 3.6, cy - 2.2 * dir),
+        ],
         stroke,
     );
     resp.clicked()
@@ -1011,11 +1005,7 @@ pub fn table_caption_ui(
     let (area, _) = ui.allocate_exact_size(Vec2::new(avail, total_h), Sense::hover());
     let btn_w = (galley.size().x + 6.0 + 16.0 + 22.0).min(avail);
     let btn_rect = Rect::from_center_size(area.center(), Vec2::new(btn_w, total_h));
-    let resp = ui.interact(
-        area,
-        Id::unique(("table_caption_hit", idx)),
-        Sense::click(),
-    );
+    let resp = ui.interact(area, Id::unique(("table_caption_hit", idx)), Sense::click());
     let hover_pos = ui.input(|i| i.pointer.hover_pos());
     let hovered_btn = hover_pos.is_some_and(|p| btn_rect.contains(p));
     if hovered_btn {
@@ -1028,11 +1018,7 @@ pub fn table_caption_ui(
     );
     let p = ui.painter();
     if amt > 0.01 {
-        p.rect_filled(
-            btn_rect,
-            8.0,
-            pal.alpha(pal.primary, 0.07 * amt),
-        );
+        p.rect_filled(btn_rect, 8.0, pal.alpha(pal.primary, 0.07 * amt));
         p.rect_stroke(
             btn_rect,
             8.0,
@@ -1232,13 +1218,7 @@ struct TableEdgePlusState {
     col_a: f32,
 }
 
-fn paint_edge_plus(
-    p: &egui::Painter,
-    pal: &TablePalette,
-    center: Pos2,
-    alpha: f32,
-    hovered: bool,
-) {
+fn paint_edge_plus(p: &egui::Painter, pal: &TablePalette, center: Pos2, alpha: f32, hovered: bool) {
     let a = alpha.clamp(0.0, 1.0);
     if a <= 0.01 {
         return;
@@ -1312,11 +1292,9 @@ pub fn table_edge_plus_menu(
     let left = actual_header.left();
     let right = actual_header.right();
     let clip = ui.clip_rect();
-    let pointer = ui.ctx().input(|i| {
-        i.pointer
-            .interact_pos()
-            .or_else(|| i.pointer.hover_pos())
-    });
+    let pointer = ui
+        .ctx()
+        .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
 
     let mut target_row: Option<usize> = None;
     let mut target_col: Option<usize> = None;
@@ -1363,10 +1341,7 @@ pub fn table_edge_plus_menu(
         st.col = None;
         st.col_a = 0.0;
     }
-    let dt = ui
-        .ctx()
-        .input(|i| i.stable_dt)
-        .clamp(0.001, 0.05);
+    let dt = ui.ctx().input(|i| i.stable_dt).clamp(0.001, 0.05);
     let k = 1.0 - (-dt / 0.055).exp();
     let mut animating = false;
     for (a, on) in [
@@ -1409,10 +1384,7 @@ pub fn table_edge_plus_menu(
                 Vec2::new(2.6, (r0.height() - 3.0).max(2.0)),
             );
             p.rect_filled(guide, 1.3, pal.alpha(pal.primary, 0.55 * a));
-            let center = Pos2::new(
-                (r0.left() - 19.0).max(clip.left() + 11.0),
-                r0.center().y,
-            );
+            let center = Pos2::new((r0.left() - 19.0).max(clip.left() + 11.0), r0.center().y);
             let btn_rect = Rect::from_center_size(center, Vec2::splat(22.0));
             let resp = ui.interact(
                 btn_rect,
@@ -1581,20 +1553,14 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         let pad = 3.0;
         let sep_x = box_rect.left() + pad + (OP_BOX_W - pad * 2.0 - 1.0) / 2.0 + 0.5;
         p.line_segment(
-            [
-                Pos2::new(sep_x, cy - 6.5),
-                Pos2::new(sep_x, cy + 6.5),
-            ],
+            [Pos2::new(sep_x, cy - 6.5), Pos2::new(sep_x, cy + 6.5)],
             Stroke::new(1.0, pal.pill_line),
         );
         let btn_w = (OP_BOX_W - pad * 2.0 - 1.0) / 2.0;
         let mut clicked = [false; 2];
         for i in 0..2 {
             let rect = Rect::from_min_size(
-                Pos2::new(
-                    box_rect.left() + pad + i as f32 * (btn_w + 1.0),
-                    cy - 12.0,
-                ),
+                Pos2::new(box_rect.left() + pad + i as f32 * (btn_w + 1.0), cy - 12.0),
                 Vec2::new(btn_w, 24.0),
             );
             let id = Id::unique(("tbl_bar_op", params.idx, key, i));
@@ -1626,10 +1592,7 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
             );
             let g = p.layout_job(job);
             p.galley(
-                Pos2::new(
-                    rect.center().x - g.size().x / 2.0,
-                    cy - g.size().y / 2.0,
-                ),
+                Pos2::new(rect.center().x - g.size().x / 2.0, cy - g.size().y / 2.0),
                 g,
                 pal.ink_soft,
             );
@@ -1833,7 +1796,10 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
     );
     let cap_g = p.layout_no_wrap("标题".to_owned(), copy_font.clone(), cap_color);
     p.galley(
-        Pos2::new(cap_rect.left() + 8.0 + 13.0 + 4.0, cy - cap_g.size().y / 2.0),
+        Pos2::new(
+            cap_rect.left() + 8.0 + 13.0 + 4.0,
+            cy - cap_g.size().y / 2.0,
+        ),
         cap_g,
         cap_color,
     );
@@ -2206,15 +2172,7 @@ fn table_settings_pop(
                         },
                     );
                     let cp = ui.painter();
-                    cp.rect_filled(
-                        rect,
-                        9.0,
-                        if hov {
-                            pal.primary_soft
-                        } else {
-                            pal.pill
-                        },
-                    );
+                    cp.rect_filled(rect, 9.0, if hov { pal.primary_soft } else { pal.pill });
                     cp.rect_stroke(
                         rect,
                         9.0,
@@ -2352,10 +2310,7 @@ mod tests {
                 vec!["1".to_string(), "x".to_string()],
             ];
             let smart = table_column_widths(ui, &theme, 2, 800.0, true, &rows);
-            assert!(
-                smart[1] > smart[0] + 80.0,
-                "长内容列应明显更宽: {smart:?}"
-            );
+            assert!(smart[1] > smart[0] + 80.0, "长内容列应明显更宽: {smart:?}");
             let sum: f32 = smart.iter().sum();
             assert!((sum - 800.0).abs() < 1.0, "列宽总和应铺满可用宽度: {sum}");
             let equal = table_column_widths(ui, &theme, 2, 800.0, false, &rows);
@@ -2372,17 +2327,16 @@ mod tests {
                 vec!["1".to_string(), "2".to_string()],
             ];
             let weights = [6.0f32, 3.0];
-            let widths = table_column_widths_weighted(
-                ui,
-                &theme,
-                2,
-                900.0,
-                true,
-                &rows,
-                Some(&weights),
+            let widths =
+                table_column_widths_weighted(ui, &theme, 2, 900.0, true, &rows, Some(&weights));
+            assert!(
+                (widths[0] - 600.0).abs() < 1.0,
+                "第一列应占 2/3：{widths:?}"
             );
-            assert!((widths[0] - 600.0).abs() < 1.0, "第一列应占 2/3：{widths:?}");
-            assert!((widths[1] - 300.0).abs() < 1.0, "第二列应占 1/3：{widths:?}");
+            assert!(
+                (widths[1] - 300.0).abs() < 1.0,
+                "第二列应占 1/3：{widths:?}"
+            );
             assert!(
                 (widths.iter().sum::<f32>() - 900.0).abs() < 0.5,
                 "总宽应铺满：{widths:?}"
@@ -2463,14 +2417,7 @@ mod tests {
                 |root| {
                     egui::CentralPanel::default().show(root, |ui| {
                         let pal = table_palette(&theme);
-                        clicked = table_edge_plus_menu(
-                            ui,
-                            &theme,
-                            &pal,
-                            9,
-                            &row_rects,
-                            None,
-                        );
+                        clicked = table_edge_plus_menu(ui, &theme, &pal, 9, &row_rects, None);
                     });
                 },
             );

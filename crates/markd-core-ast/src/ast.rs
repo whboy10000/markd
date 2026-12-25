@@ -23,6 +23,12 @@ pub enum Inline {
     /// 下标：`<sub>…</sub>`（选区快捷栏「下标」写入）。
     Sub(Vec<Inline>),
     Code(String),
+    /// 带样式的行内代码芯片：源码为 `<code class="ic-chip" data-ic-preset="…">文字</code>`。
+    /// 预设与自定义样式保存在 [`crate::inline_code::InlineCodeStyle`] 里。
+    CodeChip {
+        text: String,
+        style: crate::inline_code::InlineCodeStyle,
+    },
     Link {
         label: Vec<Inline>,
         url: String,
@@ -598,9 +604,9 @@ impl Block {
             return self.plain_from_source();
         }
         match self {
-            Block::Div { tag, source, .. } if is_figure_tag(tag) => {
-                figure_info(source.as_str()).map(|f| figure_plain_text(&f)).unwrap_or_default()
-            }
+            Block::Div { tag, source, .. } if is_figure_tag(tag) => figure_info(source.as_str())
+                .map(|f| figure_plain_text(&f))
+                .unwrap_or_default(),
             Block::Heading { content, .. }
             | Block::Paragraph { content, .. }
             | Block::Div { content, .. }
@@ -614,7 +620,12 @@ impl Block {
                 .collect::<Vec<_>>()
                 .join("\n\n"),
             Block::Math { tex, .. } => tex.clone(),
-            Block::Table { caption, head, rows, .. } => {
+            Block::Table {
+                caption,
+                head,
+                rows,
+                ..
+            } => {
                 let mut parts: Vec<String> = Vec::new();
                 if !caption.is_empty() {
                     parts.push(caption.clone());
@@ -702,7 +713,12 @@ impl Block {
             Block::ListItem { item, .. } => {
                 inline_code_ranges_with(&item.content, &mut cursor, &mut out)
             }
-            Block::Table { caption, head, rows, .. } => {
+            Block::Table {
+                caption,
+                head,
+                rows,
+                ..
+            } => {
                 if !caption.is_empty() {
                     cursor += caption.chars().count() + 1;
                 }
@@ -961,24 +977,105 @@ impl Block {
 /// 下标是这段文本自身的字符下标（不是剥离标记后的 plain 下标）。
 /// 选中文字快捷栏用它判断编辑态缓冲区里是否选中了行内代码。
 pub fn inline_code_ranges_in_source(src: &str) -> Vec<(usize, usize)> {
+    inline_code_spans_in_source(src)
+        .into_iter()
+        .map(|(start, end, _)| (start, end))
+        .collect()
+}
+
+/// 编辑态缓冲区里每段行内代码（反引号或 `<code class="ic-chip">`）的完整区间：
+/// `(外层起, 正文起, 正文止, 外层止, 样式)`；下标都是字符下标。
+pub fn inline_code_full_spans_in_source(
+    src: &str,
+) -> Vec<(usize, usize, usize, usize, crate::inline_code::InlineCodeStyle)> {
+    let chars: Vec<char> = src.chars().collect();
     let mut out = Vec::new();
-    let bytes = src.as_bytes();
     let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'`'
-            && let Some((inner, inner_off, end)) = backtick_code_span(src, i)
+    while i < chars.len() {
+        if chars[i] == '<'
+            && let Some((style, inner, next)) = crate::inline_code::chip_tag_chars(&chars, i)
         {
+            let open_end = i
+                + chars[i..next]
+                    .iter()
+                    .position(|&c| c == '>')
+                    .map(|p| p + 1)
+                    .unwrap_or(0);
             let n = inner.chars().count();
             if n > 0 {
-                let start = src[..i + inner_off].chars().count();
-                out.push((start, start + n));
+                out.push((i, open_end, open_end + n, next, style));
             }
-            i = end;
+            i = next;
             continue;
+        }
+        if chars[i] == '`' {
+            let mut n = 1usize;
+            while i + n < chars.len() && chars[i + n] == '`' {
+                n += 1;
+            }
+            let mut j = i + n;
+            let mut found = None;
+            while j < chars.len() {
+                if chars[j] == '`' {
+                    let rs = j;
+                    let mut k = j;
+                    while k < chars.len() && chars[k] == '`' {
+                        k += 1;
+                    }
+                    if k - rs == n {
+                        found = Some((rs, k));
+                        break;
+                    }
+                    j = k;
+                } else {
+                    j += 1;
+                }
+            }
+            if let Some((rs, k)) = found {
+                let mut inner_start = i + n;
+                let mut inner_end = rs;
+                if n > 1
+                    && inner_end > inner_start + 1
+                    && chars[inner_start] == ' '
+                    && chars[inner_end - 1] == ' '
+                    && chars[inner_start..inner_end].iter().any(|&x| x != ' ')
+                {
+                    inner_start += 1;
+                    inner_end -= 1;
+                }
+                if inner_end > inner_start {
+                    out.push((
+                        i,
+                        inner_start,
+                        inner_end,
+                        k,
+                        crate::inline_code::InlineCodeStyle::Legacy,
+                    ));
+                }
+                i = k;
+                continue;
+            }
         }
         i += 1;
     }
     out
+}
+
+/// 编辑态缓冲区里每段行内代码（反引号或 `<code class="ic-chip">`）的
+/// `(可见正文起始字符, 结束字符, 样式)`；字符下标基于传入的原始源码缓冲。
+pub fn inline_code_spans_in_source(src: &str) -> Vec<(usize, usize, crate::inline_code::InlineCodeStyle)> {
+    inline_code_full_spans_in_source(src)
+        .into_iter()
+        .map(|(_, a, b, _, style)| (a, b, style))
+        .collect()
+}
+
+/// 编辑态 `inline_code_bg_shapes_styled` 用的样式列表：顺序与源码里出现的行内代码一致。
+pub fn inline_code_styles_in_source(src: &str) -> Vec<crate::inline_code::InlineCodeStyle> {
+    inline_code_spans_in_source(src)
+        .into_iter()
+        .map(|(_, _, style)| style)
+        .collect()
 }
 
 /// 把一段行内 Markdown 的 plain 文本长度推进 `cursor`，并把其中行内代码的
@@ -995,10 +1092,7 @@ fn inline_code_ranges_in_plain(body: &str, cursor: &mut usize, out: &mut Vec<(us
                 let start_b = i + inner_off;
                 let end_b = start_b + inner.len();
                 let start = offsets.iter().position(|&off| off >= start_b);
-                let end = offsets
-                    .iter()
-                    .rposition(|&off| off < end_b)
-                    .map(|p| p + 1);
+                let end = offsets.iter().rposition(|&off| off < end_b).map(|p| p + 1);
                 if let (Some(s), Some(e)) = (start, end)
                     && e > s
                 {
@@ -1008,20 +1102,31 @@ fn inline_code_ranges_in_plain(body: &str, cursor: &mut usize, out: &mut Vec<(us
             i = end;
             continue;
         }
+        if bytes[i] == b'<'
+            && let Some((_style, inner, next)) = crate::inline_code::chip_tag_bytes(body, i)
+        {
+            if !inner.is_empty() {
+                let start = offsets.iter().position(|&off| off >= inner.start);
+                let end = offsets.iter().rposition(|&off| off < inner.end).map(|p| p + 1);
+                if let (Some(s), Some(e)) = (start, end)
+                    && e > s
+                {
+                    out.push((*cursor + s, *cursor + e));
+                }
+            }
+            i = next;
+            continue;
+        }
         i += 1;
     }
     *cursor += plain.chars().count();
 }
 
-fn inline_code_ranges_with(
-    inlines: &[Inline],
-    cursor: &mut usize,
-    out: &mut Vec<(usize, usize)>,
-) {
+fn inline_code_ranges_with(inlines: &[Inline], cursor: &mut usize, out: &mut Vec<(usize, usize)>) {
     for inline in inlines {
         match inline {
             Inline::Text(t) | Inline::Math(t) => *cursor += t.chars().count(),
-            Inline::Code(t) => {
+            Inline::Code(t) | Inline::CodeChip { text: t, .. } => {
                 let n = t.chars().count();
                 out.push((*cursor, *cursor + n));
                 *cursor += n;
@@ -1044,6 +1149,34 @@ fn inline_code_ranges_with(
     }
 }
 
+/// 按遍历顺序收集行内树里每段行内代码的样式（与 `inline_code_ranges_with` 同序）。
+pub fn inline_code_styles(inlines: &[Inline]) -> Vec<crate::inline_code::InlineCodeStyle> {
+    fn walk(
+        inlines: &[Inline],
+        out: &mut Vec<crate::inline_code::InlineCodeStyle>,
+    ) {
+        for inline in inlines {
+            match inline {
+                Inline::Code(_) => out.push(crate::inline_code::InlineCodeStyle::default()),
+                Inline::CodeChip { style, .. } => out.push(style.clone()),
+                Inline::Strong(v)
+                | Inline::Emph(v)
+                | Inline::Strike(v)
+                | Inline::Highlight(v)
+                | Inline::Sup(v)
+                | Inline::Sub(v)
+                | Inline::Link { label: v, .. }
+                | Inline::Span { content: v, .. } => walk(v, out),
+                Inline::Underline { content, .. } => walk(content, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(inlines, &mut out);
+    out
+}
+
 pub fn inline_plain(inlines: &[Inline]) -> String {
     inline_plain_with(inlines, " ", false)
 }
@@ -1059,7 +1192,10 @@ fn inline_plain_with(inlines: &[Inline], brk: &str, keep_span: bool) -> String {
     let mut s = String::new();
     for i in inlines {
         match i {
-            Inline::Text(t) | Inline::Code(t) | Inline::Math(t) => s.push_str(t),
+            Inline::Text(t)
+            | Inline::Code(t)
+            | Inline::CodeChip { text: t, .. }
+            | Inline::Math(t) => s.push_str(t),
             Inline::Wiki(t) => {
                 s.push('#');
                 s.push_str(wiki_content(t));
@@ -1665,6 +1801,13 @@ fn plain_inline_at<S: PlainSink>(s: &str, base: usize, out: &mut S) {
                 i = next;
                 continue;
             }
+            // <code class="ic-chip" …>…</code>：标签不进纯文本，正文原样保留。
+            if let Some((_style, inner, next)) = crate::inline_code::chip_tag_bytes(s, i) {
+                let start = inner.start;
+                out.push_plain_at(&s[inner], base + i + start);
+                i = next;
+                continue;
+            }
             // <span style=…>…</span>：标签不进纯文本，正文继续按行内规则剥离。
             if let Some((_tag, inner, next)) = span_tag_bytes(s, i) {
                 let start = inner.start;
@@ -2156,9 +2299,7 @@ fn parse_html_img_tag(tag: &str) -> Option<(String, String, Option<u32>)> {
                     rest = &after;
                 }
             } else {
-                let end = rest
-                    .find(|c: char| c.is_whitespace())
-                    .unwrap_or(rest.len());
+                let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
                 value = rest[..end].to_string();
                 rest = &rest[end..];
             }
@@ -2282,9 +2423,7 @@ fn parse_inline_slow(s: &str) -> Vec<Inline> {
 
         // 数学公式：`$...$`、`` $`...`$ ``、`^...^`、`\(...\)`、`\[...\]`、`$$...$$`。
         // 必须早于通用反斜杠转义：`\(` 不能被当成「转义左括号」吞掉反斜杠。
-        if (ch == '$'
-            || ch == '^'
-            || (ch == '\\' && matches!(c.get(i + 1), Some('(') | Some('['))))
+        if (ch == '$' || ch == '^' || (ch == '\\' && matches!(c.get(i + 1), Some('(') | Some('['))))
             && let Some(m) = markd_math::scan_inline_math_chars(&c, i)
         {
             flush!();
@@ -2346,6 +2485,16 @@ fn parse_inline_slow(s: &str) -> Vec<Inline> {
                 i = k;
                 continue;
             }
+        }
+        // 带样式的行内代码芯片（行内代码轻弹窗写入的 `<code class="ic-chip" …>`）。
+        // 必须早于通用 `<span>` / 强调解析，正文按纯文本原样保留（与网页 textContent 一致）。
+        if ch == '<'
+            && let Some((style, inner, next)) = crate::inline_code::chip_tag_chars(&c, i)
+        {
+            flush!();
+            out.push(Inline::CodeChip { text: inner, style });
+            i = next;
+            continue;
         }
         if ch == '!' && i + 1 < c.len() && c[i + 1] == '[' {
             if let Some((alt, url, end)) = parse_link(&c, i + 1) {
@@ -2926,10 +3075,7 @@ pub fn table_caption_line(line: &str) -> Option<String> {
     let t = line.trim_start();
     let rest = if let Some(r) = t.strip_prefix(':') {
         r
-    } else if t
-        .get(..6)
-        .is_some_and(|p| p.eq_ignore_ascii_case("table:"))
-    {
+    } else if t.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("table:")) {
         &t[6..]
     } else {
         return None;
@@ -3656,10 +3802,7 @@ fn parse_with_lines(
             }
             if tj + 1 < lines.len() && is_table_start(&lines, tj) {
                 let mut te = tj + 2;
-                while te < lines.len()
-                    && !lines[te].trim().is_empty()
-                    && lines[te].contains('|')
-                {
+                while te < lines.len() && !lines[te].trim().is_empty() && lines[te].contains('|') {
                     te += 1;
                 }
                 let is_live = lines.get(te).is_some_and(|l| is_live_table_meta_line(l));
@@ -3679,10 +3822,7 @@ fn parse_with_lines(
                 j += 1;
             }
             // 标准 GFM 表格后若紧贴 `^ live-table ...`（中间无空行），整块升级为活表。
-            let live_meta = if lines
-                .get(j)
-                .is_some_and(|l| is_live_table_meta_line(l))
-            {
+            let live_meta = if lines.get(j).is_some_and(|l| is_live_table_meta_line(l)) {
                 let m = lines[j].trim().to_string();
                 j += 1;
                 Some(m)

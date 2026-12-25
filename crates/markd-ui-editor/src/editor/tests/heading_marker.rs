@@ -1,5 +1,6 @@
 //! 标题 H1–H6 编辑态行首 `#` 的露出规则：
-//! 只有光标落在标题文字首位（字符下标 0）时，井号才作为左侧浮层出现；
+//! 只有光标落在标题文字首位（字符下标 0）时，井号才出现在光标之后、
+//! 标题文字之前，标题文字整体右移让位，绝不溢出到编辑区左侧；
 //! 点击标题正文其它位置不显示井号，也不允许标题文字发生横向跳动。
 
 use super::*;
@@ -11,9 +12,17 @@ fn text_shape(
     shapes.iter().find_map(|cs| match &cs.shape {
         egui::Shape::Text(t) if t.galley.text() == want => {
             // 居中 / 右对齐时 TextShape.pos 是 galley 的对齐锚点（中心 / 右缘），
-            // 真实文字起点要加上 galley.rect.left()（Left=0、Center=-w/2、Right=-w）。
+            // 真实文字起点要加上 galley.rect.left()（Left=0、Center=-w/2、Right=-w）；
+            // 标题首位露出 `#` 时首行有前导空间，文字起点还要加上首个字形的 x 偏移。
+            let lead = t
+                .galley
+                .rows
+                .first()
+                .and_then(|r| r.glyphs.first())
+                .map(|g| g.pos.x)
+                .unwrap_or(0.0);
             Some((
-                egui::pos2(t.pos.x + t.galley.rect.left(), t.pos.y),
+                egui::pos2(t.pos.x + t.galley.rect.left() + lead, t.pos.y),
                 t.galley.size(),
             ))
         }
@@ -21,10 +30,19 @@ fn text_shape(
     })
 }
 
-fn marker_rects(
-    shapes: &[egui::epaint::ClippedShape],
-    level: u8,
-) -> Vec<egui::Rect> {
+fn caret_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
+    shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) if (r.rect.width() - 2.0).abs() < 0.6 && r.rect.height() > 8.0 => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn marker_rects(shapes: &[egui::epaint::ClippedShape], level: u8) -> Vec<egui::Rect> {
     let marker = "#".repeat(level as usize);
     shapes
         .iter()
@@ -38,7 +56,7 @@ fn marker_rects(
 }
 
 #[test]
-fn heading_marker_only_shows_at_text_start_without_shifting_text() {
+fn heading_marker_sits_between_caret_and_text_without_left_overflow() {
     let theme = Theme::get(crate::theme::ThemeKind::Light);
     for level in 1..=6u8 {
         let src = format!("{} 标题正文内容", "#".repeat(level as usize));
@@ -69,10 +87,7 @@ fn heading_marker_only_shows_at_text_start_without_shifting_text() {
         // pending_caret（偏移落在文字中部，而不是行首）。
         state.active = 0;
         state.focus_req = Some(0);
-        state.pending_caret = Some(egui::vec2(
-            rendered_size.x * 0.65,
-            rendered_size.y * 0.5,
-        ));
+        state.pending_caret = Some(egui::vec2(rendered_size.x * 0.65, rendered_size.y * 0.5));
         let _ = run_editor_frame_shapes(
             &ctx,
             &mut doc,
@@ -100,8 +115,7 @@ fn heading_marker_only_shows_at_text_start_without_shifting_text() {
             marker_rects(&mid_shapes, level).is_empty(),
             "H{level}: 光标不在标题首位时不应露出井号"
         );
-        let (mid_pos, _) =
-            text_shape(&mid_shapes, "标题正文内容").expect("编辑态应有标题文字");
+        let (mid_pos, _) = text_shape(&mid_shapes, "标题正文内容").expect("编辑态应有标题文字");
         assert!(
             (mid_pos.x - rendered_pos.x).abs() <= 1.0,
             "H{level}: 点击标题进入编辑后文字不应横向跳动：渲染 {:.2} → 编辑 {:.2}",
@@ -115,7 +129,8 @@ fn heading_marker_only_shows_at_text_start_without_shifting_text() {
             mid_pos.y
         );
 
-        // 把光标移到标题文字首位：井号应在左侧留白露出，正文位置保持不变。
+        // 把光标移到标题文字首位：井号应出现在光标之后、标题文字之前，
+        // 正文整体右移让位，且井号不能溢出到编辑区左侧。
         state.caret_req = Some((0, 0));
         let _ = run_editor_frame_shapes(
             &ctx,
@@ -142,23 +157,35 @@ fn heading_marker_only_shows_at_text_start_without_shifting_text() {
             1,
             "H{level}: 光标在标题首位时应露出 {level} 个井号，实际 {markers:?}"
         );
-        let (zero_pos, _) =
-            text_shape(&zero_shapes, "标题正文内容").expect("编辑态应有标题文字");
+        let (zero_pos, _) = text_shape(&zero_shapes, "标题正文内容").expect("编辑态应有标题文字");
+        let marker = markers[0];
         assert!(
-            (zero_pos.x - mid_pos.x).abs() <= 0.5,
-            "H{level}: 露出井号不能让标题文字横向跳动：{:.2} → {:.2}",
+            zero_pos.x >= mid_pos.x + 8.0,
+            "H{level}: 露出井号时标题文字应右移让位：mid={:.2} zero={:.2}",
             mid_pos.x,
             zero_pos.x
         );
-        let marker = markers[0];
         assert!(
-            marker.right() <= zero_pos.x - 4.0 && marker.right() >= zero_pos.x - 14.0,
-            "H{level}: 井号应紧贴标题文字左侧的留白里，marker={marker:?} text_x={:.2}",
+            marker.right() <= zero_pos.x - 4.0 && marker.right() >= zero_pos.x - 12.0,
+            "H{level}: 井号应位于光标与标题文字之间，marker={marker:?} text_x={:.2}",
             zero_pos.x
+        );
+        assert!(
+            marker.left() >= rendered_pos.x - 1.5,
+            "H{level}: 井号不应溢出到标题左侧的页边距/行号区：marker={marker:?} body_x={:.2}",
+            rendered_pos.x
         );
         assert!(
             marker.left() >= 0.0,
             "H{level}: 井号不应被视口左缘裁掉，marker={marker:?}"
+        );
+        // 自定义插入光标应停在井号左侧：视觉顺序是「光标 → # → 标题文字」。
+        let carets = caret_rects(&zero_shapes);
+        assert!(
+            carets
+                .iter()
+                .any(|c| (c.center().x - (marker.left() + 1.0)).abs() <= 1.5),
+            "H{level}: 光标应位于井号前（光标在文字首位），carets={carets:?} marker={marker:?}"
         );
     }
 }
@@ -191,10 +218,7 @@ fn heading_marker_tracks_centered_and_right_aligned_text() {
 
         state.active = 0;
         state.focus_req = Some(0);
-        state.pending_caret = Some(egui::vec2(
-            rendered_size.x * 0.65,
-            rendered_size.y * 0.5,
-        ));
+        state.pending_caret = Some(egui::vec2(rendered_size.x * 0.65, rendered_size.y * 0.5));
         let mid_shapes = run_editor_frame_shapes(
             &ctx,
             &mut doc,
@@ -204,8 +228,7 @@ fn heading_marker_tracks_centered_and_right_aligned_text() {
             &mut actions,
             vec![],
         );
-        let (mid_pos, _) =
-            text_shape(&mid_shapes, "标题正文内容").expect("编辑态应有标题文字");
+        let (mid_pos, _) = text_shape(&mid_shapes, "标题正文内容").expect("编辑态应有标题文字");
         assert!(
             (mid_pos.x - rendered_pos.x).abs() <= 1.5,
             "{align:?}: 进入编辑态后标题文字应保持对齐位置：渲染 {:.2} → 编辑 {:.2}",
@@ -236,20 +259,84 @@ fn heading_marker_tracks_centered_and_right_aligned_text() {
             &mut actions,
             vec![],
         );
-        let (zero_pos, _) =
-            text_shape(&zero_shapes, "标题正文内容").expect("编辑态应有标题文字");
-        assert!(
-            (zero_pos.x - mid_pos.x).abs() <= 0.5,
-            "{align:?}: 露出井号不应移动标题文字"
-        );
+        let (zero_pos, _) = text_shape(&zero_shapes, "标题正文内容").expect("编辑态应有标题文字");
+        // 居中标题：整个「### + 文字」组合居中，文字随前缀右移半个前缀宽度；
+        // 右对齐标题：右缘固定，文字位置不变，井号占用文字左侧的前导空间。
+        match align {
+            crate::theme::HeadingAlign::Center => assert!(
+                zero_pos.x > mid_pos.x + 0.5,
+                "{align:?}: 居中标题露出井号时应为前缀让位右移：{:.2} → {:.2}",
+                mid_pos.x,
+                zero_pos.x
+            ),
+            crate::theme::HeadingAlign::Right => assert!(
+                (zero_pos.x - mid_pos.x).abs() <= 0.5,
+                "{align:?}: 右对齐标题露出井号时右缘/文字应保持原位：{:.2} → {:.2}",
+                mid_pos.x,
+                zero_pos.x
+            ),
+            _ => {}
+        }
         let markers = marker_rects(&zero_shapes, 3);
         assert_eq!(markers.len(), 1, "{align:?}: 首位应露出 ###");
         let marker = markers[0];
         assert!(
-            marker.right() <= zero_pos.x - 4.0 && marker.right() >= zero_pos.x - 14.0,
-            "{align:?}: 井号应紧贴标题文字左侧，marker={marker:?} text_x={:.2}",
+            marker.right() <= zero_pos.x - 4.0 && marker.right() >= zero_pos.x - 12.0,
+            "{align:?}: 井号应位于光标与标题文字之间，marker={marker:?} text_x={:.2}",
             zero_pos.x
         );
-        assert!(marker.left() >= 0.0, "{align:?}: 井号不应被裁掉");
+        assert!(
+            marker.left() >= 0.0,
+            "{align:?}: 井号不应溢出到编辑区左侧，marker={marker:?}"
+        );
     }
+}
+
+#[test]
+fn empty_heading_shows_marker_and_caret_inside_body() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut doc = Document::new("# ", None);
+    doc.blocks[0] = Block::Heading {
+        level: 1,
+        content: vec![],
+        source: "# ".into(),
+    };
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.focus_req = Some(0);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    let _ = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let shapes = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let markers = marker_rects(&shapes, 1);
+    assert_eq!(markers.len(), 1, "空标题首位应露出一个井号");
+    let marker = markers[0];
+    assert!(
+        marker.left() >= 0.0 && marker.left() < marker.right(),
+        "空标题的井号也应落在编辑区内，marker={marker:?}"
+    );
+    let carets = caret_rects(&shapes);
+    assert!(
+        carets
+            .iter()
+            .any(|c| (c.center().x - (marker.left() + 1.0)).abs() <= 1.5),
+        "空标题光标应位于井号前，carets={carets:?} marker={marker:?}"
+    );
 }

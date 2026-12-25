@@ -570,9 +570,7 @@ fn is_retryable_upload_error(msg: &str) -> bool {
         return code == 408 || code == 425 || code == 429 || (500..600).contains(&code);
     }
     let lower = msg.to_ascii_lowercase();
-    is_network_upload_error(msg)
-        || lower.contains("temporarily")
-        || lower.contains("rate limit")
+    is_network_upload_error(msg) || lower.contains("temporarily") || lower.contains("rate limit")
 }
 
 /// 从错误文案里提取 `HTTP <code>` 状态码（有的话）。
@@ -637,10 +635,7 @@ pub fn network_available() -> bool {
     probe_network_addresses(&addrs, std::time::Duration::from_millis(600))
 }
 
-fn probe_network_addresses(
-    addrs: &[std::net::SocketAddr],
-    timeout: std::time::Duration,
-) -> bool {
+fn probe_network_addresses(addrs: &[std::net::SocketAddr], timeout: std::time::Duration) -> bool {
     addrs
         .iter()
         .any(|addr| std::net::TcpStream::connect_timeout(addr, timeout).is_ok())

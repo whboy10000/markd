@@ -1226,145 +1226,6 @@ fn toolbar_video_box_opens_dialog_and_inserts_fence() {
     assert!(app.status.contains("请先粘贴"), "{}", app.status);
 }
 
-/// 弹窗本体：四个预设按钮填模板、点「插入」才落文档、「取消」只关窗；校验不过时
-/// 文档不动、窗留着。全程走真实点击（`MarkdApp::windows` 层），保证用户点得到这些控件。
-#[test]
-fn html_dialog_presets_insert_and_cancel() {
-    // 挂上弹窗的第一帧只登记区域、不画内容，取快照固定跑两帧
-    let snapshot = |ctx: &egui::Context, app: &mut MarkdApp| -> Vec<egui::epaint::ClippedShape> {
-        run_frame_with_windows(ctx, app, vec![]);
-        run_frame_with_windows(ctx, app, vec![])
-    };
-    let widget = |shapes: &[egui::epaint::ClippedShape], label: &str| -> Option<egui::Pos2> {
-        shapes.iter().find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == label => {
-                let p = t.pos + t.galley.rect.center().to_vec2();
-                (p.y > TOP_BARS_HEIGHT).then_some(p)
-            }
-            _ => None,
-        })
-    };
-    let click = |ctx: &egui::Context, app: &mut MarkdApp, p: egui::Pos2| {
-        for ev in [
-            vec![egui::Event::PointerMoved(p)],
-            vec![pointer_button(p, true)],
-            vec![pointer_button(p, false)],
-        ] {
-            run_frame_with_windows(ctx, app, ev);
-        }
-        run_frame_with_windows(ctx, app, vec![])
-    };
-    // 工具条选项卡也叫「插入」，只取和「取消」同一行的那一处
-    let insert_btn = |shapes: &[egui::epaint::ClippedShape], cancel: egui::Pos2| -> egui::Pos2 {
-        shapes
-            .iter()
-            .filter_map(|cs| match &cs.shape {
-                egui::Shape::Text(t) if t.galley.text() == "插入" => {
-                    let p = t.pos + t.galley.rect.center().to_vec2();
-                    (p.y > TOP_BARS_HEIGHT).then_some(p)
-                }
-                _ => None,
-            })
-            .min_by_key(|p| ((p.y - cancel.y).abs() * 1000.0) as i64)
-            .expect("弹窗应有「插入」按钮")
-    };
-
-    let ctx = egui::Context::default();
-    let mut app = test_app();
-    let mut frame = eframe::Frame::_new_kittest();
-    app.doc = Document::new("正文", None);
-    app.home = false;
-    app.toolbar_tab = ToolbarTab::Start;
-    app.editor.active = 0;
-    // 先跑一帧常规画面：中文字体在这一步装好，弹窗帧才排得出文字
-    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-
-    // 命令面板那条路（快速打开里选「插入 HTML 内嵌」）应开同一个弹窗
-    app.execute(Command::HtmlEmbed, &ctx);
-    assert!(app.html_dialog.open, "命令应打开弹窗");
-    assert!(
-        app.html_dialog.text.starts_with("<span style="),
-        "弹窗应预填文字样式模板：{:?}",
-        app.html_dialog.text
-    );
-    let shapes = snapshot(&ctx, &mut app);
-    let texts: Vec<String> = shapes
-        .iter()
-        .filter_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        texts.iter().any(|t| t == "插入 HTML 内嵌"),
-        "应画出弹窗标题：{texts:?}"
-    );
-    for preset in ["文字样式", "提示框", "分割线", "换行"] {
-        assert!(
-            widget(&shapes, preset).is_some(),
-            "弹窗应有「{preset}」预设按钮：{texts:?}"
-        );
-    }
-    let cancel = widget(&shapes, "取消").expect("弹窗应有「取消」按钮");
-    let ins = insert_btn(&shapes, cancel);
-    assert!(
-        (ins.y - cancel.y).abs() < 30.0,
-        "「插入」应与「取消」同排：{ins:?} {cancel:?}"
-    );
-
-    // 点预设只换框里的模板，文档要等「插入」才动
-    click(
-        &ctx,
-        &mut app,
-        widget(&shapes, "分割线").expect("分割线预设"),
-    );
-    assert_eq!(app.html_dialog.text, "<hr>", "点「分割线」应填入 hr 模板");
-    assert_eq!(app.doc.source(), "正文", "点预设不该改文档");
-    let shapes = snapshot(&ctx, &mut app);
-    click(
-        &ctx,
-        &mut app,
-        widget(&shapes, "提示框").expect("重绘后仍有「提示框」预设"),
-    );
-    assert!(
-        app.html_dialog.text.starts_with("<div style="),
-        "点「提示框」应换成 div 模板：{:?}",
-        app.html_dialog.text
-    );
-
-    // 「插入」：div 整块落进文档，窗口关闭
-    let shapes = snapshot(&ctx, &mut app);
-    let cancel = widget(&shapes, "取消").expect("弹窗应有「取消」按钮");
-    click(&ctx, &mut app, insert_btn(&shapes, cancel));
-    assert!(
-        app.doc.source().contains("<div style=\"background:#eee;"),
-        "div 模板应整块落进文档：{:?}",
-        app.doc.source()
-    );
-    assert!(
-        app.doc.source().contains("正文"),
-        "整块插入不该吃掉原有正文"
-    );
-    assert!(!app.html_dialog.open, "插入后应关窗");
-
-    // 校验不过：文档不动、窗留着
-    app.execute(Command::HtmlEmbed, &ctx);
-    app.html_dialog.text = "just words".to_string();
-    let before = app.doc.source();
-    let shapes = snapshot(&ctx, &mut app);
-    let cancel = widget(&shapes, "取消").expect("弹窗应有「取消」按钮");
-    click(&ctx, &mut app, insert_btn(&shapes, cancel));
-    assert_eq!(app.doc.source(), before, "非法片段不应写文档");
-    assert!(app.html_dialog.open, "非法片段时窗应留着");
-
-    // 「取消」：只关窗
-    let shapes = snapshot(&ctx, &mut app);
-    let cancel = widget(&shapes, "取消").expect("弹窗应有「取消」按钮");
-    click(&ctx, &mut app, cancel);
-    assert!(!app.html_dialog.open, "取消应关窗");
-    assert_eq!(app.doc.source(), before, "取消不应改文档");
-}
-
 /// 工具条「工具」页的 Pandoc 导出盒子：点击后先弹窗选格式，
 /// 确认才按所选格式与文件名走后台导出（不再直接按偏好设置里的格式开跑）。
 #[test]
@@ -10891,15 +10752,18 @@ fn table_caption_insert_edit_remove_roundtrip() {
         "{:?}",
         app.doc.blocks[idx]
     );
-    assert!(app.doc.source().contains(": 核心 交付\n"), "{}", app.doc.source());
+    assert!(
+        app.doc.source().contains(": 核心 交付\n"),
+        "{}",
+        app.doc.source()
+    );
 
     // 3) 通过标题弹窗改名。
-    app.table_caption_dialog =
-        Some(crate::app::dialogs::table_dialog::TableCaptionDialogState {
-            idx,
-            text: "更新后的标题".to_string(),
-            focus: true,
-        });
+    app.table_caption_dialog = Some(crate::app::dialogs::table_dialog::TableCaptionDialogState {
+        idx,
+        text: "更新后的标题".to_string(),
+        focus: true,
+    });
     let (shapes, _) = {
         let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![enter.clone()])
@@ -10922,12 +10786,11 @@ fn table_caption_insert_edit_remove_roundtrip() {
     );
 
     // 4) 通过标题弹窗清空并确定：移除标题。
-    app.table_caption_dialog =
-        Some(crate::app::dialogs::table_dialog::TableCaptionDialogState {
-            idx,
-            text: String::new(),
-            focus: true,
-        });
+    app.table_caption_dialog = Some(crate::app::dialogs::table_dialog::TableCaptionDialogState {
+        idx,
+        text: String::new(),
+        focus: true,
+    });
     run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![enter]);
     assert!(app.table_caption_dialog.is_none(), "确定为空后弹窗应关闭");

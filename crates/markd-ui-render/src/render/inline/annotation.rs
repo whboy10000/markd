@@ -63,7 +63,7 @@ pub fn collect_annotation_ranges(inlines: &[Inline], out: &mut Vec<Annotation>, 
             | Inline::Sup(v)
             | Inline::Sub(v) => collect_annotation_ranges(v, out, pos),
             Inline::Underline { content, .. } => collect_annotation_ranges(content, out, pos),
-            Inline::Code(t) => *pos += t.chars().count(),
+            Inline::Code(t) | Inline::CodeChip { text: t, .. } => *pos += t.chars().count(),
             Inline::Link { label, .. } => collect_annotation_ranges(label, out, pos),
             Inline::Image { alt, url, .. } => {
                 let txt = if alt.is_empty() { url } else { alt };

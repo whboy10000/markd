@@ -29,7 +29,6 @@ impl MarkdApp {
         self.anchor_dialog_modal(ctx);
 
         self.embed_dialog_modal(ctx);
-
     }
 
     pub(super) fn show_font_color_and_comment_dialogs(&mut self, ctx: &egui::Context) {

@@ -31,14 +31,17 @@ fn real_app_code_lang_combo_one_click() {
     // 只取本测试线程写入的记录：COMBO_TRACE 是全局的，并行跑别的
     // 渲染测试时也会往里 push，取 last() 会偶尔拿到别人的矩形（偶发失败）。
     let me = std::thread::current().id();
-    let (rect, popup_id, ..) = *crate::render::COMBO_TRACE
+    crate::render::CODE_LANG_TRACE.lock().unwrap().clear();
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    let rect = crate::render::CODE_LANG_TRACE
         .lock()
         .unwrap()
         .iter()
         .rev()
-        .find(|e| e.4 == me)
-        .expect("代码块编辑态应渲染语言下拉");
-    crate::render::COMBO_TRACE.lock().unwrap().clear();
+        .find(|e| e.3 == me)
+        .map(|e| e.0)
+        .expect("代码块编辑态应渲染语言按钮");
+    crate::render::CODE_LANG_TRACE.lock().unwrap().clear();
 
     // 单击一次语言下拉（按下/松开分两帧），弹层必须打开
     run_real_frame(
@@ -57,17 +60,27 @@ fn real_app_code_lang_combo_one_click() {
         vec![pointer_button(rect.center(), false)],
     );
     run_real_frame(&ctx, &mut app, &mut frame, vec![]);
-    assert!(
-        egui::Popup::is_id_open(&ctx, popup_id),
-        "一次点击后语言下拉弹层应打开"
-    );
+    let open = crate::render::CODE_LANG_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.3 == me)
+        .map(|e| e.1)
+        .unwrap_or(false);
+    assert!(open, "一次点击后语言搜索浮层应打开");
 
-    // 弹层里点第一个语言项（列表 A→Z，「纯文本」排最前）
-    let popup_rect = ctx
-        .read_response(popup_id)
-        .map(|r| r.rect)
-        .expect("弹层应已渲染出响应矩形");
-    let item_pos = egui::pos2(popup_rect.left() + 30.0, popup_rect.top() + 45.0);
+    // 点「最近使用」里的 JavaScript 标签（默认置顶的最近语言）。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let item_pos = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == "JavaScript" => {
+                Some(t.pos + egui::vec2(8.0, 7.0))
+            }
+            _ => None,
+        })
+        .expect("语言浮层里应显示最近使用的 JavaScript");
     run_real_frame(
         &ctx,
         &mut app,
@@ -93,10 +106,15 @@ fn real_app_code_lang_combo_one_click() {
         other => panic!("第一块应仍是代码块，实际 {other:?}"),
     };
     assert_ne!(lang, "rust", "点一次语言项后语言应已改变");
-    assert!(
-        !egui::Popup::is_id_open(&ctx, popup_id),
-        "选完语言后弹层应收起"
-    );
+    let still_open = crate::render::CODE_LANG_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.3 == me)
+        .map(|e| e.1)
+        .unwrap_or(false);
+    assert!(!still_open, "选完语言后浮层应收起");
 }
 
 /// 回归：拖选正文后按工具条上的按钮（按住、轻微移动），选区必须保持不变。
@@ -1731,8 +1749,14 @@ fn toolbar_button_boxes_are_centered() {
         "高级页应有 11 个盒子（代码 3 + 行内公式 + 代码块公式 + 化学公式 + 快照/关系图/统计 + 沙箱代码 + 时光机），实际 {}",
         advanced_rects.len()
     );
-    let advanced_left = advanced_rects.iter().map(|r| r.left()).fold(f32::INFINITY, f32::min);
-    let advanced_right = advanced_rects.iter().map(|r| r.right()).fold(f32::NEG_INFINITY, f32::max);
+    let advanced_left = advanced_rects
+        .iter()
+        .map(|r| r.left())
+        .fold(f32::INFINITY, f32::min);
+    let advanced_right = advanced_rects
+        .iter()
+        .map(|r| r.right())
+        .fold(f32::NEG_INFINITY, f32::max);
     if advanced_left < 20.0 {
         // 11 个盒子在 1280 宽下放不下时从左侧铺开、横向滚动，不应换行。
         assert!(
@@ -1884,9 +1908,16 @@ fn toolbar_advanced_sandbox_button_shows_developing_notice() {
     ] {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
     }
-    assert_eq!(app.status, "正在开发中，请稍后", "点击沙箱代码应给出开发中提示");
+    assert_eq!(
+        app.status, "正在开发中，请稍后",
+        "点击沙箱代码应给出开发中提示"
+    );
     assert!(app.toast.is_some(), "应弹出轻提示");
-    assert_eq!(app.doc.source(), source_before, "沙箱代码占位按钮不该改动文档");
+    assert_eq!(
+        app.doc.source(),
+        source_before,
+        "沙箱代码占位按钮不该改动文档"
+    );
     assert_eq!(
         ctx.memory(|m| m.focused()),
         Some(egui::Id::unique(("block_edit", 0u64, 0usize))),
@@ -1927,9 +1958,16 @@ fn toolbar_advanced_time_machine_button_shows_developing_notice() {
     ] {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
     }
-    assert_eq!(app.status, "正在开发中，请稍后", "点击时光机应给出开发中提示");
+    assert_eq!(
+        app.status, "正在开发中，请稍后",
+        "点击时光机应给出开发中提示"
+    );
     assert!(app.toast.is_some(), "应弹出轻提示");
-    assert_eq!(app.doc.source(), source_before, "时光机占位按钮不该改动文档");
+    assert_eq!(
+        app.doc.source(),
+        source_before,
+        "时光机占位按钮不该改动文档"
+    );
     assert_eq!(
         ctx.memory(|m| m.focused()),
         Some(egui::Id::unique(("block_edit", 0u64, 0usize))),
@@ -2046,10 +2084,10 @@ fn toolbar_line_break_box_inserts_tag() {
     );
 }
 
-/// 「插入 → HTML 内嵌」盒子：命令登记、真实点盒子开弹窗、预设填入、确认后落文档、
-/// 撤销可回退；不像 MD 的片段一律拒绝。
+/// 已移除的「插入 → HTML 内嵌」盒子：命令面板不再登记，插入页也不再有这个工具盒，
+/// 同组的「内容提示 / 元数据」仍正常保留。
 #[test]
-fn toolbar_html_embed_box_inserts_tags() {
+fn toolbar_html_embed_box_is_removed() {
     fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
         shapes.iter().find_map(|cs| match &cs.shape {
             egui::Shape::Text(t) if t.galley.text() == label => {
@@ -2059,131 +2097,33 @@ fn toolbar_html_embed_box_inserts_tags() {
             _ => None,
         })
     }
-    let click =
-        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
-            for ev in [
-                vec![egui::Event::PointerMoved(p)],
-                vec![pointer_button(p, true)],
-                vec![pointer_button(p, false)],
-            ] {
-                run_real_frame_stable_ext(ctx, app, frame, ev);
-            }
-            for _ in 0..2 {
-                run_real_frame_stable_ext(ctx, app, frame, vec![]);
-            }
-        };
 
-    // 命令登记：命令面板列得出、标签读得通
     assert!(
-        Command::all().contains(&Command::HtmlEmbed),
-        "命令面板应含「插入 HTML 内嵌」"
-    );
-    assert_eq!(
-        Command::HtmlEmbed.label(),
-        "插入 HTML 内嵌（颜色/提示框/分割线）"
+        Command::all()
+            .iter()
+            .all(|c| !c.label().contains("HTML 内嵌")),
+        "命令面板不应再出现「HTML 内嵌」"
     );
 
-    // 插入选项卡上要有这个盒子，且图标没落到兜底「?」
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
     app.doc = Document::new("第一段文字", None);
     app.home = false;
-    app.toolbar_tab = ToolbarTab::Start;
+    app.toolbar_tab = ToolbarTab::Insert;
     app.editor.active = 0;
-    // 盒子只登记在「插入」页：先在开始页确认它不出现，再切到插入页确认它出现，
-    // 免得把按钮加错选项卡也能过。
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(
         label_pos(&shapes, "HTML 内嵌").is_none(),
-        "「HTML 内嵌」只应出现在插入选项卡"
-    );
-    app.toolbar_tab = ToolbarTab::Insert;
-    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let fallback: Vec<String> = shapes
-        .iter()
-        .filter_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == "?" => {
-                let c = t.pos + t.galley.rect.center().to_vec2();
-                (c.y > TOOLBOX_AREA_TOP && c.y < TOP_BARS_HEIGHT).then_some(c.to_string())
-            }
-            _ => None,
-        })
-        .collect();
-    assert!(
-        fallback.is_empty(),
-        "插入页有盒子落在兜底「?」图标上（图标名拼错）：{fallback:?}"
-    );
-    let p = label_pos(&shapes, "HTML 内嵌").expect("插入页应有「HTML 内嵌」盒子");
-
-    // 点盒子 → 弹窗带默认模板 → 直接确认 → span 落在光标处
-    click(&ctx, &mut app, &mut frame, p);
-    assert!(app.html_dialog.open, "点盒子应打开弹窗");
-    assert!(
-        app.html_dialog.text.starts_with("<span style="),
-        "弹窗应预填文字样式模板：{:?}",
-        app.html_dialog.text
-    );
-    let caret = app.editor.last_cursor;
-    app.confirm_html_dialog();
-    assert!(
-        app.doc
-            .source()
-            .contains("<span style=\"color:red; font-size:18px;\">"),
-        "span 模板应写进正文：{:?}",
-        app.doc.source()
-    );
-    assert_eq!(
-        app.editor.caret_req,
-        Some((0, caret + app.html_dialog.text.chars().count().max(1))),
-        "光标应落到插入片段之后"
-    );
-    assert!(!app.html_dialog.open, "插入后弹窗应关闭");
-    app.execute(Command::Undo, &ctx);
-    assert_eq!(app.doc.source(), "第一段文字", "插入应可撤销");
-
-    // 分割线预设：整块插入，前后各留一块
-    app.html_dialog.text = "<hr>".to_string();
-    app.html_dialog.open = true;
-    app.editor.last_cursor = 2;
-    app.confirm_html_dialog();
-    let blocks = crate::ast::parse(&app.doc.source());
-    assert!(
-        blocks
-            .iter()
-            .any(|b| matches!(b, crate::ast::Block::Rule { .. })),
-        "hr 预设应插成分隔线块：{:?}",
-        app.doc.source()
+        "插入页不应再有「HTML 内嵌」盒子"
     );
     assert!(
-        app.doc.source().contains("第一段文字"),
-        "整块插入不该吃掉原有正文：{:?}",
-        app.doc.source()
+        label_pos(&shapes, "内容提示").is_some(),
+        "同组的「内容提示」盒子应保留"
     );
-
-    // 提示框预设：div 块
-    app.doc = Document::new("正文", None);
-    app.editor = EditorState::default();
-    app.editor.active = 0;
-    app.html_dialog.text = "<div style=\"background:#eee; padding:10px;\">提示框</div>".to_string();
-    app.confirm_html_dialog();
     assert!(
-        app.doc.source().contains("<div style=\"background:#eee;"),
-        "div 模板应整块插入：{:?}",
-        app.doc.source()
-    );
-
-    // 不像 HTML 的内容：拒绝且不动文档
-    let before = app.doc.source();
-    app.html_dialog.text = "just words".to_string();
-    app.html_dialog.open = true;
-    app.confirm_html_dialog();
-    assert_eq!(app.doc.source(), before, "非 HTML 片段不应写进文档");
-    assert!(app.html_dialog.open, "拒绝时弹窗应留着让用户改");
-    assert!(
-        app.status.contains("HTML") || app.status.contains("标签"),
-        "要给出可读提示：{}",
-        app.status
+        label_pos(&shapes, "元数据").is_some(),
+        "同组的「元数据」盒子应保留"
     );
 }
 
@@ -3500,10 +3440,7 @@ fn toc_live_updates_when_new_heading_is_added() {
             )
         })
     };
-    assert!(
-        !toc_has_new(&before),
-        "新增标题前目录不应包含「新标题」"
-    );
+    assert!(!toc_has_new(&before), "新增标题前目录不应包含「新标题」");
 
     // 把末尾段落变成一级标题：Command::H1 → 文档改动 → on_changed 刷新 outline。
     app.execute(Command::H1, &ctx);
@@ -3732,7 +3669,8 @@ fn toolbar_view_minimap_button_sits_beside_margin_in_same_capsule() {
         .filter_map(|cs| match &cs.shape {
             egui::Shape::Rect(r)
                 if r.corner_radius.nw == TOOL_GROUP_RADIUS
-                    && (r.rect.height() - (TOOLBOX_HEIGHT + 2.0 * TOOL_GROUP_PAD_Y)).abs() < 0.5
+                    && (r.rect.height() - (TOOLBOX_HEIGHT + 2.0 * TOOL_GROUP_PAD_Y)).abs()
+                        < 0.5
                     && r.rect.min.y > TITLEBAR_HEIGHT
                     && r.rect.bottom() <= TITLEBAR_HEIGHT + TOOLBAR_HEIGHT =>
             {
@@ -3744,7 +3682,12 @@ fn toolbar_view_minimap_button_sits_beside_margin_in_same_capsule() {
     assert_eq!(capsules.len(), 2, "视图页应分为两个分组胶囊：{capsules:?}");
     let left_cap = capsules
         .iter()
-        .find(|r| (r.width() - (5.0 * TOOLBOX_WIDTH + 4.0 * TOOL_GROUP_INNER_GAP + 2.0 * TOOL_GROUP_PAD_X)).abs() < 1.0)
+        .find(|r| {
+            (r.width()
+                - (5.0 * TOOLBOX_WIDTH + 4.0 * TOOL_GROUP_INNER_GAP + 2.0 * TOOL_GROUP_PAD_X))
+                .abs()
+                < 1.0
+        })
         .expect("左侧胶囊应包住 5 个盒子");
     let statusbar = toolbar_label(&shapes, "状态栏");
     let scroll_sync = toolbar_label(&shapes, "滚动同步");
@@ -3752,15 +3695,26 @@ fn toolbar_view_minimap_button_sits_beside_margin_in_same_capsule() {
         (statusbar.x - minimap.x - (TOOLBOX_WIDTH + TOOL_GROUP_INNER_GAP)).abs() < 2.0,
         "状态栏应紧挨在缩略图右侧：minimap={minimap:?} statusbar={statusbar:?}"
     );
-    assert!((statusbar.y - minimap.y).abs() < 0.5, "状态栏与缩略图应在同一行");
+    assert!(
+        (statusbar.y - minimap.y).abs() < 0.5,
+        "状态栏与缩略图应在同一行"
+    );
     assert!(
         (scroll_sync.x - statusbar.x - (TOOLBOX_WIDTH + TOOL_GROUP_INNER_GAP)).abs() < 2.0,
         "滚动同步应紧挨在状态栏右侧：statusbar={statusbar:?} scroll_sync={scroll_sync:?}"
     );
-    assert!((scroll_sync.y - statusbar.y).abs() < 0.5, "滚动同步与状态栏应在同一行");
+    assert!(
+        (scroll_sync.y - statusbar.y).abs() < 0.5,
+        "滚动同步与状态栏应在同一行"
+    );
     let right_cap = capsules
         .iter()
-        .find(|r| (r.width() - (4.0 * TOOLBOX_WIDTH + 3.0 * TOOL_GROUP_INNER_GAP + 2.0 * TOOL_GROUP_PAD_X)).abs() < 1.0)
+        .find(|r| {
+            (r.width()
+                - (4.0 * TOOLBOX_WIDTH + 3.0 * TOOL_GROUP_INNER_GAP + 2.0 * TOOL_GROUP_PAD_X))
+                .abs()
+                < 1.0
+        })
         .expect("右侧胶囊应包住 4 个盒子（边距 + 缩略图 + 状态栏 + 滚动同步）");
     assert!(left_cap.right() < right_cap.left(), "左右两组胶囊不能重叠");
     assert!(
@@ -3820,13 +3774,18 @@ fn toolbar_view_scroll_sync_popup_defaults_to_synced_and_switches() {
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let sync_btn = find_text(&shapes, "滚动同步");
     click(&ctx, &mut app, &mut frame, sync_btn);
-    assert!(app.scroll_sync_popup.is_some(), "点击滚动同步应打开双选项面板");
+    assert!(
+        app.scroll_sync_popup.is_some(),
+        "点击滚动同步应打开双选项面板"
+    );
 
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(find_text(&shapes, "保持同步").y > 0.0);
     assert!(find_text(&shapes, "保持不同步").y > 0.0);
     assert!(
-        shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == "当前：保持同步")),
+        shapes.iter().any(
+            |cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == "当前：保持同步")
+        ),
         "默认选中项应显示为保持同步"
     );
 
@@ -3834,14 +3793,19 @@ fn toolbar_view_scroll_sync_popup_defaults_to_synced_and_switches() {
     click(&ctx, &mut app, &mut frame, off);
     assert!(!app.config.scroll_sync, "点保持不同步应关闭同步");
     assert!(app.scroll_sync_popup.is_none(), "选择后面板应收起");
-    assert!(app.status.contains("保持不同步"), "状态栏应提示已保持不同步");
+    assert!(
+        app.status.contains("保持不同步"),
+        "状态栏应提示已保持不同步"
+    );
 
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let sync_btn = find_text(&shapes, "滚动同步");
     click(&ctx, &mut app, &mut frame, sync_btn);
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(
-        shapes.iter().any(|cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == "当前：保持不同步")),
+        shapes.iter().any(
+            |cs| matches!(&cs.shape, egui::Shape::Text(t) if t.galley.text() == "当前：保持不同步")
+        ),
         "重新打开面板应显示当前为保持不同步"
     );
     let on = find_text(&shapes, "保持同步");
@@ -3857,7 +3821,10 @@ fn toolbar_view_scroll_sync_popup_defaults_to_synced_and_switches() {
     assert!(app.scroll_sync_popup.is_some());
     app.toolbar_tab = ToolbarTab::Start;
     let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert!(app.scroll_sync_popup.is_none(), "切换选项卡后滚动同步面板应收起");
+    assert!(
+        app.scroll_sync_popup.is_none(),
+        "切换选项卡后滚动同步面板应收起"
+    );
 }
 
 /// 缩略图面板：点击 / 拖动右侧面板直接跳转正文偏移，且不穿透触发空白点击或改活动块；
@@ -3869,7 +3836,9 @@ fn editor_minimap_click_and_drag_jump_scroll_without_blank_click() {
     app.home = false;
     let mut src = String::new();
     for i in 0..300 {
-        src.push_str(&format!("- 条目 {i}：用于验证右侧文档缩略图的点击与拖动跳转。\n"));
+        src.push_str(&format!(
+            "- 条目 {i}：用于验证右侧文档缩略图的点击与拖动跳转。\n"
+        ));
     }
     app.doc = Document::new(&src, None);
     app.outline = app.doc.outline();
@@ -4002,7 +3971,11 @@ fn editor_minimap_click_and_drag_jump_scroll_without_blank_click() {
 /// 点击工具条按钮隐藏状态栏，再点恢复。
 #[test]
 fn toolbar_statusbar_toggles_bottom_bar_with_cursor_and_encoding() {
-    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str, bottom_only: bool) -> Option<egui::Pos2> {
+    fn label_pos(
+        shapes: &[egui::epaint::ClippedShape],
+        label: &str,
+        bottom_only: bool,
+    ) -> Option<egui::Pos2> {
         shapes.iter().find_map(|cs| match &cs.shape {
             egui::Shape::Text(t) if t.galley.text() == label => {
                 let p = t.pos + t.galley.rect.center().to_vec2();
@@ -4137,10 +4110,23 @@ fn embed_dialog_indexes_current_doc_and_inserts_embed_card() {
         .items
         .iter()
         .find(|it| it.kind == EmbedKind::Heading && it.name.contains("架构"))
-        .unwrap_or_else(|| panic!("应枚举出「架构」标题章节：docs={} items={:?}", docs.len(), docs[0].items.iter().map(|i| (i.kind, i.name.clone(), i.id.clone())).collect::<Vec<_>>()));
+        .unwrap_or_else(|| {
+            panic!(
+                "应枚举出「架构」标题章节：docs={} items={:?}",
+                docs.len(),
+                docs[0]
+                    .items
+                    .iter()
+                    .map(|i| (i.kind, i.name.clone(), i.id.clone()))
+                    .collect::<Vec<_>>()
+            )
+        });
     assert_eq!(heading.syntax, "![[概览#架构]]");
     assert!(
-        heading.blocks.iter().any(|b| b.plain().contains("这里是架构正文")),
+        heading
+            .blocks
+            .iter()
+            .any(|b| b.plain().contains("这里是架构正文")),
         "标题章节预览正文应包含章节正文"
     );
     assert!(
@@ -4211,7 +4197,12 @@ fn toolbar_insert_embed_button_sits_between_link_and_anchor_and_opens_picker() {
     assert_eq!(rects.len(), 19, "插入页含块引用共 19 个工具盒");
     // 顺序：图片(0) / 超链接(1) / 块引用(2) / 锚点(3) …
     let p = rects[2].center();
-    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(p)]);
+    let _ = run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(p)],
+    );
     let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![pointer_button(p, true)]);
     let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![pointer_button(p, false)]);
     let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);

@@ -41,13 +41,7 @@ fn value_badge(ui: &mut egui::Ui, theme: &Theme, value: f32) {
         });
 }
 
-fn slider_row(
-    ui: &mut egui::Ui,
-    theme: &Theme,
-    label: &str,
-    value: &mut f32,
-    changed: &mut bool,
-) {
+fn slider_row(ui: &mut egui::Ui, theme: &Theme, label: &str, value: &mut f32, changed: &mut bool) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).size(12.5).color(theme.text));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -91,7 +85,12 @@ fn preview_strip(ui: &mut egui::Ui, theme: &Theme, left: f32, right: f32) {
     let lw = scale(left);
     let rw = scale(right);
     let alpha = if theme.kind.is_dark() { 46 } else { 24 };
-    let tint = Color32::from_rgba_unmultiplied(theme.accent.r(), theme.accent.g(), theme.accent.b(), alpha);
+    let tint = Color32::from_rgba_unmultiplied(
+        theme.accent.r(),
+        theme.accent.g(),
+        theme.accent.b(),
+        alpha,
+    );
     if lw > 0.5 {
         p.rect_filled(
             Rect::from_min_size(inner.min, Vec2::new(lw, inner.height())),
@@ -187,7 +186,8 @@ pub(super) fn show(
 
                 // 头部：紫色渐变图标 + 标题/副标题 + 关闭。
                 ui.horizontal(|ui| {
-                    let (badge, _) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::hover());
+                    let (badge, _) =
+                        ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::hover());
                     let accent2 = super::paint::lerp_color(theme.accent, theme.link, 0.55);
                     super::paint::paint_gradient_rounded(
                         ui.painter(),
@@ -217,11 +217,10 @@ pub(super) fn show(
                         );
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let close_btn = egui::Button::new(
-                            RichText::new("×").size(16.0).color(theme.dim),
-                        )
-                        .frame(false)
-                        .min_size(Vec2::splat(24.0));
+                        let close_btn =
+                            egui::Button::new(RichText::new("×").size(16.0).color(theme.dim))
+                                .frame(false)
+                                .min_size(Vec2::splat(24.0));
                         if ui.add(close_btn).on_hover_text("关闭").clicked() {
                             close = true;
                         }
@@ -246,11 +245,12 @@ pub(super) fn show(
                         } else {
                             (theme.bg, theme.border, theme.text)
                         };
-                        let btn = egui::Button::new(RichText::new(name).size(11.5).color(text_color))
-                            .fill(fill)
-                            .stroke(Stroke::new(1.0, stroke))
-                            .corner_radius(CornerRadius::same(7))
-                            .min_size(Vec2::new(52.0, 26.0));
+                        let btn =
+                            egui::Button::new(RichText::new(name).size(11.5).color(text_color))
+                                .fill(fill)
+                                .stroke(Stroke::new(1.0, stroke))
+                                .corner_radius(CornerRadius::same(7))
+                                .min_size(Vec2::new(52.0, 26.0));
                         if ui.add(btn).clicked() {
                             left = l;
                             right = r;

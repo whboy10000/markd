@@ -12,12 +12,7 @@ use std::sync::mpsc::{Receiver, Sender};
 type RemoteImage = (String, Option<egui::ColorImage>);
 
 /// 后台线程解码完成的本地图片：路径 + 缓存代次 + 原始尺寸 + 解码像素。
-type LocalImage = (
-    PathBuf,
-    u64,
-    Option<(u32, u32)>,
-    Option<egui::ColorImage>,
-);
+type LocalImage = (PathBuf, u64, Option<(u32, u32)>, Option<egui::ColorImage>);
 
 /// 本地图片的异步加载状态：已就绪 / 还没开始或正在解码 / 找不到或解码失败。
 pub enum ImageLoad {
@@ -182,12 +177,7 @@ impl ImageCache {
 
     /// 懒加载入口：纹理已缓存直接返回；允许加载时起后台线程解码；否则只返回 Loading，
     /// 由渲染层画轻量骨架占位框，等滚动到视口附近再真正解码。
-    pub fn local_async(
-        &mut self,
-        ctx: &egui::Context,
-        path: &Path,
-        allow_load: bool,
-    ) -> ImageLoad {
+    pub fn local_async(&mut self, ctx: &egui::Context, path: &Path, allow_load: bool) -> ImageLoad {
         self.poll_local(ctx);
         if let Some(v) = self.local.get(path) {
             return match v {
@@ -560,13 +550,10 @@ fn skeleton_preview(
         .unwrap_or_else(|| (max_w * 0.72).min(560.0))
         .clamp(64.0, max_w.max(64.0));
     let skel_h = match dims {
-        Some((w, h)) if w > 0 && h > 0 => {
-            (skel_w * h as f32 / w as f32).clamp(72.0, max_h)
-        }
+        Some((w, h)) if w > 0 && h > 0 => (skel_w * h as f32 / w as f32).clamp(72.0, max_h),
         _ => 180.0f32.min(max_h).max(72.0),
     };
-    let (row, resp) =
-        ui.allocate_exact_size(Vec2::new(max_w, skel_h), Sense::click());
+    let (row, resp) = ui.allocate_exact_size(Vec2::new(max_w, skel_h), Sense::click());
     let rect = aligned_image_rect(row, Vec2::new(skel_w, skel_h), align);
     let painter = ui.painter();
     painter.rect_filled(rect, 6.0, theme.code_bg);
@@ -578,24 +565,30 @@ fn skeleton_preview(
     );
     if let Some(text) = label {
         let f = theme.fmt(theme.body * 0.88);
-        painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, f.font_id, theme.dim);
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            text,
+            f.font_id,
+            theme.dim,
+        );
     } else {
         // 极简山形图片图标：比一行加载文字更轻，也一眼能看出这里是一张图。
         let c = rect.center();
-        let ic = theme
-            .dim
-            .lerp_to_gamma(theme.code_bg, if theme.kind.is_dark() { 0.45 } else { 0.55 });
+        let ic = theme.dim.lerp_to_gamma(
+            theme.code_bg,
+            if theme.kind.is_dark() { 0.45 } else { 0.55 },
+        );
         let s = egui::Stroke::new(1.4, ic);
         let w = 34.0f32.min(rect.width() * 0.3);
         let h = w * 0.72;
         let r = Rect::from_center_size(c, Vec2::new(w, h));
-        painter.rect_stroke(
-            r,
-            3.0,
-            s,
-            egui::StrokeKind::Inside,
+        painter.rect_stroke(r, 3.0, s, egui::StrokeKind::Inside);
+        painter.circle_filled(
+            Pos2::new(r.left() + w * 0.28, r.top() + h * 0.30),
+            (w * 0.07).max(1.2),
+            ic,
         );
-        painter.circle_filled(Pos2::new(r.left() + w * 0.28, r.top() + h * 0.30), (w * 0.07).max(1.2), ic);
         painter.line_segment(
             [
                 Pos2::new(r.left() + w * 0.12, r.bottom() - h * 0.16),
@@ -659,17 +652,16 @@ fn paint_image_health_badge(
     }
     let label = format!("图片链接失效 · {short}");
     let wrap = (rect.width() - 20.0).max(80.0);
-    let galley = painter.layout(
-        label,
-        FontId::proportional(11.5),
-        Color32::WHITE,
-        wrap,
-    );
+    let galley = painter.layout(label, FontId::proportional(11.5), Color32::WHITE, wrap);
     let pad = Vec2::new(7.0, 4.0);
     let size = galley.size() + pad * 2.0;
     let mut pos = rect.left_top() + Vec2::new(8.0, 8.0);
-    pos.x = pos.x.min((rect.right() - size.x - 4.0).max(rect.left() + 4.0));
-    pos.y = pos.y.min((rect.bottom() - size.y - 4.0).max(rect.top() + 4.0));
+    pos.x = pos
+        .x
+        .min((rect.right() - size.x - 4.0).max(rect.left() + 4.0));
+    pos.y = pos
+        .y
+        .min((rect.bottom() - size.y - 4.0).max(rect.top() + 4.0));
     let badge = Rect::from_min_size(pos, size);
     painter.rect_filled(badge, 4.0, danger);
     painter.galley(badge.min + pad, galley, Color32::WHITE);
@@ -792,7 +784,11 @@ pub fn image_preview(
             let grip_resp = ui.interact(
                 grip_rect,
                 egui::Id::unique(("img_grip", grip.0, grip.1)),
-                if show_grip { Sense::drag() } else { Sense::hover() },
+                if show_grip {
+                    Sense::drag()
+                } else {
+                    Sense::hover()
+                },
             );
             let grip_resp = if show_grip {
                 grip_resp.on_hover_cursor(egui::CursorIcon::ResizeNwSe)
@@ -814,12 +810,20 @@ pub fn image_preview(
             let left_resp = ui.interact(
                 left_edge,
                 egui::Id::unique(("img_edge_l", grip.0, grip.1)),
-                if allow_left { Sense::drag() } else { Sense::hover() },
+                if allow_left {
+                    Sense::drag()
+                } else {
+                    Sense::hover()
+                },
             );
             let right_resp = ui.interact(
                 right_edge,
                 egui::Id::unique(("img_edge_r", grip.0, grip.1)),
-                if allow_right { Sense::drag() } else { Sense::hover() },
+                if allow_right {
+                    Sense::drag()
+                } else {
+                    Sense::hover()
+                },
             );
             let dragging_edge = left_resp.dragged() || right_resp.dragged();
             let hovering = resp.hovered()
@@ -859,7 +863,11 @@ pub fn image_preview(
                         p.rect_filled(
                             bar,
                             egui::CornerRadius::same(2),
-                            if resp.dragged() { theme.accent } else { theme.dim },
+                            if resp.dragged() {
+                                theme.accent
+                            } else {
+                                theme.dim
+                            },
                         );
                     }
                     if resp.hovered() || resp.dragged() {
@@ -902,16 +910,15 @@ pub fn image_preview(
                     }
                 }
             }
-            let mut out = paint_image_health_badge(ui, rect, url, theme, ctx, resp.on_hover_text(url));
+            let mut out =
+                paint_image_health_badge(ui, rect, url, theme, ctx, resp.on_hover_text(url));
             if let Some(cap) = paint_caption(ui, caption.unwrap_or(""), align, max_w, theme) {
                 out = out.union(cap);
             }
             (out, resized)
         }
         ViewState::Loading => {
-            let dims = local_path
-                .as_deref()
-                .and_then(|p| images.local_dims(p));
+            let dims = local_path.as_deref().and_then(|p| images.local_dims(p));
             let loading_label = if is_remote && near_viewport && images.remote_loading(url) {
                 Some(format!("正在加载图片：{name}"))
             } else {
@@ -935,8 +942,7 @@ pub fn image_preview(
             (out, None)
         }
         ViewState::Missing(label) => {
-            let (row, resp) =
-                ui.allocate_exact_size(Vec2::new(max_w, 56.0), Sense::click());
+            let (row, resp) = ui.allocate_exact_size(Vec2::new(max_w, 56.0), Sense::click());
             let painter = ui.painter();
             painter.rect_filled(row, 4.0, theme.code_bg);
             painter.rect_stroke(
@@ -953,7 +959,8 @@ pub fn image_preview(
                 f.font_id,
                 theme.dim,
             );
-            let mut out = paint_image_health_badge(ui, row, url, theme, ctx, resp.on_hover_text(url));
+            let mut out =
+                paint_image_health_badge(ui, row, url, theme, ctx, resp.on_hover_text(url));
             if let Some(cap) = paint_caption(ui, caption.unwrap_or(""), align, max_w, theme) {
                 out = out.union(cap);
             }
@@ -1058,10 +1065,7 @@ mod lazy_tests {
         assert!(ready, "Base64 内联图片应在后台解码完成");
 
         let mut map = HashMap::new();
-        map.insert(
-            url.clone(),
-            ImageLinkHealth::Failed("HTTP 404".to_string()),
-        );
+        map.insert(url.clone(), ImageLinkHealth::Failed("HTTP 404".to_string()));
         set_image_link_health(&ctx, map);
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(

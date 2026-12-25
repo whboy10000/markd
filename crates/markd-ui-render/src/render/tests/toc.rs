@@ -110,10 +110,13 @@ fn toc_matches_reference_style_and_limits_to_two_levels() {
     assert_eq!(panel.stroke.color, theme.border);
     assert_eq!(panel.stroke.width, 1.0);
     // 顶部装饰条与标题左侧竖条都用产品紫色，不能是默认偏蓝 accent。
-    let purple_rects = shapes.iter().filter_map(|cs| match &cs.shape {
-        egui::Shape::Rect(r) if r.fill == theme.brand_purple() => Some(r),
-        _ => None,
-    }).count();
+    let purple_rects = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r) if r.fill == theme.brand_purple() => Some(r),
+            _ => None,
+        })
+        .count();
     assert!(purple_rects >= 1, "目录标题竖条应使用产品紫色");
     let gradient = shapes.iter().any(|cs| match &cs.shape {
         egui::Shape::Mesh(m) => {
@@ -122,8 +125,15 @@ fn toc_matches_reference_style_and_limits_to_two_levels() {
         }
         _ => false,
     });
-    assert!(gradient, "目录顶部装饰条应使用紫色渐变 theme.brand_purple()→brand_purple2()");
-    assert_ne!(theme.brand_purple(), theme.accent, "目录紫色应独立于默认蓝色 accent");
+    assert!(
+        gradient,
+        "目录顶部装饰条应使用紫色渐变 theme.brand_purple()→brand_purple2()"
+    );
+    assert_ne!(
+        theme.brand_purple(),
+        theme.accent,
+        "目录紫色应独立于默认蓝色 accent"
+    );
 
     // 标题与 1–2 级条目都在，三级标题被过滤掉。
     let title = text_shape(&shapes, "目录").expect("应绘制「目录」标题");
@@ -328,7 +338,9 @@ fn toc_header_folds_card_and_right_click_opens_menu() {
     toc_frame(&ctx, &outline, 0.7, right_click(true));
     let (actions, _, _, _) = toc_frame(&ctx, &outline, 0.75, right_click(false));
     assert!(
-        actions.iter().any(|a| matches!(a, Action::TocContextMenu(0, _))),
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::TocContextMenu(0, _))),
         "右键目录卡片应上报目录右键菜单: {actions:?}"
     );
 }

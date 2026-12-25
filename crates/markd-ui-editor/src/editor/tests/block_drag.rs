@@ -43,7 +43,17 @@ fn run_t(
     time: f64,
     events: Vec<egui::Event>,
 ) -> String {
-    run_inner(ctx, doc, state, theme, images, actions, 0.0, Some(time), events)
+    run_inner(
+        ctx,
+        doc,
+        state,
+        theme,
+        images,
+        actions,
+        0.0,
+        Some(time),
+        events,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -73,20 +83,8 @@ fn run_inner(
             let c = ui.ctx().clone();
             let mut show = |ui: &mut egui::Ui| {
                 let _ = show_editor(
-                    ui,
-                    doc,
-                    state,
-                    theme,
-                    &c,
-                    images,
-                    None,
-                    &outline,
-                    false,
-                    false,
-                    false,
-                    false,
-                    1,
-                    actions,
+                    ui, doc, state, theme, &c, images, None, &outline, false, false, false, false,
+                    1, actions,
                 );
             };
             if x_off > 0.0 {
@@ -150,7 +148,15 @@ fn hovering_block_shows_grip_rail_and_tip_not_covering_text() {
     let mut state = EditorState::default();
     let ctx = egui::Context::default();
 
-    run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
     let r0 = block_rect(&state, 0);
     let pos = r0.center();
 
@@ -165,13 +171,27 @@ fn hovering_block_shows_grip_rail_and_tip_not_covering_text() {
     );
     assert_eq!(state.block_drag.hover, Some(0), "鼠标在块上应出现悬浮手柄");
     let grip = state.block_drag.hover_grip.expect("悬停块应有手柄矩形");
-    assert!(grip.right() < r0.left(), "手柄应在正文字体左侧外侧，不能盖住文字: {grip:?} vs {r0:?}");
-    assert!(state.block_drag.hover_rail.is_some(), "悬停块应有左侧竖向导轨");
+    assert!(
+        grip.right() < r0.left(),
+        "手柄应在正文字体左侧外侧，不能盖住文字: {grip:?} vs {r0:?}"
+    );
+    assert!(
+        state.block_drag.hover_rail.is_some(),
+        "悬停块应有左侧竖向导轨"
+    );
     let rail = state.block_drag.hover_rail.unwrap();
     assert!(rail.right() < r0.left(), "导轨也应在正文左侧: {rail:?}");
 
     // 鼠标停住不动（无新事件）时手柄与导轨应保持，不能一帧就消失。
-    run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
     assert_eq!(state.block_drag.hover, Some(0), "鼠标静止时悬浮手柄应保持");
     let grip = state.block_drag.hover_grip.expect("静止帧手柄仍应在");
     assert!(state.block_drag.hover_rail.is_some(), "静止帧导轨仍应在");
@@ -190,8 +210,19 @@ fn hovering_block_shows_grip_rail_and_tip_not_covering_text() {
     let tip = state.block_drag.tip_rect.expect("提示气泡应被绘制");
     // 左侧空间不足（正文左缘只有约 1.4cm 页边距）时按网页版规则回退到手柄右侧 +10，
     // 不与手柄重叠。
-    assert!(tip.left() >= grip.right(), "空间不足时气泡应回退到手柄右侧: {tip:?} vs {grip:?}");
-    run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    assert!(
+        tip.left() >= grip.right(),
+        "空间不足时气泡应回退到手柄右侧: {tip:?} vs {grip:?}"
+    );
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
     assert!(state.block_drag.tip_open, "鼠标停在手柄上时气泡应保持");
     assert!(state.block_drag.tip_rect.is_some(), "静止帧气泡仍应被绘制");
     let id = doc.block_id(0).to_string();
@@ -208,21 +239,48 @@ fn tip_sits_left_of_grip_when_margin_has_room() {
     let mut state = EditorState::default();
     let ctx = egui::Context::default();
 
-    run_at(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 260.0, vec![]);
+    run_at(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        260.0,
+        vec![],
+    );
     let r0 = block_rect(&state, 0);
     run_at(
-        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 260.0,
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        260.0,
         vec![egui::Event::PointerMoved(r0.center())],
     );
     let grip = state.block_drag.hover_grip.expect("手柄");
     run_at(
-        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 260.0,
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        260.0,
         vec![egui::Event::PointerMoved(grip.center())],
     );
     let tip = state.block_drag.tip_rect.expect("提示气泡应被绘制");
     assert!(state.block_drag.tip_open);
-    assert!(tip.right() <= grip.left() - 9.0, "有留白时气泡应在手柄左侧: {tip:?} vs {grip:?}");
-    assert!(tip.right() < r0.left(), "气泡不应压住正文: {tip:?} vs {r0:?}");
+    assert!(
+        tip.right() <= grip.left() - 9.0,
+        "有留白时气泡应在手柄左侧: {tip:?} vs {grip:?}"
+    );
+    assert!(
+        tip.right() < r0.left(),
+        "气泡不应压住正文: {tip:?} vs {r0:?}"
+    );
 }
 
 /// 单击手柄（未拖动）复制 `[[文档标题#^blk-id]]`，且不会把编辑区光标甩到被点块。
@@ -236,7 +294,15 @@ fn clicking_grip_copies_block_reference_without_moving_caret() {
     state.active = 2;
     let ctx = egui::Context::default();
 
-    run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
     assert_eq!(state.active, 2, "warm 后 active 应保持 2");
     let r0 = block_rect(&state, 0);
     run(
@@ -261,7 +327,10 @@ fn clicking_grip_copies_block_reference_without_moving_caret() {
         vec![egui::Event::PointerMoved(p), pointer_button(p, true)],
     );
     assert_eq!(state.active, 2, "按下手柄不应改 active");
-    assert!(state.block_drag.drag.is_some(), "按下手柄应进入拖拽待命状态");
+    assert!(
+        state.block_drag.drag.is_some(),
+        "按下手柄应进入拖拽待命状态"
+    );
     actions.clear();
     let copied = run(
         &ctx,
@@ -300,7 +369,15 @@ fn dragging_block_to_end_moves_it_and_undo_restores_in_one_step() {
     let id0 = doc.block_id(0).to_string();
     let src_before = doc.source();
 
-    run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
     let r0 = block_rect(&state, 0);
     let r4 = block_rect(&state, 4);
     run(
@@ -321,7 +398,10 @@ fn dragging_block_to_end_moves_it_and_undo_restores_in_one_step() {
         &theme,
         &mut images,
         &mut actions,
-        vec![egui::Event::PointerMoved(start), pointer_button(start, true)],
+        vec![
+            egui::Event::PointerMoved(start),
+            pointer_button(start, true),
+        ],
     );
     // 超过 5px 起拖
     run(
@@ -363,8 +443,16 @@ fn dragging_block_to_end_moves_it_and_undo_restores_in_one_step() {
     );
     assert_ne!(doc.source(), src_before, "松手后块应被移动");
     assert_eq!(doc.blocks.last().unwrap().plain().trim(), "第一段");
-    assert_eq!(doc.block_id(doc.blocks.len() - 1), id0, "块 ID 应跟着块搬走");
-    assert_eq!(state.active, doc.blocks.len() - 1, "活动块下标应映射到新位置");
+    assert_eq!(
+        doc.block_id(doc.blocks.len() - 1),
+        id0,
+        "块 ID 应跟着块搬走"
+    );
+    assert_eq!(
+        state.active,
+        doc.blocks.len() - 1,
+        "活动块下标应映射到新位置"
+    );
     assert!(state.block_drag.drag.is_none());
     assert!(
         notify_texts(&actions)
@@ -390,7 +478,15 @@ fn escape_cancels_block_drag() {
     let before = doc.source();
     let rev = doc.rev;
 
-    run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
     let r0 = block_rect(&state, 0);
     run(
         &ctx,
@@ -434,9 +530,7 @@ fn escape_cancels_block_drag() {
     assert_eq!(doc.source(), before);
     assert_eq!(doc.rev, rev);
     assert!(
-        notify_texts(&actions)
-            .iter()
-            .any(|m| m == "已取消移动"),
+        notify_texts(&actions).iter().any(|m| m == "已取消移动"),
         "取消应有提示: {actions:?}"
     );
 }
@@ -456,7 +550,15 @@ fn typing_in_next_block_moves_rail_to_active_block_without_flicker() {
     let ctx = egui::Context::default();
 
     for _ in 0..3 {
-        run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+        run(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
     }
     let r0 = block_rect(&state, 0);
     // 鼠标停在上一块上：按旧逻辑悬停手柄/导轨会留在上一块。
@@ -489,7 +591,11 @@ fn typing_in_next_block_moves_rail_to_active_block_without_flicker() {
         vec![egui::Event::Text("字".into())],
     );
     assert_ne!(doc.rev, rev_before, "输入应确实改动了文档");
-    assert_eq!(state.block_drag.hover, Some(2), "输入后导轨仍应属于当前编辑块");
+    assert_eq!(
+        state.block_drag.hover,
+        Some(2),
+        "输入后导轨仍应属于当前编辑块"
+    );
     assert_eq!(
         state.block_drag.hover_shown_at, shown_at,
         "输入改文档不能重置导轨淡入计时（否则会逐字闪烁）"
@@ -507,12 +613,19 @@ fn typing_in_next_block_moves_rail_to_active_block_without_flicker() {
     );
 
     // 静止帧继续保持，不能一帧后消失。
-    run(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
     assert_eq!(state.block_drag.hover, Some(2));
     assert_eq!(state.block_drag.hover_shown_at, shown_at);
     assert!(state.block_drag.hover_rail.is_some());
 }
-
 
 /// 回归：逐行点击正文时，左侧紫色导轨应在上、下两行之间平滑滑动，
 /// 不能先熄灭再淡入（那会看起来「闪一下」）。
@@ -526,25 +639,65 @@ fn clicking_previous_and_next_line_slides_rail_without_flash() {
     let mut state = EditorState::default();
     let ctx = egui::Context::default();
 
-    run_t(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 0.0, vec![]);
+    run_t(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        0.0,
+        vec![],
+    );
     let r0 = block_rect(&state, 0);
     let r2 = block_rect(&state, 2);
 
     // 点击第一行：按下 → 松开，等首次淡入与稳定完成。
     run_t(
-        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 0.05,
-        vec![egui::Event::PointerMoved(r0.center()), pointer_button(r0.center(), true)],
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        0.05,
+        vec![
+            egui::Event::PointerMoved(r0.center()),
+            pointer_button(r0.center(), true),
+        ],
     );
     run_t(
-        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 0.08,
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        0.08,
         vec![pointer_button(r0.center(), false)],
     );
     for t in [0.14, 0.22, 0.34, 0.5, 0.62] {
-        run_t(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, t, vec![]);
+        run_t(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            t,
+            vec![],
+        );
     }
     assert_eq!(state.block_drag.hover, Some(0), "第一次点击后应悬停第一行");
-    let old_rail = state.block_drag.rail_anim.rect.expect("第一行应显示左侧导轨");
-    assert!(state.block_drag.rail_anim.alpha > 0.98, "首行导轨应已完全显现");
+    let old_rail = state
+        .block_drag
+        .rail_anim
+        .rect
+        .expect("第一行应显示左侧导轨");
+    assert!(
+        state.block_drag.rail_anim.alpha > 0.98,
+        "首行导轨应已完全显现"
+    );
     assert!(
         old_rail.top() >= r0.top() - 1.0 && old_rail.bottom() <= r0.bottom() + 1.0,
         "导轨应对齐第一行：rail={old_rail:?} block={r0:?}"
@@ -552,11 +705,27 @@ fn clicking_previous_and_next_line_slides_rail_without_flash() {
 
     // 点击下一行：按下帧目标立刻切到新块，但视觉仍停在旧矩形且不熄灭。
     run_t(
-        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 0.70,
-        vec![egui::Event::PointerMoved(r2.center()), pointer_button(r2.center(), true)],
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        0.70,
+        vec![
+            egui::Event::PointerMoved(r2.center()),
+            pointer_button(r2.center(), true),
+        ],
     );
-    assert_eq!(state.block_drag.hover, Some(2), "按下下一行后悬停目标应切到新块");
-    assert!(state.block_drag.rail_anim.rect.is_some(), "点击切换时导轨不能消失");
+    assert_eq!(
+        state.block_drag.hover,
+        Some(2),
+        "按下下一行后悬停目标应切到新块"
+    );
+    assert!(
+        state.block_drag.rail_anim.rect.is_some(),
+        "点击切换时导轨不能消失"
+    );
     assert!(
         state.block_drag.rail_anim.alpha > 0.98,
         "点击切换不能把导轨透明度清零（会闪一下）"
@@ -568,8 +737,21 @@ fn clicking_previous_and_next_line_slides_rail_without_flash() {
     );
 
     // 按住一帧：目标几何切到新块，滑动动画开始。
-    run_t(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 0.73, vec![]);
-    assert_eq!(state.block_drag.hover, Some(2), "按住期间导轨归属不应被清掉");
+    run_t(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        0.73,
+        vec![],
+    );
+    assert_eq!(
+        state.block_drag.hover,
+        Some(2),
+        "按住期间导轨归属不应被清掉"
+    );
     let target = state.block_drag.hover_rail.expect("新块应有目标导轨");
     assert!(
         target.top() > old_rail.top() + 4.0,
@@ -577,7 +759,16 @@ fn clicking_previous_and_next_line_slides_rail_without_flash() {
     );
 
     // 滑动中段：位置应严格位于旧位置与新位置之间，且透明度保持全亮。
-    run_t(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 0.80, vec![]);
+    run_t(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        0.80,
+        vec![],
+    );
     let mid = state.block_drag.rail_anim.rect.expect("滑动中导轨仍应可见");
     assert!(
         mid.top() > old_rail.top() + 0.5 && mid.top() < target.top() - 0.5,
@@ -590,11 +781,26 @@ fn clicking_previous_and_next_line_slides_rail_without_flash() {
 
     // 松开后继续滑动并落位：最终对齐新块，全程不出现「熄灭再亮起」。
     run_t(
-        &ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, 0.84,
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        0.84,
         vec![pointer_button(r2.center(), false)],
     );
     for t in [0.86, 0.92, 1.0, 1.08, 1.18, 1.3] {
-        run_t(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, t, vec![]);
+        run_t(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            t,
+            vec![],
+        );
         assert!(
             state.block_drag.rail_anim.alpha > 0.98,
             "t={t} 时导轨不应淡出闪烁：alpha={}",

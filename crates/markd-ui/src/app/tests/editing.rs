@@ -146,7 +146,10 @@ fn selbar_hidden_when_selecting_inline_code() {
         app.selbar.last_bar_rect.is_none(),
         "行内代码选区不应弹出快捷工具栏"
     );
-    assert!(app.selbar_anchor.is_none(), "行内代码选区不应生成快捷栏锚点");
+    assert!(
+        app.selbar_anchor.is_none(),
+        "行内代码选区不应生成快捷栏锚点"
+    );
 }
 
 /// 先选正文弹出快捷栏、再改选代码块时，快捷栏必须立即消失，不能残留旧锚点。
@@ -166,10 +169,7 @@ fn selbar_hidden_after_switching_from_text_to_code_block() {
     for _ in 0..4 {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
-    assert!(
-        app.selbar.last_bar_rect.is_some(),
-        "先选正文应显示快捷栏"
-    );
+    assert!(app.selbar.last_bar_rect.is_some(), "先选正文应显示快捷栏");
     let code_bi = app
         .doc
         .blocks
@@ -354,11 +354,7 @@ fn selbar_dismisses_when_clicking_toolbar_tabs_and_function_buttons() {
             })
             .unwrap_or_else(|| panic!("未找到文字「{label}」"))
     }
-    fn select_paragraph(
-        ctx: &egui::Context,
-        app: &mut MarkdApp,
-        frame: &mut eframe::Frame,
-    ) {
+    fn select_paragraph(ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame) {
         for _ in 0..3 {
             run_real_frame_stable_ext(ctx, app, frame, vec![]);
         }
@@ -385,10 +381,7 @@ fn selbar_dismisses_when_clicking_toolbar_tabs_and_function_buttons() {
         for _ in 0..4 {
             run_real_frame_stable_ext(ctx, app, frame, vec![]);
         }
-        let bar = app
-            .selbar
-            .last_bar_rect
-            .expect("拖选文字后应先显示快捷栏");
+        let bar = app.selbar.last_bar_rect.expect("拖选文字后应先显示快捷栏");
         assert!(bar.width() > 100.0, "快捷栏尺寸异常：{bar:?}");
     }
 
@@ -529,10 +522,7 @@ fn selbar_hidden_on_home_and_tab_switch() {
     app.config.show_toolbar = true;
 
     drag_select_text(&ctx, &mut app, &mut frame, "加粗这段文字");
-    let bar = app
-        .selbar
-        .last_bar_rect
-        .expect("拖选正文后应先显示快捷栏");
+    let bar = app.selbar.last_bar_rect.expect("拖选正文后应先显示快捷栏");
     assert!(
         bar.top() >= TOP_BARS_HEIGHT - 2.0,
         "快捷栏必须落在主编辑区内（工具条下方），实际 {bar:?}"
@@ -632,7 +622,10 @@ fn selbar_hidden_for_inline_code_selection_in_active_edit() {
         "选中行内代码不应弹出快捷栏：{:?}",
         app.selbar.last_bar_rect
     );
-    assert!(app.selbar_anchor.is_none(), "行内代码选区不应保留快捷栏锚点");
+    assert!(
+        app.selbar_anchor.is_none(),
+        "行内代码选区不应保留快捷栏锚点"
+    );
 
     // 改选行内代码后的普通文字：不能被误判成代码。
     let tail_start = buf.chars().count() - 2; // 「后文」
@@ -661,7 +654,10 @@ fn selbar_plain_cross_selection_handles_inline_code_offsets() {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
     let ranges = app.doc.blocks[0].inline_code_ranges();
-    let (a, z) = ranges.first().copied().expect("应识别出行内代码 plain 区间");
+    let (a, z) = ranges
+        .first()
+        .copied()
+        .expect("应识别出行内代码 plain 区间");
     app.editor.cross_sel = Some((0, a, 0, z));
     app.editor.last_sel = Some((0, a, z));
     for _ in 0..4 {

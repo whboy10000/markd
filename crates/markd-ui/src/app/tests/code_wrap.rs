@@ -1,67 +1,5 @@
 use super::harness::*;
 use super::*;
-use std::sync::Mutex;
-
-/// 「自动换行」点击会写 `~/.markd/config.json`；测试期间备份并在结束时恢复，
-/// 并用互斥锁串行化本文件里会改配置的用例，避免互相覆盖。
-static CONFIG_LOCK: Mutex<()> = Mutex::new(());
-
-struct ConfigGuard {
-    path: PathBuf,
-    original: Option<Vec<u8>>,
-}
-
-impl ConfigGuard {
-    fn new() -> Self {
-        let path = Config::dir().join("config.json");
-        let original = std::fs::read(&path).ok();
-        Self { path, original }
-    }
-}
-
-impl Drop for ConfigGuard {
-    fn drop(&mut self) {
-        match &self.original {
-            Some(bytes) => {
-                if let Some(dir) = self.path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let _ = std::fs::write(&self.path, bytes);
-            }
-            None => {
-                let _ = std::fs::remove_file(&self.path);
-            }
-        }
-    }
-}
-
-fn clear_wrap_trace() {
-    let tid = std::thread::current().id();
-    if let Ok(mut t) = crate::render::WRAP_TRACE.lock() {
-        t.retain(|e| e.3 != tid);
-    }
-}
-
-fn take_wrap_trace() -> Vec<(egui::Rect, bool, bool)> {
-    let tid = std::thread::current().id();
-    let mut t = crate::render::WRAP_TRACE.lock().unwrap();
-    let out = t
-        .iter()
-        .filter(|e| e.3 == tid)
-        .map(|e| (e.0, e.1, e.2))
-        .collect();
-    t.retain(|e| e.3 != tid);
-    out
-}
-
-fn click_at(ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2) {
-    run_real_frame_stable_ext(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
-    run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(p, true)]);
-    run_real_frame_stable_ext(ctx, app, frame, vec![pointer_button(p, false)]);
-    for _ in 0..2 {
-        run_real_frame_stable_ext(ctx, app, frame, vec![]);
-    }
-}
 
 fn long_code_line(marker_len: usize) -> String {
     format!("let LONG_LINE_MARKER = \"{}\";", "x".repeat(marker_len))
@@ -112,74 +50,22 @@ fn wheel_event(pos: egui::Pos2, delta: egui::Vec2) -> Vec<egui::Event> {
     ]
 }
 
-/// 真实点击渲染态与编辑态功能栏上的换行按钮：切换 `config.code_wrap`、
-/// 同步 `editor.code_wrap`，并把新偏好写入配置文件。
+/// 自动换行已从功能栏移入代码块设置浮层：渲染态 / 编辑态功能栏都不再画换行按钮，
+/// 但全局偏好仍然同步到编辑器并影响代码排版。
 #[test]
-fn wrap_button_toggles_config_and_persists_from_render_and_edit_modes() {
-    let _lock = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _guard = ConfigGuard::new();
+fn wrap_button_removed_from_toolbar_pref_still_syncs() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
     app.doc = Document::new(&code_doc(40), None);
     app.home = false;
-    app.config.code_wrap = false;
+    app.config.code_wrap = true;
     app.editor.code_wrap = false;
     app.editor.active = 0;
     for _ in 0..3 {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
-
-    // 1) 渲染态（活动块是上方段落，代码块只读展示）：点换行按钮打开。
-    clear_wrap_trace();
-    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let trace = take_wrap_trace();
-    assert_eq!(trace.len(), 1, "渲染态代码块应画出一个换行按钮");
-    let (rect, active, _) = trace[0];
-    assert!(!active);
-    click_at(&ctx, &mut app, &mut frame, rect.center());
-    assert!(app.config.code_wrap, "渲染态点击应打开自动换行");
-    assert!(app.editor.code_wrap, "编辑器状态应同步为开启");
-    let saved: Config = serde_json::from_str(
-        &std::fs::read_to_string(Config::dir().join("config.json")).expect("应写入 config.json"),
-    )
-    .expect("config.json 应可解析");
-    assert!(saved.code_wrap, "新偏好应持久化到 config.json");
-
-    // 激活态的按钮记录应反映 true；再点一次关闭。
-    clear_wrap_trace();
-    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let trace = take_wrap_trace();
-    assert_eq!(trace.len(), 1);
-    let (rect, active, _) = trace[0];
-    assert!(active, "打开后换行按钮应为激活态");
-    click_at(&ctx, &mut app, &mut frame, rect.center());
-    assert!(!app.config.code_wrap, "再点一次应关闭自动换行");
-    let saved: Config = serde_json::from_str(
-        &std::fs::read_to_string(Config::dir().join("config.json")).expect("应写入 config.json"),
-    )
-    .expect("config.json 应可解析");
-    assert!(!saved.code_wrap);
-
-    // 2) 编辑态（点进代码块，active = 1）：功能栏同样有换行按钮并能切换。
-    app.editor.active = 1;
-    for _ in 0..3 {
-        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    }
-    clear_wrap_trace();
-    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let trace = take_wrap_trace();
-    assert_eq!(trace.len(), 1, "编辑态代码块功能栏应画出一个换行按钮");
-    let (rect, active, _) = trace[0];
-    assert!(!active);
-    click_at(&ctx, &mut app, &mut frame, rect.center());
-    assert!(app.config.code_wrap, "编辑态点击应打开自动换行");
-    assert!(app.editor.code_wrap, "编辑态点击后 editor.code_wrap 应同步");
-    let saved: Config = serde_json::from_str(
-        &std::fs::read_to_string(Config::dir().join("config.json")).expect("应写入 config.json"),
-    )
-    .expect("config.json 应可解析");
-    assert!(saved.code_wrap, "编辑态切换同样要持久化");
+    assert!(app.editor.code_wrap, "配置中的换行偏好应同步到编辑器");
 }
 
 /// 渲染态代码块：关闭换行时长行保持单行且可横向滚动；开启后折行、横向滚轮不再移动正文。

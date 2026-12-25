@@ -171,12 +171,8 @@ impl MarkdApp {
     /// 当前选区是否落在图片块里（单/多图段落、`<figure>` 图注块）。
     /// 选中图片时不弹出文字行内格式快捷栏。
     fn selection_touches_image(&self) -> bool {
-        let is_image = |bi: usize| -> bool {
-            self.doc
-                .blocks
-                .get(bi)
-                .is_some_and(|b| b.is_image_only())
-        };
+        let is_image =
+            |bi: usize| -> bool { self.doc.blocks.get(bi).is_some_and(|b| b.is_image_only()) };
         // 跨块选区按 plain 下标记录：检查选区经过的每个块。
         if let Some((ab, _, hb, _)) = self.editor.cross_sel {
             let lo = ab.min(hb);
@@ -374,14 +370,7 @@ impl MarkdApp {
         }
         let style = Self::selbar_style(&self.theme);
         let active = self.selbar_active();
-        let action = selbar::show_in(
-            ctx,
-            &mut self.selbar,
-            anchor,
-            active,
-            &style,
-            editor_bounds,
-        );
+        let action = selbar::show_in(ctx, &mut self.selbar, anchor, active, &style, editor_bounds);
         if let Some(action) = action {
             self.apply_selbar_action(action, ctx);
             // 应用后把焦点还给活动块，后续还能继续用工具条或键盘操作。

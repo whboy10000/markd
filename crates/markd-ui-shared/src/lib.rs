@@ -113,6 +113,18 @@ pub enum Action {
     SetTableQuickBar(bool),
     /// 代码块 / 代码组自动换行开关（全局偏好，写入配置）。
     ToggleCodeWrap,
+    /// 代码块功能栏显示开关（全局偏好，写入配置）。
+    SetCodeToolbar(bool),
+    /// 代码块行号显示开关（全局偏好，写入配置）。
+    SetCodeLineNumbers(bool),
+    /// 折叠时保留预览开关（全局偏好，写入配置）。
+    SetCodeFoldPreview(bool),
+    /// 折叠时保留的预览行数（全局偏好，写入配置）。
+    SetCodeFoldPreviewLines(usize),
+    /// 切换某代码块第 line 行的断点 / 书签标记。
+    ToggleCodeMark(usize, usize),
+    /// 一键折叠 / 展开全部代码块。
+    FoldAllCodes(bool),
     /// 从表格齿轮浮层跳到主设置「编辑」页的表格分组。
     OpenTableSettings,
     /// 一键把当前表格导出为 CSV 文件（弹出保存对话框）。

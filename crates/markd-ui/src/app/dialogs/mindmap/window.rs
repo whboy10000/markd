@@ -1,9 +1,11 @@
 //! 思维导图工作室窗口：主窗口内嵌 / 独立原生窗口两种形态的完整界面，
 //! 包含顶栏工具、左侧大纲、画布交互、属性面板与导出流程。
 
-use super::*;
-use crate::render::{MindConnector, MindFont, MindFontWeight, MindSkeleton, MindTextAlign, MindThemeKind};
 use super::super::mindmap_export::MindExportKind;
+use super::*;
+use crate::render::{
+    MindConnector, MindFont, MindFontWeight, MindSkeleton, MindTextAlign, MindThemeKind,
+};
 
 const MIND_BAR_H: f32 = 32.0;
 
@@ -3994,8 +3996,9 @@ impl MarkdApp {
                                         let busy = job.busy.clone();
                                         let result = job.result.clone();
                                         std::thread::spawn(move || {
-                                            let outcome =
-                                                crate::image_host::upload_with_retry(&host_cfg, &name, &bytes);
+                                            let outcome = crate::image_host::upload_with_retry(
+                                                &host_cfg, &name, &bytes,
+                                            );
                                             if let Ok(mut slot) = result.lock() {
                                                 *slot = Some(outcome);
                                             }

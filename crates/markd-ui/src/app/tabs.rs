@@ -22,23 +22,8 @@ fn sample_eyedropper_color(
     Some([c.r(), c.g(), c.b()])
 }
 
-/// 「插入 HTML 内嵌」弹窗的四个预设：按钮名 + 片段模板。
-/// 模板就是文档里该写的原文（标准 HTML，别的渲染器照常识别），用户可在框里接着改。
 /// 「插入思维导图」弹窗的默认大纲：不写围栏，和预览一一对应。
 pub(super) const MINDMAP_OUTLINE: &str = "中心主题\n    分支主题1\n    分支主题2\n    分支主题3\n    分支主题4\n    分支主题5\n    分支主题6";
-
-pub(super) const HTML_PRESETS: [(&str, &str); 4] = [
-    (
-        "文字样式",
-        r#"<span style="color:red; font-size:18px;">红色大号文字</span>"#,
-    ),
-    (
-        "提示框",
-        r#"<div style="background:#eee; padding:10px;">灰色背景提示框</div>"#,
-    ),
-    ("分割线", "<hr>"),
-    ("换行", "<br>"),
-];
 
 /// 把正整数转成中文数字，用于未命名标签的默认名（新建标签页一 / 二 / …）。
 /// 常用范围按中文习惯拼：11=十一、20=二十、21=二十一、101=一百零一。
@@ -1204,50 +1189,6 @@ impl MarkdApp {
             }
             self.status = "已取消取色".to_string();
         }
-    }
-
-    /// 打开「插入 HTML 内嵌」弹窗：预填最常用的文字样式模板，四个预设可随时替换。
-    pub(super) fn open_html_dialog(&mut self) {
-        self.html_dialog = HtmlDialog {
-            open: true,
-            text: HTML_PRESETS[0].1.to_string(),
-            focus_text: true,
-        };
-    }
-
-    /// 弹窗点「插入」：按 `html_drop` 的判定落文档——单行行内片段插到光标处，
-    /// div / hr / 跨行片段整块插入。认不出标签就拒绝，绝不往正文里写字面尖括号。
-    pub(super) fn confirm_html_dialog(&mut self) {
-        let raw = self.html_dialog.text.trim().to_string();
-        if raw.is_empty() {
-            self.status = "请先写一段 HTML 片段，或点上方的预设".to_string();
-            self.html_dialog.focus_text = true;
-            return;
-        }
-        let Some(drop) = crate::html_style::html_drop(&raw) else {
-            self.status = "只支持 <span> <div> <br> <hr> 四种标签，且要成对写完整".to_string();
-            return;
-        };
-        // 行内片段走光标处，块级片段整块插入；状态栏说清落点，用户才知道为什么
-        // 有时插在字中间、有时另起一块。
-        let describe = match drop {
-            crate::html_style::HtmlDrop::Inline => {
-                if !editor::insert_inline_tag(&mut self.doc, &mut self.editor, &raw) {
-                    self.status = "行内片段要插在有文字的地方：先点进段落、标题、列表或表格单元格"
-                        .to_string();
-                    return;
-                }
-                "插到光标处"
-            }
-            crate::html_style::HtmlDrop::Block => {
-                editor::insert_rendered_block(&mut self.doc, &mut self.editor, &raw);
-                "整块插入"
-            }
-        };
-        self.on_changed();
-        self.status =
-            format!("已{describe} HTML 片段：点这一块进编辑态可直接改标签，导出 HTML 原样保留");
-        self.html_dialog.open = false;
     }
 
     /// 新建导图时的初始样式：用户设置过默认样式就套用，否则系统默认。
@@ -2915,8 +2856,7 @@ impl MarkdApp {
         if due {
             // 连续输入时把重建压到 250ms 一次，避免每个按键都全库扫描。
             let now = std::time::Instant::now();
-            if self.embed_index_dirty
-                || now.duration_since(self.embed_index_at).as_millis() >= 250
+            if self.embed_index_dirty || now.duration_since(self.embed_index_at).as_millis() >= 250
             {
                 self.refresh_embed_index();
             } else {
@@ -3043,7 +2983,10 @@ impl MarkdApp {
         }
         let key = format!("{}#{}", r.doc, r.target);
         let Some(&(di, block_idx)) = self.embed_index.locations.get(&key) else {
-            self.status = format!("找不到引用来源：{}（文档或块可能已改名 / 未在工作区）", r.target);
+            self.status = format!(
+                "找不到引用来源：{}（文档或块可能已改名 / 未在工作区）",
+                r.target
+            );
             return;
         };
         let Some(target_doc) = self.embed_index.docs.get(di).cloned() else {
@@ -3054,7 +2997,8 @@ impl MarkdApp {
             self.tabs.get(self.active).map(|t| t.seq).unwrap_or(1),
         );
         let is_current = target_doc.name == active_name
-            && (target_doc.path == self.doc.path || target_doc.path.is_none() && self.doc.path.is_none());
+            && (target_doc.path == self.doc.path
+                || target_doc.path.is_none() && self.doc.path.is_none());
         let find_block = |doc: &Document| -> usize {
             if let Some(id) = r.block_id() {
                 doc.block_ids
@@ -3064,7 +3008,10 @@ impl MarkdApp {
             } else {
                 doc.blocks
                     .iter()
-                    .position(|b| matches!(b, crate::ast::Block::Heading { .. }) && b.plain().trim() == r.target)
+                    .position(|b| {
+                        matches!(b, crate::ast::Block::Heading { .. })
+                            && b.plain().trim() == r.target
+                    })
                     .unwrap_or(block_idx)
             }
         };

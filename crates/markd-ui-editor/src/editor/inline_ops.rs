@@ -1375,6 +1375,239 @@ pub fn wiki_tag_info(
     Some((content.to_string(), spec.map(|s| s.to_string())))
 }
 
+/// 行内代码轻弹窗触发前的上下文判定。
+#[derive(Clone, Debug, PartialEq)]
+pub enum InlineCodeContext {
+    /// 光标 / 选区在代码块内，不能插入行内代码。
+    CodeBlock,
+    /// 光标 / 选区落在已有的行内代码里：再点一次是取消包裹（对齐网页 `inlineCodeTrigger`）。
+    InlineCode(InlineCodeSpan),
+    /// 当前块（表格等）不支持行内标记，不能插入行内代码。
+    Unsupported,
+    /// 普通文字块，可以打开样式弹窗。
+    Normal,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineCodeSpan {
+    pub block: usize,
+    /// 外层标记（反引号或 `<code …>…</code>`）的字符区间。
+    pub outer_start: usize,
+    pub outer_end: usize,
+    /// 可见正文的字符区间。
+    pub inner_start: usize,
+    pub inner_end: usize,
+    pub style: crate::inline_code::InlineCodeStyle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InlineCodeInsertResult {
+    pub block: usize,
+    pub inner_start: usize,
+    pub inner_end: usize,
+    /// 无选区插入占位文字时为 true（占位文字自动选中，方便直接覆盖）。
+    pub placeholder: bool,
+}
+
+fn active_selection_range(state: &EditorState, idx: usize, len: usize) -> (usize, usize) {
+    if let Some((a, z)) = state.sel {
+        return (a.min(len), z.min(len));
+    }
+    if let Some((b, a, z)) = state.last_sel
+        && b == idx
+    {
+        return (a.min(len), z.min(len));
+    }
+    let p = state.last_cursor.min(len);
+    (p, p)
+}
+
+/// 判定当前选区 / 光标在代码块还是行内代码里。
+pub fn inline_code_context(doc: &Document, state: &EditorState) -> InlineCodeContext {
+    if state.cross_sel.is_some() {
+        return InlineCodeContext::Normal;
+    }
+    let idx = state.active;
+    let Some(b) = doc.blocks.get(idx) else {
+        return InlineCodeContext::Normal;
+    };
+    if matches!(b, Block::Code { .. } | Block::CodeGroup { .. }) {
+        return InlineCodeContext::CodeBlock;
+    }
+    if !supports_inline_markup(b) {
+        return InlineCodeContext::Unsupported;
+    }
+    let text = block_buffer(b);
+    let len = text.chars().count();
+    let (a, z) = active_selection_range(state, idx, len);
+    for (outer_start, inner_start, inner_end, outer_end, style) in
+        crate::ast::inline_code_full_spans_in_source(&text)
+    {
+        let hit = if z > a {
+            a < inner_end && z > inner_start
+        } else {
+            inner_start <= a && a <= inner_end
+        };
+        if hit {
+            return InlineCodeContext::InlineCode(InlineCodeSpan {
+                block: idx,
+                outer_start,
+                outer_end,
+                inner_start,
+                inner_end,
+                style,
+            });
+        }
+    }
+    InlineCodeContext::Normal
+}
+
+/// 取消一段已有的行内代码：去掉反引号或 `<code class="ic-chip">…</code>` 外壳，
+/// 保留正文并选中它（对齐网页 `inlineCodeTrigger` 的取消分支）。
+pub fn unwrap_inline_code_span(
+    doc: &mut Document,
+    state: &mut EditorState,
+    span: &InlineCodeSpan,
+) -> bool {
+    let Some(b) = doc.blocks.get(span.block) else {
+        return false;
+    };
+    if !supports_inline_markup(b) {
+        return false;
+    }
+    let text = block_buffer(b);
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
+    let (os, oe) = (span.outer_start.min(len), span.outer_end.min(len));
+    let (is, ie) = (
+        span.inner_start.min(len).max(os),
+        span.inner_end.min(len).max(os),
+    );
+    if oe <= os || ie < is {
+        return false;
+    }
+    let mut out = String::with_capacity(text.len());
+    out.extend(&chars[..os]);
+    out.extend(&chars[is..ie.min(oe)]);
+    out.extend(&chars[oe..]);
+    let src_out = rebuild_source(b, &out);
+    if src_out == b.source() {
+        return false;
+    }
+    let inner_len = ie.saturating_sub(is).min(oe - os);
+    doc.record();
+    doc.edit_block(span.block, &src_out);
+    state.active = span.block;
+    state.focus_req = Some(span.block);
+    state.cross_sel = None;
+    state.last_cursor = os + inner_len;
+    if inner_len > 0 {
+        state.sel = Some((os, os + inner_len));
+        state.last_sel = Some((span.block, os, os + inner_len));
+        state.select_req = Some((span.block, os, os + inner_len));
+        state.caret_req = None;
+    } else {
+        state.sel = None;
+        state.last_sel = None;
+        state.select_req = None;
+        state.caret_req = Some((span.block, os));
+    }
+    true
+}
+
+/// 把选区（或光标处占位文字）包成带样式的行内代码芯片。
+/// 对齐网页 `icApply`：
+/// - 有选区：用原文字生成 `<code class="ic-chip" …>…</code>`，光标落在芯片之后；
+/// - 无选区：插入占位文字「行内代码」并自动选中，方便直接覆盖输入。
+pub fn insert_inline_code_chip(
+    doc: &mut Document,
+    state: &mut EditorState,
+    style: &crate::inline_code::InlineCodeStyle,
+    placeholder: &str,
+) -> Option<InlineCodeInsertResult> {
+    let open = style.open_tag();
+    let close = "</code>";
+    if state.cross_sel.is_some() {
+        // 跨块选区：沿用既有跨块包裹逻辑，不弹占位。
+        wrap_cross_sel(doc, state, &open, close);
+        return None;
+    }
+    let idx = state.active;
+    let Some(b) = doc.blocks.get(idx) else {
+        return None;
+    };
+    if matches!(b, Block::Table { .. }) || !supports_inline_markup(b) {
+        return None;
+    }
+    let text = block_buffer(b);
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
+    let sel_opt = state
+        .sel
+        .or_else(|| {
+            state
+                .last_sel
+                .filter(|(b, _, _)| *b == idx)
+                .map(|(_, a, z)| (a, z))
+        })
+        .filter(|&(a, z)| z > a);
+    let (a, z, had_text) = match sel_opt {
+        Some((a, z)) => (a.min(len), z.min(len), true),
+        None => {
+            let p = state.last_cursor.min(len);
+            (p, p, false)
+        }
+    };
+    let content: String = if had_text {
+        chars[a..z].iter().collect()
+    } else {
+        placeholder.to_string()
+    };
+    let open_c = open.chars().count();
+    let content_c = content.chars().count();
+    let close_c = close.chars().count();
+    let mut out = String::with_capacity(text.len() + open.len() + content.len() + close.len());
+    out.extend(&chars[..a]);
+    out.push_str(&open);
+    out.push_str(&content);
+    out.push_str(close);
+    out.extend(&chars[z..]);
+    let src_out = rebuild_source(b, &out);
+    if src_out == b.source() {
+        return None;
+    }
+    let out_len = out.chars().count();
+    doc.record();
+    doc.edit_block(idx, &src_out);
+    state.active = idx;
+    state.focus_req = Some(idx);
+    state.cross_sel = None;
+    let inner_start = a + open_c;
+    let inner_end = inner_start + content_c;
+    if had_text {
+        // 光标落在芯片闭合标签之后。
+        let caret = (inner_end + close_c).min(out_len);
+        state.sel = None;
+        state.last_sel = None;
+        state.select_req = None;
+        state.last_cursor = caret;
+        state.caret_req = Some((idx, caret));
+    } else {
+        // 占位文字自动选中，直接打字即可覆盖。
+        state.sel = Some((inner_start, inner_end));
+        state.last_sel = Some((idx, inner_start, inner_end));
+        state.select_req = Some((idx, inner_start, inner_end));
+        state.last_cursor = inner_end;
+        state.caret_req = None;
+    }
+    Some(InlineCodeInsertResult {
+        block: idx,
+        inner_start,
+        inner_end,
+        placeholder: !had_text,
+    })
+}
+
 #[cfg(test)]
 mod wiki_tag_tests {
     use super::*;
@@ -1450,6 +1683,145 @@ mod wiki_tag_tests {
         let info = insert_wiki_tag(&mut doc, &mut st, "").expect("应能插入标签");
         assert!(info.wrapped);
         assert_eq!(doc.source(), "前 #重点-内容 后");
-        assert_eq!(wiki_tag_info(&doc, 0, 0), Some(("重点-内容".to_string(), None)));
+        assert_eq!(
+            wiki_tag_info(&doc, 0, 0),
+            Some(("重点-内容".to_string(), None))
+        );
+    }
+}
+
+#[cfg(test)]
+mod inline_code_chip_tests {
+    use super::*;
+    use crate::inline_code::{InlineCodeCustom, InlineCodePreset, InlineCodeStyle};
+
+    fn state_at(pos: usize) -> EditorState {
+        let mut st = EditorState::default();
+        st.active = 0;
+        st.last_cursor = pos;
+        st
+    }
+
+    #[test]
+    fn preset_chip_wraps_selection_and_puts_caret_after_tag() {
+        let mut doc = Document::new("前面重点后面", None);
+        let mut st = state_at(4);
+        st.sel = Some((2, 4));
+        st.last_sel = Some((0, 2, 4));
+        let res = insert_inline_code_chip(
+            &mut doc,
+            &mut st,
+            &InlineCodeStyle::Preset(InlineCodePreset::Soft),
+            "行内代码",
+        )
+        .expect("应插入芯片");
+        assert_eq!(
+            doc.source(),
+            "前面<code class=\"ic-chip\" data-ic-preset=\"soft\">重点</code>后面"
+        );
+        assert!(!res.placeholder);
+        let total = doc.source().chars().count();
+        let open_len = InlineCodeStyle::Preset(InlineCodePreset::Soft)
+            .open_tag()
+            .chars()
+            .count();
+        assert_eq!(res.inner_start, 2 + open_len);
+        assert_eq!(res.inner_end, res.inner_start + 2);
+        assert_eq!(st.last_cursor, res.inner_end + "</code>".chars().count());
+        assert!(st.caret_req.is_some());
+        assert!(st.sel.is_none());
+        assert_eq!(total, st.last_cursor + 2);
+    }
+
+    #[test]
+    fn preset_chip_without_selection_inserts_selected_placeholder() {
+        let mut doc = Document::new("AB", None);
+        let mut st = state_at(1);
+        let res = insert_inline_code_chip(
+            &mut doc,
+            &mut st,
+            &InlineCodeStyle::Preset(InlineCodePreset::Accent),
+            "行内代码",
+        )
+        .expect("应插入占位芯片");
+        assert!(res.placeholder);
+        assert_eq!(
+            doc.source(),
+            "A<code class=\"ic-chip\" data-ic-preset=\"accent\">行内代码</code>B"
+        );
+        assert_eq!(st.select_req, Some((0, res.inner_start, res.inner_end)));
+        assert_eq!(st.sel, Some((res.inner_start, res.inner_end)));
+        assert_eq!(res.inner_end - res.inner_start, 4);
+        assert!(st.caret_req.is_none());
+        assert_eq!(st.focus_req, Some(0));
+    }
+
+    #[test]
+    fn custom_chip_roundtrips_css_vars() {
+        let mut doc = Document::new("命令", None);
+        let mut st = state_at(2);
+        st.sel = Some((0, 2));
+        st.last_sel = Some((0, 0, 2));
+        let style = InlineCodeStyle::Custom(InlineCodeCustom {
+            fg: "#059669".into(),
+            bg: "transparent".into(),
+            border: crate::inline_code::InlineCodeBorder::Dashed,
+            radius: 12,
+            bold: true,
+        });
+        insert_inline_code_chip(&mut doc, &mut st, &style, "行内代码").expect("应插入自定义芯片");
+        assert!(doc.source().contains("data-ic-preset=\"custom\""));
+        assert!(doc.source().contains("--ic-fg:#059669"));
+        assert!(doc.source().contains("--ic-bd-style:dashed"));
+        assert!(doc.source().contains("--ic-r:12px"));
+        assert!(doc.source().contains("--ic-fw:700"));
+    }
+
+    #[test]
+    fn context_detects_code_block_and_inline_code_then_unwraps() {
+        let doc = Document::new("```rust\nfn a() {}\n```", None);
+        let st = state_at(5);
+        assert_eq!(inline_code_context(&doc, &st), InlineCodeContext::CodeBlock);
+
+        let mut doc = Document::new("前`旧`后", None);
+        let mut st = state_at(3);
+        match inline_code_context(&doc, &st) {
+            InlineCodeContext::InlineCode(span) => {
+                assert_eq!((span.outer_start, span.inner_start, span.inner_end, span.outer_end), (1, 2, 3, 4));
+                assert!(unwrap_inline_code_span(&mut doc, &mut st, &span));
+                assert_eq!(doc.source(), "前旧后");
+                assert_eq!(st.sel, Some((1, 2)));
+                assert_eq!(st.last_sel, Some((0, 1, 2)));
+                assert_eq!(st.select_req, Some((0, 1, 2)));
+            }
+            other => panic!("应识别为行内代码: {other:?}"),
+        }
+        assert_eq!(inline_code_context(&doc, &st), InlineCodeContext::Normal);
+    }
+
+    #[test]
+    fn context_marks_table_unsupported() {
+        let doc = Document::new("| 列 | 值 |\n| --- | --- |\n| a | b |", None);
+        assert!(matches!(doc.blocks.first(), Some(Block::Table { .. })));
+        let st = state_at(0);
+        assert_eq!(inline_code_context(&doc, &st), InlineCodeContext::Unsupported);
+    }
+
+    #[test]
+    fn context_detects_styled_chip_and_unwraps_it() {
+        let mut doc = Document::new(
+            "用<code class=\"ic-chip\" data-ic-preset=\"pill\">术语</code>说明",
+            None,
+        );
+        let open = "<code class=\"ic-chip\" data-ic-preset=\"pill\">";
+        let mut st = state_at(1 + open.chars().count() + 1);
+        match inline_code_context(&doc, &st) {
+            InlineCodeContext::InlineCode(span) => {
+                assert!(unwrap_inline_code_span(&mut doc, &mut st, &span));
+                assert_eq!(doc.source(), "用术语说明");
+                assert_eq!(st.sel, Some((1, 3)));
+            }
+            other => panic!("应识别为带样式芯片: {other:?}"),
+        }
     }
 }

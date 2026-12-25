@@ -80,7 +80,8 @@ impl MarkdApp {
         theme.paragraph = config.paragraph.clone();
         // 块间距 / 块内行距是编辑器全局属性：覆盖进段落样式，渲染、编辑与布局共用同一份值。
         theme.paragraph.spacing = crate::workspace::clamp_block_spacing(config.block_spacing);
-        theme.paragraph.lh = crate::workspace::clamp_block_inner_spacing(config.block_inner_spacing);
+        theme.paragraph.lh =
+            crate::workspace::clamp_block_inner_spacing(config.block_inner_spacing);
         theme.apply_quote_style(&config.quote_style);
         theme.apply(&cc.egui_ctx);
         // 放宽「点击」判定：鼠标/触控板轻微抖动（默认 6px）、按得稍久（默认 0.8s）
@@ -242,7 +243,6 @@ impl MarkdApp {
             video_dialog: VideoDialog::default(),
             attachment_dialog: AttachmentDialog::default(),
             image_dialog: ImageInsertDialog::default(),
-            html_dialog: HtmlDialog::default(),
             architecture_dialog: ArchitectureDialog::default(),
             mermaid_dialog: MermaidDialog::default(),
             mindmap_dialog: MindMapDialog::default(),
@@ -250,6 +250,7 @@ impl MarkdApp {
             font_color_dialog: FontColorDialog::default(),
             emoji_picker: emoji_picker::EmojiPickerState::default(),
             tag_pop: tag_pop::TagPopState::default(),
+            inline_code_popup: inline_code_popup::InlineCodePopupState::default(),
             comment_dialog: super::dialogs::comment::CommentManager::default(),
             pandoc_dialog: PandocExportDialog::default(),
             file_downloads: Vec::new(),
@@ -293,6 +294,8 @@ impl MarkdApp {
             toolbar_tab: ToolbarTab::Start,
             toolbar_collapsed: false,
             margin_popup: None,
+            code_marks: HashMap::new(),
+            code_guess: None,
             formula_studio: Default::default(),
             formula_cache: crate::render::FormulaCache::new(),
             scroll_sync_popup: None,

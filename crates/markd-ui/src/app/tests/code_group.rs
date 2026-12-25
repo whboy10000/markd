@@ -789,10 +789,7 @@ fn toolbar_formula_three_buttons_split_and_insert_inline() {
     app.toolbar_tab = ToolbarTab::Insert;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     for label in labels.iter().chain(std::iter::once(&"公式")) {
-        assert!(
-            top(&shapes, label).is_none(),
-            "插入页不该有「{label}」入口"
-        );
+        assert!(top(&shapes, label).is_none(), "插入页不该有「{label}」入口");
     }
 
     // 高级页：旧「公式」下拉消失，换成三个并排的独立按钮，各自占一个标准盒子。
@@ -839,8 +836,14 @@ fn toolbar_formula_three_buttons_split_and_insert_inline() {
     let inline_btn = top(&shapes, "行内公式").expect("行内公式按钮");
     click(&mut app, &ctx, &mut frame, inline_btn);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert!(any_text(&shapes, "INLINE FORMULA").is_some(), "应打开行内公式弹窗");
-    assert!(any_text(&shapes, "行内效果预览").is_some(), "弹窗应包含行内效果预览");
+    assert!(
+        any_text(&shapes, "INLINE FORMULA").is_some(),
+        "应打开行内公式弹窗"
+    );
+    assert!(
+        any_text(&shapes, "行内效果预览").is_some(),
+        "弹窗应包含行内效果预览"
+    );
     assert!(any_text(&shapes, "插入公式").is_some(), "弹窗应有插入按钮");
     let insert_btn = any_text(&shapes, "插入公式").expect("插入公式按钮");
     click(&mut app, &ctx, &mut frame, insert_btn);
@@ -896,11 +899,20 @@ fn toolbar_block_formula_studio_opens_and_inserts_block_formula() {
     click(&mut app, &ctx, &mut frame, formula_btn);
 
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    for label in ["BLOCK FORMULA STUDIO", "TeX 编辑区", "实时预览", "显示编号", "插入公式"] {
+    for label in [
+        "BLOCK FORMULA STUDIO",
+        "TeX 编辑区",
+        "实时预览",
+        "显示编号",
+        "插入公式",
+    ] {
         assert!(has_text(&shapes, label), "代码块公式弹窗应显示「{label}」");
     }
     for label in ["小学", "初中", "高中", "大学", "研究生", "博士"] {
-        assert!(map_text(&shapes, label).is_some(), "公式弹窗应显示学段「{label}」");
+        assert!(
+            map_text(&shapes, label).is_some(),
+            "公式弹窗应显示学段「{label}」"
+        );
     }
     assert!(
         app.formula_studio.is_open(),
@@ -984,11 +996,14 @@ fn toolbar_chem_formula_studio_opens_and_inserts_chem_block() {
     ] {
         assert!(has_text(&shapes, label), "化学公式弹窗应显示「{label}」");
     }
+    // 分类胶囊按参考页 `.fx-cat` 拆成「名称 + 计数徽标」两个文本，
+    // 计数 4 作为独立小胶囊绘制，这里分别确认名称与计数。
     for label in ["基础", "无机", "有机", "离子", "电化学", "热化学"] {
-        assert!(has_text(&shapes, &format!("{label} 4")), "化学弹窗应有分类「{label} 4」");
+        assert!(has_text(&shapes, label), "化学弹窗应有分类「{label}」");
     }
+    assert!(has_text(&shapes, "4"), "化学弹窗分类计数徽标应显示 4");
     // 切到「无机」分类，点「高炉炼铁」模板后再插入。
-    let inorganic = map_text(&shapes, "无机 4").expect("无机分类");
+    let inorganic = map_text(&shapes, "无机").expect("无机分类");
     click(&mut app, &ctx, &mut frame, inorganic);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let tpl = map_text(&shapes, "高炉炼铁").expect("无机分类应展示高炉炼铁");
@@ -1296,13 +1311,16 @@ fn toolbar_callout_dropdown_inserts_selected_kind() {
     let src = app.doc.source();
     assert!(src.contains("> [!CAUTION]"), "应插入 CAUTION 标记: {src:?}");
     assert!(src.contains("> **注意**"), "应写入自定义标题: {src:?}");
-    assert!(src.contains("在这里提醒潜在风险"), "应写入默认正文: {src:?}");
     assert!(
-        !app.callout_picker_open,
-        "退场动画结束后弹窗应关闭"
+        src.contains("在这里提醒潜在风险"),
+        "应写入默认正文: {src:?}"
     );
+    assert!(!app.callout_picker_open, "退场动画结束后弹窗应关闭");
     assert!(
-        app.doc.blocks.last().is_some_and(|b| b.source().trim().is_empty()),
+        app.doc
+            .blocks
+            .last()
+            .is_some_and(|b| b.source().trim().is_empty()),
         "提示块后面应补一个空段落承接光标: {src:?}"
     );
 }

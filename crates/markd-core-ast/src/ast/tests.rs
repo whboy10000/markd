@@ -1153,7 +1153,10 @@ fn live_table_table_plus_meta_line_is_one_block() {
         } => {
             assert_eq!(head.len(), 3);
             assert_eq!(rows.len(), 2);
-            assert_eq!(meta, "^ live-table template=task source=inline refresh=manual");
+            assert_eq!(
+                meta,
+                "^ live-table template=task source=inline refresh=manual"
+            );
             assert_eq!(source.as_str(), src.trim_end());
             assert_eq!(
                 blocks[0].plain(),
@@ -1184,9 +1187,11 @@ fn table_without_meta_line_stays_plain_table() {
         matches!(blocks.first(), Some(Block::Table { .. })),
         "{blocks:#?}"
     );
-    assert!(blocks
-        .iter()
-        .all(|b| matches!(b, Block::Table { .. } | Block::Blank { .. })));
+    assert!(
+        blocks
+            .iter()
+            .all(|b| matches!(b, Block::Table { .. } | Block::Blank { .. }))
+    );
 }
 
 #[test]
@@ -1201,9 +1206,11 @@ fn meta_line_after_blank_line_does_not_bind_table() {
     let blocks = parse(src);
     assert!(blocks.iter().any(|b| matches!(b, Block::Table { .. })));
     assert!(!blocks.iter().any(|b| matches!(b, Block::LiveTable { .. })));
-    assert!(blocks
-        .iter()
-        .any(|b| b.source().starts_with("^ live-table")));
+    assert!(
+        blocks
+            .iter()
+            .any(|b| b.source().starts_with("^ live-table"))
+    );
 }
 
 #[test]
@@ -1226,7 +1233,10 @@ fn hash_tags_parse_color_suffix_and_plain_text() {
             _ => None,
         })
         .collect();
-    assert_eq!(names, vec!["重点", "灵感{blue}", "纯文字{none}", "自定义{#ff8800}"]);
+    assert_eq!(
+        names,
+        vec!["重点", "灵感{blue}", "纯文字{none}", "自定义{#ff8800}"]
+    );
     let mut plain = String::new();
     crate::ast::plain_inline("#重点 #灵感{blue}", &mut plain);
     assert_eq!(plain, "#重点 #灵感", "颜色后缀不算所见文本");
@@ -1248,9 +1258,22 @@ fn wiki_spans_and_sanitize_for_hash_tags() {
     let chars: Vec<char> = "前 #标签{blue} 后 #第二".chars().collect();
     let sp = crate::ast::wiki_spans(&chars);
     assert_eq!(sp.len(), 2);
-    assert_eq!(&chars[sp[0].content_start..sp[0].content_end].iter().collect::<String>(), "标签");
-    assert_eq!(&chars[sp[0].content_end..sp[0].end].iter().collect::<String>(), "{blue}");
-    assert_eq!(crate::ast::sanitize_tag_body("  重点 内容！#x "), "重点-内容-x");
+    assert_eq!(
+        &chars[sp[0].content_start..sp[0].content_end]
+            .iter()
+            .collect::<String>(),
+        "标签"
+    );
+    assert_eq!(
+        &chars[sp[0].content_end..sp[0].end]
+            .iter()
+            .collect::<String>(),
+        "{blue}"
+    );
+    assert_eq!(
+        crate::ast::sanitize_tag_body("  重点 内容！#x "),
+        "重点-内容-x"
+    );
 }
 
 /// `<sup>` / `<sub>` 解析为独立行内节点，源码往返无损，纯文本只剩正文。
@@ -1267,7 +1290,6 @@ fn superscript_and_subscript_parse_plain_and_roundtrip() {
             if matches!(content.as_slice(), [Inline::Text(_), Inline::Sub(_), Inline::Text(_), Inline::Sup(_), ..])
     ));
 }
-
 
 /// Pandoc table_captions：`: 标题` 与 `Table: 标题` 都能归属到表格，
 /// 标题保留在源码里无损往返，纯文本把标题放在最前。
@@ -1297,7 +1319,6 @@ fn table_caption_pandoc_forms_parse_roundtrip_and_plain() {
     assert_eq!(table_caption_line(":  标题  "), Some("标题".to_string()));
 }
 
-
 /// 分隔行连字符数量 → 列宽权重：默认等宽返回 None；不等时按 `-` 数量作为比例。
 #[test]
 fn table_width_weights_from_separator_dashes() {
@@ -1317,10 +1338,7 @@ fn table_width_weights_from_separator_dashes() {
         "带 Pandoc 标题的表格同样能识别列宽权重"
     );
     // 对齐标记 `:` 不参与计数；单列表格没有可拖的分隔线，不返回权重。
-    assert_eq!(
-        table_width_weights("| A |\n| :-------: |\n| 1 |"),
-        None
-    );
+    assert_eq!(table_width_weights("| A |\n| :-------: |\n| 1 |"), None);
 }
 
 /// 共享源码（行内树尚未构建）时的行内代码区间必须与普通解析路径一致，
@@ -1380,7 +1398,10 @@ fn figure_block_parses_align_caption_and_roundtrips() {
     assert_eq!(info.align, Align::Left);
     assert_eq!(info.caption, "图 1：说明 & 注释");
     let plain = blocks[0].plain();
-    assert!(plain.contains("架构图") && plain.contains("图 1：说明 & 注释"), "{plain}");
+    assert!(
+        plain.contains("架构图") && plain.contains("图 1：说明 & 注释"),
+        "{plain}"
+    );
     // 共享源码（大文档快开）路径走 plain_from_source，口径必须一致。
     let shared_text = std::sync::Arc::new(SharedText::from_string(src.to_string()));
     let shared = parse_with_inner(shared_text.as_str(), 1, true, Some(&shared_text));
@@ -1409,7 +1430,10 @@ fn figure_default_align_is_center_and_plain_img_stays_paragraph() {
 fn single_line_display_math_does_not_swallow_following_paragraph() {
     let src = "$$E = mc^2$$\n\n后续正文";
     let b = parse(src);
-    let solid: Vec<_> = b.iter().filter(|x| !matches!(x, Block::Blank { .. })).collect();
+    let solid: Vec<_> = b
+        .iter()
+        .filter(|x| !matches!(x, Block::Blank { .. }))
+        .collect();
     assert_eq!(solid.len(), 2, "应拆成公式块 + 段落两块: {b:?}");
     match &b[0] {
         Block::Math { tex, source } => {
@@ -1418,13 +1442,21 @@ fn single_line_display_math_does_not_swallow_following_paragraph() {
         }
         other => panic!("首块应是公式块: {other:?}"),
     }
-    assert!(matches!(&b[2], Block::Paragraph { content, .. } if content.iter().any(|i| matches!(i, Inline::Text(t) if t.contains("后续正文")))));
+    assert!(
+        matches!(&b[2], Block::Paragraph { content, .. } if content.iter().any(|i| matches!(i, Inline::Text(t) if t.contains("后续正文"))))
+    );
     assert!(matches!(&b[1], Block::Blank { .. }));
-    assert_eq!(b.iter().map(|x| x.source()).collect::<Vec<_>>().join("\n"), src);
+    assert_eq!(
+        b.iter().map(|x| x.source()).collect::<Vec<_>>().join("\n"),
+        src
+    );
 
     // 紧接正文（没有空行）也不能被吞
     let b = parse("$$E = mc^2$$\n下一段");
-    let solid: Vec<_> = b.iter().filter(|x| !matches!(x, Block::Blank { .. })).collect();
+    let solid: Vec<_> = b
+        .iter()
+        .filter(|x| !matches!(x, Block::Blank { .. }))
+        .collect();
     assert_eq!(solid.len(), 2, "单行公式后的正文不应被吞: {b:?}");
     assert!(matches!(b.last(), Some(Block::Paragraph { .. })));
 }
@@ -1434,7 +1466,10 @@ fn single_line_display_math_does_not_swallow_following_paragraph() {
 fn display_math_multiline_and_latex_bracket_roundtrip() {
     let src = "$$\na = b\nc = d\n$$";
     let b = parse(src);
-    let solid: Vec<_> = b.iter().filter(|x| !matches!(x, Block::Blank { .. })).collect();
+    let solid: Vec<_> = b
+        .iter()
+        .filter(|x| !matches!(x, Block::Blank { .. }))
+        .collect();
     assert_eq!(solid.len(), 1, "{b:?}");
     match &b[0] {
         Block::Math { tex, source } => {
@@ -1446,7 +1481,10 @@ fn display_math_multiline_and_latex_bracket_roundtrip() {
 
     let src = "\\[E = mc^2\\]\n\n后文";
     let b = parse(src);
-    let solid: Vec<_> = b.iter().filter(|x| !matches!(x, Block::Blank { .. })).collect();
+    let solid: Vec<_> = b
+        .iter()
+        .filter(|x| !matches!(x, Block::Blank { .. }))
+        .collect();
     assert_eq!(solid.len(), 2, "{b:?}");
     match &b[0] {
         Block::Math { tex, source } => {
@@ -1458,7 +1496,10 @@ fn display_math_multiline_and_latex_bracket_roundtrip() {
 
     let src = "\\[\na = b\nc = d\n\\]\n\n后文";
     let b = parse(src);
-    let solid: Vec<_> = b.iter().filter(|x| !matches!(x, Block::Blank { .. })).collect();
+    let solid: Vec<_> = b
+        .iter()
+        .filter(|x| !matches!(x, Block::Blank { .. }))
+        .collect();
     assert_eq!(solid.len(), 2, "{b:?}");
     match &b[0] {
         Block::Math { tex, source } => {
@@ -1499,7 +1540,8 @@ fn currency_dollars_stay_text_and_later_formula_still_parses() {
         "真正的 `$x$` 仍应解析: {v:?}"
     );
     assert!(
-        v.iter().any(|i| matches!(i, Inline::Text(t) if t.contains("$5"))),
+        v.iter()
+            .any(|i| matches!(i, Inline::Text(t) if t.contains("$5"))),
         "金额 `$5` 应保留为文本: {v:?}"
     );
 }
@@ -1544,11 +1586,23 @@ fn inline_math_forms_parse_plain_and_roundtrip() {
 fn mixed_math_document_roundtrips_without_swallowing() {
     let src = "开头一段，价格 $5 和 $10，公式 $x^2$。\n\n$$E = mc^2$$\n\n中间段落。\n\n$$\na = b\nc = d\n$$\n\n结尾 \\(y+1\\) 与 ^z^。";
     let b = parse(src);
-    assert!(b.iter().any(|x| matches!(x, Block::Math { tex, .. } if tex == "E = mc^2")));
-    assert!(b.iter().any(|x| matches!(x, Block::Math { tex, .. } if tex == "a = b\nc = d")));
-    assert_eq!(b.iter().map(|x| x.source()).collect::<Vec<_>>().join("\n"), src);
+    assert!(
+        b.iter()
+            .any(|x| matches!(x, Block::Math { tex, .. } if tex == "E = mc^2"))
+    );
+    assert!(
+        b.iter()
+            .any(|x| matches!(x, Block::Math { tex, .. } if tex == "a = b\nc = d"))
+    );
+    assert_eq!(
+        b.iter().map(|x| x.source()).collect::<Vec<_>>().join("\n"),
+        src
+    );
     // 公式块之外的金额文本保留了 `$`
     let first = b[0].plain();
     assert!(first.contains("$5") && first.contains("$10"), "{first:?}");
-    assert!(first.contains("x^2"), "行内公式纯文本应保留为可读内容: {first:?}");
+    assert!(
+        first.contains("x^2"),
+        "行内公式纯文本应保留为可读内容: {first:?}"
+    );
 }

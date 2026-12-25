@@ -444,16 +444,17 @@ fn code_lang_search_in_edit_mode_keeps_focus_in_popup() {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
 
-    crate::render::COMBO_TRACE.lock().unwrap().clear();
+    crate::render::CODE_LANG_TRACE.lock().unwrap().clear();
     let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let me = std::thread::current().id();
-    let (rect, popup_id, ..) = *crate::render::COMBO_TRACE
+    let rect = crate::render::CODE_LANG_TRACE
         .lock()
         .unwrap()
         .iter()
         .rev()
-        .find(|e| e.4 == me)
-        .expect("编辑态代码块应有语言下拉");
+        .find(|e| e.3 == me)
+        .map(|e| e.0)
+        .expect("编辑态代码块应有语言按钮");
     for ev in [
         vec![egui::Event::PointerMoved(rect.center())],
         vec![pointer_button(rect.center(), true)],
@@ -461,7 +462,15 @@ fn code_lang_search_in_edit_mode_keeps_focus_in_popup() {
     ] {
         run_real_frame(&ctx, &mut app, &mut frame, ev);
     }
-    assert!(egui::Popup::is_id_open(&ctx, popup_id), "语言下拉应打开");
+    let open = crate::render::CODE_LANG_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.3 == me)
+        .map(|e| e.1)
+        .unwrap_or(false);
+    assert!(open, "语言搜索浮层应打开");
 
     // 点弹层顶部的搜索框（hint 文字的位置就在输入框内）。
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
@@ -523,10 +532,15 @@ fn code_lang_search_in_edit_mode_keeps_focus_in_popup() {
         "```python\nfn main() {}\n```",
         "点 python 行应把围栏语言改掉，且不碰代码正文"
     );
-    assert!(
-        !egui::Popup::is_id_open(&ctx, popup_id),
-        "选完语言应收起下拉"
-    );
+    let still_open = crate::render::CODE_LANG_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.3 == me)
+        .map(|e| e.1)
+        .unwrap_or(false);
+    assert!(!still_open, "选完语言应收起浮层");
 }
 
 /// 回归：渲染态代码块打开语言下拉时，点搜索框 / 打字不能误建选区或激活代码块。
@@ -545,16 +559,17 @@ fn code_lang_search_in_rendered_mode_keeps_code_untouched() {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
 
-    crate::render::COMBO_TRACE.lock().unwrap().clear();
+    crate::render::CODE_LANG_TRACE.lock().unwrap().clear();
     let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let me = std::thread::current().id();
-    let (rect, popup_id, ..) = *crate::render::COMBO_TRACE
+    let rect = crate::render::CODE_LANG_TRACE
         .lock()
         .unwrap()
         .iter()
         .rev()
-        .find(|e| e.4 == me)
-        .expect("渲染态代码块应有语言下拉");
+        .find(|e| e.3 == me)
+        .map(|e| e.0)
+        .expect("渲染态代码块应有语言按钮");
     for ev in [
         vec![egui::Event::PointerMoved(rect.center())],
         vec![pointer_button(rect.center(), true)],
@@ -562,7 +577,15 @@ fn code_lang_search_in_rendered_mode_keeps_code_untouched() {
     ] {
         run_real_frame(&ctx, &mut app, &mut frame, ev);
     }
-    assert!(egui::Popup::is_id_open(&ctx, popup_id), "语言下拉应打开");
+    let open = crate::render::CODE_LANG_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.3 == me)
+        .map(|e| e.1)
+        .unwrap_or(false);
+    assert!(open, "语言搜索浮层应打开");
 
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let hint = shapes
@@ -607,10 +630,7 @@ fn dragging_table_separator_in_active_table_persists_column_widths() {
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
-    app.doc = Document::new(
-        "| A | B |\n| :---: | :---: |\n| 1 | 2 |",
-        None,
-    );
+    app.doc = Document::new("| A | B |\n| :---: | :---: |\n| 1 | 2 |", None);
     app.home = false;
     app.editor.active = 0;
     for _ in 0..3 {
@@ -680,7 +700,10 @@ fn dragging_table_separator_in_active_table_persists_column_widths() {
         app.doc.source()
     );
     assert!(
-        matches!(app.doc.blocks.first(), Some(crate::ast::Block::Table { .. })),
+        matches!(
+            app.doc.blocks.first(),
+            Some(crate::ast::Block::Table { .. })
+        ),
         "拖拽列宽不应破坏表格块：{}",
         app.doc.source()
     );
@@ -692,10 +715,7 @@ fn dragging_table_separator_in_rendered_table_updates_source_without_cross_selec
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
-    app.doc = Document::new(
-        "| A | B |\n| :---: | :---: |\n| 1 | 2 |\n\n段落",
-        None,
-    );
+    app.doc = Document::new("| A | B |\n| :---: | :---: |\n| 1 | 2 |\n\n段落", None);
     app.home = false;
     app.editor.active = 2;
     for _ in 0..3 {
@@ -720,10 +740,30 @@ fn dragging_table_separator_in_rendered_table_updates_source_without_cross_selec
     let start = egui::pos2(boundary, y);
     let mid = egui::pos2(boundary + 40.0, y);
     let end = egui::pos2(boundary + 80.0, y);
-    run_real_frame(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(start)]);
-    run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(start, true)]);
-    run_real_frame(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(mid)]);
-    run_real_frame(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(end)]);
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(start)],
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(start, true)],
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(mid)],
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(end)],
+    );
     run_real_frame(
         &ctx,
         &mut app,
@@ -733,8 +773,8 @@ fn dragging_table_separator_in_rendered_table_updates_source_without_cross_selec
     for _ in 0..3 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
-    let weights = crate::ast::table_width_weights(&app.doc.source())
-        .expect("渲染态拖拽列宽也应写回源码");
+    let weights =
+        crate::ast::table_width_weights(&app.doc.source()).expect("渲染态拖拽列宽也应写回源码");
     assert!(
         weights[0] > weights[1] + 60.0,
         "向右拖分隔线后第一列应更宽：{weights:?}\n{}",

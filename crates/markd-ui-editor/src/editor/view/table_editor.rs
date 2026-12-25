@@ -78,13 +78,9 @@ pub(in crate::editor) fn show_active_table(
     let source_weights = crate::ast::table_width_weights(block.source());
     let pal = render::table_palette(theme);
     let display = render::table_display(ctx);
-    if let Some((clicked, _)) = render::table_caption_ui(
-        ui,
-        theme,
-        idx,
-        &table_caption,
-        ui.available_width(),
-    ) && clicked
+    if let Some((clicked, _)) =
+        render::table_caption_ui(ui, theme, idx, &table_caption, ui.available_width())
+        && clicked
     {
         actions.push(render::Action::OpenTableCaption(idx));
     }
@@ -182,8 +178,7 @@ pub(in crate::editor) fn show_active_table(
             let total_data_rows = grid.len().saturating_sub(1);
             let visible_data_rows = render::table_visible_data_rows(ctx, idx, total_data_rows);
             let rows_expanded = render::table_rows_expanded(ctx, idx);
-            let has_partial =
-                display.partial_display && total_data_rows > display.partial_rows;
+            let has_partial = display.partial_display && total_data_rows > display.partial_rows;
             let active_draw = active_cell.map(|(r, c)| {
                 (
                     r.min(visible_data_rows).min(grid.len().saturating_sub(1)),
@@ -231,7 +226,8 @@ pub(in crate::editor) fn show_active_table(
                     for (ri, row) in grid.iter_mut().enumerate().take(visible_data_rows + 1) {
                         let mut cell_rects: Vec<egui::Rect> = Vec::new();
                         for (ci, cell) in row.iter_mut().enumerate() {
-                            let cell_w = col_widths.get(ci).copied().unwrap_or(col_widths[cols - 1]);
+                            let cell_w =
+                                col_widths.get(ci).copied().unwrap_or(col_widths[cols - 1]);
                             let is_head = ri == 0;
                             let active_here = active_draw == Some((ri, ci));
                             let active_row = active_draw.map(|(r, _)| r) == Some(ri);
@@ -531,24 +527,18 @@ pub(in crate::editor) fn show_active_table(
                 }
             }
             // 表格边缘悬浮加号：行左侧插入行、表头上沿插入列。
-            if let Some(edge_op) = render::table_edge_plus_menu(
-                ui,
-                theme,
-                &pal,
-                idx,
-                &row_rects,
-                sticky_for_plus,
-            ) {
+            if let Some(edge_op) =
+                render::table_edge_plus_menu(ui, theme, &pal, idx, &row_rects, sticky_for_plus)
+            {
                 let (row, col) = match edge_op {
-                    TableOp::InsertRow(row) => {
-                        (row, active_draw.map(|(_, c)| c).unwrap_or(0))
-                    }
-                    TableOp::InsertCol(col) => {
-                        (active_draw.map(|(r, _)| r).unwrap_or(0), col)
-                    }
+                    TableOp::InsertRow(row) => (row, active_draw.map(|(_, c)| c).unwrap_or(0)),
+                    TableOp::InsertCol(col) => (active_draw.map(|(r, _)| r).unwrap_or(0), col),
                     _ => (0, 0),
                 };
-                op_origin = Some((row.min(grid.len().saturating_sub(1)), col.min(cols.saturating_sub(1))));
+                op_origin = Some((
+                    row.min(grid.len().saturating_sub(1)),
+                    col.min(cols.saturating_sub(1)),
+                ));
                 if table_op_on_grid(grid, aligns, edge_op) {
                     edited = true;
                     op_done = Some(edge_op);

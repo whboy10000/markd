@@ -148,8 +148,11 @@ pub fn apply_table_op(doc: &mut Document, idx: usize, op: TableOp) {
     }
     // 用整段行内 Markdown 序列化，保留单元格里的加粗/斜体/下划线/行内代码/链接
     // 等富文本格式；旧实现用 inline_plain 会把格式在结构操作时全部摊平。
-    let mut grid: Vec<Vec<String>> =
-        vec![head.iter().map(|c| crate::export::inline_markdown(c)).collect()];
+    let mut grid: Vec<Vec<String>> = vec![
+        head.iter()
+            .map(|c| crate::export::inline_markdown(c))
+            .collect(),
+    ];
     grid.extend(rows.iter().map(|r| {
         r.iter()
             .map(|c| crate::export::inline_markdown(c))
@@ -186,8 +189,11 @@ pub fn set_table_caption(doc: &mut Document, idx: usize, caption: &str) -> bool 
         return false;
     }
     let align = align.clone();
-    let mut grid: Vec<Vec<String>> =
-        vec![head.iter().map(|c| crate::export::inline_markdown(c)).collect()];
+    let mut grid: Vec<Vec<String>> = vec![
+        head.iter()
+            .map(|c| crate::export::inline_markdown(c))
+            .collect(),
+    ];
     grid.extend(rows.iter().map(|r| {
         r.iter()
             .map(|c| crate::export::inline_markdown(c))
@@ -222,8 +228,11 @@ pub fn apply_table_column_widths(doc: &mut Document, idx: usize, widths: &[f32])
     }
     let caption = caption.clone();
     let align = align.clone();
-    let mut grid: Vec<Vec<String>> =
-        vec![head.iter().map(|c| crate::export::inline_markdown(c)).collect()];
+    let mut grid: Vec<Vec<String>> = vec![
+        head.iter()
+            .map(|c| crate::export::inline_markdown(c))
+            .collect(),
+    ];
     grid.extend(rows.iter().map(|r| {
         r.iter()
             .map(|c| crate::export::inline_markdown(c))
@@ -344,7 +353,10 @@ pub fn apply_table_op_live(
     }
     if matches!(
         op,
-        TableOp::InsertRow(_) | TableOp::InsertCol(_) | TableOp::DeleteRow(_) | TableOp::DeleteCol(_)
+        TableOp::InsertRow(_)
+            | TableOp::InsertCol(_)
+            | TableOp::DeleteRow(_)
+            | TableOp::DeleteCol(_)
     ) {
         focus_after_table_op(state, idx, op, rows_after, cols_after);
         if let Some((fr, fc)) = state.table_focus {
@@ -465,15 +477,12 @@ pub fn table_cell_link_context(
     state: &EditorState,
 ) -> Option<((usize, usize, usize, usize, usize), String)> {
     let (idx, grid, _) = state.table_draft.as_ref()?;
-    let (bi, row, col, a, z) = state
-        .table_text_sel
-        .filter(|s| s.0 == *idx)
-        .or_else(|| {
-            state
-                .table_cell
-                .filter(|(b, _, _, _)| b == idx)
-                .map(|(b, r, c, caret)| (b, r, c, caret, caret))
-        })?;
+    let (bi, row, col, a, z) = state.table_text_sel.filter(|s| s.0 == *idx).or_else(|| {
+        state
+            .table_cell
+            .filter(|(b, _, _, _)| b == idx)
+            .map(|(b, r, c, caret)| (b, r, c, caret, caret))
+    })?;
     let cell = grid.get(row)?.get(col)?;
     let len = cell.chars().count();
     let (a, z) = (a.min(len), z.min(len));
@@ -551,15 +560,17 @@ pub fn table_cell_wrap(
         z = len;
     }
     let seg: String = chars[a..z].iter().collect();
-    let includes_markers = z >= a + open_c + close_c
-        && seg.starts_with(open)
-        && seg.ends_with(close);
+    let includes_markers =
+        z >= a + open_c + close_c && seg.starts_with(open) && seg.ends_with(close);
     let surrounded = a >= open_c
         && z + close_c <= len
         && chars[a - open_c..a] == open_chars[..]
         && chars[z..z + close_c] == close_chars[..];
-    let whole_matches =
-        a == 0 && z == len && len >= open_c + close_c && cell.starts_with(open) && cell.ends_with(close);
+    let whole_matches = a == 0
+        && z == len
+        && len >= open_c + close_c
+        && cell.starts_with(open)
+        && cell.ends_with(close);
 
     let (new_chars, new_a, new_z) = if includes_markers {
         // 选区连标记一起选中：剥掉首尾标记。
@@ -827,7 +838,10 @@ pub fn parse_delimited(text: &str, delim: char) -> Vec<Vec<String>> {
         rows.push(row);
     }
     // 末尾空行（表格软件复制时常带一个换行）去掉。
-    while rows.last().is_some_and(|r| r.len() <= 1 && r.first().is_none_or(|c| c.is_empty())) {
+    while rows
+        .last()
+        .is_some_and(|r| r.len() <= 1 && r.first().is_none_or(|c| c.is_empty()))
+    {
         rows.pop();
     }
     rows
@@ -843,7 +857,10 @@ pub fn parse_tsv(text: &str) -> Vec<Vec<String>> {
 
 /// 把 CSV / TSV 的二维文本规范成等宽网格（缺的列补空串）。
 fn normalize_grid(mut rows: Vec<Vec<String>>) -> Vec<Vec<String>> {
-    while rows.last().is_some_and(|r| r.iter().all(|c| c.trim().is_empty())) {
+    while rows
+        .last()
+        .is_some_and(|r| r.iter().all(|c| c.trim().is_empty()))
+    {
         rows.pop();
     }
     let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);

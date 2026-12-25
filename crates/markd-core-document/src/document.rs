@@ -329,7 +329,11 @@ fn make_block_ids(n: usize) -> Vec<String> {
 
 /// 一段块源码被替换后，把旧块 ID 按「源码完全一致」优先继承给新块；
 /// 数量相同的编辑退回按位置继承（改字保留原 ID）；其余才分配新 ID。
-fn map_region_ids(old_ids: &[String], old_sources: &[String], new_sources: &[String]) -> Vec<String> {
+fn map_region_ids(
+    old_ids: &[String],
+    old_sources: &[String],
+    new_sources: &[String],
+) -> Vec<String> {
     use std::collections::{HashMap, VecDeque};
     if old_ids.len() != old_sources.len() || old_ids.is_empty() {
         return make_block_ids(new_sources.len());
@@ -1150,11 +1154,7 @@ impl Document {
         if target_block >= src_block && target_block < src_end {
             return None;
         }
-        let dest = if after {
-            section_end(ti)
-        } else {
-            target_block
-        };
+        let dest = if after { section_end(ti) } else { target_block };
         let new_start = self.move_block_range(src_block, src_end, dest)?;
         Some(SectionMove {
             old_start: src_block,
@@ -1603,7 +1603,10 @@ mod tests {
             .position(|b| matches!(b, Block::LiveTable { .. }))
             .unwrap();
         d.record();
-        d.edit_block(idx, "| 名称 | 工时 |\n| :--- | ---: |\n| A | 8 |\n| B | 5 |");
+        d.edit_block(
+            idx,
+            "| 名称 | 工时 |\n| :--- | ---: |\n| A | 8 |\n| B | 5 |",
+        );
         assert!(
             matches!(d.blocks.get(idx), Some(Block::Table { rows, .. }) if rows.len() == 2),
             "{:?}",
@@ -1627,13 +1630,30 @@ mod tests {
         // 把「A」整节（含正文与子章节 A1）拖到「C」整节之后。
         let mv = d.move_outline_section(a, c, true).expect("应允许章节后移");
         assert_eq!(mv.map_index(a), mv.new_start);
-        assert_eq!(mv.map_index(a1), mv.new_start + (a1 - a), "子标题下标应跟着章节平移");
+        assert_eq!(
+            mv.map_index(a1),
+            mv.new_start + (a1 - a),
+            "子标题下标应跟着章节平移"
+        );
         let after = d.source();
-        let pos = |needle: &str| after.find(needle).unwrap_or_else(|| panic!("缺少 {needle}: {after}"));
-        assert!(pos("# B") < pos("# C") && pos("# C") < pos("# A") && pos("# A") < pos("## A1"), "{after}");
-        assert!(pos("## A1") < pos("A1 正文"), "子章节正文要跟着标题一起搬：{after}");
+        let pos = |needle: &str| {
+            after
+                .find(needle)
+                .unwrap_or_else(|| panic!("缺少 {needle}: {after}"))
+        };
+        assert!(
+            pos("# B") < pos("# C") && pos("# C") < pos("# A") && pos("# A") < pos("## A1"),
+            "{after}"
+        );
+        assert!(
+            pos("## A1") < pos("A1 正文"),
+            "子章节正文要跟着标题一起搬：{after}"
+        );
         // A 正文在 A 标题之后、A1 之前。
-        assert!(pos("# A") < pos("A 正文") && pos("A 正文") < pos("## A1"), "{after}");
+        assert!(
+            pos("# A") < pos("A 正文") && pos("A 正文") < pos("## A1"),
+            "{after}"
+        );
         assert_eq!(after.matches("A1 正文").count(), 1, "内容不能丢失或重复");
 
         // 一刀撤销回到原样，一刀重做再次搬走。
@@ -1697,7 +1717,9 @@ mod tests {
         for id in &d.block_ids {
             assert!(id.starts_with("blk-"), "块 ID 前缀不对: {id}");
             assert!(
-                id.chars().skip(4).all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+                id.chars()
+                    .skip(4)
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
                 "块 ID 只能是小写字母数字: {id}"
             );
             assert!(seen.insert(id.clone()), "块 ID 重复: {id}");
@@ -1718,7 +1740,10 @@ mod tests {
         assert_eq!(d.block_id(1), id_title);
         assert_eq!(d.block_id(3), id_p1);
         assert_eq!(d.block_ids.len(), d.blocks.len());
-        assert_eq!(d.block_ids.iter().collect::<HashSet<_>>().len(), d.block_ids.len());
+        assert_eq!(
+            d.block_ids.iter().collect::<HashSet<_>>().len(),
+            d.block_ids.len()
+        );
 
         // 块移动：ID 跟着块走；撤销后块与 ID 一起还原。
         d.record();
@@ -1735,10 +1760,12 @@ mod tests {
         d.record();
         d.remove_block(0);
         assert_eq!(d.block_ids.len(), d.blocks.len());
-        assert_eq!(d.block_ids.iter().collect::<HashSet<_>>().len(), d.block_ids.len());
+        assert_eq!(
+            d.block_ids.iter().collect::<HashSet<_>>().len(),
+            d.block_ids.len()
+        );
         d.undo();
         assert_eq!(d.block_ids.len(), d.blocks.len());
         assert_eq!(d.block_id(3), id_p1);
     }
-
 }

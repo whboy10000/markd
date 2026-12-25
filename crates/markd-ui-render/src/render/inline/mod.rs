@@ -3,6 +3,7 @@
 use super::*;
 
 mod annotation;
+mod icode;
 mod job;
 mod link;
 mod tag;
@@ -13,4 +14,4 @@ pub use self::annotation::{
     collect_annotation_ranges, same_annotation, show_annotation_tip,
 };
 pub use self::widget::*;
-pub use self::{job::*, link::*, tag::*};
+pub use self::{icode::*, job::*, link::*, tag::*};

@@ -2938,7 +2938,6 @@ fn new_document_from_home_hides_leftover_file_tree_sidebar() {
     let (show, tab, outline) =
         crate::app::menu::sidebar_click(app.config.show_sidebar, app.side_tab, SideTab::Outline);
     assert!(show && tab == SideTab::Outline && outline);
-
 }
 
 /// 侧栏大纲拖拽：在真实应用帧里把「章 A」拖到「章 B」下方松手，
@@ -2998,7 +2997,12 @@ fn outline_drag_reorders_section_in_real_frame_and_maps_editor_state() {
             modifiers: Default::default(),
         }]
     };
-    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![egui::Event::PointerMoved(a)]);
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(a)],
+    );
     run_real_frame_stable_ext(&ctx, &mut app, &mut frame, press(a, true));
     run_real_frame_stable_ext(
         &ctx,
@@ -3013,16 +3017,15 @@ fn outline_drag_reorders_section_in_real_frame_and_maps_editor_state() {
         &mut frame,
         vec![egui::Event::PointerMoved(target)],
     );
-    run_real_frame_stable_ext(
-        &ctx,
-        &mut app,
-        &mut frame,
-        press(target, false),
-    );
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, press(target, false));
     run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
 
     let after = app.doc.source();
-    let pos = |needle: &str| after.find(needle).unwrap_or_else(|| panic!("缺少 {needle}: {after}"));
+    let pos = |needle: &str| {
+        after
+            .find(needle)
+            .unwrap_or_else(|| panic!("缺少 {needle}: {after}"))
+    };
     assert!(
         pos("# 章 B") < pos("# 章 C") && pos("# 章 C") < pos("# 章 A"),
         "拖动后应变成 B → C → A：{after}"
@@ -3097,7 +3100,10 @@ fn outline_section_move_remaps_folded_code_and_table_state() {
         .position(|b| matches!(b, crate::ast::Block::Code { .. }))
         .unwrap();
     assert_eq!(app.editor.active, new_code, "活动块应跟随代码块的新下标");
-    assert!(app.editor.folded.contains(&new_code), "折叠的代码块下标应跟随平移");
+    assert!(
+        app.editor.folded.contains(&new_code),
+        "折叠的代码块下标应跟随平移"
+    );
     assert_eq!(app.editor.code_group_tab.get(&new_code), Some(&1));
     assert!(
         app.editor.table_draft.is_none() && !app.editor.table_draft_dirty,

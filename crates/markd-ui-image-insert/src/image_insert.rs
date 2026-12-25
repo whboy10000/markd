@@ -131,7 +131,11 @@ pub fn from_bytes(
         .filter(|c| c.is_ascii_alphanumeric())
         .collect::<String>()
         .to_lowercase();
-    let ext = if ext.is_empty() { "png".to_string() } else { ext };
+    let ext = if ext.is_empty() {
+        "png".to_string()
+    } else {
+        ext
+    };
     let has_doc = has_doc_dir(doc_path);
     let relative = relative && has_doc;
     let base = doc_dir(doc_path);
@@ -273,17 +277,13 @@ pub fn prepare_clipboard_image(
 /// 在后台线程完成剪贴板图片落盘：自动创建 `images/`，编码 PNG 并原子写入。
 /// 文档目录不可写时自动回退到 `~/.markd/assets/images/` 并返回绝对路径链接。
 pub fn finish_clipboard_image(mut job: PendingClipboardImage) -> std::io::Result<InsertedImage> {
-    let rgba = image::RgbaImage::from_raw(
-        job.width,
-        job.height,
-        std::mem::take(&mut job.raw_rgba),
-    )
-    .ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "剪贴板图片尺寸与像素数不一致",
-        )
-    })?;
+    let rgba = image::RgbaImage::from_raw(job.width, job.height, std::mem::take(&mut job.raw_rgba))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "剪贴板图片尺寸与像素数不一致",
+            )
+        })?;
     match write_png_atomic(&rgba, &job.dest) {
         Ok(()) => Ok(job.image),
         Err(e) if job.doc_has_dir => {
@@ -518,15 +518,13 @@ mod tests {
         std::fs::write(&doc, "").unwrap();
         let pixels = vec![egui::Color32::from_rgb(12, 200, 80); 4];
 
-        let job = prepare_clipboard_image(
-            [2, 2],
-            &pixels,
-            Some(&doc),
-            CLIPBOARD_ASSETS_DIR,
-            true,
-        )
-        .unwrap();
-        assert!(job.image.markdown.starts_with("![image-"), "{}", job.image.markdown);
+        let job = prepare_clipboard_image([2, 2], &pixels, Some(&doc), CLIPBOARD_ASSETS_DIR, true)
+            .unwrap();
+        assert!(
+            job.image.markdown.starts_with("![image-"),
+            "{}",
+            job.image.markdown
+        );
         assert!(
             job.image.markdown.contains("](images/image-") && job.image.markdown.ends_with(".png)"),
             "{}",
@@ -539,7 +537,14 @@ mod tests {
         assert!(root.join("images").is_dir(), "应自动创建 images 目录");
         let path = img.path.expect("应返回落盘路径");
         assert!(path.is_file(), "PNG 应真的落盘：{path:?}");
-        assert_eq!(img.markdown, format!("![{}](images/{})", img.alt, path.file_name().unwrap().to_string_lossy()));
+        assert_eq!(
+            img.markdown,
+            format!(
+                "![{}](images/{})",
+                img.alt,
+                path.file_name().unwrap().to_string_lossy()
+            )
+        );
         let decoded = image::open(&path).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (2, 2));
         // 不残留临时文件。

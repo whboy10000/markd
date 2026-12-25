@@ -205,7 +205,10 @@ fn image_context_menu_shows_all_actions_by_url_kind() {
         "拷贝图片",
         "将图像另存为…",
     ] {
-        assert!(texts.iter().any(|t| t == label), "缺少菜单项 {label}：{texts:?}");
+        assert!(
+            texts.iter().any(|t| t == label),
+            "缺少菜单项 {label}：{texts:?}"
+        );
     }
 
     // 云端图片同样能打开同一套菜单（上传会走覆盖逻辑）。
@@ -298,11 +301,7 @@ fn image_context_menu_scale_convert_and_delete_clicks_work() {
     }
 
     fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
-        fn walk<'a>(
-            shape: &'a egui::Shape,
-            label: &str,
-            out: &mut Vec<egui::Pos2>,
-        ) {
+        fn walk<'a>(shape: &'a egui::Shape, label: &str, out: &mut Vec<egui::Pos2>) {
             match shape {
                 egui::Shape::Text(t) if t.galley.text() == label => {
                     out.push(t.pos + t.galley.rect.center().to_vec2())
@@ -379,12 +378,20 @@ fn image_context_menu_scale_convert_and_delete_clicks_work() {
     // 转换语法：Markdown -> HTML，且仍解析成图片（右键菜单可再次打开）。
     let shapes = open_menu(&mut app, &mut frame);
     let convert = label_pos(&shapes, "转换图片语法").expect("应有转换图片语法项");
-    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![Event::PointerMoved(convert)]);
+    let _ = run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![Event::PointerMoved(convert)],
+    );
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    let html_item = label_pos(&shapes, "HTML 图片").expect("悬停转换语法应弹出 Markdown/HTML 子菜单");
+    let html_item =
+        label_pos(&shapes, "HTML 图片").expect("悬停转换语法应弹出 Markdown/HTML 子菜单");
     click(&mut app, &mut frame, html_item);
     assert!(
-        app.doc.source().contains("<img src=\"imgs/a.png\" alt=\"a\" width=\"100\" />"),
+        app.doc
+            .source()
+            .contains("<img src=\"imgs/a.png\" alt=\"a\" width=\"100\" />"),
         "应转换为 HTML 图片语法：{}",
         app.doc.source()
     );
@@ -1260,7 +1267,6 @@ fn image_dialog_host_tab_requires_configured_image_host() {
     let _ = std::fs::remove_dir_all(doc_path.parent().unwrap());
 }
 
-
 /// 主编辑器直接 Ctrl/Cmd+V 粘贴系统剪贴板图片：
 /// - 不依赖 `Event::PasteImage`，剪贴板图片可被主动读出；
 /// - 立刻写入引用 `images/image-*.png`，随后后台线程自动创建 `images/` 并写出 PNG；
@@ -1331,7 +1337,11 @@ fn direct_ctrl_v_image_pastes_to_images_folder_async() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(root.join("images").is_dir(), "后台应自动创建 images 目录");
-    assert!(saved.is_file(), "后台应把 PNG 副本写入 images/：{}", saved.display());
+    assert!(
+        saved.is_file(),
+        "后台应把 PNG 副本写入 images/：{}",
+        saved.display()
+    );
     assert!(app.clipboard_image_saves.is_empty(), "后台保存任务应已回收");
     let decoded = image::open(&saved).expect("images 目录里的副本应可解码");
     assert_eq!((decoded.width(), decoded.height()), (20, 10));
@@ -1519,7 +1529,10 @@ fn image_submenu_stays_open_while_moving_to_options_and_switching() {
     let steps = 16;
     for k in 1..=steps {
         let t = k as f32 / steps as f32;
-        let p = egui::pos2(scale.x + (p50.x - scale.x) * t, scale.y + (p50.y - scale.y) * t);
+        let p = egui::pos2(
+            scale.x + (p50.x - scale.x) * t,
+            scale.y + (p50.y - scale.y) * t,
+        );
         let (shapes, _) =
             run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![Event::PointerMoved(p)]);
         assert!(
@@ -1555,8 +1568,12 @@ fn image_submenu_stays_open_while_moving_to_options_and_switching() {
             "斜向移动到原始大小第 {k}/{steps} 步 {p:?} 时缩放子菜单不应消失"
         );
     }
-    let (shapes, _) =
-        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![Event::PointerMoved(original)]);
+    let (shapes, _) = run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![Event::PointerMoved(original)],
+    );
     let p = label_pos(&shapes, "原始大小").expect("到达原始大小仍应显示");
     click(&mut app, &mut frame, p);
     assert!(
@@ -1587,18 +1604,23 @@ fn image_submenu_stays_open_while_moving_to_options_and_switching() {
         }
     }
     assert!(switched, "停留在转换图片语法行后应切换到语法子菜单");
-    let (shapes, _) =
-        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![Event::PointerMoved(convert)]);
+    let (shapes, _) = run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![Event::PointerMoved(convert)],
+    );
     let html = label_pos(&shapes, "HTML 图片").unwrap();
     click(&mut app, &mut frame, html);
     assert!(
-        app.doc.source().contains("<img src=\"imgs/a.png\" alt=\"a\" />"),
+        app.doc
+            .source()
+            .contains("<img src=\"imgs/a.png\" alt=\"a\" />"),
         "应转换为 HTML 图片语法：{}",
         app.doc.source()
     );
     let _ = std::fs::remove_dir_all(&root);
 }
-
 
 /// 造一张高熵大 PNG（压缩前 >64 KB），供压缩 / 瘦身测试用。
 fn write_big_png_for_test(path: &std::path::Path) {
@@ -1660,7 +1682,11 @@ fn local_image_insert_optimizes_copied_file_in_background_and_keeps_source() {
     app.doc = Document::new("", Some(doc_path.clone()));
     app.insert_image_path_with_mode(&src, &ctx, crate::workspace::ImageInsertMode::Local);
     assert!(app.doc.source().contains("imgs/shot.png"));
-    assert_eq!(app.local_image_optimizes.len(), 1, "复制副本后应起后台压缩任务");
+    assert_eq!(
+        app.local_image_optimizes.len(),
+        1,
+        "复制副本后应起后台压缩任务"
+    );
 
     for _ in 0..800 {
         app.poll_local_image_optimizes(&ctx);
@@ -1686,11 +1712,7 @@ fn local_image_insert_optimizes_copied_file_in_background_and_keeps_source() {
     );
     let decoded = image::load_from_memory(&copied_bytes).unwrap();
     assert_eq!((decoded.width(), decoded.height()), (240, 180));
-    assert_eq!(
-        std::fs::read(&src).unwrap(),
-        original,
-        "用户原图绝不能改"
-    );
+    assert_eq!(std::fs::read(&src).unwrap(), original, "用户原图绝不能改");
     assert!(
         app.status.contains("后台已无损压缩图片副本"),
         "状态栏应说明后台压缩结果：{}",
@@ -1777,11 +1799,7 @@ fn slim_local_images_without_large_images_only_notifies() {
     app.doc = Document::new("![a](images/missing.png)", None);
     app.slim_local_images(&ctx);
     assert!(app.image_slim_jobs.is_empty());
-    assert!(
-        app.status.contains("没有需要瘦身的大图"),
-        "{}",
-        app.status
-    );
+    assert!(app.status.contains("没有需要瘦身的大图"), "{}", app.status);
     assert!(Command::all().contains(&Command::SlimImages));
 }
 
@@ -1830,8 +1848,14 @@ fn image_align_and_caption_source_helpers_wrap_figure() {
     use crate::ast::Align;
     let doc = Document::new("![架构图](imgs/a.png){width=260}", None);
     let left = set_image_align_source(&doc, 0, 0, Align::Left).expect("独立图片应可设置对齐");
-    assert!(left.contains("<figure style=\"text-align: left\">"), "{left}");
-    assert!(left.contains("<img src=\"imgs/a.png\" alt=\"架构图\" width=\"260\" />"), "{left}");
+    assert!(
+        left.contains("<figure style=\"text-align: left\">"),
+        "{left}"
+    );
+    assert!(
+        left.contains("<img src=\"imgs/a.png\" alt=\"架构图\" width=\"260\" />"),
+        "{left}"
+    );
     let doc = Document::new(&left, None);
     assert!(
         matches!(
@@ -1842,11 +1866,17 @@ fn image_align_and_caption_source_helpers_wrap_figure() {
         doc.blocks[0]
     );
     let with_cap = set_image_caption_source(&doc, 0, 0, "图 1：系统架构").unwrap();
-    assert!(with_cap.contains("<figcaption>图 1：系统架构</figcaption>"), "{with_cap}");
+    assert!(
+        with_cap.contains("<figcaption>图 1：系统架构</figcaption>"),
+        "{with_cap}"
+    );
     let doc = Document::new(&with_cap, None);
     let right = set_image_align_source(&doc, 0, 0, Align::Right).unwrap();
     assert!(right.contains("text-align: right"), "{right}");
-    assert!(right.contains("<figcaption>图 1：系统架构</figcaption>"), "{right}");
+    assert!(
+        right.contains("<figcaption>图 1：系统架构</figcaption>"),
+        "{right}"
+    );
     assert!(right.contains("width=\"260\""), "{right}");
     let doc = Document::new(&right, None);
     // 靠右时移除图注：保留 figure 容器表达对齐。
@@ -1858,12 +1888,18 @@ fn image_align_and_caption_source_helpers_wrap_figure() {
     let centered = set_image_align_source(&doc, 0, 0, Align::Center).unwrap();
     let doc = Document::new(&centered, None);
     let plain = set_image_caption_source(&doc, 0, 0, "").unwrap();
-    assert_eq!(plain, "<img src=\"imgs/a.png\" alt=\"架构图\" width=\"260\" />");
+    assert_eq!(
+        plain,
+        "<img src=\"imgs/a.png\" alt=\"架构图\" width=\"260\" />"
+    );
     // 缩放 figure 内的图片：保留对齐与图注。
     let doc = Document::new(&with_cap, None);
     let resized = resize_image_source(&doc, 0, 0, 420).unwrap();
     assert!(resized.contains("width=\"420\""), "{resized}");
-    assert!(resized.contains("<figcaption>图 1：系统架构</figcaption>"), "{resized}");
+    assert!(
+        resized.contains("<figcaption>图 1：系统架构</figcaption>"),
+        "{resized}"
+    );
     // 混排正文里的图片不强行包裹。
     let mixed = Document::new("正文 ![a](a.png)", None);
     assert!(set_image_align_source(&mixed, 0, 0, Align::Left).is_none());
@@ -1945,12 +1981,25 @@ fn image_menu_align_and_caption_wrap_figure_end_to_end() {
     // 对齐：悬停「图片对齐」-> 子菜单 -> 点「靠右」。
     let shapes = open_menu(&mut app, &mut frame);
     let align_row = label_pos(&shapes, "图片对齐").expect("应有图片对齐项");
-    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![Event::PointerMoved(align_row)]);
+    let _ = run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![Event::PointerMoved(align_row)],
+    );
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let right_item = label_pos(&shapes, "靠右").expect("悬停图片对齐应弹出对齐子菜单");
     click(&mut app, &mut frame, right_item);
-    assert!(app.doc.source().contains("text-align: right"), "{}", app.doc.source());
-    assert!(app.doc.source().contains("width=\"200\""), "{}", app.doc.source());
+    assert!(
+        app.doc.source().contains("text-align: right"),
+        "{}",
+        app.doc.source()
+    );
+    assert!(
+        app.doc.source().contains("width=\"200\""),
+        "{}",
+        app.doc.source()
+    );
 
     // 图注：重新打开 figure 的菜单（验证 figure 能被解析回菜单），点「添加图注…」。
     let shapes = open_menu(&mut app, &mut frame);
@@ -1963,19 +2012,33 @@ fn image_menu_align_and_caption_wrap_figure_end_to_end() {
     let ok = label_pos(&shapes, "确定").expect("图注弹窗应有确定按钮");
     click(&mut app, &mut frame, ok);
     assert!(
-        app.doc.source().contains("<figcaption>图 1：系统架构</figcaption>"),
+        app.doc
+            .source()
+            .contains("<figcaption>图 1：系统架构</figcaption>"),
         "{}",
         app.doc.source()
     );
-    assert!(app.doc.source().contains("text-align: right"), "{}", app.doc.source());
+    assert!(
+        app.doc.source().contains("text-align: right"),
+        "{}",
+        app.doc.source()
+    );
 
     // 已有图注：菜单应变成「编辑图注…」并出现「移除图注」。
     let shapes = open_menu(&mut app, &mut frame);
     assert!(label_pos(&shapes, "编辑图注…").is_some(), "应显示编辑图注");
     let remove = label_pos(&shapes, "移除图注").expect("应显示移除图注");
     click(&mut app, &mut frame, remove);
-    assert!(!app.doc.source().contains("figcaption"), "{}", app.doc.source());
-    assert!(app.doc.source().contains("text-align: right"), "移除图注应保留对齐容器：{}", app.doc.source());
+    assert!(
+        !app.doc.source().contains("figcaption"),
+        "{}",
+        app.doc.source()
+    );
+    assert!(
+        app.doc.source().contains("text-align: right"),
+        "移除图注应保留对齐容器：{}",
+        app.doc.source()
+    );
 }
 
 fn wait_inline_jobs(app: &mut MarkdApp, ctx: &egui::Context) {
@@ -1986,7 +2049,10 @@ fn wait_inline_jobs(app: &mut MarkdApp, ctx: &egui::Context) {
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert!(app.image_inline_jobs.is_empty(), "内联任务应在限定时间内完成");
+    assert!(
+        app.image_inline_jobs.is_empty(),
+        "内联任务应在限定时间内完成"
+    );
 }
 
 /// 单图右键「Base64 内联」：本地图变成 data URI 写进源码，再点一次还原成本地文件。
@@ -2033,7 +2099,11 @@ fn toggle_image_inline_roundtrips_local_image() {
     assert!(src.contains("imgs/inline-"), "{src}");
     let url = document_image_urls(&app.doc)[0].clone();
     let restored = dir.join(&url);
-    assert!(restored.is_file(), "还原后的本地文件应存在：{}", restored.display());
+    assert!(
+        restored.is_file(),
+        "还原后的本地文件应存在：{}",
+        restored.display()
+    );
     assert_eq!(std::fs::read(&restored).unwrap(), bytes);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2069,7 +2139,10 @@ fn toggle_all_images_inline_covers_figure_and_restores() {
         2,
         "普通图与 figure 图都应转成 Base64：{inline_src}"
     );
-    assert!(inline_src.contains("<figure style=\"text-align: center\">"), "figure 外框应保留");
+    assert!(
+        inline_src.contains("<figure style=\"text-align: center\">"),
+        "figure 外框应保留"
+    );
     assert_eq!(document_image_urls(&app.doc).len(), 2);
 
     app.toggle_all_images_inline(&ctx);
@@ -2077,7 +2150,10 @@ fn toggle_all_images_inline_covers_figure_and_restores() {
     let restored = app.doc.source();
     assert!(!restored.contains("data:image"), "{restored}");
     assert_eq!(restored.matches("imgs/inline-").count(), 2, "{restored}");
-    assert!(restored.contains("<figure style=\"text-align: center\">"), "{restored}");
+    assert!(
+        restored.contains("<figure style=\"text-align: center\">"),
+        "{restored}"
+    );
     for url in document_image_urls(&app.doc) {
         assert!(dir.join(&url).is_file(), "还原文件应存在：{url}");
     }
@@ -2111,9 +2187,15 @@ fn insert_dropped_images_keeps_order_and_inserts_all() {
 
     app.insert_dropped_images(paths, &ctx);
     let src = app.doc.source();
-    let pc = src.find("c.png").unwrap_or_else(|| panic!("缺 c.png：{src}"));
-    let pa = src.find("a.png").unwrap_or_else(|| panic!("缺 a.png：{src}"));
-    let pb = src.find("b.png").unwrap_or_else(|| panic!("缺 b.png：{src}"));
+    let pc = src
+        .find("c.png")
+        .unwrap_or_else(|| panic!("缺 c.png：{src}"));
+    let pa = src
+        .find("a.png")
+        .unwrap_or_else(|| panic!("缺 a.png：{src}"));
+    let pb = src
+        .find("b.png")
+        .unwrap_or_else(|| panic!("缺 b.png：{src}"));
     assert!(pc < pa && pa < pb, "必须严格按拖入顺序生成：{src}");
     assert_eq!(src.matches("![").count(), 3, "{src}");
     assert_eq!(document_image_urls(&app.doc).len(), 3);
@@ -2131,7 +2213,9 @@ fn image_link_health_check_marks_404_and_publishes() {
         if let Ok((mut s, _)) = listener.accept() {
             let mut buf = [0u8; 2048];
             let _ = s.read(&mut buf);
-            let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = s.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
         }
     });
     let url = format!("http://{addr}/missing.png");
@@ -2156,13 +2240,17 @@ fn image_link_health_check_marks_404_and_publishes() {
     }
     assert_eq!(
         app.image_health.get(&url),
-        Some(&crate::render::ImageLinkHealth::Failed("HTTP 404".to_string()))
+        Some(&crate::render::ImageLinkHealth::Failed(
+            "HTTP 404".to_string()
+        ))
     );
     assert!(app.status.contains("1 个失效"), "{}", app.status);
     app.publish_image_health(&ctx);
     assert_eq!(
         crate::render::image_link_health(&ctx, &url),
-        Some(crate::render::ImageLinkHealth::Failed("HTTP 404".to_string()))
+        Some(crate::render::ImageLinkHealth::Failed(
+            "HTTP 404".to_string()
+        ))
     );
 }
 
@@ -2191,9 +2279,13 @@ fn dropped_image_files_event_inserts_in_drag_order() {
     let mut dropped = Vec::new();
     for (i, name) in ["second.png", "first.png"].iter().enumerate() {
         let p = dir.join(name);
-        image::RgbaImage::from_pixel(3 + i as u32, 3, image::Rgba([220, 40 + i as u8 * 80, 60, 255]))
-            .save(&p)
-            .unwrap();
+        image::RgbaImage::from_pixel(
+            3 + i as u32,
+            3,
+            image::Rgba([220, 40 + i as u8 * 80, 60, 255]),
+        )
+        .save(&p)
+        .unwrap();
         dropped.push(p);
     }
 
@@ -2208,7 +2300,10 @@ fn dropped_image_files_event_inserts_in_drag_order() {
     app.doc = Document::new("", Some(doc_path));
 
     let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 800.0),
+        )),
         dropped_files: dropped
             .iter()
             .map(|p| Arc::new(TestDroppedFile(p.clone())) as _)
@@ -2226,8 +2321,12 @@ fn dropped_image_files_event_inserts_in_drag_order() {
     out.textures_delta.clear();
 
     let src = app.doc.source();
-    let p_second = src.find("second.png").unwrap_or_else(|| panic!("缺 second.png：{src}"));
-    let p_first = src.find("first.png").unwrap_or_else(|| panic!("缺 first.png：{src}"));
+    let p_second = src
+        .find("second.png")
+        .unwrap_or_else(|| panic!("缺 second.png：{src}"));
+    let p_first = src
+        .find("first.png")
+        .unwrap_or_else(|| panic!("缺 first.png：{src}"));
     assert!(p_second < p_first, "应按拖入顺序生成：{src}");
     assert_eq!(src.matches("![").count(), 2, "{src}");
     assert!(app.status.contains("2 张"), "{}", app.status);
@@ -2260,9 +2359,10 @@ fn image_menu_inline_toggle_row_works_and_shows_broken_warning() {
     fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Pos2)> {
         fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
             match shape {
-                egui::Shape::Text(t) => {
-                    out.push((t.galley.text().to_string(), t.pos + t.galley.rect.center().to_vec2()))
-                }
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_string(),
+                    t.pos + t.galley.rect.center().to_vec2(),
+                )),
                 egui::Shape::Vec(v) => {
                     for s in v {
                         walk(s, out);
@@ -2293,11 +2393,21 @@ fn image_menu_inline_toggle_row_works_and_shows_broken_warning() {
             vec![Event::PointerMoved(pos)],
             vec![
                 Event::PointerMoved(pos),
-                Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Default::default() },
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
             ],
             vec![
                 Event::PointerMoved(pos),
-                Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Default::default() },
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                },
             ],
             vec![],
             vec![],
@@ -2314,7 +2424,11 @@ fn image_menu_inline_toggle_row_works_and_shows_broken_warning() {
         .unwrap_or_else(|| panic!("右键菜单应有 Base64 内联项：{rows:?}"));
     click(&mut app, &mut frame, inline_pos);
     wait_inline_jobs(&mut app, &ctx);
-    assert!(app.doc.source().contains("data:image/png;base64,"), "{}", app.doc.source());
+    assert!(
+        app.doc.source().contains("data:image/png;base64,"),
+        "{}",
+        app.doc.source()
+    );
     assert_eq!(document_image_urls(&app.doc).len(), 1);
 
     // 失效警示：远程图注入 Failed 状态后，菜单顶部必须显示红色警示条并给出「重新检测」入口。
@@ -2340,7 +2454,6 @@ fn image_menu_inline_toggle_row_works_and_shows_broken_warning() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-
 /// 上传失败提示：断网时给出可操作提示（不重复套「图片上传失败」前缀），且保留本地链接。
 #[test]
 fn offline_upload_failure_shows_actionable_hint_and_keeps_local_link() {
@@ -2364,6 +2477,10 @@ fn offline_upload_failure_shows_actionable_hint_and_keeps_local_link() {
     assert!(app.status.starts_with("当前无网络连接"), "{}", app.status);
     assert!(app.status.contains("已保留本地图片"), "{}", app.status);
     assert!(app.status.contains("请检查网络"), "{}", app.status);
-    assert!(!app.status.contains("图片上传失败：当前无网络"), "不应重复套前缀：{}", app.status);
+    assert!(
+        !app.status.contains("图片上传失败：当前无网络"),
+        "不应重复套前缀：{}",
+        app.status
+    );
     assert_eq!(app.doc.source(), "![a](imgs/a.png)");
 }

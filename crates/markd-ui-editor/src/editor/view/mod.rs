@@ -334,16 +334,20 @@ pub fn show_editor(
         doc.blocks.get(active),
         Some(crate::ast::Block::FrontMatter { .. })
     );
+    // 代码块语言/设置浮层打开时，键盘属于浮层（如行数输入框的 Enter 提交），
+    // 不能再触发正文编辑器的拆块/换行/删除等全局按键逻辑，否则回车会落进文档。
+    let code_pop_open = render::code_popover_open(ctx);
     let key_state = ctx.input(|i| {
         (
-            i.key_pressed(Key::Enter)
+            !code_pop_open
+                && i.key_pressed(Key::Enter)
                 && !i.modifiers.command
                 && !i.modifiers.ctrl
                 && !active_is_yfm,
-            i.key_pressed(Key::Backspace) && !active_is_yfm,
-            i.key_pressed(Key::ArrowUp),
-            i.key_pressed(Key::ArrowDown),
-            i.key_pressed(Key::Tab),
+            !code_pop_open && i.key_pressed(Key::Backspace) && !active_is_yfm,
+            !code_pop_open && i.key_pressed(Key::ArrowUp),
+            !code_pop_open && i.key_pressed(Key::ArrowDown),
+            !code_pop_open && i.key_pressed(Key::Tab),
             i.modifiers.shift,
         )
     });
@@ -421,6 +425,41 @@ pub fn show_editor(
     // 以排除同帧既打字又回车的误判。
     let pre_buf = active_buf.clone();
     let buf_ended_nl = pre_buf.ends_with('\n');
+
+    // 代码块 / 代码组 / Front Matter 编辑态：Tab / Shift+Tab 用于 4 空格缩进。
+    // 必须在绘制 TextEdit 之前把 Tab 事件从输入里摘掉，否则 egui 会把焦点移到
+    // 下一个控件、TextEdit 自己也可能处理 Tab；`code_pop_open` 时键盘属于浮层。
+    let mut code_tab: Option<bool> = None;
+    if code_edit::is_code_edit(&edit_kind) && editor_focused && !code_pop_open {
+        let shift_tab = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Key {
+                    key: Key::Tab,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if !modifiers.command && !modifiers.ctrl && !modifiers.alt => {
+                    Some(modifiers.shift)
+                }
+                _ => None,
+            })
+        });
+        if let Some(shift_tab) = shift_tab {
+            code_tab = Some(shift_tab);
+            ctx.input_mut(|i| {
+                i.events.retain(|e| {
+                    !matches!(
+                        e,
+                        egui::Event::Key {
+                            key: Key::Tab,
+                            pressed: true,
+                            ..
+                        }
+                    )
+                });
+            });
+        }
+    }
 
     // 内容提示下拉插入的是引用式 Div，编辑缓冲是带 `> ` 前缀的完整源码。
     // 若让 TextEdit 直接插裸 `\n`，新行就不属于引用块：下一帧解析会把提示框
@@ -1626,6 +1665,8 @@ pub fn show_editor(
             group_remove_tab,
             list_tab,
             new_active,
+            code_tab,
+            editor_id,
         },
     )
 }
@@ -1638,12 +1679,7 @@ fn block_vertical_margins(block: &Block, theme: &Theme) -> (f32, f32) {
     // 用户调节「块间距」时，所有块的 CSS 外边距以参考页 11px 为基准同步增减；
     // 段落自身直接用调节值，空行保持 0。
     let delta = para - 11.0;
-    let shift = |m: (f32, f32)| {
-        (
-            (m.0 + delta).max(0.0),
-            (m.1 + delta).max(0.0),
-        )
-    };
+    let shift = |m: (f32, f32)| ((m.0 + delta).max(0.0), (m.1 + delta).max(0.0));
     match block {
         Block::Heading { level, .. } => match level {
             1 => shift((0.0, 8.0)),
@@ -1667,7 +1703,6 @@ fn block_vertical_margins(block: &Block, theme: &Theme) -> (f32, f32) {
         Block::Blank { .. } => (0.0, 0.0),
     }
 }
-
 
 /// 文本内字符下标 →（从块首起的换行数，列号 1 起），供状态栏光标行列计算。
 pub(in crate::editor) fn line_col_in_text(buf: &str, cursor_chars: usize) -> (usize, usize) {

@@ -1984,7 +1984,6 @@ fn cos_path_and_url_follow_the_template() {
     );
 }
 
-
 #[test]
 fn retryable_errors_cover_rate_limit_5xx_and_network_only() {
     for e in [
@@ -2094,7 +2093,6 @@ fn link_check_accepts_2xx_and_flags_404() {
     assert_eq!(got.label(), "HTTP 404");
 }
 
-
 #[test]
 fn network_probe_reports_online_when_a_target_accepts_tcp() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2196,7 +2194,11 @@ fn upload_retry_online_exhausts_attempts_with_backoff_cap() {
     );
     let err = result.unwrap_err();
     assert_eq!(calls, 5);
-    assert_eq!(delays, vec![800, 1600, 3200, 5000], "退避应指数增长并封顶 5 秒");
+    assert_eq!(
+        delays,
+        vec![800, 1600, 3200, 5000],
+        "退避应指数增长并封顶 5 秒"
+    );
     assert!(err.contains("已自动重试 5 次"), "{err}");
     assert!(err.contains("HTTP 500"), "{err}");
 }

@@ -109,8 +109,7 @@ impl MarkdApp {
         op: editor::TableOp,
         origin: Option<(usize, usize)>,
     ) {
-        let changed =
-            editor::apply_table_op_live(&mut self.editor, &mut self.doc, idx, op, origin);
+        let changed = editor::apply_table_op_live(&mut self.editor, &mut self.doc, idx, op, origin);
         if !changed {
             return;
         }
@@ -122,14 +121,10 @@ impl MarkdApp {
                 | editor::TableOp::DeleteCol(_)
                 | editor::TableOp::ClearCell(..)
         );
-        if focus_op
-            && let Some((fr, fc)) = self.editor.table_focus
-        {
+        if focus_op && let Some((fr, fc)) = self.editor.table_focus {
             ctx.memory_mut(|m| {
-                m.data.insert_temp(
-                    egui::Id::unique(("table_cell_ref", idx)),
-                    (fr, fc),
-                )
+                m.data
+                    .insert_temp(egui::Id::unique(("table_cell_ref", idx)), (fr, fc))
             });
             if let Some(Block::Table { rows, .. }) = self.doc.blocks.get(idx) {
                 let visible = crate::render::table_visible_data_rows(ctx, idx, rows.len());
@@ -162,10 +157,7 @@ impl MarkdApp {
             return;
         }
         let Some(Block::Table {
-            head,
-            rows,
-            align,
-            ..
+            head, rows, align, ..
         }) = self.doc.blocks.get(block)
         else {
             self.table_ctx_menu = None;
@@ -251,16 +243,9 @@ impl MarkdApp {
                             Pos2::new(head_rect.left() + 7.0, head_rect.center().y - 14.0),
                             Vec2::splat(28.0),
                         );
-                        ui.painter().rect_filled(
-                            icon,
-                            egui::CornerRadius::same(8),
-                            soft,
-                        );
-                        paint_table_grid_icon(
-                            ui.painter(),
-                            icon.shrink(6.5),
-                            accent2,
-                        );
+                        ui.painter()
+                            .rect_filled(icon, egui::CornerRadius::same(8), soft);
+                        paint_table_grid_icon(ui.painter(), icon.shrink(6.5), accent2);
                         ui.painter().text(
                             Pos2::new(icon.right() + 10.0, head_rect.top() + 16.0),
                             Align2::LEFT_CENTER,
@@ -327,12 +312,7 @@ impl MarkdApp {
                                 Pos2::new(rect.left() + 18.0, rect.center().y),
                                 Vec2::splat(14.0),
                             );
-                            paint_table_menu_glyph(
-                                ui.painter(),
-                                ico,
-                                glyph,
-                                icon_color,
-                            );
+                            paint_table_menu_glyph(ui.painter(), ico, glyph, icon_color);
                             ui.painter().text(
                                 Pos2::new(rect.left() + 34.0, rect.center().y),
                                 Align2::LEFT_CENTER,
@@ -356,91 +336,41 @@ impl MarkdApp {
                         };
 
                         if row >= 1
-                            && menu_row(
-                                ui,
-                                TblGlyph::Plus,
-                                "在上方插入行",
-                                row >= 1,
-                                false,
-                                false,
-                            )
+                            && menu_row(ui, TblGlyph::Plus, "在上方插入行", row >= 1, false, false)
+                                .clicked()
+                        {
+                            chosen = Some(TableMenuChoice::Op(editor::TableOp::InsertRow(row - 1)));
+                        }
+                        if menu_row(ui, TblGlyph::Plus, "在下方插入行", true, false, false)
                             .clicked()
                         {
-                            chosen = Some(TableMenuChoice::Op(editor::TableOp::InsertRow(
-                                row - 1,
-                            )));
-                        }
-                        if menu_row(
-                            ui,
-                            TblGlyph::Plus,
-                            "在下方插入行",
-                            true,
-                            false,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            chosen =
-                                Some(TableMenuChoice::Op(editor::TableOp::InsertRow(row)));
+                            chosen = Some(TableMenuChoice::Op(editor::TableOp::InsertRow(row)));
                         }
                         if col >= 1
-                            && menu_row(
-                                ui,
-                                TblGlyph::Plus,
-                                "在左侧插入列",
-                                col >= 1,
-                                false,
-                                false,
-                            )
+                            && menu_row(ui, TblGlyph::Plus, "在左侧插入列", col >= 1, false, false)
+                                .clicked()
+                        {
+                            chosen = Some(TableMenuChoice::Op(editor::TableOp::InsertCol(col - 1)));
+                        }
+                        if menu_row(ui, TblGlyph::Plus, "在右侧插入列", true, false, false)
                             .clicked()
                         {
-                            chosen = Some(TableMenuChoice::Op(editor::TableOp::InsertCol(
-                                col - 1,
-                            )));
-                        }
-                        if menu_row(
-                            ui,
-                            TblGlyph::Plus,
-                            "在右侧插入列",
-                            true,
-                            false,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            chosen =
-                                Some(TableMenuChoice::Op(editor::TableOp::InsertCol(col)));
+                            chosen = Some(TableMenuChoice::Op(editor::TableOp::InsertCol(col)));
                         }
 
                         menu_separator(ui, &theme);
 
                         if row >= 1
-                            && menu_row(
-                                ui,
-                                TblGlyph::Minus,
-                                "删除当前行",
-                                row >= 1,
-                                true,
-                                false,
-                            )
-                            .clicked()
+                            && menu_row(ui, TblGlyph::Minus, "删除当前行", row >= 1, true, false)
+                                .clicked()
                         {
-                            chosen =
-                                Some(TableMenuChoice::Op(editor::TableOp::DeleteRow(row)));
+                            chosen = Some(TableMenuChoice::Op(editor::TableOp::DeleteRow(row)));
                         }
                         if cols > 1
-                            && menu_row(
-                                ui,
-                                TblGlyph::Minus,
-                                "删除当前列",
-                                cols > 1,
-                                true,
-                                false,
-                            )
-                            .clicked()
+                            && menu_row(ui, TblGlyph::Minus, "删除当前列", cols > 1, true, false)
+                                .clicked()
                         {
-                            chosen =
-                                Some(TableMenuChoice::Op(editor::TableOp::DeleteCol(col)));
+                            chosen = Some(TableMenuChoice::Op(editor::TableOp::DeleteCol(col)));
                         }
                         if !cell_empty
                             && menu_row(
@@ -453,21 +383,14 @@ impl MarkdApp {
                             )
                             .clicked()
                         {
-                            chosen = Some(TableMenuChoice::Op(editor::TableOp::ClearCell(
-                                row, col,
-                            )));
+                            chosen =
+                                Some(TableMenuChoice::Op(editor::TableOp::ClearCell(row, col)));
                         }
 
                         menu_separator(ui, &theme);
 
-                        let align_resp = menu_row(
-                            ui,
-                            TblGlyph::Align,
-                            "设置对齐方式",
-                            true,
-                            false,
-                            true,
-                        );
+                        let align_resp =
+                            menu_row(ui, TblGlyph::Align, "设置对齐方式", true, false, true);
                         egui::Popup::menu(&align_resp)
                             .style(menu_style(&theme))
                             .show(|ui| {
@@ -475,11 +398,7 @@ impl MarkdApp {
                                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 2.0);
                                 let caption = |ui: &mut egui::Ui, text: &str| {
                                     ui.add_space(2.0);
-                                    ui.label(
-                                        RichText::new(text)
-                                            .size(10.5)
-                                            .color(theme.dim),
-                                    );
+                                    ui.label(RichText::new(text).size(10.5).color(theme.dim));
                                 };
                                 caption(ui, "当前列");
                                 for (label, al) in [
@@ -487,13 +406,8 @@ impl MarkdApp {
                                     ("居中", Align::Center),
                                     ("右对齐", Align::Right),
                                 ] {
-                                    if menu_button_row(
-                                        ui,
-                                        label,
-                                        None,
-                                        current_align == al,
-                                        &theme,
-                                    ) {
+                                    if menu_button_row(ui, label, None, current_align == al, &theme)
+                                    {
                                         chosen = Some(TableMenuChoice::Op(
                                             editor::TableOp::SetAlignCol(col, al),
                                         ));
@@ -519,15 +433,7 @@ impl MarkdApp {
 
                         menu_separator(ui, &theme);
 
-                        if menu_row(
-                            ui,
-                            TblGlyph::Trash,
-                            "删除表格",
-                            true,
-                            true,
-                            false,
-                        )
-                        .clicked()
+                        if menu_row(ui, TblGlyph::Trash, "删除表格", true, true, false).clicked()
                         {
                             chosen = Some(TableMenuChoice::DeleteTable);
                         }
@@ -540,10 +446,7 @@ impl MarkdApp {
             && pointer.is_some_and(|p| !rect.contains(p));
         let opened_now = ctx.cumulative_frame_nr()
             == ctx
-                .memory(|m| {
-                    m.data
-                        .get_temp::<u64>(Id::unique("table_ctx_open_frame"))
-                })
+                .memory(|m| m.data.get_temp::<u64>(Id::unique("table_ctx_open_frame")))
                 .unwrap_or(u64::MAX);
         let secondary_outside = !opened_now
             && ctx.input(|i| i.pointer.secondary_clicked())
@@ -1082,7 +985,11 @@ impl MarkdApp {
             ImageSyntax::Html
         } else {
             source_image_syntax(
-                self.doc.blocks.get(block).map(|b| b.source()).unwrap_or_default(),
+                self.doc
+                    .blocks
+                    .get(block)
+                    .map(|b| b.source())
+                    .unwrap_or_default(),
                 no,
             )
             .unwrap_or(ImageSyntax::Markdown)
@@ -1191,11 +1098,8 @@ impl MarkdApp {
                             Pos2::new(head.left() + 6.0, head.center().y - 20.0),
                             Vec2::new(44.0, 40.0),
                         );
-                        ui.painter().rect_filled(
-                            thumb_rect,
-                            egui::CornerRadius::same(8),
-                            soft,
-                        );
+                        ui.painter()
+                            .rect_filled(thumb_rect, egui::CornerRadius::same(8), soft);
                         if let Some(tex) = &thumb {
                             let ts = tex.size_vec2();
                             let scale = (thumb_rect.width() / ts.x.max(1.0))
@@ -1204,18 +1108,19 @@ impl MarkdApp {
                                 thumb_rect.center(),
                                 Vec2::new(ts.x * scale, ts.y * scale),
                             );
-                            ui.painter()
-                                .with_clip_rect(thumb_rect.shrink(1.0))
-                                .image(
-                                    tex.id(),
-                                    draw,
-                                    egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                    Color32::WHITE,
-                                );
+                            ui.painter().with_clip_rect(thumb_rect.shrink(1.0)).image(
+                                tex.id(),
+                                draw,
+                                egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
                         } else {
                             paint_image_menu_glyph(
                                 ui.painter(),
-                                egui::Rect::from_center_size(thumb_rect.center(), Vec2::splat(20.0)),
+                                egui::Rect::from_center_size(
+                                    thumb_rect.center(),
+                                    Vec2::splat(20.0),
+                                ),
                                 ImageMenuGlyph::CopyImage,
                                 accent2,
                             );
@@ -1244,84 +1149,82 @@ impl MarkdApp {
 
                         menu_separator(ui, &theme);
 
-                        let paint_row =
-                            |ui: &mut egui::Ui,
-                             glyph: ImageMenuGlyph,
-                             label: &str,
-                             danger_row: bool,
-                             arrow: bool|
-                             -> egui::Response {
-                                let (rect, resp) = ui.allocate_exact_size(
-                                    egui::vec2(ui.available_width(), 30.0),
-                                    Sense::click(),
+                        let paint_row = |ui: &mut egui::Ui,
+                                         glyph: ImageMenuGlyph,
+                                         label: &str,
+                                         danger_row: bool,
+                                         arrow: bool|
+                         -> egui::Response {
+                            let (rect, resp) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), 30.0),
+                                Sense::click(),
+                            );
+                            let hovered = resp.hovered();
+                            if hovered {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    egui::CornerRadius::same(7),
+                                    if danger_row { danger_hover } else { soft_hover },
                                 );
-                                let hovered = resp.hovered();
-                                if hovered {
-                                    ui.painter().rect_filled(
-                                        rect,
-                                        egui::CornerRadius::same(7),
-                                        if danger_row { danger_hover } else { soft_hover },
-                                    );
-                                    ui.painter().rect_filled(
-                                        egui::Rect::from_min_size(
-                                            Pos2::new(rect.left() + 2.0, rect.top() + 7.0),
-                                            egui::vec2(2.0, 16.0),
-                                        ),
-                                        egui::CornerRadius::same(1),
-                                        if danger_row { danger } else { accent },
-                                    );
-                                }
-                                let tc = if danger_row {
-                                    danger
-                                } else if hovered {
-                                    accent2
-                                } else {
-                                    theme.text
-                                };
-                                let ic = if danger_row {
-                                    danger
-                                } else if hovered {
-                                    accent
-                                } else {
-                                    theme.dim
-                                };
-                                paint_image_menu_glyph(
-                                    ui.painter(),
-                                    egui::Rect::from_center_size(
-                                        Pos2::new(rect.left() + 20.0, rect.center().y),
-                                        Vec2::splat(15.0),
+                                ui.painter().rect_filled(
+                                    egui::Rect::from_min_size(
+                                        Pos2::new(rect.left() + 2.0, rect.top() + 7.0),
+                                        egui::vec2(2.0, 16.0),
                                     ),
-                                    glyph,
-                                    ic,
+                                    egui::CornerRadius::same(1),
+                                    if danger_row { danger } else { accent },
                                 );
-                                ui.painter().text(
-                                    Pos2::new(rect.left() + 37.0, rect.center().y),
-                                    Align2::LEFT_CENTER,
-                                    label,
-                                    FontId::proportional(13.0),
-                                    tc,
-                                );
-                                if arrow {
-                                    let c = Pos2::new(rect.right() - 14.0, rect.center().y);
-                                    let sc = if hovered { accent2 } else { theme.dim };
-                                    ui.painter().line_segment(
-                                        [c + Vec2::new(-1.6, -3.2), c + Vec2::new(1.6, 0.0)],
-                                        Stroke::new(1.4, sc),
-                                    );
-                                    ui.painter().line_segment(
-                                        [c + Vec2::new(1.6, 0.0), c + Vec2::new(-1.6, 3.2)],
-                                        Stroke::new(1.4, sc),
-                                    );
-                                }
-                                if hovered {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                resp
+                            }
+                            let tc = if danger_row {
+                                danger
+                            } else if hovered {
+                                accent2
+                            } else {
+                                theme.text
                             };
+                            let ic = if danger_row {
+                                danger
+                            } else if hovered {
+                                accent
+                            } else {
+                                theme.dim
+                            };
+                            paint_image_menu_glyph(
+                                ui.painter(),
+                                egui::Rect::from_center_size(
+                                    Pos2::new(rect.left() + 20.0, rect.center().y),
+                                    Vec2::splat(15.0),
+                                ),
+                                glyph,
+                                ic,
+                            );
+                            ui.painter().text(
+                                Pos2::new(rect.left() + 37.0, rect.center().y),
+                                Align2::LEFT_CENTER,
+                                label,
+                                FontId::proportional(13.0),
+                                tc,
+                            );
+                            if arrow {
+                                let c = Pos2::new(rect.right() - 14.0, rect.center().y);
+                                let sc = if hovered { accent2 } else { theme.dim };
+                                ui.painter().line_segment(
+                                    [c + Vec2::new(-1.6, -3.2), c + Vec2::new(1.6, 0.0)],
+                                    Stroke::new(1.4, sc),
+                                );
+                                ui.painter().line_segment(
+                                    [c + Vec2::new(1.6, 0.0), c + Vec2::new(-1.6, 3.2)],
+                                    Stroke::new(1.4, sc),
+                                );
+                            }
+                            if hovered {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            resp
+                        };
 
                         // 链接失效时菜单顶部先给一条醒目的红色警示，并说明原因（HTTP 404 等）。
-                        if let Some(crate::render::ImageLinkHealth::Failed(reason)) = &link_health
-                        {
+                        if let Some(crate::render::ImageLinkHealth::Failed(reason)) = &link_health {
                             let (rect, resp) = ui.allocate_exact_size(
                                 egui::vec2(ui.available_width(), 34.0),
                                 Sense::hover(),
@@ -1345,8 +1248,14 @@ impl MarkdApp {
                             resp.on_hover_text(format!("链接检测失败：{reason}\n{url}"));
                             ui.add_space(4.0);
                         }
-                        if paint_row(ui, ImageMenuGlyph::Browser, "在浏览器中打开图片…", false, false)
-                            .clicked()
+                        if paint_row(
+                            ui,
+                            ImageMenuGlyph::Browser,
+                            "在浏览器中打开图片…",
+                            false,
+                            false,
+                        )
+                        .clicked()
                         {
                             chosen = Some(ImageMenuAction::OpenExternal);
                         }
@@ -1354,7 +1263,8 @@ impl MarkdApp {
                         {
                             chosen = Some(ImageMenuAction::Upload);
                         }
-                        if paint_row(ui, ImageMenuGlyph::Folder, "复制图片到…", false, false).clicked()
+                        if paint_row(ui, ImageMenuGlyph::Folder, "复制图片到…", false, false)
+                            .clicked()
                         {
                             chosen = Some(ImageMenuAction::CopyTo);
                         }
@@ -1426,7 +1336,8 @@ impl MarkdApp {
                         if paint_row(ui, ImageMenuGlyph::Copy, "拷贝", false, false).clicked() {
                             chosen = Some(ImageMenuAction::CopySyntax);
                         }
-                        if paint_row(ui, ImageMenuGlyph::CopyImage, "拷贝图片", false, false).clicked()
+                        if paint_row(ui, ImageMenuGlyph::CopyImage, "拷贝图片", false, false)
+                            .clicked()
                         {
                             chosen = Some(ImageMenuAction::CopyImage);
                         }
@@ -1470,8 +1381,8 @@ impl MarkdApp {
                 let pad = 4.0;
                 let y_range_at = |x: f32| -> (f32, f32) {
                     if sub.left() >= row.right() - 2.0 {
-                        let t = ((x - row.left()) / (sub.left() - row.left()).max(1.0))
-                            .clamp(0.0, 1.0);
+                        let t =
+                            ((x - row.left()) / (sub.left() - row.left()).max(1.0)).clamp(0.0, 1.0);
                         (
                             row.top() + (sub.top() - row.top()) * t - pad,
                             row.bottom() + (sub.bottom() - row.bottom()) * t + pad,
@@ -1484,7 +1395,10 @@ impl MarkdApp {
                             row.bottom() + (sub.bottom() - row.bottom()) * t + pad,
                         )
                     } else {
-                        (row.top().min(sub.top()) - pad, row.bottom().max(sub.bottom()) + pad)
+                        (
+                            row.top().min(sub.top()) - pad,
+                            row.bottom().max(sub.bottom()) + pad,
+                        )
                     }
                 };
                 let (x0, x1) = if sub.left() >= row.right() - 2.0 {
@@ -1576,7 +1490,10 @@ impl MarkdApp {
             } else if left_x >= viewport.left() + 4.0 {
                 left_x
             } else {
-                right_x.clamp(viewport.left() + 4.0, (viewport.right() - sub_w - 4.0).max(viewport.left() + 4.0))
+                right_x.clamp(
+                    viewport.left() + 4.0,
+                    (viewport.right() - sub_w - 4.0).max(viewport.left() + 4.0),
+                )
             };
             let sub_area = egui::Area::new(Id::unique(("image_ctx_submenu", tab_key)))
                 .order(egui::Order::Foreground)
@@ -1592,57 +1509,56 @@ impl MarkdApp {
                         .show(ui, |ui| {
                             ui.set_width(sub_w);
                             ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
-                            let paint_sub_row =
-                                |ui: &mut egui::Ui,
-                                 label: &str,
-                                 checked: bool,
-                                 hint: Option<&str>|
-                                 -> egui::Response {
-                                    let (rect, resp) = ui.allocate_exact_size(
-                                        egui::vec2(ui.available_width(), 29.0),
-                                        Sense::click(),
+                            let paint_sub_row = |ui: &mut egui::Ui,
+                                                 label: &str,
+                                                 checked: bool,
+                                                 hint: Option<&str>|
+                             -> egui::Response {
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), 29.0),
+                                    Sense::click(),
+                                );
+                                let hovered = resp.hovered();
+                                if hovered {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        egui::CornerRadius::same(6),
+                                        soft_hover,
                                     );
-                                    let hovered = resp.hovered();
-                                    if hovered {
-                                        ui.painter().rect_filled(
-                                            rect,
-                                            egui::CornerRadius::same(6),
-                                            soft_hover,
-                                        );
-                                    }
-                                    let tc = if hovered { accent2 } else { theme.text };
+                                }
+                                let tc = if hovered { accent2 } else { theme.text };
+                                ui.painter().text(
+                                    Pos2::new(rect.left() + 10.0, rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    label,
+                                    FontId::proportional(12.5),
+                                    tc,
+                                );
+                                if let Some(h) = hint {
                                     ui.painter().text(
-                                        Pos2::new(rect.left() + 10.0, rect.center().y),
-                                        Align2::LEFT_CENTER,
-                                        label,
-                                        FontId::proportional(12.5),
-                                        tc,
+                                        Pos2::new(rect.right() - 10.0, rect.center().y),
+                                        Align2::RIGHT_CENTER,
+                                        h,
+                                        FontId::proportional(10.5),
+                                        theme.dim,
                                     );
-                                    if let Some(h) = hint {
-                                        ui.painter().text(
-                                            Pos2::new(rect.right() - 10.0, rect.center().y),
-                                            Align2::RIGHT_CENTER,
-                                            h,
-                                            FontId::proportional(10.5),
-                                            theme.dim,
-                                        );
-                                    }
-                                    if checked {
-                                        let c = Pos2::new(rect.right() - 11.0, rect.center().y);
-                                        ui.painter().line_segment(
-                                            [c + Vec2::new(-4.0, 0.0), c + Vec2::new(-1.0, 3.0)],
-                                            Stroke::new(1.6, accent),
-                                        );
-                                        ui.painter().line_segment(
-                                            [c + Vec2::new(-1.0, 3.0), c + Vec2::new(4.5, -3.5)],
-                                            Stroke::new(1.6, accent),
-                                        );
-                                    }
-                                    if hovered {
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
-                                    resp
-                                };
+                                }
+                                if checked {
+                                    let c = Pos2::new(rect.right() - 11.0, rect.center().y);
+                                    ui.painter().line_segment(
+                                        [c + Vec2::new(-4.0, 0.0), c + Vec2::new(-1.0, 3.0)],
+                                        Stroke::new(1.6, accent),
+                                    );
+                                    ui.painter().line_segment(
+                                        [c + Vec2::new(-1.0, 3.0), c + Vec2::new(4.5, -3.5)],
+                                        Stroke::new(1.6, accent),
+                                    );
+                                }
+                                if hovered {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                resp
+                            };
                             match sub {
                                 ImageSubmenu::Scale => {
                                     let nat = natural_size
@@ -1650,15 +1566,12 @@ impl MarkdApp {
                                         .or(width)
                                         .unwrap_or(600)
                                         .max(1);
-                                    for (label, pct) in [
-                                        ("25%", 25u32),
-                                        ("50%", 50),
-                                        ("75%", 75),
-                                        ("100%", 100),
-                                    ] {
-                                        let target_w = ((nat as f64 * pct as f64) / 100.0)
-                                            .round()
-                                            .max(16.0) as u32;
+                                    for (label, pct) in
+                                        [("25%", 25u32), ("50%", 50), ("75%", 75), ("100%", 100)]
+                                    {
+                                        let target_w =
+                                            ((nat as f64 * pct as f64) / 100.0).round().max(16.0)
+                                                as u32;
                                         let checked = width == Some(target_w);
                                         if paint_sub_row(ui, label, checked, None).clicked() {
                                             chosen =
@@ -1685,8 +1598,7 @@ impl MarkdApp {
                                             ImageSyntax::Markdown => "Markdown 图片",
                                             ImageSyntax::Html => "HTML 图片",
                                         };
-                                        if paint_sub_row(ui, label, syntax == syn, None).clicked()
-                                        {
+                                        if paint_sub_row(ui, label, syntax == syn, None).clicked() {
                                             chosen = Some(ImageMenuAction::Convert(syn));
                                         }
                                     }
@@ -1730,11 +1642,7 @@ impl MarkdApp {
     /// 图片右键菜单的目标解析：优先使用事件带来的 (块号, 序号)；文档已改动导致
     /// 对不上时按 URL 在文档里找第一张相同的图，避免菜单对着空白文档操作。
     fn image_menu_resolve(&self, target: &ImageMenuTarget) -> Option<ResolvedImage> {
-        fn image_in_block(
-            block: &Block,
-            no: usize,
-            bi: usize,
-        ) -> Option<ResolvedImage> {
+        fn image_in_block(block: &Block, no: usize, bi: usize) -> Option<ResolvedImage> {
             if let Block::Div { tag, source, .. } = block
                 && crate::ast::is_figure_tag(tag)
             {
@@ -2323,8 +2231,9 @@ impl MarkdApp {
                         ui.painter()
                             .rect_filled(icon, egui::CornerRadius::same(8), soft);
                         // 目录图标：三行圆点 + 横线。
-                        for (i, (indent, short)) in
-                            [(0.0f32, 7.0f32), (2.0, 8.0), (0.0, 6.0)].into_iter().enumerate()
+                        for (i, (indent, short)) in [(0.0f32, 7.0f32), (2.0, 8.0), (0.0, 6.0)]
+                            .into_iter()
+                            .enumerate()
                         {
                             let cy = icon.top() + 9.0 + i as f32 * 5.0;
                             let dot = Pos2::new(icon.left() + 8.0 + indent, cy);
@@ -2333,11 +2242,8 @@ impl MarkdApp {
                                 Pos2::new(dot.x + 3.0, cy - 0.75),
                                 Vec2::new(short, 1.5),
                             );
-                            ui.painter().rect_filled(
-                                line,
-                                egui::CornerRadius::same(1),
-                                accent2,
-                            );
+                            ui.painter()
+                                .rect_filled(line, egui::CornerRadius::same(1), accent2);
                         }
                         ui.painter().text(
                             Pos2::new(icon.right() + 10.0, head.top() + 16.0),
@@ -2369,11 +2275,8 @@ impl MarkdApp {
                             let hovered = enabled && resp.hovered();
                             if hovered {
                                 let bg = if danger_row { danger_hover } else { soft_hover };
-                                ui.painter().rect_filled(
-                                    rect,
-                                    egui::CornerRadius::same(6),
-                                    bg,
-                                );
+                                ui.painter()
+                                    .rect_filled(rect, egui::CornerRadius::same(6), bg);
                                 // 悬停时左侧亮起一小段主题色竖条，和目录卡片呼应。
                                 ui.painter().rect_filled(
                                     Rect::from_min_size(
@@ -2487,7 +2390,11 @@ impl MarkdApp {
                             hovered
                         };
 
-                        let fold_label = if folded { "展开目录" } else { "折叠目录" };
+                        let fold_label = if folded {
+                            "展开目录"
+                        } else {
+                            "折叠目录"
+                        };
                         row(ui, 0, fold_label, true, false);
                         row(ui, 1, "展开全部三级标题", can_expand, false);
                         row(ui, 2, "折叠全部三级标题", can_collapse, false);
@@ -2512,23 +2419,13 @@ impl MarkdApp {
                 ctx.request_repaint();
             }
             Some(1) => {
-                markd_ui_render::render::toc_set_all_children_open(
-                    ctx,
-                    idx,
-                    &self.outline,
-                    true,
-                );
+                markd_ui_render::render::toc_set_all_children_open(ctx, idx, &self.outline, true);
                 // 展开全部子标题时顺手把整卡展开，避免「点了展开却看不到」。
                 markd_ui_render::render::toc_set_folded(ctx, idx, false);
                 ctx.request_repaint();
             }
             Some(2) => {
-                markd_ui_render::render::toc_set_all_children_open(
-                    ctx,
-                    idx,
-                    &self.outline,
-                    false,
-                );
+                markd_ui_render::render::toc_set_all_children_open(ctx, idx, &self.outline, false);
                 ctx.request_repaint();
             }
             Some(3) => {
@@ -2784,12 +2681,7 @@ fn paint_table_grid_icon(painter: &egui::Painter, rect: Rect, color: Color32) {
 }
 
 /// 表格右键菜单行图标。
-fn paint_table_menu_glyph(
-    painter: &egui::Painter,
-    rect: Rect,
-    glyph: TblGlyph,
-    color: Color32,
-) {
+fn paint_table_menu_glyph(painter: &egui::Painter, rect: Rect, glyph: TblGlyph, color: Color32) {
     let c = rect.center();
     match glyph {
         TblGlyph::Plus => {
@@ -2826,7 +2718,10 @@ fn paint_table_menu_glyph(
         }
         TblGlyph::Align => {
             painter.line_segment(
-                [Pos2::new(c.x - 5.0, c.y - 4.0), Pos2::new(c.x + 5.0, c.y - 4.0)],
+                [
+                    Pos2::new(c.x - 5.0, c.y - 4.0),
+                    Pos2::new(c.x + 5.0, c.y - 4.0),
+                ],
                 Stroke::new(1.4, color),
             );
             painter.line_segment(
@@ -2834,7 +2729,10 @@ fn paint_table_menu_glyph(
                 Stroke::new(1.4, color),
             );
             painter.line_segment(
-                [Pos2::new(c.x - 5.0, c.y + 4.0), Pos2::new(c.x - 1.0, c.y + 4.0)],
+                [
+                    Pos2::new(c.x - 5.0, c.y + 4.0),
+                    Pos2::new(c.x - 1.0, c.y + 4.0),
+                ],
                 Stroke::new(1.4, color),
             );
         }
@@ -3137,12 +3035,7 @@ fn paint_image_menu_glyph(
         }
         ImageMenuGlyph::Folder => {
             let r = Rect::from_min_size(Pos2::new(c.x - 5.5, c.y - 3.5), Vec2::new(11.0, 8.0));
-            painter.rect_stroke(
-                r,
-                egui::CornerRadius::same(2),
-                s,
-                egui::StrokeKind::Inside,
-            );
+            painter.rect_stroke(r, egui::CornerRadius::same(2), s, egui::StrokeKind::Inside);
             painter.line_segment(
                 [
                     Pos2::new(c.x - 5.5, c.y - 3.5),
@@ -3227,12 +3120,7 @@ fn paint_image_menu_glyph(
         ImageMenuGlyph::Copy => paint_icon_kind(painter, rect, MenuIcon::Copy, color),
         ImageMenuGlyph::CopyImage => {
             let r = Rect::from_min_size(Pos2::new(c.x - 5.5, c.y - 4.5), Vec2::new(11.0, 9.0));
-            painter.rect_stroke(
-                r,
-                egui::CornerRadius::same(2),
-                s,
-                egui::StrokeKind::Inside,
-            );
+            painter.rect_stroke(r, egui::CornerRadius::same(2), s, egui::StrokeKind::Inside);
             painter.circle_filled(Pos2::new(c.x - 2.0, c.y - 1.6), 1.1, color);
             painter.line_segment(
                 [
@@ -3258,25 +3146,13 @@ fn paint_image_menu_glyph(
         }
         ImageMenuGlyph::SaveAs => {
             // 向下箭头 + 托盘
+            painter.line_segment([Pos2::new(c.x, c.y - 5.0), Pos2::new(c.x, c.y + 1.8)], s);
             painter.line_segment(
-                [
-                    Pos2::new(c.x, c.y - 5.0),
-                    Pos2::new(c.x, c.y + 1.8),
-                ],
+                [Pos2::new(c.x - 2.8, c.y - 0.8), Pos2::new(c.x, c.y + 2.0)],
                 s,
             );
             painter.line_segment(
-                [
-                    Pos2::new(c.x - 2.8, c.y - 0.8),
-                    Pos2::new(c.x, c.y + 2.0),
-                ],
-                s,
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(c.x + 2.8, c.y - 0.8),
-                    Pos2::new(c.x, c.y + 2.0),
-                ],
+                [Pos2::new(c.x + 2.8, c.y - 0.8), Pos2::new(c.x, c.y + 2.0)],
                 s,
             );
             painter.line_segment(

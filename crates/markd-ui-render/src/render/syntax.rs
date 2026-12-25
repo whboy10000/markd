@@ -1,5 +1,5 @@
 //! 自研词法着色：把代码渲染成带颜色的 `LayoutJob`，不依赖 syntect。
-//! 展示态给每行末尾补 `\n`，让区块底部多一行留白、看得更像代码框。
+//! 展示态与编辑态都只排版真实代码行，不在末尾补空行。
 
 use super::*;
 use egui::text::{ByteIndex, LayoutSection};
@@ -711,13 +711,18 @@ fn find_seq(c: &[char], from: usize, seq: &str) -> Option<usize> {
 }
 
 pub fn code_job(code: &str, lang: &str, theme: &Theme) -> LayoutJob {
-    code_job_impl(code, lang, theme, true)
+    let mut job = code_job_impl(code, lang, theme);
+    // 空代码块仍保留一行可点击的高度；非空代码块绝不补尾随空行。
+    if code.is_empty() {
+        job.append(" ", 0.0, theme.code_fmt());
+    }
+    job
 }
 
-/// 编辑态用的高亮排版：**文本与缓冲区逐字符一致**（不补行尾换行），
-/// 否则 TextEdit 的光标/选中会按错位的字符下标走。
+/// 编辑态用的高亮排版：与展示态共用同一份排版，文本与缓冲区逐字符一致，
+/// TextEdit 的光标/选中下标不会错位。
 pub fn code_job_edit(code: &str, lang: &str, theme: &Theme) -> LayoutJob {
-    code_job_impl(code, lang, theme, false)
+    code_job_impl(code, lang, theme)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -725,7 +730,6 @@ struct CodeJobKey {
     code_hash: u64,
     code_len: usize,
     lang_hash: u64,
-    trailing_newline: bool,
     dark: bool,
     mono_bits: u32,
     text: [u8; 4],
@@ -748,8 +752,8 @@ struct CodeJobCache {
 
 /// 静态代码块的 Syntax LayoutJob 缓存：视口内每个代码块每帧都会走
 /// `code_job()`，而 egui 只缓存「排版结果」、不缓存 tokenize。
-/// 这里按内容 + 语言 + 主题 + 是否补尾换行缓存 tokenize 结果，命中时
-/// 只需克隆一份 job（远低于逐行 `Vec<char>` 与关键字切分的成本）。
+/// 这里按内容 + 语言 + 主题缓存 tokenize 结果，命中时只需克隆一份 job
+/// （远低于逐行 `Vec<char>` 与关键字切分的成本）。
 fn code_job_cache() -> &'static Mutex<CodeJobCache> {
     static CACHE: OnceLock<Mutex<CodeJobCache>> = OnceLock::new();
     CACHE.get_or_init(|| {
@@ -760,12 +764,11 @@ fn code_job_cache() -> &'static Mutex<CodeJobCache> {
     })
 }
 
-fn code_job_key(code: &str, lang: &str, theme: &Theme, trailing_newline: bool) -> CodeJobKey {
+fn code_job_key(code: &str, lang: &str, theme: &Theme) -> CodeJobKey {
     CodeJobKey {
         code_hash: fnv1a(code.as_bytes()),
         code_len: code.len(),
         lang_hash: fnv1a(lang.as_bytes()),
-        trailing_newline,
         dark: matches!(theme.kind, crate::theme::ThemeKind::Dark),
         mono_bits: theme.mono.to_bits(),
         text: [
@@ -778,13 +781,8 @@ fn code_job_key(code: &str, lang: &str, theme: &Theme, trailing_newline: bool) -
     }
 }
 
-pub(super) fn code_job_impl(
-    code: &str,
-    lang: &str,
-    theme: &Theme,
-    trailing_newline: bool,
-) -> LayoutJob {
-    let key = code_job_key(code, lang, theme, trailing_newline);
+pub(super) fn code_job_impl(code: &str, lang: &str, theme: &Theme) -> LayoutJob {
+    let key = code_job_key(code, lang, theme);
     if let Ok(mut cache) = code_job_cache().lock() {
         cache.tick = cache.tick.wrapping_add(1);
         let now = cache.tick;
@@ -793,7 +791,7 @@ pub(super) fn code_job_impl(
             return job.clone();
         }
     }
-    let job = build_code_job(code, lang, theme, trailing_newline);
+    let job = build_code_job(code, lang, theme);
     if let Ok(mut cache) = code_job_cache().lock() {
         cache.tick = cache.tick.wrapping_add(1);
         let now = cache.tick;
@@ -815,7 +813,7 @@ pub(super) fn code_job_impl(
     job
 }
 
-fn build_code_job(code: &str, lang: &str, theme: &Theme, trailing_newline: bool) -> LayoutJob {
+fn build_code_job(code: &str, lang: &str, theme: &Theme) -> LayoutJob {
     let family = lang_family(lang);
     let kw = keywords_for(lang);
     let [
@@ -851,7 +849,7 @@ fn build_code_job(code: &str, lang: &str, theme: &Theme, trailing_newline: bool)
                     Some(pos) => {
                         let end = pos + n_close;
                         let rest: String = c[i..end].iter().collect();
-                        let mut f = theme.mono_fmt();
+                        let mut f = theme.code_fmt();
                         f.color = comment_color;
                         job.append(&rest, 0.0, f);
                         i = end;
@@ -859,7 +857,7 @@ fn build_code_job(code: &str, lang: &str, theme: &Theme, trailing_newline: bool)
                     }
                     None => {
                         let rest: String = c[i..].iter().collect();
-                        let mut f = theme.mono_fmt();
+                        let mut f = theme.code_fmt();
                         f.color = comment_color;
                         job.append(&rest, 0.0, f);
                         break;
@@ -874,7 +872,7 @@ fn build_code_job(code: &str, lang: &str, theme: &Theme, trailing_newline: bool)
                 in_block = Some(close);
                 let n_open = open.chars().count();
                 let rest: String = c[i..i + n_open].iter().collect();
-                let mut f = theme.mono_fmt();
+                let mut f = theme.code_fmt();
                 f.color = comment_color;
                 job.append(&rest, 0.0, f);
                 i += n_open;
@@ -883,7 +881,7 @@ fn build_code_job(code: &str, lang: &str, theme: &Theme, trailing_newline: bool)
             // 行注释
             if line_comment_at(line_comments, &c, i) {
                 let rest: String = c[i..].iter().collect();
-                let mut f = theme.mono_fmt();
+                let mut f = theme.code_fmt();
                 f.color = comment_color;
                 job.append(&rest, 0.0, f);
                 break;
@@ -897,7 +895,7 @@ fn build_code_job(code: &str, lang: &str, theme: &Theme, trailing_newline: bool)
                 }
                 let end = (j + 1).min(c.len());
                 let s: String = c[i..end].iter().collect();
-                let mut f = theme.mono_fmt();
+                let mut f = theme.code_fmt();
                 f.color = str_color;
                 job.append(&s, 0.0, f);
                 i = end;
@@ -917,7 +915,7 @@ fn build_code_job(code: &str, lang: &str, theme: &Theme, trailing_newline: bool)
                     j += 1;
                 }
                 let s: String = c[i..j].iter().collect();
-                let mut f = theme.mono_fmt();
+                let mut f = theme.code_fmt();
                 f.color = type_color;
                 job.append(&s, 0.0, f);
                 i = j;
@@ -955,7 +953,7 @@ fn build_code_job(code: &str, lang: &str, theme: &Theme, trailing_newline: bool)
                 } else {
                     (theme.text, false)
                 };
-                let mut f = theme.mono_fmt();
+                let mut f = theme.code_fmt();
                 f.color = color;
                 if bold {
                     // JetBrains Mono 是静态字重，wght 轴对它无效；切到随包内置
@@ -966,18 +964,15 @@ fn build_code_job(code: &str, lang: &str, theme: &Theme, trailing_newline: bool)
                 i = j;
                 continue;
             }
-            let mut f = theme.mono_fmt();
+            let mut f = theme.code_fmt();
             f.color = theme.dim;
             job.append(&c[i].to_string(), 0.0, f);
             i += 1;
         }
-        // 编辑态不补最后一行之后的换行，保证 job.text 与缓冲区完全一致
-        if trailing_newline || n + 1 < lines.len() {
-            job.append("\n", 0.0, theme.mono_fmt());
+        // 只在真实存在的行之间插入换行：末尾不再补空行，避免代码框底部多出一行留白。
+        if n + 1 < lines.len() {
+            job.append("\n", 0.0, theme.code_fmt());
         }
-    }
-    if code.is_empty() && trailing_newline {
-        job.append(" ", 0.0, theme.mono_fmt());
     }
     job
 }
@@ -1032,7 +1027,7 @@ pub fn code_job_edit_folded(code: &str, lang: &str, theme: &Theme) -> LayoutJob 
         return job;
     }
 
-    let mut folded_fmt = theme.mono_fmt();
+    let mut folded_fmt = theme.code_fmt();
     folded_fmt.font_id.size = FOLD_FONT_SIZE;
     folded_fmt.extra_letter_spacing = FOLD_LETTER_SPACING;
     folded_fmt.color = theme.dim;

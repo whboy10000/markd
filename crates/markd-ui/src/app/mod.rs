@@ -24,6 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod actions;
 mod bookmark;
+mod code_guess;
 mod context;
 mod dialogs;
 mod emoji_picker;
@@ -37,25 +38,26 @@ mod home_ftp;
 mod home_guangyapan;
 mod home_upload;
 mod image_tools;
+mod inline_code_popup;
 mod jump_buttons;
 mod lifecycle;
 mod list_picker;
 mod margin_popup;
-mod scroll_sync_popup;
 pub(crate) mod menu;
 mod mermaid_dialog;
 mod mindmap_export;
 mod paint;
 mod pandoc_export;
 mod pdf_export;
+mod scroll_sync_popup;
 mod selection_bar;
 mod tabs;
 mod tag_pop;
 #[cfg(test)]
 mod tests;
 mod toolbar_format;
-mod toolbar_tip;
 mod toolbar_reference_icons;
+mod toolbar_tip;
 mod ui;
 mod update;
 mod util;
@@ -68,18 +70,15 @@ pub(super) struct ClipboardImageSave {
     pub(super) tab_uid: u64,
     pub(super) old_url: String,
     pub(super) mode: crate::workspace::ImageInsertMode,
-    pub(super) rx: std::sync::mpsc::Receiver<
-        Result<crate::image_insert::InsertedImage, String>,
-    >,
+    pub(super) rx: std::sync::mpsc::Receiver<Result<crate::image_insert::InsertedImage, String>>,
 }
 
 /// 插入本地图片后，后台线程无损优化资源目录里副本的任务。
 pub(super) struct LocalImageOptimizeJob {
     pub(super) tab_uid: u64,
     pub(super) path: PathBuf,
-    pub(super) rx: std::sync::mpsc::Receiver<
-        Result<Option<crate::optimize::OptimizeReport>, String>,
-    >,
+    pub(super) rx:
+        std::sync::mpsc::Receiver<Result<Option<crate::optimize::OptimizeReport>, String>>,
 }
 
 /// 一键图片瘦身：后台用线程作用域并行把大图转 WebP，整批完成后回传。
@@ -413,17 +412,6 @@ struct ImageInsertDialog {
     paste_seq: u64,
     /// 用户手动点过「清除截图」后，切回页签不再自动把同一张剪贴板图塞回来。
     paste_cleared: bool,
-}
-
-/// 插入 HTML 内嵌弹窗：一个可编辑的片段框 + 四个预设，确认后按片段形状决定
-/// 是插到光标处（纯行内片段）还是整块插入（div / hr）。
-#[derive(Default)]
-struct HtmlDialog {
-    open: bool,
-    /// 片段原文，预设只负责往里填模板，用户可以接着改。
-    text: String,
-    /// 打开后的第一帧把焦点交给片段框。
-    focus_text: bool,
 }
 
 /// Mermaid 工作室弹窗：独立窗口外壳，内部是 `MermaidStudio` 状态。
@@ -1020,8 +1008,6 @@ pub struct MarkdApp {
     attachment_dialog: AttachmentDialog,
     /// 插入图片弹窗（网络图床 / 本地图片）。
     image_dialog: ImageInsertDialog,
-    /// 插入 HTML 内嵌弹窗（span / div / hr / br）。
-    html_dialog: HtmlDialog,
     /// 架构图编辑器弹窗（独立窗口外壳，功能待接入）。
     architecture_dialog: ArchitectureDialog,
     /// Mermaid 工作室弹窗（独立 viewport 窗口：分类 + 配置选项卡 + 实时代码）。
@@ -1043,6 +1029,8 @@ pub struct MarkdApp {
     emoji_picker: emoji_picker::EmojiPickerState,
     /// 行内标签背景色弹窗状态。
     tag_pop: tag_pop::TagPopState,
+    /// 「插入行内代码」样式轻弹窗状态。
+    pub(super) inline_code_popup: inline_code_popup::InlineCodePopupState,
     /// 批注弹窗（标签 + 正文，写 `<span data-note="…" data-tag="…">`）。
     comment_dialog: dialogs::comment::CommentManager,
     /// Pandoc 导出格式选择弹窗。
@@ -1082,9 +1070,8 @@ pub struct MarkdApp {
     /// 当前文档外部图片链接的健康状态：URL -> 检测中 / 正常 / 失效原因。
     image_health: HashMap<String, crate::render::ImageLinkHealth>,
     /// 正在后台检测的外链结果接收端。
-    image_health_checks: Vec<
-        std::sync::mpsc::Receiver<(String, crate::image_host::ImageLinkCheck, bool)>,
-    >,
+    image_health_checks:
+        Vec<std::sync::mpsc::Receiver<(String, crate::image_host::ImageLinkCheck, bool)>>,
     /// 已起线程、尚未返回的外链集合（防重复扫描）。
     image_health_inflight: HashSet<String>,
     /// 上一次自动扫描时文档里的外链列表：变化时触发防抖扫描并清理过期记录。
@@ -1127,6 +1114,10 @@ pub struct MarkdApp {
     margin_popup: Option<egui::Pos2>,
     /// 「视图 → 滚动同步」悬浮选择面板的锚点；None 表示关闭。
     scroll_sync_popup: Option<egui::Pos2>,
+    /// 代码块断点 / 书签标记：块下标 → 行号（1 起）集合（仅本次会话）。
+    code_marks: HashMap<usize, Vec<usize>>,
+    /// 粘贴代码后的语言识别确认卡片。
+    code_guess: Option<code_guess::CodeGuess>,
     /// 高级选项卡三个公式按钮的模态弹窗状态（行内 / 代码块 / 化学）。
     formula_studio: formula_studio::FormulaStudio,
     /// 公式弹出框卡片预览的原生形状缓存（复用 RaTeX 排版结果，避免每帧重排）。

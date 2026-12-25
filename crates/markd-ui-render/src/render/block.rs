@@ -32,6 +32,7 @@ fn draw_architecture(
 /// 普通代码块把它们画在功能栏那一行，YAML Front Matter 画在悬停浮现的悬浮条里，
 /// 两处行为完全一致。`show_wrap = false` 时（YAML Front Matter）不画换行按钮。
 /// 返回是否点了「复制」。
+#[allow(dead_code)]
 fn panel_buttons(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -148,7 +149,305 @@ fn code_body(
     }
 }
 
-/// 代码块外观的面板：功能栏（语言 + 折叠 / 删除 / 复制）+ 分隔线 + 语法高亮代码区。
+/// 部分折叠时只渲染前 keep 行预览：保留语法高亮，但不提供滚动/选区交互，
+/// 高度裁到 `keep * 行高 + 2`（对齐网页 `data-cb-fold="part"` 的 `height` + `overflow:hidden`）。
+#[allow(clippy::too_many_arguments)]
+fn code_partial_preview(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    lang: &str,
+    code: &str,
+    keep_lines: usize,
+    line_h: f32,
+    max_width: f32,
+    wrap: bool,
+) -> egui::Response {
+    let avail = max_width.min(ui.available_width()).max(40.0);
+    let mut job = code_job(code, lang, theme);
+    if wrap {
+        job.wrap.max_width = avail;
+        job.wrap.break_anywhere = true;
+    } else {
+        job.wrap.max_width = f32::INFINITY;
+        job.wrap.break_anywhere = false;
+    }
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let full_h = galley.size().y.max(line_h);
+    let h = (keep_lines.max(1) as f32 * line_h + 2.0).min(full_h);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail, h), Sense::hover());
+    let clip = rect.intersect(ui.clip_rect());
+    ui.painter()
+        .with_clip_rect(clip)
+        .galley(rect.min, galley, theme.text);
+    resp
+}
+
+fn mix_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    egui::Color32::from_rgba_unmultiplied(
+        m(a.r(), b.r()),
+        m(a.g(), b.g()),
+        m(a.b(), b.b()),
+        m(a.a(), b.a()),
+    )
+}
+
+fn with_a(c: egui::Color32, a: f32) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a.clamp(0.0, 1.0) * 255.0) as u8)
+}
+
+/// 折叠摘要卡（对齐网页 `.cb-fold-ui`）：
+/// - 部分折叠：`已收起 N 行` + `保留前 K 行预览 · 共 T 行` + 紫色渐变「展开全部」；
+/// - 完整折叠（关闭预览或行数太少）：`已折叠` + `语言 · T 行 · 首行摘要` + 柔和紫底「展开」。
+/// 整条卡片可点击展开；返回卡片矩形。
+#[allow(clippy::too_many_arguments)]
+fn code_fold_summary(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    idx: usize,
+    lang_name: &str,
+    code: &str,
+    partial: bool,
+    keep: usize,
+    actions: &mut Vec<Action>,
+) -> Rect {
+    let dark = theme.kind.is_dark();
+    let w = ui.available_width().max(120.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::hover());
+    let resp = ui.interact(
+        rect,
+        ui.make_persistent_id(("cb_fold_summary", idx)),
+        Sense::click(),
+    );
+    let ht = ui.ctx().animate_bool_with_time(
+        ui.make_persistent_id(("cb_fold_summary_h", idx)),
+        resp.hovered(),
+        0.14,
+    );
+    let p = ui.painter().clone();
+    let primary = if dark {
+        egui::Color32::from_rgb(154, 162, 255)
+    } else {
+        egui::Color32::from_rgb(99, 102, 241)
+    };
+    let primary2 = if dark {
+        egui::Color32::from_rgb(183, 156, 255)
+    } else {
+        egui::Color32::from_rgb(139, 92, 246)
+    };
+    let card = if dark {
+        egui::Color32::from_rgb(21, 28, 48)
+    } else {
+        egui::Color32::from_rgb(255, 255, 255)
+    };
+    let line = if dark {
+        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 23)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(27, 34, 51, 26)
+    };
+    let ink = if dark {
+        egui::Color32::from_rgb(240, 243, 255)
+    } else {
+        egui::Color32::from_rgb(26, 36, 56)
+    };
+    let soft = if dark {
+        egui::Color32::from_rgb(170, 180, 210)
+    } else {
+        egui::Color32::from_rgb(85, 97, 123)
+    };
+    let radius = 12.0;
+    // 卡片底：主色 5%→1.5% 的极浅渐变（悬停加深一档）+ 细描边 + 轻阴影。
+    let top = mix_color(
+        card,
+        primary,
+        if dark {
+            0.13 + 0.04 * ht
+        } else {
+            0.05 + 0.025 * ht
+        },
+    );
+    let bottom = mix_color(
+        card,
+        primary,
+        if dark {
+            0.07 + 0.03 * ht
+        } else {
+            0.015 + 0.015 * ht
+        },
+    );
+    let border = mix_color(line, primary, if dark { 0.30 } else { 0.15 + 0.14 * ht });
+    p.add(
+        egui::epaint::Shadow {
+            offset: [0, 1],
+            blur: 2,
+            spread: 0,
+            color: if dark {
+                egui::Color32::from_rgba_unmultiplied(0, 0, 0, 56)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(20, 30, 60, 10)
+            },
+        }
+        .as_shape(rect, radius),
+    );
+    p.rect_filled(rect, radius, bottom);
+    p.add(crate::theme::rounded_vertical_gradient_shape(
+        rect, radius, top, bottom,
+    ));
+    p.rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+
+    // 左侧 20x20 图标块
+    let ic = Rect::from_min_size(
+        Pos2::new(rect.left() + 10.0, rect.center().y - 10.0),
+        Vec2::splat(20.0),
+    );
+    if partial {
+        paint_rounded_gradient_rect(&p, ic, 6.0, primary, primary2);
+    } else {
+        p.rect_filled(
+            ic,
+            egui::CornerRadius::same(6),
+            with_a(primary, if dark { 0.20 } else { 0.10 }),
+        );
+    }
+    let ic_col = if partial {
+        egui::Color32::WHITE
+    } else {
+        primary
+    };
+    let c = ic.center();
+    let s = 5.0;
+    // chevron：部分折叠朝下（可继续展开），完整折叠朝上/下均可，这里统一用下箭头。
+    p.add(egui::Shape::line(
+        vec![
+            Pos2::new(c.x - s, c.y - s * 0.45),
+            Pos2::new(c.x, c.y + s * 0.55),
+            Pos2::new(c.x + s, c.y - s * 0.45),
+        ],
+        egui::Stroke::new(1.8, ic_col),
+    ));
+
+    // 右侧胶囊按钮
+    let lines = code.lines().count().max(1);
+    let pill_label = if partial { "展开全部" } else { "展开" };
+    let pill_font = egui::FontId::new(10.5, egui::FontFamily::Proportional);
+    let pill_w = if partial { 62.0 } else { 46.0 };
+    let pill_h = if partial { 24.0 } else { 22.0 };
+    let pill = Rect::from_min_max(
+        Pos2::new(rect.right() - 10.0 - pill_w, rect.center().y - pill_h * 0.5),
+        Pos2::new(rect.right() - 10.0, rect.center().y + pill_h * 0.5),
+    );
+    if partial {
+        paint_rounded_gradient_rect(&p, pill, 7.0, primary, primary2);
+        p.text(
+            pill.center(),
+            egui::Align2::CENTER_CENTER,
+            pill_label,
+            pill_font,
+            egui::Color32::WHITE,
+        );
+    } else {
+        p.rect_filled(
+            pill,
+            egui::CornerRadius::same(6),
+            with_a(primary, if dark { 0.22 } else { 0.10 }),
+        );
+        p.text(
+            pill.center(),
+            egui::Align2::CENTER_CENTER,
+            pill_label,
+            pill_font,
+            primary,
+        );
+    }
+
+    // 文本区
+    let text_left = ic.right() + 8.0;
+    let text_right = pill.left() - 8.0;
+    let hidden = lines.saturating_sub(keep).max(1);
+    let bold_font = egui::FontId::new(11.0, egui::FontFamily::Proportional);
+    if partial {
+        p.text(
+            Pos2::new(text_left, rect.center().y - 1.0),
+            egui::Align2::LEFT_BOTTOM,
+            format!("已收起 {hidden} 行"),
+            bold_font.clone(),
+            ink,
+        );
+        let sub = format!("保留前 {keep} 行预览 · 共 {lines} 行");
+        p.text(
+            Pos2::new(text_left, rect.center().y + 1.5),
+            egui::Align2::LEFT_TOP,
+            sub,
+            egui::FontId::new(10.0, egui::FontFamily::Proportional),
+            soft,
+        );
+    } else {
+        p.text(
+            Pos2::new(text_left, rect.center().y - 1.0),
+            egui::Align2::LEFT_BOTTOM,
+            "已折叠",
+            bold_font.clone(),
+            ink,
+        );
+        let first = code.lines().next().unwrap_or("").trim();
+        let mut snippet: String = first.chars().take(28).collect();
+        if first.chars().count() > 28 {
+            snippet.push('…');
+        }
+        let sub = if snippet.is_empty() {
+            format!("{lang_name} · {lines} 行")
+        } else {
+            format!("{lang_name} · {lines} 行 · {snippet}")
+        };
+        let galley = ui.painter().layout_no_wrap(
+            sub,
+            egui::FontId::new(10.0, egui::FontFamily::Proportional),
+            soft,
+        );
+        let clip = Rect::from_min_max(
+            Pos2::new(text_left, rect.top() + 4.0),
+            Pos2::new(text_right, rect.bottom() - 4.0),
+        );
+        p.with_clip_rect(clip).add(egui::Shape::galley(
+            Pos2::new(text_left, rect.center().y + 1.5),
+            galley,
+            soft,
+        ));
+    }
+    let _ = text_right;
+
+    if resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
+        actions.push(Action::FoldToggle(idx));
+    }
+    rect
+}
+
+fn paint_rounded_gradient_rect(
+    p: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    top: egui::Color32,
+    bottom: egui::Color32,
+) {
+    // 渐变方向按 145° 近似成竖向 + 横向叠色：左亮右深，与网页主色渐变观感一致。
+    let r = egui::CornerRadius::same(radius as u8);
+    p.rect_filled(rect, r, top);
+    p.add(crate::theme::rounded_vertical_gradient_shape(
+        rect, radius, top, bottom,
+    ));
+}
+
+/// 代码块外观的面板：统一功能栏（语言 / 自动换行 / 行号 / 复制 / 删除 / 折叠 / 设置）
+/// + 语法高亮代码区；折叠时只收起代码正文，功能栏完整保留、下方换成简洁的折叠摘要条。
 /// `lang_editable=false` 时语言位显示固定标签——YAML Front Matter 走这条：外观与普通
 /// 代码块一致，但语言恒为 yaml（`Action::SetLang` 也只对 Code 块生效，改它没有意义）。
 /// 返回整块 Response，供上层判定点击激活与跨块拖选的选区矩形。
@@ -170,101 +469,224 @@ fn code_panel(
         if folded { 0.0 } else { 1.0 },
         0.18,
     );
-    let lines = code.lines().count();
+    let lines = code.lines().count().max(1);
+    let prefs = code_prefs(env.ctx);
+    let marks = prefs.marks.get(&idx).cloned().unwrap_or_default();
     // YAML Front Matter 固定折行、不提供换行开关；普通代码块跟随全局偏好。
-    let show_wrap = lang_editable;
     let wrap = env.code_wrap || !lang_editable;
     let mut copied = false;
     let mut new_lang: Option<String> = None;
-    // 功能栏矩形：下面的可点击区域从功能栏下缘开始，
-    // 避免整块可点后把复制/删除/折叠按钮的点击吞掉。
     let mut header_rect = Rect::NOTHING;
-    // 代码 galley、起点与裁剪矩形：拖选按字符锚定、逐行画选区底色都要用（折叠态没有）。
     let mut galley_at: Option<(std::sync::Arc<egui::Galley>, Pos2, Option<Rect>)> = None;
-    // 非换行模式横向滚动条的上缘：命中区截到这里，避免把滚动条点击当成代码点击。
     let mut bar_top: Option<f32> = None;
-    // 引用内的代码块：左侧留出缩进 + 竖线位置，代码面板整体右移，
-    // 竖线按面板实际高度画，和引用文字连成一条。
+
     let hr = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         if quote > 0 {
-            // 与引用正文同一缩进口径：层级缩进 + 竖线宽 + 18px 内边距。
             ui.add_space(super::quote_indent(quote) + theme.quote_bar_width + super::QUOTE_PAD_X);
         }
-        // 外层横向布局会传染给面板内容：显式回到纵向，否则功能栏
-        // 和代码会被并排放置、代码列被挤成一条很窄的竖条。
         let r = ui
             .vertical(|ui| {
-                code_panel_frame(theme).show(ui, |ui| {
-                    // 功能栏：左语言 + 右操作按钮（code_header 背景色块）
-                    header_rect = code_header_frame(theme)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                if lang_editable {
-                                    if let Some(l) = language_combo(ui, ("code_lang", idx), lang) {
-                                        new_lang = Some(l);
-                                    }
-                                } else {
-                                    // Front Matter 的语言恒为 yaml：只作标签显示，
-                                    // 免得出现一个改了没反应的下拉（SetLang 只认 Code 块）。
-                                    ui.label(
-                                        egui::RichText::new(lang)
-                                            .size(theme.body * 0.9)
-                                            .color(theme.text),
-                                    )
-                                    .on_hover_text("YAML Front Matter 固定按 yaml 高亮");
-                                }
-                                copied |= panel_buttons(
-                                    ui,
-                                    theme,
-                                    env,
-                                    idx,
-                                    folded,
-                                    show_wrap,
-                                    env.code_wrap,
-                                );
-                            });
-                        })
-                        .response
-                        .rect;
-                    ui.add_space(6.0);
-                    code_divider(ui, theme);
-                    ui.add_space(6.0);
-                    // 代码区：完全折叠只留提示；过渡中代码淡出、提示淡入。
-                    if openness <= 0.0 {
-                        ui.label(
-                            egui::RichText::new(format!("已折叠 {lines} 行代码"))
-                                .size(theme.body * 0.9)
-                                .italics()
-                                .color(theme.dim),
-                        )
-                    } else {
-                        let body = code_body(
+                code_panel_shell(
+                    ui,
+                    theme,
+                    ui.make_persistent_id(("code_shell_hover", idx)),
+                    prefs.shadow_scale,
+                    |ui| {
+                        let bar = code_bar(
                             ui,
                             theme,
-                            ("code_scroll", idx),
+                            idx,
                             lang,
                             code,
-                            env.max_width,
-                            wrap,
-                            openness,
+                            folded,
+                            lang_editable,
+                            env.actions,
                         );
-                        bar_top = body.bar_top;
-                        galley_at = Some((body.galley, body.resp.rect.min, body.clip));
-                        if openness < 1.0 {
-                            ui.scope(|ui| {
-                                ui.set_opacity(1.0 - openness);
-                                ui.label(
-                                    egui::RichText::new(format!("已折叠 {lines} 行代码"))
-                                        .size(theme.body * 0.9)
-                                        .italics()
-                                        .color(theme.dim),
-                                );
-                            });
+                        header_rect = bar.header_rect;
+                        copied |= bar.copied;
+                        if let Some(l) = bar.new_lang {
+                            new_lang = Some(l);
                         }
-                        body.resp
-                    }
-                })
+                        ui.add_space(5.0);
+                        // 折叠预览：保留前 K 行（关闭预览或行数不足以裁切时走完整折叠）。
+                        let keep_pref = prefs.fold_preview_lines.clamp(1, 50);
+                        let keep = keep_pref.min(lines.saturating_sub(1)).max(1);
+                        let partial_fold = folded && prefs.fold_preview && lines > keep_pref;
+                        if folded || openness <= 0.0 {
+                            if partial_fold {
+                                // 中间代码卡：只画前 keep 行并裁切，整卡可点击展开。
+                                let show_ln = prefs.show_line_numbers;
+                                let line_h = theme.code_line_height();
+                                let left_pad = if show_ln { 8.0 } else { 18.0 };
+                                code_inner_card(
+                                    ui,
+                                    theme,
+                                    egui::Margin {
+                                        left: left_pad as i8,
+                                        right: 14,
+                                        top: 7,
+                                        bottom: 0,
+                                    },
+                                    |ui| {
+                                        ui.horizontal_top(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 0.0;
+                                            if show_ln {
+                                                ui.add_space(58.0);
+                                            }
+                                            ui.vertical(|ui| {
+                                                let body_w = (env.max_width
+                                                    - 12.0
+                                                    - left_pad
+                                                    - 14.0
+                                                    - if show_ln { 58.0 } else { 0.0 })
+                                                .max(120.0);
+                                                let preview_src = code
+                                                    .lines()
+                                                    .take(keep)
+                                                    .collect::<Vec<_>>()
+                                                    .join("\n");
+                                                let _ = code_partial_preview(
+                                                    ui,
+                                                    theme,
+                                                    lang,
+                                                    &preview_src,
+                                                    keep,
+                                                    line_h,
+                                                    body_w,
+                                                    wrap,
+                                                );
+                                            });
+                                        });
+                                    },
+                                );
+                                let preview_rect = Rect::from_min_size(
+                                    Pos2::new(header_rect.left(), header_rect.bottom() + 5.0),
+                                    Vec2::new(
+                                        header_rect.width(),
+                                        7.0 + keep as f32 * line_h + 2.0,
+                                    ),
+                                );
+                                let preview_resp = ui.interact(
+                                    preview_rect,
+                                    ui.make_persistent_id(("cb_preview_expand", idx)),
+                                    Sense::click(),
+                                );
+                                if preview_resp
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    env.actions.push(Action::FoldToggle(idx));
+                                }
+                                if show_ln {
+                                    let gutter_body = Rect::from_min_max(
+                                        Pos2::new(
+                                            preview_rect.left() + 2.0,
+                                            preview_rect.top() + 8.0,
+                                        ),
+                                        Pos2::new(
+                                            preview_rect.left() + 56.0,
+                                            preview_rect.bottom() - 4.0,
+                                        ),
+                                    );
+                                    let _ = paint_code_gutter(
+                                        ui,
+                                        &ui.painter().clone(),
+                                        theme,
+                                        idx,
+                                        keep,
+                                        gutter_body,
+                                        line_h,
+                                        &marks,
+                                        env.actions,
+                                    );
+                                }
+                                ui.add_space(5.0);
+                            }
+                            let lang_name: String = if lang.is_empty() {
+                                "纯文本".to_string()
+                            } else {
+                                lang.to_string()
+                            };
+                            let _ = code_fold_summary(
+                                ui,
+                                theme,
+                                idx,
+                                &lang_name,
+                                code,
+                                partial_fold,
+                                keep,
+                                env.actions,
+                            );
+                            return;
+                        }
+                        // 展开态：中间代码卡（白→#FBFCFF 渐变 + 圆角 + 细内描边）。
+                        let show_ln = prefs.show_line_numbers;
+                        let left_pad = if show_ln { 8.0 } else { 18.0 };
+                        let mut code_body_out: Option<CodeBody> = None;
+                        let card = code_inner_card(
+                            ui,
+                            theme,
+                            egui::Margin {
+                                left: left_pad as i8,
+                                right: 14,
+                                top: 7,
+                                bottom: 7,
+                            },
+                            |ui| {
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    if show_ln {
+                                        ui.add_space(58.0);
+                                    }
+                                    ui.vertical(|ui| {
+                                        let body_w = (env.max_width
+                                            - 12.0
+                                            - left_pad
+                                            - 14.0
+                                            - if show_ln { 58.0 } else { 0.0 })
+                                        .max(120.0);
+                                        let body = code_body(
+                                            ui,
+                                            theme,
+                                            ("code_scroll", idx),
+                                            lang,
+                                            code,
+                                            body_w,
+                                            wrap,
+                                            openness,
+                                        );
+                                        bar_top = body.bar_top;
+                                        code_body_out = Some(body);
+                                    });
+                                });
+                            },
+                        );
+                        let card_rect = card.response.rect;
+                        if let Some(body) = code_body_out {
+                            let text_origin = body.resp.rect.min;
+                            galley_at = Some((body.galley.clone(), text_origin, body.clip));
+                            if show_ln {
+                                let line_h = theme.code_line_height();
+                                let gutter_body = Rect::from_min_max(
+                                    Pos2::new(card_rect.left() + 2.0, card_rect.top() + 8.0),
+                                    Pos2::new(card_rect.left() + 56.0, card_rect.bottom() - 8.0),
+                                );
+                                let _ = paint_code_gutter(
+                                    ui,
+                                    &ui.painter().clone(),
+                                    theme,
+                                    idx,
+                                    lines,
+                                    gutter_body,
+                                    line_h,
+                                    &marks,
+                                    env.actions,
+                                );
+                            }
+                        }
+                    },
+                )
             })
             .inner;
         if quote > 0 {
@@ -291,15 +713,15 @@ fn code_panel(
     if let Some(l) = new_lang {
         env.actions.push(Action::SetLang(idx, l));
     }
-    // 代码区（功能栏以下，含空代码块的留白）整块可点击：
-    // 空代码块的 galley 又窄又矮，只把文字 label 当点击区时，
-    // 鼠标离开后再点代码区空白处命不中，看起来像「代码块不能编辑」。
-    // 面板矩形仍参与 union，保证跨块拖选时为整块叠选区色。
+    // 折叠态没有代码正文：不要再在摘要条上覆盖一层可点击的正文命中区，
+    // 否则它会抢走折叠摘要的点击（整条摘要点击展开会失效），也会让点击摘要被当成激活块。
+    if folded || openness <= 0.0 {
+        return r.response;
+    }
     let mut zone = Rect::from_min_max(
         Pos2::new(r.response.rect.left(), header_rect.bottom()),
         r.response.rect.right_bottom(),
     );
-    // 横向滚动条在内容下方（非换行模式溢出时才有）：把它从点击/拖选命中区里切掉。
     if let Some(bt) = bar_top {
         zone.max.y = zone.max.y.min(bt);
     }
@@ -308,14 +730,9 @@ fn code_panel(
         ui.scope_id().with(("code_click", idx)),
         Sense::click(),
     );
-    // 拖选与选区高亮精确到代码正文的字符：按下点落在代码区（功能栏以下）时，
-    // 锚点/终点都取指针下的那个字符，而不是整块一起选中（用户反馈的
-    // 「想选一两行代码，一下子就选中该代码块所有的代码」）。
-    // 从别的块拖进来不在这里上报，仍由编辑器按「整块」取端点。
     if let Some((galley, origin, clip)) = &galley_at {
         let len = code.chars().count();
         let band = (zone.left(), zone.right());
-        // 选区底色叠在代码之上（半透明）：面板底色不透明，垫在下面会被盖掉。
         if let Some((s0, e0)) = cross_sel_chars(env.cross_sel, idx, len) {
             let shapes = selection_shapes(
                 galley,
@@ -325,7 +742,6 @@ fn code_panel(
                 Some(band),
             );
             if !shapes.is_empty() {
-                // 非换行并横向滚动时选区会伸出视口，必须按内容视口裁剪。
                 match clip {
                     Some(clip) => {
                         ui.painter()
@@ -339,10 +755,6 @@ fn code_panel(
             }
         }
         let anchored_here = env.cross_sel.is_some_and(|(a, ..)| a == idx);
-        // 命中区：默认只认代码区（功能栏以下）。选区锚点已经落在本块字符上时，
-        // 整个面板矩形都算命中——指针暂时飘到功能栏或面板留白时，
-        // `cursor_from_pos` 会钳到最近一行的字符，端点继续跟着指针走，
-        // 而不是退回「块首/块尾」端点（用户看到的「选一行变成选中整块」）。
         let hit = |p: Pos2| {
             let below_bar = bar_top.is_none_or(|bt| p.y <= bt + 0.5);
             let in_band = p.x >= band.0
@@ -355,20 +767,13 @@ fn code_panel(
         let pressed_now = env
             .ctx
             .input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
-        // 终点只要求「指针当前落在本块代码区」，不要求按下点也在：
-        // 按下点在外面时锚点由编辑器的兜底给出，指针一进代码区就该继续延伸选区，
-        // 否则选区会停在锚点字符上什么都不选（看起来「选不中」）。
         if pressed_now {
             if let Some(p) = env
                 .ctx
                 .input(|i| i.pointer.press_origin())
-                // 弹层盖在代码区上方时这次按下属于弹层（如语言搜索框），
-                // 不能在代码里凭空锚出选区，否则随后打字会被跨块选区吃掉。
                 .filter(|p| pointer_on_ui_layer(ui, *p))
                 .filter(|p| hit(*p))
             {
-                // 代码区同样按字符格报锚点：只报插入点的话，按在字符右半边会
-                // 把按下那个字漏在选区外（与文字块同口径，见 `press_cells`）。
                 let (cell, caret) = press_cells(galley, p - *origin);
                 env.actions.push(Action::PressCell(idx, cell, caret));
                 env.actions.push(Action::CrossDrag(idx, caret, true));
@@ -383,9 +788,6 @@ fn code_panel(
         {
             env.actions.push(Action::CrossDrag(idx, char_at(q), false));
         }
-        // 渲染态点代码区：把「相对 galley 的点击位置」交给编辑器，下一帧进入编辑态时
-        // 光标落在点到的那个字符。代码块以前不报 Caret（只有文字块报），光标会跳到
-        // 整段代码末尾——点第一行行首再按退格，删掉的却是最后一行的字符。
         if content.clicked()
             && !folded
             && let Some(p) = env
@@ -402,12 +804,7 @@ fn code_panel(
 /// 提示框图标：按参考页 `markdown-toolbar.html` 的五种 SVG 线稿自绘（24 网格）。
 /// 提醒=铃铛、建议=灯泡、重要=星标、注意=三角、警告=六边形警示牌。
 /// 弹窗预览与正文里的提示块共用这一份绘制，避免两处造型不一致。
-pub fn paint_callout_icon(
-    painter: &egui::Painter,
-    rect: Rect,
-    kind: CalloutKind,
-    color: Color32,
-) {
+pub fn paint_callout_icon(painter: &egui::Painter, rect: Rect, kind: CalloutKind, color: Color32) {
     let s = rect.width() / 24.0;
     let o = rect.min;
     let pt = |x: f32, y: f32| Pos2::new(o.x + x * s, o.y + y * s);
@@ -425,8 +822,14 @@ pub fn paint_callout_icon(
                 let t = i as f32 / n as f32;
                 let u = 1.0 - t;
                 Pos2::new(
-                    u * u * u * p0.x + 3.0 * u * u * t * p1.x + 3.0 * u * t * t * p2.x + t * t * t * p3.x,
-                    u * u * u * p0.y + 3.0 * u * u * t * p1.y + 3.0 * u * t * t * p2.y + t * t * t * p3.y,
+                    u * u * u * p0.x
+                        + 3.0 * u * u * t * p1.x
+                        + 3.0 * u * t * t * p2.x
+                        + t * t * t * p3.x,
+                    u * u * u * p0.y
+                        + 3.0 * u * u * t * p1.y
+                        + 3.0 * u * t * t * p2.y
+                        + t * t * t * p3.y,
                 )
             })
             .collect()
@@ -442,7 +845,13 @@ pub fn paint_callout_icon(
             let last = *pts.last().unwrap();
             pts.extend(cubic(last, pt(6.0, 15.0), pt(3.5, 15.0), pt(3.5, 17.0), 12));
             pts.push(pt(20.5, 17.0));
-            pts.extend(cubic(pt(20.5, 17.0), pt(20.5, 15.0), pt(18.0, 15.0), pt(18.0, 8.5), 12));
+            pts.extend(cubic(
+                pt(20.5, 17.0),
+                pt(20.5, 15.0),
+                pt(18.0, 15.0),
+                pt(18.0, 8.5),
+                12,
+            ));
             poly(pts, false);
             let arc: Vec<Pos2> = (0..=14)
                 .map(|i| {
@@ -461,7 +870,13 @@ pub fn paint_callout_icon(
             let a = pts.last().copied().unwrap();
             pts.extend(cubic(a, pt(8.6, 15.8), pt(9.0, 16.4), pt(9.4, 17.0), 6));
             pts.push(pt(14.6, 17.0));
-            pts.extend(cubic(pt(14.6, 17.0), pt(15.1, 16.4), pt(15.3, 15.6), pt(16.0, 14.6), 6));
+            pts.extend(cubic(
+                pt(14.6, 17.0),
+                pt(15.1, 16.4),
+                pt(15.3, 15.6),
+                pt(16.0, 14.6),
+                6,
+            ));
             for i in 0..=26 {
                 let a = (52.0 - i as f32 * 142.0 / 26.0).to_radians();
                 pts.push(pt(12.0 + 6.5 * a.cos(), 9.5 + 6.5 * a.sin()));
@@ -523,9 +938,7 @@ fn callout_mix(a: Color32, b: Color32, t: f32) -> Color32 {
 /// 把提示块内容拆成「自定义标题 + 正文」：
 /// 插入弹窗写入的 `> [!NOTE]` 后第一行是 `**标题**`，解析后是首个 `Strong`；
 /// 没有显式标题的旧写法（`> [!NOTE]\n> 正文`）返回 `None`，标题回退到类型默认名。
-pub(crate) fn split_callout_content(
-    content: &[Inline],
-) -> (Option<Vec<Inline>>, &[Inline]) {
+pub(crate) fn split_callout_content(content: &[Inline]) -> (Option<Vec<Inline>>, &[Inline]) {
     if let Some(Inline::Strong(title)) = content.first() {
         let body = match content.get(1) {
             Some(Inline::Break) => &content[2..],
@@ -622,15 +1035,7 @@ fn callout_panel(
                     ui.add_space(2.0);
                     if !body_slice.is_empty() {
                         text_response(
-                            ui,
-                            body_slice,
-                            theme,
-                            text_size,
-                            paper_soft,
-                            false,
-                            env,
-                            idx,
-                            None,
+                            ui, body_slice, theme, text_size, paper_soft, false, env, idx, None,
                         );
                     } else {
                         ui.add_space(1.0);
@@ -1109,9 +1514,9 @@ fn toc_panel(
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            let hover_t = ui
-                .ctx()
-                .animate_bool_with_time(resp_id.with("hover"), resp.hovered(), 0.14);
+            let hover_t =
+                ui.ctx()
+                    .animate_bool_with_time(resp_id.with("hover"), resp.hovered(), 0.14);
             if hover_t > 0.01 {
                 let bg = theme
                     .accent
@@ -1135,16 +1540,9 @@ fn toc_panel(
             );
 
             // 左侧小圆点 / 空心圆点
-            let dot_c = Pos2::new(
-                row.left() + 6.0 + parent.indent + 3.0,
-                y + parent.h * 0.5,
-            );
+            let dot_c = Pos2::new(row.left() + 6.0 + parent.indent + 3.0, y + parent.h * 0.5);
             if parent.item.level == 1 {
-                body_painter.circle_filled(
-                    dot_c,
-                    3.0,
-                    toc_accent.lerp_to_gamma(color, 0.25),
-                );
+                body_painter.circle_filled(dot_c, 3.0, toc_accent.lerp_to_gamma(color, 0.25));
             } else {
                 body_painter.circle_filled(dot_c, 2.6, card_bg);
                 body_painter.circle_stroke(
@@ -1225,8 +1623,7 @@ fn toc_panel(
                         );
                         let kid_id =
                             ui.make_persistent_id(("toc_child", idx, gi, ki, kid.item.block));
-                        let kresp =
-                            ui.interact(row.intersect(clip), kid_id, Sense::click());
+                        let kresp = ui.interact(row.intersect(clip), kid_id, Sense::click());
                         let kt = ui.ctx().animate_bool_with_time(
                             kid_id.with("hover"),
                             kresp.hovered(),
@@ -1405,7 +1802,11 @@ pub fn render_block(
                     Some(TextBlockStyle::Paragraph(&style)),
                 )
             }
-            Block::Div { tag, content, source } => {
+            Block::Div {
+                tag,
+                content,
+                source,
+            } => {
                 // 带图注 / 对齐的图片容器：`<figure>` 里渲染成「图片 + 图注」，
                 // 对齐方式来自标签的 text-align，宽度 / 缩放与普通图片同一条链路。
                 if crate::ast::is_figure_tag(tag)
@@ -1625,48 +2026,51 @@ pub fn render_block(
                 let hr = ui.horizontal(|ui| {
                     let r = ui
                         .vertical(|ui| {
-                            code_panel_frame(theme).show(ui, |ui| {
-                                header_rect = code_header_frame(theme)
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            // 左侧：先「+ / −」增删标签，再是语言标签。
-                                            ui.spacing_mut().item_spacing.x = 4.0;
-                                            if !folded {
-                                                let (a, r) = code_group_tab_buttons(
-                                                    ui,
-                                                    theme,
-                                                    items.len() > 1,
-                                                );
-                                                add_tab |= a;
-                                                remove_tab |= r;
-                                            }
-                                            for (i, it) in items.iter().enumerate() {
-                                                if code_group_tab(ui, theme, i == active, &it.lang)
-                                                {
-                                                    switch_tab = Some(i);
+                            code_panel_shell(
+                                ui,
+                                theme,
+                                ui.make_persistent_id(("code_shell_hover", idx)),
+                                code_prefs(env.ctx).shadow_scale,
+                                |ui| {
+                                    header_rect = code_header_frame(theme)
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                // 左侧：先「+ / −」增删标签，再是语言标签。
+                                                ui.spacing_mut().item_spacing.x = 4.0;
+                                                if !folded {
+                                                    let (a, r) = code_group_tab_buttons(
+                                                        ui,
+                                                        theme,
+                                                        items.len() > 1,
+                                                    );
+                                                    add_tab |= a;
+                                                    remove_tab |= r;
                                                 }
-                                            }
-                                            // 右侧：与代码块一致的操作按钮。
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                                    let fold_label =
-                                                        if folded { "展开" } else { "折叠" };
-                                                    if ui
-                                                        .button(
-                                                            egui::RichText::new(fold_label)
-                                                                .size(theme.body * 0.85),
-                                                        )
-                                                        .on_hover_cursor(egui::CursorIcon::Default)
-                                                        .clicked()
-                                                    {
-                                                        env.actions.push(Action::FoldToggle(idx));
+                                                for (i, it) in items.iter().enumerate() {
+                                                    if code_group_tab(
+                                                        ui,
+                                                        theme,
+                                                        i == active,
+                                                        &it.lang,
+                                                    ) {
+                                                        switch_tab = Some(i);
                                                     }
-                                                    if !folded {
+                                                }
+                                                // 右侧：与代码块一致的操作按钮。
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                                        let fold_label = if folded {
+                                                            "展开"
+                                                        } else {
+                                                            "折叠"
+                                                        };
                                                         if ui
                                                             .button(
-                                                                egui::RichText::new("删除")
+                                                                egui::RichText::new(fold_label)
                                                                     .size(theme.body * 0.85),
                                                             )
                                                             .on_hover_cursor(
@@ -1675,69 +2079,85 @@ pub fn render_block(
                                                             .clicked()
                                                         {
                                                             env.actions
-                                                                .push(Action::AskDeleteBlock(idx));
+                                                                .push(Action::FoldToggle(idx));
                                                         }
-                                                        if ui
-                                                            .button(
-                                                                egui::RichText::new("复制")
-                                                                    .size(theme.body * 0.85),
-                                                            )
-                                                            .on_hover_cursor(
-                                                                egui::CursorIcon::Default,
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            copied = true;
+                                                        if !folded {
+                                                            if ui
+                                                                .button(
+                                                                    egui::RichText::new("删除")
+                                                                        .size(theme.body * 0.85),
+                                                                )
+                                                                .on_hover_cursor(
+                                                                    egui::CursorIcon::Default,
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                env.actions.push(
+                                                                    Action::AskDeleteBlock(idx),
+                                                                );
+                                                            }
+                                                            if ui
+                                                                .button(
+                                                                    egui::RichText::new("复制")
+                                                                        .size(theme.body * 0.85),
+                                                                )
+                                                                .on_hover_cursor(
+                                                                    egui::CursorIcon::Default,
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                copied = true;
+                                                            }
+                                                            // 自动换行开关（与代码块同款图标按钮）。
+                                                            if code_wrap_button(
+                                                                ui,
+                                                                theme,
+                                                                env.code_wrap,
+                                                            ) {
+                                                                env.actions
+                                                                    .push(Action::ToggleCodeWrap);
+                                                            }
+                                                            // 语言下拉：改的是当前标签的语言。
+                                                            if let Some(l) = language_combo(
+                                                                ui,
+                                                                ("code_group_lang", idx),
+                                                                &item.lang,
+                                                            ) {
+                                                                new_lang = Some(l);
+                                                            }
                                                         }
-                                                        // 自动换行开关（与代码块同款图标按钮）。
-                                                        if code_wrap_button(
-                                                            ui,
-                                                            theme,
-                                                            env.code_wrap,
-                                                        ) {
-                                                            env.actions
-                                                                .push(Action::ToggleCodeWrap);
-                                                        }
-                                                        // 语言下拉：改的是当前标签的语言。
-                                                        if let Some(l) = language_combo(
-                                                            ui,
-                                                            ("code_group_lang", idx),
-                                                            &item.lang,
-                                                        ) {
-                                                            new_lang = Some(l);
-                                                        }
-                                                    }
-                                                },
-                                            );
-                                        });
-                                    })
-                                    .response
-                                    .rect;
-                                ui.add_space(6.0);
-                                code_divider(ui, theme);
-                                ui.add_space(6.0);
-                                if openness <= 0.0 {
-                                    ui.label(
-                                        egui::RichText::new(format!("已折叠 {lines} 行代码"))
-                                            .size(theme.body * 0.9)
-                                            .italics()
-                                            .color(theme.dim),
-                                    )
-                                } else {
-                                    let body = code_body(
-                                        ui,
-                                        theme,
-                                        ("code_group_scroll", idx),
-                                        &item.lang,
-                                        &item.code,
-                                        env.max_width,
-                                        env.code_wrap,
-                                        openness,
-                                    );
-                                    bar_top = body.bar_top;
-                                    body.resp
-                                }
-                            })
+                                                    },
+                                                );
+                                            });
+                                        })
+                                        .response
+                                        .rect;
+                                    ui.add_space(6.0);
+                                    code_divider(ui, theme);
+                                    ui.add_space(6.0);
+                                    if openness <= 0.0 {
+                                        ui.label(
+                                            egui::RichText::new(format!("已折叠 {lines} 行代码"))
+                                                .size(theme.body * 0.9)
+                                                .italics()
+                                                .color(theme.dim),
+                                        )
+                                    } else {
+                                        let body = code_body(
+                                            ui,
+                                            theme,
+                                            ("code_group_scroll", idx),
+                                            &item.lang,
+                                            &item.code,
+                                            env.max_width,
+                                            env.code_wrap,
+                                            openness,
+                                        );
+                                        bar_top = body.bar_top;
+                                        body.resp
+                                    }
+                                },
+                            )
                         })
                         .inner;
                     r
@@ -1775,8 +2195,7 @@ pub fn render_block(
                 content.union(r.response)
             }
             Block::LiveTable { source, .. } => {
-                let outcome =
-                    markd_ui_livetable::render_block(ui, theme, idx, source.as_str());
+                let outcome = markd_ui_livetable::render_block(ui, theme, idx, source.as_str());
                 if let Some(src) = outcome.source {
                     env.actions.push(Action::LiveTableSource(idx, src));
                 }
@@ -1855,9 +2274,7 @@ pub fn render_block(
                 let mut bar_caption = false;
                 let mut caption_clicked = false;
                 let mut caption_resp: Option<egui::Response> = None;
-                if let Some((clicked, resp)) =
-                    table_caption_ui(ui, theme, idx, caption, avail)
-                {
+                if let Some((clicked, resp)) = table_caption_ui(ui, theme, idx, caption, avail) {
                     caption_clicked = clicked;
                     caption_resp = Some(resp);
                 }
@@ -1962,8 +2379,9 @@ pub fn render_block(
                                                         ..Default::default()
                                                     },
                                                 );
-                                                align_cell_label(ui, job, inner, a, theme);
+                                                align_cell_label(ui, job, inner, a, theme, &[]);
                                             } else {
+                                                let styles = crate::ast::inline_code_styles(&cell);
                                                 align_cell_label(
                                                     ui,
                                                     build_layout(
@@ -1976,6 +2394,7 @@ pub fn render_block(
                                                     inner,
                                                     a,
                                                     theme,
+                                                    &styles,
                                                 );
                                             }
                                         });
@@ -1985,8 +2404,7 @@ pub fn render_block(
                                 ui.end_row();
 
                                 // ---- 数据行（长表格折叠时只画前 N 行） ----
-                                for (row_i, row) in
-                                    rows.iter().take(visible_data_rows).enumerate()
+                                for (row_i, row) in rows.iter().take(visible_data_rows).enumerate()
                                 {
                                     let ri = row_i + 1;
                                     let mut rects = Vec::new();
@@ -2039,8 +2457,9 @@ pub fn render_block(
                                                             ..Default::default()
                                                         },
                                                     );
-                                                    align_cell_label(ui, job, inner, a, theme);
+                                                    align_cell_label(ui, job, inner, a, theme, &[]);
                                                 } else {
+                                                    let styles = crate::ast::inline_code_styles(&cell);
                                                     align_cell_label(
                                                         ui,
                                                         build_layout(
@@ -2053,6 +2472,7 @@ pub fn render_block(
                                                         inner,
                                                         a,
                                                         theme,
+                                                        &styles,
                                                     );
                                                 }
                                             });
@@ -2090,13 +2510,7 @@ pub fn render_block(
                             .and_then(|r| r.first())
                             .map(|r| r.bottom())
                             .unwrap_or(0.0);
-                        paint_table_grid_lines(
-                            &p,
-                            &pal,
-                            display.border,
-                            &row_rects,
-                            active_cell,
-                        );
+                        paint_table_grid_lines(&p, &pal, display.border, &row_rects, active_cell);
 
                         // 表头冻结：表头滚出视口上沿时，在可视区顶部重画一条表头覆盖层。
                         // 这里只画静态表头，不接管点击（点它不会误选被盖住的正文行）。
@@ -2144,29 +2558,25 @@ pub fn render_block(
                                     p.rect_filled(cell_rect, 0.0, fill);
                                     let inner = (w - 26.0).max(2.0);
                                     let cell = head.get(ci).cloned().unwrap_or_default();
-                                    let a = align
-                                        .get(ci)
-                                        .copied()
-                                        .unwrap_or(crate::ast::Align::Left);
+                                    let a =
+                                        align.get(ci).copied().unwrap_or(crate::ast::Align::Left);
                                     let ink = pal.head_ink();
-                                    let mut job = if crate::ast::inline_plain(&cell)
-                                        .trim()
-                                        .is_empty()
-                                    {
-                                        let mut job = LayoutJob::default();
-                                        job.append(
-                                            "—",
-                                            0.0,
-                                            egui::text::TextFormat {
-                                                font_id: FontId::proportional(head_size),
-                                                color: pal.alpha(pal.muted, 0.5),
-                                                ..Default::default()
-                                            },
-                                        );
-                                        job
-                                    } else {
-                                        build_layout(&cell, theme, head_size, ink, true)
-                                    };
+                                    let mut job =
+                                        if crate::ast::inline_plain(&cell).trim().is_empty() {
+                                            let mut job = LayoutJob::default();
+                                            job.append(
+                                                "—",
+                                                0.0,
+                                                egui::text::TextFormat {
+                                                    font_id: FontId::proportional(head_size),
+                                                    color: pal.alpha(pal.muted, 0.5),
+                                                    ..Default::default()
+                                                },
+                                            );
+                                            job
+                                        } else {
+                                            build_layout(&cell, theme, head_size, ink, true)
+                                        };
                                     job.wrap.max_width = inner;
                                     job.wrap.break_anywhere = true;
                                     let galley = ui.fonts_mut(|f| f.layout_job(job));
@@ -2188,10 +2598,7 @@ pub fn render_block(
                                 }
                                 // 顶部表头的底边用强分隔线；列线沿用框线设置。
                                 p.line_segment(
-                                    [
-                                        sticky_rect.left_bottom(),
-                                        sticky_rect.right_bottom(),
-                                    ],
+                                    [sticky_rect.left_bottom(), sticky_rect.right_bottom()],
                                     Stroke::new(1.0, pal.line_strong),
                                 );
                                 if display.border == crate::workspace::TableBorderStyle::All {
@@ -2283,9 +2690,8 @@ pub fn render_block(
                             Sense::click(),
                         );
                         let ptr = ui.input(|i| i.pointer.interact_pos());
-                        let blocked = ptr.is_some_and(|p| {
-                            sticky_header_rect.is_some_and(|sr| sr.contains(p))
-                        });
+                        let blocked = ptr
+                            .is_some_and(|p| sticky_header_rect.is_some_and(|sr| sr.contains(p)));
                         if blocked {
                             continue;
                         }
@@ -2298,8 +2704,7 @@ pub fn render_block(
                                 .interact_pointer_pos()
                                 .map(|p| p.x > rect.center().x)
                                 .unwrap_or(false);
-                            env.actions
-                                .push(Action::TableCellClick(idx, ri, ci, end));
+                            env.actions.push(Action::TableCellClick(idx, ri, ci, end));
                         }
                     }
                 }
@@ -2323,14 +2728,9 @@ pub fn render_block(
                     paint_table_sel(ui, theme, &row_rects, markd_ui_shared::table_sel_rect(sel));
                 }
                 // 表格边缘悬浮加号：左侧插入行 / 表头上沿插入列。
-                if let Some(op_done) = table_edge_plus_menu(
-                    ui,
-                    theme,
-                    &pal,
-                    idx,
-                    &row_rects,
-                    sticky_header_rect,
-                ) {
+                if let Some(op_done) =
+                    table_edge_plus_menu(ui, theme, &pal, idx, &row_rects, sticky_header_rect)
+                {
                     let (r, c) = match op_done {
                         markd_ui_shared::TableOp::InsertRow(row) => {
                             (row, active_cell.map(|(_, c)| c).unwrap_or(0))
@@ -2340,8 +2740,7 @@ pub fn render_block(
                         }
                         _ => (0, 0),
                     };
-                    env.actions
-                        .push(Action::TableOpAt(idx, r, c, op_done));
+                    env.actions.push(Action::TableOpAt(idx, r, c, op_done));
                 }
                 // 单元格内右键：交给 app 层画表格专用菜单（插入行列 / 清空 / 对齐）。
                 if !resize_active
@@ -2353,8 +2752,7 @@ pub fn render_block(
                     && !sticky_header_rect.is_some_and(|sr| sr.contains(p))
                     && let Some((ri, ci)) = hit_cell(&row_rects, p)
                 {
-                    env.actions
-                        .push(Action::TableContextMenu(idx, ri, ci, p));
+                    env.actions.push(Action::TableContextMenu(idx, ri, ci, p));
                 }
                 let _ = source;
                 match caption_resp {
@@ -2385,6 +2783,12 @@ pub fn render_block(
                     let r = panel_frame(theme).show(ui, |ui| {
                         ui.vertical_centered(|ui| {
                             let max_w = env.max_width;
+                            if markd_math::is_chem_latex(&latex)
+                                && markd_math::paint_display_chem(ui, &latex, theme, max_w)
+                                    .is_some()
+                            {
+                                return;
+                            }
                             if markd_math::paint_display_math(
                                 ui,
                                 &latex,

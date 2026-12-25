@@ -1284,7 +1284,15 @@ fn consecutive_enter_creates_full_height_blank_blocks_with_block_gaps() {
     let mut actions: Vec<crate::render::Action> = Vec::new();
     let ctx = egui::Context::default();
     for _ in 0..3 {
-        run_editor_frame(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
     }
     state.last_cursor = "hahaaha".chars().count();
     let enter = vec![egui::Event::Key {
@@ -1295,9 +1303,25 @@ fn consecutive_enter_creates_full_height_blank_blocks_with_block_gaps() {
         modifiers: Default::default(),
     }];
     for _ in 0..3 {
-        run_editor_frame(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, enter.clone());
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            enter.clone(),
+        );
         for _ in 0..2 {
-            run_editor_frame(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, vec![]);
+            run_editor_frame(
+                &ctx,
+                &mut doc,
+                &mut state,
+                &theme,
+                &mut images,
+                &mut actions,
+                vec![],
+            );
         }
     }
     assert_eq!(state.active, 3, "三次回车后应停在第三个新空块");
@@ -1361,7 +1385,15 @@ fn typing_after_consecutive_enter_keeps_earlier_blank_blocks_full_height() {
         modifiers: Default::default(),
     }];
     for _ in 0..3 {
-        run_editor_frame(&ctx, &mut doc, &mut state, &theme, &mut images, &mut actions, enter.clone());
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            enter.clone(),
+        );
         idle(&mut doc, &mut state, &mut images, &mut actions);
     }
     run_editor_frame(
