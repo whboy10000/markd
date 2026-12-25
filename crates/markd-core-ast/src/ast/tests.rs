@@ -104,6 +104,10 @@ fn parallel_parse_matches_serial() {
             "```rust\nfn main() {\n    // 围栏里有空行\n\n    println!(\"hi\");\n}\n```\n\n",
         );
         src.push_str("| a | b |\n|:--|--:|\n| 1 | 2 |\n\n");
+        // 紧贴上一段的表格标题，且标题与表格之间隔空行：空行不能成为并行切片边界。
+        src.push_str(&format!(
+            "上一段紧贴标题\n: 表 标题 {i}\n\n| a | b |\n|:--|--:|\n| 1 | 2 |\n\n"
+        ));
         src.push_str("- [ ] 待办\n- [x] 完成\n\n");
         src.push_str("> 引用\n> 继续\n\n---\n\n");
         // 内嵌 HTML 块不跨空行（见 div_block），所以在按空行切片时仍与串行逐块一致。
@@ -1322,6 +1326,30 @@ fn table_caption_pandoc_forms_parse_roundtrip_and_plain() {
     assert!(table_caption_line(":   ").is_none());
     assert!(table_caption_line("Table:没有空格").is_none());
     assert_eq!(table_caption_line(":  标题  "), Some("标题".to_string()));
+}
+
+/// 表格标题紧贴上一段（中间没有空行）时，段落不能把 `: 标题` 行吞掉；
+/// 保存后重新解析仍应归属到下方表格，否则重开文档标题就会失效。
+#[test]
+fn table_caption_directly_after_paragraph_stays_with_table() {
+    let src = "上一段正文\n: 表1-1 this is title\n\n| A | B |\n| --- | --- |\n| 1 | 2 |";
+    let blocks = parse(src);
+    assert_eq!(blocks.len(), 2, "{blocks:#?}");
+    assert!(matches!(&blocks[0], Block::Paragraph { .. }), "{blocks:#?}");
+    assert!(
+        matches!(&blocks[1], Block::Table { caption, .. } if caption == "表1-1 this is title"),
+        "{blocks:#?}"
+    );
+    assert_eq!(
+        blocks[1].source(),
+        ": 表1-1 this is title\n\n| A | B |\n| --- | --- |\n| 1 | 2 |"
+    );
+
+    // 冒号开头但不是合法标题（未跟表格）仍属于普通段落文字。
+    let plain = parse("上一段正文\n: 不是标题\n\n后继段落");
+    assert_eq!(plain.len(), 3, "{plain:#?}");
+    assert!(matches!(&plain[0], Block::Paragraph { .. }), "{plain:#?}");
+    assert_eq!(plain[0].plain(), "上一段正文 : 不是标题");
 }
 
 /// 分隔行连字符数量 → 列宽权重：默认等宽返回 None；不等时按 `-` 数量作为比例。

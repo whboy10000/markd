@@ -3130,6 +3130,26 @@ pub fn table_caption_line(line: &str) -> Option<String> {
     if cap.is_empty() { None } else { Some(cap) }
 }
 
+/// `lines[i]` 是一行合法的 Pandoc 表格标题，且其后（允许隔空行）紧跟一张
+/// 非活表时，返回 `(标题, 表格起始行)`。段落合并循环也靠它及时断开，
+/// 否则「上一段」会直接把标题行吞进段落，重新打开文档后标题就失效了。
+fn table_caption_target(lines: &[&str], i: usize) -> Option<(String, usize)> {
+    let cap = table_caption_line(lines.get(i)?.trim_end())?;
+    let mut tj = i + 1;
+    while tj < lines.len() && lines[tj].trim().is_empty() {
+        tj += 1;
+    }
+    if tj + 1 >= lines.len() || !is_table_start(lines, tj) {
+        return None;
+    }
+    let mut te = tj + 2;
+    while te < lines.len() && !lines[te].trim().is_empty() && lines[te].contains('|') {
+        te += 1;
+    }
+    let is_live = lines.get(te).is_some_and(|l| is_live_table_meta_line(l));
+    if is_live { None } else { Some((cap, tj)) }
+}
+
 fn is_table_start(lines: &[&str], i: usize) -> bool {
     if i + 1 >= lines.len() || !lines[i].contains('|') {
         return false;
@@ -3392,7 +3412,10 @@ fn safe_split_points(lines: &[&str]) -> Vec<usize> {
             }
             continue;
         }
-        if t.is_empty() {
+        // 标题与表格之间允许隔空行：这条空行不能作为切片边界，否则
+        // 左片只剩孤立的标题行会被当成段落，标题丢失。
+        let caption_gap = i > 0 && table_caption_target(lines, i - 1).is_some_and(|(_, tj)| tj > i);
+        if t.is_empty() && !caption_gap {
             pts.push(i);
         }
         i += 1;
@@ -3916,22 +3939,9 @@ fn parse_with_lines(
         // 行作为这张表格的标题，和表格合为一个块，源码原样保留用于无损往返。
         let mut caption: Option<String> = None;
         let mut table_at = i;
-        if let Some(cap) = table_caption_line(t) {
-            let mut tj = i + 1;
-            while tj < lines.len() && lines[tj].trim().is_empty() {
-                tj += 1;
-            }
-            if tj + 1 < lines.len() && is_table_start(&lines, tj) {
-                let mut te = tj + 2;
-                while te < lines.len() && !lines[te].trim().is_empty() && lines[te].contains('|') {
-                    te += 1;
-                }
-                let is_live = lines.get(te).is_some_and(|l| is_live_table_meta_line(l));
-                if !is_live {
-                    caption = Some(cap);
-                    table_at = tj;
-                }
-            }
+        if let Some((cap, tj)) = table_caption_target(&lines, i) {
+            caption = Some(cap);
+            table_at = tj;
         }
         if is_table_start(&lines, table_at) {
             let head_cells = split_cells(lines[table_at]);
@@ -4022,6 +4032,7 @@ fn parse_with_lines(
                 || tt.starts_with('>')
                 || list_marker(l).is_some()
                 || is_table_start(&lines, i)
+                || table_caption_target(&lines, i).is_some()
                 || tt.eq_ignore_ascii_case("[toc]")
                 || footnote_def(tt).is_some()
             {

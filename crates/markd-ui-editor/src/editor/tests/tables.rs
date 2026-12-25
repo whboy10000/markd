@@ -775,6 +775,33 @@ fn column_widths_round_trip_and_survive_table_ops() {
 
 /// 编辑态同样：某格换行撑高整行时，同行其余 TextEdit 的背景/命中矩形
 /// 必须撑满整行，列分隔线也要画到行底，不能出现半行空白或断线。
+/// 表格标题写回源码后关闭再打开文档，标题仍必须归属于这张表格。
+/// 回归：表格紧贴上一段时，`: 标题` 行曾在重新解析时被段落吞掉。
+#[test]
+fn table_caption_survives_save_and_reopen_after_paragraph() {
+    let mut doc = Document::new("上一段正文", None);
+    doc.insert_block_after(0, "| A | B |\n| --- | --- |\n| 1 | 2 |");
+    assert!(set_table_caption(&mut doc, 1, "表1-1 this is title"));
+    let saved = doc.source();
+    assert_eq!(
+        saved,
+        "上一段正文\n: 表1-1 this is title\n\n| A | B |\n| :--- | :--- |\n| 1 | 2 |"
+    );
+
+    let reopened = Document::new(&saved, None);
+    assert_eq!(reopened.blocks.len(), 2, "{:#?}", reopened.blocks);
+    assert!(
+        matches!(&reopened.blocks[0], Block::Paragraph { .. }),
+        "{:#?}",
+        reopened.blocks
+    );
+    assert!(
+        matches!(&reopened.blocks[1], Block::Table { caption, .. } if caption == "表1-1 this is title"),
+        "重新打开后标题应仍归属于表格：{:#?}",
+        reopened.blocks
+    );
+}
+
 #[test]
 fn wrapped_table_row_fills_full_height_in_edit_mode() {
     let theme = Theme::get(crate::theme::ThemeKind::Light);
