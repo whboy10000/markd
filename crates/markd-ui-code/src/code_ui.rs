@@ -7,6 +7,7 @@
 //! 收起功能栏后的右上角最小控制簇，306px 设置浮层与 296px 语言搜索浮层。
 
 use super::codeblock::*;
+use crate::frames::{CODE_CARD_PAD_Y, CODE_SHELL_PAD};
 use crate::lang_icons::{chip_badge_style, paint_lang_badge, row_badge_style};
 use egui::{
     Align, Align2, Color32, CursorIcon, FontFamily, FontId, Order, Pos2, Rect, Sense, Stroke,
@@ -1023,24 +1024,40 @@ fn corner_lang_size(p: &egui::Painter, lang: &str) -> Vec2 {
     Vec2::new(5.0 + 22.0 + 7.0 + name_w + 7.0 + 13.0 + 10.0, CORNER_LANG_H)
 }
 
+/// 代码正文末尾连续的空行数（用于把语言按钮锚定到最后一行有内容的代码）。
+/// 整块都是空白时不返回行数，保持锚到最底部一行。
+fn trailing_blank_lines(code: &str) -> usize {
+    let parts: Vec<&str> = code.split('\n').collect();
+    let trailing = parts
+        .iter()
+        .rev()
+        .take_while(|line| line.trim().is_empty())
+        .count();
+    if trailing >= parts.len() { 0 } else { trailing }
+}
+
 /// 计算悬浮操作盒、语言按钮（短代码行内 / 右下角两种落点）与热区。
 ///
 /// - 操作盒固定在代码盒子右上角（right 12 / top 9），带 4 个按钮：复制、删除、分隔、折叠、设置；
-/// - 语言按钮默认落在右下角（right 16 / bottom 16）；
+/// - 语言按钮默认落在右下角，但**垂直中心对齐最后一行实际代码**（不再贴着盒子底边
+///   留出一条像空行的底部间距）；代码正文末尾若有空的尾随行，按钮按尾随行数上移，
+///   仍然停在最后一行有内容的代码上；
 /// - 单行代码（`lines <= 1`）时语言按钮移到操作盒左侧同一行（top 11 / 操作盒左缘 - 5）；
 /// - 多个语言落点之间用 260ms 补间过渡，行数变化时语言按钮平滑下滑一行，操作盒保持不动。
 fn code_float_geom(
     ui: &egui::Ui,
     p: &egui::Painter,
+    theme: &Theme,
     idx: usize,
     lang: &str,
-    lines: usize,
+    code: &str,
     folded: bool,
     editable_lang: bool,
     shell_rect: Rect,
 ) -> CodeFloatGeom {
     let prefs = code_prefs(ui.ctx());
     let show_toolbar = prefs.show_toolbar;
+    let lines = code.lines().count().max(1);
     let short = editable_lang && show_toolbar && !folded && lines <= 1;
 
     let copy_w =
@@ -1071,10 +1088,20 @@ fn code_float_geom(
         Pos2::new(act_box.left() - 5.0 - lang_size.x, shell_rect.top() + 11.0),
         lang_size,
     );
+    // 最后一行实际代码的中心：从外壳底边反推——外壳 6px + 代码卡 7px 下内边距，
+    // 再往上半行；正文末尾每多一行空行，锚点再上移一整行，避免按钮落到尾随空行上。
+    let trailing_blank = trailing_blank_lines(code);
+    let line_h = theme.code_line_height();
+    let last_line_center = shell_rect.bottom()
+        - CODE_SHELL_PAD
+        - CODE_CARD_PAD_Y
+        - line_h * 0.5
+        - trailing_blank as f32 * line_h;
+    let min_top = shell_rect.top() + CODE_SHELL_PAD;
     let normal_rect = Rect::from_min_size(
         Pos2::new(
             shell_rect.right() - 16.0 - lang_size.x,
-            shell_rect.bottom() - 16.0 - CORNER_LANG_H,
+            (last_line_center - CORNER_LANG_H * 0.5).max(min_top),
         ),
         lang_size,
     );
@@ -1163,9 +1190,10 @@ fn code_float_visibility(
 /// 只探测当前帧悬浮操作盒 / 语言按钮的几何与可见性（不交互、不绘制）。
 pub fn code_float_probe(
     ui: &egui::Ui,
+    theme: &Theme,
     idx: usize,
     lang: &str,
-    lines: usize,
+    code: &str,
     folded: bool,
     shell_rect: Rect,
     editable_lang: bool,
@@ -1174,7 +1202,17 @@ pub fn code_float_probe(
         return CodeFloatProbe::default();
     }
     let p = ui.painter().clone();
-    let g = code_float_geom(ui, &p, idx, lang, lines, folded, editable_lang, shell_rect);
+    let g = code_float_geom(
+        ui,
+        &p,
+        theme,
+        idx,
+        lang,
+        code,
+        folded,
+        editable_lang,
+        shell_rect,
+    );
     let (act_visible, lang_visible) = code_float_visibility(ui.ctx(), idx, &g, editable_lang);
     let mut header_rect = Rect::NOTHING;
     if act_visible {
@@ -1220,16 +1258,16 @@ pub fn code_block_overlay(
     let dark = theme.kind.is_dark();
     let cp = pal(dark);
     let meta = lang_meta(lang);
-    let lines = code.lines().count().max(1);
     let now = ctx.input(|i| i.time);
     let mut st = pop_state(&ctx);
     let painter = ui.painter().clone();
     let geom = code_float_geom(
         ui,
         &painter,
+        theme,
         idx,
         lang,
-        lines,
+        code,
         folded,
         editable_lang,
         shell_rect,

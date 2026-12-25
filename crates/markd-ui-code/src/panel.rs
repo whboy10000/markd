@@ -18,7 +18,7 @@ use markd_ui_shared::{
 use crate::code_ui::{
     code_bar, code_block_overlay, code_float_probe, code_prefs, paint_code_gutter,
 };
-use crate::frames::{apply_code_scroll_style, code_inner_card, code_panel_shell};
+use crate::frames::{CODE_CARD_PAD_Y, apply_code_scroll_style, code_inner_card, code_panel_shell};
 use crate::syntax::code_job_bg;
 
 /// 代码块 / 代码组渲染需要的通用渲染环境字段。
@@ -580,7 +580,7 @@ fn render_code_inner(
                                     egui::Margin {
                                         left: left_pad as i8,
                                         right: 14,
-                                        top: 7,
+                                        top: CODE_CARD_PAD_Y as i8,
                                         bottom: 0,
                                     },
                                     |ui| {
@@ -679,8 +679,8 @@ fn render_code_inner(
                             egui::Margin {
                                 left: left_pad as i8,
                                 right: 14,
-                                top: 7,
-                                bottom: 7,
+                                top: CODE_CARD_PAD_Y as i8,
+                                bottom: CODE_CARD_PAD_Y as i8,
                             },
                             |ui| {
                                 ui.horizontal_top(|ui| {
@@ -826,8 +826,18 @@ fn render_code_inner(
     );
     // 悬浮操作盒 / 语言按钮的命中区要避开跨块拖选的「按下/延伸」：
     // 点按钮不能顺带在代码里锚出选区。命中区只在控件可见时生效，默认隐藏时点击穿透到正文。
-    let float_probe = show_float
-        .then(|| code_float_probe(ui, idx, lang, lines, folded, shell_rect, lang_editable));
+    let float_probe = show_float.then(|| {
+        code_float_probe(
+            ui,
+            theme,
+            idx,
+            lang,
+            code,
+            folded,
+            shell_rect,
+            lang_editable,
+        )
+    });
     let on_float = |p: Pos2| {
         float_probe.is_some_and(|f| {
             (f.lang_visible && f.lang_rect.expand(2.0).contains(p))

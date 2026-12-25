@@ -238,8 +238,8 @@ where
                                 egui::Margin {
                                     left: left_pad,
                                     right: 14,
-                                    top: 7,
-                                    bottom: 7,
+                                    top: render::frames::CODE_CARD_PAD_Y as i8,
+                                    bottom: render::frames::CODE_CARD_PAD_Y as i8,
                                 },
                                 |ui| {
                                     ui.horizontal_top(|ui| {
@@ -626,8 +626,8 @@ where
                                 egui::Margin {
                                     left: left_pad,
                                     right: 14,
-                                    top: 7,
-                                    bottom: 7,
+                                    top: render::frames::CODE_CARD_PAD_Y as i8,
+                                    bottom: render::frames::CODE_CARD_PAD_Y as i8,
                                 },
                                 |ui| {
                                     ui.horizontal_top(|ui| {

@@ -25,6 +25,9 @@ pub const CODE_PANEL_RADIUS: f32 = 18.0;
 pub const CODE_SHELL_PAD: f32 = 6.0;
 /// 外壳内部卡片（功能栏 / 代码卡 / 折叠摘要卡）的圆角，对齐网页 12px。
 pub const CODE_INNER_RADIUS: f32 = 12.0;
+/// 代码内卡片上下内边距：7px（与参考网页 `.md-code code` 的 7px 上下内边距一致）。
+/// 渲染态与编辑态共用；悬浮语言按钮也按这个内边距反推最后一行代码的中心。
+pub const CODE_CARD_PAD_Y: f32 = 7.0;
 
 /// 外壳内部的「代码卡」：白色→#FBFCFF 竖向渐变底 + 细内描边 + 1px 内阴影，
 /// 对齐参考网页 `.md-code code`。背景与阴影先预留 Shape 槽位、量出矩形后回填，

@@ -581,3 +581,72 @@ fn code_body_text_hugs_panel_left_border() {
         panel.left()
     );
 }
+
+/// 取当前线程最后一次记录的语言按钮矩形。
+fn latest_lang_rect() -> egui::Rect {
+    let tid = std::thread::current().id();
+    crate::render::CODE_LANG_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.3 == tid)
+        .map(|e| e.0)
+        .expect("代码块应记录语言按钮矩形")
+}
+
+/// 右下角语言按钮垂直中心必须与最后一行实际代码水平；代码正文以 `\n` 结尾时，
+/// 尾随空行不算“最后一行代码”，按钮上移一行贴住最后一行有内容的代码。
+#[test]
+fn lang_button_aligns_with_last_code_line() {
+    let empty = HashSet::new();
+    let theme = Theme::get(ThemeKind::Light);
+    let line_h = theme.code_line_height();
+    for (code, trailing_blank, expected_rows) in [
+        ("let a = 1;\nlet b = 2;", 0usize, 2usize),
+        ("let a = 1;\nlet b = 2;\n", 1usize, 3usize),
+    ] {
+        let block = Block::Code {
+            lang: "rust".to_string(),
+            source: format!("```rust\n{code}\n```").into(),
+            code: code.to_string(),
+            quote: 0,
+        };
+        let ctx = egui::Context::default();
+        let mut actions = Vec::new();
+        for _ in 0..2 {
+            let _ = render_frame(&ctx, &block, false, &empty, vec![], &mut actions);
+        }
+        let shapes = render_frame(&ctx, &block, false, &empty, vec![], &mut actions);
+        let lang = latest_lang_rect();
+        let (galley, pos) = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("let a = 1;") => {
+                    Some((t.galley.clone(), t.pos))
+                }
+                _ => None,
+            })
+            .expect("应渲染出代码正文");
+        assert_eq!(
+            galley.rows.len(),
+            expected_rows,
+            "场景 {code:?} 应排成 {expected_rows} 个视觉行"
+        );
+        let row_idx = galley.rows.len() - 1 - trailing_blank;
+        let row_h = galley.rows[row_idx].max_y() - galley.rows[row_idx].min_y();
+        assert!(
+            (row_h - line_h).abs() <= 0.5,
+            "代码行高应跟随主题（期望 {line_h}，实际 {row_h}）"
+        );
+        let last_center =
+            pos.y + (galley.rows[row_idx].min_y() + galley.rows[row_idx].max_y()) * 0.5;
+        assert!(
+            (lang.center().y - last_center).abs() <= 1.0,
+            "场景 {code:?} 的语言按钮中心应与最后一行代码水平（按钮 {:?} 中心 {:.1}，最后一行中心 {:.1}）",
+            lang,
+            lang.center().y,
+            last_center
+        );
+    }
+}
