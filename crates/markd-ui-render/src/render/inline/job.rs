@@ -481,11 +481,10 @@ pub fn inline_job(
     // 预扫描行内标记 run：星号按「粗体 run(n>=2) / 斜体 run(n==1)」分组，
     // 波浪号、反引号各自一组。组内成对的标记隐藏渲染；落单的（手打的 *、
     // 敲了一半的 **、未闭合的反引号）按普通文字显示——否则打字时看不见刚
-    // 敲的星号，像按键没生效。斜体/删除线的配对标记始终隐藏；加粗在光标进入
-    // 其内部时露出这一对标记（部分源码模式），方便看清哪些字加了格式、哪些
-    // 没加、以及标记落点。行内代码与斜体只在光标落在正文首字之前（紧贴首字
-    // 的那一个插入点，和标题首字露出 `#` 同一思想）才露出定界符；光标点在正文
-    // 内部任意位置都不展开，避免点击行内代码 / 斜体时版式跳动。
+    // 敲的星号，像按键没生效。加粗、斜体、下划线、删除线都只在光标落在正文
+    // 首字之前（紧贴首字的那一个插入点，和标题首字露出 `#` 同一思想）才露出
+    // 标记；光标点在正文内部任意位置都不展开，避免点击带格式文字时版式跳动。
+    // 高亮 `==` 仍保留原先的「光标在内部即露出」口径。
     let mut lone: Vec<usize> = Vec::new();
     // 每个反引号 run 起始处的长度（连续 n 个反引号是一组定界符）。
     let mut tick_run_len: Vec<usize> = vec![0; chars.len()];
@@ -499,6 +498,9 @@ pub fn inline_job(
     let bold_runs: Vec<usize>;
     // 成对 `<em>` / `</em>` 的起始下标（同样两两一组）。斜体按钮写的就是这套
     // 标签；只在光标落到正文首字之前时露出，点击斜体正文内部保持渲染态。
+    // 成对下划线标签 `(开标签起点, 闭标签起点, 开标签长度)`：`<u>` 与带
+    // `style="text-decoration-color:…"` 的彩色开标签长度不同，要按实际长度
+    // 算正文首字前的插入点。
     let em_tags: Vec<usize>;
     // 成对 `~~` 的起始下标（两两一组）：删除线按钮写的就是它，同一个口径。
     let strike_runs: Vec<usize>;
@@ -588,14 +590,38 @@ pub fn inline_job(
         strike_runs = tilde;
         highlight_runs = eq;
     }
+    // 成对下划线标签：顺序配对开标签与 `</u>`，记录开标签长度。
+    let underline_pairs: Vec<(usize, usize, usize)> = {
+        let mut opens: Vec<(usize, usize)> = Vec::new();
+        let mut closes: Vec<usize> = Vec::new();
+        let mut j = 0usize;
+        while j < chars.len() {
+            if let Some((n, _)) = underline_tag_at(&chars, j) {
+                opens.push((j, n));
+                j += n;
+                continue;
+            }
+            if tag_at(&chars, j, "</u>") {
+                closes.push(j);
+                j += 4;
+                continue;
+            }
+            j += 1;
+        }
+        opens
+            .into_iter()
+            .zip(closes)
+            .map(|((a, n), b)| (a, b, n))
+            .collect()
+    };
     // 行内代码：只有光标落在代码正文首字之前（content_start，空代码即两反引号
     // 中间）才露出这一对反引号；光标再往后（正文内部 / 尾部）一律隐藏。
-    // 斜体 `<em>` 同一个口径：只有紧贴正文首字之前才露出 `<em>` / `</em>`。
-    // 加粗：光标在 `**粗体**` 内部时露出这一对 `**`；删除线的 `~~`、
-    // 高亮的 `==` 也一样。
+    // 斜体 `<em>`、加粗 `**`、删除线 `~~`、下划线 `<u>` 都同一个口径：只有紧贴
+    // 正文首字之前才露出一对标记。高亮 `==` 仍保留「内部即露出」的旧口径。
     let mut reveal_tick: Vec<usize> = Vec::new();
     let mut reveal_bold: Vec<usize> = Vec::new();
     let mut reveal_em: Vec<usize> = Vec::new();
+    let mut reveal_underline: Vec<usize> = Vec::new();
     let mut reveal_strike: Vec<usize> = Vec::new();
     let mut reveal_highlight: Vec<usize> = Vec::new();
     if let Some(c) = cursor {
@@ -609,7 +635,9 @@ pub fn inline_job(
         }
         for pair in bold_runs.chunks_exact(2) {
             let (a, b) = (pair[0], pair[1]);
-            if a < c && c <= b {
+            // `**`（或更多连续星号）之后、正文首字之前的插入点。
+            let open_len = chars[a..].iter().take_while(|&&x| x == '*').count();
+            if c == a + open_len {
                 reveal_bold.push(a);
                 reveal_bold.push(b);
             }
@@ -625,11 +653,18 @@ pub fn inline_job(
                 reveal_em.push(b);
             }
         }
+        for &(a, b, n) in &underline_pairs {
+            // 开标签（可能是带 style 的长标签）之后、正文首字之前的插入点。
+            if c == a + n {
+                reveal_underline.push(a);
+                reveal_underline.push(b);
+            }
+        }
         for pair in strike_runs.chunks(2) {
             let (Some(&a), Some(&b)) = (pair.first(), pair.get(1)) else {
                 continue;
             };
-            if a < c && c <= b {
+            if c == a + 2 {
                 reveal_strike.push(a);
                 reveal_strike.push(b);
             }
@@ -853,8 +888,15 @@ pub fn inline_job(
             && !code
             && let Some((n, ucolor)) = underline_tag_at(&chars, i)
         {
+            let revealed = reveal_underline.contains(&i);
+            let f = if revealed {
+                // 露出的标签本身不带下划线，免得看着像多了一段被划线的标签。
+                fmt_now(code, italic, bold, strike, highlight, None)
+            } else {
+                marker.clone()
+            };
             for &ch in &chars[i..i + n] {
-                push(&mut job, ch, &marker);
+                push(&mut job, ch, &f);
             }
             underline = Some(
                 ucolor
@@ -865,8 +907,14 @@ pub fn inline_job(
             continue;
         }
         if c == '<' && !code && tag_at(&chars, i, "</u>") {
+            let revealed = reveal_underline.contains(&i);
+            let f = if revealed {
+                fmt_now(code, italic, bold, strike, highlight, None)
+            } else {
+                marker.clone()
+            };
             for &ch in &chars[i..i + 4] {
-                push(&mut job, ch, &marker);
+                push(&mut job, ch, &f);
             }
             underline = None;
             i += 4;

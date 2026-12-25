@@ -224,13 +224,13 @@ fn bold_looks_same_in_edit_and_render_modes() {
     );
 }
 
-/// 光标在加粗范围内时露出这一对 `**`（部分源码模式），方便看清哪段加粗、
-/// 哪段没有；光标在加粗外仍隐藏。斜体/删除线保持“配对标记始终隐藏”。
+/// 加粗 `**…**` 与标题 / 斜体同口径：只有光标落在正文首字之前的插入点
+/// 才露出这一对 `**`；点击加粗正文内部任意位置保持加粗渲染态，不展开标记。
 #[test]
-fn inline_job_reveals_paired_bold_markers_inside_span() {
+fn inline_job_reveals_bold_markers_only_before_first_char() {
     let theme = Theme::get(ThemeKind::Light);
-    // "**粗**"：*0 *1 粗2 *3 *4；加粗 span = (0, 3)
-    for cursor in [1, 2, 3] {
+    // "**粗**"：*0 *1 粗2 *3 *4；正文首字前的插入点是 2。
+    for cursor in [2] {
         let job = inline_job(
             "**粗**",
             &theme,
@@ -256,8 +256,8 @@ fn inline_job_reveals_paired_bold_markers_inside_span() {
         );
     }
 
-    // 光标在加粗范围之外（标记前/闭标记之后）→ 仍隐藏。
-    for cursor in [0, 4, 5] {
+    // 光标在加粗正文内部（首字之后 / 尾字）或 span 之外 → 仍隐藏，不展开。
+    for cursor in [0, 1, 3, 4, 5] {
         let job = inline_job(
             "**粗**",
             &theme,
@@ -328,15 +328,72 @@ fn inline_job_reveals_em_tags_only_before_first_char() {
     }
 }
 
-/// 删除线按钮写的是 `~~…~~`：光标落在这对标记之间时要露出标记
-/// （与 `**` / `<em>` 同一口径的「部分源码模式」），否则点完删除线只看到
-/// 一道横线、看不出标记落在哪儿。光标在 span 之外时仍然隐藏。
+/// 下划线按钮写的是 `<u>…</u>`（或带 style 的彩色开标签）：与标题 / 斜体同口径，
+/// 只有光标落在正文首字之前才露出完整开闭标签；点击下划线正文内部保持渲染态。
+/// 带 color style 的开标签长度不同，也要按实际长度计算首字前的插入点。
 #[test]
-fn inline_job_reveals_strike_markers_inside_span() {
+fn inline_job_reveals_underline_tags_only_before_first_char() {
     let theme = Theme::get(ThemeKind::Light);
-    // "~~删~~"：0/1 是开标记，2 是「删」，3/4 是闭标记；span = (0, 3)。
+    let check = |src: &str, open_len: usize, close_start: usize, body: &str| {
+        // 首字前 → 开闭标签都显现，且标签自身不带下划线，正文保持下划线。
+        let job = inline_job(src, &theme, 16.0, theme.text, 700.0, Some(open_len), None);
+        let first = job.sections.first().expect("应有排版段");
+        let last = job.sections.last().expect("应有排版段");
+        assert!(
+            first.format.font_id.size >= 15.0 && last.format.font_id.size >= 15.0,
+            "{src}: 首字前应露出下划线标签，实际 {job:?}"
+        );
+        assert_eq!(
+            first.format.underline,
+            egui::Stroke::NONE,
+            "{src}: 露出的开标签不应带下划线"
+        );
+        assert_eq!(
+            last.format.underline,
+            egui::Stroke::NONE,
+            "{src}: 露出的闭标签不应带下划线"
+        );
+        let text = job
+            .sections
+            .iter()
+            .find(|sec| &job.text[sec.byte_range.start.0..sec.byte_range.end.0] == body)
+            .expect("下划线正文段");
+        assert_ne!(
+            text.format.underline,
+            egui::Stroke::NONE,
+            "正文应保留下划线"
+        );
+
+        // 正文内部 / 标签内部 / span 之外 → 标签保持隐藏。
+        let total = src.chars().count();
+        for cursor in 0..=total {
+            if cursor == open_len {
+                continue;
+            }
+            let job = inline_job(src, &theme, 16.0, theme.text, 700.0, Some(cursor), None);
+            let first = job.sections.first().expect("应有排版段");
+            let last = job.sections.last().expect("应有排版段");
+            assert!(
+                first.format.font_id.size < 1.0 && last.format.font_id.size < 1.0,
+                "{src}: cursor={cursor} 不应露出下划线标签，实际 {job:?}"
+            );
+        }
+        assert!(close_start > open_len);
+    };
+
+    check("<u>下划线</u>", 3, 6, "下划线");
+    let colored = r##"<u style="text-decoration-color:#22c55e">绿</u>"##;
+    check(colored, 41, 42, "绿");
+}
+
+/// 删除线按钮写的是 `~~…~~`：与标题 / 斜体同口径，只有光标落在正文首字
+/// 之前的插入点才露出这一对 `~~`；点击删除线正文内部保持渲染态，不展开标记。
+#[test]
+fn inline_job_reveals_strike_markers_only_before_first_char() {
+    let theme = Theme::get(ThemeKind::Light);
+    // "~~删~~"：0/1 是开标记，2 是「删」，3/4 是闭标记；首字前插入点是 2。
     let src = "~~删~~";
-    for cursor in [1, 2, 3] {
+    for cursor in [2] {
         let job = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(cursor), None);
         let first = job.sections.first().expect("应有排版段");
         let last = job.sections.last().expect("应有排版段");
@@ -362,8 +419,8 @@ fn inline_job_reveals_strike_markers_inside_span() {
         );
     }
 
-    // 光标在 span 之外（开标记之前 / 闭标记之后）→ 仍隐藏。
-    for cursor in [0, 4, 5] {
+    // 光标在删除线正文内部或 span 之外 → 仍隐藏，不展开。
+    for cursor in [0, 1, 3, 4, 5] {
         let job = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(cursor), None);
         let first = job.sections.first().expect("应有排版段");
         let last = job.sections.last().expect("应有排版段");

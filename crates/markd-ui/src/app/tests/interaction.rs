@@ -2447,3 +2447,75 @@ fn clicking_italic_body_keeps_em_hidden_only_caret_before_first_char_reveals() {
         "光标在斜体首字之前时应露出 <em> 标签，首尾标签字号 {a}/{b}"
     );
 }
+
+/// 加粗 / 下划线 / 删除线都与标题、斜体同口径：点击带格式文字内部不进入部分
+/// 源码模式；只有把光标点到正文首字之前的插入点时才露出整对标记。
+#[test]
+fn clicking_styled_body_keeps_markers_hidden_only_caret_before_first_char_reveals() {
+    for (label, src, body_click, content_start) in [
+        ("加粗", "**粗体文字**", 3usize, 2usize),
+        ("下划线", "<u>下划线文字</u>", 4usize, 3usize),
+        ("删除线", "~~删除文字~~", 3usize, 2usize),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.doc = Document::new(src, None);
+        app.home = false;
+        app.editor.active = 0;
+        app.editor.focus_req = Some(0);
+        let mut frame = eframe::Frame::_new_kittest();
+        for _ in 0..4 {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+
+        let styled_galley = |shapes: &[egui::epaint::ClippedShape]| {
+            shapes.iter().find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text().contains(src) => {
+                    Some((t.pos, t.galley.as_ref().clone()))
+                }
+                _ => None,
+            })
+        };
+        let marker_sizes = |shapes: &[egui::epaint::ClippedShape]| -> (f32, f32) {
+            let (_, g) = styled_galley(shapes).unwrap_or_else(|| panic!("{label}应先进入编辑态"));
+            let first = g.job.sections.first().expect("应有开标记段");
+            let last = g.job.sections.last().expect("应有闭标记段");
+            (first.format.font_id.size, last.format.font_id.size)
+        };
+
+        // 1) 点正文内部（首字之后）→ 标记保持隐藏。
+        let (origin, g) = styled_galley(&run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]).0)
+            .unwrap_or_else(|| panic!("{label}应先进入编辑态"));
+        let p = origin
+            + g.pos_from_cursor(egui::text::CCursor::new(body_click))
+                .center()
+                .to_vec2();
+        click_at(&ctx, &mut app, &mut frame, p);
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        assert_eq!(
+            app.editor.last_cursor, body_click,
+            "{label}: 点击正文光标落点"
+        );
+        let (a, b) = marker_sizes(&shapes);
+        assert!(
+            a < 1.0 && b < 1.0,
+            "{label}: 点击正文内部不应进入部分源码模式，首尾标记字号 {a}/{b}"
+        );
+
+        // 2) 点正文首字左边 1px（首字前插入点）→ 露出整对标记。
+        let (origin, g) = styled_galley(&shapes).unwrap_or_else(|| panic!("{label}编辑态丢失"));
+        let r = g.pos_from_cursor(egui::text::CCursor::new(content_start));
+        let p = egui::Pos2::new(origin.x + r.left() + 1.0, origin.y + r.center().y);
+        click_at(&ctx, &mut app, &mut frame, p);
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        assert_eq!(
+            app.editor.last_cursor, content_start,
+            "{label}: 点击首字前应落在首字前插入点"
+        );
+        let (a, b) = marker_sizes(&shapes);
+        assert!(
+            a >= 15.0 && b >= 15.0,
+            "{label}: 光标在首字前时应露出标记，首尾标记字号 {a}/{b}"
+        );
+    }
+}
