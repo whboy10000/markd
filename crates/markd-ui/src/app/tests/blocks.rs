@@ -443,6 +443,10 @@ fn code_lang_search_in_edit_mode_keeps_focus_in_popup() {
     for _ in 0..3 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
+    // 等短代码语言按钮从右下角滑到第一行的 0.26s 动画结束，再取稳定坐标。
+    for _ in 0..20 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
 
     crate::render::CODE_LANG_TRACE.lock().unwrap().clear();
     let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
@@ -455,13 +459,22 @@ fn code_lang_search_in_edit_mode_keeps_focus_in_popup() {
         .find(|e| e.3 == me)
         .map(|e| e.0)
         .expect("编辑态代码块应有语言按钮");
-    for ev in [
+    // 语言按钮默认隐藏在悬浮热区里，先移入热区让它浮现，再按下 / 松开。
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
         vec![egui::Event::PointerMoved(rect.center())],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    for ev in [
         vec![pointer_button(rect.center(), true)],
         vec![pointer_button(rect.center(), false)],
     ] {
         run_real_frame(&ctx, &mut app, &mut frame, ev);
     }
+    // 点击在松开这一帧生效，下一帧 CODE_LANG_TRACE 才能看到浮层已打开。
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     let open = crate::render::CODE_LANG_TRACE
         .lock()
         .unwrap()
@@ -558,6 +571,10 @@ fn code_lang_search_in_rendered_mode_keeps_code_untouched() {
     for _ in 0..4 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
+    // 等短代码语言按钮从右下角滑到第一行的 0.26s 动画结束，再取稳定坐标。
+    for _ in 0..20 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
 
     crate::render::CODE_LANG_TRACE.lock().unwrap().clear();
     let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
@@ -570,13 +587,22 @@ fn code_lang_search_in_rendered_mode_keeps_code_untouched() {
         .find(|e| e.3 == me)
         .map(|e| e.0)
         .expect("渲染态代码块应有语言按钮");
-    for ev in [
+    // 语言按钮默认隐藏在悬浮热区里，先移入热区让它浮现，再按下 / 松开。
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
         vec![egui::Event::PointerMoved(rect.center())],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    for ev in [
         vec![pointer_button(rect.center(), true)],
         vec![pointer_button(rect.center(), false)],
     ] {
         run_real_frame(&ctx, &mut app, &mut frame, ev);
     }
+    // 点击在松开这一帧生效，下一帧 CODE_LANG_TRACE 才能看到浮层已打开。
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     let open = crate::render::CODE_LANG_TRACE
         .lock()
         .unwrap()

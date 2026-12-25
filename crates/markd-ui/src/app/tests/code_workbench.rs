@@ -71,15 +71,34 @@ fn code_workbench_corner_lang_button_reveals_and_searches() {
         run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     }
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    // 功能栏保留行数/字符 meta、复制/删除/折叠/设置；语言按钮已挪到盒子右下角且默认隐藏。
-    assert!(text_pos(&shapes, "复制").is_some(), "应显示复制按钮");
-    assert!(text_pos(&shapes, "删除").is_some(), "应显示删除按钮");
-    assert!(text_pos(&shapes, "折叠").is_some(), "应显示折叠按钮");
+    // 独立代码块不再有常驻顶部功能栏：4 个操作按钮收进第一行右上角悬浮盒，默认隐藏；
+    // 语言按钮在盒子右下角，也默认隐藏。
+    assert!(
+        text_pos(&shapes, "复制").is_none(),
+        "悬浮操作盒默认不应显示"
+    );
+    assert!(
+        text_pos(&shapes, "删除").is_none(),
+        "悬浮操作盒默认不应显示"
+    );
+    assert!(
+        text_pos(&shapes, "折叠").is_none(),
+        "悬浮操作盒默认不应显示"
+    );
     assert!(text_pos(&shapes, "Rust").is_none(), "语言按钮默认不应显示");
-    // 右下角悬浮按钮的矩形（隐藏时也由测试钩子记录）用来模拟鼠标移动。
     let me = std::thread::current().id();
+    // 操作盒与语言按钮的矩形（隐藏时也由测试钩子记录）用来模拟鼠标移动。
+    crate::render::CODE_ACT_TRACE.lock().unwrap().clear();
     crate::render::CODE_LANG_TRACE.lock().unwrap().clear();
     let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let act_box = crate::render::CODE_ACT_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.2 == me)
+        .map(|e| e.0)
+        .expect("代码块应记录右上角悬浮操作盒矩形");
     let lang_btn = crate::render::CODE_LANG_TRACE
         .lock()
         .unwrap()
@@ -88,6 +107,31 @@ fn code_workbench_corner_lang_button_reveals_and_searches() {
         .find(|e| e.3 == me)
         .map(|e| e.0)
         .expect("代码块应记录右下角语言按钮矩形");
+
+    // 鼠标移到代码盒子右上角：操作盒整体浮现，多行代码时右下角语言按钮仍保持隐藏。
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(act_box.center())],
+    );
+    for _ in 0..4 {
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        if text_pos(&shapes, "复制").is_some() {
+            break;
+        }
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        text_pos(&shapes, "复制").is_some()
+            && text_pos(&shapes, "删除").is_some()
+            && text_pos(&shapes, "折叠").is_some(),
+        "鼠标移到代码盒子右上角应浮现复制/删除/折叠按钮"
+    );
+    assert!(
+        text_pos(&shapes, "Rust").is_none(),
+        "多行代码右上角只应浮现操作盒，不应同时显示右下角语言按钮"
+    );
 
     // 鼠标停在代码正文里（不是右下角）时，按钮保持隐藏——编辑代码时也不显示。
     let body_point = lang_btn.center() + egui::vec2(-240.0, -4.0);
@@ -215,5 +259,106 @@ fn code_workbench_toolbar_hides_to_mini_cluster() {
     assert!(
         text_pos(&shapes, "折叠").is_some(),
         "最小控制簇保留折叠按钮"
+    );
+}
+
+/// 单行代码时右上角操作盒与语言按钮并排同一行；写第二行后语言按钮平滑下移到
+/// 右下角，而操作盒保持原位不动。
+#[test]
+fn code_single_line_buttons_share_row_then_lang_slides_down() {
+    let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _cfg = ConfigGuard::new();
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.config.code_show_toolbar = true;
+    app.config.code_show_line_numbers = false;
+    app.doc = Document::new("段落\n\n```rust\nfn main() {}\n```", None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    // 等单行 → 并排的 0.26s 位移动画走完。
+    for _ in 0..20 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let me = std::thread::current().id();
+    crate::render::CODE_ACT_TRACE.lock().unwrap().clear();
+    crate::render::CODE_LANG_TRACE.lock().unwrap().clear();
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let act_box = crate::render::CODE_ACT_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.2 == me)
+        .map(|e| e.0)
+        .expect("代码块应记录悬浮操作盒矩形");
+    let lang_row = crate::render::CODE_LANG_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.3 == me)
+        .map(|e| e.0)
+        .expect("代码块应记录语言按钮矩形");
+    assert!(
+        (lang_row.center().y - act_box.center().y).abs() <= 4.0,
+        "单行代码时语言按钮应与操作盒同一行：lang={lang_row:?} act={act_box:?}"
+    );
+    assert!(
+        lang_row.right() < act_box.left(),
+        "单行代码时语言按钮应在操作盒左侧：lang={lang_row:?} act={act_box:?}"
+    );
+
+    // 鼠标进入右上角热区：两者一起浮现，单行代码能同时看到操作按钮和语言名。
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(act_box.center())],
+    );
+    let mut shapes = Vec::new();
+    for _ in 0..4 {
+        shapes = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]).0;
+    }
+    assert!(
+        text_pos(&shapes, "Rust").is_some(),
+        "单行代码右上角热区应同时显示语言按钮"
+    );
+
+    // 写入第二行：语言按钮向下移动到右下角；操作盒仍留在第一行右上角。
+    app.doc.edit_block(2, "```rust\nfn main() {\n}\n```");
+    for _ in 0..24 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    crate::render::CODE_ACT_TRACE.lock().unwrap().clear();
+    crate::render::CODE_LANG_TRACE.lock().unwrap().clear();
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let act_after = crate::render::CODE_ACT_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.2 == me)
+        .map(|e| e.0)
+        .expect("代码块应继续记录操作盒矩形");
+    let lang_after = crate::render::CODE_LANG_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.3 == me)
+        .map(|e| e.0)
+        .expect("代码块应记录右下角语言按钮矩形");
+    assert!(
+        lang_after.center().y > lang_row.center().y + 8.0,
+        "写第二行后语言按钮应下移：before={lang_row:?} after={lang_after:?}"
+    );
+    assert!(
+        (act_after.top() - act_box.top()).abs() <= 1.0
+            && (act_after.right() - act_box.right()).abs() <= 1.0,
+        "写第二行后操作盒应保持第一行右上角不动：before={act_box:?} after={act_after:?}"
     );
 }

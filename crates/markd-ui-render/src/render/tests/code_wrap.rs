@@ -21,6 +21,51 @@ fn take_wrap_trace() -> Vec<(egui::Rect, bool, bool)> {
     out
 }
 
+/// 清掉当前线程留下的悬浮操作盒记录。
+fn clear_act_trace() {
+    let tid = std::thread::current().id();
+    if let Ok(mut t) = crate::render::CODE_ACT_TRACE.lock() {
+        t.retain(|e| e.2 != tid);
+    }
+}
+
+/// 取当前线程最后一次记录的悬浮操作盒矩形。
+fn latest_act_rect() -> egui::Rect {
+    let tid = std::thread::current().id();
+    crate::render::CODE_ACT_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.2 == tid)
+        .map(|e| e.0)
+        .expect("代码块应记录悬浮操作盒矩形")
+}
+
+/// 让鼠标移入独立代码块右上角热区并使操作盒淡入完成。
+fn hover_act_box(
+    ctx: &egui::Context,
+    block: &Block,
+    folded: &HashSet<usize>,
+    code_wrap: bool,
+    actions: &mut Vec<Action>,
+) -> Vec<egui::epaint::ClippedShape> {
+    let act = latest_act_rect();
+    let _ = render_frame(
+        ctx,
+        block,
+        code_wrap,
+        folded,
+        vec![egui::Event::PointerMoved(act.center())],
+        actions,
+    );
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        shapes = render_frame(ctx, block, code_wrap, folded, vec![], actions);
+    }
+    shapes
+}
+
 fn long_code_block() -> Block {
     let code = format!(
         "let LONG_LINE_MARKER = \"{}\";",
@@ -106,7 +151,21 @@ fn toolbar_has_no_line_number_or_wrap_buttons() {
     let empty = HashSet::new();
     let ctx = egui::Context::default();
     let mut actions = Vec::new();
-    let shapes = render_frame(&ctx, &block, false, &empty, vec![], &mut actions);
+    clear_act_trace();
+    let hidden = render_frame(&ctx, &block, false, &empty, vec![], &mut actions);
+    let hidden_texts: Vec<String> = hidden
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !hidden_texts.iter().any(|t| t == "复制"),
+        "鼠标不在右上角时操作盒应隐藏：{hidden_texts:?}"
+    );
+    // 鼠标移入代码第一行右上角热区：四个操作按钮收进悬浮盒后浮现。
+    let shapes = hover_act_box(&ctx, &block, &empty, false, &mut actions);
     let texts: Vec<String> = shapes
         .iter()
         .filter_map(|cs| match &cs.shape {
@@ -117,7 +176,7 @@ fn toolbar_has_no_line_number_or_wrap_buttons() {
     for label in ["复制", "删除", "折叠"] {
         assert!(
             texts.iter().any(|t| t == label),
-            "功能栏应保留「{label}」按钮：{texts:?}"
+            "悬浮操作盒应保留「{label}」按钮：{texts:?}"
         );
     }
     assert!(
@@ -143,7 +202,10 @@ fn folded_code_block_shows_partial_preview_and_summary_card() {
     clear_wrap_trace();
     let ctx = egui::Context::default();
     let mut actions = Vec::new();
-    let shapes = render_frame(&ctx, &block, false, &folded, vec![], &mut actions);
+    clear_act_trace();
+    let _ = render_frame(&ctx, &block, false, &folded, vec![], &mut actions);
+    // 折叠态与参考网页一致：操作盒仍收在第一行右上角，悬停热区才浮现（语言按钮不显示）。
+    let shapes = hover_act_box(&ctx, &block, &folded, false, &mut actions);
     let texts: Vec<String> = shapes
         .iter()
         .filter_map(|cs| match &cs.shape {
@@ -154,7 +216,7 @@ fn folded_code_block_shows_partial_preview_and_summary_card() {
     for label in ["展开", "删除", "复制"] {
         assert!(
             texts.iter().any(|t| t == label),
-            "折叠态功能栏应保留「{label}」按钮：{texts:?}"
+            "折叠态悬浮操作盒应保留「{label}」按钮：{texts:?}"
         );
     }
     assert!(

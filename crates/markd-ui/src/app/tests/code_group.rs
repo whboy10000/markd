@@ -33,16 +33,19 @@ fn click_quoted_code_padding_focuses_code_block() {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
     assert_eq!(app.editor.active, 1, "插入后代码块应为活动块");
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let copy = shapes
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let me = std::thread::current().id();
+    // 独立代码块的操作按钮已收进右上角悬浮盒（默认隐藏）；用测试钩子拿到操作盒矩形，
+    // 再点它左侧 160px、同一高度的代码卡片内区域（避开单行代码时并排的语言按钮）。
+    let act = crate::render::CODE_ACT_TRACE
+        .lock()
+        .unwrap()
         .iter()
-        .find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == "复制" => Some(t.pos),
-            _ => None,
-        })
-        .expect("代码块应显示功能栏复制按钮");
-    // 功能栏下方 25px：面板内、代码文本行上方的留白/分隔线区域。
-    let p = copy + egui::vec2(-120.0, 25.0);
+        .rev()
+        .find(|e| e.2 == me)
+        .map(|e| e.0)
+        .expect("代码块应记录右上角悬浮操作盒");
+    let p = egui::Pos2::new(act.left() - 160.0, act.center().y);
     run_real_frame(
         &ctx,
         &mut app,

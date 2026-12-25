@@ -531,10 +531,17 @@ fn clicking_rendered_empty_code_block_enters_edit() {
     }
     assert_eq!(app.editor.active, 0);
 
-    // 渲染态代码块的代码区留白（功能栏下方偏左）：点它应重新进入编辑。
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let copy = find(&shapes, "复制").expect("渲染态复制按钮");
-    let p = copy + egui::vec2(-120.0, 30.0);
+    // 渲染态代码块的代码区（右上角悬浮操作盒左侧）：点它应重新进入编辑。
+    let me = std::thread::current().id();
+    let act = crate::render::CODE_ACT_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.2 == me)
+        .map(|e| e.0)
+        .expect("渲染态代码块应记录悬浮操作盒矩形");
+    let p = egui::Pos2::new(act.left() - 200.0, act.center().y);
     for ev in [
         vec![egui::Event::PointerMoved(p)],
         vec![pointer_button(p, true)],
@@ -583,23 +590,25 @@ fn moving_away_and_reclicking_empty_code_block_keeps_editing() {
     for _ in 0..3 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
-    // 鼠标离开代码块（只移动，不点击）。
+    // 鼠标离开代码块（只移动，不点击）。语言按钮默认隐藏在右下角热区，不能再靠
+    // 文本「纯文本」找位置；用悬浮操作盒矩形定位代码卡片右侧、操作盒左侧的代码区。
     run_real_frame(
         &ctx,
         &mut app,
         &mut frame,
         vec![egui::Event::PointerMoved(egui::pos2(900.0, 500.0))],
     );
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let combo = shapes
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let me = std::thread::current().id();
+    let act = crate::render::CODE_ACT_TRACE
+        .lock()
+        .unwrap()
         .iter()
-        .find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == "纯文本" => Some(t.pos),
-            _ => None,
-        })
-        .expect("代码块语言下拉");
-    // 语言下拉右侧下方的代码区留白。
-    let p = combo + egui::vec2(100.0, 45.0);
+        .rev()
+        .find(|e| e.2 == me)
+        .map(|e| e.0)
+        .expect("代码块应记录悬浮操作盒矩形");
+    let p = egui::Pos2::new(act.left() - 200.0, act.center().y);
     for ev in [
         vec![egui::Event::PointerMoved(p)],
         vec![pointer_button(p, true)],

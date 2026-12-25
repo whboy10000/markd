@@ -143,6 +143,20 @@ fn trace_lang_button(rect: Rect, open: bool, clicked: bool) {
 #[cfg(not(any(test, feature = "test-support")))]
 fn trace_lang_button(_rect: Rect, _open: bool, _clicked: bool) {}
 
+/// 测试支持：操作悬浮盒每帧记录（矩形, 是否可见, 线程）。
+#[cfg(any(test, feature = "test-support"))]
+pub static CODE_ACT_TRACE: std::sync::Mutex<Vec<(Rect, bool, std::thread::ThreadId)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(any(test, feature = "test-support"))]
+fn trace_act_box(rect: Rect, visible: bool) {
+    if let Ok(mut t) = CODE_ACT_TRACE.lock() {
+        t.push((rect, visible, std::thread::current().id()));
+    }
+}
+#[cfg(not(any(test, feature = "test-support")))]
+fn trace_act_box(_rect: Rect, _visible: bool) {}
+
 fn pop_id() -> egui::Id {
     egui::Id::unique("markd_code_pop_state")
 }
@@ -599,16 +613,10 @@ fn gradient_square(p: &egui::Painter, rect: Rect, radius: u8, c0: Color32, c1: C
 // ---------------------------------------------------------------------------
 
 /// 功能栏控件统一度量：所有操作按钮共用同一高度、圆角、图标尺寸、字重与内边距。
-const ACT_H: f32 = 32.0;
 const ACT_R: u8 = 10;
 const ACT_FONT: f32 = 11.5;
 const ACT_ICON: f32 = 14.5;
 const ACT_GAP: f32 = 5.5;
-const ACT_PAD: f32 = 11.0;
-
-fn act_btn_w(p: &egui::Painter, label: &str) -> f32 {
-    ACT_ICON + ACT_GAP + text_w(p, label, bold(ACT_FONT)) + ACT_PAD * 2.0
-}
 
 struct BtnSpec<'a> {
     id: egui::Id,
@@ -770,207 +778,102 @@ pub fn code_bar_height(ctx: &egui::Context) -> f32 {
     }
 }
 
-/// 画代码块顶部功能栏（或收起后的最小控制簇），并驱动语言/设置浮层。
+/// 画独立代码块收起功能栏后的最小控制簇（右上角折叠 + 设置）。
+///
+/// 功能栏开启时，独立代码块不再占用顶部 44px：复制 / 删除 / 折叠 / 设置四个按钮
+/// 已收进代码第一行右上角的悬浮盒，由 [`code_block_overlay`] 在代码正文之后绘制；
+/// 这里只在 `show_toolbar == false` 时占位 34px 并绘制最小控制簇。
 #[allow(clippy::too_many_arguments)]
 pub fn code_bar(
     ui: &mut egui::Ui,
     theme: &Theme,
     idx: usize,
     lang: &str,
-    code: &str,
+    _code: &str,
     folded: bool,
     actions: &mut Vec<Action>,
 ) -> CodeBarOut {
     let ctx = ui.ctx().clone();
     let prefs = code_prefs(&ctx);
+    let mut out = CodeBarOut::default();
+    if prefs.show_toolbar {
+        return out;
+    }
     let dark = theme.kind.is_dark();
     let cp = pal(dark);
     let meta = lang_meta(lang);
-    let line_count = code.lines().count().max(1);
-    let mut out = CodeBarOut::default();
+    let line_count = _code.lines().count().max(1);
     let w = ui.available_width();
     let mut st = pop_state(&ctx);
-    let now = ctx.input(|i| i.time);
 
-    if !prefs.show_toolbar {
-        // ---------- 收起功能栏后的最小控制簇：右侧 8px，顶部 6px ----------
-        let (full, _) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::hover());
-        let p = ui.painter().clone();
-        let cluster = Rect::from_min_size(
-            Pos2::new(full.right() - 8.0 - 182.0, full.top() + 4.0),
-            Vec2::new(182.0, 28.0),
-        );
-        out.header_rect = full;
-        // 背后一层柔和渐变遮罩，让图标在代码上仍可读。
-        p.rect_filled(
-            Rect::from_min_max(
-                Pos2::new(full.left(), full.top()),
-                Pos2::new(full.right(), full.bottom()),
-            ),
-            0.0,
-            with_alpha(theme.code_bg_top, 0.72),
-        );
-        p.circle_filled(
-            Pos2::new(cluster.left() + 7.0, cluster.center().y),
-            3.0,
-            cp.a,
-        );
-        p.circle_stroke(
-            Pos2::new(cluster.left() + 7.0, cluster.center().y),
-            5.0,
-            Stroke::new(1.5, cp.a_soft),
-        );
-        let mini = format!("{} · {} 行", meta.name, line_count);
-        p.text(
-            Pos2::new(cluster.left() + 17.0, cluster.center().y),
-            Align2::LEFT_CENTER,
-            &mini,
-            bold(10.5),
-            cp.muted,
-        );
-        let fold_rect = Rect::from_min_size(
-            Pos2::new(cluster.right() - 28.0 - 66.0, cluster.top()),
-            Vec2::new(66.0, 26.0),
-        );
-        if draw_act_btn(
-            ui,
-            &p,
-            &cp,
-            fold_rect,
-            BtnSpec {
-                id: ui.make_persistent_id(("cb", idx, "mini_fold")),
-                label: Some(if folded { "展开" } else { "折叠" }),
-                icon: Ic::Fold,
-                active: false,
-                success: false,
-                danger: false,
-            },
-        ) {
-            out.fold_clicked = true;
-            out.header_clicked = true;
-            actions.push(Action::FoldToggle(idx));
-        }
-        let set_rect = Rect::from_min_size(
-            Pos2::new(cluster.right() - 28.0, cluster.top()),
-            Vec2::splat(26.0),
-        );
-        if draw_act_btn(
-            ui,
-            &p,
-            &cp,
-            set_rect,
-            BtnSpec {
-                id: ui.make_persistent_id(("cb", idx, "mini_set")),
-                label: None,
-                icon: Ic::Gear,
-                active: st.set_for == Some(idx),
-                success: false,
-                danger: false,
-            },
-        ) {
-            out.header_clicked = true;
-            if st.set_for == Some(idx) {
-                close_set(&mut st);
-            } else {
-                close_lang(&mut st);
-                st.set_for = Some(idx);
-                st.set_anchor = set_rect;
-                st.set_open_at = Some(ui.input(|i| i.time));
-            }
-            st.lang_anchor = Rect::NOTHING;
-        }
-        if st.set_for == Some(idx) {
-            st.set_anchor = set_rect;
-        }
-        // 悬停提示
-        hover_tip(ui, set_rect, "代码块设置");
-        // 收起功能栏时仍允许点击空白处进入编辑。
-        out.header_rect = full;
-        save_pop(&ctx, &st);
-        let pop = show_popovers(
-            &ctx, theme, idx, lang, code, folded, &prefs, None, None, false, &mut st, actions,
-        );
-        if let Some(l) = pop.lang {
-            out.new_lang = Some(l.clone());
-            actions.push(Action::SetLang(idx, l));
-        }
-        return out;
-    }
-
-    // ---------- 44px 功能条 ----------
-    let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(w, 44.0), Sense::hover());
-    out.header_rect = bar_rect;
+    // ---------- 收起功能栏后的最小控制簇：右侧 8px，顶部 4px ----------
+    let (full, _) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::hover());
     let p = ui.painter().clone();
-    // 网页 `.cb-bar-ui`：外壳内独立白色圆角卡片（radius 12 + 细描边 + 内阴影），
-    // 不再让功能栏直接铺在外壳渐变色上。
-    let bar_r = egui::CornerRadius::same(12);
-    p.add(
-        egui::epaint::Shadow {
-            offset: [0, 1],
-            blur: 2,
-            spread: 0,
-            color: if dark {
-                Color32::from_rgba_unmultiplied(0, 0, 0, 70)
-            } else {
-                Color32::from_rgba_unmultiplied(20, 30, 60, 10)
-            },
-        }
-        .as_shape(bar_rect, 12.0),
+    let cluster = Rect::from_min_size(
+        Pos2::new(full.right() - 8.0 - 182.0, full.top() + 4.0),
+        Vec2::new(182.0, 28.0),
     );
-    p.rect_filled(bar_rect, bar_r, cp.card);
-    p.rect_stroke(
-        bar_rect,
-        bar_r,
-        Stroke::new(1.0, cp.line),
-        StrokeKind::Inside,
-    );
-    let mid_y = bar_rect.center().y;
-    let pad_l = 10.0;
-    let ctrl_top = mid_y - ACT_H * 0.5;
-
-    // lead 图标：26x26 渐变圆角方块 + code 图标，外加一圈极淡的紫色光晕。
-    let lead = Rect::from_min_size(
-        Pos2::new(bar_rect.left() + pad_l, mid_y - 13.0),
-        Vec2::splat(26.0),
-    );
+    out.header_rect = full;
+    // 背后一层柔和渐变遮罩，让图标在代码上仍可读。
     p.rect_filled(
-        lead.expand(2.0),
-        egui::CornerRadius::same(10),
-        c_alpha(cp.a, if dark { 0.12 } else { 0.07 }),
+        Rect::from_min_max(
+            Pos2::new(full.left(), full.top()),
+            Pos2::new(full.right(), full.bottom()),
+        ),
+        0.0,
+        with_alpha(theme.code_bg_top, 0.72),
     );
-    gradient_square(&p, lead, 8, cp.a, cp.a2);
-    paint_ic(
-        &p,
-        Rect::from_center_size(lead.center(), Vec2::splat(15.0)),
-        Ic::Code,
-        Color32::WHITE,
+    p.circle_filled(
+        Pos2::new(cluster.left() + 7.0, cluster.center().y),
+        3.0,
+        cp.a,
     );
-
-    // 语言按钮已移到代码块盒子右下角：默认隐藏，悬停右下角才浮现。
-
-    // 右侧操作区统一尺寸/圆角/间距：从左到右依次为
-    // [复制] [删除] | [折叠] [设置]。行号与自动换行已收进设置浮层 / 偏好设置。
-    let mut rx = bar_rect.right() - 10.0;
-    let draw_vsep = |x: f32| {
-        p.line_segment(
-            [Pos2::new(x, mid_y - 9.0), Pos2::new(x, mid_y + 9.0)],
-            Stroke::new(1.0, with_alpha(cp.line_strong, 0.58)),
-        );
-    };
-    let copy_done = st.copy_until.get(&idx).is_some_and(|t| *t > now);
-    if copy_done {
-        ctx.request_repaint_after(std::time::Duration::from_millis(120));
-    }
-    // 设置齿轮
-    let set_r = Rect::from_min_size(Pos2::new(rx - ACT_H, ctrl_top), Vec2::splat(ACT_H));
-    rx = set_r.left() - 4.0;
+    p.circle_stroke(
+        Pos2::new(cluster.left() + 7.0, cluster.center().y),
+        5.0,
+        Stroke::new(1.5, cp.a_soft),
+    );
+    let mini = format!("{} · {} 行", meta.name, line_count);
+    p.text(
+        Pos2::new(cluster.left() + 17.0, cluster.center().y),
+        Align2::LEFT_CENTER,
+        &mini,
+        bold(10.5),
+        cp.muted,
+    );
+    let fold_rect = Rect::from_min_size(
+        Pos2::new(cluster.right() - 28.0 - 66.0, cluster.top()),
+        Vec2::new(66.0, 26.0),
+    );
     if draw_act_btn(
         ui,
         &p,
         &cp,
-        set_r,
+        fold_rect,
         BtnSpec {
-            id: ui.make_persistent_id(("cb", idx, "set")),
+            id: ui.make_persistent_id(("cb", idx, "mini_fold")),
+            label: Some(if folded { "展开" } else { "折叠" }),
+            icon: Ic::Fold,
+            active: false,
+            success: false,
+            danger: false,
+        },
+    ) {
+        out.fold_clicked = true;
+        out.header_clicked = true;
+        actions.push(Action::FoldToggle(idx));
+    }
+    let set_rect = Rect::from_min_size(
+        Pos2::new(cluster.right() - 28.0, cluster.top()),
+        Vec2::splat(26.0),
+    );
+    if draw_act_btn(
+        ui,
+        &p,
+        &cp,
+        set_rect,
+        BtnSpec {
+            id: ui.make_persistent_id(("cb", idx, "mini_set")),
             label: None,
             icon: Ic::Gear,
             active: st.set_for == Some(idx),
@@ -984,112 +887,15 @@ pub fn code_bar(
         } else {
             close_lang(&mut st);
             st.set_for = Some(idx);
-            st.set_anchor = set_r;
+            st.set_anchor = set_rect;
             st.set_open_at = Some(ui.input(|i| i.time));
         }
+        st.lang_anchor = Rect::NOTHING;
     }
     if st.set_for == Some(idx) {
-        st.set_anchor = set_r;
+        st.set_anchor = set_rect;
     }
-    // 折叠 / 展开
-    let fold_label = if folded { "展开" } else { "折叠" };
-    let fold_w = act_btn_w(&p, fold_label);
-    let fold_r = Rect::from_min_size(Pos2::new(rx - fold_w, ctrl_top), Vec2::new(fold_w, ACT_H));
-    rx = fold_r.left() - 8.0;
-    if draw_act_btn(
-        ui,
-        &p,
-        &cp,
-        fold_r,
-        BtnSpec {
-            id: ui.make_persistent_id(("cb", idx, "fold")),
-            label: Some(fold_label),
-            icon: Ic::Fold,
-            active: false,
-            success: false,
-            danger: false,
-        },
-    ) {
-        out.fold_clicked = true;
-        out.header_clicked = true;
-        actions.push(Action::FoldToggle(idx));
-    }
-    // 分隔
-    draw_vsep(rx);
-    rx -= 8.0;
-
-    // 删除
-    let del_label = "删除";
-    let del_w = act_btn_w(&p, del_label);
-    let del_r = Rect::from_min_size(Pos2::new(rx - del_w, ctrl_top), Vec2::new(del_w, ACT_H));
-    rx = del_r.left() - 4.0;
-    if draw_act_btn(
-        ui,
-        &p,
-        &cp,
-        del_r,
-        BtnSpec {
-            id: ui.make_persistent_id(("cb", idx, "del")),
-            label: Some(del_label),
-            icon: Ic::Trash,
-            active: false,
-            success: false,
-            danger: true,
-        },
-    ) {
-        out.delete_clicked = true;
-        out.header_clicked = true;
-        actions.push(Action::AskDeleteBlock(idx));
-    }
-    // 复制：宽度按较长的「已复制」固定计算，状态切换时按钮宽度和整条工具栏都不抖动。
-    let copy_w = act_btn_w(&p, "已复制");
-    let copy_r = Rect::from_min_size(Pos2::new(rx - copy_w, ctrl_top), Vec2::new(copy_w, ACT_H));
-    let copy_label = if copy_done { "已复制" } else { "复制" };
-    if draw_act_btn(
-        ui,
-        &p,
-        &cp,
-        copy_r,
-        BtnSpec {
-            id: ui.make_persistent_id(("cb", idx, "copy")),
-            label: Some(copy_label),
-            icon: if copy_done { Ic::Check } else { Ic::Copy },
-            active: false,
-            success: copy_done,
-            danger: false,
-        },
-    ) {
-        out.header_clicked = true;
-        if code.is_empty() {
-            actions.push(Action::Notify("代码块是空的".to_string()));
-        } else {
-            out.copied = true;
-            st.copy_until.insert(idx, now + 1.45);
-            ctx.request_repaint_after(std::time::Duration::from_millis(1500));
-        }
-    }
-    // 悬停提示（浮层不覆盖按钮交互）
-    hover_tip(ui, copy_r, "复制代码");
-    hover_tip(ui, del_r, "删除代码块");
-    hover_tip(
-        ui,
-        fold_r,
-        if folded {
-            "展开代码块"
-        } else {
-            "折叠代码块"
-        },
-    );
-    hover_tip(ui, set_r, "代码块设置");
-    save_pop(&ctx, &st);
-    let pop = show_popovers(
-        &ctx, theme, idx, lang, code, folded, &prefs, None, None, false, &mut st, actions,
-    );
-    if let Some(l) = pop.lang {
-        out.new_lang = Some(l.clone());
-        actions.push(Action::SetLang(idx, l));
-    }
-    // 浮层可能改动状态，写回以便下一帧一致。
+    hover_tip(ui, set_rect, "代码块设置");
     save_pop(&ctx, &st);
     out
 }
@@ -1128,210 +934,605 @@ impl Default for CodeGroupBarOut {
 }
 
 // ---------------------------------------------------------------------------
-// 代码块右下角悬浮语言按钮
+// 独立代码块：第一行右上角操作悬浮盒 + 语言按钮
 // ---------------------------------------------------------------------------
 
-/// 右下角语言按钮与热区的位置。按钮默认隐藏，指针进入盒子右下角热区才浮现。
+/// 独立代码块悬浮控件（复制/删除/折叠/设置操作盒 + 语言按钮）当前帧的几何与可见性。
+/// 供渲染态/编辑态在正文命中之前判断是否需要避让。
 #[derive(Clone, Copy, Debug)]
-pub struct CodeLangCorner {
-    pub rect: Rect,
-    pub visible: bool,
+pub struct CodeFloatProbe {
+    pub act_rect: Rect,
+    pub act_visible: bool,
+    pub lang_rect: Rect,
+    pub lang_visible: bool,
+    pub header_rect: Rect,
 }
 
-/// 右下角热区：贴着代码块盒子的右下角，宽高比按钮略大，方便鼠标「移到角落」。
-fn corner_lang_hot_rect(shell_rect: Rect, btn_rect: Rect) -> Rect {
-    Rect::from_min_max(
-        Pos2::new(
-            (btn_rect.left() - 28.0).max(shell_rect.left()),
-            (btn_rect.top() - 16.0).max(shell_rect.top()),
-        ),
-        Pos2::new(shell_rect.right(), shell_rect.bottom()),
-    )
+impl Default for CodeFloatProbe {
+    fn default() -> Self {
+        Self {
+            act_rect: Rect::NOTHING,
+            act_visible: false,
+            lang_rect: Rect::NOTHING,
+            lang_visible: false,
+            header_rect: Rect::NOTHING,
+        }
+    }
 }
 
-fn corner_lang_rect(p: &egui::Painter, shell_rect: Rect, lang: &str) -> Rect {
+/// 独立代码块悬浮操作盒 / 语言按钮的输出。
+pub struct CodeOverlayOut {
+    pub copied: bool,
+    pub new_lang: Option<String>,
+    pub fold_clicked: bool,
+    pub delete_clicked: bool,
+    pub header_rect: Rect,
+    pub header_clicked: bool,
+    pub lang_rect: Rect,
+    pub lang_visible: bool,
+    pub act_rect: Rect,
+    pub act_visible: bool,
+}
+
+impl Default for CodeOverlayOut {
+    fn default() -> Self {
+        Self {
+            copied: false,
+            new_lang: None,
+            fold_clicked: false,
+            delete_clicked: false,
+            header_rect: Rect::NOTHING,
+            header_clicked: false,
+            lang_rect: Rect::NOTHING,
+            lang_visible: false,
+            act_rect: Rect::NOTHING,
+            act_visible: false,
+        }
+    }
+}
+
+/// 语言按钮高度（网页 `.cb-lang-btn.cb-lang-float`：30px）。
+const CORNER_LANG_H: f32 = 30.0;
+/// 操作悬浮盒内按钮高度（网页 `.cb-act-float .cb-act`：28px）。
+const FLOAT_ACT_H: f32 = 28.0;
+/// 操作悬浮盒内按钮左右内边距（网页：0 7px）。
+const FLOAT_ACT_PAD: f32 = 7.0;
+/// 设置齿轮固定宽度（网页：28px）。
+const FLOAT_SET_W: f32 = 28.0;
+
+#[derive(Clone, Copy)]
+struct CodeFloatGeom {
+    act_box: Rect,
+    copy_r: Rect,
+    del_r: Rect,
+    fold_r: Rect,
+    set_r: Rect,
+    sep_x: f32,
+    lang_rect: Rect,
+    act_hot: Rect,
+    lang_hot: Rect,
+    short: bool,
+    folded: bool,
+    show_toolbar: bool,
+}
+
+fn corner_lang_size(p: &egui::Painter, lang: &str) -> Vec2 {
     let meta = lang_meta(lang);
-    let name_w = text_w(p, &meta.name, bold(12.0)).min(120.0);
-    let btn_w = 6.0 + 22.0 + 7.0 + name_w + 7.0 + 13.0 + 9.0;
-    let margin = 14.0;
-    Rect::from_min_size(
-        Pos2::new(
-            shell_rect.right() - margin - btn_w,
-            shell_rect.bottom() - margin - ACT_H,
-        ),
-        Vec2::new(btn_w, ACT_H),
-    )
+    // 网页 `.cb-lang-btn.cb-lang-float`：padding 0 10px 0 5px；图标 22 + gap7 + 名称 + gap7 + 箭头13。
+    let name_w = text_w(p, &meta.name, bold(11.5)).min(120.0);
+    Vec2::new(5.0 + 22.0 + 7.0 + name_w + 7.0 + 13.0 + 10.0, CORNER_LANG_H)
 }
 
-/// 只探测当前帧按钮是否应该可见（不交互、不绘制）。给跨块选区命中避让用。
-pub fn code_lang_corner_probe(
+/// 计算悬浮操作盒、语言按钮（短代码行内 / 右下角两种落点）与热区。
+///
+/// - 操作盒固定在代码盒子右上角（right 12 / top 9），带 4 个按钮：复制、删除、分隔、折叠、设置；
+/// - 语言按钮默认落在右下角（right 16 / bottom 16）；
+/// - 单行代码（`lines <= 1`）时语言按钮移到操作盒左侧同一行（top 11 / 操作盒左缘 - 5）；
+/// - 多个语言落点之间用 260ms 补间过渡，行数变化时语言按钮平滑下滑一行，操作盒保持不动。
+fn code_float_geom(
+    ui: &egui::Ui,
+    p: &egui::Painter,
+    idx: usize,
+    lang: &str,
+    lines: usize,
+    folded: bool,
+    editable_lang: bool,
+    shell_rect: Rect,
+) -> CodeFloatGeom {
+    let prefs = code_prefs(ui.ctx());
+    let show_toolbar = prefs.show_toolbar;
+    let short = editable_lang && show_toolbar && !folded && lines <= 1;
+
+    let copy_w =
+        G_ACT_ICON + G_ACT_GAP + text_w(p, "已复制", bold(G_ACT_FONT)) + FLOAT_ACT_PAD * 2.0;
+    let del_w = G_ACT_ICON + G_ACT_GAP + text_w(p, "删除", bold(G_ACT_FONT)) + FLOAT_ACT_PAD * 2.0;
+    let fold_w = G_ACT_ICON + G_ACT_GAP + text_w(p, "折叠", bold(G_ACT_FONT)) + FLOAT_ACT_PAD * 2.0;
+    // 盒内左右各 4（1 边框 + 3 padding）；按钮间隔 1，分隔线占 1 + 左右 margin 2。
+    let inner_w = copy_w + 1.0 + del_w + 1.0 + 5.0 + 1.0 + fold_w + 1.0 + FLOAT_SET_W;
+    let act_w = inner_w + 8.0;
+    let act_box = Rect::from_min_size(
+        Pos2::new(shell_rect.right() - 12.0 - act_w, shell_rect.top() + 9.0),
+        Vec2::new(act_w, FLOAT_ACT_H + 8.0),
+    );
+    let btn_y = act_box.top() + 4.0;
+    let mut x = act_box.left() + 4.0;
+    let copy_r = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::new(copy_w, FLOAT_ACT_H));
+    x = copy_r.right() + 1.0;
+    let del_r = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::new(del_w, FLOAT_ACT_H));
+    x = del_r.right() + 1.0;
+    let sep_x = x + 2.5;
+    x += 5.0 + 1.0;
+    let fold_r = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::new(fold_w, FLOAT_ACT_H));
+    x = fold_r.right() + 1.0;
+    let set_r = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::new(FLOAT_SET_W, FLOAT_ACT_H));
+
+    let lang_size = corner_lang_size(p, lang);
+    let short_rect = Rect::from_min_size(
+        Pos2::new(act_box.left() - 5.0 - lang_size.x, shell_rect.top() + 11.0),
+        lang_size,
+    );
+    let normal_rect = Rect::from_min_size(
+        Pos2::new(
+            shell_rect.right() - 16.0 - lang_size.x,
+            shell_rect.bottom() - 16.0 - CORNER_LANG_H,
+        ),
+        lang_size,
+    );
+    let short_t = ui.ctx().animate_bool_with_time(
+        ui.make_persistent_id(("cb", idx, "lang_short_anim")),
+        short,
+        0.26,
+    );
+    let lang_rect = Rect::from_min_size(
+        Pos2::new(
+            short_rect.left() + (normal_rect.left() - short_rect.left()) * (1.0 - short_t),
+            short_rect.top() + (normal_rect.top() - short_rect.top()) * (1.0 - short_t),
+        ),
+        lang_size,
+    );
+
+    // 操作盒热区：右上角一块略大的区域；短代码时把同一行的语言按钮也算进来，
+    // 这样鼠标移到操作盒或语言按钮都会同时浮现两者。
+    let pad_x = if short { 18.0 } else { 26.0 };
+    let extra = if short { 5.0 + lang_size.x } else { 0.0 };
+    let act_hot = Rect::from_min_max(
+        Pos2::new(
+            shell_rect.right() - 12.0 - act_w - extra - pad_x,
+            (shell_rect.top() - 2.0).max(act_box.top() - 14.0),
+        ),
+        Pos2::new(
+            shell_rect.right() + 8.0,
+            (act_box.bottom() + 14.0).min(shell_rect.bottom() + 4.0),
+        ),
+    );
+    let lang_hot = if short {
+        short_rect.expand2(Vec2::new(18.0, 14.0))
+    } else {
+        // 非短代码：贴着盒子右下角的语言按钮热区（与原实现一致）。
+        Rect::from_min_max(
+            Pos2::new(
+                (normal_rect.left() - 28.0).max(shell_rect.left()),
+                (normal_rect.top() - 16.0).max(shell_rect.top()),
+            ),
+            Pos2::new(shell_rect.right(), shell_rect.bottom()),
+        )
+    };
+
+    CodeFloatGeom {
+        act_box,
+        copy_r,
+        del_r,
+        fold_r,
+        set_r,
+        sep_x,
+        lang_rect,
+        act_hot,
+        lang_hot,
+        short,
+        folded,
+        show_toolbar,
+    }
+}
+
+fn code_float_visibility(
+    ctx: &egui::Context,
+    idx: usize,
+    g: &CodeFloatGeom,
+    editable_lang: bool,
+) -> (bool, bool) {
+    let pointer = ctx.input(|i| i.pointer.hover_pos());
+    let in_act = pointer.is_some_and(|p| g.act_hot.contains(p));
+    // 折叠态与参考网页一致：悬停第一行右上角仍可呼出操作盒（复制 / 删除 / 展开 / 设置），
+    // 但语言按钮始终隐藏（折叠态没有可切换语言的代码正文）。
+    if g.folded {
+        return (g.show_toolbar && in_act, false);
+    }
+    let lang_open = editable_lang && pop_state(ctx).lang_for == Some(idx);
+    let in_lang = pointer.is_some_and(|p| g.lang_hot.contains(p));
+    if g.short {
+        let both = in_act || in_lang || lang_open;
+        (g.show_toolbar && both, both)
+    } else {
+        (
+            g.show_toolbar && in_act,
+            editable_lang && (in_lang || lang_open),
+        )
+    }
+}
+
+/// 只探测当前帧悬浮操作盒 / 语言按钮的几何与可见性（不交互、不绘制）。
+pub fn code_float_probe(
     ui: &egui::Ui,
     idx: usize,
     lang: &str,
+    lines: usize,
+    folded: bool,
     shell_rect: Rect,
     editable_lang: bool,
-) -> CodeLangCorner {
-    if !editable_lang || shell_rect.width() < 40.0 || shell_rect.height() < 30.0 {
-        return CodeLangCorner {
-            rect: Rect::NOTHING,
-            visible: false,
-        };
+) -> CodeFloatProbe {
+    if shell_rect.width() < 40.0 || shell_rect.height() < 30.0 {
+        return CodeFloatProbe::default();
     }
     let p = ui.painter().clone();
-    let rect = corner_lang_rect(&p, shell_rect, lang);
-    let hot = corner_lang_hot_rect(shell_rect, rect);
-    let ctx = ui.ctx();
-    let open = pop_state(ctx).lang_for == Some(idx);
-    let hovered = ctx
-        .input(|i| i.pointer.hover_pos())
-        .is_some_and(|pos| hot.contains(pos));
-    CodeLangCorner {
-        rect,
-        visible: open || hovered,
+    let g = code_float_geom(ui, &p, idx, lang, lines, folded, editable_lang, shell_rect);
+    let (act_visible, lang_visible) = code_float_visibility(ui.ctx(), idx, &g, editable_lang);
+    let mut header_rect = Rect::NOTHING;
+    if act_visible {
+        header_rect = header_rect.union(g.act_box);
+    }
+    if lang_visible {
+        header_rect = header_rect.union(g.lang_rect);
+    }
+    CodeFloatProbe {
+        act_rect: g.act_box,
+        act_visible,
+        lang_rect: g.lang_rect,
+        lang_visible,
+        header_rect,
     }
 }
 
-/// 绘制代码块右下角悬浮语言按钮并驱动共用语言搜索浮层。
+/// 绘制独立代码块的悬浮操作盒（第一行右上角）与语言按钮，并驱动设置 / 语言浮层。
 ///
-/// - 默认不显示；指针进入盒子右下角热区后自动浮现（无需点击）；
-/// - 指针在代码正文里编辑时保持隐藏；
-/// - 浮层打开后按钮常亮，锚点固定在按钮右缘，浮层向左上方展开；
-/// - 返回从浮层里选中的新语言（由调用方落成 `Action::SetLang`）。
-pub fn code_lang_corner(
+/// - 四个操作按钮默认隐藏；鼠标进入代码盒子右上角热区时才整体浮现；
+/// - 语言按钮默认隐藏；非短代码时只在鼠标进入盒子右下角时浮现；
+/// - 单行代码时操作盒与语言按钮并成同一行，鼠标移到这行的任一位置会一起浮现；
+/// - 代码从 1 行增加到 2 行及以上时，语言按钮从同一行平滑下滑到右下角，操作盒留在第一行右上角；
+/// - 折叠态 / 收起功能栏（`show_toolbar=false`）时操作盒始终隐藏。
+#[allow(clippy::too_many_arguments)]
+pub fn code_block_overlay(
     ui: &mut egui::Ui,
     theme: &Theme,
     idx: usize,
     lang: &str,
+    code: &str,
+    folded: bool,
     shell_rect: Rect,
     editable_lang: bool,
-) -> Option<String> {
-    let probe = code_lang_corner_probe(ui, idx, lang, shell_rect, editable_lang);
-    if !editable_lang || probe.rect == Rect::NOTHING {
-        return None;
-    }
+    actions: &mut Vec<Action>,
+) -> CodeOverlayOut {
     let ctx = ui.ctx().clone();
+    let prefs = code_prefs(&ctx);
+    let mut out = CodeOverlayOut::default();
+    if shell_rect.width() < 40.0 || shell_rect.height() < 30.0 {
+        return out;
+    }
+    let dark = theme.kind.is_dark();
+    let cp = pal(dark);
+    let meta = lang_meta(lang);
+    let lines = code.lines().count().max(1);
+    let now = ctx.input(|i| i.time);
     let mut st = pop_state(&ctx);
-    let open = st.lang_for == Some(idx);
-    let mut picked = None;
+    let painter = ui.painter().clone();
+    let geom = code_float_geom(
+        ui,
+        &painter,
+        idx,
+        lang,
+        lines,
+        folded,
+        editable_lang,
+        shell_rect,
+    );
+    let (act_show, lang_show) = code_float_visibility(&ctx, idx, &geom, editable_lang);
+    out.act_rect = geom.act_box;
+    out.act_visible = act_show;
+    out.lang_rect = geom.lang_rect;
+    out.lang_visible = lang_show;
+    trace_act_box(geom.act_box, act_show);
 
-    // 交互控件始终按固定 id 注册（即使隐藏）：指针停到右下角与点击可能发生在
-    // 同一帧，先有热区控件参与命中，按下/松开才不会因为「按钮刚出现」而丢一拍。
-    let resp = ui
-        .interact(
-            probe.rect,
-            ui.make_persistent_id(("cb", idx, "lang_btn")),
-            Sense::click(),
-        )
-        .on_hover_cursor(CursorIcon::PointingHand);
-    let ht = ctx.animate_bool_with_time(
-        ui.make_persistent_id(("cb", idx, "lang_corner_h")),
-        resp.hovered() && probe.visible,
-        0.16,
+    if folded && st.lang_for == Some(idx) {
+        // 折叠态没有正文：语言浮层若还开着则一并收起；操作盒仍可悬停呼出。
+        close_lang(&mut st);
+    }
+
+    let act_reveal = ctx.animate_bool_with_time(
+        ui.make_persistent_id(("cb", idx, "act_float_r")),
+        act_show,
+        0.18,
     );
-    let reveal = ctx.animate_bool_with_time(
+    let lang_reveal = ctx.animate_bool_with_time(
         ui.make_persistent_id(("cb", idx, "lang_corner_r")),
-        probe.visible,
+        lang_show,
         0.16,
     );
-    let clicked = probe.visible && resp.clicked();
-    if clicked {
-        if open {
-            close_lang(&mut st);
+    let lang_open = !folded && st.lang_for == Some(idx);
+    let copy_done = st.copy_until.get(&idx).is_some_and(|t| *t > now);
+    if copy_done {
+        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+    }
+
+    let mut copied = false;
+    let mut fold_clicked = false;
+    let mut delete_clicked = false;
+    let mut header_clicked = false;
+
+    // ---------- 第一行右上角：复制 / 删除 / 折叠 / 设置 悬浮操作盒 ----------
+    if act_show || act_reveal > 0.01 {
+        let dy = (1.0 - act_reveal) * -5.0;
+        let act_draw = geom.act_box.translate(Vec2::new(0.0, dy));
+        let mut pf = painter.clone();
+        pf.multiply_opacity(act_reveal);
+        let radius = egui::CornerRadius::same(12);
+        pf.add(
+            egui::epaint::Shadow {
+                offset: [0, 12],
+                blur: 28,
+                spread: 0,
+                color: if dark {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 180)
+                } else {
+                    Color32::from_rgba_unmultiplied(40, 50, 100, 120)
+                },
+            }
+            .as_shape(act_draw, 12.0),
+        );
+        pf.rect_filled(
+            act_draw,
+            radius,
+            with_alpha(cp.card, if dark { 0.94 } else { 0.94 }),
+        );
+        pf.rect_stroke(
+            act_draw,
+            radius,
+            Stroke::new(1.0, lerp(cp.line, c_alpha(cp.a, 0.24), 0.55)),
+            StrokeKind::Inside,
+        );
+        let hl = if dark {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 18)
         } else {
-            close_set(&mut st);
-            st.lang_for = Some(idx);
-            st.lang_query.clear();
-            st.lang_focus = true;
-            st.lang_active = -1;
-            st.lang_anchor = probe.rect;
+            Color32::from_rgba_unmultiplied(255, 255, 255, 148)
+        };
+        pf.line_segment(
+            [
+                Pos2::new(act_draw.left() + 10.0, act_draw.top() + 1.0),
+                Pos2::new(act_draw.right() - 10.0, act_draw.top() + 1.0),
+            ],
+            Stroke::new(1.0, hl),
+        );
+        let sep_dx = act_draw.left() - geom.act_box.left();
+        let sep_y = act_draw.center().y;
+        pf.line_segment(
+            [
+                Pos2::new(geom.sep_x + sep_dx, sep_y - 8.0),
+                Pos2::new(geom.sep_x + sep_dx, sep_y + 8.0),
+            ],
+            Stroke::new(1.0, with_alpha(cp.line_strong, 0.62)),
+        );
+
+        let draw_rect = |r: Rect| r.translate(Vec2::new(0.0, dy));
+        let fold_label = if folded { "展开" } else { "折叠" };
+        let copy_label = if copy_done { "已复制" } else { "复制" };
+
+        if draw_group_act_btn_at(
+            ui,
+            &pf,
+            &cp,
+            geom.copy_r,
+            draw_rect(geom.copy_r),
+            ui.make_persistent_id(("cb", idx, "copy")),
+            Some(copy_label),
+            if copy_done { Ic::Check } else { Ic::Copy },
+            copy_done,
+            false,
+            false,
+        ) {
+            header_clicked = true;
+            if code.is_empty() {
+                actions.push(Action::Notify("代码块是空的".to_string()));
+            } else {
+                copied = true;
+                st.copy_until.insert(idx, now + 1.45);
+                ctx.request_repaint_after(std::time::Duration::from_millis(1500));
+            }
+        }
+        if draw_group_act_btn_at(
+            ui,
+            &pf,
+            &cp,
+            geom.del_r,
+            draw_rect(geom.del_r),
+            ui.make_persistent_id(("cb", idx, "del")),
+            Some("删除"),
+            Ic::Trash,
+            false,
+            true,
+            false,
+        ) {
+            delete_clicked = true;
+            header_clicked = true;
+            actions.push(Action::AskDeleteBlock(idx));
+        }
+        if draw_group_act_btn_at(
+            ui,
+            &pf,
+            &cp,
+            geom.fold_r,
+            draw_rect(geom.fold_r),
+            ui.make_persistent_id(("cb", idx, "fold")),
+            Some(fold_label),
+            Ic::Fold,
+            false,
+            false,
+            false,
+        ) {
+            fold_clicked = true;
+            header_clicked = true;
+            actions.push(Action::FoldToggle(idx));
+        }
+        if draw_group_act_btn_at(
+            ui,
+            &pf,
+            &cp,
+            geom.set_r,
+            draw_rect(geom.set_r),
+            ui.make_persistent_id(("cb", idx, "set")),
+            None,
+            Ic::Gear,
+            false,
+            false,
+            st.set_for == Some(idx),
+        ) {
+            header_clicked = true;
+            if st.set_for == Some(idx) {
+                close_set(&mut st);
+            } else {
+                close_lang(&mut st);
+                st.set_for = Some(idx);
+                st.set_anchor = geom.set_r;
+                st.set_open_at = Some(now);
+            }
+        }
+        if act_show {
+            hover_tip(ui, geom.copy_r, "复制代码");
+            hover_tip(ui, geom.del_r, "删除代码块");
+            hover_tip(
+                ui,
+                geom.fold_r,
+                if folded {
+                    "展开代码块"
+                } else {
+                    "折叠代码块"
+                },
+            );
+            hover_tip(ui, geom.set_r, "代码块设置");
+        }
+    } else if st.set_for == Some(idx) && prefs.show_toolbar {
+        st.set_anchor = geom.set_r;
+    }
+
+    // ---------- 语言按钮：右下角（多行）/ 操作盒左侧同一行（单行） ----------
+    let mut lang_clicked = false;
+    if !folded && (lang_show || lang_reveal > 0.01) {
+        let resp = ui
+            .interact(
+                geom.lang_rect,
+                ui.make_persistent_id(("cb", idx, "lang_btn")),
+                Sense::click(),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let ht = ctx.animate_bool_with_time(
+            ui.make_persistent_id(("cb", idx, "lang_corner_h")),
+            resp.hovered() && lang_show,
+            0.16,
+        );
+        lang_clicked = lang_show && resp.clicked();
+        if lang_clicked {
+            header_clicked = true;
+            if lang_open {
+                close_lang(&mut st);
+            } else {
+                close_set(&mut st);
+                st.lang_for = Some(idx);
+                st.lang_query.clear();
+                st.lang_focus = true;
+                st.lang_active = -1;
+                st.lang_anchor = geom.lang_rect;
+                st.lang_align_right = true;
+            }
+        }
+        if st.lang_for == Some(idx) {
+            st.lang_anchor = geom.lang_rect;
             st.lang_align_right = true;
         }
-    }
-    if st.lang_for == Some(idx) {
-        st.lang_anchor = probe.rect;
-        st.lang_align_right = true;
-    }
 
-    {
-        if reveal > 0.001 {
-            let dark = theme.kind.is_dark();
-            let cp = pal(dark);
-            let meta = lang_meta(lang);
-            // 上浮 5px + 淡入；绘制矩形略微下移，交互矩形保持不动。
-            let draw_rect = probe.rect.translate(Vec2::new(0.0, (1.0 - reveal) * 5.0));
-            let mut p = ui.painter().clone();
-            p.multiply_opacity(reveal);
-            let lr = egui::CornerRadius::same(ACT_R);
-            let lfill = if open {
+        if lang_reveal > 0.001 {
+            // 隐藏时略向下偏移 + 淡入；位置本身由短代码/多行的补间驱动。
+            let draw_rect = geom
+                .lang_rect
+                .translate(Vec2::new(0.0, (1.0 - lang_reveal) * 6.0));
+            let mut p = painter.clone();
+            p.multiply_opacity(lang_reveal);
+            let lr = egui::CornerRadius::same(10);
+            let lfill = if lang_open {
                 cp.card
             } else {
                 lerp(cp.card, cp.hover, ht * 0.45)
             };
-            let lborder = if open {
-                c_alpha(cp.a, 0.42)
+            let lborder = if lang_open {
+                c_alpha(cp.a, 0.44)
             } else {
                 lerp(with_alpha(cp.line_strong, 0.85), c_alpha(cp.a, 0.30), ht)
             };
-            // 悬浮在代码上的投影，避免胶囊与代码底色糊在一起。
             p.add(
                 egui::epaint::Shadow {
-                    offset: [0, 4],
-                    blur: 12,
+                    offset: [0, 5],
+                    blur: 14,
                     spread: 0,
                     color: if dark {
-                        Color32::from_rgba_unmultiplied(0, 0, 0, 110)
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 130)
                     } else {
-                        Color32::from_rgba_unmultiplied(28, 40, 90, 38)
+                        Color32::from_rgba_unmultiplied(28, 40, 90, 42)
                     },
                 }
                 .as_shape(draw_rect, 12.0),
             );
             p.rect_filled(draw_rect, lr, lfill);
             p.rect_stroke(draw_rect, lr, Stroke::new(1.0, lborder), StrokeKind::Inside);
-            if open {
+            if lang_open {
                 p.rect_stroke(
                     draw_rect.expand(3.0),
-                    egui::CornerRadius::same(ACT_R + 2),
+                    egui::CornerRadius::same(12),
                     Stroke::new(3.0, c_alpha(cp.a, 0.10)),
                     StrokeKind::Inside,
                 );
             } else if ht > 0.01 {
                 p.rect_stroke(
                     draw_rect.expand(2.0),
-                    egui::CornerRadius::same(ACT_R + 2),
+                    egui::CornerRadius::same(12),
                     Stroke::new(2.0, c_alpha(cp.a, 0.07 * ht)),
                     StrokeKind::Inside,
                 );
             }
             let mid_y = draw_rect.center().y;
             let lang_ic = Rect::from_min_size(
-                Pos2::new(draw_rect.left() + 6.0, mid_y - 11.0),
+                Pos2::new(draw_rect.left() + 5.0, mid_y - 11.0),
                 Vec2::splat(22.0),
             );
-            let ic_t = if open { 1.0 } else { ht };
+            let ic_t = if lang_open { 1.0 } else { ht };
             paint_lang_badge(
                 &ctx,
                 &p,
                 lang_ic,
                 &meta.id,
                 &meta.id,
-                chip_badge_style(cp.dark, open || ic_t > 0.5),
+                chip_badge_style(cp.dark, lang_open || ic_t > 0.5),
             );
             p.text(
                 Pos2::new(lang_ic.right() + 7.0, mid_y),
                 Align2::LEFT_CENTER,
                 &meta.name,
-                bold(12.0),
+                bold(11.5),
                 cp.ink,
             );
-            let chev_c = Pos2::new(draw_rect.right() - 9.0 - 6.5, mid_y);
+            let chev_c = Pos2::new(draw_rect.right() - 10.0 - 6.5, mid_y);
             let chev_rect = Rect::from_center_size(chev_c, Vec2::splat(13.0));
-            let chev_col = if open {
+            let chev_col = if lang_open {
                 cp.a
             } else {
                 lerp(cp.muted, cp.soft, ht)
             };
-            if open {
+            if lang_open {
                 let s = 13.0 / 24.0;
                 let o = Pos2::new(chev_c.x - 12.0 * s, chev_c.y - 12.0 * s);
                 let pt = |x: f32, y: f32| Pos2::new(o.x + x * s, o.y + y * s);
@@ -1343,21 +1544,41 @@ pub fn code_lang_corner(
                 paint_ic(&p, chev_rect, Ic::Chev, chev_col);
             }
         }
-        if probe.visible {
+        if lang_show {
             hover_tip(
                 ui,
-                probe.rect,
-                format!("切换代码块语言（当前：{}）", lang_meta(lang).name),
+                geom.lang_rect,
+                format!("切换代码块语言（当前：{}）", meta.name),
             );
         }
     }
 
-    trace_lang_button(probe.rect, st.lang_for == Some(idx), clicked);
-    if st.lang_for == Some(idx) {
-        picked = show_lang_popover(&ctx, theme, idx, lang, None, &mut st).lang;
+    trace_lang_button(geom.lang_rect, lang_open, lang_clicked);
+
+    let pop = show_popovers(
+        &ctx, theme, idx, lang, code, folded, &prefs, None, None, !folded, &mut st, actions,
+    );
+    if let Some(l) = pop.lang {
+        out.new_lang = Some(l);
+    }
+    if st.set_for == Some(idx) && prefs.show_toolbar {
+        st.set_anchor = geom.set_r;
     }
     save_pop(&ctx, &st);
-    picked
+
+    let mut header_rect = Rect::NOTHING;
+    if act_show || act_reveal > 0.01 {
+        header_rect = header_rect.union(geom.act_box);
+    }
+    if !folded && (lang_show || lang_reveal > 0.01) {
+        header_rect = header_rect.union(geom.lang_rect);
+    }
+    out.copied = copied;
+    out.fold_clicked = fold_clicked;
+    out.delete_clicked = delete_clicked;
+    out.header_rect = header_rect;
+    out.header_clicked = header_clicked;
+    out
 }
 
 const G_ACT_H: f32 = 27.0;
@@ -1384,7 +1605,28 @@ fn draw_group_act_btn(
     danger: bool,
     active: bool,
 ) -> bool {
-    let resp = ui.interact(rect, id, Sense::click());
+    draw_group_act_btn_at(
+        ui, p, pal, rect, rect, id, label, icon, success, danger, active,
+    )
+}
+
+/// 同 [`draw_group_act_btn`]，但允许交互矩形（`hit_rect`）与绘制矩形（`draw_rect`）分开：
+/// 独立代码块的操作悬浮盒在淡入/淡出时会整体位移，但点击命中仍留在原位，避免首帧移位导致漏点。
+#[allow(clippy::too_many_arguments)]
+fn draw_group_act_btn_at(
+    ui: &mut egui::Ui,
+    p: &egui::Painter,
+    pal: &CP,
+    hit_rect: Rect,
+    rect: Rect,
+    id: egui::Id,
+    label: Option<&str>,
+    icon: Ic,
+    success: bool,
+    danger: bool,
+    active: bool,
+) -> bool {
+    let resp = ui.interact(hit_rect, id, Sense::click());
     let ht = ui
         .ctx()
         .animate_bool_with_time(id.with("gh"), resp.hovered(), 0.16);

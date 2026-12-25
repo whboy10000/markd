@@ -16,7 +16,7 @@ use markd_ui_shared::{
 };
 
 use crate::code_ui::{
-    code_bar, code_lang_corner, code_lang_corner_probe, code_prefs, paint_code_gutter,
+    code_bar, code_block_overlay, code_float_probe, code_prefs, paint_code_gutter,
 };
 use crate::frames::{apply_code_scroll_style, code_inner_card, code_panel_shell};
 use crate::syntax::code_job_bg;
@@ -559,7 +559,11 @@ fn render_code_inner(
                             bar.header_rect
                         };
                         header_rect = bar_rect;
-                        ui.add_space(5.0);
+                        // 独立代码块打开功能栏时不再占顶部 44px（四个操作按钮已移到第一行右上角
+                        // 的悬浮盒）；只有代码组顶栏、或独立代码块收起功能栏的最小控制簇后才留 5px。
+                        if group.is_some() || !prefs.show_toolbar {
+                            ui.add_space(5.0);
+                        }
                         // 折叠预览：保留前 K 行（关闭预览或行数不足以裁切时走完整折叠）。
                         let keep_pref = prefs.fold_preview_lines.clamp(1, 50);
                         let keep = keep_pref.min(lines.saturating_sub(1)).max(1);
@@ -570,7 +574,7 @@ fn render_code_inner(
                                 let show_ln = prefs.show_line_numbers;
                                 let line_h = theme.code_line_height();
                                 let left_pad = if show_ln { 8.0 } else { 18.0 };
-                                code_inner_card(
+                                let preview_card = code_inner_card(
                                     ui,
                                     theme,
                                     egui::Margin {
@@ -611,13 +615,7 @@ fn render_code_inner(
                                         });
                                     },
                                 );
-                                let preview_rect = Rect::from_min_size(
-                                    Pos2::new(header_rect.left(), header_rect.bottom() + 5.0),
-                                    Vec2::new(
-                                        header_rect.width(),
-                                        7.0 + keep as f32 * line_h + 2.0,
-                                    ),
-                                );
+                                let preview_rect = preview_card.response.rect;
                                 let preview_resp = ui.interact(
                                     preview_rect,
                                     ui.make_persistent_id(("cb_preview_expand", idx)),
@@ -778,19 +776,40 @@ fn render_code_inner(
         env.actions.push(Action::SetLang(idx, l));
     }
     let shell_rect = r.response.rect;
-    let show_corner_lang = group.is_none() && lang_editable;
+    let show_float = group.is_none();
     // 折叠态没有代码正文：不要再在摘要条上覆盖一层可点击的正文命中区，
     // 否则它会抢走折叠摘要的点击（整条摘要点击展开会失效），也会让点击摘要被当成激活块。
     if folded || openness <= 0.0 {
-        if show_corner_lang
-            && let Some(l) = code_lang_corner(ui, theme, idx, lang, shell_rect, true)
-        {
-            env.actions.push(Action::SetLang(idx, l));
+        if show_float {
+            let overlay = code_block_overlay(
+                ui,
+                theme,
+                idx,
+                lang,
+                code,
+                folded,
+                shell_rect,
+                lang_editable,
+                env.actions,
+            );
+            if let Some(l) = overlay.new_lang {
+                env.actions.push(Action::SetLang(idx, l));
+            }
+            if overlay.copied {
+                env.ctx.copy_text(code.to_string());
+                env.actions.push(Action::Notify("复制成功".to_string()));
+            }
         }
         return r.response;
     }
+    // 独立代码块没有顶部功能栏时，正文命中区从代码卡片开始；代码组仍从顶栏下方开始。
+    let zone_top = if header_rect == Rect::NOTHING {
+        shell_rect.top() + 6.0
+    } else {
+        header_rect.bottom()
+    };
     let mut zone = Rect::from_min_max(
-        Pos2::new(shell_rect.left(), header_rect.bottom()),
+        Pos2::new(shell_rect.left(), zone_top),
         shell_rect.right_bottom(),
     );
     if let Some(bt) = bar_top {
@@ -805,11 +824,16 @@ fn render_code_inner(
         }),
         Sense::click(),
     );
-    // 右下角语言按钮的命中区要避开跨块拖选的「按下/延伸」：点语言按钮不能顺带锚出选区。
-    let corner_probe =
-        show_corner_lang.then(|| code_lang_corner_probe(ui, idx, lang, shell_rect, true));
-    let on_corner_lang =
-        |p: Pos2| corner_probe.is_some_and(|c| c.visible && c.rect.expand(2.0).contains(p));
+    // 悬浮操作盒 / 语言按钮的命中区要避开跨块拖选的「按下/延伸」：
+    // 点按钮不能顺带在代码里锚出选区。命中区只在控件可见时生效，默认隐藏时点击穿透到正文。
+    let float_probe = show_float
+        .then(|| code_float_probe(ui, idx, lang, lines, folded, shell_rect, lang_editable));
+    let on_float = |p: Pos2| {
+        float_probe.is_some_and(|f| {
+            (f.lang_visible && f.lang_rect.expand(2.0).contains(p))
+                || (f.act_visible && f.act_rect.expand(2.0).contains(p))
+        })
+    };
     if let Some((galley, origin, clip)) = &galley_at {
         let len = code.chars().count();
         let band = (zone.left(), zone.right());
@@ -836,7 +860,7 @@ fn render_code_inner(
         }
         let anchored_here = env.cross_sel.is_some_and(|(a, ..)| a == idx);
         let hit = |p: Pos2| {
-            if on_corner_lang(p) {
+            if on_float(p) {
                 return false;
             }
             let below_bar = bar_top.is_none_or(|bt| p.y <= bt + 0.5);
@@ -881,9 +905,26 @@ fn render_code_inner(
             env.actions.push(Action::Caret(idx, p - *origin));
         }
     }
-    // 最后绘制并注册交互：后注册 = 同层最上方，点语言按钮优先于正文的激活/选区。
-    if show_corner_lang && let Some(l) = code_lang_corner(ui, theme, idx, lang, shell_rect, true) {
-        env.actions.push(Action::SetLang(idx, l));
+    // 最后绘制并注册交互：后注册 = 同层最上方，点悬浮操作盒 / 语言按钮优先于正文的激活/选区。
+    if show_float {
+        let overlay = code_block_overlay(
+            ui,
+            theme,
+            idx,
+            lang,
+            code,
+            folded,
+            shell_rect,
+            lang_editable,
+            env.actions,
+        );
+        if let Some(l) = overlay.new_lang {
+            env.actions.push(Action::SetLang(idx, l));
+        }
+        if overlay.copied {
+            env.ctx.copy_text(code.to_string());
+            env.actions.push(Action::Notify("复制成功".to_string()));
+        }
     }
     content.union(r.response)
 }

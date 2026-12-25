@@ -1,5 +1,48 @@
 use super::*;
 
+/// 渲染一个独立代码块（最简 `RenderEnv`，无折叠 / 无换行），返回输出 shapes 与该帧 actions。
+fn render_simple_code_block_frame(
+    ctx: &egui::Context,
+    block: &Block,
+    events: Vec<egui::Event>,
+    actions: &mut Vec<Action>,
+) -> Vec<egui::epaint::ClippedShape> {
+    let theme = Theme::get(ThemeKind::Light);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
+    let mut images = ImageCache::new();
+    let outline: Vec<OutlineItem> = Vec::new();
+    let folded: HashSet<usize> = HashSet::new();
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        },
+        |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                let mut env = RenderEnv {
+                    theme: &theme,
+                    ctx,
+                    images: &mut images,
+                    base_dir: None,
+                    outline: &outline,
+                    actions,
+                    max_width: 700.0,
+                    cross_sel: None,
+                    folded: &folded,
+                    group_tab: 0,
+                    code_wrap: false,
+                    quote_first: true,
+                    quote_last: true,
+                };
+                let _ = render_block(ui, 0, block, &mut env, false);
+            });
+        },
+    );
+    out.textures_delta.clear();
+    out.shapes
+}
+
 /// 渲染一个代码块（含右上角复制按钮），确认控件树可正常构建、
 /// 且未点击时不会产生任何 action（避免误触发复制）。
 #[test]
@@ -139,139 +182,96 @@ fn folded_code_block_renders_collapsed() {
     );
 }
 
-/// 代码块右上角必须真的渲染出「折叠」按钮，且点击它会产生 FoldToggle。
-/// 这是「用户看不到折叠按钮」的直接回归：按钮文本「折叠」要出现在渲染输出里。
+/// 独立代码块右上角悬浮操作盒默认隐藏；鼠标移入右上角热区后才浮现
+/// 「复制 / 删除 / 折叠 / 设置」，真实点击「折叠」产生 FoldToggle。
 #[test]
 fn code_block_fold_button_clickable() {
-    let theme = Theme::get(ThemeKind::Light);
     let ctx = egui::Context::default();
-    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
     let block = Block::Code {
         lang: "rust".to_string(),
         code: "fn main() {}".to_string(),
         source: "```rust\nfn main() {}\n```".to_string().into(),
         quote: 0,
     };
-    let outline: Vec<OutlineItem> = Vec::new();
-    let folded: HashSet<usize> = HashSet::new();
-
-    // 第一帧：渲染代码块，从 shapes 里定位「折叠」按钮文本的中心。
-    let mut images = ImageCache::new();
     let mut actions: Vec<Action> = Vec::new();
+    let me = std::thread::current().id();
+    crate::render::CODE_ACT_TRACE
+        .lock()
+        .unwrap()
+        .retain(|e| e.2 != me);
+
+    // 第一帧（鼠标不在热区）：操作盒隐藏，正文里不应该出现操作按钮文字。
+    let shapes = render_simple_code_block_frame(&ctx, &block, vec![], &mut actions);
+    let visible_labels: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !visible_labels.iter().any(|t| t == "折叠"),
+        "鼠标不在右上角时不应显示悬浮操作盒：{visible_labels:?}"
+    );
+    let act_rect = crate::render::CODE_ACT_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.2 == me)
+        .map(|e| e.0)
+        .expect("代码块应记录悬浮操作盒矩形");
+
+    // 移入右上角热区并等淡入动画起来，再定位「折叠」按钮文本中心。
     let mut fold_pos = egui::Pos2::ZERO;
-    {
-        let mut out = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(screen),
-                ..Default::default()
-            },
-            |root| {
-                egui::CentralPanel::default().show(root, |ui| {
-                    let mut env = RenderEnv {
-                        theme: &theme,
-                        ctx: &ctx,
-                        images: &mut images,
-                        base_dir: None,
-                        outline: &outline,
-                        actions: &mut actions,
-                        max_width: 700.0,
-                        cross_sel: None,
-                        folded: &folded,
-                        group_tab: 0,
-                        code_wrap: false,
-                        quote_first: true,
-                        quote_last: true,
-                    };
-                    let _ = render_block(ui, 0, &block, &mut env, false);
-                });
-            },
-        );
-        for cs in &out.shapes {
+    let _ = render_simple_code_block_frame(
+        &ctx,
+        &block,
+        vec![egui::Event::PointerMoved(act_rect.center())],
+        &mut actions,
+    );
+    for _ in 0..3 {
+        let shapes = render_simple_code_block_frame(&ctx, &block, vec![], &mut actions);
+        for cs in &shapes {
             if let egui::Shape::Text(ts) = &cs.shape
                 && ts.galley.text() == "折叠"
             {
                 fold_pos = ts.pos + ts.galley.rect.center().to_vec2();
             }
         }
-        out.textures_delta.clear();
+        if fold_pos != egui::Pos2::ZERO {
+            break;
+        }
     }
-    assert!(fold_pos != egui::Pos2::ZERO, "代码块应渲染出「折叠」按钮");
+    assert!(
+        fold_pos != egui::Pos2::ZERO,
+        "悬浮操作盒应渲染出「折叠」按钮"
+    );
 
     // 按下 + 松开：真实点击这个按钮。
     actions.clear();
-    {
-        let mut out = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(screen),
-                events: vec![
-                    egui::Event::PointerMoved(fold_pos),
-                    egui::Event::PointerButton {
-                        pos: fold_pos,
-                        button: egui::PointerButton::Primary,
-                        pressed: true,
-                        modifiers: egui::Modifiers::default(),
-                    },
-                ],
-                ..Default::default()
-            },
-            |root| {
-                egui::CentralPanel::default().show(root, |ui| {
-                    let mut env = RenderEnv {
-                        theme: &theme,
-                        ctx: &ctx,
-                        images: &mut images,
-                        base_dir: None,
-                        outline: &outline,
-                        actions: &mut actions,
-                        max_width: 700.0,
-                        cross_sel: None,
-                        folded: &folded,
-                        group_tab: 0,
-                        code_wrap: false,
-                        quote_first: true,
-                        quote_last: true,
-                    };
-                    let _ = render_block(ui, 0, &block, &mut env, false);
-                });
-            },
-        );
-        out.textures_delta.clear();
-    }
-    {
-        let mut out = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(screen),
-                events: vec![egui::Event::PointerButton {
-                    pos: fold_pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::default(),
-                }],
-                ..Default::default()
-            },
-            |root| {
-                egui::CentralPanel::default().show(root, |ui| {
-                    let mut env = RenderEnv {
-                        theme: &theme,
-                        ctx: &ctx,
-                        images: &mut images,
-                        base_dir: None,
-                        outline: &outline,
-                        actions: &mut actions,
-                        max_width: 700.0,
-                        cross_sel: None,
-                        folded: &folded,
-                        group_tab: 0,
-                        code_wrap: false,
-                        quote_first: true,
-                        quote_last: true,
-                    };
-                    let _ = render_block(ui, 0, &block, &mut env, false);
-                });
-            },
-        );
-        out.textures_delta.clear();
-    }
+    let _ = render_simple_code_block_frame(
+        &ctx,
+        &block,
+        vec![egui::Event::PointerButton {
+            pos: fold_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        }],
+        &mut actions,
+    );
+    let _ = render_simple_code_block_frame(
+        &ctx,
+        &block,
+        vec![egui::Event::PointerButton {
+            pos: fold_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        }],
+        &mut actions,
+    );
     assert!(
         actions.iter().any(|a| matches!(a, Action::FoldToggle(0))),
         "点击「折叠」按钮应产生 FoldToggle: {actions:?}"

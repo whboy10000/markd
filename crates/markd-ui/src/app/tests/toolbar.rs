@@ -30,6 +30,10 @@ fn real_app_code_lang_combo_one_click() {
     // 从测试钩子里拿到语言下拉按钮的矩形与弹层 id。
     // 只取本测试线程写入的记录：COMBO_TRACE 是全局的，并行跑别的
     // 渲染测试时也会往里 push，取 last() 会偶尔拿到别人的矩形（偶发失败）。
+    // 等短代码语言按钮从右下角滑到第一行的 0.26s 动画结束，再取稳定坐标。
+    for _ in 0..20 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
     let me = std::thread::current().id();
     crate::render::CODE_LANG_TRACE.lock().unwrap().clear();
     run_real_frame(&ctx, &mut app, &mut frame, vec![]);
@@ -43,15 +47,21 @@ fn real_app_code_lang_combo_one_click() {
         .expect("代码块编辑态应渲染语言按钮");
     crate::render::CODE_LANG_TRACE.lock().unwrap().clear();
 
+    // 语言按钮默认隐藏在悬浮热区里：先把鼠标移到按钮上让悬浮控件出现（真实用户也是先看到再点击），
+    // 然后再做一次“按下 / 松开”的单击。
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(rect.center())],
+    );
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     // 单击一次语言下拉（按下/松开分两帧），弹层必须打开
     run_real_frame(
         &ctx,
         &mut app,
         &mut frame,
-        vec![
-            egui::Event::PointerMoved(rect.center()),
-            pointer_button(rect.center(), true),
-        ],
+        vec![pointer_button(rect.center(), true)],
     );
     run_real_frame(
         &ctx,
