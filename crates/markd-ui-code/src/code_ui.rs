@@ -1067,11 +1067,14 @@ fn code_float_geom(
     // 盒内左右各 4（1 边框 + 3 padding）；按钮间隔 1，分隔线占 1 + 左右 margin 2。
     let inner_w = copy_w + 1.0 + del_w + 1.0 + 5.0 + 1.0 + fold_w + 1.0 + FLOAT_SET_W;
     let act_w = inner_w + 8.0;
+    // 操作盒与单行时的语言按钮同高（30px）、同顶边（top 11）：
+    // 单行代码里两者并排时上下严格齐平；多行时操作盒也保持不动，
+    // 只有语言按钮向下滑动到右下角。
     let act_box = Rect::from_min_size(
-        Pos2::new(shell_rect.right() - 12.0 - act_w, shell_rect.top() + 9.0),
-        Vec2::new(act_w, FLOAT_ACT_H + 8.0),
+        Pos2::new(shell_rect.right() - 12.0 - act_w, shell_rect.top() + 11.0),
+        Vec2::new(act_w, CORNER_LANG_H),
     );
-    let btn_y = act_box.top() + 4.0;
+    let btn_y = act_box.top() + 1.0;
     let mut x = act_box.left() + 4.0;
     let copy_r = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::new(copy_w, FLOAT_ACT_H));
     x = copy_r.right() + 1.0;
@@ -1317,19 +1320,20 @@ pub fn code_block_overlay(
         let act_draw = geom.act_box.translate(Vec2::new(0.0, dy));
         let mut pf = painter.clone();
         pf.multiply_opacity(act_reveal);
-        let radius = egui::CornerRadius::same(12);
+        let radius = egui::CornerRadius::same(10);
+        // 阴影与语言按钮保持同一档（0,5 / blur 14），不再用过大投影把操作盒托出重影。
         pf.add(
             egui::epaint::Shadow {
-                offset: [0, 12],
-                blur: 28,
+                offset: [0, 5],
+                blur: 14,
                 spread: 0,
                 color: if dark {
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 180)
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 130)
                 } else {
-                    Color32::from_rgba_unmultiplied(40, 50, 100, 120)
+                    Color32::from_rgba_unmultiplied(28, 40, 90, 42)
                 },
             }
-            .as_shape(act_draw, 12.0),
+            .as_shape(act_draw, 10.0),
         );
         pf.rect_filled(
             act_draw,
@@ -4169,4 +4173,65 @@ pub fn paint_code_gutter(
         }
     }
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use markd_core::theme::ThemeKind;
+
+    /// 单行代码块编辑态：右上角四按钮操作盒必须与左侧语言按钮同顶边、同高、同中心，
+    /// 按钮完整落在操作盒内（不再比语言按钮高出一截）。
+    #[test]
+    fn short_code_act_box_aligns_with_corner_lang_button() {
+        let ctx = egui::Context::default();
+        let theme = Theme::get(ThemeKind::Light);
+        let shell = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(460.0, 54.0));
+        let mut last = None;
+        // 推进几帧让单行语言按钮的 short 动画收敛到并排位置。
+        for step in 0..12 {
+            let mut sampled = None;
+            let mut frame_out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                    time: Some(step as f64 * 0.1),
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        let p = ui.painter().clone();
+                        let g = code_float_geom(
+                            ui, &p, &theme, 7, "python", "ffff", false, true, shell,
+                        );
+                        sampled = Some((g.act_box, g.lang_rect, g.copy_r));
+                    });
+                },
+            );
+            frame_out.textures_delta.clear();
+            last = sampled;
+        }
+        let (act, lang, copy) = last.expect("应渲染出悬浮几何");
+        assert!(
+            (act.top() - lang.top()).abs() <= 0.01,
+            "操作盒应与语言按钮同顶边（操作盒 {:?}，语言 {:?}）",
+            act,
+            lang
+        );
+        assert!(
+            (act.height() - lang.height()).abs() <= 0.01,
+            "操作盒应与语言按钮同高（操作盒 {:.2}，语言 {:.2}）",
+            act.height(),
+            lang.height()
+        );
+        assert!(
+            (act.center().y - lang.center().y).abs() <= 0.01,
+            "操作盒应与语言按钮中心水平"
+        );
+        assert!(
+            copy.top() >= act.top() && copy.bottom() <= act.bottom(),
+            "复制按钮应完整落在操作盒内（按钮 {:?}，操作盒 {:?}）",
+            copy,
+            act
+        );
+    }
 }
