@@ -555,13 +555,20 @@ fn toc_panel(
 
     let (card, base_resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::hover());
     let painter = ui.painter().clone();
-    // 卡片：柔和圆角 + 主题色描边过渡；比纯 table-head 更轻盈。
-    let card_bg = theme.table_head;
+    // 卡片：以当前主题的正文底色为基底，叠一层很淡的品牌紫，
+    // 让目录和主题（浅色纸白 / 深色炭黑 + 紫色强调）融为一体，
+    // 不再使用中性灰 table-head 像另贴上去的一块面板。
+    let card_bg = if theme.kind.is_dark() {
+        theme.bg.lerp_to_gamma(toc_accent, 0.10)
+    } else {
+        theme.bg.lerp_to_gamma(toc_accent, 0.055)
+    };
+    let card_border = toc_accent.lerp_to_gamma(card_bg, 0.78);
     painter.rect(
         card,
         egui::CornerRadius::same(RADIUS),
         card_bg,
-        Stroke::new(1.0, theme.border),
+        Stroke::new(1.0, card_border),
         egui::StrokeKind::Inside,
     );
     // 顶部细主题装饰线，给目录卡片一点层次感。
@@ -607,9 +614,8 @@ fn toc_panel(
         0.14,
     );
     if head_hover > 0.01 {
-        let bg = theme
-            .accent
-            .lerp_to_gamma(card_bg, 0.93)
+        let bg = toc_accent
+            .lerp_to_gamma(card_bg, 0.92)
             .gamma_multiply(head_hover);
         painter.rect_filled(head_rect, egui::CornerRadius::same(10), bg);
     }
@@ -636,7 +642,7 @@ fn toc_panel(
     painter.rect_filled(
         badge,
         egui::CornerRadius::same(10),
-        toc_accent.lerp_to_gamma(theme.table_head, 0.88),
+        toc_accent.lerp_to_gamma(card_bg, 0.88),
     );
     painter.galley(
         Pos2::new(badge.left() + 8.0, badge.top()),
@@ -745,8 +751,7 @@ fn toc_panel(
                 ui.ctx()
                     .animate_bool_with_time(resp_id.with("hover"), resp.hovered(), 0.14);
             if hover_t > 0.01 {
-                let bg = theme
-                    .accent
+                let bg = toc_accent
                     .lerp_to_gamma(card_bg, 0.88)
                     .gamma_multiply(hover_t);
                 body_painter.rect_filled(row, egui::CornerRadius::same(9), bg);
@@ -857,8 +862,7 @@ fn toc_panel(
                             0.14,
                         );
                         if kt > 0.01 {
-                            let bg = theme
-                                .accent
+                            let bg = toc_accent
                                 .lerp_to_gamma(card_bg, 0.90)
                                 .gamma_multiply(kt * t);
                             body_painter.rect_filled(row, egui::CornerRadius::same(9), bg);

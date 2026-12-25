@@ -99,15 +99,21 @@ fn toc_matches_reference_style_and_limits_to_two_levels() {
     let (actions, shapes, card, _) = toc_frame(&ctx, &outline, 0.0, vec![]);
     assert!(actions.is_empty(), "未点击不应产生动作: {actions:?}");
 
-    // 全宽卡片、14px 圆角、table-head 底色、1px 边框。
+    // 全宽卡片、16px 圆角、主题底色叠淡品牌紫、紫色调描边。
     assert!(card.width() > 700.0, "目录卡片应铺满正文宽度: {card:?}");
+    let expected_bg = theme.bg.lerp_to_gamma(theme.brand_purple(), 0.055);
+    let expected_border = theme.brand_purple().lerp_to_gamma(expected_bg, 0.78);
     let panel = shapes.iter().find_map(|cs| match &cs.shape {
-        egui::Shape::Rect(r) if r.fill == theme.table_head && r.corner_radius.nw == 16 => Some(r),
+        egui::Shape::Rect(r) if r.fill == expected_bg && r.corner_radius.nw == 16 => Some(r),
         _ => None,
     });
-    let panel = panel.expect("目录应绘制圆角 16 的 table-head 卡片");
-    assert_eq!(panel.fill, theme.table_head);
-    assert_eq!(panel.stroke.color, theme.border);
+    let panel = panel.expect("目录应绘制圆角 16 的主题紫调卡片");
+    assert_eq!(panel.fill, expected_bg);
+    assert_ne!(
+        panel.fill, theme.table_head,
+        "目录卡片不应沿用中性灰 table-head，应与主题紫融合"
+    );
+    assert_eq!(panel.stroke.color, expected_border);
     assert_eq!(panel.stroke.width, 1.0);
     // 顶部装饰条与标题左侧竖条都用产品紫色，不能是默认偏蓝 accent。
     let purple_rects = shapes
