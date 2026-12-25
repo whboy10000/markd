@@ -15,6 +15,25 @@ fn top_text_center(shapes: &[egui::epaint::ClippedShape], name: &str) -> Option<
         .map(|t| t.pos + t.galley.rect.center().to_vec2())
 }
 
+/// 取当前线程最近一次记录的代码组语言按钮矩形（渲染态隐藏时也会记录几何）。
+fn group_lang_rect(
+    ctx: &egui::Context,
+    app: &mut MarkdApp,
+    frame: &mut eframe::Frame,
+) -> egui::Rect {
+    crate::render::CODE_LANG_TRACE.lock().unwrap().clear();
+    let _ = run_real_frame_ext(ctx, app, frame, vec![]);
+    let me = std::thread::current().id();
+    crate::render::CODE_LANG_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.3 == me)
+        .map(|e| e.0)
+        .expect("代码组应记录语言按钮几何")
+}
+
 /// 回归：在引用里插入代码块后，点代码块的功能栏下方留白/分隔线也要能开始写代码。
 /// 以前这类点击会被当成「点空白」，把光标甩到文档末尾，看起来像代码块不能编辑。
 #[test]
@@ -235,7 +254,8 @@ fn rendered_code_group_tab_switches_displayed_language() {
     }
     assert_eq!(app.editor.active, 0, "代码组应变成渲染态");
 
-    // 渲染态默认显示 Python（上次停留的标签），点 Java 切回。
+    // 渲染态默认显示 Python（上次停留的标签）；语言按钮在渲染态隐藏，
+    // 鼠标悬停右下角也不露出，只有点击代码组编辑区域进入编辑态后才出现。
     let has = |shapes: &[egui::epaint::ClippedShape], needle: &str| {
         shapes.iter().any(|cs| match &cs.shape {
             egui::Shape::Text(t) => t.galley.text().contains(needle),
@@ -244,14 +264,36 @@ fn rendered_code_group_tab_switches_displayed_language() {
     };
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(has(&shapes, "a = 1"), "渲染态应显示 python 代码");
-    // 渲染态右上角语言按钮显示当前语言 Python；点开后选 Java 分组芯片切回。
-    let lang_btn = text_center(&shapes, "Python").expect("渲染态右侧语言/分组按钮");
+    assert!(
+        text_center(&shapes, "Python").is_none(),
+        "渲染态默认不显示语言按钮"
+    );
+    let lang_r = group_lang_rect(&ctx, &mut app, &mut frame);
+    for ev in [vec![egui::Event::PointerMoved(lang_r.center())], vec![]] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        text_center(&shapes, "Python").is_none(),
+        "渲染态悬停右下角也不应显示语言按钮"
+    );
+    // 点击代码组编辑区域进入编辑态：右下角语言按钮出现，点它选 Java 分组芯片切回。
+    click_at(&ctx, &mut app, &mut frame, lang_r.center());
+    assert_eq!(app.editor.active, 1, "点击代码组编辑区域应进入编辑态");
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let lang_btn = text_center(&shapes, "Python").expect("进入编辑态后右下角应显示语言按钮");
     click_at(&ctx, &mut app, &mut frame, lang_btn);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let java = top_text_center(&shapes, "Java").expect("语言浮层里的 Java 分组芯片");
     click_at(&ctx, &mut app, &mut frame, java);
     assert_eq!(app.editor.group_tab(1), 0, "点分组芯片应切到 java");
-    assert_eq!(app.editor.active, 0, "切换分组不应进入编辑态");
+    // 点回段落让代码组进入渲染态，应显示 Java 代码。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let para = text_center(&shapes, "段落").expect("段落");
+    click_at(&ctx, &mut app, &mut frame, para);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(has(&shapes, "int a = 1;"), "渲染态应显示 java 代码");
 }
@@ -311,8 +353,16 @@ fn code_group_duplicate_labels_and_shared_language_popover() {
         find(&shapes, "Python").is_none(),
         "Python 不再占用左上角标签"
     );
-    // 点右上角语言按钮：浮层顶部出现分组芯片，重复语言名带序号。
-    let lang_btn = text_center(&shapes, "Java").expect("右上角语言/分组按钮");
+    assert!(
+        text_center(&shapes, "Java").is_none(),
+        "渲染态不应显示右下角语言按钮"
+    );
+    // 点击代码组编辑区域进入编辑态后，右下角语言按钮才出现；点开浮层顶部出现分组芯片。
+    let lang_r = group_lang_rect(&ctx, &mut app, &mut frame);
+    click(&ctx, &mut app, &mut frame, lang_r.center());
+    assert_eq!(app.editor.active, gidx, "点击编辑区域应进入编辑态");
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let lang_btn = text_center(&shapes, "Java").expect("编辑态右下角语言/分组按钮");
     click(&ctx, &mut app, &mut frame, lang_btn);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(
@@ -337,7 +387,7 @@ fn code_group_duplicate_labels_and_shared_language_popover() {
     // 点 Java 2 分组芯片：切到第二个分组，并关闭语言浮层。
     let second = top_text_center(&shapes, "Java 2").expect("Java 2 分组芯片");
     click(&ctx, &mut app, &mut frame, second);
-    assert_eq!(app.editor.active, 0, "切换分组不应进入编辑态");
+    assert_eq!(app.editor.active, gidx, "编辑态切换分组应保持编辑态");
     assert_eq!(app.editor.group_tab(gidx), 1, "应切到第二个分组");
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(!has(&shapes, "搜索语言"), "切换分组后应关闭语言浮层");
@@ -385,7 +435,9 @@ fn code_group_copy_fold_and_delete_buttons() {
 
     let find = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
         shapes.iter().find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos),
+            egui::Shape::Text(t) if t.galley.text() == name => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
             _ => None,
         })
     };
@@ -402,56 +454,91 @@ fn code_group_copy_fold_and_delete_buttons() {
                 run_real_frame(ctx, app, frame, vec![]);
             }
         };
+    // 右上角操作盒默认隐藏；把鼠标移入第一行右上角热区后四个按钮才浮现。
+    let hover_act = |ctx: &egui::Context,
+                     app: &mut MarkdApp,
+                     frame: &mut eframe::Frame|
+     -> Vec<egui::epaint::ClippedShape> {
+        let me = std::thread::current().id();
+        crate::render::CODE_ACT_TRACE
+            .lock()
+            .unwrap()
+            .retain(|e| e.2 != me);
+        let _ = run_real_frame_ext(ctx, app, frame, vec![]);
+        let act = crate::render::CODE_ACT_TRACE
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|e| e.2 == me)
+            .map(|e| e.0)
+            .expect("代码组应记录悬浮操作盒矩形");
+        run_real_frame(
+            ctx,
+            app,
+            frame,
+            vec![egui::Event::PointerMoved(act.center())],
+        );
+        for _ in 0..3 {
+            run_real_frame(ctx, app, frame, vec![]);
+        }
+        let (shapes, _) = run_real_frame_ext(ctx, app, frame, vec![]);
+        shapes
+    };
 
     // 1) 复制：编辑态点「复制」，剪贴板只拿到当前标签（java）的代码。
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let copy = find(&shapes, "复制").expect("编辑态应有复制按钮");
-    let p = copy + egui::vec2(5.0, 5.0);
     run_real_frame(
         &ctx,
         &mut app,
         &mut frame,
-        vec![egui::Event::PointerMoved(p)],
+        vec![egui::Event::PointerMoved(copy)],
     );
-    run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(p, true)]);
-    let (_, copied) =
-        run_real_frame_ext(&ctx, &mut app, &mut frame, vec![pointer_button(p, false)]);
+    run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(copy, true)]);
+    let (_, copied) = run_real_frame_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(copy, false)],
+    );
     for _ in 0..2 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
     assert_eq!(copied, "int a = 1;", "复制应只复制当前标签的代码");
 
-    // 2) 折叠：点「折叠」后块进入折叠态，按钮变成「展开」；再点展开恢复。
+    // 2) 折叠：点「折叠」后块进入折叠态；折叠摘要可点击展开，操作盒也能悬停呼出「展开」。
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let fold = find(&shapes, "折叠").expect("应有折叠按钮");
-    click(&ctx, &mut app, &mut frame, fold + egui::vec2(5.0, 5.0));
+    click(&ctx, &mut app, &mut frame, fold);
     assert!(app.editor.folded.contains(&1), "折叠状态应记录在代码组上");
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert!(find(&shapes, "已折叠").is_some() || find(&shapes, "展开").is_some());
-    let unfold = find(&shapes, "展开").expect("折叠后应显示展开按钮");
-    click(&ctx, &mut app, &mut frame, unfold + egui::vec2(5.0, 5.0));
+    assert!(find(&shapes, "已折叠").is_some());
+    // 折叠摘要整条可点展开。
+    let unfold = text_center(&shapes, "展开").expect("折叠后摘要应有「展开」");
+    click(&ctx, &mut app, &mut frame, unfold);
     assert!(!app.editor.folded.contains(&1), "展开后应移除折叠状态");
 
-    // 3) 删除：先取消，再确认删除。
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    // 3) 删除：渲染态操作盒默认隐藏，先悬停第一行右上角呼出按钮。
+    let shapes = hover_act(&ctx, &mut app, &mut frame);
     let del = find(&shapes, "删除").expect("应有删除按钮");
-    click(&ctx, &mut app, &mut frame, del + egui::vec2(5.0, 5.0));
+    click(&ctx, &mut app, &mut frame, del);
     assert_eq!(app.code_delete_confirm, Some(1), "应弹出删除确认");
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let cancel = find(&shapes, "取消").expect("确认窗应有取消");
-    click(&ctx, &mut app, &mut frame, cancel + egui::vec2(3.0, 3.0));
+    click(&ctx, &mut app, &mut frame, cancel);
     assert_eq!(app.code_delete_confirm, None);
     assert!(
         matches!(app.doc.blocks[1], crate::ast::Block::CodeGroup { .. }),
         "取消后代码组应保留"
     );
 
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let shapes = hover_act(&ctx, &mut app, &mut frame);
     let del = find(&shapes, "删除").expect("删除按钮");
-    click(&ctx, &mut app, &mut frame, del + egui::vec2(5.0, 5.0));
+    click(&ctx, &mut app, &mut frame, del);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let confirm = find(&shapes, "确定删除").expect("确认按钮");
-    click(&ctx, &mut app, &mut frame, confirm + egui::vec2(3.0, 3.0));
+    click(&ctx, &mut app, &mut frame, confirm);
     assert_eq!(
         app.doc.blocks.len(),
         1,
@@ -491,10 +578,21 @@ fn code_group_language_combo_changes_active_tab() {
     }
     assert_eq!(app.editor.active, 0);
 
-    // 代码组的激活标签同时是语言入口：点击激活标签打开与代码块共用的语言浮层。
-    // 直接用绘制形状定位标签并检查浮层文案，避免并行测试共享 CODE_LANG_TRACE 互相清空。
+    // 渲染态不显示语言按钮；点击代码组编辑区域进入编辑态后才出现右下角语言按钮。
+    let lang_r = group_lang_rect(&ctx, &mut app, &mut frame);
+    for ev in [
+        vec![egui::Event::PointerMoved(lang_r.center())],
+        vec![pointer_button(lang_r.center(), true)],
+        vec![pointer_button(lang_r.center(), false)],
+    ] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(app.editor.active, 1, "点击编辑区域应进入编辑态");
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let tab = text_center(&shapes, "Java").expect("渲染态代码组应有激活标签（语言按钮）");
+    let tab = text_center(&shapes, "Java").expect("编辑态代码组应有语言按钮");
     for ev in [
         vec![egui::Event::PointerMoved(tab)],
         vec![pointer_button(tab, true)],
@@ -738,8 +836,12 @@ fn code_group_add_and_remove_tabs() {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
     assert_eq!(app.editor.active, 0);
+    // 渲染态语言按钮隐藏；点击代码组编辑区域回到编辑态后再右键语言按钮增删分组。
+    let lang_r = group_lang_rect(&ctx, &mut app, &mut frame);
+    click(&ctx, &mut app, &mut frame, lang_r.center());
+    assert_eq!(app.editor.active, 1, "点击编辑区域应回到编辑态");
     let shapes = open_group_menu(&ctx, &mut app, &mut frame);
-    let add = find_full(&shapes, "增加一组").expect("渲染态增加一组");
+    let add = find_full(&shapes, "增加一组").expect("编辑态增加一组");
     click(&ctx, &mut app, &mut frame, add);
     assert_eq!(tabs(&app).len(), 3, "渲染态也应能新增标签");
     assert_eq!(app.editor.active, 1, "新增后应进入编辑");

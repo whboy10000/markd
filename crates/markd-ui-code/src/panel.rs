@@ -16,7 +16,8 @@ use markd_ui_shared::{
 };
 
 use crate::code_ui::{
-    code_bar, code_block_overlay, code_float_probe, code_prefs, paint_code_gutter,
+    code_bar, code_block_overlay, code_float_probe, code_group_overlay, code_prefs,
+    paint_code_gutter,
 };
 use crate::frames::{CODE_CARD_PAD_Y, apply_code_scroll_style, code_inner_card, code_panel_shell};
 use crate::syntax::code_job_bg;
@@ -528,28 +529,35 @@ fn render_code_inner(
                     ui.make_persistent_id(("code_shell_hover", idx)),
                     prefs.shadow_scale,
                     |ui| {
+                        // 功能栏开启时，代码块与代码组都不再占顶部 44px：复制 / 删除 / 折叠 /
+                        // 设置收进第一行右上角的悬浮盒，语言按钮落在右下角；只有收起功能栏时
+                        // 才保留最小控制簇并给它留 5px。
                         let bar_rect = if let Some((items, active)) = group {
-                            let bar = crate::code_ui::code_group_bar(
-                                ui,
-                                theme,
-                                idx,
-                                items,
-                                active,
-                                code,
-                                folded,
-                                lang_editable,
-                                env.actions,
-                            );
-                            copied |= bar.copied;
-                            if let Some(l) = bar.new_lang {
-                                new_lang = Some(l);
+                            if !prefs.show_toolbar {
+                                let bar = crate::code_ui::code_group_bar(
+                                    ui,
+                                    theme,
+                                    idx,
+                                    items,
+                                    active,
+                                    code,
+                                    folded,
+                                    lang_editable,
+                                    env.actions,
+                                );
+                                copied |= bar.copied;
+                                if let Some(l) = bar.new_lang {
+                                    new_lang = Some(l);
+                                }
+                                if let Some(t) = bar.switch_tab {
+                                    switch_tab = Some(t);
+                                }
+                                add_tab |= bar.add_tab;
+                                remove_tab |= bar.remove_tab;
+                                bar.header_rect
+                            } else {
+                                Rect::NOTHING
                             }
-                            if let Some(t) = bar.switch_tab {
-                                switch_tab = Some(t);
-                            }
-                            add_tab |= bar.add_tab;
-                            remove_tab |= bar.remove_tab;
-                            bar.header_rect
                         } else {
                             let bar = code_bar(ui, theme, idx, lang, code, folded, env.actions);
                             copied |= bar.copied;
@@ -559,9 +567,7 @@ fn render_code_inner(
                             bar.header_rect
                         };
                         header_rect = bar_rect;
-                        // 独立代码块打开功能栏时不再占顶部 44px（四个操作按钮已移到第一行右上角
-                        // 的悬浮盒）；只有代码组顶栏、或独立代码块收起功能栏的最小控制簇后才留 5px。
-                        if group.is_some() || !prefs.show_toolbar {
+                        if !prefs.show_toolbar {
                             ui.add_space(5.0);
                         }
                         // 折叠预览：保留前 K 行（关闭预览或行数不足以裁切时走完整折叠）。
@@ -769,66 +775,44 @@ fn render_code_inner(
         if remove_tab {
             env.actions.push(Action::CodeGroupRemoveTab(idx));
         }
-        if let Some(l) = new_lang {
+        if let Some(l) = new_lang.clone() {
             env.actions.push(Action::CodeGroupLang(idx, l));
         }
-    } else if let Some(l) = new_lang {
+    } else if let Some(l) = new_lang.clone() {
         env.actions.push(Action::SetLang(idx, l));
     }
     let shell_rect = r.response.rect;
-    let show_float = group.is_none();
     // 折叠态没有代码正文：不要再在摘要条上覆盖一层可点击的正文命中区，
     // 否则它会抢走折叠摘要的点击（整条摘要点击展开会失效），也会让点击摘要被当成激活块。
-    if folded || openness <= 0.0 {
-        if show_float {
-            let overlay = code_block_overlay(
-                ui,
-                theme,
-                idx,
-                lang,
-                code,
-                folded,
-                shell_rect,
-                lang_editable,
-                false,
-                env.actions,
-            );
-            if let Some(l) = overlay.new_lang {
-                env.actions.push(Action::SetLang(idx, l));
-            }
-            if overlay.copied {
-                env.ctx.copy_text(code.to_string());
-                env.actions.push(Action::Notify("复制成功".to_string()));
-            }
-        }
-        return r.response;
-    }
-    // 独立代码块没有顶部功能栏时，正文命中区从代码卡片开始；代码组仍从顶栏下方开始。
-    let zone_top = if header_rect == Rect::NOTHING {
-        shell_rect.top() + 6.0
-    } else {
-        header_rect.bottom()
-    };
-    let mut zone = Rect::from_min_max(
-        Pos2::new(shell_rect.left(), zone_top),
-        shell_rect.right_bottom(),
-    );
-    if let Some(bt) = bar_top {
-        zone.max.y = zone.max.y.min(bt);
-    }
-    let content = ui.interact(
-        zone,
-        ui.scope_id().with(if group.is_some() {
-            ("code_group_click", idx)
+    let folded_now = folded || openness <= 0.0;
+    let mut content: Option<egui::Response> = None;
+    if !folded_now {
+        // 正文命中区从代码卡片开始（代码块与代码组都已去掉顶部功能栏）。
+        let zone_top = if header_rect == Rect::NOTHING {
+            shell_rect.top() + 6.0
         } else {
-            ("code_click", idx)
-        }),
-        Sense::click(),
-    );
-    // 悬浮操作盒 / 语言按钮的命中区要避开跨块拖选的「按下/延伸」：
-    // 点按钮不能顺带在代码里锚出选区。命中区只在控件可见时生效，默认隐藏时点击穿透到正文。
-    let float_probe = show_float.then(|| {
-        code_float_probe(
+            header_rect.bottom()
+        };
+        let mut zone = Rect::from_min_max(
+            Pos2::new(shell_rect.left(), zone_top),
+            shell_rect.right_bottom(),
+        );
+        if let Some(bt) = bar_top {
+            zone.max.y = zone.max.y.min(bt);
+        }
+        let c = ui.interact(
+            zone,
+            ui.scope_id().with(if group.is_some() {
+                ("code_group_click", idx)
+            } else {
+                ("code_click", idx)
+            }),
+            Sense::click(),
+        );
+        // 悬浮操作盒 / 语言按钮的命中区要避开跨块拖选的「按下/延伸」：
+        // 点按钮不能顺带在代码里锚出选区。命中区只在控件可见时生效，默认隐藏时点击穿透到正文。
+        // 代码组语言按钮只在进入编辑区域后显示，渲染态悬停右下角不会露出。
+        let float_probe = code_float_probe(
             ui,
             theme,
             idx,
@@ -838,88 +822,103 @@ fn render_code_inner(
             shell_rect,
             lang_editable,
             false,
-        )
-    });
-    let on_float = |p: Pos2| {
-        float_probe.is_some_and(|f| {
-            (f.lang_visible && f.lang_rect.expand(2.0).contains(p))
-                || (f.act_visible && f.act_rect.expand(2.0).contains(p))
-        })
-    };
-    if let Some((galley, origin, clip)) = &galley_at {
-        let len = code.chars().count();
-        let band = (zone.left(), zone.right());
-        if let Some((s0, e0)) = cross_sel_chars(env.cross_sel, idx, len) {
-            let shapes = selection_shapes(
-                galley,
-                *origin,
-                (s0, e0),
-                selection_overlay(theme),
-                Some(band),
-            );
-            if !shapes.is_empty() {
-                match clip {
-                    Some(clip) => {
-                        ui.painter()
-                            .with_clip_rect(*clip)
-                            .add(egui::Shape::Vec(shapes));
-                    }
-                    None => {
-                        ui.painter().add(egui::Shape::Vec(shapes));
+            group.is_some(),
+        );
+        let on_float = |p: Pos2| {
+            (float_probe.lang_visible && float_probe.lang_rect.expand(2.0).contains(p))
+                || (float_probe.act_visible && float_probe.act_rect.expand(2.0).contains(p))
+        };
+        if let Some((galley, origin, clip)) = &galley_at {
+            let len = code.chars().count();
+            let band = (zone.left(), zone.right());
+            if let Some((s0, e0)) = cross_sel_chars(env.cross_sel, idx, len) {
+                let shapes = selection_shapes(
+                    galley,
+                    *origin,
+                    (s0, e0),
+                    selection_overlay(theme),
+                    Some(band),
+                );
+                if !shapes.is_empty() {
+                    match clip {
+                        Some(clip) => {
+                            ui.painter()
+                                .with_clip_rect(*clip)
+                                .add(egui::Shape::Vec(shapes));
+                        }
+                        None => {
+                            ui.painter().add(egui::Shape::Vec(shapes));
+                        }
                     }
                 }
             }
-        }
-        let anchored_here = env.cross_sel.is_some_and(|(a, ..)| a == idx);
-        let hit = |p: Pos2| {
-            if on_float(p) {
-                return false;
-            }
-            let below_bar = bar_top.is_none_or(|bt| p.y <= bt + 0.5);
-            let in_band = p.x >= band.0
-                && p.x <= band.1
-                && p.y >= zone.top() - 2.0
-                && p.y <= zone.bottom() + 2.0;
-            in_band || (anchored_here && below_bar && r.response.rect.contains(p))
-        };
-        let char_at = |p: Pos2| galley.cursor_from_pos(p - *origin).index.0.min(len);
-        let pressed_now = env
-            .ctx
-            .input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
-        if pressed_now {
-            if let Some(p) = env
+            let anchored_here = env.cross_sel.is_some_and(|(a, ..)| a == idx);
+            let hit = |p: Pos2| {
+                if on_float(p) {
+                    return false;
+                }
+                let below_bar = bar_top.is_none_or(|bt| p.y <= bt + 0.5);
+                let in_band = p.x >= band.0
+                    && p.x <= band.1
+                    && p.y >= zone.top() - 2.0
+                    && p.y <= zone.bottom() + 2.0;
+                in_band || (anchored_here && below_bar && r.response.rect.contains(p))
+            };
+            let char_at = |p: Pos2| galley.cursor_from_pos(p - *origin).index.0.min(len);
+            let pressed_now = env
                 .ctx
-                .input(|i| i.pointer.press_origin())
-                .filter(|p| pointer_on_ui_layer(ui, *p))
-                .filter(|p| hit(*p))
+                .input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
+            if pressed_now {
+                if let Some(p) = env
+                    .ctx
+                    .input(|i| i.pointer.press_origin())
+                    .filter(|p| pointer_on_ui_layer(ui, *p))
+                    .filter(|p| hit(*p))
+                {
+                    let (cell, caret) = press_cells(galley, p - *origin);
+                    env.actions.push(Action::PressCell(idx, cell, caret));
+                    env.actions.push(Action::CrossDrag(idx, caret, true));
+                }
+            } else if anchored_here
+                && env.ctx.input(|i| i.pointer.primary_down())
+                && let Some(q) = env
+                    .ctx
+                    .input(|i| i.pointer.interact_pos())
+                    .filter(|q| pointer_on_ui_layer(ui, *q))
+                    .filter(|q| hit(*q))
             {
-                let (cell, caret) = press_cells(galley, p - *origin);
-                env.actions.push(Action::PressCell(idx, cell, caret));
-                env.actions.push(Action::CrossDrag(idx, caret, true));
+                env.actions.push(Action::CrossDrag(idx, char_at(q), false));
             }
-        } else if anchored_here
-            && env.ctx.input(|i| i.pointer.primary_down())
-            && let Some(q) = env
-                .ctx
-                .input(|i| i.pointer.interact_pos())
-                .filter(|q| pointer_on_ui_layer(ui, *q))
-                .filter(|q| hit(*q))
-        {
-            env.actions.push(Action::CrossDrag(idx, char_at(q), false));
+            if c.clicked()
+                && !folded
+                && let Some(p) = env
+                    .ctx
+                    .input(|i| i.pointer.interact_pos())
+                    .filter(|p| hit(*p))
+            {
+                env.actions.push(Action::Caret(idx, p - *origin));
+            }
         }
-        if content.clicked()
-            && !folded
-            && let Some(p) = env
-                .ctx
-                .input(|i| i.pointer.interact_pos())
-                .filter(|p| hit(*p))
-        {
-            env.actions.push(Action::Caret(idx, p - *origin));
-        }
+        content = Some(c);
     }
     // 最后绘制并注册交互：后注册 = 同层最上方，点悬浮操作盒 / 语言按钮优先于正文的激活/选区。
-    if show_float {
-        let overlay = code_block_overlay(
+    // 渲染态没有进入编辑区域，代码组的语言按钮保持隐藏（`engaged=false`）。
+    let overlay = if let Some((items, active)) = group {
+        code_group_overlay(
+            ui,
+            theme,
+            idx,
+            items,
+            active,
+            code,
+            folded,
+            shell_rect,
+            lang_editable,
+            false,
+            env.actions,
+        )
+    } else {
+        code_block_overlay(
             ui,
             theme,
             idx,
@@ -930,14 +929,40 @@ fn render_code_inner(
             lang_editable,
             false,
             env.actions,
-        );
-        if let Some(l) = overlay.new_lang {
-            env.actions.push(Action::SetLang(idx, l));
-        }
-        if overlay.copied {
-            env.ctx.copy_text(code.to_string());
-            env.actions.push(Action::Notify("复制成功".to_string()));
-        }
+        )
+    };
+    if let Some(t) = overlay.switch_tab {
+        switch_tab = Some(t);
     }
-    content.union(r.response)
+    add_tab |= overlay.add_tab;
+    remove_tab |= overlay.remove_tab;
+    if let Some(l) = overlay.new_lang {
+        new_lang = Some(l);
+    }
+    copied |= overlay.copied;
+
+    if copied {
+        env.ctx.copy_text(code.to_string());
+        env.actions.push(Action::Notify("复制成功".to_string()));
+    }
+    if group.is_some() {
+        if let Some(t) = switch_tab {
+            env.actions.push(Action::CodeGroupTab(idx, t));
+        }
+        if add_tab {
+            env.actions.push(Action::CodeGroupAddTab(idx));
+        }
+        if remove_tab {
+            env.actions.push(Action::CodeGroupRemoveTab(idx));
+        }
+        if let Some(l) = new_lang.clone() {
+            env.actions.push(Action::CodeGroupLang(idx, l));
+        }
+    } else if let Some(l) = new_lang.clone() {
+        env.actions.push(Action::SetLang(idx, l));
+    }
+    match content {
+        Some(c) => c.union(r.response),
+        None => r.response,
+    }
 }

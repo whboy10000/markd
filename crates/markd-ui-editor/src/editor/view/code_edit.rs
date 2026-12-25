@@ -573,36 +573,41 @@ where
                         ui.make_persistent_id(("code_shell_hover", idx)),
                         shadow_scale,
                         |ui| {
-                            let bar = render::code_group_bar(
-                                ui, theme, idx, items, tab, active_buf, false, true, actions,
-                            );
-                            header_rect = bar.header_rect;
-                            header_bar_clicked |= bar.header_clicked;
-                            if bar.copied {
-                                copied = true;
-                            }
-                            if bar.fold_clicked {
-                                // 折叠的是活动块：把它让给相邻块，立即退出编辑态看到折叠效果。
-                                new_active = Some(if idx + 1 < block_count {
-                                    idx + 1
-                                } else {
-                                    idx.saturating_sub(1)
-                                });
-                            }
-                            if bar.delete_clicked {
-                                new_active = Some(idx);
-                            }
-                            if let Some(t) = bar.switch_tab {
-                                group_tab_switch = Some(t);
-                            }
-                            if let Some(l) = bar.new_lang {
-                                group_lang_change = Some(l);
-                            }
-                            if bar.add_tab {
-                                group_add_tab = true;
-                            }
-                            if bar.remove_tab {
-                                group_remove_tab = true;
+                            // 与独立代码块一致：功能栏开启时不再占顶部 44px 顶栏，
+                            // 四个操作按钮移到第一行右上角的悬浮盒、语言按钮落在右下角；
+                            // 只有收起功能栏时才保留最小控制簇。
+                            if !show_toolbar {
+                                let bar = render::code_group_bar(
+                                    ui, theme, idx, items, tab, active_buf, false, true, actions,
+                                );
+                                header_rect = bar.header_rect;
+                                header_bar_clicked |= bar.header_clicked;
+                                if bar.copied {
+                                    copied = true;
+                                }
+                                if bar.fold_clicked {
+                                    // 折叠的是活动块：把它让给相邻块，立即退出编辑态看到折叠效果。
+                                    new_active = Some(if idx + 1 < block_count {
+                                        idx + 1
+                                    } else {
+                                        idx.saturating_sub(1)
+                                    });
+                                }
+                                if bar.delete_clicked {
+                                    new_active = Some(idx);
+                                }
+                                if let Some(t) = bar.switch_tab {
+                                    group_tab_switch = Some(t);
+                                }
+                                if let Some(l) = bar.new_lang {
+                                    group_lang_change = Some(l);
+                                }
+                                if bar.add_tab {
+                                    group_add_tab = true;
+                                }
+                                if bar.remove_tab {
+                                    group_remove_tab = true;
+                                }
                             }
                             let te = build_code_te(
                                 active_buf,
@@ -618,7 +623,9 @@ where
                             );
                             let prefs = render::code_prefs(ctx);
                             let marks = prefs.marks.get(&idx).cloned().unwrap_or_default();
-                            ui.add_space(5.0);
+                            if !show_toolbar {
+                                ui.add_space(5.0);
+                            }
                             let mut te_out: Option<egui::text_edit::TextEditOutput> = None;
                             let left_pad = if show_ln { 8 } else { 18 };
                             let card = render::code_inner_card(
@@ -708,6 +715,52 @@ where
             fr
         });
         let fr = hr.inner;
+        // 代码组悬浮层：第一行右上角操作盒（悬停浮现）+ 右下角语言/分组按钮
+        // （仅在代码组处于编辑态时显示）。点击/右键/切组与代码块共用同一套浮层。
+        let overlay = render::code_group_overlay(
+            ui,
+            theme,
+            idx,
+            items,
+            tab,
+            active_buf,
+            false,
+            fr.response.rect,
+            true,
+            true,
+            actions,
+        );
+        header_bar_clicked |= overlay.header_clicked;
+        header_rect = header_rect.union(overlay.header_rect);
+        if overlay.copied {
+            copied = true;
+        }
+        if overlay.fold_clicked {
+            new_active = Some(if idx + 1 < block_count {
+                idx + 1
+            } else {
+                idx.saturating_sub(1)
+            });
+        }
+        if overlay.delete_clicked {
+            new_active = Some(idx);
+        }
+        if let Some(t) = overlay.switch_tab {
+            group_tab_switch = Some(t);
+        }
+        if let Some(l) = overlay.new_lang {
+            group_lang_change = Some(l);
+        }
+        if overlay.add_tab {
+            group_add_tab = true;
+        }
+        if overlay.remove_tab {
+            group_remove_tab = true;
+        }
+        let float_lang_visible = overlay.lang_visible;
+        let float_lang_rect = overlay.lang_rect;
+        let float_act_visible = overlay.act_visible;
+        let float_act_rect = overlay.act_rect;
         if copied {
             let html = crate::export::source_html(&active_buf);
             crate::clipboard::copy_rich(ctx, &active_buf, &html);
@@ -726,6 +779,9 @@ where
             && ui.input(|i| i.pointer.primary_clicked())
             && code_row.rect.contains(p)
             && !te_rect.contains(p)
+            // 点在悬浮操作盒 / 语言按钮上（哪怕浮层刚收起）也不能把焦点/光标塞回正文。
+            && !(float_lang_visible && float_lang_rect.expand(2.0).contains(p))
+            && !(float_act_visible && float_act_rect.expand(2.0).contains(p))
             && !(header_rect.contains(p) && (header_clicked || popup_open))
             // 与代码块一致：非换行时的横向滚动条不属于编辑区。
             && !code_scroll.is_some_and(|(_, bar)| bar.is_some_and(|bt| p.y >= bt))

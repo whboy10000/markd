@@ -973,6 +973,12 @@ pub struct CodeOverlayOut {
     pub lang_visible: bool,
     pub act_rect: Rect,
     pub act_visible: bool,
+    /// 代码组：语言浮层顶部点分组芯片切组。
+    pub switch_tab: Option<usize>,
+    /// 代码组：右键语言按钮选择「增加一组」。
+    pub add_tab: bool,
+    /// 代码组：右键语言按钮选择「删除当前组」。
+    pub remove_tab: bool,
 }
 
 impl Default for CodeOverlayOut {
@@ -988,6 +994,9 @@ impl Default for CodeOverlayOut {
             lang_visible: false,
             act_rect: Rect::NOTHING,
             act_visible: false,
+            switch_tab: None,
+            add_tab: false,
+            remove_tab: false,
         }
     }
 }
@@ -1170,6 +1179,7 @@ fn code_float_visibility(
     g: &CodeFloatGeom,
     editable_lang: bool,
     engaged: bool,
+    lang_requires_engaged: bool,
 ) -> (bool, bool) {
     let pointer = ctx.input(|i| i.pointer.hover_pos());
     let in_act = pointer.is_some_and(|p| g.act_hot.contains(p));
@@ -1182,7 +1192,7 @@ fn code_float_visibility(
     let in_lang = pointer.is_some_and(|p| g.lang_hot.contains(p));
     // 点击进入代码编辑区域后（`engaged`）语言按钮保持显示，不再要求鼠标停在右下角；
     // 单行代码的语言按钮与操作盒并排，进入编辑态时两者一起露出。
-    if g.short {
+    let (act_show, mut lang_show) = if g.short {
         let both = in_act || in_lang || lang_open || engaged;
         (g.show_toolbar && both, both)
     } else {
@@ -1190,7 +1200,12 @@ fn code_float_visibility(
             g.show_toolbar && in_act,
             editable_lang && (in_lang || lang_open || engaged),
         )
+    };
+    // 代码组的语言按钮只在进入编辑区域后显示（不在悬停右下角时提前露出）。
+    if lang_requires_engaged {
+        lang_show = !g.folded && editable_lang && (engaged || lang_open);
     }
+    (act_show, lang_show)
 }
 
 /// 只探测当前帧悬浮操作盒 / 语言按钮的几何与可见性（不交互、不绘制）。
@@ -1204,6 +1219,7 @@ pub fn code_float_probe(
     shell_rect: Rect,
     editable_lang: bool,
     engaged: bool,
+    lang_requires_engaged: bool,
 ) -> CodeFloatProbe {
     if shell_rect.width() < 40.0 || shell_rect.height() < 30.0 {
         return CodeFloatProbe::default();
@@ -1220,8 +1236,14 @@ pub fn code_float_probe(
         editable_lang,
         shell_rect,
     );
-    let (act_visible, lang_visible) =
-        code_float_visibility(ui.ctx(), idx, &g, editable_lang, engaged);
+    let (act_visible, lang_visible) = code_float_visibility(
+        ui.ctx(),
+        idx,
+        &g,
+        editable_lang,
+        engaged,
+        lang_requires_engaged,
+    );
     let mut header_rect = Rect::NOTHING;
     if act_visible {
         header_rect = header_rect.union(g.act_box);
@@ -1258,6 +1280,73 @@ pub fn code_block_overlay(
     engaged: bool,
     actions: &mut Vec<Action>,
 ) -> CodeOverlayOut {
+    code_overlay_impl(
+        ui,
+        theme,
+        idx,
+        lang,
+        code,
+        folded,
+        shell_rect,
+        editable_lang,
+        engaged,
+        None,
+        actions,
+    )
+}
+
+/// 代码组悬浮层：右上角操作盒 + 右下角语言/分组按钮，交互与 [`code_block_overlay`] 一致；
+/// 额外支持语言浮层顶部的分组芯片切换与右键增删分组。语言按钮只在进入编辑区域后显示。
+#[allow(clippy::too_many_arguments)]
+pub fn code_group_overlay(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    idx: usize,
+    items: &[CodeGroupItem],
+    active: usize,
+    code: &str,
+    folded: bool,
+    shell_rect: Rect,
+    editable_lang: bool,
+    engaged: bool,
+    actions: &mut Vec<Action>,
+) -> CodeOverlayOut {
+    let active = active.min(items.len().saturating_sub(1));
+    let (lang, code) = items
+        .get(active)
+        .map(|it| (it.lang.as_str(), it.code.as_str()))
+        .unwrap_or(("", code));
+    code_overlay_impl(
+        ui,
+        theme,
+        idx,
+        lang,
+        code,
+        folded,
+        shell_rect,
+        editable_lang,
+        engaged,
+        Some((items, active)),
+        actions,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn code_overlay_impl(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    idx: usize,
+    lang: &str,
+    code: &str,
+    folded: bool,
+    shell_rect: Rect,
+    editable_lang: bool,
+    engaged: bool,
+    group: Option<(&[CodeGroupItem], usize)>,
+    actions: &mut Vec<Action>,
+) -> CodeOverlayOut {
+    let is_group = group.is_some();
+    let active = group.map(|(_, a)| a).unwrap_or(0);
     let ctx = ui.ctx().clone();
     let prefs = code_prefs(&ctx);
     let mut out = CodeOverlayOut::default();
@@ -1281,7 +1370,8 @@ pub fn code_block_overlay(
         editable_lang,
         shell_rect,
     );
-    let (act_show, lang_show) = code_float_visibility(&ctx, idx, &geom, editable_lang, engaged);
+    let (act_show, lang_show) =
+        code_float_visibility(&ctx, idx, &geom, editable_lang, engaged, is_group);
     out.act_rect = geom.act_box;
     out.act_visible = act_show;
     out.lang_rect = geom.lang_rect;
@@ -1387,7 +1477,14 @@ pub fn code_block_overlay(
         ) {
             header_clicked = true;
             if code.is_empty() {
-                actions.push(Action::Notify("代码块是空的".to_string()));
+                actions.push(Action::Notify(
+                    if is_group {
+                        "当前分组是空的"
+                    } else {
+                        "代码块是空的"
+                    }
+                    .to_string(),
+                ));
             } else {
                 copied = true;
                 st.copy_until.insert(idx, now + 1.45);
@@ -1452,18 +1549,48 @@ pub fn code_block_overlay(
             }
         }
         if act_show {
-            hover_tip(ui, geom.copy_r, "复制代码");
-            hover_tip(ui, geom.del_r, "删除代码块");
+            hover_tip(
+                ui,
+                geom.copy_r,
+                if is_group {
+                    "复制当前分组代码"
+                } else {
+                    "复制代码"
+                },
+            );
+            hover_tip(
+                ui,
+                geom.del_r,
+                if is_group {
+                    "删除代码组"
+                } else {
+                    "删除代码块"
+                },
+            );
             hover_tip(
                 ui,
                 geom.fold_r,
-                if folded {
+                if is_group {
+                    if folded {
+                        "展开代码组"
+                    } else {
+                        "折叠代码组"
+                    }
+                } else if folded {
                     "展开代码块"
                 } else {
                     "折叠代码块"
                 },
             );
-            hover_tip(ui, geom.set_r, "代码块设置");
+            hover_tip(
+                ui,
+                geom.set_r,
+                if is_group {
+                    "代码组设置"
+                } else {
+                    "代码块设置"
+                },
+            );
         }
     } else if st.set_for == Some(idx) && prefs.show_toolbar {
         st.set_anchor = geom.set_r;
@@ -1471,6 +1598,7 @@ pub fn code_block_overlay(
 
     // ---------- 语言按钮：右下角（多行）/ 操作盒左侧同一行（单行） ----------
     let mut lang_clicked = false;
+    let mut menu_btn: Option<Rect> = None;
     if !folded && (lang_show || lang_reveal > 0.01) {
         let resp = ui
             .interact(
@@ -1485,6 +1613,12 @@ pub fn code_block_overlay(
             0.16,
         );
         lang_clicked = lang_show && resp.clicked();
+        if is_group && lang_show && editable_lang && resp.secondary_clicked() {
+            if let Some(ptr) = ctx.input(|inp| inp.pointer.interact_pos()) {
+                markd_ui_shared::suppress_editor_context_menu(&ctx, ptr);
+            }
+            menu_btn = Some(geom.lang_rect);
+        }
         if lang_clicked {
             header_clicked = true;
             if lang_open {
@@ -1593,21 +1727,70 @@ pub fn code_block_overlay(
             }
         }
         if lang_show {
-            hover_tip(
-                ui,
-                geom.lang_rect,
-                format!("切换代码块语言（当前：{}）", meta.name),
-            );
+            if is_group {
+                hover_tip(ui, geom.lang_rect, "切换分组或语言 · 右键增删分组");
+            } else {
+                hover_tip(
+                    ui,
+                    geom.lang_rect,
+                    format!("切换代码块语言（当前：{}）", meta.name),
+                );
+            }
         }
     }
 
     trace_lang_button(geom.lang_rect, lang_open, lang_clicked);
 
+    // 右键语言按钮：代码组的分组操作菜单（增加一组 / 删除当前组）。
+    if let Some(btn_r) = menu_btn {
+        let pointer = ctx
+            .input(|inp| inp.pointer.interact_pos())
+            .unwrap_or_else(|| {
+                Pos2::new(
+                    btn_r.left() + 46.0_f32.min(btn_r.width() * 0.5),
+                    btn_r.bottom() + 2.0,
+                )
+            });
+        close_lang(&mut st);
+        close_set(&mut st);
+        st.group_menu = Some(GroupMenuState {
+            idx,
+            active,
+            total: group.map(|(items, _)| items.len()).unwrap_or(1),
+            lang: lang.to_string(),
+            pos: pointer,
+            rect: Rect::NOTHING,
+            opened_at: now,
+            closed_at: 0.0,
+            fresh: true,
+            closing: false,
+        });
+    }
+
+    let group_info = group.map(|(items, active)| (active, items.len()));
     let pop = show_popovers(
-        &ctx, theme, idx, lang, code, folded, &prefs, None, None, !folded, &mut st, actions,
+        &ctx, theme, idx, lang, code, folded, &prefs, group_info, group, !folded, &mut st, actions,
     );
     if let Some(l) = pop.lang {
         out.new_lang = Some(l);
+    }
+    if let Some(g) = pop.switch_group {
+        out.switch_tab = Some(g);
+    }
+    if is_group {
+        match show_group_menu(&ctx, theme, &mut st) {
+            GroupMenuAct::Add => {
+                out.add_tab = true;
+                close_lang(&mut st);
+                close_set(&mut st);
+            }
+            GroupMenuAct::Remove => {
+                out.remove_tab = true;
+                close_lang(&mut st);
+                close_set(&mut st);
+            }
+            GroupMenuAct::None => {}
+        }
     }
     if st.set_for == Some(idx) && prefs.show_toolbar {
         st.set_anchor = geom.set_r;
