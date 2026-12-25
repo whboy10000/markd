@@ -376,40 +376,54 @@ fn inline_job_reveals_strike_markers_inside_span() {
     }
 }
 
-/// 行内代码例外：光标进入反引号内部时露出这一对反引号（源码模式），
-/// 光标在代码外时仍然隐藏；字号 0.88、背景透明（圆角代码片单独绘制）。
+/// 行内代码：只有光标落在正文首字之前（和标题首字露出 `#` 同一思想）才露出
+/// 这一对反引号；光标进入代码内部/尾部不展开，避免点击时版式跳动。
 #[test]
-fn inline_job_reveals_code_ticks_inside_span() {
+fn inline_job_reveals_code_ticks_only_at_content_start() {
     let theme = Theme::get(ThemeKind::Light);
     let code_size = 16.0 * 0.88;
 
-    // 光标在内容里（插入点在首反引号之后、尾反引号之前）→ 露出。
-    for cursor in [1, 2] {
+    // 光标在正文首字之前（首反引号之后）→ 露出。
+    let cursor = 1;
+    let job = inline_job("`码`", &theme, 16.0, theme.text, 400.0, Some(cursor), None);
+    let first = job.sections.first().expect("应有排版段");
+    let last = job.sections.last().expect("应有排版段");
+    for f in [&first.format, &last.format] {
+        assert!(
+            (f.font_id.size - code_size).abs() < 0.01,
+            "cursor={cursor} 时行内代码的反引号应显现且用代码字号，实际 {job:?}"
+        );
+        assert_eq!(
+            f.background,
+            egui::Color32::TRANSPARENT,
+            "背景交给圆角代码片绘制"
+        );
+    }
+
+    // 光标在代码外、正文之后、尾反引号之后 → 全部隐藏，不触发展开。
+    for cursor in [0, 2, 3] {
         let job = inline_job("`码`", &theme, 16.0, theme.text, 400.0, Some(cursor), None);
         let first = job.sections.first().expect("应有排版段");
         let last = job.sections.last().expect("应有排版段");
-        for f in [&first.format, &last.format] {
-            assert!(
-                (f.font_id.size - code_size).abs() < 0.01,
-                "cursor={cursor} 时行内代码的反引号应显现且用代码字号，实际 {job:?}"
-            );
-            assert_eq!(
-                f.background,
-                egui::Color32::TRANSPARENT,
-                "背景交给圆角代码片绘制"
-            );
-        }
-    }
-
-    // 光标在代码外 → 仍隐藏。
-    for cursor in [0, 3] {
-        let job = inline_job("`码`", &theme, 16.0, theme.text, 400.0, Some(cursor), None);
-        let first = job.sections.first().expect("应有排版段");
         assert!(
-            first.format.font_id.size < 1.0,
-            "cursor={cursor} 时代码外的反引号应隐藏"
+            first.format.font_id.size < 1.0 && last.format.font_id.size < 1.0,
+            "cursor={cursor} 时不应露出反引号，实际 {job:?}"
         );
     }
+
+    // 多反引号定界符：只在正文首字之前露出，正文内部不露出。
+    let src = "``a`b``"; // 开闭各两个反引号，内容起于下标 2
+    let revealed = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(2), None);
+    assert_eq!(
+        revealed.sections.first().unwrap().format.font_id.size,
+        code_size,
+        "内容首字前应露出双反引号"
+    );
+    let inside = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(3), None);
+    assert!(
+        inside.sections.first().unwrap().format.font_id.size < 1.0,
+        "内容内部不应露出双反引号，实际 {inside:?}"
+    );
 
     // 正文与反引号同字号，且文字使用行内代码配色。
     let job = inline_job("`码`", &theme, 16.0, theme.text, 400.0, Some(1), None);

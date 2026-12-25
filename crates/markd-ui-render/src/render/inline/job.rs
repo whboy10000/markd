@@ -481,9 +481,11 @@ pub fn inline_job(
     // 预扫描行内标记 run：星号按「粗体 run(n>=2) / 斜体 run(n==1)」分组，
     // 波浪号、反引号各自一组。组内成对的标记隐藏渲染；落单的（手打的 *、
     // 敲了一半的 **、未闭合的反引号）按普通文字显示——否则打字时看不见刚
-    // 敲的星号，像按键没生效。斜体/删除线的配对标记始终隐藏；加粗和行内代码
-    // 在光标进入其内部时露出这一对标记（部分源码模式），方便看清哪些字加了
-    // 格式、哪些没加、以及标记落点。
+    // 敲的星号，像按键没生效。斜体/删除线的配对标记始终隐藏；加粗在光标进入
+    // 其内部时露出这一对标记（部分源码模式），方便看清哪些字加了格式、哪些
+    // 没加、以及标记落点。行内代码只在光标落在代码正文首字之前（紧贴首字的
+    // 那一个插入点，和标题首字露出 `#` 同一思想）才露出定界符；光标点在代码
+    // 内部任意位置都不展开，避免点击行内代码时版式跳动。
     let mut lone: Vec<usize> = Vec::new();
     // 每个反引号 run 起始处的长度（连续 n 个反引号是一组定界符）。
     let mut tick_run_len: Vec<usize> = vec![0; chars.len()];
@@ -587,8 +589,9 @@ pub fn inline_job(
         strike_runs = tilde;
         highlight_runs = eq;
     }
-    // 光标落在某对反引号之间（含两反引号中间的空代码）→ 露出这一对反引号。
-    // 加粗同理：光标在 `**粗体**` 内部时露出这一对 `**`；斜体的 `<em>`、
+    // 行内代码：只有光标落在代码正文首字之前（content_start，空代码即两反引号
+    // 中间）才露出这一对反引号；光标再往后（正文内部 / 尾部）一律隐藏。
+    // 加粗：光标在 `**粗体**` 内部时露出这一对 `**`；斜体的 `<em>`、
     // 删除线的 `~~`、高亮的 `==` 也一样。
     let mut reveal_tick: Vec<usize> = Vec::new();
     let mut reveal_bold: Vec<usize> = Vec::new();
@@ -597,7 +600,9 @@ pub fn inline_job(
     let mut reveal_highlight: Vec<usize> = Vec::new();
     if let Some(c) = cursor {
         for &(a, b) in &tick_pairs {
-            if a < c && c <= b {
+            let n = tick_run_len.get(a).copied().unwrap_or(1).max(1);
+            let content_start = a + n;
+            if c == content_start {
                 reveal_tick.push(a);
                 reveal_tick.push(b);
             }
@@ -923,8 +928,8 @@ pub fn inline_job(
             let f = if tick_lone.contains(&i) {
                 fmt_now(code, italic, bold, strike, highlight, underline)
             } else if reveal_tick.contains(&i) {
-                // 光标在代码内：这一组反引号按代码样式显示，和正文连成一片，
-                // 用户可以直接删改这段源码。
+                // 光标在代码正文首字之前：这一组反引号按代码样式显示，和正文
+                // 连成一片，用户可以直接删改这段源码；点进代码内部则不露出。
                 fmt_now(true, italic, bold, strike, highlight, underline)
             } else {
                 marker.clone()
