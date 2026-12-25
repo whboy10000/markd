@@ -337,7 +337,7 @@ where
             idx,
             lang,
             active_buf,
-            false,
+            state.folded.contains(&idx),
             fr.response.rect,
             true,
             actions,

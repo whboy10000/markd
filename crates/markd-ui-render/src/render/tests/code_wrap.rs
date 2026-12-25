@@ -650,3 +650,30 @@ fn lang_button_aligns_with_last_code_line() {
         );
     }
 }
+
+/// 折叠态下把鼠标移到代码块右下角（语言按钮原本的热区）也不能浮现语言按钮。
+#[test]
+fn folded_code_block_hides_corner_lang_button_on_hover() {
+    let block = twelve_line_block();
+    let ctx = egui::Context::default();
+    let mut actions = Vec::new();
+    let folded: HashSet<usize> = [0].into_iter().collect();
+    let _ = render_frame(&ctx, &block, false, &folded, vec![], &mut actions);
+    let lang = latest_lang_rect();
+    let _ = render_frame(
+        &ctx,
+        &block,
+        false,
+        &folded,
+        vec![egui::Event::PointerMoved(lang.center())],
+        &mut actions,
+    );
+    for _ in 0..5 {
+        let shapes = render_frame(&ctx, &block, false, &folded, vec![], &mut actions);
+        let has_lang = shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) => t.galley.text() == "Rust",
+            _ => false,
+        });
+        assert!(!has_lang, "代码块折叠时右下角不应显示语言选择按钮");
+    }
+}

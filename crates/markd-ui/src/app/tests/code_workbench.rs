@@ -362,3 +362,90 @@ fn code_single_line_buttons_share_row_then_lang_slides_down() {
         "写第二行后操作盒应保持第一行右上角不动：before={act_box:?} after={act_after:?}"
     );
 }
+
+/// 代码块折叠后，鼠标停在右下角热区也不能再出现「选择语言」按钮；
+/// 只有代码块处于展开状态时才允许浮现。
+#[test]
+fn folded_code_block_hides_corner_lang_button() {
+    let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _cfg = ConfigGuard::new();
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.config.code_show_toolbar = true;
+    app.config.code_show_line_numbers = false;
+    app.doc = Document::new(
+        "段落\n\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```",
+        None,
+    );
+    app.home = false;
+    // 让折叠的代码块成为活动块，覆盖编辑态 / 渲染态两条悬浮层路径。
+    app.editor.active = 2;
+    app.editor.folded.insert(2);
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let me = std::thread::current().id();
+    crate::render::CODE_LANG_TRACE.lock().unwrap().clear();
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let lang_btn = crate::render::CODE_LANG_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.3 == me)
+        .map(|e| e.0)
+        .expect("代码块应记录语言按钮矩形");
+    // 鼠标直接停在折角右下角：多等几帧（覆盖 0.16s 淡入动画）仍不应出现语言按钮。
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(lang_btn.center())],
+    );
+    for _ in 0..5 {
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        assert!(
+            text_pos(&shapes, "Rust").is_none(),
+            "代码块折叠时右下角不应显示语言选择按钮：{:?}",
+            shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        );
+    }
+
+    // 展开后同一个右下角热区应恢复语言按钮。
+    app.editor.folded.remove(&2);
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    crate::render::CODE_LANG_TRACE.lock().unwrap().clear();
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let lang_btn = crate::render::CODE_LANG_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.3 == me)
+        .map(|e| e.0)
+        .expect("展开后代码块应记录语言按钮矩形");
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(lang_btn.center())],
+    );
+    let mut shown = false;
+    for _ in 0..5 {
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        if text_pos(&shapes, "Rust").is_some() {
+            shown = true;
+            break;
+        }
+    }
+    assert!(shown, "代码块展开后鼠标移到右下角应恢复显示语言按钮");
+}

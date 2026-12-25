@@ -910,6 +910,7 @@ pub fn show_editor(
                             && !state.read_only
                             && !fold_titles_only
                             && !live_table_block
+                            && !state.folded.contains(&idx)
                             && !matches!(block, Block::FrontMatter { .. });
 
                         // 代码块/图表/表格/图片等不经过 text_response，没有自己的文字
