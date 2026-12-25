@@ -832,6 +832,242 @@ fn outline_drop_target(
     Some((ti, after, valid))
 }
 
+/// 侧栏悬停提示的内容：标题行带 `Hn` 徽标 + 拖拽说明，按钮类只有单行文字。
+#[derive(Clone)]
+struct OutlineTipReq {
+    id: egui::Id,
+    text: String,
+    hint: Option<&'static str>,
+    level: Option<u8>,
+    pos: egui::Pos2,
+}
+
+#[derive(Clone, Default)]
+struct OutlineTipState {
+    hover_id: Option<egui::Id>,
+    hover_since: f64,
+    fade: f32,
+    tip: Option<OutlineTipReq>,
+}
+
+/// 自绘主题化悬停提示（替代 egui 默认的灰白小框）：
+/// 停留 160ms 后淡入，移出/按下/开始拖拽时淡出；画在 `Order::Tooltip` 层，不拦截鼠标。
+fn outline_tip_show(
+    ctx: &egui::Context,
+    pal: &OutlinePalette,
+    has_bold_family: bool,
+    req: Option<OutlineTipReq>,
+    allow: bool,
+) {
+    const SHOW_DELAY: f64 = 0.16;
+    let key = egui::Id::unique("markd_outline_hover_tip_v1");
+    let mut st = ctx
+        .data(|d| d.get_temp::<OutlineTipState>(key))
+        .unwrap_or_default();
+    let now = ctx.input(|i| i.time);
+    let dt = ctx.input(|i| i.unstable_dt).clamp(0.0, 0.05);
+    let req = if allow { req } else { None };
+
+    if let Some(req) = &req {
+        if st.hover_id != Some(req.id) {
+            st.hover_id = Some(req.id);
+            st.hover_since = now;
+            st.fade = 0.0;
+        }
+        st.tip = Some(req.clone());
+    } else {
+        st.hover_id = None;
+    }
+
+    let ready = req.is_some() && st.hover_id.is_some() && now - st.hover_since >= SHOW_DELAY;
+    let target = if ready { 1.0 } else { 0.0 };
+    if st.fade < target {
+        st.fade = (st.fade + dt / 0.12).min(target);
+        ctx.request_repaint();
+    } else if st.fade > target {
+        st.fade = (st.fade - dt / 0.10).max(target);
+        if st.fade > 0.0 {
+            ctx.request_repaint();
+        }
+    }
+    if req.is_some() && !ready {
+        let remain = (SHOW_DELAY - (now - st.hover_since)).max(0.001);
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(remain as f32));
+    }
+
+    if st.fade > 0.002
+        && let Some(tip) = &st.tip
+    {
+        draw_outline_tip(ctx, pal, has_bold_family, tip, st.fade);
+    }
+    if st.fade <= 0.002 && req.is_none() {
+        st.tip = None;
+    }
+    ctx.data_mut(|d| d.insert_temp(key, st));
+}
+
+fn draw_outline_tip(
+    ctx: &egui::Context,
+    pal: &OutlinePalette,
+    has_bold_family: bool,
+    tip: &OutlineTipReq,
+    fade: f32,
+) {
+    let t = 1.0 - (1.0 - fade.clamp(0.0, 1.0)).powi(3);
+    let alpha = t;
+    let layer = egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::unique("markd_outline_hover_tip_layer"),
+    );
+    let painter = ctx.layer_painter(layer);
+    let screen = ctx.content_rect();
+    let clamp_pos = |x: f32, y: f32, w: f32, h: f32| -> egui::Pos2 {
+        let x = x.clamp(
+            screen.left() + 6.0,
+            (screen.right() - w - 6.0).max(screen.left() + 6.0),
+        );
+        let y = y.clamp(
+            screen.top() + 6.0,
+            (screen.bottom() - h - 6.0).max(screen.top() + 6.0),
+        );
+        egui::pos2(x, y + (1.0 - t) * 4.0)
+    };
+    let paint_card = |rect: egui::Rect| {
+        let shadow = if pal.dark {
+            egui::Color32::from_rgba_unmultiplied(0, 0, 0, (120.0 * alpha) as u8)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(40, 30, 80, (42.0 * alpha) as u8)
+        };
+        let card_bg = if pal.dark {
+            // 深色主题：浮层比侧栏底略亮一档，保持“浮在表面之上”的层次。
+            mix_color(pal.card_bg, pal.hover_bg, 0.55)
+        } else {
+            pal.card_bg
+        };
+        paint_soft_shadow(&painter, rect, 10.0, shadow, 4.0, 16.0);
+        paint_crisp_fill(&painter, rect, 10.0, fade_color(card_bg, alpha));
+        paint_crisp_stroke(&painter, rect, 10.0, 1.0, fade_color(pal.pill_line, alpha));
+    };
+
+    // 标题行提示：左侧紫色渐变竖条 + Hn 徽标 + 标题（最多两行）+ 拖拽说明。
+    if let (Some(level), Some(hint)) = (tip.level, tip.hint) {
+        let ink = fade_color(pal.ink, alpha);
+        let hint_c = fade_color(pal.ink_soft, alpha);
+        let mut job = egui::text::LayoutJob::simple(
+            tip.text.clone(),
+            outline_font(12.5, true, has_bold_family),
+            ink,
+            f32::INFINITY,
+        );
+        job.wrap.max_width = 238.0;
+        job.wrap.max_rows = 2;
+        job.wrap.break_anywhere = true;
+        let title_g = ctx.fonts_mut(|f| f.layout_job(job));
+        let badge_g = single_line_galley(
+            ctx,
+            format!("H{level}"),
+            outline_font(9.5, true, has_bold_family),
+            fade_color(pal.primary, alpha),
+            32.0,
+        );
+        let hint_g = single_line_galley(
+            ctx,
+            hint.to_string(),
+            egui::FontId::proportional(10.5),
+            hint_c,
+            260.0,
+        );
+        const PAD_Y: f32 = 9.0;
+        const PAD_L: f32 = 17.0;
+        const PAD_R: f32 = 11.0;
+        let badge_w = (badge_g.size().x + 10.0).max(24.0);
+        let badge_h = 18.0_f32;
+        let top_h = badge_h.max(title_g.size().y);
+        let top_w = badge_w + 7.0 + title_g.size().x;
+        let hint_w = 17.0 + hint_g.size().x;
+        let inner_w = top_w.max(hint_w).clamp(84.0, 280.0);
+        let card_w = inner_w + PAD_L + PAD_R;
+        let card_h = PAD_Y * 2.0 + top_h + 5.0 + hint_g.size().y;
+        let pos = clamp_pos(tip.pos.x + 14.0, tip.pos.y + 18.0, card_w, card_h);
+        let rect = egui::Rect::from_min_size(pos, egui::vec2(card_w, card_h));
+        paint_card(rect);
+
+        let bar = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 7.0, rect.top() + 8.0),
+            egui::vec2(3.0, (rect.height() - 16.0).max(4.0)),
+        );
+        paint_gradient_rounded_dir(
+            &painter,
+            bar,
+            1.5,
+            fade_color(pal.primary, alpha),
+            fade_color(pal.primary2, alpha),
+            true,
+        );
+
+        let content_x = rect.left() + PAD_L;
+        let badge_rect = egui::Rect::from_min_size(
+            egui::pos2(content_x, rect.top() + PAD_Y + (top_h - badge_h) * 0.5),
+            egui::vec2(badge_w, badge_h),
+        );
+        paint_crisp_fill(&painter, badge_rect, 6.0, fade_color(pal.glow, alpha));
+        painter.galley(
+            egui::pos2(
+                badge_rect.center().x - badge_g.size().x * 0.5,
+                badge_rect.center().y - badge_g.size().y * 0.5,
+            ),
+            badge_g,
+            fade_color(pal.primary, alpha),
+        );
+        let title_x = badge_rect.right() + 7.0;
+        painter.galley(
+            egui::pos2(
+                title_x,
+                rect.top() + PAD_Y + (top_h - title_g.size().y) * 0.5,
+            ),
+            title_g,
+            ink,
+        );
+        let hint_y = rect.top() + PAD_Y + top_h + 5.0;
+        let dot_x = content_x + 3.0;
+        let dot_y = hint_y + hint_g.size().y * 0.5;
+        for dx in [0.0_f32, 4.0] {
+            for dy in [-2.5_f32, 0.0, 2.5] {
+                painter.circle_filled(
+                    egui::pos2(dot_x + dx, dot_y + dy),
+                    1.0,
+                    fade_color(pal.primary, alpha * 0.72),
+                );
+            }
+        }
+        painter.galley(egui::pos2(content_x + 12.0, hint_y), hint_g, hint_c);
+        return;
+    }
+
+    // 按钮类提示：单行圆角小卡片。
+    let ink = fade_color(pal.ink, alpha);
+    let g = single_line_galley(
+        ctx,
+        tip.text.clone(),
+        egui::FontId::proportional(11.5),
+        ink,
+        220.0,
+    );
+    let card_w = (g.size().x + 24.0).max(60.0);
+    let card_h = g.size().y + 16.0;
+    let pos = clamp_pos(tip.pos.x + 12.0, tip.pos.y + 16.0, card_w, card_h);
+    let rect = egui::Rect::from_min_size(pos, egui::vec2(card_w, card_h));
+    paint_card(rect);
+    painter.galley(
+        egui::pos2(
+            rect.center().x - g.size().x * 0.5,
+            rect.center().y - g.size().y * 0.5,
+        ),
+        g,
+        ink,
+    );
+}
+
 /// 大纲面板：保留虚拟化（只排版视口内的行）以支撑 6000+ 标题不卡帧，
 /// 外观与交互动效对齐参考网页 `.outline`。
 pub fn outline_panel(
@@ -883,6 +1119,7 @@ pub fn outline_panel_ex(
             .families
             .contains_key(&egui::FontFamily::Name("markd-bold".into()))
     });
+    let mut tip_req: Option<OutlineTipReq> = None;
 
     // ---------------- 头部 .outline-h（16px 16px 12px，图标 27×27，位置不变） ----------------
     const HEADER_H: f32 = 55.0;
@@ -976,9 +1213,19 @@ pub fn outline_panel_ex(
         "折叠全部子标题"
     };
     if can_fold_all {
-        btn_resp = btn_resp
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(tip);
+        if btn_resp.hovered() {
+            let pos = ctx
+                .input(|i| i.pointer.hover_pos())
+                .unwrap_or_else(|| base_icon_rect.center());
+            tip_req = Some(OutlineTipReq {
+                id: btn_resp.id,
+                text: tip.to_string(),
+                hint: None,
+                level: None,
+                pos,
+            });
+        }
+        btn_resp = btn_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
 
     // 右侧计数胶囊 .outline-count：显示标题总数（与参考页 hs.length 一致，折叠子标题时不减少）。
@@ -1315,13 +1562,23 @@ pub fn outline_panel_ex(
                             chev_c,
                         );
                         if let Some(fr) = fold_resp {
-                            let fr = fr
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text(if is_folded {
-                                    "展开子标题"
-                                } else {
-                                    "折叠子标题"
+                            let fr = fr.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if fr.hovered() && drag.is_none() {
+                                let pos = ctx
+                                    .input(|i| i.pointer.hover_pos())
+                                    .unwrap_or_else(|| fold_rect.center());
+                                tip_req = Some(OutlineTipReq {
+                                    id: fr.id,
+                                    text: if is_folded {
+                                        "展开子标题".to_string()
+                                    } else {
+                                        "折叠子标题".to_string()
+                                    },
+                                    hint: None,
+                                    level: None,
+                                    pos,
                                 });
+                            }
                             if fr.clicked() {
                                 // 参考页：点箭头只切换折叠并清空「上次点击的标题」。
                                 ctx.data_mut(|d| d.insert_temp(last_click_id, None::<usize>));
@@ -1364,8 +1621,25 @@ pub fn outline_panel_ex(
                         if secondary {
                             actions.push(SideAction::OutlineContext);
                         }
-                        sr.on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(format!("{}\n按住拖动可重排章节", item.title));
+                        let row_id = sr.id;
+                        let row_hovered = sr.hovered() && drag.is_none();
+                        let _ = sr.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if row_hovered {
+                            let pos = ctx
+                                .input(|i| i.pointer.hover_pos())
+                                .unwrap_or_else(|| row_rect.center());
+                            tip_req = Some(OutlineTipReq {
+                                id: row_id,
+                                text: if item.title.trim().is_empty() {
+                                    "未命名标题".to_string()
+                                } else {
+                                    item.title.clone()
+                                },
+                                hint: Some("按住拖动可重排章节"),
+                                level: Some(item.level),
+                                pos,
+                            });
+                        }
                     }
                 }
 
@@ -1629,6 +1903,9 @@ pub fn outline_panel_ex(
         g,
         fg,
     );
+
+    let tip_allow = drag.is_none() && !ctx.input(|i| i.pointer.any_down());
+    outline_tip_show(&ctx, &pal, has_bold_family, tip_req, tip_allow);
 
     OutlinePanelOut {
         toggle_all: if btn_resp.clicked() && can_fold_all {
