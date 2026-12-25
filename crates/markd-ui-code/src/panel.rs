@@ -653,7 +653,7 @@ fn render_code_inner(
                                 ui.add_space(5.0);
                             }
                             let lang_name: String = if lang.is_empty() {
-                                "纯文本".to_string()
+                                "Plain Text".to_string()
                             } else {
                                 lang.to_string()
                             };

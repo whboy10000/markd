@@ -9,7 +9,7 @@ use crate::lang_icons::{combo_badge_style, paint_lang_badge};
 /// 其余标签用弱化色；返回是否被点击。
 pub fn code_group_tab(ui: &mut egui::Ui, theme: &Theme, active: bool, label: &str) -> bool {
     let text = if label.trim().is_empty() {
-        "纯文本"
+        "Plain Text"
     } else {
         label
     };
@@ -130,7 +130,7 @@ pub fn language_combo(
     let mut picked: Option<String> = None;
     let inner = egui::ComboBox::from_id_salt(id)
         .selected_text(if current.is_empty() {
-            "纯文本".to_string()
+            "Plain Text".to_string()
         } else {
             current.to_string()
         })
@@ -366,18 +366,18 @@ pub fn lang_rows() -> Vec<LangRow> {
     rows
 }
 
-/// 行标签：空写法显示「纯文本」。
+/// 行标签：空写法显示 `Plain Text`。
 pub fn lang_label(r: &LangRow) -> &'static str {
     if r.text.is_empty() {
-        "纯文本"
+        "Plain Text"
     } else {
         r.text
     }
 }
 
-/// 搜索关键词是否命中这一行：子串匹配（输入 `sh` 也能看到 bash/zsh）。
+/// 搜索关键词是否命中这一行：大小写不敏感子串匹配（输入 `sh` 也能看到 bash/zsh）。
 pub fn lang_hit(r: &LangRow, query: &str) -> bool {
-    query.is_empty() || lang_label(r).contains(query)
+    query.is_empty() || lang_label(r).to_lowercase().contains(&query.to_lowercase())
 }
 
 pub const LANGUAGE_OPTIONS: &[LangOption] = &[

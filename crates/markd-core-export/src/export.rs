@@ -576,7 +576,7 @@ pub fn to_html(title: &str, source: &str, dark: bool) -> String {
                 out.push_str("<div class=\"code-group\">\n<div class=\"code-group-tabs\">\n");
                 for (i, it) in items.iter().enumerate() {
                     let label = if it.lang.trim().is_empty() {
-                        "纯文本"
+                        "Plain Text"
                     } else {
                         it.lang.as_str()
                     };
@@ -845,7 +845,7 @@ fn block_html(b: &Block, blocks: &[Block]) -> String {
             out.push_str("<div class=\"code-group\">\n<div class=\"code-group-tabs\">\n");
             for (i, it) in items.iter().enumerate() {
                 let label = if it.lang.trim().is_empty() {
-                    "纯文本"
+                    "Plain Text"
                 } else {
                     it.lang.as_str()
                 };

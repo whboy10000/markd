@@ -213,7 +213,8 @@ fn language_search_filters_rows() {
         hit("docker"),
         vec!["docker", "docker-compose", "dockerfile"]
     );
-    assert_eq!(hit("纯文本"), vec![""]);
+    assert_eq!(hit("Plain Text"), vec![""]);
+    assert!(hit("纯文本").is_empty());
     assert!(hit("sh").contains(&"bash"));
     assert!(hit("sh").contains(&"shell"));
     assert_eq!(hit("").len(), lang_rows().len());

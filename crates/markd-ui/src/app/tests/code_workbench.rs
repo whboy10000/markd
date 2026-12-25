@@ -188,6 +188,17 @@ fn code_workbench_corner_lang_button_reveals_and_searches() {
         text_pos(&shapes, "JavaScript").is_some(),
         "最近使用应置顶默认语言"
     );
+    assert!(
+        text_pos(&shapes, "Plain Text").is_some(),
+        "语言列表应使用英文 Plain Text 显示名"
+    );
+    assert!(
+        !shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) => t.galley.text().contains("纯文本"),
+            _ => false,
+        }),
+        "语言选择浮层不应出现中文语言名"
+    );
 
     // 3) 在搜索框输入 py 模糊搜索，点 Python 行切换语言。
     let hint = shapes

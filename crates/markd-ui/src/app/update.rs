@@ -1068,7 +1068,7 @@ impl eframe::App for MarkdApp {
                         self.status = format!(
                             "代码语言：{}",
                             if lang.is_empty() {
-                                "纯文本"
+                                "Plain Text"
                             } else {
                                 lang.as_str()
                             }

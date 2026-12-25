@@ -18,7 +18,7 @@ pub struct CodeLang {
 
 fn display_name(id: &str) -> &'static str {
     match id {
-        "" | "plaintext" | "text" | "none" | "plain" => "纯文本",
+        "" | "plaintext" | "text" | "none" | "plain" => "Plain Text",
         "python" | "python2" | "python3" | "py" | "py2" | "py3" => "Python",
         "javascript" | "js" | "node" | "nodejs" => "JavaScript",
         "typescript" | "ts" | "tsx" => "TypeScript",
@@ -170,7 +170,7 @@ pub fn code_langs() -> &'static Vec<CodeLang> {
         let mut out = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for o in LANGUAGE_OPTIONS {
-            // 项目把纯文本拆成 "" / text / plaintext 三行；下拉里合并成一个「纯文本」。
+            // 项目把纯文本拆成 "" / text / plaintext 三行；下拉里合并成一个「Plain Text」。
             let id = if o.id.is_empty() || o.id == "text" {
                 "plaintext"
             } else {
@@ -1069,12 +1069,28 @@ mod tests {
     }
 
     #[test]
+    fn all_language_display_names_are_english() {
+        for l in code_langs() {
+            assert!(
+                !l.name
+                    .chars()
+                    .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+                "语言显示名不应含中文：{}",
+                l.name
+            );
+        }
+        assert_eq!(lang_meta("").name, "Plain Text");
+        assert_eq!(lang_meta("plaintext").name, "Plain Text");
+        assert_eq!(lang_meta("text").name, "text");
+    }
+
+    #[test]
     fn language_meta_handles_custom() {
         let m = lang_meta("MyLang!");
         assert!(m.custom);
         assert_eq!(m.id, "mylang");
         assert_eq!(m.ic, "MY");
-        assert_eq!(lang_meta("").name, "纯文本");
+        assert_eq!(lang_meta("").name, "Plain Text");
         assert_eq!(lang_meta("c++").name, "C++");
     }
 
