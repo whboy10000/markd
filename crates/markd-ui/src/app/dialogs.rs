@@ -9,6 +9,7 @@ pub(crate) mod anchor_dialog;
 pub(crate) mod architecture;
 pub(crate) mod callout_picker;
 pub(crate) mod comment;
+pub(crate) mod delete_confirm;
 pub(crate) mod editor_overlays;
 pub(crate) mod embed_dialog;
 pub(crate) mod exit_confirm;

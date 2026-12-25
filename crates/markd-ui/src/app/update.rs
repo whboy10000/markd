@@ -1134,81 +1134,79 @@ impl eframe::App for MarkdApp {
                 ctx.memory(|m| m.focused())
             );
         }
-        // 代码块删除确认弹窗：确定才删除，取消（或点 × 关闭）不删。
+        // 代码块 / 代码组删除确认弹窗：主题化卡片，确定才删除，取消不删。
         if let Some(idx) = self.code_delete_confirm {
-            let mut open = true;
-            let is_group = matches!(
-                self.doc.blocks.get(idx),
-                Some(crate::ast::Block::CodeGroup { .. })
-            );
-            let title = if is_group {
-                "删除代码组"
-            } else {
-                "删除代码块"
-            };
-            let tip = if is_group {
-                "确定要删除这个代码组吗？删除后可以用撤销找回。"
-            } else {
-                "确定要删除这个代码块吗？删除后可以用撤销找回。"
-            };
-            egui::Window::new(title)
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(&ctx, |ui| {
-                    ui.label(tip);
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("确定删除").clicked() {
-                            self.doc.record();
-                            // 只剩这一块时删成空段落，保证文档至少有一个块
-                            if self.doc.blocks.len() <= 1 {
-                                self.doc.edit_block(idx, "");
-                            } else {
-                                self.doc.remove_block(idx);
-                            }
-                            let n = self.doc.blocks.len();
-                            self.editor.active = self.editor.active.min(n - 1);
-                            self.on_changed();
-                            self.code_delete_confirm = None;
-                        }
-                        if ui.button("取消").clicked() {
-                            self.code_delete_confirm = None;
-                        }
-                    });
-                });
-            if !open {
+            if idx >= self.doc.blocks.len() {
                 self.code_delete_confirm = None;
+            } else {
+                let is_group = matches!(
+                    self.doc.blocks.get(idx),
+                    Some(crate::ast::Block::CodeGroup { .. })
+                );
+                let title = if is_group {
+                    "删除代码组"
+                } else {
+                    "删除代码块"
+                };
+                let message = if is_group {
+                    "确定要删除这个代码组吗？删除后可以用撤销找回。"
+                } else {
+                    "确定要删除这个代码块吗？删除后可以用撤销找回。"
+                };
+                match super::dialogs::delete_confirm::show_delete_confirm(
+                    &ctx,
+                    &self.theme,
+                    "code_delete_confirm",
+                    title,
+                    message,
+                    "确定删除",
+                ) {
+                    super::dialogs::delete_confirm::DeleteConfirmChoice::None => {}
+                    super::dialogs::delete_confirm::DeleteConfirmChoice::Cancel => {
+                        self.code_delete_confirm = None;
+                    }
+                    super::dialogs::delete_confirm::DeleteConfirmChoice::Confirm => {
+                        self.doc.record();
+                        // 只剩这一块时删成空段落，保证文档至少有一个块
+                        if self.doc.blocks.len() <= 1 {
+                            self.doc.edit_block(idx, "");
+                        } else {
+                            self.doc.remove_block(idx);
+                        }
+                        let n = self.doc.blocks.len();
+                        self.editor.active = self.editor.active.min(n - 1);
+                        self.on_changed();
+                        self.code_delete_confirm = None;
+                    }
+                }
             }
         }
-        // 表格删除确认弹窗：确定才删除，取消（或点 × 关闭）不删。
+        // 表格删除确认弹窗：同一套主题化卡片，确定才删除，取消不删。
         if let Some(idx) = self.table_delete_confirm {
-            let mut open = true;
-            egui::Window::new("删除表格")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(&ctx, |ui| {
-                    ui.label("确定要删除整张表格吗？删除后可以用撤销找回。");
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("确定删除").clicked() {
-                            // 保留原有「整表变成空段落」的删除语义，只是多了确认步骤。
-                            editor::apply_table_op(&mut self.doc, idx, editor::TableOp::Delete);
-                            self.editor.table_draft = None;
-                            self.editor.table_focus = None;
-                            self.on_changed();
-                            self.table_delete_confirm = None;
-                        }
-                        if ui.button("取消").clicked() {
-                            self.table_delete_confirm = None;
-                        }
-                    });
-                });
-            if !open {
+            if idx >= self.doc.blocks.len() {
                 self.table_delete_confirm = None;
+            } else {
+                match super::dialogs::delete_confirm::show_delete_confirm(
+                    &ctx,
+                    &self.theme,
+                    "table_delete_confirm",
+                    "删除表格",
+                    "确定要删除整张表格吗？删除后可以用撤销找回。",
+                    "确定删除",
+                ) {
+                    super::dialogs::delete_confirm::DeleteConfirmChoice::None => {}
+                    super::dialogs::delete_confirm::DeleteConfirmChoice::Cancel => {
+                        self.table_delete_confirm = None;
+                    }
+                    super::dialogs::delete_confirm::DeleteConfirmChoice::Confirm => {
+                        // 保留原有「整表变成空段落」的删除语义，只是多了确认步骤。
+                        editor::apply_table_op(&mut self.doc, idx, editor::TableOp::Delete);
+                        self.editor.table_draft = None;
+                        self.editor.table_focus = None;
+                        self.on_changed();
+                        self.table_delete_confirm = None;
+                    }
+                }
             }
         }
         self.selection_bar_overlay(&ctx, central_rect, show_home);
