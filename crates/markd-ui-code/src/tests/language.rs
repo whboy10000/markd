@@ -220,3 +220,45 @@ fn language_search_filters_rows() {
     assert_eq!(hit("").len(), lang_rows().len());
     assert!(hit("不存在的语言").is_empty());
 }
+
+/// 「全球热门语言」与 TIOBE 2026-12 前 16 对齐，且都在语言表里、展示名为英文。
+#[test]
+fn hot_langs_match_tiobe_top16_and_use_english_names() {
+    use crate::codeblock::{HOT_LANGS, canonical_lang, code_langs, lang_meta};
+    let want = [
+        "python",
+        "c",
+        "java",
+        "cpp",
+        "csharp",
+        "javascript",
+        "r",
+        "sql",
+        "rust",
+        "php",
+        "vbnet",
+        "scratch",
+        "go",
+        "matlab",
+        "perl",
+        "swift",
+    ];
+    assert_eq!(HOT_LANGS, &want, "热门语言应严格按 TIOBE 前 16 排名");
+    let langs = code_langs();
+    for id in HOT_LANGS {
+        let l = langs
+            .iter()
+            .find(|l| l.id == *id)
+            .unwrap_or_else(|| panic!("热门语言 `{id}` 不在语言表中"));
+        assert!(
+            l.name.is_ascii() && !l.name.is_empty(),
+            "语言展示名必须全英文：`{id}` → `{}`",
+            l.name
+        );
+    }
+    assert_eq!(lang_meta("vbnet").name, "Visual Basic");
+    assert_eq!(lang_meta("vb").name, "Visual Basic");
+    assert_eq!(lang_meta("vba").name, "Visual Basic");
+    assert_eq!(lang_meta("scratch").name, "Scratch");
+    assert_eq!(canonical_lang("visual basic").as_deref(), Some("vbnet"));
+}

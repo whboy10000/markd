@@ -4,7 +4,7 @@
 //! 44px 顶部功能条（代码图标 + 复制 / 删除 / 折叠 / 设置），语言按钮在盒子右下角悬浮，
 //! 全部操作按钮共用同一套 32px 胶囊尺寸与状态色；折叠态只收起代码正文、功能栏全部保留，
 //! 正文只显示首行代码（整行可点展开），不显示其余行或摘要条。
-//! 收起功能栏后的右上角最小控制簇，306px 设置浮层与 296px 语言搜索浮层。
+//! 收起功能栏后的右上角最小控制簇，306px 设置浮层与 368px 语言搜索浮层。
 
 use super::codeblock::*;
 use crate::frames::{CODE_CARD_PAD_Y, CODE_SHELL_PAD};
@@ -3545,10 +3545,15 @@ fn show_lang_popover(
 ) -> LangPopOut {
     let cp = pal(theme.kind.is_dark());
     let screen = ctx.content_rect();
-    let w = 296.0;
+    let w = LANG_POP_W;
     // 代码组比普通代码块多一块顶部「分组切换」区域，定位时把估算高度一并计入，
     // 避免靠近视口底部时错误地判断成可以向下展开。
-    let est_h = if group_items.is_some() { 486.0 } else { 420.0 };
+    let est_h = match (group_items.is_some(), st.lang_query.trim().is_empty()) {
+        (false, true) => 550.0,
+        (true, true) => 620.0,
+        (false, false) => 260.0,
+        (true, false) => 330.0,
+    };
     let (pos, _) = pop_pos(st.lang_anchor, w, est_h, st.lang_align_right, screen);
     let anchor = st.lang_anchor;
     let cur = lang_meta(lang).id;
@@ -3556,7 +3561,7 @@ fn show_lang_popover(
     let mut switch_group: Option<usize> = None;
     let mut close = false;
     let query_now = st.lang_query.clone();
-    let recent: Vec<String> = st
+    let mut recent: Vec<String> = st
         .lang_query
         .is_empty()
         .then(|| {
@@ -3575,6 +3580,8 @@ fn show_lang_popover(
                 })
         })
         .unwrap_or_default();
+    // 「最近使用」固定一行四列，只展示最近用过的 4 个语言。
+    recent.truncate(LANG_GRID_COLS);
 
     // 搜索结果与自定义项
     let hits: Vec<LangHit> = if st.lang_query.trim().is_empty() {
@@ -3599,6 +3606,15 @@ fn show_lang_popover(
         code_langs()
             .iter()
             .filter(|l| !recent.iter().any(|r| r == l.id))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // TIOBE 前 16 仅作空查询时的快捷区，不参与键盘索引，也不改变「全部语言」的顺序。
+    let hot: Vec<&'static CodeLang> = if st.lang_query.trim().is_empty() {
+        HOT_LANGS
+            .iter()
+            .filter_map(|id| code_langs().iter().find(|l| l.id == *id))
             .collect()
     } else {
         Vec::new()
@@ -3929,135 +3945,73 @@ fn show_lang_popover(
                 // 列表主体（带垂直滚动）
                 let mut body_h = 0.0;
                 if st.lang_query.trim().is_empty() {
-                    // 最近使用标题 + chips
-                    let (sect, _) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::hover());
-                    let p = ui.painter().clone();
-                    paint_ic(
-                        &p,
-                        Rect::from_center_size(
-                            Pos2::new(sect.left() + 18.0, sect.center().y),
-                            Vec2::splat(11.0),
-                        ),
+                    // 1) 最近使用：固定一行四列，只放最近用过的 4 个
+                    lang_section_header(
+                        ui,
+                        &cp,
                         Ic::Clock,
-                        cp.muted,
-                    );
-                    p.text(
-                        Pos2::new(sect.left() + 28.0, sect.center().y),
-                        Align2::LEFT_CENTER,
                         "最近使用",
-                        bold(9.5),
-                        cp.muted,
-                    );
-                    p.text(
-                        Pos2::new(sect.right() - 12.0, sect.center().y),
-                        Align2::RIGHT_CENTER,
-                        format!("{} / 5", recent.len()),
-                        bold(9.5),
-                        c_alpha(cp.muted, 0.72),
+                        &format!("{} / {}", recent.len(), LANG_GRID_COLS),
                     );
                     body_h += 26.0;
-                    // chips 自动换行（最多 5 个）：坐标必须相对当前 ui（sect），不能用屏幕绝对 Y。
                     if !recent.is_empty() {
-                        let mut cx = 4.0;
-                        let mut rows = 1.0;
-                        let base = Pos2::new(sect.left(), sect.bottom() + 2.0);
-                        let mut chip_rects: Vec<(Rect, String, String)> = Vec::new();
-                        for id in &recent {
+                        let grid_h = lang_grid_height(recent.len());
+                        let (grid_r, _) =
+                            ui.allocate_exact_size(Vec2::new(w, grid_h), Sense::hover());
+                        for (i, id) in recent.iter().enumerate() {
                             let lm = lang_meta(id);
-                            let cw = 5.0 + 20.0 + 5.0 + text_w(&p, &lm.name, bold(11.0)) + 8.0;
-                            if cx + cw > w - 8.0 && cx > 4.0 {
-                                cx = 4.0;
-                                rows += 1.0;
-                            }
-                            let r = Rect::from_min_size(
-                                Pos2::new(base.x + cx, base.y + (rows - 1.0) * 33.0),
-                                Vec2::new(cw, 28.0),
-                            );
-                            chip_rects.push((r, id.clone(), lm.name.to_string()));
-                            cx += cw + 5.0;
-                        }
-                        let chips_h = rows * 33.0 + 4.0;
-                        // 占位（chips 用上面算好的绝对坐标画）
-                        ui.allocate_exact_size(Vec2::new(w, chips_h), Sense::hover());
-                        for (i, (r, id, name)) in chip_rects.iter().enumerate() {
-                            let active = st.lang_active == i as i32;
-                            let resp = ui.interact(
-                                *r,
-                                egui::Id::unique(("cb_lang_chip", idx, id)),
-                                Sense::click(),
-                            );
-                            let ht =
-                                ctx.animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.14);
-                            p.rect_filled(
-                                *r,
-                                egui::CornerRadius::same(8),
-                                lerp(cp.card, cp.hover, if active { 1.0 } else { ht }),
-                            );
-                            p.rect_stroke(
-                                *r,
-                                egui::CornerRadius::same(8),
-                                Stroke::new(
-                                    1.0,
-                                    if active || resp.hovered() {
-                                        c_alpha(cp.a, 0.34)
-                                    } else {
-                                        cp.line
-                                    },
-                                ),
-                                StrokeKind::Inside,
-                            );
-                            let ic_r =
-                                Rect::from_min_size(r.min + Vec2::new(5.0, 4.0), Vec2::splat(20.0));
-                            let lm = lang_meta(id);
-                            paint_lang_badge(
+                            let r = lang_grid_rect(grid_r.min, w, i);
+                            if lang_grid_tile(
+                                ui,
                                 ctx,
-                                &p,
-                                ic_r,
+                                &cp,
+                                r,
                                 id,
-                                &lm.id,
-                                chip_badge_style(cp.dark, active || ht > 0.5),
-                            );
-                            p.text(
-                                Pos2::new(ic_r.right() + 5.0, r.center().y),
-                                Align2::LEFT_CENTER,
-                                name,
-                                bold(11.0),
-                                cp.ink,
-                            );
-                            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                &lm.name,
+                                *id == cur,
+                                st.lang_active == i as i32,
+                                ("recent", idx, id),
+                            ) {
                                 picked = Some(id.clone());
                             }
                         }
-                        body_h += chips_h;
+                        body_h += grid_h;
                     }
-                    // 全部语言标题
-                    let (sect, _) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::hover());
-                    let p = ui.painter().clone();
-                    paint_ic(
-                        &p,
-                        Rect::from_center_size(
-                            Pos2::new(sect.left() + 18.0, sect.center().y),
-                            Vec2::splat(11.0),
-                        ),
-                        Ic::Globe,
-                        cp.muted,
-                    );
-                    p.text(
-                        Pos2::new(sect.left() + 28.0, sect.center().y),
-                        Align2::LEFT_CENTER,
-                        "全部语言",
-                        bold(9.5),
-                        cp.muted,
-                    );
-                    p.text(
-                        Pos2::new(sect.right() - 12.0, sect.center().y),
-                        Align2::RIGHT_CENTER,
-                        format!("{}", rest.len()),
-                        bold(9.5),
-                        c_alpha(cp.muted, 0.72),
+                    // 2) 全球热门语言：TIOBE 前 16，4×4 网格
+                    lang_section_header(
+                        ui,
+                        &cp,
+                        Ic::Sparkle,
+                        "全球热门语言",
+                        &format!("Top {}", hot.len()),
                     );
                     body_h += 26.0;
-                    let list_h = (rest.len() as f32 * 34.0 + 10.0).min(255.0);
+                    if !hot.is_empty() {
+                        let grid_h = lang_grid_height(hot.len());
+                        let (grid_r, _) =
+                            ui.allocate_exact_size(Vec2::new(w, grid_h), Sense::hover());
+                        for (i, l) in hot.iter().enumerate() {
+                            let r = lang_grid_rect(grid_r.min, w, i);
+                            if lang_grid_tile(
+                                ui,
+                                ctx,
+                                &cp,
+                                r,
+                                l.id,
+                                l.name,
+                                l.id == cur,
+                                false,
+                                ("hot", idx, i),
+                            ) {
+                                picked = Some(l.id.to_string());
+                            }
+                        }
+                        body_h += grid_h;
+                    }
+                    // 3) 全部语言：保持原有顺序
+                    lang_section_header(ui, &cp, Ic::Globe, "全部语言", &format!("{}", rest.len()));
+                    body_h += 26.0;
+                    let list_h = (rest.len() as f32 * 34.0 + 10.0).min(170.0);
                     egui::ScrollArea::vertical()
                         .id_salt(("cb_lang_rest", idx))
                         .max_height(list_h)
@@ -4254,6 +4208,131 @@ fn show_lang_popover(
         ctx.request_repaint();
     }
     LangPopOut { lang, switch_group }
+}
+
+const LANG_POP_W: f32 = 368.0;
+/// 最近使用与全球热门都按 4 列铺满弹窗。
+const LANG_GRID_COLS: usize = 4;
+const LANG_TILE_H: f32 = 40.0;
+const LANG_TILE_GAP_X: f32 = 6.0;
+const LANG_TILE_GAP_Y: f32 = 5.0;
+const LANG_GRID_PAD_X: f32 = 8.0;
+const LANG_GRID_PAD_TOP: f32 = 2.0;
+const LANG_GRID_PAD_BOTTOM: f32 = 4.0;
+
+fn lang_grid_rows(n: usize) -> usize {
+    if n == 0 {
+        0
+    } else {
+        n.div_ceil(LANG_GRID_COLS)
+    }
+}
+
+fn lang_grid_height(n: usize) -> f32 {
+    let rows = lang_grid_rows(n);
+    if rows == 0 {
+        return 0.0;
+    }
+    LANG_GRID_PAD_TOP
+        + rows as f32 * LANG_TILE_H
+        + (rows - 1) as f32 * LANG_TILE_GAP_Y
+        + LANG_GRID_PAD_BOTTOM
+}
+
+/// 4 列网格中第 `i` 个语言卡片的矩形（相对网格区域左上角）。
+fn lang_grid_rect(origin: Pos2, w: f32, i: usize) -> Rect {
+    let col = i % LANG_GRID_COLS;
+    let row = i / LANG_GRID_COLS;
+    let cell_w = (w - LANG_GRID_PAD_X * 2.0 - LANG_TILE_GAP_X * (LANG_GRID_COLS as f32 - 1.0))
+        / LANG_GRID_COLS as f32;
+    let x = origin.x + LANG_GRID_PAD_X + col as f32 * (cell_w + LANG_TILE_GAP_X);
+    let y = origin.y + LANG_GRID_PAD_TOP + row as f32 * (LANG_TILE_H + LANG_TILE_GAP_Y);
+    Rect::from_min_size(Pos2::new(x, y), Vec2::new(cell_w, LANG_TILE_H))
+}
+
+fn lang_section_header(ui: &mut egui::Ui, cp: &CP, icon: Ic, title: &str, count: &str) {
+    let w = ui.available_width();
+    let (sect, _) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::hover());
+    let p = ui.painter();
+    paint_ic(
+        p,
+        Rect::from_center_size(
+            Pos2::new(sect.left() + 18.0, sect.center().y),
+            Vec2::splat(11.0),
+        ),
+        icon,
+        cp.muted,
+    );
+    p.text(
+        Pos2::new(sect.left() + 28.0, sect.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        bold(9.5),
+        cp.muted,
+    );
+    p.text(
+        Pos2::new(sect.right() - 12.0, sect.center().y),
+        Align2::RIGHT_CENTER,
+        count,
+        bold(9.5),
+        c_alpha(cp.muted, 0.72),
+    );
+}
+
+/// 语言弹窗里的四列网格卡片：上半部品牌图标、下半部语言名（全部英文，过宽才截断）。
+#[allow(clippy::too_many_arguments)]
+fn lang_grid_tile(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    cp: &CP,
+    r: Rect,
+    id: &str,
+    name: &str,
+    cur: bool,
+    active: bool,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+) -> bool {
+    let resp = ui.interact(
+        r,
+        ui.make_persistent_id(("cb_lang_tile", salt)),
+        Sense::click(),
+    );
+    let ht = ctx.animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.14);
+    let p = ui.painter();
+    let radius = egui::CornerRadius::same(9);
+    let bg = if active || cur {
+        cp.a_soft
+    } else if ht > 0.001 {
+        lerp(cp.card, cp.hover, ht)
+    } else {
+        lerp(cp.card, cp.pill, 0.45)
+    };
+    let border = if active || cur {
+        c_alpha(cp.a, 0.34)
+    } else {
+        lerp(cp.line, c_alpha(cp.a, 0.24), ht)
+    };
+    p.rect_filled(r, radius, bg);
+    p.rect_stroke(r, radius, Stroke::new(1.0, border), StrokeKind::Inside);
+    let ic_r = Rect::from_center_size(Pos2::new(r.center().x, r.top() + 14.0), Vec2::splat(18.0));
+    paint_lang_badge(
+        ctx,
+        p,
+        ic_r,
+        id,
+        id,
+        chip_badge_style(cp.dark, cur || active || ht > 0.5),
+    );
+    let font = bold(9.5);
+    let shown = fit_label_width(p, name, font.clone(), r.width() - 6.0);
+    p.text(
+        Pos2::new(r.center().x, r.bottom() - 10.5),
+        Align2::CENTER_CENTER,
+        &shown,
+        font,
+        if cur { cp.a } else { cp.ink },
+    );
+    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
 fn lang_option_row(
@@ -4462,6 +4541,53 @@ mod tests {
             "复制按钮应完整落在操作盒内（按钮 {:?}，操作盒 {:?}）",
             copy,
             act
+        );
+    }
+
+    /// 语言搜索浮层的每组网格必须恰好 4 列、等宽铺满弹窗内宽，16 个热门语言排成 4 行。
+    #[test]
+    fn lang_grid_fits_exactly_four_columns_within_popup_width() {
+        let rects: Vec<Rect> = (0..16)
+            .map(|i| lang_grid_rect(Pos2::ZERO, LANG_POP_W, i))
+            .collect();
+        assert_eq!(rects.len(), 16);
+        assert!((rects[0].left() - LANG_GRID_PAD_X).abs() <= 0.01);
+        for row in 0..4 {
+            let base = row * 4;
+            for col in 1..4 {
+                let cur = rects[base + col];
+                let prev = rects[base + col - 1];
+                assert!(
+                    (cur.top() - prev.top()).abs() <= 0.01,
+                    "同一行卡片应顶边对齐"
+                );
+                assert!((cur.width() - prev.width()).abs() <= 0.01, "四列应等宽");
+                assert!(cur.left() > prev.right(), "同排卡片不应重叠");
+            }
+            assert!(
+                (rects[base + 3].right() - (LANG_POP_W - LANG_GRID_PAD_X)).abs() <= 0.01,
+                "每行第 4 张卡片右缘应贴齐弹窗内边距"
+            );
+        }
+        for i in 0..4 {
+            assert!(
+                rects[i + 4].top() > rects[i].bottom(),
+                "第 5 项应换到下一行"
+            );
+        }
+        assert!(
+            rects
+                .iter()
+                .all(|r| r.left() >= 0.0 && r.right() <= LANG_POP_W)
+        );
+        assert!(
+            (lang_grid_height(16)
+                - (LANG_GRID_PAD_TOP
+                    + 4.0 * LANG_TILE_H
+                    + 3.0 * LANG_TILE_GAP_Y
+                    + LANG_GRID_PAD_BOTTOM))
+                .abs()
+                <= 0.01
         );
     }
 }

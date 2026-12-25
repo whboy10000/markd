@@ -184,6 +184,32 @@ fn code_workbench_corner_lang_button_reveals_and_searches() {
         text_pos(&shapes, "全部语言").is_some(),
         "语言浮层应显示全部语言"
     );
+    let recent_hd = text_pos(&shapes, "最近使用").expect("最近使用标题");
+    let hot_hd = text_pos(&shapes, "全球热门语言").expect("语言浮层应显示全球热门语言");
+    let all_hd = text_pos(&shapes, "全部语言").expect("全部语言标题");
+    assert!(
+        recent_hd.y < hot_hd.y && hot_hd.y < all_hd.y,
+        "三组顺序应为 最近使用 → 全球热门语言 → 全部语言：{:?} / {:?} / {:?}",
+        recent_hd,
+        hot_hd,
+        all_hd
+    );
+    assert!(
+        text_pos(&shapes, "3 / 4").is_some(),
+        "最近使用固定展示最近 4 个，计数应为 3 / 4"
+    );
+    assert!(
+        text_pos(&shapes, "Top 16").is_some(),
+        "全球热门语言应展示 TIOBE 前 16"
+    );
+    assert!(
+        text_pos(&shapes, "Visual Basic").is_some(),
+        "热门语言应包含 TIOBE 第 11 名 Visual Basic"
+    );
+    assert!(
+        text_pos(&shapes, "Scratch").is_some(),
+        "热门语言应包含 TIOBE 第 12 名 Scratch"
+    );
     assert!(
         text_pos(&shapes, "JavaScript").is_some(),
         "最近使用应置顶默认语言"

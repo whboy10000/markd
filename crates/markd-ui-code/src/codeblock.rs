@@ -43,6 +43,8 @@ fn display_name(id: &str) -> &'static str {
         "swift" => "Swift",
         "kotlin" | "kt" => "Kotlin",
         "scala" => "Scala",
+        "vbnet" | "vb" | "vba" | "visual-basic" => "Visual Basic",
+        "scratch" | "scratch3" => "Scratch",
         "dart" => "Dart",
         "lua" => "Lua",
         "r" | "rlang" => "R",
@@ -89,6 +91,8 @@ fn icon_for(id: &str, name: &str) -> &'static str {
         "swift" => "Sw",
         "kotlin" | "kt" => "Kt",
         "scala" => "Sl",
+        "vbnet" | "vb" | "vba" | "visual-basic" => "VB",
+        "scratch" | "scratch3" => "Sc",
         "dart" => "Da",
         "lua" => "Lu",
         "r" | "rlang" => "R",
@@ -490,6 +494,26 @@ pub fn lang_meta(raw: &str) -> LangMeta {
         custom: true,
     }
 }
+
+/// TIOBE Index（2026-12）排名前 16 的语言，用于语言搜索浮层的「全球热门语言」快捷区。
+pub const HOT_LANGS: &[&str] = &[
+    "python",
+    "c",
+    "java",
+    "cpp",
+    "csharp",
+    "javascript",
+    "r",
+    "sql",
+    "rust",
+    "php",
+    "vbnet",
+    "scratch",
+    "go",
+    "matlab",
+    "perl",
+    "swift",
+];
 
 /// 默认最近语言（首次打开时置顶的三个）。
 pub fn default_recent_langs() -> Vec<String> {

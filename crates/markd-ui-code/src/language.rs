@@ -446,6 +446,8 @@ pub const LANGUAGE_OPTIONS: &[LangOption] = &[
     lang("kotlin", &["kt", "kts"]),
     lang("scala", &["sbt"]),
     lang("groovy", &["gradle", "jenkinsfile"]),
+    lang("vbnet", &["vb", "vba", "visual-basic"]),
+    lang("scratch", &["scratch3"]),
     lang("swift", &["xcode"]),
     lang("dart", &["flutter"]),
     lang("go", &["golang"]),
