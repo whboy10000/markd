@@ -334,6 +334,29 @@ pub(in crate::editor) fn handle_post_keys(
     if enter && !active_multiline {
         let buf = active_buf.clone();
         let pos = state.last_cursor.min(buf.chars().count());
+        // 标题文字首位按回车：编辑缓冲里不含 `# ` 前缀，不能按普通拆块把左侧
+        // 空串 rebuild 成空标题、右侧裸文字掉成普通段落。这里和标题首位露出
+        // `#` 同一口径——只在文字首位（无选区）时，在上方插入一个空段落，
+        // 当前标题原样留在下方，光标落进新空行。
+        if pos == 0
+            && state.sel.is_none()
+            && !buf.is_empty()
+            && matches!(edit_kind, EditKind::Heading(_))
+        {
+            doc.record();
+            doc.insert_block_before(active, "");
+            state.note_block_inserted(active);
+            state.enter_blanks.insert(active);
+            // 新空行插在原块之前，active 下标仍是新空行；原标题整体下移到 active+1。
+            state.active = active;
+            state.blank_marker = Some(active);
+            state.focus_req = Some(active);
+            state.scroll_req = Some(active);
+            state.scroll_top = false;
+            state.last_cursor = 0;
+            state.sel = None;
+            return EditorEvent::Changed;
+        }
         let (left, right) = split_at_char(&buf, pos);
         // 列表项（含任务项）/ 引用块：编辑缓冲已去掉行首标记，不能用
         // inherited_marker(buf)，要从 EditKind 拿到当前标记来继承。

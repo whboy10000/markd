@@ -340,3 +340,81 @@ fn empty_heading_shows_marker_and_caret_inside_body() {
         "空标题光标应位于井号前，carets={carets:?} marker={marker:?}"
     );
 }
+
+/// 光标停在标题文字首位（`#` 之前）按回车：上方插入一个空行，当前标题
+/// 原样留在下方，不能把 `##` 拆到上方空标题里、把原标题降级成普通段落。
+#[test]
+fn enter_at_heading_start_inserts_blank_above_and_keeps_heading() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut doc = Document::new("## 二、配置环境变量与初始化数据库", None);
+    let mut state = EditorState::default();
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+
+    state.active = 0;
+    state.focus_req = Some(0);
+    state.caret_req = Some((0, 0));
+    for _ in 0..2 {
+        run_editor_frame(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    assert_eq!(state.last_cursor, 0, "光标应停在标题文字首位");
+
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+
+    assert_eq!(
+        doc.blocks.len(),
+        2,
+        "回车应只新增上方一个空行: {:?}",
+        doc.blocks
+    );
+    assert!(
+        matches!(&doc.blocks[0], Block::Blank { .. }),
+        "上方应是空段落，不能变成空标题: {:?}",
+        doc.blocks[0]
+    );
+    assert_eq!(doc.blocks[0].source(), "", "上方空行不应带任何井号");
+    assert!(
+        matches!(&doc.blocks[1], Block::Heading { level: 2, .. }),
+        "下方原标题应保持不变: {:?}",
+        doc.blocks[1]
+    );
+    assert_eq!(
+        doc.blocks[1].source(),
+        "## 二、配置环境变量与初始化数据库",
+        "标题源码不应被改写"
+    );
+    assert_eq!(
+        doc.source(),
+        "\n## 二、配置环境变量与初始化数据库",
+        "文档应只在上方多出一个空行"
+    );
+    assert_eq!(state.active, 0, "光标应落进上方新空行");
+    assert!(
+        state.enter_blanks.contains(&0),
+        "新空行应按完整段落高度显示"
+    );
+    assert_eq!(state.last_cursor, 0);
+}
