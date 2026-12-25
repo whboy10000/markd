@@ -303,7 +303,7 @@ impl eframe::App for MarkdApp {
             let show_outline = self.side_tab == SideTab::Outline;
             let outline_panel_active = show_outline && self.config.show_outline;
             let width = sidebar_width_for(&self.config, self.side_tab);
-            // 大纲侧栏外容器是圆角卡片盒子：纯白底（浅色 #FFFFFF）+ 12pt 圆角 + 1pt 描边，
+            // 大纲侧栏外容器是圆角卡片盒子：底色与主编辑区同步（浅色 #FFFFFF / 深色 #1E1E1E）+ 12pt 圆角 + 1pt 描边，
             // 左缘贴窗口左边、上/下与工具条和状态栏描边咬合、右缘与主编辑区留 3pt 小间隙；
             // 内部 header/list/footer 自己控制 16/10px 内边距；文件树沿用原样式。
             let panel_frame = if outline_panel_active {

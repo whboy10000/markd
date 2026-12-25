@@ -273,7 +273,7 @@ pub struct OutlinePanelOut {
 /// 参考网页 `.outline` 的配色映射：布局与色阶严格对齐，色相取当前编辑器主题。
 pub struct OutlinePalette {
     pub dark: bool,
-    /// 侧栏底色（参考页 `--foot-bg`），由编辑器 `bg` 与 `panel` 调和。
+    /// 侧栏底色：与主编辑区同步（`theme.bg`；浅色 #FFFFFF、深色 #1E1E1E）。
     pub bg: egui::Color32,
     pub line: egui::Color32,
     pub line_strong: egui::Color32,
@@ -292,16 +292,15 @@ pub struct OutlinePalette {
 }
 
 impl OutlinePalette {
-    /// 严格对齐参考页 `:root` / `body[data-theme="dark"]` 变量：
-    /// 主色固定紫色系（浅色 #6366f1→#8b5cf6，深色 #8b93ff→#a78bfa），
-    /// 不跟随 VS Code 蓝色 accent；背景取 `--foot-bg` 的浅紫灰底。
+    /// 主色与强调色沿用参考页的紫色系（浅色 #6366f1→#8b5cf6，深色 #8b93ff→#a78bfa），
+    /// 不跟随 VS Code 蓝色 accent；侧栏底色直接取 `theme.bg`，与主编辑区保持同步。
     pub fn from_theme(theme: &Theme) -> Self {
         let dark = theme.kind.is_dark();
         let rgba = egui::Color32::from_rgba_unmultiplied;
         if dark {
             Self {
                 dark,
-                bg: egui::Color32::from_rgb(19, 24, 40),
+                bg: theme.bg,
                 line: rgba(255, 255, 255, 18),
                 line_strong: rgba(255, 255, 255, 33),
                 card_bg: egui::Color32::from_rgb(22, 28, 47),
@@ -318,7 +317,7 @@ impl OutlinePalette {
         } else {
             Self {
                 dark,
-                bg: egui::Color32::from_rgb(248, 249, 253),
+                bg: theme.bg,
                 line: rgba(20, 30, 60, 18),
                 line_strong: rgba(20, 30, 60, 31),
                 card_bg: egui::Color32::WHITE,
@@ -335,9 +334,10 @@ impl OutlinePalette {
         }
     }
 }
-/// 侧栏面板背景色（供 `Panel::left` 的 Frame 与面板内部背景保持一致，避免色差）。
+/// 侧栏面板背景色（供 `Panel::left` 的 Frame 与面板内部背景保持一致，避免色差）：
+/// 与主编辑区 `theme.bg` 完全同步（浅色 #FFFFFF、深色 #1E1E1E）。
 pub fn outline_bg_color(theme: &Theme) -> egui::Color32 {
-    OutlinePalette::from_theme(theme).bg
+    theme.bg
 }
 
 /// 侧栏外框描边色：参考页 `--line`（淡紫灰透明线）。
@@ -2073,6 +2073,7 @@ mod tests {
             assert!(pal.primary.b() > pal.primary.r(), "大纲强调色应为紫色系");
             assert_ne!(pal.primary, t.accent, "不能再用 VS Code 蓝色 accent");
             assert_ne!(pal.primary2, pal.primary, "渐变副色应与主色有层次差");
+            assert_eq!(pal.bg, t.bg, "大纲底色应与主编辑区同步");
             assert_eq!(pal.bg, outline_bg_color(t));
             assert_eq!(pal.line, outline_border_color(t));
         }
@@ -2085,8 +2086,13 @@ mod tests {
         assert_eq!(lp.primary2, egui::Color32::from_rgb(139, 92, 246));
         assert_eq!(
             lp.bg,
-            egui::Color32::from_rgb(248, 249, 253),
-            "浅色大纲底色应严格等于参考页 --foot-bg #f8f9fd"
+            egui::Color32::from_rgb(255, 255, 255),
+            "浅色大纲底色应同步主编辑区 #FFFFFF"
+        );
+        assert_eq!(
+            crate::theme::Theme::get(crate::theme::ThemeKind::Dark).bg,
+            egui::Color32::from_rgb(30, 30, 30),
+            "深色大纲底色也应同步主编辑区 #1E1E1E"
         );
         assert_ne!(
             lp.hover_bg, lp.pill,
