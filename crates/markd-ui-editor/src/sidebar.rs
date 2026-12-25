@@ -739,9 +739,9 @@ fn outline_depths_and_parents(outline: &[OutlineItem]) -> (Vec<usize>, Vec<Optio
 
 fn outline_font_size(level: u8) -> f32 {
     match level {
-        1 => 12.5,
-        2 => 12.0,
-        _ => 11.5,
+        1 => 14.0,
+        2 => 13.5,
+        _ => 13.0,
     }
 }
 
@@ -1230,10 +1230,12 @@ pub fn outline_panel_ex(
                     // link 内边距 padding: 7px 8px 7px 11px，文字起点在箭头右侧 11px。
                     let text_x = link_left + 11.0;
                     let text_max_w = (link_right - 8.0 - text_x).max(1.0);
+                    // 大纲正文用高对比墨色：一级标题最深，子标题用 ink_soft，
+                    // 不再用偏淡的 muted（浅色下 #9aa3b8 在白底上发灰、显得模糊）。
                     let base_color = if item.level == 1 {
-                        pal.ink_soft
+                        pal.ink
                     } else {
-                        pal.muted
+                        pal.ink_soft
                     };
                     let text_color = fade_color(
                         lerp_color(base_color, pal.primary, hover_t.max(active_t)),
@@ -1258,11 +1260,14 @@ pub fn outline_panel_ex(
                         text_color,
                         text_max_w,
                     );
-                    text_painter.galley(
-                        egui::pos2(text_x, row_rect.center().y - galley.size().y * 0.5),
-                        galley,
-                        text_color,
+                    // 对齐物理像素栅格，避免半像素落点让侧栏小字发虚。
+                    let ppp = ctx.pixels_per_point();
+                    let snap = |v: f32| (v * ppp).round() / ppp;
+                    let text_pos = egui::pos2(
+                        snap(text_x),
+                        snap(row_rect.center().y - galley.size().y * 0.5),
                     );
+                    text_painter.galley(text_pos, galley, text_color);
                     // 悬停时右缘浮出 2×3 拖拽握点：提示这一行可以按住重排章节。
                     if hover_t > 0.01 && !is_drag_source {
                         let grip_a = hover_t * 0.62 * alpha;
@@ -2110,9 +2115,9 @@ mod tests {
         let (depths, parents) = outline_depths_and_parents(&outline);
         assert_eq!(depths, vec![0, 1, 1, 2]);
         assert_eq!(parents, vec![None, Some(0), Some(0), Some(2)]);
-        assert_eq!(outline_font_size(1), 12.5);
-        assert_eq!(outline_font_size(2), 12.0);
-        assert_eq!(outline_font_size(3), 11.5);
+        assert_eq!(outline_font_size(1), 14.0);
+        assert_eq!(outline_font_size(2), 13.5);
+        assert_eq!(outline_font_size(3), 13.0);
     }
 
     #[test]
