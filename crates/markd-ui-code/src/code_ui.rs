@@ -3036,12 +3036,9 @@ fn show_set_popover(
     const ROW_DESC_GAP: f32 = 2.0;
     const ROW_GAP: f32 = 6.0;
 
+    // 功能栏开关已按需求隐藏：代码块与代码组都默认使用右上角悬浮操作盒 +
+    // 右下角语言按钮的布局，不再在设置里暴露「显示功能栏」。
     let rows = [
-        (
-            "显示功能栏",
-            "在代码块上方显示语言与快捷操作。",
-            prefs.show_toolbar,
-        ),
         (
             "显示行号",
             "显示行号，左侧可标记断点。",
@@ -3061,8 +3058,7 @@ fn show_set_popover(
         .collect();
     let row1_top = header_h + 6.0;
     let row2_top = row1_top + row_heights[0] + ROW_GAP;
-    let row3_top = row2_top + row_heights[1] + ROW_GAP;
-    let rows_bottom = row3_top + row_heights[2];
+    let rows_bottom = row2_top + row_heights[1];
 
     // 折叠时保留预览卡片：标题 + 开关 / 说明 / 预览行数步进器 + 常用值 chips。
     const FOLD_CARD_H: f32 = 92.0;
@@ -3191,9 +3187,9 @@ fn show_set_popover(
                     close = true;
                 }
 
-                // ---------- 三行开关 ----------
-                let row_tops = [row1_top, row2_top, row3_top];
-                for i in 0..3 {
+                // ---------- 两行开关：显示行号 / 自动换行 ----------
+                let row_tops = [row1_top, row2_top];
+                for i in 0..rows.len() {
                     let top = row_tops[i];
                     let (rtitle, _rdesc, on) = rows[i];
                     p.line_segment([t(0.0, top), t(INNER, top)], Stroke::new(1.0, cp.line));
@@ -3223,8 +3219,6 @@ fn show_set_popover(
                     );
                     if sw_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         if i == 0 {
-                            actions.push(Action::SetCodeToolbar(!prefs.show_toolbar));
-                        } else if i == 1 {
                             actions.push(Action::SetCodeLineNumbers(!prefs.show_line_numbers));
                         } else {
                             actions.push(Action::ToggleCodeWrap);
