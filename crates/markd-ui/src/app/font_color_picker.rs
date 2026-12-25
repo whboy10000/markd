@@ -5,12 +5,13 @@
 
 use super::*;
 
-const POPUP_WIDTH: f32 = 246.0;
-const POPUP_INNER: f32 = 8.0;
-const SWATCH: f32 = 18.0;
-const SWATCH_GAP: f32 = 5.0;
+const POPUP_WIDTH: f32 = 284.0;
+const POPUP_INNER: f32 = 12.0;
+const SWATCH: f32 = 19.0;
+const SWATCH_GAP: f32 = 4.0;
 const GRAD_W: f32 = 21.0;
 const GRAD_H: f32 = 20.0;
+const GRID_ROW_H: f32 = 22.0;
 
 /// 弹窗返回给应用层的动作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,18 +175,46 @@ pub(super) fn prepare_custom_view(dialog: &mut FontColorDialog) {
     dialog.hex_buf = rgb_hex(dialog.rgb);
 }
 
+fn surface(theme: &Theme) -> egui::Color32 {
+    if theme.kind.is_dark() {
+        theme.panel
+    } else {
+        theme.bg
+    }
+}
+
+fn alpha(c: egui::Color32, a: f32) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(
+        c.r(),
+        c.g(),
+        c.b(),
+        (a.clamp(0.0, 1.0) * 255.0).round() as u8,
+    )
+}
+
+fn mix(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    egui::Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+}
+
 fn popup_frame(theme: &Theme) -> egui::Frame {
+    let shadow = egui::epaint::Shadow {
+        offset: [0, 12],
+        blur: 32,
+        spread: 0,
+        color: if theme.kind.is_dark() {
+            egui::Color32::from_rgba_unmultiplied(0, 0, 0, 120)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(20, 28, 50, 42)
+        },
+    };
     egui::Frame::new()
-        .fill(theme.panel)
-        .stroke(egui::Stroke::new(1.0, theme.border))
-        .corner_radius(egui::CornerRadius::same(8))
+        .fill(surface(theme))
+        .stroke(egui::Stroke::new(1.0, mix(theme.border, theme.text, 0.04)))
+        .corner_radius(egui::CornerRadius::same(14))
         .inner_margin(egui::Margin::same(POPUP_INNER as i8))
-        .shadow(egui::epaint::Shadow {
-            offset: [0, 4],
-            blur: 12,
-            spread: 0,
-            color: egui::Color32::from_black_alpha(36),
-        })
+        .shadow(shadow)
 }
 
 fn blend(a: [u8; 3], b: [u8; 3], t: f32) -> egui::Color32 {
@@ -203,7 +232,7 @@ fn darken(c: [u8; 3], f: f32) -> egui::Color32 {
 
 fn paint_gradient(painter: &egui::Painter, rect: egui::Rect, from: [u8; 3], to: [u8; 3]) {
     let bg = blend(from, to, 0.5);
-    painter.rect_filled(rect, egui::CornerRadius::same(2), bg);
+    painter.rect_filled(rect, egui::CornerRadius::same(4), bg);
     let r = rect.shrink(1.0);
     let mut mesh = egui::Mesh::default();
     for (pos, color) in [
@@ -223,48 +252,73 @@ fn paint_gradient(painter: &egui::Painter, rect: egui::Rect, from: [u8; 3], to: 
     painter.add(egui::Shape::mesh(mesh));
 }
 
-fn swatch_border(theme: &Theme, selected: bool, hovered: bool) -> (egui::Stroke, egui::StrokeKind) {
-    if selected {
-        (
-            egui::Stroke::new(1.8, theme.accent),
-            egui::StrokeKind::Inside,
-        )
-    } else if hovered {
-        (
-            egui::Stroke::new(1.4, theme.accent.gamma_multiply(0.85)),
-            egui::StrokeKind::Outside,
-        )
-    } else {
-        (
-            egui::Stroke::new(1.0, theme.border),
-            egui::StrokeKind::Inside,
-        )
-    }
+fn subtle_divider(ui: &mut egui::Ui, theme: &Theme, before: f32, after: f32) {
+    ui.add_space(before);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(0), alpha(theme.border, 0.8));
+    ui.add_space(after);
 }
 
-fn color_swatch(ui: &mut egui::Ui, theme: &Theme, rgb: [u8; 3], selected: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(SWATCH, SWATCH), egui::Sense::click());
-    let painter = ui.painter();
+fn grid_cell_w(total_w: f32, cols: usize, gap: f32) -> f32 {
+    (total_w - gap * (cols.saturating_sub(1)) as f32) / cols.max(1) as f32
+}
+
+fn color_swatch(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    rgb: [u8; 3],
+    selected: bool,
+    cell_w: f32,
+) -> egui::Response {
+    let (cell, resp) = ui.allocate_exact_size(egui::vec2(cell_w, GRID_ROW_H), egui::Sense::click());
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+    let down = resp.is_pointer_button_down_on();
+    let p = ui.painter();
+    if hover > 0.001 || down {
+        let a = if down { 0.16 } else { 0.10 * hover };
+        p.rect_filled(cell, egui::CornerRadius::same(7), alpha(theme.accent, a));
+    }
+    let scale = if down { 0.92 } else { 1.0 };
+    let sw = egui::Rect::from_center_size(cell.center(), egui::Vec2::splat(SWATCH * scale));
+    let radius = egui::CornerRadius::same(5);
     let fill = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-    painter.rect_filled(rect, egui::CornerRadius::same(2), fill);
-    let (stroke, kind) = swatch_border(theme, selected, resp.hovered());
-    painter.rect_stroke(rect, egui::CornerRadius::same(2), stroke, kind);
+    p.rect_filled(sw, radius, fill);
+    let border = mix(theme.border, theme.text, 0.08);
+    if selected {
+        p.rect_stroke(
+            sw.expand(1.5),
+            egui::CornerRadius::same(6),
+            egui::Stroke::new(1.8, theme.accent),
+            egui::StrokeKind::Inside,
+        );
+    } else {
+        p.rect_stroke(
+            sw,
+            radius,
+            egui::Stroke::new(1.0, mix(border, theme.accent, 0.45 * hover)),
+            egui::StrokeKind::Inside,
+        );
+    }
     if selected {
         // 选中色块中心点一个小勾，浅色/深色底都能看清。
         let lum = rgb[0] as f32 * 0.299 + rgb[1] as f32 * 0.587 + rgb[2] as f32 * 0.114;
         let ink = if lum > 150.0 {
-            egui::Color32::from_gray(30)
+            egui::Color32::from_gray(28)
         } else {
             egui::Color32::WHITE
         };
-        let c = rect.center();
-        let stroke = egui::Stroke::new(1.5, ink);
-        painter.line_segment(
-            [c + egui::vec2(-3.6, 0.0), c + egui::vec2(-1.0, 2.6)],
+        let c = sw.center();
+        let stroke = egui::Stroke::new(1.7, ink);
+        p.line_segment(
+            [c + egui::vec2(-3.4, 0.0), c + egui::vec2(-0.9, 2.5)],
             stroke,
         );
-        painter.line_segment(
-            [c + egui::vec2(-1.0, 2.6), c + egui::vec2(3.8, -2.8)],
+        p.line_segment(
+            [c + egui::vec2(-0.9, 2.5), c + egui::vec2(3.6, -2.6)],
             stroke,
         );
     }
@@ -278,52 +332,105 @@ fn gradient_swatch(
     from: [u8; 3],
     to: [u8; 3],
     selected: bool,
+    cell_w: f32,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(GRAD_W, GRAD_H), egui::Sense::click());
-    let painter = ui.painter();
-    paint_gradient(painter, rect, from, to);
-    let (stroke, kind) = swatch_border(theme, selected, resp.hovered());
-    painter.rect_stroke(rect, egui::CornerRadius::same(2), stroke, kind);
+    let (cell, resp) = ui.allocate_exact_size(egui::vec2(cell_w, GRID_ROW_H), egui::Sense::click());
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+    let down = resp.is_pointer_button_down_on();
+    let p = ui.painter();
+    if hover > 0.001 || down {
+        let a = if down { 0.16 } else { 0.10 * hover };
+        p.rect_filled(cell, egui::CornerRadius::same(7), alpha(theme.accent, a));
+    }
+    let scale = if down { 0.92 } else { 1.0 };
+    let r = egui::Rect::from_center_size(cell.center(), egui::vec2(GRAD_W * scale, GRAD_H * scale));
+    paint_gradient(p, r, from, to);
+    let border = mix(theme.border, theme.text, 0.08);
+    if selected {
+        p.rect_stroke(
+            r.expand(1.5),
+            egui::CornerRadius::same(6),
+            egui::Stroke::new(1.8, theme.accent),
+            egui::StrokeKind::Inside,
+        );
+    } else {
+        p.rect_stroke(
+            r,
+            egui::CornerRadius::same(4),
+            egui::Stroke::new(1.0, mix(border, theme.accent, 0.45 * hover)),
+            egui::StrokeKind::Inside,
+        );
+    }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(format!("#{} → #{}", rgb_hex(from), rgb_hex(to)))
 }
 
 fn section_label(ui: &mut egui::Ui, theme: &Theme, text: &str) {
-    ui.label(
-        RichText::new(text)
-            .size(11.5)
-            .color(theme.dim.gamma_multiply(0.9)),
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 16.0), egui::Sense::hover());
+    ui.painter().text(
+        egui::pos2(rect.left() + 1.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        text,
+        egui::FontId::proportional(11.0),
+        mix(theme.dim, theme.text, 0.28),
     );
 }
 
 fn auto_row(ui: &mut egui::Ui, theme: &Theme) -> egui::Response {
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 24.0), egui::Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(
-            rect,
-            egui::CornerRadius::same(4),
-            theme.border.gamma_multiply(0.35),
-        );
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 34.0), egui::Sense::click());
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.13);
+    let down = resp.is_pointer_button_down_on();
+    let p = ui.painter();
+    if hover > 0.001 || down {
+        let a = if down { 0.16 } else { 0.09 * hover };
+        p.rect_filled(rect, egui::CornerRadius::same(9), alpha(theme.accent, a));
     }
-    let sw = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + 1.0, rect.center().y - 8.0),
-        egui::vec2(16.0, 16.0),
+    let tile = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 22.0, rect.center().y),
+        egui::Vec2::splat(26.0),
     );
-    ui.painter()
-        .rect_filled(sw, egui::CornerRadius::same(2), egui::Color32::BLACK);
-    ui.painter().rect_stroke(
-        sw,
-        egui::CornerRadius::same(2),
-        egui::Stroke::new(1.0, theme.border),
+    p.rect_filled(
+        tile,
+        egui::CornerRadius::same(7),
+        alpha(theme.accent, if hover > 0.5 || down { 0.15 } else { 0.09 }),
+    );
+    p.rect_stroke(
+        tile,
+        egui::CornerRadius::same(7),
+        egui::Stroke::new(1.0, alpha(theme.accent, 0.18)),
         egui::StrokeKind::Inside,
     );
-    ui.painter().text(
-        egui::pos2(rect.left() + 26.0, rect.center().y),
+    p.text(
+        egui::pos2(tile.center().x, tile.center().y - 3.0),
+        egui::Align2::CENTER_CENTER,
+        "A",
+        egui::FontId::proportional(14.0),
+        theme.text,
+    );
+    let bar = egui::Rect::from_center_size(
+        egui::pos2(tile.center().x, tile.bottom() - 6.5),
+        egui::vec2(12.0, 2.0),
+    );
+    p.rect_filled(bar, egui::CornerRadius::same(1), theme.accent);
+    p.text(
+        egui::pos2(rect.left() + 44.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         "自动",
         egui::FontId::proportional(13.0),
         theme.text,
+    );
+    p.text(
+        egui::pos2(rect.right() - 8.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        "默认文字颜色",
+        egui::FontId::proportional(10.5),
+        alpha(theme.dim, 0.78),
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("恢复默认字体颜色")
@@ -349,7 +456,7 @@ fn paint_row_icon(painter: &egui::Painter, center: egui::Pos2, icon: RowIcon, th
                 egui::Color32::from_rgb(0x8A, 0x5C, 0xD8),
                 egui::Color32::from_rgb(0xD6, 0x4E, 0xA8),
             ];
-            let r = 8.0;
+            let r = 7.4;
             for (i, color) in wheel.into_iter().enumerate() {
                 let a0 = i as f32 / wheel.len() as f32 * std::f32::consts::TAU;
                 let a1 = (i + 1) as f32 / wheel.len() as f32 * std::f32::consts::TAU;
@@ -360,40 +467,40 @@ fn paint_row_icon(painter: &egui::Painter, center: egui::Pos2, icon: RowIcon, th
                 }
                 painter.add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
             }
-            painter.circle_filled(center, 2.6, theme.panel);
+            painter.circle_filled(center, 2.5, surface(theme));
         }
         RowIcon::Palette => {
-            let stroke = egui::Stroke::new(1.3, theme.dim);
-            painter.circle_stroke(center, 7.7, stroke);
-            painter.circle_filled(center + egui::vec2(-2.8, -1.4), 1.3, theme.text);
-            painter.circle_filled(center + egui::vec2(0.2, -3.0), 1.3, theme.text);
-            painter.circle_filled(center + egui::vec2(3.0, -1.0), 1.3, theme.text);
-            painter.circle_filled(center + egui::vec2(-1.0, 3.0), 1.8, theme.panel);
-            painter.circle_stroke(center + egui::vec2(-1.0, 3.0), 1.8, stroke);
+            let stroke = egui::Stroke::new(1.3, theme.accent);
+            painter.circle_stroke(center, 7.3, stroke);
+            painter.circle_filled(center + egui::vec2(-2.7, -1.3), 1.25, theme.accent);
+            painter.circle_filled(center + egui::vec2(0.2, -2.9), 1.25, theme.accent);
+            painter.circle_filled(center + egui::vec2(2.9, -1.0), 1.25, theme.accent);
+            painter.circle_filled(center + egui::vec2(-1.0, 2.9), 1.7, surface(theme));
+            painter.circle_stroke(center + egui::vec2(-1.0, 2.9), 1.7, stroke);
         }
         RowIcon::Eyedropper => {
-            let stroke = egui::Stroke::new(1.6, theme.dim);
+            let stroke = egui::Stroke::new(1.55, theme.accent);
             painter.line_segment(
                 [
-                    center + egui::vec2(-5.2, 5.2),
-                    center + egui::vec2(2.6, -2.6),
+                    center + egui::vec2(-5.0, 5.0),
+                    center + egui::vec2(2.5, -2.5),
                 ],
                 stroke,
             );
             painter.line_segment(
                 [
-                    center + egui::vec2(-6.2, 6.2),
-                    center + egui::vec2(-3.6, 3.8),
+                    center + egui::vec2(-6.0, 6.0),
+                    center + egui::vec2(-3.4, 3.6),
                 ],
-                egui::Stroke::new(2.0, theme.dim),
+                egui::Stroke::new(1.9, theme.accent),
             );
-            painter.circle_filled(center + egui::vec2(4.2, -4.2), 2.6, theme.dim);
+            painter.circle_filled(center + egui::vec2(4.0, -4.0), 2.5, theme.accent);
             painter.line_segment(
                 [
-                    center + egui::vec2(0.0, -4.6),
-                    center + egui::vec2(4.6, 0.0),
+                    center + egui::vec2(0.0, -4.4),
+                    center + egui::vec2(4.4, 0.0),
                 ],
-                egui::Stroke::new(1.2, theme.dim),
+                egui::Stroke::new(1.2, theme.accent),
             );
         }
     }
@@ -405,34 +512,65 @@ fn action_row(
     label: &str,
     icon: RowIcon,
     chevron: bool,
+    tonal: bool,
 ) -> egui::Response {
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 32.0), egui::Sense::click());
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+    let down = resp.is_pointer_button_down_on();
+    let p = ui.painter();
+    let radius = egui::CornerRadius::same(8);
+    let base_a = if tonal { 0.07 } else { 0.0 };
+    let bg_a = if down {
+        0.16
+    } else if hover > 0.001 {
+        base_a + 0.09 * hover
+    } else {
+        base_a
+    };
+    if bg_a > 0.001 {
+        p.rect_filled(rect, radius, alpha(theme.accent, bg_a));
+    }
+    if tonal {
+        p.rect_stroke(
             rect,
-            egui::CornerRadius::same(4),
-            theme.border.gamma_multiply(0.35),
+            radius,
+            egui::Stroke::new(1.0, alpha(theme.accent, 0.16)),
+            egui::StrokeKind::Inside,
         );
     }
-    let icon_c = egui::pos2(rect.left() + 11.0, rect.center().y);
-    paint_row_icon(ui.painter(), icon_c, icon, theme);
-    ui.painter().text(
-        egui::pos2(rect.left() + 27.0, rect.center().y),
+    let tile = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 22.0, rect.center().y),
+        egui::Vec2::splat(24.0),
+    );
+    p.rect_filled(
+        tile,
+        egui::CornerRadius::same(7),
+        mix(surface(theme), theme.accent, 0.12 + 0.05 * hover),
+    );
+    paint_row_icon(p, tile.center(), icon, theme);
+    p.text(
+        egui::pos2(rect.left() + 42.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
-        egui::FontId::proportional(13.0),
-        theme.text,
+        egui::FontId::proportional(12.5),
+        if tonal {
+            mix(theme.text, theme.accent, 0.25)
+        } else {
+            theme.text
+        },
     );
     if chevron {
-        let c = egui::pos2(rect.right() - 10.0, rect.center().y);
-        let stroke = egui::Stroke::new(1.3, theme.dim);
-        ui.painter().line_segment(
-            [c + egui::vec2(-2.3, -3.7), c + egui::vec2(1.4, 0.0)],
+        let c = egui::pos2(rect.right() - 12.0 + hover * 1.2, rect.center().y);
+        let stroke = egui::Stroke::new(1.4, mix(theme.dim, theme.accent, 0.45));
+        p.line_segment(
+            [c + egui::vec2(-2.2, -3.6), c + egui::vec2(1.3, 0.0)],
             stroke,
         );
-        ui.painter().line_segment(
-            [c + egui::vec2(1.4, 0.0), c + egui::vec2(-2.3, 3.7)],
+        p.line_segment(
+            [c + egui::vec2(1.3, 0.0), c + egui::vec2(-2.2, 3.6)],
             stroke,
         );
     }
@@ -440,12 +578,15 @@ fn action_row(
 }
 
 fn flat_text_button(ui: &mut egui::Ui, theme: &Theme, label: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(42.0, 22.0), egui::Sense::click());
-    if resp.hovered() {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(56.0, 24.0), egui::Sense::click());
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+    if hover > 0.001 {
         ui.painter().rect_filled(
             rect,
-            egui::CornerRadius::same(4),
-            theme.border.gamma_multiply(0.35),
+            egui::CornerRadius::same(7),
+            alpha(theme.accent, 0.10 * hover),
         );
     }
     ui.painter().text(
@@ -465,15 +606,13 @@ fn custom_view(
 ) -> Option<FontColorAction> {
     let mut picked = None;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().item_spacing.x = 6.0;
         if flat_text_button(ui, theme, "‹ 返回").clicked() {
             dialog.custom_open = false;
         }
-        ui.label(RichText::new("自定义颜色").size(13.0).color(theme.text));
+        ui.label(RichText::new("自定义颜色").size(13.5).color(theme.text));
     });
-    ui.add_space(2.0);
-    ui.separator();
-    ui.add_space(4.0);
+    subtle_divider(ui, theme, 6.0, 8.0);
 
     let preview = egui::Color32::from_rgb(
         dialog.custom_rgb[0],
@@ -483,9 +622,9 @@ fn custom_view(
     section_label(ui, theme, "预览");
     egui::Frame::new()
         .fill(theme.bg)
-        .stroke(egui::Stroke::new(1.0, theme.border))
-        .corner_radius(egui::CornerRadius::same(5))
-        .inner_margin(egui::Margin::symmetric(8, 8))
+        .stroke(egui::Stroke::new(1.0, alpha(theme.border, 0.9)))
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(10, 12))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.vertical_centered(|ui| {
@@ -497,7 +636,7 @@ fn custom_view(
                 );
             });
         });
-    ui.add_space(6.0);
+    ui.add_space(8.0);
 
     section_label(ui, theme, "自定义颜色");
     ui.horizontal(|ui| {
@@ -534,25 +673,25 @@ fn custom_view(
         dialog.custom_rgb = [c.r(), c.g(), c.b()];
         dialog.hex_buf = rgb_hex(dialog.custom_rgb);
     }
-    ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(4.0);
+    subtle_divider(ui, theme, 6.0, 8.0);
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.x = 8.0;
             let apply = ui.add(
                 egui::Button::new(RichText::new("应用").color(egui::Color32::WHITE))
                     .fill(theme.accent)
-                    .min_size(egui::vec2(56.0, 24.0)),
+                    .corner_radius(8.0)
+                    .min_size(egui::vec2(64.0, 28.0)),
             );
             if apply.clicked() {
                 picked = Some(FontColorAction::Apply(dialog.custom_rgb));
             }
             let cancel = ui.add(
                 egui::Button::new(RichText::new("取消").color(theme.text))
-                    .fill(theme.panel)
+                    .fill(surface(theme))
                     .stroke(egui::Stroke::new(1.0, theme.border))
-                    .min_size(egui::vec2(56.0, 24.0)),
+                    .corner_radius(8.0)
+                    .min_size(egui::vec2(64.0, 28.0)),
             );
             if cancel.clicked() {
                 dialog.custom_open = false;
@@ -577,67 +716,76 @@ fn font_color_panel(
     if auto_row(ui, theme).clicked() {
         picked = Some(FontColorAction::Auto);
     }
-    ui.add_space(4.0);
-    ui.separator();
-    ui.add_space(5.0);
+    subtle_divider(ui, theme, 8.0, 8.0);
 
+    let content_w = ui.available_width();
+    let theme_cw = grid_cell_w(content_w, 10, SWATCH_GAP);
     section_label(ui, theme, "主题颜色");
-    ui.add_space(3.0);
+    ui.add_space(5.0);
     for row in THEME_COLORS {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = SWATCH_GAP;
             for rgb in row {
-                let resp = color_swatch(ui, theme, rgb, dialog.rgb == rgb);
+                let resp = color_swatch(ui, theme, rgb, dialog.rgb == rgb, theme_cw);
                 if resp.clicked() {
                     picked = Some(FontColorAction::Apply(rgb));
                 }
             }
         });
-        ui.add_space(SWATCH_GAP);
+        ui.add_space(2.0);
     }
 
-    ui.add_space(2.0);
+    ui.add_space(8.0);
     section_label(ui, theme, "标准色");
-    ui.add_space(3.0);
+    ui.add_space(5.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = SWATCH_GAP;
         for rgb in STANDARD_COLORS {
-            let resp = color_swatch(ui, theme, rgb, dialog.rgb == rgb);
+            let resp = color_swatch(ui, theme, rgb, dialog.rgb == rgb, theme_cw);
             if resp.clicked() {
                 picked = Some(FontColorAction::Apply(rgb));
             }
         }
     });
 
-    ui.add_space(8.0);
+    ui.add_space(10.0);
     section_label(ui, theme, "渐变填充");
-    ui.add_space(4.0);
+    ui.add_space(5.0);
+    let grad_cw = grid_cell_w(content_w, 9, SWATCH_GAP);
     for row in GRADIENTS {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.spacing_mut().item_spacing.x = SWATCH_GAP;
             for (from, to) in row {
-                let resp = gradient_swatch(ui, theme, from, to, dialog.rgb == from);
+                let resp = gradient_swatch(ui, theme, from, to, dialog.rgb == from, grad_cw);
                 if resp.clicked() {
                     picked = Some(FontColorAction::Apply(from));
                 }
             }
         });
-        ui.add_space(4.0);
+        ui.add_space(2.0);
     }
 
+    ui.add_space(6.0);
+    if action_row(ui, theme, "更多填充色", RowIcon::ColorWheel, true, true).clicked() {
+        prepare_custom_view(dialog);
+        dialog.custom_open = true;
+    }
+    subtle_divider(ui, theme, 4.0, 4.0);
+    if action_row(
+        ui,
+        theme,
+        "其他字体颜色(M)...",
+        RowIcon::Palette,
+        false,
+        false,
+    )
+    .clicked()
+    {
+        prepare_custom_view(dialog);
+        dialog.custom_open = true;
+    }
     ui.add_space(2.0);
-    if action_row(ui, theme, "更多填充色", RowIcon::ColorWheel, true).clicked() {
-        prepare_custom_view(dialog);
-        dialog.custom_open = true;
-    }
-    ui.add_space(4.0);
-    ui.separator();
-    ui.add_space(3.0);
-    if action_row(ui, theme, "其他字体颜色(M)...", RowIcon::Palette, false).clicked() {
-        prepare_custom_view(dialog);
-        dialog.custom_open = true;
-    }
-    if action_row(ui, theme, "取色器(E)", RowIcon::Eyedropper, false).clicked() {
+    if action_row(ui, theme, "取色器(E)", RowIcon::Eyedropper, false, false).clicked() {
         picked = Some(FontColorAction::Eyedropper);
     }
 
