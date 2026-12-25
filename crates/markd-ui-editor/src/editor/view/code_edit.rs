@@ -161,7 +161,7 @@ where
         mut cursor_idx,
         mut selection,
         mut new_active,
-        lang_change,
+        mut lang_change,
         mut group_tab_switch,
         mut group_lang_change,
         mut group_add_tab,
@@ -193,9 +193,8 @@ where
                         shadow_scale,
                         |ui| {
                             // 网页同款工作台功能栏（语言搜索 / 行数 meta / 行号 / 复制 / 删除 / 折叠 / 设置）。
-                            let bar = render::code_bar(
-                                ui, theme, idx, lang, active_buf, false, true, actions,
-                            );
+                            let bar =
+                                render::code_bar(ui, theme, idx, lang, active_buf, false, actions);
                             header_rect = bar.header_rect;
                             header_clicked |= bar.header_clicked;
                             if bar.copied {
@@ -325,6 +324,12 @@ where
             fr
         });
         let fr = hr.inner;
+        // 代码块右下角悬浮语言按钮：默认隐藏，鼠标移到盒子右下角才浮现。
+        // 浮层若选中了新语言，走和功能栏一样的 `lang_change` 出口写回围栏。
+        let corner_lang = render::code_lang_corner_probe(ui, idx, lang, fr.response.rect, true);
+        if let Some(l) = render::code_lang_corner(ui, theme, idx, lang, fr.response.rect, true) {
+            lang_change = Some(l);
+        }
         if copied {
             let html = crate::export::source_html(&active_buf);
             crate::clipboard::copy_rich(ctx, &active_buf, &html);
@@ -342,6 +347,8 @@ where
             && code_row.rect.contains(p)
             // TextEdit 自己的点击交给它处理；只接管它没覆盖到的留白。
             && !te_rect.contains(p)
+            // 点在右下角语言按钮上（哪怕浮层刚收起）也不能把焦点/光标塞回正文。
+            && !(corner_lang.visible && corner_lang.rect.expand(2.0).contains(p))
             && !(header_rect.contains(p) && (header_clicked || popup_open))
             // 非换行时的横向滚动条不属于编辑区：拖滚动条/点滑块
             // 不能顺带把焦点和光标拽到代码里。

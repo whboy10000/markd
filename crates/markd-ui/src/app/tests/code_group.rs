@@ -20,15 +20,15 @@ fn click_quoted_code_padding_focuses_code_block() {
     }
     assert_eq!(app.editor.active, 1, "插入后代码块应为活动块");
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let combo = shapes
+    let copy = shapes
         .iter()
         .find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == "纯文本" => Some(t.pos),
+            egui::Shape::Text(t) if t.galley.text() == "复制" => Some(t.pos),
             _ => None,
         })
-        .expect("代码块应显示语言下拉");
+        .expect("代码块应显示功能栏复制按钮");
     // 功能栏下方 25px：面板内、代码文本行上方的留白/分隔线区域。
-    let p = combo + egui::vec2(60.0, 25.0);
+    let p = copy + egui::vec2(-120.0, 25.0);
     run_real_frame(
         &ctx,
         &mut app,

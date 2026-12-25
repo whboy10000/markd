@@ -1,7 +1,7 @@
 //! 代码块块级工作台 UI：功能栏、设置浮层、语言模糊搜索、行号/断点预留边距。
 //!
 //! 视觉与交互对齐参考网页 `markdown-toolbar.html` 的 CB_START 段落：
-//! 44px 顶部功能条（语言按钮 + 行数/字符 meta + 自动换行 / 行号 / 复制 / 删除 / 折叠 / 设置），
+//! 44px 顶部功能条（代码图标 + 复制 / 删除 / 折叠 / 设置），语言按钮在盒子右下角悬浮，
 //! 全部操作按钮共用同一套 32px 胶囊尺寸与状态色；折叠态只收起代码正文、功能栏全部保留，
 //! 正文只显示首行代码（整行可点展开），不显示其余行或摘要条。
 //! 收起功能栏后的右上角最小控制簇，306px 设置浮层与 296px 语言搜索浮层。
@@ -65,6 +65,8 @@ struct CodePopState {
     lang_for: Option<usize>,
     set_for: Option<usize>,
     lang_anchor: Rect,
+    /// 语言浮层是否以锚点右缘对齐（代码块右下角按钮用；代码组标签仍左对齐）。
+    lang_align_right: bool,
     set_anchor: Rect,
     lang_query: String,
     lang_focus: bool,
@@ -82,6 +84,7 @@ impl Default for CodePopState {
             lang_for: None,
             set_for: None,
             lang_anchor: Rect::NOTHING,
+            lang_align_right: false,
             set_anchor: Rect::NOTHING,
             lang_query: String::new(),
             lang_focus: false,
@@ -140,6 +143,8 @@ pub fn code_popover_open(ctx: &egui::Context) -> bool {
 
 fn close_lang(st: &mut CodePopState) {
     st.lang_for = None;
+    st.lang_anchor = Rect::NOTHING;
+    st.lang_align_right = false;
     st.lang_query.clear();
     st.lang_focus = false;
     st.lang_active = 0;
@@ -741,7 +746,6 @@ pub fn code_bar(
     lang: &str,
     code: &str,
     folded: bool,
-    editable_lang: bool,
     actions: &mut Vec<Action>,
 ) -> CodeBarOut {
     let ctx = ui.ctx().clone();
@@ -851,17 +855,7 @@ pub fn code_bar(
         out.header_rect = full;
         save_pop(&ctx, &st);
         if let Some(l) = show_popovers(
-            &ctx,
-            theme,
-            idx,
-            lang,
-            code,
-            folded,
-            editable_lang,
-            &prefs,
-            None,
-            &mut st,
-            actions,
+            &ctx, theme, idx, lang, code, folded, &prefs, None, false, &mut st, actions,
         ) {
             out.new_lang = Some(l.clone());
             actions.push(Action::SetLang(idx, l));
@@ -918,122 +912,7 @@ pub fn code_bar(
         Color32::WHITE,
     );
 
-    // 语言按钮：常驻白底细边胶囊（和右侧操作按钮同高同圆角），22x22 图标块 + 名称 + chevron。
-    let open = st.lang_for == Some(idx);
-    let name_w = text_w(&p, &meta.name, bold(12.0)).min(120.0);
-    let lang_btn = Rect::from_min_size(
-        Pos2::new(lead.right() + 8.0, ctrl_top),
-        Vec2::new(6.0 + 22.0 + 7.0 + name_w + 7.0 + 13.0 + 9.0, ACT_H),
-    );
-    let lang_resp = if editable_lang {
-        ui.interact(
-            lang_btn,
-            ui.make_persistent_id(("cb", idx, "lang_btn")),
-            Sense::click(),
-        )
-    } else {
-        ui.interact(
-            lang_btn,
-            ui.make_persistent_id(("cb", idx, "lang_btn")),
-            Sense::hover(),
-        )
-    };
-    let lht = ctx.animate_bool_with_time(
-        ui.make_persistent_id(("cb", idx, "lang_h")),
-        lang_resp.hovered(),
-        0.16,
-    );
-    let lr = egui::CornerRadius::same(ACT_R);
-    let lfill = if open {
-        cp.card
-    } else {
-        lerp(cp.card, cp.hover, lht * 0.45)
-    };
-    p.rect_filled(lang_btn, lr, lfill);
-    let lborder = if open {
-        c_alpha(cp.a, 0.42)
-    } else {
-        lerp(with_alpha(cp.line_strong, 0.85), c_alpha(cp.a, 0.30), lht)
-    };
-    p.rect_stroke(lang_btn, lr, Stroke::new(1.0, lborder), StrokeKind::Inside);
-    if open {
-        p.rect_stroke(
-            lang_btn.expand(3.0),
-            egui::CornerRadius::same(ACT_R + 2),
-            Stroke::new(3.0, c_alpha(cp.a, 0.10)),
-            StrokeKind::Inside,
-        );
-    } else if lht > 0.01 {
-        p.rect_stroke(
-            lang_btn.expand(2.0),
-            egui::CornerRadius::same(ACT_R + 2),
-            Stroke::new(2.0, c_alpha(cp.a, 0.07 * lht)),
-            StrokeKind::Inside,
-        );
-    }
-    let lang_ic = Rect::from_min_size(
-        Pos2::new(lang_btn.left() + 6.0, mid_y - 11.0),
-        Vec2::splat(22.0),
-    );
-    let ic_t = if open { 1.0 } else { lht };
-    // 语言图标统一走 devicon 品牌 SVG（22px 徽标，底块保持中性让 logo 本身出彩）；
-    // 展开 / 悬停只加强底块描边与底色，不再把整块染成主题色。
-    paint_lang_badge(
-        &ctx,
-        &p,
-        lang_ic,
-        &meta.id,
-        &meta.id,
-        chip_badge_style(cp.dark, open || ic_t > 0.5),
-    );
-    p.text(
-        Pos2::new(lang_ic.right() + 7.0, mid_y),
-        Align2::LEFT_CENTER,
-        &meta.name,
-        bold(12.0),
-        cp.ink,
-    );
-    let chev_c = Pos2::new(lang_btn.right() - 9.0 - 6.5, mid_y);
-    let chev_rect = Rect::from_center_size(chev_c, Vec2::splat(13.0));
-    let chev_col = if open {
-        cp.a
-    } else {
-        lerp(cp.muted, cp.soft, lht)
-    };
-    if open {
-        // 展开时箭头朝上（旋转 180°）
-        let s = 13.0 / 24.0;
-        let o = Pos2::new(chev_c.x - 12.0 * s, chev_c.y - 12.0 * s);
-        let pt = |x: f32, y: f32| Pos2::new(o.x + x * s, o.y + y * s);
-        p.add(egui::Shape::line(
-            vec![pt(6.0, 15.0), pt(12.0, 9.0), pt(18.0, 15.0)],
-            Stroke::new(1.9, chev_col),
-        ));
-    } else {
-        paint_ic(&p, chev_rect, Ic::Chev, chev_col);
-    }
-    let lang_clicked = editable_lang
-        && lang_resp
-            .clone()
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .clicked();
-    if lang_clicked {
-        out.header_clicked = true;
-        if open {
-            close_lang(&mut st);
-        } else {
-            close_set(&mut st);
-            st.lang_for = Some(idx);
-            st.lang_query.clear();
-            st.lang_focus = true;
-            st.lang_active = -1;
-            st.lang_anchor = lang_btn;
-        }
-    }
-    if st.lang_for == Some(idx) {
-        st.lang_anchor = lang_btn;
-    }
-    trace_lang_button(lang_btn, st.lang_for == Some(idx), lang_clicked);
+    // 语言按钮已移到代码块盒子右下角：默认隐藏，悬停右下角才浮现。
 
     // 右侧操作区统一尺寸/圆角/间距：从左到右依次为
     // [复制] [删除] | [折叠] [设置]。行号与自动换行已收进设置浮层 / 偏好设置。
@@ -1168,27 +1047,9 @@ pub fn code_bar(
         },
     );
     hover_tip(ui, set_r, "代码块设置");
-    if editable_lang {
-        hover_tip(
-            ui,
-            lang_btn,
-            format!("切换代码块语言（当前：{}）", meta.name),
-        );
-    }
-
     save_pop(&ctx, &st);
     if let Some(l) = show_popovers(
-        &ctx,
-        theme,
-        idx,
-        lang,
-        code,
-        folded,
-        editable_lang,
-        &prefs,
-        None,
-        &mut st,
-        actions,
+        &ctx, theme, idx, lang, code, folded, &prefs, None, false, &mut st, actions,
     ) {
         out.new_lang = Some(l.clone());
         actions.push(Action::SetLang(idx, l));
@@ -1229,6 +1090,239 @@ impl Default for CodeGroupBarOut {
             remove_tab: false,
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// 代码块右下角悬浮语言按钮
+// ---------------------------------------------------------------------------
+
+/// 右下角语言按钮与热区的位置。按钮默认隐藏，指针进入盒子右下角热区才浮现。
+#[derive(Clone, Copy, Debug)]
+pub struct CodeLangCorner {
+    pub rect: Rect,
+    pub visible: bool,
+}
+
+/// 右下角热区：贴着代码块盒子的右下角，宽高比按钮略大，方便鼠标「移到角落」。
+fn corner_lang_hot_rect(shell_rect: Rect, btn_rect: Rect) -> Rect {
+    Rect::from_min_max(
+        Pos2::new(
+            (btn_rect.left() - 28.0).max(shell_rect.left()),
+            (btn_rect.top() - 16.0).max(shell_rect.top()),
+        ),
+        Pos2::new(shell_rect.right(), shell_rect.bottom()),
+    )
+}
+
+fn corner_lang_rect(p: &egui::Painter, shell_rect: Rect, lang: &str) -> Rect {
+    let meta = lang_meta(lang);
+    let name_w = text_w(p, &meta.name, bold(12.0)).min(120.0);
+    let btn_w = 6.0 + 22.0 + 7.0 + name_w + 7.0 + 13.0 + 9.0;
+    let margin = 14.0;
+    Rect::from_min_size(
+        Pos2::new(
+            shell_rect.right() - margin - btn_w,
+            shell_rect.bottom() - margin - ACT_H,
+        ),
+        Vec2::new(btn_w, ACT_H),
+    )
+}
+
+/// 只探测当前帧按钮是否应该可见（不交互、不绘制）。给跨块选区命中避让用。
+pub fn code_lang_corner_probe(
+    ui: &egui::Ui,
+    idx: usize,
+    lang: &str,
+    shell_rect: Rect,
+    editable_lang: bool,
+) -> CodeLangCorner {
+    if !editable_lang || shell_rect.width() < 40.0 || shell_rect.height() < 30.0 {
+        return CodeLangCorner {
+            rect: Rect::NOTHING,
+            visible: false,
+        };
+    }
+    let p = ui.painter().clone();
+    let rect = corner_lang_rect(&p, shell_rect, lang);
+    let hot = corner_lang_hot_rect(shell_rect, rect);
+    let ctx = ui.ctx();
+    let open = pop_state(ctx).lang_for == Some(idx);
+    let hovered = ctx
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|pos| hot.contains(pos));
+    CodeLangCorner {
+        rect,
+        visible: open || hovered,
+    }
+}
+
+/// 绘制代码块右下角悬浮语言按钮并驱动共用语言搜索浮层。
+///
+/// - 默认不显示；指针进入盒子右下角热区后自动浮现（无需点击）；
+/// - 指针在代码正文里编辑时保持隐藏；
+/// - 浮层打开后按钮常亮，锚点固定在按钮右缘，浮层向左上方展开；
+/// - 返回从浮层里选中的新语言（由调用方落成 `Action::SetLang`）。
+pub fn code_lang_corner(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    idx: usize,
+    lang: &str,
+    shell_rect: Rect,
+    editable_lang: bool,
+) -> Option<String> {
+    let probe = code_lang_corner_probe(ui, idx, lang, shell_rect, editable_lang);
+    if !editable_lang || probe.rect == Rect::NOTHING {
+        return None;
+    }
+    let ctx = ui.ctx().clone();
+    let mut st = pop_state(&ctx);
+    let open = st.lang_for == Some(idx);
+    let mut picked = None;
+
+    // 交互控件始终按固定 id 注册（即使隐藏）：指针停到右下角与点击可能发生在
+    // 同一帧，先有热区控件参与命中，按下/松开才不会因为「按钮刚出现」而丢一拍。
+    let resp = ui
+        .interact(
+            probe.rect,
+            ui.make_persistent_id(("cb", idx, "lang_btn")),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let ht = ctx.animate_bool_with_time(
+        ui.make_persistent_id(("cb", idx, "lang_corner_h")),
+        resp.hovered() && probe.visible,
+        0.16,
+    );
+    let reveal = ctx.animate_bool_with_time(
+        ui.make_persistent_id(("cb", idx, "lang_corner_r")),
+        probe.visible,
+        0.16,
+    );
+    let clicked = probe.visible && resp.clicked();
+    if clicked {
+        if open {
+            close_lang(&mut st);
+        } else {
+            close_set(&mut st);
+            st.lang_for = Some(idx);
+            st.lang_query.clear();
+            st.lang_focus = true;
+            st.lang_active = -1;
+            st.lang_anchor = probe.rect;
+            st.lang_align_right = true;
+        }
+    }
+    if st.lang_for == Some(idx) {
+        st.lang_anchor = probe.rect;
+        st.lang_align_right = true;
+    }
+
+    {
+        if reveal > 0.001 {
+            let dark = theme.kind.is_dark();
+            let cp = pal(dark);
+            let meta = lang_meta(lang);
+            // 上浮 5px + 淡入；绘制矩形略微下移，交互矩形保持不动。
+            let draw_rect = probe.rect.translate(Vec2::new(0.0, (1.0 - reveal) * 5.0));
+            let mut p = ui.painter().clone();
+            p.multiply_opacity(reveal);
+            let lr = egui::CornerRadius::same(ACT_R);
+            let lfill = if open {
+                cp.card
+            } else {
+                lerp(cp.card, cp.hover, ht * 0.45)
+            };
+            let lborder = if open {
+                c_alpha(cp.a, 0.42)
+            } else {
+                lerp(with_alpha(cp.line_strong, 0.85), c_alpha(cp.a, 0.30), ht)
+            };
+            // 悬浮在代码上的投影，避免胶囊与代码底色糊在一起。
+            p.add(
+                egui::epaint::Shadow {
+                    offset: [0, 4],
+                    blur: 12,
+                    spread: 0,
+                    color: if dark {
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 110)
+                    } else {
+                        Color32::from_rgba_unmultiplied(28, 40, 90, 38)
+                    },
+                }
+                .as_shape(draw_rect, 12.0),
+            );
+            p.rect_filled(draw_rect, lr, lfill);
+            p.rect_stroke(draw_rect, lr, Stroke::new(1.0, lborder), StrokeKind::Inside);
+            if open {
+                p.rect_stroke(
+                    draw_rect.expand(3.0),
+                    egui::CornerRadius::same(ACT_R + 2),
+                    Stroke::new(3.0, c_alpha(cp.a, 0.10)),
+                    StrokeKind::Inside,
+                );
+            } else if ht > 0.01 {
+                p.rect_stroke(
+                    draw_rect.expand(2.0),
+                    egui::CornerRadius::same(ACT_R + 2),
+                    Stroke::new(2.0, c_alpha(cp.a, 0.07 * ht)),
+                    StrokeKind::Inside,
+                );
+            }
+            let mid_y = draw_rect.center().y;
+            let lang_ic = Rect::from_min_size(
+                Pos2::new(draw_rect.left() + 6.0, mid_y - 11.0),
+                Vec2::splat(22.0),
+            );
+            let ic_t = if open { 1.0 } else { ht };
+            paint_lang_badge(
+                &ctx,
+                &p,
+                lang_ic,
+                &meta.id,
+                &meta.id,
+                chip_badge_style(cp.dark, open || ic_t > 0.5),
+            );
+            p.text(
+                Pos2::new(lang_ic.right() + 7.0, mid_y),
+                Align2::LEFT_CENTER,
+                &meta.name,
+                bold(12.0),
+                cp.ink,
+            );
+            let chev_c = Pos2::new(draw_rect.right() - 9.0 - 6.5, mid_y);
+            let chev_rect = Rect::from_center_size(chev_c, Vec2::splat(13.0));
+            let chev_col = if open {
+                cp.a
+            } else {
+                lerp(cp.muted, cp.soft, ht)
+            };
+            if open {
+                let s = 13.0 / 24.0;
+                let o = Pos2::new(chev_c.x - 12.0 * s, chev_c.y - 12.0 * s);
+                let pt = |x: f32, y: f32| Pos2::new(o.x + x * s, o.y + y * s);
+                p.add(egui::Shape::line(
+                    vec![pt(6.0, 15.0), pt(12.0, 9.0), pt(18.0, 15.0)],
+                    Stroke::new(1.9, chev_col),
+                ));
+            } else {
+                paint_ic(&p, chev_rect, Ic::Chev, chev_col);
+            }
+        }
+        if probe.visible {
+            hover_tip(
+                ui,
+                probe.rect,
+                format!("切换代码块语言（当前：{}）", lang_meta(lang).name),
+            );
+        }
+    }
+
+    trace_lang_button(probe.rect, st.lang_for == Some(idx), clicked);
+    if st.lang_for == Some(idx) {
+        picked = show_lang_popover(&ctx, theme, idx, lang, &mut st);
+    }
+    save_pop(&ctx, &st);
+    picked
 }
 
 const G_ACT_H: f32 = 27.0;
@@ -1734,6 +1828,7 @@ pub fn code_group_bar(
                                 trace_lang_button(tab_r, chev_open, false);
                                 if chev_open {
                                     st.lang_anchor = tab_r;
+                                    st.lang_align_right = false;
                                 }
                             }
                         }
@@ -1755,6 +1850,7 @@ pub fn code_group_bar(
                     st.lang_focus = true;
                     st.lang_active = -1;
                     st.lang_anchor = tab_r;
+                    st.lang_align_right = false;
                 }
             }
         } else {
@@ -2009,9 +2105,9 @@ pub fn code_group_bar(
         lang,
         code,
         folded,
-        editable_lang,
         &prefs,
         Some((active, items.len())),
+        true,
         &mut st,
         actions,
     ) {
@@ -2030,14 +2126,14 @@ fn show_popovers(
     lang: &str,
     code: &str,
     folded: bool,
-    editable_lang: bool,
     prefs: &CodePrefs,
     group_info: Option<(usize, usize)>,
+    show_lang: bool,
     st: &mut CodePopState,
     actions: &mut Vec<Action>,
 ) -> Option<String> {
     let mut picked = None;
-    if st.lang_for == Some(idx) && editable_lang {
+    if show_lang && st.lang_for == Some(idx) {
         picked = show_lang_popover(ctx, theme, idx, lang, st);
     }
     if st.set_for == Some(idx) {
@@ -2727,7 +2823,7 @@ fn show_lang_popover(
     let cp = pal(theme.kind.is_dark());
     let screen = ctx.content_rect();
     let w = 296.0;
-    let (pos, _) = pop_pos(st.lang_anchor, w, 420.0, false, screen);
+    let (pos, _) = pop_pos(st.lang_anchor, w, 420.0, st.lang_align_right, screen);
     let anchor = st.lang_anchor;
     let cur = lang_meta(lang).id;
     let mut picked: Option<String> = None;

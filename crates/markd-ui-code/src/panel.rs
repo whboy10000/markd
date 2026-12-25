@@ -15,7 +15,9 @@ use markd_ui_shared::{
     Action, cross_sel_chars, layout_label, pointer_on_ui_layer, press_cells, selection_shapes,
 };
 
-use crate::code_ui::{code_bar, code_prefs, paint_code_gutter};
+use crate::code_ui::{
+    code_bar, code_lang_corner, code_lang_corner_probe, code_prefs, paint_code_gutter,
+};
 use crate::frames::{apply_code_scroll_style, code_inner_card, code_panel_shell};
 use crate::syntax::code_job_bg;
 
@@ -549,16 +551,7 @@ fn render_code_inner(
                             remove_tab |= bar.remove_tab;
                             bar.header_rect
                         } else {
-                            let bar = code_bar(
-                                ui,
-                                theme,
-                                idx,
-                                lang,
-                                code,
-                                folded,
-                                lang_editable,
-                                env.actions,
-                            );
+                            let bar = code_bar(ui, theme, idx, lang, code, folded, env.actions);
                             copied |= bar.copied;
                             if let Some(l) = bar.new_lang {
                                 new_lang = Some(l);
@@ -784,14 +777,21 @@ fn render_code_inner(
     } else if let Some(l) = new_lang {
         env.actions.push(Action::SetLang(idx, l));
     }
+    let shell_rect = r.response.rect;
+    let show_corner_lang = group.is_none() && lang_editable;
     // 折叠态没有代码正文：不要再在摘要条上覆盖一层可点击的正文命中区，
     // 否则它会抢走折叠摘要的点击（整条摘要点击展开会失效），也会让点击摘要被当成激活块。
     if folded || openness <= 0.0 {
+        if show_corner_lang
+            && let Some(l) = code_lang_corner(ui, theme, idx, lang, shell_rect, true)
+        {
+            env.actions.push(Action::SetLang(idx, l));
+        }
         return r.response;
     }
     let mut zone = Rect::from_min_max(
-        Pos2::new(r.response.rect.left(), header_rect.bottom()),
-        r.response.rect.right_bottom(),
+        Pos2::new(shell_rect.left(), header_rect.bottom()),
+        shell_rect.right_bottom(),
     );
     if let Some(bt) = bar_top {
         zone.max.y = zone.max.y.min(bt);
@@ -805,6 +805,11 @@ fn render_code_inner(
         }),
         Sense::click(),
     );
+    // 右下角语言按钮的命中区要避开跨块拖选的「按下/延伸」：点语言按钮不能顺带锚出选区。
+    let corner_probe =
+        show_corner_lang.then(|| code_lang_corner_probe(ui, idx, lang, shell_rect, true));
+    let on_corner_lang =
+        |p: Pos2| corner_probe.is_some_and(|c| c.visible && c.rect.expand(2.0).contains(p));
     if let Some((galley, origin, clip)) = &galley_at {
         let len = code.chars().count();
         let band = (zone.left(), zone.right());
@@ -831,6 +836,9 @@ fn render_code_inner(
         }
         let anchored_here = env.cross_sel.is_some_and(|(a, ..)| a == idx);
         let hit = |p: Pos2| {
+            if on_corner_lang(p) {
+                return false;
+            }
             let below_bar = bar_top.is_none_or(|bt| p.y <= bt + 0.5);
             let in_band = p.x >= band.0
                 && p.x <= band.1
@@ -872,6 +880,10 @@ fn render_code_inner(
         {
             env.actions.push(Action::Caret(idx, p - *origin));
         }
+    }
+    // 最后绘制并注册交互：后注册 = 同层最上方，点语言按钮优先于正文的激活/选区。
+    if show_corner_lang && let Some(l) = code_lang_corner(ui, theme, idx, lang, shell_rect, true) {
+        env.actions.push(Action::SetLang(idx, l));
     }
     content.union(r.response)
 }
