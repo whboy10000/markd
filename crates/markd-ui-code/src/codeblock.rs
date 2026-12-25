@@ -1,6 +1,6 @@
 //! 代码块语言元数据、别名容错、模糊搜索与粘贴语言识别。
 //!
-//! 语言清单直接取 `LANGUAGE_OPTIONS`（项目已有的一百多种写法全部保留），
+//! 语言清单直接取 `LANGUAGE_OPTIONS`（精选约 150 个常用语言及其别名），
 //! 这里只补充展示名、图标缩写、搜索关键词与识别规则，不改写围栏语言。
 
 use super::language::LANGUAGE_OPTIONS;
@@ -1009,6 +1009,11 @@ mod tests {
     #[test]
     fn language_table_keeps_project_variants_and_aliases() {
         let ids: Vec<&str> = code_langs().iter().map(|l| l.id).collect();
+        assert!(
+            (140..=160).contains(&ids.len()),
+            "语言选择器应只保留约 150 个常用语言，实际 {} 个",
+            ids.len()
+        );
         assert!(ids.contains(&"rust"));
         assert!(ids.contains(&"python"));
         assert!(

@@ -139,10 +139,16 @@ fn language_table_has_no_conflicting_entries() {
     texts.sort_unstable();
     texts.dedup();
     assert_eq!(texts.len(), before, "展平后有重复写法");
-    // 覆盖度：用户报的「太少」以可选项数量为硬指标
+    // 精简到约 150 个常用规范语言（去重后 UI 展示约 148 项），
+    // 别名仍各自成行，保证常见写法都能被搜到。
     assert!(
-        rows.len() > 400,
-        "语言项应覆盖常见语言的全部写法，实际只有 {} 行",
+        (140..=160).contains(&ids.len()),
+        "规范语言应精简到约 150 个，实际 {} 个",
+        ids.len()
+    );
+    assert!(
+        rows.len() >= 300,
+        "语言项应保留常用语言及其别名写法，实际只有 {} 行",
         rows.len()
     );
 }
