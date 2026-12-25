@@ -1898,6 +1898,132 @@ fn outline_right_click_menu_expands_and_collapses_all() {
     );
 }
 
+/// 大纲右键分级折叠 / 打开：折叠一级 / 折叠二级 / 打开二级 / 打开一级。
+#[test]
+fn outline_right_click_menu_folds_and_opens_by_level() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new(
+        "# 甲\n## 甲一\n### 甲一之细\n# 乙\n## 乙一\n### 乙一之细",
+        None,
+    );
+    app.outline = app.doc.outline();
+    app.config.show_sidebar = true;
+    app.side_tab = SideTab::Outline;
+    app.config.show_outline = true;
+    app.config.show_sidebar_header = true;
+    app.outline_folded.clear();
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let find_menu_text =
+        |shapes: &[egui::epaint::ClippedShape], text: &str| -> Option<egui::Pos2> {
+            shapes.iter().find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    let p = t.pos + t.galley.rect.center().to_vec2();
+                    (p.x < 260.0).then_some(p)
+                }
+                _ => None,
+            })
+        };
+    let right_click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            run_real_frame(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
+            run_real_frame(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Secondary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                }],
+            );
+            run_real_frame(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Secondary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                }],
+            );
+            run_real_frame(ctx, app, frame, vec![]);
+        };
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            run_real_frame(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, true)]);
+            run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
+            run_real_frame(ctx, app, frame, vec![]);
+        };
+    let choose =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, label: &str| {
+            right_click(ctx, app, frame, egui::pos2(100.0, 420.0));
+            let (shapes, _) = run_real_frame_ext(ctx, app, frame, vec![]);
+            let pos =
+                find_menu_text(&shapes, label).unwrap_or_else(|| panic!("菜单应显示「{label}」"));
+            click(ctx, app, frame, pos);
+        };
+    let set = |ids: &[usize]| ids.iter().copied().collect::<HashSet<_>>();
+
+    // 初始展开：四个分级入口都应出现。
+    right_click(&ctx, &mut app, &mut frame, egui::pos2(100.0, 420.0));
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    for label in [
+        "折叠一级标题",
+        "折叠二级标题",
+        "打开二级标题",
+        "打开一级标题",
+    ] {
+        assert!(
+            find_menu_text(&shapes, label).is_some(),
+            "大纲右键菜单应显示「{label}」"
+        );
+    }
+    click(&ctx, &mut app, &mut frame, egui::pos2(600.0, 500.0)); // 收起菜单
+    assert!(app.outline_folded.is_empty());
+
+    // 折叠一级标题：只留一级可见，折叠所有含下级的一级标题（0、3）。
+    choose(&ctx, &mut app, &mut frame, "折叠一级标题");
+    assert_eq!(app.outline_folded, set(&[0, 3]), "折叠一级标题应只折叠一级");
+
+    // 折叠二级标题：自动展开一级，只折叠二级标题（1、4）→ 显示到二级。
+    choose(&ctx, &mut app, &mut frame, "折叠二级标题");
+    assert_eq!(app.outline_folded, set(&[1, 4]), "折叠二级标题应只折叠二级");
+
+    // 打开二级标题：展开一级与二级，全部可见。
+    choose(&ctx, &mut app, &mut frame, "打开二级标题");
+    assert!(app.outline_folded.is_empty(), "打开二级标题应展开一、二级");
+
+    // 打开一级标题：只展开一级，保留更深层级已有的折叠状态。
+    app.outline_folded = set(&[4]);
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    choose(&ctx, &mut app, &mut frame, "折叠一级标题");
+    assert_eq!(
+        app.outline_folded,
+        set(&[0, 3, 4]),
+        "折叠一级标题应保留二级已有的折叠状态"
+    );
+    choose(&ctx, &mut app, &mut frame, "打开一级标题");
+    assert_eq!(
+        app.outline_folded,
+        set(&[4]),
+        "打开一级标题只展开一级，二级折叠状态保留"
+    );
+
+    // 打开二级标题会把一级与二级一起展开。
+    app.outline_folded = set(&[0, 3, 4]);
+    run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    choose(&ctx, &mut app, &mut frame, "打开二级标题");
+    assert!(app.outline_folded.is_empty(), "打开二级标题应展开一、二级");
+}
+
 #[test]
 fn insert_tab_mindmap_dialog_writes_mermaid_block() {
     fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {

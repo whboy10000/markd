@@ -469,7 +469,7 @@ impl MarkdApp {
         }
     }
 
-    /// 大纲面板右键菜单：一键展开 / 折叠所有小节。
+    /// 大纲面板右键菜单：展开 / 折叠所有小节，以及按一级 / 二级标题分级折叠与打开。
     pub(super) fn outline_context_menu(&mut self, ctx: &egui::Context) {
         if self.home
             || !self.config.show_sidebar
@@ -486,7 +486,31 @@ impl MarkdApp {
         let foldable = foldable_outline_indices(&self.outline);
         let can_expand = !self.outline_folded.is_empty();
         let can_collapse = foldable.iter().any(|i| !self.outline_folded.contains(i));
-        let mut chosen: Option<bool> = None; // Some(true) = 展开，Some(false) = 折叠
+        // 分级折叠：目标层级要「有可折叠的父标题」且状态会发生变化（目标条未折叠，
+        // 或当前有更浅层级被折叠、本次会顺带展开它们）。
+        let can_fold_level = |level: u8| {
+            let level_items = outline_foldable_at_level(&self.outline, level);
+            !level_items.is_empty()
+                && (level_items.iter().any(|i| !self.outline_folded.contains(i))
+                    || self
+                        .outline_folded
+                        .iter()
+                        .any(|&i| self.outline.get(i).is_some_and(|it| it.level < level)))
+        };
+        // 分级打开：该级或更浅层级存在已折叠的标题才可点。
+        let can_open_level = |level: u8| {
+            self.outline_folded
+                .iter()
+                .any(|&i| self.outline.get(i).is_some_and(|it| it.level <= level))
+        };
+        #[derive(Clone, Copy)]
+        enum Choice {
+            ExpandAll,
+            CollapseAll,
+            FoldLevel(u8),
+            OpenLevel(u8),
+        }
+        let mut chosen: Option<Choice> = None;
         let area = egui::Area::new(egui::Id::unique("outline_ctx_menu"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
@@ -516,10 +540,25 @@ impl MarkdApp {
                             .clicked()
                         };
                         if row(ui, "展开所有小节", can_expand) {
-                            chosen = Some(true);
+                            chosen = Some(Choice::ExpandAll);
                         }
                         if row(ui, "折叠所有小节", can_collapse) {
-                            chosen = Some(false);
+                            chosen = Some(Choice::CollapseAll);
+                        }
+                        ui.add_space(3.0);
+                        ui.separator();
+                        ui.add_space(1.0);
+                        if row(ui, "折叠一级标题", can_fold_level(1)) {
+                            chosen = Some(Choice::FoldLevel(1));
+                        }
+                        if row(ui, "折叠二级标题", can_fold_level(2)) {
+                            chosen = Some(Choice::FoldLevel(2));
+                        }
+                        if row(ui, "打开二级标题", can_open_level(2)) {
+                            chosen = Some(Choice::OpenLevel(2));
+                        }
+                        if row(ui, "打开一级标题", can_open_level(1)) {
+                            chosen = Some(Choice::OpenLevel(1));
                         }
                     });
             });
@@ -533,11 +572,17 @@ impl MarkdApp {
             self.outline_ctx_menu = None;
         }
         match chosen {
-            Some(true) => self.outline_folded.clear(),
-            Some(false) => {
+            Some(Choice::ExpandAll) => self.outline_folded.clear(),
+            Some(Choice::CollapseAll) => {
                 for i in foldable {
                     self.outline_folded.insert(i);
                 }
+            }
+            Some(Choice::FoldLevel(level)) => {
+                outline_fold_level(&self.outline, &mut self.outline_folded, level);
+            }
+            Some(Choice::OpenLevel(level)) => {
+                outline_open_level(&self.outline, &mut self.outline_folded, level);
             }
             None => {}
         }

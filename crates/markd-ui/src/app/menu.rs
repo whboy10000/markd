@@ -16,6 +16,40 @@ pub(super) fn foldable_outline_indices(outline: &[OutlineItem]) -> Vec<usize> {
         .collect()
 }
 
+/// 大纲里指定层级、且含下级标题的条目下标。
+pub(super) fn outline_foldable_at_level(outline: &[OutlineItem], level: u8) -> Vec<usize> {
+    outline
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            (item.level == level && outline.get(i + 1).is_some_and(|n| n.level > item.level))
+                .then_some(i)
+        })
+        .collect()
+}
+
+/// 「折叠 N 级标题」：收起所有 N 级标题的子标题，并先展开更浅的层级，
+/// 让 N 级标题本身可见（例：从「只显示一级」点「折叠二级标题」→ 显示到二级）。
+/// 更深层已有的折叠状态保留，之后展开上级时仍按原样恢复。
+pub(super) fn outline_fold_level(
+    outline: &[OutlineItem],
+    folded: &mut std::collections::HashSet<usize>,
+    level: u8,
+) {
+    folded.retain(|&i| outline.get(i).is_none_or(|it| it.level >= level));
+    folded.extend(outline_foldable_at_level(outline, level));
+}
+
+/// 「打开 N 级标题」：展开所有 N 级及更浅层级的标题，使 N 级标题及其
+/// 子标题可见；更深层级已有的折叠状态保留。
+pub(super) fn outline_open_level(
+    outline: &[OutlineItem],
+    folded: &mut std::collections::HashSet<usize>,
+    level: u8,
+) {
+    folded.retain(|&i| outline.get(i).is_none_or(|it| it.level > level));
+}
+
 /// 大纲显隐开关的状态转移：返回 (新的 show_outline, 新的侧栏页签)。
 pub(super) fn outline_toggle(showing: bool) -> (bool, SideTab) {
     if showing {
