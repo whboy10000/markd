@@ -715,6 +715,7 @@ where
             fr
         });
         let fr = hr.inner;
+        render::paint_code_group_marker(ui, theme, fr.response.rect);
         // 代码组悬浮层：第一行右上角操作盒（悬停浮现）+ 右下角语言/分组按钮
         // （仅在代码组处于编辑态时显示）。点击/右键/切组与代码块共用同一套浮层。
         let overlay = render::code_group_overlay(

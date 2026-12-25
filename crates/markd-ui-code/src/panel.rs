@@ -17,7 +17,7 @@ use markd_ui_shared::{
 
 use crate::code_ui::{
     code_bar, code_block_overlay, code_float_probe, code_group_overlay, code_prefs,
-    paint_code_gutter,
+    paint_code_group_marker, paint_code_gutter,
 };
 use crate::frames::{CODE_CARD_PAD_Y, apply_code_scroll_style, code_inner_card, code_panel_shell};
 use crate::syntax::code_job_bg;
@@ -761,6 +761,9 @@ fn render_code_inner(
         r
     });
     let r = hr.inner;
+    if group.is_some() {
+        paint_code_group_marker(ui, theme, r.response.rect);
+    }
     if copied {
         env.ctx.copy_text(code.to_string());
         env.actions.push(Action::Notify("复制成功".to_string()));

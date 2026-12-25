@@ -1045,6 +1045,32 @@ fn trailing_blank_lines(code: &str) -> usize {
     if trailing >= parts.len() { 0 } else { trailing }
 }
 
+/// 代码组的常驻区分标记：贴外壳内侧左边的一条细圆角强调轨。
+/// 不占布局、不压正文；浅/深色都与主题强调色同源，悬停/编辑/折叠态都稳定可见，
+/// 让用户不必右键语言按钮就能一眼分出代码组与独立代码块。
+pub fn paint_code_group_marker(ui: &egui::Ui, theme: &Theme, shell_rect: Rect) {
+    if shell_rect.width() < 40.0 || shell_rect.height() < 34.0 {
+        return;
+    }
+    let cp = pal(theme.kind.is_dark());
+    let inset = (shell_rect.height() * 0.5 - 14.0).max(8.0);
+    let rail = Rect::from_min_max(
+        Pos2::new(shell_rect.left() + 1.5, shell_rect.top() + inset),
+        Pos2::new(shell_rect.left() + 4.0, shell_rect.bottom() - inset),
+    );
+    let alpha: f32 = if cp.dark { 0.78 } else { 0.58 };
+    ui.painter().rect_filled(
+        rail,
+        egui::CornerRadius::same(2),
+        Color32::from_rgba_unmultiplied(
+            cp.a.r(),
+            cp.a.g(),
+            cp.a.b(),
+            (255.0 * alpha).round() as u8,
+        ),
+    );
+}
+
 /// 计算悬浮操作盒、语言按钮（短代码行内 / 右下角两种落点）与热区。
 ///
 /// - 操作盒固定在代码盒子右上角（right 12 / top 9），带 4 个按钮：复制、删除、分隔、折叠、设置；
@@ -1700,6 +1726,27 @@ fn code_overlay_impl(
                 &meta.id,
                 chip_badge_style(cp.dark, lang_open || ic_t > 0.5),
             );
+            // 代码组：在语言图标右上角叠一个分组数量小徽标（默认 2 组），
+            // 与代码块的同款语言按钮区分开。
+            if is_group {
+                let total = group.map(|(items, _)| items.len()).unwrap_or(0);
+                if total > 0 {
+                    let bw = if total >= 10 { 15.0 } else { 13.0 };
+                    let badge = Rect::from_center_size(
+                        Pos2::new(lang_ic.right() - 3.0, lang_ic.top() + 4.0),
+                        Vec2::new(bw, 13.0),
+                    );
+                    p.rect_filled(badge.expand(1.5), egui::CornerRadius::same(7), lfill);
+                    p.rect_filled(badge, egui::CornerRadius::same(6), cp.a);
+                    p.text(
+                        badge.center(),
+                        Align2::CENTER_CENTER,
+                        total.to_string(),
+                        bold(8.5),
+                        Color32::WHITE,
+                    );
+                }
+            }
             p.text(
                 Pos2::new(lang_ic.right() + 7.0, mid_y),
                 Align2::LEFT_CENTER,
