@@ -954,17 +954,21 @@ impl eframe::App for MarkdApp {
                         }
                     }
                 }
-                // 代码组新增一个语言标签：写完源码后直接进入编辑，光标落在空代码里。
+                // 代码组新增一个语言标签：插在当前组右侧并激活，写完源码后直接进入编辑。
                 Action::CodeGroupAddTab(i) => {
                     if let Some(crate::ast::Block::CodeGroup { items, .. }) =
                         self.doc.blocks.get(i).cloned()
                     {
                         let mut items = items;
-                        items.push(crate::ast::CodeGroupItem {
-                            lang: String::new(),
-                            code: String::new(),
-                        });
-                        let next = items.len() - 1;
+                        let cur = self.editor.group_tab(i).min(items.len().saturating_sub(1));
+                        let next = (cur + 1).min(items.len());
+                        items.insert(
+                            next,
+                            crate::ast::CodeGroupItem {
+                                lang: String::new(),
+                                code: String::new(),
+                            },
+                        );
                         self.doc.record();
                         self.doc
                             .edit_block(i, &crate::ast::code_group_source(&items));

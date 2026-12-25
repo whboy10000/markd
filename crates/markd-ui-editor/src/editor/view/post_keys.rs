@@ -142,11 +142,16 @@ pub(in crate::editor) fn handle_post_keys(
                 it.code = active_buf.clone();
             }
             let next_tab = if group_add_tab {
-                items.push(crate::ast::CodeGroupItem {
-                    lang: String::new(),
-                    code: String::new(),
-                });
-                items.len() - 1
+                // 新增分组插在当前组右侧并激活（与渲染态 Action::CodeGroupAddTab 同口径）。
+                let next = (*tab + 1).min(items.len());
+                items.insert(
+                    next,
+                    crate::ast::CodeGroupItem {
+                        lang: String::new(),
+                        code: String::new(),
+                    },
+                );
+                next
             } else if items.len() > 1 {
                 items.remove(*tab);
                 (*tab).min(items.len() - 1)

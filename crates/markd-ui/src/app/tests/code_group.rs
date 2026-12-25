@@ -451,33 +451,16 @@ fn code_group_language_combo_changes_active_tab() {
     assert_eq!(app.editor.active, 0);
 
     // 代码组的激活标签同时是语言入口：点击激活标签打开与代码块共用的语言浮层。
-    crate::render::CODE_LANG_TRACE.lock().unwrap().clear();
-    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let me = std::thread::current().id();
-    let rect = crate::render::CODE_LANG_TRACE
-        .lock()
-        .unwrap()
-        .iter()
-        .rev()
-        .find(|e| e.3 == me)
-        .map(|e| e.0)
-        .expect("渲染态代码组应有语言按钮（激活标签）");
+    // 直接用绘制形状定位标签并检查浮层文案，避免并行测试共享 CODE_LANG_TRACE 互相清空。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let tab = text_center(&shapes, "Java").expect("渲染态代码组应有激活标签（语言按钮）");
     for ev in [
-        vec![egui::Event::PointerMoved(rect.center())],
-        vec![pointer_button(rect.center(), true)],
-        vec![pointer_button(rect.center(), false)],
+        vec![egui::Event::PointerMoved(tab)],
+        vec![pointer_button(tab, true)],
+        vec![pointer_button(tab, false)],
     ] {
         run_real_frame(&ctx, &mut app, &mut frame, ev);
     }
-    let open = crate::render::CODE_LANG_TRACE
-        .lock()
-        .unwrap()
-        .iter()
-        .rev()
-        .find(|e| e.3 == me)
-        .map(|e| e.1)
-        .unwrap_or(false);
-    assert!(open, "点激活标签应打开语言浮层");
 
     // 点浮层顶部搜索框并输入 flutter。
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
@@ -552,8 +535,9 @@ fn code_group_language_combo_changes_active_tab() {
     assert_eq!(crate::render::canonical_language("dart"), Some("dart"));
 }
 
-/// 代码组标签的增删：编辑态与渲染态都能「+」新增、「−」删除当前标签，
-/// 至少保留一个；删减时其它标签的代码不受影响。
+/// 代码组标签的增删集成在语言按钮（激活标签）的右键菜单：
+/// 右键弹出「分组操作」→「增加一组（右侧）」/「删除当前组」，至少保留一个；
+/// 新增组插在当前组右侧并激活，删减时其它标签的代码不受影响。
 #[test]
 fn code_group_add_and_remove_tabs() {
     let ctx = egui::Context::default();
@@ -579,16 +563,11 @@ fn code_group_add_and_remove_tabs() {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
 
-    // 工具条/标签栏也有 "+"，代码组标题栏的按钮是最靠后的那个。
-    let find_last = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
-        shapes.iter().rev().find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos),
-            _ => None,
-        })
-    };
     let find_full = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
         shapes.iter().find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos),
+            egui::Shape::Text(t) if t.galley.text() == name => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
             _ => None,
         })
     };
@@ -605,6 +584,66 @@ fn code_group_add_and_remove_tabs() {
                 run_real_frame(ctx, app, frame, vec![]);
             }
         };
+    let right_click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            for ev in [
+                vec![egui::Event::PointerMoved(p)],
+                vec![egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Secondary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                }],
+                vec![egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Secondary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                }],
+            ] {
+                run_real_frame(ctx, app, frame, ev);
+            }
+            // Area 首帧是 sizing pass；菜单还有 180ms 的缩放/上移动画（测试每帧 1/60s），
+            // 等动画结束再找文字与点击，避免点到缩放中的旧坐标。
+            for _ in 0..14 {
+                run_real_frame(ctx, app, frame, vec![]);
+            }
+        };
+    let active_tab_center =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame| -> egui::Pos2 {
+            crate::render::CODE_LANG_TRACE.lock().unwrap().clear();
+            let _ = run_real_frame_ext(ctx, app, frame, vec![]);
+            let me = std::thread::current().id();
+            crate::render::CODE_LANG_TRACE
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|e| e.3 == me)
+                .map(|e| e.0.center())
+                .expect("代码组应有语言按钮（激活标签）")
+        };
+    let open_group_menu = |ctx: &egui::Context,
+                           app: &mut MarkdApp,
+                           frame: &mut eframe::Frame|
+     -> Vec<egui::epaint::ClippedShape> {
+        let p = active_tab_center(ctx, app, frame);
+        right_click(ctx, app, frame, p);
+        let (shapes, _) = run_real_frame_ext(ctx, app, frame, vec![]);
+        assert!(
+            find_full(&shapes, "分组操作").is_some(),
+            "右键语言按钮应弹出分组操作菜单"
+        );
+        assert!(
+            find_full(&shapes, "增加一组").is_some(),
+            "菜单应有「增加一组」"
+        );
+        assert!(
+            find_full(&shapes, "删除当前组").is_some(),
+            "菜单应有「删除当前组」"
+        );
+        shapes
+    };
     let tabs = |app: &MarkdApp| -> Vec<(String, String)> {
         match &app.doc.blocks[1] {
             crate::ast::Block::CodeGroup { items, .. } => items
@@ -615,13 +654,14 @@ fn code_group_add_and_remove_tabs() {
         }
     };
 
-    // 1) 编辑态点「+」：变成三个标签，自动切到新标签并可输入。
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let plus = find_last(&shapes, "+").expect("代码组应有新增标签按钮");
-    click(&ctx, &mut app, &mut frame, plus + egui::vec2(5.0, 5.0));
+    // 1) 编辑态右键语言按钮 → 增加一组：插在当前组右侧并激活，变成三个标签。
+    let shapes = open_group_menu(&ctx, &mut app, &mut frame);
+    let add = find_full(&shapes, "增加一组").expect("增加一组");
+    click(&ctx, &mut app, &mut frame, add);
     assert_eq!(tabs(&app).len(), 3, "应新增一个标签");
-    assert_eq!(app.editor.group_tab(1), 2, "应自动切到新标签");
+    assert_eq!(app.editor.group_tab(1), 1, "新组应插在当前组右侧并激活");
     assert_eq!(tabs(&app)[0].1, "int a = 1;", "原有 Java 代码不能丢");
+    assert_eq!(tabs(&app)[2].0, "python", "原 Python 组留在新组右侧");
     run_real_frame(
         &ctx,
         &mut app,
@@ -631,19 +671,19 @@ fn code_group_add_and_remove_tabs() {
     for _ in 0..2 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
-    assert_eq!(tabs(&app)[2].1, "print(1)", "新标签可正常输入");
+    assert_eq!(tabs(&app)[1].1, "print(1)", "新标签可正常输入");
 
-    // 2) 编辑态点「−」：删掉当前（第三个）标签，前两个保留。
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let minus = find_full(&shapes, "−").expect("应有删除标签按钮");
-    click(&ctx, &mut app, &mut frame, minus + egui::vec2(5.0, 5.0));
+    // 2) 编辑态右键 → 删除当前组：删掉第二个标签，其余保留。
+    let shapes = open_group_menu(&ctx, &mut app, &mut frame);
+    let remove = find_full(&shapes, "删除当前组").expect("删除当前组");
+    click(&ctx, &mut app, &mut frame, remove);
     let t = tabs(&app);
     assert_eq!(t.len(), 2, "应删除当前标签：{t:?}");
     assert_eq!(t[0], ("java".to_string(), "int a = 1;".to_string()));
     assert_eq!(t[1].0, "python", "其它标签保持原样：{t:?}");
     assert_eq!(app.editor.group_tab(1), 1, "删除后切到相邻标签");
 
-    // 3) 渲染态点「+」：新增后直接进入编辑。
+    // 3) 渲染态右键 → 增加一组：新增后直接进入编辑。
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let para = text_center(&shapes, "段落").expect("段落");
     for ev in [
@@ -657,23 +697,27 @@ fn code_group_add_and_remove_tabs() {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
     assert_eq!(app.editor.active, 0);
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let plus = find_last(&shapes, "+").expect("渲染态代码组应有新增按钮");
-    click(&ctx, &mut app, &mut frame, plus + egui::vec2(5.0, 5.0));
+    let shapes = open_group_menu(&ctx, &mut app, &mut frame);
+    let add = find_full(&shapes, "增加一组").expect("渲染态增加一组");
+    click(&ctx, &mut app, &mut frame, add);
     assert_eq!(tabs(&app).len(), 3, "渲染态也应能新增标签");
     assert_eq!(app.editor.active, 1, "新增后应进入编辑");
-    assert_eq!(app.editor.group_tab(1), 2);
+    assert_eq!(app.editor.group_tab(1), 2, "新组应插在 Python 右侧");
 
-    // 4) 连续「−」到只剩一个：再点不再删除（按钮已禁用）。
+    // 4) 连续删除到只剩一个：再点「删除当前组」不再删除（菜单项禁用）。
     for expected in [2usize, 1] {
-        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-        let minus = find_full(&shapes, "−").expect("删除标签按钮");
-        click(&ctx, &mut app, &mut frame, minus + egui::vec2(5.0, 5.0));
+        let shapes = open_group_menu(&ctx, &mut app, &mut frame);
+        let remove = find_full(&shapes, "删除当前组").expect("删除当前组");
+        click(&ctx, &mut app, &mut frame, remove);
         assert_eq!(tabs(&app).len(), expected, "应删到 {expected} 个标签");
     }
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    if let Some(minus) = find_full(&shapes, "−") {
-        click(&ctx, &mut app, &mut frame, minus + egui::vec2(5.0, 5.0));
+    let shapes = open_group_menu(&ctx, &mut app, &mut frame);
+    assert!(
+        find_full(&shapes, "最低 1 组").is_some(),
+        "只剩一个分组时菜单应提示最低保留数量"
+    );
+    if let Some(remove) = find_full(&shapes, "删除当前组") {
+        click(&ctx, &mut app, &mut frame, remove);
     }
     assert_eq!(tabs(&app).len(), 1, "至少保留一个标签");
     assert_eq!(tabs(&app)[0].0, "java", "保留的应是 Java");

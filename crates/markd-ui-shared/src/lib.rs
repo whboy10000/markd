@@ -29,6 +29,21 @@ pub const BLANK_ROW_HEIGHT: f32 = 9.0;
 
 pub const TABLE_SEL_KEY: &str = "markd_table_sel_frame";
 
+/// 抑制本帧编辑区通用右键菜单的标记键（由代码组语言按钮等自带右键菜单的控件写入）。
+pub const EDITOR_CTX_MENU_SUPPRESS_KEY: &str = "markd_editor_ctx_menu_suppress";
+
+/// 告诉同帧稍后执行的 `detect_blank_hit`：这个位置的右键已被专属控件消费。
+pub fn suppress_editor_context_menu(ctx: &egui::Context, pos: egui::Pos2) {
+    #[allow(deprecated)]
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(EDITOR_CTX_MENU_SUPPRESS_KEY), pos));
+}
+
+/// 取走本帧的右键抑制位置；没有写入时返回 `None`。
+pub fn take_editor_context_menu_suppress(ctx: &egui::Context) -> Option<egui::Pos2> {
+    #[allow(deprecated)]
+    ctx.data_mut(|d| d.remove_temp::<egui::Pos2>(egui::Id::unique(EDITOR_CTX_MENU_SUPPRESS_KEY)))
+}
+
 /// 上面那个键对应的 `Id`（编辑器与渲染层必须用同一个）。
 pub fn table_sel_id() -> egui::Id {
     #[allow(deprecated)]

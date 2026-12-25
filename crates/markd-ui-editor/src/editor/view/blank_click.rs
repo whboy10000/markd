@@ -31,6 +31,9 @@ pub(in crate::editor) fn detect_blank_hit(
     // 编辑区这一层（弹窗/对话框盖在上面时不算）。滚动条那一条也要排除。
     let pointer = ctx.input(|i| i.pointer.interact_pos());
     let primary_clicked = ctx.input(|i| i.pointer.primary_clicked());
+    // 代码组语言按钮等控件自带右键菜单时，会在本帧块渲染阶段写入这个位置；
+    // 通用编辑区右键菜单必须让位，不能再同时弹出。
+    let ctx_menu_suppressed_at = markd_ui_shared::take_editor_context_menu_suppress(ctx);
     // 悬浮层（角落跳转按钮）覆盖的区域：几何判定要避开，避免「点按钮」同时被当成点正文空白。
     let guard = state.pointer_guard;
     let on_guard = |p: egui::Pos2| guard.is_some_and(|g| g.contains(p));
@@ -89,6 +92,7 @@ pub(in crate::editor) fn detect_blank_hit(
             && !on_guard(*p)
             && !block_drag_guard
             && !bar_zone.contains(*p)
+            && !ctx_menu_suppressed_at.is_some_and(|s| (s - *p).length_sq() < 9.0)
             && ctx
                 .layer_id_at(*p)
                 .is_none_or(|layer| layer == ui.layer_id())
