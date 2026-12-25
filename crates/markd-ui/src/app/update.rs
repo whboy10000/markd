@@ -981,11 +981,11 @@ impl eframe::App for MarkdApp {
                         self.on_changed();
                     }
                 }
-                // 代码组删除当前语言标签：至少保留一个。
+                // 代码组删除当前语言标签：最低保留两个分组（与参考网页一致）。
                 Action::CodeGroupRemoveTab(i) => {
                     if let Some(crate::ast::Block::CodeGroup { items, .. }) =
                         self.doc.blocks.get(i).cloned()
-                        && items.len() > 1
+                        && items.len() > 2
                     {
                         let tab = self.editor.group_tab(i).min(items.len() - 1);
                         let mut items = items;

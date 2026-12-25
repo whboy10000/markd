@@ -152,11 +152,11 @@ pub(in crate::editor) fn handle_post_keys(
                     },
                 );
                 next
-            } else if items.len() > 1 {
+            } else if items.len() > 2 {
                 items.remove(*tab);
                 (*tab).min(items.len() - 1)
             } else {
-                // 只剩一个标签：按钮已禁用，这里兜底不改文档。
+                // 代码组最低保留两个分组：菜单已禁用，这里兜底不改文档。
                 return EditorEvent::None;
             };
             doc.record();

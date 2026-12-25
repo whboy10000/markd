@@ -1,6 +1,20 @@
 use super::harness::*;
 use super::*;
 
+/// 语言浮层里可能同时出现「分组芯片」和「语言列表行」同名文字，
+/// 芯片在最上方，取编辑区内 y 坐标最小的那一个即可稳定命中芯片。
+fn top_text_center(shapes: &[egui::epaint::ClippedShape], name: &str) -> Option<egui::Pos2> {
+    shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => Some(t),
+            _ => None,
+        })
+        .filter(|t| t.pos.y > EDITOR_TOP)
+        .min_by(|a, b| a.pos.y.total_cmp(&b.pos.y))
+        .map(|t| t.pos + t.galley.rect.center().to_vec2())
+}
+
 /// 回归：在引用里插入代码块后，点代码块的功能栏下方留白/分隔线也要能开始写代码。
 /// 以前这类点击会被当成「点空白」，把光标甩到文档末尾，看起来像代码块不能编辑。
 #[test]
@@ -101,27 +115,36 @@ fn code_group_inserts_and_switches_tabs() {
     let src = app.doc.blocks[1].source().to_string();
     assert!(src.contains("int a = 1;"), "Java 代码应写回：{src}");
 
-    // 点 Python 标签切换，再输入 Python 代码。
-    let find = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
-        shapes.iter().find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos),
-            _ => None,
-        })
-    };
+    // 顶栏左上角不再保留分组标签；点击右上角语言按钮打开浮层，再点 Python 分组芯片切换。
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let py = find(&shapes, "Python").expect("代码组应有 Python 标签");
-    let p = py + egui::vec2(5.0, 5.0);
+    assert!(
+        top_text_center(&shapes, "Python").is_none(),
+        "左上角旧分组标签应已移除"
+    );
+    let lang_btn = text_center(&shapes, "Java").expect("代码组右上角应有语言/分组按钮");
     for ev in [
-        vec![egui::Event::PointerMoved(p)],
-        vec![pointer_button(p, true)],
-        vec![pointer_button(p, false)],
+        vec![egui::Event::PointerMoved(lang_btn)],
+        vec![pointer_button(lang_btn, true)],
+        vec![pointer_button(lang_btn, false)],
     ] {
         run_real_frame(&ctx, &mut app, &mut frame, ev);
     }
     for _ in 0..2 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
-    assert_eq!(app.editor.group_tab(1), 1, "应切到 python 标签");
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let py = top_text_center(&shapes, "Python").expect("语言浮层应有 Python 分组芯片");
+    for ev in [
+        vec![egui::Event::PointerMoved(py)],
+        vec![pointer_button(py, true)],
+        vec![pointer_button(py, false)],
+    ] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(app.editor.group_tab(1), 1, "应切到 python 分组");
     run_real_frame(
         &ctx,
         &mut app,
@@ -163,28 +186,27 @@ fn rendered_code_group_tab_switches_displayed_language() {
         &mut frame,
         vec![egui::Event::Text("int a = 1;".into())],
     );
-    // 切换标签写入 Python 代码。
-    let find = |shapes: &[egui::epaint::ClippedShape], name: &str| -> Option<egui::Pos2> {
-        shapes.iter().find_map(|cs| match &cs.shape {
-            egui::Shape::Text(t) if t.galley.text() == name => Some(t.pos),
-            _ => None,
-        })
-    };
+    // 通过右上角语言按钮打开浮层，点 Python 分组芯片切换后写入 Python 代码。
+    let click_at =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            for ev in [
+                vec![egui::Event::PointerMoved(p)],
+                vec![pointer_button(p, true)],
+                vec![pointer_button(p, false)],
+            ] {
+                run_real_frame(ctx, app, frame, ev);
+            }
+            for _ in 0..2 {
+                run_real_frame(ctx, app, frame, vec![]);
+            }
+        };
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let py = find(&shapes, "Python").expect("Python 标签");
-    let p = py + egui::vec2(5.0, 5.0);
-    for ev in [
-        vec![egui::Event::PointerMoved(p)],
-        vec![pointer_button(p, true)],
-        vec![pointer_button(p, false)],
-    ] {
-        run_real_frame(&ctx, &mut app, &mut frame, ev);
-    }
-    // 等两帧让切标签后的焦点请求生效，再输入。
-    for _ in 0..2 {
-        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
-    }
-    assert_eq!(app.editor.group_tab(1), 1, "应切到 python 标签");
+    let lang_btn = text_center(&shapes, "Java").expect("右侧语言/分组按钮");
+    click_at(&ctx, &mut app, &mut frame, lang_btn);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let py = top_text_center(&shapes, "Python").expect("语言浮层里的 Python 分组芯片");
+    click_at(&ctx, &mut app, &mut frame, py);
+    assert_eq!(app.editor.group_tab(1), 1, "应切到 python 分组");
     run_real_frame(
         &ctx,
         &mut app,
@@ -219,20 +241,14 @@ fn rendered_code_group_tab_switches_displayed_language() {
     };
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(has(&shapes, "a = 1"), "渲染态应显示 python 代码");
-    let java = find(&shapes, "Java").expect("Java 标签");
-    let p = java + egui::vec2(5.0, 5.0);
-    for ev in [
-        vec![egui::Event::PointerMoved(p)],
-        vec![pointer_button(p, true)],
-        vec![pointer_button(p, false)],
-    ] {
-        run_real_frame(&ctx, &mut app, &mut frame, ev);
-    }
-    for _ in 0..2 {
-        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
-    }
-    assert_eq!(app.editor.group_tab(1), 0, "点标签应切到 java");
-    assert_eq!(app.editor.active, 0, "点标签不应进入编辑态");
+    // 渲染态右上角语言按钮显示当前语言 Python；点开后选 Java 分组芯片切回。
+    let lang_btn = text_center(&shapes, "Python").expect("渲染态右侧语言/分组按钮");
+    click_at(&ctx, &mut app, &mut frame, lang_btn);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let java = top_text_center(&shapes, "Java").expect("语言浮层里的 Java 分组芯片");
+    click_at(&ctx, &mut app, &mut frame, java);
+    assert_eq!(app.editor.group_tab(1), 0, "点分组芯片应切到 java");
+    assert_eq!(app.editor.active, 0, "切换分组不应进入编辑态");
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(has(&shapes, "int a = 1;"), "渲染态应显示 java 代码");
 }
@@ -284,31 +300,53 @@ fn code_group_duplicate_labels_and_shared_language_popover() {
         .position(|b| matches!(b, crate::ast::Block::CodeGroup { .. }))
         .expect("文档里应有代码组");
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert!(find(&shapes, "Java 1").is_some(), "重复语言名应带序号 1");
-    assert!(find(&shapes, "Java 2").is_some(), "重复语言名应带序号 2");
-    assert!(find(&shapes, "Python").is_some(), "不重复的语言名不加序号");
+    assert!(
+        find(&shapes, "Java 1").is_none() && find(&shapes, "Java 2").is_none(),
+        "顶栏左上角不应再保留分组标签"
+    );
+    assert!(
+        find(&shapes, "Python").is_none(),
+        "Python 不再占用左上角标签"
+    );
+    // 点右上角语言按钮：浮层顶部出现分组芯片，重复语言名带序号。
+    let lang_btn = text_center(&shapes, "Java").expect("右上角语言/分组按钮");
+    click(&ctx, &mut app, &mut frame, lang_btn);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        top_text_center(&shapes, "Java 1").is_some(),
+        "重复语言名应带序号 1"
+    );
+    assert!(
+        top_text_center(&shapes, "Java 2").is_some(),
+        "重复语言名应带序号 2"
+    );
+    assert!(
+        top_text_center(&shapes, "Python").is_some(),
+        "不重复的语言名不加序号"
+    );
+    assert!(has(&shapes, "3 个分组"), "浮层顶部应显示分组数量");
+    assert!(
+        has(&shapes, "右键语言按钮可增删"),
+        "浮层顶部应有分组增删提示"
+    );
+    assert!(has(&shapes, "搜索语言"), "浮层应包含语言搜索区");
 
-    // 点非激活的 Java 2：只切分组，不打开语言浮层。
-    let second = find(&shapes, "Java 2").expect("Java 2 标签");
-    click(&ctx, &mut app, &mut frame, second + egui::vec2(5.0, 5.0));
-    assert_eq!(app.editor.active, 0, "点标签不应进入编辑态");
+    // 点 Java 2 分组芯片：切到第二个分组，并关闭语言浮层。
+    let second = top_text_center(&shapes, "Java 2").expect("Java 2 分组芯片");
+    click(&ctx, &mut app, &mut frame, second);
+    assert_eq!(app.editor.active, 0, "切换分组不应进入编辑态");
     assert_eq!(app.editor.group_tab(gidx), 1, "应切到第二个分组");
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    assert!(!has(&shapes, "搜索语言"), "切换分组时不应打开语言浮层");
+    assert!(!has(&shapes, "搜索语言"), "切换分组后应关闭语言浮层");
     assert!(has(&shapes, "int b = 2;"), "应显示第二个分组的代码");
 
-    // 再点激活的 Java 2：打开与代码块共用的语言搜索浮层。
-    let active_tab = find(&shapes, "Java 2").expect("激活的 Java 2 标签");
-    click(
-        &ctx,
-        &mut app,
-        &mut frame,
-        active_tab + egui::vec2(5.0, 5.0),
-    );
+    // 再点右上角语言按钮（当前语言 Java）：打开与代码块共用的语言搜索浮层。
+    let lang_btn = text_center(&shapes, "Java").expect("当前分组语言按钮");
+    click(&ctx, &mut app, &mut frame, lang_btn);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(
         has(&shapes, "搜索语言"),
-        "点激活标签应打开与代码块共用的语言搜索浮层"
+        "点语言按钮应打开与代码块共用的语言搜索浮层"
     );
     assert!(
         has(&shapes, "全部语言"),
@@ -704,23 +742,22 @@ fn code_group_add_and_remove_tabs() {
     assert_eq!(app.editor.active, 1, "新增后应进入编辑");
     assert_eq!(app.editor.group_tab(1), 2, "新组应插在 Python 右侧");
 
-    // 4) 连续删除到只剩一个：再点「删除当前组」不再删除（菜单项禁用）。
-    for expected in [2usize, 1] {
-        let shapes = open_group_menu(&ctx, &mut app, &mut frame);
-        let remove = find_full(&shapes, "删除当前组").expect("删除当前组");
-        click(&ctx, &mut app, &mut frame, remove);
-        assert_eq!(tabs(&app).len(), expected, "应删到 {expected} 个标签");
-    }
+    // 4) 删到只剩两个分组：再点「删除当前组」不再删除（菜单项禁用，提示最低 2 组）。
+    let shapes = open_group_menu(&ctx, &mut app, &mut frame);
+    let remove = find_full(&shapes, "删除当前组").expect("删除当前组");
+    click(&ctx, &mut app, &mut frame, remove);
+    assert_eq!(tabs(&app).len(), 2, "应删到 2 个分组");
     let shapes = open_group_menu(&ctx, &mut app, &mut frame);
     assert!(
-        find_full(&shapes, "最低 1 组").is_some(),
-        "只剩一个分组时菜单应提示最低保留数量"
+        find_full(&shapes, "最低 2 组").is_some(),
+        "只剩两个分组时菜单应提示最低保留数量"
     );
     if let Some(remove) = find_full(&shapes, "删除当前组") {
         click(&ctx, &mut app, &mut frame, remove);
     }
-    assert_eq!(tabs(&app).len(), 1, "至少保留一个标签");
+    assert_eq!(tabs(&app).len(), 2, "代码组最低保留两个分组");
     assert_eq!(tabs(&app)[0].0, "java", "保留的应是 Java");
+    assert_eq!(tabs(&app)[1].0, "python", "保留的应是 Python");
 }
 
 /// 回归：引用按钮点一次就生效。
