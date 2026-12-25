@@ -288,38 +288,36 @@ fn inline_job_reveals_paired_bold_markers_inside_span() {
     );
 }
 
-/// 斜体按钮写的是 `<em>…</em>`：光标落在这对标签之间时要露出标签
-/// （和 `**` 同一口径的「部分源码模式」），否则点完斜体只看到倾斜的字、
-/// 看不出标记落在哪儿。光标在 span 之外时仍然隐藏。
+/// 斜体按钮写的是 `<em>…</em>`：只有光标落在斜体正文首字之前的插入点
+/// （`<em>` 之后、首字之前，和标题首字露出 `#`、行内代码首字前露出反引号
+/// 同一口径）才露出标签；点击斜体正文内部任意位置保持斜体渲染态，不展开标记。
 #[test]
-fn inline_job_reveals_em_tags_inside_span() {
+fn inline_job_reveals_em_tags_only_before_first_char() {
     let theme = Theme::get(ThemeKind::Light);
-    // "<em>斜</em>"：0..4 是 `<em>`，4 是「斜」，5..10 是 `</em>`；span = (0, 5)。
+    // "<em>斜</em>"：0..4 是 `<em>`，4 是「斜」，5..10 是 `</em>`。
     let src = "<em>斜</em>";
-    for cursor in [1, 4, 5] {
-        let job = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(cursor), None);
-        let first = job.sections.first().expect("应有排版段");
-        let last = job.sections.last().expect("应有排版段");
-        assert!(
-            first.format.font_id.size >= 15.0 && last.format.font_id.size >= 15.0,
-            "cursor={cursor} 时 <em> 标签应显现，实际 {job:?}"
-        );
-        // 露出的标签按正体显示，不能跟着倾斜，否则看着像多打了字。
-        assert!(
-            !first.format.italics && !last.format.italics,
-            "cursor={cursor} 时露出的 <em> 标签应是正体"
-        );
-        // 正文本身仍然是斜体。
-        let body = job
-            .sections
-            .iter()
-            .find(|s| s.byte_range.start.0 <= 4 && s.byte_range.end.0 > 4)
-            .expect("应有正文段");
-        assert!(body.format.italics, "cursor={cursor} 时正文应保持斜体");
-    }
+    // 首字前的插入点：cursor == 4。此时一对标签都显现且为正体，正文保持斜体。
+    let job = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(4), None);
+    let first = job.sections.first().expect("应有排版段");
+    let last = job.sections.last().expect("应有排版段");
+    assert!(
+        first.format.font_id.size >= 15.0 && last.format.font_id.size >= 15.0,
+        "cursor=4 时 <em> 标签应显现，实际 {job:?}"
+    );
+    assert!(
+        !first.format.italics && !last.format.italics,
+        "露出的 <em> 标签应是正体，否则看着像多打了字"
+    );
+    let body = job
+        .sections
+        .iter()
+        .find(|s| s.byte_range.start.0 <= 4 && s.byte_range.end.0 > 4)
+        .expect("应有正文段");
+    assert!(body.format.italics, "cursor=4 时正文应保持斜体");
 
-    // 光标在 span 之外（标签前 / 闭标签之后）→ 标签仍隐藏。
-    for cursor in [0, 10, 11] {
+    // 点击斜体正文任意位置（含首字内部、末字之后、标签内部位置）或 span 外
+    // → 标签保持隐藏，不进入部分源码模式。
+    for cursor in [0, 1, 2, 3, 5, 6, 10, 11] {
         let job = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(cursor), None);
         let first = job.sections.first().expect("应有排版段");
         let last = job.sections.last().expect("应有排版段");

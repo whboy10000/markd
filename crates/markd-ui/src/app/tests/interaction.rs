@@ -2381,3 +2381,69 @@ fn livetable_cell_editable_after_paragraph_is_active() {
         "段落激活状态下点击活表单元格仍应能输入：{out}"
     );
 }
+
+/// 斜体 `<em>` 与标题 / 行内代码同口径：只有光标落在斜体正文首字之前的
+/// 插入点（`<em>` 之后、首字之前）才露出标签；点击斜体正文内部保持斜体渲染，
+/// 不进入部分源码模式，也不产生版式跳动。
+#[test]
+fn clicking_italic_body_keeps_em_hidden_only_caret_before_first_char_reveals() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let src = "<em>斜体文字</em>";
+    app.doc = Document::new(src, None);
+    app.home = false;
+    app.editor.active = 0;
+    app.editor.focus_req = Some(0);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+
+    // 找到编辑态里承载整段源码的 galley；首尾段格式分别是 <em> / </em> 标签。
+    let em_galley = |shapes: &[egui::epaint::ClippedShape]| -> Option<(egui::Pos2, egui::Galley)> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains(src) => {
+                Some((t.pos, t.galley.as_ref().clone()))
+            }
+            _ => None,
+        })
+    };
+    let tag_sizes = |shapes: &[egui::epaint::ClippedShape]| -> (f32, f32) {
+        let (_, g) = em_galley(shapes).expect("编辑态应渲染含 <em> 的段落");
+        let first = g.job.sections.first().expect("应有标签段");
+        let last = g.job.sections.last().expect("应有闭标签段");
+        (first.format.font_id.size, last.format.font_id.size)
+    };
+
+    // 1) 点击斜体正文内部（下标 6：在「体」与「文」之间）→ 标签保持隐藏。
+    let (origin, g) = em_galley(&run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]).0)
+        .expect("编辑态应渲染含 <em> 的段落");
+    let p = origin
+        + g.pos_from_cursor(egui::text::CCursor::new(6))
+            .center()
+            .to_vec2();
+    click_at(&ctx, &mut app, &mut frame, p);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.editor.last_cursor, 6, "点斜体正文应把光标落在字间");
+    let (a, b) = tag_sizes(&shapes);
+    assert!(
+        a < 1.0 && b < 1.0,
+        "点击斜体正文内部不应进入部分源码模式，首尾标签字号 {a}/{b}"
+    );
+
+    // 2) 点击斜体首字之前的插入点（下标 4，紧贴首字「斜」左边 1px）→ 露出标签。
+    let (origin, g) = em_galley(&shapes).expect("编辑态应渲染含 <em> 的段落");
+    let r = g.pos_from_cursor(egui::text::CCursor::new(4));
+    let p = egui::Pos2::new(origin.x + r.left() + 1.0, origin.y + r.center().y);
+    click_at(&ctx, &mut app, &mut frame, p);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(
+        app.editor.last_cursor, 4,
+        "点击斜体首字前应把光标落在首字之前的插入点"
+    );
+    let (a, b) = tag_sizes(&shapes);
+    assert!(
+        a >= 15.0 && b >= 15.0,
+        "光标在斜体首字之前时应露出 <em> 标签，首尾标签字号 {a}/{b}"
+    );
+}
