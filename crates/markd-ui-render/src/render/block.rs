@@ -1324,6 +1324,43 @@ pub fn render_block(
                 // 放大到与正文一致后笔画更清晰，阅读密度也可接受。
                 let text_size = theme.body;
                 let head_size = theme.body;
+                const CELL_MARGIN_Y: f32 = 16.0;
+                let min_content_h = (text_size * 1.25).max(20.0);
+                // 先按与 `align_cell_label` 相同的排版口径量出每一行的最大文字高度：
+                // 同一行的单元格统一撑到该高度，较短单元格的底色、活动格描边与
+                // 列分隔线就不会在换行行里悬空/断开。
+                let mut row_heights: Vec<f32> = Vec::with_capacity(visible_data_rows + 1);
+                {
+                    let measure_row = |cells: &[Vec<Inline>], is_head: bool| -> f32 {
+                        let mut max_h = min_content_h;
+                        for ci in 0..cols {
+                            let cell = cells.get(ci).cloned().unwrap_or_default();
+                            if crate::ast::inline_plain(&cell).trim().is_empty() {
+                                continue;
+                            }
+                            let cell_w = col_widths.get(ci).copied().unwrap_or(avail);
+                            let inner = (cell_w - 26.0).max(2.0);
+                            let color = if is_head {
+                                pal.head_ink()
+                            } else if ci == 0 {
+                                pal.ink
+                            } else {
+                                pal.ink_soft
+                            };
+                            let mut job =
+                                build_layout(&cell, theme, text_size, color, is_head || ci == 0);
+                            job.wrap.max_width = inner.max(80.0);
+                            job.wrap.break_anywhere = true;
+                            let h = ui.fonts_mut(|f| f.layout_job(job)).size().y;
+                            max_h = max_h.max(h);
+                        }
+                        max_h + CELL_MARGIN_Y
+                    };
+                    row_heights.push(measure_row(head, true));
+                    for row in rows.iter().take(visible_data_rows) {
+                        row_heights.push(measure_row(row, false));
+                    }
+                }
                 let mut row_rects: Vec<Vec<egui::Rect>> = Vec::new();
                 let mut sticky_header_rect: Option<egui::Rect> = None;
                 let mut footer_clicked = false;
@@ -1431,7 +1468,13 @@ pub fn render_block(
                                         .show(ui, |ui| {
                                             ui.set_min_width(inner);
                                             ui.set_max_width(inner);
-                                            ui.set_min_height((head_size * 1.25).max(20.0));
+                                            let row_body_h = (row_heights
+                                                .first()
+                                                .copied()
+                                                .unwrap_or(min_content_h + CELL_MARGIN_Y)
+                                                - CELL_MARGIN_Y)
+                                                .max(min_content_h);
+                                            ui.set_min_height(row_body_h);
                                             if crate::ast::inline_plain(&cell).trim().is_empty() {
                                                 let mut job = LayoutJob::default();
                                                 job.append(
@@ -1507,7 +1550,13 @@ pub fn render_block(
                                             .show(ui, |ui| {
                                                 ui.set_min_width(inner);
                                                 ui.set_max_width(inner);
-                                                ui.set_min_height((text_size * 1.25).max(20.0));
+                                                let row_body_h = (row_heights
+                                                    .get(ri)
+                                                    .copied()
+                                                    .unwrap_or(min_content_h + CELL_MARGIN_Y)
+                                                    - CELL_MARGIN_Y)
+                                                    .max(min_content_h);
+                                                ui.set_min_height(row_body_h);
                                                 if empty {
                                                     let mut job = LayoutJob::default();
                                                     job.append(
@@ -1523,7 +1572,8 @@ pub fn render_block(
                                                     );
                                                     align_cell_label(ui, job, inner, a, theme, &[]);
                                                 } else {
-                                                    let styles = crate::ast::inline_code_styles(&cell);
+                                                    let styles =
+                                                        crate::ast::inline_code_styles(&cell);
                                                     align_cell_label(
                                                         ui,
                                                         build_layout(
@@ -1546,6 +1596,7 @@ pub fn render_block(
                                     ui.end_row();
                                 }
                             });
+                        normalize_table_row_rects(&mut row_rects);
 
                         // 长表格折叠入口：全宽一行，点击展开全部 / 收起到前 N 行。
                         if has_partial {

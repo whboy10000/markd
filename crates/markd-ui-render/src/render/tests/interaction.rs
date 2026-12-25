@@ -788,3 +788,78 @@ fn table_frame_and_grid_share_the_same_width() {
         card.right()
     );
 }
+
+/// 某一行里有单元格换行时，同行较短单元格的底色矩形、列分隔线都要撑到
+/// 整个行高（回归：末行只有一格换行时，竖线提前断在矮单元格底边、下方留白）。
+#[test]
+fn wrapped_table_row_stretches_short_cells_and_grid_lines() {
+    use crate::ast::Align;
+    let theme = Theme::get(ThemeKind::Light);
+    let mk = |s: &str| vec![Inline::Text(s.to_string())];
+    let block = Block::Table {
+        caption: String::new(),
+        head: vec![mk("元素"), mk("初始化前"), mk("初始化后")],
+        rows: vec![vec![
+            mk("数据库列表"),
+            mk("无"),
+            mk("出现 postgres、template1、<你的用户名> 三个库这是一段很长的文字会换行"),
+        ]],
+        align: vec![Align::Left, Align::Left, Align::Left],
+        source: String::new().into(),
+    };
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(520.0, 500.0));
+    let _ = draw_table_once(&ctx, &theme, &block, screen, vec![], None);
+    let shapes = draw_table_once(&ctx, &theme, &block, screen, vec![], None);
+
+    let cells: Vec<egui::Rect> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if r.rect.width() > 30.0
+                    && r.rect.height() > 10.0
+                    && r.rect.top() > 45.0
+                    && r.fill.a() > 0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    let last_top = cells.iter().map(|r| r.top()).fold(f32::MIN, f32::max);
+    let last_row: Vec<egui::Rect> = cells
+        .into_iter()
+        .filter(|r| (r.top() - last_top).abs() < 0.5)
+        .collect();
+    assert!(last_row.len() >= 3, "应画出末行三格底色，实际 {last_row:?}");
+    let row_bottom = last_row.iter().map(|r| r.bottom()).fold(f32::MIN, f32::max);
+    assert!(
+        row_bottom - last_top > 45.0,
+        "末行应被长单元格撑成多行高度，实际 {row_bottom} - {last_top}"
+    );
+    for r in &last_row {
+        assert!(
+            (r.bottom() - row_bottom).abs() < 0.5,
+            "同行较短单元格底色底边应与换行单元格齐平：{last_row:?}"
+        );
+    }
+    let vlines: Vec<(f32, f32)> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::LineSegment { points, .. }
+                if (points[0].x - points[1].x).abs() < 0.5
+                    && (points[1].y - points[0].y).abs() > 20.0 =>
+            {
+                Some((points[0].y.min(points[1].y), points[0].y.max(points[1].y)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(vlines.len() >= 2, "应画出至少两条列分隔线，实际 {vlines:?}");
+    for (_, bottom) in vlines {
+        assert!(
+            (bottom - row_bottom).abs() < 0.5,
+            "列分隔线应贯穿到最后一行底边 {row_bottom:.1}，实际止于 {bottom:.1}"
+        );
+    }
+}

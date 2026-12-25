@@ -216,7 +216,40 @@ pub(in crate::editor) fn show_active_table(
             let head_size = theme.body;
             let body_size = theme.body;
             let grid_total_rows = grid.len();
+            const CELL_MARGIN_Y: f32 = 16.0;
+            let min_content_h = (body_size * 1.25).max(20.0);
+            let extra_line_spacing = ui.spacing().extra_text_line_spacing;
+            // 与 TextEdit 默认 layouter 同口径预量每行最大文字高度：
+            // 同一行所有单元格统一到该行高度，避免换行行里短单元格的底色、
+            // 活动格描边和列分隔线悬空或断开。
+            let mut row_heights: Vec<f32> = Vec::with_capacity(visible_data_rows + 1);
+            for (ri, row) in grid.iter().take(visible_data_rows + 1).enumerate() {
+                let is_head = ri == 0;
+                let text_size = if is_head { head_size } else { body_size };
+                let mut max_h = min_content_h;
+                for (ci, cell) in row.iter().enumerate() {
+                    let cell_w = col_widths.get(ci).copied().unwrap_or(col_widths[cols - 1]);
+                    let inner = (cell_w - 26.0).max(8.0);
+                    let family = if is_head || ci == 0 {
+                        egui::FontFamily::Name("markd-bold".into())
+                    } else {
+                        egui::FontFamily::Proportional
+                    };
+                    let font_id = egui::FontId::new(text_size, family);
+                    let row_h = ui.fonts_mut(|f| f.row_height(&font_id));
+                    let line_h = row_h + extra_line_spacing;
+                    let mut job =
+                        egui::text::LayoutJob::simple(cell.clone(), font_id, pal.ink, inner);
+                    for section in &mut job.sections {
+                        section.format.line_height = Some(line_h);
+                    }
+                    let h = ui.fonts_mut(|f| f.layout_job(job)).size().y;
+                    max_h = max_h.max(h);
+                }
+                row_heights.push(max_h + CELL_MARGIN_Y);
+            }
             let mut row_rects: Vec<Vec<egui::Rect>> = Vec::new();
+            let mut cell_fills: Vec<Vec<egui::Color32>> = Vec::new();
             let mut sticky_for_plus: Option<egui::Rect> = None;
             egui::Grid::new(("table_edit", idx))
                 .spacing(egui::Vec2::new(0.0, 0.0))
@@ -225,6 +258,11 @@ pub(in crate::editor) fn show_active_table(
                 .show(ui, |ui| {
                     for (ri, row) in grid.iter_mut().enumerate().take(visible_data_rows + 1) {
                         let mut cell_rects: Vec<egui::Rect> = Vec::new();
+                        let mut cell_row_fills: Vec<egui::Color32> = Vec::new();
+                        let cell_min_h = row_heights
+                            .get(ri)
+                            .copied()
+                            .unwrap_or(min_content_h + CELL_MARGIN_Y);
                         for (ci, cell) in row.iter_mut().enumerate() {
                             let cell_w =
                                 col_widths.get(ci).copied().unwrap_or(col_widths[cols - 1]);
@@ -261,12 +299,21 @@ pub(in crate::editor) fn show_active_table(
                                 crate::ast::Align::Right => egui::Align2::RIGHT_CENTER,
                             };
                             let will_focus = state.table_focus == Some((ri, ci));
+                            let font_id = egui::FontId::new(text_size, family);
+                            // TextEdit 的 `min_size` 会把矮内容在框内垂直居中，底色仍只铺
+                            // 内容高度；用 `desired_rows` 把内层高度本身撑到行高，
+                            // 背景、命中区与边框才会整格一致。
+                            let line_h =
+                                ui.fonts_mut(|f| f.row_height(&font_id)) + extra_line_spacing;
+                            let inner_target = (cell_min_h - CELL_MARGIN_Y).max(0.0);
+                            let need_rows =
+                                ((inner_target / line_h.max(1.0)).ceil() as usize).max(1);
                             let r = ui.add(
                                 egui::TextEdit::multiline(cell)
-                                    .desired_rows(1)
+                                    .desired_rows(need_rows)
                                     .desired_width((cell_w - 26.0).max(8.0))
                                     .align(align2)
-                                    .font(egui::FontId::new(text_size, family))
+                                    .font(font_id)
                                     .text_color(color)
                                     .frame(egui::Frame::NONE.fill(fill).inner_margin(
                                         egui::Margin {
@@ -278,6 +325,7 @@ pub(in crate::editor) fn show_active_table(
                                     )),
                             );
                             cell_rects.push(r.rect);
+                            cell_row_fills.push(fill);
                             // 聚焦请求：点击进入那一格时按点击位置放光标；
                             // Tab / Enter / 插入行列后全选内容。
                             if will_focus {
@@ -393,9 +441,35 @@ pub(in crate::editor) fn show_active_table(
                             }
                         }
                         row_rects.push(cell_rects);
+                        cell_fills.push(cell_row_fills);
                         ui.end_row();
                     }
                 });
+            // 兜底：若个别格子因字体回退仍比同行矮，用同色补齐底部空缺，
+            // 再把同行矩形统一到整行高度（选区/分隔线/命中都按整格算）。
+            for (ri, row) in row_rects.iter_mut().enumerate() {
+                let row_bottom = row
+                    .iter()
+                    .map(|r| r.bottom())
+                    .reduce(f32::max)
+                    .unwrap_or(0.0);
+                for (ci, rect) in row.iter_mut().enumerate() {
+                    if row_bottom > rect.bottom() + 0.5 {
+                        if let Some(fill) = cell_fills.get(ri).and_then(|f| f.get(ci)) {
+                            ui.painter().rect_filled(
+                                egui::Rect::from_min_max(
+                                    egui::Pos2::new(rect.left(), rect.bottom()),
+                                    egui::Pos2::new(rect.right(), row_bottom),
+                                ),
+                                0.0,
+                                *fill,
+                            );
+                        }
+                        rect.max.y = row_bottom;
+                    }
+                }
+            }
+            render::normalize_table_row_rects(&mut row_rects);
             // 长表格折叠入口：编辑态同样支持一键展开/收起；隐藏行仍在草稿里，
             // 写回时不会因此丢数据。
             if has_partial {

@@ -468,6 +468,26 @@ pub fn table_cell_fill(
     }
 }
 
+/// 让同一行里的所有单元格矩形统一到该行的完整高度（最高单元格决定）。
+///
+/// egui 的 `Grid` 只保证下一行从最高的单元格之后开始，同行较矮的单元格
+/// 自己的矩形仍只到自身内容底部：不补齐就会出现背景空缺、竖线在最后一行
+/// 提前断掉、点击/选区只覆盖半行等问题。
+pub fn normalize_table_row_rects(row_rects: &mut [Vec<Rect>]) {
+    for row in row_rects.iter_mut() {
+        let Some(top) = row.iter().map(|r| r.top()).reduce(f32::min) else {
+            continue;
+        };
+        let Some(bottom) = row.iter().map(|r| r.bottom()).reduce(f32::max) else {
+            continue;
+        };
+        for r in row.iter_mut() {
+            r.min.y = top;
+            r.max.y = bottom;
+        }
+    }
+}
+
 /// 表格内部分隔线 + 活动单元格描边（渲染态与编辑态共用）。
 /// 行线从第二行顶部开始画（表头底线用 `line_strong`）；列线只在「全部框线」时画。
 pub fn paint_table_grid_lines(
@@ -485,20 +505,28 @@ pub fn paint_table_grid_lines(
     }
     let left = first.first().map(|r| r.left()).unwrap_or(0.0);
     let right = first.last().map(|r| r.right()).unwrap_or(0.0);
-    let grid_top = first.first().map(|r| r.top()).unwrap_or(0.0);
+    let grid_top = first
+        .iter()
+        .map(|r| r.top())
+        .reduce(f32::min)
+        .unwrap_or(0.0);
+    // 最后一行可能只有部分单元格换行：底边取整行最高单元格的底边，
+    // 否则列分隔线会在矮单元格的底边提前截断。
     let grid_bottom = row_rects
         .last()
-        .and_then(|r| r.first())
-        .map(|r| r.bottom())
+        .map(|row| row.iter().map(|r| r.bottom()).fold(grid_top, f32::max))
         .unwrap_or(grid_top);
     if border != TableBorderStyle::Minimal {
         for i in 1..row_rects.len() {
-            let Some(rect) = row_rects[i].first() else {
+            let Some(row) = row_rects.get(i) else {
+                continue;
+            };
+            let Some(row_top) = row.iter().map(|r| r.top()).reduce(f32::min) else {
                 continue;
             };
             let color = if i == 1 { pal.line_strong } else { pal.line };
             painter.line_segment(
-                [Pos2::new(left, rect.top()), Pos2::new(right, rect.top())],
+                [Pos2::new(left, row_top), Pos2::new(right, row_top)],
                 Stroke::new(1.0, color),
             );
         }
@@ -513,8 +541,23 @@ pub fn paint_table_grid_lines(
         }
     }
     if let Some((r, c)) = active_cell
-        && let Some(rect) = row_rects.get(r).and_then(|row| row.get(c)).copied()
+        && let Some(row) = row_rects.get(r)
+        && let Some(rect) = row.get(c).copied()
     {
+        let row_top = row
+            .iter()
+            .map(|x| x.top())
+            .reduce(f32::min)
+            .unwrap_or(rect.top());
+        let row_bottom = row
+            .iter()
+            .map(|x| x.bottom())
+            .reduce(f32::max)
+            .unwrap_or(rect.bottom());
+        let rect = Rect::from_min_max(
+            Pos2::new(rect.left(), row_top),
+            Pos2::new(rect.right(), row_bottom),
+        );
         painter.rect_stroke(
             rect.shrink(1.0),
             0.0,

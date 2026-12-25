@@ -772,3 +772,106 @@ fn column_widths_round_trip_and_survive_table_ops() {
     ));
     assert_eq!(crate::ast::table_width_weights(&doc.source()), None);
 }
+
+/// 编辑态同样：某格换行撑高整行时，同行其余 TextEdit 的背景/命中矩形
+/// 必须撑满整行，列分隔线也要画到行底，不能出现半行空白或断线。
+#[test]
+fn wrapped_table_row_fills_full_height_in_edit_mode() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new(
+        "| 元素 | 初始化前 | 初始化后 |\n| --- | --- | --- |\n| 数据库列表 | 无 | 出现 postgres、template1、<你的用户名> 三个库这是一段很长的文字会换行 |",
+        None,
+    );
+    let mut state = EditorState::default(); // active=0 → 表格编辑态
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(520.0, 500.0));
+    let mut run = || -> Vec<egui::epaint::ClippedShape> {
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                let c = ui.ctx().clone();
+                let _ = show_editor(
+                    ui,
+                    &mut doc,
+                    &mut state,
+                    &theme,
+                    &c,
+                    &mut images,
+                    None,
+                    &[],
+                    false,
+                    false,
+                    false,
+                    true,
+                    1,
+                    &mut actions,
+                );
+            });
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+    let _ = run();
+    let shapes = run();
+    assert!(state.table_draft.is_some(), "应已进入表格编辑态");
+
+    let cells: Vec<egui::Rect> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Rect(r)
+                if r.rect.width() > 30.0
+                    && r.rect.height() > 10.0
+                    && r.rect.top() > 45.0
+                    && r.fill.a() > 0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    let last_top = cells.iter().map(|r| r.top()).fold(f32::MIN, f32::max);
+    let last_row: Vec<egui::Rect> = cells
+        .into_iter()
+        .filter(|r| (r.top() - last_top).abs() < 0.5)
+        .collect();
+    assert!(
+        last_row.len() >= 3,
+        "编辑态应画出末行三格 TextEdit 背景，实际 {last_row:?}"
+    );
+    let row_bottom = last_row.iter().map(|r| r.bottom()).fold(f32::MIN, f32::max);
+    assert!(
+        row_bottom - last_top > 45.0,
+        "末行应被换行格撑高，实际 {row_bottom} - {last_top}"
+    );
+    for r in &last_row {
+        assert!(
+            (r.bottom() - row_bottom).abs() < 0.5,
+            "编辑态同行较短单元格背景应与换行格等高：{last_row:?}"
+        );
+    }
+    // 过滤掉单元格内的文字光标竖线（只占一行高），只看贯穿表格的列分隔线。
+    let vlines: Vec<(f32, f32)> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::LineSegment { points, .. }
+                if (points[0].x - points[1].x).abs() < 0.5
+                    && (points[1].y - points[0].y).abs() > 60.0 =>
+            {
+                Some((points[0].y.min(points[1].y), points[0].y.max(points[1].y)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(vlines.len() >= 2, "编辑态应画出列分隔线，实际 {vlines:?}");
+    for (_, bottom) in vlines {
+        assert!(
+            (bottom - row_bottom).abs() < 0.5,
+            "编辑态列分隔线应止于行底 {row_bottom:.1}，实际 {bottom:.1}"
+        );
+    }
+}
