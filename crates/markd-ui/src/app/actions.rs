@@ -372,7 +372,7 @@ impl MarkdApp {
                 let color = self.config.underline_color_hex();
                 editor::wrap_underline(&mut self.doc, &mut self.editor, &color, true);
             }
-            Command::Highlight => editor::wrap(&mut self.doc, &mut self.editor, "==", "==", true),
+            Command::Highlight => self.apply_default_highlight(),
             Command::FontColor => self.open_font_color_dialog(),
             Command::Comment => self.open_comment_manager(),
             Command::Code => self.inline_code_command(ctx),

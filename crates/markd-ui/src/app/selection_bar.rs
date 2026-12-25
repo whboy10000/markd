@@ -71,7 +71,7 @@ impl MarkdApp {
     }
 
     /// 根据当前选区在块源码里的位置推断按钮激活态（`.on`）和色条颜色。
-    fn selbar_active(&self) -> selbar::ActiveFormats {
+    pub(super) fn selbar_active(&self) -> selbar::ActiveFormats {
         let mut out = selbar::ActiveFormats::default();
         let Some((bi, a, z)) = (if let Some((ab, bc, hb, hc)) = self.editor.cross_sel {
             if ab == hb {

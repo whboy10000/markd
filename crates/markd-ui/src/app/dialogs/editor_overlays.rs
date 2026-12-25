@@ -32,6 +32,17 @@ impl MarkdApp {
     }
 
     pub(super) fn show_font_color_and_comment_dialogs(&mut self, ctx: &egui::Context) {
+        // 高亮调色板只锚定在「开始」页工具条按钮下方；工具条消失/折叠或离开
+        // 开始页时直接收起，避免留下看不见却仍标记为打开的浮层状态。
+        if self.highlight_dialog.open
+            && (self.home
+                || !self.config.show_toolbar
+                || self.toolbar_collapsed
+                || self.toolbar_tab != ToolbarTab::Start)
+        {
+            self.highlight_dialog.open = false;
+        }
+
         // 字体颜色调色板：工具条可见时锚定在「字体颜色」按钮下方弹出（见 `toolbar`）。
         // 菜单 / 快捷键打开时工具条可能隐藏、折叠或不在「开始」页，这里给一个
         // 居中回退浮窗，复用同一套色板 / 自定义页 / 取色器。

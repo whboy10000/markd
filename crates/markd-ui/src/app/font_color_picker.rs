@@ -157,7 +157,7 @@ const GRADIENTS: [[([u8; 3], [u8; 3]); 9]; 4] = [
     ],
 ];
 
-fn rgb_hex(rgb: [u8; 3]) -> String {
+pub(super) fn rgb_hex(rgb: [u8; 3]) -> String {
     format!("{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
 }
 
@@ -175,7 +175,7 @@ pub(super) fn prepare_custom_view(dialog: &mut FontColorDialog) {
     dialog.hex_buf = rgb_hex(dialog.rgb);
 }
 
-fn surface(theme: &Theme) -> egui::Color32 {
+pub(super) fn surface(theme: &Theme) -> egui::Color32 {
     if theme.kind.is_dark() {
         theme.panel
     } else {
@@ -183,7 +183,7 @@ fn surface(theme: &Theme) -> egui::Color32 {
     }
 }
 
-fn alpha(c: egui::Color32, a: f32) -> egui::Color32 {
+pub(super) fn alpha(c: egui::Color32, a: f32) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(
         c.r(),
         c.g(),
@@ -192,13 +192,13 @@ fn alpha(c: egui::Color32, a: f32) -> egui::Color32 {
     )
 }
 
-fn mix(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
+pub(super) fn mix(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
     let t = t.clamp(0.0, 1.0);
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     egui::Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
-fn popup_frame(theme: &Theme) -> egui::Frame {
+pub(super) fn popup_frame(theme: &Theme) -> egui::Frame {
     let shadow = egui::epaint::Shadow {
         offset: [0, 12],
         blur: 32,
@@ -252,7 +252,7 @@ fn paint_gradient(painter: &egui::Painter, rect: egui::Rect, from: [u8; 3], to: 
     painter.add(egui::Shape::mesh(mesh));
 }
 
-fn subtle_divider(ui: &mut egui::Ui, theme: &Theme, before: f32, after: f32) {
+pub(super) fn subtle_divider(ui: &mut egui::Ui, theme: &Theme, before: f32, after: f32) {
     ui.add_space(before);
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
@@ -367,7 +367,7 @@ fn gradient_swatch(
         .on_hover_text(format!("#{} → #{}", rgb_hex(from), rgb_hex(to)))
 }
 
-fn section_label(ui: &mut egui::Ui, theme: &Theme, text: &str) {
+pub(super) fn section_label(ui: &mut egui::Ui, theme: &Theme, text: &str) {
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 16.0), egui::Sense::hover());
     ui.painter().text(

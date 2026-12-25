@@ -252,6 +252,7 @@ impl MarkdApp {
             mindmap_dialog: MindMapDialog::default(),
             git_graph_dialog: GitGraphDialog::default(),
             font_color_dialog: FontColorDialog::default(),
+            highlight_dialog: HighlightDialog::default(),
             emoji_picker: emoji_picker::EmojiPickerState::default(),
             tag_pop: tag_pop::TagPopState::default(),
             inline_code_popup: inline_code_popup::InlineCodePopupState::default(),

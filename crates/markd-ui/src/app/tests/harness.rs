@@ -142,6 +142,7 @@ pub(super) fn test_app() -> MarkdApp {
         mindmap_dialog: Default::default(),
         git_graph_dialog: Default::default(),
         font_color_dialog: Default::default(),
+        highlight_dialog: Default::default(),
         emoji_picker: Default::default(),
         tag_pop: Default::default(),
         inline_code_popup: Default::default(),

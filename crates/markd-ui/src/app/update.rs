@@ -527,12 +527,18 @@ impl eframe::App for MarkdApp {
                 if self.config.show_jump_to_end && self.jump_buttons.end_active() {
                     guard = Some(guard.map_or(reserve_end, |g| g.union(reserve_end)));
                 }
-                for r in [self.selbar.last_bar_rect, self.selbar.last_pal_rect]
-                    .into_iter()
-                    .flatten()
+                for r in [
+                    self.selbar.last_bar_rect,
+                    self.selbar.last_pal_rect,
+                    self.highlight_dialog.last_rect,
+                ]
+                .into_iter()
+                .flatten()
                 {
                     guard = Some(guard.map_or(r, |g| g.union(r)));
                 }
+                // 弹窗矩形只在它实际绘制的这一帧有效，下一帧由工具条重新写入。
+                self.highlight_dialog.last_rect = None;
                 self.editor.pointer_guard = guard;
                 self.editor.table_bar_hidden = !self.config.table_quick_bar;
                 self.editor.table_tab_nav_off = !self.config.table_tab_nav;

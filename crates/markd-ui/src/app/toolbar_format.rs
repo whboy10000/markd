@@ -20,6 +20,8 @@ pub(super) struct ToolbarFormatState {
     pub underline: bool,
     pub strike: bool,
     pub highlight: bool,
+    /// `highlight` 来自 Markdown `==…==` 而非自定义背景色 span。
+    pub highlight_default: bool,
     pub color: bool,
     pub list: bool,
     pub quote: bool,
@@ -58,6 +60,8 @@ struct OpenFmt {
     kind: OpenKind,
     full_start: usize,
     content_start: usize,
+    /// 是否来自 `==…==` 这类 Markdown 标记（而非 HTML span）。
+    via_marker: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -69,6 +73,7 @@ struct FmtRange {
     /// 正文内容区间（光标 / 选区必须与这里有实质交集）。
     content_start: usize,
     content_end: usize,
+    via_marker: bool,
 }
 
 impl FmtRange {
@@ -141,7 +146,12 @@ fn apply_inline(
             InlineFmt::Italic => out.italic = true,
             InlineFmt::Underline => out.underline = true,
             InlineFmt::Strike => out.strike = true,
-            InlineFmt::Highlight => out.highlight = true,
+            InlineFmt::Highlight => {
+                out.highlight = true;
+                if r.via_marker {
+                    out.highlight_default = true;
+                }
+            }
             InlineFmt::Color => out.color = true,
             InlineFmt::Code => out.inline_code = true,
         }
@@ -194,6 +204,7 @@ fn collect_inline_ranges(text: &str) -> Vec<FmtRange> {
                 kind: OpenKind::Fmt(InlineFmt::Code),
                 full_start: i,
                 content_start: i + n,
+                via_marker: true,
             });
             i += n;
             continue;
@@ -231,6 +242,8 @@ fn collect_inline_ranges(text: &str) -> Vec<FmtRange> {
                         (false, "span") => {
                             let kind = if tag_has_color(&low) {
                                 OpenKind::Fmt(InlineFmt::Color)
+                            } else if tag_has_background(&low) {
+                                OpenKind::Fmt(InlineFmt::Highlight)
                             } else {
                                 OpenKind::SpanPlain
                             };
@@ -238,6 +251,7 @@ fn collect_inline_ranges(text: &str) -> Vec<FmtRange> {
                                 kind,
                                 full_start: i,
                                 content_start: end + 1,
+                                via_marker: false,
                             });
                         }
                         (true, "u") => close_tag(
@@ -264,7 +278,14 @@ fn collect_inline_ranges(text: &str) -> Vec<FmtRange> {
                         (true, "span") => close_tag(
                             &mut stack,
                             &mut ranges,
-                            |k| matches!(k, OpenKind::Fmt(InlineFmt::Color) | OpenKind::SpanPlain),
+                            |k| {
+                                matches!(
+                                    k,
+                                    OpenKind::Fmt(InlineFmt::Color)
+                                        | OpenKind::Fmt(InlineFmt::Highlight)
+                                        | OpenKind::SpanPlain
+                                )
+                            },
                             i,
                             end + 1,
                         ),
@@ -285,6 +306,7 @@ fn push_tag(stack: &mut Vec<OpenFmt>, kind: InlineFmt, start: usize, content_sta
         kind: OpenKind::Fmt(kind),
         full_start: start,
         content_start,
+        via_marker: false,
     });
 }
 
@@ -303,6 +325,7 @@ fn toggle_marker(
             kind: target,
             full_start: start,
             content_start: after,
+            via_marker: true,
         });
     }
 }
@@ -342,6 +365,7 @@ fn pop_matching<F>(
                 full_end,
                 content_start: open.content_start,
                 content_end: closing_start,
+                via_marker: open.via_marker,
             });
         }
     }
@@ -364,9 +388,7 @@ fn html_tag_name(low: &str) -> Option<(bool, String)> {
     Some((is_close, rest[..n].to_string()))
 }
 
-/// `<span style="color:red; font-size:18px">` 这类开始标签里是否声明了前景色。
-/// `background-color` 不算字体颜色。
-fn tag_has_color(low: &str) -> bool {
+fn span_style_has(low: &str, props: &[&str]) -> bool {
     let Some(pos) = low.find("style") else {
         return false;
     };
@@ -389,9 +411,23 @@ fn tag_has_color(low: &str) -> bool {
     style.split(';').any(|decl| {
         decl.split(':')
             .next()
-            .map(|name| name.trim().eq_ignore_ascii_case("color"))
+            .map(|name| {
+                let name = name.trim();
+                props.iter().any(|p| name.eq_ignore_ascii_case(p))
+            })
             .unwrap_or(false)
     })
+}
+
+/// `<span style="color:red; font-size:18px">` 这类开始标签里是否声明了前景色。
+/// `background-color` 不算字体颜色。
+fn tag_has_color(low: &str) -> bool {
+    span_style_has(low, &["color"])
+}
+
+/// `<span style="background:#fde68a">` / `background-color` 声明了高亮底色。
+fn tag_has_background(low: &str) -> bool {
+    span_style_has(low, &["background", "background-color"])
 }
 
 #[cfg(test)]
@@ -452,6 +488,19 @@ mod tests {
         st.sel = Some((0, "前缀 **加粗**".chars().count()));
         let got = current_format(&doc, &st);
         assert!(!got.bold, "包含普通文字的混合选区不应高亮加粗");
+    }
+
+    #[test]
+    fn background_span_reports_highlight_without_default_marker() {
+        let src = "<span style=\"background:#fde68a\">高亮字</span>";
+        let at = src.chars().position(|c| c == '亮').unwrap();
+        let st = state_for(src, at);
+        assert!(st.highlight, "背景色 span 应高亮工具条「高亮」按钮");
+        assert!(!st.highlight_default, "自定义背景色不应标成默认高亮");
+
+        let st = state_for("==高亮==", 3);
+        assert!(st.highlight);
+        assert!(st.highlight_default, "==…== 应标成默认高亮");
     }
 
     #[test]

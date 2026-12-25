@@ -950,6 +950,7 @@ impl MarkdApp {
     /// 打开「字体颜色」调色板。刻意不重置 `rgb`：上次用过的颜色留作默认值，
     /// 于是「应用同色」这条开关路径很好用——再点一次就能把那段颜色去掉。
     pub(super) fn open_font_color_dialog(&mut self) {
+        self.highlight_dialog.open = false;
         self.font_color_dialog.open = true;
         self.font_color_dialog.custom_open = false;
         self.font_color_dialog.eyedropper.active = false;
@@ -967,6 +968,50 @@ impl MarkdApp {
             }
         } else {
             self.open_font_color_dialog();
+        }
+    }
+
+    /// 打开工具条「高亮」颜色选择弹窗；与字体颜色弹窗互斥，避免两个浮层叠在一起。
+    pub(super) fn open_highlight_dialog(&mut self) {
+        self.font_color_dialog.open = false;
+        self.font_color_dialog.custom_open = false;
+        self.highlight_dialog.open = true;
+    }
+
+    /// 工具条「高亮」按钮再点一次收起弹窗；收起时把焦点还给编辑区。
+    pub(super) fn toggle_highlight_dialog(&mut self) {
+        if self.highlight_dialog.open {
+            self.highlight_dialog.open = false;
+            if self.editor.focus_req.is_none() {
+                self.editor.focus_req = Some(self.editor.active);
+            }
+        } else {
+            self.open_highlight_dialog();
+        }
+    }
+
+    /// 默认高亮：沿用 `==…==` 标记（颜色跟随主题，支持再次触发取消）。
+    pub(super) fn apply_default_highlight(&mut self) {
+        self.highlight_dialog.open = false;
+        let before = self.doc.source();
+        editor::wrap(&mut self.doc, &mut self.editor, "==", "==", true);
+        if self.doc.source() != before {
+            self.on_changed();
+            self.status = "已更新默认高亮".to_string();
+            if self.editor.focus_req.is_none() {
+                self.editor.focus_req = Some(self.editor.active);
+            }
+        } else {
+            self.status = "先选中文字，或把光标放进段落/标题/列表再设高亮".to_string();
+        }
+    }
+
+    /// 处理高亮弹窗返回的动作。
+    pub(super) fn handle_highlight_action(&mut self, action: highlight_picker::HighlightAction) {
+        match action {
+            highlight_picker::HighlightAction::Default => self.apply_default_highlight(),
+            highlight_picker::HighlightAction::Apply(rgb) => self.apply_highlight_rgb(rgb),
+            highlight_picker::HighlightAction::Clear => self.clear_highlight(),
         }
     }
 
@@ -1008,6 +1053,9 @@ impl MarkdApp {
     /// 与字体颜色共用 `wrap_impl` 的「同类 span 替换」逻辑，重复点同色即取消。
     pub(super) fn apply_highlight_rgb(&mut self, rgb: [u8; 3]) {
         let [r, g, b] = rgb;
+        self.highlight_dialog.open = false;
+        self.font_color_dialog.open = false;
+        self.font_color_dialog.custom_open = false;
         let open = format!("<span style=\"background:#{r:02x}{g:02x}{b:02x}\">");
         let before = self.doc.source();
         editor::wrap_background(&mut self.doc, &mut self.editor, &open, "</span>", true);
@@ -1022,19 +1070,43 @@ impl MarkdApp {
         }
     }
 
-    /// 高亮调色板的「清除高亮」：剥掉带 background 的行内 span。
+    /// 高亮调色板的「清除高亮」：剥掉带 background 的行内 span；
+    /// 若当前没有背景色 span 但处于 `==…==` 内，则一并去掉默认高亮标记。
     pub(super) fn clear_highlight(&mut self) {
+        self.highlight_dialog.open = false;
         let before = self.doc.source();
         editor::clear_background(&mut self.doc, &mut self.editor);
-        if self.doc.source() == before {
-            self.status = "当前文字没有自定义高亮".to_string();
-        } else {
+        if self.doc.source() != before {
             self.on_changed();
             self.status = "已清除高亮".to_string();
             if self.editor.focus_req.is_none() {
                 self.editor.focus_req = Some(self.editor.active);
             }
+            return;
         }
+        let fmt = super::toolbar_format::current_format(&self.doc, &self.editor);
+        let whole_default = self
+            .doc
+            .blocks
+            .get(self.editor.active)
+            .map(|b| {
+                let text = editor::block_buffer(b);
+                let t = text.trim();
+                t.chars().count() >= 4 && t.starts_with("==") && t.ends_with("==")
+            })
+            .unwrap_or(false);
+        if fmt.highlight_default && whole_default && self.editor.sel.is_none() {
+            editor::wrap(&mut self.doc, &mut self.editor, "==", "==", true);
+            if self.doc.source() != before {
+                self.on_changed();
+                self.status = "已清除高亮".to_string();
+                if self.editor.focus_req.is_none() {
+                    self.editor.focus_req = Some(self.editor.active);
+                }
+                return;
+            }
+        }
+        self.status = "当前文字没有高亮".to_string();
     }
 
     /// 调色板根部的「自动」：剥掉颜色 span，恢复默认字体颜色。

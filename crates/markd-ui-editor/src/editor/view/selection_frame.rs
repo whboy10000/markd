@@ -37,6 +37,27 @@ pub(in crate::editor) fn handle_selection_frame(
 ) {
     let pointer_down = ctx.input(|i| i.pointer.primary_down());
     let dragging = ctx.input(|i| i.pointer.is_decidedly_dragging());
+    // 按下点落在浮层/弹窗的守卫矩形里（高亮/字体颜色弹窗、选区快捷栏、
+    // 角落跳转按钮）时，底下的编辑区不能再把这次按下当成正文点击或拖选：
+    // 渲染层仍会按几何上报 CrossDrag / PressCell，直接吞掉这些选区动作，
+    // 否则弹窗一盖到正文上，点色块就会把原本的选区改成零长度/错位区间。
+    let press_on_guard = ctx
+        .input(|i| i.pointer.press_origin())
+        .is_some_and(|p| state.pointer_guard.is_some_and(|g| g.contains(p)));
+    if press_on_guard {
+        actions.retain(|a| {
+            !matches!(
+                a,
+                Action::PressCell(..)
+                    | Action::CrossDrag(..)
+                    | Action::TableDrag(..)
+                    | Action::WordSel(..)
+                    | Action::BlockSel(..)
+                    | Action::ShiftClick(..)
+            )
+        });
+        return;
+    }
     // 按下点必须在编辑区里：按在工具条 / 菜单上时不能延伸正文选区。
     let press_in_editor = ctx.input(|i| i.pointer.press_origin()).is_some_and(|p| {
         ui.clip_rect().expand2(egui::vec2(48.0, 8.0)).contains(p)

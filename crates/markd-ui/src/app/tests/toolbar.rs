@@ -2495,15 +2495,38 @@ fn toolbar_insert_tab_front_matter_box_inserts_block() {
     }
 }
 
-/// 原生菜单「格式 → 高亮」的按钮已复制到「开始」选项卡：点它应给选中文字
-/// 包上 `==…==`（与菜单项同一个 `Command::Highlight`）。
+/// 「开始 → 高亮」：点按钮先展开与字体颜色同风格的主题化调色板，
+/// 点「默认高亮」才把选中文字套成 `==…==`（与菜单 / 快捷键同一个行为）。
 #[test]
-fn toolbar_start_tab_highlight_button_wraps_selection() {
+fn toolbar_start_tab_highlight_palette_default_wraps_selection() {
+    fn any_text(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    }
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            for ev in [
+                vec![egui::Event::PointerMoved(p)],
+                vec![pointer_button(p, true)],
+                vec![pointer_button(p, false)],
+            ] {
+                run_real_frame_stable_ext(ctx, app, frame, ev);
+            }
+            for _ in 0..2 {
+                run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            }
+        };
+
     let ctx = egui::Context::default();
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
     app.doc = Document::new("前缀文字中段后缀\n\n第二段文字", None);
     app.home = false;
+    app.toolbar_tab = ToolbarTab::Start;
     app.editor.active = 0;
     for _ in 0..3 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
@@ -2520,25 +2543,152 @@ fn toolbar_start_tab_highlight_button_wraps_selection() {
         app.editor.cross_sel
     );
 
-    // 开始页新增的「高亮」盒子真实点一下。
+    // 点「高亮」盒子：只展开调色板，不应立刻改文档。
     let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
     let pos = toolbar_pos_for_test(&shapes, "高亮");
-    for ev in [
-        vec![egui::Event::PointerMoved(pos)],
-        vec![pointer_button(pos, true)],
-        vec![pointer_button(pos, false)],
-    ] {
-        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    click(&ctx, &mut app, &mut frame, pos);
+    assert!(app.highlight_dialog.open, "点「高亮」应展开颜色弹窗");
+    assert_eq!(
+        app.editor.cross_sel,
+        Some((0, 2, 0, 6)),
+        "点开高亮弹窗不应改变原选区"
+    );
+    assert_eq!(
+        app.doc.blocks[0].source(),
+        "前缀文字中段后缀",
+        "只点开弹窗不应直接给文字套高亮"
+    );
+
+    // 弹窗里应有默认高亮、色板标题与清除高亮；点「默认高亮」应用 `==…==`。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    for label in ["默认高亮", "高亮颜色", "清除高亮", "跟随主题"] {
+        assert!(
+            any_text(&shapes, label).is_some(),
+            "高亮弹窗应有「{label}」"
+        );
     }
-    for _ in 0..2 {
-        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
-    }
+    let default_pos = any_text(&shapes, "默认高亮").expect("应有「默认高亮」行");
+    assert_eq!(
+        app.editor.cross_sel,
+        Some((0, 2, 0, 6)),
+        "绘制弹窗帧不应改变选区"
+    );
+    click(&ctx, &mut app, &mut frame, default_pos);
     assert_eq!(
         app.doc.blocks[0].source(),
         "前缀==文字中段==后缀",
-        "点「高亮」应只把选中的那段包起来，实际 {:?}",
+        "点「默认高亮」应只把选中的那段包起来，实际 {:?}",
         app.doc.blocks[0].source()
     );
+    assert!(!app.highlight_dialog.open, "应用后应关闭高亮弹窗");
+    let fmt = super::super::toolbar_format::current_format(&app.doc, &app.editor);
+    assert!(
+        fmt.highlight && fmt.highlight_default,
+        "工具条高亮按钮应识别 ==…== 为激活态：{fmt:?}"
+    );
+}
+
+/// 「开始 → 高亮」色板：选色写背景 span、再开弹窗可清除；
+/// 工具条高亮激活态也要识别 `<span style="background:…">`。
+#[test]
+fn toolbar_start_tab_highlight_palette_applies_color_and_clears() {
+    fn any_text(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    }
+    let click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+            for ev in [
+                vec![egui::Event::PointerMoved(p)],
+                vec![pointer_button(p, true)],
+                vec![pointer_button(p, false)],
+            ] {
+                run_real_frame_stable_ext(ctx, app, frame, ev);
+            }
+            for _ in 0..2 {
+                run_real_frame_stable_ext(ctx, app, frame, vec![]);
+            }
+        };
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("前缀文字中段后缀\n\n第二段文字", None);
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Start;
+    app.editor.active = 0;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let start = point_in_char(&shapes, "前缀文字中段后缀", EDITOR_TOP, 2, 0.2);
+    let end = point_at(&shapes, "前缀文字中段后缀", EDITOR_TOP, 6);
+    drag_select_fine(&ctx, &mut app, &mut frame, start, end);
+    assert_eq!(app.editor.cross_sel, Some((0, 2, 0, 6)));
+
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let pos = toolbar_pos_for_test(&shapes, "高亮");
+    click(&ctx, &mut app, &mut frame, pos);
+    assert!(app.highlight_dialog.open, "点「高亮」应展开颜色弹窗");
+
+    // 点薄荷绿（#BBF7D0）圆形色块。
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let green = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Circle(c) if c.radius > 8.0 => {
+                let [r, g, b, _] = c.fill.to_srgba_unmultiplied();
+                ((r as i16 - 0xbb).abs() <= 2
+                    && (g as i16 - 0xf7).abs() <= 2
+                    && (b as i16 - 0xd0).abs() <= 2)
+                    .then_some(c.center)
+            }
+            _ => None,
+        })
+        .expect("弹窗应有薄荷绿圆形高亮色块");
+    click(&ctx, &mut app, &mut frame, green);
+    assert_eq!(
+        app.doc.blocks[0].source(),
+        "前缀<span style=\"background:#bbf7d0\">文字中段</span>后缀",
+        "选色应只给选中文字写背景 span，实际 {:?}",
+        app.doc.blocks[0].source()
+    );
+    assert!(!app.highlight_dialog.open, "选色应用后应关闭弹窗");
+    let fmt = super::super::toolbar_format::current_format(&app.doc, &app.editor);
+    assert!(
+        fmt.highlight && !fmt.highlight_default,
+        "工具条高亮按钮应识别背景色 span 为激活态：{fmt:?}"
+    );
+
+    // 重新选中 span 内正文，点「清除高亮」应剥掉背景 span。
+    let open_chars = "前缀<span style=\"background:#bbf7d0\">".chars().count();
+    app.editor.sel = Some((open_chars, open_chars + 4));
+    app.editor.last_cursor = open_chars;
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let pos = toolbar_pos_for_test(&shapes, "高亮");
+    click(&ctx, &mut app, &mut frame, pos);
+    assert!(app.highlight_dialog.open);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let clear_pos = any_text(&shapes, "清除高亮").expect("弹窗应有「清除高亮」行");
+    click(&ctx, &mut app, &mut frame, clear_pos);
+    assert_eq!(
+        app.doc.blocks[0].source(),
+        "前缀文字中段后缀",
+        "「清除高亮」应剥掉背景色 span"
+    );
+
+    // 整块默认高亮也能被清除。
+    app.doc = Document::new("==整段高亮==", None);
+    app.editor = EditorState::default();
+    app.editor.active = 0;
+    app.editor.last_cursor = 4;
+    app.clear_highlight();
+    assert_eq!(app.doc.source(), "整段高亮");
+    assert_eq!(app.status, "已清除高亮");
 }
 
 /// 「开始 → 字体颜色」：命令登记、真实点盒子开弹窗、色板选色写回、

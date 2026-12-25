@@ -33,6 +33,7 @@ mod files;
 mod font_color_picker;
 mod formula_studio;
 mod graph;
+mod highlight_picker;
 mod home;
 mod home_ftp;
 mod home_guangyapan;
@@ -854,6 +855,15 @@ impl Default for FontColorDialog {
     }
 }
 
+/// 高亮颜色弹窗状态：在工具条「高亮」按钮下方展开，选色后立即关闭。
+#[derive(Clone, Default)]
+struct HighlightDialog {
+    open: bool,
+    /// 本帧弹窗的实际矩形：交给编辑区 `pointer_guard`，避免点选/关闭弹窗
+    /// 被正文层误判为「点在编辑区」而清掉原本的选区。
+    last_rect: Option<egui::Rect>,
+}
+
 /// 取色器状态：关闭调色板后先隐去浮层请求一帧窗口截图，再在覆盖层上点击取色。
 #[derive(Clone, Default)]
 struct FontColorEyedropper {
@@ -1026,6 +1036,8 @@ pub struct MarkdApp {
     git_graph_dialog: GitGraphDialog,
     /// 字体颜色弹窗（色板 / 自定义色，写 `<span style="color:…">`）。
     font_color_dialog: FontColorDialog,
+    /// 高亮颜色弹窗（默认高亮 / 预设底色 / 清除高亮）。
+    highlight_dialog: HighlightDialog,
     emoji_picker: emoji_picker::EmojiPickerState,
     /// 行内标签背景色弹窗状态。
     tag_pop: tag_pop::TagPopState,

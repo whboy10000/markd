@@ -461,11 +461,12 @@ impl MarkdApp {
     ///
     /// 工具条点击后用前后对比判断：这次点击如果打开了这类界面，就让它们保留
     /// 焦点；否则把焦点还给编辑区，光标才能继续闪烁。
-    fn focus_surfaces(&self) -> [bool; 29] {
+    fn focus_surfaces(&self) -> [bool; 30] {
         [
             self.find.open,
             self.palette.open,
             self.font_color_dialog.open,
+            self.highlight_dialog.open,
             self.comment_dialog.open,
             self.ai_panel_open,
             self.table_dialog,
@@ -505,7 +506,7 @@ impl MarkdApp {
         &mut self,
         ctx: &egui::Context,
         clicked: bool,
-        surfaces_before: [bool; 29],
+        surfaces_before: [bool; 30],
     ) {
         // 代码块语言/设置浮层打开时，它内部的输入框与控制按钮需要保留焦点，
         // 不能把焦点抢回正文编辑区，否则在浮层输入行数时回车会落进文档正文。
@@ -805,6 +806,7 @@ impl MarkdApp {
                         if self.toolbar_tab != tab {
                             self.font_color_dialog.open = false;
                             self.font_color_dialog.custom_open = false;
+                            self.highlight_dialog.open = false;
                             self.margin_popup = None;
                             self.scroll_sync_popup = None;
                         }
@@ -847,6 +849,7 @@ impl MarkdApp {
                         self.toolbar_collapsed = !self.toolbar_collapsed;
                         self.font_color_dialog.open = false;
                         self.font_color_dialog.custom_open = false;
+                        self.highlight_dialog.open = false;
                         self.margin_popup = None;
                         self.scroll_sync_popup = None;
                         upper_clicked = true;
@@ -1109,7 +1112,7 @@ impl MarkdApp {
                                         (
                                             "ref_high",
                                             "高亮",
-                                            "高亮 (Cmd/Ctrl+Shift+H)：给选中文字加 ==…== 底色",
+                                            "高亮：点击展开调色板，选择默认高亮、底色或清除高亮",
                                             Command::Highlight,
                                         ),
                                     ]
@@ -1128,7 +1131,29 @@ impl MarkdApp {
                                             _ => false,
                                         };
                                         let r = toolbar_box_active(ui, icon, label, hover, active);
-                                        if r.clicked() {
+                                        if cmd == Command::Highlight {
+                                            if r.clicked() && !r.double_clicked() {
+                                                self.toggle_highlight_dialog();
+                                                upper_clicked = true;
+                                            }
+                                            if self.highlight_dialog.open {
+                                                let selected = self.selbar_active().highlight_color;
+                                                let default_active =
+                                                    fmt.highlight_default && selected.is_none();
+                                                if let Some(action) =
+                                                    highlight_picker::highlight_popup(
+                                                        &r,
+                                                        &self.theme,
+                                                        &mut self.highlight_dialog,
+                                                        selected,
+                                                        default_active,
+                                                    )
+                                                {
+                                                    self.handle_highlight_action(action);
+                                                    upper_clicked = true;
+                                                }
+                                            }
+                                        } else if r.clicked() {
                                             chosen = Some(cmd);
                                         }
                                     }
