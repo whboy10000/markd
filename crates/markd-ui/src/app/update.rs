@@ -941,7 +941,7 @@ impl eframe::App for MarkdApp {
                 // 代码组换当前标签的语言：改写这一组的围栏 info 并重建源码。
                 Action::CodeGroupLang(i, lang) => {
                     let tab = self.editor.group_tab(i);
-                    if let Some(crate::ast::Block::CodeGroup { items, .. }) =
+                    if let Some(crate::ast::Block::CodeGroup { items, quote, .. }) =
                         self.doc.blocks.get(i).cloned()
                     {
                         let mut items = items;
@@ -954,7 +954,7 @@ impl eframe::App for MarkdApp {
                         }
                         if changed {
                             self.doc.record();
-                            let src = crate::ast::code_group_source(&items);
+                            let src = crate::ast::code_group_source_quoted(&items, quote);
                             self.doc.edit_block(i, &src);
                             self.on_changed();
                         }
@@ -962,7 +962,7 @@ impl eframe::App for MarkdApp {
                 }
                 // 代码组新增一个语言标签：插在当前组右侧并激活，写完源码后直接进入编辑。
                 Action::CodeGroupAddTab(i) => {
-                    if let Some(crate::ast::Block::CodeGroup { items, .. }) =
+                    if let Some(crate::ast::Block::CodeGroup { items, quote, .. }) =
                         self.doc.blocks.get(i).cloned()
                     {
                         let mut items = items;
@@ -977,7 +977,7 @@ impl eframe::App for MarkdApp {
                         );
                         self.doc.record();
                         self.doc
-                            .edit_block(i, &crate::ast::code_group_source(&items));
+                            .edit_block(i, &crate::ast::code_group_source_quoted(&items, quote));
                         self.editor.code_group_tab.insert(i, next);
                         self.editor.active = i;
                         self.editor.focus_req = Some(i);
@@ -989,7 +989,7 @@ impl eframe::App for MarkdApp {
                 }
                 // 代码组删除当前语言标签：最低保留两个分组（与参考网页一致）。
                 Action::CodeGroupRemoveTab(i) => {
-                    if let Some(crate::ast::Block::CodeGroup { items, .. }) =
+                    if let Some(crate::ast::Block::CodeGroup { items, quote, .. }) =
                         self.doc.blocks.get(i).cloned()
                         && items.len() > 2
                     {
@@ -999,7 +999,7 @@ impl eframe::App for MarkdApp {
                         let next = tab.min(items.len() - 1);
                         self.doc.record();
                         self.doc
-                            .edit_block(i, &crate::ast::code_group_source(&items));
+                            .edit_block(i, &crate::ast::code_group_source_quoted(&items, quote));
                         self.editor.code_group_tab.insert(i, next);
                         self.editor.caret_req = Some((i, 0));
                         self.on_changed();

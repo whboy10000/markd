@@ -73,6 +73,9 @@ pub struct ListItem {
     pub checked: Option<bool>,
     pub content: Vec<Inline>,
     pub line: String,
+    /// 引用层级：> 0 表示这项列表写在引用内部（`> - 项`），
+    /// 渲染/编辑时左侧沿用引用竖线与背景，源码每行保留 `>` 前缀。
+    pub quote: usize,
 }
 
 /// 带图注 / 对齐的图片容器 `<figure>…</figure>` 的解析结果。
@@ -449,6 +452,9 @@ pub enum Block {
     CodeGroup {
         items: Vec<CodeGroupItem>,
         source: SourceText,
+        /// 引用层级：> 0 表示代码组写在引用内部（`> ````code-group`），
+        /// 源码每一行都带 `>` 前缀。
+        quote: usize,
     },
     Table {
         /// 可选表格标题（Pandoc table_captions 的 `: 标题` 行，固定位于表格上方）。
@@ -987,7 +993,13 @@ pub fn inline_code_ranges_in_source(src: &str) -> Vec<(usize, usize)> {
 /// `(外层起, 正文起, 正文止, 外层止, 样式)`；下标都是字符下标。
 pub fn inline_code_full_spans_in_source(
     src: &str,
-) -> Vec<(usize, usize, usize, usize, crate::inline_code::InlineCodeStyle)> {
+) -> Vec<(
+    usize,
+    usize,
+    usize,
+    usize,
+    crate::inline_code::InlineCodeStyle,
+)> {
     let chars: Vec<char> = src.chars().collect();
     let mut out = Vec::new();
     let mut i = 0usize;
@@ -995,12 +1007,11 @@ pub fn inline_code_full_spans_in_source(
         if chars[i] == '<'
             && let Some((style, inner, next)) = crate::inline_code::chip_tag_chars(&chars, i)
         {
-            let open_end = i
-                + chars[i..next]
-                    .iter()
-                    .position(|&c| c == '>')
-                    .map(|p| p + 1)
-                    .unwrap_or(0);
+            let open_end = i + chars[i..next]
+                .iter()
+                .position(|&c| c == '>')
+                .map(|p| p + 1)
+                .unwrap_or(0);
             let n = inner.chars().count();
             if n > 0 {
                 out.push((i, open_end, open_end + n, next, style));
@@ -1063,7 +1074,9 @@ pub fn inline_code_full_spans_in_source(
 
 /// 编辑态缓冲区里每段行内代码（反引号或 `<code class="ic-chip">`）的
 /// `(可见正文起始字符, 结束字符, 样式)`；字符下标基于传入的原始源码缓冲。
-pub fn inline_code_spans_in_source(src: &str) -> Vec<(usize, usize, crate::inline_code::InlineCodeStyle)> {
+pub fn inline_code_spans_in_source(
+    src: &str,
+) -> Vec<(usize, usize, crate::inline_code::InlineCodeStyle)> {
     inline_code_full_spans_in_source(src)
         .into_iter()
         .map(|(_, a, b, _, style)| (a, b, style))
@@ -1107,7 +1120,10 @@ fn inline_code_ranges_in_plain(body: &str, cursor: &mut usize, out: &mut Vec<(us
         {
             if !inner.is_empty() {
                 let start = offsets.iter().position(|&off| off >= inner.start);
-                let end = offsets.iter().rposition(|&off| off < inner.end).map(|p| p + 1);
+                let end = offsets
+                    .iter()
+                    .rposition(|&off| off < inner.end)
+                    .map(|p| p + 1);
                 if let (Some(s), Some(e)) = (start, end)
                     && e > s
                 {
@@ -1151,10 +1167,7 @@ fn inline_code_ranges_with(inlines: &[Inline], cursor: &mut usize, out: &mut Vec
 
 /// 按遍历顺序收集行内树里每段行内代码的样式（与 `inline_code_ranges_with` 同序）。
 pub fn inline_code_styles(inlines: &[Inline]) -> Vec<crate::inline_code::InlineCodeStyle> {
-    fn walk(
-        inlines: &[Inline],
-        out: &mut Vec<crate::inline_code::InlineCodeStyle>,
-    ) {
+    fn walk(inlines: &[Inline], out: &mut Vec<crate::inline_code::InlineCodeStyle>) {
         for inline in inlines {
             match inline {
                 Inline::Code(_) => out.push(crate::inline_code::InlineCodeStyle::default()),
@@ -2756,6 +2769,17 @@ fn quote_level(line: &str) -> Option<(usize, &str)> {
     Some((level, rest.trim_start_matches(' ')))
 }
 
+/// 与 `quote_level` 相同，但只剥掉 `>` 后紧跟的一个空格，保留代码正文的缩进
+/// （引用里的代码块 / 代码组每行都带 `> `，不能把代码自身的空格一起吃掉）。
+fn quote_level_code(line: &str) -> Option<(usize, &str)> {
+    let rest = line.trim_start_matches('>');
+    let level = line.len() - rest.len();
+    if level == 0 {
+        return None;
+    }
+    Some((level, rest.strip_prefix(' ').unwrap_or(rest)))
+}
+
 /// 引用行是否是提示框标记，返回语义与标记占用的字节数。
 /// 大小写不敏感，标记后可以有空格。
 fn callout_marker(body: &str) -> Option<(CalloutKind, usize)> {
@@ -3011,6 +3035,12 @@ fn parse_code_group_items(body: &[String]) -> Vec<CodeGroupItem> {
 
 /// 由标签列表生成规范化的代码组源码（编辑器写回、插入模板共用）。
 pub fn code_group_source(items: &[CodeGroupItem]) -> String {
+    code_group_source_quoted(items, 0)
+}
+
+/// 代码组源码，可指定引用层级：`quote > 0` 时每一行都加 `>` 前缀
+/// （引用内的代码组必须逐行带前缀，否则写回后会「跑出」引用）。
+pub fn code_group_source_quoted(items: &[CodeGroupItem], quote: usize) -> String {
     let mut out = String::from("````code-group\n");
     for it in items {
         out.push_str("```");
@@ -3020,7 +3050,20 @@ pub fn code_group_source(items: &[CodeGroupItem]) -> String {
         out.push_str("\n```\n");
     }
     out.push_str("````");
-    out
+    if quote == 0 {
+        return out;
+    }
+    let p = ">".repeat(quote);
+    out.split('\n')
+        .map(|line| {
+            if line.is_empty() {
+                p.clone()
+            } else {
+                format!("{p} {line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// 识别动态数据块的 `^ live-table ...` 元数据行：`^` 后紧跟 `live-table` 标记。
@@ -3573,6 +3616,80 @@ fn parse_with_lines(
             continue;
         }
 
+        // 引用里的列表项：`> - 项` / `> 1. 项` / `> - [ ] 任务`。
+        // 必须排在普通引用行之前，否则会被当成一行带字面 `-` 的引用文字。
+        if let Some((qlevel, body)) = quote_level_code(line)
+            && let Some((indent, marker, checked, content)) = list_marker(body)
+        {
+            let job = jobs.borrow(content);
+            let item = ListItem {
+                indent,
+                marker,
+                checked,
+                content: Vec::new(),
+                line: line.to_string(),
+                quote: qlevel,
+            };
+            out.push(Block::ListItem {
+                item,
+                source: block_source(&lines, i, i + 1, shared, || line.to_string()),
+            });
+            jobs.single(out.len() - 1, job);
+            i += 1;
+            continue;
+        }
+
+        // 引用里的代码组：`> ````code-group` … `> `````。
+        // 同样必须排在 quote_fence 之前：普通引用围栏会把四反引号当成
+        // 语言名 ``code-group`` 的代码块，整组被拆散。
+        if let Some((qlevel, body)) = quote_level(line)
+            && let Some(n) = code_group_open(body)
+        {
+            let p = ">".repeat(qlevel);
+            let mut raw_lines: Vec<String> = Vec::new();
+            let mut parts = vec![line.to_string()];
+            let mut j = i + 1;
+            let mut closed = false;
+            while j < lines.len() {
+                let Some((lv, text)) = quote_level_code(lines[j]) else {
+                    break;
+                };
+                if lv != qlevel {
+                    break;
+                }
+                parts.push(lines[j].to_string());
+                if is_fence_close(text, n) {
+                    closed = true;
+                    j += 1;
+                    break;
+                }
+                raw_lines.push(text.to_string());
+                j += 1;
+            }
+            if !closed {
+                parts.push(format!("{p} {}", "`".repeat(n)));
+            }
+            let mut items = parse_code_group_items(&raw_lines);
+            if items.is_empty() {
+                items.push(CodeGroupItem {
+                    lang: String::new(),
+                    code: raw_lines.join("\n"),
+                });
+            }
+            let source = if closed {
+                block_source(&lines, i, j, shared, || parts.join("\n"))
+            } else {
+                SourceText::Owned(parts.join("\n"))
+            };
+            out.push(Block::CodeGroup {
+                items,
+                source,
+                quote: qlevel,
+            });
+            i = j;
+            continue;
+        }
+
         // 引用里的围栏代码块：`> ```lang` … `> ````
         // 必须排在普通围栏和引用段落之前，否则会被当成一行带反引号的引用文字。
         if let Some((qlevel, body)) = quote_fence(t) {
@@ -3655,7 +3772,11 @@ fn parse_with_lines(
             } else {
                 SourceText::Owned(parts.join("\n"))
             };
-            out.push(Block::CodeGroup { items, source });
+            out.push(Block::CodeGroup {
+                items,
+                source,
+                quote: 0,
+            });
             i = j;
             continue;
         }
@@ -3865,6 +3986,7 @@ fn parse_with_lines(
                 checked,
                 content: Vec::new(),
                 line: line.to_string(),
+                quote: 0,
             };
             out.push(Block::ListItem {
                 item,

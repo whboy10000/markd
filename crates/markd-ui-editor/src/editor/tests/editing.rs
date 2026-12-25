@@ -1145,3 +1145,199 @@ fn rendered_block_trailing_blank_typing_keeps_following_content_fixed() {
         doc.source()
     );
 }
+
+/// 引用里的列表项：编辑缓冲只含正文，写回保留引用前缀与列表标记；
+/// 对引用文字套用列表命令、切换有序/任务列表都继续留在引用内部。
+#[test]
+fn quoted_list_edit_format_and_prefix_commands_stay_quoted() {
+    let mut doc = Document::new("> 引用文字", None);
+    let mut state = EditorState::default();
+    state.active = 0;
+
+    apply_prefix(&mut doc, &mut state, "- ");
+    assert_eq!(doc.source(), "> - 引用文字");
+    match &doc.blocks[0] {
+        Block::ListItem { item, .. } => {
+            assert_eq!(item.quote, 1);
+            assert_eq!(item.marker, "-");
+        }
+        other => panic!("应变成引用内无序列表: {other:?}"),
+    }
+    assert_eq!(block_buffer(&doc.blocks[0]), "引用文字");
+    assert_eq!(
+        rebuild_source(&doc.blocks[0], &block_buffer(&doc.blocks[0])),
+        "> - 引用文字"
+    );
+
+    // 引用里的列表项加粗：只改正文，引用和列表标记都不丢。
+    state.active = 0;
+    state.sel = Some((0, 4));
+    wrap(&mut doc, &mut state, "**", "**", true);
+    assert_eq!(doc.source(), "> - **引用文字**");
+    assert!(matches!(
+        &doc.blocks[0],
+        Block::ListItem { item, .. } if item.quote == 1 && item.marker == "-"
+    ));
+
+    // 切换成有序列表、任务列表仍在引用里。
+    apply_prefix(&mut doc, &mut state, "1. ");
+    assert_eq!(doc.source(), "> 1. **引用文字**");
+    assert!(matches!(
+        &doc.blocks[0],
+        Block::ListItem { item, .. } if item.quote == 1 && item.marker == "1."
+    ));
+    apply_prefix(&mut doc, &mut state, "- [ ] ");
+    assert_eq!(doc.source(), "> - [ ] **引用文字**");
+    assert!(matches!(
+        &doc.blocks[0],
+        Block::ListItem { item, .. } if item.quote == 1 && item.checked == Some(false)
+    ));
+
+    // 取消引用后保留列表标记；再加引用仍回到引用内列表。
+    apply_prefix(&mut doc, &mut state, "> ");
+    assert_eq!(doc.source(), "- [ ] **引用文字**");
+    assert!(matches!(
+        &doc.blocks[0],
+        Block::ListItem { item, .. } if item.quote == 0
+    ));
+    apply_prefix(&mut doc, &mut state, "> ");
+    assert_eq!(doc.source(), "> - [ ] **引用文字**");
+    assert!(matches!(
+        &doc.blocks[0],
+        Block::ListItem { item, .. } if item.quote == 1
+    ));
+
+    // 还原成普通段落时引用与列表一起去掉。
+    apply_prefix(&mut doc, &mut state, "");
+    assert_eq!(doc.source(), "**引用文字**");
+}
+
+/// 引用里插入代码组：代码组落在引用内部，每一行（含围栏与代码）都有 `>` 前缀，
+/// 编辑代码后写回不会跑出引用。
+#[test]
+fn quoted_code_group_insert_edit_and_unquote_roundtrip() {
+    let mut doc = Document::new("> 引用文字", None);
+    let mut state = EditorState::default();
+    state.active = 0;
+    insert_code_group(&mut doc, &mut state);
+    assert_eq!(state.active, 1, "新代码组应成为活动块");
+    match &doc.blocks[1] {
+        Block::CodeGroup { items, quote, .. } => {
+            assert_eq!(*quote, 1);
+            assert_eq!(items.len(), 2, "代码组至少保留两个语言标签");
+        }
+        other => panic!("应在引用内插入代码组: {other:?}"),
+    }
+    let src = doc.source();
+    assert!(
+        src.lines().skip(1).all(|l| l.starts_with('>')),
+        "引用内代码组每一行都应带 `>` 前缀: {src:?}"
+    );
+    let group = &doc.blocks[1];
+    let (items, quote) = match group {
+        Block::CodeGroup { items, quote, .. } => (items.clone(), *quote),
+        _ => unreachable!(),
+    };
+    let rebuilt = EditKind::CodeGroup {
+        items,
+        tab: 0,
+        quote,
+    }
+    .rebuild("let a = 1;");
+    assert!(
+        rebuilt.lines().any(|l| l == "> let a = 1;"),
+        "代码组正文写回应保留引用前缀: {rebuilt:?}"
+    );
+    let re = crate::ast::parse(&rebuilt);
+    assert!(
+        matches!(&re[0], Block::CodeGroup { quote: 1, items, .. } if items[0].code == "let a = 1;"),
+        "重建源码应仍是引用内代码组: {rebuilt:?}"
+    );
+
+    // 取消引用后整组变成普通代码组。
+    state.active = 1;
+    apply_prefix(&mut doc, &mut state, "> ");
+    assert!(
+        matches!(&doc.blocks[1], Block::CodeGroup { quote: 0, .. }),
+        "取消引用应去掉每行 `>`: {}",
+        doc.source()
+    );
+}
+
+/// 引用里的列表项回车续写：新项继承引用层级与列表标记，而不是跑出引用。
+#[test]
+fn quoted_list_enter_inherits_quote_prefix() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    let mut doc = Document::new("> - 第一项", None);
+    let mut state = EditorState::default();
+    state.active = 0;
+    state.focus_req = Some(0);
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    state.last_cursor = "第一项".chars().count();
+    run_editor_frame(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+    assert_eq!(doc.blocks.len(), 2, "回车应拆出下一项: {:?}", doc.source());
+    assert!(
+        matches!(&doc.blocks[1], Block::ListItem { item, .. } if item.quote == 1 && item.marker == "-"),
+        "新项应仍在引用里: {}",
+        doc.source()
+    );
+}
+
+/// 引用文字支持全部行内格式：加粗、斜体、下划线、删除线、高亮、
+/// 字体颜色、上标、下标与行内代码；引用前缀与引用节点类型都不受影响。
+#[test]
+fn quote_supports_all_inline_formats() {
+    let cases: Vec<(&str, &str)> = vec![
+        ("**", "**"),
+        ("<em>", "</em>"),
+        ("~~", "~~"),
+        ("==", "=="),
+        ("<sup>", "</sup>"),
+        ("<sub>", "</sub>"),
+        ("`", "`"),
+        ("<span style=\"color:#f43f5e\">", "</span>"),
+        ("<span style=\"background:#fde68a\">", "</span>"),
+    ];
+    for (open, close) in cases {
+        let mut doc = Document::new("> 引用文字", None);
+        let mut state = EditorState::default();
+        state.active = 0;
+        state.sel = Some((0, 4));
+        wrap(&mut doc, &mut state, open, close, true);
+        assert_eq!(
+            doc.source(),
+            format!("> {open}引用文字{close}"),
+            "引用文字应能套用 {open}"
+        );
+        assert!(
+            matches!(doc.blocks[0], Block::Quote { .. }),
+            "套用 {open} 后仍应保持引用块: {}",
+            doc.source()
+        );
+    }
+}

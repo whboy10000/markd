@@ -1164,79 +1164,114 @@ pub fn render_block(
             }
             Block::ListItem { item, .. } => {
                 let indent = (item.indent.min(12) as f32) * 8.0;
-                ui.horizontal(|ui| {
-                    ui.add_space(indent);
-                    // 标记与正文更紧凑：默认 item_spacing 是 8px，列表看着离得太远。
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    match item.checked {
-                        Some(checked) => {
-                            let style = marker_style(&item.marker).unwrap_or("");
-                            if style.is_empty() || style == "checkbox" {
-                                // 默认任务列表复选框放大一档（默认 14px 偏小），并加深方框描边，
-                                // 否则浅色主题下白底白框几乎看不见。
-                                ui.spacing_mut().icon_width = 19.0;
-                                ui.spacing_mut().icon_width_inner = 11.0;
-                                ui.spacing_mut().icon_spacing = 3.0;
-                                let v = &mut ui.visuals_mut().widgets;
-                                v.inactive.bg_stroke = egui::Stroke::new(1.0, theme.dim);
-                                v.hovered.bg_stroke = egui::Stroke::new(1.0, theme.accent);
-                                v.active.bg_stroke = egui::Stroke::new(1.0, theme.accent);
-                                let mut c = checked;
-                                let cb = ui.checkbox(&mut c, "");
-                                if cb.clicked() {
-                                    env.actions.push(Action::ToggleTask(idx));
-                                }
-                            } else {
-                                // 自定义任务样式（空心方块 / 圆圈 / 星形…）：与弹窗预览同一套形状，
-                                // 点击标记同样切换勾选状态。
-                                ui.spacing_mut().item_spacing.x = 7.0;
-                                let d = (theme.body * 0.82).clamp(13.0, 18.0);
-                                let color = if checked {
-                                    theme.dim
+                // 引用里的列表项：左侧给引用竖线与内边距让位，首尾再补引用块
+                // 的上下内边距；背景与竖线由编辑器按连续引用组统一绘制。
+                let quote = item.quote;
+                let quote_pad = if quote > 0 {
+                    super::quote_indent(quote) + theme.quote_bar_width + super::QUOTE_PAD_X
+                } else {
+                    0.0
+                };
+                let first = quote > 0 && env.quote_first;
+                let last = quote > 0 && env.quote_last;
+                let mut row = |ui: &mut egui::Ui| -> egui::Response {
+                    ui.horizontal(|ui| {
+                        ui.add_space(quote_pad + indent);
+                        // 标记与正文更紧凑：默认 item_spacing 是 8px，列表看着离得太远。
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        match item.checked {
+                            Some(checked) => {
+                                let style = marker_style(&item.marker).unwrap_or("");
+                                if style.is_empty() || style == "checkbox" {
+                                    // 默认任务列表复选框放大一档（默认 14px 偏小），并加深方框描边，
+                                    // 否则浅色主题下白底白框几乎看不见。
+                                    ui.spacing_mut().icon_width = 19.0;
+                                    ui.spacing_mut().icon_width_inner = 11.0;
+                                    ui.spacing_mut().icon_spacing = 3.0;
+                                    let v = &mut ui.visuals_mut().widgets;
+                                    v.inactive.bg_stroke = egui::Stroke::new(1.0, theme.dim);
+                                    v.hovered.bg_stroke = egui::Stroke::new(1.0, theme.accent);
+                                    v.active.bg_stroke = egui::Stroke::new(1.0, theme.accent);
+                                    let mut c = checked;
+                                    let cb = ui.checkbox(&mut c, "");
+                                    if cb.clicked() {
+                                        env.actions.push(Action::ToggleTask(idx));
+                                    }
                                 } else {
-                                    theme.dim.lerp_to_gamma(theme.text, 0.55)
-                                };
-                                let resp = task_list_marker(ui, style, checked, color, d);
-                                if resp.clicked() {
-                                    env.actions.push(Action::ToggleTask(idx));
+                                    // 自定义任务样式（空心方块 / 圆圈 / 星形…）：与弹窗预览同一套形状，
+                                    // 点击标记同样切换勾选状态。
+                                    ui.spacing_mut().item_spacing.x = 7.0;
+                                    let d = (theme.body * 0.82).clamp(13.0, 18.0);
+                                    let color = if checked {
+                                        theme.dim
+                                    } else {
+                                        theme.dim.lerp_to_gamma(theme.text, 0.55)
+                                    };
+                                    let resp = task_list_marker(ui, style, checked, color, d);
+                                    if resp.clicked() {
+                                        env.actions.push(Action::ToggleTask(idx));
+                                    }
+                                }
+                            }
+                            None => {
+                                let level = list_level(item.indent);
+                                if is_ordered_marker(&item.marker) {
+                                    // 有序列表：顶层数字，子层依次用 a. / i.；带样式 ID 的按预设编号。
+                                    let mut f = theme.fmt(theme.body);
+                                    f.color = theme.dim;
+                                    let mut job = LayoutJob::default();
+                                    job.append(&ordered_list_marker(&item.marker, level), 0.0, f);
+                                    ui.label(job);
+                                } else if let Some(style) = marker_style(&item.marker) {
+                                    // 无序预设样式：用对应图形作为项目符号。
+                                    let d = (theme.body * 0.78).clamp(12.0, 18.0);
+                                    let color = theme.dim.lerp_to_gamma(theme.text, 0.55);
+                                    draw_list_bullet_style(ui, style, level, color, d);
+                                } else {
+                                    // 传统无序列表：标记形状随层级变化（实心圆 → 空心圆 → 小方块）。
+                                    let d = (theme.body * 0.6).clamp(7.0, 14.0);
+                                    let color = theme.dim.lerp_to_gamma(theme.text, 0.55);
+                                    draw_list_bullet(ui, level, color, d);
                                 }
                             }
                         }
-                        None => {
-                            let level = list_level(item.indent);
-                            if is_ordered_marker(&item.marker) {
-                                // 有序列表：顶层数字，子层依次用 a. / i.；带样式 ID 的按预设编号。
-                                let mut f = theme.fmt(theme.body);
-                                f.color = theme.dim;
-                                let mut job = LayoutJob::default();
-                                job.append(&ordered_list_marker(&item.marker, level), 0.0, f);
-                                ui.label(job);
-                            } else if let Some(style) = marker_style(&item.marker) {
-                                // 无序预设样式：用对应图形作为项目符号。
-                                let d = (theme.body * 0.78).clamp(12.0, 18.0);
-                                let color = theme.dim.lerp_to_gamma(theme.text, 0.55);
-                                draw_list_bullet_style(ui, style, level, color, d);
-                            } else {
-                                // 传统无序列表：标记形状随层级变化（实心圆 → 空心圆 → 小方块）。
-                                let d = (theme.body * 0.6).clamp(7.0, 14.0);
-                                let color = theme.dim.lerp_to_gamma(theme.text, 0.55);
-                                draw_list_bullet(ui, level, color, d);
-                            }
+                        text_response(
+                            ui,
+                            &item.content,
+                            theme,
+                            theme.body,
+                            color,
+                            false,
+                            env,
+                            idx,
+                            None,
+                        )
+                    })
+                    .inner
+                };
+                if quote > 0 {
+                    let outer = ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+                        if first {
+                            ui.add_space(super::QUOTE_PAD_Y);
                         }
+                        let r = row(ui);
+                        if last {
+                            ui.add_space(super::QUOTE_PAD_Y);
+                        }
+                        r
+                    });
+                    let mut resp = outer.inner;
+                    if first {
+                        resp.rect.min.y -= super::QUOTE_PAD_Y;
                     }
-                    text_response(
-                        ui,
-                        &item.content,
-                        theme,
-                        theme.body,
-                        color,
-                        false,
-                        env,
-                        idx,
-                        None,
-                    )
-                })
-                .inner
+                    if last {
+                        resp.rect.max.y += super::QUOTE_PAD_Y;
+                    }
+                    resp
+                } else {
+                    row(ui)
+                }
             }
             Block::Code {
                 lang, code, quote, ..
@@ -1254,9 +1289,9 @@ pub fn render_block(
                     )
                 }
             },
-            Block::CodeGroup { items, .. } => {
+            Block::CodeGroup { items, quote, .. } => {
                 let mut cenv = code_render_env(env);
-                markd_ui_code::render_code_group(ui, theme, &mut cenv, idx, items)
+                markd_ui_code::render_code_group(ui, theme, &mut cenv, idx, items, *quote)
             }
             Block::LiveTable { source, .. } => {
                 let outcome = markd_ui_livetable::render_block(ui, theme, idx, source.as_str());

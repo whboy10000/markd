@@ -162,26 +162,41 @@ pub fn apply_prefix(doc: &mut Document, state: &mut EditorState, prefix: &str) {
 /// 给一块加上行首前缀。代码块 / 图表块用引用按钮时，围栏和正文每一行都要
 /// 补 `>`：只给第一行加前缀会被解析成「空代码块 + 正文段落」，代码被拆散。
 fn prefix_block(b: &Block, prefix: &str, cleaned: &str) -> String {
-    // 代码组不支持塞进引用：解析器按行首 `> ``` 识别引用代码块，
-    // 外层 4 个反引号会被当成普通代码块，整组被拆散。保持原样。
-    if matches!(b, Block::CodeGroup { .. }) && prefix.starts_with('>') {
-        return b.source().to_string();
+    // 列表前缀作用在引用内的块（引用行 / 引用里的列表项）时保留原有的引用层级：
+    // `> 文字` → `> - 文字`，列表项之间互相切换也仍在引用里。
+    let is_list_prefix = prefix.starts_with("- ") || ordered_prefix(prefix).is_some();
+    if is_list_prefix && let Some(level) = quote_level_of(b) {
+        return format!("{} {}{}", ">".repeat(level), prefix, cleaned);
     }
-    if prefix.starts_with('>') && matches!(b, Block::Code { .. } | Block::Diagram { .. }) {
+    if prefix.starts_with('>') {
         let level = prefix.chars().take_while(|c| *c == '>').count().max(1);
-        let p = ">".repeat(level);
-        return b
-            .source()
-            .split('\n')
-            .map(|line| {
-                if line.is_empty() {
-                    p.clone()
-                } else {
-                    format!("{p} {line}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        if let Block::CodeGroup { items, quote, .. } = b {
+            return crate::ast::code_group_source_quoted(items, (*quote).max(level));
+        }
+        if let Block::ListItem { item, .. } = b {
+            if item.quote > 0 {
+                // 混选里已经是引用列表项：保持原样，不能把列表标记剥掉。
+                return b.source().to_string();
+            }
+        }
+        if matches!(
+            b,
+            Block::Code { .. } | Block::Diagram { .. } | Block::ListItem { .. }
+        ) {
+            let p = ">".repeat(level);
+            return b
+                .source()
+                .split('\n')
+                .map(|line| {
+                    if line.is_empty() {
+                        p.clone()
+                    } else {
+                        format!("{p} {line}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
     }
     format!("{prefix}{cleaned}")
 }
@@ -189,11 +204,11 @@ fn prefix_block(b: &Block, prefix: &str, cleaned: &str) -> String {
 /// 插入代码块。活动块是引用时，围栏连同 `>` 前缀一起插到引用内部，
 /// 代码块继续显示引用竖线，而不是把引用拆成两段。
 pub fn insert_code_block(doc: &mut Document, state: &mut EditorState) {
-    let level = match doc.blocks.get(state.active) {
-        Some(Block::Quote { level, .. }) => *level,
-        Some(Block::Code { quote, .. }) if *quote > 0 => *quote,
-        _ => 0,
-    };
+    let level = doc
+        .blocks
+        .get(state.active)
+        .and_then(quote_level_of)
+        .unwrap_or(0);
     if level == 0 {
         insert_template(doc, state, "```\n\n```");
         // 代码块的可编辑缓冲只有正文（不含围栏），光标应落在正文开头，
@@ -231,7 +246,13 @@ pub fn insert_code_group(doc: &mut Document, state: &mut EditorState) {
             code: String::new(),
         },
     ];
-    let src = crate::ast::code_group_source(&items);
+    // 光标在引用里时，代码组连同每一行的 `>` 前缀一起插到引用内部。
+    let level = doc
+        .blocks
+        .get(state.active)
+        .and_then(quote_level_of)
+        .unwrap_or(0);
+    let src = crate::ast::code_group_source_quoted(&items, level);
     insert_template(doc, state, &src);
     // 编辑缓冲是「当前标签的代码」（不含围栏），光标应落在空代码开头。
     state.code_group_tab.insert(state.active, 0);
@@ -309,7 +330,8 @@ pub(super) fn strip_quote_lines(src: &str, level: usize) -> String {
 pub(super) fn quote_level_of(b: &Block) -> Option<usize> {
     match b {
         Block::Quote { level, .. } => Some(*level),
-        Block::Code { quote, .. } if *quote > 0 => Some(*quote),
+        Block::Code { quote, .. } | Block::CodeGroup { quote, .. } if *quote > 0 => Some(*quote),
+        Block::ListItem { item, .. } if item.quote > 0 => Some(item.quote),
         _ => None,
     }
 }

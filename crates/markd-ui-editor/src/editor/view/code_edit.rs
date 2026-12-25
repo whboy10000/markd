@@ -559,12 +559,16 @@ where
             }
         }
         (fr.inner.inner, fm_row)
-    } else if let EditKind::CodeGroup { items, tab } = &edit_kind {
+    } else if let EditKind::CodeGroup { items, tab, quote } = &edit_kind {
         let tab = (*tab).min(items.len().saturating_sub(1));
+        let quote_level = *quote;
         let mut header_rect = egui::Rect::NOTHING;
         let mut header_bar_clicked = false;
         let mut copied = false;
         let hr = ui.horizontal(|ui| {
+            if quote_level > 0 {
+                ui.add_space(render::quote_indent(quote_level) + 11.0);
+            }
             let fr = ui
                 .vertical(|ui| {
                     render::code_panel_shell(

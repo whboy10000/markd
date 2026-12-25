@@ -400,15 +400,16 @@ pub fn show_editor(
     // 之前每帧把所有块的源码 clone 一遍，10 万字时要分配上千个 String。
     // 代码组特殊处理：编辑的是「当前标签的代码」，外层/内层围栏都不进缓冲。
     let edit_kind = match doc.blocks.get(active) {
-        Some(Block::CodeGroup { items, .. }) => EditKind::CodeGroup {
+        Some(Block::CodeGroup { items, quote, .. }) => EditKind::CodeGroup {
             items: items.clone(),
             tab: state.group_tab(active).min(items.len().saturating_sub(1)),
+            quote: *quote,
         },
         Some(b) => EditKind::of(b),
         None => EditKind::Source,
     };
     let mut active_buf = match &edit_kind {
-        EditKind::CodeGroup { items, tab } => {
+        EditKind::CodeGroup { items, tab, .. } => {
             items.get(*tab).map(|i| i.code.clone()).unwrap_or_default()
         }
         _ => doc
@@ -866,21 +867,20 @@ pub fn show_editor(
                         // 引用组：同级连续 `>` 行合成一块（参考网页一个 blockquote），
                         // 首行加上内边距、末行加下内边距，中间行不加；
                         // 组内行距 4px 对齐参考页 `blockquote p{margin:4px 0}`。
-                        let quote_here = match block {
-                            Block::Quote { level, .. } => Some(*level),
-                            _ => None,
-                        };
+                        // 引用组包含纯引用行、引用里的代码块/代码组与列表项：
+                        // 它们都算引用块，共用同一条竖线与圆角背景。
+                        let quote_here = quote_level_of(block);
                         let quote_prev_same = quote_here.is_some()
                             && idx > 0
-                            && matches!(
-                                blocks.get(idx - 1),
-                                Some(Block::Quote { level, .. }) if Some(*level) == quote_here
-                            );
+                            && blocks
+                                .get(idx - 1)
+                                .and_then(quote_level_of)
+                                == quote_here;
                         let quote_next_same = quote_here.is_some()
-                            && matches!(
-                                blocks.get(idx + 1),
-                                Some(Block::Quote { level, .. }) if Some(*level) == quote_here
-                            );
+                            && blocks
+                                .get(idx + 1)
+                                .and_then(quote_level_of)
+                                == quote_here;
                         let quote_first = quote_here.is_some() && !quote_prev_same;
                         let quote_last = quote_here.is_some() && !quote_next_same;
                         // 连续引用行之间只留最小间距，左侧竖线才能连成一条。
@@ -1178,10 +1178,10 @@ pub fn show_editor(
                                 state.sel = None;
                             }
                         }
-                            let next_starts_quote = matches!(
-                                blocks.get(idx + 1),
-                                Some(Block::Quote { level, .. }) if Some(*level) != quote_here
-                            );
+                            let next_starts_quote = blocks
+                                .get(idx + 1)
+                                .and_then(quote_level_of)
+                                .is_some_and(|level| Some(level) != quote_here);
                             // 回车新生成、正在编辑的空段落（最新空行标记所在块）按完整段落
                             // 参与块间距计算：它前后按参考页段落外边距留白，不再当作 9px
                             // 分隔空行被扣除，否则光标/当前行高亮会紧贴在上一段下方。

@@ -136,8 +136,9 @@ pub(in crate::editor) fn handle_post_keys(
     // ---------------- 代码组：增删标签 / 切换标签 / 改当前标签语言 ----------------
     // 三种操作前都要先把当前标签的最新代码写回，否则刚输入的内容会丢。
     if group_add_tab || group_remove_tab {
-        if let EditKind::CodeGroup { items, tab } = &edit_kind {
+        if let EditKind::CodeGroup { items, tab, quote } = &edit_kind {
             let mut items = items.clone();
+            let quote = *quote;
             if let Some(it) = items.get_mut(*tab) {
                 it.code = active_buf.clone();
             }
@@ -160,7 +161,7 @@ pub(in crate::editor) fn handle_post_keys(
                 return EditorEvent::None;
             };
             doc.record();
-            doc.edit_block(active, &crate::ast::code_group_source(&items));
+            doc.edit_block(active, &crate::ast::code_group_source_quoted(&items, quote));
             state.code_group_tab.insert(active, next_tab);
             state.focus_req = Some(active);
             state.caret_req = Some((active, 0));
@@ -190,15 +191,17 @@ pub(in crate::editor) fn handle_post_keys(
             EditorEvent::None
         };
     }
-    if let (EditKind::CodeGroup { items, tab }, Some(lang)) = (&edit_kind, group_lang_change) {
+    if let (EditKind::CodeGroup { items, tab, quote }, Some(lang)) = (&edit_kind, group_lang_change)
+    {
         let mut items = items.clone();
+        let quote = *quote;
         if let Some(it) = items.get_mut(*tab) {
             // 缓冲里是本帧最新的代码，一起写回，避免换语言时丢字。
             it.code = active_buf.clone();
             it.lang = lang;
         }
         doc.record();
-        doc.edit_block(active, &crate::ast::code_group_source(&items));
+        doc.edit_block(active, &crate::ast::code_group_source_quoted(&items, quote));
         state.focus_req = Some(active);
         state.caret_req = Some((active, state.last_cursor.min(active_buf.chars().count())));
         state.sel = None;
@@ -361,6 +364,12 @@ pub(in crate::editor) fn handle_post_keys(
         // 列表项（含任务项）/ 引用块：编辑缓冲已去掉行首标记，不能用
         // inherited_marker(buf)，要从 EditKind 拿到当前标记来继承。
         // Typora 行为：非空项回车继承同类标记；空项再回车退出该块级格式。
+        let quote_prefix_for_new = match &edit_kind {
+            EditKind::List { quote, .. } if *quote > 0 => {
+                format!("{} ", ">".repeat(*quote))
+            }
+            _ => String::new(),
+        };
         let (marker, exit_prefix) = match &edit_kind {
             EditKind::List {
                 indent,
@@ -399,14 +408,24 @@ pub(in crate::editor) fn handle_post_keys(
         };
         doc.record();
         if exit_prefix {
-            // 退出列表 / 引用：当前空块直接写回正文（无标记），光标留在原块
-            doc.edit_block(active, buf.trim_end());
+            // 退出列表 / 引用：当前空块直接写回正文（无标记），光标留在原块。
+            // 引用里的列表项退出后保留引用行，继续留在引用内部。
+            let exit_src = match &edit_kind {
+                EditKind::List { quote, .. } if *quote > 0 => {
+                    EditKind::Quote { level: *quote }.rebuild("")
+                }
+                _ => buf.trim_end().to_string(),
+            };
+            doc.edit_block(active, &exit_src);
             state.focus_req = Some(active);
             state.last_cursor = 0;
             return EditorEvent::Changed;
         }
         doc.edit_block(active, &edit_kind.rebuild(&left));
-        doc.insert_block_after(active, &format!("{}{}", marker, right));
+        doc.insert_block_after(
+            active,
+            &format!("{}{}{}", quote_prefix_for_new, marker, right),
+        );
         state.note_block_inserted(active + 1);
         // 回车拆出来的左右空块都记为「回车空段落」：连续回车时每个空块都保持完整
         // 段落高度，后续在最后一个空块里落字也不会让前面的空块塌回 9px。
@@ -444,6 +463,7 @@ pub(in crate::editor) fn handle_post_keys(
                 indent,
                 marker,
                 checked,
+                quote,
             } = &edit_kind
             {
                 let step = state.tab_size.max(1);
@@ -458,6 +478,7 @@ pub(in crate::editor) fn handle_post_keys(
                         indent: new_indent,
                         marker: marker.clone(),
                         checked: *checked,
+                        quote: *quote,
                     };
                     doc.edit_block(active, &ek.rebuild(&active_buf));
                     // 保持焦点与光标：缩进只改源码前缀，正文缓冲不变。

@@ -463,6 +463,7 @@ pub fn render_code_group(
     env: &mut CodeRenderEnv<'_>,
     idx: usize,
     items: &[CodeGroupItem],
+    quote: usize,
 ) -> egui::Response {
     let active = env.group_tab.min(items.len().saturating_sub(1));
     let (lang, code) = items
@@ -476,7 +477,7 @@ pub fn render_code_group(
         idx,
         lang,
         code,
-        0,
+        quote,
         true,
         Some((items, active)),
         egui::Id::unique(("code_group_fold", idx)),

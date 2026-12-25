@@ -1029,7 +1029,12 @@ a = 1
     let blocks = parse(src);
     assert_eq!(blocks.len(), 1, "{blocks:?}");
     match &blocks[0] {
-        Block::CodeGroup { items, source } => {
+        Block::CodeGroup {
+            items,
+            source,
+            quote,
+        } => {
+            assert_eq!(*quote, 0);
             assert_eq!(items.len(), 2);
             assert_eq!(items[0].lang, "java");
             assert_eq!(items[0].code, "int a = 1;");
@@ -1605,4 +1610,64 @@ fn mixed_math_document_roundtrips_without_swallowing() {
         first.contains("x^2"),
         "行内公式纯文本应保留为可读内容: {first:?}"
     );
+}
+
+/// 引用里的列表项与代码组：解析后仍属于引用（quote > 0），源码逐行带 `>` 且无损往返。
+#[test]
+fn quoted_list_and_code_group_parse_and_roundtrip() {
+    let src = "> - 第一项\n> - [x] 已完成\n>   - 子项";
+    let blocks = parse(src);
+    assert_eq!(blocks.len(), 3, "{blocks:?}");
+    match &blocks[0] {
+        Block::ListItem { item, .. } => {
+            assert_eq!(item.quote, 1);
+            assert_eq!(item.marker, "-");
+            assert_eq!(item.indent, 0);
+            assert_eq!(blocks[0].plain(), "第一项");
+        }
+        other => panic!("应解析为引用内列表项: {other:?}"),
+    }
+    match &blocks[1] {
+        Block::ListItem { item, .. } => {
+            assert_eq!(item.quote, 1);
+            assert_eq!(item.checked, Some(true));
+        }
+        other => panic!("应解析为引用内任务项: {other:?}"),
+    }
+    match &blocks[2] {
+        Block::ListItem { item, .. } => {
+            assert_eq!(item.quote, 1);
+            assert_eq!(item.indent, 2, "引用内列表的额外缩进必须保留");
+        }
+        other => panic!("应解析为引用内嵌套列表项: {other:?}"),
+    }
+    assert_eq!(
+        blocks
+            .iter()
+            .map(|b| b.source())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        src,
+        "引用内列表源码应逐行保留 `>`"
+    );
+
+    let group_src =
+        "> ````code-group\n> ```java\n> int a = 1;\n> ```\n> ```python\n> a = 1\n> ```\n> ````";
+    let gb = parse(group_src);
+    assert_eq!(gb.len(), 1, "{gb:?}");
+    match &gb[0] {
+        Block::CodeGroup {
+            items,
+            source,
+            quote,
+        } => {
+            assert_eq!(*quote, 1);
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[0].code, "int a = 1;");
+            assert_eq!(items[1].code, "a = 1");
+            assert_eq!(source.as_str(), group_src);
+            assert_eq!(code_group_source_quoted(items, 1), group_src);
+        }
+        other => panic!("应解析为引用内代码组: {other:?}"),
+    }
 }

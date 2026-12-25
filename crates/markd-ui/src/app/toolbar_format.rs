@@ -101,14 +101,24 @@ pub(super) fn current_format(doc: &Document, state: &EditorState) -> ToolbarForm
         Block::Heading { level, .. } => out.heading = Some((*level).clamp(1, 6)),
         Block::Paragraph { .. } | Block::Div { .. } | Block::Blank { .. } => out.paragraph = true,
         Block::Quote { .. } => out.quote = true,
-        Block::ListItem { .. } => out.list = true,
+        Block::ListItem { item, .. } => {
+            out.list = true;
+            if item.quote > 0 {
+                out.quote = true;
+            }
+        }
         Block::Code { quote, .. } => {
             out.code_block = true;
             if *quote > 0 {
                 out.quote = true;
             }
         }
-        Block::CodeGroup { .. } => out.code_group = true,
+        Block::CodeGroup { quote, .. } => {
+            out.code_group = true;
+            if *quote > 0 {
+                out.quote = true;
+            }
+        }
         _ => {}
     }
 

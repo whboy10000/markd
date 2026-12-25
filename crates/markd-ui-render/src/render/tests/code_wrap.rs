@@ -421,6 +421,7 @@ fn long_code_group() -> Block {
         ],
         source: format!("```code-group\n```java\n{java}\n```\n```python\n{python}\n```\n```")
             .into(),
+        quote: 0,
     }
 }
 

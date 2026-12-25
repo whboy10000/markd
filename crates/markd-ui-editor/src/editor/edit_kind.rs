@@ -24,6 +24,7 @@ pub(super) enum EditKind {
     CodeGroup {
         items: Vec<crate::ast::CodeGroupItem>,
         tab: usize,
+        quote: usize,
     },
     /// 列表项（含任务列表）：编辑时隐藏行首标记（- / 1. / [ ]），只编辑正文，
     /// 复选框/圆点/编号照渲染态显示，所见即所得。
@@ -31,6 +32,7 @@ pub(super) enum EditKind {
         indent: usize,
         marker: String,
         checked: Option<bool>,
+        quote: usize,
     },
     /// 引用块：编辑时隐藏 `>` 标记，只编辑正文，左侧引用竖线照常显示。
     Quote {
@@ -76,6 +78,7 @@ impl EditKind {
                 indent: item.indent,
                 marker: item.marker.clone(),
                 checked: item.checked,
+                quote: item.quote,
             },
             _ => EditKind::Source,
         }
@@ -120,13 +123,13 @@ impl EditKind {
                 s.push_str("```");
                 s
             }
-            EditKind::CodeGroup { items, tab } => {
+            EditKind::CodeGroup { items, tab, quote } => {
                 // 只把当前标签的代码替换进标签列表，其余语言的代码原样保留。
                 let mut items = items.clone();
                 if let Some(it) = items.get_mut(*tab) {
                     it.code = text.to_string();
                 }
-                crate::ast::code_group_source(&items)
+                crate::ast::code_group_source_quoted(&items, *quote)
             }
             EditKind::Code { lang, quote } => {
                 let mut s = String::with_capacity(text.len() + lang.len() + 16);
@@ -158,15 +161,24 @@ impl EditKind {
                 s.push_str(" ```");
                 s
             }
-            EditKind::List { indent, marker, .. } => {
+            EditKind::List {
+                indent,
+                marker,
+                quote,
+                ..
+            } => {
                 // 任务项的 marker 本身就是 "- [ ]"（解析器把勾选框并入 marker），
                 // 普通项是 "-" / "1."，勾选状态变化由 ToggleTask 直接改源码，
-                // 这里只补回缩进、标记与一个空格。
+                // 这里只补回引用层级、缩进、标记与一个空格。
                 let mut s = " ".repeat(*indent);
                 s.push_str(marker);
                 s.push(' ');
                 s.push_str(text);
-                s
+                if *quote > 0 {
+                    format!("{} {}", ">".repeat(*quote), s)
+                } else {
+                    s
+                }
             }
             EditKind::Quote { level } => {
                 // 引用层级用连续 `>` 表示，解析器只认行首连续 `>`。
