@@ -1123,7 +1123,6 @@ pub fn outline_panel_ex(
 
     // ---------------- 头部 .outline-h（16px 16px 12px，图标 27×27，位置不变） ----------------
     const HEADER_H: f32 = 55.0;
-    const FOOT_H: f32 = 38.0;
     const ROW_PITCH: f32 = 33.0;
 
     let icon_cy = outer.top() + 16.0 + 13.5;
@@ -1272,10 +1271,9 @@ pub fn outline_panel_ex(
     }
 
     // ---------------- 列表区（对齐 .ol-children 0.3s cubic-bezier 高度与淡入淡出） ----------------
-    let foot_top = (outer.bottom() - FOOT_H).max(outer.top() + HEADER_H);
     let list_outer = egui::Rect::from_min_max(
         egui::pos2(outer.left(), outer.top() + HEADER_H),
-        egui::pos2(outer.right(), foot_top),
+        egui::pos2(outer.right(), outer.bottom()),
     );
     let bg_resp = ui.interact(
         list_outer,
@@ -1852,58 +1850,6 @@ pub fn outline_panel_ex(
     }
     ctx.data_mut(|d| d.insert_temp(drag_id, drag));
 
-    // ---------------- 底部 .outline-foot（圆点 pulse + 当前章节） ----------------
-    let foot_rect = egui::Rect::from_min_max(
-        egui::pos2(outer.left(), foot_top),
-        egui::pos2(outer.right(), outer.bottom()),
-    );
-    let fp = ui
-        .painter()
-        .with_clip_rect(foot_rect.intersect(ui.clip_rect()));
-    fp.rect_filled(
-        foot_rect,
-        egui::CornerRadius {
-            nw: 0,
-            ne: 0,
-            sw: 11,
-            se: 11,
-        },
-        mix_color(pal.bg, pal.card_bg, 0.55),
-    );
-    fp.rect_filled(
-        egui::Rect::from_min_size(foot_rect.min, egui::vec2(foot_rect.width(), 1.0)),
-        0.0,
-        pal.line,
-    );
-    let dot_c = egui::pos2(foot_rect.left() + 16.0 + 3.0, foot_rect.center().y);
-    fp.circle_filled(dot_c, 6.0, pal.glow);
-    fp.circle_filled(dot_c, 3.0, pal.primary);
-
-    let cur_text = state
-        .active_block
-        .and_then(|b| outline.iter().find(|it| it.block == b))
-        .map(|it| it.title.as_str())
-        .or_else(|| outline.first().map(|it| it.title.as_str()))
-        .unwrap_or("");
-    let label = if cur_text.trim().is_empty() {
-        if outline.is_empty() {
-            "暂无标题".to_string()
-        } else {
-            "未命名标题".to_string()
-        }
-    } else {
-        cur_text.to_string()
-    };
-    let text_x = dot_c.x + 3.0 + 8.0;
-    let max_w = (foot_rect.right() - 16.0 - text_x).max(1.0);
-    let fg = pal.muted;
-    let g = single_line_galley(&ctx, label, egui::FontId::proportional(11.0), fg, max_w);
-    fp.galley(
-        egui::pos2(text_x, foot_rect.center().y - g.size().y * 0.5),
-        g,
-        fg,
-    );
-
     let tip_allow = drag.is_none() && !ctx.input(|i| i.pointer.any_down());
     outline_tip_show(&ctx, &pal, has_bold_family, tip_req, tip_allow);
 
@@ -2041,18 +1987,18 @@ mod tests {
     /// 抽出一帧里画出来的文本，按纵坐标排序：`(文本, 文本占据的矩形)`。
     /// Label 以 `rect.left_top()` 为基准绘制，所以 `pos + galley 尺寸` 就是它的命中区。
     fn painted_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
-        // 只统计「绘制时未被裁剪」的列表行：底部状态栏（y ≥ 214）与被 ScrollArea 裁掉的
-        // 余量行、悬浮提示都排除，避免把页脚重复显示的当前标题当成列表行。
+        // 只统计「绘制时未被裁剪」的列表行：列表滚动视口的裁剪矩形止于面板底部
+        // 内边距，悬浮提示 / 拖拽卡片画在更外层（裁剪到整个面板），按裁剪底边
+        // 过滤掉；头部标题与计数胶囊位于顶部固定栏，单独保留。
         let mut out: Vec<(String, egui::Rect)> = shapes
             .iter()
             .filter_map(|cs| match &cs.shape {
                 egui::Shape::Text(t) => {
                     let r = egui::Rect::from_min_size(t.pos, t.galley.size());
-                    if cs.clip_rect.max.y < 215.0 && cs.clip_rect.contains_rect(r) {
-                        Some((t.galley.text().to_string(), r))
-                    } else {
-                        None
-                    }
+                    let in_list = cs.clip_rect.max.y < 252.0;
+                    let in_header = r.center().y < 45.0;
+                    (cs.clip_rect.contains_rect(r) && (in_list || in_header))
+                        .then(|| (t.galley.text().to_string(), r))
                 }
                 _ => None,
             })
@@ -2529,7 +2475,7 @@ mod tests {
         let (etexts, eo) =
             run_outline_once(&ctx, &theme, &[], OutlinePanelState::default(), vec![]);
         assert_eq!(eo.toggle_all, None);
-        for expect in ["添加标题后", "自动生成文档大纲", "暂无标题"] {
+        for expect in ["添加标题后", "自动生成文档大纲"] {
             assert!(
                 etexts.iter().any(|(t, _)| t == expect),
                 "空态应画出「{expect}」"
