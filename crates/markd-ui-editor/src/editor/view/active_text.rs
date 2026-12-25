@@ -175,6 +175,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         if let Some(style) = paragraph_style_opt.as_ref() {
             render::apply_paragraph_layout(&mut job, style, theme.text);
         }
+        render::strip_link_underlines(&mut job, theme.link);
         ui.fonts_mut(|f| f.layout_job(job))
     };
     // 代码块编辑时也走高亮排版：缓冲区是纯代码，用同一套词法着色，
@@ -544,6 +545,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                 if !shapes.is_empty() {
                     ui.painter().set(code_bg, egui::Shape::Vec(shapes));
                 }
+                paint_link_underlines(ui, &out, theme);
                 out
             });
             (hr.inner, hr.response)
@@ -574,6 +576,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                         section.format.font_id = egui::FontId::new(theme.body, bold_family.clone());
                     }
                 }
+                render::strip_link_underlines(&mut job, theme.link);
                 ui.fonts_mut(|f| f.layout_job(job))
             };
             let outer = ui.vertical(|ui| {
@@ -610,6 +613,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                     if !shapes.is_empty() {
                         ui.painter().set(code_bg, egui::Shape::Vec(shapes));
                     }
+                    paint_link_underlines(ui, &out, theme);
                     out
                 });
                 if quote_last {
@@ -715,6 +719,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                 if !shapes.is_empty() {
                     ui.painter().set(code_bg, egui::Shape::Vec(shapes));
                 }
+                paint_link_underlines(ui, &out, theme);
                 (out, None)
             };
             let mut row = out.response.response.clone();
@@ -821,6 +826,31 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         group_add_tab,
         group_remove_tab,
         list_tab,
+    }
+}
+
+/// 编辑态链接也改画贴基线的下划线：TextEdit 的 galley 已在 layouter 里剥掉
+/// 内置下划线（见 `render::strip_link_underlines`），这里按排版后的字符区间
+/// 把下划线叠在文字上层，口径与渲染态 `text_response` 完全一致。
+fn paint_link_underlines(ui: &egui::Ui, out: &egui::text_edit::TextEditOutput, theme: &Theme) {
+    let ranges = render::link_underline_ranges(&out.galley.job);
+    if ranges.is_empty() {
+        return;
+    }
+    // 与 active_overlay 的自定义光标同口径：TextEdit 的 galley_pos 是控件左上，
+    // 非左对齐排版时 galley 自身会带负的 rect.left，绘制原点要把它扣回来。
+    let origin = out.galley_pos - egui::vec2(out.galley.rect.left(), 0.0);
+    let shapes = render::underline_shapes(
+        &out.galley,
+        origin,
+        &ranges,
+        render::link_underline_color(theme),
+        render::LINK_UNDERLINE_THICKNESS,
+    );
+    if !shapes.is_empty() {
+        ui.painter()
+            .with_clip_rect(ui.clip_rect())
+            .add(egui::Shape::Vec(shapes));
     }
 }
 

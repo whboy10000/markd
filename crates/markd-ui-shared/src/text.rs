@@ -141,6 +141,62 @@ pub fn selection_shapes(
     shapes
 }
 
+/// 按字符区间收集贴合字形基线的下划线（链接使用）。
+///
+/// epaint 0.37 的内置 `TextFormat::underline` 画在 `glyph.logical_rect().bottom()`，
+/// 也就是整行行框的底部：正文行高被用户样式设成 1.85 时，下划线会落到文字下方
+/// 十来个像素处，看起来悬空。这里直接按每行字形的基线定位，既保留显式行高，
+/// 又让下划线始终紧贴文字；跨行链接逐行各画一段。首尾空白不下划线。
+pub fn underline_shapes(
+    galley: &egui::Galley,
+    origin: egui::Pos2,
+    ranges: &[(usize, usize)],
+    color: egui::Color32,
+    thickness: f32,
+) -> Vec<egui::Shape> {
+    let mut shapes = Vec::new();
+    if ranges.is_empty() || thickness <= 0.0 {
+        return shapes;
+    }
+    let mut row_start = 0usize;
+    for row in &galley.rows {
+        let n = row.row.glyphs.len();
+        let row_end = row_start + n;
+        for &(a, b) in ranges {
+            let lo = a.max(row_start);
+            let hi = b.min(row_end);
+            if lo >= hi {
+                continue;
+            }
+            let mut i0 = lo - row_start;
+            let mut i1 = hi - row_start;
+            while i0 < i1 && row.row.glyphs[i0].chr.is_whitespace() {
+                i0 += 1;
+            }
+            while i1 > i0 && row.row.glyphs[i1 - 1].chr.is_whitespace() {
+                i1 -= 1;
+            }
+            if i0 >= i1 {
+                continue;
+            }
+            let first = &row.row.glyphs[i0];
+            let last = &row.row.glyphs[i1 - 1];
+            let x0 = origin.x + row.pos.x + first.pos.x;
+            let x1 = origin.x + row.pos.x + last.max_x();
+            // 基线 + 字高的一小段偏移：贴住字母底部，又不会压到字形墨迹。
+            let gap = (first.font_height * 0.14).clamp(1.2, 4.0);
+            let top = origin.y + row.pos.y + first.pos.y + gap - thickness * 0.5;
+            let rect = egui::Rect::from_min_max(
+                egui::Pos2::new(x0, top),
+                egui::Pos2::new(x1.max(x0 + 0.5), top + thickness),
+            );
+            shapes.push(egui::Shape::rect_filled(rect, 0.0, color));
+        }
+        row_start += row.char_count_including_newline().0;
+    }
+    shapes
+}
+
 /// 指针位置同时返回「按下字符格左界下标」与「最近插入点下标」。
 ///
 /// `cursor_from_pos` 给的是最近的插入点，按在字符右半边时光标会落到该字之**后**。

@@ -25,9 +25,9 @@ mod lists;
 mod media;
 pub use self::embed::paint_embed_glyph;
 pub use markd_ui_chart::{diagram, frames::*};
+mod table_bar;
 #[cfg(test)]
 mod tests;
-mod table_bar;
 mod video;
 mod yfm;
 
@@ -36,11 +36,11 @@ pub use self::{block::*, inline::*, lists::*, media::*, table_bar::*};
 
 // 代码域实现全部来自 `markd-ui-code`；这里把同名模块与公开项重新挂回 `render::*`，
 // 让 `markd-ui-render` / `markd-ui-editor` / `markd-ui` 的既有路径保持不变。
+pub use markd_ui_code::panel::{CodeRenderEnv, render_code_group, render_code_panel};
 pub use markd_ui_code::{code_ui, codeblock, frames, inline_code, language, syntax};
 pub use markd_ui_code::{
     code_ui::*, codeblock::*, frames::*, inline_code::*, language::*, syntax::*,
 };
-pub use markd_ui_code::panel::{CodeRenderEnv, render_code_group, render_code_panel};
 // 公式能力全部来自 `markd-math` crate；这里显式重导出，保持渲染层既有路径
 // （`markd_ui_render::render::render_formula` / `MathDisplay` / `MathBuild` 等）兼容。
 pub use markd_math::{
@@ -61,7 +61,7 @@ pub use markd_math::{
 };
 pub use markd_ui_shared::{
     Action, BLANK_ROW_HEIGHT, cross_sel_chars, layout_label, pointer_on_ui_layer, press_cells,
-    selection_shapes,
+    selection_shapes, underline_shapes,
 };
 
 /// 引用块内边距（对齐参考网页 `blockquote{padding:13px 18px}`）。

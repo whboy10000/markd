@@ -24,12 +24,14 @@ pub fn align_cell_label(
     styles: &[crate::inline_code::InlineCodeStyle],
 ) -> egui::Response {
     // 单元格里的行内代码也要有圆角代码片：占一个绘制槽，排版后填进去。
-    let label = |ui: &mut egui::Ui, job: LayoutJob| -> egui::Response {
+    let label = |ui: &mut egui::Ui, mut job: LayoutJob| -> egui::Response {
         let slot = ui.painter().add(egui::Shape::Noop);
+        strip_link_underlines(&mut job, theme.link);
         let (resp, galley) = layout_label(ui, job, max_w, Sense::hover());
         let hover = ui.input(|i| i.pointer.hover_pos());
         let mut shapes = inline_code_bg_shapes_styled(&galley, resp.rect.min, theme, styles);
         shapes.extend(tag_bg_shapes(&galley, resp.rect.min, theme, hover));
+        shapes.extend(link_underline_shapes(&galley, resp.rect.min, theme));
         if !shapes.is_empty() {
             ui.painter().set(slot, egui::Shape::Vec(shapes));
         }
@@ -45,6 +47,34 @@ pub fn align_cell_label(
             .inner
         }
     }
+}
+
+/// 链接下划线粗细与颜色：取链接色约 63% 不透明度，作为文字的柔和支撑，
+/// 既和品牌紫/靛蓝体系一致，又不会比链接正文更抢眼。
+pub const LINK_UNDERLINE_THICKNESS: f32 = 1.5;
+
+pub fn link_underline_color(theme: &Theme) -> Color32 {
+    let c = theme.link;
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 160)
+}
+
+/// 为已排版好的链接标签生成贴基线自绘的下划线形状（调用前需 strip 过内置下划线）。
+pub fn link_underline_shapes(
+    galley: &egui::Galley,
+    origin: Pos2,
+    theme: &Theme,
+) -> Vec<egui::Shape> {
+    let ranges = link_underline_ranges(&galley.job);
+    if ranges.is_empty() {
+        return Vec::new();
+    }
+    underline_shapes(
+        galley,
+        origin,
+        &ranges,
+        link_underline_color(theme),
+        LINK_UNDERLINE_THICKNESS,
+    )
 }
 
 /// 渲染态按 `inlines` 的遍历顺序收集书签 id，与 `append_inline` 放下的
@@ -388,8 +418,7 @@ fn apply_heading_style(
     for sec in &mut job.sections {
         let f = &mut sec.format;
         let fam = &f.font_id.family;
-        let code_bold =
-            matches!(fam, FontFamily::Name(n) if n.as_ref() == "markd-code-bold");
+        let code_bold = matches!(fam, FontFamily::Name(n) if n.as_ref() == "markd-code-bold");
         if *fam == FontFamily::Monospace || code_bold {
             // 行内代码保留等宽字族（含芯片粗体），但继承标题字号与下划线。
             f.font_id.size = style.size * 0.88;
@@ -483,10 +512,21 @@ pub fn text_response(
     // 先占一个绘制槽：行内代码片与跨块选区底色都要垫在文字下层
     // （在 Label 之前画），否则会盖住文字。
     let bg_slot = ui.painter().add(egui::Shape::Noop);
+    // 链接的内置下划线按整行行框底部定位，显式行高一大就离字太远；
+    // 排版前剥掉，改在 bg 槽里按字形基线自绘。
+    let halign = job.halign;
+    strip_link_underlines(&mut job, theme.link);
     let (resp, galley) = layout_label(ui, job, env.max_width, Sense::click_and_drag());
     // galley 的原点：文字真正开始的位置。行带向左扩到圆点/缩进后，
     // resp.rect.min 不再等于它，所有字符下标换算与底色绘制都必须用这个。
     let text_origin = resp.rect.min;
+    // Label 对 `LayoutJob::halign` 非左对齐时以控件中心/右缘为 galley 原点，
+    // 自绘下划线必须跟随真实绘制原点，否则居中/右对齐段落的链接下划线会错位。
+    let link_origin = match halign {
+        egui::Align::LEFT => resp.rect.min,
+        egui::Align::Center => Pos2::new(resp.rect.center().x, resp.rect.min.y),
+        egui::Align::RIGHT => Pos2::new(resp.rect.max.x, resp.rect.min.y),
+    };
     // 公式图片画在文字上层；占位字符本身是透明的。
     let math_slot = ui.painter().add(egui::Shape::Noop);
     let math_shapes = math_image_shapes(
@@ -712,6 +752,7 @@ pub fn text_response(
             .filter(|p| pointer_on_ui_layer(ui, *p))
     };
     bg_shapes.extend(tag_bg_shapes(&galley, text_origin, theme, tag_hover));
+    bg_shapes.extend(link_underline_shapes(&galley, link_origin, theme));
     bg_shapes.extend(sel_shapes);
     if !bg_shapes.is_empty() {
         ui.painter().set(bg_slot, egui::Shape::Vec(bg_shapes));

@@ -1275,3 +1275,71 @@ fn inline_job_renders_superscript_and_subscript_valign() {
     assert!(sup.is_some(), "上标应缩小并贴行顶");
     assert!(sub.is_some(), "下标应缩小并贴行底");
 }
+
+/// 回归：链接下划线不再用 epaint 内置画法（会落到整行行框底部，正文行高
+/// 1.85 时离文字十几像素），改为按字形基线自绘；同时链接色改用品牌靛蓝。
+#[test]
+fn link_underline_hugs_baseline_and_uses_brand_palette() {
+    for kind in ThemeKind::ALL {
+        let theme = Theme::get(kind);
+        let want = match kind {
+            ThemeKind::Light => Color32::from_rgb(79, 70, 229),
+            ThemeKind::Dark => Color32::from_rgb(165, 180, 252),
+        };
+        assert_eq!(theme.link, want, "链接色应按新配色");
+    }
+
+    let theme = Theme::get(ThemeKind::Light);
+    let src = "[点我](https://e.com)";
+    let mut job = inline_job(src, &theme, 16.0, theme.text, 600.0, Some(0), None);
+    let pstyle = crate::theme::default_paragraph_style();
+    apply_paragraph_layout(&mut job, &pstyle, theme.text);
+    // 内置下划线换成透明占位，区间仍可读回。
+    strip_link_underlines(&mut job, theme.link);
+    assert!(
+        job.sections.iter().any(|s| s.format.underline.width > 0.0
+            && s.format.underline.color == egui::Color32::TRANSPARENT),
+        "链接段应保留透明下划线占位供自绘定位"
+    );
+
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |_root| {});
+    out.textures_delta.clear();
+    let galley = ctx.fonts_mut(|f| f.layout_job(job));
+    assert_eq!(link_underline_ranges(&galley.job), vec![(1, 3)]);
+
+    // 光标进入链接源码范围（部分源码模式展开）时不再画链接下划线。
+    let mut revealed = inline_job(src, &theme, 16.0, theme.text, 600.0, Some(1), None);
+    strip_link_underlines(&mut revealed, theme.link);
+    assert!(
+        link_underline_ranges(&revealed).is_empty(),
+        "链接源码展开时不应再画下划线"
+    );
+
+    let origin = egui::pos2(100.0, 50.0);
+    let shapes = link_underline_shapes(&galley, origin, &theme);
+    assert_eq!(shapes.len(), 1, "两字链接应合并成一条下划线");
+    let rect = match &shapes[0] {
+        egui::Shape::Rect(r) => r.rect,
+        other => panic!("下划线应为矩形，实际 {other:?}"),
+    };
+    let row = &galley.rows[0];
+    let glyph = &row.row.glyphs[1];
+    let baseline = origin.y + row.pos.y + glyph.pos.y;
+    let line_center = rect.center().y;
+    let gap = line_center - baseline;
+    assert!(
+        (1.2..=3.2).contains(&gap),
+        "下划线应贴着基线下方约 2px，实际 {gap}px"
+    );
+    let row_bottom = origin.y + row.pos.y + row.row.size.y;
+    assert!(
+        row_bottom - line_center > 3.0,
+        "下划线不能落到行框底部：line={line_center}, row_bottom={row_bottom}"
+    );
+    // x 范围覆盖标签两个字的宽度，不能把前后隐藏的 `[` / `]` 也算进去。
+    let label_x0 = origin.x + row.pos.x + row.row.glyphs[1].pos.x;
+    let label_x1 = origin.x + row.pos.x + row.row.glyphs[2].max_x();
+    assert!((rect.left() - label_x0).abs() < 0.6);
+    assert!((rect.right() - label_x1).abs() < 0.6);
+}

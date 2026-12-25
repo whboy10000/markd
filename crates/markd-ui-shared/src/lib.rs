@@ -9,7 +9,10 @@
 //! 以打破两者之间的循环依赖。
 
 mod text;
-pub use text::{cross_sel_chars, layout_label, pointer_on_ui_layer, press_cells, selection_shapes};
+pub use text::{
+    cross_sel_chars, layout_label, pointer_on_ui_layer, press_cells, selection_shapes,
+    underline_shapes,
+};
 
 /// 表格选中的单元格矩形：`(块下标, 起点(行, 列), 终点(行, 列))`。
 /// 行列下标含表头，与编辑态草稿一致：0 = 表头行。

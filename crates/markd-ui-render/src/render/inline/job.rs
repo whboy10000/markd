@@ -1076,6 +1076,48 @@ pub fn inline_job(
     job
 }
 
+/// 把链接 section 上预置的 `theme.link` 下划线替换成透明占位。
+///
+/// epaint 0.37 把内置下划线画在整行行框底部，正文行高（默认 1.85）一大就会
+/// 悬空到字下方很远。绘制前统一剥掉内置下划线，改由 `underline_shapes`
+/// 贴着字形基线自绘；透明占位（宽度仍为 1）保留“这段是链接标签”的标记，
+/// 供排版后的 `link_underline_ranges` 读回区间。
+pub fn strip_link_underlines(job: &mut LayoutJob, link: Color32) {
+    for sec in &mut job.sections {
+        if sec.format.underline.width > 0.0 && sec.format.underline.color == link {
+            sec.format.underline = Stroke::new(1.0, Color32::TRANSPARENT);
+        }
+    }
+}
+
+/// 从已 `strip_link_underlines` 过的排版任务里读回链接标签的字符区间；
+/// 相邻字符合并成连续区间，跨行链接交给 `underline_shapes` 逐行拆段。
+pub fn link_underline_ranges(job: &LayoutJob) -> Vec<(usize, usize)> {
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut char_start = 0usize;
+    for sec in &job.sections {
+        let text = job
+            .text
+            .get(sec.byte_range.start.0..sec.byte_range.end.0)
+            .unwrap_or("");
+        let len = text.chars().count();
+        let marked =
+            sec.format.underline.width > 0.0 && sec.format.underline.color == Color32::TRANSPARENT;
+        if marked && len > 0 {
+            let (a, b) = (char_start, char_start + len);
+            if let Some(last) = ranges.last_mut()
+                && last.1 == a
+            {
+                last.1 = b;
+            } else {
+                ranges.push((a, b));
+            }
+        }
+        char_start += len;
+    }
+    ranges
+}
+
 /// `i` 处若是 `<br>` / `<br/>` / `<br />`，返回它的字符长度。
 pub(super) fn break_tag_at(chars: &[char], i: usize) -> Option<usize> {
     if chars.get(i) != Some(&'<') {
