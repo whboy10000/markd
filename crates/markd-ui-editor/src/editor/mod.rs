@@ -238,6 +238,9 @@ pub struct EditorState {
     pub auto_pair: bool,
     /// 编辑区空白处右键菜单的弹出位置；None 表示菜单关闭。
     pub context_menu: Option<egui::Pos2>,
+    /// 打开编辑区右键菜单时指针命中的块下标（用于区分代码块 / 代码组与普通内容）；
+    /// 与 `context_menu` 同生命周期，源码模式或空白处右键为 None。
+    pub context_menu_block: Option<usize>,
     /// 已折叠的代码块下标集合（渲染态折叠，切换标签/文档时随 EditorState 一起保存）。
     pub folded: HashSet<usize>,
     /// 代码组当前显示的标签：(块下标 → 标签下标)。

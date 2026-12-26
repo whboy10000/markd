@@ -18,6 +18,16 @@ enum MenuIcon {
     Format,
     Insert,
     Upload,
+    /// AI 辅助（四角星）。
+    Sparkle,
+}
+
+/// 通用编辑区右键菜单对应的块类型：决定是否显示 AI 辅助项与顶部摘要。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditorMenuKind {
+    General,
+    Code,
+    CodeGroup,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -592,6 +602,7 @@ impl MarkdApp {
     pub(super) fn editor_context_menu(&mut self, ctx: &egui::Context) {
         if self.home {
             self.editor.context_menu = None;
+            self.editor.context_menu_block = None;
             self.image_ctx_menu = None;
             self.bookmark_ctx_menu = None;
             self.toc_ctx_menu = None;
@@ -620,23 +631,65 @@ impl MarkdApp {
         self.bookmark_ctx_menu = None;
         let tab_key = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
         let theme = self.theme.clone();
+        let palette = editor_menu_palette(&theme);
         let mut close = false;
+        let (menu_kind, menu_title, menu_subtitle) = match self
+            .editor
+            .context_menu_block
+            .and_then(|i| self.doc.blocks.get(i))
+        {
+            Some(Block::Code { lang, .. }) => {
+                let lang = lang.trim();
+                let title = if lang.is_empty() {
+                    "代码块".to_string()
+                } else {
+                    format!("代码块 · {lang}")
+                };
+                (
+                    EditorMenuKind::Code,
+                    title,
+                    "AI 辅助与代码快捷操作".to_string(),
+                )
+            }
+            Some(Block::CodeGroup { items, .. }) => (
+                EditorMenuKind::CodeGroup,
+                format!("代码组 · {} 组", items.len()),
+                "AI 辅助与代码快捷操作".to_string(),
+            ),
+            _ => (
+                EditorMenuKind::General,
+                "编辑".to_string(),
+                "剪切、粘贴与格式快捷操作".to_string(),
+            ),
+        };
+        let in_code_block = matches!(menu_kind, EditorMenuKind::Code | EditorMenuKind::CodeGroup);
 
         let area = egui::Area::new(Id::unique(("editor_context_menu", tab_key)))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .constrain(true)
             .show(ctx, |ui| {
-                egui::Frame::menu(ui.style())
-                    .fill(theme.panel)
-                    .stroke(Stroke::new(1.0, theme.border))
-                    .corner_radius(8.0)
+                egui::Frame::new()
+                    .fill(palette.bg)
+                    .stroke(Stroke::new(1.0, palette.border))
+                    .corner_radius(12.0)
                     .inner_margin(6.0)
+                    .shadow(palette.shadow)
                     .show(ui, |ui| {
                         // 固定菜单宽度。Area 的可用宽度默认是「屏幕剩余宽度」，
                         // 只设 min_width 会让每一行被撑到 600px 以上。
-                        ui.set_width(212.0);
-                        ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+                        ui.set_width(232.0);
+                        ui.spacing_mut().item_spacing = egui::vec2(2.0, 1.0);
+
+                        editor_menu_header(
+                            ui,
+                            &menu_title,
+                            &menu_subtitle,
+                            menu_kind,
+                            &theme,
+                            &palette,
+                        );
+                        menu_separator(ui, &theme);
 
                         let enabled = self.has_selection();
                         let cut = menu_row(
@@ -697,12 +750,14 @@ impl MarkdApp {
                         egui::Popup::menu(&paste_as)
                             .style(menu_style(&theme))
                             .show(|ui| {
+                                ui.set_width(190.0);
+                                ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
                                 for (label, action) in [
                                     ("复制为 Markdown", ContextAction::CopyMarkdown),
                                     ("复制为纯文本", ContextAction::CopyPlain),
                                     ("粘贴为纯文本", ContextAction::PastePlain),
                                 ] {
-                                    if ui.button(label).clicked() {
+                                    if menu_button_row(ui, label, None, false, &theme) {
                                         self.context_action(action, ctx);
                                         close = true;
                                         ui.close();
@@ -711,6 +766,51 @@ impl MarkdApp {
                             });
 
                         menu_separator(ui, &theme);
+
+                        if in_code_block {
+                            let ai = menu_row(
+                                ui,
+                                Some(MenuIcon::Sparkle),
+                                "AI 辅助",
+                                None,
+                                false,
+                                true,
+                                true,
+                                &theme,
+                            );
+                            egui::Popup::menu(&ai).style(menu_style(&theme)).show(|ui| {
+                                ui.set_width(200.0);
+                                ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+                                let (cap, _) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), 24.0),
+                                    Sense::hover(),
+                                );
+                                ui.painter().text(
+                                    Pos2::new(cap.left() + 14.0, cap.center().y),
+                                    Align2::LEFT_CENTER,
+                                    "AI 编程助手 · 即将上线",
+                                    FontId::proportional(10.5),
+                                    palette.dim,
+                                );
+                                for label in
+                                    ["解释这段代码", "生成注释", "优化代码", "生成单元测试"]
+                                {
+                                    if menu_icon_button_row(
+                                        ui,
+                                        Some(MenuIcon::Sparkle),
+                                        label,
+                                        None,
+                                        false,
+                                        &theme,
+                                    ) {
+                                        self.notify(ctx, "正在开发中，请稍后".to_string());
+                                        close = true;
+                                        ui.close();
+                                    }
+                                }
+                            });
+                            menu_separator(ui, &theme);
+                        }
 
                         let paragraph = menu_row(
                             ui,
@@ -725,6 +825,8 @@ impl MarkdApp {
                         egui::Popup::menu(&paragraph)
                             .style(menu_style(&theme))
                             .show(|ui| {
+                                ui.set_width(190.0);
+                                ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
                                 for (label, key, cmd) in [
                                     ("一级标题", "⌘1", Command::H1),
                                     ("二级标题", "⌘2", Command::H2),
@@ -778,6 +880,8 @@ impl MarkdApp {
                         egui::Popup::menu(&format)
                             .style(menu_style(&theme))
                             .show(|ui| {
+                                ui.set_width(190.0);
+                                ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
                                 for (label, key, cmd) in [
                                     ("加粗", "⌘B", Command::Bold),
                                     ("斜体", "⌘I", Command::Italic),
@@ -820,6 +924,8 @@ impl MarkdApp {
                         egui::Popup::menu(&insert)
                             .style(menu_style(&theme))
                             .show(|ui| {
+                                ui.set_width(190.0);
+                                ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
                                 if menu_button_row(ui, "本地图片", Some("⌃⌘I"), false, &theme)
                                 {
                                     self.execute(Command::Image, ctx);
@@ -886,6 +992,7 @@ impl MarkdApp {
                 .is_some_and(|p| !rect.contains(p));
         if close || clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.editor.context_menu = None;
+            self.editor.context_menu_block = None;
         }
     }
 
@@ -978,6 +1085,7 @@ impl MarkdApp {
         };
         // 通用菜单本帧可能也记了右键位置，图片菜单优先时直接丢掉它。
         self.editor.context_menu = None;
+        self.editor.context_menu_block = None;
         let Some(resolved) = self.image_menu_resolve(&target) else {
             self.image_ctx_menu = None;
             return;
@@ -2593,13 +2701,78 @@ fn shortcut(mac: &'static str, other: &'static str) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy)]
+struct EditorMenuPalette {
+    bg: Color32,
+    border: Color32,
+    accent: Color32,
+    accent2: Color32,
+    soft: Color32,
+    soft_hover: Color32,
+    dim: Color32,
+    shadow: egui::epaint::Shadow,
+}
+
+/// 通用编辑区右键菜单配色：浅色用白卡片 + 淡紫高光，深色用深紫灰浮层；
+/// 紫色取自品牌紫（与书签、目录、工具栏一致），比主题偏蓝的 accent 更协调。
+fn editor_menu_palette(theme: &Theme) -> EditorMenuPalette {
+    let dark = theme.kind.is_dark();
+    let accent = theme.brand_purple();
+    let accent2 = theme.brand_purple2();
+    let bg = if dark {
+        Color32::from_rgb(28, 30, 38)
+    } else {
+        Color32::WHITE
+    };
+    let border = if dark {
+        Color32::from_rgb(60, 64, 82)
+    } else {
+        Color32::from_rgb(232, 234, 244)
+    };
+    let soft = Color32::from_rgba_unmultiplied(
+        accent.r(),
+        accent.g(),
+        accent.b(),
+        if dark { 42 } else { 16 },
+    );
+    let soft_hover = Color32::from_rgba_unmultiplied(
+        accent.r(),
+        accent.g(),
+        accent.b(),
+        if dark { 68 } else { 26 },
+    );
+    let shadow = egui::epaint::Shadow {
+        offset: [0, 8],
+        blur: 26,
+        spread: 0,
+        color: Color32::from_rgba_unmultiplied(18, 22, 44, if dark { 150 } else { 46 }),
+    };
+    EditorMenuPalette {
+        bg,
+        border,
+        accent,
+        accent2,
+        soft,
+        soft_hover,
+        dim: theme.dim,
+        shadow,
+    }
+}
+
 fn menu_style(theme: &Theme) -> egui::style::StyleModifier {
-    let panel = theme.panel;
-    let hover = theme.border.gamma_multiply(0.45);
+    let palette = editor_menu_palette(theme);
+    let bg = palette.bg;
+    let border = palette.border;
+    let hover = palette.soft_hover;
+    let shadow = palette.shadow;
     let text = theme.text;
     egui::style::StyleModifier::new(move |s| {
-        s.visuals.panel_fill = panel;
-        s.visuals.window_fill = panel;
+        s.visuals.panel_fill = bg;
+        s.visuals.window_fill = bg;
+        s.visuals.window_stroke = Stroke::new(1.0, border);
+        s.visuals.window_corner_radius = egui::CornerRadius::same(11);
+        s.visuals.menu_corner_radius = egui::CornerRadius::same(11);
+        s.visuals.popup_shadow = shadow;
         s.visuals.override_text_color = Some(text);
         s.visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
         s.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
@@ -2607,8 +2780,76 @@ fn menu_style(theme: &Theme) -> egui::style::StyleModifier {
         s.visuals.widgets.hovered.weak_bg_fill = hover;
         s.visuals.widgets.active.bg_fill = hover;
         s.visuals.widgets.active.weak_bg_fill = hover;
-        s.spacing.item_spacing = egui::vec2(6.0, 2.0);
+        s.spacing.item_spacing = egui::vec2(2.0, 1.0);
+        s.spacing.menu_margin = egui::Margin::same(6);
     })
+}
+
+/// 右键菜单顶部摘要：紫色圆角图标块 + 标题 / 副标题，与表格、书签菜单同一套卡片语言。
+fn editor_menu_header(
+    ui: &mut egui::Ui,
+    title: &str,
+    subtitle: &str,
+    kind: EditorMenuKind,
+    theme: &Theme,
+    palette: &EditorMenuPalette,
+) {
+    let (head, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 54.0), Sense::hover());
+    let painter = ui.painter();
+    let tile = Rect::from_min_size(
+        Pos2::new(head.left() + 8.0, head.center().y - 18.0),
+        Vec2::splat(36.0),
+    );
+    painter.rect_filled(tile, egui::CornerRadius::same(10), palette.soft);
+    painter.rect_stroke(
+        tile,
+        egui::CornerRadius::same(10),
+        Stroke::new(1.0, palette.soft_hover),
+        egui::StrokeKind::Inside,
+    );
+    paint_editor_menu_header_glyph(painter, tile.shrink(10.0), kind, palette.accent2);
+    let text_x = head.left() + 54.0;
+    painter.text(
+        Pos2::new(text_x, head.center().y - 8.0),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(13.5),
+        theme.text,
+    );
+    painter.text(
+        Pos2::new(text_x, head.center().y + 8.5),
+        Align2::LEFT_CENTER,
+        subtitle,
+        FontId::proportional(10.5),
+        palette.dim,
+    );
+}
+
+fn paint_editor_menu_header_glyph(
+    painter: &egui::Painter,
+    rect: Rect,
+    kind: EditorMenuKind,
+    color: Color32,
+) {
+    let c = rect.center();
+    match kind {
+        EditorMenuKind::Code | EditorMenuKind::CodeGroup => {
+            painter.text(
+                c,
+                Align2::CENTER_CENTER,
+                "</>",
+                FontId::monospace(11.0),
+                color,
+            );
+        }
+        EditorMenuKind::General => {
+            let s = Stroke::new(1.6, color);
+            painter.line_segment([c + egui::vec2(-4.2, 4.2), c + egui::vec2(3.2, -3.2)], s);
+            painter.line_segment([c + egui::vec2(-5.2, 5.2), c + egui::vec2(-3.6, 4.6)], s);
+            painter.line_segment([c + egui::vec2(-5.2, 5.2), c + egui::vec2(-4.6, 3.6)], s);
+            painter.line_segment([c + egui::vec2(1.8, -4.6), c + egui::vec2(4.6, -1.8)], s);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2622,56 +2863,85 @@ fn menu_row(
     arrow: bool,
     theme: &Theme,
 ) -> egui::Response {
+    let palette = editor_menu_palette(theme);
     let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 27.0), Sense::click());
-    if resp.hovered() && enabled {
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::click());
+    let is_ai = matches!(icon, Some(MenuIcon::Sparkle));
+    let hovered = enabled && resp.hovered();
+    if hovered {
         ui.painter()
-            .rect_filled(rect, 4.0, theme.border.gamma_multiply(0.45));
+            .rect_filled(rect, egui::CornerRadius::same(7), palette.soft_hover);
+        ui.painter().rect_filled(
+            Rect::from_min_size(
+                Pos2::new(rect.left() + 2.5, rect.center().y - 7.0),
+                egui::vec2(2.5, 14.0),
+            ),
+            egui::CornerRadius::same(2),
+            if is_ai {
+                palette.accent2
+            } else {
+                palette.accent
+            },
+        );
     }
-    let color = if enabled {
-        theme.text
+    let text_color = if !enabled {
+        palette.dim.gamma_multiply(0.55)
+    } else if hovered || is_ai {
+        palette.accent2
     } else {
-        theme.dim.gamma_multiply(0.55)
+        theme.text
     };
-    let mut x = rect.left() + 8.0;
+    let icon_color = if !enabled {
+        palette.dim.gamma_multiply(0.5)
+    } else if hovered || is_ai {
+        palette.accent2
+    } else {
+        palette.dim
+    };
+    let glyph_x = rect.left() + 17.0;
     if let Some(icon) = icon {
         let icon_rect =
-            Rect::from_center_size(Pos2::new(x + 7.0, rect.center().y), Vec2::splat(14.0));
-        paint_icon_kind(ui.painter(), icon_rect, icon, color);
-        x += 24.0;
+            Rect::from_center_size(Pos2::new(glyph_x, rect.center().y), Vec2::splat(14.0));
+        paint_icon_kind(ui.painter(), icon_rect, icon, icon_color);
     } else if checked {
         ui.painter().text(
-            Pos2::new(x + 7.0, rect.center().y),
+            Pos2::new(glyph_x, rect.center().y),
             Align2::CENTER_CENTER,
             "✓",
             FontId::proportional(12.0),
-            theme.accent,
+            palette.accent,
         );
-        x += 24.0;
     }
     ui.painter().text(
-        Pos2::new(x, rect.center().y),
+        Pos2::new(rect.left() + 32.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(13.0),
-        color,
+        text_color,
     );
     if let Some(s) = shortcut {
         ui.painter().text(
-            Pos2::new(rect.right() - 10.0, rect.center().y),
+            Pos2::new(rect.right() - 12.0, rect.center().y),
             Align2::RIGHT_CENTER,
             s,
-            FontId::proportional(11.0),
-            theme.dim,
+            FontId::proportional(10.5),
+            palette.dim,
         );
     } else if arrow {
         ui.painter().text(
-            Pos2::new(rect.right() - 10.0, rect.center().y),
+            Pos2::new(rect.right() - 12.0, rect.center().y),
             Align2::RIGHT_CENTER,
             "›",
-            FontId::proportional(14.0),
-            theme.dim,
+            FontId::proportional(15.0),
+            if hovered {
+                palette.accent2
+            } else {
+                palette.dim
+            },
         );
+    }
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
 }
@@ -2686,14 +2956,26 @@ fn menu_button_row(
     menu_row(ui, None, label, shortcut, checked, true, false, theme).clicked()
 }
 
+fn menu_icon_button_row(
+    ui: &mut egui::Ui,
+    icon: Option<MenuIcon>,
+    label: &str,
+    shortcut: Option<&str>,
+    checked: bool,
+    theme: &Theme,
+) -> bool {
+    menu_row(ui, icon, label, shortcut, checked, true, false, theme).clicked()
+}
+
 fn menu_separator(ui: &mut egui::Ui, theme: &Theme) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 7.0), Sense::hover());
+    let palette = editor_menu_palette(theme);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 9.0), Sense::hover());
     ui.painter().line_segment(
         [
             Pos2::new(rect.left() + 8.0, rect.center().y),
             Pos2::new(rect.right() - 8.0, rect.center().y),
         ],
-        Stroke::new(1.0, theme.border),
+        Stroke::new(1.0, palette.border),
     );
 }
 
@@ -3000,6 +3282,35 @@ fn paint_icon_kind(painter: &egui::Painter, rect: Rect, icon: MenuIcon, color: C
                 [Pos2::new(c.x + 3.0, c.y - 2.0), Pos2::new(c.x, c.y - 5.0)],
                 s,
             );
+        }
+        MenuIcon::Sparkle => {
+            // 四角星：横竖两枚菱形叠加，右上角点一颗小星。
+            let star = |center: Pos2, r: f32, w: f32| {
+                vec![
+                    egui::Shape::convex_polygon(
+                        vec![
+                            Pos2::new(center.x, center.y - r),
+                            Pos2::new(center.x + w, center.y),
+                            Pos2::new(center.x, center.y + r),
+                            Pos2::new(center.x - w, center.y),
+                        ],
+                        color,
+                        Stroke::NONE,
+                    ),
+                    egui::Shape::convex_polygon(
+                        vec![
+                            Pos2::new(center.x - r, center.y),
+                            Pos2::new(center.x, center.y - w),
+                            Pos2::new(center.x + r, center.y),
+                            Pos2::new(center.x, center.y + w),
+                        ],
+                        color,
+                        Stroke::NONE,
+                    ),
+                ]
+            };
+            painter.extend(star(Pos2::new(c.x - 0.8, c.y + 0.8), 4.9, 1.15));
+            painter.extend(star(Pos2::new(c.x + 4.3, c.y - 4.3), 2.0, 0.55));
         }
     }
 }

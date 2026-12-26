@@ -688,6 +688,7 @@ impl eframe::App for MarkdApp {
                     // 书签自己的右键菜单优先：清掉编辑区/图片/大纲本帧可能
                     // 同时记录的菜单，避免叠出两层。
                     self.editor.context_menu = None;
+                    self.editor.context_menu_block = None;
                     self.image_ctx_menu = None;
                     self.outline_ctx_menu = None;
                     self.ctx_menu = None;
@@ -698,6 +699,7 @@ impl eframe::App for MarkdApp {
                 Action::TocContextMenu(idx, pos) => {
                     // 目录卡片右键菜单：清掉其它菜单，避免同一帧叠出多层。
                     self.editor.context_menu = None;
+                    self.editor.context_menu_block = None;
                     self.image_ctx_menu = None;
                     self.outline_ctx_menu = None;
                     self.ctx_menu = None;
@@ -708,6 +710,7 @@ impl eframe::App for MarkdApp {
                 Action::TableContextMenu(bi, ri, ci, pos) => {
                     // 表格单元格右键：清掉其它菜单，打开表格专用菜单。
                     self.editor.context_menu = None;
+                    self.editor.context_menu_block = None;
                     self.image_ctx_menu = None;
                     self.outline_ctx_menu = None;
                     self.ctx_menu = None;
@@ -1110,6 +1113,7 @@ impl eframe::App for MarkdApp {
                 Action::ImageContextMenu(block, no, url, pos) => {
                     // 图片自己的右键优先：编辑区本帧也会记录右键位置，清掉它避免两个菜单叠加。
                     self.editor.context_menu = None;
+                    self.editor.context_menu_block = None;
                     self.table_ctx_menu = None;
                     self.image_ctx_menu = Some(ImageMenuTarget {
                         block,

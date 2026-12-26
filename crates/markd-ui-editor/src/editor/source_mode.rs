@@ -670,6 +670,7 @@ pub(super) fn show_source_mode(
         })
     {
         state.context_menu = Some(p);
+        state.context_menu_block = None;
     }
     if let Some(p) = blank {
         let id = Id::unique(("source_editor", tab_key));

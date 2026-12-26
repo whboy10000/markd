@@ -2587,3 +2587,217 @@ fn clicking_styled_body_keeps_markers_hidden_only_caret_before_first_char_reveal
         );
     }
 }
+
+/// 代码块 / 代码组右键菜单：显示「AI 辅助」子菜单，点击任一项提示「正在开发中，请稍后」；
+/// 普通段落右键不出现 AI 项。同时验证右键会记录命中的块下标（菜单顶部摘要按块类型显示）。
+#[test]
+fn code_block_and_group_context_menu_has_ai_section() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let src = "```python\nprint(1)\n```\n\n普通段落\n\n````code-group\n```java\nint a = 1;\n```\n```python\nprint(1)\n```\n````";
+    app.doc = Document::new(src, None);
+    app.home = false;
+    app.editor.active = 2;
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(
+        matches!(app.doc.blocks.first(), Some(crate::ast::Block::Code { .. })),
+        "块 0 应为代码块"
+    );
+    assert!(
+        matches!(
+            app.doc.blocks.get(4),
+            Some(crate::ast::Block::CodeGroup { .. })
+        ),
+        "块 4 应为代码组：{:?}",
+        app.doc
+            .blocks
+            .iter()
+            .map(|b| b.source())
+            .collect::<Vec<_>>()
+    );
+    let rects = app.editor.last_block_rects.clone();
+    let rect_center = |idx: usize| -> egui::Pos2 {
+        let (_, (l, t, r, b)) = rects
+            .iter()
+            .find(|(i, _)| *i == idx)
+            .unwrap_or_else(|| panic!("未记录块 {idx} 的矩形"));
+        egui::pos2((l + r) * 0.5, (t + b) * 0.5)
+    };
+    let secondary_click =
+        |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, pos: egui::Pos2| {
+            run_real_frame(
+                ctx,
+                app,
+                frame,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Secondary,
+                        pressed: true,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+            run_real_frame(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                }],
+            );
+        };
+    fn collect_texts<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a str>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text()),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect_texts(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let menu_texts = |app: &mut MarkdApp, frame: &mut eframe::Frame| -> Vec<String> {
+        let (shapes, _) = run_real_frame_ext(&ctx, app, frame, vec![]);
+        let mut texts = Vec::new();
+        for cs in &shapes {
+            collect_texts(&cs.shape, &mut texts);
+        }
+        texts.into_iter().map(str::to_string).collect()
+    };
+    let find_menu_label = |shapes: &[egui::epaint::ClippedShape], name: &str| -> egui::Pos2 {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == name => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .filter(|p| p.y > EDITOR_TOP)
+            .last()
+            .unwrap_or_else(|| panic!("菜单未渲染：{name}"))
+    };
+
+    // 1) 代码块右键：命中块 0，菜单含「AI 辅助」。
+    secondary_click(&ctx, &mut app, &mut frame, rect_center(0));
+    assert_eq!(
+        app.editor.context_menu_block,
+        Some(0),
+        "右键代码块应记录命中的块下标"
+    );
+    let texts = menu_texts(&mut app, &mut frame);
+    assert!(
+        texts.iter().any(|t| t == "AI 辅助"),
+        "代码块右键菜单应显示「AI 辅助」，实际：{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "代码块 · python"),
+        "代码块右键菜单顶部应显示语言摘要，实际：{texts:?}"
+    );
+
+    // 点「AI 辅助」展开子菜单 → 点「解释这段代码」→ 提示开发中并关闭菜单。
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let ai = find_menu_label(&shapes, "AI 辅助");
+    run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(ai, true)]);
+    run_real_frame(&ctx, &mut app, &mut frame, vec![pointer_button(ai, false)]);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let mut sub_texts = Vec::new();
+    for cs in &shapes {
+        collect_texts(&cs.shape, &mut sub_texts);
+    }
+    for label in ["解释这段代码", "生成注释", "优化代码", "生成单元测试"] {
+        assert!(
+            sub_texts.contains(&label),
+            "AI 子菜单应包含「{label}」，实际：{sub_texts:?}"
+        );
+    }
+    let explain = find_menu_label(&shapes, "解释这段代码");
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(explain, true)],
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(explain, false)],
+    );
+    assert_eq!(
+        app.status, "正在开发中，请稍后",
+        "点击 AI 辅助项应提示开发中"
+    );
+    assert!(
+        app.editor.context_menu.is_none(),
+        "点击 AI 辅助项后菜单应关闭"
+    );
+    assert!(
+        app.editor.context_menu_block.is_none(),
+        "关闭菜单后命中块状态应清理"
+    );
+
+    // 2) 代码组右键：菜单同样含「AI 辅助」与组数摘要。
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    secondary_click(&ctx, &mut app, &mut frame, rect_center(4));
+    assert_eq!(
+        app.editor.context_menu_block,
+        Some(4),
+        "右键代码组应记录命中的块下标"
+    );
+    let texts = menu_texts(&mut app, &mut frame);
+    assert!(
+        texts.iter().any(|t| t == "AI 辅助"),
+        "代码组右键菜单应显示「AI 辅助」，实际：{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "代码组 · 2 组"),
+        "代码组右键菜单顶部应显示组数摘要，实际：{texts:?}"
+    );
+    // 点外部关闭，避免残留菜单影响下一步。
+    let outside = egui::pos2(40.0, 420.0);
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(outside, true)],
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![pointer_button(outside, false)],
+    );
+    assert!(app.editor.context_menu.is_none(), "点击菜单外应关闭菜单");
+
+    // 3) 普通段落右键：不显示 AI 辅助。
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    secondary_click(&ctx, &mut app, &mut frame, rect_center(2));
+    assert_eq!(
+        app.editor.context_menu_block,
+        Some(2),
+        "右键普通段落应记录命中的块下标"
+    );
+    let texts = menu_texts(&mut app, &mut frame);
+    assert!(
+        !texts.iter().any(|t| t == "AI 辅助"),
+        "普通段落右键菜单不应显示「AI 辅助」，实际：{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "编辑"),
+        "普通段落右键菜单顶部应显示「编辑」，实际：{texts:?}"
+    );
+}

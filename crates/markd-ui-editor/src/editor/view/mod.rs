@@ -1506,6 +1506,11 @@ pub fn show_editor(
         && let Some(p) = hit.right_click_pos
     {
         state.context_menu = Some(p);
+        state.context_menu_block = block_rects
+            .iter()
+            .rev()
+            .find(|(_, rect)| rect.contains(p))
+            .map(|(idx, _)| *idx);
     }
 
     // 状态栏光标行列：起始行沿用行号栏的块起始行口径，块内按活动缓冲里的换行与字符数推进。

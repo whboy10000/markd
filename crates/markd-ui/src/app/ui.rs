@@ -2266,6 +2266,7 @@ impl MarkdApp {
                     self.image_ctx_menu = None;
                     self.bookmark_ctx_menu = None;
                     self.editor.context_menu = None;
+                    self.editor.context_menu_block = None;
                     ui.ctx().request_repaint();
                 }
             }
