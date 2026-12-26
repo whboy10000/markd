@@ -1603,6 +1603,7 @@ mod tests {
         let prefs = InlineCodePrefs {
             last: "__custom__".into(),
             custom: Some(saved_custom()),
+            ..Default::default()
         };
         let mut st = InlineCodePopupState::default();
         st.open(&prefs, None, 3.0);
@@ -1621,6 +1622,7 @@ mod tests {
         let mut prefs = InlineCodePrefs {
             last: "mine".into(),
             custom: Some(saved_custom()),
+            ..Default::default()
         };
         let mut st = InlineCodePopupState::default();
         st.open(&prefs, None, 1.0);
@@ -1645,6 +1647,7 @@ mod tests {
         let prefs = InlineCodePrefs {
             last: "pill".into(),
             custom: None,
+            ..Default::default()
         };
         let mut st = InlineCodePopupState::default();
         st.open(&prefs, None, 1.0);

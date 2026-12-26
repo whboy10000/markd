@@ -2246,6 +2246,7 @@ dependencies = [
  "markd-math",
  "memmap2",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2547,6 +2548,7 @@ dependencies = [
  "egui",
  "image",
  "markd-core",
+ "markd-ui-code",
  "markd-ui-icons",
  "rfd",
 ]

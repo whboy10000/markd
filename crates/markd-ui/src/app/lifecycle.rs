@@ -87,6 +87,9 @@ impl MarkdApp {
         theme.paragraph.lh =
             crate::workspace::clamp_block_inner_spacing(config.block_inner_spacing);
         theme.apply_quote_style(&config.quote_style);
+        markd_ui_code::set_inline_code_default(
+            config.inline_code_prefs.clone().sanitized().default_style(),
+        );
         theme.apply(&cc.egui_ctx);
         // 放宽「点击」判定：鼠标/触控板轻微抖动（默认 6px）、按得稍久（默认 0.8s）
         // 都会被当成拖动，表现就是工具条按钮「点一次没反应、要点两次」。
@@ -364,6 +367,13 @@ impl MarkdApp {
         self.theme.paragraph.lh =
             crate::workspace::clamp_block_inner_spacing(self.config.block_inner_spacing);
         self.theme.apply_quote_style(&self.config.quote_style);
+        markd_ui_code::set_inline_code_default(
+            self.config
+                .inline_code_prefs
+                .clone()
+                .sanitized()
+                .default_style(),
+        );
         self.theme_dirty = true;
     }
 

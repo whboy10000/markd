@@ -729,6 +729,76 @@ fn appearance_tab_has_theme_accent_and_compact_rows() {
         !ts.iter().any(|t| t == "自定义颜色"),
         "外观页按参考页不再显示自定义颜色网格：{ts:?}"
     );
+    for moved in ["代码块背景色", "代码块阴影"] {
+        assert!(
+            !ts.iter().any(|t| t == moved),
+            "「{moved}」已迁到高级页，外观页不应再出现：{ts:?}"
+        );
+    }
+}
+
+/// 高级页应包含行内代码 / 代码块 / 代码组三组；行内代码有样式、配色与圆角配比控件。
+#[test]
+fn advanced_page_groups_inline_code_code_block_and_code_group() {
+    let mut cfg = Config::default();
+    let shapes = render_whole_page(Page::Advanced, &mut cfg);
+    let ts = texts(&shapes);
+    for name in [
+        "行内代码",
+        "默认样式",
+        "文字颜色",
+        "背景色",
+        "边框",
+        "圆角",
+        "字重",
+        "代码块",
+        "代码块背景色",
+        "代码块阴影",
+        "代码组",
+    ] {
+        assert!(ts.iter().any(|t| t == name), "高级页缺少「{name}」：{ts:?}");
+    }
+    assert!(
+        ts.iter().any(|t| t == "跟随主题"),
+        "默认样式应默认显示「跟随主题」：{ts:?}"
+    );
+}
+
+/// 高级页选择行内代码预设与自定义圆角：写入默认样式并同步弹窗初始选中项。
+#[test]
+fn advanced_inline_code_style_and_radius_write_config() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Advanced);
+    let mut h = Frames::new();
+    let frame = h.idle(&mut s, &mut cfg, 4);
+    assert_eq!(cfg.inline_code_prefs.default_style, "theme");
+
+    // 展开默认样式下拉并选「描边」。
+    h.frame(&mut s, &mut cfg, click_at(&frame, "跟随主题"));
+    let opened = h.idle(&mut s, &mut cfg, 2);
+    assert!(
+        texts(&opened).iter().any(|t| t == "描边"),
+        "下拉应展开样式选项：{:?}",
+        texts(&opened)
+    );
+    h.frame(&mut s, &mut cfg, click_at(&opened, "描边"));
+    let after_style = h.idle(&mut s, &mut cfg, 2);
+    assert_eq!(cfg.inline_code_prefs.default_style, "outline");
+    assert_eq!(cfg.inline_code_prefs.last, "outline");
+
+    // 点圆角行里的「胶囊」：应切到自定义并保留预设种子上的新圆角。
+    h.frame(&mut s, &mut cfg, click_at(&after_style, "胶囊"));
+    let _ = h.idle(&mut s, &mut cfg, 2);
+    assert_eq!(cfg.inline_code_prefs.default_style, "custom");
+    assert_eq!(cfg.inline_code_prefs.last, "__custom__");
+    let custom = cfg
+        .inline_code_prefs
+        .default_custom
+        .as_ref()
+        .expect("自定义默认样式应保存参数");
+    assert_eq!(custom.radius, 999);
 }
 
 /// 点主题分段里的「深色」/「跟随系统」：配置要立刻切换。
@@ -856,24 +926,58 @@ fn appearance_accent_dots_write_color_override() {
     );
 }
 
-/// 外观页「代码块背景色」：默认显示「默认渐变」，可点开面板选预设色写入覆盖并恢复默认。
+/// 高级页「代码块 → 代码块背景色」：默认显示「默认渐变」，可点开面板选预设色写入覆盖并恢复默认。
 #[test]
-fn appearance_code_bg_control_picks_preset_and_resets() {
+fn advanced_code_bg_control_picks_preset_and_resets() {
     let mut cfg = Config::default();
     let mut s = Settings::default();
     s.open = true;
-    s.page = Some(Page::Appearance);
+    s.page = Some(Page::Advanced);
     let mut h = Frames::new();
-    let before = h.idle(&mut s, &mut cfg, 4);
+    // 高级页上方是行内代码分组，代码块分组在下方，先滚到「默认渐变」进入视口。
+    let mut before = h.idle(&mut s, &mut cfg, 4);
     assert!(
-        texts(&before).iter().any(|t| t == "代码块背景色"),
-        "外观页应有「代码块背景色」设置项"
+        texts(&render_whole_page(Page::Advanced, &mut cfg))
+            .iter()
+            .any(|t| t == "代码块背景色"),
+        "高级页应有「代码块背景色」设置项"
     );
+    assert!(
+        texts(&render_whole_page(Page::Advanced, &mut cfg))
+            .iter()
+            .any(|t| t == "代码块阴影"),
+        "高级页应有「代码块阴影」设置项"
+    );
+    for _ in 0..30 {
+        if find_pos(&before, "默认渐变").is_some() {
+            break;
+        }
+        before = h.frame(
+            &mut s,
+            &mut cfg,
+            scroll_down(Pos2::new(600.0, 300.0), 120.0),
+        );
+    }
     find_pos(&before, "默认渐变").expect("默认按钮应显示「默认渐变」");
-    assert!(
-        texts(&before).iter().any(|t| t == "代码块阴影"),
-        "外观页应有「代码块阴影」设置项"
-    );
+    // 再多滚两把，把这一行带到滚动区中部，避免贴在底栏下方点不到。
+    for _ in 0..2 {
+        before = h.frame(
+            &mut s,
+            &mut cfg,
+            scroll_down(Pos2::new(600.0, 300.0), 120.0),
+        );
+    }
+    let mut last_y = None;
+    for _ in 0..40 {
+        let now = h.frame(&mut s, &mut cfg, Vec::new());
+        let y = find_y(&now, "默认渐变").expect("滚到下方后按钮应仍在视口内");
+        if last_y.is_some_and(|p: f32| (y - p).abs() < 0.01) {
+            before = now;
+            break;
+        }
+        last_y = Some(y);
+        before = now;
+    }
 
     // 点按钮打开取色浮层
     h.frame(&mut s, &mut cfg, click_at(&before, "默认渐变"));

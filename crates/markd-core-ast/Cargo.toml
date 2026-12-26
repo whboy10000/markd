@@ -9,3 +9,6 @@ description = "Markd Markdown AST 解析与源码往返"
 memmap2.workspace = true
 serde.workspace = true
 markd-math.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

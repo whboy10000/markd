@@ -64,10 +64,37 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
+thread_local! {
+    /// 「高级 → 行内代码」设置的全局默认样式；由 app 每次应用配置时写入。
+    /// 放在线程本地而不是 `Theme` 里，避免 core-theme 反向依赖 AST 造成 crate 循环。
+    static INLINE_CODE_DEFAULT: std::cell::RefCell<InlineCodeStyle> =
+        const { std::cell::RefCell::new(InlineCodeStyle::Legacy) };
+}
+
+/// 设置普通反引号行内代码的全局默认样式。
+pub fn set_inline_code_default(style: InlineCodeStyle) {
+    INLINE_CODE_DEFAULT.with(|slot| *slot.borrow_mut() = style);
+}
+
+/// 读取当前线程的全局默认行内代码样式。
+pub fn inline_code_default_style() -> InlineCodeStyle {
+    INLINE_CODE_DEFAULT.with(|slot| slot.borrow().clone())
+}
+
+/// 普通反引号行内代码跟随「高级 → 行内代码」配置的全局默认样式；
+/// 显式写了 `data-ic-preset` / `style` 的芯片仍保留自己的样式。
+pub fn effective_inline_code_style(style: &InlineCodeStyle) -> InlineCodeStyle {
+    match style {
+        InlineCodeStyle::Legacy => inline_code_default_style(),
+        other => other.clone(),
+    }
+}
+
 /// 解析一条样式到具体颜色与度量。
 pub fn resolve_code_visual(theme: &Theme, style: &InlineCodeStyle) -> CodeVisual {
     let dark = theme.kind.is_dark();
-    match style {
+    let style = effective_inline_code_style(style);
+    match &style {
         InlineCodeStyle::Legacy => CodeVisual {
             fg: theme.inline_code_fg(),
             bg: CodeBg::Solid(theme.inline_code_bg()),
@@ -236,7 +263,7 @@ pub fn chip_text_format_px(theme: &Theme, px: f32, style: &InlineCodeStyle) -> T
         background: Color32::TRANSPARENT,
         // 透明背景时 epaint 不会读取 expand_bg；借它把内边距传给排版层
         // （reserve_inline_code_padding 用它在芯片前后各留出 pad_x）。
-        expand_bg: if matches!(style, InlineCodeStyle::Legacy) {
+        expand_bg: if matches!(effective_inline_code_style(style), InlineCodeStyle::Legacy) {
             0.0
         } else {
             v.pad_x
@@ -609,7 +636,9 @@ pub fn inline_code_bg_shapes_styled(
             if lo >= hi {
                 continue;
             }
-            let style = styles.get(ri).cloned().unwrap_or(InlineCodeStyle::Legacy);
+            let style = effective_inline_code_style(
+                &styles.get(ri).cloned().unwrap_or(InlineCodeStyle::Legacy),
+            );
             let visual = resolve_code_visual(theme, &style);
             let legacy = matches!(style, InlineCodeStyle::Legacy);
             let x0 = galley.pos_from_cursor(egui::text::CCursor::new(lo)).left();

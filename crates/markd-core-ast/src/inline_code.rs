@@ -389,10 +389,7 @@ impl InlineCodeStyle {
     pub fn open_tag(&self) -> String {
         match self {
             Self::Legacy => "<code>".to_string(),
-            Self::Preset(p) => format!(
-                "<code class=\"ic-chip\" data-ic-preset=\"{}\">",
-                p.id()
-            ),
+            Self::Preset(p) => format!("<code class=\"ic-chip\" data-ic-preset=\"{}\">", p.id()),
             Self::Custom(c) => format!(
                 "<code class=\"ic-chip\" data-ic-preset=\"custom\" style=\"{}\">",
                 c.to_css_vars()
@@ -416,6 +413,10 @@ impl InlineCodeStyle {
 }
 
 /// 轻弹窗持久化偏好（对应网页 `markd-inline-code-prefs-v1`）。
+///
+/// `default_style` / `default_custom` 是「高级 → 行内代码」里配置的全局默认样式，
+/// 决定普通反引号行内代码（`InlineCodeStyle::Legacy`）的渲染口径；`last` / `custom`
+/// 仍只记录插入弹窗上一次的选择与「我的样式」，两者互不覆盖。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InlineCodePrefs {
@@ -423,6 +424,10 @@ pub struct InlineCodePrefs {
     pub last: String,
     /// 「我的样式」（最近一次在自定义页签插入的样式）。
     pub custom: Option<InlineCodeCustom>,
+    /// 全局默认样式：`"theme"`（跟随主题）/ 预设 id / `"custom"`。
+    pub default_style: String,
+    /// 全局默认样式的自定义参数（`default_style == "custom"` 时生效）。
+    pub default_custom: Option<InlineCodeCustom>,
 }
 
 impl Default for InlineCodePrefs {
@@ -430,6 +435,8 @@ impl Default for InlineCodePrefs {
         Self {
             last: "default".into(),
             custom: None,
+            default_style: "theme".into(),
+            default_custom: None,
         }
     }
 }
@@ -440,7 +447,49 @@ impl InlineCodePrefs {
             self.last = "default".into();
         }
         self.custom = self.custom.map(|c| c.sanitized());
+        let default = self.default_style.trim().to_ascii_lowercase();
+        self.default_style = match default.as_str() {
+            "theme" | "custom" => default,
+            other if InlineCodePreset::from_id(other).is_some() => {
+                InlineCodePreset::from_id(other).unwrap().id().to_string()
+            }
+            _ => "theme".into(),
+        };
+        self.default_custom = self.default_custom.map(|c| c.sanitized());
         self
+    }
+
+    /// 把全局默认样式解析成渲染层可直接消费的样式；`"theme"` 仍返回 `Legacy`。
+    pub fn default_style(&self) -> InlineCodeStyle {
+        let id = self.default_style.trim().to_ascii_lowercase();
+        if id == "custom" || id == "__custom__" || id == "mine" {
+            InlineCodeStyle::Custom(self.default_custom.clone().unwrap_or_default().sanitized())
+        } else if let Some(p) = InlineCodePreset::from_id(&id) {
+            InlineCodeStyle::Preset(p)
+        } else {
+            InlineCodeStyle::Legacy
+        }
+    }
+
+    /// 更新全局默认样式，并同步插入弹窗的初始选中项（让「默认样式」与下一次插入一致）。
+    pub fn set_default_style(&mut self, style: &InlineCodeStyle) {
+        match style {
+            InlineCodeStyle::Legacy => {
+                self.default_style = "theme".into();
+                self.last = "default".into();
+            }
+            InlineCodeStyle::Preset(p) => {
+                self.default_style = p.id().into();
+                self.last = p.id().into();
+            }
+            InlineCodeStyle::Custom(c) => {
+                let c = c.clone().sanitized();
+                self.default_style = "custom".into();
+                self.default_custom = Some(c.clone());
+                self.custom = Some(c);
+                self.last = "__custom__".into();
+            }
+        }
     }
 }
 
@@ -555,7 +604,10 @@ pub fn chip_open_tag_chars(cs: &[char], i: usize) -> Option<(usize, InlineCodeSt
 }
 
 /// 字节版 [`chip_open_tag_chars`]；返回 `(开标签字节区间, 样式)`。
-pub fn chip_open_tag_bytes(text: &str, i: usize) -> Option<(std::ops::Range<usize>, InlineCodeStyle)> {
+pub fn chip_open_tag_bytes(
+    text: &str,
+    i: usize,
+) -> Option<(std::ops::Range<usize>, InlineCodeStyle)> {
     if text.as_bytes().get(i) != Some(&b'<') {
         return None;
     }
@@ -604,9 +656,7 @@ pub fn chip_close_tag_bytes(text: &str, i: usize) -> Option<usize> {
 pub fn chip_tag_chars(cs: &[char], i: usize) -> Option<(InlineCodeStyle, String, usize)> {
     let (open_len, style) = chip_open_tag_chars(cs, i)?;
     let from = i + open_len;
-    let close = (from..cs.len()).find_map(|k| {
-        chip_close_tag_chars(cs, k).map(|n| (k, n))
-    })?;
+    let close = (from..cs.len()).find_map(|k| chip_close_tag_chars(cs, k).map(|n| (k, n)))?;
     let inner: String = cs[from..close.0].iter().collect();
     Some((style, inner, close.0 + close.1))
 }
@@ -626,6 +676,40 @@ pub fn chip_tag_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_style_defaults_to_theme_and_roundtrips_custom() {
+        let mut prefs = InlineCodePrefs::default();
+        assert_eq!(prefs.default_style(), InlineCodeStyle::Legacy);
+        prefs.set_default_style(&InlineCodeStyle::Preset(InlineCodePreset::Pill));
+        assert_eq!(
+            prefs.default_style(),
+            InlineCodeStyle::Preset(InlineCodePreset::Pill)
+        );
+        assert_eq!(prefs.last, "pill");
+        let custom = InlineCodeCustom {
+            fg: "#059669".into(),
+            bg: "transparent".into(),
+            border: InlineCodeBorder::Dashed,
+            radius: 12,
+            bold: true,
+        };
+        prefs.set_default_style(&InlineCodeStyle::Custom(custom.clone()));
+        assert_eq!(
+            prefs.default_style(),
+            InlineCodeStyle::Custom(custom.clone().sanitized())
+        );
+        assert_eq!(prefs.default_style, "custom");
+        assert_eq!(prefs.last, "__custom__");
+        // 旧配置没有 default_style / default_custom 字段时按跟随主题补齐。
+        let old: InlineCodePrefs = serde_json::from_str(r#"{"last":"soft"}"#).unwrap();
+        assert_eq!(old.default_style, "theme");
+        assert_eq!(old.default_style(), InlineCodeStyle::Legacy);
+        assert_eq!(old.last, "soft");
+        prefs.set_default_style(&InlineCodeStyle::Legacy);
+        assert_eq!(prefs.default_style(), InlineCodeStyle::Legacy);
+        assert_eq!(prefs.last, "default");
+    }
 
     #[test]
     fn preset_roundtrip_and_parse() {

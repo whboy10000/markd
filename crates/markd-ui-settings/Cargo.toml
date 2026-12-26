@@ -11,3 +11,4 @@ image.workspace = true
 rfd.workspace = true
 markd-core.workspace = true
 markd-ui-icons.workspace = true
+markd-ui-code.workspace = true

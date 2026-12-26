@@ -10,6 +10,10 @@ use crate::theme::{
 };
 use crate::workspace::{Config, ImageInsertMode, Language, OutlineMode, TableBorderStyle};
 use egui::{Color32, RichText};
+use markd_core::inline_code::{
+    InlineCodeBorder, InlineCodeCustom, InlineCodePreset, InlineCodeStyle,
+};
+use markd_ui_code::inline_code::{paint_preview_chip, preview_chip_size};
 
 /// 右侧内容区的一页，同时也是左侧导航里的一项。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +29,7 @@ enum Page {
     Personalize,
     Editor,
     Table,
+    Advanced,
     Files,
     Images,
     Markdown,
@@ -59,13 +64,14 @@ impl Group {
     }
 }
 
-const PAGES: [Page; 13] = [
+const PAGES: [Page; 14] = [
     Page::General,
     Page::Appearance,
     Page::Shortcuts,
     Page::Personalize,
     Page::Editor,
     Page::Table,
+    Page::Advanced,
     Page::Heading,
     Page::Paragraph,
     Page::Quote,
@@ -88,6 +94,7 @@ impl Page {
             Page::Personalize => "个性化",
             Page::Editor => "编辑器",
             Page::Table => "表格",
+            Page::Advanced => "高级",
             Page::Files => "文件",
             Page::Images => "图像",
             Page::Markdown => "Markdown",
@@ -99,7 +106,7 @@ impl Page {
         match self {
             Page::Profile => Group::General,
             Page::General | Page::Appearance | Page::Shortcuts => Group::General,
-            Page::Personalize | Page::Editor | Page::Table => Group::Features,
+            Page::Personalize | Page::Editor | Page::Table | Page::Advanced => Group::Features,
             Page::Heading
             | Page::Paragraph
             | Page::Quote
@@ -123,6 +130,7 @@ impl Page {
             Page::Personalize => "ui:settings-personalize",
             Page::Editor => "ui:settings-editor",
             Page::Table => "ui:settings-table",
+            Page::Advanced => "ui:settings-advanced",
             Page::Files => "ui:settings-files",
             Page::Images => "ui:settings-images",
             Page::Markdown => "ui:settings-markdown",
@@ -215,6 +223,21 @@ const SEARCH: &[(&str, &str, Page)] = &[
         Page::Table,
     ),
     ("斑马纹", "表格 斑马纹 隔行 底色 条纹 zebra", Page::Table),
+    (
+        "行内代码",
+        "行内 代码 芯片 chip 样式 颜色 圆角 边框 字重 配比 默认",
+        Page::Advanced,
+    ),
+    ("默认样式", "行内代码 预设 主题 样式 preset", Page::Advanced),
+    ("文字颜色", "行内代码 前景色 字色 颜色", Page::Advanced),
+    ("背景色", "行内代码 底色 背景 透明", Page::Advanced),
+    ("边框", "行内代码 描边 实线 虚线 无边框", Page::Advanced),
+    ("圆角", "行内代码 胶囊 圆角半径", Page::Advanced),
+    ("字重", "行内代码 加粗 常规 粗细", Page::Advanced),
+    ("代码块", "代码 块 背景 阴影 高级", Page::Advanced),
+    ("代码块背景色", "代码 块 背景 颜色 渐变", Page::Advanced),
+    ("代码块阴影", "代码 块 阴影 投影 大小", Page::Advanced),
+    ("代码组", "代码组 分组 高级", Page::Advanced),
     (
         "表格框线",
         "表格 边框 框线 行线 列线 外框 border",
@@ -2664,6 +2687,417 @@ fn code_bg_control(ui: &mut egui::Ui, theme: &Theme, value: &mut Option<[u8; 3]>
     changed
 }
 
+/// 行内代码「默认样式」下拉选项：跟随主题（普通反引号）+ 六个预设 + 自定义。
+const INLINE_CODE_STYLE_OPTIONS: [(&str, &str); 8] = [
+    ("theme", "跟随主题"),
+    ("default", "默认"),
+    ("soft", "柔和"),
+    ("pill", "胶囊"),
+    ("outline", "描边"),
+    ("accent", "强调"),
+    ("terminal", "终端"),
+    ("custom", "自定义"),
+];
+
+const INLINE_CODE_TEXT_PRESETS: [&str; 6] = [
+    "#db2777", "#4f46e5", "#0284c7", "#059669", "#d97706", "#1f2937",
+];
+const INLINE_CODE_BG_PRESETS: [&str; 7] = [
+    "transparent",
+    "#eef2ff",
+    "#f3f4f6",
+    "#ecfdf5",
+    "#fff7ed",
+    "#111827",
+    "#ffffff",
+];
+
+fn inline_code_style_label(id: &str) -> &'static str {
+    INLINE_CODE_STYLE_OPTIONS
+        .iter()
+        .find(|(key, _)| *key == id)
+        .map(|(_, label)| *label)
+        .unwrap_or("跟随主题")
+}
+
+/// 高级页「行内代码 → 默认样式」：胶囊下拉，视觉语言与 `language_select` 一致。
+fn inline_code_style_select(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    id: egui::Id,
+    open: &mut bool,
+    selected: &mut String,
+) -> bool {
+    let pal = settings_palette(theme);
+    let ctx = ui.ctx().clone();
+    let font = egui::FontId::proportional(13.5);
+    let label = inline_code_style_label(selected).to_owned();
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(label.clone(), font.clone(), pal.ink)
+        .size()
+        .x;
+    let width = 12.0 + text_w + 10.0 + 12.0 + 12.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 34.0), egui::Sense::click());
+    if resp.clicked() {
+        *open = !*open;
+    }
+    if resp.hovered() {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let open_lin = ctx.animate_bool_with_time(id.with("open"), *open, 0.2);
+    let hover_p = ctx.animate_bool_with_time(id.with("hover"), resp.hovered() && !*open, 0.2);
+    let active_p = if *open { 1.0 } else { hover_p.max(open_lin) };
+    let p = ui.painter();
+    if hover_p > 0.01 && !*open {
+        let g = glow_color(&pal);
+        let col =
+            Color32::from_rgba_unmultiplied(g.r(), g.g(), g.b(), (g.a() as f32 * hover_p) as u8);
+        p.add(
+            egui::epaint::RectShape::filled(rect.translate(egui::vec2(0.0, 4.0)), 10.0, col)
+                .with_blur_width(14.0),
+        );
+    }
+    p.add(egui::Shape::Rect(egui::epaint::RectShape::new(
+        rect,
+        10.0,
+        pal.hover_bg,
+        egui::Stroke::new(1.0, mix_color(pal.line_strong, pal.primary, active_p)),
+        egui::StrokeKind::Inside,
+    )));
+    p.text(
+        egui::pos2(rect.left() + 12.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        font.clone(),
+        pal.ink,
+    );
+    paint_chevron(
+        p,
+        egui::pos2(rect.right() - 12.0 - 6.0, rect.center().y),
+        std::f32::consts::PI * open_lin,
+        mix_color(pal.muted, pal.primary, active_p),
+    );
+
+    let mut changed = false;
+    let menu_w = 156.0_f32.max(width);
+    let inner_w = menu_w - 12.0;
+    let row_h = 32.0;
+    let final_pos = egui::pos2(rect.right() - menu_w, rect.bottom() + 6.0);
+    if *open || open_lin > 0.001 {
+        let opacity = open_lin.clamp(0.0, 1.0);
+        egui::Area::new(id.with("menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(final_pos)
+            .interactable(*open)
+            .show(&ctx, |ui| {
+                ui.set_opacity(opacity);
+                egui::Frame::new()
+                    .fill(pal.menu_bg)
+                    .stroke(egui::Stroke::new(1.0, pal.line_strong))
+                    .corner_radius(12)
+                    .inner_margin(egui::Margin::same(5))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 14],
+                        blur: 32,
+                        spread: 0,
+                        color: rgba(40, 52, 110, 56),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(inner_w);
+                        for (key, label) in INLINE_CODE_STYLE_OPTIONS {
+                            let (r, resp) = ui.allocate_exact_size(
+                                egui::vec2(inner_w, row_h),
+                                egui::Sense::click(),
+                            );
+                            let hovered = resp.hovered();
+                            if hovered {
+                                ui.painter().rect_filled(r, 8.0, pal.pill);
+                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            let is_sel = *selected == key;
+                            let col = if hovered || is_sel {
+                                pal.primary
+                            } else {
+                                pal.ink_soft
+                            };
+                            ui.painter().text(
+                                egui::pos2(r.left() + 10.0, r.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                label,
+                                font.clone(),
+                                col,
+                            );
+                            if is_sel {
+                                ui.painter().text(
+                                    egui::pos2(r.right() - 10.0, r.center().y),
+                                    egui::Align2::RIGHT_CENTER,
+                                    "✓",
+                                    egui::FontId::proportional(12.5),
+                                    pal.primary,
+                                );
+                            }
+                            if resp.clicked() {
+                                if !is_sel {
+                                    *selected = key.to_string();
+                                    changed = true;
+                                }
+                                *open = false;
+                            }
+                        }
+                    });
+            });
+    }
+    changed
+}
+
+/// 高级页「行内代码」配色控件：预设圆点 + 自定义取色圆点。
+/// `allow_transparent` 时首项画成带斜线的「透明」色块。
+fn inline_code_color_control(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    id: egui::Id,
+    value: &mut String,
+    presets: &[&str],
+    allow_transparent: bool,
+    picker_title: &str,
+) -> bool {
+    let pal = settings_palette(theme);
+    let current = value.trim().to_ascii_lowercase();
+    let mut changed = false;
+    const SLOT: f32 = 26.0;
+    let open_id = id.with("open");
+    let pos_id = id.with("pos");
+    let mut custom_clicked = false;
+    let mut custom_rect = egui::Rect::NOTHING;
+    let in_preset = presets.iter().any(|h| current.eq_ignore_ascii_case(h));
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for &hex in presets {
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(SLOT, SLOT), egui::Sense::click());
+            let hovered = resp.hovered();
+            let t = ui
+                .ctx()
+                .animate_bool_with_time(id.with(("sw", hex)), hovered, 0.18);
+            let scale = 1.0 + 0.14 * t;
+            let c = rect.center();
+            let p = ui.painter();
+            if t > 0.01 {
+                p.circle_filled(c, 12.0 * scale, pal.primary.gamma_multiply(0.18 * t));
+            }
+            let on = current.eq_ignore_ascii_case(hex);
+            p.circle_filled(c, 11.0 * scale, pal.card);
+            let transparent = allow_transparent && hex.eq_ignore_ascii_case("transparent");
+            if transparent {
+                let r = 9.0 * scale;
+                p.circle_filled(c, r, Color32::from_rgb(246, 247, 251));
+                p.line_segment(
+                    [
+                        egui::pos2(c.x - r * 0.62, c.y + r * 0.62),
+                        egui::pos2(c.x + r * 0.62, c.y - r * 0.62),
+                    ],
+                    egui::Stroke::new(1.6, pal.muted),
+                );
+            } else {
+                p.circle_filled(c, 9.0 * scale, color_from_hex(hex));
+            }
+            p.circle_stroke(c, 11.5 * scale, egui::Stroke::new(1.0, pal.line_strong));
+            if on {
+                p.circle_stroke(c, 14.0 * scale, egui::Stroke::new(2.0, pal.primary));
+            }
+            if resp.clicked() {
+                *value = hex.to_string();
+                changed = true;
+            }
+            if hovered {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+        }
+
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(SLOT, SLOT), egui::Sense::click());
+        custom_rect = resp.rect;
+        if resp.clicked() {
+            custom_clicked = true;
+        }
+        let hovered = resp.hovered();
+        let t = ui
+            .ctx()
+            .animate_bool_with_time(id.with("custom"), hovered, 0.18);
+        let scale = 1.0 + 0.14 * t;
+        let c = rect.center();
+        let p = ui.painter();
+        let custom_on =
+            !in_preset && !current.is_empty() && !current.eq_ignore_ascii_case("transparent");
+        let line_col = if custom_on {
+            pal.primary
+        } else {
+            mix_color(pal.line_strong, pal.primary, t)
+        };
+        p.circle_filled(c, 11.0 * scale, pal.card);
+        if custom_on {
+            p.circle_filled(c, 9.0 * scale, color_from_hex(&current));
+            p.circle_stroke(c, 11.5 * scale, egui::Stroke::new(1.0, pal.line_strong));
+            p.circle_stroke(c, 14.0 * scale, egui::Stroke::new(2.0, pal.primary));
+        } else {
+            let r = 11.0 * scale;
+            let n = 18usize;
+            for k in 0..n {
+                let a0 = k as f32 / n as f32 * std::f32::consts::TAU;
+                let a1 = a0 + std::f32::consts::TAU / n as f32 * 0.55;
+                let steps = 4usize;
+                let mut pts = Vec::with_capacity(steps + 1);
+                for j in 0..=steps {
+                    let a = a0 + (a1 - a0) * j as f32 / steps as f32;
+                    pts.push(egui::pos2(c.x + a.cos() * r, c.y + a.sin() * r));
+                }
+                p.add(egui::Shape::line(pts, egui::Stroke::new(1.2, line_col)));
+            }
+        }
+        let plus_col = if custom_on {
+            Color32::WHITE
+        } else {
+            mix_color(pal.muted, pal.primary, t)
+        };
+        let half = 4.0 * scale;
+        let sw = egui::Stroke::new(1.6, plus_col);
+        p.line_segment(
+            [egui::pos2(c.x - half, c.y), egui::pos2(c.x + half, c.y)],
+            sw,
+        );
+        p.line_segment(
+            [egui::pos2(c.x, c.y - half), egui::pos2(c.x, c.y + half)],
+            sw,
+        );
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    });
+
+    let mut open = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+    if custom_clicked {
+        open = !open;
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(open_id, open);
+            d.insert_temp(pos_id, custom_rect.left_bottom() + egui::vec2(-140.0, 8.0));
+        });
+    }
+    if open {
+        let pos = ui
+            .ctx()
+            .data(|d| d.get_temp::<egui::Pos2>(pos_id))
+            .unwrap_or_else(|| custom_rect.left_bottom() + egui::vec2(-140.0, 8.0));
+        let mut col = color_from_hex(&current);
+        let mut close = false;
+        let area = egui::Area::new(id.with("picker"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new()
+                    .fill(pal.card)
+                    .stroke(egui::Stroke::new(1.0, pal.line))
+                    .corner_radius(10)
+                    .inner_margin(10)
+                    .show(ui, |ui| {
+                        ui.set_width(220.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(picker_title).strong().color(pal.ink));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("完成").clicked() {
+                                        close = true;
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(4.0);
+                        if egui::color_picker::color_picker_color32(
+                            ui,
+                            &mut col,
+                            egui::color_picker::Alpha::Opaque,
+                        ) {
+                            *value = format!("#{:02x}{:02x}{:02x}", col.r(), col.g(), col.b());
+                            changed = true;
+                        }
+                    });
+            });
+        let area_rect = area.response.rect;
+        let esc = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
+        let outside_click = ui.ctx().input(|i| {
+            i.pointer.any_click()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !area_rect.contains(p))
+        });
+        if !custom_clicked && (close || esc || outside_click) {
+            ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
+        }
+    }
+    changed
+}
+
+/// 高级页行内代码实时预览：按当前默认样式画一遍真实的芯片。
+fn inline_code_preview_card(ui: &mut egui::Ui, theme: &Theme, style: &InlineCodeStyle) {
+    let pal = settings_palette(theme);
+    let full_w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(full_w, 78.0), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect, 12.0, setting_group_fill(&pal));
+    ui.painter().rect_stroke(
+        rect,
+        12.0,
+        egui::Stroke::new(1.0, pal.line),
+        egui::StrokeKind::Inside,
+    );
+    let chip = preview_chip_size(ui.ctx(), theme, style, "行内代码", 13.0);
+    let font = egui::FontId::proportional(13.0);
+    let left = "正文中";
+    let right = "的显示效果";
+    let lw = ui
+        .painter()
+        .layout_no_wrap(left.to_owned(), font.clone(), theme.text)
+        .size()
+        .x;
+    let rw = ui
+        .painter()
+        .layout_no_wrap(right.to_owned(), font.clone(), theme.text)
+        .size()
+        .x;
+    let gap = 8.0;
+    let total = lw + gap + chip.x + gap + rw;
+    let x0 = rect.center().x - total * 0.5;
+    let cy = rect.center().y;
+    ui.painter().text(
+        egui::pos2(x0, cy),
+        egui::Align2::LEFT_CENTER,
+        left,
+        font.clone(),
+        theme.text,
+    );
+    let chip_left = x0 + lw + gap;
+    let chip_h = chip.y.max(1.0);
+    paint_preview_chip(
+        ui.painter(),
+        egui::pos2(chip_left, cy - chip_h * 0.5),
+        ui.ctx(),
+        theme,
+        style,
+        "行内代码",
+        13.0,
+        1.0,
+    );
+    ui.painter().text(
+        egui::pos2(chip_left + chip.x + gap, cy),
+        egui::Align2::LEFT_CENTER,
+        right,
+        font,
+        theme.text,
+    );
+}
+
 /// 常规页「语言」下拉：对齐参考页 `.sel` 的自绘胶囊下拉。
 /// 闭合 / 悬停 / 展开有焦点环与箭头旋转，170px 圆角菜单带缩放回弹和淡入淡出；
 /// 选中项为紫色 + 勾，悬停项是 pill 底。只写配置，不切换界面语言。
@@ -4483,6 +4917,8 @@ pub struct Settings {
     heading_num_edit: Option<(u8, &'static str, String)>,
     /// 段落页字体下拉当前展开的字段："cjk" / "latin"。
     para_font_open: Option<&'static str>,
+    /// 高级页「行内代码 → 默认样式」下拉是否展开。
+    inline_style_open: bool,
     /// 段落页正在输入的步进器：(字段, 输入缓冲)。
     para_num_edit: Option<(&'static str, String)>,
     /// 后台「测试上传」的结果通道：网络请求不能阻塞 UI 线程。
@@ -4679,6 +5115,7 @@ impl Settings {
             self.heading_num_edit = None;
             self.para_font_open = None;
             self.para_num_edit = None;
+            self.inline_style_open = false;
             self.profile_draft = None;
             self.profile_saved = false;
         }
@@ -5965,6 +6402,286 @@ impl Settings {
             });
     }
 
+    /// 「高级」页：行内代码 / 代码块 / 代码组三组设置。
+    /// 行内代码配置全局默认样式（普通反引号行内代码立即跟随）；代码块承接原
+    /// 「外观」页的代码块背景色与阴影；代码组后续补充。
+    fn show_advanced_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        cfg: &mut Config,
+        focus: Option<&str>,
+    ) -> bool {
+        let mut changed = false;
+
+        // ---------- 行内代码 ----------
+        section(
+            ui,
+            theme,
+            "行内代码",
+            "普通反引号行内代码的默认样式、配色与圆角配比，修改后立即应用到正文。",
+        );
+        let mut prefs = cfg.inline_code_prefs.clone().sanitized();
+        let prefs_before = prefs.clone();
+        let style_before = prefs.default_style();
+        let style_id_before = match &style_before {
+            InlineCodeStyle::Legacy => "theme".to_string(),
+            InlineCodeStyle::Preset(p) => p.id().to_string(),
+            InlineCodeStyle::Custom(_) => "custom".to_string(),
+        };
+        let mut picked_style = style_id_before.clone();
+        let mut draft: InlineCodeCustom = match &style_before {
+            InlineCodeStyle::Legacy => prefs.default_custom.clone().unwrap_or_default(),
+            InlineCodeStyle::Preset(p) => p.seed(),
+            InlineCodeStyle::Custom(c) => c.clone(),
+        }
+        .sanitized();
+        let mut draft_changed = false;
+        inline_code_preview_card(ui, theme, &style_before);
+        ui.add_space(4.0);
+
+        changed |= setting_group(ui, theme, |ui| {
+            let mut group_changed = false;
+            let style_id = ui.make_persistent_id("settings_inline_code_style");
+            group_changed |= row(
+                ui,
+                theme,
+                "默认样式",
+                "普通反引号行内代码的默认外观：跟随主题、选择预设，或切到自定义。",
+                focus,
+                |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        inline_code_style_select(
+                            ui,
+                            theme,
+                            style_id,
+                            &mut self.inline_style_open,
+                            &mut picked_style,
+                        )
+                    })
+                    .inner
+                },
+            );
+            if picked_style != style_id_before {
+                let style = match picked_style.as_str() {
+                    "theme" => InlineCodeStyle::Legacy,
+                    "custom" => InlineCodeStyle::Custom(draft.clone().sanitized()),
+                    other => InlineCodePreset::from_id(other)
+                        .map(InlineCodeStyle::Preset)
+                        .unwrap_or(InlineCodeStyle::Legacy),
+                };
+                prefs.set_default_style(&style);
+            }
+
+            let fg_id = ui.make_persistent_id("settings_inline_code_fg");
+            let fg_changed = row(
+                ui,
+                theme,
+                "文字颜色",
+                "行内代码文字颜色；点圆点选预设，或点加号自定义取色。",
+                focus,
+                |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        inline_code_color_control(
+                            ui,
+                            theme,
+                            fg_id,
+                            &mut draft.fg,
+                            &INLINE_CODE_TEXT_PRESETS,
+                            false,
+                            "自定义文字颜色",
+                        )
+                    })
+                    .inner
+                },
+            );
+            draft_changed |= fg_changed;
+            group_changed |= fg_changed;
+
+            let bg_id = ui.make_persistent_id("settings_inline_code_bg");
+            let bg_changed = row(
+                ui,
+                theme,
+                "背景色",
+                "行内代码底色；可选透明、预设色，或自定义取色。",
+                focus,
+                |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        inline_code_color_control(
+                            ui,
+                            theme,
+                            bg_id,
+                            &mut draft.bg,
+                            &INLINE_CODE_BG_PRESETS,
+                            true,
+                            "自定义背景色",
+                        )
+                    })
+                    .inner
+                },
+            );
+            draft_changed |= bg_changed;
+            group_changed |= bg_changed;
+
+            let mut border = draft.border;
+            let border_id = ui.make_persistent_id("settings_inline_code_border");
+            let border_before_row = border;
+            group_changed |= row(
+                ui,
+                theme,
+                "边框",
+                "行内代码描边：无边框、实线或虚线。",
+                focus,
+                |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let options = [
+                            (InlineCodeBorder::None, InlineCodeBorder::None.name()),
+                            (InlineCodeBorder::Solid, "实线"),
+                            (InlineCodeBorder::Dashed, InlineCodeBorder::Dashed.name()),
+                        ];
+                        segmented_choice(ui, theme, border_id, &options, &mut border)
+                    })
+                    .inner
+                },
+            );
+            if border != border_before_row {
+                draft.border = border;
+                draft_changed = true;
+            }
+
+            let mut radius = draft.radius;
+            let radius_id = ui.make_persistent_id("settings_inline_code_radius");
+            let radius_before_row = radius;
+            group_changed |= row(
+                ui,
+                theme,
+                "圆角",
+                "行内代码的圆角大小；「胶囊」会同时放大内边距。",
+                focus,
+                |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let options = [(4u16, "小"), (7u16, "中"), (12u16, "大"), (999u16, "胶囊")];
+                        segmented_choice(ui, theme, radius_id, &options, &mut radius)
+                    })
+                    .inner
+                },
+            );
+            if radius != radius_before_row {
+                draft.radius = radius;
+                draft_changed = true;
+            }
+
+            let mut bold = draft.bold;
+            let bold_id = ui.make_persistent_id("settings_inline_code_bold");
+            let bold_before_row = bold;
+            group_changed |= row(
+                ui,
+                theme,
+                "字重",
+                "行内代码使用常规或加粗等宽字体。",
+                focus,
+                |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let options = [(false, "常规"), (true, "加粗")];
+                        segmented_choice(ui, theme, bold_id, &options, &mut bold)
+                    })
+                    .inner
+                },
+            );
+            if bold != bold_before_row {
+                draft.bold = bold;
+                draft_changed = true;
+            }
+
+            if draft_changed {
+                let custom = draft.clone().sanitized();
+                prefs.set_default_style(&InlineCodeStyle::Custom(custom));
+                group_changed = true;
+            }
+            group_changed
+        });
+        if prefs != prefs_before {
+            cfg.inline_code_prefs = prefs;
+            changed = true;
+        }
+
+        // ---------- 代码块 ----------
+        section(
+            ui,
+            theme,
+            "代码块",
+            "原「外观」页的代码块背景色与阴影迁移到这里统一管理。",
+        );
+        let mut code_bg = cfg.color_overrides.get(ThemeColor::CodeBg);
+        let code_bg_before = code_bg;
+        changed |= setting_group(ui, theme, |ui| {
+            let mut group_changed = false;
+            group_changed |= row(
+                ui,
+                theme,
+                "代码块背景色",
+                "默认与网页版一致的浅紫竖向渐变；也可选预设纯色、自定义取色或恢复默认渐变。",
+                focus,
+                |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        code_bg_control(ui, theme, &mut code_bg)
+                    })
+                    .inner
+                },
+            );
+            {
+                let mut shadow = cfg.code_shadow_size;
+                let shadow_changed = row(
+                    ui,
+                    theme,
+                    "代码块阴影",
+                    "调整代码块盒子底部的柔和投影；0% 关闭，100% 为网页默认，200% 更明显。",
+                    focus,
+                    |ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            settings_stepper(
+                                ui,
+                                theme,
+                                ui.make_persistent_id("settings_code_shadow_stepper"),
+                                &mut shadow,
+                                0.0,
+                                200.0,
+                                10.0,
+                                "%",
+                                0,
+                            )
+                        })
+                        .inner
+                    },
+                );
+                if shadow_changed {
+                    cfg.code_shadow_size = markd_core::workspace::clamp_code_shadow_size(shadow);
+                }
+                group_changed |= shadow_changed;
+            }
+            group_changed
+        });
+        if code_bg != code_bg_before {
+            cfg.color_overrides.set(ThemeColor::CodeBg, code_bg);
+        }
+
+        // ---------- 代码组 ----------
+        section(ui, theme, "代码组", "代码组的高级选项将在后续版本补充。");
+        let pal = settings_palette(theme);
+        setting_group(ui, theme, |ui| {
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new("暂无可配置项，后续将在这里补充代码组的高级设置。")
+                    .size(12.5)
+                    .color(pal.muted),
+            );
+            ui.add_space(12.0);
+            false
+        });
+
+        changed
+    }
+
     /// 表格设置页：顶部固定实时迷你预览，下方是可滚动的表格属性列表。
     /// 所有属性都直接写回 `Config`，由 app 层每帧 `apply_config` 同步到主编辑区的
     /// 真实表格（`set_table_display` / `table_bar_hidden`），不需要等确认或重开文档。
@@ -6242,8 +6959,6 @@ impl Settings {
                 let mut accent = cfg.color_overrides.get(ThemeColor::Accent);
                 let accent_before = accent;
                 let accent_id = ui.make_persistent_id("settings_accent_dots");
-                let mut code_bg = cfg.color_overrides.get(ThemeColor::CodeBg);
-                let code_bg_before = code_bg;
                 changed |= setting_group(ui, theme, |ui| {
                     let mut group_changed = false;
                     group_changed |= row(
@@ -6285,53 +7000,6 @@ impl Settings {
                             .inner
                         },
                     );
-                    group_changed |= row(
-                        ui,
-                        theme,
-                        "代码块背景色",
-                        "默认与网页版一致的浅紫竖向渐变；也可选预设纯色、自定义取色或恢复默认渐变。",
-                        focus,
-                        |ui| {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                code_bg_control(ui, theme, &mut code_bg)
-                            })
-                            .inner
-                        },
-                    );
-                    {
-                        let mut shadow = cfg.code_shadow_size;
-                        let shadow_changed = row(
-                            ui,
-                            theme,
-                            "代码块阴影",
-                            "调整代码块盒子底部的柔和投影；0% 关闭，100% 为网页默认，200% 更明显。",
-                            focus,
-                            |ui| {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        settings_stepper(
-                                            ui,
-                                            theme,
-                                            ui.make_persistent_id("settings_code_shadow_stepper"),
-                                            &mut shadow,
-                                            0.0,
-                                            200.0,
-                                            10.0,
-                                            "%",
-                                            0,
-                                        )
-                                    },
-                                )
-                                .inner
-                            },
-                        );
-                        if shadow_changed {
-                            cfg.code_shadow_size =
-                                markd_core::workspace::clamp_code_shadow_size(shadow);
-                        }
-                        group_changed |= shadow_changed;
-                    }
                     group_changed |= bool_row(
                         ui,
                         theme,
@@ -6355,9 +7023,9 @@ impl Settings {
                 if accent != accent_before {
                     cfg.color_overrides.set(ThemeColor::Accent, accent);
                 }
-                if code_bg != code_bg_before {
-                    cfg.color_overrides.set(ThemeColor::CodeBg, code_bg);
-                }
+            }
+            Page::Advanced => {
+                changed |= self.show_advanced_page(ui, theme, cfg, focus);
             }
             Page::Heading => {
                 changed |= self.show_heading_page(ui, theme, cfg);
