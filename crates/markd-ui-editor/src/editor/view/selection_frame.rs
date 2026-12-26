@@ -184,7 +184,16 @@ pub(in crate::editor) fn handle_selection_frame(
                         .blocks
                         .get(*o)
                         .is_some_and(crate::editor::selection::pure_image_block);
+                // 代码组编辑态里拖选走 TextEdit 原生选区；若这里按原子块抢先
+                // 建立 cross_sel，退格会按 plain() 拼接文本删改，整组围栏丢失。
+                let active_code_group = *o == active
+                    && doc
+                        .blocks
+                        .get(*o)
+                        .is_some_and(|b| matches!(b, Block::CodeGroup { .. }))
+                    && !state.folded.contains(o);
                 !active_image_source
+                    && !active_code_group
                     && doc.blocks.get(*o).is_some_and(|b| {
                         !matches!(b, Block::Blank { .. })
                             && !text_selection_block(b)

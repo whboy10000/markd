@@ -2234,3 +2234,63 @@ fn mermaid_block_edit_button_opens_studio_and_saves_changes() {
         })
     ));
 }
+
+/// 代码组编辑态里拖选一小段代码再按退格，只应删掉选中的字符，
+/// 代码组围栏、标签与当前组结构必须完整保留，不能退回普通段落。
+#[test]
+fn deleting_partial_selection_in_code_group_keeps_group() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new(
+        "开头\n\n````code-group\n```java\nint alpha = 1;\n```\n```python\nprint('hi')\n```\n````\n\n结尾",
+        None,
+    );
+    let bi = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, crate::ast::Block::CodeGroup { .. }))
+        .expect("夹具应有代码组");
+    app.editor.active = bi;
+    app.editor.focus_req = Some(bi);
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let start = point_of_key(&shapes, "alpha", EDITOR_TOP, 0);
+    let end = point_of_key(&shapes, "alpha", EDITOR_TOP, 5);
+    drag_select_fine(&ctx, &mut app, &mut frame, start, end);
+    let src_before = app.doc.source();
+    assert!(
+        src_before.contains("int alpha = 1;"),
+        "拖选阶段不应改源码：{src_before:?}"
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+    for _ in 0..2 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let src = app.doc.source();
+    assert!(
+        matches!(
+            app.doc.blocks.get(bi),
+            Some(crate::ast::Block::CodeGroup { .. })
+        ),
+        "删掉选中代码后应仍是代码组，实际 {src:?}"
+    );
+    assert!(src.contains("int  = 1;"), "只应删掉选中的 alpha：{src:?}");
+    assert!(src.contains("print('hi')"), "另一个分组应完整保留：{src:?}");
+    assert!(src.contains("````code-group"), "外层围栏应保留：{src:?}");
+}
