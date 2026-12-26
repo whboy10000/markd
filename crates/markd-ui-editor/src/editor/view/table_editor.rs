@@ -244,10 +244,10 @@ pub(in crate::editor) fn show_active_table(
                 let mut max_h = min_content_h;
                 for (ci, cell) in row.iter().enumerate() {
                     let cell_w = col_widths.get(ci).copied().unwrap_or(col_widths[cols - 1]);
-                    // TextEdit 外框左右各留 13px 内边距（合计 26），传给 layouter 的
-                    // 实际换行宽度是 `desired_width - 26`，而 desired_width 本身又比
-                    // 列宽少 26：预量必须用同一个宽度，否则长文本会少算一行。
-                    let inner = (cell_w - 52.0).max(1.0);
+                    // 单元格 TextEdit 的外框宽度就是列宽 `cell_w`，左右各 13px
+                    // 内边距（合计 26）吃掉后可排文字宽度为 `cell_w - 26`；
+                    // 预量用同一个宽度，长文本的换行行数才与真正画出来的一致。
+                    let inner = (cell_w - 26.0).max(1.0);
                     let family = if is_head || ci == 0 {
                         egui::FontFamily::Name("markd-bold".into())
                     } else {
@@ -387,7 +387,10 @@ pub(in crate::editor) fn show_active_table(
                             let under_text = ui.painter().add(egui::Shape::Noop);
                             let out = egui::TextEdit::multiline(cell)
                                 .desired_rows(need_rows)
-                                .desired_width((cell_w - 26.0).max(8.0))
+                                // 0.37 的 TextEdit 外框宽度等于 desired_width（内边距
+                                // 在框内扣，不额外加宽）：这里必须给整列宽，否则每列
+                                // 都会在右侧少 26px，表格末尾留白、行线接不上外框。
+                                .desired_width(cell_w.max(8.0))
                                 .align(align2)
                                 .font(font_id)
                                 .text_color(color)

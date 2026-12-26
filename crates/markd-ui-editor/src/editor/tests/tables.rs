@@ -802,6 +802,117 @@ fn table_caption_survives_save_and_reopen_after_paragraph() {
     );
 }
 
+/// 进入单元格编辑态后，各列应铺满表格卡片的内宽：不能因为 TextEdit 的
+/// 内边距吞掉列宽而在右侧留出空白，导致横线 / 竖线接不上外框。
+#[test]
+fn table_edit_cells_span_full_table_card_width() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new(
+        "| 特性 | 说明 |\n| --- | --- |\n| **开箱即用** | 一段较长的说明文字用来把第二列撑宽 |",
+        None,
+    );
+    let mut state = EditorState::default();
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 400.0));
+    let input = egui::RawInput {
+        screen_rect: Some(screen),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |root| {
+        egui::CentralPanel::default().show(root, |ui| {
+            let c = ui.ctx().clone();
+            let _ = show_editor(
+                ui,
+                &mut doc,
+                &mut state,
+                &theme,
+                &c,
+                &mut images,
+                None,
+                &[],
+                false,
+                false,
+                false,
+                true,
+                1,
+                &mut actions,
+            );
+        });
+    });
+    out.textures_delta.clear();
+    fn collect(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+        match shape {
+            egui::Shape::Rect(r) => out.push(r.clone()),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut rects = Vec::new();
+    for cs in &out.shapes {
+        collect(&cs.shape, &mut rects);
+    }
+    // 表格最外层圆角卡片：铺色、圆角、面积最大。
+    let card = rects
+        .iter()
+        .filter(|r| {
+            r.fill.a() > 0
+                && r.corner_radius.nw > 0
+                && r.rect.width() > 500.0
+                && r.rect.height() > 40.0
+                && r.rect.top() < 100.0
+        })
+        .max_by(|a, b| {
+            (a.rect.width() * a.rect.height())
+                .partial_cmp(&(b.rect.width() * b.rect.height()))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .expect("应找到表格外层卡片");
+    // 单元格背景：直角、铺色、在卡片工具栏下方；同行矩形首尾相接并铺满内宽。
+    let mut cells: Vec<egui::Rect> = rects
+        .iter()
+        .filter(|r| {
+            r.fill.a() > 0
+                && r.corner_radius.nw == 0
+                && r.rect.width() > 30.0
+                && r.rect.height() > 10.0
+                && r.rect.top() >= card.rect.top() + 30.0
+                && r.rect.right() <= card.rect.right() + 0.5
+                && r.rect.left() >= card.rect.left() - 0.5
+        })
+        .map(|r| r.rect)
+        .collect();
+    assert!(!cells.is_empty(), "应能找到编辑态单元格背景");
+    let first_top = cells.iter().map(|r| r.top()).fold(f32::INFINITY, f32::min);
+    cells.retain(|r| (r.top() - first_top).abs() < 0.6);
+    cells.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    let row_left = cells[0].left();
+    let row_right = cells.iter().map(|r| r.right()).fold(f32::MIN, f32::max);
+    assert!(
+        (row_left - card.rect.left()).abs() < 0.6,
+        "首列应贴齐卡片左边：cell_left={row_left} card_left={}",
+        card.rect.left()
+    );
+    assert!(
+        (row_right - card.rect.right()).abs() < 0.6,
+        "末列应贴齐卡片右边，不能和右侧外框之间留空白：cell_right={row_right} card_right={}",
+        card.rect.right()
+    );
+    for pair in cells.windows(2) {
+        assert!(
+            (pair[0].right() - pair[1].left()).abs() < 0.6,
+            "相邻单元格之间不应有横向断缝：{:?} / {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+}
+
 #[test]
 fn wrapped_table_row_fills_full_height_in_edit_mode() {
     let theme = Theme::get(crate::theme::ThemeKind::Light);
