@@ -444,6 +444,11 @@ fn apply_heading_style(
 pub enum TextBlockStyle<'a> {
     Heading(&'a crate::theme::HeadingStyle),
     Paragraph(&'a crate::theme::ParagraphStyle),
+    /// 列表项正文：与参考页 `.paper` 一致的固定行高，可选完成态删除线。
+    List {
+        line_height: f32,
+        strike: Option<Color32>,
+    },
 }
 
 /// 把「设置 → 段落」的普通正文样式应用到行内布局：中英组合字族、字号、
@@ -487,6 +492,23 @@ pub fn apply_paragraph_layout(
     job.halign = style.align.egui_align();
 }
 
+/// 把列表项的行高（以及已完成任务的删除线）应用到行内布局；
+/// 公式等透明占位段保持自身预留尺寸，避免打乱宽度。
+pub fn apply_list_layout(job: &mut LayoutJob, line_height: f32, strike: Option<Color32>) {
+    for sec in &mut job.sections {
+        let f = &mut sec.format;
+        if f.color.a() == 0 || f.extra_letter_spacing != 0.0 {
+            continue;
+        }
+        f.line_height = Some(line_height);
+        if let Some(color) = strike
+            && f.strikethrough == egui::Stroke::NONE
+        {
+            f.strikethrough = egui::Stroke::new(1.0, color);
+        }
+    }
+}
+
 pub fn text_response(
     ui: &mut egui::Ui,
     inlines: &[Inline],
@@ -507,6 +529,10 @@ pub fn text_response(
         match style {
             TextBlockStyle::Heading(style) => apply_heading_style(&mut job, style, theme, color),
             TextBlockStyle::Paragraph(style) => apply_paragraph_layout(&mut job, style, color),
+            TextBlockStyle::List {
+                line_height,
+                strike,
+            } => apply_list_layout(&mut job, line_height, strike),
         }
     }
     // 先占一个绘制槽：行内代码片与跨块选区底色都要垫在文字下层

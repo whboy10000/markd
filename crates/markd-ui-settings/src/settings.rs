@@ -193,7 +193,7 @@ const SEARCH: &[(&str, &str, Page)] = &[
     ),
     (
         "列表标记颜色",
-        "列表 标记 符号 编号 项目符号 圆点 颜色 黑色 自定义",
+        "列表 标记 符号 编号 项目符号 圆点 颜色 黑色 主题色 自定义",
         Page::List,
     ),
     ("界面缩放", "放大 缩小 比例 字号整体", Page::Personalize),
@@ -1181,7 +1181,8 @@ fn quote_rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
-/// 列表标记颜色的预设色板：首项纯黑（默认），其余为常用中性色与主题色。
+/// 列表标记颜色的预设色板：首项纯黑，其余为常用中性色与主题色；
+/// 未选择固定颜色时跟随参考网页的分级主题色。
 const LIST_MARKER_PRESETS: [[u8; 3]; 8] = [
     [0, 0, 0],
     [71, 85, 105],
@@ -1386,21 +1387,64 @@ fn quote_bar_color_control(ui: &mut egui::Ui, theme: &Theme, value: &mut Option<
     )
 }
 
-/// 「列表标记颜色」控件：预设色板首项纯黑（默认），支持自定义取色。
-fn list_marker_color_control(ui: &mut egui::Ui, theme: &Theme, value: &mut [u8; 3]) -> bool {
-    let mut opt = Some(*value);
-    let changed = preset_color_control(
-        ui,
-        theme,
-        &mut opt,
-        LIST_MARKER_PRESETS[0],
-        &LIST_MARKER_PRESETS,
-        "list_marker",
-        "自定义列表标记颜色",
-    );
-    if let Some(c) = opt {
-        *value = c;
-    }
+/// 「列表标记颜色」控件：预设色板 + 自定义取色 +「跟随主题」。
+/// `None` 表示跟随参考网页的紫/浅紫分级配色，`Some` 为统一覆盖色。
+fn list_marker_color_control(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    value: &mut Option<[u8; 3]>,
+) -> bool {
+    let pal = settings_palette(theme);
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let mut opt = *value;
+        if preset_color_control(
+            ui,
+            theme,
+            &mut opt,
+            LIST_MARKER_PRESETS[0],
+            &LIST_MARKER_PRESETS,
+            "list_marker",
+            "自定义列表标记颜色",
+        ) {
+            *value = opt;
+            changed = true;
+        }
+        let theme_on = value.is_none();
+        let resp = ui.allocate_exact_size(egui::vec2(58.0, 24.0), egui::Sense::click());
+        let (r, resp) = resp;
+        let hovered = resp.hovered();
+        let fill = if theme_on {
+            pal.primary.gamma_multiply(0.14)
+        } else if hovered {
+            pal.hover_bg
+        } else {
+            pal.card
+        };
+        let text_col = if theme_on { pal.primary } else { pal.muted };
+        ui.painter().rect(
+            r,
+            7.0,
+            fill,
+            egui::Stroke::new(1.0, if theme_on { pal.primary } else { pal.line }),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            "跟随主题",
+            egui::FontId::proportional(11.5),
+            text_col,
+        );
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() && !theme_on {
+            *value = None;
+            changed = true;
+        }
+    });
     changed
 }
 
@@ -6170,7 +6214,7 @@ impl Settings {
                     ui,
                     theme,
                     "列表标记颜色",
-                    "无序符号、有序编号与任务标记共用的颜色，默认黑色。",
+                    "默认跟随主题的紫 / 浅紫分级配色，也可固定为统一颜色。",
                     None,
                     |ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -6215,7 +6259,9 @@ impl Settings {
             pal.muted,
         );
         let scale = ListStyle::clamp_scale(style.marker_scale) / 100.0;
-        let color = quote_rgb(style.marker_color);
+        let mut preview_theme = theme.clone();
+        preview_theme.apply_list_style(&style);
+        let color = preview_theme.list_marker_color;
         let base = 13.0_f32;
         let x_mark = rect.left() + 26.0;
         let x_text = rect.left() + 48.0;

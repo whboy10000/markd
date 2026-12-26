@@ -2,6 +2,11 @@
 
 use super::*;
 use egui::{Shape, pos2, vec2};
+use markd_core::theme::ThemeKind;
+
+fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
 
 /// 列表最多支持四级：一级到四级分别使用不同的标记视觉。
 pub const MAX_LIST_LEVELS: usize = 4;
@@ -18,9 +23,377 @@ pub fn list_level(indent: usize) -> usize {
     indent.div_ceil(LIST_INDENT_STEP).min(MAX_LIST_LEVELS - 1)
 }
 
-/// 列表项的视觉缩进像素：按层级统一换算，渲染态与编辑态必须共用。
+/// 默认无序嵌套列表的标记左缘位置：一级 0，二~四级按参考页
+/// 「父级正文起点 + 每级 22px」排布（21/43/65px）。
 pub fn list_indent_px(indent: usize) -> f32 {
-    list_level(indent) as f32 * LIST_LEVEL_SPACING_PX
+    let level = list_level(indent);
+    if level == 0 {
+        0.0
+    } else {
+        level as f32 * LIST_LEVEL_SPACING_PX - 1.0
+    }
+}
+
+/// 参考网页列表标记在正文左缘（`list item` 内容列）的像素排布。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ListMarkerPlan {
+    pub level: usize,
+    /// 标记槽左缘（相对正文左缘）。
+    pub marker_left: f32,
+    /// 标记槽宽度：标记左缘到正文左缘的整段占位，正文严格从这里开始。
+    pub slot_w: f32,
+    /// 列表正文第一行的行框高度（参考页 1.85 倍行高）。
+    pub line_height: f32,
+}
+
+/// 顶层列表的正文缩进，严格对应参考网页各 `data-list` 样式的 `--list-indent`。
+pub fn list_top_indent(marker: &str, is_task: bool) -> f32 {
+    if is_task {
+        return 32.0;
+    }
+    let style = marker_style(marker).unwrap_or("");
+    if is_ordered_marker(marker) {
+        match style {
+            "none" => 8.0,
+            "cn" => 45.0,
+            "cn-paren" => 60.0,
+            "ar-paren" => 34.0,
+            "ar-rparen" => 25.0,
+            "circled" => 28.0,
+            "alpha-upper" => 30.0,
+            "alpha-lower" => 28.0,
+            _ => 26.0,
+        }
+    } else {
+        match style {
+            "none" => 8.0,
+            "square" | "diamond" => 25.0,
+            "grid" => 29.0,
+            "triangle" => 24.0,
+            "check" | "star" | "heart" => 27.0,
+            "pin" => 29.0,
+            _ => 21.0,
+        }
+    }
+}
+
+/// 计算一个列表项的标记槽与正文起点。三级及以下忽略样式后缀，
+/// 按参考页固定四级体系（无序：圆环/菱形/短横；有序：a./i./(1)）排布。
+pub fn list_marker_plan(
+    theme: &Theme,
+    indent: usize,
+    marker: &str,
+    checked: Option<bool>,
+) -> ListMarkerPlan {
+    let level = list_level(indent);
+    let is_task = checked.is_some();
+    let is_ordered = is_ordered_marker(marker);
+    let (marker_left, text_left) = if level == 0 {
+        (0.0, list_top_indent(marker, is_task))
+    } else {
+        // 嵌套列表在参考页里从父级正文起点开始，每级缩进 22px。
+        // 扁平 Markdown 没有容器节点，按当前列表类型取顶层基准
+        // （无序 21 / 有序 26 / 任务 32）还原常见同类型嵌套的 1:1 位置。
+        let base = if is_task {
+            32.0
+        } else if is_ordered {
+            26.0
+        } else {
+            21.0
+        };
+        (
+            base + (level as f32 - 1.0) * LIST_LEVEL_SPACING_PX,
+            base + level as f32 * LIST_LEVEL_SPACING_PX,
+        )
+    };
+    ListMarkerPlan {
+        level,
+        marker_left,
+        slot_w: (text_left - marker_left).max(4.0),
+        line_height: theme.body * theme.paragraph.lh.max(1.0),
+    }
+}
+
+/// 参考网页各级列表标记的默认颜色（`--primary` / `--primary-2` / 混合色）；
+/// 用户自定义标记颜色时统一使用自定义色。
+pub fn list_level_color(theme: &Theme, level: usize, ordered: bool, style: &str) -> Color32 {
+    if theme.list_marker_custom {
+        return theme.list_marker_color;
+    }
+    let mix = |a: Color32, b: Color32, t: f32| -> Color32 {
+        let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+        Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+    };
+    let primary = theme.brand_purple();
+    let primary2 = theme.brand_purple2();
+    let (paper_soft, paper_faint) = match theme.kind {
+        ThemeKind::Light => (rgb(91, 102, 128), rgb(138, 148, 172)),
+        ThemeKind::Dark => (rgb(170, 180, 207), rgb(120, 132, 163)),
+    };
+    let level = level.min(MAX_LIST_LEVELS - 1);
+    if ordered {
+        match level {
+            0 => primary,
+            1 => primary2,
+            2 => mix(primary, paper_soft, 0.32),
+            _ => mix(primary, paper_faint, 0.56),
+        }
+    } else {
+        match level {
+            // 参考页星标 / 心形是固定彩色，其余顶层预设沿用主色。
+            0 => match style {
+                "star" => rgb(245, 158, 11),
+                "heart" => rgb(244, 63, 94),
+                _ => primary,
+            },
+            1 | 2 => primary2,
+            _ => mix(primary, paper_faint, 0.5),
+        }
+    }
+}
+
+/// 已完成任务项的文字与删除线颜色（参考页 `--paper-faint`）。
+pub fn list_done_text_color(theme: &Theme) -> Color32 {
+    match theme.kind {
+        ThemeKind::Light => rgb(138, 148, 172),
+        ThemeKind::Dark => rgb(120, 132, 163),
+    }
+}
+
+fn rounded_square_points(c: Pos2, half: f32, radius: f32, angle: f32) -> Vec<Pos2> {
+    let r = radius.clamp(0.0, half);
+    let inner = (half - r).max(0.0);
+    let corners = [
+        (inner, inner),
+        (-inner, inner),
+        (-inner, -inner),
+        (inner, -inner),
+    ];
+    let start = [0.0f32, 0.5, 1.0, 1.5];
+    let (sin, cos) = angle.sin_cos();
+    let mut pts = Vec::with_capacity(4 * 6);
+    for (ci, (cx, cy)) in corners.iter().enumerate() {
+        let a0 = start[ci] * std::f32::consts::PI;
+        for k in 0..=5 {
+            let a = a0 + k as f32 / 5.0 * std::f32::consts::FRAC_PI_2;
+            let px = cx + a.cos() * r;
+            let py = cy + a.sin() * r;
+            pts.push(pos2(c.x + px * cos - py * sin, c.y + px * sin + py * cos));
+        }
+    }
+    pts
+}
+
+/// 画一个列表标记（无序 / 有序），占用固定槽宽，保证正文严格从
+/// 参考页 `--list-indent` / 22px 嵌套位置起排。
+pub fn paint_list_marker(
+    ui: &mut egui::Ui,
+    plan: &ListMarkerPlan,
+    theme: &Theme,
+    marker: &str,
+) -> egui::Response {
+    let (slot, resp) =
+        ui.allocate_exact_size(Vec2::new(plan.slot_w, plan.line_height), Sense::hover());
+    let p = ui.painter();
+    let level = plan.level;
+    let s = theme.list_marker_scale.max(0.1);
+    let cy = slot.top() + plan.line_height * 0.5;
+    let style = marker_style(marker).unwrap_or("");
+    if is_ordered_marker(marker) {
+        let color = list_level_color(theme, level, true, style);
+        let factor = [1.0, 0.92, 0.88, 0.86][level.min(MAX_LIST_LEVELS - 1)];
+        let size = theme.body * factor * s;
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = f32::INFINITY;
+        job.append(
+            &ordered_list_marker(marker, level),
+            0.0,
+            TextFormat {
+                font_id: FontId::new(size, FontFamily::Name("markd-bold".into())),
+                color,
+                line_height: Some(plan.line_height),
+                ..Default::default()
+            },
+        );
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        p.galley(slot.left_top(), g, color);
+        return resp;
+    }
+    // 顶层自定义无序样式：沿用弹窗预览的图形，按参考页颜色/缩进渲染。
+    if level == 0
+        && let Some(style) = marker_style(marker)
+        && style != "disc"
+    {
+        let color = list_level_color(theme, level, false, style);
+        let d = ((theme.body * 0.78).clamp(12.0, 18.0) * s).max(4.0);
+        let size = d + 2.0;
+        let c = pos2(slot.left() + size * 0.5, cy);
+        paint_list_glyph(p, c, color, style, size);
+        return resp;
+    }
+    let color = list_level_color(theme, level, false, style);
+    match level {
+        0 => {
+            p.circle_filled(pos2(slot.left() + 3.5 * s, cy), 3.5 * s, color);
+        }
+        1 => {
+            p.circle_stroke(
+                pos2(slot.left() + 3.5 * s, cy),
+                2.7 * s,
+                Stroke::new(1.6 * s, color),
+            );
+        }
+        2 => {
+            p.add(Shape::convex_polygon(
+                rounded_square_points(
+                    pos2(slot.left() + 3.5 * s, cy),
+                    3.0 * s,
+                    1.6 * s,
+                    std::f32::consts::FRAC_PI_4,
+                ),
+                color,
+                Stroke::NONE,
+            ));
+        }
+        _ => {
+            p.rect_filled(
+                Rect::from_min_size(pos2(slot.left(), cy - 1.4 * s), vec2(9.0 * s, 2.8 * s)),
+                1.4 * s,
+                color,
+            );
+        }
+    }
+    resp
+}
+
+fn paint_diagonal_gradient_rounded(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    c0: Color32,
+    c1: Color32,
+) {
+    let r = radius.clamp(0.0, rect.width().min(rect.height()) * 0.5);
+    // 以圆角矩形 24 点轮廓做三角扇，顶点颜色沿左上 → 右下插值。
+    let mut outline = Vec::with_capacity(24);
+    let corners = [
+        (rect.left() + r, rect.top() + r, std::f32::consts::PI),
+        (rect.right() - r, rect.top() + r, 1.5 * std::f32::consts::PI),
+        (
+            rect.right() - r,
+            rect.bottom() - r,
+            2.0 * std::f32::consts::PI,
+        ),
+        (
+            rect.left() + r,
+            rect.bottom() - r,
+            2.5 * std::f32::consts::PI,
+        ),
+    ];
+    for (cx, cy, a0) in corners {
+        for k in 0..=5 {
+            let a = a0 + k as f32 / 5.0 * std::f32::consts::FRAC_PI_2;
+            outline.push(pos2(cx + a.cos() * r, cy + a.sin() * r));
+        }
+    }
+    let diag = (rect.width() + rect.height()).max(1.0);
+    let color_at = |pt: Pos2| -> Color32 {
+        let t = ((pt.x - rect.left()) + (pt.y - rect.top())) / diag;
+        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+        Color32::from_rgb(
+            mix(c0.r(), c1.r()),
+            mix(c0.g(), c1.g()),
+            mix(c0.b(), c1.b()),
+        )
+    };
+    let center = rect.center();
+    let cc = color_at(center);
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: center,
+        uv: egui::epaint::WHITE_UV,
+        color: cc,
+    });
+    for pt in &outline {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: *pt,
+            uv: egui::epaint::WHITE_UV,
+            color: color_at(*pt),
+        });
+    }
+    let n = outline.len() as u32;
+    for i in 0..n {
+        mesh.indices.extend_from_slice(&[0, 1 + i, 1 + (i + 1) % n]);
+    }
+    painter.add(Shape::Mesh(mesh.into()));
+}
+
+/// 参考网页任务复选框：18px、圆角 6、未完成描边、完成态紫紫渐变 + 白色对勾。
+/// 标记大小设置对复选框等比缩放；返回可点击响应。
+pub fn paint_task_checkbox(
+    ui: &mut egui::Ui,
+    plan: &ListMarkerPlan,
+    theme: &Theme,
+    checked: bool,
+    id: egui::Id,
+) -> egui::Response {
+    let (slot, _) =
+        ui.allocate_exact_size(Vec2::new(plan.slot_w, plan.line_height), Sense::hover());
+    let s = theme.list_marker_scale.max(0.1);
+    let size = 18.0 * s;
+    let center = pos2(
+        slot.left() + size * 0.5,
+        slot.top() + plan.line_height * 0.5,
+    );
+    let box_rect = Rect::from_center_size(center, Vec2::splat(size));
+    let resp = ui
+        .interact(box_rect.expand(2.0), id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let p = ui.painter();
+    let radius = (6.0 * s).min(size * 0.5);
+    if checked {
+        if theme.list_marker_custom {
+            p.rect_filled(box_rect, radius, theme.list_marker_color);
+        } else {
+            paint_diagonal_gradient_rounded(
+                p,
+                box_rect,
+                radius,
+                theme.brand_purple(),
+                theme.brand_purple2(),
+            );
+        }
+        let k = 11.0 * s / 24.0;
+        let map = |x: f32, y: f32| pos2(center.x + (x - 12.0) * k, center.y + (y - 12.0) * k);
+        p.add(Shape::line(
+            vec![map(20.0, 6.0), map(9.0, 17.0), map(5.0, 12.0)],
+            Stroke::new((3.0 * k).max(1.0), Color32::WHITE),
+        ));
+    } else {
+        let (fill, stroke) = match theme.kind {
+            ThemeKind::Light => (
+                rgb(255, 255, 255),
+                Color32::from_rgba_unmultiplied(20, 30, 60, 31),
+            ),
+            ThemeKind::Dark => (
+                rgb(35, 43, 70),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 33),
+            ),
+        };
+        let stroke_color = if theme.list_marker_custom {
+            theme.list_marker_color
+        } else {
+            stroke
+        };
+        p.rect_filled(box_rect, radius, fill);
+        p.rect_stroke(
+            box_rect,
+            radius,
+            Stroke::new(1.5 * s, stroke_color),
+            egui::StrokeKind::Inside,
+        );
+    }
+    resp
 }
 
 /// 有序列表的显示标记。传统 `1.` / `1)` 保持顶层源数字，
@@ -30,12 +403,18 @@ pub fn ordered_list_marker(marker: &str, level: usize) -> String {
     let digits: String = marker.chars().take_while(|c| c.is_ascii_digit()).collect();
     let n: usize = digits.parse().unwrap_or(1).max(1);
     let level = level.min(MAX_LIST_LEVELS - 1);
-    if let Some(style) = marker_style(marker) {
+    // 参考网页的 `data-list` 样式只作用于顶层容器，嵌套列表固定回到
+    // a. / i. / (1)；带样式后缀的嵌套项也按四级体系渲染。
+    if level == 0
+        && let Some(style) = marker_style(marker)
+    {
         return ordered_label_for_style(style, n, level);
     }
     let tail = marker
+        .trim_start()
         .chars()
-        .last()
+        .skip_while(|c| c.is_ascii_digit())
+        .next()
         .filter(|c| *c == '.' || *c == ')')
         .unwrap_or('.');
     match level {
@@ -420,6 +799,8 @@ fn paint_list_glyph(painter: &egui::Painter, c: Pos2, color: Color32, style: &st
         "dot" => {
             painter.circle_filled(c, 3.0 * k, color);
         }
+        // 参考页「无」样式：不画标记，只保留极窄缩进。
+        "none" => {}
         _ => {
             painter.circle_filled(c, 3.0 * k, color);
         }

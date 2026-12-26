@@ -685,35 +685,74 @@ fn hidden_scrollbar_does_not_intercept_clicks() {
     );
 }
 
-/// 修改滚动条样式不能碰 `widgets.*.bg_fill`：任务列表复选框内芯必须保持 egui 默认色。
+/// 任务列表复选框按参考网页绘制：未完成 18px 白底描边方框，
+/// 完成态紫紫渐变圆角方框 + 白色对勾；不受滚动条配色影响。
 #[test]
-fn checkbox_interior_keeps_eguis_own_color() {
-    let default_fill = egui::Visuals::dark().widgets.inactive.bg_fill;
+fn task_checkboxes_use_reference_visuals() {
     let mut text = String::from("- [ ] 待办任务\n\n- [x] 已完成任务\n");
     for i in 0..80 {
         text.push_str(&format!("\n- 条目 {i}"));
     }
     let mut b = Bar::new(&text, 0);
     b.reveal();
-    let boxes: Vec<egui::Color32> = b
+    let unchecked: Vec<_> = b
         .shapes
         .iter()
         .filter_map(|c| match &c.shape {
             egui::Shape::Rect(r)
-                if (r.rect.width() - 19.0).abs() < 0.01 && r.stroke.width == 1.0 =>
+                if (r.rect.width() - 18.0).abs() < 0.01
+                    && (r.rect.height() - 18.0).abs() < 0.01
+                    && r.fill.a() > 0 =>
             {
                 Some(r.fill)
             }
             _ => None,
         })
         .collect();
-    assert_eq!(boxes.len(), 2, "本帧应画出两个复选框，实测 {boxes:?}");
-    for fill in &boxes {
-        assert_eq!(
-            *fill, default_fill,
-            "复选框内芯被滚动条的配色改写了（实测 {fill:?}，egui 默认 {default_fill:?}）"
-        );
-    }
+    assert_eq!(unchecked.len(), 1, "未完成任务应画一个 18px 描边复选框");
+    assert_eq!(
+        unchecked[0],
+        egui::Color32::WHITE,
+        "未完成复选框应为参考页白底"
+    );
+    let outline = b.shapes.iter().any(|c| match &c.shape {
+        egui::Shape::Rect(r) => {
+            (r.rect.width() - 18.0).abs() < 0.01
+                && (r.rect.height() - 18.0).abs() < 0.01
+                && (r.stroke.width - 1.5).abs() < 0.01
+        }
+        _ => false,
+    });
+    assert!(outline, "未完成复选框应有 1.5px 描边");
+
+    let gradient = b.shapes.iter().any(|c| match &c.shape {
+        egui::Shape::Mesh(mesh) => {
+            mesh.vertices.len() == 25
+                && mesh
+                    .vertices
+                    .iter()
+                    .map(|v| v.color)
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+                    > 10
+        }
+        _ => false,
+    });
+    assert!(gradient, "完成态复选框应画 24 点圆角轮廓的紫紫渐变背景");
+
+    let white_check = b.shapes.iter().any(|c| match &c.shape {
+        egui::Shape::Path(p) => {
+            matches!(p.stroke.color, egui::epaint::ColorMode::Solid(c) if c == egui::Color32::WHITE)
+                && p.stroke.width > 1.0
+                && p.points.len() >= 3
+        }
+        egui::Shape::LineSegment { stroke, .. } => {
+            stroke.color == egui::Color32::WHITE && stroke.width > 1.0
+        }
+        _ => false,
+    });
+    assert!(white_check, "完成态复选框应画白色对勾");
+
     let (_, thumb_fill, _) = thumb(&b.shapes).expect("长文档显形后应有滑块");
     assert_eq!(thumb_fill, scrollbar_thumb_color(&b.theme, false, false));
 }

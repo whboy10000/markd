@@ -1,6 +1,7 @@
 //! 块级渲染入口：按 AST 块类型分派到行内 / 表格 / 代码块 / 图表 / 图片。
 
 use super::*;
+use egui::pos2;
 use markd_ui_architecture::{ArchitectureCanvas, ArchitectureGraph, ArchitectureStyle};
 
 /// 文档内的架构图块：复用编辑器的自绘渲染器，但不显示锚点、不接管拖拽。
@@ -1176,7 +1177,7 @@ pub fn render_block(
                 resp
             }
             Block::ListItem { item, .. } => {
-                let indent = list_indent_px(item.indent);
+                let plan = list_marker_plan(theme, item.indent, &item.marker, item.checked);
                 // 引用里的列表项：左侧给引用竖线与内边距让位，首尾再补引用块
                 // 的上下内边距；背景与竖线由编辑器按连续引用组统一绘制。
                 let quote = item.quote;
@@ -1188,80 +1189,73 @@ pub fn render_block(
                 let first = quote > 0 && env.quote_first;
                 let last = quote > 0 && env.quote_last;
                 let mut row = |ui: &mut egui::Ui| -> egui::Response {
-                    ui.horizontal(|ui| {
-                        ui.add_space(quote_pad + indent);
-                        // 标记与正文更紧凑：默认 item_spacing 是 8px，列表看着离得太远。
-                        ui.spacing_mut().item_spacing.x = 5.0;
+                    // 标记槽与正文顶端对齐，标记在槽内按第一行行框居中，
+                    // 多行换行时不会再被垂直居中到整段中间。
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(quote_pad + plan.marker_left);
                         match item.checked {
                             Some(checked) => {
                                 let style = marker_style(&item.marker).unwrap_or("");
                                 if style.is_empty() || style == "checkbox" {
-                                    // 默认任务列表复选框放大一档（默认 14px 偏小），并加深方框描边，
-                                    // 否则浅色主题下白底白框几乎看不见；大小与颜色跟随列表设置。
-                                    let ms = theme.list_marker_scale;
-                                    ui.spacing_mut().icon_width = 19.0 * ms;
-                                    ui.spacing_mut().icon_width_inner = 11.0 * ms;
-                                    ui.spacing_mut().icon_spacing = 3.0 * ms;
-                                    let v = &mut ui.visuals_mut().widgets;
-                                    v.inactive.bg_stroke =
-                                        egui::Stroke::new(1.0, theme.list_marker_color);
-                                    v.hovered.bg_stroke = egui::Stroke::new(1.0, theme.accent);
-                                    v.active.bg_stroke = egui::Stroke::new(1.0, theme.accent);
-                                    let mut c = checked;
-                                    let cb = ui.checkbox(&mut c, "");
-                                    if cb.clicked() {
+                                    let id = ui.make_persistent_id(("list_task", idx));
+                                    let resp = paint_task_checkbox(ui, &plan, theme, checked, id);
+                                    if resp.clicked() {
                                         env.actions.push(Action::ToggleTask(idx));
                                     }
                                 } else {
                                     // 自定义任务样式（空心方块 / 圆圈 / 星形…）：与弹窗预览同一套形状，
-                                    // 点击标记同样切换勾选状态。
-                                    ui.spacing_mut().item_spacing.x = 7.0;
+                                    // 点击标记同样切换勾选状态；仍占参考页 32px 的固定标记槽。
+                                    let (slot, _) = ui.allocate_exact_size(
+                                        Vec2::new(plan.slot_w, plan.line_height),
+                                        Sense::hover(),
+                                    );
                                     let d = ((theme.body * 0.82).clamp(13.0, 18.0)
                                         * theme.list_marker_scale)
                                         .max(4.0);
-                                    let color = theme.list_marker_color;
-                                    let resp = task_list_marker(ui, style, checked, color, d);
+                                    let color = list_level_color(theme, 0, false, style);
+                                    let size = d + 2.0;
+                                    let marker_rect = Rect::from_center_size(
+                                        pos2(
+                                            slot.left() + size * 0.5,
+                                            slot.top() + plan.line_height * 0.5,
+                                        ),
+                                        Vec2::splat(size),
+                                    );
+                                    let resp = ui
+                                        .scope_builder(
+                                            egui::UiBuilder::new().max_rect(marker_rect),
+                                            |ui| task_list_marker(ui, style, checked, color, d),
+                                        )
+                                        .inner;
                                     if resp.clicked() {
                                         env.actions.push(Action::ToggleTask(idx));
                                     }
                                 }
                             }
                             None => {
-                                let level = list_level(item.indent);
-                                if is_ordered_marker(&item.marker) {
-                                    // 有序列表：四级依次为 1. / a. / i. / (1)；带样式 ID 的按预设编号。
-                                    let mut f = theme.fmt(theme.body * theme.list_marker_scale);
-                                    f.color = theme.list_marker_color;
-                                    let mut job = LayoutJob::default();
-                                    job.append(&ordered_list_marker(&item.marker, level), 0.0, f);
-                                    ui.label(job);
-                                } else if let Some(style) = marker_style(&item.marker) {
-                                    // 无序预设样式：用对应图形作为项目符号。
-                                    let d = ((theme.body * 0.78).clamp(12.0, 18.0)
-                                        * theme.list_marker_scale)
-                                        .max(4.0);
-                                    let color = theme.list_marker_color;
-                                    draw_list_bullet_style(ui, style, level, color, d);
-                                } else {
-                                    // 传统无序列表：四级标记形状依次为实心圆 → 空心圆环 → 菱形 → 圆角短横。
-                                    let d = ((theme.body * 0.6).clamp(7.0, 14.0)
-                                        * theme.list_marker_scale)
-                                        .max(3.0);
-                                    let color = theme.list_marker_color;
-                                    draw_list_bullet(ui, level, color, d);
-                                }
+                                paint_list_marker(ui, &plan, theme, &item.marker);
                             }
                         }
+                        let done = item.checked == Some(true);
+                        let text_color = if done {
+                            list_done_text_color(theme)
+                        } else {
+                            color
+                        };
                         text_response(
                             ui,
                             &item.content,
                             theme,
                             theme.body,
-                            color,
+                            text_color,
                             false,
                             env,
                             idx,
-                            None,
+                            Some(TextBlockStyle::List {
+                                line_height: plan.line_height,
+                                strike: done.then_some(list_done_text_color(theme)),
+                            }),
                         )
                     })
                     .inner

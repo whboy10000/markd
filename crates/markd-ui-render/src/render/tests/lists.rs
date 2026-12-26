@@ -13,12 +13,12 @@ fn nested_list_markers_differ_by_level() {
     assert_eq!(list_level(6), 3);
     assert_eq!(list_level(8), 3);
     assert_eq!(list_level(40), 3);
-    // 四级视觉缩进一致：每级 22px，封顶 66px。
+    // 默认无序列表的标记左缘：一级 0，之后按参考页每级 22px 递增（21/43/65）。
     assert_eq!(list_indent_px(0), 0.0);
-    assert_eq!(list_indent_px(2), 22.0);
-    assert_eq!(list_indent_px(4), 44.0);
-    assert_eq!(list_indent_px(6), 66.0);
-    assert_eq!(list_indent_px(30), 66.0);
+    assert_eq!(list_indent_px(2), 21.0);
+    assert_eq!(list_indent_px(4), 43.0);
+    assert_eq!(list_indent_px(6), 65.0);
+    assert_eq!(list_indent_px(30), 65.0);
 
     // 顶层保留源数字与后缀
     assert_eq!(ordered_list_marker("1.", 0), "1.");
@@ -83,32 +83,46 @@ fn unordered_bullet_shape_changes_with_level() {
 /// 有序列表弹窗里的每个预设样式都必须按层级生成对应编号文字。
 #[test]
 fn ordered_list_presets_format_each_level() {
-    let cases: &[(&str, [&str; 3])] = &[
-        ("1.:cn", ["一.", "一.", "一."]),
-        ("1.:cn-paren", ["(一)", "(一)", "(一)"]),
-        ("1.:ar-paren", ["(1)", "(1)", "(1)"]),
-        ("1.:circled", ["①", "①", "①"]),
-        ("1.:alpha-upper", ["A.", "A.", "A."]),
-        ("1.:alpha-lower", ["a.", "a.", "a."]),
-        ("1.:multi-cn", ["一.", "(一)", "1."]),
-        ("1.:multi-cn-mix", ["一.", "1.", "(1)"]),
-        ("1.:multi-paren", ["(一)", "1.", "(1)"]),
-        ("1.:chapter", ["第一章", "一、", "1."]),
-        ("1.:decimal", ["1.", "1.1.", "1.1.1."]),
-        ("1.:decimal-noend", ["1.", "1.1", "1.1.1"]),
-        ("1.:clauses", ["第一章", "第一节", "第一条"]),
-        ("1.:mix", ["一.", "1.", "1.1."]),
-        ("1.:multi-decimal", ["1.1", "1.1.1", "1.1.1.1"]),
-        ("1.:cn-dun-multi", ["一、", "1.", "(1)"]),
+    // 参考网页的 data-list 样式只作用于顶层容器，嵌套列表固定回到 a. / i. / (1)。
+    let cases: &[(&str, &str)] = &[
+        ("1.:cn", "一."),
+        ("1.:cn-paren", "(一)"),
+        ("1.:ar-paren", "(1)"),
+        ("1.:circled", "①"),
+        ("1.:alpha-upper", "A."),
+        ("1.:alpha-lower", "a."),
+        ("1.:multi-cn", "一."),
+        ("1.:multi-cn-mix", "一."),
+        ("1.:multi-paren", "(一)"),
+        ("1.:chapter", "第一章"),
+        ("1.:decimal", "1."),
+        ("1.:decimal-noend", "1."),
+        ("1.:clauses", "第一章"),
+        ("1.:mix", "一."),
+        ("1.:multi-decimal", "1.1"),
+        ("1.:cn-dun-multi", "一、"),
     ];
-    for (marker, want) in cases {
-        for level in 0..3 {
-            assert_eq!(
-                ordered_list_marker(marker, level),
-                want[level],
-                "marker={marker} level={level}"
-            );
-        }
+    for (marker, top) in cases {
+        assert_eq!(
+            ordered_list_marker(marker, 0),
+            *top,
+            "marker={marker} level=0"
+        );
+        assert_eq!(
+            ordered_list_marker(marker, 1),
+            "a.",
+            "marker={marker} level=1"
+        );
+        assert_eq!(
+            ordered_list_marker(marker, 2),
+            "i.",
+            "marker={marker} level=2"
+        );
+        assert_eq!(
+            ordered_list_marker(marker, 3),
+            "(1)",
+            "marker={marker} level=3"
+        );
     }
     // 右括号数字是传统标记，不写样式后缀。
     assert_eq!(ordered_list_marker("1)", 0), "1)");
@@ -116,6 +130,92 @@ fn ordered_list_presets_format_each_level() {
     assert_eq!(ordered_list_marker("2.:cn", 0), "二.");
     assert_eq!(ordered_list_marker("21.:circled", 0), "㉑");
     assert_eq!(ordered_list_marker("27.:alpha-lower", 0), "aa.");
+}
+
+/// 四级列表的标记槽与正文缩进必须对齐参考网页的 `--list-indent`
+/// 与嵌套 22px 体系；用户缩放时行高也不受标记大小影响。
+#[test]
+fn list_marker_plans_match_reference_web_layout() {
+    let theme = Theme::get(ThemeKind::Light);
+    let top = list_marker_plan(&theme, 0, "-", None);
+    assert_eq!((top.level, top.marker_left, top.slot_w), (0, 0.0, 21.0));
+    assert_eq!(top.line_height, theme.body * theme.paragraph.lh.max(1.0));
+    let l2 = list_marker_plan(&theme, 2, "-", None);
+    assert_eq!((l2.level, l2.marker_left, l2.slot_w), (1, 21.0, 22.0));
+    let l3 = list_marker_plan(&theme, 4, "-", None);
+    assert_eq!((l3.marker_left, l3.slot_w), (43.0, 22.0));
+    let l4 = list_marker_plan(&theme, 6, "-", None);
+    assert_eq!((l4.marker_left, l4.slot_w), (65.0, 22.0));
+
+    let ordered = list_marker_plan(&theme, 0, "1.", None);
+    assert_eq!(ordered.slot_w, 26.0);
+    let cn = list_marker_plan(&theme, 0, "1.:cn", None);
+    assert_eq!(cn.slot_w, 45.0);
+    let cn_paren = list_marker_plan(&theme, 0, "1.:cn-paren", None);
+    assert_eq!(cn_paren.slot_w, 60.0);
+    let task = list_marker_plan(&theme, 0, "- [ ]", Some(false));
+    assert_eq!(task.slot_w, 32.0);
+    let none = list_marker_plan(&theme, 0, "-:none", None);
+    assert_eq!(none.slot_w, 8.0, "参考页「无」样式只保留 8px 缩进");
+
+    let mut scaled = theme.clone();
+    scaled.list_marker_scale = 1.8;
+    let scaled_plan = list_marker_plan(&scaled, 0, "-", None);
+    assert_eq!(scaled_plan.slot_w, 21.0, "标记缩放大小时文本列不移位");
+}
+
+/// 未自定义颜色时按层级取参考网页的紫 / 浅紫体系，自定义后统一覆盖。
+#[test]
+fn list_marker_colors_follow_reference_palette() {
+    let theme = Theme::get(ThemeKind::Light);
+    assert_eq!(
+        list_level_color(&theme, 0, false, ""),
+        Color32::from_rgb(99, 102, 241)
+    );
+    assert_eq!(
+        list_level_color(&theme, 1, false, ""),
+        Color32::from_rgb(139, 92, 246)
+    );
+    assert_eq!(
+        list_level_color(&theme, 2, false, ""),
+        Color32::from_rgb(139, 92, 246)
+    );
+    assert_eq!(
+        list_level_color(&theme, 3, false, ""),
+        Color32::from_rgb(119, 125, 207)
+    );
+    assert_eq!(
+        list_level_color(&theme, 0, true, ""),
+        Color32::from_rgb(99, 102, 241)
+    );
+    assert_eq!(
+        list_level_color(&theme, 1, true, ""),
+        Color32::from_rgb(139, 92, 246)
+    );
+    assert_eq!(
+        list_level_color(&theme, 0, false, "star"),
+        Color32::from_rgb(245, 158, 11)
+    );
+    assert_eq!(
+        list_level_color(&theme, 0, false, "heart"),
+        Color32::from_rgb(244, 63, 94)
+    );
+
+    let mut custom = theme.clone();
+    custom.apply_list_style(&crate::theme::ListStyle {
+        marker_scale: 100.0,
+        marker_color: Some([10, 20, 30]),
+    });
+    for level in 0..4 {
+        assert_eq!(
+            list_level_color(&custom, level, false, "star"),
+            Color32::from_rgb(10, 20, 30)
+        );
+        assert_eq!(
+            list_level_color(&custom, level, true, ""),
+            Color32::from_rgb(10, 20, 30)
+        );
+    }
 }
 
 /// 列表标记的绘制 helper 必须按传入颜色和标称尺寸画：

@@ -2212,17 +2212,17 @@ XDG_DOCUMENTS_DIR="${HOME}/文档"
         assert!(!documents_dir().as_os_str().is_empty());
     }
 
-    /// 列表样式缺省为 100% 黑色，旧配置没有 list_style 字段时自动补齐。
+    /// 列表样式缺省为 100% 且跟随主题分级色，旧配置没有 list_style 字段时自动补齐。
     #[test]
-    fn list_style_defaults_to_black_and_roundtrips() {
+    fn list_style_defaults_to_theme_colors_and_roundtrips() {
         let cfg = Config::default();
         assert_eq!(cfg.list_style.marker_scale, 100.0);
-        assert_eq!(cfg.list_style.marker_color, [0, 0, 0]);
+        assert_eq!(cfg.list_style.marker_color, None);
         let old: Config = serde_json::from_str(r#"{"theme":"Light"}"#).unwrap();
         assert_eq!(old.list_style, cfg.list_style);
         let mut custom = cfg.clone();
         custom.list_style.marker_scale = 135.0;
-        custom.list_style.marker_color = [20, 40, 60];
+        custom.list_style.marker_color = Some([20, 40, 60]);
         let back: Config = serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
         assert_eq!(back.list_style, custom.list_style);
     }

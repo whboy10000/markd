@@ -307,28 +307,25 @@ impl QuoteStyle {
 }
 
 /// 列表标记外观：无序符号 / 有序编号 / 任务标记的统一大小与颜色。
-/// 默认 100%（保持既有尺寸）与黑色（`#000000`）。
+/// 默认 100%，颜色不自定义时跟随参考网页的分级主题色。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ListStyle {
     /// 标记大小百分比（50–200，步进 5，默认 100）。
     #[serde(default = "default_list_marker_scale")]
     pub marker_scale: f32,
-    /// 标记颜色 RGB；默认纯黑。
-    #[serde(default = "default_list_marker_color")]
-    pub marker_color: [u8; 3],
+    /// 标记颜色 RGB；`None` 表示跟随参考网页的分级主题色。
+    #[serde(default)]
+    pub marker_color: Option<[u8; 3]>,
 }
 
 fn default_list_marker_scale() -> f32 {
     100.0
 }
-fn default_list_marker_color() -> [u8; 3] {
-    [0, 0, 0]
-}
 
 pub fn default_list_style() -> ListStyle {
     ListStyle {
         marker_scale: default_list_marker_scale(),
-        marker_color: default_list_marker_color(),
+        marker_color: None,
     }
 }
 
@@ -378,8 +375,10 @@ pub struct Theme {
     pub quote_radius: f32,
     /// 列表标记大小倍率（由设置「列表」注入，1.0 = 默认大小）。
     pub list_marker_scale: f32,
-    /// 列表标记颜色（无序符号 / 有序编号 / 任务标记共用）。
+    /// 列表标记颜色（仅在用户自定义颜色时生效；默认跟随网页分级主题色）。
     pub list_marker_color: Color32,
+    /// 是否使用用户自定义的列表标记颜色；`false` 时按参考网页逐级取色。
+    pub list_marker_custom: bool,
     pub table_head: Color32,
     /// 表格线（外框 + 行列分隔线）。浅色主题固定 #F3F3F3，比通用 border 更浅一档。
     pub table_line: Color32,
@@ -701,7 +700,11 @@ impl Theme {
             quote_bar_width: default_quote_bar_width(),
             quote_radius: default_quote_radius(),
             list_marker_scale: 1.0,
-            list_marker_color: rgb(0, 0, 0),
+            list_marker_color: match kind {
+                ThemeKind::Light => rgb(99, 102, 241),
+                ThemeKind::Dark => rgb(139, 147, 255),
+            },
+            list_marker_custom: false,
             table_head,
             selection,
             highlight,
@@ -750,14 +753,19 @@ impl Theme {
             Color32::from_rgba_unmultiplied(r, g, b, (a as f32 * opacity).round() as u8);
     }
 
-    /// 把「列表」页的用户样式注入主题：统一应用到无序符号、有序编号与任务标记。
+    /// 把「列表」页的用户样式注入主题：未选色时跟随参考网页的分级主题色。
     pub fn apply_list_style(&mut self, style: &ListStyle) {
         self.list_marker_scale = ListStyle::clamp_scale(style.marker_scale) / 100.0;
-        self.list_marker_color = Color32::from_rgb(
-            style.marker_color[0],
-            style.marker_color[1],
-            style.marker_color[2],
-        );
+        match style.marker_color {
+            Some(c) => {
+                self.list_marker_color = Color32::from_rgb(c[0], c[1], c[2]);
+                self.list_marker_custom = true;
+            }
+            None => {
+                self.list_marker_color = self.brand_purple();
+                self.list_marker_custom = false;
+            }
+        }
     }
 
     /// 产品紫色主题主色（浅色 #6366f1 / 深色 #8b93ff）：界面整体强调色偏紫，
@@ -1140,29 +1148,33 @@ mod override_tests {
         );
     }
 
-    /// 「列表」默认标记大小 100%、颜色纯黑，并可注入并在越界时收敛到 50–200%。
+    /// 「列表」默认标记大小 100%、跟随网页主题色，并可注入并在越界时收敛到 50–200%。
     #[test]
-    fn list_style_defaults_to_black_and_applies_clamped_scale() {
+    fn list_style_defaults_to_theme_colors_and_applies_clamped_scale() {
         let style = default_list_style();
         assert_eq!(style.marker_scale, 100.0);
-        assert_eq!(style.marker_color, [0, 0, 0]);
+        assert_eq!(style.marker_color, None);
         for kind in ThemeKind::ALL {
             let theme = Theme::get(kind);
-            assert_eq!(theme.list_marker_color, Color32::from_rgb(0, 0, 0));
+            assert_eq!(theme.list_marker_color, theme.brand_purple());
+            assert!(!theme.list_marker_custom);
             assert!((theme.list_marker_scale - 1.0).abs() < 0.001);
         }
         let mut theme = Theme::get(ThemeKind::Light);
         theme.apply_list_style(&ListStyle {
             marker_scale: 999.0,
-            marker_color: [12, 34, 56],
+            marker_color: Some([12, 34, 56]),
         });
         assert_eq!(theme.list_marker_scale, 2.0);
         assert_eq!(theme.list_marker_color, Color32::from_rgb(12, 34, 56));
+        assert!(theme.list_marker_custom);
         theme.apply_list_style(&ListStyle {
             marker_scale: 1.0,
-            marker_color: [0, 0, 0],
+            marker_color: None,
         });
         assert_eq!(theme.list_marker_scale, 0.5);
+        assert!(!theme.list_marker_custom);
+        assert_eq!(theme.list_marker_color, theme.brand_purple());
         assert_eq!(ListStyle::clamp_scale(f32::NAN), 100.0);
     }
 }

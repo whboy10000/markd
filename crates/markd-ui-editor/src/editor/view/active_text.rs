@@ -152,6 +152,13 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
     let caret = state.last_cursor;
     // 上一帧的选区：行内代码被选中时用它把代码片底色换成选区色。
     let sel = state.sel;
+    // 列表项正文跟随参考页 1.85 倍行高，与渲染态保持同一行框，
+    // 光标上下移动与点击命中不会因为编辑/渲染切换而跳动。
+    let list_checked = match &edit_kind {
+        EditKind::List { checked, .. } => Some(*checked),
+        _ => None,
+    };
+    let list_line_height = list_checked.map(|_| theme.body * theme.paragraph.lh.max(1.0));
     // 「设置 → 段落」只作用于普通段落；标题 / 列表 / 引用
     // 仍沿用各自样式，所以这里只对 Block::Paragraph 套段落口径。
     let paragraph_style_opt = match block {
@@ -174,6 +181,11 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         );
         if let Some(style) = paragraph_style_opt.as_ref() {
             render::apply_paragraph_layout(&mut job, style, theme.text);
+        }
+        if let Some(line_height) = list_line_height {
+            let strike = matches!(list_checked, Some(Some(true)))
+                .then_some(render::list_done_text_color(theme));
+            render::apply_list_layout(&mut job, line_height, strike);
         }
         render::strip_link_underlines(&mut job, theme.link);
         ui.fonts_mut(|f| f.layout_job(job))
@@ -441,7 +453,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         } = &edit_kind
         {
             let quote_level = *quote;
-            let indent_px = render::list_indent_px(*indent);
+            let plan = render::list_marker_plan(theme, *indent, marker, *checked);
             let quote_pad = if quote_level > 0 {
                 render::quote_indent(quote_level) + theme.quote_bar_width + render::QUOTE_PAD_X
             } else {
@@ -453,62 +465,49 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                 0.0
             };
             let row = |row_ui: &mut egui::Ui| -> (_, egui::Response) {
-                let hr = row_ui.horizontal(|ui| {
-                    ui.add_space(quote_pad + indent_px);
-                    // 与渲染态一致：标记贴近正文、复选框与圆点放大。
-                    ui.spacing_mut().item_spacing.x = 5.0;
+                let hr = row_ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(quote_pad + plan.marker_left);
                     match checked {
                         Some(c) => {
                             let style = crate::ast::marker_style(marker).unwrap_or("");
                             if style.is_empty() || style == "checkbox" {
-                                let ms = theme.list_marker_scale;
-                                ui.spacing_mut().icon_width = 19.0 * ms;
-                                ui.spacing_mut().icon_width_inner = 11.0 * ms;
-                                ui.spacing_mut().icon_spacing = 3.0 * ms;
-                                let v = &mut ui.visuals_mut().widgets;
-                                v.inactive.bg_stroke =
-                                    egui::Stroke::new(1.0, theme.list_marker_color);
-                                v.hovered.bg_stroke = egui::Stroke::new(1.0, theme.accent);
-                                v.active.bg_stroke = egui::Stroke::new(1.0, theme.accent);
-                                let mut cb_state = *c;
-                                let cb = ui.checkbox(&mut cb_state, "");
+                                let id = ui.make_persistent_id(("list_task", idx));
+                                let cb = render::paint_task_checkbox(ui, &plan, theme, *c, id);
                                 if cb.clicked() {
                                     actions.push(render::Action::ToggleTask(idx));
                                 }
                             } else {
-                                ui.spacing_mut().item_spacing.x = 7.0;
+                                // 自定义任务标记：仍占参考页 32px 固定槽，点击同样切换勾选。
+                                let (slot, _) = ui.allocate_exact_size(
+                                    egui::vec2(plan.slot_w, plan.line_height),
+                                    egui::Sense::hover(),
+                                );
                                 let d = ((theme.body * 0.82).clamp(13.0, 18.0)
                                     * theme.list_marker_scale)
                                     .max(4.0);
-                                let color = theme.list_marker_color;
-                                let resp = render::task_list_marker(ui, style, *c, color, d);
+                                let color = render::list_level_color(theme, 0, false, style);
+                                let size = d + 2.0;
+                                let marker_rect = egui::Rect::from_center_size(
+                                    egui::pos2(
+                                        slot.left() + size * 0.5,
+                                        slot.top() + plan.line_height * 0.5,
+                                    ),
+                                    egui::Vec2::splat(size),
+                                );
+                                let resp = ui
+                                    .scope_builder(
+                                        egui::UiBuilder::new().max_rect(marker_rect),
+                                        |ui| render::task_list_marker(ui, style, *c, color, d),
+                                    )
+                                    .inner;
                                 if resp.clicked() {
                                     actions.push(render::Action::ToggleTask(idx));
                                 }
                             }
                         }
                         None => {
-                            // 与渲染态一致：层级的标记样式随缩进变化，大小与颜色跟随列表设置。
-                            let level = render::list_level(*indent);
-                            if crate::ast::is_ordered_marker(marker) {
-                                let mut f = theme.fmt(theme.body * theme.list_marker_scale);
-                                f.color = theme.list_marker_color;
-                                let mut job = egui::text::LayoutJob::default();
-                                job.append(&render::ordered_list_marker(marker, level), 0.0, f);
-                                ui.label(job);
-                            } else if let Some(style) = crate::ast::marker_style(marker) {
-                                let d = ((theme.body * 0.78).clamp(12.0, 18.0)
-                                    * theme.list_marker_scale)
-                                    .max(4.0);
-                                let color = theme.list_marker_color;
-                                render::draw_list_bullet_style(ui, style, level, color, d);
-                            } else {
-                                let d = ((theme.body * 0.6).clamp(7.0, 14.0)
-                                    * theme.list_marker_scale)
-                                    .max(3.0);
-                                let color = theme.list_marker_color;
-                                render::draw_list_bullet(ui, level, color, d);
-                            }
+                            render::paint_list_marker(ui, &plan, theme, marker);
                         }
                     }
                     // Tab / Shift+Tab 在列表项里表示调整缩进层级，
