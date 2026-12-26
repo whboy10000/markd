@@ -4,7 +4,7 @@
 //! 上层仍可沿用 `markd_core::ast`、`markd_core::theme` 等路径。
 //! 该层不依赖 eframe/窗口，可被 UI、平台集成等上层 crate 复用。
 
-pub use markd_core_ast::{anchor, ast, html_style, inline_code, percent_decode, yfm};
+pub use markd_core_ast::{anchor, ast, code_mask, html_style, inline_code, percent_decode, yfm};
 pub use markd_core_command::command;
 pub use markd_core_document::{document, embed, video};
 pub use markd_core_export::{export, pdf};

@@ -587,3 +587,61 @@ fn open_code_block_click_anywhere_reveals_lang_button() {
         );
     }
 }
+
+/// 渲染态点敏感信息胶囊：只临时展开原文，不把代码块切进编辑态；再点收起。
+#[test]
+fn sensitive_code_click_mask_reveals_without_entering_edit() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let token = "sk-abcdefghijklmnop1234";
+    let code = format!("const API_KEY: &str = \"{token}\";");
+    app.doc = Document::new(&format!("普通段落\n\n```rust\n{code}\n```"), None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..4 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let text_shape = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains(token) => Some(t.clone()),
+            _ => None,
+        })
+        .expect("渲染态代码块应画出原文（遮蔽只是覆盖层）");
+    let byte_idx = text_shape.galley.text().find(token).unwrap();
+    let char_idx = text_shape.galley.text()[..byte_idx].chars().count();
+    let r0 = text_shape
+        .galley
+        .pos_from_cursor(egui::text::CCursor::new(char_idx));
+    let r1 = text_shape
+        .galley
+        .pos_from_cursor(egui::text::CCursor::new(char_idx + token.chars().count()));
+    let p = text_shape.pos + egui::vec2((r0.left() + r1.left()) * 0.5, r0.center().y);
+    let code_start = code.find(token).unwrap();
+    let key = (2usize, 0usize, code_start, code_start + token.len());
+
+    click_point(&ctx, &mut app, &mut frame, p);
+    assert_eq!(app.editor.active, 0, "点遮蔽胶囊不应把代码块切成活动编辑块");
+    let now = ctx.input(|i| i.time);
+    assert!(
+        crate::render::mask_view::is_pinned(&ctx, key, now),
+        "第一次点击应临时展开该遮蔽区"
+    );
+    click_point(&ctx, &mut app, &mut frame, p);
+    let now = ctx.input(|i| i.time);
+    assert!(
+        !crate::render::mask_view::is_pinned(&ctx, key, now),
+        "再次点击应取消固定展开"
+    );
+    assert_eq!(app.editor.active, 0);
+
+    // 点同一行非遮蔽位置仍按原逻辑进入代码块编辑。
+    let r_before = text_shape
+        .galley
+        .pos_from_cursor(egui::text::CCursor::new(0));
+    let p_code = text_shape.pos + r_before.center().to_vec2() + egui::vec2(20.0, 0.0);
+    click_point(&ctx, &mut app, &mut frame, p_code);
+    assert_eq!(app.editor.active, 2, "点非遮蔽代码文字应正常进入编辑");
+}

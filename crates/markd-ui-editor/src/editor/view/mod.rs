@@ -1188,7 +1188,14 @@ pub fn show_editor(
                         }
                         let table_resize_busy = matches!(block, Block::Table { .. })
                             && render::table_col_resize_busy(ctx, idx);
+                        let now = ctx.input(|i| i.time);
+                        let mask_click = ctx
+                            .input(|i| i.pointer.interact_pos())
+                            .is_some_and(|p| {
+                                crate::render::mask_view::click_consumed_at(ctx, p, now)
+                            });
                         if resp.clicked()
+                            && !mask_click
                             && fold_h_card.is_none()
                             && !live_table_block
                             && !table_resize_busy

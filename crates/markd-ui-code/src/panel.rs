@@ -21,6 +21,7 @@ use crate::code_ui::{
     paint_code_group_marker, paint_code_gutter,
 };
 use crate::frames::{CODE_CARD_PAD_Y, apply_code_scroll_style, code_inner_card, code_panel_shell};
+use crate::mask_view::{self, MaskHit, MaskSpan};
 use crate::syntax::code_job_bg;
 
 /// 代码块 / 代码组渲染需要的通用渲染环境字段。
@@ -60,12 +61,15 @@ struct CodeBody {
     clip: Option<Rect>,
     /// 非换行模式且内容横向溢出时，悬浮滚动条所占条带的上缘（内容底边）。
     bar_top: Option<f32>,
+    /// 本帧遮蔽区的屏幕矩形与展开态。
+    mask_hits: Vec<MaskHit>,
 }
 
 /// 排版代码正文：
 /// - `wrap = true`：按面板可用宽度折行（沿用 `layout_label`，会覆盖其 `max_width`）；
 /// - `wrap = false`：整段按无限宽排版并放进横向 `ScrollArea`，只在内容溢出时显示
 ///   一条主题色悬浮滚动条；返回裁剪矩形与滚动条上缘供上层裁剪选区 / 排除滚动条点击。
+#[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn code_body(
     ui: &mut egui::Ui,
@@ -76,6 +80,9 @@ fn code_body(
     max_width: f32,
     wrap: bool,
     openness: f32,
+    block: usize,
+    tab: usize,
+    spans: &[MaskSpan],
 ) -> CodeBody {
     if wrap {
         let (resp, galley) = ui
@@ -89,11 +96,14 @@ fn code_body(
                 )
             })
             .inner;
+        let hits = mask_view::build_hits(ui.ctx(), &galley, resp.rect.min, None, block, tab, spans);
+        mask_view::paint_hits(ui, theme, &hits, None);
         CodeBody {
             resp,
             galley,
             clip: None,
             bar_top: None,
+            mask_hits: hits,
         }
     } else {
         ui.scope(|ui| {
@@ -114,9 +124,20 @@ fn code_body(
                         egui::Label::new(egui::WidgetText::Galley(galley.clone()))
                             .sense(Sense::hover()),
                     );
-                    (resp, galley)
+                    let clip = ui.clip_rect();
+                    let hits = mask_view::build_hits(
+                        ui.ctx(),
+                        &galley,
+                        resp.rect.min,
+                        Some(clip),
+                        block,
+                        tab,
+                        spans,
+                    );
+                    mask_view::paint_hits(ui, theme, &hits, Some(clip));
+                    (resp, galley, hits)
                 });
-            let (resp, galley) = sc.inner;
+            let (resp, galley, hits) = sc.inner;
             let has_hscroll = sc.content_size.x > sc.inner_rect.width() + 0.5;
             let clip = sc.inner_rect.intersect(ui.clip_rect());
             CodeBody {
@@ -124,6 +145,7 @@ fn code_body(
                 galley,
                 clip: Some(clip),
                 bar_top: has_hscroll.then_some(sc.inner_rect.bottom()),
+                mask_hits: hits,
             }
         })
         .inner
@@ -142,6 +164,7 @@ fn code_partial_preview(
     line_h: f32,
     max_width: f32,
     wrap: bool,
+    spans: &[MaskSpan],
 ) -> egui::Response {
     let avail = max_width.min(ui.available_width()).max(40.0);
     let mut job = code_job_bg(ui.ctx(), code, lang, theme);
@@ -159,7 +182,9 @@ fn code_partial_preview(
     let clip = rect.intersect(ui.clip_rect());
     ui.painter()
         .with_clip_rect(clip)
-        .galley(rect.min, galley, theme.text);
+        .galley(rect.min, galley.clone(), theme.text);
+    // 部分折叠预览也遮住敏感内容；点击整卡展开后再悬停 / 点击胶囊查看。
+    mask_view::paint_preview(ui, theme, &galley, rect.min, Some(clip), spans);
     resp
 }
 
@@ -191,6 +216,7 @@ fn code_fold_summary(
     code: &str,
     partial: bool,
     keep: usize,
+    prefs: &crate::code_ui::CodePrefs,
     actions: &mut Vec<Action>,
 ) -> Rect {
     let dark = theme.kind.is_dark();
@@ -374,11 +400,7 @@ fn code_fold_summary(
             bold_font.clone(),
             ink,
         );
-        let first = code.lines().next().unwrap_or("").trim();
-        let mut snippet: String = first.chars().take(28).collect();
-        if first.chars().count() > 28 {
-            snippet.push('…');
-        }
+        let snippet = mask_view::masked_snippet(code, prefs, 28);
         let sub = if snippet.is_empty() {
             format!("{lang_name} · {lines} 行")
         } else {
@@ -507,6 +529,8 @@ fn render_code_inner(
     let lines = code.lines().count().max(1);
     let prefs = code_prefs(env.ctx);
     let marks = prefs.marks.get(&idx).cloned().unwrap_or_default();
+    let tab_idx = group.map(|(_, active)| active).unwrap_or(0);
+    let mask_spans = mask_view::spans_for(code, &prefs);
     // YAML Front Matter 固定折行、不提供换行开关；普通代码块跟随全局偏好。
     let wrap = env.code_wrap || !lang_editable;
     let mut copied = false;
@@ -517,6 +541,7 @@ fn render_code_inner(
     let mut header_rect = Rect::NOTHING;
     let mut galley_at: Option<(std::sync::Arc<egui::Galley>, Pos2, Option<Rect>)> = None;
     let mut bar_top: Option<f32> = None;
+    let mut mask_hits: Vec<MaskHit> = Vec::new();
 
     let hr = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -635,6 +660,7 @@ fn render_code_inner(
                                                     line_h,
                                                     body_w,
                                                     wrap,
+                                                    &mask_spans,
                                                 );
                                             });
                                         });
@@ -690,6 +716,7 @@ fn render_code_inner(
                                 code,
                                 partial_fold,
                                 keep,
+                                &prefs,
                                 env.actions,
                             );
                             return;
@@ -729,6 +756,9 @@ fn render_code_inner(
                                             body_w,
                                             wrap,
                                             openness,
+                                            idx,
+                                            tab_idx,
+                                            &mask_spans,
                                         );
                                         bar_top = body.bar_top;
                                         code_body_out = Some(body);
@@ -739,6 +769,7 @@ fn render_code_inner(
                         let card_rect = card.response.rect;
                         if let Some(body) = code_body_out {
                             let text_origin = body.resp.rect.min;
+                            mask_hits = body.mask_hits.clone();
                             galley_at = Some((body.galley.clone(), text_origin, body.clip));
                             if show_ln {
                                 let line_h = theme.code_line_height();
@@ -887,9 +918,12 @@ fn render_code_inner(
                     .filter(|p| pointer_on_ui_layer(ui, *p))
                     .filter(|p| hit(*p))
                 {
-                    let (cell, caret) = press_cells(galley, p - *origin);
-                    env.actions.push(Action::PressCell(idx, cell, caret));
-                    env.actions.push(Action::CrossDrag(idx, caret, true));
+                    // 点遮蔽胶囊不启动跨块拖选（否则会清掉选区或让块进入编辑）。
+                    if mask_view::hit_index_at(&mask_hits, p).is_none() {
+                        let (cell, caret) = press_cells(galley, p - *origin);
+                        env.actions.push(Action::PressCell(idx, cell, caret));
+                        env.actions.push(Action::CrossDrag(idx, caret, true));
+                    }
                 }
             } else if anchored_here
                 && env.ctx.input(|i| i.pointer.primary_down())
@@ -901,14 +935,19 @@ fn render_code_inner(
             {
                 env.actions.push(Action::CrossDrag(idx, char_at(q), false));
             }
-            if c.clicked()
-                && !folded
-                && let Some(p) = env
-                    .ctx
-                    .input(|i| i.pointer.interact_pos())
-                    .filter(|p| hit(*p))
+            if let Some(p) = env.ctx.input(|i| i.pointer.hover_pos())
+                && mask_view::hit_index_at(&mask_hits, p).is_some()
             {
-                env.actions.push(Action::Caret(idx, p - *origin));
+                env.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if c.clicked() && !folded {
+                if let Some(p) = env.ctx.input(|i| i.pointer.interact_pos()) {
+                    let now = env.ctx.input(|i| i.time);
+                    // 点遮蔽胶囊只切换临时展开，不激活代码块、不移动光标。
+                    if !mask_view::click_hit_at(env.ctx, &mask_hits, p, now) && hit(p) {
+                        env.actions.push(Action::Caret(idx, p - *origin));
+                    }
+                }
             }
         }
         content = Some(c);

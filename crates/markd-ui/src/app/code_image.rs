@@ -82,9 +82,20 @@ impl MarkdApp {
         lang: &str,
         code: &str,
     ) {
-        let Some((_w, _h, png)) =
-            code_image_png(code, lang, &self.theme, self.config.code_show_line_numbers)
-        else {
+        // 代码转图片属于分享产物：先按遮蔽设置把敏感内容换成圆点，避免图片泄漏密钥。
+        let masked_code = crate::code_mask::masked_display_text(
+            code,
+            crate::code_mask::MaskOptions {
+                enabled: self.config.code_mask_enabled,
+                auto_detect: self.config.code_mask_auto,
+            },
+        );
+        let Some((_w, _h, png)) = code_image_png(
+            &masked_code,
+            lang,
+            &self.theme,
+            self.config.code_show_line_numbers,
+        ) else {
             self.notify(ctx, "代码转图片失败：无法生成图片".to_string());
             return;
         };

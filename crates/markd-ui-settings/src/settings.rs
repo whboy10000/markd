@@ -252,6 +252,11 @@ const SEARCH: &[(&str, &str, Page)] = &[
     ("代码块", "代码 块 背景 阴影 高级", Page::Advanced),
     ("代码块背景色", "代码 块 背景 颜色 渐变", Page::Advanced),
     ("代码块阴影", "代码 块 阴影 投影 大小", Page::Advanced),
+    (
+        "敏感信息遮蔽",
+        "敏感 密钥 token 遮蔽 脱敏 打码 代码块",
+        Page::Advanced,
+    ),
     ("代码组", "代码组 分组 高级", Page::Advanced),
     (
         "表格框线",
@@ -7670,6 +7675,23 @@ impl Settings {
                         "在代码块左侧显示行号，并预留断点 / 书签的小边距（圆点可点击标记）。",
                         focus,
                         &mut cfg.code_show_line_numbers,
+                    );
+                    let mask_changed = bool_row(
+                        ui,
+                        theme,
+                        "敏感信息遮蔽",
+                        "代码块与代码组的密钥、Token 显示为圆点，悬停或点击临时展开；复制仍为原文。",
+                        focus,
+                        &mut cfg.code_mask_enabled,
+                    );
+                    group_changed |= mask_changed;
+                    group_changed |= bool_row(
+                        ui,
+                        theme,
+                        "自动识别密钥与 Token",
+                        "按常见格式（sk-、AKIA、ghp_、Bearer、api_key = …）自动遮蔽；关闭后仅遮蔽行尾带 // markd:mask 的行。",
+                        focus,
+                        &mut cfg.code_mask_auto,
                     );
                     group_changed |= bool_row(
                         ui,

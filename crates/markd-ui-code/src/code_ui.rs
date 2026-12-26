@@ -35,6 +35,10 @@ pub struct CodePrefs {
     pub fold_preview: bool,
     /// 折叠时保留的预览行数（1–50，默认 10）。
     pub fold_preview_lines: usize,
+    /// 敏感信息遮蔽总开关。
+    pub mask_enabled: bool,
+    /// 自动识别常见密钥 / Token 并遮蔽；关闭后仅遮蔽显式 `markd:mask` 行。
+    pub mask_auto: bool,
 }
 
 impl Default for CodePrefs {
@@ -48,6 +52,18 @@ impl Default for CodePrefs {
             shadow_scale: 1.0,
             fold_preview: true,
             fold_preview_lines: 10,
+            mask_enabled: true,
+            mask_auto: true,
+        }
+    }
+}
+
+impl CodePrefs {
+    /// 当前偏好对应的代码遮蔽选项。
+    pub fn mask_options(&self) -> markd_core::code_mask::MaskOptions {
+        markd_core::code_mask::MaskOptions {
+            enabled: self.mask_enabled,
+            auto_detect: self.mask_auto,
         }
     }
 }

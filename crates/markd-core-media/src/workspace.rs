@@ -354,6 +354,12 @@ pub struct Config {
     /// 代码块行号默认关闭；开启后左侧显示行号并预留断点 / 书签边距。
     #[serde(default)]
     pub code_show_line_numbers: bool,
+    /// 代码块 / 代码组敏感信息遮蔽：密钥、Token 等显示为圆点，悬停或点击临时展开。
+    #[serde(default = "default_true")]
+    pub code_mask_enabled: bool,
+    /// 自动识别常见密钥 / Token 格式并遮蔽；关闭后只遮蔽行尾带 `// markd:mask` 的行。
+    #[serde(default = "default_true")]
+    pub code_mask_auto: bool,
     /// 最近使用的代码块语言（新的在前，最多 5 个）。
     #[serde(default = "default_code_recent_langs")]
     pub code_recent_langs: Vec<String>,
@@ -692,6 +698,8 @@ impl Default for Config {
             code_wrap: true,
             code_show_toolbar: true,
             code_show_line_numbers: false,
+            code_mask_enabled: true,
+            code_mask_auto: true,
             code_recent_langs: default_code_recent_langs(),
             code_guess_enabled: true,
             code_shadow_size: default_code_shadow_size(),
@@ -1720,6 +1728,24 @@ mod tests {
         assert_eq!(clamp_code_fold_preview_lines(0), 10);
         assert_eq!(clamp_code_fold_preview_lines(5), 5);
         assert_eq!(clamp_code_fold_preview_lines(999), 50);
+    }
+
+    /// 敏感信息遮蔽偏好：新配置默认开启总开关与自动识别；老配置缺字段回落开启。
+    #[test]
+    fn code_mask_config_defaults_and_roundtrips() {
+        let c = Config::default();
+        assert!(c.code_mask_enabled);
+        assert!(c.code_mask_auto);
+        let mut c = c;
+        c.code_mask_enabled = false;
+        c.code_mask_auto = false;
+        let json = serde_json::to_string(&c).unwrap();
+        let back: Config = serde_json::from_str(&json).unwrap();
+        assert!(!back.code_mask_enabled);
+        assert!(!back.code_mask_auto);
+        let legacy: Config = serde_json::from_str("{}").unwrap();
+        assert!(legacy.code_mask_enabled, "缺字段时遮蔽默认开启");
+        assert!(legacy.code_mask_auto, "缺字段时自动识别默认开启");
     }
 
     #[test]

@@ -25,6 +25,7 @@ pub mod inline_code;
 pub mod inline_code_popup;
 pub mod lang_icons;
 pub mod language;
+pub mod mask_view;
 pub mod panel;
 pub mod syntax;
 

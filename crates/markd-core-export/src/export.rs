@@ -3,6 +3,7 @@
 //! 导出：把 AST 渲染成自包含的 HTML（可用浏览器打印为 PDF）。
 
 use markd_core_ast::ast::{self, Align, Block, CalloutKind, DiagramKind, Inline};
+use markd_core_ast::code_mask::{MaskOptions as CodeMaskOptions, masked_display_text};
 use std::path::{Path, PathBuf};
 
 fn esc(s: &str) -> String {
@@ -36,10 +37,9 @@ fn wiki_class(spec: Option<&str>) -> (String, String) {
 /// 单个行内元素对应的「所见文本」字符数（与 `ast::inline_plain` 一致）。
 fn inline_plain_len(i: &Inline) -> usize {
     match i {
-        Inline::Text(t)
-        | Inline::Code(t)
-        | Inline::CodeChip { text: t, .. }
-        | Inline::Math(t) => t.chars().count(),
+        Inline::Text(t) | Inline::Code(t) | Inline::CodeChip { text: t, .. } | Inline::Math(t) => {
+            t.chars().count()
+        }
         Inline::Wiki(raw) => ast::wiki_visible_len(raw),
         Inline::Strong(v)
         | Inline::Emph(v)
@@ -88,9 +88,9 @@ fn inline_html_range(v: &[Inline], start: usize, end: usize) -> String {
                 "<code>{}</code>",
                 esc(slice_chars(t, local_lo, local_hi))
             )),
-            Inline::CodeChip { text, style } => out.push_str(&style.source_html(&esc(
-                slice_chars(text, local_lo, local_hi),
-            ))),
+            Inline::CodeChip { text, style } => {
+                out.push_str(&style.source_html(&esc(slice_chars(text, local_lo, local_hi))))
+            }
             Inline::Strong(ch) => out.push_str(&format!(
                 "<strong>{}</strong>",
                 inline_html_range(ch, local_lo, local_hi)
@@ -567,7 +567,7 @@ pub fn to_html(title: &str, source: &str, dark: bool) -> String {
                     out.push_str(&format!(
                         "<pre><code class=\"language-{}\">{}</code></pre>\n",
                         esc(lang),
-                        esc(code)
+                        esc(&masked_display_text(code, CodeMaskOptions::default()))
                     ));
                 }
             }
@@ -596,7 +596,7 @@ pub fn to_html(title: &str, source: &str, dark: bool) -> String {
                         if i == 0 { " active" } else { "" },
                         esc(&it.lang),
                         esc(&it.lang),
-                        esc(&it.code)
+                        esc(&masked_display_text(&it.code, CodeMaskOptions::default()))
                     ));
                 }
                 out.push_str("</div>\n");
@@ -837,7 +837,7 @@ fn block_html(b: &Block, blocks: &[Block]) -> String {
                 out.push_str(&format!(
                     "<pre><code class=\"language-{}\">{}</code></pre>",
                     esc(lang),
-                    esc(code)
+                    esc(&masked_display_text(code, CodeMaskOptions::default()))
                 ));
             }
         }
@@ -863,7 +863,7 @@ fn block_html(b: &Block, blocks: &[Block]) -> String {
                     if i == 0 { " active" } else { "" },
                     esc(&it.lang),
                     esc(&it.lang),
-                    esc(&it.code)
+                    esc(&masked_display_text(&it.code, CodeMaskOptions::default()))
                 ));
             }
             out.push_str("</div>\n");
@@ -1614,5 +1614,21 @@ a = 1
             html.contains("<figcaption>图 1 &amp; 说明</figcaption>"),
             "{html}"
         );
+    }
+
+    #[test]
+    fn exported_html_masks_sensitive_code_without_leaking_secret() {
+        let src = "```js\nconst API_KEY = \"sk-abcdefghijklmnop1234\"; // markd:mask\nconst token = \"sk-zyxwvutsrqponmlk1234\";\n```\n";
+        let h = to_html("T", src, false);
+        assert!(
+            !h.contains("sk-abcdefghijklmnop1234"),
+            "整行标记内容不应泄漏"
+        );
+        assert!(
+            !h.contains("sk-zyxwvutsrqponmlk1234"),
+            "自动识别密钥不应泄漏"
+        );
+        assert!(!h.contains("markd:mask"), "显式标记不应出现在导出结果中");
+        assert!(h.contains('•'), "遮蔽后应输出圆点占位");
     }
 }

@@ -6,6 +6,7 @@ license.workspace = true
 description = "Markd Markdown AST 解析与源码往返"
 
 [dependencies]
+regex.workspace = true
 memmap2.workspace = true
 serde.workspace = true
 markd-math.workspace = true

@@ -156,6 +156,8 @@ impl eframe::App for MarkdApp {
                 fold_preview_lines: crate::workspace::clamp_code_fold_preview_lines(
                     self.config.code_fold_preview_lines,
                 ),
+                mask_enabled: self.config.code_mask_enabled,
+                mask_auto: self.config.code_mask_auto,
             },
         );
         // 工具条不可见 / 折叠 / 全屏 / 首页时，边距悬浮面板不应继续悬在界面上。
