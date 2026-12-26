@@ -2048,6 +2048,93 @@ fn heading_line_spacing_stepper_updates_config_and_preview_height() {
     );
 }
 
+/// 标题对齐切到居中 / 右对齐时，预览文字必须留在虚线预览框内，
+/// 不能因为 `LayoutJob::halign` 的相对原点把整段文字甩到预览框左侧外面。
+#[test]
+fn centered_and_right_aligned_heading_preview_stays_inside_panel() {
+    fn preview_border_rect(shapes: &[egui::epaint::ClippedShape]) -> Rect {
+        fn collect(s: &egui::Shape, min: &mut Pos2, max: &mut Pos2) {
+            match s {
+                egui::Shape::LineSegment { points, .. } => {
+                    let len = (points[1] - points[0]).length();
+                    if (len - 4.0).abs() < 0.2 {
+                        for p in points {
+                            min.x = min.x.min(p.x);
+                            min.y = min.y.min(p.y);
+                            max.x = max.x.max(p.x);
+                            max.y = max.y.max(p.y);
+                        }
+                    }
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        collect(s, min, max);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut min = Pos2::new(f32::INFINITY, f32::INFINITY);
+        let mut max = Pos2::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for cs in shapes {
+            collect(&cs.shape, &mut min, &mut max);
+        }
+        assert!(min.x.is_finite() && max.x.is_finite(), "应找到预览虚线框");
+        Rect::from_min_max(min, max)
+    }
+
+    fn preview_text_bounds(shapes: &[egui::epaint::ClippedShape]) -> (f32, f32) {
+        let text = "一级标题 · Markd Heading 1";
+        let t = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t),
+                _ => None,
+            })
+            .expect("应找到标题预览文字");
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        for row in &t.galley.rows {
+            for g in &row.glyphs {
+                let r = g
+                    .logical_rect()
+                    .translate(row.pos.to_vec2() + t.pos.to_vec2());
+                min_x = min_x.min(r.min.x);
+                max_x = max_x.max(r.max.x);
+            }
+        }
+        (min_x, max_x)
+    }
+
+    for align in [HeadingAlign::Center, HeadingAlign::Right] {
+        let mut cfg = Config::default();
+        cfg.heading_styles[0].align = align;
+        let shapes = render(Page::Heading, &mut cfg);
+        let border = preview_border_rect(&shapes);
+        let (min_x, max_x) = preview_text_bounds(&shapes);
+        assert!(
+            min_x >= border.left() + 10.0 && max_x <= border.right() - 10.0,
+            "{align:?} 预览文字应位于预览框内：text=[{min_x:.1}, {max_x:.1}], panel=[{:.1}, {:.1}]",
+            border.left(),
+            border.right()
+        );
+        let text_center = (min_x + max_x) * 0.5;
+        if align == HeadingAlign::Center {
+            assert!(
+                (text_center - border.center().x).abs() <= 2.0,
+                "居中预览的文字中线应对齐预览框中线：text_center={text_center:.1}, panel_center={:.1}",
+                border.center().x
+            );
+        } else {
+            assert!(
+                (max_x - (border.right() - 15.0)).abs() <= 2.0,
+                "右对齐预览文字右缘应贴内容区右缘：max_x={max_x:.1}, want={:.1}",
+                border.right() - 15.0
+            );
+        }
+    }
+}
+
 /// 切换 H2 标签、点字号 +、重置此级都会写回配置并刷新预览。
 #[test]
 fn heading_page_tabs_stepper_and_reset_update_config() {

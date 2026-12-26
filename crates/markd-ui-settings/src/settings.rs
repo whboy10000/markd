@@ -4662,6 +4662,17 @@ fn paragraph_style_toggle(
     changed
 }
 
+/// `LayoutJob::halign` 非左对齐时，galley 里的字形会相对局部原点向左/右平移
+/// （居中时以 0 为中线、右对齐时以 0 为右缘）。直接用 `painter.galley` 画到
+/// 内容区左边会整段跑出预览框，所以按对齐方式给出真正的绘制原点。
+fn aligned_galley_x(align: HeadingAlign, content_left: f32, content_right: f32) -> f32 {
+    match align {
+        HeadingAlign::Left => content_left,
+        HeadingAlign::Center => (content_left + content_right) * 0.5,
+        HeadingAlign::Right => content_right,
+    }
+}
+
 fn paragraph_preview_galley(
     ui: &egui::Ui,
     text: &str,
@@ -5789,11 +5800,13 @@ impl Settings {
                 egui::StrokeKind::Inside,
             )));
         let content_x = paper_rect.left() + 1.0 + 16.0;
+        let content_right = paper_rect.right() - 1.0 - 16.0;
         let content_y = paper_rect.top() + 1.0 + 12.0;
+        let text_x = aligned_galley_x(style.align, content_x, content_right);
         ui.painter()
-            .galley(egui::pos2(content_x, content_y), g1, paper_ink);
+            .galley(egui::pos2(text_x, content_y), g1, paper_ink);
         ui.painter().galley(
-            egui::pos2(content_x, content_y + g1_h + style.spacing.max(0.0)),
+            egui::pos2(text_x, content_y + g1_h + style.spacing.max(0.0)),
             g2,
             paper_ink,
         );
@@ -6280,8 +6293,9 @@ impl Settings {
                 egui::FontId::proportional(10.5),
                 pal.muted,
             );
+            let text_x = aligned_galley_x(style.align, prect.left() + 15.0, prect.right() - 15.0);
             ui.painter().galley(
-                egui::pos2(prect.left() + 15.0, prect.top() + 12.0 + label_h + 7.0),
+                egui::pos2(text_x, prect.top() + 12.0 + label_h + 7.0),
                 galley,
                 pal.ink,
             );
