@@ -1705,6 +1705,74 @@ fn table_key_event(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Even
     ]
 }
 
+/// 回归：文档里的普通表格处于渲染态时，单击任意单元格应切进表格编辑态并聚焦该格，
+/// 随后输入的文字要写回对应单元格（而不是只画出活动格描边却没有编辑焦点）。
+#[test]
+fn clicking_rendered_table_cell_enters_edit_and_accepts_typing() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new(
+        "段落\n\n| 元素 | 状态 |\n| --- | --- |\n| 主面板 | Empty |",
+        None,
+    );
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let table_idx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, crate::ast::Block::Table { .. }))
+        .expect("文档里应有表格");
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let cell = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("Empty") => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .expect("渲染态应画出单元格文字");
+    for ev in [
+        vec![egui::Event::PointerMoved(cell)],
+        vec![pointer_button(cell, true)],
+        vec![pointer_button(cell, false)],
+    ] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        app.editor.active, table_idx,
+        "单击渲染态表格单元格应激活该表格块"
+    );
+    assert_eq!(
+        app.editor.table_cell.map(|(b, r, c, _)| (b, r, c)),
+        Some((table_idx, 1, 1)),
+        "焦点应落在点击的单元格"
+    );
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("Z".into())],
+    );
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let src = app.doc.source();
+    assert!(
+        src.contains("ZEmpty") || src.contains("EmptyZ"),
+        "单击单元格后输入的文字应写回该格：{src}"
+    );
+    assert!(src.contains("主面板"), "同一行其它单元格不应被破坏：{src}");
+}
+
 /// Ctrl/Cmd+Enter 在表格末尾新增一行，Ctrl/Cmd+Shift+Enter 新增一列。
 #[test]
 fn table_shortcuts_append_row_and_column_at_end() {

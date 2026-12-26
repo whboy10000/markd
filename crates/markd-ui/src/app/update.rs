@@ -743,15 +743,31 @@ impl eframe::App for MarkdApp {
                     self.open_tag_popup_for(block, ordinal, spec.as_deref(), rect, &ctx);
                 }
                 Action::TableCellClick(bi, ri, ci, end) => {
-                    // 渲染态点了表格某个单元格：进入编辑态时直接聚焦那一格，
-                    // 光标按点击位置落到文字开头或末尾。
+                    // 渲染态点了表格某个单元格：单元格热区已经消费了这次点击，
+                    // 外层块的 `resp.clicked()` 往往拿不到，不能指望通用激活逻辑；
+                    // 这里必须把活动块切到该表格，下一帧才会渲染可编辑的单元格
+                    // （共用 TextEdit）并把焦点落到点击的那一格。
+                    self.editor.active = bi.min(self.doc.blocks.len().saturating_sub(1));
+                    self.editor.focus_req = Some(self.editor.active);
+                    self.editor.last_cursor = 0;
+                    self.editor.sel = None;
+                    self.editor.last_sel = None;
+                    self.editor.cross_sel = None;
+                    self.editor.table_sel = None;
+                    self.editor.table_text_sel = None;
                     self.editor.table_focus = Some((ri, ci));
+                    self.editor.table_focus_caret = None;
+                    self.editor.table_focus_range = None;
+                    self.editor.table_focus_select_all = false;
                     self.editor.table_caret_end = end;
+                    self.editor.clicked = true;
+                    self.editor.editor_clicked = true;
                     // 记录最后命中的单元格：表格工具栏的行/列操作以此为基准。
                     ctx.memory_mut(|m| {
                         m.data
                             .insert_temp(egui::Id::unique(("table_cell_ref", bi)), (ri, ci));
                     });
+                    ctx.request_repaint();
                 }
                 Action::TableOp(i, op) => {
                     let origin = self
