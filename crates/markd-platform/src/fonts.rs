@@ -396,6 +396,11 @@ fn register(fonts: &mut egui::FontDefinitions, key: &str, bytes: Vec<u8>) {
 
 /// 构造完整字体定义。抽成纯函数便于测试字体族顺序，不依赖 egui Context。
 fn definitions() -> egui::FontDefinitions {
+    definitions_from_files(&all_font_files())
+}
+
+/// 以给定字体文件清单构造字体定义；测试可传入临时文件模拟「装了 / 没装某字体」。
+fn definitions_from_files(files: &[(usize, PathBuf)]) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     let proportional = egui::FontFamily::Proportional;
     let monospace = egui::FontFamily::Monospace;
@@ -403,9 +408,8 @@ fn definitions() -> egui::FontDefinitions {
     let code_bold_family = egui::FontFamily::Name("markd-code-bold".into());
 
     // ---------------- 正文字体：普惠体 3.0 → 苹方 → 思源黑体 → 微软雅黑 ----------------
-    let files = all_font_files();
     let mut body_keys: Vec<String> = Vec::new();
-    if let Some(bytes) = find_puhuiti_weight(&files, &["55-regular", "regular"]) {
+    if let Some(bytes) = find_puhuiti_weight(files, &["55-regular", "regular"]) {
         register(&mut fonts, "markd_puhuiti", bytes);
         body_keys.push("markd_puhuiti".to_string());
     }
@@ -417,10 +421,32 @@ fn definitions() -> egui::FontDefinitions {
         ),
         ("markd_yahei", &["msyh"][..]),
     ] {
-        if let Some(bytes) = find_font(&files, keys) {
+        if let Some(bytes) = find_font(files, keys) {
             register(&mut fonts, key, bytes);
             body_keys.push(key.to_string());
         }
+    }
+
+    // ---------------- 缺字兜底：系统中文字体 ----------------
+    // 只有前面列出的中文字体都没找到时才加载，省一份几十 MB 的字体内存。
+    // 必须在构造标题组合字族之前注册并加入正文字体链，标题的中文最终兜底才能包含它。
+    if !body_keys.iter().any(|k| {
+        matches!(
+            k.as_str(),
+            "markd_pingfang" | "markd_noto_sans_sc" | "markd_yahei"
+        )
+    }) && let Some(bytes) = find_font(
+        files,
+        &[
+            "hiraginosansgb",
+            "stheiti",
+            "arialunicode",
+            "wqymicrohei",
+            "notosanscjk",
+        ],
+    ) {
+        register(&mut fonts, "cjk_fallback", bytes);
+        body_keys.push("cjk_fallback".to_string());
     }
 
     // ---------------- 代码字体：内置 JetBrains Mono → Fira Code → Consolas → Menlo ----------------
@@ -436,7 +462,7 @@ fn definitions() -> egui::FontDefinitions {
         ("markd_consolas", &["consola"][..]),
         ("markd_menlo", &["menlo"][..]),
     ] {
-        if let Some(bytes) = find_font(&files, keys) {
+        if let Some(bytes) = find_font(files, keys) {
             register(&mut fonts, key, bytes);
             mono_keys.push(key.to_string());
         }
@@ -495,7 +521,7 @@ fn definitions() -> egui::FontDefinitions {
 
     // 正文粗体：普惠体是静态字重，wght 轴无效，单独加载 Bold 文件并注册具名字族。
     let mut bold_list: Vec<String> = Vec::new();
-    if let Some(bytes) = find_puhuiti_weight(&files, &["85-bold", "75-semibold", "bold"]) {
+    if let Some(bytes) = find_puhuiti_weight(files, &["85-bold", "75-semibold", "bold"]) {
         register(&mut fonts, "markd_puhuiti_bold", bytes);
         bold_list.push("markd_puhuiti_bold".to_string());
     }
@@ -541,7 +567,7 @@ fn definitions() -> egui::FontDefinitions {
             ][..],
         ),
     ] {
-        if let Some(bytes) = find_font(&files, keys) {
+        if let Some(bytes) = find_font(files, keys) {
             register(&mut fonts, key, bytes);
             cjk_heading_key.insert(slug, key.to_string());
         }
@@ -562,9 +588,20 @@ fn definitions() -> egui::FontDefinitions {
             &["helveticaneue", "helvetica"][..],
         ),
     ] {
-        if let Some(bytes) = find_font(&files, keys) {
+        if let Some(bytes) = find_font(files, keys) {
             register(&mut fonts, key, bytes);
             latin_heading_key.insert(slug, key.to_string());
+        }
+    }
+    // 行业最通用的系统英文字体，作为所选英文字体（及 Arial）都缺字时的最终兜底。
+    for (key, keys) in [
+        ("markd_fallback_segoe", &["segoeui"][..]),
+        ("markd_fallback_dejavu", &["dejavusans"][..]),
+        ("markd_fallback_liberation", &["liberationsans"][..]),
+    ] {
+        if let Some(bytes) = find_font(files, keys) {
+            register(&mut fonts, key, bytes);
+            latin_heading_key.insert(key, key.to_string());
         }
     }
     let bold_fallback = fonts
@@ -572,28 +609,118 @@ fn definitions() -> egui::FontDefinitions {
         .get(&bold_family)
         .cloned()
         .unwrap_or_else(|| prop_list.clone());
+    // 各平台行业最通用的系统字体（只取本机实际存在的）：
+    // - 英文：Arial → Helvetica Neue → Segoe UI → DejaVu Sans → Liberation Sans；
+    // - 中文：苹方 → 思源黑体 / Noto Sans CJK → 微软雅黑 → 系统中文兜底。
+    let mut common_latin_keys: Vec<String> = Vec::new();
+    for slug in [
+        "arial",
+        "helv",
+        "markd_fallback_segoe",
+        "markd_fallback_dejavu",
+        "markd_fallback_liberation",
+    ] {
+        if let Some(key) = latin_heading_key.get(slug)
+            && !common_latin_keys.iter().any(|k| k == key)
+        {
+            common_latin_keys.push(key.clone());
+        }
+    }
+    let mut common_cjk_keys: Vec<String> = Vec::new();
+    for key in [
+        "markd_pingfang",
+        "markd_noto_sans_sc",
+        "markd_yahei",
+        "cjk_fallback",
+    ] {
+        if fonts.font_data.contains_key(key) && !common_cjk_keys.iter().any(|k| k == key) {
+            common_cjk_keys.push(key.to_string());
+        }
+    }
+    // 「阿里巴巴普惠体」作为标题中/英文字体时的字体键：粗体优先用 Bold 文件，
+    // 找不到 Bold 时退回 Regular，避免粗体标题把回退链跳过去。
+    let ali_regular_key = fonts
+        .font_data
+        .contains_key("markd_puhuiti")
+        .then(|| "markd_puhuiti".to_string());
+    let ali_bold_key = fonts
+        .font_data
+        .contains_key("markd_puhuiti_bold")
+        .then(|| "markd_puhuiti_bold".to_string())
+        .or_else(|| ali_regular_key.clone());
+    let song_key = cjk_heading_key.get("song").cloned();
+    let push_unique = |list: &mut Vec<String>, key: &str| {
+        if !list.iter().any(|k| k == key) {
+            list.push(key.to_string());
+        }
+    };
     for cjk in ["ali", "pf", "song", "kai", "shserif"] {
         for latin in ["ali", "georgia", "times", "arial", "helv", "mono"] {
             for bold in [false, true] {
                 let mut list: Vec<String> = Vec::new();
+                let ali_key = if bold {
+                    &ali_bold_key
+                } else {
+                    &ali_regular_key
+                };
                 if latin == "mono" {
-                    list.extend(mono_list.iter().cloned());
-                    // 等宽英文字体在前，中文字体紧跟着补上。
-                    if let Some(k) = cjk_heading_key.get(cjk) {
-                        list.insert(1.min(list.len()), k.clone());
+                    // 等宽英文在前，中文按「所选中文字体 → 宋体 → 通用系统中文字体」补齐。
+                    for key in &mono_keys {
+                        push_unique(&mut list, key);
                     }
                 } else {
-                    if let Some(k) = latin_heading_key.get(latin) {
-                        list.push(k.clone());
-                    }
-                    if let Some(k) = cjk_heading_key.get(cjk) {
-                        list.push(k.clone());
-                    }
-                    let fallback = if bold { &bold_fallback } else { &prop_list };
-                    for k in fallback {
-                        if !list.contains(k) {
-                            list.push(k.clone());
+                    // 1) 所选英文字体。
+                    match latin {
+                        "ali" => {
+                            if let Some(key) = ali_key {
+                                push_unique(&mut list, key);
+                            }
                         }
+                        "georgia" | "times" | "arial" | "helv" => {
+                            if let Some(key) = latin_heading_key.get(latin) {
+                                push_unique(&mut list, key);
+                            }
+                        }
+                        _ => {}
+                    }
+                    // 2) 英文字体回退：Times New Roman 之后紧跟 Arial；
+                    //    随后落到各平台最常见的系统英文字体。
+                    for key in &common_latin_keys {
+                        push_unique(&mut list, key);
+                    }
+                }
+                // 3) 所选中文字体。
+                match cjk {
+                    "ali" => {
+                        if let Some(key) = ali_key {
+                            push_unique(&mut list, key);
+                        }
+                    }
+                    "pf" | "song" | "kai" | "shserif" => {
+                        if let Some(key) = cjk_heading_key.get(cjk) {
+                            push_unique(&mut list, key);
+                        }
+                    }
+                    _ => {}
+                }
+                // 4) 普惠体缺失（或所选其他中文字体缺失）时先退回宋体，
+                //    再落到各平台最常见的系统中文黑体（苹方 / Noto / 微软雅黑 / 系统兜底）。
+                if cjk == "ali"
+                    && let Some(key) = &song_key
+                {
+                    push_unique(&mut list, key);
+                }
+                for key in &common_cjk_keys {
+                    push_unique(&mut list, key);
+                }
+                // 5) 正文字体链与 egui 内置字体作为最终兜底，保证任何机器都不缺字。
+                let fallback = if bold { &bold_fallback } else { &prop_list };
+                for key in fallback {
+                    push_unique(&mut list, key);
+                }
+                if latin == "mono" {
+                    for key in &mono_list {
+                        push_unique(&mut list, key);
                     }
                 }
                 if list.is_empty() {
@@ -637,37 +764,6 @@ fn definitions() -> egui::FontDefinitions {
         .families
         .insert(code_bold_family.clone(), code_bold_list);
 
-    // ---------------- 缺字兜底：系统中文字体 ----------------
-    // 只有前面列出的中文字体都没找到时才加载，省一份几十 MB 的字体内存。
-    if !body_keys.iter().any(|k| {
-        matches!(
-            k.as_str(),
-            "markd_pingfang" | "markd_noto_sans_sc" | "markd_yahei"
-        )
-    }) && let Some(bytes) = find_font(
-        &files,
-        &[
-            "hiraginosansgb",
-            "stheiti",
-            "arialunicode",
-            "wqymicrohei",
-            "notosanscjk",
-        ],
-    ) {
-        register(&mut fonts, "cjk_fallback", bytes);
-        for family in [
-            proportional.clone(),
-            monospace.clone(),
-            bold_family.clone(),
-            code_bold_family.clone(),
-        ] {
-            let list = fonts.families.entry(family).or_default();
-            if !list.iter().any(|f| f == "cjk_fallback") {
-                list.push("cjk_fallback".to_string());
-            }
-        }
-    }
-
     // ---------------- 思维导图可选字体：免费商用字体优先 ----------------
     // 系统里没装也注册空壳字族，回退到正文字体，避免切换字体时出现缺字。
     let proportional_fallback = fonts
@@ -678,7 +774,7 @@ fn definitions() -> egui::FontDefinitions {
     for (family, keys) in MIND_FONT_FAMILIES {
         let key = format!("mindface_{}", family.trim_start_matches("markd-mm-"));
         let mut list: Vec<String> = Vec::new();
-        if let Some(bytes) = find_font(&files, keys) {
+        if let Some(bytes) = find_font(files, keys) {
             register(&mut fonts, &key, bytes);
             list.push(key);
         }
@@ -768,6 +864,109 @@ mod tests {
         }
         // 未列出的装饰字体一律视为未安装。
         assert!(!font_available("优设标题圆"));
+    }
+
+    /// 标题默认组合字族的回退顺序：
+    /// 中文 普惠体 → 宋体 → 系统通用中文字体；英文 Times New Roman → Arial → 系统通用英文字体；
+    /// 最后仍有正文字体链与 egui 内置字体兜底。
+    #[test]
+    fn heading_family_falls_back_from_puhuiti_song_times_arial_to_system_fonts() {
+        fn fake_files(tag: &str, names: &[&str]) -> (PathBuf, Vec<(usize, PathBuf)>) {
+            let dir = std::env::temp_dir().join(format!(
+                "markd_heading_fonts_{}_{}_{}",
+                tag,
+                std::process::id(),
+                std::thread::current().name().unwrap_or("t")
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let files = names
+                .iter()
+                .map(|n| {
+                    let path = dir.join(n);
+                    std::fs::write(&path, b"fake-font").unwrap();
+                    (0usize, path)
+                })
+                .collect();
+            (dir, files)
+        }
+        fn family(defs: &egui::FontDefinitions, name: &str) -> Vec<String> {
+            defs.families
+                .get(&egui::FontFamily::Name(name.into()))
+                .cloned()
+                .unwrap_or_else(|| panic!("缺少标题字族 {name}"))
+        }
+        fn pos(list: &[String], key: &str) -> usize {
+            list.iter()
+                .position(|k| k == key)
+                .unwrap_or_else(|| panic!("字族里缺少回退项 {key}：{list:?}"))
+        }
+
+        // 1) 普惠体和 Times 都没装：中文先退宋体，英文先退 Arial。
+        let (dir, files) = fake_files(
+            "missing_primary",
+            &[
+                "Songti.ttc",
+                "Arial.ttf",
+                "PingFang.ttc",
+                "HelveticaNeue.ttc",
+            ],
+        );
+        let defs = definitions_from_files(&files);
+        let list = family(&defs, "markd-hb-ali-times");
+        assert!(!list.iter().any(|k| k == "markd_heading_times"));
+        assert!(!list.iter().any(|k| k == "markd_puhuiti_bold"));
+        let arial = pos(&list, "markd_heading_arial");
+        let song = pos(&list, "markd_heading_song");
+        let pingfang = pos(&list, "markd_pingfang");
+        assert!(arial < song && song < pingfang, "回退顺序不对：{list:?}");
+        let _ = std::fs::remove_dir_all(dir);
+
+        // 2) 全装：英文 Times → Arial → 系统英文字体；中文普惠体 → 宋体 → 系统中文字体。
+        let (dir, files) = fake_files(
+            "all_present",
+            &[
+                "AlibabaPuHuiTi-3-55-Regular.ttf",
+                "AlibabaPuHuiTi-3-85-Bold.ttf",
+                "Songti.ttc",
+                "Times New Roman.ttf",
+                "Arial.ttf",
+                "PingFang.ttc",
+                "HelveticaNeue.ttc",
+            ],
+        );
+        let defs = definitions_from_files(&files);
+        let list = family(&defs, "markd-hb-ali-times");
+        let times = pos(&list, "markd_heading_times");
+        let arial = pos(&list, "markd_heading_arial");
+        let helv = pos(&list, "markd_heading_helv");
+        let puhuiti = pos(&list, "markd_puhuiti_bold");
+        let song = pos(&list, "markd_heading_song");
+        let pingfang = pos(&list, "markd_pingfang");
+        assert!(
+            times < arial && arial < helv && helv < puhuiti && puhuiti < song && song < pingfang,
+            "完整回退链顺序不对：{list:?}"
+        );
+        let regular = family(&defs, "markd-hr-ali-times");
+        assert!(regular.iter().any(|k| k == "markd_puhuiti"));
+        assert!(!regular.iter().any(|k| k == "markd_puhuiti_bold"));
+        let _ = std::fs::remove_dir_all(dir);
+
+        // 3) 连宋体/Arial 也没有：落到各平台最常见的系统字体，最后还有 egui 内置兜底。
+        let (dir, files) = fake_files("only_common", &["PingFang.ttc", "HelveticaNeue.ttc"]);
+        let defs = definitions_from_files(&files);
+        let list = family(&defs, "markd-hb-ali-times");
+        let helv = pos(&list, "markd_heading_helv");
+        let pingfang = pos(&list, "markd_pingfang");
+        assert!(helv < pingfang, "系统英文字体应在系统中文字体前：{list:?}");
+        // 即使只跑 markd-platform 单包测试（可能未启用 egui 内置默认字体），
+        // 组合字族也绝不能为空，末尾至少还有 emoji / 图标兜底项。
+        assert!(
+            list.iter()
+                .any(|k| k == "Ubuntu-Light" || k == "egui-icons" || k == "markd_emoji_color"),
+            "最后应保留最终兜底字体项：{list:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// 普惠体查找必须锁定 3.0：同时装了 2.0 时不能按字母序误选旧版。

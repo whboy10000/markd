@@ -788,11 +788,13 @@ impl Config {
         if let Ok(c) = serde_json::from_str::<Config>(&text) {
             return c
                 .migrate_legacy_paragraph_defaults()
-                .migrate_legacy_heading_line_heights();
+                .migrate_legacy_heading_line_heights()
+                .migrate_legacy_heading_fonts();
         }
         Self::load_lenient(&text)
             .migrate_legacy_paragraph_defaults()
             .migrate_legacy_heading_line_heights()
+            .migrate_legacy_heading_fonts()
     }
 
     /// 旧版本会把整份段落样式写进 config.json。段落行高/段距默认值从
@@ -828,6 +830,29 @@ impl Config {
             let mut legacy = fresh[i].clone();
             legacy.lh = 1.85;
             if self.heading_styles[i] == legacy {
+                self.heading_styles[i] = fresh[i].clone();
+            }
+        }
+        self
+    }
+
+    /// 旧版 H1–H6 默认英文字体也是「阿里巴巴普惠体」，现在默认改为
+    /// Times New Roman（缺失时由字体族回退 Arial → 系统通用英文字体）。
+    /// 只有整项仍是旧默认值的标题才升级，用户自己改过字体/字号/对齐等的保持不动。
+    fn migrate_legacy_heading_fonts(mut self) -> Self {
+        let fresh = default_heading_styles();
+        for i in 0..6 {
+            let mut legacy = fresh[i].clone();
+            legacy.latin = "阿里巴巴普惠体".to_string();
+            let mut legacy_lh85 = None;
+            if i >= 4 {
+                let mut old = legacy.clone();
+                old.lh = 1.85;
+                legacy_lh85 = Some(old);
+            }
+            if self.heading_styles[i] == legacy
+                || legacy_lh85.as_ref() == Some(&self.heading_styles[i])
+            {
                 self.heading_styles[i] = fresh[i].clone();
             }
         }
@@ -1359,6 +1384,36 @@ mod tests {
         assert!((kept.heading_styles[4].size - 15.0).abs() < 0.001);
         assert!((kept.heading_styles[4].lh - 1.85).abs() < 0.001);
         assert!((kept.heading_styles[5].lh - fresh[5].lh).abs() < 0.001);
+    }
+
+    #[test]
+    fn legacy_heading_latin_font_migrates_but_custom_values_stay() {
+        let fresh = default_heading_styles();
+        // 上一版所有级别默认英文都是普惠体；即使 H5/H6 行高还停留在旧 1.85 也应迁移。
+        let mut old = Config::default();
+        for st in &mut old.heading_styles {
+            st.latin = "阿里巴巴普惠体".to_string();
+        }
+        old.heading_styles[4].lh = 1.85;
+        old.heading_styles[5].lh = 1.85;
+        let migrated = old
+            .migrate_legacy_heading_line_heights()
+            .migrate_legacy_heading_fonts();
+        for (i, st) in migrated.heading_styles.iter().enumerate() {
+            assert_eq!(st.latin, "Times New Roman", "H{} 应迁移到默认英文", i + 1);
+            assert_eq!(st.cjk, "阿里巴巴普惠体", "H{} 默认中文不变", i + 1);
+        }
+
+        // 用户手动改过某级英文（如换回普惠体以外的字体）或中文，整项不动。
+        let mut custom = Config::default();
+        custom.heading_styles[0].latin = "阿里巴巴普惠体".to_string();
+        custom.heading_styles[0].size = 30.0;
+        custom.heading_styles[1].latin = "阿里巴巴普惠体".to_string();
+        custom.heading_styles[1].cjk = "宋体".to_string();
+        let kept = custom.migrate_legacy_heading_fonts();
+        assert_eq!(kept.heading_styles[0].latin, "阿里巴巴普惠体");
+        assert_eq!(kept.heading_styles[1].cjk, "宋体");
+        assert_eq!(kept.heading_styles[2].latin, fresh[2].latin);
     }
 
     #[test]

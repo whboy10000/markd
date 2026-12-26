@@ -146,8 +146,10 @@ impl HeadingStyle {
 pub fn default_heading_styles() -> [HeadingStyle; 6] {
     let mk = |size: f32, lh: f32| HeadingStyle {
         size,
+        // 标题默认：中文普惠体、英文 Times New Roman；缺失时由字体组合族
+        // 按 宋体 / Arial → 各平台通用系统字体 的顺序逐级回退。
         cjk: "阿里巴巴普惠体".to_string(),
-        latin: "阿里巴巴普惠体".to_string(),
+        latin: "Times New Roman".to_string(),
         bold: true,
         underline: false,
         align: HeadingAlign::Left,
@@ -1052,6 +1054,21 @@ mod override_tests {
             (theme.blank_edit_height() - p.size * p.lh).abs() < 0.01,
             "空行编辑高度应跟随收紧后的段落行高"
         );
+    }
+
+    /// 一至六级标题默认中文用普惠体、英文用 Times New Roman。
+    #[test]
+    fn heading_defaults_use_puhuiti_and_times_new_roman() {
+        for (i, st) in default_heading_styles().iter().enumerate() {
+            assert_eq!(st.cjk, "阿里巴巴普惠体", "H{} 默认中文字体", i + 1);
+            assert_eq!(st.latin, "Times New Roman", "H{} 默认英文字体", i + 1);
+            assert_eq!(
+                heading_family_name(&st.cjk, &st.latin, st.bold),
+                "markd-hb-ali-times",
+                "H{} 默认字族名",
+                i + 1
+            );
+        }
     }
 
     #[test]
