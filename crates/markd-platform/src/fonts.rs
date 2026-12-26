@@ -969,6 +969,86 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// 未安装普惠体时，全部 60 个标题组合字族都必须带上系统中文回退，
+    /// 否则普通段落（`markd-hr-ali-ali`）里的中文会整段变成缺字方框。
+    #[test]
+    fn all_heading_families_keep_cjk_fallback_without_puhuiti() {
+        let dir = std::env::temp_dir().join(format!(
+            "markd_heading_fonts_no_ali_{}_{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("t")
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let files: Vec<(usize, PathBuf)> = ["Songti.ttc", "PingFang.ttc", "HelveticaNeue.ttc"]
+            .iter()
+            .map(|n| {
+                let path = dir.join(n);
+                std::fs::write(&path, b"fake-font").unwrap();
+                (0usize, path)
+            })
+            .collect();
+        let defs = definitions_from_files(&files);
+        assert!(!defs.font_data.contains_key("markd_puhuiti"));
+
+        let mut checked = 0;
+        for (family, list) in &defs.families {
+            let egui::FontFamily::Name(name) = family else {
+                continue;
+            };
+            if !name.starts_with("markd-h") {
+                continue;
+            }
+            checked += 1;
+            assert!(
+                list.iter()
+                    .any(|k| k == "markd_pingfang" || k == "cjk_fallback"),
+                "{name} 缺少系统中文回退：{list:?}"
+            );
+        }
+        assert_eq!(checked, 60, "应覆盖 5 中文字体 × 6 英文字体 × 2 字重");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 真实字体环境下，每个标题组合字族都能覆盖常用中文与拉丁字符。
+    /// 机器上没有任何中文字体时跳过（CI 精简容器），有中文字体则必须全部可用。
+    #[test]
+    fn heading_families_render_common_chinese_with_real_fonts() {
+        let defs = definitions();
+        let has_cjk = [
+            "markd_puhuiti",
+            "markd_pingfang",
+            "markd_noto_sans_sc",
+            "markd_yahei",
+            "cjk_fallback",
+        ]
+        .iter()
+        .any(|k| defs.font_data.contains_key(*k));
+        if !has_cjk {
+            return;
+        }
+        let names: Vec<String> = defs
+            .families
+            .keys()
+            .filter_map(|f| match f {
+                egui::FontFamily::Name(n) if n.starts_with("markd-h") => Some(n.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names.len(), 60);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(defs);
+        let mut out = ctx.run_ui(Default::default(), |_| {});
+        out.textures_delta.clear();
+        for name in names {
+            let id = egui::FontId::new(15.5, egui::FontFamily::Name(name.clone().into()));
+            let ok = ctx.fonts_mut(|f| {
+                f.has_glyphs(&id, "结实的垃圾袋理解啊 hklasjhdklsajdlk 你好中文，。")
+            });
+            assert!(ok, "{name} 缺字，中文/拉丁字符未全部命中字形");
+        }
+    }
+
     /// 普惠体查找必须锁定 3.0：同时装了 2.0 时不能按字母序误选旧版。
     #[test]
     fn puhuiti_lookup_only_accepts_version_3() {
