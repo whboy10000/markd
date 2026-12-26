@@ -62,7 +62,7 @@ fn code_workbench_corner_lang_button_reveals_and_searches() {
     app.config.code_show_line_numbers = false;
     app.config.code_recent_langs = vec!["python".into(), "javascript".into(), "rust".into()];
     app.doc = Document::new(
-        "段落\n\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```",
+        "段落\n\n```rust\nfn main() {\n    println!(\"hi\");\n    println!(\"bye\");\n}\n```",
         None,
     );
     app.home = false;
@@ -299,10 +299,10 @@ fn code_workbench_toolbar_hides_to_mini_cluster() {
     );
 }
 
-/// 单行代码时右上角操作盒与语言按钮并排同一行；写第二行后语言按钮平滑下移到
-/// 右下角，而操作盒保持原位不动。
+/// 一至三行代码时右上角操作盒与语言按钮并排同一行；写到第四行后语言按钮才
+/// 平滑转移到右下角，而操作盒保持贴齐内层右上边框不动。
 #[test]
-fn code_single_line_buttons_share_row_then_lang_slides_down() {
+fn code_three_lines_share_row_then_fourth_moves_lang_down() {
     let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _cfg = ConfigGuard::new();
     let ctx = egui::Context::default();
@@ -365,8 +365,43 @@ fn code_single_line_buttons_share_row_then_lang_slides_down() {
         "单行代码右上角热区应同时显示语言按钮"
     );
 
-    // 写入第二行：语言按钮向下移动到右下角；操作盒仍留在第一行右上角。
-    app.doc.edit_block(2, "```rust\nfn main() {\n}\n```");
+    // 写到三行：仍然保持操作盒 + 语言按钮同一行。
+    app.doc
+        .edit_block(2, "```rust\nfn main() {\n    work();\n}\n```");
+    for _ in 0..24 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    crate::render::CODE_ACT_TRACE.lock().unwrap().clear();
+    crate::render::CODE_LANG_TRACE.lock().unwrap().clear();
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let act_three = crate::render::CODE_ACT_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.2 == me)
+        .map(|e| e.0)
+        .expect("三行代码块应继续记录操作盒矩形");
+    let lang_three = crate::render::CODE_LANG_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.3 == me)
+        .map(|e| e.0)
+        .expect("三行代码块应继续记录同排语言按钮矩形");
+    assert!(
+        (lang_three.center().y - act_three.center().y).abs() <= 4.0,
+        "三行代码时语言按钮仍应与操作盒同一行：lang={lang_three:?} act={act_three:?}"
+    );
+    assert!(
+        lang_three.right() < act_three.left(),
+        "三行代码时语言按钮仍应在操作盒左侧：lang={lang_three:?} act={act_three:?}"
+    );
+
+    // 写到第四行（超过三行）：语言按钮才平滑转移到右下角；操作盒仍留在右上角。
+    app.doc
+        .edit_block(2, "```rust\nfn main() {\n    work();\n    more();\n}\n```");
     for _ in 0..24 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
@@ -390,13 +425,13 @@ fn code_single_line_buttons_share_row_then_lang_slides_down() {
         .map(|e| e.0)
         .expect("代码块应记录右下角语言按钮矩形");
     assert!(
-        lang_after.center().y > lang_row.center().y + 8.0,
-        "写第二行后语言按钮应下移：before={lang_row:?} after={lang_after:?}"
+        lang_after.center().y > lang_three.center().y + 8.0,
+        "写第四行后语言按钮应下移：before={lang_three:?} after={lang_after:?}"
     );
     assert!(
         (act_after.top() - act_box.top()).abs() <= 1.0
             && (act_after.right() - act_box.right()).abs() <= 1.0,
-        "写第二行后操作盒应保持第一行右上角不动：before={act_box:?} after={act_after:?}"
+        "写第四行后操作盒应保持右上角不动：before={act_box:?} after={act_after:?}"
     );
 }
 
