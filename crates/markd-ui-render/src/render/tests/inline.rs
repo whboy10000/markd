@@ -634,29 +634,50 @@ fn inline_code_pills_match_scheme_b_and_c() {
     }
 }
 
-/// 高亮 `==文字==` 与删除线同口径：光标落在内部时露出这一对 `==`（部分源码模式），
-/// 让用户看得见标记落点；露出的标记本身不带高亮底色，否则看着像多涂了两个等号。
+/// 高亮 `==文字==` 与加粗 / 删除线同口径：只有光标落在 `==` 之后、正文首字
+/// 之前的那个插入点才露出一对 `==`（部分源码模式）；点在正文内部任意位置都
+/// 保持富文本显示。露出的标记本身不带高亮底色，否则看着像多涂了两个等号。
 #[test]
-fn inline_job_reveals_highlight_markers_inside_span() {
+fn inline_job_reveals_highlight_markers_only_before_first_char() {
     let theme = Theme::get(ThemeKind::Light);
-    // "==高=="：0/1 是开标记，2 是「高」，3/4 是闭标记。
+    // "==高=="：0/1 是开标记，2 是「高」，3/4 是闭标记，插入点 2 在正文首字前。
     let src = "==高==";
-    for cursor in [1, 2, 3] {
-        let job = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(cursor), None);
+    let job = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(2), None);
+    let first = job.sections.first().expect("应有排版段");
+    let last = job.sections.last().expect("应有排版段");
+    assert!(
+        first.format.font_id.size >= 15.0 && last.format.font_id.size >= 15.0,
+        "cursor=2 时 == 应显现，实际 {job:?}"
+    );
+    for f in [&first.format, &last.format] {
+        assert_eq!(
+            f.background,
+            egui::Color32::TRANSPARENT,
+            "露出的 == 不应带高亮底色"
+        );
+    }
+    // 正文始终高亮。
+    let body = job
+        .sections
+        .iter()
+        .find(|s| s.byte_range.start.0 <= 2 && s.byte_range.end.0 > 2)
+        .expect("应有正文段");
+    assert_ne!(
+        body.format.background,
+        egui::Color32::TRANSPARENT,
+        "正文应保持高亮底色"
+    );
+
+    // 光标在正文内部（3）、正文首字之后 / 标记之前 / 开标记之前 / 闭标记之后
+    // 或没有光标 → 标记隐藏，正文仍高亮。
+    for cursor in [None, Some(0), Some(1), Some(3), Some(4), Some(5)] {
+        let job = inline_job(src, &theme, 16.0, theme.text, 400.0, cursor, None);
         let first = job.sections.first().expect("应有排版段");
         let last = job.sections.last().expect("应有排版段");
         assert!(
-            first.format.font_id.size >= 15.0 && last.format.font_id.size >= 15.0,
-            "cursor={cursor} 时 == 应显现，实际 {job:?}"
+            first.format.font_id.size < 1.0 && last.format.font_id.size < 1.0,
+            "cursor={cursor:?} 时 == 应隐藏，实际 {job:?}"
         );
-        for f in [&first.format, &last.format] {
-            assert_eq!(
-                f.background,
-                egui::Color32::TRANSPARENT,
-                "cursor={cursor} 时露出的 == 不应带高亮底色"
-            );
-        }
-        // 正文仍然是高亮。
         let body = job
             .sections
             .iter()
@@ -665,18 +686,7 @@ fn inline_job_reveals_highlight_markers_inside_span() {
         assert_ne!(
             body.format.background,
             egui::Color32::TRANSPARENT,
-            "cursor={cursor} 时正文应保持高亮底色"
-        );
-    }
-
-    // 光标在 span 之外（开标记之前 / 闭标记之后）→ 仍隐藏。
-    for cursor in [0, 4, 5] {
-        let job = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(cursor), None);
-        let first = job.sections.first().expect("应有排版段");
-        let last = job.sections.last().expect("应有排版段");
-        assert!(
-            first.format.font_id.size < 1.0 && last.format.font_id.size < 1.0,
-            "cursor={cursor} 时 == 应隐藏，实际 {job:?}"
+            "cursor={cursor:?} 时正文应保持高亮底色"
         );
     }
 }
@@ -1329,6 +1339,145 @@ fn inline_job_renders_superscript_and_subscript_valign() {
     });
     assert!(sup.is_some(), "上标应缩小并贴行顶");
     assert!(sub.is_some(), "下标应缩小并贴行底");
+}
+
+/// 编辑态 `<sup>` / `<sub>`：与加粗同一口径，只有光标在正文首字前一个插入点
+/// 才露出正常字号的标签，点在正文内部或尾部都隐藏。
+#[test]
+fn inline_job_reveals_sup_sub_tags_only_before_first_char() {
+    let theme = Theme::get(ThemeKind::Light);
+    // "x<sup>2</sup>"：开标签在 1..6，正文「2」在 6，插入点 6 在首字前。
+    let src = "x<sup>2</sup>";
+    let hidden = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(7), None);
+    assert!(
+        hidden.sections.iter().all(|s| {
+            let text = &hidden.text[s.byte_range.start.0..s.byte_range.end.0];
+            !(text.contains("<sup>") || text.contains("</sup>")) || s.format.font_id.size < 1.0
+        }),
+        "光标在正文内部时 sup 标签应隐藏：{hidden:?}"
+    );
+    let revealed = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(6), None);
+    let open = revealed
+        .sections
+        .iter()
+        .find(|s| revealed.text[s.byte_range.start.0..s.byte_range.end.0].contains("<sup>"))
+        .expect("应有开标签段");
+    let close = revealed
+        .sections
+        .iter()
+        .find(|s| revealed.text[s.byte_range.start.0..s.byte_range.end.0].contains("</sup>"))
+        .expect("应有闭标签段");
+    assert!(
+        open.format.font_id.size >= 15.0 && open.format.valign == egui::Align::BOTTOM,
+        "开标签应按正常字号显示，不跟着变成上标：{:?}",
+        open.format
+    );
+    assert!(
+        close.format.font_id.size >= 15.0 && close.format.valign == egui::Align::BOTTOM,
+        "闭标签应按正常字号显示：{:?}",
+        close.format
+    );
+
+    // 下标同理：`x<sub>1</sub>` 的正文首字插入点也是开标签之后。
+    let src = "x<sub>1</sub>";
+    let hidden = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(7), None);
+    assert!(
+        hidden.sections.iter().all(|s| {
+            let text = &hidden.text[s.byte_range.start.0..s.byte_range.end.0];
+            !(text.contains("<sub>") || text.contains("</sub>")) || s.format.font_id.size < 1.0
+        }),
+        "光标在正文内部时 sub 标签应隐藏：{hidden:?}"
+    );
+    let revealed = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(6), None);
+    let open = revealed
+        .sections
+        .iter()
+        .find(|s| revealed.text[s.byte_range.start.0..s.byte_range.end.0].contains("<sub>"))
+        .expect("应有开标签段");
+    assert!(
+        open.format.font_id.size >= 15.0 && open.format.valign == egui::Align::BOTTOM,
+        "sub 开标签应按正常字号显示：{:?}",
+        open.format
+    );
+}
+
+/// 表格编辑态的行内排版：`<span style=…>` 字体颜色 / 高亮底色标签隐藏成
+/// 富文本，只有光标在正文首字前一个插入点才露出；正文内部点击不展开。
+#[test]
+fn table_inline_job_hides_color_and_background_spans_until_before_first_char() {
+    let theme = Theme::get(ThemeKind::Light);
+    let src = "<span style=\"color:#ff0000\">红字</span>";
+    let open_len = "<span style=\"color:#ff0000\">".chars().count();
+    let inside = open_len + 1;
+    let hidden = inline_job_for_table(src, &theme, 16.0, theme.text, 400.0, Some(inside), None);
+    assert!(
+        hidden.sections.iter().all(|s| {
+            let text = &hidden.text[s.byte_range.start.0..s.byte_range.end.0];
+            !(text.contains("<span") || text.contains("</span>")) || s.format.font_id.size < 1.0
+        }),
+        "光标点在彩色正文内部时 span 标签应隐藏：{hidden:?}"
+    );
+    let body = hidden
+        .sections
+        .iter()
+        .find(|s| hidden.text[s.byte_range.start.0..s.byte_range.end.0].contains("红字"))
+        .expect("正文段");
+    assert_eq!(
+        body.format.color,
+        egui::Color32::from_rgb(0xff, 0, 0),
+        "正文应显示为 span 指定的前景色"
+    );
+    assert_eq!(
+        body.format.font_id.size, 16.0,
+        "正文不能因为隐藏 span 而改变字号"
+    );
+
+    let revealed = inline_job_for_table(src, &theme, 16.0, theme.text, 400.0, Some(open_len), None);
+    let open = revealed
+        .sections
+        .iter()
+        .find(|s| revealed.text[s.byte_range.start.0..s.byte_range.end.0].contains("<span"))
+        .expect("应有开标签段");
+    let close = revealed
+        .sections
+        .iter()
+        .find(|s| revealed.text[s.byte_range.start.0..s.byte_range.end.0].contains("</span>"))
+        .expect("应有闭标签段");
+    assert!(
+        open.format.font_id.size >= 15.0 && close.format.font_id.size >= 15.0,
+        "光标在正文首字前时 span 标签应露出"
+    );
+    // 露出的标签本身按外层默认色显示，不带红色。
+    assert_eq!(
+        open.format.color, theme.text,
+        "露出的开标签不应跟着变成红色"
+    );
+
+    let bg_src = "<span style=\"background:#203040\">深底</span>";
+    let bg = inline_job_for_table(bg_src, &theme, 16.0, theme.text, 400.0, None, None);
+    let body = bg
+        .sections
+        .iter()
+        .find(|s| bg.text[s.byte_range.start.0..s.byte_range.end.0].contains("深底"))
+        .expect("背景色正文段");
+    assert_eq!(
+        body.format.background,
+        egui::Color32::from_rgb(0x20, 0x30, 0x40),
+        "正文应带 span 背景色"
+    );
+    assert!(
+        body.format.color.r() > 220 && body.format.color.g() > 220,
+        "深色背景上文字应自动切近白：{:?}",
+        body.format.color
+    );
+
+    // 主编辑区仍保留 `<span>` 标签可见（方便直接改 style），不受表格模式影响。
+    let main_edit = inline_job(src, &theme, 16.0, theme.text, 400.0, Some(inside), None);
+    let visible_open = main_edit.sections.iter().any(|s| {
+        main_edit.text[s.byte_range.start.0..s.byte_range.end.0].contains("<span style=")
+            && s.format.font_id.size >= 15.0
+    });
+    assert!(visible_open, "主编辑区不应隐藏 span 标签");
 }
 
 /// 回归：链接下划线不再用 epaint 内置画法（会落到整行行框底部，正文行高

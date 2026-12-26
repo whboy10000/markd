@@ -436,6 +436,74 @@ pub fn build_layout_with_math(
     job
 }
 
+/// `<span ...>` 开标签在 `i` 处的字符长度（大小写不敏感；最多向后找 160 个字符的 `>`）。
+fn span_open_tag_at(chars: &[char], i: usize) -> Option<usize> {
+    if chars.get(i) != Some(&'<') || i + 5 >= chars.len() {
+        return None;
+    }
+    let name = ['s', 'p', 'a', 'n'];
+    for (k, want) in name.iter().enumerate() {
+        if chars[i + 1 + k].to_ascii_lowercase() != *want {
+            return None;
+        }
+    }
+    let after = chars[i + 5];
+    if !(after == '>' || after == '/' || after.is_whitespace()) {
+        return None;
+    }
+    let limit = (i + 160).min(chars.len());
+    let gt = (i + 5..limit).find(|&k| chars[k] == '>')?;
+    Some(gt + 1 - i)
+}
+
+/// `</span>` 闭标签在 `i` 处的字符长度（大小写不敏感）。
+fn span_close_tag_at(chars: &[char], i: usize) -> Option<usize> {
+    let want = ['<', '/', 's', 'p', 'a', 'n', '>'];
+    if i + want.len() > chars.len() {
+        return None;
+    }
+    let ok = chars[i..i + want.len()]
+        .iter()
+        .zip(want.iter())
+        .all(|(a, b)| a.to_ascii_lowercase() == *b);
+    ok.then_some(want.len())
+}
+
+/// 成对的 `<span ...>…</span>` 在缓冲区里的位置。
+#[derive(Clone, Copy)]
+struct HtmlSpanPair {
+    open: usize,
+    open_len: usize,
+    close: usize,
+    close_len: usize,
+}
+
+/// 顺序配对一对同名标签（如 `<sup>` / `</sup>`），返回 (开标签位置, 闭标签位置)。
+fn pair_tags(chars: &[char], open: &str, close: &str) -> Vec<(usize, usize)> {
+    let open: Vec<char> = open.chars().collect();
+    let close: Vec<char> = close.chars().collect();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut j = 0usize;
+    while j < chars.len() {
+        if j + open.len() <= chars.len() && chars[j..j + open.len()] == open[..] {
+            stack.push(j);
+            j += open.len();
+            continue;
+        }
+        if j + close.len() <= chars.len() && chars[j..j + close.len()] == close[..] {
+            if let Some(a) = stack.pop() {
+                out.push((a, j));
+            }
+            j += close.len();
+            continue;
+        }
+        j += 1;
+    }
+    out.sort_by_key(|p| p.0);
+    out
+}
+
 /// 编辑态的行内排版：**缓冲区仍然是原始 Markdown**（保证光标/字节偏移正确），
 /// 但把 `**`、`*`、`~~`、`` ` ``、`[label](url)` 这些标记用 0.1px 透明字渲染，
 /// 于是看起来就是渲染后的富文本，而不是源码。
@@ -460,9 +528,39 @@ pub fn inline_job(
     color: Color32,
     wrap_width: f32,
     cursor: Option<usize>,
+    sel: Option<(usize, usize)>,
+) -> LayoutJob {
+    inline_job_impl(text, theme, size, color, wrap_width, cursor, sel, false)
+}
+
+/// 表格单元格编辑态专用的行内排版：在 [`inline_job`] 的基础上额外隐藏
+/// `<span style="color:…">` / `<span style="background:…">` 标签（与渲染态的
+/// 字体颜色、高亮底色同一套样式），只在光标落到开标签之后、正文首字之前的
+/// 插入点时露出标签；正文里再点任意位置都不展开。
+pub fn inline_job_for_table(
+    text: &str,
+    theme: &Theme,
+    size: f32,
+    color: Color32,
+    wrap_width: f32,
+    cursor: Option<usize>,
+    sel: Option<(usize, usize)>,
+) -> LayoutJob {
+    inline_job_impl(text, theme, size, color, wrap_width, cursor, sel, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inline_job_impl(
+    text: &str,
+    theme: &Theme,
+    size: f32,
+    color: Color32,
+    wrap_width: f32,
+    cursor: Option<usize>,
     // 当前文本选区（缓冲区字符下标）。行内代码的底色改由
     // inline_code_bg_shapes 画在文字下层，选区天然盖在上面，这里不再使用。
     _sel: Option<(usize, usize)>,
+    hide_html_spans: bool,
 ) -> LayoutJob {
     let marker = TextFormat {
         font_id: FontId::new(0.1, FontFamily::Proportional),
@@ -481,10 +579,10 @@ pub fn inline_job(
     // 预扫描行内标记 run：星号按「粗体 run(n>=2) / 斜体 run(n==1)」分组，
     // 波浪号、反引号各自一组。组内成对的标记隐藏渲染；落单的（手打的 *、
     // 敲了一半的 **、未闭合的反引号）按普通文字显示——否则打字时看不见刚
-    // 敲的星号，像按键没生效。加粗、斜体、下划线、删除线都只在光标落在正文
-    // 首字之前（紧贴首字的那一个插入点，和标题首字露出 `#` 同一思想）才露出
-    // 标记；光标点在正文内部任意位置都不展开，避免点击带格式文字时版式跳动。
-    // 高亮 `==` 仍保留原先的「光标在内部即露出」口径。
+    // 敲的星号，像按键没生效。加粗、斜体、下划线、删除线、高亮 `==`、上下标
+    // 与表格编辑态的 `<span>` 样式标签都只在光标落在正文首字之前（紧贴首字
+    // 的那一个插入点，和标题首字露出 `#` 同一思想）才露出标记；光标点在正文
+    // 内部任意位置都不展开，避免点击带格式文字时版式跳动。
     let mut lone: Vec<usize> = Vec::new();
     // 每个反引号 run 起始处的长度（连续 n 个反引号是一组定界符）。
     let mut tick_run_len: Vec<usize> = vec![0; chars.len()];
@@ -614,16 +712,79 @@ pub fn inline_job(
             .map(|((a, n), b)| (a, b, n))
             .collect()
     };
+    // 上标 / 下标：成对记录（开标签起点, 闭标签起点），标签长度分别为 5 / 5
+    // 与 6（`</sup>` / `</sub>` 多一个 `/`）；只在正文首字之前露出。
+    let sup_pairs = pair_tags(&chars, "<sup>", "</sup>");
+    let sub_pairs = pair_tags(&chars, "<sub>", "</sub>");
+    // 表格编辑态额外把成对的 `<span style="color:…">` / `background:…` 隐藏成
+    // 富文本；主编辑区仍保留标签可见（方便用户直接改 style），由
+    // `hide_html_spans` 区分。扫描时跳过反引号代码段，避免把代码里的 `<span>`
+    // 当成样式标签配对。
+    let span_pairs: Vec<HtmlSpanPair> = if hide_html_spans {
+        let mut out: Vec<HtmlSpanPair> = Vec::new();
+        let mut stack: Vec<(usize, usize)> = Vec::new();
+        let mut j = 0usize;
+        while j < chars.len() {
+            if chars[j] == '`' {
+                if let Some(&(_, close_start)) = tick_pairs.iter().find(|(open, _)| *open == j) {
+                    let n = tick_run_len.get(close_start).copied().unwrap_or(1).max(1);
+                    j = close_start + n;
+                    continue;
+                }
+                let n = chars[j..].iter().take_while(|&&x| x == '`').count().max(1);
+                j += n;
+                continue;
+            }
+            if chars[j] == '<' {
+                if let Some(open_len) = span_open_tag_at(&chars, j) {
+                    stack.push((j, open_len));
+                    j += open_len;
+                    continue;
+                }
+                if let Some(close_len) = span_close_tag_at(&chars, j) {
+                    if let Some((open, open_len)) = stack.pop() {
+                        out.push(HtmlSpanPair {
+                            open,
+                            open_len,
+                            close: j,
+                            close_len,
+                        });
+                    }
+                    j += close_len;
+                    continue;
+                }
+            }
+            j += 1;
+        }
+        out.sort_by_key(|p| p.open);
+        out
+    } else {
+        Vec::new()
+    };
+    let mut span_open_at: Vec<Option<HtmlSpanPair>> = vec![None; chars.len()];
+    let mut span_close_at: Vec<Option<HtmlSpanPair>> = vec![None; chars.len()];
+    for pair in &span_pairs {
+        if let Some(slot) = span_open_at.get_mut(pair.open) {
+            *slot = Some(*pair);
+        }
+        if let Some(slot) = span_close_at.get_mut(pair.close) {
+            *slot = Some(*pair);
+        }
+    }
     // 行内代码：只有光标落在代码正文首字之前（content_start，空代码即两反引号
     // 中间）才露出这一对反引号；光标再往后（正文内部 / 尾部）一律隐藏。
-    // 斜体 `<em>`、加粗 `**`、删除线 `~~`、下划线 `<u>` 都同一个口径：只有紧贴
-    // 正文首字之前才露出一对标记。高亮 `==` 仍保留「内部即露出」的旧口径。
+    // 斜体 `<em>`、加粗 `**`、删除线 `~~`、下划线 `<u>`、高亮 `==`、上下标与
+    // 表格编辑态的 `<span>` 标签都同一个口径：只有紧贴正文首字之前才露出标记。
     let mut reveal_tick: Vec<usize> = Vec::new();
     let mut reveal_bold: Vec<usize> = Vec::new();
     let mut reveal_em: Vec<usize> = Vec::new();
     let mut reveal_underline: Vec<usize> = Vec::new();
     let mut reveal_strike: Vec<usize> = Vec::new();
     let mut reveal_highlight: Vec<usize> = Vec::new();
+    let mut reveal_sup: Vec<usize> = Vec::new();
+    let mut reveal_sub: Vec<usize> = Vec::new();
+    let mut reveal_span_open: Vec<usize> = Vec::new();
+    let mut reveal_span_close: Vec<usize> = Vec::new();
     if let Some(c) = cursor {
         for &(a, b) in &tick_pairs {
             let n = tick_run_len.get(a).copied().unwrap_or(1).max(1);
@@ -673,9 +834,28 @@ pub fn inline_job(
             let (Some(&a), Some(&b)) = (pair.first(), pair.get(1)) else {
                 continue;
             };
-            if a < c && c <= b {
+            // 与加粗 / 斜体一致：只在 `==` 之后、正文首字之前的插入点露出。
+            if c == a + 2 {
                 reveal_highlight.push(a);
                 reveal_highlight.push(b);
+            }
+        }
+        for &(a, b) in &sup_pairs {
+            if c == a + 5 {
+                reveal_sup.push(a);
+                reveal_sup.push(b);
+            }
+        }
+        for &(a, b) in &sub_pairs {
+            if c == a + 5 {
+                reveal_sub.push(a);
+                reveal_sub.push(b);
+            }
+        }
+        for pair in &span_pairs {
+            if c == pair.open + pair.open_len {
+                reveal_span_open.push(pair.open);
+                reveal_span_close.push(pair.close);
             }
         }
     }
@@ -685,17 +865,30 @@ pub fn inline_job(
     // 当前处于 `<code class="ic-chip" …>` 芯片内时保存其样式（普通反引号代码仍走 Legacy）。
     let chip_style: std::cell::RefCell<Option<crate::inline_code::InlineCodeStyle>> =
         std::cell::RefCell::new(None);
+    // 表格编辑态当前 `<span>` 的前景 / 背景色（栈式保存外层值以支持嵌套）。
+    let span_fg: std::cell::Cell<Option<Color32>> = std::cell::Cell::new(None);
+    let span_bg: std::cell::Cell<Option<Color32>> = std::cell::Cell::new(None);
     let fmt_now = |code: bool,
                    italic: bool,
                    bold: bool,
                    strike: bool,
                    highlight: bool,
                    underline: Option<Color32>| {
-        // 与渲染态同口径：用户把高亮调深时，里面的字切成近白。
-        let color = if highlight {
-            theme.highlight_fg()
+        // 与渲染态同口径：用户把高亮调深时，里面的字切成近白；`<span>` 的
+        // 背景色也按亮度切深 / 浅前景，保证在深色高亮块上依然可读。
+        let base_color = span_fg.get().unwrap_or(color);
+        let (visible_color, background) = if highlight {
+            (theme.highlight_fg(), theme.highlight_bg())
+        } else if let Some(bg) = span_bg.get() {
+            let lum = 0.299 * bg.r() as f32 + 0.587 * bg.g() as f32 + 0.114 * bg.b() as f32;
+            let fg = if lum < 140.0 {
+                Color32::from_rgb(0xf8, 0xfa, 0xfc)
+            } else {
+                Color32::from_rgb(0x1f, 0x29, 0x37)
+            };
+            (fg, bg)
         } else {
-            color
+            (base_color, Color32::TRANSPARENT)
         };
         if code {
             if let Some(style) = chip_style.borrow().as_ref() {
@@ -718,16 +911,12 @@ pub fn inline_job(
                         FontFamily::Proportional
                     },
                 ),
-                color,
+                color: visible_color,
                 valign,
                 italics: italic,
-                background: if highlight {
-                    theme.highlight_bg()
-                } else {
-                    Color32::TRANSPARENT
-                },
+                background,
                 strikethrough: if strike {
-                    Stroke::new(1.0, color)
+                    Stroke::new(1.0, visible_color)
                 } else {
                     Stroke::NONE
                 },
@@ -739,6 +928,7 @@ pub fn inline_job(
             }
         }
     };
+    let mut span_stack: Vec<(Option<Color32>, Option<Color32>)> = Vec::new();
 
     // 预扫描井号标签（`#内容{颜色}`），编辑态与渲染态一样始终显示为胶囊。
     let wiki_spans = crate::ast::wiki_spans(&chars);
@@ -818,6 +1008,54 @@ pub fn inline_job(
             continue;
         }
 
+        // `<span style="color:…">` / `<span style="background:…">`（表格编辑态）：
+        // 与加粗 / 斜体同一口径——标签隐藏并套用前景 / 背景色，只有光标落到
+        // 开标签之后、正文首字之前的那一个插入点时才露出一对标签；标签本身
+        // 按外层样式显示，避免看着像彩色正文的一部分。
+        if c == '<'
+            && !code
+            && hide_html_spans
+            && let Some(&pair) = span_open_at.get(i).and_then(|slot| slot.as_ref())
+        {
+            let tag: String = chars[i..i + pair.open_len].iter().collect();
+            let st = crate::html_style::style_of(&tag, size);
+            let f = if reveal_span_open.contains(&i) {
+                fmt_now(code, italic, bold, strike, highlight, underline)
+            } else {
+                marker.clone()
+            };
+            for &ch in &chars[i..i + pair.open_len] {
+                push(&mut job, ch, &f);
+            }
+            span_stack.push((span_fg.get(), span_bg.get()));
+            if let Some([r, g, b]) = st.color {
+                span_fg.set(Some(Color32::from_rgb(r, g, b)));
+            }
+            if let Some([r, g, b]) = st.background {
+                span_bg.set(Some(Color32::from_rgb(r, g, b)));
+            }
+            i += pair.open_len;
+            continue;
+        }
+        if c == '<'
+            && !code
+            && hide_html_spans
+            && let Some(&pair) = span_close_at.get(i).and_then(|slot| slot.as_ref())
+            && let Some((outer_fg, outer_bg)) = span_stack.pop()
+        {
+            span_fg.set(outer_fg);
+            span_bg.set(outer_bg);
+            let f = if reveal_span_close.contains(&i) {
+                fmt_now(code, italic, bold, strike, highlight, underline)
+            } else {
+                marker.clone()
+            };
+            for &ch in &chars[i..i + pair.close_len] {
+                push(&mut job, ch, &f);
+            }
+            i += pair.close_len;
+            continue;
+        }
         // <strong> / </strong>：与 ** 一致地隐藏标签、切换粗体；
         // 配不上对（孤立的开/闭标签）就按普通文字原样显示
         if c == '<' && tag_at(&chars, i, "<strong>") {
@@ -921,36 +1159,57 @@ pub fn inline_job(
             continue;
         }
         // `<sup>` / `<sub>`：快捷栏上下标按钮写的就是这一对。隐藏标签并把中间
-        // 文字缩小、上移 / 下移；标签用透明标记槽吃掉，保持所见字符换算一致。
+        // 文字缩小、上移 / 下移；和加粗一致，只在正文首字之前露出标签，且
+        // 露出的标签本身按正常字号显示，不跟着变成上 / 下标。
         if c == '<' && !code && tag_at(&chars, i, "<sup>") {
+            let f = if reveal_sup.contains(&i) {
+                fmt_now(code, italic, bold, strike, highlight, underline)
+            } else {
+                marker.clone()
+            };
             for &ch in &chars[i..i + 5] {
-                push(&mut job, ch, &marker);
+                push(&mut job, ch, &f);
             }
             script.set(1);
             i += 5;
             continue;
         }
         if c == '<' && !code && tag_at(&chars, i, "</sup>") {
-            for &ch in &chars[i..i + 6] {
-                push(&mut job, ch, &marker);
-            }
             script.set(0);
+            let f = if reveal_sup.contains(&i) {
+                fmt_now(code, italic, bold, strike, highlight, underline)
+            } else {
+                marker.clone()
+            };
+            for &ch in &chars[i..i + 6] {
+                push(&mut job, ch, &f);
+            }
             i += 6;
             continue;
         }
         if c == '<' && !code && tag_at(&chars, i, "<sub>") {
+            let f = if reveal_sub.contains(&i) {
+                fmt_now(code, italic, bold, strike, highlight, underline)
+            } else {
+                marker.clone()
+            };
             for &ch in &chars[i..i + 5] {
-                push(&mut job, ch, &marker);
+                push(&mut job, ch, &f);
             }
             script.set(-1);
             i += 5;
             continue;
         }
         if c == '<' && !code && tag_at(&chars, i, "</sub>") {
-            for &ch in &chars[i..i + 6] {
-                push(&mut job, ch, &marker);
-            }
             script.set(0);
+            let f = if reveal_sub.contains(&i) {
+                fmt_now(code, italic, bold, strike, highlight, underline)
+            } else {
+                marker.clone()
+            };
+            for &ch in &chars[i..i + 6] {
+                push(&mut job, ch, &f);
+            }
             i += 6;
             continue;
         }
@@ -1033,8 +1292,8 @@ pub fn inline_job(
             let f = if lone.contains(&i) {
                 fmt_now(code, italic, bold, strike, highlight, underline)
             } else if reveal_highlight.contains(&i) {
-                // 光标落在高亮范围内：露出这一对 `==`（不带高亮底色，免得
-                // 标记本身被涂亮、看着像多涂了两个等号）。
+                // 光标落在 `==` 之后、正文首字之前：露出这一对 `==`（不带
+                // 高亮底色，免得标记本身被涂亮、看着像多涂了两个等号）。
                 fmt_now(code, italic, bold, strike, false, underline)
             } else {
                 marker.clone()

@@ -7,6 +7,21 @@
 use super::super::*;
 use super::table_cell_at;
 
+/// 表格表头与首列的基础字重是粗体：行内排版默认把 proportional 段落在
+/// 常规字体和加粗字体之间切换，这里把「非标记的 proportional 段落」统一
+/// 指到 `markd-bold`，既保留表头 / 首列的粗体外观，也不影响行内代码与
+/// 0.1px 透明标记占位。
+fn apply_table_bold(job: &mut egui::text::LayoutJob) {
+    let bold = egui::FontFamily::Name("markd-bold".into());
+    for section in &mut job.sections {
+        if section.format.font_id.size > 0.5
+            && section.format.font_id.family == egui::FontFamily::Proportional
+        {
+            section.format.font_id.family = bold.clone();
+        }
+    }
+}
+
 pub(in crate::editor) struct TableEditOutcome {
     pub response: egui::Response,
     /// 单元格编辑后的整块源码（None 表示本帧没有产生写回）。
@@ -229,7 +244,10 @@ pub(in crate::editor) fn show_active_table(
                 let mut max_h = min_content_h;
                 for (ci, cell) in row.iter().enumerate() {
                     let cell_w = col_widths.get(ci).copied().unwrap_or(col_widths[cols - 1]);
-                    let inner = (cell_w - 26.0).max(8.0);
+                    // TextEdit 外框左右各留 13px 内边距（合计 26），传给 layouter 的
+                    // 实际换行宽度是 `desired_width - 26`，而 desired_width 本身又比
+                    // 列宽少 26：预量必须用同一个宽度，否则长文本会少算一行。
+                    let inner = (cell_w - 52.0).max(1.0);
                     let family = if is_head || ci == 0 {
                         egui::FontFamily::Name("markd-bold".into())
                     } else {
@@ -238,8 +256,22 @@ pub(in crate::editor) fn show_active_table(
                     let font_id = egui::FontId::new(text_size, family);
                     let row_h = ui.fonts_mut(|f| f.row_height(&font_id));
                     let line_h = row_h + extra_line_spacing;
-                    let mut job =
-                        egui::text::LayoutJob::simple(cell.clone(), font_id, pal.ink, inner);
+                    let color = if is_head {
+                        pal.head_ink()
+                    } else if ci == 0 {
+                        pal.ink
+                    } else {
+                        pal.ink_soft
+                    };
+                    // 用和单元格 TextEdit 完全相同的行内排版预量高度：隐藏掉的
+                    // `**`、`<em>`、`<span>` 等标记不占宽度，换行位置和行数才
+                    // 会和真正画出来的富文本一致。
+                    let mut job = render::inline_job_for_table(
+                        cell, theme, text_size, color, inner, None, None,
+                    );
+                    if is_head || ci == 0 {
+                        apply_table_bold(&mut job);
+                    }
                     for section in &mut job.sections {
                         section.format.line_height = Some(line_h);
                     }
@@ -299,6 +331,7 @@ pub(in crate::editor) fn show_active_table(
                                 crate::ast::Align::Right => egui::Align2::RIGHT_CENTER,
                             };
                             let will_focus = state.table_focus == Some((ri, ci));
+                            let before_cell_state = (state.table_cell, state.table_text_sel);
                             let font_id = egui::FontId::new(text_size, family);
                             // TextEdit 的 `min_size` 会把矮内容在框内垂直居中，底色仍只铺
                             // 内容高度；用 `desired_rows` 把内层高度本身撑到行高，
@@ -308,22 +341,82 @@ pub(in crate::editor) fn show_active_table(
                             let inner_target = (cell_min_h - CELL_MARGIN_Y).max(0.0);
                             let need_rows =
                                 ((inner_target / line_h.max(1.0)).ceil() as usize).max(1);
-                            let r = ui.add(
-                                egui::TextEdit::multiline(cell)
-                                    .desired_rows(need_rows)
-                                    .desired_width((cell_w - 26.0).max(8.0))
-                                    .align(align2)
-                                    .font(font_id)
-                                    .text_color(color)
-                                    .frame(egui::Frame::NONE.fill(fill).inner_margin(
-                                        egui::Margin {
-                                            left: 13,
-                                            right: 13,
-                                            top: 8,
-                                            bottom: 8,
-                                        },
-                                    )),
-                            );
+                            // 单元格与主编辑区同一套行内富文本排版：缓冲区仍是原始
+                            // Markdown，标记以 0.1px 透明字隐藏，光标仍按缓冲区字符
+                            // 下标工作。只有当光标停在本格（且没有拖选）时才把光标
+                            // 位置交给排版器——这样点在加粗 / 颜色正文内部不展开源码，
+                            // 只有光标落到格式正文首字之前才露出对应开闭标记。
+                            let cell_selected =
+                                state.table_text_sel.is_some_and(|(b, sr, sc, a, z)| {
+                                    b == idx && sr == ri && sc == ci && a != z
+                                });
+                            let cell_cursor = if cell_selected {
+                                None
+                            } else {
+                                state
+                                    .table_cell
+                                    .filter(|(b, r, c, _)| (*b, *r, *c) == (idx, ri, ci))
+                                    .map(|(_, _, _, caret)| caret)
+                            };
+                            let table_bold = is_head || ci == 0;
+                            let mut layouter =
+                                |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                                    let mut job = render::inline_job_for_table(
+                                        buf.as_str(),
+                                        theme,
+                                        text_size,
+                                        color,
+                                        wrap,
+                                        cell_cursor,
+                                        None,
+                                    );
+                                    job.halign = align2.x();
+                                    job.keep_trailing_whitespace = true;
+                                    if table_bold {
+                                        apply_table_bold(&mut job);
+                                    }
+                                    for section in &mut job.sections {
+                                        section.format.line_height = Some(line_h);
+                                    }
+                                    render::strip_link_underlines(&mut job, theme.link);
+                                    ui.fonts_mut(|f| f.layout_job(job))
+                                };
+                            // 单元格底色与行内代码 / 井号胶囊底形要垫在文字下层：先在
+                            // 当前 painter 占一个槽位，等 TextEdit 排版完成后统一塞进去，
+                            // 否则 TextEdit 的文字 / 选区会反过来盖在芯片底色上。
+                            let under_text = ui.painter().add(egui::Shape::Noop);
+                            let out = egui::TextEdit::multiline(cell)
+                                .desired_rows(need_rows)
+                                .desired_width((cell_w - 26.0).max(8.0))
+                                .align(align2)
+                                .font(font_id)
+                                .text_color(color)
+                                .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                                    left: 13,
+                                    right: 13,
+                                    top: 8,
+                                    bottom: 8,
+                                }))
+                                .layouter(&mut layouter)
+                                .show(ui);
+                            let r = out.response.clone();
+                            let mut bg_shapes = vec![egui::Shape::rect_filled(r.rect, 0.0, fill)];
+                            let styles =
+                                crate::ast::inline_code_styles_in_source(&out.galley.job.text);
+                            bg_shapes.extend(render::inline_code_bg_shapes_styled(
+                                &out.galley,
+                                out.galley_pos,
+                                theme,
+                                &styles,
+                            ));
+                            let hover = ui.input(|i| i.pointer.hover_pos());
+                            bg_shapes.extend(render::tag_bg_shapes(
+                                &out.galley,
+                                out.galley_pos,
+                                theme,
+                                hover,
+                            ));
+                            ui.painter().set(under_text, egui::Shape::Vec(bg_shapes));
                             cell_rects.push(r.rect);
                             cell_row_fills.push(fill);
                             // 聚焦请求：点击进入那一格时按点击位置放光标；
@@ -438,6 +531,11 @@ pub(in crate::editor) fn show_active_table(
                                 ts.store(ui.ctx(), r.id);
                                 state.table_cell = Some((idx, ri, ci, next));
                                 edited = true;
+                            }
+                            // 单元格光标 / 选区变化会改变「部分源码模式」露不露标记；
+                            // 排版已经在本帧跑完，必须再排一帧才能立刻看到开闭标记。
+                            if (state.table_cell, state.table_text_sel) != before_cell_state {
+                                ctx.request_repaint();
                             }
                         }
                         row_rects.push(cell_rects);

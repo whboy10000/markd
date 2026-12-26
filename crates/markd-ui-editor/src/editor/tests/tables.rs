@@ -847,9 +847,9 @@ fn wrapped_table_row_fills_full_height_in_edit_mode() {
     let shapes = run();
     assert!(state.table_draft.is_some(), "应已进入表格编辑态");
 
-    let cells: Vec<egui::Rect> = shapes
-        .iter()
-        .filter_map(|cs| match &cs.shape {
+    // 单元格底色与行内代码芯片底形一起包在 Shape::Vec 里，递归找矩形。
+    fn cell_rect(shape: &egui::Shape) -> Option<egui::Rect> {
+        match shape {
             egui::Shape::Rect(r)
                 if r.rect.width() > 30.0
                     && r.rect.height() > 10.0
@@ -858,8 +858,13 @@ fn wrapped_table_row_fills_full_height_in_edit_mode() {
             {
                 Some(r.rect)
             }
+            egui::Shape::Vec(v) => v.iter().find_map(cell_rect),
             _ => None,
-        })
+        }
+    }
+    let cells: Vec<egui::Rect> = shapes
+        .iter()
+        .filter_map(|cs| cell_rect(&cs.shape))
         .collect();
     let last_top = cells.iter().map(|r| r.top()).fold(f32::MIN, f32::max);
     let last_row: Vec<egui::Rect> = cells

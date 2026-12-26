@@ -1907,6 +1907,72 @@ fn table_cell_bold_shortcut_wraps_and_unwraps_selection() {
     );
 }
 
+/// 表格单元格编辑态按富文本排版：光标点在加粗正文内部时不展开 `**`，
+/// 只有光标落到加粗首字之前才露出开闭标记（与主编辑区 / 标题同一口径）。
+#[test]
+fn table_cell_bold_renders_rich_and_reveals_markers_only_before_first_char() {
+    let src = "| x | **粗体** |\n| --- | --- |\n| a | b |";
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new(src, None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    // "**粗体**" 的字符下标：0/1 是开标记，2 是「粗」，3 是「体」，4/5 是闭标记。
+    app.editor.table_focus = Some((0, 1));
+    app.editor.table_focus_range = Some((3, 3));
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    fn find_galley<'a>(shapes: &'a [egui::epaint::ClippedShape], want: &str) -> &'a egui::Galley {
+        fn walk<'a>(shape: &'a egui::Shape, want: &str) -> Option<&'a egui::Galley> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == want => Some(&t.galley),
+                egui::Shape::Vec(v) => v.iter().find_map(|s| walk(s, want)),
+                _ => None,
+            }
+        }
+        shapes
+            .iter()
+            .find_map(|cs| walk(&cs.shape, want))
+            .expect("应找到单元格的排版结果")
+    }
+    fn size_at(galley: &egui::Galley, byte: usize) -> f32 {
+        galley
+            .job
+            .sections
+            .iter()
+            .find(|s| s.byte_range.start.0 <= byte && byte < s.byte_range.end.0)
+            .map(|s| s.format.font_id.size)
+            .unwrap_or(0.0)
+    }
+    let galley = find_galley(&shapes, "**粗体**");
+    assert!(
+        size_at(galley, 0) < 0.5 && size_at(galley, 8) < 0.5,
+        "光标在加粗正文内部时 `**` 应隐藏：{:?}",
+        galley.job.sections
+    );
+    assert!(size_at(galley, 2) >= 15.0, "加粗正文本身应按正常字号显示");
+
+    // 光标挪到加粗首字之前的插入点：开闭标记都露出，供用户直接改源码。
+    app.editor.table_focus = Some((0, 1));
+    app.editor.table_focus_range = Some((2, 2));
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let galley = find_galley(&shapes, "**粗体**");
+    assert!(
+        size_at(galley, 0) >= 15.0 && size_at(galley, 8) >= 15.0,
+        "光标在加粗首字前时 `**` 应露出：{:?}",
+        galley.job.sections
+    );
+}
+
 /// 从 Excel / WPS 复制的 TSV 粘贴进活动表格时，从当前格向右下铺开并自动扩展。
 #[test]
 fn table_paste_tsv_event_fills_cells_and_extends_table() {
