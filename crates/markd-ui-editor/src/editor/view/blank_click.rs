@@ -11,6 +11,7 @@ pub(in crate::editor) struct BlankHit {
     pub blank_pos: Option<egui::Pos2>,
     pub blank_block: Option<usize>,
     pub blank_clicked: bool,
+    pub double_clicked: bool,
     pub right_click_pos: Option<egui::Pos2>,
 }
 
@@ -31,6 +32,11 @@ pub(in crate::editor) fn detect_blank_hit(
     // 编辑区这一层（弹窗/对话框盖在上面时不算）。滚动条那一条也要排除。
     let pointer = ctx.input(|i| i.pointer.interact_pos());
     let primary_clicked = ctx.input(|i| i.pointer.primary_clicked());
+    // 双击判定在松开帧返回；用于「点击块间无空行的间隙自动插入一行」。
+    let double_clicked = ctx.input(|i| {
+        i.pointer
+            .button_double_clicked(egui::PointerButton::Primary)
+    });
     // 代码组语言按钮等控件自带右键菜单时，会在本帧块渲染阶段写入这个位置；
     // 通用编辑区右键菜单必须让位，不能再同时弹出。
     let ctx_menu_suppressed_at = markd_ui_shared::take_editor_context_menu_suppress(ctx);
@@ -104,6 +110,7 @@ pub(in crate::editor) fn detect_blank_hit(
         blank_pos,
         blank_block: blank_block_pos,
         blank_clicked,
+        double_clicked,
         right_click_pos,
     }
 }
@@ -122,10 +129,10 @@ pub(in crate::editor) fn apply_blank_click(
         blank_pos,
         blank_block: blank_block_pos,
         blank_clicked,
+        double_clicked,
         ..
     } = *hit;
     if blank_clicked {
-        state.editor_clicked = true;
         // 可复用的空行：已有 Blank 块 / 空段落，不需要再插一块。
         let reusable_empty = |blocks: &[Block], i: usize| {
             matches!(blocks.get(i), Some(Block::Blank { .. }))
@@ -179,8 +186,24 @@ pub(in crate::editor) fn apply_blank_click(
                 };
                 if let Some(i) = blank_near {
                     target = Some(i);
+                } else if let (Some((ai, ar)), Some((bi, br))) = (above, below)
+                    && *bi == *ai + 1
+                    && p.x >= ar.left().min(br.left())
+                    && p.x <= ar.right().max(br.right())
+                {
+                    // ③ 正文内容列内、两块之间没有空行的竖直间隙（例如代码块紧接
+                    // 标题）：单击不能把光标落进下一块（否则光标紧贴标题，按回车
+                    // 才会在标题上方补空行）；只有双击该间隙才自动插入一行空段落。
+                    // 点横向页边（块矩形左右之外）时不算竖直间隙，仍走下方最近块
+                    // 兜底，右侧空白点击照常可用。
+                    if double_clicked {
+                        insert_after = Some(*ai);
+                    } else {
+                        // 单击间隙：不激活、不移动光标，保持原状。
+                        return;
+                    }
                 } else if let Some((bi, br)) = below {
-                    // ③ 空档在下一块上方（两块之间没有空行，或首块上方留白）：
+                    // ④ 其余空档（首块上方留白、页边空白、非相邻块）：
                     // 不再插空段落把下面整行顶下去，直接把光标落到最近的块里。
                     // 离上一块底边更近则落到上一块末尾，否则落到下一块行首。
                     let above_closer =
@@ -192,7 +215,7 @@ pub(in crate::editor) fn apply_blank_click(
                         prefer_start = true;
                     }
                 } else if let Some((ai, _)) = above {
-                    // ④ 正文下方空白：在最后一块之后补一个空段落，
+                    // ⑤ 正文下方空白：在最后一块之后补一个空段落，
                     // 让编辑区域（空行 + 光标）立即出现，而不是把光标甩回旧块末尾。
                     insert_after = Some(*ai);
                 } else if !doc.blocks.is_empty() {
@@ -201,6 +224,7 @@ pub(in crate::editor) fn apply_blank_click(
                 }
             }
         }
+        state.editor_clicked = true;
         let mut inserted = false;
         if let Some(ai) = insert_after {
             doc.record();

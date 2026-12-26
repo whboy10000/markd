@@ -195,6 +195,101 @@ fn blank_click_below_content_inserts_caret_in_blank_area() {
     assert_eq!(state.last_cursor, 0);
 }
 
+/// 回归：代码块紧接标题、中间没有空行时，单击块间间隙不能把光标落进标题
+/// （旧实现会把光标放到下一块行首，紧贴标题上方，按回车才补出空行）；
+/// 双击该间隙才自动插入一行空段落并把光标放进去。
+#[allow(deprecated)]
+#[test]
+fn blank_click_gap_between_code_block_and_heading_requires_double_click() {
+    fn rect_of(state: &EditorState, i: usize) -> egui::Rect {
+        let (l, t, r, b) = state
+            .last_block_rects
+            .iter()
+            .find(|(k, _)| *k == i)
+            .map(|(_, r)| *r)
+            .expect("块矩形");
+        egui::Rect::from_min_max(egui::pos2(l, t), egui::pos2(r, b))
+    }
+    let run = |ctx: &egui::Context,
+               doc: &mut Document,
+               state: &mut EditorState,
+               theme: &Theme,
+               images: &mut ImageCache,
+               actions: &mut Vec<crate::render::Action>,
+               events: Vec<egui::Event>| {
+        run_editor_frame(ctx, doc, state, theme, images, actions, events);
+    };
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let ctx = egui::Context::default();
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let src = "```rust\nfn main() {}\n```\n# 标题";
+    let heading_zero = Document::new(src, None).blocks.len();
+    assert_eq!(heading_zero, 2, "源码应为代码块紧跟标题两个块");
+    let mut doc = Document::new(src, None);
+    let mut state = EditorState::default();
+    for _ in 0..4 {
+        run(
+            &ctx,
+            &mut doc,
+            &mut state,
+            &theme,
+            &mut images,
+            &mut actions,
+            vec![],
+        );
+    }
+    let code_rect = rect_of(&state, 0);
+    let heading_rect = rect_of(&state, 1);
+    assert!(
+        heading_rect.top() - code_rect.bottom() > 2.0,
+        "代码块与标题之间应有可点击的间隙：code={code_rect:?} heading={heading_rect:?}"
+    );
+    // 取靠近标题上沿 1.5px 的位置：旧实现会按「离下一块更近」把光标落到标题行首。
+    let pos = egui::pos2(code_rect.center().x, heading_rect.top() - 1.5);
+    let before_active = state.active;
+    let before_cursor = state.last_cursor;
+    let before_len = doc.blocks.len();
+
+    // 单击间隙：不激活、不改文档、不移动光标。
+    click_blank(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        pos,
+    );
+    assert_eq!(doc.blocks.len(), before_len, "单击间隙不应插入空行");
+    assert_eq!(state.active, before_active, "单击间隙不应切换活动块");
+    assert_eq!(state.last_cursor, before_cursor, "单击间隙不应移动光标");
+
+    // 同一位置快速再点一次（双击）：在代码块与标题之间插入一行空段。
+    click_blank(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        pos,
+    );
+    assert_eq!(doc.blocks.len(), before_len + 1, "双击间隙应自动插入一行");
+    assert!(
+        matches!(doc.blocks[1], Block::Blank { .. }),
+        "新插入的空行应位于代码块与标题之间，实际 {:?}",
+        doc.blocks[1]
+    );
+    assert_eq!(state.active, 1, "光标应落在新插入的空行");
+    assert_eq!(state.last_cursor, 0, "新空行光标应在行首");
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique(("block_edit", 1, 1))),
+        "新空行的 TextEdit 必须立即持有焦点"
+    );
+}
+
 /// 点击两块之间已有的空行：直接点亮这一行并出现光标，不改文档块数。
 #[allow(deprecated)]
 #[test]
