@@ -1934,7 +1934,7 @@ pub fn render_block(
                 resp
             }
             Block::Math { tex, source } => {
-                // `$$...$$` 与遗留 `\[...\]` 块级公式都交给 `markd-math`
+                // `$$...$$` 与遗留 `\[...\]` 块级公式都交给 `markd-core-math`
                 // 排成原生显示列表，独占一行、居中显示。
                 let latex = crate::ast::display_math_tex(source.as_str())
                     // 多行源码里出现空行时解析器仍认得这个块，用 `tex` 兜底，
@@ -1944,13 +1944,13 @@ pub fn render_block(
                     let r = panel_frame(theme).show(ui, |ui| {
                         ui.vertical_centered(|ui| {
                             let max_w = env.max_width;
-                            if markd_math::is_chem_latex(&latex)
-                                && markd_math::paint_display_chem(ui, &latex, theme, max_w)
+                            if markd_core_math::is_chem_latex(&latex)
+                                && markd_core_math::paint_display_chem(ui, &latex, theme, max_w)
                                     .is_some()
                             {
                                 return;
                             }
-                            if markd_math::paint_display_math(
+                            if markd_core_math::paint_display_math(
                                 ui,
                                 &latex,
                                 env.images.math_cache(),

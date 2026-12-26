@@ -956,8 +956,8 @@ impl MarkdApp {
                                 } else if charts {
                                     &[4]
                                 } else if advanced {
-                                    // 快照/关系图/统计；行内代码/代码块/代码组；行内公式/代码块公式/化学公式；沙箱代码/时光机
-                                    &[3, 3, 3, 2]
+                                    // 快照/关系图/统计；行内代码/代码块/代码组；行内公式/代码块公式/化学公式/公式识别；沙箱代码/时光机
+                                    &[3, 3, 4, 2]
                                 } else if view {
                                     // 第 1 组：源码/专注/打字机/即时渲染/全屏；第 2 组：边距 + 缩略图 + 状态栏 + 滚动同步
                                     &[5, 4]
@@ -1782,7 +1782,7 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                 }
 
-                                // 「高级」页：3 / 3 / 3 / 2 四组胶囊（快照/关系图/统计；行内代码/代码块/代码组；行内公式/代码块公式/化学公式；沙箱代码/时光机）。
+                                // 「高级」页：3 / 3 / 4 / 2 四组胶囊（快照/关系图/统计；行内代码/代码块/代码组；行内公式/代码块公式/化学公式/公式识别；沙箱代码/时光机）。
                                 if advanced {
                                     group_capsule(ui, 3);
                                     for (i, (icon, label, cmd)) in [
@@ -1846,9 +1846,9 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                     ui.add_space(group_gap);
 
-                                    // 参考网页的三按钮组：行内公式 / 代码块公式 / 化学公式，
-                                    // 图标分别用网页上的 x²、∑ 与烧瓶 SVG。
-                                    group_capsule(ui, 3);
+                                    // 公式组：行内公式 / 代码块公式 / 化学公式 / 公式识别，
+                                    // 前三枚沿用网页上的 x²、∑ 与烧瓶 SVG，公式识别用扫描框 + Σ。
+                                    group_capsule(ui, 4);
                                     if toolbar_box(
                                         ui,
                                         "ref_inline_formula",
@@ -1886,6 +1886,18 @@ impl MarkdApp {
                                         self.formula_studio
                                             .open(super::formula_studio::StudioKind::Chem);
                                         upper_clicked = true;
+                                    }
+                                    ui.add_space(inner_gap);
+                                    if toolbar_box(
+                                        ui,
+                                        "ref_formula_ocr",
+                                        "公式识别",
+                                        "公式识别：上传、粘贴或拖拽公式图片转 LaTeX",
+                                    )
+                                    .clicked()
+                                    {
+                                        placeholder_clicked = true;
+                                        self.formula_ocr.open(ctx);
                                     }
                                     ui.add_space(pad_x);
                                     ui.add_space(group_gap);

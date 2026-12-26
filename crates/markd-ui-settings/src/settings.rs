@@ -26,6 +26,8 @@ enum Page {
     Paragraph,
     Quote,
     List,
+    /// 字体库：按需下载开源字体。
+    Fonts,
     Shortcuts,
     Personalize,
     Editor,
@@ -65,7 +67,7 @@ impl Group {
     }
 }
 
-const PAGES: [Page; 15] = [
+const PAGES: [Page; 16] = [
     Page::General,
     Page::Appearance,
     Page::Shortcuts,
@@ -77,6 +79,7 @@ const PAGES: [Page; 15] = [
     Page::Paragraph,
     Page::Quote,
     Page::List,
+    Page::Fonts,
     Page::Files,
     Page::Images,
     Page::Markdown,
@@ -93,6 +96,7 @@ impl Page {
             Page::Paragraph => "段落",
             Page::Quote => "引用",
             Page::List => "列表",
+            Page::Fonts => "字体库",
             Page::Shortcuts => "快捷键",
             Page::Personalize => "个性化",
             Page::Editor => "编辑器",
@@ -114,6 +118,7 @@ impl Page {
             | Page::Paragraph
             | Page::Quote
             | Page::List
+            | Page::Fonts
             | Page::Files
             | Page::Images
             | Page::Markdown
@@ -131,6 +136,8 @@ impl Page {
             Page::Paragraph => "ui:settings-paragraph",
             Page::Quote => "ui:settings-quote",
             Page::List => "ui:settings-list",
+            // 仓库里没有 settings-fonts.svg，复用外观页图标（与 Profile 复用 personalize 同理）。
+            Page::Fonts => "ui:settings-appearance",
             Page::Shortcuts => "ui:settings-shortcuts",
             Page::Personalize => "ui:settings-personalize",
             Page::Editor => "ui:settings-editor",
@@ -329,6 +336,27 @@ const SEARCH: &[(&str, &str, Page)] = &[
         "PDF 打印浏览器路径",
         "pdf 浏览器 chrome edge chromium 打印",
         Page::Export,
+    ),
+    (
+        "阿里巴巴普惠体 3.0",
+        "字体 普惠体 正文 下载 安装",
+        Page::Fonts,
+    ),
+    (
+        "思源黑体",
+        "字体 思源黑体 source han sans 下载 开源 OFL",
+        Page::Fonts,
+    ),
+    (
+        "Noto Sans SC",
+        "字体 noto sans sc 下载 开源 OFL",
+        Page::Fonts,
+    ),
+    ("Inter", "字体 inter 英文 下载 开源 OFL", Page::Fonts),
+    (
+        "Fira Code",
+        "字体 fira code 等宽 代码 下载 开源 OFL",
+        Page::Fonts,
     ),
 ];
 
@@ -7044,7 +7072,211 @@ impl Settings {
             false
         });
 
+
         changed
+    }
+
+    /// 字体库页：列出可按需下载的开源字体，带下载 / 进度 / 已安装状态。
+    ///
+    /// 字体都不随安装包分发；下载在后台线程进行，校验通过后由 `markd-core-font`
+    /// 重新注册进 egui，本页只负责展示与触发。
+    fn show_fonts_page(&mut self, ui: &mut egui::Ui, theme: &Theme) -> bool {
+        use markd_core_font::font_download;
+
+        let pal = settings_palette(theme);
+        let dl = font_download::status();
+
+        ui.label(
+            RichText::new("字体库")
+                .size(17.0)
+                .strong()
+                .color(pal.ink),
+        );
+        ui.add_space(12.0);
+        let width = ui.available_width();
+        let (line_rect, _) = ui.allocate_exact_size(egui::vec2(width, 2.0), egui::Sense::hover());
+        ui.painter().hline(
+            line_rect.x_range(),
+            line_rect.center().y,
+            egui::Stroke::new(1.0, pal.line),
+        );
+        ui.add_space(8.0);
+
+        // ---------- 正文字体 ----------
+        section(
+            ui,
+            theme,
+            "正文字体",
+            "不随安装包分发，首次启动时在后台下载并校验 SHA-256；失败时正文回退到系统中文字体。",
+        );
+        let puhuiti_available = markd_core_font::fonts::puhuiti_available();
+        let puhuiti_downloading = dl.running && dl.label == Some("阿里巴巴普惠体 3.0");
+        setting_group(ui, theme, |ui| {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("阿里巴巴普惠体 3.0")
+                            .size(13.0)
+                            .strong()
+                            .color(pal.ink),
+                    );
+                    let text = if puhuiti_downloading {
+                        "正在下载…".to_string()
+                    } else if puhuiti_available {
+                        "已安装，正文与标题默认使用。".to_string()
+                    } else {
+                        "未安装。当前回退到苹方 / 思源黑体 / 微软雅黑等系统中文字体。".to_string()
+                    };
+                    ui.label(RichText::new(text).size(11.5).color(pal.muted));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = if puhuiti_downloading {
+                        "下载中…"
+                    } else if puhuiti_available {
+                        "已安装"
+                    } else if dl.last_error.is_some() {
+                        "重试"
+                    } else {
+                        "下载"
+                    };
+                    let btn =
+                        ui.add_enabled(!dl.running && !puhuiti_available, egui::Button::new(label));
+                    if btn.clicked() {
+                        // 网络请求不能阻塞 UI 线程：后台下载，完成后自己重新注册字体。
+                        let ctx = ui.ctx().clone();
+                        std::thread::spawn(move || {
+                            let mut noop = |_: usize, _: u64, _: u64| {};
+                            let _ = markd_core_font::font_download::download_and_install(
+                                &ctx, &mut noop,
+                            );
+                            ctx.request_repaint();
+                        });
+                    }
+                });
+            });
+            if puhuiti_downloading {
+                let total = dl.total.max(1) as f32;
+                let frac = (dl.done as f32 / total).clamp(0.0, 1.0);
+                let file = font_download::PUHUITI_3
+                    .get(dl.file_index)
+                    .map(|f| f.file_name)
+                    .unwrap_or_default();
+                ui.add_space(6.0);
+                ui.add(egui::ProgressBar::new(frac).text(format!(
+                    "{file}  {:.1} / {:.1} MB",
+                    dl.done as f32 / 1e6,
+                    dl.total as f32 / 1e6
+                )));
+            }
+            ui.add_space(10.0);
+            false
+        });
+
+        // ---------- 开源字体 ----------
+        section(
+            ui,
+            theme,
+            "开源字体",
+            "点击下载后从公共 CDN 拉到本地缓存目录，校验通过即可在标题 / 段落的字体下拉里选用。",
+        );
+        setting_group(ui, theme, |ui| {
+            for entry in font_download::CATALOG {
+                Self::font_entry_row(ui, theme, entry, &dl);
+            }
+            ui.add_space(10.0);
+            false
+        });
+
+        if dl.running {
+            // 后台线程不会主动唤醒 UI，下载期间自己定时重绘刷新进度条。
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        if let Some(err) = &dl.last_error {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(format!("上次下载失败：{err}"))
+                    .size(11.5)
+                    .color(pal.primary),
+            );
+        }
+
+        false
+    }
+
+    /// 字体库里的一个条目行：名称 + 用途 / 许可 / 体积 + 状态 + 下载按钮。
+    fn font_entry_row(
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        entry: &'static markd_core_font::font_download::FontEntry,
+        dl: &markd_core_font::font_download::Status,
+    ) {
+        use markd_core_font::font_download;
+
+        let pal = settings_palette(theme);
+        let installed = font_download::entry_looks_installed(entry);
+        let downloading = dl.running && dl.label == Some(entry.display);
+        let size_mb = font_download::entry_size(entry) as f32 / 1e6;
+        let role = match entry.role {
+            font_download::Role::Cjk => "中文",
+            font_download::Role::Latin => "英文",
+        };
+        let status = if downloading {
+            "正在下载…"
+        } else if installed {
+            "已安装"
+        } else {
+            "未安装"
+        };
+
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(entry.display)
+                        .size(13.0)
+                        .strong()
+                        .color(pal.ink),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "{role} · {} · {size_mb:.1} MB · {status}",
+                        entry.license
+                    ))
+                    .size(11.5)
+                    .color(pal.muted),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if downloading {
+                    "下载中…"
+                } else if installed {
+                    "已安装"
+                } else {
+                    "下载"
+                };
+                let btn = ui.add_enabled(!dl.running && !installed, egui::Button::new(label));
+                if btn.clicked() {
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let mut noop = |_: usize, _: u64, _: u64| {};
+                        let _ = font_download::download_entry_and_install(&ctx, entry, &mut noop);
+                        ctx.request_repaint();
+                    });
+                }
+            });
+        });
+        if downloading {
+            let total = dl.total.max(1) as f32;
+            let frac = (dl.done as f32 / total).clamp(0.0, 1.0);
+            ui.add_space(6.0);
+            ui.add(egui::ProgressBar::new(frac).text(format!(
+                "{:.1} / {:.1} MB",
+                dl.done as f32 / 1e6,
+                dl.total as f32 / 1e6
+            )));
+        }
     }
 
     /// 表格设置页：顶部固定实时迷你预览，下方是可滚动的表格属性列表。
@@ -7228,6 +7460,9 @@ impl Settings {
         if page == Page::List {
             return self.show_list_page(ui, theme, cfg);
         }
+        if page == Page::Fonts {
+            return self.show_fonts_page(ui, theme);
+        }
         if page == Page::Profile {
             return self.show_profile_page(ui, theme);
         }
@@ -7258,8 +7493,8 @@ impl Settings {
         );
         ui.add_space(8.0);
         match page {
-            // 个人资料页已在上方提前返回。
-            Page::Profile => {}
+            // 个人资料页与字体库页已在上方提前返回。
+            Page::Profile | Page::Fonts => {}
             Page::General => {
                 let lang = cfg.language;
                 let mut picked = lang;

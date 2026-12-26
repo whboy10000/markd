@@ -1727,7 +1727,7 @@ fn plain_inline_at<S: PlainSink>(s: &str, base: usize, out: &mut S) {
         if c == b'\\' && i + 1 < b.len() {
             // AI 常用的 `\(...\)` / `\[...\]` 定界符：与 parse_inline 同口径按公式跳过。
             if matches!(b[i + 1], b'(' | b'[')
-                && let Some(m) = markd_math::scan_inline_math_bytes(s, i)
+                && let Some(m) = markd_core_math::scan_inline_math_bytes(s, i)
             {
                 out.push_plain_at(&m.tex, base + m.content_start);
                 i = m.end;
@@ -1789,7 +1789,7 @@ fn plain_inline_at<S: PlainSink>(s: &str, base: usize, out: &mut S) {
             }
         }
         if c == b'$' || c == b'^' {
-            if let Some(m) = markd_math::scan_inline_math_bytes(s, i) {
+            if let Some(m) = markd_core_math::scan_inline_math_bytes(s, i) {
                 out.push_plain_at(&m.tex, base + m.content_start);
                 i = m.end;
                 continue;
@@ -2437,7 +2437,7 @@ fn parse_inline_slow(s: &str) -> Vec<Inline> {
         // 数学公式：`$...$`、`` $`...`$ ``、`^...^`、`\(...\)`、`\[...\]`、`$$...$$`。
         // 必须早于通用反斜杠转义：`\(` 不能被当成「转义左括号」吞掉反斜杠。
         if (ch == '$' || ch == '^' || (ch == '\\' && matches!(c.get(i + 1), Some('(') | Some('['))))
-            && let Some(m) = markd_math::scan_inline_math_chars(&c, i)
+            && let Some(m) = markd_core_math::scan_inline_math_chars(&c, i)
         {
             flush!();
             out.push(Inline::Math(m.tex));
@@ -3180,9 +3180,9 @@ fn parse_align(line: &str) -> Vec<Align> {
         .collect()
 }
 
-/// 公式定界符识别与 LaTeX 抽取统一由 `markd-math` 负责，这里保留旧路径的
+/// 公式定界符识别与 LaTeX 抽取统一由 `markd-core-math` 负责，这里保留旧路径的
 /// `markd_core_ast::ast::{inline_math_tex, display_math_tex}` 兼容导出。
-pub use markd_math::{display_math_tex, inline_math_tex};
+pub use markd_core_math::{display_math_tex, inline_math_tex};
 
 /// 一条待解析的行内文本。能借用原文的一律借用（标题/引用/列表项/脚注/单行段落
 /// 都是 `src` 的切片），只有需要拼行或切格子的才 own 一份，避免多一次全文拷贝。
@@ -3893,7 +3893,7 @@ fn parse_with_lines(
             continue;
         }
         if t.starts_with("$$") || t.starts_with("\\[") {
-            if let Some(block) = markd_math::parse_display_math_block(&lines, i) {
+            if let Some(block) = markd_core_math::parse_display_math_block(&lines, i) {
                 let end_line = block.end;
                 let tex = block.tex.clone();
                 let owned = block.source;

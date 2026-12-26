@@ -44,7 +44,7 @@ pub(crate) enum TextStyleIcon {
 /// 系统字体存的是 "sys:markd-sys-xxx"，显示为清单里的 label。
 pub(crate) fn font_display_name(value: &str) -> &str {
     if let Some(family) = value.strip_prefix("sys:") {
-        markd_platform::fonts::SYSTEM_FONTS
+        markd_core_font::fonts::SYSTEM_FONTS
             .iter()
             .find(|f| f.family == family)
             .map(|f| f.label)
@@ -61,13 +61,13 @@ pub(crate) fn font_display_name(value: &str) -> &str {
 pub(crate) fn font_menu_label(value: &str) -> String {
     let display = font_display_name(value);
     if let Some(family) = value.strip_prefix("sys:") {
-        return if markd_platform::fonts::system_font_available(family) {
+        return if markd_core_font::fonts::system_font_available(family) {
             display.to_string()
         } else {
             format!("{display}（未安装）")
         };
     }
-    if markd_platform::fonts::font_available(display) {
+    if markd_core_font::fonts::font_available(display) {
         display.to_string()
     } else {
         format!("{display}（未安装）")
@@ -83,7 +83,7 @@ pub(crate) fn select_font(
     value: &str,
 ) {
     if let Some(sys_family) = value.strip_prefix("sys:") {
-        if let Some(bytes) = markd_platform::fonts::system_font_bytes(sys_family) {
+        if let Some(bytes) = markd_core_font::fonts::system_font_bytes(sys_family) {
             let data = egui::FontData::from_owned(bytes);
             let insert = egui::FontInsert::new(
                 sys_family,
@@ -170,7 +170,7 @@ pub(crate) fn font_dropdown_items(
 
                 ui.separator();
                 font_group_title(ui, "系统字体");
-                for sys in markd_platform::fonts::SYSTEM_FONTS {
+                for sys in markd_core_font::fonts::SYSTEM_FONTS {
                     let value = format!("sys:{}", sys.family);
                     let label = font_menu_label(&value);
                     if ui.selectable_value(family, value.clone(), label).clicked() {

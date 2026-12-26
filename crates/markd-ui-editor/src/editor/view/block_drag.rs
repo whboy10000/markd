@@ -51,6 +51,8 @@ pub struct BlockDragState {
     /// 本帧是否吞掉编辑区空白点击 / 右键（手柄点击、拖动过程与落点那一帧）。
     pub swallow_pointer: bool,
     pub guard: Option<Rect>,
+    /// 按下「+」后一直保留到松开那一帧的指针保护，避免弹窗打开时底层块被误激活。
+    pub plus_guard: Option<Rect>,
 }
 
 /// 左侧渐变导轨的跨帧动画状态。
@@ -321,10 +323,20 @@ pub(super) fn handle(
         let st = &mut state.block_drag;
         st.swallow_pointer = false;
         st.guard = None;
+        // 「+」按下后的松手帧也保持吞指针：弹窗在按下帧打开，若这帧不保护，
+        // 底层块会把同一次送手的 clicked 当成激活/光标点击。
+        if let Some(g) = st.plus_guard {
+            st.swallow_pointer = true;
+            st.guard = Some(g);
+            if primary_released || !primary_down {
+                st.plus_guard = None;
+            }
+        }
         st.last_viewport = Some(viewport);
 
         if !allow {
             st.drag = None;
+            st.plus_guard = None;
             clear_hover(st);
             st.rail_anim.reset();
             st.doc_rev = doc.rev;
@@ -445,9 +457,10 @@ pub(super) fn handle(
                     st.tip_rect = None;
                 }
 
+                // 六点手柄只占右半区；左半区是「+」快捷块菜单，悬停提示只跟手柄走。
                 let over_grip = pointer
                     .zip(st.hover_grip)
-                    .is_some_and(|(p, r)| r.contains(p));
+                    .is_some_and(|(p, r)| grip_hit_rect(r).expand(1.0).contains(p));
                 let tip_now = over_grip && st.hover.is_some();
                 if tip_now && !st.tip_open {
                     st.tip_open = true;
@@ -457,13 +470,27 @@ pub(super) fn handle(
                     st.tip_rect = None;
                 }
 
-                // 按下手柄开始拖拽；按在别处只隐藏悬停。
+                // 按下「+」打开快捷插入弹窗；按下右半区手柄开始拖拽。
                 if primary_pressed {
+                    let on_plus = st.hover.is_some()
+                        && press_origin
+                            .zip(st.hover_grip)
+                            .is_some_and(|(p, r)| plus_hit_rect(r).expand(1.5).contains(p));
                     let on_grip = st.hover.is_some()
                         && press_origin
                             .zip(st.hover_grip)
-                            .is_some_and(|(p, r)| r.expand(2.0).contains(p));
-                    if on_grip {
+                            .is_some_and(|(p, r)| grip_hit_rect(r).expand(1.5).contains(p));
+                    if on_plus {
+                        let block = st.hover.unwrap_or(0);
+                        let grip = st.hover_grip.unwrap_or(viewport);
+                        let anchor = plus_hit_rect(grip);
+                        actions.push(Action::OpenBlockPlusMenu { block, anchor });
+                        clear_hover(st);
+                        st.swallow_pointer = true;
+                        st.guard = Some(anchor.expand(4.0));
+                        st.plus_guard = Some(anchor.expand(4.0));
+                        ctx.request_repaint();
+                    } else if on_grip {
                         let src = st.hover.unwrap_or(0);
                         let start = press_origin
                             .or(pointer)
@@ -645,16 +672,15 @@ pub(super) fn handle(
             now,
             pointer,
         );
-        // 悬停手柄上的鼠标形态
+        // 悬停左缘控件上的鼠标形态：加号用点击手型，六点手柄用抓取手型。
         if state.block_drag.drag.is_some() {
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-        } else if state
-            .block_drag
-            .hover_grip
-            .zip(pointer)
-            .is_some_and(|(r, p)| r.contains(p))
-        {
-            ctx.set_cursor_icon(egui::CursorIcon::Grab);
+        } else if let Some((r, p)) = state.block_drag.hover_grip.zip(pointer) {
+            if plus_hit_rect(r).expand(1.0).contains(p) {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            } else if grip_hit_rect(r).expand(1.0).contains(p) {
+                ctx.set_cursor_icon(egui::CursorIcon::Grab);
+            }
         }
     }
 
@@ -738,6 +764,22 @@ fn hover_geometry(
         None
     };
     Some((grip, rail))
+}
+
+/// 左缘 28×32 悬停区里，左侧 12px 是「+」快捷菜单按钮，右侧 16px 是六点拖拽手柄。
+/// 分界放在 12px（而不是正中 14px）：原有点击手柄中心的交互仍落在拖拽区，
+/// 不会因为「+」抢走中心点而误开菜单。
+const PLUS_HIT_W: f32 = 12.0;
+
+fn plus_hit_rect(grip: Rect) -> Rect {
+    Rect::from_min_size(grip.left_top(), Vec2::new(PLUS_HIT_W, grip.height()))
+}
+
+fn grip_hit_rect(grip: Rect) -> Rect {
+    Rect::from_min_size(
+        Pos2::new(grip.left() + PLUS_HIT_W, grip.top()),
+        Vec2::new(grip.width() - PLUS_HIT_W, grip.height()),
+    )
 }
 
 fn drag_rail_geometry(block: Rect, viewport: Rect, content_left: f32) -> Option<Rect> {
@@ -1099,22 +1141,50 @@ fn paint_grip(painter: &egui::Painter, rect: Rect, t: f32, hovered: bool, pal: &
         );
     }
     let dot_color = alpha(if hovered { pal.primary } else { pal.muted }, a);
-    let s = r.width() / 28.0;
-    for (cx, cy) in [
-        (9.0, 6.0),
-        (15.0, 6.0),
-        (9.0, 12.0),
-        (15.0, 12.0),
-        (9.0, 18.0),
-        (15.0, 18.0),
+    // 右侧 16px 区域里画 2 列 × 3 行六点：列距 4.2px、行距 5.2px，点半径 1.35px，
+    // 与左侧 12px 的加号按钮并排后仍保持足够留白，不挤压竖向导轨。
+    let s = (r.width() / 14.0).clamp(0.75, 1.15);
+    let c = r.center();
+    for (dx, dy) in [
+        (-2.1, -5.2),
+        (2.1, -5.2),
+        (-2.1, 0.0),
+        (2.1, 0.0),
+        (-2.1, 5.2),
+        (2.1, 5.2),
     ] {
-        let pos = r.left_top()
-            + Vec2::new(
-                (6.0 + cx * (16.0 / 24.0)) * s,
-                (8.0 + cy * (16.0 / 24.0)) * s,
-            );
-        painter.circle_filled(pos, 1.75 * (16.0 / 24.0) * s, dot_color);
+        painter.circle_filled(c + Vec2::new(dx * s, dy * s), 1.35 * s, dot_color);
     }
+}
+
+/// 左半区「+」按钮：与六点手柄同一套淡入与悬停主色柔光，点击打开块快捷菜单。
+fn paint_plus(painter: &egui::Painter, rect: Rect, t: f32, hovered: bool, pal: &Palette) {
+    if t <= 0.01 {
+        return;
+    }
+    let scale = 0.92 + 0.08 * t;
+    let r = Rect::from_center_size(rect.center(), rect.size() * scale);
+    let a = t;
+    if hovered {
+        soft_shadow(painter, r, 9, alpha(pal.primary, 0.34 * a), 3.0, 9.0);
+        painter.rect_filled(
+            r,
+            CornerRadius::same(7),
+            alpha(mix(pal.primary, pal.card, 0.10), 0.96 * a),
+        );
+        painter.rect_stroke(
+            r,
+            CornerRadius::same(7),
+            Stroke::new(1.0, alpha(mix(pal.primary, pal.card, 0.26), a)),
+            StrokeKind::Inside,
+        );
+    }
+    let col = alpha(if hovered { pal.primary } else { pal.muted }, a);
+    let c = r.center();
+    let arm = 4.2 * (r.width() / 12.0).clamp(0.85, 1.15);
+    let stroke = Stroke::new(1.55, col);
+    painter.line_segment([c + Vec2::new(-arm, 0.0), c + Vec2::new(arm, 0.0)], stroke);
+    painter.line_segment([c + Vec2::new(0.0, -arm), c + Vec2::new(0.0, arm)], stroke);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1594,13 +1664,22 @@ fn paint_overlays(
         }
     }
 
-    // 悬停六点手柄
+    // 悬停左缘控件：左侧「+」快捷按钮 + 右侧六点拖拽手柄
     if st.drag.is_none()
         && let Some(grip) = st.hover_grip
     {
         let t = ease(((now - st.hover_shown_at) / HOVER_FADE_SECS).clamp(0.0, 1.0));
-        let hovered = pointer.is_some_and(|p| grip.contains(p));
-        paint_grip(&p_all, grip, t, hovered, &pal);
+        let plus_rect = plus_hit_rect(grip);
+        let grip_rect = grip_hit_rect(grip);
+        let plus_hovered = pointer.is_some_and(|p| plus_rect.expand(1.0).contains(p));
+        let grip_hovered = pointer.is_some_and(|p| grip_rect.expand(1.0).contains(p));
+        let size = grip_rect.size();
+        let plus_paint =
+            Rect::from_center_size(plus_rect.center(), Vec2::new(size.x - 2.0, size.y - 4.0));
+        let grip_paint =
+            Rect::from_center_size(grip_rect.center(), Vec2::new(size.x - 2.0, size.y - 4.0));
+        paint_plus(&p_all, plus_paint, t, plus_hovered, &pal);
+        paint_grip(&p_all, grip_paint, t, grip_hovered, &pal);
         if t < 1.0 {
             ctx.request_repaint();
         }

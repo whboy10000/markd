@@ -198,4 +198,9 @@ pub enum Action {
     EmbedRemove(usize),
     /// 块引用卡片「查看来源」：按语法在索引中定位源文档与块并跳转。
     EmbedOpen(String),
+    /// 点击了块左侧的「+」按钮：块下标 + 加号矩形（轻弹窗锚点）。
+    OpenBlockPlusMenu {
+        block: usize,
+        anchor: egui::Rect,
+    },
 }

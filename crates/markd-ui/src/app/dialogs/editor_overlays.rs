@@ -18,6 +18,9 @@ impl MarkdApp {
         if fr.changed {
             self.on_changed();
         }
+        if let Some(cmd) = fr.command {
+            self.execute(cmd, ctx);
+        }
 
         if self.exit_dialog {
             self.exit_confirm(ctx);

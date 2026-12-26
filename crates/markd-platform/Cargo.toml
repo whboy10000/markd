@@ -3,11 +3,10 @@ name = "markd-platform"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "平台集成：macOS 原生系统菜单栏与系统中文字体"
+description = "平台集成：macOS 原生系统菜单栏与显示器物理尺寸换算"
 
 [dependencies]
 egui.workspace = true
-memmap2.workspace = true
 markd-core-command.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

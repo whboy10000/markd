@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod actions;
+mod block_plus;
 mod bookmark;
 mod code_guess;
 mod code_image;
@@ -1135,8 +1136,12 @@ pub struct MarkdApp {
     code_marks: HashMap<usize, Vec<usize>>,
     /// 粘贴代码后的语言识别确认卡片。
     code_guess: Option<code_guess::CodeGuess>,
+    /// 块左侧「+」快捷插入轻弹窗：目标块与加号锚点。
+    block_plus: Option<block_plus::BlockPlusMenuState>,
     /// 高级选项卡三个公式按钮的模态弹窗状态（行内 / 代码块 / 化学）。
     formula_studio: formula_studio::FormulaStudio,
+    /// 「高级 → 公式识别」模态弹窗状态（图片转 LaTeX）。
+    formula_ocr: markd_formula_ocr::FormulaOcrState,
     /// 公式弹出框卡片预览的原生形状缓存（复用 RaTeX 排版结果，避免每帧重排）。
     formula_cache: crate::render::FormulaCache,
     /// 右侧 AI 助手面板是否展开（由工具条「AI助手」按钮切换）。

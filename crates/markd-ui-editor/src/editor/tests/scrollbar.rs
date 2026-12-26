@@ -127,7 +127,7 @@ impl Bar {
 
     fn themed(text: &str, active: usize, source_mode: bool, kind: crate::theme::ThemeKind) -> Self {
         let ctx = egui::Context::default();
-        markd_platform::fonts::install(&ctx);
+        markd_core_font::fonts::install(&ctx);
         Self {
             ctx,
             doc: Document::new(text, None),

@@ -173,6 +173,7 @@ impl eframe::App for MarkdApp {
             && self.code_guess.is_none()
             && !self.home
             && !self.config.source_mode
+            && !self.formula_ocr.is_open()
         {
             let pasted = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {
@@ -685,6 +686,26 @@ impl eframe::App for MarkdApp {
                 Action::ToggleTask(i) => {
                     editor::toggle_task(&mut self.doc, i);
                     self.on_changed();
+                }
+                // 块左侧「+」：打开常用块快捷插入轻弹窗；再点同一个加号收起。
+                Action::OpenBlockPlusMenu { block, anchor } => {
+                    if self.config.reading_view {
+                        self.block_plus = None;
+                    } else if self.block_plus.as_ref().is_some_and(|st| st.block == block) {
+                        self.block_plus = None;
+                    } else {
+                        self.ctx_menu = None;
+                        self.editor.context_menu = None;
+                        self.editor.context_menu_block = None;
+                        self.image_ctx_menu = None;
+                        self.outline_ctx_menu = None;
+                        self.table_ctx_menu = None;
+                        self.block_plus = Some(super::block_plus::BlockPlusMenuState::new(
+                            block,
+                            anchor,
+                            ctx.input(|i| i.time),
+                        ));
+                    }
                 }
                 Action::OpenLink(url) => self.open_link(&url),
                 // 点开附件卡片：本机直开，远程先后台下载（卡片随即显示「下载中…」）。
@@ -1250,6 +1271,7 @@ impl eframe::App for MarkdApp {
         self.workspace_upload_window(&ctx);
         self.windows(&ctx);
         self.emoji_picker_overlay(&ctx);
+        self.block_plus_overlay(&ctx);
         self.tag_popup_overlay(&ctx);
         self.poll_font_color_eyedropper_capture(&ctx);
         self.font_color_eyedropper_overlay(&ctx);
@@ -1290,6 +1312,31 @@ impl eframe::App for MarkdApp {
                 self.status = "已插入化学公式".to_string();
             }
             super::formula_studio::StudioOutcome::None => {}
+        }
+        // 「高级 → 公式识别」模态弹窗：图片转 LaTeX，盖在所有常规浮层之上。
+        match markd_formula_ocr::show(
+            &ctx,
+            &mut self.formula_ocr,
+            &self.theme,
+            &mut self.formula_cache,
+        ) {
+            Some(markd_formula_ocr::OcrOutcome::Insert { latex, mode }) => {
+                self.formula_ocr.close();
+                if self.readonly_blocks_edit() {
+                    return;
+                }
+                let template = match mode {
+                    markd_formula_ocr::InsertMode::Block => format!("$$\n{latex}\n$$"),
+                    markd_formula_ocr::InsertMode::Inline => format!("${latex}$"),
+                };
+                editor::insert_template(&mut self.doc, &mut self.editor, &template);
+                self.on_changed();
+                self.status = match mode {
+                    markd_formula_ocr::InsertMode::Block => "已插入识别公式（独立公式块）".to_string(),
+                    markd_formula_ocr::InsertMode::Inline => "已插入识别公式（行内公式）".to_string(),
+                };
+            }
+            None => {}
         }
         // 粘贴代码语言识别确认卡（底部居中，20s 自动消失）。
         match super::code_guess::show(&ctx, &self.theme, &mut self.code_guess) {

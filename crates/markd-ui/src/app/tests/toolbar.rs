@@ -1879,16 +1879,16 @@ fn toolbar_button_boxes_are_centered() {
         "图表页盒子组也应居中，实际中心 {charts_center}"
     );
 
-    // 「代码和公式」选项卡已隐藏，代码 3 个并入高级页，公式拆成 3 个独立按钮，
-    // 外加沙箱代码与时光机；高级页共 11 个盒子，1280 宽下应整组居中。
+    // 「代码和公式」选项卡已隐藏，代码 3 个并入高级页，公式拆成 3 个独立按钮并新增公式识别，
+    // 外加沙箱代码与时光机；高级页共 12 个盒子，1280 宽下应整组居中。
     app.toolbar_tab = ToolbarTab::Advanced;
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let advanced_rects = box_rects(&shapes);
     assert_bottom_gap(&advanced_rects, "高级页");
     assert_eq!(
         advanced_rects.len(),
-        11,
-        "高级页应有 11 个盒子（代码 3 + 行内公式 + 代码块公式 + 化学公式 + 快照/关系图/统计 + 沙箱代码 + 时光机），实际 {}",
+        12,
+        "高级页应有 12 个盒子（代码 3 + 行内公式 + 代码块公式 + 化学公式 + 公式识别 + 快照/关系图/统计 + 沙箱代码 + 时光机），实际 {}",
         advanced_rects.len()
     );
     let advanced_left = advanced_rects
@@ -1900,7 +1900,7 @@ fn toolbar_button_boxes_are_centered() {
         .map(|r| r.right())
         .fold(f32::NEG_INFINITY, f32::max);
     if advanced_left < 20.0 {
-        // 11 个盒子在 1280 宽下放不下时从左侧铺开、横向滚动，不应换行。
+        // 12 个盒子在 1280 宽下放不下时从左侧铺开、横向滚动，不应换行。
         assert!(
             advanced_right > 1250.0,
             "高级页溢出时可见盒子应横向铺满视口，实际 {advanced_left}..{advanced_right}"
@@ -2064,6 +2064,54 @@ fn toolbar_advanced_sandbox_button_shows_developing_notice() {
         ctx.memory(|m| m.focused()),
         Some(egui::Id::unique(("block_edit", 0u64, 0usize))),
         "点沙箱代码后编辑区仍应持有焦点"
+    );
+}
+
+/// 高级页「公式识别」入口：点击打开公式识别弹窗，不改文档，也不再弹「正在开发中」。
+#[test]
+fn toolbar_advanced_formula_ocr_button_opens_dialog() {
+    fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                let p = t.pos + t.galley.rect.center().to_vec2();
+                (p.y > TOOLBOX_AREA_TOP && p.y < TOP_BARS_HEIGHT).then_some(p)
+            }
+            _ => None,
+        })
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.toolbar_tab = ToolbarTab::Advanced;
+    app.doc = Document::new("甲乙丙", None);
+    let source_before = app.doc.source().to_string();
+    let mut frame = eframe::Frame::_new_kittest();
+
+    for _ in 0..3 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = label_pos(&shapes, "公式识别").expect("高级页应有「公式识别」盒子");
+    for ev in [
+        vec![egui::Event::PointerMoved(p)],
+        vec![pointer_button(p, true)],
+        vec![pointer_button(p, false)],
+    ] {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    assert!(
+        app.formula_ocr.is_open(),
+        "点击公式识别应打开公式识别弹窗"
+    );
+    assert_ne!(
+        app.status, "正在开发中，请稍后",
+        "公式识别已接入，不应再提示开发中"
+    );
+    assert_eq!(
+        app.doc.source(),
+        source_before,
+        "打开公式识别弹窗不该改动文档"
     );
 }
 

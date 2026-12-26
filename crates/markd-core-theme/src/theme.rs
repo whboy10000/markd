@@ -70,16 +70,31 @@ impl HeadingAlign {
     }
 }
 
-/// 中文字体下拉的可选项（与参考页 `PARA_FONTS.cjk` 一致）。
-pub const HEADING_CJK_FONTS: [&str; 5] = ["阿里巴巴普惠体", "苹方", "宋体", "楷体", "思源宋体"];
-/// 英文字体下拉的可选项（与参考页 `PARA_FONTS.latin` 一致）。
-pub const HEADING_LATIN_FONTS: [&str; 6] = [
+/// 中文字体下拉的可选项。
+///
+/// 「思源黑体」与「Noto Sans SC」来自 `markd-core-font` 的按需下载字体库，
+/// 没下载时标题会回退到后续的中文兜底链，可到「设置 → 字体库」一键下载。
+pub const HEADING_CJK_FONTS: [&str; 7] = [
+    "阿里巴巴普惠体",
+    "苹方",
+    "宋体",
+    "楷体",
+    "思源宋体",
+    "思源黑体",
+    "Noto Sans SC",
+];
+/// 英文字体下拉的可选项。
+///
+/// 「Inter」与「Fira Code」同样来自按需下载字体库。
+pub const HEADING_LATIN_FONTS: [&str; 8] = [
     "阿里巴巴普惠体",
     "Georgia",
     "Times New Roman",
     "Arial",
     "Helvetica Neue",
     "等宽字体",
+    "Inter",
+    "Fira Code",
 ];
 
 fn heading_cjk_slug(label: &str) -> &'static str {
@@ -88,6 +103,8 @@ fn heading_cjk_slug(label: &str) -> &'static str {
         "宋体" => "song",
         "楷体" => "kai",
         "思源宋体" => "shserif",
+        "思源黑体" => "shs",
+        "Noto Sans SC" => "nsc",
         _ => "ali",
     }
 }
@@ -99,12 +116,14 @@ fn heading_latin_slug(label: &str) -> &'static str {
         "Arial" => "arial",
         "Helvetica Neue" => "helv",
         "等宽字体" => "mono",
+        "Inter" => "inter",
+        "Fira Code" => "firacode",
         _ => "ali",
     }
 }
 
 /// 标题样式的字族名：`markd-h{b|r}-{cjk}-{latin}`，
-/// 由 `markd-platform` 在安装字体时预注册成「英文字体 → 中文字体 → 正文兜底链」的组合族。
+/// 由 `markd-core-font` 在安装字体时预注册成「英文字体 → 中文字体 → 正文兜底链」的组合族。
 pub fn heading_family_name(cjk: &str, latin: &str, bold: bool) -> String {
     format!(
         "markd-h{}-{}-{}",

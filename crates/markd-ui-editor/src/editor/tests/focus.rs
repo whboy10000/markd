@@ -1597,3 +1597,160 @@ fn typing_after_consecutive_enter_keeps_earlier_blank_blocks_full_height() {
         );
     }
 }
+
+/// 新建空白文档首行显示「开始输入...」占位提示（不与正文同层、不写入文档）；
+/// 用户敲下第一个字符的当帧就必须消失，且占位文字贴在正文左缘、与空行光标同中线。
+#[allow(deprecated, clippy::too_many_arguments)]
+#[test]
+fn empty_document_shows_start_hint_and_hides_same_frame_on_first_input() {
+    let mut doc = Document::new("", None);
+    let mut state = EditorState::default();
+    state.focus_req = Some(0);
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+
+    let find_hint =
+        |shapes: &[egui::epaint::ClippedShape]| -> Option<(egui::Pos2, egui::Color32, f32)> {
+            shapes.iter().find_map(|cs| match &cs.shape {
+                egui::Shape::Text(t) if t.galley.text() == "开始输入..." => {
+                    Some((t.pos, t.fallback_color, t.galley.size().y))
+                }
+                _ => None,
+            })
+        };
+
+    let shown = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let (pos, color, height) =
+        find_hint(&shown).expect("新建空白文档首行应绘制「开始输入...」占位提示");
+    assert_eq!(color, theme.dim, "占位提示应是主题的浅灰次要色");
+    assert!(doc.source().is_empty(), "占位提示只绘制，绝不能写进文档");
+    let (_, (left, top, _, _)) = state
+        .last_block_rects
+        .iter()
+        .find(|(i, _)| *i == 0)
+        .copied()
+        .expect("空白文档首块应有布局矩形");
+    assert!(
+        (pos.x - left).abs() < 0.6,
+        "占位提示应贴正文左缘 {left:.1}，实际 x={:.1}",
+        pos.x
+    );
+    let expected_cy = top + theme.blank_edit_height() * 0.5;
+    assert!(
+        ((pos.y + height * 0.5) - expected_cy).abs() < 0.8,
+        "占位提示应与空行光标同中线 {expected_cy:.1}，实际中心 {:.1}",
+        pos.y + height * 0.5
+    );
+
+    // 敲下第一个字符：同一帧占位提示必须消失（不能等下一帧文档写回后才藏）。
+    let typed = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::Text("a".into())],
+    );
+    assert!(
+        find_hint(&typed).is_none(),
+        "输入第一个字符的当帧，「开始输入...」占位提示必须立即消失"
+    );
+    assert_eq!(
+        doc.source(),
+        "a",
+        "输入的文字应正常写进文档，不被占位提示干扰"
+    );
+
+    // 后续帧文档已有内容，占位提示不再回闪。
+    let after = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    assert!(
+        find_hint(&after).is_none(),
+        "已有内容的文档不应再显示占位提示"
+    );
+}
+
+/// 回车新增第二块后占位提示消失；只读阅读视图下也不显示「开始输入...」。
+#[allow(deprecated, clippy::too_many_arguments)]
+#[test]
+fn start_hint_hides_after_enter_or_in_read_only_view() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    let has_hint = |shapes: &[egui::epaint::ClippedShape]| {
+        shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) => t.galley.text() == "开始输入...",
+            _ => false,
+        })
+    };
+
+    let mut doc = Document::new("", None);
+    let mut state = EditorState::default();
+    state.focus_req = Some(0);
+    let before = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    assert!(has_hint(&before), "回车前应显示占位提示");
+    let after_enter = run_editor_frame_shapes(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+    assert!(doc.blocks.len() >= 2, "空文档回车应产生第二个块");
+    assert!(
+        !has_hint(&after_enter),
+        "回车出现第二块后整篇不再只有单个空块，占位提示应消失"
+    );
+
+    let mut read_doc = Document::new("", None);
+    let mut read_state = EditorState::default();
+    read_state.read_only = true;
+    let reading = run_editor_frame_shapes(
+        &ctx,
+        &mut read_doc,
+        &mut read_state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    assert!(
+        !has_hint(&reading),
+        "阅读视图只读不可编辑，不应显示「开始输入...」占位提示"
+    );
+}

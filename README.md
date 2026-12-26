@@ -147,8 +147,9 @@ markd (bin)                 入口 + 图标资源
    ├─ markd-ui-clipboard    剪贴板读写
    ├─ markd-ui-features     命令面板、查找、统计等功能面板
    ├─ markd-ui-icons        编译期 SVG 图标
-   ├─ markd-ui-shared       跨 UI crate 的公共类型
-   └─ markd-platform        macOS 原生菜单栏（muda）/ 字体加载
+    ├─ markd-ui-shared       跨 UI crate 的公共类型
+    ├─ markd-core-font       字体加载与普惠体按需下载
+    └─ markd-platform        macOS 原生菜单栏（muda）/ 显示器物理尺寸换算
       └─ markd-core         门面：ast / document / command / export / media / pandoc / theme
 ```
 
@@ -209,7 +210,7 @@ MARKD_STRESS=1 MARKD_STRESS_TARGET=10000000 \
 | `attachments/` | 远程附件下载缓存，按地址哈希分目录 |
 | `snapshots/` | 版本快照（时间机器），索引在 `snapshots/index.json` |
 
-正文默认使用 **阿里巴巴普惠体 3.0**：系统已安装会自动识别；未安装时可把字体文件放到 `~/.markd/fonts/`，或安装到系统字体目录；都找不到则回退系统中文字体。行内代码 / 代码块 / 代码组的英文字体是随包内置的 **JetBrains Mono**（无需安装），中文同样回退到普惠体 3.0。
+正文默认使用 **阿里巴巴普惠体 3.0**。它**不随安装包分发**（官方授权只覆盖下载 / 安装 / 使用）：首次启动时会在后台从公共 CDN 下载 55 Regular 与 85 Bold 到 `~/.markd/fonts/` 并校验 SHA-256，校验通过后自动生效；系统里已经装过则直接识别，不再下载。下载失败不影响使用，正文会回退到苹方 / 思源黑体 / 微软雅黑等系统中文字体，也可以在「设置 → 高级 → 字体」里查看失败原因并重试。手动安装同样有效：把字体文件放进 `~/.markd/fonts/` 或系统字体目录即可。行内代码 / 代码块 / 代码组的英文字体是随包内置的 **JetBrains Mono**（无需安装），中文同样回退到普惠体 3.0。
 
 ## 构建
 

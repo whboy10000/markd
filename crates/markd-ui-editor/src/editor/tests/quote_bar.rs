@@ -5,7 +5,7 @@
 //! 基准必须一致（都用文字 galley 的矩形，不用 `TextEdit` 的响应矩形），
 //! 否则点一下引用，竖线就横移/长高一截，用户看到的是「边框跳了一下」。
 //!
-//! 这里装真实字体（`markd_platform::fonts::install`）：回退字体的行高差 3px，
+//! 这里装真实字体（`markd_core_font::fonts::install`）：回退字体的行高差 3px，
 //! 量不出用户实际看到的坐标。
 
 use super::*;
@@ -22,7 +22,7 @@ struct Q {
 impl Q {
     fn new(text: &str) -> Self {
         let ctx = egui::Context::default();
-        markd_platform::fonts::install(&ctx);
+        markd_core_font::fonts::install(&ctx);
         Self {
             doc: Document::new(text, None),
             // 默认把「活动块」指到不存在的下标：整篇都走只读渲染路径。

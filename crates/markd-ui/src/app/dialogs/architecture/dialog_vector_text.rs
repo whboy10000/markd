@@ -15,7 +15,7 @@ pub(crate) struct VectorTextDialogState {
 
 /// 默认字体取系统字体里的 Arial（存储为 sys: 前缀，绘制时会动态注册）。
 pub(crate) fn default_vector_font() -> String {
-    markd_platform::fonts::SYSTEM_FONTS
+    markd_core_font::fonts::SYSTEM_FONTS
         .iter()
         .find(|f| f.label == "Arial")
         .map(|f| format!("sys:{}", f.family))

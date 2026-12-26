@@ -9,7 +9,7 @@ description = "Markd 原生架构图：SlotMap 数据模型、egui 自绘画布�
 egui.workspace = true
 arboard.workspace = true
 markd-ui-icons.workspace = true
-markd-math.workspace = true
+markd-core-math.workspace = true
 markd-ui-shared.workspace = true
 slotmap.workspace = true
 lyon.workspace = true
@@ -19,3 +19,7 @@ base64.workspace = true
 vtracer.workspace = true
 markd-core-media.workspace = true
 resvg = { version = "0.47.0", default-features = false, features = ["text", "system-fonts"] }
+
+[dev-dependencies]
+# 测试里的字形轮廓查找需要一份真实字体，用 markd-core-font 随包内置的 JetBrains Mono。
+markd-core-font.workspace = true

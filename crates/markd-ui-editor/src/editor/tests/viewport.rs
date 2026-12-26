@@ -35,7 +35,7 @@ fn list_doc(items: usize, tail: impl Fn(usize) -> String) -> String {
 impl View {
     fn new(text: &str) -> Self {
         let ctx = egui::Context::default();
-        markd_platform::fonts::install(&ctx);
+        markd_core_font::fonts::install(&ctx);
         Self {
             doc: Document::new(text, None),
             state: EditorState::default(),

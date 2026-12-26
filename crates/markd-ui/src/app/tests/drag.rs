@@ -1701,7 +1701,7 @@ fn quote_emoji_vs16_click_delete_removes_whole_emoji_and_keeps_quote() {
         ("right+Backspace", egui::Key::Backspace, 0.8f32),
     ] {
         let ctx = egui::Context::default();
-        markd_platform::fonts::install(&ctx);
+        markd_core_font::fonts::install(&ctx);
         let mut app = test_app();
         let mut frame = eframe::Frame::_new_kittest();
         app.doc = Document::new(src, None);
@@ -1749,7 +1749,7 @@ fn quote_emoji_vs16_drag_selection_and_double_click_treat_emoji_as_one() {
     // 1) 渲染态拖选：只画过表情一簇，选区必须覆盖整个表情，退格整簇删除。
     {
         let ctx = egui::Context::default();
-        markd_platform::fonts::install(&ctx);
+        markd_core_font::fonts::install(&ctx);
         let mut app = test_app();
         let mut frame = eframe::Frame::_new_kittest();
         app.doc = Document::new(src, None);
@@ -1785,7 +1785,7 @@ fn quote_emoji_vs16_drag_selection_and_double_click_treat_emoji_as_one() {
     // 2) 活动引用内双击：原生选词按字符算会只选中变体选择符，必须整簇选中。
     {
         let ctx = egui::Context::default();
-        markd_platform::fonts::install(&ctx);
+        markd_core_font::fonts::install(&ctx);
         let mut app = test_app();
         let mut frame = eframe::Frame::_new_kittest();
         app.doc = Document::new(src, None);
@@ -1835,7 +1835,7 @@ fn quote_emoji_vs16_drag_selection_and_double_click_treat_emoji_as_one() {
 #[test]
 fn backspace_deleting_first_char_in_second_paragraph_does_not_merge_blocks() {
     let ctx = egui::Context::default();
-    markd_platform::fonts::install(&ctx);
+    markd_core_font::fonts::install(&ctx);
     let mut app = test_app();
     let mut frame = eframe::Frame::_new_kittest();
     app.doc = Document::new("第一段\n\n第二段", None);

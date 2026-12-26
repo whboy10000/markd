@@ -311,11 +311,11 @@ pub(crate) fn draw_vector_text(
 pub(crate) fn test_font_defs() -> FontDefinitions {
     use egui::FontData;
     let mut defs = FontDefinitions::default();
+    // 用 markd-core-font 随包内置的 JetBrains Mono，不自己跨 crate 拼裸相对路径。
+    let [regular, _bold] = markd_core_font::fonts::code_font_data();
     defs.font_data.insert(
         "markd-test-mono".to_owned(),
-        std::sync::Arc::new(FontData::from_static(include_bytes!(
-            "../../../markd-platform/assets/fonts/JetBrainsMono-Regular.ttf"
-        ))),
+        std::sync::Arc::new(FontData::from_static(regular)),
     );
     for family in [FontFamily::Proportional, FontFamily::Monospace] {
         defs.families

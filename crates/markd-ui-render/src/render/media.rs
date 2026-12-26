@@ -83,8 +83,8 @@ pub struct ImageCache {
     remote: HashMap<String, Option<egui::TextureHandle>>,
     /// `math` 代码块按 LaTeX 源字符串缓存纹理；None 表示渲染失败，避免每帧重试。
     math: HashMap<String, Option<MathImage>>,
-    /// 原生显示列表公式缓存（由 `markd-math` 统一维护）。
-    math_native: markd_math::FormulaCache,
+    /// 原生显示列表公式缓存（由 `markd-core-math` 统一维护）。
+    math_native: markd_core_math::FormulaCache,
     /// 正在下载的 URL，避免同一张图重复起线程。
     pending: HashSet<String>,
     rx: Receiver<RemoteImage>,
@@ -122,7 +122,7 @@ impl ImageCache {
             local: HashMap::new(),
             remote: HashMap::new(),
             math: HashMap::new(),
-            math_native: markd_math::FormulaCache::new(),
+            math_native: markd_core_math::FormulaCache::new(),
             pending: HashSet::new(),
             rx,
             tx,
@@ -318,7 +318,7 @@ impl ImageCache {
         if let Some(v) = self.math.get(tex) {
             return v.clone();
         }
-        let image = markd_math::render_math_png(tex).and_then(|rendered| {
+        let image = markd_core_math::render_math_png(tex).and_then(|rendered| {
             let img = image::load_from_memory(&rendered.png).ok()?.to_rgba8();
             let (w, h) = (img.width() as usize, img.height() as usize);
             if w == 0 || h == 0 {
@@ -357,8 +357,8 @@ impl ImageCache {
         self.math_native.shapes(tex, font_size, display)
     }
 
-    /// 给 `markd-math` 的行内/块级绘制入口直接注入原生形状缓存。
-    pub fn math_cache(&mut self) -> &mut markd_math::FormulaCache {
+    /// 给 `markd-core-math` 的行内/块级绘制入口直接注入原生形状缓存。
+    pub fn math_cache(&mut self) -> &mut markd_core_math::FormulaCache {
         &mut self.math_native
     }
 

@@ -13,3 +13,5 @@ markd-core.workspace = true
 markd-ui-icons.workspace = true
 markd-ui-code.workspace = true
 markd-ui-shared.workspace = true
+# 普惠体按需下载的状态与重试入口。
+markd-core-font.workspace = true

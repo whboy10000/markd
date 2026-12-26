@@ -819,3 +819,72 @@ fn clicking_previous_and_next_line_slides_rail_without_flash() {
         "最终导轨应贴在下一行：rail={final_target:?} block={r2:?}"
     );
 }
+
+/// 左缘左侧「+」按钮：点击发出块加号菜单动作，不进入拖拽，也不复制块引用。
+#[test]
+fn clicking_plus_opens_block_plus_menu_without_starting_drag() {
+    let theme = Theme::get(crate::theme::ThemeKind::Light);
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let mut doc = Document::new("第一段文字\n\n第二段文字", None);
+    let mut state = EditorState::default();
+    state.active = 2;
+    let ctx = egui::Context::default();
+
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![],
+    );
+    let r0 = block_rect(&state, 0);
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::PointerMoved(r0.center())],
+    );
+    let grip = state.block_drag.hover_grip.expect("悬停块应有左缘控件区");
+    let plus = egui::pos2(grip.left() + 5.0, grip.center().y);
+    actions.clear();
+    run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![egui::Event::PointerMoved(plus), pointer_button(plus, true)],
+    );
+    assert!(state.block_drag.drag.is_none(), "点加号不应进入块拖拽");
+    let found = actions.iter().any(|a| match a {
+        crate::render::Action::OpenBlockPlusMenu { block, anchor } => {
+            *block == 0 && anchor.contains(plus)
+        }
+        _ => false,
+    });
+    assert!(found, "点加号应发出 OpenBlockPlusMenu: {actions:?}");
+    assert!(state.block_drag.swallow_pointer, "加号点击应吞掉空白点击");
+    actions.clear();
+    let copied = run(
+        &ctx,
+        &mut doc,
+        &mut state,
+        &theme,
+        &mut images,
+        &mut actions,
+        vec![pointer_button(plus, false)],
+    );
+    assert!(copied.is_empty(), "松开加号不应复制块引用：{copied}");
+    assert_eq!(state.active, 2, "点加号不应把光标甩到块 0");
+    assert!(
+        state.block_drag.plus_guard.is_none(),
+        "松手后应释放加号保护"
+    );
+}

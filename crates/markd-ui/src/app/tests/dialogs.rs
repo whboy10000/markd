@@ -1427,6 +1427,72 @@ fn toolbar_button_opening_dialog_keeps_its_focus() {
     );
 }
 
+/// 查找弹窗的「功能」标签：搜索软件命令，回车直接执行并关闭弹窗。
+#[test]
+fn find_panel_feature_tab_searches_and_runs_command() {
+    fn text_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.home = false;
+    app.doc = Document::new("旧内容", None);
+    app.execute(Command::Find, &ctx);
+    run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let tab_pos = text_pos(&shapes, "功能").expect("查找弹窗应有「功能」标签");
+    click_at(&ctx, &mut app, &mut frame, tab_pos);
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        app.find.tab,
+        crate::find::FindTab::Features,
+        "点「功能」应切到软件功能搜索"
+    );
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        text_pos(&shapes, "软件功能").is_some(),
+        "功能页应显示「软件功能」分区标题"
+    );
+
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("关于".into())],
+    );
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert!(
+        text_pos(&shapes, "关于").is_some(),
+        "搜索「关于」应列出关于命令"
+    );
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+    assert!(!app.find.open, "回车执行功能后应关闭查找弹窗");
+    assert!(app.about, "回车应真正执行选中的「关于」命令");
+}
+
 /// 「插入 → 锚点」：命令一开就把本文锚点列出来（标题 + 手写 `<a id>`）。
 #[test]
 fn anchor_command_opens_dialog_with_heading_list() {
@@ -6463,11 +6529,11 @@ fn architecture_select_font_updates_recent_list() {
 #[test]
 fn architecture_system_font_list_is_stable() {
     let mut families = std::collections::HashSet::new();
-    for f in markd_platform::fonts::SYSTEM_FONTS {
+    for f in markd_core_font::fonts::SYSTEM_FONTS {
         assert!(families.insert(f.family), "系统字体族名重复：{}", f.family);
         assert!(!f.keys.is_empty(), "{} 缺少文件关键字", f.label);
     }
-    assert!(markd_platform::fonts::system_font_bytes("markd-sys-nonexistent").is_none());
+    assert!(markd_core_font::fonts::system_font_bytes("markd-sys-nonexistent").is_none());
 }
 
 /// 回归：空白页按钮已搬到开始页签「快捷操作」2×4 宫格的第 8 格（第 2 行第 4 列）。

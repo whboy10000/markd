@@ -547,7 +547,7 @@ impl MarkdApp {
             Command::WarningBox => self.insert_callout(crate::ast::CalloutKind::Warning),
             // 和 Typora 一样：先问几行几列，再插入
             Command::Table => self.open_table_dialog(),
-            // 公式模板统一由 `markd-math` crate 提供，高级选项卡 / 右键菜单 / 快捷键共用。
+            // 公式模板统一由 `markd-core-math` crate 提供，高级选项卡 / 右键菜单 / 快捷键共用。
             Command::Math => {
                 self.formula_studio
                     .open(super::formula_studio::StudioKind::Block);
@@ -696,6 +696,10 @@ impl MarkdApp {
         }
         // 公式工作室弹窗打开时，键盘输入全部交给弹窗里的输入框 / Esc / Enter。
         if self.formula_studio.is_open() {
+            return;
+        }
+        // 公式识别弹窗打开时，快捷键（Ctrl/Cmd+V、Esc 等）全部交给弹窗处理。
+        if self.formula_ocr.is_open() {
             return;
         }
         let mac = cfg!(target_os = "macos");
@@ -1064,6 +1068,10 @@ impl MarkdApp {
     pub(super) fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         // 插入图片弹窗打开时，拖入的图片由弹窗本地页接收预览，不绕过弹窗直接插文档。
         if self.image_dialog.open {
+            return;
+        }
+        // 公式识别弹窗打开时，拖入的图片由公式识别弹窗接收，不直接插入文档。
+        if self.formula_ocr.is_open() {
             return;
         }
         let drops: Vec<_> = ctx.input(|i| i.raw.dropped_files.clone());

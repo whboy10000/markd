@@ -305,7 +305,9 @@ impl MarkdApp {
             margin_popup: None,
             code_marks: HashMap::new(),
             code_guess: None,
+            block_plus: None,
             formula_studio: Default::default(),
+            formula_ocr: Default::default(),
             formula_cache: crate::render::FormulaCache::new(),
             scroll_sync_popup: None,
             embed_dialog: EmbedDialog::default(),
@@ -347,6 +349,8 @@ impl MarkdApp {
             app.new_document();
             app.status.clear();
         }
+        // 启动后台预热一次公式识别引擎（只读本地缓存，不联网；模型缺失时等打开弹窗再下载）。
+        app.formula_ocr.prewarm(&cc.egui_ctx);
         app
     }
 

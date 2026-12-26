@@ -21,7 +21,7 @@ pub(crate) struct AnnotationDialogState {
 }
 
 fn default_annotation_font() -> String {
-    markd_platform::fonts::SYSTEM_FONTS
+    markd_core_font::fonts::SYSTEM_FONTS
         .iter()
         .find(|f| f.label == "微软雅黑")
         .map(|f| format!("sys:{}", f.family))

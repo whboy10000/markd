@@ -5,6 +5,7 @@
 
 use super::*;
 
+mod block_plus;
 mod blocks;
 mod bookmark;
 mod chrome;

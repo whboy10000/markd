@@ -113,12 +113,20 @@ fn svg_source(name: &str) -> Option<&'static str> {
         "book" => {
             r#"<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>"#
         }
+        // 块加号菜单「Mermaid」：上方节点 → 分支 → 下方节点（Lucide workflow 轮廓）。
+        "diagram" => {
+            r#"<rect x="3" y="3" width="8" height="8" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect x="13" y="13" width="8" height="8" rx="2"/>"#
+        }
         "maximize" => {
             r#"<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M16 21h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>"#
         }
         "margin" => {
             // 页面外框 + 左右两条版心边线 + 中间的正文线：表示调节左右边距。
             r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 8v8M16 8v8"/><path d="M10.5 12h3"/>"#
+        }
+        // 公式识别：取景扫描框四角 + 中间 Σ，表示从截图/图片识别公式。
+        "formula_ocr" => {
+            r#"<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M16 21h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/><path d="M9.2 8.2h5.8l-3.3 3.8 3.3 3.8H9.2"/>"#
         }
         // 参考页化学公式按钮的烧瓶图标（原样拷贝 `ICON.flask`）。
         "chem_formula" => {
@@ -844,8 +852,10 @@ mod tests {
             "typewriter",
             "eye",
             "book",
+            "diagram",
             "maximize",
             "margin",
+            "formula_ocr",
         ] {
             let src = svg_source(name).unwrap();
             let ops = parse_svg(src);

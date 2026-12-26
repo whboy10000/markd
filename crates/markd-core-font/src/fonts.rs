@@ -9,6 +9,11 @@
 //! 没在系统里安装的字体也可以把 ttf/otf 丢进 `~/.markd/fonts/` 生效。
 //! JetBrains Mono 例外：它随包内置（OFL 许可见 assets/fonts/OFL.txt），
 //! 不依赖用户是否安装，保证三处代码场景的英文字体一致。
+//!
+//! 阿里巴巴普惠体 3.0 **不随包分发**（官方授权只覆盖下载/安装/使用，打进安装包
+//! 需要书面许可），改由 [`crate::font_download`] 首次需要时从 CDN 拉到
+//! `~/.markd/fonts/`。下载完成后重新调用 [`install`] 即可把它扫进来——
+//! [`definitions`] 每次都重新扫盘，不缓存文件清单。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -316,6 +321,18 @@ fn find_font(files: &[(usize, PathBuf)], keys: &[&str]) -> Option<Vec<u8>> {
     hits.into_iter().find_map(|(_, p)| std::fs::read(p).ok())
 }
 
+/// 按**精确文件名**定位字体文件（区分大小写），用于 [`crate::font_download::CATALOG`]
+/// 里按需下载的字体。
+///
+/// 不用关键字匹配：像 `Inter` 这种短名字做关键字会误命中 `Interstate`、`Winter` 之类
+/// 一堆无关字体；下载器写死的文件名足够精确。
+fn find_exact_file(files: &[(usize, PathBuf)], file_name: &str) -> Option<Vec<u8>> {
+    files
+        .iter()
+        .find(|(_, p)| p.file_name().and_then(|n| n.to_str()) == Some(file_name))
+        .and_then(|(_, p)| std::fs::read(p).ok())
+}
+
 /// 找指定字重的阿里巴巴普惠体 3.0：`want` 里的关键字命中即算（如 "85-bold"）。
 /// 文件名形如 `AlibabaPuHuiTi-3-55-Regular.ttf`，归一化后含 `alibabapuhuiti3`；
 /// 只认 3.x，避免用户同时装了 2.0 时误选旧版。
@@ -604,6 +621,31 @@ fn definitions_from_files(files: &[(usize, PathBuf)]) -> egui::FontDefinitions {
             latin_heading_key.insert(key, key.to_string());
         }
     }
+    // ---------------- 字体库：按需下载到 ~/.markd/fonts/ 的开源字体 ----------------
+    // 按精确文件名定位，不走关键字匹配。字体键可能与正文链 / 代码链已有的键相同
+    // （Noto Sans SC、Fira Code 下载后本来就会被那两条链扫到），此时只补 slug 映射，
+    // 不重复注册同一份 16 MB 字体。
+    for entry in crate::font_download::CATALOG {
+        let Some(font) = entry.files.first() else {
+            continue;
+        };
+        let key = entry.font_key;
+        if !fonts.font_data.contains_key(key) {
+            let Some(bytes) = find_exact_file(files, font.file_name) else {
+                continue;
+            };
+            register(&mut fonts, key, bytes);
+        }
+        match entry.role {
+            crate::font_download::Role::Cjk => {
+                cjk_heading_key.insert(entry.slug, key.to_string());
+            }
+            crate::font_download::Role::Latin => {
+                latin_heading_key.insert(entry.slug, key.to_string());
+            }
+        }
+    }
+
     let bold_fallback = fonts
         .families
         .get(&bold_family)
@@ -654,8 +696,10 @@ fn definitions_from_files(files: &[(usize, PathBuf)]) -> egui::FontDefinitions {
             list.push(key.to_string());
         }
     };
-    for cjk in ["ali", "pf", "song", "kai", "shserif"] {
-        for latin in ["ali", "georgia", "times", "arial", "helv", "mono"] {
+    for cjk in ["ali", "pf", "song", "kai", "shserif", "shs", "nsc"] {
+        for latin in [
+            "ali", "georgia", "times", "arial", "helv", "mono", "inter", "firacode",
+        ] {
             for bold in [false, true] {
                 let mut list: Vec<String> = Vec::new();
                 let ali_key = if bold {
@@ -676,7 +720,7 @@ fn definitions_from_files(files: &[(usize, PathBuf)]) -> egui::FontDefinitions {
                                 push_unique(&mut list, key);
                             }
                         }
-                        "georgia" | "times" | "arial" | "helv" => {
+                        "georgia" | "times" | "arial" | "helv" | "inter" | "firacode" => {
                             if let Some(key) = latin_heading_key.get(latin) {
                                 push_unique(&mut list, key);
                             }
@@ -696,7 +740,7 @@ fn definitions_from_files(files: &[(usize, PathBuf)]) -> egui::FontDefinitions {
                             push_unique(&mut list, key);
                         }
                     }
-                    "pf" | "song" | "kai" | "shserif" => {
+                    "pf" | "song" | "kai" | "shserif" | "shs" | "nsc" => {
                         if let Some(key) = cjk_heading_key.get(cjk) {
                             push_unique(&mut list, key);
                         }
@@ -799,8 +843,38 @@ fn definitions_from_files(files: &[(usize, PathBuf)]) -> egui::FontDefinitions {
     fonts
 }
 
+/// 把完整字体定义装进 egui。
+///
+/// 可以在后台线程重复调用：普惠体按需下载完成后重新调一次，新落盘的字体就会被扫进来。
+/// 注意 `set_fonts` 会整体替换字体定义，此前通过 `Context::add_font` 动态注册的
+/// 「系统字体」族（架构图字体下拉里的 `sys:*`）会被清掉，需要用户重新选一次。
 pub fn install(ctx: &egui::Context) {
+    reset_puhuiti_available_cache();
     ctx.set_fonts(definitions());
+}
+
+/// 普惠体可用性判定结果缓存。`None` = 还没扫过盘。
+static PUHUITI_AVAILABLE: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
+/// 本机是否能用上阿里巴巴普惠体 3.0（系统字体目录或 `~/.markd/fonts/` 里有都行）。
+///
+/// 只比对文件名，不读字体内容——设置页每帧都可能问一次，不能为此读 8 MB 文件。
+/// 结果按首次调用缓存；[`install`] 重新扫盘时会清掉缓存。
+pub fn puhuiti_available() -> bool {
+    if let Some(v) = *PUHUITI_AVAILABLE.lock().unwrap_or_else(|e| e.into_inner()) {
+        return v;
+    }
+    let v = all_font_files().iter().any(|(_, p)| {
+        let n = norm_name(p);
+        (n.contains("alibabapuhuiti3") || n.contains("puhuiti3"))
+            && (n.contains("55regular") || n.contains("regular"))
+    });
+    *PUHUITI_AVAILABLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
+    v
+}
+
+fn reset_puhuiti_available_cache() {
+    *PUHUITI_AVAILABLE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 #[cfg(test)]
@@ -959,7 +1033,7 @@ mod tests {
         let helv = pos(&list, "markd_heading_helv");
         let pingfang = pos(&list, "markd_pingfang");
         assert!(helv < pingfang, "系统英文字体应在系统中文字体前：{list:?}");
-        // 即使只跑 markd-platform 单包测试（可能未启用 egui 内置默认字体），
+        // 即使只跑 markd-core-font 单包测试（可能未启用 egui 内置默认字体），
         // 组合字族也绝不能为空，末尾至少还有 emoji / 图标兜底项。
         assert!(
             list.iter()
@@ -969,7 +1043,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// 未安装普惠体时，全部 60 个标题组合字族都必须带上系统中文回退，
+    /// 未安装普惠体时，全部 112 个标题组合字族都必须带上系统中文回退，
     /// 否则普通段落（`markd-hr-ali-ali`）里的中文会整段变成缺字方框。
     #[test]
     fn all_heading_families_keep_cjk_fallback_without_puhuiti() {
@@ -1006,7 +1080,7 @@ mod tests {
                 "{name} 缺少系统中文回退：{list:?}"
             );
         }
-        assert_eq!(checked, 60, "应覆盖 5 中文字体 × 6 英文字体 × 2 字重");
+        assert_eq!(checked, 112, "应覆盖 7 中文字体 × 8 英文字体 × 2 字重");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1035,7 +1109,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(names.len(), 60);
+        assert_eq!(names.len(), 112);
         let ctx = egui::Context::default();
         ctx.set_fonts(defs);
         let mut out = ctx.run_ui(Default::default(), |_| {});

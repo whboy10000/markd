@@ -1,0 +1,32 @@
+[package]
+name = "markd-formula-ocr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Markd 公式识别：Pix2Text-MFR 1.5（ONNX Runtime / CPU）离线推理、模型按需下载与识别弹窗"
+
+[dependencies]
+egui.workspace = true
+image.workspace = true
+markd-core-theme.workspace = true
+markd-core-math.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ureq.workspace = true
+rfd.workspace = true
+arboard.workspace = true
+
+# 常规平台：ort 构建期自动提供 ONNX Runtime（arm64 macOS / Windows / Linux）。
+[target.'cfg(not(all(target_os = "macos", target_arch = "x86_64")))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-native", "api-31"] }
+
+# Intel macOS：ort 2.0 未提供 x86_64 预编译库，改为运行时加载 ONNX Runtime 1.20.1
+# （universal2 dylib，首次识别时按需下载并校验 SHA256）。
+[target.'cfg(all(target_os = "macos", target_arch = "x86_64"))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-20"] }
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+markd-core-math.workspace = true

@@ -42,9 +42,9 @@ pub use markd_ui_code::{
     code_image::*, code_ui::*, codeblock::*, frames::*, inline_code::*, language::*, mask_view::*,
     syntax::*,
 };
-// 公式能力全部来自 `markd-math` crate；这里显式重导出，保持渲染层既有路径
+// 公式能力全部来自 `markd-core-math` crate；这里显式重导出，保持渲染层既有路径
 // （`markd_ui_render::render::render_formula` / `MathDisplay` / `MathBuild` 等）兼容。
-pub use markd_math::{
+pub use markd_core_math::{
     ArrowKind, BLOCK_SYMBOLS, ByteMathMatch, CHEM_SYMBOLS, CHEM_TEMPLATES, CharMathMatch,
     ChemCategory, ChemLayout, ChemOp, ChemPalette, ChemTemplate, CommonFormula, DISPLAY_FONT_SIZE,
     DISPLAY_TEMPLATE, DisplayMathBlock, FORMULA_ICON, FORMULA_LABEL, FORMULA_TOOLTIP, FormulaCache,

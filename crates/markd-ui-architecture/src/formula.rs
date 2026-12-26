@@ -1,9 +1,9 @@
 //! 架构图节点里的 LaTeX 公式：RaTeX 原生排版 + epaint 图元绘制（与正文公式共用
-//! `markd_math`），画布按主题文字色实时渲染，SVG 导出把三角网格转成矢量路径。
+//! `markd_core_math`），画布按主题文字色实时渲染，SVG 导出把三角网格转成矢量路径。
 
 use crate::ArchitectureStyle;
 use egui::{Color32, Rect, Shape};
-use markd_math::{MathDisplay, RenderedMath, render_formula, transform_shapes};
+use markd_core_math::{MathDisplay, RenderedMath, render_formula, transform_shapes};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 

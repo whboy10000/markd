@@ -13,7 +13,7 @@ use crate::theme::Theme;
 /// 直接排版会 panic；装字体后的第一帧带回字体图集 TexturesDelta，不清掉在调试档里会炸。
 fn ctx_with_fonts() -> std::sync::Arc<egui::Context> {
     let ctx = std::sync::Arc::new(egui::Context::default());
-    markd_platform::fonts::install(&ctx);
+    markd_core_font::fonts::install(&ctx);
     let mut warm = ctx.run_ui(egui::RawInput::default(), |_ui| {});
     warm.textures_delta.clear();
     drop(warm);

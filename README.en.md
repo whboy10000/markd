@@ -209,7 +209,7 @@ Configuration and version snapshots live under `~/.markd/` in the user directory
 | `attachments/` | Remote attachment download cache, keyed by URL hash |
 | `snapshots/` | Version snapshots (time machine), indexed by `snapshots/index.json` |
 
-Body text uses **Alibaba PuHuiTi 3.0** by default: detected automatically when installed; otherwise place the font file in `~/.markd/fonts/` or install it into a system font directory; if nothing is found it falls back to system fonts. Inline code / code blocks / code groups use the bundled **JetBrains Mono** for Latin text (no installation needed), with the same PuHuiTi fallback for Chinese.
+Body text uses **Alibaba PuHuiTi 3.0** by default. It is **not bundled with the installer** (the official license only covers downloading, installing and using the font): on first launch Markd downloads the 55 Regular and 85 Bold weights from a public CDN into `~/.markd/fonts/` in the background and verifies their SHA-256 before activating them; if the font is already installed on the system it is detected and nothing is downloaded. A failed download never blocks the app — body text falls back to PingFang / Source Han Sans / Microsoft YaHei and other system CJK fonts, and you can inspect the error and retry under *Settings → Advanced → Fonts*. Manual installation still works: drop the font files into `~/.markd/fonts/` or a system font directory. Inline code / code blocks / code groups use the bundled **JetBrains Mono** for Latin text (no installation needed), with the same PuHuiTi fallback for Chinese.
 
 ## Build
 

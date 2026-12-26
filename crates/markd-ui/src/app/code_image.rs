@@ -14,7 +14,7 @@ fn code_export_fontdb() -> Arc<resvg::usvg::fontdb::Database> {
         .get_or_init(|| {
             let mut db = resvg::usvg::fontdb::Database::new();
             db.load_system_fonts();
-            for data in markd_platform::fonts::code_font_data() {
+            for data in markd_core_font::fonts::code_font_data() {
                 db.load_font_data(data.to_vec());
             }
             Arc::new(db)

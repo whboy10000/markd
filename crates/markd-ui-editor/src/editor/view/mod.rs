@@ -818,6 +818,9 @@ pub fn show_editor(
                     content_right = col_x + col_w;
                     // 引用背景/竖线统一占一个绘制槽：排在块正文之前，保证垫在文字下层。
                     let quote_bg_slot = ui.painter().add(egui::Shape::Noop);
+                    // 新建空白文档首行的「开始输入...」占位提示也占一个前置槽：
+                    // 画在块正文/光标之前，避免遮住闪烁光标；文案只绘制不进文档。
+                    let placeholder_slot = ui.painter().add(egui::Shape::Noop);
                     let mut y = 0.0f32;
                     let mut measured: Vec<(usize, f32)> = Vec::with_capacity(order.len());
                     for (k, &idx) in order.iter().enumerate() {
@@ -1368,6 +1371,46 @@ pub fn show_editor(
                             ),
                         );
                         ui.painter().circle_filled(center, 2.6, a);
+                    }
+                    // 新建标签页/空白文档的首行占位提示：只在「整篇只有一个空块、
+                    // 光标仍在该块且尚未输入任何字符」时显示。active_buf 在本帧
+                    // TextEdit 处理输入后会被原地改写，所以用户敲下第一个字符的
+                    // 同一帧这里就判定为空、立即隐藏，不会拖到下一帧。
+                    let show_start_hint = !state.read_only
+                        && !enter
+                        && blocks.len() == 1
+                        && active == 0
+                        && active_buf.is_empty()
+                        && blocks.first().is_some_and(|b| {
+                            matches!(b, Block::Blank { .. } | Block::Paragraph { .. })
+                                && b.plain().trim().is_empty()
+                        });
+                    if show_start_hint
+                        && let Some(&(_, rect)) = block_rects.iter().find(|(i, _)| *i == 0)
+                    {
+                        // 水平布局里 `add_space(pad + gutter_w)` 之后还会补一次
+                        // item_spacing，块正文实际从 col_x 起笔；占位提示直接用
+                        // 同一个正文左缘，才能与输入文字严格左对齐。
+                        let body_left = col_x;
+                        // 空块在编辑态会把光标放到「落字后的整行」垂直中心，
+                        // 占位文字必须跟光标同一中线，否则会贴在输入区上沿。
+                        let trailing_blank =
+                            matches!(blocks.first(), Some(Block::Blank { .. }));
+                        let cy = if trailing_blank {
+                            rect.top() + theme.blank_edit_height() * 0.5
+                        } else {
+                            rect.center().y
+                        };
+                        let galley = ui.painter().layout_no_wrap(
+                            "开始输入...".to_owned(),
+                            egui::FontId::proportional(theme.body),
+                            theme.dim,
+                        );
+                        let pos = egui::Pos2::new(body_left, cy - galley.size().y * 0.5);
+                        ui.painter().set(
+                            placeholder_slot,
+                            egui::Shape::galley(pos, galley, theme.dim),
+                        );
                     }
                     // 引用组外观：四角圆角背景 + 沿左侧圆角收口的竖线，一次写入循环前
                     // 预留的绘制槽，天然垫在所有引用文字与代码下面；连续行共用同一矩形，无接缝。

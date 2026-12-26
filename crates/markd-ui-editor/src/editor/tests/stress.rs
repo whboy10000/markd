@@ -306,7 +306,7 @@ impl Rig {
         let outline = doc.outline();
         let blocks = doc.blocks.len();
         let ctx = egui::Context::default();
-        markd_platform::fonts::install(&ctx);
+        markd_core_font::fonts::install(&ctx);
         ctx.set_pixels_per_point(ppf);
         Self {
             doc,
@@ -707,7 +707,7 @@ fn stress_source_parts() {
         ctx.fonts_mut(|f| f.layout_job(job))
     };
     let ctx = egui::Context::default();
-    markd_platform::fonts::install(&ctx);
+    markd_core_font::fonts::install(&ctx);
     // fonts 要跑过一帧才存在（Context::fonts_mut 在此之前是 None）。
     let mut _warm = ctx.run_ui(egui::RawInput::default(), |_| {});
     _warm.textures_delta.clear();
@@ -866,7 +866,7 @@ fn stress_sidebar() {
     log(&ttag, "headings", outline.len());
 
     let ctx = egui::Context::default();
-    markd_platform::fonts::install(&ctx);
+    markd_core_font::fonts::install(&ctx);
     ctx.set_pixels_per_point(ppf);
     let theme = Theme::get(crate::theme::ThemeKind::Light);
     let folded = std::collections::HashSet::<usize>::new();
