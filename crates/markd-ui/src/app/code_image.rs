@@ -1,0 +1,137 @@
+//! 代码块「代码转图片」：把代码块画成带主题样式的 SVG，再用内置代码字体栅格化成 PNG。
+//!
+//! SVG 生成在 `markd-ui-code::code_image_svg`；这里负责补上字体库（系统字体兜底中文 +
+//! 随包内置的 JetBrains Mono Regular/Bold）、2x 栅格化、保存对话框与结果提示。
+
+use super::*;
+use std::sync::{Arc, OnceLock};
+
+/// 代码导出专用字体库：系统字体用于中文/界面文字兜底，再叠加内置 JetBrains Mono。
+/// 只初始化一次，避免每次导出都扫描系统字体目录。
+fn code_export_fontdb() -> Arc<resvg::usvg::fontdb::Database> {
+    static FONTDB: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+    FONTDB
+        .get_or_init(|| {
+            let mut db = resvg::usvg::fontdb::Database::new();
+            db.load_system_fonts();
+            for data in markd_platform::fonts::code_font_data() {
+                db.load_font_data(data.to_vec());
+            }
+            Arc::new(db)
+        })
+        .clone()
+}
+
+fn rasterize_code_svg(svg: &str, scale: f32) -> Option<(u32, u32, Vec<u8>)> {
+    let options = resvg::usvg::Options {
+        fontdb: code_export_fontdb(),
+        ..Default::default()
+    };
+    let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &options).ok()?;
+    let scale = scale.clamp(0.5, 4.0);
+    let w = (tree.size().width() * scale).round().max(1.0) as u32;
+    let h = (tree.size().height() * scale).round().max(1.0) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    Some((w, h, pixmap.data().to_vec()))
+}
+
+/// 纯函数：代码块 → PNG 字节（2x 清晰度）。便于单测不弹文件对话框。
+pub(super) fn code_image_png(
+    code: &str,
+    lang: &str,
+    theme: &Theme,
+    show_line_numbers: bool,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let (svg, _, _) = crate::render::code_image_svg(code, lang, theme, show_line_numbers);
+    let (w, h, rgba) = rasterize_code_svg(&svg, 2.0)?;
+    let png = crate::render::encode_png(w, h, &rgba)?;
+    Some((w, h, png))
+}
+
+fn export_file_stem(lang: &str) -> String {
+    let slug: String = lang
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() {
+        "code".to_string()
+    } else {
+        slug.chars().take(24).collect()
+    }
+}
+
+impl MarkdApp {
+    /// 代码块设置浮层里的「代码转图片」：生成主题样式 PNG 并让用户保存。
+    pub(super) fn export_code_image(
+        &mut self,
+        ctx: &egui::Context,
+        _idx: usize,
+        lang: &str,
+        code: &str,
+    ) {
+        let Some((_w, _h, png)) =
+            code_image_png(code, lang, &self.theme, self.config.code_show_line_numbers)
+        else {
+            self.notify(ctx, "代码转图片失败：无法生成图片".to_string());
+            return;
+        };
+        let stem = self
+            .doc
+            .path
+            .as_deref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().to_string())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "code".to_string());
+        let default_name = format!("{stem}-{}.png", export_file_stem(lang));
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("代码转图片")
+            .add_filter("PNG 图片", &["png"])
+            .set_file_name(&default_name);
+        if let Some(dir) = self.doc.path.as_deref().and_then(|p| p.parent())
+            && dir.is_dir()
+        {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(mut path) = dialog.save_file() else {
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension("png");
+        }
+        match std::fs::write(&path, png) {
+            Ok(()) => self.notify(ctx, format!("已导出代码图片：{}", path.display())),
+            Err(e) => self.notify(ctx, format!("保存代码图片失败：{e}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_image_png_renders_light_and_dark() {
+        let code = "fn main() {\n    let s = \"你好，Markd\";\n    println!(\"{s}\");\n}";
+        for kind in [ThemeKind::Light, ThemeKind::Dark] {
+            let theme = Theme::get(kind);
+            let (w, h, png) = code_image_png(code, "rust", &theme, true).expect("应生成 PNG");
+            assert!(w > 1000 && h > 240, "2x 导出尺寸应足够清晰: {w}x{h}");
+            assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+            assert!(png.len() > 4_000, "PNG 不应是空白图");
+        }
+    }
+}

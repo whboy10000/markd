@@ -18,6 +18,12 @@ use std::sync::Arc;
 const JETBRAINS_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
 const JETBRAINS_MONO_BOLD: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf");
 
+/// 供「代码转图片」栅格化时加载的内置代码字体：Regular + Bold。
+/// 导出 PNG 用同一套 JetBrains Mono，保证和编辑区里的代码观感一致。
+pub fn code_font_data() -> [&'static [u8]; 2] {
+    [JETBRAINS_MONO_REGULAR, JETBRAINS_MONO_BOLD]
+}
+
 /// 思维导图可选字体的字族名与系统字体文件名关键字。
 /// 字族名必须与 `markd-ui` 里 `MindFont::family()` 保持一致。
 pub const MIND_FONT_FAMILIES: &[(&str, &[&str])] = &[

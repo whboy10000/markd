@@ -578,6 +578,23 @@ fn render_code_inner(
                         let partial_fold = folded && prefs.fold_preview && lines > keep_pref;
                         if folded || openness <= 0.0 {
                             if partial_fold {
+                                // 折叠保留预览：预览卡上方补一条细分隔线，把预览与外壳顶边、
+                                // 下方折叠摘要卡分开，层次更清楚。
+                                ui.add_space(3.0);
+                                let sep_w = ui.available_width();
+                                let (sep_r, _) =
+                                    ui.allocate_exact_size(Vec2::new(sep_w, 1.0), Sense::hover());
+                                let sep_col = if theme.kind.is_dark() {
+                                    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 40)
+                                } else {
+                                    egui::Color32::from_rgba_unmultiplied(27, 34, 51, 44)
+                                };
+                                ui.painter().hline(
+                                    sep_r.x_range().shrink(8.0),
+                                    sep_r.top() + 0.5,
+                                    egui::Stroke::new(1.0, sep_col),
+                                );
+                                ui.add_space(6.0);
                                 // 中间代码卡：只画前 keep 行并裁切，整卡可点击展开。
                                 let show_ln = prefs.show_line_numbers;
                                 let line_h = theme.code_line_height();

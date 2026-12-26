@@ -16,5 +16,6 @@ syntect.workspace = true
 # devicon 语言 SVG 在运行时栅格化成 egui 纹理（只在首次出现某语言时执行一次）。
 resvg = { version = "0.47.0", default-features = false }
 vscode-theme-syntect.workspace = true
+unicode-width = "0.2"
 markd-core.workspace = true
 markd-ui-shared.workspace = true

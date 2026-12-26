@@ -17,6 +17,7 @@
 
 pub use markd_core::{ast, theme};
 
+pub mod code_image;
 pub mod code_ui;
 pub mod codeblock;
 pub mod frames;
@@ -31,5 +32,6 @@ pub mod syntax;
 mod tests;
 
 pub use self::{
-    code_ui::*, codeblock::*, frames::*, inline_code::*, language::*, panel::*, syntax::*,
+    code_image::*, code_ui::*, codeblock::*, frames::*, inline_code::*, language::*, panel::*,
+    syntax::*,
 };

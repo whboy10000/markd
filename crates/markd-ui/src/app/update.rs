@@ -942,6 +942,9 @@ impl eframe::App for MarkdApp {
                     self.settings.open_table_settings(&ctx);
                 }
                 Action::TableExportCsv(i) => self.export_table_csv(i, &ctx),
+                Action::ExportCodeImage(i, lang, code) => {
+                    self.export_code_image(&ctx, i, &lang, &code)
+                }
                 Action::TableImportCsv(i) => self.import_table_csv(i, &ctx),
                 // 跨块拖选已在 show_editor 帧末聚合进 cross_sel，不会到达这里
                 Action::CrossDrag(..) => {}

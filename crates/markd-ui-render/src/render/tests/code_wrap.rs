@@ -244,6 +244,24 @@ fn folded_code_block_shows_partial_preview_and_summary_card() {
         joined.contains("展开全部"),
         "摘要卡应显示「展开全部」：{texts:?}"
     );
+    // 预览卡上方有一条横向分隔线：长度超过大半宽度、位于第一行预览文字之上。
+    let preview_top = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("PART_LINE_01") => Some(t.pos.y),
+            _ => None,
+        })
+        .fold(f32::INFINITY, f32::min);
+    let has_separator = shapes.iter().any(|cs| match &cs.shape {
+        egui::Shape::LineSegment { points, stroke } => {
+            (points[0].y - points[1].y).abs() < 0.01
+                && (points[1].x - points[0].x).abs() > 250.0
+                && stroke.width <= 1.2
+                && points[0].y < preview_top
+        }
+        _ => false,
+    });
+    assert!(has_separator, "折叠预览卡片上方应有横向分隔线");
     assert!(
         take_wrap_trace().is_empty(),
         "折叠态不应再记录旧版换行按钮 trace"

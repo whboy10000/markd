@@ -304,6 +304,7 @@ enum Ic {
     Group,
     Plus,
     Minus,
+    Image,
 }
 
 fn icon_pts(o: Pos2, s: f32, x: f32, y: f32) -> Pos2 {
@@ -401,6 +402,27 @@ fn paint_ic(p: &egui::Painter, rect: Rect, ic: Ic, color: Color32) {
         Ic::Check => {
             p.add(egui::Shape::line(
                 vec![pt(5.0, 12.5), pt(9.4, 17.0), pt(19.0, 7.0)],
+                st,
+            ));
+        }
+        Ic::Image => {
+            // 图片导出：圆角相框 + 太阳圆点 + 山形折线。
+            let r = Rect::from_min_max(pt(3.2, 4.8), pt(20.8, 19.2));
+            p.rect_stroke(
+                r,
+                egui::CornerRadius::same((2.6 * s) as u8),
+                st,
+                StrokeKind::Inside,
+            );
+            p.circle_filled(pt(8.4, 9.4), 1.55 * s, color);
+            p.add(egui::Shape::line(
+                vec![
+                    pt(5.2, 17.2),
+                    pt(10.0, 12.4),
+                    pt(13.2, 15.4),
+                    pt(16.2, 12.6),
+                    pt(19.4, 15.8),
+                ],
                 st,
             ));
         }
@@ -2962,7 +2984,7 @@ fn cb_switch(
 fn show_set_popover(
     ctx: &egui::Context,
     theme: &Theme,
-    _idx: usize,
+    idx: usize,
     lang: &str,
     code: &str,
     folded: bool,
@@ -3034,9 +3056,13 @@ fn show_set_popover(
     let row2_top = row1_top + row_heights[0] + ROW_GAP;
     let rows_bottom = row2_top + row_heights[1];
 
+    // 代码转图片卡片：位于「自动换行」下方，一键导出带主题样式的 PNG。
+    const EXPORT_CARD_H: f32 = 54.0;
+    let export_top = rows_bottom + 8.0;
+
     // 折叠时保留预览卡片：标题 + 开关 / 说明 / 预览行数步进器 + 常用值 chips。
     const FOLD_CARD_H: f32 = 92.0;
-    let fold_top = rows_bottom + 8.0;
+    let fold_top = export_top + EXPORT_CARD_H + 8.0;
     let actions_top = fold_top + FOLD_CARD_H + 8.0;
     let actions_bottom = actions_top + 31.0;
 
@@ -3198,6 +3224,98 @@ fn show_set_popover(
                             actions.push(Action::ToggleCodeWrap);
                         }
                     }
+                }
+
+                // ---------- 代码转图片 ----------
+                let ex_r = Rect::from_min_size(t(0.0, export_top), Vec2::new(INNER, EXPORT_CARD_H));
+                let ex_resp = ui.interact(
+                    ex_r,
+                    ui.make_persistent_id("cb_set_export_img"),
+                    Sense::click(),
+                );
+                let ex_ht = ctx.animate_bool_with_time(
+                    ui.make_persistent_id("cb_set_export_img_h"),
+                    ex_resp.hovered(),
+                    0.16,
+                );
+                p.rect_filled(
+                    ex_r,
+                    egui::CornerRadius::same(11),
+                    lerp(cp.pill, cp.a_soft, 0.6 * ex_ht),
+                );
+                p.rect_stroke(
+                    ex_r,
+                    egui::CornerRadius::same(11),
+                    Stroke::new(1.0, lerp(cp.pill_line, cp.a, 0.36 * ex_ht)),
+                    StrokeKind::Inside,
+                );
+                let ex_ic_r = Rect::from_min_size(
+                    t(10.0, export_top + (EXPORT_CARD_H - 28.0) * 0.5),
+                    Vec2::splat(28.0),
+                );
+                p.rect_filled(ex_ic_r, egui::CornerRadius::same(8), cp.a_soft);
+                paint_ic(
+                    &p,
+                    Rect::from_center_size(ex_ic_r.center(), Vec2::splat(14.0)),
+                    Ic::Image,
+                    cp.a,
+                );
+                p.text(
+                    t(46.0, export_top + 9.0),
+                    Align2::LEFT_TOP,
+                    "代码转图片",
+                    row_t_font.clone(),
+                    cp.ink,
+                );
+                p.text(
+                    t(46.0, export_top + 27.5),
+                    Align2::LEFT_TOP,
+                    "生成可分享的 PNG 图片",
+                    prop(10.0),
+                    cp.muted,
+                );
+                const EX_BTN_W: f32 = 80.0;
+                const EX_BTN_H: f32 = 28.0;
+                let ex_btn_r = Rect::from_min_size(
+                    t(
+                        INNER - 10.0 - EX_BTN_W,
+                        export_top + (EXPORT_CARD_H - EX_BTN_H) * 0.5,
+                    ),
+                    Vec2::new(EX_BTN_W, EX_BTN_H),
+                );
+                p.rect_filled(
+                    ex_btn_r,
+                    egui::CornerRadius::same(8),
+                    lerp(cp.a, cp.a2, ex_ht),
+                );
+                let ex_font = bold(10.6);
+                let ex_label = "导出图片";
+                let ex_tw = text_w(&p, ex_label, ex_font.clone());
+                let ex_total = 13.0 + 5.0 + ex_tw;
+                let ex_sx = ex_btn_r.center().x - ex_total * 0.5;
+                paint_ic(
+                    &p,
+                    Rect::from_center_size(
+                        Pos2::new(ex_sx + 6.5, ex_btn_r.center().y),
+                        Vec2::splat(12.5),
+                    ),
+                    Ic::Image,
+                    Color32::WHITE,
+                );
+                p.text(
+                    Pos2::new(ex_sx + 18.0, ex_btn_r.center().y),
+                    Align2::LEFT_CENTER,
+                    ex_label,
+                    ex_font,
+                    Color32::WHITE,
+                );
+                if ex_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    actions.push(Action::ExportCodeImage(
+                        idx,
+                        lang.to_string(),
+                        code.to_string(),
+                    ));
+                    close = true;
                 }
 
                 // ---------- 折叠时保留预览卡片 ----------

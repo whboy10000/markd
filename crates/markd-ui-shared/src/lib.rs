@@ -147,6 +147,8 @@ pub enum Action {
     ToggleCodeMark(usize, usize),
     /// 一键折叠 / 展开全部代码块。
     FoldAllCodes(bool),
+    /// 把某个代码块导出为带主题样式的 PNG 图片：(块下标, 语言, 当前代码)。
+    ExportCodeImage(usize, String, String),
     /// 从表格齿轮浮层跳到主设置「编辑」页的表格分组。
     OpenTableSettings,
     /// 一键把当前表格导出为 CSV 文件（弹出保存对话框）。

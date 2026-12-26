@@ -25,6 +25,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod actions;
 mod bookmark;
 mod code_guess;
+mod code_image;
 mod context;
 mod dialogs;
 mod emoji_picker;

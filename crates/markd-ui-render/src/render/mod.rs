@@ -37,9 +37,9 @@ pub use self::{block::*, inline::*, lists::*, media::*, table_bar::*};
 // 代码域实现全部来自 `markd-ui-code`；这里把同名模块与公开项重新挂回 `render::*`，
 // 让 `markd-ui-render` / `markd-ui-editor` / `markd-ui` 的既有路径保持不变。
 pub use markd_ui_code::panel::{CodeRenderEnv, render_code_group, render_code_panel};
-pub use markd_ui_code::{code_ui, codeblock, frames, inline_code, language, syntax};
+pub use markd_ui_code::{code_image, code_ui, codeblock, frames, inline_code, language, syntax};
 pub use markd_ui_code::{
-    code_ui::*, codeblock::*, frames::*, inline_code::*, language::*, syntax::*,
+    code_image::*, code_ui::*, codeblock::*, frames::*, inline_code::*, language::*, syntax::*,
 };
 // 公式能力全部来自 `markd-math` crate；这里显式重导出，保持渲染层既有路径
 // （`markd_ui_render::render::render_formula` / `MathDisplay` / `MathBuild` 等）兼容。

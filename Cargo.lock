@@ -2369,6 +2369,7 @@ dependencies = [
  "markd-ui-settings",
  "markd-ui-shared",
  "markd-ui-terminal",
+ "resvg",
  "rfd",
  "serde",
  "serde_json",
@@ -2426,6 +2427,7 @@ dependencies = [
  "regex",
  "resvg",
  "syntect",
+ "unicode-width",
  "vscode-theme-syntect",
 ]
 
