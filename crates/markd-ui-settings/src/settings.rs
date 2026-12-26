@@ -6262,7 +6262,9 @@ impl Settings {
             );
             let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
             let label_h = 13.0_f32;
-            let text_h = galley.size().y.max(36.0);
+            // 预览区高度必须跟 galley 的实际行高走：之前 max(36) 把 H2–H6
+            // 在常用行距下的变化全吞掉了，点「行距」加减看不到任何反应。
+            let text_h = galley.size().y.max(20.0);
             let panel_h = 12.0 + label_h + 7.0 + text_h + 14.0;
             let (prect, _) =
                 ui.allocate_exact_size(egui::vec2(panel_w, panel_h), egui::Sense::hover());

@@ -1219,6 +1219,72 @@ fn block_spacing_setting_scales_paragraph_and_heading_gaps() {
     );
 }
 
+/// 1–6 级标题与普通段落之间的上下间距要收紧且由标题自己控制；
+/// 同时标题「行距」设置改动后，编辑区里标题块高度要实时跟随。
+#[test]
+fn heading_margins_are_compact_and_line_spacing_applies_live() {
+    let mut images = ImageCache::new();
+    let mut actions: Vec<crate::render::Action> = Vec::new();
+    let ctx = egui::Context::default();
+    // 每个级别：文本矩形之间的视觉距离（px）。上方隔着 Markdown 分隔空行，
+    // 最小占 10px 再叠块内留白；下方没有空行时直接是标题下边距 + 块内留白。
+    let expected = [
+        (1u8, 12.0, 8.0),
+        (2, 22.0, 10.0),
+        (3, 16.5, 8.5),
+        (4, 13.5, 7.5),
+        (5, 11.5, 6.5),
+        (6, 11.5, 5.5),
+    ];
+    for (level, want_above, want_below) in expected {
+        let heading = format!("{} 标题{}", "#".repeat(level as usize), level);
+        let src = format!("上一段abc\n\n{heading}\n下一段def");
+        let mut doc = Document::new(&src, None);
+        let mut state = EditorState::default();
+        let mut theme = Theme::get(crate::theme::ThemeKind::Light);
+        let run = |doc: &mut Document,
+                   state: &mut EditorState,
+                   theme: &Theme,
+                   images: &mut ImageCache,
+                   actions: &mut Vec<crate::render::Action>| {
+            for _ in 0..4 {
+                run_editor_frame(&ctx, doc, state, theme, images, actions, vec![]);
+            }
+        };
+        run(&mut doc, &mut state, &theme, &mut images, &mut actions);
+        let rect_of = |state: &EditorState, i: usize| {
+            state
+                .last_block_rects
+                .iter()
+                .find(|(idx, _)| *idx == i)
+                .map(|(_, r)| *r)
+                .unwrap_or_else(|| panic!("缺少块 {i} 的矩形"))
+        };
+        let prev = rect_of(&state, 0);
+        let h = rect_of(&state, 2);
+        let next = rect_of(&state, 3);
+        let above = h.1 - prev.3;
+        let below = next.1 - h.3;
+        assert!(
+            (above - want_above).abs() < 1.0,
+            "H{level} 上方间距应收到 {want_above}px，实际 {above:.1}px"
+        );
+        assert!(
+            (below - want_below).abs() < 1.0,
+            "H{level} 下方间距应收到 {want_below}px，实际 {below:.1}px"
+        );
+        let h_before = h.3 - h.1;
+        theme.heading_styles[(level - 1) as usize].lh = 2.4;
+        run(&mut doc, &mut state, &theme, &mut images, &mut actions);
+        let h_after = rect_of(&state, 2);
+        let h_after_h = h_after.3 - h_after.1;
+        assert!(
+            h_after_h > h_before + 5.0,
+            "H{level} 行距调到 2.4 后标题块应明显变高：before={h_before:.1}, after={h_after_h:.1}"
+        );
+    }
+}
+
 /// 设置里的「块内行距」属性：长段落在块内换行时，行与行之间的距离随属性实时变化。
 #[test]
 fn block_inner_spacing_setting_changes_wrapped_line_height() {

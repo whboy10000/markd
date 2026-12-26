@@ -786,9 +786,13 @@ impl Config {
             return Self::default();
         };
         if let Ok(c) = serde_json::from_str::<Config>(&text) {
-            return c.migrate_legacy_paragraph_defaults();
+            return c
+                .migrate_legacy_paragraph_defaults()
+                .migrate_legacy_heading_line_heights();
         }
-        Self::load_lenient(&text).migrate_legacy_paragraph_defaults()
+        Self::load_lenient(&text)
+            .migrate_legacy_paragraph_defaults()
+            .migrate_legacy_heading_line_heights()
     }
 
     /// 旧版本会把整份段落样式写进 config.json。段落行高/段距默认值从
@@ -813,6 +817,20 @@ impl Config {
         }
         self.block_spacing = clamp_block_spacing(self.block_spacing);
         self.block_inner_spacing = clamp_block_inner_spacing(self.block_inner_spacing);
+        self
+    }
+
+    /// 旧版五、六级标题默认行高是 1.85（其余级别 1.35），小号标题被撑出
+    /// 一大圈上下空白。只升级「整项都还是旧默认值」的 H5/H6，用户改过的保持不动。
+    fn migrate_legacy_heading_line_heights(mut self) -> Self {
+        let fresh = default_heading_styles();
+        for i in 4..6 {
+            let mut legacy = fresh[i].clone();
+            legacy.lh = 1.85;
+            if self.heading_styles[i] == legacy {
+                self.heading_styles[i] = fresh[i].clone();
+            }
+        }
         self
     }
 
@@ -1321,6 +1339,27 @@ fn clear_dir_contents(dir: &std::path::Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_small_heading_line_heights_migrate_but_custom_values_stay() {
+        let fresh = default_heading_styles();
+        let mut old = Config::default();
+        old.heading_styles[4].lh = 1.85;
+        old.heading_styles[5].lh = 1.85;
+        let migrated = old.migrate_legacy_heading_line_heights();
+        assert!((migrated.heading_styles[4].lh - fresh[4].lh).abs() < 0.001);
+        assert!((migrated.heading_styles[5].lh - fresh[5].lh).abs() < 0.001);
+
+        // 用户自定义过 H5 行高时整项保持不动，H6 仍按旧默认升级。
+        let mut custom = Config::default();
+        custom.heading_styles[4].size = 15.0;
+        custom.heading_styles[4].lh = 1.85;
+        custom.heading_styles[5].lh = 1.85;
+        let kept = custom.migrate_legacy_heading_line_heights();
+        assert!((kept.heading_styles[4].size - 15.0).abs() < 0.001);
+        assert!((kept.heading_styles[4].lh - 1.85).abs() < 0.001);
+        assert!((kept.heading_styles[5].lh - fresh[5].lh).abs() < 0.001);
+    }
 
     #[test]
     fn legacy_paragraph_defaults_migrate_but_custom_values_stay() {

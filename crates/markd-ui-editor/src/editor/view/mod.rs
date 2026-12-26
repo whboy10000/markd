@@ -1232,9 +1232,18 @@ pub fn show_editor(
                                         Block::ListItem { .. }
                                     ) && matches!(next, Block::ListItem { .. })
                                         && blank_run == 0;
+                                    // 标题与普通段落相邻时由标题自己的下 / 上外边距决定间距：
+                                    // 之前与段落的 11px 外边距取 max，等于给标题间距垫了一层
+                                    // 下限，H1 和五、六级标题的下方留白都压不下来。
+                                    let cur_heading = matches!(block, Block::Heading { .. });
+                                    let next_heading = matches!(next, Block::Heading { .. });
                                     let target = if adjacent_list_items {
                                         // 参考页 `.paper li{margin:6px 0}`：同列表相邻项 6px。
                                         shift_gap(6.0)
+                                    } else if cur_heading && !next_heading {
+                                        cur_margins.1
+                                    } else if next_heading && !cur_heading {
+                                        next_margins.0
                                     } else {
                                         cur_margins.1.max(next_margins.0)
                                     };
@@ -1687,13 +1696,14 @@ fn block_vertical_margins(block: &Block, theme: &Theme) -> (f32, f32) {
     let delta = para - 11.0;
     let shift = |m: (f32, f32)| ((m.0 + delta).max(0.0), (m.1 + delta).max(0.0));
     match block {
+        // 标题上下留白收一档：H2 原先上方 34px 过大，五、六级 17/15px 也偏松。
         Block::Heading { level, .. } => match level {
-            1 => shift((0.0, 8.0)),
-            2 => shift((34.0, 12.0)),
-            3 => shift((26.0, 9.0)),
-            4 => shift((20.0, 7.0)),
-            5 => shift((17.0, 6.0)),
-            6 => shift((15.0, 5.0)),
+            1 => shift((8.0, 6.0)),
+            2 => shift((20.0, 8.0)),
+            3 => shift((15.0, 7.0)),
+            4 => shift((12.0, 6.0)),
+            5 => shift((10.0, 5.0)),
+            6 => shift((9.0, 4.0)),
             _ => (para, para),
         },
         Block::Paragraph { .. } => (para, para),

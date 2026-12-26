@@ -298,6 +298,11 @@ fn heading_style_is_consumed_by_rendering() {
     assert!(sec.format.underline != egui::Stroke::NONE, "下划线应生效");
     let lh = sec.format.line_height.expect("应设置行高");
     assert!((lh - 72.0).abs() < 0.01, "行高 = 字号 × 行距：{lh}");
+    assert!(
+        (galley.size().y - 72.0).abs() < 1.5,
+        "单行标题的排版高度必须等于 字号 × 行距：{}",
+        galley.size().y
+    );
 }
 
 /// 段落样式（设置 → 段落）必须真的进入普通段落的 LayoutJob：

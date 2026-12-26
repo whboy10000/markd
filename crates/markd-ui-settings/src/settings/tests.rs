@@ -1968,6 +1968,86 @@ fn heading_page_renders_tabs_card_and_preview() {
     }
 }
 
+/// 标题「行距」步进器要能写回配置，并让实时预览面板高度随行高变化
+/// （之前预览高度被 max(36) 锁死，H2–H6 点行距加减完全看不出反应）。
+#[test]
+fn heading_line_spacing_stepper_updates_config_and_preview_height() {
+    fn dashed_border_bottom_y(shapes: &[egui::epaint::ClippedShape]) -> f32 {
+        fn collect(s: &egui::Shape, rows: &mut std::collections::BTreeMap<i32, usize>) {
+            match s {
+                egui::Shape::LineSegment { points, .. } => {
+                    if (points[0].y - points[1].y).abs() < 0.05 {
+                        let len = (points[1].x - points[0].x).abs();
+                        if (len - 4.0).abs() < 0.2 {
+                            *rows.entry((points[0].y * 10.0).round() as i32).or_insert(0) += 1;
+                        }
+                    }
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        collect(s, rows);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut rows = std::collections::BTreeMap::new();
+        for cs in shapes {
+            collect(&cs.shape, &mut rows);
+        }
+        let (y, count) = rows
+            .into_iter()
+            .filter(|(_, c)| *c >= 10)
+            .next_back()
+            .expect("应找到预览虚线框的下边框");
+        assert!(count >= 10);
+        y as f32 / 10.0
+    }
+
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Heading);
+    let mut h = Frames::new();
+    let before = h.idle(&mut s, &mut cfg, 3);
+    // 切到 H3：默认字号 17、行距 1.35（行高 22.95，恰好小于旧的 36px 下限）。
+    let ev = click_at(&before, "H3");
+    h.frame(&mut s, &mut cfg, ev);
+    let cur = h.idle(&mut s, &mut cfg, 2);
+    let lh_before = cfg.heading_styles[2].lh;
+    let preview_before = dashed_border_bottom_y(&cur);
+
+    let unit = find_pos(&cur, "倍").expect("倍单位");
+    let plus = unit + egui::vec2(-18.0, 6.0);
+    let ev = vec![
+        egui::Event::PointerMoved(plus),
+        egui::Event::PointerButton {
+            pos: plus,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos: plus,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ];
+    h.frame(&mut s, &mut cfg, ev);
+    let after = h.idle(&mut s, &mut cfg, 2);
+    assert!(
+        cfg.heading_styles[2].lh > lh_before + 0.04,
+        "点行距 + 应把行距从 {lh_before} 调大，实际 {}",
+        cfg.heading_styles[2].lh
+    );
+    let preview_after = dashed_border_bottom_y(&after);
+    assert!(
+        preview_after > preview_before + 0.3,
+        "预览面板高度应随行距增大：before={preview_before:.1}, after={preview_after:.1}"
+    );
+}
+
 /// 切换 H2 标签、点字号 +、重置此级都会写回配置并刷新预览。
 #[test]
 fn heading_page_tabs_stepper_and_reset_update_config() {

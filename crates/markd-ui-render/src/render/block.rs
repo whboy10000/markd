@@ -931,6 +931,12 @@ where
     }
 }
 
+/// 标题块内文字上下留白（px）：H1/H2 2px，H3–H6 1.5px。
+/// 渲染态与编辑态共用同一口径，避免进出标题编辑时整块高度跳动。
+pub fn heading_inner_pad(level: u8) -> f32 {
+    if level <= 2 { 2.0 } else { 1.5 }
+}
+
 pub fn render_block(
     ui: &mut egui::Ui,
     idx: usize,
@@ -946,9 +952,12 @@ pub fn render_block(
         }
         match block {
             Block::Heading { level, content, .. } => {
-                // 标题上下留白：尽量紧凑，且与编辑态（标题无额外留白）接近，
-                // 否则进出编辑时整块会跳动。之前 8/6px 让 H1–H3 行距明显偏大。
-                ui.add_space(if *level <= 2 { 3.0 } else { 2.0 });
+                // 标题块内上下留白：与编辑态共用 `heading_inner_pad`，进出编辑不跳动。
+                // 清零 item_spacing，避免 egui 在文字与底部留白之间再塞一段默认间距，
+                // 否则标题下方视觉间距会比设定值多出约 3px。
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let pad = heading_inner_pad(*level);
+                ui.add_space(pad);
                 let style = theme.heading_style(*level).clone();
                 let r = text_response(
                     ui,
@@ -961,7 +970,7 @@ pub fn render_block(
                     idx,
                     Some(TextBlockStyle::Heading(&style)),
                 );
-                ui.add_space(3.0);
+                ui.add_space(pad);
                 r
             }
             Block::Paragraph { content, source } => {

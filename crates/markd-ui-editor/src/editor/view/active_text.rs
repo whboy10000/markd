@@ -697,16 +697,9 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
             } else {
                 // 行内代码的圆角底色垫在文字下层。
                 let code_bg = ui.painter().add(egui::Shape::Noop);
-                // 标题渲染态在正文上下各留 3px（H3+ 为 2px），编辑态必须同口径，
-                // 否则光标从标题切到下方段落时标题块突然变高，下面整行会被顶下去。
+                // 标题块内上下留白与渲染态共用同一口径，避免进出编辑时标题块高度跳动。
                 let heading_pad = match &edit_kind {
-                    EditKind::Heading(level) => {
-                        if *level <= 2 {
-                            3.0
-                        } else {
-                            2.0
-                        }
-                    }
+                    EditKind::Heading(level) => render::heading_inner_pad(*level),
                     _ => 0.0,
                 };
                 // egui 0.37 的 TextEdit 会用主题里的 `interact_size.y`（默认 20px）
@@ -715,6 +708,8 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                 // 标题则用与渲染态相同的 `ui.scope` 包住上下留白，块推进量一致。
                 let out = if heading_pad > 0.0 {
                     ui.scope(|ui| {
+                        // 与渲染态标题一致：清零 item_spacing，上下留白才严格等于 heading_pad。
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         ui.add_space(heading_pad);
                         let out = show_caretless_text_edit(ui, te);
                         ui.add_space(heading_pad);

@@ -158,8 +158,8 @@ pub fn default_heading_styles() -> [HeadingStyle; 6] {
         mk(21.0, 1.35),
         mk(17.0, 1.35),
         mk(15.0, 1.35),
-        mk(13.5, 1.85),
-        mk(12.5, 1.85),
+        mk(13.5, 1.35),
+        mk(12.5, 1.35),
     ]
 }
 
