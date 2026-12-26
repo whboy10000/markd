@@ -819,6 +819,53 @@ fn front_matter_header_tools_are_four_equal_icon_boxes() {
 /// YAML Front Matter 的面板与普通代码块一样：静止态就有完整的 yaml 功能栏
 /// （标签 + 折叠 / 删除 / 复制），不再用 hover 悬浮条；点功能栏只触发对应 action，
 /// 不会顺手把光标/选区按字符锚进 yaml。
+/// 元数据弹窗右侧预览卡：窄栏里的长标题必须换行，且各行按正常行距排开，
+/// 不能像以前那样把行高压成 1.38pt 导致所有行叠在同一位置。
+#[test]
+fn front_matter_preview_wraps_long_title_without_overlapping_rows() {
+    let theme = Theme::get(ThemeKind::Light);
+    let st = crate::yfm::parse_yaml(
+        "title: \"Postgres.app 在 macOS 上的下载、安装与配置完整指南 5\"\ndraft: false",
+    );
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(360.0, 500.0),
+            )),
+            ..Default::default()
+        },
+        |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                ui.set_width(300.0);
+                yfm_preview_card(ui, &theme, &st);
+            });
+        },
+    );
+    out.textures_delta.clear();
+    let title = out
+        .shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with("Postgres.app") => Some(t),
+            _ => None,
+        })
+        .expect("预览卡应绘制完整标题");
+    assert!(
+        title.galley.rows.len() >= 2,
+        "窄预览卡里的长标题应自动换行，实际 {} 行",
+        title.galley.rows.len()
+    );
+    for pair in title.galley.rows.windows(2) {
+        let dy = pair[1].pos.y - pair[0].pos.y;
+        assert!(
+            dy >= 18.0,
+            "14.5pt 标题在 1.38 倍行距下每行应至少相隔 18pt，实际 {dy}"
+        );
+    }
+}
+
 #[test]
 fn front_matter_has_constant_header_like_code_block() {
     let ctx = egui::Context::default();

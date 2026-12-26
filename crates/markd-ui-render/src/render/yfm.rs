@@ -559,13 +559,17 @@ fn layout(
 ) -> Arc<egui::Galley> {
     let mut job = LayoutJob::default();
     job.wrap.max_width = max_w;
+    // egui 的 `TextFormat.line_height` 单位是点而不是 CSS 倍率；直接传 1.38
+    // 会把每行压成约 1.4pt，多行标题 / 摘要的行位置几乎重合、糊成一团。
+    let font_size = f.size;
+    let line_height_pt = (font_size * line_height).max(font_size);
     job.append(
         text,
         0.0,
         egui::text::TextFormat {
             font_id: f,
             color,
-            line_height: Some(line_height),
+            line_height: Some(line_height_pt),
             ..Default::default()
         },
     );
@@ -1453,6 +1457,42 @@ mod tests {
             Rect::from_min_max(egui::pos2(10.3, 20.7), egui::pos2(410.2, 90.4)),
             2.0,
         )
+    }
+
+    /// 预览卡 / 正文卡里的标题与摘要都按倍率传行高（1.38 / 1.72），
+    /// 换行后各行必须按「字号 × 倍率」的点数排开，不能重叠在一起。
+    #[test]
+    fn wrapped_title_rows_use_line_height_multiplier_as_points() {
+        egui::__run_test_ui(|ui| {
+            let title = "Postgres.app 在 macOS 上的下载、安装与配置完整指南 5";
+            let font_size = 14.5;
+            let g = layout(
+                ui.painter(),
+                title,
+                FontId::proportional(font_size),
+                Color32::BLACK,
+                200.0,
+                1.38,
+            );
+            assert!(
+                g.rows.len() >= 2,
+                "窄卡片里的长标题必须自动换行：{:?}",
+                g.rows.len()
+            );
+            for pair in g.rows.windows(2) {
+                let dy = pair[1].pos.y - pair[0].pos.y;
+                assert!(
+                    dy >= font_size * 1.38 - 1.0,
+                    "换行后的行距应按字号 × 倍率换算为点，实际 dy={dy}"
+                );
+            }
+            let expected_h = font_size * 1.38 * g.rows.len() as f32;
+            assert!(
+                g.size().y >= expected_h - g.rows.len() as f32,
+                "多行标题的整体高度应覆盖全部行：size={:?}",
+                g.size()
+            );
+        });
     }
 
     /// 左侧竖条必须沿卡片圆角裁切：上下端从圆弧收起，不能顶到卡片直边露出来。
