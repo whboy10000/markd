@@ -461,11 +461,13 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                         Some(c) => {
                             let style = crate::ast::marker_style(marker).unwrap_or("");
                             if style.is_empty() || style == "checkbox" {
-                                ui.spacing_mut().icon_width = 19.0;
-                                ui.spacing_mut().icon_width_inner = 11.0;
-                                ui.spacing_mut().icon_spacing = 3.0;
+                                let ms = theme.list_marker_scale;
+                                ui.spacing_mut().icon_width = 19.0 * ms;
+                                ui.spacing_mut().icon_width_inner = 11.0 * ms;
+                                ui.spacing_mut().icon_spacing = 3.0 * ms;
                                 let v = &mut ui.visuals_mut().widgets;
-                                v.inactive.bg_stroke = egui::Stroke::new(1.0, theme.dim);
+                                v.inactive.bg_stroke =
+                                    egui::Stroke::new(1.0, theme.list_marker_color);
                                 v.hovered.bg_stroke = egui::Stroke::new(1.0, theme.accent);
                                 v.active.bg_stroke = egui::Stroke::new(1.0, theme.accent);
                                 let mut cb_state = *c;
@@ -475,12 +477,10 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                                 }
                             } else {
                                 ui.spacing_mut().item_spacing.x = 7.0;
-                                let d = (theme.body * 0.82).clamp(13.0, 18.0);
-                                let color = if *c {
-                                    theme.dim
-                                } else {
-                                    theme.dim.lerp_to_gamma(theme.text, 0.55)
-                                };
+                                let d = ((theme.body * 0.82).clamp(13.0, 18.0)
+                                    * theme.list_marker_scale)
+                                    .max(4.0);
+                                let color = theme.list_marker_color;
                                 let resp = render::task_list_marker(ui, style, *c, color, d);
                                 if resp.clicked() {
                                     actions.push(render::Action::ToggleTask(idx));
@@ -488,21 +488,25 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
                             }
                         }
                         None => {
-                            // 与渲染态一致：层级的标记样式随缩进变化。
+                            // 与渲染态一致：层级的标记样式随缩进变化，大小与颜色跟随列表设置。
                             let level = render::list_level(*indent);
                             if crate::ast::is_ordered_marker(marker) {
-                                let mut f = theme.fmt(theme.body);
-                                f.color = theme.dim;
+                                let mut f = theme.fmt(theme.body * theme.list_marker_scale);
+                                f.color = theme.list_marker_color;
                                 let mut job = egui::text::LayoutJob::default();
                                 job.append(&render::ordered_list_marker(marker, level), 0.0, f);
                                 ui.label(job);
                             } else if let Some(style) = crate::ast::marker_style(marker) {
-                                let d = (theme.body * 0.78).clamp(12.0, 18.0);
-                                let color = theme.dim.lerp_to_gamma(theme.text, 0.55);
+                                let d = ((theme.body * 0.78).clamp(12.0, 18.0)
+                                    * theme.list_marker_scale)
+                                    .max(4.0);
+                                let color = theme.list_marker_color;
                                 render::draw_list_bullet_style(ui, style, level, color, d);
                             } else {
-                                let d = (theme.body * 0.6).clamp(7.0, 14.0);
-                                let color = theme.dim.lerp_to_gamma(theme.text, 0.55);
+                                let d = ((theme.body * 0.6).clamp(7.0, 14.0)
+                                    * theme.list_marker_scale)
+                                    .max(3.0);
+                                let color = theme.list_marker_color;
                                 render::draw_list_bullet(ui, level, color, d);
                             }
                         }

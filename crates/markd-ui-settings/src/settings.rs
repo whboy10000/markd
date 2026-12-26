@@ -4,9 +4,9 @@
 //! 窗口本身是独立的系统窗口（副视口），能拖出主窗口、用系统标题栏和边角缩放。
 
 use crate::theme::{
-    HEADING_CJK_FONTS, HEADING_LATIN_FONTS, HeadingAlign, HeadingStyle, ParagraphStyle, QuoteStyle,
-    Theme, ThemeColor, ThemeKind, default_heading_styles, default_paragraph_style,
-    default_quote_style, heading_family_name,
+    HEADING_CJK_FONTS, HEADING_LATIN_FONTS, HeadingAlign, HeadingStyle, ListStyle, ParagraphStyle,
+    QuoteStyle, Theme, ThemeColor, ThemeKind, default_heading_styles, default_list_style,
+    default_paragraph_style, default_quote_style, heading_family_name,
 };
 use crate::workspace::{Config, ImageInsertMode, Language, OutlineMode, TableBorderStyle};
 use egui::{Color32, RichText};
@@ -25,6 +25,7 @@ enum Page {
     Heading,
     Paragraph,
     Quote,
+    List,
     Shortcuts,
     Personalize,
     Editor,
@@ -64,7 +65,7 @@ impl Group {
     }
 }
 
-const PAGES: [Page; 14] = [
+const PAGES: [Page; 15] = [
     Page::General,
     Page::Appearance,
     Page::Shortcuts,
@@ -75,6 +76,7 @@ const PAGES: [Page; 14] = [
     Page::Heading,
     Page::Paragraph,
     Page::Quote,
+    Page::List,
     Page::Files,
     Page::Images,
     Page::Markdown,
@@ -90,6 +92,7 @@ impl Page {
             Page::Heading => "标题",
             Page::Paragraph => "段落",
             Page::Quote => "引用",
+            Page::List => "列表",
             Page::Shortcuts => "快捷键",
             Page::Personalize => "个性化",
             Page::Editor => "编辑器",
@@ -110,6 +113,7 @@ impl Page {
             Page::Heading
             | Page::Paragraph
             | Page::Quote
+            | Page::List
             | Page::Files
             | Page::Images
             | Page::Markdown
@@ -126,6 +130,7 @@ impl Page {
             Page::Heading => "ui:settings-heading",
             Page::Paragraph => "ui:settings-paragraph",
             Page::Quote => "ui:settings-quote",
+            Page::List => "ui:settings-list",
             Page::Shortcuts => "ui:settings-shortcuts",
             Page::Personalize => "ui:settings-personalize",
             Page::Editor => "ui:settings-editor",
@@ -180,6 +185,16 @@ const SEARCH: &[(&str, &str, Page)] = &[
         "引用圆角",
         "引用 blockquote 圆角 右侧 圆角半径",
         Page::Quote,
+    ),
+    (
+        "列表标记大小",
+        "列表 标记 符号 编号 项目符号 圆点 大小 尺寸 缩放 百分比",
+        Page::List,
+    ),
+    (
+        "列表标记颜色",
+        "列表 标记 符号 编号 项目符号 圆点 颜色 黑色 自定义",
+        Page::List,
     ),
     ("界面缩放", "放大 缩小 比例 字号整体", Page::Personalize),
     ("文件栏宽度", "侧栏宽度 文件树 宽度", Page::Personalize),
@@ -1161,26 +1176,46 @@ fn quote_rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
-/// 「引用竖线颜色」控件：8 个预设圆点 + 一个自定义取色圆点。
-/// 交互与「下划线颜色」一致：悬停放大、选中双环、自定义颜色用浮动取色面板。
-fn quote_bar_color_control(ui: &mut egui::Ui, theme: &Theme, value: &mut Option<[u8; 3]>) -> bool {
+/// 列表标记颜色的预设色板：首项纯黑（默认），其余为常用中性色与主题色。
+const LIST_MARKER_PRESETS: [[u8; 3]; 8] = [
+    [0, 0, 0],
+    [71, 85, 105],
+    [99, 102, 241],
+    [59, 130, 246],
+    [20, 184, 166],
+    [245, 158, 11],
+    [236, 72, 153],
+    [139, 92, 246],
+];
+
+/// 通用预设色板控件：8 个预设圆点 + 一个自定义取色圆点。
+/// 悬停放大、选中双环、自定义颜色用浮动取色面板；`value == None` 表示跟随默认色。
+fn preset_color_control(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    value: &mut Option<[u8; 3]>,
+    default: [u8; 3],
+    presets: &[[u8; 3]],
+    id: &'static str,
+    picker_title: &str,
+) -> bool {
     let pal = settings_palette(theme);
-    let default = default_quote_bar_rgb(theme);
     let cur = value.unwrap_or(default);
     let mut changed = false;
     const SLOT: f32 = 24.0;
-    let open_id = egui::Id::unique("quote_bar_custom_open");
+    let open_id = egui::Id::unique((id, "custom_open"));
+    let pos_id = egui::Id::unique((id, "custom_pos"));
     let mut custom_clicked = false;
     let mut custom_rect = egui::Rect::NOTHING;
-    let in_preset = QUOTE_BAR_PRESETS.contains(&cur);
+    let in_preset = presets.contains(&cur);
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        for &rgb in &QUOTE_BAR_PRESETS {
+        for &rgb in presets {
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(SLOT, SLOT), egui::Sense::click());
             let hovered = resp.hovered();
             let t = ui.ctx().animate_bool_with_time(
-                egui::Id::unique(("quote_bar_swatch", rgb)),
+                egui::Id::unique((id, "swatch", rgb)),
                 hovered,
                 0.18,
             );
@@ -1216,11 +1251,9 @@ fn quote_bar_color_control(ui: &mut egui::Ui, theme: &Theme, value: &mut Option<
             custom_clicked = true;
         }
         let hovered = resp.hovered();
-        let t = ui.ctx().animate_bool_with_time(
-            egui::Id::unique("quote_bar_swatch_custom"),
-            hovered,
-            0.18,
-        );
+        let t =
+            ui.ctx()
+                .animate_bool_with_time(egui::Id::unique((id, "swatch_custom")), hovered, 0.18);
         let scale = 1.0 + 0.14 * t;
         let c = rect.center();
         let p = ui.painter();
@@ -1277,20 +1310,17 @@ fn quote_bar_color_control(ui: &mut egui::Ui, theme: &Theme, value: &mut Option<
         open = !open;
         ui.ctx().data_mut(|d| {
             d.insert_temp(open_id, open);
-            d.insert_temp(
-                egui::Id::unique("quote_bar_custom_pos"),
-                custom_rect.left_bottom() + egui::vec2(-120.0, 8.0),
-            );
+            d.insert_temp(pos_id, custom_rect.left_bottom() + egui::vec2(-120.0, 8.0));
         });
     }
     if open {
         let pos = ui
             .ctx()
-            .data(|d| d.get_temp::<egui::Pos2>(egui::Id::unique("quote_bar_custom_pos")))
+            .data(|d| d.get_temp::<egui::Pos2>(pos_id))
             .unwrap_or_else(|| custom_rect.left_bottom() + egui::vec2(-120.0, 8.0));
         let mut col = quote_rgb(cur);
         let mut close = false;
-        let area = egui::Area::new(egui::Id::unique("quote_bar_custom_picker"))
+        let area = egui::Area::new(egui::Id::unique((id, "picker")))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .show(ui.ctx(), |ui| {
@@ -1302,7 +1332,7 @@ fn quote_bar_color_control(ui: &mut egui::Ui, theme: &Theme, value: &mut Option<
                     .show(ui, |ui| {
                         ui.set_width(220.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("自定义引用竖线颜色").strong().color(pal.ink));
+                            ui.label(RichText::new(picker_title).strong().color(pal.ink));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -1334,6 +1364,37 @@ fn quote_bar_color_control(ui: &mut egui::Ui, theme: &Theme, value: &mut Option<
         if !custom_clicked && (close || esc || outside_click) {
             ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
         }
+    }
+    changed
+}
+
+/// 「引用竖线颜色」控件：沿用引用主题的 8 个预设圆点 + 自定义取色。
+fn quote_bar_color_control(ui: &mut egui::Ui, theme: &Theme, value: &mut Option<[u8; 3]>) -> bool {
+    preset_color_control(
+        ui,
+        theme,
+        value,
+        default_quote_bar_rgb(theme),
+        &QUOTE_BAR_PRESETS,
+        "quote_bar",
+        "自定义引用竖线颜色",
+    )
+}
+
+/// 「列表标记颜色」控件：预设色板首项纯黑（默认），支持自定义取色。
+fn list_marker_color_control(ui: &mut egui::Ui, theme: &Theme, value: &mut [u8; 3]) -> bool {
+    let mut opt = Some(*value);
+    let changed = preset_color_control(
+        ui,
+        theme,
+        &mut opt,
+        LIST_MARKER_PRESETS[0],
+        &LIST_MARKER_PRESETS,
+        "list_marker",
+        "自定义列表标记颜色",
+    );
+    if let Some(c) = opt {
+        *value = c;
     }
     changed
 }
@@ -1584,11 +1645,14 @@ enum SettingIcon {
     Save,
     Shield,
     Sliders,
+    List,
 }
 
 fn setting_icon_for(title: &str) -> SettingIcon {
     let has = |k: &str| title.contains(k);
-    if has("语言") {
+    if has("列表") {
+        SettingIcon::List
+    } else if has("语言") {
         SettingIcon::Globe
     } else if has("主题") || has("强调色") || has("颜色") || has("外观") {
         SettingIcon::Palette
@@ -1676,6 +1740,10 @@ fn paint_setting_icon(ui: &egui::Ui, theme: &Theme, rect: egui::Rect, title: &st
         SettingIcon::Sliders => (
             Color32::from_rgb(59, 130, 246),
             Color32::from_rgb(139, 92, 246),
+        ),
+        SettingIcon::List => (
+            Color32::from_rgb(20, 184, 166),
+            Color32::from_rgb(59, 130, 246),
         ),
     };
     let shadow_a = if pal.dark { 46 } else { 24 };
@@ -1817,6 +1885,15 @@ fn paint_setting_icon(ui: &egui::Ui, theme: &Theme, rect: egui::Rect, title: &st
                         _ => -0.5,
                     };
                 p.circle_filled(egui::pos2(knob_x, y), 1.75, white);
+            }
+        }
+        SettingIcon::List => {
+            for dy in [-4.6_f32, 0.0, 4.6] {
+                p.circle_filled(egui::pos2(c.x - 5.6, c.y + dy), 1.55, white);
+                line(
+                    egui::pos2(c.x - 1.4, c.y + dy),
+                    egui::pos2(c.x + 6.8, c.y + dy),
+                );
             }
         }
     }
@@ -6025,6 +6102,191 @@ impl Settings {
         changed || reset || cfg.quote_style != before
     }
 
+    /// 「列表」设置页：统一调整无序符号、有序编号与任务标记的大小和颜色，
+    /// 默认 100% 与纯黑，修改后立即应用到全文并给出实时预览。
+    fn show_list_page(&mut self, ui: &mut egui::Ui, theme: &Theme, cfg: &mut Config) -> bool {
+        let pal = settings_palette(theme);
+        let before = cfg.list_style.clone();
+        let mut style = cfg.list_style.clone();
+        let mut reset = false;
+        let mut changed = false;
+
+        let full_w = ui.available_width();
+        let head_w = (full_w - 26.0).max(200.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(full_w, 28.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_width(head_w);
+                ui.spacing_mut().item_spacing.x = 9.0;
+                ui.label(RichText::new("列表").size(17.0).strong().color(pal.ink));
+                ui.label(
+                    RichText::new("列表标记 · 修改后立即应用到全文")
+                        .size(11.5)
+                        .color(pal.muted),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let rid = ui.make_persistent_id("list_reset");
+                    if paragraph_reset_button(ui, theme, rid, "恢复默认") {
+                        reset = true;
+                    }
+                });
+            },
+        );
+        ui.add_space(12.0);
+        let (line_rect, _) = ui.allocate_exact_size(egui::vec2(full_w, 1.0), egui::Sense::hover());
+        ui.painter().hline(
+            line_rect.x_range(),
+            line_rect.center().y,
+            egui::Stroke::new(1.0, pal.line),
+        );
+        ui.add_space(10.0);
+
+        let group_fill = if pal.dark {
+            rgba(255, 255, 255, 10)
+        } else {
+            Color32::from_rgb(244, 246, 252)
+        };
+
+        paragraph_group_label(
+            ui,
+            theme,
+            "标记外观",
+            "统一控制有序编号、无序符号与任务标记",
+        );
+        egui::Frame::new()
+            .fill(group_fill)
+            .stroke(egui::Stroke::new(1.0, pal.line))
+            .corner_radius(14)
+            .inner_margin(egui::Margin::symmetric(14, 3))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                changed |= row(
+                    ui,
+                    theme,
+                    "列表标记颜色",
+                    "无序符号、有序编号与任务标记共用的颜色，默认黑色。",
+                    None,
+                    |ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            list_marker_color_control(ui, theme, &mut style.marker_color)
+                        })
+                        .inner
+                    },
+                );
+                changed |= compact_stepper_row(
+                    ui,
+                    theme,
+                    "列表标记大小",
+                    "列表标记的显示大小，100% 为默认大小，范围 50–200%。",
+                    None,
+                    &mut style.marker_scale,
+                    50.0,
+                    200.0,
+                    5.0,
+                    "%",
+                    0,
+                    true,
+                );
+            });
+
+        // —— 实时预览：直接按当前设置画无序圆点、有序编号与任务标记 ——
+        ui.add_space(10.0);
+        paragraph_group_label(ui, theme, "实时预览", "跟随上方设置即时变化");
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(full_w, 120.0), egui::Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(rect, 12.0, pal.card);
+        p.rect_stroke(
+            rect,
+            12.0,
+            egui::Stroke::new(1.0, pal.line),
+            egui::StrokeKind::Inside,
+        );
+        p.text(
+            egui::pos2(rect.left() + 15.0, rect.top() + 17.0),
+            egui::Align2::LEFT_CENTER,
+            "列表实时预览",
+            egui::FontId::proportional(10.5),
+            pal.muted,
+        );
+        let scale = ListStyle::clamp_scale(style.marker_scale) / 100.0;
+        let color = quote_rgb(style.marker_color);
+        let base = 13.0_f32;
+        let x_mark = rect.left() + 26.0;
+        let x_text = rect.left() + 48.0;
+        let rows_y = [rect.top() + 44.0, rect.top() + 70.0, rect.top() + 96.0];
+
+        // 无序圆点
+        let d = ((base * 0.6).clamp(7.0, 14.0) * scale).max(3.0);
+        p.circle_filled(egui::pos2(x_mark, rows_y[0]), d * 0.5, color);
+        p.text(
+            egui::pos2(x_text, rows_y[0]),
+            egui::Align2::LEFT_CENTER,
+            "无序列表 · 圆点",
+            egui::FontId::proportional(12.5),
+            pal.ink_soft,
+        );
+
+        // 有序编号
+        p.text(
+            egui::pos2(x_mark, rows_y[1]),
+            egui::Align2::CENTER_CENTER,
+            "1.",
+            egui::FontId::new(base * scale, egui::FontFamily::Proportional),
+            color,
+        );
+        p.text(
+            egui::pos2(x_text, rows_y[1]),
+            egui::Align2::LEFT_CENTER,
+            "有序列表 · 编号",
+            egui::FontId::proportional(12.5),
+            pal.ink_soft,
+        );
+
+        // 任务标记（完成态方框 + 对勾）
+        let box_size = 12.0 * scale;
+        let box_rect = egui::Rect::from_center_size(
+            egui::pos2(x_mark, rows_y[2]),
+            egui::vec2(box_size, box_size),
+        );
+        p.rect_stroke(
+            box_rect,
+            (box_size * 0.18).min(4.0),
+            egui::Stroke::new((1.25 * scale).max(1.0), color),
+            egui::StrokeKind::Inside,
+        );
+        let k = box_size / 12.0;
+        let c = box_rect.center();
+        p.line_segment(
+            [
+                egui::pos2(c.x - 2.6 * k, c.y),
+                egui::pos2(c.x - 0.6 * k, c.y + 2.0 * k),
+            ],
+            egui::Stroke::new((1.3 * scale).max(1.0), color),
+        );
+        p.line_segment(
+            [
+                egui::pos2(c.x - 0.6 * k, c.y + 2.0 * k),
+                egui::pos2(c.x + 2.8 * k, c.y - 2.2 * k),
+            ],
+            egui::Stroke::new((1.3 * scale).max(1.0), color),
+        );
+        p.text(
+            egui::pos2(x_text, rows_y[2]),
+            egui::Align2::LEFT_CENTER,
+            "任务列表 · 勾选标记",
+            egui::FontId::proportional(12.5),
+            pal.ink_soft,
+        );
+
+        if reset {
+            style = default_list_style();
+        }
+        style.marker_scale = ListStyle::clamp_scale(style.marker_scale);
+        cfg.list_style = style;
+        changed || reset || cfg.list_style != before
+    }
+
     /// 把标题页的一行设置项（两个或三个控件）收进同一张小盒子，
     /// 外层再套整页卡片盒，和设置页其它分组卡片保持同一套层次。
     fn heading_row_box<T>(
@@ -6912,6 +7174,9 @@ impl Settings {
         if page == Page::Quote {
             return self.show_quote_page(ui, theme, cfg);
         }
+        if page == Page::List {
+            return self.show_list_page(ui, theme, cfg);
+        }
         if page == Page::Profile {
             return self.show_profile_page(ui, theme);
         }
@@ -7084,6 +7349,7 @@ impl Settings {
             }
             Page::Paragraph => unreachable!("段落页在 show_content 开头已单独分发"),
             Page::Quote => unreachable!("引用页在 show_content 开头已单独分发"),
+            Page::List => unreachable!("列表页在 show_content 开头已单独分发"),
             Page::Table => unreachable!("表格页在 show_content 开头已单独分发"),
             Page::Shortcuts => {
                 section(

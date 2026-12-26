@@ -306,6 +306,47 @@ impl QuoteStyle {
     }
 }
 
+/// 列表标记外观：无序符号 / 有序编号 / 任务标记的统一大小与颜色。
+/// 默认 100%（保持既有尺寸）与黑色（`#000000`）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ListStyle {
+    /// 标记大小百分比（50–200，步进 5，默认 100）。
+    #[serde(default = "default_list_marker_scale")]
+    pub marker_scale: f32,
+    /// 标记颜色 RGB；默认纯黑。
+    #[serde(default = "default_list_marker_color")]
+    pub marker_color: [u8; 3],
+}
+
+fn default_list_marker_scale() -> f32 {
+    100.0
+}
+fn default_list_marker_color() -> [u8; 3] {
+    [0, 0, 0]
+}
+
+pub fn default_list_style() -> ListStyle {
+    ListStyle {
+        marker_scale: default_list_marker_scale(),
+        marker_color: default_list_marker_color(),
+    }
+}
+
+impl Default for ListStyle {
+    fn default() -> Self {
+        default_list_style()
+    }
+}
+
+impl ListStyle {
+    pub fn clamp_scale(v: f32) -> f32 {
+        if !v.is_finite() {
+            return default_list_marker_scale();
+        }
+        ((v / 5.0).round() * 5.0).clamp(50.0, 200.0)
+    }
+}
+
 #[derive(Clone)]
 pub struct Theme {
     pub kind: ThemeKind,
@@ -335,6 +376,10 @@ pub struct Theme {
     pub quote_bg: Color32,
     pub quote_bar_width: f32,
     pub quote_radius: f32,
+    /// 列表标记大小倍率（由设置「列表」注入，1.0 = 默认大小）。
+    pub list_marker_scale: f32,
+    /// 列表标记颜色（无序符号 / 有序编号 / 任务标记共用）。
+    pub list_marker_color: Color32,
     pub table_head: Color32,
     /// 表格线（外框 + 行列分隔线）。浅色主题固定 #F3F3F3，比通用 border 更浅一档。
     pub table_line: Color32,
@@ -655,6 +700,8 @@ impl Theme {
             },
             quote_bar_width: default_quote_bar_width(),
             quote_radius: default_quote_radius(),
+            list_marker_scale: 1.0,
+            list_marker_color: rgb(0, 0, 0),
             table_head,
             selection,
             highlight,
@@ -701,6 +748,16 @@ impl Theme {
         let opacity = QuoteStyle::clamp_opacity(style.bg_opacity) / 100.0;
         self.quote_bg =
             Color32::from_rgba_unmultiplied(r, g, b, (a as f32 * opacity).round() as u8);
+    }
+
+    /// 把「列表」页的用户样式注入主题：统一应用到无序符号、有序编号与任务标记。
+    pub fn apply_list_style(&mut self, style: &ListStyle) {
+        self.list_marker_scale = ListStyle::clamp_scale(style.marker_scale) / 100.0;
+        self.list_marker_color = Color32::from_rgb(
+            style.marker_color[0],
+            style.marker_color[1],
+            style.marker_color[2],
+        );
     }
 
     /// 产品紫色主题主色（浅色 #6366f1 / 深色 #8b93ff）：界面整体强调色偏紫，
@@ -1081,5 +1138,31 @@ mod override_tests {
             ThemeColor::Bg.default_rgb(ThemeKind::Light),
             [255, 255, 255]
         );
+    }
+
+    /// 「列表」默认标记大小 100%、颜色纯黑，并可注入并在越界时收敛到 50–200%。
+    #[test]
+    fn list_style_defaults_to_black_and_applies_clamped_scale() {
+        let style = default_list_style();
+        assert_eq!(style.marker_scale, 100.0);
+        assert_eq!(style.marker_color, [0, 0, 0]);
+        for kind in ThemeKind::ALL {
+            let theme = Theme::get(kind);
+            assert_eq!(theme.list_marker_color, Color32::from_rgb(0, 0, 0));
+            assert!((theme.list_marker_scale - 1.0).abs() < 0.001);
+        }
+        let mut theme = Theme::get(ThemeKind::Light);
+        theme.apply_list_style(&ListStyle {
+            marker_scale: 999.0,
+            marker_color: [12, 34, 56],
+        });
+        assert_eq!(theme.list_marker_scale, 2.0);
+        assert_eq!(theme.list_marker_color, Color32::from_rgb(12, 34, 56));
+        theme.apply_list_style(&ListStyle {
+            marker_scale: 1.0,
+            marker_color: [0, 0, 0],
+        });
+        assert_eq!(theme.list_marker_scale, 0.5);
+        assert_eq!(ListStyle::clamp_scale(f32::NAN), 100.0);
     }
 }

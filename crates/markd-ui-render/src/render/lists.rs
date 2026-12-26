@@ -440,7 +440,7 @@ pub fn draw_list_bullet_style(
     color: Color32,
     d: f32,
 ) {
-    let size = (d + 2.0).max(12.0);
+    let size = (d + 2.0).max(6.0);
     let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     paint_list_glyph(ui.painter(), r.center(), color, style, size);
 }
@@ -453,7 +453,7 @@ pub fn task_list_marker(
     color: Color32,
     d: f32,
 ) -> egui::Response {
-    let size = (d + 2.0).max(13.0);
+    let size = (d + 2.0).max(8.0);
     let (r, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let c = r.center();
     let p = ui.painter();

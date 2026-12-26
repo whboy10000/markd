@@ -87,6 +87,7 @@ impl MarkdApp {
         theme.paragraph.lh =
             crate::workspace::clamp_block_inner_spacing(config.block_inner_spacing);
         theme.apply_quote_style(&config.quote_style);
+        theme.apply_list_style(&config.list_style);
         markd_ui_code::set_inline_code_default(
             config.inline_code_prefs.clone().sanitized().default_style(),
         );
@@ -367,6 +368,7 @@ impl MarkdApp {
         self.theme.paragraph.lh =
             crate::workspace::clamp_block_inner_spacing(self.config.block_inner_spacing);
         self.theme.apply_quote_style(&self.config.quote_style);
+        self.theme.apply_list_style(&self.config.list_style);
         markd_ui_code::set_inline_code_default(
             self.config
                 .inline_code_prefs

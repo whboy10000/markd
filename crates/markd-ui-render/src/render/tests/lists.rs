@@ -99,3 +99,36 @@ fn ordered_list_presets_format_each_level() {
     assert_eq!(ordered_list_marker("21.:circled", 0), "㉑");
     assert_eq!(ordered_list_marker("27.:alpha-lower", 0), "aa.");
 }
+
+/// 列表标记的绘制 helper 必须按传入颜色和标称尺寸画：
+/// 颜色不丢失，直径缩小时实际画出的标记也跟着变小。
+#[test]
+fn bullet_uses_requested_color_and_size() {
+    let color = Color32::from_rgb(12, 34, 56);
+    for (d, want_radius) in [(6.0_f32, 3.0_f32), (12.0_f32, 6.0_f32)] {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(120.0, 80.0));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    draw_list_bullet(ui, 0, color, d);
+                });
+            },
+        );
+        out.textures_delta.clear();
+        let circle = out.shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Circle(c) if c.fill == color => Some(*c),
+            _ => None,
+        });
+        let circle = circle.unwrap_or_else(|| panic!("d={d} 应画出配置颜色的实心圆点"));
+        assert!(
+            (circle.radius - want_radius).abs() < 0.01,
+            "d={d} 圆点半径应为 {want_radius}，实际 {}",
+            circle.radius
+        );
+    }
+}

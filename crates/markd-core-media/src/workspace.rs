@@ -3,8 +3,8 @@
 //! 工作区文件系统：目录扫描、Markdown 读写、配置持久化、路径解析。
 
 use markd_core_theme::theme::{
-    ColorOverrides, HeadingStyle, ParagraphStyle, QuoteStyle, ThemeKind, default_heading_styles,
-    default_paragraph_style, default_quote_style,
+    ColorOverrides, HeadingStyle, ListStyle, ParagraphStyle, QuoteStyle, ThemeKind,
+    default_heading_styles, default_list_style, default_paragraph_style, default_quote_style,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -390,6 +390,9 @@ pub struct Config {
     /// 引用块外观（竖线颜色/粗细、背景强度、四角圆角），设置 → 引用。
     #[serde(default = "default_quote_style")]
     pub quote_style: QuoteStyle,
+    /// 列表标记外观（大小百分比与颜色），设置 → 列表。
+    #[serde(default = "default_list_style")]
+    pub list_style: ListStyle,
 
     /// 用户设置的思维导图默认样式：存一整行 `@style ...` 文本。
     /// None 表示未设置，新建导图时用系统默认样式。
@@ -738,6 +741,7 @@ impl Default for Config {
             image_host_cos_secret_key: String::new(),
             color_overrides: ColorOverrides::default(),
             quote_style: default_quote_style(),
+            list_style: default_list_style(),
             underline_color: default_underline_color(),
             emoji_tone: 0,
             emoji_recent: Vec::new(),
@@ -2180,5 +2184,20 @@ XDG_DOCUMENTS_DIR="${HOME}/文档"
     fn desktop_and_documents_dirs_are_non_empty() {
         assert!(!desktop_dir().as_os_str().is_empty());
         assert!(!documents_dir().as_os_str().is_empty());
+    }
+
+    /// 列表样式缺省为 100% 黑色，旧配置没有 list_style 字段时自动补齐。
+    #[test]
+    fn list_style_defaults_to_black_and_roundtrips() {
+        let cfg = Config::default();
+        assert_eq!(cfg.list_style.marker_scale, 100.0);
+        assert_eq!(cfg.list_style.marker_color, [0, 0, 0]);
+        let old: Config = serde_json::from_str(r#"{"theme":"Light"}"#).unwrap();
+        assert_eq!(old.list_style, cfg.list_style);
+        let mut custom = cfg.clone();
+        custom.list_style.marker_scale = 135.0;
+        custom.list_style.marker_color = [20, 40, 60];
+        let back: Config = serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
+        assert_eq!(back.list_style, custom.list_style);
     }
 }

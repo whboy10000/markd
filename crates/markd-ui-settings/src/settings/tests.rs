@@ -2681,3 +2681,32 @@ fn open_table_settings_opens_table_page() {
     s.open_table_settings(&ctx);
     assert_eq!(s.page, Some(Page::Table));
 }
+
+/// 「列表」页默认显示 100% 与黑色标记，并画出实时预览；设置值变化后预览跟随。
+#[test]
+fn list_page_shows_defaults_and_black_preview() {
+    let mut cfg = Config::default();
+    let shapes = render_whole_page(Page::List, &mut cfg);
+    let ts = texts(&shapes);
+    for want in ["列表标记大小", "列表标记颜色", "列表实时预览", "100", "%"] {
+        assert!(ts.iter().any(|t| t == want), "列表页缺少「{want}」：{ts:?}");
+    }
+    let black = egui::Color32::from_rgb(0, 0, 0);
+    fn has_black(shape: &egui::Shape, black: egui::Color32) -> bool {
+        match shape {
+            egui::Shape::Circle(c) if c.fill == black => true,
+            egui::Shape::Vec(v) => v.iter().any(|s| has_black(s, black)),
+            egui::Shape::Text(t) => t
+                .galley
+                .job
+                .sections
+                .iter()
+                .any(|s| s.format.color == black),
+            _ => false,
+        }
+    }
+    assert!(
+        shapes.iter().any(|cs| has_black(&cs.shape, black)),
+        "默认列表标记预览应为纯黑"
+    );
+}
