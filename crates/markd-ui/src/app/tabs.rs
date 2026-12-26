@@ -676,6 +676,9 @@ impl MarkdApp {
 
     /// 链接弹窗点「插入」：按记住的选区把 [文字](URL) 写回文档。
     pub(super) fn confirm_link_dialog(&mut self) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         let url = self.link_dialog.url.trim().to_string();
         if url.is_empty() {
             self.status = "请输入链接地址".to_string();
@@ -775,6 +778,9 @@ impl MarkdApp {
     /// 本文件内跳转写 `#slug`，跨文件写相对路径 `笔记/某篇.md#slug`——都是
     /// GitHub / Typora / VS Code 认识的写法，粘到别处也能跳。
     pub(super) fn confirm_anchor_dialog(&mut self) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         // 先把弹窗里要用的值取出来（后面要借 `self` 的其它字段）。
         let custom = crate::anchor::normalize_id(&self.anchor_dialog.custom);
         let picked = self
@@ -885,6 +891,9 @@ impl MarkdApp {
 
     /// 视频弹窗点「插入」：解析链接 → 插 ```video 围栏 → 卡片立刻以渲染态显示。
     pub(super) fn confirm_video_dialog(&mut self) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         let raw = self.video_dialog.url.trim().to_string();
         if raw.is_empty() {
             self.status = "请先粘贴 B 站视频链接".to_string();
@@ -921,6 +930,9 @@ impl MarkdApp {
     /// 本地文件只写引用、不复制文件本身：附件动辄几十 MB，静默复制既占盘又会让
     /// UI 卡在拷贝上；要连文件一起带走，交给用户自己放进文档目录。
     pub(super) fn confirm_attachment_dialog(&mut self) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         let raw = self.attachment_dialog.url.trim().to_string();
         if raw.is_empty() {
             self.status = "请先粘贴文件链接，或点「选择本地文件」".to_string();
@@ -950,6 +962,9 @@ impl MarkdApp {
     /// 打开「字体颜色」调色板。刻意不重置 `rgb`：上次用过的颜色留作默认值，
     /// 于是「应用同色」这条开关路径很好用——再点一次就能把那段颜色去掉。
     pub(super) fn open_font_color_dialog(&mut self) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         self.highlight_dialog.open = false;
         self.font_color_dialog.open = true;
         self.font_color_dialog.custom_open = false;
@@ -973,6 +988,9 @@ impl MarkdApp {
 
     /// 打开工具条「高亮」颜色选择弹窗；与字体颜色弹窗互斥，避免两个浮层叠在一起。
     pub(super) fn open_highlight_dialog(&mut self) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         self.font_color_dialog.open = false;
         self.font_color_dialog.custom_open = false;
         self.highlight_dialog.open = true;
@@ -992,6 +1010,9 @@ impl MarkdApp {
 
     /// 默认高亮：沿用 `==…==` 标记（颜色跟随主题，支持再次触发取消）。
     pub(super) fn apply_default_highlight(&mut self) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         self.highlight_dialog.open = false;
         let before = self.doc.source();
         editor::wrap(&mut self.doc, &mut self.editor, "==", "==", true);
@@ -1018,6 +1039,9 @@ impl MarkdApp {
     /// 兼容旧入口与测试：用当前 `rgb` 应用颜色。
     #[allow(dead_code)]
     pub(super) fn confirm_font_color_dialog(&mut self) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         let rgb = self.font_color_dialog.rgb;
         self.apply_font_color_rgb(rgb);
     }
@@ -1031,6 +1055,9 @@ impl MarkdApp {
     /// 同色取消一次剥净所有嵌套；写出的又是标准 HTML，渲染态和导出与手写的
     /// `<span>` 完全一致。
     pub(super) fn apply_font_color_rgb(&mut self, rgb: [u8; 3]) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         let [r, g, b] = rgb;
         self.font_color_dialog.rgb = rgb;
         self.font_color_dialog.open = false;
@@ -1052,6 +1079,9 @@ impl MarkdApp {
     /// 选中文字快捷栏的高亮色块：写 `<span style="background:#RRGGBB">`。
     /// 与字体颜色共用 `wrap_impl` 的「同类 span 替换」逻辑，重复点同色即取消。
     pub(super) fn apply_highlight_rgb(&mut self, rgb: [u8; 3]) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         let [r, g, b] = rgb;
         self.highlight_dialog.open = false;
         self.font_color_dialog.open = false;
@@ -1073,6 +1103,9 @@ impl MarkdApp {
     /// 高亮调色板的「清除高亮」：剥掉带 background 的行内 span；
     /// 若当前没有背景色 span 但处于 `==…==` 内，则一并去掉默认高亮标记。
     pub(super) fn clear_highlight(&mut self) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         self.highlight_dialog.open = false;
         let before = self.doc.source();
         editor::clear_background(&mut self.doc, &mut self.editor);
@@ -1111,6 +1144,9 @@ impl MarkdApp {
 
     /// 调色板根部的「自动」：剥掉颜色 span，恢复默认字体颜色。
     pub(super) fn clear_font_color(&mut self) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         self.font_color_dialog.open = false;
         self.font_color_dialog.custom_open = false;
         let before = self.doc.source();
@@ -2581,6 +2617,9 @@ impl MarkdApp {
     /// 弹窗点「插入 / 完成」：大纲 + 样式包回标准 ```mermaid mindmap 围栏。
     /// 新建时整块插入；从渲染快的「编辑」进来时原地替换那一块。
     pub(super) fn confirm_mindmap_dialog(&mut self) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         let mut body = self.mindmap_dialog.text.trim().to_string();
         if body.is_empty() {
             self.status = "请先写思维导图大纲，或用默认的中心主题".to_string();
@@ -2961,6 +3000,9 @@ impl MarkdApp {
     /// 把一条 `![[文档#目标]]` 作为渲染态卡片插到活动块后面；
     /// 活动块本来是空段落时直接替换它（对齐参考页行为，不留下多余空行）。
     pub(super) fn insert_embed_syntax(&mut self, syntax: &str) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         let trimmed = syntax.trim();
         if crate::embed::parse_embed_syntax(trimmed).is_none() {
             self.status = "块引用语法无效：需要 ![[文档名#^块ID]] 或 ![[文档名#标题]]".to_string();
@@ -3028,6 +3070,9 @@ impl MarkdApp {
 
     /// 卡片右上角删除：整块移除（单块文档留空段落）。
     pub(super) fn remove_embed_block(&mut self, idx: usize) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         if idx >= self.doc.blocks.len() {
             return;
         }

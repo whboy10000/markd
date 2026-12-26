@@ -124,6 +124,10 @@ pub(in crate::editor) fn apply_blank_click(
     hit: &BlankHit,
     tab_key: u64,
 ) {
+    if state.read_only {
+        // 阅读视图 / 弹窗只读态：点空白不落光标、不插入空段落，保持文档完全不变。
+        return;
+    }
     let BlankHit {
         pointer,
         blank_pos,

@@ -1487,16 +1487,17 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                 }
 
-                                // 「视图」页：左侧大盒子放源码 / 专注 / 打字机 / 即时渲染 + 全屏显示；
+                                // 「视图」页：左侧大盒子放源码 / 专注 / 打字机 / 阅读 / 即时渲染 + 全屏显示；
                                 // 右侧大盒子（与左侧同一胶囊样式）放「边距」和「缩略图」两个按钮，彼此紧挨。
                                 if view {
-                                    // 第 1 组胶囊：5 个视图 / 全屏按钮。
-                                    group_capsule(ui, 5);
+                                    // 第 1 组胶囊：6 个视图 / 全屏按钮。
+                                    group_capsule(ui, 6);
                                     let current = self.current_view_mode();
                                     for (i, mode) in [
                                         ViewMode::Source,
                                         ViewMode::Focus,
                                         ViewMode::Typewriter,
+                                        ViewMode::Reading,
                                         ViewMode::Render,
                                     ]
                                     .into_iter()
@@ -2079,6 +2080,9 @@ impl MarkdApp {
     /// 大纲拖拽落点 → 搬动整节文档块，并把所有依赖块下标的编辑器状态映射到新位置。
     /// 整节移动只记一条撤销操作，Ctrl+Z 一步回到拖动前。
     pub(super) fn move_outline_section(&mut self, mv: sidebar::OutlineMove) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         let old_folded_blocks: Vec<usize> = self
             .outline_folded
             .iter()

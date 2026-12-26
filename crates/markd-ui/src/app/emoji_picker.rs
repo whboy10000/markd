@@ -1746,6 +1746,9 @@ fn ah_half() -> f32 {
 impl MarkdApp {
     /// 工具条「表情」按钮点击：打开 / 收起弹窗。
     pub(super) fn toggle_emoji_picker(&mut self, anchor: egui::Rect, ctx: &egui::Context) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         let now = ctx.input(|i| i.time);
         self.emoji_picker.toggle(
             anchor,
@@ -1771,6 +1774,10 @@ impl MarkdApp {
         if let Some(glyph) = glyph
             && !glyph.is_empty()
         {
+            if self.readonly_blocks_edit() {
+                self.emoji_picker.force_close();
+                return;
+            }
             if editor::insert_inline_tag(&mut self.doc, &mut self.editor, &glyph) {
                 self.on_changed();
                 self.status = format!("已插入表情 {glyph}");

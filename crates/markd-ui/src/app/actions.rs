@@ -2,9 +2,71 @@
 
 use super::*;
 
+/// 会直接改写文档内容的命令：阅读视图下统一拦截，非编辑命令（保存/查找/复制等）不受影响。
+fn command_edits_document(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::Undo
+            | Command::Redo
+            | Command::Paragraph
+            | Command::H1
+            | Command::H2
+            | Command::H3
+            | Command::H4
+            | Command::H5
+            | Command::H6
+            | Command::Bold
+            | Command::Italic
+            | Command::Strike
+            | Command::Underline
+            | Command::Highlight
+            | Command::FontColor
+            | Command::Comment
+            | Command::Code
+            | Command::LineBreak
+            | Command::CodeBlock
+            | Command::CodeGroup
+            | Command::Link
+            | Command::Anchor
+            | Command::Bookmark
+            | Command::Image
+            | Command::CloudImage
+            | Command::Video
+            | Command::Attachment
+            | Command::UploadImages
+            | Command::SlimImages
+            | Command::ToggleInlineImages
+            | Command::ClearFormat
+            | Command::Quote
+            | Command::Bullet
+            | Command::Ordered
+            | Command::Task
+            | Command::Rule
+            | Command::NoteBox
+            | Command::TipBox
+            | Command::ImportantBox
+            | Command::CautionBox
+            | Command::WarningBox
+            | Command::Table
+            | Command::Math
+            | Command::InlineMath
+            | Command::Mermaid
+            | Command::Flowchart
+            | Command::ArchitectureDiagram
+            | Command::MindMap
+            | Command::GitGraph
+            | Command::Toc
+            | Command::Footnote
+            | Command::FrontMatter
+    )
+}
+
 impl MarkdApp {
     /// 五种提示框共用同一插入口径：标记行 + 一条空正文行，光标停在 `> ` 后。
     fn insert_callout(&mut self, kind: crate::ast::CalloutKind) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         let template = format!("> {}\n> ", kind.marker());
         editor::insert_template(&mut self.doc, &mut self.editor, &template);
     }
@@ -17,6 +79,9 @@ impl MarkdApp {
         title: &str,
         body: &str,
     ) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         let title = title.replace(['\n', '\r'], " ").trim().to_string();
         let mut md = format!("> {}\n> **{}**", kind.marker(), title);
         let lines: Vec<&str> = body.lines().collect();
@@ -149,7 +214,7 @@ impl MarkdApp {
         self.notify(ctx, format!("已从 CSV 导入表格：{}", path.display()));
     }
 
-    /// 当前处在哪一种视图模式：源码 / 专注 / 打字机互斥，全关即即时渲染。
+    /// 当前处在哪一种视图模式：源码 / 专注 / 打字机 / 阅读互斥，全关即即时渲染。
     pub(super) fn current_view_mode(&self) -> ViewMode {
         if self.config.source_mode {
             ViewMode::Source
@@ -157,29 +222,71 @@ impl MarkdApp {
             ViewMode::Focus
         } else if self.config.typewriter {
             ViewMode::Typewriter
+        } else if self.config.reading_view {
+            ViewMode::Reading
         } else {
             ViewMode::Render
         }
     }
 
-    /// 直接切到某个视图模式（工具条的四个视图按钮用）。
+    /// 阅读视图为只读：拦住会改文档的操作并给出状态提示。
+    pub(super) fn readonly_blocks_edit(&mut self) -> bool {
+        if self.config.reading_view {
+            self.status = "阅读视图为只读模式，退出阅读视图后可编辑".to_string();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 直接切到某个视图模式（工具条的五种视图按钮用）。
     /// 与菜单/状态栏的 Toggle 命令不同：点当前已激活的视图不会把它关掉。
     pub(super) fn set_view_mode(&mut self, mode: ViewMode) {
-        let (source, focus, typewriter) = match mode {
-            ViewMode::Render => (false, false, false),
-            ViewMode::Source => (true, false, false),
-            ViewMode::Focus => (false, true, false),
-            ViewMode::Typewriter => (false, false, true),
+        let (source, focus, typewriter, reading) = match mode {
+            ViewMode::Render => (false, false, false, false),
+            ViewMode::Source => (true, false, false, false),
+            ViewMode::Focus => (false, true, false, false),
+            ViewMode::Typewriter => (false, false, true, false),
+            ViewMode::Reading => (false, false, false, true),
         };
+        let was_reading = self.config.reading_view;
         let changed = self.config.source_mode != source
             || self.config.focus_mode != focus
-            || self.config.typewriter != typewriter;
+            || self.config.typewriter != typewriter
+            || was_reading != reading;
         self.config.source_mode = source;
         self.config.focus_mode = focus;
         self.config.typewriter = typewriter;
+        self.config.reading_view = reading;
         if changed {
             self.config.save();
             self.status = format!("已切换到{}", mode.label());
+            if reading {
+                // 进入阅读视图：收掉所有编辑态的焦点、选区与悬浮编辑菜单，
+                // 避免下一帧还有残留的编辑控件/弹层能改文档。
+                self.editor.context_menu = None;
+                self.editor.context_menu_block = None;
+                self.editor.table_focus = None;
+                self.editor.table_cell = None;
+                self.editor.cross_sel = None;
+                self.editor.sel = None;
+                self.editor.last_sel = None;
+                self.editor.table_sel = None;
+                self.editor.table_text_sel = None;
+                self.editor.focus_req = None;
+                self.image_ctx_menu = None;
+                self.table_ctx_menu = None;
+                self.bookmark_ctx_menu = None;
+                self.toc_ctx_menu = None;
+                self.list_picker.open = false;
+                self.font_color_dialog.open = false;
+                self.highlight_dialog.open = false;
+            } else if was_reading {
+                // 退出阅读视图：把焦点还给编辑区，马上可以继续输入。
+                let max = self.doc.blocks.len().saturating_sub(1);
+                self.editor.active = self.editor.active.min(max);
+                self.editor.focus_req = Some(self.editor.active);
+            }
         }
     }
 
@@ -224,6 +331,10 @@ impl MarkdApp {
     }
 
     pub(super) fn execute(&mut self, cmd: Command, ctx: &egui::Context) {
+        if self.config.reading_view && command_edits_document(&cmd) {
+            self.readonly_blocks_edit();
+            return;
+        }
         match cmd {
             // 直接新建，不弹窗；命名留到保存时
             Command::New => self.new_document(),
@@ -940,6 +1051,16 @@ impl MarkdApp {
         }
     }
 
+    /// 阅读视图下拖放的图片/附件等非 Markdown 文件不应写入文档。
+    fn reading_view_blocks_drop(&mut self) -> bool {
+        if self.config.reading_view {
+            self.readonly_blocks_edit();
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         // 插入图片弹窗打开时，拖入的图片由弹窗本地页接收预览，不绕过弹窗直接插文档。
         if self.image_dialog.open {
@@ -967,6 +1088,9 @@ impl MarkdApp {
                 // 拖入文档时会按导航窗格三态落位（默认/关闭收起，打开则显示大纲），
                 // 不会把上次会话残留的文件目录树带出来。
                 self.open_file(path);
+            } else if self.reading_view_blocks_drop() {
+                // 阅读视图下拖入图片/附件不写入文档，只提示退出阅读视图。
+                continue;
             } else if workspace::is_image(&path.to_string_lossy()) {
                 dropped_images.push(path);
             } else if crate::attachment::is_attachment(&path.to_string_lossy()) {

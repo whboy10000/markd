@@ -234,13 +234,14 @@ enum ToolbarTab {
     AI,
 }
 
-/// 编辑区的四种视图模式：源码 / 专注 / 打字机互斥，三项全关即默认的即时渲染视图。
+/// 编辑区的五种视图模式：源码 / 专注 / 打字机 / 阅读互斥，四项全关即默认的即时渲染视图。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ViewMode {
     Render,
     Source,
     Focus,
     Typewriter,
+    Reading,
 }
 
 impl ViewMode {
@@ -251,6 +252,7 @@ impl ViewMode {
             ViewMode::Source => "源码视图",
             ViewMode::Focus => "专注视图",
             ViewMode::Typewriter => "打字机视图",
+            ViewMode::Reading => "阅读视图",
         }
     }
 
@@ -261,6 +263,7 @@ impl ViewMode {
             ViewMode::Source => "源码视图：直接编辑 Markdown 源码",
             ViewMode::Focus => "专注视图：聚焦当前段落，淡化其它内容",
             ViewMode::Typewriter => "打字机视图：当前编辑行始终停在屏幕中部",
+            ViewMode::Reading => "阅读视图：只读浏览，不能编辑；退出阅读视图后可继续编辑",
         }
     }
 
@@ -271,6 +274,7 @@ impl ViewMode {
             ViewMode::Source => "ref_code",
             ViewMode::Focus => "ref_focus",
             ViewMode::Typewriter => "ref_typewriter",
+            ViewMode::Reading => "ref_book",
         }
     }
 }

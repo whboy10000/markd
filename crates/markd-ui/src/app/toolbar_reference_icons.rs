@@ -109,6 +109,10 @@ fn svg_source(name: &str) -> Option<&'static str> {
         "eye" => {
             r#"<path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/>"#
         }
+        // 阅读视图：翻开的书（Lucide book-open 轮廓）。
+        "book" => {
+            r#"<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>"#
+        }
         "maximize" => {
             r#"<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M16 21h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>"#
         }
@@ -839,6 +843,7 @@ mod tests {
             "focus",
             "typewriter",
             "eye",
+            "book",
             "maximize",
             "margin",
         ] {

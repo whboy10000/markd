@@ -1516,6 +1516,9 @@ pub(super) fn show_list_picker(
 impl MarkdApp {
     /// 工具条「列表」按钮：按当前块判断页签与样式后打开列表样式弹窗。
     pub(super) fn open_list_picker(&mut self, ctx: &egui::Context) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         let now = ctx.input(|i| i.time);
         let detected = detect_current_list(&self.doc, self.editor.active);
         self.list_picker.open_at(now, detected);
@@ -1534,6 +1537,9 @@ impl MarkdApp {
             }
             ListPickerOutcome::Apply(pick) => {
                 self.list_picker.open = false;
+                if self.readonly_blocks_edit() {
+                    return;
+                }
                 editor::apply_prefix(&mut self.doc, &mut self.editor, &pick.prefix);
                 self.on_changed();
                 self.status = if pick.prefix.is_empty() {

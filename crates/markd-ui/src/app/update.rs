@@ -446,10 +446,13 @@ impl eframe::App for MarkdApp {
         // 标签栏已整体移除：首页与新建按钮收进标题栏，页签切换走命令面板，
         // 关闭当前文档走标题栏的 ×。编辑区因此直接顶到工具条下面。
 
-        // 终端或思维导图弹窗持有键盘时编辑区进入只读：避免主编辑区抢回焦点，
-        // 也避免在弹窗画布上按回车被当成文档换行（光标突然跳到正文里闪烁）。
-        self.editor.read_only =
-            self.terminal.has_focus() || self.mindmap_dialog.open || self.git_graph_dialog.open;
+        // 阅读视图 / 终端 / 思维导图/Git 图弹窗持有键盘时编辑区进入只读：
+        // 阅读视图只读浏览，退出阅读视图后恢复可编辑；弹窗场景则避免主编辑区抢回
+        // 焦点，或把弹窗画布上的回车当成文档换行。
+        self.editor.read_only = self.config.reading_view
+            || self.terminal.has_focus()
+            || self.mindmap_dialog.open
+            || self.git_graph_dialog.open;
         let show_home = self.home;
         // CentralPanel 默认填充 panel_fill（浅色 #F3F3F3），编辑区应是正文色：
         // 复现 egui 0.37 Frame::central_panel（inner_margin 8），仅把底色换成 theme.bg（浅色 #FFFFFF）。
@@ -672,6 +675,12 @@ impl eframe::App for MarkdApp {
         }
         self.editor.clicked = false;
         for a in actions {
+            // 阅读视图只读：渲染态块上残留的编辑入口（任务勾选、语言切换、
+            // 表格操作、删除确认、右键编辑菜单等）全部拦掉，只保留查看类动作。
+            if self.config.reading_view && action_edits_document(&a) {
+                self.readonly_blocks_edit();
+                continue;
+            }
             match a {
                 Action::ToggleTask(i) => {
                     editor::toggle_task(&mut self.doc, i);
@@ -1254,21 +1263,30 @@ impl eframe::App for MarkdApp {
         ) {
             super::formula_studio::StudioOutcome::Close => self.formula_studio.close(),
             super::formula_studio::StudioOutcome::Inline(tex) => {
+                self.formula_studio.close();
+                if self.readonly_blocks_edit() {
+                    return;
+                }
                 editor::insert_template(&mut self.doc, &mut self.editor, &format!("${tex}$"));
                 self.on_changed();
-                self.formula_studio.close();
                 self.status = "已插入行内公式".to_string();
             }
             super::formula_studio::StudioOutcome::Block(md) => {
+                self.formula_studio.close();
+                if self.readonly_blocks_edit() {
+                    return;
+                }
                 editor::insert_template(&mut self.doc, &mut self.editor, &md);
                 self.on_changed();
-                self.formula_studio.close();
                 self.status = "已插入代码块公式".to_string();
             }
             super::formula_studio::StudioOutcome::Chem(md) => {
+                self.formula_studio.close();
+                if self.readonly_blocks_edit() {
+                    return;
+                }
                 editor::insert_template(&mut self.doc, &mut self.editor, &md);
                 self.on_changed();
-                self.formula_studio.close();
                 self.status = "已插入化学公式".to_string();
             }
             super::formula_studio::StudioOutcome::None => {}
@@ -1276,7 +1294,10 @@ impl eframe::App for MarkdApp {
         // 粘贴代码语言识别确认卡（底部居中，20s 自动消失）。
         match super::code_guess::show(&ctx, &self.theme, &mut self.code_guess) {
             super::code_guess::GuessOutcome::Apply => {
-                if let Some(g) = self.code_guess.take() {
+                if self.config.reading_view {
+                    self.code_guess = None;
+                    self.readonly_blocks_edit();
+                } else if let Some(g) = self.code_guess.take() {
                     self.apply_guessed_code_lang(g.idx, g.guess.lang);
                 }
             }
@@ -1294,9 +1315,49 @@ impl eframe::App for MarkdApp {
     }
 }
 
+/// 阅读视图下会修改文档或进入编辑态的编辑区动作：统一拦截，查看/跳转/复制类动作放行。
+fn action_edits_document(a: &Action) -> bool {
+    matches!(
+        a,
+        Action::ToggleTask(_)
+            | Action::Caret(..)
+            | Action::TableCellClick(..)
+            | Action::TableOp(..)
+            | Action::TableOpAt(..)
+            | Action::TableColumnWidths(..)
+            | Action::TableContextMenu(..)
+            | Action::TableImportCsv(..)
+            | Action::OpenTableCaption(..)
+            | Action::LiveTableSource(..)
+            | Action::AskDeleteBlock(..)
+            | Action::AskDeleteTable(..)
+            | Action::RemoveFrontMatter(..)
+            | Action::OpenYfmModal
+            | Action::EmbedRemove(..)
+            | Action::OpenTagPop { .. }
+            | Action::EditMindMap(..)
+            | Action::EditGitGraph(..)
+            | Action::EditArchitecture(..)
+            | Action::EditMermaid(..)
+            | Action::CodeGroupLang(..)
+            | Action::CodeGroupAddTab(..)
+            | Action::CodeGroupRemoveTab(..)
+            | Action::SetLang(..)
+            | Action::ImageContextMenu(..)
+            | Action::ResizeImage(..)
+            | Action::BookmarkContextMenu(..)
+            | Action::TocContextMenu(..)
+            | Action::BookmarkClick(..)
+            | Action::CommentClick(..)
+    )
+}
+
 impl MarkdApp {
     /// 应用粘贴代码识别出的语言：只改写该代码块的围栏 info，并推入最近使用。
     fn apply_guessed_code_lang(&mut self, idx: usize, lang: &str) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         let rebuilt = match self.doc.blocks.get(idx) {
             Some(crate::ast::Block::Code {
                 code,

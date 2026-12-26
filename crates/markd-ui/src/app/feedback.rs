@@ -34,6 +34,11 @@ impl MarkdApp {
     /// 剪切跨块选区：先复制（带格式）到剪贴板，再删除选中的内容。
     /// 没有选区时返回 false（交给 TextEdit 原生剪切）。
     pub(super) fn cut_cross_sel(&mut self, ctx: &egui::Context) -> bool {
+        if self.readonly_blocks_edit() {
+            // 阅读视图只读：吞掉 Event::Cut，既不改文档也不让底层 TextEdit 兜底删除。
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Cut)));
+            return true;
+        }
         // 表格单元格选区：删格子里的文字容易连带破坏表格结构，只复制不删。
         if self.editor.cross_sel.is_none()
             && let Some(text) = editor::table_sel_text(&self.doc, &self.editor)
@@ -88,6 +93,10 @@ impl MarkdApp {
     /// 剪切活动块内的单块文本选区：带格式复制后删除选中文字。
     /// 处理成功后移除 `Event::Cut`，避免 TextEdit 再走原生纯文本剪切。
     pub(super) fn cut_single_sel_rich(&mut self, ctx: &egui::Context) -> bool {
+        if self.readonly_blocks_edit() {
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Cut)));
+            return true;
+        }
         let Some((idx, _, _, text)) = editor::selection_text(&self.doc, &self.editor) else {
             return false;
         };

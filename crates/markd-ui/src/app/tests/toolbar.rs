@@ -1006,8 +1006,14 @@ fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
     click(&ctx, &mut app, &mut frame, tab);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert_eq!(app.toolbar_tab, ToolbarTab::View);
-    for label in ["源码视图", "专注视图", "打字机视图", "即时视图", "全屏显示"]
-    {
+    for label in [
+        "源码视图",
+        "专注视图",
+        "打字机视图",
+        "阅读视图",
+        "即时视图",
+        "全屏显示",
+    ] {
         assert!(toolbox_text(&shapes, label), "视图页应有「{label}」盒子");
     }
 
@@ -1060,10 +1066,10 @@ fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
     }
 }
 
-/// 「视图」页四个模式按钮：互斥设置源码 / 专注 / 打字机 / 即时渲染，
+/// 「视图」页五个模式按钮：互斥设置源码 / 专注 / 打字机 / 阅读 / 即时渲染，
 /// 点已激活的按钮保持该模式（不退回渲染）；默认是即时渲染视图。
 #[test]
-fn toolbar_view_buttons_select_four_exclusive_modes() {
+fn toolbar_view_buttons_select_five_exclusive_modes() {
     fn label_pos(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
         shapes.iter().find_map(|cs| match &cs.shape {
             egui::Shape::Text(t) if t.galley.text() == label => {
@@ -1102,31 +1108,157 @@ fn toolbar_view_buttons_select_four_exclusive_modes() {
     let source = label_pos(&shapes, "源码视图").unwrap();
     click(&ctx, &mut app, &mut frame, source);
     assert_eq!(app.current_view_mode(), ViewMode::Source);
-    assert!(app.config.source_mode && !app.config.focus_mode && !app.config.typewriter);
+    assert!(
+        app.config.source_mode
+            && !app.config.focus_mode
+            && !app.config.typewriter
+            && !app.config.reading_view
+    );
 
     let focus = label_pos(&shapes, "专注视图").unwrap();
     click(&ctx, &mut app, &mut frame, focus);
     assert_eq!(app.current_view_mode(), ViewMode::Focus);
-    assert!(!app.config.source_mode && app.config.focus_mode && !app.config.typewriter);
+    assert!(
+        !app.config.source_mode
+            && app.config.focus_mode
+            && !app.config.typewriter
+            && !app.config.reading_view
+    );
 
     let typewriter = label_pos(&shapes, "打字机视图").unwrap();
     click(&ctx, &mut app, &mut frame, typewriter);
     assert_eq!(app.current_view_mode(), ViewMode::Typewriter);
-    assert!(!app.config.source_mode && !app.config.focus_mode && app.config.typewriter);
+    assert!(
+        !app.config.source_mode
+            && !app.config.focus_mode
+            && app.config.typewriter
+            && !app.config.reading_view
+    );
 
     // 再点当前已激活的视图按钮：仍停在打字机视图，不会把它关掉。
     click(&ctx, &mut app, &mut frame, typewriter);
     assert_eq!(app.current_view_mode(), ViewMode::Typewriter);
     assert!(app.config.typewriter);
 
+    let reading = label_pos(&shapes, "阅读视图").unwrap();
+    click(&ctx, &mut app, &mut frame, reading);
+    assert_eq!(app.current_view_mode(), ViewMode::Reading);
+    assert!(
+        !app.config.source_mode
+            && !app.config.focus_mode
+            && !app.config.typewriter
+            && app.config.reading_view
+    );
+    // 再点阅读视图同样保持激活，不会误退出只读。
+    click(&ctx, &mut app, &mut frame, reading);
+    assert_eq!(app.current_view_mode(), ViewMode::Reading);
+    assert!(app.config.reading_view);
+
     let render = label_pos(&shapes, "即时视图").unwrap();
     click(&ctx, &mut app, &mut frame, render);
     assert_eq!(app.current_view_mode(), ViewMode::Render);
-    assert!(!app.config.source_mode && !app.config.focus_mode && !app.config.typewriter);
+    assert!(
+        !app.config.source_mode
+            && !app.config.focus_mode
+            && !app.config.typewriter
+            && !app.config.reading_view
+    );
 
-    // 再点即时渲染视图：依然三项全关，保持默认模式。
+    // 再点即时渲染视图：依然四项全关，保持默认模式。
     click(&ctx, &mut app, &mut frame, render);
     assert_eq!(app.current_view_mode(), ViewMode::Render);
+}
+
+/// 阅读视图：编辑区只读不可编辑（类型、退格、快捷键、格式命令、空白点击都不改文档），
+/// 切回即时视图后立即恢复可编辑并自动聚焦编辑区。
+#[test]
+fn reading_view_is_readonly_and_leaving_restores_editing() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..2 {
+        let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    app.doc.edit_block(0, "正文内容");
+    app.editor.active = 0;
+    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let before = app.doc.source();
+    let blocks_before = app.doc.blocks.len();
+
+    app.set_view_mode(ViewMode::Reading);
+    assert_eq!(app.current_view_mode(), ViewMode::Reading);
+    for _ in 0..3 {
+        let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(app.editor.read_only, "阅读视图下编辑区必须进入只读");
+
+    // 普通输入、退格、回车都不能改文档。
+    for events in [
+        vec![egui::Event::Text("XYZ".into())],
+        vec![egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    ] {
+        let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, events);
+        assert_eq!(app.doc.source(), before, "阅读视图下按键不能修改文档");
+    }
+
+    // 格式 / 插入 / 撤销命令统一被拦截（包括工具条按钮和快捷键共用的 execute）。
+    for cmd in [
+        Command::H1,
+        Command::Bold,
+        Command::Bullet,
+        Command::CodeBlock,
+        Command::Table,
+        Command::Undo,
+    ] {
+        app.execute(cmd, &ctx);
+        assert_eq!(app.doc.source(), before, "阅读视图下编辑命令不能修改文档");
+    }
+
+    // 点编辑区底部空白也不能插入新段落或改活动块。
+    let blank = egui::pos2(420.0, 620.0);
+    for ev in [
+        vec![egui::Event::PointerMoved(blank)],
+        vec![pointer_button(blank, true)],
+        vec![pointer_button(blank, false)],
+    ] {
+        let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, ev);
+    }
+    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.doc.source(), before, "阅读视图下点空白不能修改文档");
+    assert_eq!(app.doc.blocks.len(), blocks_before, "空白点击不能插入新块");
+
+    // 退出阅读视图（切回即时视图）：恢复可编辑，自动聚焦当前块，可以继续输入。
+    app.set_view_mode(ViewMode::Render);
+    assert_eq!(app.current_view_mode(), ViewMode::Render);
+    for _ in 0..3 {
+        let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert!(!app.editor.read_only, "退出阅读视图后应恢复可编辑");
+    let _ = run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Text("!".into())],
+    );
+    assert!(
+        app.doc.source().contains('!'),
+        "退出阅读视图后应能继续输入，实际 {:?}",
+        app.doc.source()
+    );
 }
 
 /// 「视图」页的「全屏显示」：进入后隐藏菜单栏 / 工具条 / 状态栏，只留正文和
@@ -3823,7 +3955,7 @@ fn toolbar_view_minimap_button_sits_beside_margin_in_same_capsule() {
     );
     assert!((minimap.y - margin.y).abs() < 0.5, "缩略图与边距应在同一行");
 
-    // 视图页应有且仅有两个同款胶囊：左侧 5 个（模式 + 全屏），右侧 4 个（边距 + 缩略图 + 状态栏 + 滚动同步）。
+    // 视图页应有且仅有两个同款胶囊：左侧 6 个（五种模式 + 全屏），右侧 4 个（边距 + 缩略图 + 状态栏 + 滚动同步）。
     let capsules: Vec<egui::Rect> = shapes
         .iter()
         .filter_map(|cs| match &cs.shape {
@@ -3844,11 +3976,11 @@ fn toolbar_view_minimap_button_sits_beside_margin_in_same_capsule() {
         .iter()
         .find(|r| {
             (r.width()
-                - (5.0 * TOOLBOX_WIDTH + 4.0 * TOOL_GROUP_INNER_GAP + 2.0 * TOOL_GROUP_PAD_X))
+                - (6.0 * TOOLBOX_WIDTH + 5.0 * TOOL_GROUP_INNER_GAP + 2.0 * TOOL_GROUP_PAD_X))
                 .abs()
                 < 1.0
         })
-        .expect("左侧胶囊应包住 5 个盒子");
+        .expect("左侧胶囊应包住 6 个盒子");
     let statusbar = toolbar_label(&shapes, "状态栏");
     let scroll_sync = toolbar_label(&shapes, "滚动同步");
     assert!(

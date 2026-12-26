@@ -182,6 +182,9 @@ pub struct Config {
     pub focus_mode: bool,
     pub typewriter: bool,
     pub source_mode: bool,
+    /// 阅读视图：编辑区只读、不可编辑；与源码/专注/打字机视图互斥。
+    #[serde(default)]
+    pub reading_view: bool,
     pub show_sidebar: bool,
     pub show_outline: bool,
     /// 导航窗格三态；旧配置没有该字段时按「关闭」处理。
@@ -632,6 +635,7 @@ impl Default for Config {
             focus_mode: false,
             typewriter: false,
             source_mode: false,
+            reading_view: false,
             show_sidebar: false,
             show_outline: false,
             outline_mode: OutlineMode::Closed,

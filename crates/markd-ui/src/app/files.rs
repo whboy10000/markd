@@ -39,6 +39,9 @@ impl MarkdApp {
         ctx: &egui::Context,
         mode: crate::workspace::ImageInsertMode,
     ) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         let (copy, assets, relative) = (
             self.config.insert_image_to_assets,
             self.config.image_assets_dir.clone(),
@@ -66,6 +69,9 @@ impl MarkdApp {
     /// 一次从文件管理器拖入多张图片：按拖入顺序复制到资源目录、合成一组
     /// Markdown 一次插入，再在按设置批量后台上传图床（顺序与拖入一致）。
     pub(super) fn insert_dropped_images(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         if paths.is_empty() {
             return;
         }
@@ -168,6 +174,9 @@ impl MarkdApp {
 
     /// 插入剪贴板图片：保存为 PNG 到文档旁的资源目录，再插入 Markdown 链接。
     pub(super) fn insert_clipboard_image(&mut self, img: &egui::ColorImage, ctx: &egui::Context) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         let (assets, relative) = (
             self.config.image_assets_dir.clone(),
             self.config.image_relative,
@@ -197,6 +206,9 @@ impl MarkdApp {
         img: &egui::ColorImage,
         ctx: &egui::Context,
     ) {
+        if self.readonly_blocks_edit() {
+            return;
+        }
         let job = match crate::image_insert::prepare_clipboard_image(
             img.size,
             &img.pixels,

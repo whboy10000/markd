@@ -105,6 +105,10 @@ impl MarkdApp {
             self.config.save();
         }
         if let Some(style) = outcome.style {
+            if self.readonly_blocks_edit() {
+                self.inline_code_popup.close_now();
+                return;
+            }
             let cross = self.editor.cross_sel.is_some();
             let res = editor::insert_inline_code_chip(
                 &mut self.doc,
