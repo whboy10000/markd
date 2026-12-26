@@ -254,8 +254,9 @@ fn rendered_code_group_tab_switches_displayed_language() {
     }
     assert_eq!(app.editor.active, 0, "代码组应变成渲染态");
 
-    // 渲染态默认显示 Python（上次停留的标签）；语言按钮在渲染态隐藏，
-    // 鼠标悬停右下角也不露出，只有点击代码组编辑区域进入编辑态后才出现。
+    // 渲染态默认显示 Python（上次停留的标签），语言按钮默认隐藏；
+    // 一至三行的代码组与代码块一致：悬停右上角操作盒 / 语言按钮热区时同一行露出，
+    // 语言按钮在操作盒左侧，且可直接点开语言浮层（无需先进入编辑态）。
     let has = |shapes: &[egui::epaint::ClippedShape], needle: &str| {
         shapes.iter().any(|cs| match &cs.shape {
             egui::Shape::Text(t) => t.galley.text().contains(needle),
@@ -277,15 +278,15 @@ fn rendered_code_group_tab_switches_displayed_language() {
     }
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(
-        text_center(&shapes, "Python").is_none(),
-        "渲染态悬停右下角也不应显示语言按钮"
+        text_center(&shapes, "Python").is_some(),
+        "单行代码组渲染态悬停热区应露出同排语言按钮"
     );
-    // 点击代码组编辑区域进入编辑态：右下角语言按钮出现，点它选 Java 分组芯片切回。
+    // 渲染态直接点语言按钮：打开浮层但不切到编辑态，选 Java 分组芯片切回。
     click_at(&ctx, &mut app, &mut frame, lang_r.center());
-    assert_eq!(app.editor.active, 1, "点击代码组编辑区域应进入编辑态");
-    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let lang_btn = text_center(&shapes, "Python").expect("进入编辑态后右下角应显示语言按钮");
-    click_at(&ctx, &mut app, &mut frame, lang_btn);
+    assert_eq!(
+        app.editor.active, 0,
+        "渲染态点语言按钮应保持渲染态并打开浮层"
+    );
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let java = top_text_center(&shapes, "Java").expect("语言浮层里的 Java 分组芯片");
     click_at(&ctx, &mut app, &mut frame, java);
@@ -296,6 +297,128 @@ fn rendered_code_group_tab_switches_displayed_language() {
     click_at(&ctx, &mut app, &mut frame, para);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(has(&shapes, "int a = 1;"), "渲染态应显示 java 代码");
+}
+
+/// 代码组与代码块共用悬浮布局：一至三行时语言按钮在操作盒左侧同一行展开，
+/// 超过三行（第四行起）才平滑转移到右下角并贴齐内层右边框。
+#[test]
+fn code_group_short_language_button_sits_left_of_actions_until_fourth_line() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let one = "段落\n\n````code-group\n```java\nint a = 1;\n```\n```python\nprint(1)\n```\n````";
+    let three = "````code-group\n```java\nint a = 1;\nint b = 2;\nint c = 3;\n```\n```python\nprint(1)\n```\n````";
+    let four = "````code-group\n```java\nint a = 1;\nint b = 2;\nint c = 3;\nint d = 4;\n```\n```python\nprint(1)\n```\n````";
+    app.doc = Document::new(one, None);
+    app.home = false;
+    app.editor.active = 0;
+    let gidx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, crate::ast::Block::CodeGroup { .. }))
+        .expect("文档里应有代码组");
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let me = std::thread::current().id();
+    let geom = |ctx: &egui::Context,
+                app: &mut MarkdApp,
+                frame: &mut eframe::Frame|
+     -> (egui::Rect, egui::Rect) {
+        crate::render::CODE_ACT_TRACE.lock().unwrap().clear();
+        crate::render::CODE_LANG_TRACE.lock().unwrap().clear();
+        let _ = run_real_frame_ext(ctx, app, frame, vec![]);
+        let act = crate::render::CODE_ACT_TRACE
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|e| e.2 == me)
+            .map(|e| e.0)
+            .expect("代码组应记录右上角悬浮操作盒");
+        let lang = crate::render::CODE_LANG_TRACE
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|e| e.3 == me)
+            .map(|e| e.0)
+            .expect("代码组应记录语言按钮几何");
+        (act, lang)
+    };
+
+    let (act_one, lang_one) = geom(&ctx, &mut app, &mut frame);
+    assert!(
+        (lang_one.center().y - act_one.center().y).abs() <= 4.0,
+        "单行代码组语言按钮应与操作盒同一行：lang={lang_one:?} act={act_one:?}"
+    );
+    assert!(
+        lang_one.right() < act_one.left(),
+        "单行代码组语言按钮应在操作盒左侧：lang={lang_one:?} act={act_one:?}"
+    );
+    // 渲染态悬停右上角热区：操作盒与语言按钮一起露出（与代码块一致）。
+    run_real_frame(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::PointerMoved(act_one.center())],
+    );
+    let mut shapes = Vec::new();
+    for _ in 0..4 {
+        shapes = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]).0;
+    }
+    assert!(
+        text_center(&shapes, "Java").is_some(),
+        "单行代码组悬停右上角热区应同时显示同排语言按钮"
+    );
+
+    // 三行仍保持同排；操作盒位置不动。
+    app.doc.edit_block(gidx, three);
+    for _ in 0..24 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    eprintln!(
+        "AFTER THREE blocks={} src={:?}",
+        app.doc.blocks.len(),
+        app.doc.source()
+    );
+    let (act_three, lang_three) = geom(&ctx, &mut app, &mut frame);
+    eprintln!("THREE act={act_three:?} lang={lang_three:?}");
+    assert!(
+        (lang_three.center().y - act_three.center().y).abs() <= 4.0,
+        "三行代码组语言按钮仍应与操作盒同一行：lang={lang_three:?} act={act_three:?}"
+    );
+    assert!(
+        lang_three.right() < act_three.left(),
+        "三行代码组语言按钮仍应在操作盒左侧：lang={lang_three:?} act={act_three:?}"
+    );
+
+    // 第四行起平滑移到右下角，右侧贴齐操作盒 / 内层编辑区右边框。
+    app.doc.edit_block(gidx, four);
+    for _ in 0..24 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    eprintln!(
+        "AFTER FOUR blocks={} src={:?}",
+        app.doc.blocks.len(),
+        app.doc.source()
+    );
+    let (act_four, lang_four) = geom(&ctx, &mut app, &mut frame);
+    eprintln!("FOUR act={act_four:?} lang={lang_four:?}");
+    assert!(
+        lang_four.center().y > lang_three.center().y + 8.0,
+        "第四行起语言按钮应下移到右下角：before={lang_three:?} after={lang_four:?}"
+    );
+    assert!(
+        (lang_four.right() - act_four.right()).abs() <= 1.5,
+        "多行代码组语言按钮右边应贴齐内层右边框：lang={lang_four:?} act={act_four:?}"
+    );
+    assert!(
+        (act_four.top() - act_one.top()).abs() <= 1.0
+            && (act_four.right() - act_one.right()).abs() <= 1.0,
+        "代码组操作盒应始终固定在右上角：one={act_one:?} four={act_four:?}"
+    );
 }
 
 /// 渲染态代码组：重复语言名自动加序号（Java 1 / Java 2）；点激活标签打开与代码块
@@ -357,13 +480,21 @@ fn code_group_duplicate_labels_and_shared_language_popover() {
         text_center(&shapes, "Java").is_none(),
         "渲染态不应显示右下角语言按钮"
     );
-    // 点击代码组编辑区域进入编辑态后，右下角语言按钮才出现；点开浮层顶部出现分组芯片。
+    // 渲染态悬停露出同排语言按钮；点它打开浮层，顶部出现分组芯片。
     let lang_r = group_lang_rect(&ctx, &mut app, &mut frame);
-    click(&ctx, &mut app, &mut frame, lang_r.center());
-    assert_eq!(app.editor.active, gidx, "点击编辑区域应进入编辑态");
+    for ev in [vec![egui::Event::PointerMoved(lang_r.center())], vec![]] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let lang_btn = text_center(&shapes, "Java").expect("编辑态右下角语言/分组按钮");
+    let lang_btn = text_center(&shapes, "Java").expect("渲染态悬停应显示同排语言/分组按钮");
     click(&ctx, &mut app, &mut frame, lang_btn);
+    assert_eq!(
+        app.editor.active, 0,
+        "渲染态点语言按钮只打开浮层，不应切到编辑态"
+    );
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(
         top_text_center(&shapes, "Java 1").is_some(),
@@ -387,13 +518,21 @@ fn code_group_duplicate_labels_and_shared_language_popover() {
     // 点 Java 2 分组芯片：切到第二个分组，并关闭语言浮层。
     let second = top_text_center(&shapes, "Java 2").expect("Java 2 分组芯片");
     click(&ctx, &mut app, &mut frame, second);
-    assert_eq!(app.editor.active, gidx, "编辑态切换分组应保持编辑态");
+    assert_eq!(app.editor.active, 0, "渲染态切换分组应保持渲染态");
     assert_eq!(app.editor.group_tab(gidx), 1, "应切到第二个分组");
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert!(!has(&shapes, "搜索语言"), "切换分组后应关闭语言浮层");
     assert!(has(&shapes, "int b = 2;"), "应显示第二个分组的代码");
 
-    // 再点右上角语言按钮（当前语言 Java）：打开与代码块共用的语言搜索浮层。
+    // 悬停右上角热区后重新点语言按钮（当前语言 Java）：打开与代码块共用的语言搜索浮层。
+    let lang_r = group_lang_rect(&ctx, &mut app, &mut frame);
+    for ev in [vec![egui::Event::PointerMoved(lang_r.center())], vec![]] {
+        run_real_frame(&ctx, &mut app, &mut frame, ev);
+    }
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     let lang_btn = text_center(&shapes, "Java").expect("当前分组语言按钮");
     click(&ctx, &mut app, &mut frame, lang_btn);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
@@ -578,21 +717,16 @@ fn code_group_language_combo_changes_active_tab() {
     }
     assert_eq!(app.editor.active, 0);
 
-    // 渲染态不显示语言按钮；点击代码组编辑区域进入编辑态后才出现右下角语言按钮。
+    // 渲染态一至三行的代码组：悬停热区露出同排语言按钮；点它直接在渲染态打开语言浮层。
     let lang_r = group_lang_rect(&ctx, &mut app, &mut frame);
-    for ev in [
-        vec![egui::Event::PointerMoved(lang_r.center())],
-        vec![pointer_button(lang_r.center(), true)],
-        vec![pointer_button(lang_r.center(), false)],
-    ] {
+    for ev in [vec![egui::Event::PointerMoved(lang_r.center())], vec![]] {
         run_real_frame(&ctx, &mut app, &mut frame, ev);
     }
-    for _ in 0..2 {
+    for _ in 0..3 {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
-    assert_eq!(app.editor.active, 1, "点击编辑区域应进入编辑态");
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
-    let tab = text_center(&shapes, "Java").expect("编辑态代码组应有语言按钮");
+    let tab = text_center(&shapes, "Java").expect("渲染态悬停应显示同排语言按钮");
     for ev in [
         vec![egui::Event::PointerMoved(tab)],
         vec![pointer_button(tab, true)],
@@ -600,6 +734,7 @@ fn code_group_language_combo_changes_active_tab() {
     ] {
         run_real_frame(&ctx, &mut app, &mut frame, ev);
     }
+    assert_eq!(app.editor.active, 0, "渲染态点语言按钮只打开浮层");
 
     // 点浮层顶部搜索框并输入 flutter。
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
@@ -836,10 +971,22 @@ fn code_group_add_and_remove_tabs() {
         run_real_frame(&ctx, &mut app, &mut frame, vec![]);
     }
     assert_eq!(app.editor.active, 0);
-    // 渲染态语言按钮隐藏；点击代码组编辑区域回到编辑态后再右键语言按钮增删分组。
-    let lang_r = group_lang_rect(&ctx, &mut app, &mut frame);
-    click(&ctx, &mut app, &mut frame, lang_r.center());
-    assert_eq!(app.editor.active, 1, "点击编辑区域应回到编辑态");
+    // 渲染态点代码正文进入编辑态后，再右键语言按钮增删分组。
+    let me = std::thread::current().id();
+    crate::render::CODE_ACT_TRACE.lock().unwrap().clear();
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let act = crate::render::CODE_ACT_TRACE
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e.2 == me)
+        .map(|e| e.0)
+        .expect("代码组应记录右上角悬浮操作盒");
+    // 操作盒左侧 260px 落在代码正文区域（避开紧挨操作盒左侧的同排语言按钮）。
+    let body = egui::Pos2::new(act.left() - 260.0, act.center().y);
+    click(&ctx, &mut app, &mut frame, body);
+    assert_eq!(app.editor.active, 1, "点代码正文应回到编辑态");
     let shapes = open_group_menu(&ctx, &mut app, &mut frame);
     let add = find_full(&shapes, "增加一组").expect("编辑态增加一组");
     click(&ctx, &mut app, &mut frame, add);

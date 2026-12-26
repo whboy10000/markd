@@ -1222,7 +1222,6 @@ fn code_float_visibility(
     g: &CodeFloatGeom,
     editable_lang: bool,
     engaged: bool,
-    lang_requires_engaged: bool,
 ) -> (bool, bool) {
     let pointer = ctx.input(|i| i.pointer.hover_pos());
     let in_act = pointer.is_some_and(|p| g.act_hot.contains(p));
@@ -1234,8 +1233,10 @@ fn code_float_visibility(
     let lang_open = editable_lang && pop_state(ctx).lang_for == Some(idx);
     let in_lang = pointer.is_some_and(|p| g.lang_hot.contains(p));
     // 点击进入代码编辑区域后（`engaged`）语言按钮保持显示，不再要求鼠标停在右下角；
-    // 单行代码的语言按钮与操作盒并排，进入编辑态时两者一起露出。
-    let (act_show, mut lang_show) = if g.short {
+    // 三行内（操作盒与语言按钮同排）的代码块 / 代码组：鼠标停在操作盒或语言按钮
+    // 任一热区都会一起露出；超过三行时语言按钮在右下角，悬停右下角或进入编辑态露出。
+    // 代码组与独立代码块共用这套可见性逻辑。
+    let (act_show, lang_show) = if g.short {
         let both = in_act || in_lang || lang_open || engaged;
         (g.show_toolbar && both, both)
     } else {
@@ -1244,10 +1245,6 @@ fn code_float_visibility(
             editable_lang && (in_lang || lang_open || engaged),
         )
     };
-    // 代码组的语言按钮只在进入编辑区域后显示（不在悬停右下角时提前露出）。
-    if lang_requires_engaged {
-        lang_show = !g.folded && editable_lang && (engaged || lang_open);
-    }
     (act_show, lang_show)
 }
 
@@ -1262,7 +1259,6 @@ pub fn code_float_probe(
     shell_rect: Rect,
     editable_lang: bool,
     engaged: bool,
-    lang_requires_engaged: bool,
 ) -> CodeFloatProbe {
     if shell_rect.width() < 40.0 || shell_rect.height() < 30.0 {
         return CodeFloatProbe::default();
@@ -1279,14 +1275,8 @@ pub fn code_float_probe(
         editable_lang,
         shell_rect,
     );
-    let (act_visible, lang_visible) = code_float_visibility(
-        ui.ctx(),
-        idx,
-        &g,
-        editable_lang,
-        engaged,
-        lang_requires_engaged,
-    );
+    let (act_visible, lang_visible) =
+        code_float_visibility(ui.ctx(), idx, &g, editable_lang, engaged);
     let mut header_rect = Rect::NOTHING;
     if act_visible {
         header_rect = header_rect.union(g.act_box);
@@ -1339,7 +1329,8 @@ pub fn code_block_overlay(
 }
 
 /// 代码组悬浮层：右上角操作盒 + 右下角语言/分组按钮，交互与 [`code_block_overlay`] 一致；
-/// 额外支持语言浮层顶部的分组芯片切换与右键增删分组。语言按钮只在进入编辑区域后显示。
+/// 额外支持语言浮层顶部的分组芯片切换与右键增删分组。一至三行时语言按钮与操作盒
+/// 同排（在操作盒左侧），超过三行自动平滑转移到右下角，行为与代码块完全一致。
 #[allow(clippy::too_many_arguments)]
 pub fn code_group_overlay(
     ui: &mut egui::Ui,
@@ -1413,8 +1404,7 @@ fn code_overlay_impl(
         editable_lang,
         shell_rect,
     );
-    let (act_show, lang_show) =
-        code_float_visibility(&ctx, idx, &geom, editable_lang, engaged, is_group);
+    let (act_show, lang_show) = code_float_visibility(&ctx, idx, &geom, editable_lang, engaged);
     out.act_rect = geom.act_box;
     out.act_visible = act_show;
     out.lang_rect = geom.lang_rect;

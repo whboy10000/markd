@@ -815,7 +815,8 @@ fn render_code_inner(
         );
         // 悬浮操作盒 / 语言按钮的命中区要避开跨块拖选的「按下/延伸」：
         // 点按钮不能顺带在代码里锚出选区。命中区只在控件可见时生效，默认隐藏时点击穿透到正文。
-        // 代码组语言按钮只在进入编辑区域后显示，渲染态悬停右下角不会露出。
+        // 代码块与代码组共用同一套悬浮可见性：三行内悬停操作盒 / 语言按钮任一热区
+        // 会一起露出，超过三行时语言按钮移到右下角并在悬停热区或进入编辑后显示。
         let float_probe = code_float_probe(
             ui,
             theme,
@@ -826,7 +827,6 @@ fn render_code_inner(
             shell_rect,
             lang_editable,
             false,
-            group.is_some(),
         );
         let on_float = |p: Pos2| {
             (float_probe.lang_visible && float_probe.lang_rect.expand(2.0).contains(p))
