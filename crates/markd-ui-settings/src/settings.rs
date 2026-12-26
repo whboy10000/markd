@@ -3310,13 +3310,39 @@ fn heading_tabs(ui: &mut egui::Ui, theme: &Theme, sel: &mut u8) -> bool {
     let pal = settings_palette(theme);
     let ctx = ui.ctx().clone();
     let gap = 6.0_f32;
+    let pad = 6.0_f32;
+    let tab_h = 48.0_f32;
     let total_w = ui.available_width();
-    let (outer, _) = ui.allocate_exact_size(egui::vec2(total_w, 48.0), egui::Sense::hover());
-    let w = ((total_w - gap * 5.0) / 6.0).max(20.0);
+    let (container, _) =
+        ui.allocate_exact_size(egui::vec2(total_w, tab_h + pad * 2.0), egui::Sense::hover());
+    // 用一个外层盒子把 H1–H6 六个小盒子整体包起来，形成「大盒套小盒」的分组感。
+    let shadow_col = if pal.dark {
+        rgba(0, 0, 0, 70)
+    } else {
+        rgba(30, 44, 90, 20)
+    };
+    ui.painter().add(
+        egui::epaint::RectShape::filled(
+            container.translate(egui::vec2(0.0, 3.0)),
+            18.0,
+            shadow_col,
+        )
+        .with_blur_width(12.0),
+    );
+    ui.painter()
+        .add(egui::Shape::Rect(egui::epaint::RectShape::new(
+            container,
+            18.0,
+            setting_group_fill(&pal),
+            egui::Stroke::new(1.0, pal.line),
+            egui::StrokeKind::Inside,
+        )));
+    let outer = container.shrink2(egui::vec2(pad, pad));
+    let w = ((outer.width() - gap * 5.0) / 6.0).max(20.0);
     let mut changed = false;
     for i in 1..=6u8 {
         let x = outer.left() + (i as f32 - 1.0) * (w + gap);
-        let base = egui::Rect::from_min_size(egui::pos2(x, outer.top()), egui::vec2(w, 48.0));
+        let base = egui::Rect::from_min_size(egui::pos2(x, outer.top()), egui::vec2(w, tab_h));
         let id = ui.make_persistent_id(("heading_tab", i));
         let resp = ui.interact(base, id, egui::Sense::click());
         if resp.hovered() {
@@ -3327,7 +3353,7 @@ fn heading_tabs(ui: &mut egui::Ui, theme: &Theme, sel: &mut u8) -> bool {
         let on_p = ctx.animate_bool_with_time(id.with("on"), on, 0.18);
         let lift = -1.0 * ease_out_back(hover_p).clamp(0.0, 1.0);
         let rect = base.translate(egui::vec2(0.0, lift));
-        let p = ui.painter().with_clip_rect(outer.expand(2.0));
+        let p = ui.painter().with_clip_rect(container.shrink(1.0));
         // 选中态柔光：0 4px 14px glow。
         if on_p > 0.01 {
             let g = glow_color(&pal);
@@ -6015,6 +6041,26 @@ impl Settings {
         changed || reset || cfg.quote_style != before
     }
 
+    /// 把标题页的一行设置项（两个或三个控件）收进同一张小盒子，
+    /// 外层再套整页卡片盒，和设置页其它分组卡片保持同一套层次。
+    fn heading_row_box<T>(
+        ui: &mut egui::Ui,
+        theme: &Theme,
+        add: impl FnOnce(&mut egui::Ui) -> T,
+    ) -> T {
+        let pal = settings_palette(theme);
+        egui::Frame::new()
+            .fill(setting_group_fill(&pal))
+            .stroke(egui::Stroke::new(1.0, pal.line))
+            .corner_radius(14)
+            .inner_margin(egui::Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                add(ui)
+            })
+            .inner
+    }
+
     fn show_heading_page(&mut self, ui: &mut egui::Ui, theme: &Theme, cfg: &mut Config) -> bool {
         let pal = settings_palette(theme);
         let before = cfg.heading_styles.clone();
@@ -6081,160 +6127,166 @@ impl Settings {
             );
             ui.add_space(14.0);
 
-            // —— 中文字体 / 英文字体 ——
+            // —— 中文字体 / 英文字体（一行两项同盒） ——
             let gap = 12.0_f32;
-            let col_w = ((ui.available_width() - gap) / 2.0).max(80.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(col_w, 56.0),
-                    egui::Layout::top_down(egui::Align::LEFT),
-                    |ui| {
-                        ui.set_width(col_w);
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        ui.label(
-                            RichText::new("中文字体")
-                                .size(11.5)
-                                .strong()
-                                .color(pal.muted),
-                        );
-                        let id = ui.make_persistent_id(("heading_font", lv, "cjk"));
-                        heading_font_select(
-                            ui,
-                            theme,
-                            id,
-                            "cjk",
-                            &mut font_open,
-                            &mut style.cjk,
-                            &HEADING_CJK_FONTS,
-                        );
-                    },
-                );
-                ui.allocate_ui_with_layout(
-                    egui::vec2(col_w, 56.0),
-                    egui::Layout::top_down(egui::Align::LEFT),
-                    |ui| {
-                        ui.set_width(col_w);
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        ui.label(
-                            RichText::new("英文字体")
-                                .size(11.5)
-                                .strong()
-                                .color(pal.muted),
-                        );
-                        let id = ui.make_persistent_id(("heading_font", lv, "latin"));
-                        heading_font_select(
-                            ui,
-                            theme,
-                            id,
-                            "latin",
-                            &mut font_open,
-                            &mut style.latin,
-                            &HEADING_LATIN_FONTS,
-                        );
-                    },
-                );
+            Self::heading_row_box(ui, theme, |ui| {
+                let col_w = ((ui.available_width() - gap) / 2.0).max(80.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(col_w, 56.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.set_width(col_w);
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            ui.label(
+                                RichText::new("中文字体")
+                                    .size(11.5)
+                                    .strong()
+                                    .color(pal.muted),
+                            );
+                            let id = ui.make_persistent_id(("heading_font", lv, "cjk"));
+                            heading_font_select(
+                                ui,
+                                theme,
+                                id,
+                                "cjk",
+                                &mut font_open,
+                                &mut style.cjk,
+                                &HEADING_CJK_FONTS,
+                            );
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(col_w, 56.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.set_width(col_w);
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            ui.label(
+                                RichText::new("英文字体")
+                                    .size(11.5)
+                                    .strong()
+                                    .color(pal.muted),
+                            );
+                            let id = ui.make_persistent_id(("heading_font", lv, "latin"));
+                            heading_font_select(
+                                ui,
+                                theme,
+                                id,
+                                "latin",
+                                &mut font_open,
+                                &mut style.latin,
+                                &HEADING_LATIN_FONTS,
+                            );
+                        },
+                    );
+                });
             });
-            ui.add_space(14.0);
+            ui.add_space(10.0);
 
-            // —— 字体大小 / 行距 / 对齐方式 ——
+            // —— 字体大小 / 行距 / 对齐方式（一行三项同盒） ——
             let field_h = 58.0_f32;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(140.0, field_h),
-                    egui::Layout::top_down(egui::Align::LEFT),
-                    |ui| {
-                        ui.set_width(140.0);
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        ui.label(
-                            RichText::new("字体大小")
-                                .size(11.5)
-                                .strong()
-                                .color(pal.muted),
-                        );
-                        let id = ui.make_persistent_id(("heading_size", lv));
-                        heading_num_set(
-                            ui,
-                            theme,
-                            id,
-                            lv,
-                            "size",
-                            "px",
-                            &mut style.size,
-                            true,
-                            0.5,
-                            &mut num_edit,
-                        );
-                    },
-                );
-                ui.allocate_ui_with_layout(
-                    egui::vec2(140.0, field_h),
-                    egui::Layout::top_down(egui::Align::LEFT),
-                    |ui| {
-                        ui.set_width(140.0);
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        ui.label(RichText::new("行距").size(11.5).strong().color(pal.muted));
-                        let id = ui.make_persistent_id(("heading_lh", lv));
-                        heading_num_set(
-                            ui,
-                            theme,
-                            id,
-                            lv,
-                            "lh",
-                            "倍",
-                            &mut style.lh,
-                            false,
-                            0.05,
-                            &mut num_edit,
-                        );
-                    },
-                );
-                let align_w = ui.available_width().max(112.0);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(align_w, field_h),
-                    egui::Layout::top_down(egui::Align::LEFT),
-                    |ui| {
-                        ui.set_width(align_w);
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        ui.label(
-                            RichText::new("对齐方式")
-                                .size(11.5)
-                                .strong()
-                                .color(pal.muted),
-                        );
-                        let id = ui.make_persistent_id(("heading_align", lv));
-                        heading_align_picker(ui, theme, id, &mut style.align);
-                    },
-                );
+            Self::heading_row_box(ui, theme, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(140.0, field_h),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.set_width(140.0);
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            ui.label(
+                                RichText::new("字体大小")
+                                    .size(11.5)
+                                    .strong()
+                                    .color(pal.muted),
+                            );
+                            let id = ui.make_persistent_id(("heading_size", lv));
+                            heading_num_set(
+                                ui,
+                                theme,
+                                id,
+                                lv,
+                                "size",
+                                "px",
+                                &mut style.size,
+                                true,
+                                0.5,
+                                &mut num_edit,
+                            );
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(140.0, field_h),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.set_width(140.0);
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            ui.label(RichText::new("行距").size(11.5).strong().color(pal.muted));
+                            let id = ui.make_persistent_id(("heading_lh", lv));
+                            heading_num_set(
+                                ui,
+                                theme,
+                                id,
+                                lv,
+                                "lh",
+                                "倍",
+                                &mut style.lh,
+                                false,
+                                0.05,
+                                &mut num_edit,
+                            );
+                        },
+                    );
+                    let align_w = ui.available_width().max(112.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(align_w, field_h),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.set_width(align_w);
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            ui.label(
+                                RichText::new("对齐方式")
+                                    .size(11.5)
+                                    .strong()
+                                    .color(pal.muted),
+                            );
+                            let id = ui.make_persistent_id(("heading_align", lv));
+                            heading_align_picker(ui, theme, id, &mut style.align);
+                        },
+                    );
+                });
             });
-            ui.add_space(14.0);
+            ui.add_space(10.0);
 
-            // —— 加粗 / 下划线 ——
+            // —— 加粗 / 下划线（一行两项同盒） ——
             let tgap = 10.0_f32;
-            let tw = ((ui.available_width() - tgap) / 2.0).max(80.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = tgap;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(tw, 42.0),
-                    egui::Layout::top_down(egui::Align::LEFT),
-                    |ui| {
-                        ui.set_width(tw);
-                        let id = ui.make_persistent_id(("heading_bold", lv));
-                        heading_toggle_card(ui, theme, id, "加粗", &mut style.bold);
-                    },
-                );
-                ui.allocate_ui_with_layout(
-                    egui::vec2(tw, 42.0),
-                    egui::Layout::top_down(egui::Align::LEFT),
-                    |ui| {
-                        ui.set_width(tw);
-                        let id = ui.make_persistent_id(("heading_underline", lv));
-                        heading_toggle_card(ui, theme, id, "下划线", &mut style.underline);
-                    },
-                );
+            Self::heading_row_box(ui, theme, |ui| {
+                let tw = ((ui.available_width() - tgap) / 2.0).max(80.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tgap;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(tw, 42.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.set_width(tw);
+                            let id = ui.make_persistent_id(("heading_bold", lv));
+                            heading_toggle_card(ui, theme, id, "加粗", &mut style.bold);
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(tw, 42.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.set_width(tw);
+                            let id = ui.make_persistent_id(("heading_underline", lv));
+                            heading_toggle_card(ui, theme, id, "下划线", &mut style.underline);
+                        },
+                    );
+                });
             });
-            ui.add_space(14.0);
+            ui.add_space(10.0);
 
             // —— 标题实时预览 ——
             let mix = |a: Color32, b: Color32, t: f32| -> Color32 {
