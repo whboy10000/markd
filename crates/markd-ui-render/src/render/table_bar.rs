@@ -985,18 +985,21 @@ fn paint_align_icon(p: &egui::Painter, rect: Rect, color: Color32, a: Align) {
     }
 }
 
-/// 表格标题图标：上方一条短横（标题）+ 下方带行列线的表格框，对齐参考页。
+/// 表格标题图标：上方一条实心圆角标题条 + 下方简洁的表格卡片轮廓与表头分隔线。
+/// 去掉细密的三列网格线，小尺寸（14px）下仍然干净利落，不再糊成一团。
 fn paint_caption_icon(p: &egui::Painter, rect: Rect, color: Color32) {
     let s = rect.width().min(rect.height()).max(10.0);
     let o = rect.center() - Vec2::splat(s / 2.0);
-    let sw = Stroke::new((1.45 * s / 24.0).max(1.0), color);
-    let thin = Stroke::new((1.15 * s / 24.0).max(0.8), color);
-    p.line_segment([gp(o, s, 8.2, 4.6), gp(o, s, 15.8, 4.6)], sw);
-    let frame = Rect::from_min_max(gp(o, s, 3.4, 8.2), gp(o, s, 20.6, 19.7));
-    p.rect_stroke(frame, 2.4 * s / 24.0, sw, StrokeKind::Inside);
-    p.line_segment([gp(o, s, 3.8, 12.8), gp(o, s, 20.2, 12.8)], thin);
-    p.line_segment([gp(o, s, 9.3, 8.6), gp(o, s, 9.3, 19.3)], thin);
-    p.line_segment([gp(o, s, 14.7, 8.6), gp(o, s, 14.7, 19.3)], thin);
+    let unit = s / 24.0;
+    // 顶部标题短条：实心圆角，宽窄适中。
+    let bar = Rect::from_min_max(gp(o, s, 5.6, 3.2), gp(o, s, 18.4, 5.6));
+    p.rect_filled(bar, 1.2 * unit, color);
+    // 下方表格卡片外框：只留一条表头分隔线，告别拥挤的九宫格。
+    let sw = Stroke::new((1.65 * unit).max(1.0), color);
+    let frame = Rect::from_min_max(gp(o, s, 3.2, 8.6), gp(o, s, 20.8, 20.6));
+    p.rect_stroke(frame, 2.8 * unit, sw, StrokeKind::Inside);
+    let thin = Stroke::new((1.15 * unit).max(0.85), color);
+    p.line_segment([gp(o, s, 4.2, 13.4), gp(o, s, 19.8, 13.4)], thin);
 }
 
 fn paint_pen_icon(p: &egui::Painter, rect: Rect, color: Color32) {
@@ -1776,80 +1779,24 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
     }
     x = seg_rect.right() + 4.0;
 
-    // 右侧按钮从右向左排：齿轮、删除表格、复制、标题
+    // 右侧按钮从右向左排：齿轮、删除表格、复制、标题。
+    // 统一内边距、图标尺寸与按钮间距：四个按钮的视觉间距完全等距，
+    // 不再因为标题按钮单独带紫底而显得疏密不一。
+    const RIGHT_BTN_GAP: f32 = 4.0;
+    const RIGHT_BTN_PAD_X: f32 = 7.0;
+    const RIGHT_ICON_SIZE: f32 = 14.0;
+    const RIGHT_ICON_TEXT_GAP: f32 = 5.0;
+    // 齿轮盒宽 28、图标 14，单边恰好也是 7px，与带文字按钮的内容间距完全一致。
+    const GEAR_W: f32 = 28.0;
+    let right_btn_w = |label_w: f32| {
+        RIGHT_BTN_PAD_X + RIGHT_ICON_SIZE + RIGHT_ICON_TEXT_GAP + label_w + RIGHT_BTN_PAD_X
+    };
+    let right_content_x = |rect: Rect| -> f32 {
+        rect.left() + RIGHT_BTN_PAD_X + RIGHT_ICON_SIZE + RIGHT_ICON_TEXT_GAP
+    };
+    let right_icon_center_x =
+        |rect: Rect| -> f32 { rect.left() + RIGHT_BTN_PAD_X + RIGHT_ICON_SIZE * 0.5 };
     let copy_font = btn_font.clone();
-    let copy_label_w = text_size(ui, "复制", &copy_font);
-    let copied_label_w = text_size(ui, "已复制", &copy_font);
-    let copy_w = 8.0 + 13.0 + 4.0 + copy_label_w.max(copied_label_w) + 8.0;
-    let del_w = 8.0 + 13.0 + 4.0 + text_size(ui, "删除表格", &copy_font) + 8.0;
-    let cap_w = 8.0 + 13.0 + 4.0 + text_size(ui, "标题", &copy_font) + 8.0;
-    let gear_w = 28.0;
-    let gear_rect = Rect::from_min_size(
-        Pos2::new(bar_rect.right() - 9.0 - gear_w, cy - 14.0),
-        Vec2::new(gear_w, 28.0),
-    );
-    let del_rect = Rect::from_min_size(
-        Pos2::new(gear_rect.left() - 4.0 - del_w, cy - 14.0),
-        Vec2::new(del_w, 28.0),
-    );
-    let copy_rect = Rect::from_min_size(
-        Pos2::new(del_rect.left() - 4.0 - copy_w, cy - 14.0),
-        Vec2::new(copy_w, 28.0),
-    );
-    let cap_rect = Rect::from_min_size(
-        Pos2::new(copy_rect.left() - 4.0 - cap_w, cy - 14.0),
-        Vec2::new(cap_w, 28.0),
-    );
-
-    // 标题按钮：有标题时高亮紫底，点击弹出添加 / 编辑 / 移除标题弹窗。
-    let cap_id = Id::unique(("tbl_bar_caption", params.idx));
-    let cap_tip = if params.has_caption {
-        format!("编辑表格标题：{}", params.caption)
-    } else {
-        "设置表格标题（可选，居中显示在表格上方）".to_string()
-    };
-    let (cap_hover, cap_click) = interact_btn(ui, cap_rect, cap_id, true, &cap_tip);
-    if params.has_caption {
-        p.rect_filled(cap_rect, 8.0, pal.alpha(pal.primary, 0.08));
-        p.rect_stroke(
-            cap_rect,
-            8.0,
-            Stroke::new(1.0, pal.alpha(pal.primary, 0.18)),
-            StrokeKind::Inside,
-        );
-    } else {
-        paint_btn_bg(&p, cap_rect, &pal, cap_hover, None);
-    }
-    let cap_color = if params.has_caption || cap_hover {
-        if cap_hover && !params.has_caption {
-            pal.ink
-        } else {
-            pal.primary
-        }
-    } else {
-        pal.ink_soft
-    };
-    paint_caption_icon(
-        &p,
-        Rect::from_center_size(
-            Pos2::new(cap_rect.left() + 8.0 + 6.5, cy),
-            Vec2::splat(13.0),
-        ),
-        cap_color,
-    );
-    let cap_g = p.layout_no_wrap("标题".to_owned(), copy_font.clone(), cap_color);
-    p.galley(
-        Pos2::new(
-            cap_rect.left() + 8.0 + 13.0 + 4.0,
-            cy - cap_g.size().y / 2.0,
-        ),
-        cap_g,
-        cap_color,
-    );
-    if cap_click {
-        out.edit_caption = true;
-    }
-
     let now = ctx.input(|i| i.time);
     let copied = ctx
         .data(|d| d.get_temp::<f64>(copied_key(params.idx)))
@@ -1857,6 +1804,59 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
     if copied {
         ctx.request_repaint_after(std::time::Duration::from_millis(60));
     }
+    // 复制按钮按当前文案量宽：平时「复制」不额外预留「已复制」的宽度，
+    // 否则会把复制与删除表格之间的间距撑大 12px，四个按钮看起来疏密不均。
+    let copy_label_w = text_size(ui, if copied { "已复制" } else { "复制" }, &copy_font);
+    let copy_w = right_btn_w(copy_label_w);
+    let del_w = right_btn_w(text_size(ui, "删除表格", &copy_font));
+    let cap_w = right_btn_w(text_size(ui, "标题", &copy_font));
+    let gear_w = GEAR_W;
+    let gear_rect = Rect::from_min_size(
+        Pos2::new(bar_rect.right() - 9.0 - gear_w, cy - 14.0),
+        Vec2::new(gear_w, 28.0),
+    );
+    let del_rect = Rect::from_min_size(
+        Pos2::new(gear_rect.left() - RIGHT_BTN_GAP - del_w, cy - 14.0),
+        Vec2::new(del_w, 28.0),
+    );
+    let copy_rect = Rect::from_min_size(
+        Pos2::new(del_rect.left() - RIGHT_BTN_GAP - copy_w, cy - 14.0),
+        Vec2::new(copy_w, 28.0),
+    );
+    let cap_rect = Rect::from_min_size(
+        Pos2::new(copy_rect.left() - RIGHT_BTN_GAP - cap_w, cy - 14.0),
+        Vec2::new(cap_w, 28.0),
+    );
+
+    // 标题按钮：与复制 / 删除表格使用同一套中性底色和悬停反馈（不再常驻紫底），
+    // 点击弹出添加 / 编辑 / 移除标题弹窗。
+    let cap_id = Id::unique(("tbl_bar_caption", params.idx));
+    let cap_tip = if params.has_caption {
+        format!("编辑表格标题：{}", params.caption)
+    } else {
+        "设置表格标题（可选，居中显示在表格上方）".to_string()
+    };
+    let (cap_hover, cap_click) = interact_btn(ui, cap_rect, cap_id, true, &cap_tip);
+    paint_btn_bg(&p, cap_rect, &pal, cap_hover, None);
+    let cap_color = if cap_hover { pal.ink } else { pal.ink_soft };
+    paint_caption_icon(
+        &p,
+        Rect::from_center_size(
+            Pos2::new(right_icon_center_x(cap_rect), cy),
+            Vec2::splat(RIGHT_ICON_SIZE),
+        ),
+        cap_color,
+    );
+    let cap_g = p.layout_no_wrap("标题".to_owned(), copy_font.clone(), cap_color);
+    p.galley(
+        Pos2::new(right_content_x(cap_rect), cy - cap_g.size().y / 2.0),
+        cap_g,
+        cap_color,
+    );
+    if cap_click {
+        out.edit_caption = true;
+    }
+
     if x < copy_rect.left() {
         // 左侧空间充足时保持自然间距；不足时直接紧挨，不做挤压变形。
     }
@@ -1885,32 +1885,33 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
         paint_check_icon(
             &p,
             Rect::from_center_size(
-                Pos2::new(copy_rect.left() + 8.0 + 6.5, cy),
-                Vec2::splat(13.0),
+                Pos2::new(right_icon_center_x(copy_rect), cy),
+                Vec2::splat(RIGHT_ICON_SIZE),
             ),
             pal.green,
         );
         let g = p.layout_no_wrap("已复制".to_owned(), copy_font.clone(), pal.green);
         p.galley(
-            Pos2::new(copy_rect.left() + 8.0 + 13.0 + 4.0, cy - g.size().y / 2.0),
+            Pos2::new(right_content_x(copy_rect), cy - g.size().y / 2.0),
             g,
             pal.green,
         );
     } else {
+        let copy_color = if copy_hover { pal.ink } else { pal.ink_soft };
         paint_btn_bg(&p, copy_rect, &pal, copy_hover, None);
         paint_copy_icon(
             &p,
             Rect::from_center_size(
-                Pos2::new(copy_rect.left() + 8.0 + 6.5, cy),
-                Vec2::splat(13.0),
+                Pos2::new(right_icon_center_x(copy_rect), cy),
+                Vec2::splat(RIGHT_ICON_SIZE),
             ),
-            pal.ink_soft,
+            copy_color,
         );
-        let g = p.layout_no_wrap("复制".to_owned(), copy_font.clone(), pal.ink_soft);
+        let g = p.layout_no_wrap("复制".to_owned(), copy_font.clone(), copy_color);
         p.galley(
-            Pos2::new(copy_rect.left() + 8.0 + 13.0 + 4.0, cy - g.size().y / 2.0),
+            Pos2::new(right_content_x(copy_rect), cy - g.size().y / 2.0),
             g,
-            pal.ink_soft,
+            copy_color,
         );
     }
     if copy_click && !copied {
@@ -1936,14 +1937,14 @@ pub fn table_bar(ui: &mut Ui, theme: &Theme, params: TableBarParams<'_>) -> Tabl
     paint_trash_icon(
         &p,
         Rect::from_center_size(
-            Pos2::new(del_rect.left() + 8.0 + 6.5, cy),
-            Vec2::splat(13.0),
+            Pos2::new(right_icon_center_x(del_rect), cy),
+            Vec2::splat(RIGHT_ICON_SIZE),
         ),
         del_color,
     );
     let g = p.layout_no_wrap("删除表格".to_owned(), copy_font.clone(), del_color);
     p.galley(
-        Pos2::new(del_rect.left() + 8.0 + 13.0 + 4.0, cy - g.size().y / 2.0),
+        Pos2::new(right_content_x(del_rect), cy - g.size().y / 2.0),
         g,
         del_color,
     );
@@ -2558,6 +2559,199 @@ mod tests {
             })
             .count();
         assert_eq!(bars, 4, "选中的左对齐应画 4 条实心横杠，实际 {bars}");
+    }
+
+    /// 右侧四个按钮（标题 / 复制 / 删除表格 / 齿轮）的可见内容间距必须一致：
+    /// 以前复制按钮按「已复制」的较宽文案预留宽度，把复制到删除表格的间距撑大了 12px。
+    #[test]
+    fn right_bar_buttons_have_even_visual_spacing() {
+        let theme = Theme::get(ThemeKind::Light);
+        let aligns = [Align::Left, Align::Left, Align::Left];
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 200.0));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let _ = table_bar(
+                        ui,
+                        &theme,
+                        TableBarParams {
+                            idx: 0,
+                            rows: 3,
+                            cols: 3,
+                            active: Some((1, 1)),
+                            aligns: &aligns,
+                            show_bar: true,
+                            has_caption: false,
+                            caption: "",
+                        },
+                    );
+                });
+            },
+        );
+        out.textures_delta.clear();
+        let mut flat: Vec<egui::Shape> = Vec::new();
+        fn walk(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, out);
+                    }
+                }
+                other => out.push(other.clone()),
+            }
+        }
+        for cs in &out.shapes {
+            walk(&cs.shape, &mut flat);
+        }
+        let text_rect = |label: &str| -> Rect {
+            flat.iter()
+                .find_map(|s| match s {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(Rect::from_min_size(t.pos, t.galley.size()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("缺少按钮文字：{label}"))
+        };
+        let cap_text = text_rect("标题");
+        let copy_text = text_rect("复制");
+        let del_text = text_rect("删除表格");
+        let cy = cap_text.center().y;
+        // 取指定横向窗口内、按钮行高度范围内的非文字图形，返回其最左可见坐标。
+        let icon_left = |x0: f32, x1: f32| -> f32 {
+            flat.iter()
+                .filter(|s| !matches!(s, egui::Shape::Text(_)))
+                .map(|s| s.visual_bounding_rect())
+                .filter(|r| {
+                    r.width() < 40.0
+                        && r.height() < 40.0
+                        && r.center().x >= x0
+                        && r.center().x <= x1
+                        && (r.center().y - cy).abs() < 12.0
+                })
+                .map(|r| r.min.x)
+                .fold(f32::INFINITY, f32::min)
+        };
+        let copy_icon_x = icon_left(cap_text.max.x, copy_text.min.x);
+        let del_icon_x = icon_left(copy_text.max.x, del_text.min.x);
+        let gear_icon_x = icon_left(del_text.max.x, del_text.max.x + 48.0);
+        let g_cap_copy = copy_icon_x - cap_text.max.x;
+        let g_copy_del = del_icon_x - copy_text.max.x;
+        let g_del_gear = gear_icon_x - del_text.max.x;
+        for (name, g) in [
+            ("标题→复制", g_cap_copy),
+            ("复制→删除表格", g_copy_del),
+            ("删除表格→齿轮", g_del_gear),
+        ] {
+            assert!(
+                (g - g_cap_copy).abs() < 1.5,
+                "{name} 可见间距 {g:.1} 应与标题→复制 {g_cap_copy:.1} 一致"
+            );
+        }
+        assert!(
+            (16.0..=23.0).contains(&g_cap_copy),
+            "右侧按钮可见间距应保持紧凑一致，实际 {g_cap_copy:.1}"
+        );
+    }
+
+    /// 标题按钮与复制 / 删除表格使用同一套中性底色：已有标题时不再常驻紫底胶囊，
+    /// 悬停时才出现与其他按钮一致的浅色底与描边。
+    #[test]
+    fn caption_button_uses_neutral_background_and_hover_feedback() {
+        let theme = Theme::get(ThemeKind::Light);
+        let pal = TablePalette::new(false);
+        let aligns = [Align::Left, Align::Left, Align::Left];
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 200.0));
+        let show = |events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        let _ = table_bar(
+                            ui,
+                            &theme,
+                            TableBarParams {
+                                idx: 0,
+                                rows: 3,
+                                cols: 3,
+                                active: Some((1, 1)),
+                                aligns: &aligns,
+                                show_bar: true,
+                                has_caption: true,
+                                caption: "示例标题",
+                            },
+                        );
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let flatten = |out: &egui::FullOutput| {
+            let mut flat: Vec<egui::Shape> = Vec::new();
+            fn walk(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+                match shape {
+                    egui::Shape::Vec(v) => {
+                        for s in v {
+                            walk(s, out);
+                        }
+                    }
+                    other => out.push(other.clone()),
+                }
+            }
+            for cs in &out.shapes {
+                walk(&cs.shape, &mut flat);
+            }
+            flat
+        };
+
+        let out = show(Vec::new());
+        let flat = flatten(&out);
+        let stale_bg = pal.alpha(pal.primary, 0.08);
+        assert!(
+            !flat.iter().any(|s| matches!(
+                s,
+                egui::Shape::Rect(r)
+                    if r.fill == stale_bg && (r.rect.height() - 28.0).abs() < 0.5
+            )),
+            "有标题时标题按钮也不应常驻紫色胶囊底"
+        );
+        let (text_pos, text_size) = flat
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == "标题" => {
+                    Some((t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .expect("应绘制标题按钮文字");
+        let cap_center = Pos2::new(
+            text_pos.x + text_size.x * 0.5,
+            text_pos.y + text_size.y * 0.5,
+        );
+
+        // 移动指针到标题按钮上，应出现与复制 / 删除表格相同的 hover 底色。
+        let _ = show(vec![egui::Event::PointerMoved(cap_center)]);
+        let out = show(vec![egui::Event::PointerMoved(cap_center)]);
+        let flat = flatten(&out);
+        assert!(
+            flat.iter().any(|s| matches!(
+                s,
+                egui::Shape::Rect(r)
+                    if r.fill == pal.hover && r.rect.contains(cap_center)
+            )),
+            "悬停标题按钮时应出现与其它按钮一致的中性 hover 底色"
+        );
     }
 
     fn flatten_shape<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
