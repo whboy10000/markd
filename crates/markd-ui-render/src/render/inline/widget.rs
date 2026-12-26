@@ -650,7 +650,7 @@ pub fn text_response(
     {
         if let Some(p) = pointer {
             let local = p - text_origin;
-            let c = galley.cursor_from_pos(local).index.0;
+            let c = cursor_index_at_pos(&galley, local);
             env.actions.push(Action::CrossDrag(idx, c, false));
         }
     } else if !pressed_now
@@ -665,7 +665,7 @@ pub fn text_response(
         // 没有这条，从编辑态段落往下拖就完全选不中（用户反馈的"断断续续"）。
         if let Some(p) = pointer {
             let local = p - text_origin;
-            let c = galley.cursor_from_pos(local).index.0;
+            let c = cursor_index_at_pos(&galley, local);
             env.actions.push(Action::ShiftClick(idx, c));
         }
     }
@@ -692,7 +692,7 @@ pub fn text_response(
     let peek_key = egui::Id::unique("markd_annotation_peek_state");
     // 命中口径：鼠标压在文字批注的正文上，或压在位置批注的聊天气泡徽标上。
     let ann_hit_at = |p: egui::Pos2| -> Option<&Annotation> {
-        let idx = galley.cursor_from_pos(p - text_origin).index.0;
+        let idx = cursor_index_at_pos(&galley, p - text_origin);
         annotations.iter().find(|a| {
             let marker_hit = annotation_marker_rect(&galley, text_origin, a)
                 .is_some_and(|r| r.expand(3.0).contains(p));
@@ -811,16 +811,16 @@ pub fn text_response(
     // egui 里双击的第二击也会触发 clicked，命中后直接 return，避免叠加 Caret。
     if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
         let local = p - text_origin;
-        let char_idx = galley.cursor_from_pos(local).index.0;
-        let text: Vec<char> = galley.text().chars().collect();
+        let raw_idx = galley.cursor_from_pos(local).index.0;
+        let char_idx = cursor_index_at_pos(&galley, local);
         if resp.triple_clicked() {
             // 三击：选中整个块（整行/整段）
             env.actions.push(Action::BlockSel(idx));
             return resp;
         }
         if resp.double_clicked() {
-            // 双击：选中点击处的词（连续字母/数字/汉字；标点只选该字符）
-            let (a, z) = word_bounds(&text, char_idx);
+            // 双击：选中点击处的词（连续字母/数字/汉字；标点/表情选整个字素簇）
+            let (a, z) = word_bounds_graphemes(galley.text(), raw_idx);
             env.actions.push(Action::WordSel(idx, a, z));
             return resp;
         }
@@ -833,8 +833,7 @@ pub fn text_response(
     if resp.clicked() {
         if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
             let local = p - text_origin;
-            let cursor = galley.cursor_from_pos(local);
-            let char_idx = cursor.index.0;
+            let char_idx = cursor_index_at_pos(&galley, local);
             // 行内标签：点击胶囊任意位置（含左右内边距）都把光标放进标签中间，
             // 进入编辑态保持井号胶囊样式，并通知 app 打开标签背景色弹窗。
             if let Some(wr) = wiki_at(inlines, char_idx) {

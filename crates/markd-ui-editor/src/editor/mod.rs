@@ -53,9 +53,11 @@ use self::{source_mode::*, text::*};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PressHit {
     pub block: usize,
-    /// 按下点所在字符格的左界。
+    /// 按下点所在字符格的左界（字素簇首字符下标）。
     pub cell: usize,
-    /// 离按下点最近的插入点（`cell` 或 `cell + 1`）。
+    /// 按下点所在字符格的右界（多码点字素簇如 emoji + 变体选择符时大于 `cell + 1`）。
+    pub cell_end: usize,
+    /// 离按下点最近的插入点（已对齐到字素簇边界）。
     pub caret: usize,
 }
 
@@ -82,7 +84,11 @@ impl PressHit {
         } else {
             head_char > self.cell
         };
-        if rightward { self.cell } else { self.cell + 1 }
+        if rightward {
+            self.cell
+        } else {
+            self.cell_end.max(self.cell + 1).min(len)
+        }
     }
 }
 

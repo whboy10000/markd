@@ -12,7 +12,8 @@ use egui::{self, Color32, Pos2, Rect, Sense, Vec2};
 use markd_core::ast::CodeGroupItem;
 use markd_core::theme::{Theme, rounded_vertical_gradient_shape};
 use markd_ui_shared::{
-    Action, cross_sel_chars, layout_label, pointer_on_ui_layer, press_cells, selection_shapes,
+    Action, cross_sel_chars, cursor_index_at_pos, layout_label, pointer_on_ui_layer, press_cells,
+    selection_shapes,
 };
 
 use crate::code_ui::{
@@ -867,7 +868,7 @@ fn render_code_inner(
                     && p.y <= zone.bottom() + 2.0;
                 in_band || (anchored_here && below_bar && r.response.rect.contains(p))
             };
-            let char_at = |p: Pos2| galley.cursor_from_pos(p - *origin).index.0.min(len);
+            let char_at = |p: Pos2| cursor_index_at_pos(galley, p - *origin).min(len);
             let pressed_now = env
                 .ctx
                 .input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));

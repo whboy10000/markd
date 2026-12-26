@@ -4,6 +4,127 @@
 //! 下沉到这里后，通用渲染层（`markd-ui-render`）与代码域 UI
 //! （`markd-ui-code`）可以共用同一份口径，避免两块各自维护一套选区/命中算法。
 
+use unicode_segmentation::UnicodeSegmentation;
+
+/// `idx`（字符下标）落在某个字素簇内部时返回该簇的 `[start, end)`；
+/// 正好在字素簇边界（含 0 与文本末尾）返回 `None`。
+///
+/// emoji 常由多个码点组成——`💡` + `U+FE0F` 变体选择符、肤色修饰、
+/// ZWJ 序列、国旗的两个区域指示符——epaint 的光标按字符计，鼠标落在
+/// 表情右半边会返回簇内部的插入点。不在这里收紧的话，双击只会选中
+/// 一个不可见的变体选择符、退格/删除也只删半个表情，用户看到的就是
+/// 「表情选不中、删不掉」。
+pub fn grapheme_span_around(text: &str, idx: usize) -> Option<(usize, usize)> {
+    let mut at = 0usize;
+    for g in text.graphemes(true) {
+        let n = g.chars().count();
+        let end = at + n;
+        if idx > at && idx < end {
+            return Some((at, end));
+        }
+        if idx <= at {
+            break;
+        }
+        at = end;
+    }
+    None
+}
+
+/// `idx`（字符下标）所在的字素簇 `[start, end)`，包含簇首下标。
+/// 与 `grapheme_span_around` 的区别：这里落在簇边界时也返回该簇，
+/// 用于「按单个字符删除后把整簇残留一起清掉」这类判定。
+pub fn grapheme_span_at(text: &str, idx: usize) -> Option<(usize, usize)> {
+    let mut at = 0usize;
+    for g in text.graphemes(true) {
+        let n = g.chars().count();
+        let end = at + n;
+        if idx >= at && idx < end {
+            return Some((at, end));
+        }
+        at = end;
+    }
+    None
+}
+
+/// 从 `start` 起的那个字素簇的结束字符下标（用于按下的字符格取格右界）。
+/// `start` 落在簇内部时取所在簇的右界；越界原样返回。
+pub fn grapheme_end_at(text: &str, start: usize) -> usize {
+    let mut at = 0usize;
+    for g in text.graphemes(true) {
+        let n = g.chars().count();
+        let end = at + n;
+        if start >= at && start < end {
+            return end;
+        }
+        if start < at {
+            break;
+        }
+        at = end;
+    }
+    start
+}
+
+/// 指针在 galley 上的字符下标：与 `cursor_from_pos` 相同口径，但落在
+/// 多码点字素簇内部时按指针在簇内的左右半边收到簇首/簇尾。
+///
+/// 例：`💡\u{FE0F}` 的两个字形推进宽度是 16 + 0，`cursor_from_pos` 在
+/// 表情右半边只能返回簇内部的 `1`；按中点落到右侧后返回完整的 `2`，
+/// 光标不会卡在 `💡` 与变体选择符之间。
+pub fn cursor_index_at_pos(galley: &egui::Galley, local: egui::Vec2) -> usize {
+    let text = galley.text();
+    let max = text.chars().count();
+    let raw = galley.cursor_from_pos(local).index.0.min(max);
+    let Some((s, e)) = grapheme_span_around(text, raw) else {
+        return raw;
+    };
+    let xs = galley
+        .pos_from_cursor(egui::text::CCursor::new(s))
+        .center()
+        .x;
+    let xe = galley
+        .pos_from_cursor(egui::text::CCursor::new(e))
+        .center()
+        .x;
+    if local.x >= (xs + xe) * 0.5 { e } else { s }
+}
+
+/// 字素簇版本的 `word_bounds`：双击选词时把 emoji 等字素簇当作一个整体。
+///
+/// 旧实现按单个 `char` 判词边界，`💡\u{FE0F}` 的光标落在变体选择符上时
+/// 只会返回 `(1, 2)`（一个零宽字符），高亮几乎看不见、退格也只删掉
+/// 变体选择符而留下表情。这里以字素簇为单位：非字母数字的表情整簇选中，
+/// 连续字母/数字/汉字/下划线仍连成一个词。
+pub fn word_bounds_graphemes(text: &str, pos: usize) -> (usize, usize) {
+    let mut clusters: Vec<(usize, usize, bool)> = Vec::new();
+    let mut at = 0usize;
+    for g in text.graphemes(true) {
+        let n = g.chars().count();
+        let first = g.chars().next().unwrap_or(' ');
+        clusters.push((at, at + n, first.is_alphanumeric() || first == '_'));
+        at += n;
+    }
+    let Some(last) = clusters.len().checked_sub(1) else {
+        return (0, 0);
+    };
+    let pos = pos.min(last);
+    let ci = clusters
+        .iter()
+        .position(|&(s, e, _)| pos >= s && pos < e)
+        .unwrap_or(last);
+    if !clusters[ci].2 {
+        return (clusters[ci].0, clusters[ci].1);
+    }
+    let mut a = ci;
+    while a > 0 && clusters[a - 1].2 {
+        a -= 1;
+    }
+    let mut z = ci;
+    while z < last && clusters[z + 1].2 {
+        z += 1;
+    }
+    (clusters[a].0, clusters[z].1)
+}
+
 /// 用显式宽度排版成 galley 再交给 Label，并把 galley 一并返回供点击命中测试。
 /// `Label` 默认按 Ui 的 wrap 模式决定宽度，横向布局（引用/列表）里会退化成
 /// 无限宽导致长段落不换行；这里直接给定宽度，任何布局下都会换行。
@@ -209,7 +330,7 @@ pub fn underline_shapes(
 /// 格下标等于该行最后一个字之后的位置（`cell == caret`）。
 pub fn press_cells(galley: &egui::Galley, local: egui::Vec2) -> (usize, usize) {
     let max = galley.text().chars().count();
-    let caret = galley.cursor_from_pos(local).index.0.min(max);
+    let caret = cursor_index_at_pos(galley, local);
     // 行按**竖直位置**选，不能按光标下标推：多行文本（代码块）里光标下标落在
     // 上一行的换行符上时，按下标选行会把下一行的 x 拿去和上一行的字比，格点
     // 一路退到行首。y 的判定与 cursor_from_pos 同口径：行内优先，否则取最近行。
@@ -238,6 +359,14 @@ pub fn press_cells(galley: &egui::Galley, local: egui::Vec2) -> (usize, usize) {
                 .iter()
                 .position(|g| x < g.max_x())
                 .unwrap_or(row.glyphs.len());
+            // 多字形字素簇（国旗 / ZWJ 等）里按在非首字形上时，字符格收到簇首，
+            // 锚点才能把整个表情纳入选区。
+            let cell = if cell < row.glyphs.len() {
+                grapheme_span_around(galley.text(), acc + cell)
+                    .map_or(cell, |(s, _)| s.saturating_sub(acc))
+            } else {
+                cell
+            };
             return (acc + cell, caret);
         }
         acc += row.char_count_including_newline().0;

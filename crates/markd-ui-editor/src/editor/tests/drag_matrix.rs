@@ -1164,6 +1164,7 @@ fn press_hit_anchor_always_includes_pressed_cell() {
                 let h = crate::editor::PressHit {
                     block: 3,
                     cell,
+                    cell_end: (cell + 1).min(len),
                     caret,
                 };
                 for head in 0..=len {

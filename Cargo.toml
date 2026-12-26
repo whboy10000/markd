@@ -74,6 +74,8 @@ ab_glyph = "0.2.32"
 # 把 RaTeX 的显示列表（字形轮廓、路径）细分成三角形网格，再交给 egui 的
 # Mesh 直接上 GPU 绘制，避免 PNG 栅格化与纹理上传。
 lyon = "1.0.12"
+# 光标/选区按字素簇（emoji + 变体选择符、ZWJ、肤色修饰等）对齐，避免切开表情。
+unicode-segmentation = "1.13"
 # 图床保存路径模板里的 {year}/{month}/{day} 需要本地时区时间。
 chrono = { version = "0.4.42", default-features = false, features = ["clock"] }
 markd-core = { path = "crates/markd-core" }

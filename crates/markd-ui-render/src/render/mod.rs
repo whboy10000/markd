@@ -60,8 +60,9 @@ pub use markd_math::{
     transform_shapes, translate_shapes, unwrap_ce, validate_chem, validate_tex,
 };
 pub use markd_ui_shared::{
-    Action, BLANK_ROW_HEIGHT, cross_sel_chars, layout_label, pointer_on_ui_layer, press_cells,
-    selection_shapes, underline_shapes,
+    Action, BLANK_ROW_HEIGHT, cross_sel_chars, cursor_index_at_pos, grapheme_end_at,
+    grapheme_span_around, grapheme_span_at, layout_label, pointer_on_ui_layer, press_cells,
+    selection_shapes, underline_shapes, word_bounds_graphemes,
 };
 
 /// 引用块内边距（对齐参考网页 `blockquote{padding:13px 18px}`）。

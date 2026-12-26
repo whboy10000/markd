@@ -1685,3 +1685,190 @@ fn cut_after_drag_keeps_unselected_tail_in_visible_markup_blocks() {
         );
     }
 }
+
+/// 用户反馈：引用开头的灯泡表情（`💡` + `U+FE0F`）选不中、也删不掉。
+///
+/// `💡\u{FE0F}` 是由两个码点组成的字素簇，epaint 的光标/退格按单个字符计：
+/// 点表情右半边光标会落在簇内部，按删除只删掉不可见的变体选择符；双击只选中
+/// 变体选择符；拖选只覆盖半个簇。修复后这些路径都必须把整个表情当作一个整体，
+/// 删掉后引用前缀 `> ` 与后续文字保持完整。
+#[test]
+fn quote_emoji_vs16_click_delete_removes_whole_emoji_and_keeps_quote() {
+    let src = "开头段落\n\n> \u{1F4A1}\u{FE0F} 这一步只能在 GUI 里点。";
+    let want = "开头段落\n\n> 这一步只能在 GUI 里点。";
+    for (label, key, half) in [
+        ("left+Delete", egui::Key::Delete, 0.2f32),
+        ("right+Backspace", egui::Key::Backspace, 0.8f32),
+    ] {
+        let ctx = egui::Context::default();
+        markd_platform::fonts::install(&ctx);
+        let mut app = test_app();
+        let mut frame = eframe::Frame::_new_kittest();
+        app.doc = Document::new(src, None);
+        app.home = false;
+        app.editor.active = 0;
+        for _ in 0..3 {
+            let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+        let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        let p = point_in_char(&shapes, "这一步", EDITOR_TOP, 0, half);
+        click_at(&ctx, &mut app, &mut frame, p);
+        let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        assert_eq!(app.editor.active, 2, "{label}: 点击后应激活引用块");
+        assert_ne!(
+            app.editor.last_cursor, 1,
+            "{label}: 光标不能停在 emoji 与变体选择符之间"
+        );
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
+        for _ in 0..2 {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+        assert_eq!(
+            app.doc.source(),
+            want,
+            "{label}: 应整簇删掉表情且保留引用标记"
+        );
+    }
+}
+
+#[test]
+fn quote_emoji_vs16_drag_selection_and_double_click_treat_emoji_as_one() {
+    let src = "开头段落\n\n> \u{1F4A1}\u{FE0F} 这一步只能在 GUI 里点。";
+    let want = "开头段落\n\n> 这一步只能在 GUI 里点。";
+    // 1) 渲染态拖选：只画过表情一簇，选区必须覆盖整个表情，退格整簇删除。
+    {
+        let ctx = egui::Context::default();
+        markd_platform::fonts::install(&ctx);
+        let mut app = test_app();
+        let mut frame = eframe::Frame::_new_kittest();
+        app.doc = Document::new(src, None);
+        app.home = false;
+        app.editor.active = 0;
+        for _ in 0..3 {
+            let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+        let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        let start = point_in_char(&shapes, "这一步", EDITOR_TOP, 0, 0.2);
+        let end = point_in_char(&shapes, "这一步", EDITOR_TOP, 0, 0.85);
+        drag_select_fine(&ctx, &mut app, &mut frame, start, end);
+        let picked =
+            crate::editor::cross_sel_text(&app.doc, app.editor.cross_sel).unwrap_or_default();
+        assert_eq!(picked, "\u{1F4A1}\u{FE0F}", "拖选应覆盖整个表情字素簇");
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::Key {
+                key: egui::Key::Backspace,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
+        for _ in 0..2 {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+        assert_eq!(app.doc.source(), want, "退格应整簇删除且不弄坏引用");
+    }
+    // 2) 活动引用内双击：原生选词按字符算会只选中变体选择符，必须整簇选中。
+    {
+        let ctx = egui::Context::default();
+        markd_platform::fonts::install(&ctx);
+        let mut app = test_app();
+        let mut frame = eframe::Frame::_new_kittest();
+        app.doc = Document::new(src, None);
+        app.home = false;
+        app.editor.active = 2;
+        app.editor.focus_req = Some(2);
+        for _ in 0..3 {
+            let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+        let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        let p = point_in_char(&shapes, "这一步", EDITOR_TOP, 0, 0.8);
+        for _ in 0..2 {
+            run_real_frame_stable_ext(
+                &ctx,
+                &mut app,
+                &mut frame,
+                vec![egui::Event::PointerMoved(p), pointer_button(p, true)],
+            );
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![pointer_button(p, false)]);
+        }
+        for _ in 0..2 {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+        let sel = app.editor.sel.expect("双击应选中整个表情");
+        assert_eq!(sel, (0, 2), "双击只应选中整个表情字素簇，实际 {sel:?}");
+        run_real_frame_stable_ext(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::Key {
+                key: egui::Key::Backspace,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
+        for _ in 0..2 {
+            run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+        }
+        assert_eq!(app.doc.source(), want, "双击后退格应整簇删除且保留引用前缀");
+    }
+}
+
+/// 回归：非首块删除首字符时，TextEdit 会把光标从 1 变成 0；这时不能把
+/// 「删掉首字符」误判成「在空行首按退格」，否则块会被错误并进上一块。
+#[test]
+fn backspace_deleting_first_char_in_second_paragraph_does_not_merge_blocks() {
+    let ctx = egui::Context::default();
+    markd_platform::fonts::install(&ctx);
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    app.doc = Document::new("第一段\n\n第二段", None);
+    app.home = false;
+    app.editor.active = 0;
+    for _ in 0..3 {
+        let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    let p = point_at(&shapes, "第二段", EDITOR_TOP, 1);
+    click_at(&ctx, &mut app, &mut frame, p);
+    let _ = run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    assert_eq!(app.editor.active, 2);
+    assert_eq!(app.editor.last_cursor, 1, "点击第一个字后应把光标放在 1");
+    run_real_frame_stable_ext(
+        &ctx,
+        &mut app,
+        &mut frame,
+        vec![egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    );
+    for _ in 0..2 {
+        run_real_frame_stable_ext(&ctx, &mut app, &mut frame, vec![]);
+    }
+    assert_eq!(
+        app.doc.source(),
+        "第一段\n\n二段",
+        "应只删掉首字符，不能并块"
+    );
+    assert_eq!(app.doc.blocks.len(), 3, "段落块数不应变化（含中间空行）");
+}

@@ -234,6 +234,7 @@ pub(in crate::editor) fn handle_post_keys(
     if backspace
         && active > 0
         && state.sel.is_none()
+        && active_buf == pre_buf
         && (buf_was_empty || state.last_cursor == 0)
         && !edit_kind.is_fenced()
     {

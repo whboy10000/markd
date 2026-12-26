@@ -10,8 +10,9 @@
 
 mod text;
 pub use text::{
-    cross_sel_chars, layout_label, pointer_on_ui_layer, press_cells, selection_shapes,
-    underline_shapes,
+    cross_sel_chars, cursor_index_at_pos, grapheme_end_at, grapheme_span_around, grapheme_span_at,
+    layout_label, pointer_on_ui_layer, press_cells, selection_shapes, underline_shapes,
+    word_bounds_graphemes,
 };
 
 /// 表格选中的单元格矩形：`(块下标, 起点(行, 列), 终点(行, 列))`。

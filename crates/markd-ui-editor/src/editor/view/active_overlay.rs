@@ -13,7 +13,7 @@ pub(in crate::editor) struct ActiveOverlayArgs<'a> {
     pub block: &'a Block,
     pub idx: usize,
     pub id: egui::Id,
-    pub out: &'a egui::text_edit::TextEditOutput,
+    pub out: &'a mut egui::text_edit::TextEditOutput,
     pub row_resp: egui::Response,
     pub code_scroll: Option<(egui::Rect, Option<f32>)>,
     pub actions: &'a mut Vec<Action>,
@@ -34,6 +34,157 @@ pub(in crate::editor) struct ActiveOverlayOut {
     pub changed: bool,
     pub cursor_idx: usize,
     pub selection: Option<(usize, usize)>,
+}
+
+/// 把新的光标/选区写回 TextEdit 状态，并同步本帧输出，后续绘制光标与选区
+/// 立刻使用对齐后的下标（不会闪一帧旧位置）。
+fn store_cursor_range(
+    ctx: &egui::Context,
+    id: egui::Id,
+    out: &mut egui::text_edit::TextEditOutput,
+    range: egui::text::CCursorRange,
+) {
+    let mut ts = out.state.clone();
+    ts.cursor.set_char_range(Some(range));
+    out.state = ts.clone();
+    ts.store(ctx, id);
+    out.cursor_range = Some(range);
+}
+
+/// 原生 TextEdit 的退格/删除键按单个 `char` 删除，多码点字素簇（如
+/// `💡` + `U+FE0F`）会被删一半、留下不可见的变体选择符（或表情本体删不掉）。
+/// TextEdit 改完缓冲后，如果本帧恰好只删了一个字符且它属于多码点字素簇，
+/// 就把整簇一起清掉并把光标收到簇首；重新构造的缓冲由调用方写回文档。
+pub(in crate::editor) fn repair_grapheme_deletion(
+    ctx: &egui::Context,
+    id: egui::Id,
+    pre: &str,
+    buf: &mut String,
+    out: &mut egui::text_edit::TextEditOutput,
+    cursor_idx: &mut usize,
+    selection: &mut Option<(usize, usize)>,
+) -> bool {
+    let old: Vec<char> = pre.chars().collect();
+    let new: Vec<char> = buf.chars().collect();
+    if old.len() != new.len() + 1 {
+        return false;
+    }
+    let mut p = 0usize;
+    while p < new.len() && old[p] == new[p] {
+        p += 1;
+    }
+    let mut s = 0usize;
+    while s < new.len() - p && old[old.len() - 1 - s] == new[new.len() - 1 - s] {
+        s += 1;
+    }
+    if p + s != new.len() {
+        return false;
+    }
+    let deleted = p;
+    let Some((cs, ce)) = render::grapheme_span_at(pre, deleted) else {
+        return false;
+    };
+    if ce.saturating_sub(cs) <= 1 {
+        return false;
+    }
+    let rebuilt: String = old[..cs].iter().chain(old[ce..].iter()).collect();
+    *buf = rebuilt;
+    let pos = cs.min(buf.chars().count());
+    let range = egui::text::CCursorRange::one(egui::text::CCursor::new(pos));
+    store_cursor_range(ctx, id, out, range);
+    *cursor_idx = pos;
+    *selection = None;
+    true
+}
+
+/// 原生 TextEdit 的光标按字符下标移动，会停在多码点字素簇（如
+/// `💡` + `U+FE0F`、肤色修饰、ZWJ 序列）中间。这里把落在簇内部的
+/// 光标收束到簇首或簇尾：鼠标操作按指针在簇内的左右半边决定，
+/// 键盘/选区变化按相对上一帧光标的方向决定。
+fn snap_active_graphemes(
+    ui: &egui::Ui,
+    id: egui::Id,
+    out: &mut egui::text_edit::TextEditOutput,
+    prev_cursor: usize,
+) {
+    let Some(range) = out.cursor_range else {
+        return;
+    };
+    let pointer_active = ui.input(|i| {
+        i.pointer.primary_down()
+            || i.pointer.any_pressed()
+            || i.pointer.primary_clicked()
+            || i.pointer.is_decidedly_dragging()
+    });
+    // 光标没动、指针也没在操作：上一帧已收束过，不必每帧在整段文本上重跑字素切分。
+    if !pointer_active
+        && range.primary.index.0 == prev_cursor
+        && range.secondary.index.0 == prev_cursor
+    {
+        return;
+    }
+    let pointer = ui.input(|i| {
+        i.pointer
+            .interact_pos()
+            .or_else(|| i.pointer.press_origin())
+    });
+    let (p_idx, s_idx) = {
+        let text = out.galley.text();
+        let snap = |idx: usize| -> usize {
+            let Some((s, e)) = render::grapheme_span_around(text, idx) else {
+                return idx;
+            };
+            if pointer_active && let Some(p) = pointer {
+                let local = p - out.galley_pos;
+                let xs = out
+                    .galley
+                    .pos_from_cursor(egui::text::CCursor::new(s))
+                    .center()
+                    .x;
+                let xe = out
+                    .galley
+                    .pos_from_cursor(egui::text::CCursor::new(e))
+                    .center()
+                    .x;
+                return if local.x >= (xs + xe) * 0.5 { e } else { s };
+            }
+            if idx > prev_cursor { e } else { s }
+        };
+        (snap(range.primary.index.0), snap(range.secondary.index.0))
+    };
+    if p_idx != range.primary.index.0 || s_idx != range.secondary.index.0 {
+        let mut next = range;
+        next.primary = egui::text::CCursor::new(p_idx);
+        next.secondary = egui::text::CCursor::new(s_idx);
+        next.h_pos = None;
+        store_cursor_range(ui.ctx(), id, out, next);
+    }
+}
+
+/// 活动块双击选词：用字素簇口径覆盖 egui 原生按字符选词的选择范围，
+/// 让双击多码点 emoji 只选中整个表情（而不是一个零宽变体选择符或把
+/// 后面的词一起选进来）。
+fn select_word_graphemes(ui: &egui::Ui, id: egui::Id, out: &mut egui::text_edit::TextEditOutput) {
+    if !out.response.response.double_clicked() {
+        return;
+    }
+    let Some(p) = ui.input(|i| i.pointer.interact_pos()) else {
+        return;
+    };
+    let local = p - out.galley_pos;
+    let (a, z) = {
+        let text = out.galley.text();
+        let raw = out.galley.cursor_from_pos(local).index.0;
+        render::word_bounds_graphemes(text, raw)
+    };
+    let len = out.galley.text().chars().count();
+    let (a, z) = (a.min(len), z.min(len));
+    if a >= z {
+        return;
+    }
+    let range =
+        egui::text::CCursorRange::two(egui::text::CCursor::new(z), egui::text::CCursor::new(a));
+    store_cursor_range(ui.ctx(), id, out, range);
 }
 
 pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> ActiveOverlayOut {
@@ -105,7 +256,7 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
     // 放进链接，并露出 `[标签](地址)` 源码供修改。
     if out.response.response.clicked() && ui.input(|i| i.modifiers.command || i.modifiers.ctrl) {
         if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
-            let ci = out.galley.cursor_from_pos(p - out.galley_pos).index.0;
+            let ci = render::cursor_index_at_pos(&out.galley, p - out.galley_pos);
             if let Some(url) = render::link_at_markdown(&active_buf, ci) {
                 actions.push(Action::OpenLink(url));
             }
@@ -113,12 +264,11 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
     }
     // 点击进入编辑：把光标放到刚才点击的位置，而不是跳到末尾/居中
     if let Some(off) = state.pending_caret.take() {
-        let ccursor = out.galley.cursor_from_pos(off);
-        let mut ts = out.state.clone();
-        ts.cursor
-            .set_char_range(Some(egui::text::CCursorRange::one(ccursor)));
-        ts.store(ui.ctx(), id);
-        cursor_idx = ccursor.index.0.min(active_buf.chars().count());
+        let len = active_buf.chars().count();
+        let pos = render::cursor_index_at_pos(&out.galley, off).min(len);
+        let ccursor = egui::text::CCursor::new(pos);
+        store_cursor_range(ui.ctx(), id, out, egui::text::CCursorRange::one(ccursor));
+        cursor_idx = pos;
         // 点击进入新块是单点落光标：清掉上一块可能残留的选区，
         // 否则标题首帧会因 stale selection 误判成「有选区」而藏起 `#`。
         selection = None;
@@ -130,15 +280,18 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
         state.select_req = None;
         let len = active_buf.chars().count();
         let (a, b) = (a.min(len), b.min(len));
-        let mut ts = out.state.clone();
-        ts.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-            egui::text::CCursor::new(a),
-            egui::text::CCursor::new(b),
-        )));
-        ts.store(ui.ctx(), id);
+        store_cursor_range(
+            ui.ctx(),
+            id,
+            out,
+            egui::text::CCursorRange::two(egui::text::CCursor::new(a), egui::text::CCursor::new(b)),
+        );
         out.response.request_focus();
         cursor_idx = a;
     }
+    // 原生 TextEdit 落光标/双击后，把光标收束到完整字素簇上；再覆盖双击选词。
+    snap_active_graphemes(ui, id, out, state.last_cursor);
+    select_word_graphemes(ui, id, out);
     let cr = out.cursor_range;
     // 原生 TextEdit 选区（Shift+方向键、源码模式外未转成跨块的选区）
     // 选中空行时 egui 只画半行高的一小条；补一条整行宽的高亮，
@@ -340,7 +493,7 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
         && let Some(p) = ui.input(|i| i.pointer.interact_pos())
         && row_hit.contains(p)
     {
-        let ci = out.galley.cursor_from_pos(p - out.galley_pos).index.0;
+        let ci = render::cursor_index_at_pos(&out.galley, p - out.galley_pos);
         let ci = galley_to_plain(ci);
         actions.push(Action::CrossDrag(idx, ci.min(plain_len), false));
     }
@@ -380,9 +533,14 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
         // 缓冲区下标 → 所见文本下标（跳过 ** 等隐藏标记）。
         let local = egui::vec2(p.x - out.galley_pos.x, p.y - out.galley_pos.y);
         let (cell, caret) = render::press_cells(&out.galley, local);
+        let cell = galley_to_plain(cell).min(plain_len);
+        let cell_end = render::grapheme_end_at(&plain_text, cell)
+            .min(plain_len)
+            .max(cell);
         state.press_hit = Some(PressHit {
             block: idx,
-            cell: galley_to_plain(cell).min(plain_len),
+            cell,
+            cell_end,
             caret: galley_to_plain(caret).min(plain_len),
         });
     }
@@ -401,7 +559,7 @@ pub(in crate::editor) fn finish_active_text(args: ActiveOverlayArgs<'_>) -> Acti
         && let Some(p) = ui.input(|i| i.pointer.interact_pos())
         && band_hit.contains(p)
     {
-        let buf_ci = out.galley.cursor_from_pos(p - out.galley_pos).index.0;
+        let buf_ci = render::cursor_index_at_pos(&out.galley, p - out.galley_pos);
         let ci = render::plain_char_index(&out.galley, &plain_text, buf_ci);
         let ci = ci.min(plain_len);
         // 起点用按下点所在的字符格、终点用当前指针；

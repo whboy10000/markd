@@ -26,6 +26,35 @@ fn correct_anchor(
     }
 }
 
+/// 把跨块选区两端对齐到完整字素簇（emoji + 变体选择符、ZWJ 序列等）。
+///
+/// 选区坐标按所见文本字符下标计，起点/终点落在多码点字素簇内部时：
+/// 选区前进方向的终点向上取簇尾、锚点向下取簇首，反向选区对称处理。
+/// 否则拖选或双击只覆盖半个 emoji，退格后会留下不可见的变体选择符，
+/// 或残留表情本体删不掉。
+fn normalize_cross_sel_graphemes(doc: &Document, state: &mut EditorState) {
+    let Some((a, ac, b, bc)) = state.cross_sel else {
+        return;
+    };
+    let (Some(ba), Some(bb)) = (doc.blocks.get(a), doc.blocks.get(b)) else {
+        return;
+    };
+    let pa = ba.plain();
+    let pb = bb.plain();
+    let clamp = |text: &str, i: usize| i.min(text.chars().count());
+    let ac = clamp(&pa, ac);
+    let bc = clamp(&pb, bc);
+    let anchor_before = (a, ac) <= (b, bc);
+    let down = |text: &str, i: usize| render::grapheme_span_around(text, i).map_or(i, |(s, _)| s);
+    let up = |text: &str, i: usize| render::grapheme_span_around(text, i).map_or(i, |(_, e)| e);
+    let (na, nb) = if anchor_before {
+        (down(&pa, ac), up(&pb, bc))
+    } else {
+        (up(&pa, ac), down(&pb, bc))
+    };
+    state.cross_sel = Some((a, na, b, nb));
+}
+
 pub(in crate::editor) fn handle_selection_frame(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
@@ -251,15 +280,25 @@ pub(in crate::editor) fn handle_selection_frame(
     // 双击选词 / 三击选整段 / Shift+点击扩选 也在此聚成 cross_sel。
     let press_origin_for_press_hit = ctx.input(|i| i.pointer.press_origin());
     let mut cross_drag_reported = false;
+    let mut selection_touched = false;
     actions.retain(|a| match a {
         // 按下点落在哪个字符格：先记下，下面 CrossDrag 建选区时用它算锚点。
         Action::PressCell(i, cell, caret) => {
             // 相邻块行带边距重叠时可能同帧上报多个 PressCell：按锁定按下点到
             // 块矩形的距离保留真正所属的那一块，避免按下点被邻块抢写。
+            let cell_len = plain_len(*i);
+            let cell = (*cell).min(cell_len);
+            let cell_end = doc
+                .blocks
+                .get(*i)
+                .map(|b| render::grapheme_end_at(&b.plain(), cell).min(cell_len))
+                .unwrap_or(cell)
+                .max(cell);
             let candidate = PressHit {
                 block: *i,
-                cell: *cell,
-                caret: *caret,
+                cell,
+                cell_end,
+                caret: (*caret).min(cell_len),
             };
             let keep_candidate = match (state.press_hit, press_origin_for_press_hit) {
                 (Some(prev), Some(po)) if prev.block != candidate.block => {
@@ -286,6 +325,7 @@ pub(in crate::editor) fn handle_selection_frame(
         }
         Action::CrossDrag(i, c, start) => {
             cross_drag_reported = true;
+            selection_touched = true;
             if *start {
                 state.cross_sel = Some((*i, *c, *i, *c));
                 if let Some(fid) = ctx.memory(|m| m.focused()) {
@@ -319,12 +359,14 @@ pub(in crate::editor) fn handle_selection_frame(
         }
         // 双击选词：把跨块选区直接设成词区间
         Action::WordSel(i, a, z) => {
+            selection_touched = true;
             state.press_hit = None;
             state.cross_sel = Some((*i, *a, *i, *z));
             false
         }
         // 三击选中整块（整行/整段）
         Action::BlockSel(i) => {
+            selection_touched = true;
             state.press_hit = None;
             let len = doc
                 .blocks
@@ -337,6 +379,7 @@ pub(in crate::editor) fn handle_selection_frame(
         // Shift+点击：有选区时保持锚点、把终点移到点击处；
         // 无选区时从光标（活动块 + 光标字符）选到点击处
         Action::ShiftClick(i, c) => {
+            selection_touched = true;
             if state.cross_sel.is_some() {
                 // 已有选区：保持锚点、把终点移到点击/拖到的地方。锚点还
                 // 是零长度时同样按方向补正——按下后指针一跳就进了邻块，
@@ -455,7 +498,11 @@ pub(in crate::editor) fn handle_selection_frame(
                 }
             }
             state.cross_sel = Some((anchor.0, anchor.1, ei, ec));
+            selection_touched = true;
         }
+    }
+    if state.cross_sel.is_some() && (selection_touched || cross_drag_reported || drag_happening) {
+        normalize_cross_sel_graphemes(doc, state);
     }
     // 拖选越界自动滚动：按住左键拖到编辑区可视范围之外时，
     // 按超出距离持续滚动，选区随之延伸（Typora / VS Code 行为）。

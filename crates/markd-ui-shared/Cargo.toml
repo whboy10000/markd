@@ -9,3 +9,4 @@ description = "Markd UI 渲染层与编辑器共享的事件与表格类型"
 egui.workspace = true
 markd-core-ast.workspace = true
 lyon.workspace = true
+unicode-segmentation.workspace = true

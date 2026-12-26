@@ -2556,6 +2556,7 @@ dependencies = [
  "egui",
  "lyon",
  "markd-core-ast",
+ "unicode-segmentation",
 ]
 
 [[package]]

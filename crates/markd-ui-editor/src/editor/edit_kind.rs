@@ -182,7 +182,15 @@ impl EditKind {
             }
             EditKind::Quote { level } => {
                 // 引用层级用连续 `>` 表示，解析器只认行首连续 `>`。
-                format!("{} {}", ">".repeat((*level).max(1)), text.trim_end())
+                // 正文本身以空格开头时（例如在引用开头删掉一个表情后留下
+                // 前导空格）不再额外补空格，避免出现 `>  文字` 的双空格。
+                let body = text.trim_end();
+                let prefix = ">".repeat((*level).max(1));
+                if body.is_empty() || body.starts_with(' ') {
+                    format!("{prefix}{body}")
+                } else {
+                    format!("{prefix} {body}")
+                }
             }
         }
     }

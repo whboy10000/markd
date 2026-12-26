@@ -318,7 +318,10 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
     } else {
         theme.body
     };
-    let (out, row_resp) = if code_edit::is_code_edit(&edit_kind) {
+    // TextEdit 本帧会原地改写 active_buf；留一份按键前快照，用于在它按单个
+    // 字符删掉多码点字素簇的一半时补删整簇（见 repair_grapheme_deletion）。
+    let pre_edit_buf = active_buf.clone();
+    let (mut out, row_resp) = if code_edit::is_code_edit(&edit_kind) {
         let res = code_edit::show_code_edit(code_edit::CodeEditArgs {
             ui,
             ctx,
@@ -760,6 +763,18 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         }
     };
 
+    let mut changed = changed;
+    if active_overlay::repair_grapheme_deletion(
+        ctx,
+        id,
+        &pre_edit_buf,
+        active_buf,
+        &mut out,
+        &mut cursor_idx,
+        &mut selection,
+    ) {
+        changed = true;
+    }
     let finished = active_overlay::finish_active_text(active_overlay::ActiveOverlayArgs {
         ui,
         theme,
@@ -769,7 +784,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         block,
         idx,
         id,
-        out: &out,
+        out: &mut out,
         row_resp,
         code_scroll,
         actions,
