@@ -819,7 +819,6 @@ fn render_code_inner(
         // 会一起露出，超过三行时语言按钮移到右下角并在悬停热区或进入编辑后显示。
         let float_probe = code_float_probe(
             ui,
-            theme,
             idx,
             lang,
             code,

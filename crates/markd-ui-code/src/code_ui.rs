@@ -7,7 +7,7 @@
 //! 收起功能栏后的右上角最小控制簇，306px 设置浮层与 368px 语言搜索浮层。
 
 use super::codeblock::*;
-use crate::frames::{CODE_CARD_PAD_Y, CODE_SHELL_PAD};
+use crate::frames::CODE_SHELL_PAD;
 use crate::lang_icons::{chip_badge_style, paint_lang_badge, row_badge_style};
 use egui::{
     Align, Align2, Color32, CursorIcon, FontFamily, FontId, Order, Pos2, Rect, Sense, Stroke,
@@ -1042,18 +1042,6 @@ fn corner_lang_size(p: &egui::Painter, lang: &str) -> Vec2 {
     Vec2::new(5.0 + 22.0 + 7.0 + name_w + 7.0 + 13.0 + 10.0, CORNER_LANG_H)
 }
 
-/// 代码正文末尾连续的空行数（用于把语言按钮锚定到最后一行有内容的代码）。
-/// 整块都是空白时不返回行数，保持锚到最底部一行。
-fn trailing_blank_lines(code: &str) -> usize {
-    let parts: Vec<&str> = code.split('\n').collect();
-    let trailing = parts
-        .iter()
-        .rev()
-        .take_while(|line| line.trim().is_empty())
-        .count();
-    if trailing >= parts.len() { 0 } else { trailing }
-}
-
 /// 代码组的常驻区分标记：贴外壳内侧左边的一条细圆角强调轨。
 /// 不占布局、不压正文；浅/深色都与主题强调色同源，悬停/编辑/折叠态都稳定可见，
 /// 让用户不必右键语言按钮就能一眼分出代码组与独立代码块。
@@ -1084,15 +1072,13 @@ pub fn paint_code_group_marker(ui: &egui::Ui, theme: &Theme, shell_rect: Rect) {
 ///
 /// - 操作盒贴齐内层编辑区（代码卡）的顶边与右边框（外壳内缩 `CODE_SHELL_PAD`），
 ///   4 个按钮更紧凑、更矮，收进一条贴边的圆角胶囊；
-/// - 语言按钮默认落到内层编辑区右下角，但**垂直中心对齐最后一行实际代码**；代码正文
-///   末尾若有空的尾随行，按钮按尾随行数上移，仍然停在最后一行有内容的代码上；
-/// - 单行、两行、三行代码（`lines <= SHORT_CODE_MAX_LINES`）时语言按钮都移到操作盒
+/// - 语言按钮默认贴齐内层编辑区（代码卡）的右边框与底边框，右下角与编辑框重合；
+/// - 一至三行代码（`lines <= SHORT_CODE_MAX_LINES`）时语言按钮都移到操作盒
 ///   左侧同一行，和单行逻辑完全一致；超过三行才平滑下移；
 /// - 多个语言落点之间用 260ms 补间过渡，行数变化时语言按钮平滑下滑，操作盒保持不动。
 fn code_float_geom(
     ui: &egui::Ui,
     p: &egui::Painter,
-    theme: &Theme,
     idx: usize,
     lang: &str,
     code: &str,
@@ -1133,26 +1119,19 @@ fn code_float_geom(
     let set_r = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::new(FLOAT_SET_W, FLOAT_ACT_H));
 
     let lang_size = corner_lang_size(p, lang);
-    // 单行 / 两行：语言按钮贴在操作盒左侧同一行，顶边与操作盒一致。
+    // 一至三行：语言按钮贴在操作盒左侧同一行，顶边与操作盒一致。
     let short_rect = Rect::from_min_size(
         Pos2::new(act_box.left() - FLOAT_LANG_GAP - lang_size.x, act_box.top()),
         lang_size,
     );
-    // 最后一行实际代码的中心：从外壳底边反推——外壳 6px + 代码卡 7px 下内边距，
-    // 再往上半行；正文末尾每多一行空行，锚点再上移一整行，避免按钮落到尾随空行上。
-    let trailing_blank = trailing_blank_lines(code);
-    let line_h = theme.code_line_height();
-    let last_line_center = shell_rect.bottom()
-        - CODE_SHELL_PAD
-        - CODE_CARD_PAD_Y
-        - line_h * 0.5
-        - trailing_blank as f32 * line_h;
+    // 内层编辑区（代码卡）的底边框：语言按钮右下角直接与这条内边框重合。
+    let inner_bottom = shell_rect.bottom() - CODE_SHELL_PAD;
     let min_top = inner_top;
-    // 多行（>=3 行）：语言按钮对齐内层编辑区右边框，垂直方向停在最后一行正文上。
+    // 多行（>3 行）：语言按钮贴齐内层编辑区的右边框与底边框，与编辑框右下角重合。
     let normal_rect = Rect::from_min_size(
         Pos2::new(
             inner_right - lang_size.x,
-            (last_line_center - CORNER_LANG_H * 0.5).max(min_top),
+            (inner_bottom - CORNER_LANG_H).max(min_top),
         ),
         lang_size,
     );
@@ -1251,7 +1230,6 @@ fn code_float_visibility(
 /// 只探测当前帧悬浮操作盒 / 语言按钮的几何与可见性（不交互、不绘制）。
 pub fn code_float_probe(
     ui: &egui::Ui,
-    theme: &Theme,
     idx: usize,
     lang: &str,
     code: &str,
@@ -1264,17 +1242,7 @@ pub fn code_float_probe(
         return CodeFloatProbe::default();
     }
     let p = ui.painter().clone();
-    let g = code_float_geom(
-        ui,
-        &p,
-        theme,
-        idx,
-        lang,
-        code,
-        folded,
-        editable_lang,
-        shell_rect,
-    );
+    let g = code_float_geom(ui, &p, idx, lang, code, folded, editable_lang, shell_rect);
     let (act_visible, lang_visible) =
         code_float_visibility(ui.ctx(), idx, &g, editable_lang, engaged);
     let mut header_rect = Rect::NOTHING;
@@ -1396,7 +1364,6 @@ fn code_overlay_impl(
     let geom = code_float_geom(
         ui,
         &painter,
-        theme,
         idx,
         lang,
         code,
@@ -4488,14 +4455,12 @@ pub fn paint_code_gutter(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use markd_core::theme::ThemeKind;
 
     /// 单行代码块编辑态：右上角四按钮操作盒必须与左侧语言按钮同顶边、同高、同中心，
     /// 按钮完整落在操作盒内（不再比语言按钮高出一截）。
     #[test]
     fn short_code_act_box_aligns_with_corner_lang_button() {
         let ctx = egui::Context::default();
-        let theme = Theme::get(ThemeKind::Light);
         let shell = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(460.0, 54.0));
         let mut last = None;
         // 推进几帧让单行语言按钮的 short 动画收敛到并排位置。
@@ -4510,9 +4475,7 @@ mod tests {
                 |root| {
                     egui::CentralPanel::default().show(root, |ui| {
                         let p = ui.painter().clone();
-                        let g = code_float_geom(
-                            ui, &p, &theme, 7, "python", "ffff", false, true, shell,
-                        );
+                        let g = code_float_geom(ui, &p, 7, "python", "ffff", false, true, shell);
                         sampled = Some((g.act_box, g.lang_rect, g.copy_r));
                     });
                 },
@@ -4558,7 +4521,6 @@ mod tests {
     /// 且多行时语言按钮右边严格贴齐内层编辑区右边框。
     #[test]
     fn lang_button_stays_inline_through_three_lines_then_docks_to_inner_right() {
-        let theme = Theme::get(ThemeKind::Light);
         let shell = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(460.0, 96.0));
         let settle = |code: &str| -> CodeFloatGeom {
             let ctx = egui::Context::default();
@@ -4578,7 +4540,7 @@ mod tests {
                         egui::CentralPanel::default().show(root, |ui| {
                             let p = ui.painter().clone();
                             sampled = Some(code_float_geom(
-                                ui, &p, &theme, 9, "python", code, false, true, shell,
+                                ui, &p, 9, "python", code, false, true, shell,
                             ));
                         });
                     },
@@ -4612,6 +4574,11 @@ mod tests {
         assert!(
             four.lang_rect.center().y > four.act_box.center().y + 8.0,
             "第四行起语言按钮应低于操作盒"
+        );
+        assert!(
+            (four.lang_rect.bottom() - (shell.bottom() - CODE_SHELL_PAD)).abs() <= 0.01,
+            "多行语言按钮底边应贴齐内层编辑区底边框：lang={:?}",
+            four.lang_rect
         );
     }
 
