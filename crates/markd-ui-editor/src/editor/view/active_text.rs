@@ -441,7 +441,7 @@ pub(in crate::editor) fn show_active_text(args: ActiveTextArgs<'_>) -> ActiveTex
         } = &edit_kind
         {
             let quote_level = *quote;
-            let indent_px = (*indent).min(12) as f32 * 8.0;
+            let indent_px = render::list_indent_px(*indent);
             let quote_pad = if quote_level > 0 {
                 render::quote_indent(quote_level) + theme.quote_bar_width + render::QUOTE_PAD_X
             } else {

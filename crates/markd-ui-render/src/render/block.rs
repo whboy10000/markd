@@ -1176,7 +1176,7 @@ pub fn render_block(
                 resp
             }
             Block::ListItem { item, .. } => {
-                let indent = (item.indent.min(12) as f32) * 8.0;
+                let indent = list_indent_px(item.indent);
                 // 引用里的列表项：左侧给引用竖线与内边距让位，首尾再补引用块
                 // 的上下内边距；背景与竖线由编辑器按连续引用组统一绘制。
                 let quote = item.quote;
@@ -1229,7 +1229,7 @@ pub fn render_block(
                             None => {
                                 let level = list_level(item.indent);
                                 if is_ordered_marker(&item.marker) {
-                                    // 有序列表：顶层数字，子层依次用 a. / i.；带样式 ID 的按预设编号。
+                                    // 有序列表：四级依次为 1. / a. / i. / (1)；带样式 ID 的按预设编号。
                                     let mut f = theme.fmt(theme.body * theme.list_marker_scale);
                                     f.color = theme.list_marker_color;
                                     let mut job = LayoutJob::default();
@@ -1243,7 +1243,7 @@ pub fn render_block(
                                     let color = theme.list_marker_color;
                                     draw_list_bullet_style(ui, style, level, color, d);
                                 } else {
-                                    // 传统无序列表：标记形状随层级变化（实心圆 → 空心圆 → 小方块）。
+                                    // 传统无序列表：四级标记形状依次为实心圆 → 空心圆环 → 菱形 → 圆角短横。
                                     let d = ((theme.body * 0.6).clamp(7.0, 14.0)
                                         * theme.list_marker_scale)
                                         .max(3.0);

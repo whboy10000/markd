@@ -3,35 +3,47 @@
 use super::*;
 use egui::{Shape, pos2, vec2};
 
-/// 列表的嵌套层级：按前导空格估算（2 空格一层，1 空格也算一层）。
-/// 用于让子列表的标记和父列表不同。
+/// 列表最多支持四级：一级到四级分别使用不同的标记视觉。
+pub const MAX_LIST_LEVELS: usize = 4;
+/// 每级列表的视觉缩进（px），让四级层级清晰、排布规整。
+pub const LIST_LEVEL_SPACING_PX: f32 = 22.0;
+/// 源码里每级列表的标准缩进空格数。
+pub const LIST_INDENT_STEP: usize = 2;
+/// 四级列表允许的最大原始缩进空格数（三级缩进 6 个空格）。
+pub const MAX_LIST_INDENT: usize = (MAX_LIST_LEVELS - 1) * LIST_INDENT_STEP;
+
+/// 列表的嵌套层级：按前导空格估算（2 空格一层，1 空格也算一层），
+/// 超过四级时归入第四级，所有渲染与编辑路径共用同一口径。
 pub fn list_level(indent: usize) -> usize {
-    indent.div_ceil(2)
+    indent.div_ceil(LIST_INDENT_STEP).min(MAX_LIST_LEVELS - 1)
 }
 
-/// 有序列表的显示标记。传统 `1.` / `1)` 保持旧行为：顶层保留源文件数字，
-/// 子层级依次显示小写字母（`a.`）、小写罗马数字（`i.`），再往下循环；
+/// 列表项的视觉缩进像素：按层级统一换算，渲染态与编辑态必须共用。
+pub fn list_indent_px(indent: usize) -> f32 {
+    list_level(indent) as f32 * LIST_LEVEL_SPACING_PX
+}
+
+/// 有序列表的显示标记。传统 `1.` / `1)` 保持顶层源数字，
+/// 二级用 `a.`、三级用 `i.`、四级用 `(1)`，四级封顶；
 /// 带样式 ID 的 `1.:cn` / `1.:multi-cn` 等按预设样式格式化。
 pub fn ordered_list_marker(marker: &str, level: usize) -> String {
     let digits: String = marker.chars().take_while(|c| c.is_ascii_digit()).collect();
     let n: usize = digits.parse().unwrap_or(1).max(1);
+    let level = level.min(MAX_LIST_LEVELS - 1);
     if let Some(style) = marker_style(marker) {
         return ordered_label_for_style(style, n, level);
-    }
-    if level % 3 == 0 {
-        return marker.to_string();
     }
     let tail = marker
         .chars()
         .last()
         .filter(|c| *c == '.' || *c == ')')
         .unwrap_or('.');
-    let body = if level % 3 == 1 {
-        alpha_label(n)
-    } else {
-        roman_label(n)
-    };
-    format!("{body}{tail}")
+    match level {
+        0 => marker.to_string(),
+        1 => format!("{}{tail}", alpha_label(n)),
+        2 => format!("{}{tail}", roman_label(n)),
+        _ => format!("({n})"),
+    }
 }
 
 /// 按预设样式 ID 生成第 n 项在当前嵌套层级的编号文字。
@@ -414,20 +426,45 @@ fn paint_list_glyph(painter: &egui::Painter, c: Pos2, color: Color32, style: &st
     }
 }
 
-/// 无序列表标记：按层级在实心圆 / 空心圆 / 小方块之间循环（传统 `-` 标记）。
+/// 无序列表标记：四级分别使用同尺寸外框的实心圆、空心圆环、菱形、
+/// 圆角短横（传统 `-` 标记），层级不同但视觉重量与占位一致。
 pub fn draw_list_bullet(ui: &mut egui::Ui, level: usize, color: Color32, d: f32) {
     let (r, _) = ui.allocate_exact_size(Vec2::splat(d + 2.0), Sense::hover());
     let p = ui.painter();
     let c = r.center();
-    match level % 3 {
+    match level.min(MAX_LIST_LEVELS - 1) {
         0 => {
             p.circle_filled(c, d * 0.5, color);
         }
         1 => {
-            p.circle_stroke(c, d * 0.42, Stroke::new(1.6, color));
+            // 空心环比实心圆略收一点，描边外缘仍落在与实心圆相同的直径内。
+            let stroke_w = (d * 0.16).clamp(1.2, 2.0);
+            p.circle_stroke(
+                c,
+                (d * 0.5 - stroke_w * 0.5).max(1.5),
+                Stroke::new(stroke_w, color),
+            );
+        }
+        2 => {
+            let h = d * 0.5;
+            p.add(Shape::convex_polygon(
+                vec![
+                    pos2(c.x, c.y - h),
+                    pos2(c.x + h, c.y),
+                    pos2(c.x, c.y + h),
+                    pos2(c.x - h, c.y),
+                ],
+                color,
+                Stroke::NONE,
+            ));
         }
         _ => {
-            p.rect_filled(Rect::from_center_size(c, Vec2::splat(d * 0.6)), 1.5, color);
+            let h = (d * 0.3).max(2.2);
+            p.rect_filled(
+                Rect::from_center_size(c, vec2(d, h)),
+                (h * 0.5).min(2.5),
+                color,
+            );
         }
     }
 }

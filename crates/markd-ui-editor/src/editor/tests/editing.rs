@@ -465,6 +465,35 @@ fn list_enter_and_tab_match_typora() {
     run(&mut doc, &mut state, key(egui::Key::Tab, true));
     assert_eq!(doc.blocks[1].source(), "- 子项", "Shift+Tab 应退回上一级");
 
+    // 最多四级：连续 Tab 到第四级后再按不再增加缩进，Shift+Tab 可逐级退回。
+    let mut doc = Document::new("- 四级项", None);
+    let mut state = EditorState {
+        active: 0,
+        focus_req: Some(0),
+        tab_size: 2,
+        ..Default::default()
+    };
+    for _ in 0..3 {
+        run(&mut doc, &mut state, key(egui::Key::Tab, false));
+    }
+    assert_eq!(
+        doc.blocks[0].source(),
+        "      - 四级项",
+        "三级缩进应到第四级"
+    );
+    run(&mut doc, &mut state, key(egui::Key::Tab, false));
+    assert_eq!(
+        doc.blocks[0].source(),
+        "      - 四级项",
+        "第四级再按 Tab 不应继续缩进"
+    );
+    run(&mut doc, &mut state, key(egui::Key::Tab, true));
+    assert_eq!(
+        doc.blocks[0].source(),
+        "    - 四级项",
+        "第四级按 Shift+Tab 应退回第三级"
+    );
+
     // 无序列表回车：下一行还是无序列表。
     let mut doc = Document::new("- 父项", None);
     let mut state = EditorState {

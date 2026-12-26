@@ -470,8 +470,11 @@ pub(in crate::editor) fn handle_post_keys(
                 let step = state.tab_size.max(1);
                 let new_indent = if shift_tab {
                     indent.saturating_sub(step)
+                } else if *indent >= crate::render::MAX_LIST_INDENT {
+                    // 最多四级列表：已经到第四级时 Tab 不再继续增加缩进。
+                    *indent
                 } else {
-                    indent + step
+                    (*indent + step).min(crate::render::MAX_LIST_INDENT)
                 };
                 if new_indent != *indent {
                     doc.record();
