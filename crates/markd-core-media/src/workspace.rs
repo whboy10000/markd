@@ -387,7 +387,7 @@ pub struct Config {
     /// 缺字段的老配置从 `paragraph.lh` 继承，避免覆盖用户自定义的段落行距。
     #[serde(default = "missing_block_inner_spacing")]
     pub block_inner_spacing: f32,
-    /// 引用块外观（竖线颜色/粗细、背景强度、右侧圆角），设置 → 引用。
+    /// 引用块外观（竖线颜色/粗细、背景强度、四角圆角），设置 → 引用。
     #[serde(default = "default_quote_style")]
     pub quote_style: QuoteStyle,
 

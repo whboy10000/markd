@@ -545,7 +545,7 @@ pub fn show_editor(
     let mut content_left = 0.0f32;
     let mut content_right = 0.0f32;
     // 连续引用组的矩形：(级别, 覆盖整组首尾内边距与块间空隙的矩形)。
-    // 帧末合成一块右侧圆角背景 + 一条连续左侧竖线，画在正文下层。
+    // 帧末合成一块四角圆角背景 + 一条连续左侧竖线，画在正文下层。
     let mut quote_groups: Vec<(usize, egui::Rect)> = Vec::new();
     // 列表项编辑态按下 Tab / Shift+Tab：记下方向，帧末统一调整缩进层级。
     let mut list_tab: Option<bool> = None;
@@ -1362,38 +1362,18 @@ pub fn show_editor(
                         );
                         ui.painter().circle_filled(center, 2.6, a);
                     }
-                    // 引用组外观：右侧圆角背景 + 左侧竖线，一次写入循环前预留的绘制槽，
-                    // 天然垫在所有引用文字与代码下面；连续行共用同一矩形，无接缝。
+                    // 引用组外观：四角圆角背景 + 沿左侧圆角收口的竖线，一次写入循环前
+                    // 预留的绘制槽，天然垫在所有引用文字与代码下面；连续行共用同一矩形，无接缝。
                     let bar_w = theme.quote_bar_width.max(0.0);
-                    let radius = theme.quote_radius.round().clamp(0.0, 24.0) as u8;
                     let mut quote_shapes: Vec<egui::Shape> = Vec::new();
                     for (_, rect) in &quote_groups {
-                        quote_shapes.push(egui::Shape::Rect(egui::epaint::RectShape::new(
+                        quote_shapes.extend(markd_ui_shared::quote_surface_shapes(
                             *rect,
-                            egui::CornerRadius {
-                                nw: 0,
-                                ne: radius,
-                                se: radius,
-                                sw: 0,
-                            },
+                            theme.quote_radius,
                             theme.quote_bg,
-                            egui::Stroke::NONE,
-                            egui::StrokeKind::Inside,
-                        )));
-                    }
-                    for (_, rect) in &quote_groups {
-                        if bar_w > 0.0 {
-                            quote_shapes.push(egui::Shape::Rect(egui::epaint::RectShape::new(
-                                egui::Rect::from_min_max(
-                                    rect.left_top(),
-                                    egui::pos2(rect.left() + bar_w, rect.bottom()),
-                                ),
-                                egui::CornerRadius::ZERO,
-                                theme.quote_bar,
-                                egui::Stroke::NONE,
-                                egui::StrokeKind::Inside,
-                            )));
-                        }
+                            theme.quote_bar,
+                            bar_w,
+                        ));
                     }
                     ui.painter().set(quote_bg_slot, egui::Shape::Vec(quote_shapes));
                 });

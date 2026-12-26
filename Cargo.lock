@@ -2550,6 +2550,7 @@ dependencies = [
  "markd-core",
  "markd-ui-code",
  "markd-ui-icons",
+ "markd-ui-shared",
  "rfd",
 ]
 

@@ -764,17 +764,8 @@ fn render_code_inner(
             })
             .inner;
         if quote > 0 {
-            let rect = r.response.rect;
-            let bw = theme.quote_bar_width;
-            let bar_x = rect.left() - (bw + QUOTE_PAD_X);
-            ui.painter().rect_filled(
-                Rect::from_min_max(
-                    Pos2::new(bar_x, rect.top()),
-                    Pos2::new(bar_x + bw, rect.bottom()),
-                ),
-                1.0,
-                theme.quote_bar,
-            );
+            // 引用背景与左侧竖线由编辑器按连续引用组统一画（含圆角裁切），
+            // 这里不再叠一条独立直角竖线，否则会把圆角收口盖成直角。
             ui.add_space(QUOTE_PAD_X);
         }
         r

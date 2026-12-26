@@ -241,9 +241,9 @@ impl Default for ParagraphStyle {
     }
 }
 
-/// 引用块外观：左侧竖线颜色 / 粗细、背景强度与右侧圆角。
+/// 引用块外观：左侧竖线颜色 / 粗细、背景强度与四角圆角。
 /// 默认值对齐参考网页 `blockquote`：3.5px 紫色竖线、18px/13px 内边距（内边距固定在渲染层）、
-/// 浅色 `#f6f7ff` / 深色 `rgba(139,147,255,.08)` 背景、右侧 12px 圆角。
+/// 浅色 `#f6f7ff` / 深色 `rgba(139,147,255,.08)` 背景、四角 12px 圆角。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct QuoteStyle {
     /// 左侧竖线颜色；None 跟随主题默认紫色。
@@ -255,7 +255,7 @@ pub struct QuoteStyle {
     /// 背景强度百分比（0–100）。
     #[serde(default = "default_quote_bg_opacity")]
     pub bg_opacity: f32,
-    /// 右侧圆角（0–24px）。
+    /// 四角圆角（0–24px）。
     #[serde(default = "default_quote_radius")]
     pub radius: f32,
 }
@@ -330,7 +330,7 @@ pub struct Theme {
     pub paragraph: ParagraphStyle,
     pub link: Color32,
     pub quote: Color32,
-    /// 引用块左侧竖线颜色 / 粗细、背景色与右侧圆角（配置注入，渲染层消费）。
+    /// 引用块左侧竖线颜色 / 粗细、背景色与四角圆角（配置注入，渲染层消费）。
     pub quote_bar: Color32,
     pub quote_bg: Color32,
     pub quote_bar_width: f32,

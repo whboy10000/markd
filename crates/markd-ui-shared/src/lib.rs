@@ -8,7 +8,9 @@
 //! 这些类型同时被 render 与 editor 两个 crate 使用，单独下沉到本 crate
 //! 以打破两者之间的循环依赖。
 
+mod quote;
 mod text;
+pub use quote::quote_surface_shapes;
 pub use text::{
     cross_sel_chars, cursor_index_at_pos, grapheme_end_at, grapheme_span_around, grapheme_span_at,
     layout_label, pointer_on_ui_layer, press_cells, selection_shapes, underline_shapes,

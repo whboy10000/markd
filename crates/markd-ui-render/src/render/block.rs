@@ -1112,7 +1112,7 @@ pub fn render_block(
                     .inner
             }
             Block::Quote { level, content, .. } => {
-                // 对齐参考网页 `blockquote`：左侧竖线 + 18px/13px 内边距 + 右侧圆角背景。
+                // 对齐参考网页 `blockquote`：左侧竖线 + 18px/13px 内边距 + 四角圆角背景。
                 // 连续引用行由编辑器按「同级别连续块」合成一个背景/竖线组；
                 // 这里只负责第一行上内边距、最后一行下内边距与文字起始缩进。
                 let indent = super::quote_indent(*level);

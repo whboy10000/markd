@@ -1473,6 +1473,22 @@ fn quote_bar_geometry_is_identical_in_both_states() {
             egui::Shape::Rect(r) if r.fill == fill && r.rect.width() <= 8.0 => {
                 out.push(r.rect);
             }
+            egui::Shape::Mesh(m)
+                if !m.vertices.is_empty() && m.vertices.iter().all(|v| v.color == fill) =>
+            {
+                let mut min = egui::pos2(f32::INFINITY, f32::INFINITY);
+                let mut max = egui::pos2(f32::NEG_INFINITY, f32::NEG_INFINITY);
+                for v in &m.vertices {
+                    min.x = min.x.min(v.pos.x);
+                    min.y = min.y.min(v.pos.y);
+                    max.x = max.x.max(v.pos.x);
+                    max.y = max.y.max(v.pos.y);
+                }
+                let rect = egui::Rect::from_min_max(min, max);
+                if rect.width() <= 8.0 {
+                    out.push(rect);
+                }
+            }
             egui::Shape::Vec(v) => {
                 for s in v {
                     collect_quote_bars(s, fill, out);

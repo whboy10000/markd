@@ -5853,7 +5853,7 @@ impl Settings {
     }
 
     /// 「标题」设置页：H1–H6 标签 + 卡片头 + 字体/字号/行距/对齐/加粗/下划线 + 实时预览。
-    /// 「引用」设置页：左侧竖线颜色/粗细、背景强度与右侧圆角，
+    /// 「引用」设置页：左侧竖线颜色/粗细、背景强度与四角圆角，
     /// 对齐参考网页 `blockquote` 的默认外观，并提供实时预览。
     fn show_quote_page(&mut self, ui: &mut egui::Ui, theme: &Theme, cfg: &mut Config) -> bool {
         let pal = settings_palette(theme);
@@ -5937,7 +5937,7 @@ impl Settings {
             });
 
         ui.add_space(10.0);
-        paragraph_group_label(ui, theme, "背景与圆角", "控制引用块的底色强度与右侧圆角");
+        paragraph_group_label(ui, theme, "背景与圆角", "控制引用块的底色强度与四角圆角");
         egui::Frame::new()
             .fill(group_fill)
             .stroke(egui::Stroke::new(1.0, pal.line))
@@ -5963,7 +5963,7 @@ impl Settings {
                     ui,
                     theme,
                     "引用圆角",
-                    "引用块右侧的圆角半径，范围 0–24px。",
+                    "引用块四角的圆角半径，范围 0–24px。",
                     None,
                     &mut style.radius,
                     0.0,
@@ -6001,28 +6001,12 @@ impl Settings {
         };
         let op = QuoteStyle::clamp_opacity(style.bg_opacity) / 100.0;
         let bg = Color32::from_rgba_unmultiplied(br, bgc, bb, (ba as f32 * op).round() as u8);
-        let r = QuoteStyle::clamp_radius(style.radius).round() as u8;
-        p.add(egui::Shape::Rect(egui::epaint::RectShape::new(
-            box_rect,
-            egui::CornerRadius {
-                nw: 0,
-                ne: r,
-                se: r,
-                sw: 0,
-            },
-            bg,
-            egui::Stroke::NONE,
-            egui::StrokeKind::Inside,
-        )));
+        let r = QuoteStyle::clamp_radius(style.radius);
         let bw = QuoteStyle::clamp_width(style.bar_width);
-        p.rect_filled(
-            egui::Rect::from_min_max(
-                box_rect.left_top(),
-                egui::pos2(box_rect.left() + bw, box_rect.bottom()),
-            ),
-            0.0,
-            quote_rgb(bar_rgb),
-        );
+        for shape in markd_ui_shared::quote_surface_shapes(box_rect, r, bg, quote_rgb(bar_rgb), bw)
+        {
+            p.add(shape);
+        }
         p.text(
             egui::pos2(box_rect.left() + bw + 18.0, box_rect.center().y),
             egui::Align2::LEFT_CENTER,

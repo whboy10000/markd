@@ -82,8 +82,8 @@ impl Q {
         out.shapes
     }
 
-    /// 本帧画出的引用竖线矩形。竖线是唯一满足「引用竖线色 + 宽 ≤ 8 + 高 > 8」
-    /// 的矩形。
+    /// 本帧画出的引用竖线包围盒。圆角 > 0 时竖线是按圆角裁切的单色 Mesh，
+    /// 圆角 = 0 时退化为整高 Rect；两者都按「引用竖线色 + 宽 ≤ 8 + 高 > 8」识别。
     fn bar_rects(shapes: &[egui::epaint::ClippedShape], accent: egui::Color32) -> Vec<egui::Rect> {
         fn walk(shape: &egui::Shape, accent: egui::Color32, out: &mut Vec<egui::Rect>) {
             match shape {
@@ -91,6 +91,22 @@ impl Q {
                     if r.fill == accent && r.rect.width() <= 8.0 && r.rect.height() > 8.0 =>
                 {
                     out.push(r.rect);
+                }
+                egui::Shape::Mesh(m)
+                    if !m.vertices.is_empty() && m.vertices.iter().all(|v| v.color == accent) =>
+                {
+                    let mut min = egui::pos2(f32::INFINITY, f32::INFINITY);
+                    let mut max = egui::pos2(f32::NEG_INFINITY, f32::NEG_INFINITY);
+                    for v in &m.vertices {
+                        min.x = min.x.min(v.pos.x);
+                        min.y = min.y.min(v.pos.y);
+                        max.x = max.x.max(v.pos.x);
+                        max.y = max.y.max(v.pos.y);
+                    }
+                    let rect = egui::Rect::from_min_max(min, max);
+                    if rect.width() <= 8.0 && rect.height() > 8.0 {
+                        out.push(rect);
+                    }
                 }
                 egui::Shape::Vec(v) => {
                     for s in v {
@@ -192,6 +208,61 @@ fn top_level_quote_bar_is_flush_with_body_left_edge() {
             bar[0]
         );
     }
+}
+
+/// 引用圆角必须四角一起生效：背景左上/左下也是圆角，左侧竖线沿圆角轮廓收口，
+/// 不能再保留只有右侧圆角 + 整高直角竖线的旧画法。
+#[test]
+fn quote_surface_rounds_left_corners_and_clips_bar() {
+    let mut q = Q::new("> 引用一句话\n\n正文段落");
+    q.theme.quote_radius = 12.0;
+    let mut shapes = Vec::new();
+    for _ in 0..4 {
+        shapes = q.frame(vec![], 600.0);
+    }
+    fn find_bg(shape: &egui::Shape, fill: egui::Color32, out: &mut Vec<egui::epaint::RectShape>) {
+        match shape {
+            egui::Shape::Rect(r) if r.fill == fill => out.push(r.clone()),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    find_bg(s, fill, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut bgs = Vec::new();
+    for cs in &shapes {
+        find_bg(&cs.shape, q.theme.quote_bg, &mut bgs);
+    }
+    let bg = bgs
+        .iter()
+        .max_by(|a, b| a.rect.width().total_cmp(&b.rect.width()))
+        .expect("应画出引用背景");
+    assert_eq!(bg.corner_radius.nw, 12, "引用背景左上角应随设置变圆");
+    assert_eq!(bg.corner_radius.sw, 12, "引用背景左下角应随设置变圆");
+    assert_eq!(bg.corner_radius.ne, 12);
+    assert_eq!(bg.corner_radius.se, 12);
+
+    let bars = Q::bar_rects(&shapes, q.theme.quote_bar);
+    assert_eq!(bars.len(), 1, "应只有一条引用竖线：{bars:?}");
+    let bar = bars[0];
+    assert!(
+        bar.top() > bg.rect.top() + 1.0,
+        "圆角引用竖线应从左上圆弧收口，不能顶成直角：bar={bar:?} bg={:?}",
+        bg.rect
+    );
+    assert!(
+        bar.bottom() < bg.rect.bottom() - 1.0,
+        "圆角引用竖线应沿左下圆弧收口，不能顶成直角：bar={bar:?} bg={:?}",
+        bg.rect
+    );
+    assert!(
+        (bar.width() - q.theme.quote_bar_width).abs() < 0.05,
+        "竖线宽度应保持设置值：{} vs {}",
+        bar.width(),
+        q.theme.quote_bar_width
+    );
 }
 
 /// `(用例名, 文档, 在引用里要找的文字)`
