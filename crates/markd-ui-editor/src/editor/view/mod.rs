@@ -230,25 +230,54 @@ pub fn show_editor(
             false
         };
     if select_all_key {
-        let last = doc.blocks.len() - 1;
-        let last_len = doc.blocks[last].plain().chars().count();
-        state.cross_sel = Some((0, 0, last, last_len));
-        state.table_sel = None;
-        state.sel = None;
-        state.last_sel = None;
-        state.caret_req = None;
-        state.focus_req = None;
-        // 清掉活动块 TextEdit 里残留的原生选区（否则它仍会按旧光标范围自己画一遍），
-        // 并把焦点交出去，后续输入由跨块选区统一处理（与拖选建立选区时一致）。
-        let mut ts = egui::TextEdit::load_state(ctx, editor_id).unwrap_or_default();
-        ts.cursor.set_char_range(Some(egui::text::CCursorRange::one(
-            egui::text::CCursor::new(0),
-        )));
-        ts.store(ctx, editor_id);
-        if let Some(fid) = ctx.memory(|m| m.focused()) {
-            ctx.memory_mut(|m| m.surrender_focus(fid));
+        // 代码块 / 代码组（编辑的是当前标签页的代码）内第一次 Ctrl+A 只全选代码，
+        // 保留 TextEdit 焦点与原生选区；再次 Ctrl+A 才升级成覆盖整篇文档的跨块选区。
+        let code_region_len = match doc.blocks.get(active) {
+            Some(Block::Code { .. }) => {
+                Some(block_editable_text(&doc.blocks[active]).chars().count())
+            }
+            Some(Block::CodeGroup { items, .. }) => {
+                let tab = state.group_tab(active).min(items.len().saturating_sub(1));
+                Some(items.get(tab).map(|i| i.code.chars().count()).unwrap_or(0))
+            }
+            _ => None,
+        };
+        let select_code_first =
+            code_region_len.is_some_and(|len| len > 0 && state.sel != Some((0, len)));
+        if select_code_first && let Some(len) = code_region_len {
+            let mut ts = egui::TextEdit::load_state(ctx, editor_id).unwrap_or_default();
+            ts.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(len),
+            )));
+            ts.store(ctx, editor_id);
+            state.cross_sel = None;
+            state.table_sel = None;
+            state.last_sel = None;
+            state.caret_req = None;
+            state.focus_req = None;
+            ctx.request_repaint();
+        } else {
+            let last = doc.blocks.len() - 1;
+            let last_len = doc.blocks[last].plain().chars().count();
+            state.cross_sel = Some((0, 0, last, last_len));
+            state.table_sel = None;
+            state.sel = None;
+            state.last_sel = None;
+            state.caret_req = None;
+            state.focus_req = None;
+            // 清掉活动块 TextEdit 里残留的原生选区（否则它仍会按旧光标范围自己画一遍），
+            // 并把焦点交出去，后续输入由跨块选区统一处理（与拖选建立选区时一致）。
+            let mut ts = egui::TextEdit::load_state(ctx, editor_id).unwrap_or_default();
+            ts.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+                egui::text::CCursor::new(0),
+            )));
+            ts.store(ctx, editor_id);
+            if let Some(fid) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(fid));
+            }
+            ctx.request_repaint();
         }
-        ctx.request_repaint();
     }
 
     // ---------------- 剪贴板 TSV 互通（WPS / Excel ↔ Markdown 表格） ----------------

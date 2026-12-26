@@ -1360,14 +1360,20 @@ fn ctrl_a_in_code_block_highlights_blank_line_full_width() {
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, cmd_a_events());
     let len = app.doc.blocks[0].plain().chars().count();
     assert_eq!(
-        app.editor.cross_sel,
-        Some((0, 0, 0, len)),
-        "代码块内 Ctrl/Cmd+A 应全选整个代码块内容"
+        app.editor.cross_sel, None,
+        "代码块内第一次 Ctrl/Cmd+A 不应直接建立整篇跨块选区"
     );
-    let overlay = {
-        let c = app.theme.selection;
-        egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 110)
-    };
+    assert_eq!(
+        app.editor.sel,
+        Some((0, len)),
+        "代码块内第一次 Ctrl/Cmd+A 应全选当前代码块内容"
+    );
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique(("block_edit", 0u64, 0))),
+        "第一次全选后应保留代码块 TextEdit 焦点，便于再按一次升级为全篇"
+    );
+    let overlay = app.theme.selection;
     let mut rects = Vec::new();
     for cs in &shapes {
         collect_rect_fills(&cs.shape, &mut rects);
@@ -1377,6 +1383,113 @@ fn ctrl_a_in_code_block_highlights_blank_line_full_width() {
             .iter()
             .any(|(r, c)| { *c == overlay && r.width() > 100.0 && r.height() >= 8.0 }),
         "代码块空行应有一条整行宽的选区底色: {rects:?}"
+    );
+    let _ = run_real_frame_ext(&ctx, &mut app, &mut frame, cmd_a_events());
+    assert_eq!(
+        app.editor.cross_sel,
+        Some((0, 0, 0, len)),
+        "代码块内再次 Ctrl/Cmd+A 应升级为整篇跨块选区"
+    );
+}
+
+/// 光标在代码块里连续按两次 Ctrl/Cmd+A：第一次只选当前代码块，
+/// 第二次才升级为全选整篇文章；周围段落不能在第一下就被带进选区。
+#[test]
+fn ctrl_a_in_code_block_selects_code_then_whole_document() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new("前言\n\n```rust\nfn a() {}\n\nfn b() {}\n```\n\n结尾", None);
+    let code_idx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, crate::ast::Block::Code { .. }))
+        .expect("文档里应有代码块");
+    let code_len = app.doc.blocks[code_idx].plain().chars().count();
+    app.editor.active = code_idx;
+    app.editor.focus_req = Some(code_idx);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let editor_id = egui::Id::unique(("block_edit", 0u64, code_idx));
+    assert_eq!(ctx.memory(|m| m.focused()), Some(editor_id));
+    run_real_frame_ext(&ctx, &mut app, &mut frame, cmd_a_events());
+    assert_eq!(
+        app.editor.sel,
+        Some((0, code_len)),
+        "第一次 Ctrl/Cmd+A 应只全选代码块内容"
+    );
+    assert_eq!(
+        app.editor.cross_sel, None,
+        "第一次 Ctrl/Cmd+A 不应选中代码块之外的段落"
+    );
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(editor_id),
+        "第一次全选后应保留焦点，才能继续按第二次"
+    );
+    let last = app.doc.blocks.len() - 1;
+    let last_len = app.doc.blocks[last].plain().chars().count();
+    run_real_frame_ext(&ctx, &mut app, &mut frame, cmd_a_events());
+    assert_eq!(
+        app.editor.cross_sel,
+        Some((0, 0, last, last_len)),
+        "第二次 Ctrl/Cmd+A 应升级为全选整篇文章"
+    );
+}
+
+/// 代码组里第一次 Ctrl/Cmd+A 只全选当前可见标签页的代码，第二次升级为整篇。
+#[test]
+fn ctrl_a_in_code_group_selects_current_tab_then_whole_document() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    app.home = false;
+    app.doc = Document::new(
+        "前言\n\n````code-group\n```java\nint a = 1;\n```\n```python\nprint(2)\n```\n````\n\n结尾",
+        None,
+    );
+    let group_idx = app
+        .doc
+        .blocks
+        .iter()
+        .position(|b| matches!(b, crate::ast::Block::CodeGroup { .. }))
+        .expect("文档里应有代码组");
+    let code_len = match &app.doc.blocks[group_idx] {
+        crate::ast::Block::CodeGroup { items, .. } => items[0].code.chars().count(),
+        _ => unreachable!(),
+    };
+    app.editor.active = group_idx;
+    app.editor.focus_req = Some(group_idx);
+    let mut frame = eframe::Frame::_new_kittest();
+    for _ in 0..4 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let editor_id = egui::Id::unique(("block_edit", 0u64, group_idx));
+    assert_eq!(ctx.memory(|m| m.focused()), Some(editor_id));
+    run_real_frame_ext(&ctx, &mut app, &mut frame, cmd_a_events());
+    assert_eq!(
+        app.editor.sel,
+        Some((0, code_len)),
+        "第一次 Ctrl/Cmd+A 应只全选代码组当前标签页的代码"
+    );
+    assert_eq!(
+        app.editor.cross_sel, None,
+        "第一次 Ctrl/Cmd+A 不应越过代码组选中周围段落"
+    );
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(editor_id),
+        "第一次全选后应保留代码组焦点"
+    );
+    let last = app.doc.blocks.len() - 1;
+    let last_len = app.doc.blocks[last].plain().chars().count();
+    run_real_frame_ext(&ctx, &mut app, &mut frame, cmd_a_events());
+    assert_eq!(
+        app.editor.cross_sel,
+        Some((0, 0, last, last_len)),
+        "第二次 Ctrl/Cmd+A 应升级为全选整篇文章"
     );
 }
 
