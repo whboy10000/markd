@@ -34,10 +34,18 @@ fn environment(ort_lib: Option<&Path>) -> Result<&'static Environment, OcrError>
     if let Some(env) = ENV.get() {
         return Ok(env);
     }
+    // `ort::init_from` 只在 Intel macOS 的 `load-dynamic` 配置下可用；
+    // 其余平台由 `download-binaries` 在构建期提供 ONNX Runtime，直接 `ort::init()`。
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
     let builder = if let Some(path) = ort_lib {
         ort::init_from(path)
             .map_err(|e| OcrError::Runtime(format!("加载 ONNX Runtime 失败：{e}")))?
     } else {
+        ort::init()
+    };
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    let builder = {
+        let _ = ort_lib;
         ort::init()
     };
     let env = builder

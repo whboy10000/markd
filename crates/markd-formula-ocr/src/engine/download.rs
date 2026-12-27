@@ -20,15 +20,20 @@ const HF_MIRROR: &str = "https://hf-mirror.com";
 const HF_ORIGIN: &str = "https://huggingface.co";
 
 /// ONNX Runtime 1.20.1（Intel macOS universal2 wheel，内含 x86_64+arm64 dylib）。
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 const ORT_WHEEL_NAME: &str = "onnxruntime-1.20.1-cp310-cp310-macosx_13_0_universal2.whl";
 const ORT_WHEEL_SIZE: u64 = 30_996_314;
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 const ORT_WHEEL_SHA256: &str = "e50ba5ff7fed4f7d9253a6baf801ca2883cc08491f9d32d78a80da57256a5439";
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 const ORT_WHEEL_URLS: [&str; 2] = [
     "https://mirrors.huaweicloud.com/repository/pypi/packages/4e/28/99f903b0eb1cd6f3faa0e343217d9fb9f47b84bca98bd9859884631336ee/onnxruntime-1.20.1-cp310-cp310-macosx_13_0_universal2.whl",
     "https://files.pythonhosted.org/packages/4e/28/99f903b0eb1cd6f3faa0e343217d9fb9f47b84bca98bd9859884631336ee/onnxruntime-1.20.1-cp310-cp310-macosx_13_0_universal2.whl",
 ];
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 const ORT_DYLIB_ENTRY: &str = "onnxruntime/capi/libonnxruntime.1.20.1.dylib";
 const ORT_DYLIB_NAME: &str = "libonnxruntime.dylib";
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 const ORT_DYLIB_SHA256: &str = "f713f7fdd4201fee5c2867eb308ba67a36904fcf409a93bcbadf837df8386aa1";
 const ORT_RUNTIME_VERSION: &str = "onnxruntime-1.20.1";
 
@@ -255,6 +260,7 @@ pub fn ensure_ready<F: FnMut(DownloadProgress)>(
         missing.iter().map(|f| f.size).sum::<u64>() + if need_runtime { ORT_WHEEL_SIZE } else { 0 };
     let mut base = 0_u64;
 
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
     if need_runtime {
         check_cancel(cancel)?;
         prepare_ort_runtime(cancel, |done| {
@@ -441,6 +447,7 @@ fn stream_to_part<F: FnMut(u64)>(
 }
 
 /// Intel macOS：下载 universal2 wheel，提取 dylib 并校验 SHA-256。
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 fn prepare_ort_runtime<F: FnMut(u64)>(
     cancel: &AtomicBool,
     mut on_progress: F,
