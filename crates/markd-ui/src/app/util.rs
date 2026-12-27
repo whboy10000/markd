@@ -13,6 +13,15 @@ pub(super) fn autosave_due(now: u64, last: u64, interval: u64) -> bool {
     now.saturating_sub(last) >= interval.max(5)
 }
 
+/// 距上次本地版本备份是否已经够久（单位分钟；0 表示关闭定时备份）。
+pub(super) fn backup_due(now: u64, last: u64, interval_mins: u64) -> bool {
+    let mins = interval_mins.min(120);
+    if mins == 0 {
+        return false;
+    }
+    now.saturating_sub(last) >= mins.saturating_mul(60)
+}
+
 /// 把 paths[i] 指定的位置写回第 i 个标签里所有有修改的文档，返回真正写过的路径。
 /// 没有路径或没有修改的标签跳过；退出前的批量保存都走这里，便于单测覆盖。
 pub(super) fn write_dirty_tabs(

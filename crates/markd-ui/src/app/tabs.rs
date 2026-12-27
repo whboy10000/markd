@@ -258,6 +258,20 @@ impl MarkdApp {
         let was_active = i == self.active;
         let label = self.tab_label(i);
         let dirty = self.tab_dirty(i);
+        // 关闭标签即丢弃其恢复点（无论保存或放弃），避免下次启动弹出幽灵草稿。
+        let tab_key = super::lifecycle::doc_recovery_key(
+            self.doc.path.as_deref().filter(|_| was_active).or_else(|| {
+                self.tabs[i].path.as_deref().or_else(|| {
+                    self.tabs[i]
+                        .state
+                        .as_ref()
+                        .and_then(|s| s.doc.path.as_deref())
+                })
+            }),
+            Some(self.tabs[i].uid),
+        );
+        let _ = self.recovery.remove(&tab_key);
+        self.recovery_at.remove(&tab_key);
         if was_active && self.tabs.len() == 1 {
             self.tabs.clear();
             self.doc = Document::new("", None);
@@ -409,13 +423,22 @@ impl MarkdApp {
     /// 把当前文档写到指定路径，并同步标签、最近打开、文件树。
     pub(super) fn save_to(&mut self, path: PathBuf) {
         let path = with_md_ext(path);
+        let uid = self.tabs.get(self.active).map(|t| t.uid);
+        // 另存为时 key 会从 untitled-<uid> 变成路径哈希，两个都要清掉。
+        let old_key = super::lifecycle::doc_recovery_key(self.doc.path.as_deref(), uid);
+        let new_key = super::lifecycle::doc_recovery_key(Some(&path), uid);
         self.doc.path = Some(path.clone());
         match self.doc.save() {
             Ok(()) => {
                 if let Some(t) = self.tabs.get_mut(self.active) {
                     t.path = Some(path.clone());
                 }
+                let _ = self.recovery.remove(&old_key);
+                let _ = self.recovery.remove(&new_key);
+                self.recovery_at.remove(&old_key);
+                self.recovery_at.remove(&new_key);
                 let backup_err = self.backup.record_saved(&path, &self.doc.source()).err();
+                self.last_backup = now_secs();
                 self.config.last_file = Some(path.to_string_lossy().to_string());
                 self.push_recent(&path);
                 self.refresh_tree();

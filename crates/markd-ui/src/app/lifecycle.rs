@@ -213,6 +213,32 @@ impl MarkdApp {
         let stats_cache = doc.stats();
         crate::trace_open!("stats_ms", t.elapsed());
         let writing = WritingStats::new(stats_cache.words);
+        // 崩溃恢复草稿：启动时扫描待恢复点；草稿损坏或已与磁盘一致时自动忽略。
+        let recovery = markd_core::backup::RecoveryStore::new(Config::dir().join("recovery"));
+        let recovery_prompt = {
+            let pending = recovery.pending();
+            (!pending.is_empty()).then_some(pending)
+        };
+        // 顺手清理超过 24 小时的崩溃残留临时文件，只扫与本次会话相关的目录，
+        // 避免误伤多实例正在写入的 .markd-tmp-<pid>。
+        {
+            let mut dirs = Vec::new();
+            if let Some(r) = root.as_ref() {
+                dirs.push(r.clone());
+            }
+            if let Some(ws) = config.workspace.as_deref() {
+                let p = PathBuf::from(ws);
+                if p.is_dir() {
+                    dirs.push(p);
+                }
+            }
+            for item in &config.recent {
+                if let Some(parent) = PathBuf::from(item).parent().map(Path::to_path_buf) {
+                    dirs.push(parent);
+                }
+            }
+            markd_core::backup::cleanup_stale_tmps(&dirs, 24 * 3600, now_secs());
+        }
         let mut app = Self {
             stats: writing,
             stats_cache,
@@ -298,6 +324,10 @@ impl MarkdApp {
             link_docs,
             link_rx: None,
             last_autosave: now_secs(),
+            last_backup: now_secs(),
+            recovery,
+            recovery_at: HashMap::new(),
+            recovery_prompt,
             exit_dialog: false,
             close_tab_confirm: None,
             code_delete_confirm: None,
@@ -529,12 +559,15 @@ impl MarkdApp {
         let enabled = self.config.auto_save;
         let mut saved = false;
         let mut saved_docs: Vec<(PathBuf, String)> = Vec::new();
+        let mut saved_keys: Vec<String> = Vec::new();
         if should_autosave(enabled, self.doc.dirty, self.doc.path.is_some())
             && self.doc.save().is_ok()
         {
             saved = true;
             if let Some(path) = self.doc.path.clone() {
                 saved_docs.push((path, self.doc.source()));
+                let uid = self.tabs.get(self.active).map(|t| t.uid);
+                saved_keys.push(doc_recovery_key(self.doc.path.as_deref(), uid));
             }
         }
         // 非活动标签的脏状态存在 state 里，同样按间隔写回。
@@ -546,15 +579,196 @@ impl MarkdApp {
                 saved = true;
                 if let Some(path) = st.doc.path.clone() {
                     saved_docs.push((path, st.doc.source()));
+                    saved_keys.push(doc_recovery_key(st.doc.path.as_deref(), Some(t.uid)));
                 }
             }
         }
-        // 保存成功后统一记录版本，避免在文档可变借用期间访问 self.backup。
-        for (path, content) in saved_docs {
-            let _ = self.backup.record_saved(&path, &content);
+        // 已由自动保存落盘的标签不再需要崩溃恢复草稿。
+        for key in saved_keys {
+            let _ = self.recovery.remove(&key);
+        }
+        // 自动保存写盘成功不代表要立刻记一个新版本：只有达到用户设置的
+        // 「自动备份间隔」才写入历史，避免默认 20 秒自动保存把版本库刷爆。
+        // 手动保存（save_to / 退出保存）不受这个节流影响，始终立即生成版本。
+        if saved && backup_due(n, self.last_backup, self.config.backup_interval_mins) {
+            self.last_backup = n;
+            for (path, content) in saved_docs {
+                let _ = self.backup.record_saved(&path, &content);
+            }
         }
         if saved {
             self.status = "已自动保存".to_string();
+        }
+    }
+
+    /// 定时自动备份：按用户设置的间隔把已落盘文档的当前缓冲区内容记入版本库。
+    /// 即使自动保存关闭或文档有未保存修改，也能在这里留下可恢复版本。
+    pub(super) fn auto_backup(&mut self, ctx: &egui::Context) {
+        let mins = self.config.backup_interval_mins.min(120);
+        if mins == 0 {
+            return;
+        }
+        let interval = mins.saturating_mul(60);
+        let n = now_secs();
+        if !backup_due(n, self.last_backup, mins) {
+            let remain = interval.saturating_sub(n.saturating_sub(self.last_backup));
+            ctx.request_repaint_after(std::time::Duration::from_secs(remain.max(1)));
+            return;
+        }
+        self.last_backup = n;
+        ctx.request_repaint_after(std::time::Duration::from_secs(interval));
+
+        let mut docs: Vec<(PathBuf, String)> = Vec::new();
+        if let Some(path) = self.doc.path.clone() {
+            docs.push((path, self.doc.source()));
+        }
+        for t in self.tabs.iter() {
+            if let Some(st) = t.state.as_ref()
+                && let Some(path) = st.doc.path.clone()
+            {
+                docs.push((path, st.doc.source()));
+            }
+        }
+        for (path, content) in docs {
+            let _ = self.backup.record_saved(&path, &content);
+        }
+    }
+
+    /// 崩溃恢复草稿：按标签大小自适应节流（3–30 秒）把所有有修改的标签
+    /// （含未命名文档）原子落盘。不改动 `doc.path` / `doc.dirty`，也不生成版本库记录；
+    /// 内容与上次相同时 `record` 会去重跳过写盘。
+    pub(super) fn auto_recovery(&mut self) {
+        if !self.recovery.enabled() {
+            return;
+        }
+        let n = now_secs();
+        let mut dirty: Vec<(String, Option<PathBuf>, String, String)> = Vec::new();
+        let mut clean_keys: Vec<String> = Vec::new();
+        if self.doc.dirty {
+            let uid = self.tabs.get(self.active).map(|t| t.uid);
+            let key = doc_recovery_key(self.doc.path.as_deref(), uid);
+            if recovery_due(n, &self.recovery_at, &key, self.stats_cache.chars) {
+                dirty.push((
+                    key,
+                    self.doc.path.clone(),
+                    self.tab_display_label(self.active),
+                    self.doc.source(),
+                ));
+            }
+        } else if let Some(t) = self.tabs.get(self.active) {
+            clean_keys.push(doc_recovery_key(self.doc.path.as_deref(), Some(t.uid)));
+        }
+        for (i, t) in self.tabs.iter().enumerate() {
+            let Some(st) = t.state.as_ref() else {
+                continue;
+            };
+            let key = doc_recovery_key(st.doc.path.as_deref().or(t.path.as_deref()), Some(t.uid));
+            if st.doc.dirty {
+                if recovery_due(n, &self.recovery_at, &key, st.stats.chars) {
+                    dirty.push((
+                        key,
+                        st.doc.path.clone().or_else(|| t.path.clone()),
+                        self.tab_display_label(i),
+                        st.doc.source(),
+                    ));
+                }
+            } else {
+                clean_keys.push(key);
+            }
+        }
+        for (key, path, label, content) in dirty {
+            let _ = self
+                .recovery
+                .record(&key, path.as_deref(), &label, &content);
+            self.recovery_at.insert(key, n);
+        }
+        for key in clean_keys {
+            let _ = self.recovery.remove(&key);
+            self.recovery_at.remove(&key);
+        }
+    }
+
+    /// 启动时的恢复点提示：恢复全部 / 忽略并清除 / 暂不处理。
+    pub(super) fn recovery_dialog(&mut self, ctx: &egui::Context) {
+        let Some(entries) = self.recovery_prompt.clone() else {
+            return;
+        };
+        let names: Vec<String> = entries
+            .iter()
+            .map(|e| format!("{} · {} 字节", e.label, e.raw_size))
+            .collect();
+        match super::dialogs::exit_confirm::show_recovery_prompt(ctx, &self.theme, &names) {
+            super::dialogs::exit_confirm::ExitConfirmChoice::Save => {
+                for e in &entries {
+                    if let Ok(Some(content)) = self.recovery.read(&e.key) {
+                        self.install_recovery_tab(e.path.clone(), content);
+                    }
+                    let _ = self.recovery.remove(&e.key);
+                }
+                self.status = format!(
+                    "已恢复 {} 个异常退出前的草稿（保存后写入磁盘）",
+                    entries.len()
+                );
+                self.recovery_prompt = None;
+            }
+            super::dialogs::exit_confirm::ExitConfirmChoice::Discard => {
+                let _ = self.recovery.clear();
+                self.recovery_prompt = None;
+            }
+            super::dialogs::exit_confirm::ExitConfirmChoice::Cancel => {
+                // 暂不处理：关闭弹窗但保留草稿，下次启动仍会提示。
+                self.recovery_prompt = None;
+            }
+            super::dialogs::exit_confirm::ExitConfirmChoice::None => {}
+        }
+    }
+
+    /// 把恢复点内容装进新标签；已命名文档保留原路径并标记未保存，
+    /// 绝不直接覆盖磁盘文件，由用户保存后再决定落盘。
+    pub(super) fn install_recovery_tab(&mut self, path: Option<PathBuf>, content: String) {
+        let mut doc = match &path {
+            Some(p) => Document::open(content, Some(p.clone())),
+            None => Document::new(&content, None),
+        };
+        doc.dirty = true;
+        let outline = doc.outline();
+        let folded = path
+            .as_ref()
+            .map(|p| editor::load_folds(p, &doc))
+            .unwrap_or_default();
+        if let Some(p) = path {
+            self.install_loaded_document(
+                p,
+                super::document_loading::LoadedDocument {
+                    doc,
+                    outline,
+                    folded,
+                },
+            );
+        } else {
+            self.untitled_seq += 1;
+            self.stash_active();
+            let uid = self.next_tab_uid();
+            let seq = self.untitled_seq;
+            self.tabs.push(Tab {
+                uid,
+                path: None,
+                seq,
+                state: Some(TabState {
+                    doc,
+                    editor: EditorState {
+                        focus_req: Some(0),
+                        folded,
+                        ..Default::default()
+                    },
+                    outline,
+                    stats: Default::default(),
+                }),
+            });
+            let i = self.tabs.len() - 1;
+            self.load_tab(i);
+            self.home = false;
+            self.refresh_stats();
         }
     }
 
@@ -639,6 +853,11 @@ impl MarkdApp {
         // 退出批量保存同样写入版本库；失败不影响退出，错误留在备份窗口里可查。
         for (path, content) in saved_docs {
             let _ = self.backup.record_saved(&path, &content);
+        }
+        // 正常退出已把有路径的修改全部落盘，清掉崩溃恢复草稿；
+        // 取消保存路径或写盘失败时保留草稿，防止下次启动丢失现场。
+        if written.is_some() {
+            let _ = self.recovery.clear();
         }
         written.is_some()
     }
@@ -726,12 +945,34 @@ impl MarkdApp {
         } else if discard {
             self.exit_dialog = false;
             self.force_quit = true;
+            let _ = self.recovery.clear();
             self.config.save();
             workspace::clear_cache();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else if cancel {
             self.exit_dialog = false;
         }
+    }
+}
+
+/// 单个标签的恢复草稿是否到期：按字符数粗估体积（3–30 秒），
+/// 避免千万字级文档每 3 秒在主线程全量序列化并 fsync 造成卡顿。
+pub(super) fn recovery_due(
+    now: u64,
+    at: &HashMap<String, u64>,
+    key: &str,
+    approx_chars: usize,
+) -> bool {
+    let interval = 3u64 + (approx_chars / 262_144).min(9) as u64 * 3;
+    now.saturating_sub(at.get(key).copied().unwrap_or(0)) >= interval
+}
+
+/// 恢复草稿的稳定标识：已命名文档用规范化路径哈希，未命名用标签 uid。
+/// 不用 `doc.path` 本身是为了不污染「未命名 / 未落盘」的状态语义。
+pub(super) fn doc_recovery_key(path: Option<&std::path::Path>, uid: Option<u64>) -> String {
+    match path {
+        Some(p) => markd_core::backup::doc_key_for_path(p),
+        None => format!("untitled-{}", uid.unwrap_or(0)),
     }
 }
 

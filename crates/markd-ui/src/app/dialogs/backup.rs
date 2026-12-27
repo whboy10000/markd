@@ -249,7 +249,12 @@ impl BackupUi {
     }
 
     /// 绘制窗口；返回 `Some` 表示用户确认恢复。
-    pub(crate) fn show(&mut self, ctx: &egui::Context, theme: &Theme) -> Option<RestoreRequest> {
+    pub(crate) fn show(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &Theme,
+        backup_interval_mins: &mut u64,
+    ) -> Option<RestoreRequest> {
         if !self.open {
             return None;
         }
@@ -281,8 +286,8 @@ impl BackupUi {
             .title_bar(false)
             .collapsible(false)
             .resizable(true)
-            .default_size(egui::vec2(940.0, 620.0))
-            .min_size(egui::vec2(780.0, 500.0))
+            .default_size(egui::vec2(780.0, 480.0))
+            .min_size(egui::vec2(680.0, 420.0))
             .fade_in(false)
             .frame(frame);
         window = if let Some(pos) = self.pos {
@@ -299,20 +304,21 @@ impl BackupUi {
             // ---------------- 自定义标题区（可拖动） ----------------
             egui::Frame::new()
                 .inner_margin(Margin {
-                    left: 20,
-                    right: 14,
-                    top: 16,
-                    bottom: 14,
+                    left: 16,
+                    right: 12,
+                    top: 9,
+                    bottom: 8,
                 })
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        let refresh_w = 78.0;
-                        let close_w = 30.0;
-                        let right_w = 8.0 + refresh_w + 8.0 + close_w;
-                        let drag_w = (ui.available_width() - right_w).max(220.0);
+                        let interval_w = 176.0;
+                        let refresh_w = 64.0;
+                        let close_w = 28.0;
+                        let right_w = interval_w + 8.0 + refresh_w + 8.0 + close_w;
+                        let drag_w = (ui.available_width() - right_w).max(190.0);
                         let (drag_rect, drag_resp) = ui.allocate_exact_size(
-                            egui::vec2(drag_w, 56.0),
+                            egui::vec2(drag_w, 38.0),
                             egui::Sense::click_and_drag(),
                         );
                         if drag_resp.dragged() {
@@ -329,32 +335,40 @@ impl BackupUi {
                         );
                         left_ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                         let (icon_rect, _) = left_ui
-                            .allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
+                            .allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
                         paint_backup_icon_box(left_ui.painter(), icon_rect, &pal);
-                        left_ui.add_space(12.0);
+                        left_ui.add_space(10.0);
                         left_ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.spacing_mut().item_spacing.y = 1.0;
                             ui.label(
                                 RichText::new("备份恢复")
-                                    .size(19.0)
+                                    .size(17.0)
                                     .strong()
                                     .color(pal.text),
                             );
                             ui.label(
-                                RichText::new(
-                                    "本地版本备份 · 恢复只写入编辑器缓冲区，不会直接覆盖磁盘文件",
-                                )
-                                .size(11.5)
-                                .color(pal.dim),
+                                RichText::new("本地版本备份 · 恢复只写入编辑器，不会覆盖磁盘文件")
+                                    .size(10.8)
+                                    .color(pal.dim),
                             );
                         });
 
+                        ui.add_space(8.0);
+                        if paint_backup_interval_control(
+                            ui,
+                            &pal,
+                            backup_interval_mins,
+                            interval_w,
+                            28.0,
+                        ) {
+                            ctx.request_repaint();
+                        }
                         ui.add_space(8.0);
                         if paint_refresh_button(
                             ui,
                             &pal,
                             refresh_w,
-                            30.0,
+                            28.0,
                             self.loaded_path.is_some(),
                         ) {
                             refresh_clicked = true;
@@ -370,10 +384,10 @@ impl BackupUi {
             // ---------------- 内容区 ----------------
             egui::Frame::new()
                 .inner_margin(Margin {
-                    left: 20,
-                    right: 20,
-                    top: 16,
-                    bottom: 18,
+                    left: 16,
+                    right: 16,
+                    top: 11,
+                    bottom: 13,
                 })
                 .show(ui, |ui| {
                     self.paint_body(ui, &pal, &mut select, &mut restore, &mut retry_store);
@@ -446,10 +460,10 @@ impl BackupUi {
         // 统计概览
         self.paint_summary_card(ui, pal);
         if let Some(err) = self.last_error.clone() {
-            ui.add_space(8.0);
+            ui.add_space(6.0);
             paint_error_banner(ui, pal, &err);
         }
-        ui.add_space(12.0);
+        ui.add_space(9.0);
 
         if self.versions.is_empty() {
             self.paint_empty(
@@ -461,10 +475,10 @@ impl BackupUi {
             return;
         }
 
-        let columns_h = ui.available_height().max(220.0);
-        let left_w = 292.0;
-        let gap = 12.0;
-        let right_w = (ui.available_width() - left_w - gap).max(300.0);
+        let columns_h = ui.available_height().max(200.0);
+        let left_w = 248.0;
+        let gap = 10.0;
+        let right_w = (ui.available_width() - left_w - gap).max(280.0);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.allocate_ui_with_layout(
@@ -507,21 +521,21 @@ impl BackupUi {
         egui::Frame::new()
             .fill(pal.panel_bg)
             .stroke(Stroke::new(1.0, pal.border))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::symmetric(14, 10))
+            .corner_radius(CornerRadius::same(11))
+            .inner_margin(Margin::symmetric(12, 7))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let (icon_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
+                        ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
                     paint_doc_icon_box(ui.painter(), icon_rect, pal);
-                    ui.add_space(11.0);
+                    ui.add_space(9.0);
                     ui.vertical(|ui| {
-                        ui.set_max_width((ui.available_width() - 130.0).max(160.0));
-                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.set_max_width((ui.available_width() - 120.0).max(150.0));
+                        ui.spacing_mut().item_spacing.y = 1.0;
                         ui.add(
                             egui::Label::new(
-                                RichText::new(file_name).size(13.5).strong().color(pal.text),
+                                RichText::new(file_name).size(12.5).strong().color(pal.text),
                             )
                             .truncate(),
                         );
@@ -531,7 +545,7 @@ impl BackupUi {
                                 format_bytes(total_raw),
                                 format_bytes(total_stored)
                             ))
-                            .size(11.5)
+                            .size(10.8)
                             .color(pal.dim),
                         );
                     });
@@ -562,12 +576,12 @@ impl BackupUi {
         egui::Frame::new()
             .fill(pal.panel_bg)
             .stroke(Stroke::new(1.0, pal.border))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(10))
+            .corner_radius(CornerRadius::same(11))
+            .inner_margin(Margin::same(8))
             .show(ui, |ui| {
                 ui.set_min_size(egui::vec2(
                     ui.available_width(),
-                    (columns_h - 20.0).max(120.0),
+                    (columns_h - 16.0).max(120.0),
                 ));
                 ui.horizontal(|ui| {
                     ui.label(
@@ -580,14 +594,14 @@ impl BackupUi {
                         paint_count_pill(ui, pal, self.versions.len());
                     });
                 });
-                ui.add_space(8.0);
-                let list_h = ui.available_height().max(100.0);
+                ui.add_space(6.0);
+                let list_h = ui.available_height().max(90.0);
                 egui::ScrollArea::vertical()
                     .id_salt("backup_version_list")
                     .auto_shrink([false, false])
                     .max_height(list_h)
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 8.0;
+                        ui.spacing_mut().item_spacing.y = 6.0;
                         for meta in &self.versions {
                             let row = paint_version_row(
                                 ui,
@@ -614,12 +628,12 @@ impl BackupUi {
         egui::Frame::new()
             .fill(pal.panel_bg)
             .stroke(Stroke::new(1.0, pal.border))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(14))
+            .corner_radius(CornerRadius::same(11))
+            .inner_margin(Margin::same(12))
             .show(ui, |ui| {
                 ui.set_min_size(egui::vec2(
                     ui.available_width(),
-                    (columns_h - 28.0).max(120.0),
+                    (columns_h - 24.0).max(120.0),
                 ));
                 let selected_meta = self
                     .selected
@@ -638,7 +652,7 @@ impl BackupUi {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!("版本 #{} 预览", meta.version_no))
-                            .size(15.0)
+                            .size(14.0)
                             .strong()
                             .color(pal.text),
                     );
@@ -648,9 +662,9 @@ impl BackupUi {
                         paint_stat_pill(ui, pal, "只读预览", pal.dim, false);
                     });
                 });
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                    ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
                     paint_meta_chip(ui, pal, &format_timestamp(meta.timestamp));
                     paint_meta_chip(ui, pal, &format!("原始 {}", format_bytes(meta.raw_size)));
                     paint_meta_chip(ui, pal, &format!("占用 {}", format_bytes(meta.stored_size)));
@@ -662,17 +676,17 @@ impl BackupUi {
                         .monospace()
                         .color(pal.dim),
                 );
-                ui.add_space(10.0);
+                ui.add_space(7.0);
 
-                let footer_h = 38.0;
-                let preview_h = (ui.available_height() - footer_h - 8.0).max(120.0);
+                let footer_h = 34.0;
+                let preview_h = (ui.available_height() - footer_h - 6.0).max(100.0);
                 egui::Frame::new()
                     .fill(pal.preview_bg)
                     .stroke(Stroke::new(1.0, pal.border))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::symmetric(12, 10))
+                    .corner_radius(CornerRadius::same(9))
+                    .inner_margin(Margin::symmetric(10, 8))
                     .show(ui, |ui| {
-                        let inner_h = (preview_h - 20.0).max(60.0);
+                        let inner_h = (preview_h - 16.0).max(56.0);
                         ui.set_min_size(egui::vec2(ui.available_width(), inner_h));
                         match (&self.preview, &self.preview_error, self.preview_for) {
                             (Some(text), _, Some(no)) if no == meta.version_no => {
@@ -725,7 +739,7 @@ impl BackupUi {
                             }
                         }
                     });
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     let (sh_rect, _) =
                         ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
@@ -733,7 +747,7 @@ impl BackupUi {
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new("恢复仅写入编辑器，不会覆盖磁盘文件。")
-                            .size(11.5)
+                            .size(11.0)
                             .color(pal.dim),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -743,8 +757,8 @@ impl BackupUi {
                             ui,
                             pal,
                             "恢复到编辑器",
-                            140.0,
-                            36.0,
+                            132.0,
+                            34.0,
                             can_restore,
                             true,
                         ) {
@@ -762,15 +776,15 @@ impl BackupUi {
         err: &str,
         retry_store: &mut bool,
     ) {
-        ui.add_space(20.0);
+        ui.add_space(14.0);
         ui.vertical_centered(|ui| {
             egui::Frame::new()
                 .fill(pal.panel_bg)
                 .stroke(Stroke::new(1.0, pal.border))
-                .corner_radius(CornerRadius::same(14))
-                .inner_margin(Margin::symmetric(28, 24))
+                .corner_radius(CornerRadius::same(13))
+                .inner_margin(Margin::symmetric(24, 18))
                 .show(ui, |ui| {
-                    ui.set_min_width(360.0);
+                    ui.set_min_width(320.0);
                     ui.vertical_centered(|ui| {
                         paint_error_badge(ui, pal);
                         ui.add_space(10.0);
@@ -792,15 +806,15 @@ impl BackupUi {
     }
 
     fn paint_empty(&self, ui: &mut egui::Ui, pal: &BackupPalette, title: &str, hint: &str) {
-        ui.add_space(24.0);
+        ui.add_space(16.0);
         ui.vertical_centered(|ui| {
             egui::Frame::new()
                 .fill(pal.panel_bg)
                 .stroke(Stroke::new(1.0, pal.border))
-                .corner_radius(CornerRadius::same(14))
-                .inner_margin(Margin::symmetric(30, 24))
+                .corner_radius(CornerRadius::same(13))
+                .inner_margin(Margin::symmetric(24, 18))
                 .show(ui, |ui| {
-                    ui.set_min_width(360.0);
+                    ui.set_min_width(320.0);
                     ui.vertical_centered(|ui| {
                         let (rect, _) =
                             ui.allocate_exact_size(egui::vec2(46.0, 46.0), egui::Sense::hover());
@@ -1074,8 +1088,119 @@ fn paint_refresh_button(
     }
 }
 
+/// 标题区的自动备份间隔步进控件：`自动备份 [−] 每 5 分钟 [+]`。
+/// 0 表示关闭定时备份；每次加减按 5 分钟调整，范围 0–120 分钟。
+fn paint_backup_interval_control(
+    ui: &mut egui::Ui,
+    pal: &BackupPalette,
+    value: &mut u64,
+    width: f32,
+    height: f32,
+) -> bool {
+    let (rect, hover_resp) =
+        ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let cy = rect.center().y;
+    let p = ui.painter().clone();
+    p.rect_filled(
+        rect,
+        CornerRadius::same(9),
+        lerp_color(pal.panel_bg, pal.row_bg, 0.35),
+    );
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(9),
+        Stroke::new(1.0, pal.border),
+        egui::StrokeKind::Inside,
+    );
+    p.text(
+        egui::pos2(rect.left() + 9.0, cy),
+        egui::Align2::LEFT_CENTER,
+        "自动备份",
+        egui::FontId::proportional(10.5),
+        pal.dim,
+    );
+
+    let plus_rect =
+        egui::Rect::from_center_size(egui::pos2(rect.right() - 15.0, cy), egui::vec2(20.0, 20.0));
+    let value_rect = egui::Rect::from_min_max(
+        egui::pos2(plus_rect.left() - 64.0, rect.top() + 3.0),
+        egui::pos2(plus_rect.left() - 4.0, rect.bottom() - 3.0),
+    );
+    let minus_rect = egui::Rect::from_center_size(
+        egui::pos2(value_rect.left() - 11.0, cy),
+        egui::vec2(20.0, 20.0),
+    );
+    let minus_resp = ui.interact(
+        minus_rect,
+        ui.make_persistent_id("backup_interval_minus"),
+        egui::Sense::click(),
+    );
+    let plus_resp = ui.interact(
+        plus_rect,
+        ui.make_persistent_id("backup_interval_plus"),
+        egui::Sense::click(),
+    );
+
+    let cur = (*value).min(120);
+    let text = if cur == 0 {
+        "关闭".to_string()
+    } else {
+        format!("每 {cur} 分钟")
+    };
+    p.text(
+        value_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::proportional(10.8),
+        if cur == 0 { pal.dim } else { pal.accent },
+    );
+
+    let mut changed = false;
+    for (btn_rect, resp, glyph, enabled, delta) in [
+        (minus_rect, &minus_resp, "−", cur > 0, -1_i32),
+        (plus_rect, &plus_resp, "+", cur < 120, 1_i32),
+    ] {
+        let hovered = enabled && resp.hovered();
+        if hovered {
+            p.rect_filled(btn_rect, CornerRadius::same(6), pal.soft);
+        }
+        let color = if !enabled {
+            pal.dim.gamma_multiply(0.38)
+        } else if hovered {
+            pal.accent
+        } else {
+            pal.dim
+        };
+        p.text(
+            btn_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            glyph,
+            egui::FontId::proportional(14.0),
+            color,
+        );
+        if enabled && resp.clicked() {
+            let next = if delta > 0 {
+                (((cur / 5) + 1) * 5).min(120)
+            } else {
+                cur.saturating_sub(5)
+            };
+            if next != cur {
+                *value = next;
+                changed = true;
+            }
+        }
+        if hovered {
+            resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+    }
+    let _ = hover_resp.on_hover_text(
+        "自动备份间隔：每隔多久把当前文档记入本地版本库；关闭后手动保存仍会立即生成版本",
+    );
+    changed
+}
+
 fn paint_close_button(ui: &mut egui::Ui, pal: &BackupPalette, width: f32) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 28.0), egui::Sense::click());
     let id = resp.id;
     let hover_t = ui
         .ctx()
@@ -1395,8 +1520,8 @@ fn paint_version_row(
     meta: &VersionMeta,
     selected: bool,
 ) -> egui::Response {
-    let width = ui.available_width().max(220.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 82.0), egui::Sense::hover());
+    let width = ui.available_width().max(210.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 72.0), egui::Sense::hover());
     let id = ui.make_persistent_id(("backup_version_row", meta.version_no));
     let resp = ui.interact(rect, id, egui::Sense::click());
     let hover_t = ui
@@ -1433,8 +1558,8 @@ fn paint_version_row(
     // 选中态左侧强调条（随选中动画渐显）
     if sel_t > 0.01 {
         let bar = egui::Rect::from_min_size(
-            draw_rect.min + egui::vec2(1.0, 14.0),
-            egui::vec2(3.0, draw_rect.height() - 28.0),
+            draw_rect.min + egui::vec2(1.0, 10.0),
+            egui::vec2(3.0, draw_rect.height() - 20.0),
         );
         let a = (sel_t * 255.0) as u8;
         p.rect_filled(
@@ -1444,13 +1569,13 @@ fn paint_version_row(
         );
     }
 
-    let left = draw_rect.left() + 15.0;
+    let left = draw_rect.left() + 13.0;
     let title_color = lerp_color(pal.text, pal.accent, sel_t);
     p.text(
-        egui::pos2(left, draw_rect.top() + 12.0),
+        egui::pos2(left, draw_rect.top() + 10.0),
         egui::Align2::LEFT_CENTER,
         format!("版本 #{}", meta.version_no),
-        egui::FontId::proportional(13.5),
+        egui::FontId::proportional(13.0),
         title_color,
     );
     let (label, badge_color) = match meta.kind {
@@ -1464,10 +1589,10 @@ fn paint_version_row(
     );
     let badge_rect = egui::Rect::from_min_size(
         egui::pos2(
-            draw_rect.right() - badge_text.size().x - 26.0,
-            draw_rect.top() + 6.0,
+            draw_rect.right() - badge_text.size().x - 22.0,
+            draw_rect.top() + 4.0,
         ),
-        egui::vec2(badge_text.size().x + 14.0, 20.0),
+        egui::vec2(badge_text.size().x + 14.0, 19.0),
     );
     p.rect_filled(
         badge_rect,
@@ -1484,27 +1609,27 @@ fn paint_version_row(
     );
 
     p.text(
-        egui::pos2(left, draw_rect.top() + 39.0),
+        egui::pos2(left, draw_rect.top() + 34.0),
         egui::Align2::LEFT_CENTER,
         format_timestamp(meta.timestamp),
-        egui::FontId::proportional(11.3),
+        egui::FontId::proportional(11.0),
         pal.dim,
     );
     p.text(
-        egui::pos2(left, draw_rect.top() + 61.0),
+        egui::pos2(left, draw_rect.top() + 53.0),
         egui::Align2::LEFT_CENTER,
         format!(
             "原始 {} · 占用 {}",
             format_bytes(meta.raw_size),
             format_bytes(meta.stored_size)
         ),
-        egui::FontId::proportional(10.5),
+        egui::FontId::proportional(10.3),
         lerp_color(pal.dim, pal.accent, 0.12),
     );
     if sel_t > 0.02 {
         let col = lerp_color(fill, pal.accent, sel_t);
         p.text(
-            egui::pos2(draw_rect.right() - 14.0, draw_rect.top() + 61.0),
+            egui::pos2(draw_rect.right() - 12.0, draw_rect.top() + 53.0),
             egui::Align2::RIGHT_CENTER,
             "正在预览",
             egui::FontId::proportional(10.0),

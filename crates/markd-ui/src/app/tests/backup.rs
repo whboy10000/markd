@@ -9,6 +9,15 @@ fn temp_backup_dir(tag: &str) -> PathBuf {
 }
 
 #[test]
+fn backup_due_respects_interval_and_zero_disables_timer() {
+    assert!(!backup_due(10_000, 0, 0), "0 分钟表示关闭定时备份");
+    assert!(!backup_due(299, 0, 5), "不足 5 分钟不应触发备份");
+    assert!(backup_due(300, 0, 5), "满 5 分钟应触发备份");
+    assert!(!backup_due(7_199, 0, 999), "超过 120 分钟按 120 分钟封顶");
+    assert!(backup_due(7_200, 0, 999), "封顶 120 分钟后应触发备份");
+}
+
+#[test]
 fn save_records_versions_and_window_lists_previews_without_rewriting_disk() {
     let dir = temp_backup_dir("save-list");
     let backup_root = dir.join("backup-root");
@@ -58,8 +67,9 @@ fn save_records_versions_and_window_lists_previews_without_rewriting_disk() {
     // 窗口在真实 egui 帧里完整画一遍（列表 + 预览 + 底部动作区），没有点击恢复时不应误触发。
     let theme = app.theme.clone();
     let render_ctx = egui::Context::default();
+    let mut interval = app.config.backup_interval_mins;
     let mut out = render_ctx.run_ui(Default::default(), |ctx| {
-        assert!(app.backup.show(ctx, &theme).is_none());
+        assert!(app.backup.show(ctx, &theme, &mut interval).is_none());
     });
     out.textures_delta.clear();
     assert!(app.backup.open, "渲染一帧不应关闭窗口");
@@ -184,6 +194,7 @@ fn run_backup_frame(
     ctx: &egui::Context,
     backup: &mut crate::app::dialogs::backup::BackupUi,
     theme: &Theme,
+    interval: &mut u64,
     screen: egui::Rect,
     events: Vec<egui::Event>,
     capture: bool,
@@ -199,7 +210,7 @@ fn run_backup_frame(
             ..Default::default()
         },
         |ui_ctx| {
-            let req = backup.show(ui_ctx, theme);
+            let req = backup.show(ui_ctx, theme, interval);
             if let Some(req) = req {
                 assert!(capture, "非恢复点击不应返回恢复请求");
                 restored = Some(req);
@@ -231,10 +242,28 @@ fn backup_dialog_renders_and_interacts_with_real_clicks() {
     let theme = app.theme.clone();
     let ctx = egui::Context::default();
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0));
+    let mut interval = app.config.backup_interval_mins;
+    assert_eq!(interval, 5, "默认自动备份间隔应为 5 分钟");
 
     // 冷却两帧让无标题栏窗口完成居中布局。
-    let _ = run_backup_frame(&ctx, &mut app.backup, &theme, screen, Vec::new(), false);
-    let (shapes, _) = run_backup_frame(&ctx, &mut app.backup, &theme, screen, Vec::new(), false);
+    let _ = run_backup_frame(
+        &ctx,
+        &mut app.backup,
+        &theme,
+        &mut interval,
+        screen,
+        Vec::new(),
+        false,
+    );
+    let (shapes, _) = run_backup_frame(
+        &ctx,
+        &mut app.backup,
+        &theme,
+        &mut interval,
+        screen,
+        Vec::new(),
+        false,
+    );
     let texts: Vec<String> = shapes
         .iter()
         .filter_map(|cs| match &cs.shape {
@@ -250,6 +279,10 @@ fn backup_dialog_renders_and_interacts_with_real_clicks() {
         "版本 #2 预览",
         "恢复到编辑器",
         "刷新",
+        "自动备份",
+        "每 5 分钟",
+        "+",
+        "−",
     ] {
         assert!(
             texts.iter().any(|t| t == expected),
@@ -259,36 +292,78 @@ fn backup_dialog_renders_and_interacts_with_real_clicks() {
 
     assert_eq!(app.backup.preview_for_test(), Some(v2.as_str()));
 
+    // 标题区自动备份间隔步进器：点 + 5 → 10 分钟，点 − 回到 5 分钟。
+    let plus = backup_text_center(&shapes, "+").expect("应能定位自动备份 + 按钮");
+    let click = |p: egui::Pos2,
+                 backup: &mut crate::app::dialogs::backup::BackupUi,
+                 interval: &mut u64,
+                 capture: bool| {
+        let _ = run_backup_frame(
+            &ctx,
+            backup,
+            &theme,
+            interval,
+            screen,
+            vec![egui::Event::PointerMoved(p)],
+            false,
+        );
+        let _ = run_backup_frame(
+            &ctx,
+            backup,
+            &theme,
+            interval,
+            screen,
+            vec![pointer_button(p, true)],
+            false,
+        );
+        run_backup_frame(
+            &ctx,
+            backup,
+            &theme,
+            interval,
+            screen,
+            vec![pointer_button(p, false)],
+            capture,
+        )
+    };
+    let _ = click(plus, &mut app.backup, &mut interval, false);
+    assert_eq!(interval, 10, "点 + 后自动备份间隔应从 5 增加到 10 分钟");
+    let (shapes, _) = run_backup_frame(
+        &ctx,
+        &mut app.backup,
+        &theme,
+        &mut interval,
+        screen,
+        Vec::new(),
+        false,
+    );
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|t| t == "每 10 分钟"),
+        "间隔修改后应显示每 10 分钟：{texts:?}"
+    );
+    let minus = backup_text_center(&shapes, "−").expect("应能定位自动备份 − 按钮");
+    let _ = click(minus, &mut app.backup, &mut interval, false);
+    assert_eq!(interval, 5, "点 − 后自动备份间隔应回到 5 分钟");
+    let (shapes, _) = run_backup_frame(
+        &ctx,
+        &mut app.backup,
+        &theme,
+        &mut interval,
+        screen,
+        Vec::new(),
+        false,
+    );
+
     // 点击较早的版本行，预览应切换到版本 #1。
     let row1 = backup_text_center(&shapes, "版本 #1").expect("应能定位版本 #1 行文字");
-    let click =
-        |p: egui::Pos2, backup: &mut crate::app::dialogs::backup::BackupUi, capture: bool| {
-            let _ = run_backup_frame(
-                &ctx,
-                backup,
-                &theme,
-                screen,
-                vec![egui::Event::PointerMoved(p)],
-                false,
-            );
-            let _ = run_backup_frame(
-                &ctx,
-                backup,
-                &theme,
-                screen,
-                vec![pointer_button(p, true)],
-                false,
-            );
-            run_backup_frame(
-                &ctx,
-                backup,
-                &theme,
-                screen,
-                vec![pointer_button(p, false)],
-                capture,
-            )
-        };
-    let _ = click(row1, &mut app.backup, false);
+    let _ = click(row1, &mut app.backup, &mut interval, false);
     assert_eq!(app.backup.preview_for_test(), Some(v1.as_str()));
 
     // 等一帧让选中态与预览内容刷新，再点击主按钮。
@@ -296,11 +371,20 @@ fn backup_dialog_renders_and_interacts_with_real_clicks() {
         &ctx,
         &mut app.backup,
         &theme,
+        &mut interval,
         screen,
         vec![egui::Event::PointerMoved(row1)],
         false,
     );
-    let (shapes, _) = run_backup_frame(&ctx, &mut app.backup, &theme, screen, Vec::new(), false);
+    let (shapes, _) = run_backup_frame(
+        &ctx,
+        &mut app.backup,
+        &theme,
+        &mut interval,
+        screen,
+        Vec::new(),
+        false,
+    );
     let texts: Vec<String> = shapes
         .iter()
         .filter_map(|cs| match &cs.shape {
@@ -317,7 +401,7 @@ fn backup_dialog_renders_and_interacts_with_real_clicks() {
         "预览区应显示版本 #1 的内容：{texts:?}"
     );
     let restore_pos = backup_text_center(&shapes, "恢复到编辑器").expect("应能定位恢复按钮文字");
-    let (_, req) = click(restore_pos, &mut app.backup, true);
+    let (_, req) = click(restore_pos, &mut app.backup, &mut interval, true);
     let req = req.expect("点击恢复到编辑器应返回恢复请求");
     assert_eq!(req.version_no, 1);
     assert_eq!(req.content, v1);
@@ -328,6 +412,7 @@ fn backup_dialog_renders_and_interacts_with_real_clicks() {
         &ctx,
         &mut app.backup,
         &theme,
+        &mut interval,
         screen,
         vec![egui::Event::Key {
             key: egui::Key::Escape,

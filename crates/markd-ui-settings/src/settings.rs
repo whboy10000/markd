@@ -311,6 +311,7 @@ const SEARCH: &[(&str, &str, Page)] = &[
     ),
     ("自动保存", "保存 定时", Page::Editor),
     ("自动保存间隔", "秒 时间", Page::Editor),
+    ("自动备份间隔", "备份 恢复 自动 分钟 定时", Page::Editor),
     ("源码模式", "markdown 纯文本 切换", Page::Editor),
     ("专注模式", "打字 高亮当前段", Page::Editor),
     ("打字机模式", "光标居中", Page::Editor),
@@ -8374,6 +8375,41 @@ impl Settings {
                                 .inner;
                             if stepper_changed {
                                 cfg.auto_save_interval = interval.round().clamp(5.0, 600.0) as u64;
+                            }
+                            stepper_changed
+                        },
+                    );
+                    group_changed |= row(
+                        ui,
+                        theme,
+                        "自动备份间隔",
+                        "定时把文档当前内容记入本地版本库的间隔，0–120 分钟；0 表示关闭定时备份。手动保存仍会立即生成版本。",
+                        focus,
+                        |ui| {
+                            let mut interval = cfg.backup_interval_mins.min(120) as f32;
+                            let stepper_changed = ui
+                                .with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        settings_stepper(
+                                            ui,
+                                            theme,
+                                            ui.make_persistent_id(
+                                                "settings_stepper_backup_interval_mins",
+                                            ),
+                                            &mut interval,
+                                            0.0,
+                                            120.0,
+                                            5.0,
+                                            "分钟",
+                                            0,
+                                        )
+                                    },
+                                )
+                                .inner;
+                            if stepper_changed {
+                                cfg.backup_interval_mins =
+                                    interval.round().clamp(0.0, 120.0) as u64;
                             }
                             stepper_changed
                         },

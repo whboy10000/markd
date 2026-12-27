@@ -35,9 +35,10 @@ impl eframe::App for MarkdApp {
             self.exit_dialog = true;
         } else if close_requested {
             // 没有未保存文件（或已确认放弃）时窗口会直接关闭，不再经过 exit_confirm。
-            // 在这条路径上清缓存，覆盖所有直接退出方式；clear_cache 幂等，
+            // 在这条路径上清缓存与恢复草稿，覆盖所有直接退出方式；clear 幂等，
             // 与 exit_confirm 里的调用重复也无害。
             workspace::clear_cache();
+            let _ = self.recovery.clear();
         }
         self.terminal.poll();
         // 超大文档后台加载：推进进度条，完成后把标签页挂进编辑器。
@@ -1439,6 +1440,8 @@ impl eframe::App for MarkdApp {
             super::code_guess::GuessOutcome::None => {}
         }
         self.auto_save();
+        self.auto_backup(&ctx);
+        self.auto_recovery();
         // TEMP 调试：模拟「在首页点新建文档」——CentralPanel 之后再建，下一帧才渲染编辑器
         if std::env::var("MARKD_AUTO_NEW").as_deref() == Ok("2") {
             self.frame_count += 1;

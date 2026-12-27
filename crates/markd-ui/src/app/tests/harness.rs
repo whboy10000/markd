@@ -158,6 +158,16 @@ pub(super) fn test_app() -> MarkdApp {
         link_docs: HashMap::new(),
         link_rx: None,
         last_autosave: now_secs(),
+        last_backup: now_secs(),
+        recovery: {
+            let mut s = markd_core::backup::RecoveryStore::new(
+                std::env::temp_dir().join("markd-test-recovery-disabled"),
+            );
+            s.set_enabled(false);
+            s
+        },
+        recovery_at: HashMap::new(),
+        recovery_prompt: None,
         exit_dialog: false,
         close_tab_confirm: None,
         code_delete_confirm: None,

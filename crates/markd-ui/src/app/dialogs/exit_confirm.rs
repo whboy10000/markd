@@ -322,7 +322,7 @@ fn show_confirm(
                     );
                     let p = ui.painter();
                     let g = p.layout_no_wrap(
-                        format!("以及另外 {more} 个未保存的文件"),
+                        format!("以及另外 {more} 个文件"),
                         egui::FontId::proportional(11.5),
                         pal.muted,
                     );
@@ -408,6 +408,25 @@ pub(crate) fn show_exit_confirm(
             title: "有未保存的修改",
             subtitle: "关闭前请选择如何处理这些文件。",
             primary: "保存并退出",
+        },
+    )
+}
+
+/// 启动时的「检测到异常退出留下的恢复点」提示：
+/// Save=恢复全部，Discard=忽略并清除草稿，Cancel=暂不处理。
+pub(crate) fn show_recovery_prompt(
+    ctx: &egui::Context,
+    theme: &crate::theme::Theme,
+    names: &[String],
+) -> ExitConfirmChoice {
+    show_confirm(
+        ctx,
+        theme,
+        names,
+        ConfirmCopy {
+            title: "检测到异常退出留下的恢复点",
+            subtitle: "以下文档有未保存的内容，恢复只写入编辑器，不会直接覆盖磁盘。",
+            primary: "恢复全部",
         },
     )
 }

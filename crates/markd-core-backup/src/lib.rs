@@ -8,10 +8,12 @@ pub mod diff;
 pub mod error;
 pub mod index;
 pub mod paths;
+pub mod recovery;
 pub mod store;
 pub mod versioning;
 
 pub use error::{BackupError, Result};
 pub use index::{VersionKind, VersionMeta};
 pub use paths::{BackupConfig, BackupPaths, RetentionConfig, TieringConfig, doc_key_for_path};
+pub use recovery::{RecoveryEntry, RecoveryStore, cleanup_stale_tmps};
 pub use versioning::{SaveOutcome, Versioning};

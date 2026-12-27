@@ -254,6 +254,10 @@ pub struct Config {
     pub highlight_code: bool,
     #[serde(default = "default_auto_save_interval")]
     pub auto_save_interval: u64,
+    /// 自动备份间隔（分钟）：定时把当前文档内容记入本地版本库；0 表示关闭定时备份。
+    /// 手动保存始终会立即产生版本，不受这个间隔限制。
+    #[serde(default = "default_backup_interval_mins")]
+    pub backup_interval_mins: u64,
     #[serde(default = "default_true")]
     pub restore_last_file: bool,
     /// 首次启动是否已经尝试把 `.md` / `.markdown` 关联到 Markd（安装后首次运行执行一次）。
@@ -589,6 +593,9 @@ fn default_tab_size() -> usize {
 fn default_auto_save_interval() -> u64 {
     20
 }
+fn default_backup_interval_mins() -> u64 {
+    5
+}
 fn default_ui_scale() -> f32 {
     1.0
 }
@@ -689,6 +696,7 @@ impl Default for Config {
             tab_size: 2,
             highlight_code: true,
             auto_save_interval: 20,
+            backup_interval_mins: 5,
             restore_last_file: true,
             file_assoc_initialized: false,
             last_file: None,

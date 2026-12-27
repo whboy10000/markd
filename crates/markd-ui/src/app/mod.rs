@@ -1072,6 +1072,14 @@ pub struct MarkdApp {
     /// 后台线程算好的链接图，算完通过它回传。
     link_rx: Option<std::sync::mpsc::Receiver<HashMap<String, Vec<String>>>>,
     last_autosave: u64,
+    /// 上次记录自动备份版本的时间戳（秒），由 `backup_interval_mins` 控制间隔。
+    last_backup: u64,
+    /// 崩溃恢复草稿：独立于自动保存与 `doc.path` 的旁路影子，覆盖未命名文档。
+    recovery: markd_core::backup::RecoveryStore,
+    /// 每个标签最近一次写恢复草稿的时间戳（秒），按标签 key 隔离。
+    recovery_at: HashMap<String, u64>,
+    /// 启动时扫出的待恢复草稿；Some 时显示恢复提示弹窗。
+    recovery_prompt: Option<Vec<markd_core::backup::RecoveryEntry>>,
     /// 关闭窗口前的「有未保存文件」确认弹窗。
     exit_dialog: bool,
     /// 关闭单个有未保存修改的标签页前，待确认的标签下标。

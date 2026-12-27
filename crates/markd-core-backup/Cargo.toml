@@ -7,6 +7,7 @@ description = "Markd 本地版本备份与恢复：delta + zstd + SHA-256 + SQLi
 
 [dependencies]
 serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 chrono.workspace = true
 delta-compression.workspace = true

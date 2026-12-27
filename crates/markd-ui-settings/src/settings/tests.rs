@@ -1670,6 +1670,93 @@ fn auto_save_interval_uses_right_aligned_plus_minus_stepper() {
     }
 }
 
+#[test]
+fn backup_interval_uses_right_aligned_plus_minus_stepper() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Editor);
+    let mut h = Frames::new();
+    let mut shapes = h.idle(&mut s, &mut cfg, 3);
+    // 「保存」分组在编辑器页下方：滚到自动备份间隔整行进入视口。
+    for _ in 0..20 {
+        let ts = texts(&shapes);
+        if ts.iter().any(|t| t == "自动备份间隔") && ts.iter().any(|t| t == "分钟") {
+            break;
+        }
+        h.frame(
+            &mut s,
+            &mut cfg,
+            scroll_down(egui::pos2(600.0, 320.0), 120.0),
+        );
+        shapes = h.idle(&mut s, &mut cfg, 2);
+    }
+    let ts = texts(&shapes);
+    assert!(
+        ts.iter().any(|t| t == "自动备份间隔"),
+        "应显示自动备份间隔行：{ts:?}"
+    );
+    assert!(ts.iter().any(|t| t == "5"), "默认间隔应显示数值 5：{ts:?}");
+    let unit = find_pos(&shapes, "分钟").expect("分钟单位");
+    assert!(
+        unit.x > 700.0,
+        "自动备份间隔步进器应靠右对齐：分钟单位位于 x={:.1}",
+        unit.x
+    );
+
+    // 点 +：5 → 10 分钟（步长 5 分钟）。
+    let plus = unit + egui::vec2(-22.0, 8.0);
+    let ev = vec![
+        egui::Event::PointerMoved(plus),
+        egui::Event::PointerButton {
+            pos: plus,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos: plus,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ];
+    h.frame(&mut s, &mut cfg, ev);
+    h.idle(&mut s, &mut cfg, 1);
+    assert_eq!(
+        cfg.backup_interval_mins, 10,
+        "点 + 后自动备份间隔应加 5 分钟"
+    );
+
+    // 点 −：10 → 5 → 0（0 表示关闭定时备份）。
+    for want in [5u64, 0u64] {
+        let shapes = h.idle(&mut s, &mut cfg, 1);
+        let unit = find_pos(&shapes, "分钟").expect("分钟单位");
+        let minus = unit + egui::vec2(-118.0, 8.0);
+        let ev = vec![
+            egui::Event::PointerMoved(minus),
+            egui::Event::PointerButton {
+                pos: minus,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+            egui::Event::PointerButton {
+                pos: minus,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            },
+        ];
+        h.frame(&mut s, &mut cfg, ev);
+        h.idle(&mut s, &mut cfg, 1);
+        assert_eq!(
+            cfg.backup_interval_mins, want,
+            "点 − 后自动备份间隔应为 {want} 分钟"
+        );
+    }
+}
+
 /// 左侧分组标题可点击折叠：点击「功能」后该组页名从导航消失，再点恢复；
 /// 折叠后通过 open_shortcuts 跳回组内页面时，分组会自动展开。
 #[test]

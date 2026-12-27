@@ -46,7 +46,17 @@ impl MarkdApp {
                 self.open_file(p);
             }
         }
-        if let Some(req) = self.backup.show(ctx, &self.theme) {
+        let backup_interval_before = self.config.backup_interval_mins;
+        let restored = self
+            .backup
+            .show(ctx, &self.theme, &mut self.config.backup_interval_mins);
+        if self.config.backup_interval_mins != backup_interval_before {
+            self.config.backup_interval_mins = self.config.backup_interval_mins.min(120);
+            self.config.save();
+            self.last_backup = now_secs();
+            ctx.request_repaint();
+        }
+        if let Some(req) = restored {
             self.apply_backup_restore(ctx, req);
         }
         self.stats.show(ctx, &self.stats_cache, &self.theme);

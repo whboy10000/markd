@@ -22,6 +22,10 @@ impl MarkdApp {
             self.execute(cmd, ctx);
         }
 
+        if self.recovery_prompt.is_some() {
+            self.recovery_dialog(ctx);
+        }
+
         if self.exit_dialog {
             self.exit_confirm(ctx);
         }

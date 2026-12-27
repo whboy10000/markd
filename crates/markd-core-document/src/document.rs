@@ -3,6 +3,7 @@
 //! 文档模型：块列表、撤销/重做、统计、大纲、双向链接。
 
 use markd_core_ast::ast::{self, Block, Inline};
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -1100,13 +1101,37 @@ impl Document {
             // 不能就地 fs::write：快开文档的块源码可能还指向该文件的 mmap，
             // 截断会令映射失效（SIGBUS）。写临时文件再原子替换，旧 inode
             // 由映射的 Arc 继续持有，直到相关块被替换或文档销毁。
+            // 临时文件必须 fsync 后再 rename：否则硬断电时 rename 可能已落盘、
+            // 数据却还留在页缓存里，文件变成空内容或旧内容。
             let name = p
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "doc.md".to_string());
             let tmp = p.with_file_name(format!(".{name}.markd-tmp-{}", std::process::id()));
-            std::fs::write(&tmp, self.source())?;
-            std::fs::rename(&tmp, &p)?;
+            let result = (|| -> std::io::Result<()> {
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(&tmp)?;
+                file.write_all(self.source().as_bytes())?;
+                file.flush()?;
+                file.sync_all()?;
+                drop(file);
+                std::fs::rename(&tmp, &p)?;
+                // rename 的目录项本身也需要落盘（ext4 等文件系统上仍可能只在缓存）。
+                // Windows 上打开目录会失败，这里仅作尽力增强，不影响保存结果。
+                if let Some(parent) = p.parent()
+                    && let Ok(dir) = std::fs::File::open(parent)
+                {
+                    let _ = dir.sync_all();
+                }
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            result?;
             self.dirty = false;
         }
         Ok(())
@@ -1322,6 +1347,12 @@ mod tests {
         d.save().unwrap();
         assert!(!d.dirty, "保存后应清掉脏标记");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "# 改过");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".markd-tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "保存成功后不应残留临时文件");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -20,5 +20,6 @@ mod harness;
 mod interaction;
 mod media;
 mod misc;
+mod recovery;
 mod tabs;
 mod toolbar;
