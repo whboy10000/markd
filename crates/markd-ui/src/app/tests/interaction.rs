@@ -3008,3 +3008,233 @@ fn code_block_and_group_context_menu_has_ai_section() {
         "普通段落右键菜单顶部应显示「编辑」，实际：{texts:?}"
     );
 }
+
+/// 代码块 / 代码组 / 数学公式 / 化学公式：右键菜单显示危险删除项，
+/// 点击进入确认弹窗；取消保留块，确认后删除整块并可用撤销恢复。
+#[test]
+fn code_group_formula_blocks_can_be_deleted_from_context_menu() {
+    let cases = [
+        (
+            "代码块",
+            "```python\nprint(1)\n```\n\n普通段落",
+            "代码块 · python",
+            "删除代码块",
+            "print(1)",
+        ),
+        (
+            "代码组",
+            "````code-group\n```java\nint a = 1;\n```\n```python\nprint(1)\n```\n````\n\n普通段落",
+            "代码组 · 2 组",
+            "删除代码组",
+            "int a = 1;",
+        ),
+        (
+            "数学公式",
+            "$$\nE = mc^2\n$$\n\n普通段落",
+            "数学公式",
+            "删除数学公式",
+            "E = mc^2",
+        ),
+        (
+            "化学公式",
+            "$$\n\\ce{H2O + CO2 -> H2CO3}\n$$\n\n普通段落",
+            "化学公式",
+            "删除化学公式",
+            "H2CO3",
+        ),
+    ];
+
+    for (name, src, expected_header, delete_label, marker) in cases {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.doc = Document::new(src, None);
+        app.home = false;
+        app.editor.active = 2;
+        let mut frame = eframe::Frame::_new_kittest();
+        for _ in 0..5 {
+            run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+        }
+        assert!(
+            matches!(
+                app.doc.blocks.first(),
+                Some(crate::ast::Block::Code { .. })
+                    | Some(crate::ast::Block::CodeGroup { .. })
+                    | Some(crate::ast::Block::Math { .. })
+            ),
+            "{name}: 块 0 类型不符：{:?}",
+            app.doc.blocks.first().map(|b| b.source())
+        );
+        let block_center = |app: &MarkdApp| -> egui::Pos2 {
+            let (_, (l, t, r, b)) = app
+                .editor
+                .last_block_rects
+                .iter()
+                .find(|(i, _)| *i == 0)
+                .unwrap_or_else(|| panic!("{name}: 未记录块 0 的矩形"));
+            egui::pos2((l + r) * 0.5, (t + b) * 0.5)
+        };
+        // 先像真实用户一样点击块（进入编辑态 / 公式快捷盒常驻），再右键。
+        let center = block_center(&app);
+        click_at(&ctx, &mut app, &mut frame, center);
+        for _ in 0..2 {
+            run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+        }
+
+        let secondary_click = |ctx: &egui::Context,
+                               app: &mut MarkdApp,
+                               frame: &mut eframe::Frame,
+                               pos: egui::Pos2| {
+            run_real_frame(
+                ctx,
+                app,
+                frame,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Secondary,
+                        pressed: true,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+            run_real_frame(
+                ctx,
+                app,
+                frame,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                }],
+            );
+        };
+        let click =
+            |ctx: &egui::Context, app: &mut MarkdApp, frame: &mut eframe::Frame, p: egui::Pos2| {
+                run_real_frame(ctx, app, frame, vec![egui::Event::PointerMoved(p)]);
+                run_real_frame(ctx, app, frame, vec![pointer_button(p, true)]);
+                run_real_frame(ctx, app, frame, vec![pointer_button(p, false)]);
+                for _ in 0..2 {
+                    run_real_frame(ctx, app, frame, vec![]);
+                }
+            };
+        fn collect_texts<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a str>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text()),
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        collect_texts(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let frame_texts = |app: &mut MarkdApp, frame: &mut eframe::Frame| -> Vec<String> {
+            let (shapes, _) = run_real_frame_ext(&ctx, app, frame, vec![]);
+            let mut texts = Vec::new();
+            for cs in &shapes {
+                collect_texts(&cs.shape, &mut texts);
+            }
+            texts.into_iter().map(str::to_string).collect()
+        };
+        let find_label =
+            |shapes: &[egui::epaint::ClippedShape], wanted: &str| -> Option<egui::Pos2> {
+                shapes
+                    .iter()
+                    .filter_map(|cs| match &cs.shape {
+                        egui::Shape::Text(t) if t.galley.text() == wanted => {
+                            Some(t.pos + t.galley.rect.center().to_vec2())
+                        }
+                        _ => None,
+                    })
+                    .last()
+            };
+
+        // 1) 右键块 → 命中块 0，菜单含类型摘要与删除项；点击删除进入确认弹窗。
+        let center = block_center(&app);
+        secondary_click(&ctx, &mut app, &mut frame, center);
+        assert_eq!(
+            app.editor.context_menu_block,
+            Some(0),
+            "{name}: 右键应命中块 0"
+        );
+        let texts = frame_texts(&mut app, &mut frame);
+        assert!(
+            texts.iter().any(|t| t == expected_header),
+            "{name}: 菜单应显示「{expected_header}」，实际：{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == delete_label),
+            "{name}: 菜单应显示「{delete_label}」，实际：{texts:?}"
+        );
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        let delete = find_label(&shapes, delete_label)
+            .unwrap_or_else(|| panic!("{name}: 找不到菜单里的「{delete_label}」"));
+        click(&ctx, &mut app, &mut frame, delete);
+
+        assert_eq!(
+            app.code_delete_confirm,
+            Some(0),
+            "{name}: 点击删除项应进入确认状态"
+        );
+        assert!(
+            app.editor.context_menu.is_none(),
+            "{name}: 点击删除项后右键菜单应关闭"
+        );
+        assert!(
+            app.doc.blocks.iter().any(|b| b.source().contains(marker)),
+            "{name}: 确认前不应删除块"
+        );
+        let texts = frame_texts(&mut app, &mut frame);
+        assert!(
+            texts.iter().any(|t| t == delete_label),
+            "{name}: 确认弹窗标题应为「{delete_label}」"
+        );
+        assert!(
+            texts.iter().any(|t| t == "确定删除"),
+            "{name}: 确认弹窗应有「确定删除」按钮"
+        );
+
+        // 2) 取消：块保留，状态清空。
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        let cancel = find_label(&shapes, "取消").unwrap_or_else(|| panic!("{name}: 找不到取消"));
+        click(&ctx, &mut app, &mut frame, cancel);
+        assert_eq!(app.code_delete_confirm, None);
+        assert!(
+            app.doc.blocks.iter().any(|b| b.source().contains(marker)),
+            "{name}: 取消后应保留块"
+        );
+
+        // 3) 再次右键 → 删除 → 确认：整块被删除，且撤销可恢复。
+        for _ in 0..4 {
+            run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+        }
+        let center = block_center(&app);
+        secondary_click(&ctx, &mut app, &mut frame, center);
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        let delete = find_label(&shapes, delete_label)
+            .unwrap_or_else(|| panic!("{name}: 第二次找不到「{delete_label}」"));
+        click(&ctx, &mut app, &mut frame, delete);
+        let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+        let confirm =
+            find_label(&shapes, "确定删除").unwrap_or_else(|| panic!("{name}: 找不到确定删除"));
+        click(&ctx, &mut app, &mut frame, confirm);
+        assert_eq!(app.code_delete_confirm, None);
+        assert!(
+            !app.doc.blocks.iter().any(|b| b.source().contains(marker)),
+            "{name}: 确认后应删除整块，实际：{:?}",
+            app.doc.source()
+        );
+        assert!(
+            app.doc.source().contains("普通段落"),
+            "{name}: 其它块应保留"
+        );
+        app.doc.undo();
+        assert!(
+            app.doc.blocks.iter().any(|b| b.source().contains(marker)),
+            "{name}: 撤销应恢复被删除的块，实际：{:?}",
+            app.doc.source()
+        );
+    }
+}

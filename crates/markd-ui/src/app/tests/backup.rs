@@ -168,3 +168,177 @@ fn restore_only_updates_buffer_and_saving_creates_new_version() {
     assert_eq!(app.backup.select_for_test(2).as_deref(), Some("版本二\n"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn backup_text_center(shapes: &[egui::epaint::ClippedShape], name: &str) -> Option<egui::Pos2> {
+    shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) if t.galley.text() == name => Some(t),
+            _ => None,
+        })
+        .last()
+        .map(|t| t.pos + t.galley.rect.center().to_vec2())
+}
+
+fn run_backup_frame(
+    ctx: &egui::Context,
+    backup: &mut crate::app::dialogs::backup::BackupUi,
+    theme: &Theme,
+    screen: egui::Rect,
+    events: Vec<egui::Event>,
+    capture: bool,
+) -> (
+    Vec<egui::epaint::ClippedShape>,
+    Option<crate::app::dialogs::backup::RestoreRequest>,
+) {
+    let mut restored = None;
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        },
+        |ui_ctx| {
+            let req = backup.show(ui_ctx, theme);
+            if let Some(req) = req {
+                assert!(capture, "非恢复点击不应返回恢复请求");
+                restored = Some(req);
+            }
+        },
+    );
+    out.textures_delta.clear();
+    (out.shapes, restored)
+}
+
+/// 主题化备份恢复弹窗：真实 egui 帧里可完整渲染，点击版本行切换预览，
+/// 点击「恢复到编辑器」返回对应版本的恢复请求，Esc 可关闭窗口。
+#[test]
+fn backup_dialog_renders_and_interacts_with_real_clicks() {
+    let dir = temp_backup_dir("ui-click");
+    let backup_root = dir.join("backup-root");
+    let file = dir.join("doc.md");
+    let mut app = test_app();
+    app.backup.enable_with_root(&backup_root).unwrap();
+
+    app.doc = Document::new("旧版本正文\n", Some(file.clone()));
+    let v1 = app.doc.source();
+    app.save_to(file.clone());
+    app.doc.set_source("最新版本正文\n");
+    let v2 = app.doc.source();
+    app.save_to(file.clone());
+
+    app.backup.open_for_doc(&app.doc);
+    let theme = app.theme.clone();
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0));
+
+    // 冷却两帧让无标题栏窗口完成居中布局。
+    let _ = run_backup_frame(&ctx, &mut app.backup, &theme, screen, Vec::new(), false);
+    let (shapes, _) = run_backup_frame(&ctx, &mut app.backup, &theme, screen, Vec::new(), false);
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    for expected in [
+        "备份恢复",
+        "历史版本",
+        "版本 #2",
+        "版本 #1",
+        "版本 #2 预览",
+        "恢复到编辑器",
+        "刷新",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == expected),
+            "备份恢复弹窗应显示「{expected}」，实际文本：{texts:?}"
+        );
+    }
+
+    assert_eq!(app.backup.preview_for_test(), Some(v2.as_str()));
+
+    // 点击较早的版本行，预览应切换到版本 #1。
+    let row1 = backup_text_center(&shapes, "版本 #1").expect("应能定位版本 #1 行文字");
+    let click =
+        |p: egui::Pos2, backup: &mut crate::app::dialogs::backup::BackupUi, capture: bool| {
+            let _ = run_backup_frame(
+                &ctx,
+                backup,
+                &theme,
+                screen,
+                vec![egui::Event::PointerMoved(p)],
+                false,
+            );
+            let _ = run_backup_frame(
+                &ctx,
+                backup,
+                &theme,
+                screen,
+                vec![pointer_button(p, true)],
+                false,
+            );
+            run_backup_frame(
+                &ctx,
+                backup,
+                &theme,
+                screen,
+                vec![pointer_button(p, false)],
+                capture,
+            )
+        };
+    let _ = click(row1, &mut app.backup, false);
+    assert_eq!(app.backup.preview_for_test(), Some(v1.as_str()));
+
+    // 等一帧让选中态与预览内容刷新，再点击主按钮。
+    let _ = run_backup_frame(
+        &ctx,
+        &mut app.backup,
+        &theme,
+        screen,
+        vec![egui::Event::PointerMoved(row1)],
+        false,
+    );
+    let (shapes, _) = run_backup_frame(&ctx, &mut app.backup, &theme, screen, Vec::new(), false);
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|t| t == "版本 #1 预览"),
+        "选中旧版本后右侧应切换为版本 #1 预览：{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("旧版本正文")),
+        "预览区应显示版本 #1 的内容：{texts:?}"
+    );
+    let restore_pos = backup_text_center(&shapes, "恢复到编辑器").expect("应能定位恢复按钮文字");
+    let (_, req) = click(restore_pos, &mut app.backup, true);
+    let req = req.expect("点击恢复到编辑器应返回恢复请求");
+    assert_eq!(req.version_no, 1);
+    assert_eq!(req.content, v1);
+    assert_eq!(app.backup.preview_for_test(), Some(v1.as_str()));
+
+    // Esc 关闭弹窗。
+    let _ = run_backup_frame(
+        &ctx,
+        &mut app.backup,
+        &theme,
+        screen,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        false,
+    );
+    assert!(!app.backup.open, "按 Esc 应关闭备份恢复窗口");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

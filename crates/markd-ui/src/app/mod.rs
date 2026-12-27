@@ -1076,7 +1076,7 @@ pub struct MarkdApp {
     exit_dialog: bool,
     /// 关闭单个有未保存修改的标签页前，待确认的标签下标。
     close_tab_confirm: Option<usize>,
-    /// 待确认删除的代码块下标：点「删除」按钮后弹窗，确定才真正删除。
+    /// 待确认删除的代码块 / 代码组 / 公式块下标：点「删除」按钮或右键删除项后弹窗，确定才真正删除。
     code_delete_confirm: Option<usize>,
     /// 待确认删除的表格块下标：点「删除表格」后弹窗，确定才真正删除。
     table_delete_confirm: Option<usize>,

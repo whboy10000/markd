@@ -2417,6 +2417,12 @@ fn code_overlay_impl(
                 close_lang(&mut st);
                 close_set(&mut st);
             }
+            GroupMenuAct::DeleteBlock => {
+                out.header_clicked = true;
+                actions.push(Action::AskDeleteBlock(idx));
+                close_lang(&mut st);
+                close_set(&mut st);
+            }
             GroupMenuAct::None => {}
         }
     }
@@ -3078,6 +3084,12 @@ pub fn code_group_bar(
             close_lang(&mut st);
             close_set(&mut st);
         }
+        GroupMenuAct::DeleteBlock => {
+            out.header_clicked = true;
+            actions.push(Action::AskDeleteBlock(idx));
+            close_lang(&mut st);
+            close_set(&mut st);
+        }
         GroupMenuAct::None => {}
     }
     save_pop(&ctx, &st);
@@ -3089,11 +3101,13 @@ enum GroupMenuAct {
     None,
     Add,
     Remove,
+    DeleteBlock,
 }
 
 /// 代码组语言按钮（激活标签）的右键「分组操作」菜单，1:1 对齐参考网页 `#cbMenu`：
 /// 13px 圆角卡片、188px 宽、上方标题（分组操作 + 当前语言 / 序号）、
-/// 「增加一组（右侧）」与「删除当前组」两项，中间 1px 分隔线；按 160–200ms 淡入 + 缩放上移。
+/// 「增加一组（右侧）」「删除当前组」以及独立分组的危险项「删除代码组」；
+/// 按 160–200ms 淡入 + 缩放上移。
 fn show_group_menu(ctx: &egui::Context, theme: &Theme, st: &mut CodePopState) -> GroupMenuAct {
     let Some(mut m) = st.group_menu.clone() else {
         return GroupMenuAct::None;
@@ -3102,7 +3116,7 @@ fn show_group_menu(ctx: &egui::Context, theme: &Theme, st: &mut CodePopState) ->
     let screen = ctx.content_rect();
 
     const MENU_W: f32 = 188.0;
-    const MENU_H: f32 = 112.0;
+    const MENU_H: f32 = 156.0;
     const PAD: f32 = 6.0;
     const HEAD_H: f32 = 22.0;
     const ITEM_H: f32 = 34.0;
@@ -3265,6 +3279,30 @@ fn show_group_menu(ctx: &egui::Context, theme: &Theme, st: &mut CodePopState) ->
             }
             if removed {
                 return GroupMenuAct::Remove;
+            }
+            let sep2_r = Rect::from_min_size(
+                Pos2::new(inner.left() + 5.0, rem_r.bottom() + 5.0),
+                Vec2::new((inner.width() - 10.0).max(1.0), 1.0),
+            );
+            p.rect_filled(sep2_r, egui::CornerRadius::same(0), cp.line);
+            let del_r = Rect::from_min_size(
+                Pos2::new(inner.left(), rem_r.bottom() + SEP_H),
+                Vec2::new(inner.width(), ITEM_H),
+            );
+            if draw_group_menu_item(
+                ui,
+                &cp,
+                del_r,
+                egui::Id::unique(("cbg_menu_delete_block", menu_idx)),
+                "删除代码组",
+                None,
+                Ic::Trash,
+                true,
+                true,
+                label_font.clone(),
+                mark_font.clone(),
+            ) {
+                return GroupMenuAct::DeleteBlock;
             }
             GroupMenuAct::None
         });

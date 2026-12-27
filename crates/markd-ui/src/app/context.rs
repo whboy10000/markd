@@ -28,6 +28,16 @@ enum EditorMenuKind {
     General,
     Code,
     CodeGroup,
+    Math,
+    Chem,
+}
+
+/// 判断数学公式块是否为化学公式（`\ce{...}`）：与渲染层使用同一份源码提取口径。
+pub(super) fn formula_block_is_chem(tex: &str, source: &str) -> bool {
+    let latex = crate::ast::display_math_tex(source)
+        .or_else(|| (!tex.trim().is_empty()).then(|| tex.trim().to_string()))
+        .unwrap_or_default();
+    crate::render::is_chem_latex(&latex)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -779,6 +789,19 @@ impl MarkdApp {
                 format!("代码组 · {} 组", items.len()),
                 "AI 辅助与代码快捷操作".to_string(),
             ),
+            Some(Block::Math { tex, source }) => {
+                let chem = formula_block_is_chem(tex, source.as_str());
+                let label = if chem { "化学公式" } else { "数学公式" };
+                (
+                    if chem {
+                        EditorMenuKind::Chem
+                    } else {
+                        EditorMenuKind::Math
+                    },
+                    label.to_string(),
+                    "公式块快捷操作".to_string(),
+                )
+            }
             _ => (
                 EditorMenuKind::General,
                 "编辑".to_string(),
@@ -1100,6 +1123,21 @@ impl MarkdApp {
                                     ui.close();
                                 }
                             });
+
+                        let delete_block = match (menu_kind, self.editor.context_menu_block) {
+                            (EditorMenuKind::Code, Some(i)) => Some((i, "删除代码块")),
+                            (EditorMenuKind::CodeGroup, Some(i)) => Some((i, "删除代码组")),
+                            (EditorMenuKind::Math, Some(i)) => Some((i, "删除数学公式")),
+                            (EditorMenuKind::Chem, Some(i)) => Some((i, "删除化学公式")),
+                            _ => None,
+                        };
+                        if let Some((idx, label)) = delete_block {
+                            menu_separator(ui, &theme);
+                            if menu_danger_row(ui, label, &theme).clicked() {
+                                self.code_delete_confirm = Some(idx);
+                                close = true;
+                            }
+                        }
                     });
             });
 
@@ -3097,6 +3135,43 @@ fn paint_editor_menu_header_glyph(
                 color,
             );
         }
+        EditorMenuKind::Math => {
+            painter.text(
+                c,
+                Align2::CENTER_CENTER,
+                "∑",
+                FontId::proportional(13.0),
+                color,
+            );
+        }
+        EditorMenuKind::Chem => {
+            // 手绘锥形瓶轮廓，避免生僻符号字体缺字回退成方块。
+            let pts = vec![
+                Pos2::new(c.x - 1.7, c.y - 5.0),
+                Pos2::new(c.x - 1.7, c.y - 2.2),
+                Pos2::new(c.x - 4.8, c.y + 4.0),
+                Pos2::new(c.x - 3.4, c.y + 5.0),
+                Pos2::new(c.x + 3.4, c.y + 5.0),
+                Pos2::new(c.x + 4.8, c.y + 4.0),
+                Pos2::new(c.x + 1.7, c.y - 2.2),
+                Pos2::new(c.x + 1.7, c.y - 5.0),
+            ];
+            painter.add(egui::Shape::line(pts, Stroke::new(1.35, color)));
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - 2.5, c.y - 5.0),
+                    Pos2::new(c.x + 2.5, c.y - 5.0),
+                ],
+                Stroke::new(1.35, color),
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - 2.9, c.y + 1.5),
+                    Pos2::new(c.x + 2.9, c.y + 1.5),
+                ],
+                Stroke::new(1.2, color),
+            );
+        }
         EditorMenuKind::General => {
             let s = Stroke::new(1.6, color);
             painter.line_segment([c + egui::vec2(-4.2, 4.2), c + egui::vec2(3.2, -3.2)], s);
@@ -3198,6 +3273,53 @@ fn menu_row(
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    resp
+}
+
+/// 危险操作行（删除块）：红色文字 + 垃圾桶图标 + 柔和红底悬停。
+fn menu_danger_row(ui: &mut egui::Ui, label: &str, theme: &Theme) -> egui::Response {
+    let dark = theme.kind.is_dark();
+    let danger = if dark {
+        Color32::from_rgb(248, 113, 113)
+    } else {
+        Color32::from_rgb(220, 38, 38)
+    };
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::click());
+    let hovered = resp.hovered();
+    if hovered {
+        ui.painter().rect_filled(
+            rect,
+            egui::CornerRadius::same(7),
+            Color32::from_rgba_unmultiplied(
+                danger.r(),
+                danger.g(),
+                danger.b(),
+                if dark { 68 } else { 34 },
+            ),
+        );
+        ui.painter().rect_filled(
+            Rect::from_min_size(
+                Pos2::new(rect.left() + 2.5, rect.center().y - 7.0),
+                egui::vec2(2.5, 14.0),
+            ),
+            egui::CornerRadius::same(2),
+            danger,
+        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 17.0, rect.center().y),
+        Vec2::splat(14.0),
+    );
+    paint_trash_icon(ui.painter(), icon_rect, danger);
+    ui.painter().text(
+        Pos2::new(rect.left() + 32.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.0),
+        danger,
+    );
     resp
 }
 

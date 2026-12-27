@@ -937,6 +937,10 @@ fn code_group_add_and_remove_tabs() {
             find_full(&shapes, "删除当前组").is_some(),
             "菜单应有「删除当前组」"
         );
+        assert!(
+            find_full(&shapes, "删除代码组").is_some(),
+            "菜单应有「删除代码组」"
+        );
         shapes
     };
     let tabs = |app: &MarkdApp| -> Vec<(String, String)> {
@@ -1031,6 +1035,49 @@ fn code_group_add_and_remove_tabs() {
     assert_eq!(tabs(&app).len(), 2, "代码组最低保留两个分组");
     assert_eq!(tabs(&app)[0].0, "java", "保留的应是 Java");
     assert_eq!(tabs(&app)[1].0, "python", "保留的应是 Python");
+
+    // 5) 分组菜单里的「删除代码组」：进入确认弹窗，取消保留，确认后整块删除。
+    let shapes = open_group_menu(&ctx, &mut app, &mut frame);
+    let delete_group = find_full(&shapes, "删除代码组").expect("删除代码组");
+    click(&ctx, &mut app, &mut frame, delete_group);
+    assert_eq!(
+        app.code_delete_confirm,
+        Some(1),
+        "点「删除代码组」应进入整块删除确认"
+    );
+    assert!(matches!(
+        app.doc.blocks.get(1),
+        Some(crate::ast::Block::CodeGroup { .. })
+    ));
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let cancel = find_full(&shapes, "取消").expect("确认弹窗应有取消按钮");
+    click(&ctx, &mut app, &mut frame, cancel);
+    assert_eq!(app.code_delete_confirm, None);
+    assert!(
+        matches!(
+            app.doc.blocks.get(1),
+            Some(crate::ast::Block::CodeGroup { .. })
+        ),
+        "取消后代码组应保留"
+    );
+    for _ in 0..12 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let shapes = open_group_menu(&ctx, &mut app, &mut frame);
+    let delete_group = find_full(&shapes, "删除代码组").expect("再次打开菜单");
+    click(&ctx, &mut app, &mut frame, delete_group);
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    let confirm = find_full(&shapes, "确定删除").expect("确认删除按钮");
+    click(&ctx, &mut app, &mut frame, confirm);
+    assert_eq!(app.code_delete_confirm, None);
+    assert!(
+        !app.doc
+            .blocks
+            .iter()
+            .any(|b| matches!(b, crate::ast::Block::CodeGroup { .. })),
+        "确认后代码组整块应被删除：{:?}",
+        app.doc.source()
+    );
 }
 
 /// 回归：引用按钮点一次就生效。

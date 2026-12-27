@@ -900,7 +900,7 @@ impl eframe::App for MarkdApp {
                     }
                 }
                 Action::AskDeleteBlock(i) => {
-                    // 请求删除代码块：弹确认窗，确定才真正删除（取消不删）。
+                    // 请求删除代码块 / 代码组 / 公式块：弹确认窗，确定才真正删除（取消不删）。
                     self.code_delete_confirm = Some(i);
                 }
                 Action::OpenYfmModal => {
@@ -1237,24 +1237,32 @@ impl eframe::App for MarkdApp {
                 ctx.memory(|m| m.focused())
             );
         }
-        // 代码块 / 代码组删除确认弹窗：主题化卡片，确定才删除，取消不删。
+        // 代码块 / 代码组 / 公式块删除确认弹窗：主题化卡片，确定才删除，取消不删。
         if let Some(idx) = self.code_delete_confirm {
             if idx >= self.doc.blocks.len() {
                 self.code_delete_confirm = None;
             } else {
-                let is_group = matches!(
-                    self.doc.blocks.get(idx),
-                    Some(crate::ast::Block::CodeGroup { .. })
-                );
-                let title = if is_group {
-                    "删除代码组"
-                } else {
-                    "删除代码块"
-                };
-                let message = if is_group {
-                    "确定要删除这个代码组吗？删除后可以用撤销找回。"
-                } else {
-                    "确定要删除这个代码块吗？删除后可以用撤销找回。"
+                let (title, message) = match self.doc.blocks.get(idx) {
+                    Some(crate::ast::Block::CodeGroup { .. }) => (
+                        "删除代码组",
+                        "确定要删除这个代码组吗？删除后可以用撤销找回。",
+                    ),
+                    Some(crate::ast::Block::Math { tex, source })
+                        if super::context::formula_block_is_chem(tex, source.as_str()) =>
+                    {
+                        (
+                            "删除化学公式",
+                            "确定要删除这个化学公式吗？删除后可以用撤销找回。",
+                        )
+                    }
+                    Some(crate::ast::Block::Math { .. }) => (
+                        "删除数学公式",
+                        "确定要删除这个数学公式吗？删除后可以用撤销找回。",
+                    ),
+                    _ => (
+                        "删除代码块",
+                        "确定要删除这个代码块吗？删除后可以用撤销找回。",
+                    ),
                 };
                 match super::dialogs::delete_confirm::show_delete_confirm(
                     &ctx,

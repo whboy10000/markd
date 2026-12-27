@@ -57,6 +57,48 @@ fn task_button_converts_current_block() {
     assert_eq!(app.doc.source(), "- [ ] 写文档");
 }
 
+/// 回归：引用的连续列表在渲染态按条目拆成多个文本控件时，每条的
+/// 行尾热区必须使用不同的 widget id；此前都只用块号 `idx`，一帧里多个
+/// 条目撞 id 会被 egui 刷成红框与 "First/Second use of widget ID"。
+#[test]
+fn rendered_quote_list_items_have_no_duplicate_widget_ids() {
+    let ctx = egui::Context::default();
+    let mut app = test_app();
+    let mut frame = eframe::Frame::_new_kittest();
+    let src =
+        "> - shahahssha\n>   - 就爱看手机多久看好看就爱\n> - sajkjajks\n>   - 爱上就好\n\n末尾段落";
+    app.doc = Document::new(src, None);
+    app.home = false;
+    assert!(
+        matches!(&app.doc.blocks[0], crate::ast::Block::List { items, .. } if items.len() >= 2),
+        "首块应是多条目引用列表: {:?}",
+        app.doc.blocks[0]
+    );
+    // 让引用列表保持渲染态、末尾段落为活动块，复现「查看文章」时的渲染路径。
+    app.editor.active = 1;
+    for _ in 0..3 {
+        run_real_frame(&ctx, &mut app, &mut frame, vec![]);
+    }
+    let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
+    fn clash_text(shape: &egui::Shape) -> Option<String> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text().contains("use of widget ID") => {
+                Some(t.galley.text().to_string())
+            }
+            egui::Shape::Vec(v) => v.iter().find_map(clash_text),
+            _ => None,
+        }
+    }
+    let clashes: Vec<String> = shapes
+        .iter()
+        .filter_map(|cs| clash_text(&cs.shape))
+        .collect();
+    assert!(
+        clashes.is_empty(),
+        "引用列表的各条目不应重复使用 widget id：{clashes:?}"
+    );
+}
+
 /// 行内公式必须用原生形状渲染，而不是退化成 `$x^2$` 文本。
 #[test]
 fn real_app_inline_math_draws_texture() {

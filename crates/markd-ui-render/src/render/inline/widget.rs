@@ -728,10 +728,14 @@ fn text_response_impl(
         Pos2::new(resp.rect.max.x, resp.rect.min.y),
         Pos2::new(band_right, resp.rect.bottom()),
     );
+    // 一个 `Block::List` 会按条目多次进来渲染：同一块内每个条目的行尾热区
+    // 必须带上本条目在整块 `plain()` 里的起始字符偏移，否则多条共用
+    // `("row_ext", idx)` 会在同一帧撞 widget id，整个列表被 egui 刷成
+    // 红框和 "First/Second use of widget ID"。
     let ext = ui
         .interact(
             row_rect,
-            egui::Id::unique(("row_ext", idx)),
+            egui::Id::unique(("row_ext", idx, char_offset)),
             Sense::click_and_drag(),
         )
         .on_hover_cursor(egui::CursorIcon::Text);
