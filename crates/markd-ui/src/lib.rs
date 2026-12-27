@@ -9,7 +9,7 @@ pub use markd_core::{
     anchor, ast, attachment, code_mask, command, data_uri, document, embed, export, html_style,
     image_host, inline_code, pandoc, pdf, remote, theme, video, workspace, yfm,
 };
-pub use markd_platform::native_menu;
+pub use markd_platform::{file_assoc, native_menu};
 
 pub mod app;
 pub use markd_ui_clipboard::clipboard;

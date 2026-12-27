@@ -993,7 +993,7 @@ fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
     click(&ctx, &mut app, &mut frame, tab);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert_eq!(app.toolbar_tab, ToolbarTab::Advanced);
-    for label in ["行内代码", "代码块", "代码组", "快照", "关系图", "统计"] {
+    for label in ["行内代码", "代码块", "代码组", "备份恢复", "关系图", "统计"] {
         assert!(toolbox_text(&shapes, label), "高级页应有「{label}」盒子");
     }
     assert!(
@@ -1039,19 +1039,19 @@ fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert_eq!(app.toolbar_tab, ToolbarTab::Start);
     assert!(text_center(&shapes, "加粗", TOOLBOX_AREA_TOP, TOP_BARS_HEIGHT).x > 0.0);
-    // 快照 / 关系图 / 统计已迁走，开始页不再有这三个盒子。
+    // 备份恢复 / 关系图 / 统计已迁走，开始页不再有这三个盒子。
     assert!(
-        !toolbox_text(&shapes, "快照")
+        !toolbox_text(&shapes, "备份恢复")
             && !toolbox_text(&shapes, "关系图")
             && !toolbox_text(&shapes, "统计"),
-        "开始页不该再有快照 / 关系图 / 统计"
+        "开始页不该再有备份恢复 / 关系图 / 统计"
     );
 
     let tab = text_center(&shapes, "高级", tab_range.0, tab_range.1);
     click(&ctx, &mut app, &mut frame, tab);
     let (shapes, _) = run_real_frame_ext(&ctx, &mut app, &mut frame, vec![]);
     assert_eq!(app.toolbar_tab, ToolbarTab::Advanced);
-    for label in ["快照", "关系图", "统计"] {
+    for label in ["备份恢复", "关系图", "统计"] {
         assert!(toolbox_text(&shapes, label), "高级页应有「{label}」盒子");
     }
     assert!(!toolbox_text(&shapes, "加粗"), "高级页不该出现开始页的加粗");
@@ -1064,7 +1064,7 @@ fn toolbar_tabs_switch_between_button_areas_and_blank_placeholders() {
     for label in ["Mermaid", "架构图", "思维导图", "Git 图"] {
         assert!(toolbox_text(&shapes, label), "图表页应有「{label}」盒子");
     }
-    for label in ["加粗", "图片", "源码视图", "快照", "PDF 导出"] {
+    for label in ["加粗", "图片", "源码视图", "备份恢复", "PDF 导出"] {
         assert!(!toolbox_text(&shapes, label), "图表页不该有「{label}」盒子");
     }
 }
@@ -1934,7 +1934,7 @@ fn toolbar_button_boxes_are_centered() {
     );
 }
 
-/// 快照 / 关系图 / 统计已从「开始」迁到「高级」选项卡；「查找和替换」迁到「工具」。
+/// 备份恢复 / 关系图 / 统计已从「开始」迁到「高级」选项卡；「查找和替换」迁到「工具」。
 #[test]
 fn toolbar_advanced_tab_holds_snapshot_graph_and_stats() {
     // 用宽窗口，保证整组盒子都画得出来（1280 宽下开始页会横向滚动）。
@@ -1972,7 +1972,7 @@ fn toolbar_advanced_tab_holds_snapshot_graph_and_stats() {
         }
     }
 
-    let moved = ["快照", "关系图", "统计"];
+    let moved = ["备份恢复", "关系图", "统计"];
 
     // 开始页：三个迁移按钮与「查找和替换」都不再出现。
     let ctx = egui::Context::default();

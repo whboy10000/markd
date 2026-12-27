@@ -6,5 +6,5 @@ Icon=markd
 Exec=markd %f
 Terminal=false
 Categories=Office;TextEditor;
-MimeType=text/markdown;
+MimeType=text/markdown;text/x-markdown;
 Keywords=markdown;editor;

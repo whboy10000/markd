@@ -256,6 +256,10 @@ pub struct Config {
     pub auto_save_interval: u64,
     #[serde(default = "default_true")]
     pub restore_last_file: bool,
+    /// 首次启动是否已经尝试把 `.md` / `.markdown` 关联到 Markd（安装后首次运行执行一次）。
+    /// 只做一次，之后用户在系统里改回其他默认应用不会被再次覆盖。
+    #[serde(default)]
+    pub file_assoc_initialized: bool,
     #[serde(default)]
     pub last_file: Option<String>,
     /// 首页「最近打开」列表，最新的排在最前面。
@@ -686,6 +690,7 @@ impl Default for Config {
             highlight_code: true,
             auto_save_interval: 20,
             restore_last_file: true,
+            file_assoc_initialized: false,
             last_file: None,
             recent: Vec::new(),
             starred: Vec::new(),
@@ -928,12 +933,6 @@ impl Config {
             let _ = fs::write(dir.join("config.json"), s);
         }
     }
-}
-
-pub fn snapshots_dir() -> PathBuf {
-    let d = Config::dir().join("snapshots");
-    let _ = fs::create_dir_all(&d);
-    d
 }
 
 /// 当前用户的主目录：Unix 用 `HOME`，Windows 优先 `USERPROFILE`（再回退 `HOMEDRIVE`+`HOMEPATH`）。

@@ -1,10 +1,29 @@
-//! 主窗口壳层弹窗：快速打开、全文搜索、关系图、版本快照、写作统计、
+//! 主窗口壳层弹窗：快速打开、全文搜索、关系图、备份恢复、写作统计、
 //! 菜单窗口、关于窗口与偏好设置。这些窗口不依赖具体编辑功能模块，
 //! 统一收在 `windows()` 的第一段。
 
 use super::*;
 
 impl MarkdApp {
+    /// 备份窗口选择版本后：只写回编辑器缓冲区并标记脏，不直接覆盖磁盘源文件；
+    /// 用户随后保存时才会落盘，并由保存链路生成一个新版本。
+    pub(crate) fn apply_backup_restore(
+        &mut self,
+        ctx: &egui::Context,
+        req: crate::app::dialogs::backup::RestoreRequest,
+    ) {
+        self.doc.record();
+        self.doc.set_source(&req.content);
+        self.on_changed();
+        self.notify(
+            ctx,
+            format!(
+                "已恢复到版本 #{}（尚未写入磁盘，保存后才会生成新版本）",
+                req.version_no
+            ),
+        );
+    }
+
     pub(super) fn show_window_shell(&mut self, ctx: &egui::Context) {
         let files = if self.palette.open {
             self.quick_open_files()
@@ -27,11 +46,8 @@ impl MarkdApp {
                 self.open_file(p);
             }
         }
-        if let Some(content) = self.snapshots.show(ctx) {
-            self.doc.record();
-            self.doc.set_source(&content);
-            self.on_changed();
-            self.status = "已恢复到所选版本".to_string();
+        if let Some(req) = self.backup.show(ctx, &self.theme) {
+            self.apply_backup_restore(ctx, req);
         }
         self.stats.show(ctx, &self.stats_cache, &self.theme);
 
@@ -119,7 +135,7 @@ impl MarkdApp {
                     ui.label("纯 Rust + egui 从零构建的 Markdown 编辑器");
                     ui.label("自研 AST 解析、块级实时渲染、代码高亮与流程图绘制");
                     ui.separator();
-                    ui.label("特色：版本快照、命令面板、全文搜索、双向链接、写作统计");
+                    ui.label("特色：本地版本备份恢复、命令面板、全文搜索、双向链接、写作统计");
                     ui.label(RichText::new("本作品为从零实现的独立 Markdown 编辑器").small());
                 });
         }

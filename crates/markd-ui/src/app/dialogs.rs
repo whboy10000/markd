@@ -7,6 +7,7 @@ use super::*;
 
 pub(crate) mod anchor_dialog;
 pub(crate) mod architecture;
+pub(crate) mod backup;
 pub(crate) mod callout_picker;
 pub(crate) mod comment;
 pub(crate) mod delete_confirm;
@@ -28,7 +29,7 @@ pub(crate) mod yfm_modal;
 
 impl MarkdApp {
     pub(super) fn windows(&mut self, ctx: &egui::Context) {
-        // 1. 窗口壳层：快速打开 / 搜索 / 关系图 / 快照 / 统计 / 菜单 / 关于 / 设置。
+        // 1. 窗口壳层：快速打开 / 搜索 / 关系图 / 备份恢复 / 统计 / 菜单 / 关于 / 设置。
         self.show_window_shell(ctx);
         // 2. 文件树右键菜单与文件、工作区对话框。
         self.show_file_tree_menu(ctx);

@@ -221,7 +221,7 @@ impl Command {
             Command::Toc => "插入目录 [TOC]",
             Command::Footnote => "插入脚注",
             Command::FrontMatter => "插入 YAML Front Matter",
-            Command::Snapshot => "版本快照 · 时间机器",
+            Command::Snapshot => "备份恢复",
             Command::Search => "工作区全文搜索",
             Command::Find => "查找 / 替换…",
             Command::Graph => "双向链接关系图",

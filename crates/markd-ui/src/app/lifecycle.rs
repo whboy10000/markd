@@ -40,6 +40,16 @@ impl MarkdApp {
         // 后台预热 syntect 语法 dump 与 VS Code 主题，首帧代码块高亮不再等一次性初始化。
         markd_ui_code::warm_up_async();
         let mut config = Config::load();
+        // 安装后首次启动：自动把 .md / .markdown 关联到 Markd。成功后落盘标记，
+        // 之后用户在系统里改回其他应用不会被反复覆盖；开发模式等失败场景不落盘，
+        // 避免本次没关联成功却把后续打包版本的首次自动关联也跳过。
+        let associate_first_launch = !config.file_assoc_initialized;
+        let mut file_assoc_ready = associate_first_launch;
+        if associate_first_launch && crate::file_assoc::associate_on_first_launch().is_ok() {
+            config.file_assoc_initialized = true;
+        } else if associate_first_launch {
+            file_assoc_ready = false;
+        }
         sync_code_fonts(&cc.egui_ctx, &config);
         if first_run {
             config.show_sidebar = false;
@@ -118,7 +128,7 @@ impl MarkdApp {
                 None
             }
         });
-        if outline_cfg_changed {
+        if outline_cfg_changed || file_assoc_ready {
             config.save();
         }
         // 1000 万字级启动文件：不在构造期同步读盘/解析，先建空壳窗口，等首帧把
@@ -247,7 +257,7 @@ impl MarkdApp {
             search: SearchPanel::default(),
             find: FindPanel::default(),
             graph: GraphPanel::default(),
-            snapshots: SnapshotStore::load(),
+            backup: crate::app::dialogs::backup::BackupUi::default(),
             status: String::new(),
             toast: None,
             about: false,
@@ -518,10 +528,14 @@ impl MarkdApp {
         self.last_autosave = n;
         let enabled = self.config.auto_save;
         let mut saved = false;
+        let mut saved_docs: Vec<(PathBuf, String)> = Vec::new();
         if should_autosave(enabled, self.doc.dirty, self.doc.path.is_some())
             && self.doc.save().is_ok()
         {
             saved = true;
+            if let Some(path) = self.doc.path.clone() {
+                saved_docs.push((path, self.doc.source()));
+            }
         }
         // 非活动标签的脏状态存在 state 里，同样按间隔写回。
         for t in self.tabs.iter_mut() {
@@ -530,7 +544,14 @@ impl MarkdApp {
                 && st.doc.save().is_ok()
             {
                 saved = true;
+                if let Some(path) = st.doc.path.clone() {
+                    saved_docs.push((path, st.doc.source()));
+                }
             }
+        }
+        // 保存成功后统一记录版本，避免在文档可变借用期间访问 self.backup。
+        for (path, content) in saved_docs {
+            let _ = self.backup.record_saved(&path, &content);
         }
         if saved {
             self.status = "已自动保存".to_string();
@@ -597,14 +618,27 @@ impl MarkdApp {
                 }
             },
         };
+        let mut saved_docs: Vec<(PathBuf, String)> = Vec::new();
         if let Some(list) = &written {
             for p in list {
                 self.config.last_file = Some(p.to_string_lossy().to_string());
                 self.push_recent(p);
+                if let Some(st) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.path.as_deref() == Some(p.as_path()))
+                    .and_then(|t| t.state.as_ref())
+                {
+                    saved_docs.push((p.clone(), st.doc.source()));
+                }
             }
         }
         if active < self.tabs.len() {
             self.load_tab(active);
+        }
+        // 退出批量保存同样写入版本库；失败不影响退出，错误留在备份窗口里可查。
+        for (path, content) in saved_docs {
+            let _ = self.backup.record_saved(&path, &content);
         }
         written.is_some()
     }

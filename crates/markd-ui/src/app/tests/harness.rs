@@ -118,10 +118,7 @@ pub(super) fn test_app() -> MarkdApp {
         search: SearchPanel::default(),
         find: FindPanel::default(),
         graph: GraphPanel::default(),
-        snapshots: SnapshotStore {
-            items: Vec::new(),
-            open: false,
-        },
+        backup: crate::app::dialogs::backup::BackupUi::disabled_for_tests(),
         status: String::new(),
         toast: None,
         about: false,

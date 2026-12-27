@@ -475,7 +475,7 @@ impl MarkdApp {
             self.attachment_dialog.open,
             self.pandoc_dialog.open,
             self.about,
-            self.snapshots.open,
+            self.backup.open,
             self.graph.open,
             self.stats.open,
             self.terminal.open,
@@ -956,7 +956,7 @@ impl MarkdApp {
                                 } else if charts {
                                     &[4]
                                 } else if advanced {
-                                    // 快照/关系图/统计；行内代码/代码块/代码组；行内公式/代码块公式/化学公式/公式识别；元数据/沙箱代码/时光机
+                                    // 快照/关系图/统计；行内代码/代码块/代码组；行内公式/代码块公式/化学公式/公式识别；元数据/沙箱代码/备份恢复
                                     &[3, 3, 4, 3]
                                 } else if view {
                                     // 第 1 组：源码/专注/打字机/即时渲染/全屏；第 2 组：边距 + 缩略图 + 状态栏 + 滚动同步
@@ -1823,11 +1823,11 @@ impl MarkdApp {
                                     ui.add_space(pad_x);
                                 }
 
-                                // 「高级」页：3 / 3 / 4 / 3 四组胶囊（快照/关系图/统计；行内代码/代码块/代码组；行内公式/代码块公式/化学公式/公式识别；元数据/沙箱代码/时光机）。
+                                // 「高级」页：3 / 3 / 4 / 3 四组胶囊（备份恢复/关系图/统计；行内代码/代码块/代码组；行内公式/代码块公式/化学公式/公式识别；元数据/沙箱代码/备份恢复）。
                                 if advanced {
                                     group_capsule(ui, 3);
                                     for (i, (icon, label, cmd)) in [
-                                        ("snapshot", "快照", Command::Snapshot),
+                                        ("snapshot", "备份恢复", Command::Snapshot),
                                         ("graph", "关系图", Command::Graph),
                                         ("stats", "统计", Command::Stats),
                                     ]

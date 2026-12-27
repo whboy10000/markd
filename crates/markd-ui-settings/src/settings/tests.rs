@@ -145,12 +145,23 @@ fn render_whole_page(page: Page, cfg: &mut Config) -> Vec<egui::epaint::ClippedS
     let mut s = Settings::default();
     s.open = true;
     s.page = Some(page);
+    render_whole_page_with(&mut s, page, cfg)
+}
+
+/// 与 `render_whole_page` 相同，但允许调用方预先配置 `Settings`（勾选状态、状态报告等）。
+fn render_whole_page_with(
+    s: &mut Settings,
+    page: Page,
+    cfg: &mut Config,
+) -> Vec<egui::epaint::ClippedShape> {
+    s.open = true;
+    s.page = Some(page);
     let mut h = Frames::new();
-    let mut out = stitch(scroll_shots(&mut h, &mut s, cfg, egui::pos2(600.0, 200.0)));
+    let mut out = stitch(scroll_shots(&mut h, s, cfg, egui::pos2(600.0, 200.0)));
     // 搜索框下方新增了用户卡片，导航滚动区整体下移；取侧栏中部较稳妥的位置滚轮。
     out.extend(stitch(scroll_shots(
         &mut h,
-        &mut s,
+        s,
         cfg,
         egui::pos2(110.0, 380.0),
     )));
@@ -159,7 +170,7 @@ fn render_whole_page(page: Page, cfg: &mut Config) -> Vec<egui::epaint::ClippedS
         // 鼠标滚轮要落在属性区，才能把整页属性拼齐。
         out.extend(stitch(scroll_shots(
             &mut h,
-            &mut s,
+            s,
             cfg,
             egui::pos2(600.0, 460.0),
         )));
@@ -1468,6 +1479,193 @@ fn nav_groups_match_the_planned_split() {
             ts.iter().any(|t| t == p.title()),
             "导航应列出页名 {}",
             p.title()
+        );
+    }
+}
+
+#[test]
+fn general_page_shows_default_app_association_card() {
+    let mut cfg = Config::default();
+    let shapes = render_whole_page(Page::General, &mut cfg);
+    let ts = texts(&shapes);
+    for expected in [
+        "默认打开应用",
+        "勾选本次要设置的格式；取消勾选不会撤销已有的系统默认设置。",
+        "Markdown",
+        ".md",
+        ".markdown",
+        "检查状态",
+        "设为默认（2）",
+    ] {
+        assert!(
+            ts.iter().any(|t| t == expected),
+            "常规页应显示默认打开应用卡片内容 {expected:?}：{ts:?}"
+        );
+    }
+}
+
+#[test]
+fn default_app_card_reflects_checked_formats_and_status_report() {
+    use markd_platform::file_assoc::{AssociationReport, ExtensionStatus, HandlerState};
+
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.assoc_md = Some(false);
+    s.assoc_report = Some(AssociationReport {
+        items: vec![
+            ExtensionStatus {
+                ext: "md".into(),
+                state: HandlerState::Markd,
+                handler: None,
+            },
+            ExtensionStatus {
+                ext: "markdown".into(),
+                state: HandlerState::Markd,
+                handler: None,
+            },
+        ],
+        error: None,
+    });
+    let shapes = render_whole_page_with(&mut s, Page::General, &mut cfg);
+    let ts = texts(&shapes);
+    assert!(
+        ts.iter().any(|t| t == "设为默认（1）"),
+        "只在勾选 .markdown 时应显示设为默认（1）：{ts:?}"
+    );
+    assert!(
+        ts.iter()
+            .any(|t| t == "检查结果：.md 已设为 Markd · .markdown 已设为 Markd"),
+        "应渲染状态检查报告：{ts:?}"
+    );
+}
+
+#[test]
+fn default_app_card_checkbox_and_check_status_are_interactive() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::General);
+    let mut h = Frames::new();
+    let mut shapes = h.idle(&mut s, &mut cfg, 3);
+    // 文字可能在视口下方：往下滚到能点到卡片为止。
+    for _ in 0..6 {
+        if texts(&shapes).iter().any(|t| t == ".md") {
+            break;
+        }
+        h.frame(
+            &mut s,
+            &mut cfg,
+            scroll_down(egui::pos2(600.0, 320.0), 240.0),
+        );
+        shapes = h.idle(&mut s, &mut cfg, 1);
+    }
+    assert!(
+        texts(&shapes).iter().any(|t| t == ".md"),
+        "常规页应能滚动看到 .md 复选框"
+    );
+
+    // 点掉 .md 后按钮计数从 2 变 1。
+    let ev = click_at(&shapes, ".md");
+    h.frame(&mut s, &mut cfg, ev);
+    shapes = h.idle(&mut s, &mut cfg, 1);
+    assert_eq!(s.assoc_md, Some(false), "点击 .md 应取消勾选");
+    assert!(
+        texts(&shapes).iter().any(|t| t == "设为默认（1）"),
+        "取消一个勾选后按钮应显示设为默认（1）"
+    );
+
+    // 点「检查状态」：只做只读查询，结果写入报告并渲染在卡片底部。
+    let ev = click_at(&shapes, "检查状态");
+    h.frame(&mut s, &mut cfg, ev);
+    shapes = h.idle(&mut s, &mut cfg, 1);
+    assert!(s.assoc_report.is_some(), "点击检查状态应写入查询结果");
+    let ts = texts(&shapes);
+    assert!(
+        ts.iter().any(|t| t.starts_with("检查结果：")),
+        "检查后应显示状态行：{ts:?}"
+    );
+}
+
+#[test]
+fn auto_save_interval_uses_right_aligned_plus_minus_stepper() {
+    let mut cfg = Config::default();
+    let mut s = Settings::default();
+    s.open = true;
+    s.page = Some(Page::Editor);
+    let mut h = Frames::new();
+    let mut shapes = h.idle(&mut s, &mut cfg, 3);
+    // 「保存」分组在编辑器页下方：滚到整行（标题与秒单位）都进入视口为止。
+    for _ in 0..12 {
+        let ts = texts(&shapes);
+        if ts.iter().any(|t| t == "自动保存间隔") && ts.iter().any(|t| t == "秒") {
+            break;
+        }
+        h.frame(
+            &mut s,
+            &mut cfg,
+            scroll_down(egui::pos2(600.0, 320.0), 120.0),
+        );
+        shapes = h.idle(&mut s, &mut cfg, 2);
+    }
+    let ts = texts(&shapes);
+    assert!(
+        ts.iter().any(|t| t == "自动保存间隔"),
+        "应显示自动保存间隔行：{ts:?}"
+    );
+    assert!(ts.iter().any(|t| t == "20"), "间隔应显示数值 20：{ts:?}");
+    let unit = find_pos(&shapes, "秒").expect("秒单位");
+    assert!(
+        unit.x > 700.0,
+        "加减步进器应靠右对齐，而不是停在中间：秒单位位于 x={:.1}",
+        unit.x
+    );
+
+    // 点 +：20 → 25 秒（步长 5 秒）。
+    let plus = unit + egui::vec2(-22.0, 8.0);
+    let ev = vec![
+        egui::Event::PointerMoved(plus),
+        egui::Event::PointerButton {
+            pos: plus,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos: plus,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ];
+    h.frame(&mut s, &mut cfg, ev);
+    h.idle(&mut s, &mut cfg, 1);
+    assert_eq!(cfg.auto_save_interval, 25, "点 + 后自动保存间隔应加 5 秒");
+
+    // 点 −：25 → 20 → 15 秒。
+    for want in [20u64, 15u64] {
+        let shapes = h.idle(&mut s, &mut cfg, 1);
+        let unit = find_pos(&shapes, "秒").expect("秒单位");
+        let minus = unit + egui::vec2(-118.0, 8.0);
+        let ev = vec![
+            egui::Event::PointerMoved(minus),
+            egui::Event::PointerButton {
+                pos: minus,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+            egui::Event::PointerButton {
+                pos: minus,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            },
+        ];
+        h.frame(&mut s, &mut cfg, ev);
+        h.idle(&mut s, &mut cfg, 1);
+        assert_eq!(
+            cfg.auto_save_interval, want,
+            "点 − 后自动保存间隔应为 {want} 秒"
         );
     }
 }

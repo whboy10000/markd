@@ -51,12 +51,7 @@ pub fn install(ctx: &egui::Context) -> CommandQueue {
         "使用 Pandoc 导出…",
         Command::ExportWithPandoc,
     );
-    let m_snapshot = mk(
-        &mut map,
-        "snapshot",
-        "版本快照 · 时间机器",
-        Command::Snapshot,
-    );
+    let m_snapshot = mk(&mut map, "snapshot", "备份恢复", Command::Snapshot);
     let m_quit2 = mk(&mut map, "quit_file", "退出", Command::Quit);
     let file_menu = Submenu::with_items(
         "文件",

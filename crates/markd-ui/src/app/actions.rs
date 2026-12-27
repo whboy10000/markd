@@ -592,8 +592,7 @@ impl MarkdApp {
             // 元数据按钮：像参考页一样先打开「编辑文档元数据」弹窗，确认后再写回文档开头。
             Command::FrontMatter => self.open_yfm_modal(ctx),
             Command::Snapshot => {
-                self.snapshots.capture(&self.doc);
-                self.snapshots.open = true;
+                self.backup.open_for_doc(&self.doc);
             }
             Command::Search => self.search.open = true,
             Command::Find => self.find.open_for(false),

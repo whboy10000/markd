@@ -1,13 +1,11 @@
 //! Author: aurelianus <aurelianus@126.com>
 
-//! 特色功能：版本快照/时间机器、命令面板与快速打开、全文搜索、
+//! 特色功能：命令面板与快速打开、全文搜索、
 //! 双向链接关系图、写作统计。
 
-use crate::document::Document;
 use crate::theme::Theme;
 use crate::workspace;
 use egui::{self, Align2, Color32, FontFamily, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -156,127 +154,6 @@ impl Palette {
             self.open = false;
         }
         result
-    }
-}
-
-// ---------------------------------------------------------------- 版本快照
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct Snapshot {
-    pub id: String,
-    pub label: String,
-    pub ts: u64,
-    pub path: String,
-    pub content: String,
-}
-
-pub struct SnapshotStore {
-    pub items: Vec<Snapshot>,
-    pub open: bool,
-}
-
-impl SnapshotStore {
-    pub fn load() -> Self {
-        let p = workspace::snapshots_dir().join("index.json");
-        let items = std::fs::read_to_string(p)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-        Self { items, open: false }
-    }
-
-    fn save(&self) {
-        let p = workspace::snapshots_dir().join("index.json");
-        if let Ok(s) = serde_json::to_string_pretty(&self.items) {
-            let _ = std::fs::write(p, s);
-        }
-    }
-
-    pub fn capture(&mut self, doc: &Document) {
-        let content = doc.source();
-        let ts = now();
-        let label = format!(
-            "#{}  {} · {} 字",
-            self.items.len() + 1,
-            doc.title(),
-            content.chars().count()
-        );
-        self.items.push(Snapshot {
-            id: format!("{}-{}", ts, self.items.len()),
-            label,
-            ts,
-            path: doc
-                .path
-                .as_ref()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default(),
-            content,
-        });
-        if self.items.len() > 60 {
-            self.items.remove(0);
-        }
-        self.save();
-    }
-
-    /// 返回用户选择要恢复的内容。
-    pub fn show(&mut self, ctx: &egui::Context) -> Option<String> {
-        if !self.open {
-            return None;
-        }
-        let mut restore: Option<String> = None;
-        let mut remove: Option<usize> = None;
-        egui::Window::new("版本快照 · 时间机器")
-            .open(&mut self.open)
-            .resizable(true)
-            .default_width(520.0)
-            .show(ctx, |ui| {
-                ui.label("每次保存或手动拍摄都会留下一个可回溯的版本。");
-                ui.add_space(6.0);
-                egui::ScrollArea::vertical()
-                    .max_height(360.0)
-                    .show(ui, |ui| {
-                        let mut i = 0usize;
-                        while i < self.items.len() {
-                            let s = &self.items[i];
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&s.label).strong());
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.button("恢复").clicked() {
-                                            restore = Some(s.content.clone());
-                                        }
-                                        if ui.button("删除").clicked() {
-                                            remove = Some(i);
-                                        }
-                                    },
-                                );
-                            });
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}  ·  {}",
-                                    if s.path.is_empty() {
-                                        "未命名"
-                                    } else {
-                                        &s.path
-                                    },
-                                    s.content.lines().count()
-                                ))
-                                .small()
-                                .color(Color32::GRAY),
-                            );
-                            ui.separator();
-                            i += 1;
-                        }
-                    });
-            });
-        if let Some(i) = remove {
-            if i < self.items.len() {
-                self.items.remove(i);
-                self.save();
-            }
-        }
-        restore
     }
 }
 

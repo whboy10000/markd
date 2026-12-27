@@ -7,6 +7,7 @@ description = "Markd 数据与逻辑层门面：聚合 AST、文档、资源、�
 
 [dependencies]
 markd-core-ast.workspace = true
+markd-core-backup.workspace = true
 markd-core-command.workspace = true
 markd-core-document.workspace = true
 markd-core-export.workspace = true

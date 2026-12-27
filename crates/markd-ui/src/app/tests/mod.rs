@@ -5,6 +5,7 @@
 
 use super::*;
 
+mod backup;
 mod block_plus;
 mod blocks;
 mod bookmark;

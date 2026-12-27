@@ -415,13 +415,16 @@ impl MarkdApp {
                 if let Some(t) = self.tabs.get_mut(self.active) {
                     t.path = Some(path.clone());
                 }
-                self.snapshots.capture(&self.doc);
+                let backup_err = self.backup.record_saved(&path, &self.doc.source()).err();
                 self.config.last_file = Some(path.to_string_lossy().to_string());
                 self.push_recent(&path);
                 self.refresh_tree();
                 // 折叠状态随文档路径一起落盘（覆盖「首次另存为」后才确定路径的情况）。
                 editor::save_folds(&path, &self.doc, &self.editor.folded);
-                self.status = "已保存".to_string();
+                self.status = match backup_err {
+                    Some(e) => format!("已保存，但{e}"),
+                    None => "已保存".to_string(),
+                };
             }
             Err(e) => self.status = format!("保存失败: {}", e),
         }

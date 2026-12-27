@@ -8,9 +8,7 @@
 
 use crate::document::{Document, OutlineItem};
 use crate::editor::{self, EditorEvent, EditorState};
-use crate::features::{
-    Command, GraphPanel, Palette, PaletteMode, SearchPanel, SnapshotStore, WritingStats,
-};
+use crate::features::{Command, GraphPanel, Palette, PaletteMode, SearchPanel, WritingStats};
 use crate::find::FindPanel;
 use crate::render::{Action, ImageCache, MindStyle};
 use crate::sidebar::{self, SideAction};
@@ -987,7 +985,7 @@ pub struct MarkdApp {
     find: FindPanel,
     graph: GraphPanel,
     stats: WritingStats,
-    snapshots: SnapshotStore,
+    backup: crate::app::dialogs::backup::BackupUi,
     status: String,
     /// 轻提示弹窗：(文案, 弹出时间)。复制代码等操作的浮动反馈，淡出后自动清除。
     toast: Option<(String, f64)>,

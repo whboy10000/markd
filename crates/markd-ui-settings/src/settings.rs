@@ -13,6 +13,7 @@ use egui::{Color32, RichText};
 use markd_core::inline_code::{
     InlineCodeBorder, InlineCodeCustom, InlineCodePreset, InlineCodeStyle,
 };
+use markd_platform::file_assoc::{self, AssociationReport};
 use markd_ui_code::inline_code::{paint_preview_chip, preview_chip_size};
 
 /// 右侧内容区的一页，同时也是左侧导航里的一项。
@@ -158,6 +159,11 @@ const SEARCH: &[(&str, &str, Page)] = &[
     ("语言", "中文 english 界面语言", Page::General),
     ("启动时恢复上次打开的文件", "恢复 上次 启动", Page::General),
     ("退出前确认", "关闭 确认 未保存", Page::General),
+    (
+        "默认打开应用",
+        "文件关联 默认应用 默认打开 md markdown 双击 打开方式",
+        Page::General,
+    ),
     (
         "主题",
         "浅色 深色 跟随系统 夜间 dark light",
@@ -2329,6 +2335,53 @@ fn toggle_switch(ui: &mut egui::Ui, theme: &Theme, id: egui::Id, value: &mut boo
 }
 
 /// 布尔项的一行：右侧一个拨动开关。
+/// 自绘主题化复选框：18px 圆角方框 + 勾 + 标签，避免 egui 默认灰底在设置卡片里突兀。
+fn assoc_checkbox(ui: &mut egui::Ui, theme: &Theme, label: &str, checked: &mut bool) -> bool {
+    let pal = settings_palette(theme);
+    let font = egui::FontId::proportional(13.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), pal.ink);
+    let box_size = 18.0;
+    let gap = 7.0;
+    let width = box_size + gap + galley.size().x + 4.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 26.0), egui::Sense::click());
+    let box_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.left(), rect.center().y - box_size / 2.0),
+        egui::vec2(box_size, box_size),
+    );
+    let (fill, stroke_color) = if *checked {
+        (pal.primary, pal.primary)
+    } else if resp.hovered() {
+        (pal.card, pal.primary)
+    } else {
+        (pal.card, pal.line_strong)
+    };
+    ui.painter().rect_filled(box_rect, 5.0, fill);
+    ui.painter().rect_stroke(
+        box_rect,
+        5.0,
+        egui::Stroke::new(1.2, stroke_color),
+        egui::StrokeKind::Inside,
+    );
+    if *checked {
+        paint_tick(ui.painter(), box_rect.center(), Color32::WHITE);
+    }
+    ui.painter().text(
+        egui::pos2(box_rect.right() + gap, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        font,
+        pal.ink,
+    );
+    if resp.clicked() {
+        *checked = !*checked;
+        true
+    } else {
+        false
+    }
+}
+
 fn bool_row(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -5155,6 +5208,11 @@ pub struct Settings {
     focus: Option<String>,
     /// 常规页语言下拉是否展开（自绘胶囊下拉，独立于 egui ComboBox）。
     lang_open: bool,
+    /// 常规页「默认打开应用」本次勾选：None 等价于默认勾选。
+    assoc_md: Option<bool>,
+    assoc_markdown: Option<bool>,
+    /// 最近一次检查 / 设置默认应用的结果，用于卡片底部状态行。
+    assoc_report: Option<AssociationReport>,
     /// 标题样式页当前选中的 H1–H6（1 起）。
     heading_level: u8,
     /// 标题页字体下拉当前展开的字段："cjk" / "latin"。
@@ -7576,6 +7634,149 @@ impl Settings {
         changed
     }
 
+    /// 常规页「默认打开应用」卡片：勾选 `.md` / `.markdown`，检查或设为系统默认。
+    fn default_app_group(&mut self, ui: &mut egui::Ui, theme: &Theme, focus: Option<&str>) {
+        let pal = settings_palette(theme);
+        let md_before = self.assoc_md.unwrap_or(true);
+        let markdown_before = self.assoc_markdown.unwrap_or(true);
+        let mut new_md = md_before;
+        let mut new_markdown = markdown_before;
+        let report = self.assoc_report.clone();
+        let mut check_clicked = false;
+        let mut apply_clicked = false;
+
+        let card = egui::Frame::new()
+            .fill(setting_group_fill(&pal))
+            .stroke(egui::Stroke::new(1.0, pal.line))
+            .corner_radius(14)
+            .inner_margin(egui::Margin::symmetric(16, 14))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    RichText::new("默认打开应用")
+                        .size(15.0)
+                        .strong()
+                        .color(pal.ink),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("勾选本次要设置的格式；取消勾选不会撤销已有的系统默认设置。")
+                        .size(12.0)
+                        .color(pal.muted),
+                );
+                ui.add_space(10.0);
+                let w = ui.available_width();
+                let (line, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
+                ui.painter().hline(
+                    line.x_range(),
+                    line.center().y,
+                    egui::Stroke::new(1.0, pal.line),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.set_min_height(28.0);
+                    ui.label(RichText::new("Markdown").size(13.5).color(pal.ink));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 14.0;
+                        // right_to_left 会从右往左摆：先加 .markdown，再加 .md，
+                        // 视觉顺序正好是 `.md  .markdown`。
+                        assoc_checkbox(ui, theme, ".markdown", &mut new_markdown);
+                        assoc_checkbox(ui, theme, ".md", &mut new_md);
+                    });
+                });
+                ui.add_space(8.0);
+                let (line, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
+                ui.painter().hline(
+                    line.x_range(),
+                    line.center().y,
+                    egui::Stroke::new(1.0, pal.line),
+                );
+                ui.add_space(10.0);
+
+                if let Some(r) = &report {
+                    let ok = r.all_markd() && r.error.is_none();
+                    let color = if ok {
+                        if pal.dark {
+                            Color32::from_rgb(52, 211, 153)
+                        } else {
+                            Color32::from_rgb(16, 155, 113)
+                        }
+                    } else if pal.dark {
+                        Color32::from_rgb(251, 191, 36)
+                    } else {
+                        Color32::from_rgb(180, 105, 10)
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("检查结果：{}", r.summary()))
+                                .size(11.5)
+                                .color(color),
+                        )
+                        .selectable(false)
+                        .wrap_mode(egui::TextWrapMode::Wrap),
+                    );
+                    ui.add_space(8.0);
+                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let count = file_assoc::selected_extensions(new_md, new_markdown).len();
+                    let can_apply = count > 0;
+                    let apply = egui::Button::new(
+                        RichText::new(format!("设为默认（{count}）"))
+                            .size(13.0)
+                            .color(if can_apply { Color32::WHITE } else { pal.muted }),
+                    )
+                    .fill(if can_apply { pal.primary } else { pal.pill })
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        if can_apply { pal.primary } else { pal.line },
+                    ))
+                    .corner_radius(9)
+                    .min_size(egui::vec2(126.0, 34.0));
+                    if ui.add_enabled(can_apply, apply).clicked() {
+                        apply_clicked = true;
+                    }
+                    let check =
+                        egui::Button::new(RichText::new("检查状态").size(13.0).color(pal.ink))
+                            .fill(pal.card)
+                            .stroke(egui::Stroke::new(1.0, pal.line))
+                            .corner_radius(9)
+                            .min_size(egui::vec2(88.0, 34.0));
+                    if ui.add(check).clicked() {
+                        check_clicked = true;
+                    }
+                });
+            })
+            .response;
+
+        if focus == Some("默认打开应用") {
+            card.scroll_to_me(Some(egui::Align::Center));
+            ui.painter().rect_stroke(
+                card.rect.expand(3.0),
+                12.0,
+                egui::Stroke::new(1.5, pal.primary),
+                egui::StrokeKind::Outside,
+            );
+        }
+
+        if new_md != md_before {
+            self.assoc_md = Some(new_md);
+        }
+        if new_markdown != markdown_before {
+            self.assoc_markdown = Some(new_markdown);
+        }
+        if check_clicked {
+            self.assoc_report = Some(file_assoc::check(&file_assoc::MARKDOWN_EXTENSIONS));
+        }
+        if apply_clicked {
+            let exts = file_assoc::selected_extensions(new_md, new_markdown);
+            if !exts.is_empty() {
+                self.assoc_report = Some(file_assoc::set_default(&exts));
+            }
+        }
+    }
+
     /// 右侧内容区：按当前页渲染设置表单。每行是「左标题+说明 / 右控件」。
     fn show_content(
         &mut self,
@@ -7678,6 +7879,8 @@ impl Settings {
                 if picked != lang {
                     cfg.language = picked;
                 }
+                ui.add_space(12.0);
+                self.default_app_group(ui, theme, focus);
                 // 参考页 `.ver{margin-top:16px;font-size:11.5px}`（与描述同档）。
                 ui.add_space(16.0);
                 ui.label(
@@ -8145,15 +8348,34 @@ impl Settings {
                         ui,
                         theme,
                         "自动保存间隔",
-                        "两次自动写盘之间的最短间隔。",
+                        "两次自动写盘之间的最短间隔，5–600 秒。",
                         focus,
                         |ui| {
-                            ui.add(
-                                egui::DragValue::new(&mut cfg.auto_save_interval)
-                                    .range(5..=600)
-                                    .suffix(" 秒"),
-                            )
-                            .changed()
+                            let mut interval = cfg.auto_save_interval as f32;
+                            let stepper_changed = ui
+                                .with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        settings_stepper(
+                                            ui,
+                                            theme,
+                                            ui.make_persistent_id(
+                                                "settings_stepper_auto_save_interval",
+                                            ),
+                                            &mut interval,
+                                            5.0,
+                                            600.0,
+                                            5.0,
+                                            "秒",
+                                            0,
+                                        )
+                                    },
+                                )
+                                .inner;
+                            if stepper_changed {
+                                cfg.auto_save_interval = interval.round().clamp(5.0, 600.0) as u64;
+                            }
+                            stepper_changed
                         },
                     );
 
